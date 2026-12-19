@@ -414,9 +414,16 @@ export const ISOLATED_STAGE_DIAGNOSTICS = "capybara.isolation.stage";
  * `preflight` (the whole preflight, its parts below included), `preflight-slot` (the wait for an
  * org preflight slot), `config-resolution`, `grant-check`, `policy-read`, `admission` (the fair
  * queue and lane admission to the request frame's send), `kv-handler` and `net-handler` (the
- * broker handler of one callback), `lane-start` (a lane start the call waited for).
+ * broker handler of one callback), `lane-start` (a lane start the call waited for), and three
+ * cheap stamps without a schedstat read: `frame-coding` (the kernel's encode or decode of one of
+ * the call's RPC frames), `multiplexer-borrow` (a backend borrow's own work: its hand-off up to the
+ * prelude's write, the prelude's answer to the prepared backend, and the release) and
+ * `config-fingerprint` (the call's config JSON and its fingerprint).
  */
 export type IsolatedStage =
+  | "frame-coding"
+  | "multiplexer-borrow"
+  | "config-fingerprint"
   | "preflight"
   | "preflight-slot"
   | "config-resolution"
@@ -491,6 +498,57 @@ export function stageEnd(mark: StageMark | undefined): void {
     waitMs: wait === null || mark.wait === null ? null : Math.max(0, wait - mark.wait),
   } satisfies IsolatedStageDiagnostic);
 }
+
+/**
+ * A cheap stage stamp (#1519): the host wall clock when `callId` is traced and the stage channel
+ * has a subscriber, undefined otherwise (then the clock is not read). No schedstat read, so a
+ * stage stamped this way carries no run-queue wait.
+ */
+export function stageStamp(callId: string | undefined): number | undefined {
+  if (callId === undefined || !isolationStageDiagnostics.hasSubscribers) return undefined;
+  return wallClock();
+}
+
+/** Publishes a stage stamped by {@link stageStamp}; nothing without a start stamp. */
+export function publishStage(
+  callId: string | undefined,
+  stage: IsolatedStage,
+  startedAt: number | undefined,
+  endedAt: number = wallClock(),
+): void {
+  if (callId === undefined || startedAt === undefined) return;
+  isolationStageDiagnostics.publish({
+    callId,
+    stage,
+    startedAt,
+    endedAt,
+    waitMs: null,
+  } satisfies IsolatedStageDiagnostic);
+}
+
+/**
+ * The diagnostic call id of a call that has no tool dispatch (a model stream), entered only by
+ * the isolation load harness (#1519) so that its path stages can be traced like a tool call's.
+ */
+export const diagnosticCallContext = new AsyncLocalStorage<string>();
+
+/** The id {@link diagnosticCallContext} holds, read only while the stage channel has a subscriber. */
+export function diagnosticCall(): string | undefined {
+  return isolationStageDiagnostics.hasSubscribers ? diagnosticCallContext.getStore() : undefined;
+}
+
+export const ISOLATED_LANE_STOP_DIAGNOSTICS = "capybara.isolation.laneStop";
+
+/**
+ * One idle-reaped lane's stop on the host wall clock (#1519): the reaper's tick that evicted it
+ * and the end of its sandbox's close (the container gone). Diagnostics only.
+ */
+export interface IsolatedLaneStopDiagnostic {
+  reapedAt: number;
+  goneAt: number;
+}
+
+export const isolationLaneStopDiagnostics = channel(ISOLATED_LANE_STOP_DIAGNOSTICS);
 
 /**
  * Times `run` as a stage when traced; returns its promise unchanged otherwise (no extra await on

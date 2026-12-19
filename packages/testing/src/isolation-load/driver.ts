@@ -11,7 +11,6 @@ import {
 } from "./channel-windows.js";
 import { now } from "./clock.js";
 import { monitorRunnerCpu, type RunnerCpu } from "./cpu-diagnostics.js";
-import { tracedBySample } from "./expectation.js";
 import type { Infra, Workload } from "./infra.js";
 import { upstreamUrls } from "./infra.js";
 import {
@@ -62,6 +61,11 @@ export interface Sample {
   /** Driver round trip, including IPC and both event loops. Diagnostic only. */
   driverRoundTripMs?: number;
   diagnosticId?: string;
+  /**
+   * Issued in the step's traced sub-window (#1519, coordinator ruling on #2287): traced in full,
+   * for `T_c` and the tail attribution only, never for a latency verdict. Its phase is `warmup`.
+   */
+  traced?: true;
   residuals?: CallResiduals;
   handlerMs?: number;
   channelDueAt?: number;
@@ -159,6 +163,26 @@ export interface DriverResult {
   heavyStartedAt?: number;
   runnerCpu?: RunnerCpu;
   pgAcquires?: IsolatedPgAcquireDiagnostic[];
+  /** The traced sub-window, when the step ran one. */
+  tracedWindow?: TracedWindowResult;
+}
+
+/**
+ * The step's traced sub-window (#1519, coordinator ruling on #2287): after the warm-up and before
+ * the untraced verdict windows, at the same steady load, with every call of the arm traced.
+ */
+export interface TracedWindowOptions {
+  /** The longest the sub-window runs (`RULES.tracedWindowMaxMs`, a self-test's share). */
+  maxMs: number;
+  /** Whether the sub-window's samples have enough tails (`RULES.tracedTails` per tail row). */
+  enough(samples: readonly Sample[]): boolean;
+}
+
+export interface TracedWindowResult {
+  start: number;
+  end: number;
+  /** False: the sub-window stopped at its maximum duration, so the attribution is partial. */
+  complete: boolean;
 }
 
 /** A capacity ramp step's phases (plan 2.7a). */
@@ -270,6 +294,8 @@ export async function drive(opts: {
   schedule?: StepSchedule;
   /** Keep member demand at the ramp's steady offer while adding the heavy principal. */
   fairnessMix?: Mix;
+  /** Run the traced sub-window between the warm-up and `steady-a`. */
+  tracedWindow?: TracedWindowOptions;
   onPhase(phase: Phase | null): Promise<void>;
 }): Promise<DriverResult> {
   const { arm, infra, profile } = opts;
@@ -319,9 +345,9 @@ export async function drive(opts: {
     second,
   );
   let connectorSequence = 0;
-  // the formal trace sample counts the arm's warm connector calls; both arms draw the same
-  // schedule, so they trace the same calls
-  let warmSequence = 0;
+  // the traced sub-window: every call issued while it is open is traced
+  let tracing = false;
+  const tracedOutstanding = new Set<Promise<unknown>>();
   const outstanding = new Set<Promise<unknown>>();
   const nextReplica = () => rotation++ % replicas;
 
@@ -348,20 +374,15 @@ export async function drive(opts: {
     replica: number,
     kind: SampleKind,
     channel?: { chatId: string; key: string; dueAt: number },
-    burstFirst = false,
   ): Promise<Sample> => {
     const account =
       principal === "heavy" ? (heavyAccounts[member] as string) : (accounts[member] as string);
     const at = phase;
     const issuedAt = now();
     const started = performance.now();
-    const sampled =
-      workload === "connector" &&
-      infra.traceSample === true &&
-      kind !== "fenced" &&
-      tracedBySample(kind, kind === "warm" ? warmSequence++ : 0, burstFirst);
+    const traced = tracing;
     const diagnosticId =
-      workload === "connector" && (infra.diagnostics || sampled)
+      workload === "connector" && (infra.diagnostics || traced)
         ? `load-${arm.kind}-${++connectorSequence}`
         : undefined;
     const settle = (fields: Partial<Sample> & { ok: boolean }): Sample => {
@@ -379,6 +400,7 @@ export async function drive(opts: {
         latencyMs: 0,
         driverRoundTripMs: performance.now() - started,
         ...(diagnosticId && { diagnosticId }),
+        ...(traced && { traced: true as const }),
         ...fields,
       };
       if (sample.ok && workload === "connector") sample.residuals = callResiduals(sample);
@@ -450,6 +472,10 @@ export async function drive(opts: {
       );
     outstanding.add(call);
     void call.finally(() => outstanding.delete(call));
+    if (traced) {
+      tracedOutstanding.add(call);
+      void call.finally(() => tracedOutstanding.delete(call));
+    }
     return call;
   };
 
@@ -536,7 +562,7 @@ export async function drive(opts: {
     await arm.fenceGrant(replica);
     if (!running || signal.aborted) return;
     const burst = Array.from({ length: profile.load.cold.burstSize }, (_, i) =>
-      issue("connector", "member", zipf(), replica, "cold", undefined, i === 0),
+      issue("connector", "member", zipf(), replica, "cold"),
     );
     await Promise.all(burst);
     fences.push({ replica, start, end: now() });
@@ -551,19 +577,56 @@ export async function drive(opts: {
   const heavy: Promise<void>[] = [];
   let probeTimer: NodeJS.Timeout | undefined;
   let stopRunnerCpu: (() => RunnerCpu) | undefined;
+  let tracedWindow: TracedWindowResult | undefined;
+  const probeEvery = (half + second) / (profile.load.cold.bursts + 1);
   try {
-    await pause(profile.warmupMs);
-    await opts.onPhase("steady-a");
-    phase = "steady-a";
-    const start = now();
-    stops.push(replay(first, start, half));
-    const probeEvery = (half + second) / (profile.load.cold.bursts + 1);
     // A timer clamps a non-finite or sub-millisecond period to 1 ms: never probe in a tight loop.
     if (!Number.isFinite(probeEvery) || probeEvery < 1) {
       throw new Error(
         `The cold probes need a period of at least 1 ms (${probeEvery} ms from ${profile.load.cold.bursts} bursts)`,
       );
     }
+    await pause(profile.warmupMs);
+    if (opts.tracedWindow) {
+      // The traced sub-window (coordinator ruling on #2287): the same steady load, every call of
+      // the arm traced, cold bursts at the steady window's period, until every tail row has its
+      // tails or the maximum passes. Then no new call is traced, the traced calls in flight
+      // settle and only then tracing stops, so the verdict windows run untraced.
+      const limit = opts.tracedWindow;
+      await arm.trace(true);
+      const traceStart = now();
+      const begun = performance.now();
+      tracing = true;
+      let tracedProbes = 0;
+      const tracedProbeTimer = setInterval(() => {
+        if (!tracing) return;
+        const probe = coldProbe(tracedProbes++ % replicas).catch((error: unknown) =>
+          failure.abort(error),
+        );
+        outstanding.add(probe);
+        tracedOutstanding.add(probe);
+        void probe.then(() => {
+          outstanding.delete(probe);
+          tracedOutstanding.delete(probe);
+        });
+      }, probeEvery);
+      const tracedSamples = () => samples.filter((s) => s.traced);
+      let complete = limit.enough(tracedSamples());
+      while (!complete && performance.now() - begun < limit.maxMs) {
+        await pause(Math.min(1_000, Math.max(1, limit.maxMs - (performance.now() - begun))));
+        complete = limit.enough(tracedSamples());
+      }
+      tracing = false;
+      clearInterval(tracedProbeTimer);
+      while (tracedOutstanding.size > 0) await Promise.allSettled([...tracedOutstanding]);
+      signal.throwIfAborted();
+      await arm.trace(false);
+      tracedWindow = { start: traceStart, end: now(), complete: limit.enough(tracedSamples()) };
+    }
+    await opts.onPhase("steady-a");
+    phase = "steady-a";
+    const start = now();
+    stops.push(replay(first, start, half));
     let probes = 0;
     probeTimer = setInterval(() => {
       if (!running || probes >= profile.load.cold.bursts) return;
@@ -609,6 +672,7 @@ export async function drive(opts: {
       window: { start, end },
       heavyStartedAt,
       runnerCpu,
+      ...(tracedWindow && { tracedWindow }),
       offered: {
         ...offered,
         heavyConcurrency: profile.load.heavy.concurrency,

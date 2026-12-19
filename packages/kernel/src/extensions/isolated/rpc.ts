@@ -3,7 +3,10 @@ import {
   diagnosticClock,
   type IsolatedRpcFrameDiagnostic,
   isolationRpcFrameDiagnostics,
+  isolationStageDiagnostics,
+  publishStage,
   rpcMethodClass,
+  stageStamp,
 } from "./diagnostics.js";
 import type { PgAcquireReport } from "./pg-acquire-metrics.js";
 import {
@@ -202,6 +205,12 @@ export type ReservedRpcSlot = "cancel" | "stop";
 export interface IsolatedRpcOptions {
   /** The lane id frame diagnostics carry (#1519); diagnostics only. */
   diagnosticLane?: string;
+  /**
+   * Diagnostics only (#1519): the traced call an incoming request's payload belongs to, asked only
+   * while the stage channel has a subscriber, so the frame's decode and its terminal frame's
+   * encode are stamped as the call's `frame-coding` stages.
+   */
+  diagnosticCall?: (payload: unknown) => string | undefined;
   /** Kernel-only lookup of a live, host-issued invocation. Never trust a class on the wire. */
   reservedCallback?: (method: string, payload: unknown) => ReservedRpcSlot | undefined;
   lease?: RpcLeaseRole;
@@ -267,6 +276,11 @@ export interface RpcCallOptions {
    * them is invalid.
    */
   pgAcquire?: (report: PgAcquireReport) => void;
+  /**
+   * Diagnostics only (#1519): the traced call this request is made for; its request's encode and
+   * its reply's and stream records' decodes are the call's `frame-coding` stages.
+   */
+  diagnosticCallId?: string;
 }
 
 interface Pending {
@@ -279,6 +293,7 @@ interface Pending {
   cancellation?: IsolatedRpcError;
   graceTimer?: ReturnType<typeof setTimeout>;
   pgAcquire?: (report: PgAcquireReport) => void;
+  diagnosticCallId?: string;
 }
 
 /** A frame's receipt, for diagnostics only (#1519). */
@@ -286,6 +301,12 @@ interface FrameReceipt {
   receivedAt: number;
   decodedAt: number;
   bytes: number;
+}
+
+/** A frame's decode on the host wall clock, stamped only while the stage channel listens. */
+interface FrameCoding {
+  startedAt: number;
+  endedAt: number;
 }
 
 /** One authenticated supervisor pipe. The caller owns higher-level identity and method authority. */
@@ -395,6 +416,7 @@ export class IsolatedRpcPeer {
       cancelGraceMs,
       lease,
       pgAcquire,
+      diagnosticCallId,
     }: RpcCallOptions = {},
   ): Promise<unknown> {
     if (this.failure) throw this.failure;
@@ -461,6 +483,7 @@ export class IsolatedRpcPeer {
       const pending: Pending = {
         ...(transfer !== undefined && { transferExpired: () => performance.now() >= expiresAt }),
         ...(pgAcquire && { pgAcquire }),
+        ...(diagnosticCallId !== undefined && { diagnosticCallId }),
         resolve,
         reject,
         cleanup: () => {
@@ -490,15 +513,19 @@ export class IsolatedRpcPeer {
       this.outgoing.set(id, pending);
       signal?.addEventListener("abort", onAbort, { once: true });
       try {
-        this.write({
-          v: VERSION,
-          t: "request",
-          id,
-          method,
-          payload: payload ?? null,
-          timeoutMs: term,
-          ...(transfer !== undefined && lease && { hardMs: lease.hardMs }),
-        });
+        this.write(
+          {
+            v: VERSION,
+            t: "request",
+            id,
+            method,
+            payload: payload ?? null,
+            timeoutMs: term,
+            ...(transfer !== undefined && lease && { hardMs: lease.hardMs }),
+          },
+          undefined,
+          diagnosticCallId,
+        );
         if (lease && term < lease.hardMs) renew(term);
       } catch (error) {
         this.takeOutgoing(id)?.reject(safeError(error, "invalid"));
@@ -625,12 +652,18 @@ export class IsolatedRpcPeer {
         offset += copied;
         if (this.bodyLength === this.body.length) {
           const bytes = this.body.length + HEADER_BYTES;
+          // Diagnostics only (#1519): the decode's stamps, for a traced call's frame coding.
+          const codingAt = isolationStageDiagnostics.hasSubscribers ? diagnosticClock() : undefined;
           const frame = decodeFrame(
             this.body,
             this.bodyIsBinary,
             this.limits.timeoutMs,
             this.options.lease === "accept" ? this.transfers : undefined,
           );
+          const coding =
+            codingAt === undefined
+              ? undefined
+              : { startedAt: codingAt, endedAt: diagnosticClock() };
           this.body = undefined;
           this.receive(
             frame,
@@ -638,6 +671,7 @@ export class IsolatedRpcPeer {
             receivedAt === undefined
               ? undefined
               : { receivedAt, decodedAt: diagnosticClock(), bytes },
+            coding,
           );
         }
       }
@@ -646,7 +680,22 @@ export class IsolatedRpcPeer {
     }
   }
 
-  private receive(frame: RpcFrame, bytes: number, received?: FrameReceipt): void {
+  private receive(
+    frame: RpcFrame,
+    bytes: number,
+    received?: FrameReceipt,
+    coding?: FrameCoding,
+  ): void {
+    // Diagnostics only (#1519): a traced call's frame decode, a request by its payload's call,
+    // a reply or stream record by the call this side made.
+    const diagnosticCallId = !coding
+      ? undefined
+      : frame.t === "request"
+        ? this.options.diagnosticCall?.(frame.payload)
+        : frame.t === "reply" || frame.t === "error" || frame.t === "data"
+          ? this.outgoing.get(frame.id)?.diagnosticCallId
+          : undefined;
+    if (coding) publishStage(diagnosticCallId, "frame-coding", coding.startedAt, coding.endedAt);
     switch (frame.t) {
       case "data": {
         if (frame.id > this.lastSent) throw new IsolatedRpcError("invalid");
@@ -687,7 +736,7 @@ export class IsolatedRpcPeer {
           this.options.onOverloaded?.("budget", frame.method);
           return;
         }
-        void this.dispatch(frame, reserved, received);
+        void this.dispatch(frame, reserved, received, diagnosticCallId);
         return;
       }
       case "cancel":
@@ -785,6 +834,7 @@ export class IsolatedRpcPeer {
     frame: RpcRequest,
     reserved?: ReservedRpcSlot,
     received?: FrameReceipt,
+    diagnosticCallId?: string,
   ): Promise<void> {
     // Diagnostics only: the request's handling and its terminal frame's write.
     const trace: IsolatedRpcFrameDiagnostic | undefined = received && {
@@ -906,7 +956,7 @@ export class IsolatedRpcPeer {
       ];
       for (const fields of attempts) {
         try {
-          this.write({ ...terminal, ...fields }, trace);
+          this.write({ ...terminal, ...fields }, trace, diagnosticCallId);
           if (trace) isolationRpcFrameDiagnostics.publish(trace);
           return;
         } catch {
@@ -914,26 +964,37 @@ export class IsolatedRpcPeer {
         }
       }
     }
-    this.writeOrClose(terminal, trace);
+    this.writeOrClose(terminal, trace, diagnosticCallId);
     if (trace) isolationRpcFrameDiagnostics.publish(trace);
   }
 
-  private writeOrClose(frame: RpcFrame, trace?: IsolatedRpcFrameDiagnostic): void {
+  private writeOrClose(
+    frame: RpcFrame,
+    trace?: IsolatedRpcFrameDiagnostic,
+    diagnosticCallId?: string,
+  ): void {
     try {
-      this.write(frame, trace);
+      this.write(frame, trace, diagnosticCallId);
     } catch (error) {
       this.terminate(safeError(error, "failed"), "pressure");
     }
   }
 
-  private write(frame: RpcFrame, trace?: IsolatedRpcFrameDiagnostic): void {
+  private write(
+    frame: RpcFrame,
+    trace?: IsolatedRpcFrameDiagnostic,
+    diagnosticCallId?: string,
+  ): void {
     if (this.failure) throw this.failure;
     const remaining = Math.min(
       this.limits.frameBytes,
       this.limits.writeBytes - this.output.writableLength - HEADER_BYTES,
     );
     if (remaining < 1) throw new IsolatedRpcError("overloaded");
+    // Diagnostics only (#1519): a traced call's frame encode.
+    const codingAt = stageStamp(diagnosticCallId);
     const encoded = encodeFrame(frame, this.limits.frameBytes, remaining);
+    publishStage(diagnosticCallId, "frame-coding", codingAt);
     if (trace) trace.encodedAt = diagnosticClock();
     this.output.write(encoded);
     if (trace) trace.writtenAt = diagnosticClock();

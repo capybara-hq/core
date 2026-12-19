@@ -26,9 +26,6 @@ const USAGE = `Usage: pnpm --filter @capybara-hq/testing isolation-load [options
   --split-heavy-upstream  route heavy connector calls to a separate fake MCP process
   --spans             add connector subspans to diagnostics (ci only)
   --diagnostics       collect per-call and shared resource diagnostics
-  --trace-sample <on|off>  trace the formal sample (one warm call in 100, the first call of each
-                      cold burst) without the full diagnostics; always on with --reference-host,
-                      default off elsewhere (the tracing overhead check runs a step with each)
   --heavy-rate <n>    offer heavy connector calls at n per second (open loop, evenly spaced; the
                       profile's heavy concurrency becomes the in-flight cap) instead of the closed loop;
                       with capacity, the fairness phase's demand (default the profile's 50/s)
@@ -82,7 +79,6 @@ interface CliOptions {
   capacity?: CapacityConfig;
   ramp?: RampCliOptions;
   referenceHost?: boolean;
-  traceSample?: boolean;
   prodEnvFile?: string;
 }
 
@@ -123,7 +119,6 @@ export function parseCli(argv: string[]): CliOptions | undefined {
       "postgres-host": { type: "string" },
       "redis-host": { type: "string" },
       "reference-host": { type: "boolean", default: false },
-      "trace-sample": { type: "string" },
       "prod-env": { type: "string" },
       help: { type: "boolean", default: false },
     },
@@ -154,11 +149,6 @@ export function parseCli(argv: string[]): CliOptions | undefined {
     }
     capacity = parsed as CapacityConfig;
   }
-  const traceSample = values["trace-sample"];
-  if (traceSample !== undefined && traceSample !== "on" && traceSample !== "off")
-    throw new Error("--trace-sample must be on or off");
-  if (traceSample !== undefined && values["reference-host"])
-    throw new Error("--trace-sample: a reference-host run always traces the formal sample");
   const profile = profileNamed(values.profile);
   if (profile.name === "scale") {
     if (
@@ -235,7 +225,6 @@ export function parseCli(argv: string[]): CliOptions | undefined {
     ...(values.baseline && { baseline: values.baseline }),
     ...(capacity !== undefined && { capacity }),
     ...(values["reference-host"] && { referenceHost: true }),
-    ...(traceSample !== undefined && { traceSample: traceSample === "on" }),
     ...(values["prod-env"] !== undefined && { prodEnvFile: values["prod-env"] }),
   };
 }
@@ -289,7 +278,6 @@ export async function main(argv: string[]): Promise<number> {
         ...(run.seed !== undefined && { seed: run.seed }),
         ...(run.capacity !== undefined && { capacity: run.capacity }),
         ...(run.referenceHost && { referenceHost: true }),
-        ...(run.traceSample !== undefined && { traceSample: run.traceSample }),
         ...(run.heavyRate !== undefined && { heavyRate: run.heavyRate }),
         ...(prodEnv && { prodEnv }),
         log: (line) => console.error(`[isolation-load] ${line}`),

@@ -1518,6 +1518,82 @@ describe("channel window evidence", () => {
     },
   );
 
+  it.each([
+    ["stops once enough", true, 1_000],
+    ["stops at its maximum, partial", false, 2_000],
+  ] as const)(
+    "runs the traced sub-window before the untraced verdict windows (%s)",
+    async (_name, enoughAfterFirstCheck, maxMs) => {
+      vi.useFakeTimers();
+      try {
+        const events: string[] = [];
+        const arm = {
+          kind: "control",
+          replicas: [{}],
+          async trace(on: boolean) {
+            events.push(`trace ${on}`);
+          },
+          async fenceGrant() {},
+          async call(_replica: number, workload: string) {
+            if (workload === "model") await new Promise((resolve) => setTimeout(resolve, 300));
+            return { ok: true, answer: {}, latencyMs: 1 };
+          },
+        } as unknown as Arm;
+        const fake = { url: "fake" };
+        const infra = {
+          processes: new AbortController(),
+          upstream: { ready: {} },
+          mcp: fake,
+          channel: fake,
+          model: fake,
+        } as unknown as Parameters<typeof drive>[0]["infra"];
+        let checks = 0;
+        const pending = drive({
+          arm,
+          infra,
+          members: 500,
+          heavyPrincipals: 0,
+          seed: 1,
+          profile: {
+            ...ciProfile,
+            warmupMs: 100,
+            durationMs: 2000,
+            load: { ...ciProfile.load, cold: { bursts: 1, burstSize: 1 } },
+          },
+          tracedWindow: {
+            maxMs,
+            enough: () => enoughAfterFirstCheck && ++checks > 1,
+          },
+          onPhase: async (phase) => {
+            events.push(`phase ${phase}`);
+          },
+        });
+        await vi.advanceTimersByTimeAsync(6_000);
+        const result = await pending;
+        // tracing opens after the warm-up and closes before steady-a starts
+        expect(events.slice(0, 4)).toEqual([
+          "phase warmup",
+          "trace true",
+          "trace false",
+          "phase steady-a",
+        ]);
+        expect(result.tracedWindow?.complete).toBe(enoughAfterFirstCheck);
+        const traced = result.samples.filter((s) => s.traced);
+        expect(traced.length).toBeGreaterThan(0);
+        // the traced samples are in no verdict window: they belong to the warm-up phase
+        expect(new Set(traced.map((s) => s.phase))).toEqual(new Set(["warmup"]));
+        expect(result.samples.some((s) => s.phase === "steady-a" && s.traced)).toBe(false);
+        // the sub-window ends only after its traced calls settled
+        const end = result.tracedWindow?.end ?? 0;
+        expect(traced.every((s) => s.endedAt <= end)).toBe(true);
+        if (!enoughAfterFirstCheck)
+          expect(end - (result.tracedWindow?.start ?? 0)).toBeGreaterThanOrEqual(maxMs);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("replays identical channel offers despite different model completion rates", async () => {
     vi.useFakeTimers();
     try {
@@ -3259,6 +3335,8 @@ describe("model pool", () => {
         },
         pgAcquires: () => [],
         laneStarts: async () => [],
+        laneStops: async () => [],
+        trace: async () => {},
         call: blockConnection,
         dropHints: blockConnection,
         disable: blockConnection,
@@ -3795,6 +3873,8 @@ describe("model pool", () => {
       ISOLATED_STAGE_DIAGNOSTICS: "fixture.stage",
       KERNEL_QUERY_DIAGNOSTICS: "fixture.kernelQuery",
       ISOLATED_START_DIAGNOSTICS: "fixture.start",
+      ISOLATED_LANE_STOP_DIAGNOSTICS: "fixture.laneStop",
+      diagnosticCallContext: { run: (_id: string, run: () => unknown) => run() },
       EffectiveConfigs: class {},
     }));
     vi.doMock("../src/kernel-helpers.js", () => ({ waitFor: vi.fn() }));

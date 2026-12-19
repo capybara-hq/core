@@ -11,6 +11,8 @@ import {
   type IsolatedPgConnectDiagnostic,
   isolationPgBorrowDiagnostics,
   isolationPgConnectDiagnostics,
+  publishStage,
+  stageStamp,
 } from "./diagnostics.js";
 import { PG_REFUSALS, type PgRefusal, sqlRefusal } from "./pg-sql-guard.js";
 import {
@@ -718,15 +720,24 @@ class BackendPool {
     signal: AbortSignal,
     principal: string,
     trace?: BorrowTrace,
+    /** Diagnostics only (#1519): the traced call whose borrow's own work is stamped. */
+    diagnosticCallId?: string,
   ): Promise<Backend> {
     for (let attempt = 0; ; attempt++) {
       const backend = await this.borrowRaw(orgId, principal, signal);
+      // the borrow's own work: the hand-off to the prelude's write, then its answer to here
+      const handOff = stageStamp(diagnosticCallId);
       if (trace) {
         trace.assignedAt = diagnosticClock();
         trace.roundTrips += 1;
       }
       try {
-        await this.prelude(backend, orgId, signal);
+        const stamps = handOff === undefined ? undefined : { writtenAt: handOff, answeredAt: 0 };
+        await this.prelude(backend, orgId, signal, stamps);
+        if (stamps) {
+          publishStage(diagnosticCallId, "multiplexer-borrow", handOff, stamps.writtenAt);
+          publishStage(diagnosticCallId, "multiplexer-borrow", stamps.answeredAt);
+        }
         if (trace) trace.preparedAt = diagnosticClock();
         return backend;
       } catch (error) {
@@ -897,7 +908,12 @@ class BackendPool {
    * `DISCARD ALL` and the session's org scope and search path, before the borrower's first message:
    * one simple query whose answer the client never sees.
    */
-  private prelude(backend: Backend, orgId: string, signal: AbortSignal): Promise<void> {
+  private prelude(
+    backend: Backend,
+    orgId: string,
+    signal: AbortSignal,
+    stamps?: { writtenAt: number; answeredAt: number },
+  ): Promise<void> {
     if (orgId.includes("\0")) return Promise.reject(new Error("An org scope cannot contain NUL"));
     const rls = this.options.rls === "enforce" ? "enforce" : "off";
     const searchPath = `"${this.options.schema.replaceAll('"', '""')}", public`;
@@ -931,7 +947,10 @@ class BackendPool {
         if (type !== Z) return;
         if (failed || String.fromCharCode(body[0] ?? 0) !== "I") {
           done(new Error("The isolated PostgreSQL backend could not be prepared"));
-        } else if (++ready === 2) done();
+        } else if (++ready === 2) {
+          if (stamps) stamps.answeredAt = diagnosticClock();
+          done();
+        }
       };
       backend.write(
         Buffer.concat([
@@ -939,6 +958,7 @@ class BackendPool {
           message("Q", Buffer.from(`${scope}\0`, "utf8")),
         ]),
       );
+      if (stamps) stamps.writtenAt = diagnosticClock();
     });
   }
 
@@ -1630,6 +1650,7 @@ class ClientConnection {
         this.abort.signal,
         record.lease.principal,
         trace,
+        record.lease.diagnosticCallId,
       );
       if (this.closed) {
         this.pool.release(backend);
@@ -1696,8 +1717,12 @@ class ClientConnection {
     if (this.borrowTrace) this.borrowTrace.roundTrips += 1;
     if (backend.outstanding > 0) return;
     if (backend.status === "I") {
+      // Diagnostics only (#1519): the release is the borrow's own work too.
+      const callId = this.record?.lease.diagnosticCallId;
+      const releasing = stageStamp(callId);
       this.endBorrow("released");
       this.pool.release(backend);
+      publishStage(callId, "multiplexer-borrow", releasing);
       return;
     }
     this.idleTimer.start(this.options.limits().idleInTransactionMs, this.pauses.size > 0);

@@ -24,6 +24,7 @@ import {
   INVENTORY,
   inventoryComponents,
   judgeLatency,
+  laneStopCheck,
   leakCheck,
   PINS,
   type Pin,
@@ -36,8 +37,7 @@ import {
   recalibrationDrift,
   sealExpectations,
   type TailCall,
-  tracedBySample,
-  traceOverheadCheck,
+  tailCount,
   verifySeal,
   windowValidity,
   withPath,
@@ -46,8 +46,8 @@ import {
   judgeExpectationWindow,
   pauseSources,
   stageTime,
-  tailTable,
   throttledSource,
+  tracedEnough,
 } from "../src/isolation-load/expectation-run.js";
 import { framesUntil } from "../src/isolation-load/kernel-io-trace.js";
 import { pausesBetween, prunePauses } from "../src/isolation-load/kernel-pauses.js";
@@ -72,11 +72,12 @@ import { inSlice, KERNEL_SLICE, LANES_SLICE } from "../src/isolation-load/slices
  * cold PostgreSQL 4 round trips (grant read, prelude 2, policy read), no indexed reads, no longer
  * provisional; first delta ipc 3, frame coding ×6, net handler ×2; every pin set from the load2
  * calibration (measured ratio × 1.2, 2,000 samples, CPU probe p50 37.61 ms). Then #1519 4.3a
- * gate-round rulings of 2026-12-19 (a–g): rule constants only (trace sample 1 in 100 warm and
- * each cold burst's first call, trace overhead 2%, lane stop grace 10 s, revocation replicas 2);
- * no pin, E term or inventory changed.
+ * gate-round rulings of 2026-12-19 (a–g) and the ruling on #2287 the same day: rule constants
+ * only (the traced sub-window's 50 tails per row and 300 s maximum replace the 1% trace sample
+ * and its 2% overhead check; lane stop grace 10 s, revocation replicas 2); no pin, E term or
+ * inventory changed.
  */
-const RULES_SHA256 = "ea5ee826e9942ed9e9995b48745edcc17e3219db7a8b068143fa468428d89a3a";
+const RULES_SHA256 = "7e6ffbda9d0a09813761a5cdd6342f28679b11af964722425005a9fe466359c9";
 
 const constant = (count: number, ms: number) => Array.from({ length: count }, () => ms);
 const ramp = (count: number, from: number, to: number) =>
@@ -929,45 +930,131 @@ describe("the 4.3a gate round rulings (coordinator, 2026-12-19)", () => {
     expect(judgeLatency({ ...base, added: -1, nothingAddedPasses: false }).status).toBe("MISS");
   });
 
-  it("traces a bounded sample: one warm call in 100 and each cold burst's first call", () => {
-    expect([0, 1, 99, 100, 200].map((n) => tracedBySample("warm", n, false))).toEqual([
-      true,
-      false,
-      false,
-      true,
-      true,
-    ]);
-    expect(tracedBySample("cold", 5, true)).toBe(true);
-    expect(tracedBySample("cold", 0, false)).toBe(false);
-    expect(traceOverheadCheck(10.1, 10)).toMatchObject({ ok: true });
-    expect(traceOverheadCheck(10.3, 10)).toMatchObject({ ok: false });
-    expect(traceOverheadCheck(null, 10)).toEqual({ rise: null, ok: null });
+  it("runs the traced sub-window until every tail row has its tails, and checks lane stops", () => {
+    const sample = (workload: "connector" | "model", kind: "warm" | "cold", ms: number) =>
+      ({
+        ok: true,
+        principal: "member",
+        workload,
+        kind,
+        latencyMs: ms,
+        ...(workload === "model" && { firstDeltaMs: ms }),
+        traced: true,
+      }) as unknown as Sample;
+    const of = (workload: "connector" | "model", kind: "warm" | "cold", n: number) =>
+      Array.from({ length: n }, (_, i) => sample(workload, kind, i));
+    // 50 tails at p99 need 5,000 samples of a kind
+    expect(tailCount(constant(4_999, 1).map((v, i) => v + i))).toBe(50);
+    expect(tailCount([])).toBe(0);
+    const full = [...of("connector", "warm", 5_000), ...of("connector", "cold", 5_000)];
+    expect(tracedEnough(full)).toBe(false);
+    expect(tracedEnough([...full, ...of("model", "warm", 5_000)])).toBe(true);
+    // every observed idle reap must stop below the grace, or the step is invalid
+    expect(laneStopCheck([])).toEqual({ maxMs: null, count: 0, ok: true });
+    expect(
+      laneStopCheck([
+        { reapedAt: 0, goneAt: 2_500 },
+        { reapedAt: 10, goneAt: 4_010 },
+      ]),
+    ).toEqual({ maxMs: 4_000, count: 2, ok: true });
+    expect(laneStopCheck([{ reapedAt: 0, goneAt: RULES.laneStopGraceMs }]).ok).toBe(false);
   });
 
-  it("lists the untraced tails of a sampled run and judges only the traced ones", () => {
-    const sample = (ms: number, traced: boolean, id: number) =>
+  it("takes T_c and the tails from the traced sub-window, the verdict from the window", () => {
+    const cal = calibration();
+    const sample = (ms: number, id: string, traced: boolean) =>
       ({
         ok: true,
         principal: "member",
         workload: "connector",
         kind: "warm",
         latencyMs: ms,
-        diagnosticId: `load-isolated-${id}`,
+        diagnosticId: id,
         ...(traced && { kernel: { callbacks: 0, callbackAdmissionMs: 0, callbackHandlingMs: 0 } }),
       }) as unknown as Sample;
-    const calls = [
-      ...Array.from({ length: 98 }, (_, i) => sample(1, i % 10 === 0, i)),
-      sample(9, false, 98),
-      sample(10, true, 99),
-    ];
-    const rows = tailTable(calls, "warm", pathStats(calibration().path));
-    expect(rows.map((r) => r.verdict)).toEqual(["not traced", "unattributed"]);
-    // a run that traced nothing judges every tail unattributed, as before
-    const untraced = calls.map(({ kernel: _k, ...rest }) => rest as Sample);
-    expect(tailTable(untraced, "warm", {}).map((r) => r.verdict)).toEqual([
-      "unattributed",
-      "unattributed",
-    ]);
+    const untraced = Array.from({ length: 100 }, (_, i) =>
+      sample(i === 99 ? 9 : 1, `w-${i}`, false),
+    );
+    const traced = Array.from({ length: 100 }, (_, i) => sample(i, `t-${i}`, true));
+    const judged = judgeExpectationWindow({
+      budgets: [
+        { id: "warm-p95", label: "w", target: "<= 8 ms", value: 1, unit: "ms", status: "PASS" },
+      ],
+      reference: D3_BUDGETS,
+      window: {
+        window: "steady",
+        sealed: sealExpectations({
+          window: "steady",
+          writtenAt: "2026-12-19T00:00:00.000Z",
+          rulesSha256: expectationRulesHash(),
+          calibrationSha256: "c",
+          expectations: [computeExpectation("warm", constant(1_000, 3), cal.path)],
+        }),
+        isolatedChainSamples: 0,
+        validity: windowValidity({ controlP95: 10, firstControlP95: 10, cpuPressure: 0 }),
+        leak: leakCheck(
+          { kernelHeapAfterGcBytes: 1, kernelHandles: 1, lanes: 1, pgBackends: 1 },
+          { kernelHeapAfterGcBytes: 1, kernelHandles: 1, lanes: 1, pgBackends: 1 },
+        ),
+      },
+      calibration: { usable: true, reasons: [] },
+      isolatedSamples: untraced,
+      controlSamples: [],
+      tracedSamples: traced,
+      path: pathStats(cal.path),
+    });
+    // the sub-window's tails at or above its p99, never the untraced window's
+    expect(judged.window.tails.warm?.map((t) => t.id)).toEqual(["t-98", "t-99"]);
+  });
+
+  it("times the new path stamps, and a model stream's stages to its first delta", () => {
+    const stage = (name: string, startedAt: number, endedAt: number) => ({
+      stage: name,
+      startedAt,
+      endedAt,
+      waitMs: null,
+    });
+    const connector = {
+      ok: true,
+      workload: "connector",
+      kind: "warm",
+      kernel: {
+        callbacks: 0,
+        callbackAdmissionMs: 0,
+        callbackHandlingMs: 0,
+        stages: [
+          stage("frame-coding", 0, 0.01),
+          stage("frame-coding", 1, 1.02),
+          stage("multiplexer-borrow", 2, 2.05),
+          stage("config-fingerprint", 3, 3.004),
+        ],
+      },
+    } as unknown as Sample;
+    expect(stageTime(connector, "frame-coding")).toBeCloseTo(0.03, 9);
+    expect(stageTime(connector, "multiplexer-borrow")).toBeCloseTo(0.05, 9);
+    expect(stageTime(connector, "config-fingerprint")).toBeCloseTo(0.004, 9);
+    const model = {
+      ok: true,
+      workload: "model",
+      kind: "warm",
+      replicaAcceptedAt: 1_000,
+      firstDeltaMs: 10,
+      kernel: {
+        callbacks: 0,
+        callbackAdmissionMs: 0,
+        callbackHandlingMs: 0,
+        net: { headersMs: 2, bodyReadMs: 3 },
+        stages: [
+          stage("frame-coding", 1_001, 1_001.01),
+          stage("net-handler", 1_002, 1_008),
+          // after the first delta: a later delta's frame is not the first delta's path
+          stage("frame-coding", 1_011, 1_011.5),
+        ],
+      },
+    } as unknown as Sample;
+    expect(stageTime(model, "frame-coding")).toBeCloseTo(0.01, 9);
+    // the upstream's headers and body reads are external
+    expect(stageTime(model, "net-handler")).toBeCloseTo(1, 9);
   });
 
   it("judges a ramp window's lane start rows from the raw samples, never a bucket bound", () => {
@@ -993,22 +1080,5 @@ describe("the 4.3a gate round rulings (coordinator, 2026-12-19)", () => {
     expect(withRawLaneStarts([row("lane-start-p95")], samples, 99)[0]?.status).toBe(
       "invalid: lane start count mismatch",
     );
-  });
-
-  it("refuses to turn the trace sample on or off on a reference host", async () => {
-    expect(() =>
-      parseCli(["--profile", "capacity", "--reference-host", "--trace-sample", "off"]),
-    ).toThrow(/always traces the formal sample/);
-    expect(parseCli(["--profile", "capacity", "--trace-sample", "off"])).toMatchObject({
-      traceSample: false,
-    });
-    await expect(
-      runIsolationLoad({
-        profile: ciProfile,
-        outDir: "/nonexistent/trace",
-        referenceHost: true,
-        traceSample: false,
-      }),
-    ).rejects.toThrow(/always traces the formal sample/);
   });
 });

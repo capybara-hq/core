@@ -215,6 +215,7 @@ import {
   reserveOrgStream,
 } from "./device-provider-stream.js";
 import {
+  diagnosticCall,
   publishPreflight,
   stageEnd,
   stageStart,
@@ -1637,8 +1638,9 @@ async function bind(
       // Diagnostics only: the preflight's hold time or refusal, for the load harness.
       const preflightTrace = setupCheck ? undefined : tracePreflight(dispatchCall?.callId);
       // Diagnostics only (#1519): the preflight's path stages and the kernel's own PostgreSQL
-      // round trips in it, for the load harness; nothing without a subscriber.
-      const stageId = setupCheck ? undefined : dispatchCall?.callId;
+      // round trips in it, for the load harness; nothing without a subscriber. A call without a
+      // tool dispatch (a model stream) is traced under the harness's diagnostic call id.
+      const stageId = setupCheck ? undefined : (dispatchCall?.callId ?? diagnosticCall());
       const preflightStage = stageStart(stageId, "preflight");
       try {
         // A serving call may wait briefly for a slot, never past its own deadline (2.2h).
@@ -1778,7 +1780,7 @@ async function bind(
         const scope: Invocation = {
           admission,
           deadline: codec?.deadline ?? facts?.deadlineAt,
-          diagnosticCallId: dispatchCall?.callId,
+          diagnosticCallId: stageId ?? dispatchCall?.callId,
           orgAdmissionPolicy,
           orgId,
           role,

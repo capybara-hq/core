@@ -138,6 +138,12 @@ export class ChannelClosed extends Error {
   }
 }
 
+/** One idle-reaped lane's stop on the host wall clock (#1519 lane stop check). */
+export interface LaneStop {
+  reapedAt: number;
+  goneAt: number;
+}
+
 export interface RemoteError {
   channelClose?: ChannelClose;
   message: string;
@@ -155,12 +161,13 @@ export type WorkerStart =
       modelSha512?: string;
       installedConnector?: boolean;
       diagnostics?: true;
-      /** Trace only the calls the driver sampled (they carry a diagnostic id). */
-      traceSample?: true;
       spans?: true;
       /** Record the heavy phase's stalls into this directory (plan 2.7a-3). */
       stallDirectory?: string;
-      /** The Engine socket, to read a traced call's lane throttling (#1519). */
+      /**
+       * The Engine socket, to read a traced call's lane throttling (#1519): with diagnostics, or
+       * for the traced sub-window.
+       */
       engineSocket?: string;
     };
 
@@ -200,6 +207,13 @@ interface Methods {
   pgAcquires: [undefined, IsolatedPgAcquireDiagnostic[]];
   rpcFrames: [undefined, RpcFrameRow[]];
   laneStarts: [undefined, LaneStartTrace[]];
+  /** Every idle reap the replica observed, its tick to the container gone (#1519). */
+  laneStops: [undefined, LaneStop[]];
+  /**
+   * Opens or closes the traced sub-window (#1519, coordinator ruling on #2287): the kernel's
+   * diagnostic channels and the pause timer, the same in both arms, and every call traced.
+   */
+  trace: [{ on: boolean }, null];
   /** The replica's heap after a full GC and its open handles (#1519 leak check). */
   kernelResources: [undefined, KernelResources];
   createOrg: [{ login: string }, string];

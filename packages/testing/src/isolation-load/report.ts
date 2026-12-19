@@ -249,8 +249,6 @@ export interface IsolationLoadReport {
   overhead?: Overhead;
   source?: { checkout: string | null; mainBase: string | null };
   diagnosticsEnabled?: boolean;
-  /** The formal trace sample (`RULES.traceWarmEvery`) instead of the full diagnostics. */
-  traceSampleEnabled?: boolean;
   upstreamMode?: "split" | "shared";
   fairnessChecks?: ReturnType<typeof checkFairness>;
   revocation: RevocationResult;
@@ -369,7 +367,9 @@ function modelWindows(
     preHeavy: modelSummary(complete),
     heavy: modelSummary(streams.filter((s) => s.phase === "steady-b")),
     warmupConnector: summarize(
-      connectors.filter((s) => s.phase === "warmup" && s.endedAt <= start).map((s) => s.latencyMs),
+      connectors
+        .filter((s) => s.phase === "warmup" && !s.traced && s.endedAt <= start)
+        .map((s) => s.latencyMs),
     ),
     preHeavyConnector: summarize(connectors.filter(before).map((s) => s.latencyMs)),
   };
@@ -1294,10 +1294,6 @@ export function renderMarkdown(report: IsolationLoadReport): string {
     );
   if (report.diagnosticsEnabled !== undefined)
     lines.push(`- Diagnostic probes: ${report.diagnosticsEnabled ? "on" : "off"}`);
-  if (report.traceSampleEnabled !== undefined)
-    lines.push(
-      `- Trace sample: ${report.diagnosticsEnabled ? "every call (diagnostics)" : report.traceSampleEnabled ? "on (one warm call in 100, the first call of each cold burst)" : "off"}`,
-    );
   if (report.upstreamMode) lines.push(`- MCP upstream topology: ${report.upstreamMode}`);
   lines.push(
     `- Host: ${report.host.platform}/${report.host.arch}, ${report.host.cpus} CPUs, ${mib(report.host.memoryBytes)}, Node ${report.host.node}`,

@@ -77,8 +77,6 @@ export interface CapacityOptions {
   capacity?: CapacityConfig;
   /** A reference-host run (`--reference-host`): see `RunOptions.referenceHost`. */
   referenceHost?: boolean;
-  /** The formal trace sample off or on, off a reference host (`RunOptions.traceSample`). */
-  traceSample?: boolean;
   /** The deployment's env file, whose isolation Engine the run refuses. */
   prodEnv?: Record<string, string>;
   /** The PostgreSQL and Redis hosts, as the operator states them (the harness cannot see them). */
@@ -475,7 +473,6 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
       ...(firstControlP95 && runOptions.step && { firstControlP95 }),
       ...(options.seed !== undefined && { seed: options.seed }),
       ...(options.referenceHost && { referenceHost: true }),
-      ...(options.traceSample !== undefined && { traceSample: options.traceSample }),
       ...(options.prodEnv && { prodEnv: options.prodEnv }),
       engineCheck: first && options.referenceHost ? "strict" : "running",
       log,

@@ -201,18 +201,19 @@ export const RULES = {
   /** A tail whose stages account for less than this share of its duration is unattributed. */
   stageCoverage: 0.9,
   /**
-   * Formal runs trace a bounded sample (coordinator ruling on the 4.3a gate round, 2026-12-19):
-   * one warm connector call in this many, by the driver's call sequence in both arms alike.
+   * `T_c` and the tail attribution come from one traced sub-window per step (coordinator ruling
+   * on #2287, 2026-12-19), at the step's steady load before the untraced verdict windows, both
+   * arms traced alike: it runs until every tail row (warm, cold, first delta) has this many tail
+   * samples...
    */
-  traceWarmEvery: 100,
-  /** And the first call of every cold-grant burst, the one that takes the fence's grant read. */
-  traceColdBurstFirst: true,
-  /** Tracing may raise the control arm's warm p95 by at most this (on against off). */
-  traceOverhead: 0.02,
+  tracedTails: 50,
+  /** ...or this long at most; past it the attribution is partial. */
+  tracedWindowMaxMs: 300_000,
   /**
    * A lane-count rise is no leak when every extra lane is a recorded `pressure` start and the
    * count is back at the window's start within the idle reap interval after the load stops, plus
-   * this much for the reaper's timer and the container stop.
+   * this much for the reaper's timer and the container stop. Every step asserts that each
+   * observed idle reap (the reaper's tick to the container gone) is below it.
    */
   laneStopGraceMs: 10_000,
   /** The functional revocation step of a `capacity` round: replicas on the same host. */
@@ -851,8 +852,7 @@ export interface TailRow {
   own: Record<OwnSource, number | null>;
   ownMs: number | null;
   externalMs: number | null;
-  /** `not traced`: a tail outside a formal run's trace sample, listed and not judged. */
-  verdict: "external" | "own" | "unattributed" | "not traced";
+  verdict: "external" | "own" | "unattributed";
   note?: string;
 }
 
@@ -1033,26 +1033,23 @@ export function judgeLatency(input: {
   return { status: reasons.length === 0 ? "PASS" : "MISS", expectation: e, reasons };
 }
 
-/**
- * Whether the driver traces a connector call in a formal run: one warm call in
- * {@link RULES.traceWarmEvery} by the arm's warm sequence, and the first call of each cold-grant
- * burst. Both arms draw the same schedule, so they trace the same calls.
- */
-export function tracedBySample(kind: "warm" | "cold", sequence: number, burstFirst: boolean) {
-  if (kind === "cold") return RULES.traceColdBurstFirst && burstFirst;
-  return sequence % RULES.traceWarmEvery === 0;
+/** The tail samples of each kind (at or above its p99), the traced sub-window's stop condition. */
+export function tailCount(durations: readonly number[]): number {
+  const cut = tailCut(durations);
+  return cut === null ? 0 : durations.filter((ms) => ms >= cut).length;
 }
 
 /**
- * The tracing overhead check (coordinator ruling on the 4.3a gate round): the control arm's warm
- * p95 with the formal trace sample on against the same step with it off may rise at most
- * {@link RULES.traceOverhead}; above that, tracing must move to a separate short sub-window.
+ * The lane stop check of a step (coordinator ruling on #2287): the longest observed idle reap,
+ * from the reaper's tick to the container gone, must be below {@link RULES.laneStopGraceMs};
+ * otherwise the step is invalid, never silently leak-free. Null when no lane was reaped.
  */
-export function traceOverheadCheck(
-  on: number | null,
-  off: number | null,
-): { rise: number | null; ok: boolean | null } {
-  if (on === null || off === null || !(off > 0)) return { rise: null, ok: null };
-  const rise = on / off - 1;
-  return { rise, ok: rise <= RULES.traceOverhead };
+export function laneStopCheck(stops: ReadonlyArray<{ reapedAt: number; goneAt: number }>): {
+  maxMs: number | null;
+  count: number;
+  ok: boolean;
+} {
+  const durations = stops.map((s) => Math.max(0, s.goneAt - s.reapedAt));
+  const maxMs = durations.length === 0 ? null : Math.max(...durations);
+  return { maxMs, count: durations.length, ok: maxMs === null || maxMs < RULES.laneStopGraceMs };
 }

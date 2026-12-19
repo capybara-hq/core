@@ -12,7 +12,13 @@ import { type CalibrationProbe, startCalibrationProbe } from "./calibration.js";
 import type { LoadedSample } from "./calibration-entry.js";
 import { cgroupPlacementProblem, readCgroupPlacement } from "./cgroup-placement.js";
 import type { ChannelProbe } from "./channel-windows.js";
-import { classify, drive, type Sample, type StepSchedule } from "./driver.js";
+import {
+  classify,
+  drive,
+  type Sample,
+  type StepSchedule,
+  type TracedWindowResult,
+} from "./driver.js";
 import {
   dockerUnavailable,
   type IsolationProfile,
@@ -33,6 +39,7 @@ import {
   expectationRulesHash,
   type LaneRise,
   type LeakMetrics,
+  laneStopCheck,
   leakCheck,
   type PathVariant,
   pathStats,
@@ -43,13 +50,17 @@ import {
   type SealedExpectations,
   sealExpectations,
   sha256,
+  tailCount,
   windowValidity,
 } from "./expectation.js";
 import {
   type ExpectationReport,
   type ExpectationWindow,
   judgeExpectationWindow,
+  kindSamples,
   LATENCY_ROWS,
+  TAIL_KINDS,
+  tracedEnough,
 } from "./expectation-run.js";
 import { closeAfter, type Failure, noteFailure } from "./failed-steps.js";
 import { describeServices } from "./host.js";
@@ -65,6 +76,7 @@ import { type Mix, mixLoad, type OfferedLoad } from "./load-model.js";
 import { joinMcpTraffic, type McpTraffic } from "./member-stages.js";
 import { startMonitor } from "./monitor.js";
 import { type Phase, type ProcessReport, processMeter } from "./process-metrics.js";
+import type { LaneStop } from "./process-protocol.js";
 import { defineProfile, type IsolationLoadProfile } from "./profile.js";
 import {
   type ArmReport,
@@ -86,7 +98,7 @@ import { checkSiblingRevocation, type RevocationResult } from "./revocation.js";
 import type { ScaleRound } from "./scale-round.js";
 import { type SelfTestScale, selfTestScaleOf } from "./self-test.js";
 import { writeStallReport } from "./stall-report.js";
-import { percentile } from "./stats.js";
+import { percentile, summarize } from "./stats.js";
 
 /** A window the expectation judges: a ramp step's steady and burst windows, else the whole run. */
 export type ExpectationWindowName = "run" | "steady" | "burst";
@@ -208,12 +220,6 @@ export interface RunOptions {
   controlOnly?: boolean;
   splitHeavyUpstream?: boolean;
   diagnostics?: boolean;
-  /**
-   * Trace the formal sample (`RULES.traceWarmEvery`) without the full diagnostics. On by default
-   * on a reference host, where it cannot be turned off; elsewhere off unless set, so the tracing
-   * overhead check can compare the same step with it on and off.
-   */
-  traceSample?: boolean;
   spans?: boolean;
   /** Capacity fairness uses both ordinary measurement halves without a burst. */
   fairnessMix?: Mix;
@@ -624,9 +630,6 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
     );
   if (options.step && options.fairnessMix)
     throw new Error("A ramp step cannot also be a fairness run");
-  if (options.referenceHost && options.traceSample === false)
-    throw new Error("Refusing to run: a reference-host run always traces the formal sample");
-  const traceSample = options.traceSample ?? options.referenceHost === true;
   const startedAt = new Date();
   const source = sourceRevision();
   assertRunnable(options.profile);
@@ -696,7 +699,10 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
     isolation,
     splitHeavyUpstream: options.splitHeavyUpstream,
     diagnostics: options.diagnostics || options.spans,
-    traceSample: traceSample && !(options.diagnostics || options.spans),
+    // every step with expectations traces a sub-window for T_c and the tails (ruling on #2287);
+    // a diagnostics run traces every isolated call instead, and a fairness run judges no E
+    tracedWindow:
+      isolation !== undefined && !(options.diagnostics || options.spans) && !options.fairnessMix,
     spans: options.spans,
   });
   if (options.referenceHost) {
@@ -758,6 +764,11 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
   let leakAfter: LeakMetrics | undefined;
   const laneRise: Partial<Record<ExpectationWindowName, LaneRise>> = {};
   const laneStartSamples: Partial<Record<"steady" | "burst", number[]>> = {};
+  // the traced sub-window's samples per arm (T_c and the tails) and its bounds (ruling on #2287)
+  const tracedSamples: Partial<Record<ArmKind, Sample[]>> = {};
+  const tracedWindows: Partial<Record<ArmKind, TracedWindowResult>> = {};
+  // every observed idle reap of the isolated arm: the lane stop check
+  let laneStops: LaneStop[] = [];
   const sealed: Partial<Record<ExpectationWindowName, SealedExpectations>> = {};
   let calibrationFailure: string | undefined;
   try {
@@ -938,6 +949,13 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
             ...(options.heavyRate !== undefined && { heavyRate: options.heavyRate }),
             ...(options.fairnessMix && { fairnessMix: options.fairnessMix }),
             ...(options.step && { schedule: options.step.schedule }),
+            ...(infra.tracedWindow &&
+              probe && {
+                tracedWindow: {
+                  maxMs: RULES.tracedWindowMaxMs * (selfTest ?? 1),
+                  enough: tracedEnough,
+                },
+              }),
             onPhase,
           });
         } finally {
@@ -1000,6 +1018,8 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
                 };
             }
           }
+          // every idle reap the replicas observed, for the step's lane stop check (ruling on #2287)
+          laneStops = (await arm.laneStops()).map(({ reapedAt, goneAt }) => ({ reapedAt, goneAt }));
         }
         // The persisted offer describes control. Validate the other arm independently too.
         if (options.fairnessMix) {
@@ -1026,6 +1046,10 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
             JSON.stringify(await arm.rpcFrames()),
           );
         const samples = classify(driven);
+        if (driven.tracedWindow) {
+          tracedWindows[kind] = driven.tracedWindow;
+          tracedSamples[kind] = samples.filter((sample) => sample.traced);
+        }
         for (const window of expectationWindows)
           windowSamples[kind][window] = samples.filter((sample) =>
             window === "steady"
@@ -1076,7 +1100,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
             join(options.outDir, `upstream-${kind}.jsonl`),
             traffic.map((visit) => JSON.stringify(visit)).join("\n"),
           );
-        } else if (infra.traceSample) {
+        } else if (infra.tracedWindow) {
           // the traced calls' upstream time, for the net handler's T_c
           const [shared, heavy] = await Promise.all([
             infra.upstream.request("upstreamObservations", undefined),
@@ -1262,6 +1286,25 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
     let hardReasons: string[] = [];
     let softReasons: string[] = [];
     const path = before ? pathStats(before.path) : {};
+    const laneStop = laneStopCheck(laneStops);
+    const traced = tracedWindows.isolated;
+    const tracedIsolated = tracedSamples.isolated ?? [];
+    const warmP95 = (samples: readonly Sample[]) =>
+      summarize(kindSamples(samples, "warm").map((c) => c.ms)).p95;
+    const tracedWindow = traced && {
+      durationMs: traced.end - traced.start,
+      complete: traced.complete,
+      tails: Object.fromEntries(
+        TAIL_KINDS.map((kind) => [
+          kind,
+          tailCount(kindSamples(tracedIsolated, kind).map((c) => c.ms)),
+        ]),
+      ) as Record<(typeof TAIL_KINDS)[number], number>,
+      controlP95: warmP95(tracedSamples.control ?? []),
+      verdictControlP95: warmP95(
+        expectationWindows.flatMap((window) => windowSamples.control[window] ?? []),
+      ),
+    };
     if (before && after) {
       const beforeCheck = checkCalibration(before, mode);
       const afterCheck = checkCalibration(after, mode, { laneStart: false });
@@ -1279,6 +1322,12 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
         ...(beyond.length > 0
           ? [`the recalibration after the run moved more than its pin (${beyond.join(", ")})`]
           : []),
+        // a lane stop at or above the grace makes the step invalid, never silently leak-free
+        ...(laneStop.ok
+          ? []
+          : [
+              `invalid: an idle reap took ${laneStop.maxMs?.toFixed(0)} ms from the reaper's tick to the container gone, not below the ${RULES.laneStopGraceMs / 1000} s grace`,
+            ]),
       ];
       softReasons = [
         ...beforeCheck.reasons.filter(aboveOnly),
@@ -1296,6 +1345,8 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
         usable: hardReasons.length === 0,
         reasons: hardReasons,
         windows: judgedWindows,
+        ...(tracedWindow && { tracedWindow }),
+        laneStop,
       };
     }
     const judgeExpectations = (
@@ -1345,6 +1396,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
         calibration,
         isolatedSamples: windowSamples.isolated[window] ?? [],
         controlSamples: windowSamples.control[window] ?? [],
+        ...(tracedSamples.isolated && { tracedSamples: tracedSamples.isolated }),
         path,
         variants,
       });
@@ -1486,7 +1538,6 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
       capacity: { config: capacity, resolved },
       upstreamMode: infra.heavyUpstream ? "split" : "shared",
       diagnosticsEnabled: infra.diagnostics === true,
-      traceSampleEnabled: infra.diagnostics === true || infra.traceSample === true,
       source,
       arms,
       ...(fairnessChecks && { fairnessChecks }),

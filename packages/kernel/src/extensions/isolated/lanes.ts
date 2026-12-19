@@ -44,10 +44,12 @@ import {
   callbackPressure,
   diagnosticClock,
   type IsolatedChildPauseDiagnostic,
+  type IsolatedLaneStopDiagnostic,
   type IsolatedPgAcquireDiagnostic,
   type IsolatedServingDiagnostic,
   type IsolatedServingReservation,
   isolationChildPauseDiagnostics,
+  isolationLaneStopDiagnostics,
   isolationPgAcquireDiagnostics,
   isolationServingDiagnostics,
   type LaneStartSample,
@@ -2204,6 +2206,9 @@ export class IsolatedLanes {
           ...(control && { reservedSlot: control }),
           ...(model?.stream && { stream: model.stream }),
           ...(pgAcquired && { pgAcquire: pgAcquired }),
+          ...(scope?.diagnosticCallId !== undefined && {
+            diagnosticCallId: scope.diagnosticCallId,
+          }),
         },
       );
       const pending =
@@ -2223,7 +2228,13 @@ export class IsolatedLanes {
       return reply;
     };
     return invocationUsesConfig(callback)
-      ? lane.configs.withVersion(config, signal, dispatch, deadlineAt)
+      ? lane.configs.withVersion(
+          config,
+          signal,
+          dispatch,
+          deadlineAt,
+          lane.invocations.get(invocation)?.diagnosticCallId,
+        )
       : dispatch();
   }
 
@@ -3061,7 +3072,22 @@ export class IsolatedLanes {
   private evict(slot: ServingLane, reason: LaneExitReason = "normal"): void {
     if (slot.closing || this.callsOn(slot) !== 0 || !slot.lane) return;
     this.retire(slot);
-    void slot.lane.close(reason).catch(() => this.options.cleanupFault());
+    // Diagnostics only (#1519): an idle reap's tick and the end of its sandbox's close.
+    const reapedAt =
+      reason === "idle_reap" && isolationLaneStopDiagnostics.hasSubscribers
+        ? diagnosticClock()
+        : undefined;
+    const closed = slot.lane.close(reason);
+    void closed.catch(() => this.options.cleanupFault());
+    if (reapedAt !== undefined)
+      void closed.then(
+        () =>
+          isolationLaneStopDiagnostics.publish({
+            reapedAt,
+            goneAt: diagnosticClock(),
+          } satisfies IsolatedLaneStopDiagnostic),
+        () => {},
+      );
   }
 
   private async openControl(
@@ -3308,6 +3334,14 @@ export class IsolatedLanes {
               return;
             return reservedSlot(invocations.get(payload.invocation)?.deviceWork);
           },
+          // diagnostics only (#1519): the traced call a callback frame belongs to
+          diagnosticCall: (payload) =>
+            payload &&
+            typeof payload === "object" &&
+            "invocation" in payload &&
+            typeof payload.invocation === "string"
+              ? invocations.get(payload.invocation)?.diagnosticCallId
+              : undefined,
           // an HTTP route invocation (a stream slot) waits in at most two calls at a time: one
           // for write credit, one for a socket message; and each call with request bus
           // subscriptions in one for its next event; counted apart from the other requests

@@ -641,3 +641,47 @@ describe("call leases (plan task 3.2b; a general capability)", () => {
     expect(cause).toBe("protocol");
   });
 });
+
+describe("traced frame coding (#1519)", () => {
+  it("stamps a traced call's frame encodes and decodes on the stage channel, nothing otherwise", async () => {
+    const { channel } = await import("node:diagnostics_channel");
+    const { ISOLATED_STAGE_DIAGNOSTICS } = await import(
+      "../../src/extensions/isolated/diagnostics.js"
+    );
+    const stages: Array<{ callId: string; stage: string; waitMs: number | null }> = [];
+    const observe = (event: unknown) => stages.push(event as (typeof stages)[number]);
+    const one = new PassThrough();
+    const two = new PassThrough();
+    // the kernel side: its outgoing call carries the id, an incoming request is resolved by payload
+    const kernel = new IsolatedRpcPeer(one, two, {
+      diagnosticCall: (payload) => (payload as { call?: string } | null)?.call,
+      handle: async () => "callback reply",
+    });
+    // the child's callback names its invocation, as a real callback frame does
+    const child = new IsolatedRpcPeer(two, one, {
+      handle: async (_method, payload) => {
+        await child.call("broker.kv.get", { call: (payload as { call?: string }).call });
+        return "answer";
+      },
+    });
+    peers.push(kernel, child);
+    await expect(
+      kernel.call("invoke", { call: "traced" }, { diagnosticCallId: "traced" }),
+    ).resolves.toBe("answer");
+    expect(stages).toEqual([]);
+    channel(ISOLATED_STAGE_DIAGNOSTICS).subscribe(observe);
+    try {
+      await expect(
+        kernel.call("invoke", { call: "traced" }, { diagnosticCallId: "traced" }),
+      ).resolves.toBe("answer");
+      await kernel.call("invoke", {});
+    } finally {
+      channel(ISOLATED_STAGE_DIAGNOSTICS).unsubscribe(observe);
+    }
+    // the kernel's side of the traced call: invoke encode, callback decode, its reply's encode and
+    // the answer's decode; the untraced call stamps nothing
+    expect(stages).toHaveLength(4);
+    expect(stages.every((s) => s.callId === "traced" && s.stage === "frame-coding")).toBe(true);
+    expect(stages.every((s) => s.waitMs === null)).toBe(true);
+  });
+});

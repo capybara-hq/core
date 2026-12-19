@@ -295,21 +295,26 @@ calibration with too few samples and a failed self-test still make the run no da
   interval (`idleReapMs`) plus a 10 s grace (the reaper's tick and the container stop) after the
   load stopped. The harness waits for it with a bounded condition wait (a lane count read each
   second until it is back or the bound passes), never a fixed sleep. Heap, handles and
-  PostgreSQL backends have no exception.
+  PostgreSQL backends have no exception. The grace is tied to evidence (coordinator ruling on
+  #2287, 2026-12-19): every step records each idle reap the kernel performs, from the reaper's
+  tick to the container gone, and the report states the longest. One at or above the grace makes
+  the step invalid (its latency rows no data, judged a miss), never silently leak-free.
 - **The path work is not much slower than its microbenchmark.** `T_c` is component `c`'s stage
   time in one isolated call and `L_c = m_c(x) · p99_c`. The row misses when the median of `T_c`
-  over the window's isolated samples of the kind is above `L_c`.
+  over the isolated samples of the kind in the step's traced sub-window (below) is above `L_c`.
 - **Every tail sample is attributed, and none is ours.** Tail samples are the isolated samples at
-  or above the arm's p99 in the window. Formal runs trace a bounded sample (coordinator ruling on
-  the 4.3a gate round, 2026-12-19): one warm call in 100 by its sequence and the first call of
-  every cold burst, so that `T_c` and the tail attribution have data; only traced tails are
-  judged, and the report counts the untraced ones as "not traced". The trace sample is on by
-  default on a reference host and cannot be turned off there (`--trace-sample off` is refused).
-  Its overhead is checked: the in-process control arm's warm p95 with the sample on must be
-  within 2% of the same step with it off; otherwise tracing moves to a short sub-window. Both arms
-  must bear the same cost. On load2 the check is two non-formal `capacity` runs of the same step
-  and commit, `--trace-sample off` and `--trace-sample on`, comparing the control arm's warm p95
-  (`traceOverheadCheck` in `expectation.ts`); the report states the result. A tail's excess is its duration minus the window's isolated median for the kind.
+  or above the arm's p99 in the step's **traced sub-window** (coordinator ruling on #2287,
+  2026-12-19). Each step runs it after the warm-up and before the verdict windows, on the same
+  commit at the same steady load, cold bursts at the steady window's period. Both arms trace every
+  call in it at the same cost: the kernel's diagnostic channels and the 10 ms pause timer are on
+  in every replica of both arms, only while it is open. It runs until every tail row (warm, cold,
+  first delta) has at least 50 tail samples, or for at most 300 s (`RULES.tracedWindowMaxMs`);
+  past the maximum the report says the attribution is partial. It feeds only `T_c` and the tail
+  attribution, never a latency verdict: the verdict windows run untraced, and the traced calls in
+  flight settle before tracing stops. The report gives the sub-window's control-arm warm p95
+  next to the verdict windows', for information. A diagnostics run traces every isolated call
+  and takes both from its windows. A tail's excess is its duration minus the sub-window's
+  isolated median for the kind.
   Its own time is the union of these intervals within the call, taken in this order:
   1. GC pauses of the kernel or the child overlapping the call (`perf_hooks` GC entries, the
      #2186 child report);
@@ -346,7 +351,14 @@ calibration samples are kept in the artifacts so the computation can be repeated
 **Left to the code PR, noted here.** The `path` benchmark inputs are checked-in recorded fixture
 frames, and the child-side components run in the lanes probe container. `T_c` subtracts the
 thread's schedstat wait over the stage before it is compared with `L_c`, so preemption from
-outside is not counted as our own.
+outside is not counted as our own. Frame coding, the multiplexer borrow (its hand-off to the
+prelude's write, the prelude's answer to the prepared backend, and the release; the prelude's
+PostgreSQL round trip is external) and the config fingerprint are cheap wall-clock stamps at their
+existing boundaries, on the stage channel only for a traced call, with no schedstat read
+(coordinator ruling on #2287). The kernel stamps only its own side of each frame (the child's
+encode or decode is not traced). A model stream is traced under a diagnostic call id the harness
+enters (it has no tool dispatch), and its stages count up to the first delta; its `net` handler
+time excludes the upstream's headers and body reads, a lower bound.
 
 By the planning estimate, the reference large deployment needs about 8 worker replicas for
 streams (3,600 / 500, with 10% headroom), 3 API replicas and 2 gateway replicas. Actual sizing

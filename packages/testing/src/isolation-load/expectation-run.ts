@@ -20,6 +20,7 @@ import {
   type SealedExpectations,
   type SourceTime,
   type TailRow,
+  tailCount,
   tailCut,
   type WindowValidity,
   withPath,
@@ -79,15 +80,24 @@ const PREFLIGHT_NESTED = ["preflight-slot", "config-resolution", "policy-read"] 
  * summed over the call, each without the thread's schedstat run-queue wait over it, and without
  * the external time the chain probe carries (the kernel's own PostgreSQL round trips, the Redis
  * commands, the upstream's time). Off Linux the wait is unavailable and not subtracted (an upper
- * bound). Undefined when the call carries no such stage, and for the components a call does not
- * trace per stage: frame coding, the multiplexer borrow (its hand-off and prelude are not
- * separable from the prelude's PostgreSQL round trip), the config fingerprint and the
- * supervisor's lane start (a lane start sample, not a call).
+ * bound). The cheap stamps (frame coding, the multiplexer borrow's own work around its prelude's
+ * PostgreSQL round trip, the config fingerprint) carry no wait. A model stream's stages count up
+ * to its first delta. Undefined when the call carries no such stage, and for the supervisor's
+ * lane start (a lane start sample, not a call).
  */
 export function stageTime(sample: Sample, component: PathComponent): number | undefined {
   const kernel = sample.kernel;
   if (!kernel) return undefined;
-  const stages = kernel.stages ?? [];
+  // a model stream's path to its first delta (the first-delta inventory), not its later deltas
+  const firstDeltaAt =
+    sample.workload === "model" &&
+    sample.firstDeltaMs !== undefined &&
+    sample.replicaAcceptedAt !== undefined
+      ? sample.replicaAcceptedAt + sample.firstDeltaMs
+      : undefined;
+  const stages = (kernel.stages ?? []).filter(
+    (s) => firstDeltaAt === undefined || s.endedAt <= firstDeltaAt,
+  );
   const of = (name: Stage["stage"]) => stages.filter((s) => s.stage === name);
   const sum = (list: readonly Stage[], time: (s: Stage) => number = ownTime) =>
     list.length === 0 ? undefined : list.reduce((total, s) => total + time(s), 0);
@@ -114,11 +124,24 @@ export function stageTime(sample: Sample, component: PathComponent): number | un
     }
     case "net-handler": {
       const total = sum(of("net-handler"));
-      // the upstream's own time is external
-      return total === undefined || sample.mcp?.serverMs === undefined
+      if (total === undefined) return undefined;
+      // the upstream's own time is external: the fake MCP server's recorded time for a connector
+      // call; for a model stream the wait for the upstream's headers and its body reads (the
+      // read handler's own work is in neither, so this is a lower bound)
+      if (sample.workload === "model")
+        return kernel.net
+          ? Math.max(0, total - kernel.net.headersMs - kernel.net.bodyReadMs)
+          : undefined;
+      return sample.mcp?.serverMs === undefined
         ? undefined
         : Math.max(0, total - sample.mcp.serverMs);
     }
+    case "frame-coding":
+      return sum(of("frame-coding"));
+    case "multiplexer-borrow":
+      return sum(of("multiplexer-borrow"));
+    case "config-fingerprint":
+      return sum(of("config-fingerprint"));
     default:
       return undefined;
   }
@@ -195,12 +218,6 @@ export function tailTable(
   const cut = tailCut(calls.map((c) => c.ms));
   if (cut === null) return [];
   const median = summarize(calls.map((c) => c.ms)).p50 ?? 0;
-  // A formal run traces a bounded sample (RULES.traceWarmEvery): its untraced tails cannot be
-  // attributed and are listed, not judged. A run that traced nothing of the kind judges every
-  // tail unattributed, as before.
-  const sampled =
-    calls.some(({ sample }) => sample.kernel !== undefined) &&
-    calls.some(({ sample }) => sample.kernel === undefined);
   const waitMedian = Object.fromEntries(
     WAIT_STAGES.map((stage) => [
       stage,
@@ -213,17 +230,6 @@ export function tailTable(
   return calls
     .filter((c) => c.ms >= cut)
     .map(({ sample, ms }, index): TailRow => {
-      if (sampled && sample.kernel === undefined)
-        return {
-          id: sample.diagnosticId ?? `${kind}-${index}`,
-          durationMs: ms,
-          excessMs: ms - median,
-          own: { gc: null, stalls: null, throttled: null, waits: null, path: null },
-          ownMs: null,
-          externalMs: null,
-          verdict: "not traced",
-          note: "outside the trace sample",
-        };
       const timing = sample.timing;
       // the fair queue's and lane admission's time above their medians: a wait, so not the
       // admission stage's path time too
@@ -274,6 +280,31 @@ export function tailTable(
         median,
       );
     });
+}
+
+/** The kinds with a tail row (the lane start rows judge a lane start sample, not a call). */
+export const TAIL_KINDS = ["warm", "cold", "first-delta"] as const;
+
+/**
+ * The traced sub-window's stop condition (coordinator ruling on #2287): every tail row has
+ * {@link RULES.tracedTails} tail samples among the arm's traced samples.
+ */
+export function tracedEnough(samples: readonly Sample[]): boolean {
+  return TAIL_KINDS.every(
+    (kind) => tailCount(kindSamples(samples, kind).map((c) => c.ms)) >= RULES.tracedTails,
+  );
+}
+
+/** The step's traced sub-window as the report states it. */
+export interface TracedWindowReport {
+  durationMs: number;
+  /** False: stopped at {@link RULES.tracedWindowMaxMs}, so the attribution is partial. */
+  complete: boolean;
+  /** Tail samples per tail row among the isolated arm's traced samples. */
+  tails: Record<(typeof TAIL_KINDS)[number], number>;
+  /** For information only: the control arm's warm member p95 in the sub-window and in the verdict windows. */
+  controlP95: number | null;
+  verdictControlP95: number | null;
 }
 
 /** The latency rows the expectation judges, and the kind and quantile each judges. */
@@ -352,6 +383,10 @@ export interface ExpectationReport {
   variants?: Array<{ name: PathVariant["name"]; components: PathComponent[] }>;
   /** Rows whose verdict a variant flipped: any makes the run no data. */
   flips?: string[];
+  /** The traced sub-window `T_c` and the tails came from; absent: the windows were traced. */
+  tracedWindow?: TracedWindowReport;
+  /** The step's lane stop check: the longest observed idle reap against the grace. */
+  laneStop?: { maxMs: number | null; count: number; ok: boolean };
   /** False: the run is no data (calibration failed or too few samples, a drift, or a flip). */
   usable: boolean;
   reasons: string[];
@@ -365,6 +400,7 @@ function judgeRow(
     calibration: { usable: boolean; reasons: string[] };
     isolatedSamples: readonly Sample[];
     controlSamples: readonly Sample[];
+    tracedSamples?: readonly Sample[];
   },
   spec: (typeof LATENCY_ROWS)[number],
   added: number | null,
@@ -372,8 +408,10 @@ function judgeRow(
   base: Expectation | undefined,
 ): { verdict: LatencyVerdict; stages: ReturnType<typeof pathStageCheck>; tails: TailRow[] } {
   const { kind } = spec;
-  const stages = pathStageCheck(kind, stageTimes(input.isolatedSamples, kind), path);
-  const tails = tailTable(input.isolatedSamples, kind, path);
+  // T_c and the tails come from the traced sub-window, never from the untraced verdict window
+  const traced = input.tracedSamples ?? input.isolatedSamples;
+  const stages = pathStageCheck(kind, stageTimes(traced, kind), path);
+  const tails = tailTable(traced, kind, path);
   const count = (samples: readonly Sample[]) => kindSamples(samples, kind).length;
   const verdict = judgeLatency({
     quantile: spec.quantile,
@@ -401,7 +439,9 @@ function judgeRow(
  * verdicts. Rows already invalid for another reason (a lane start count mismatch) and a lane start
  * row of a window without a lane start keep their status. With `variants` (the pin gate's and the
  * drift's), each row is judged again with each variant's path values; `flips` lists the rows whose
- * status changed, which makes the run no data.
+ * status changed, which makes the run no data. `T_c` and the tails come from `tracedSamples`, the
+ * isolated arm's traced sub-window, when the step ran one; the verdict's measured values and
+ * sample floors always come from the window.
  */
 export function judgeExpectationWindow(input: {
   budgets: BudgetResult[];
@@ -410,6 +450,7 @@ export function judgeExpectationWindow(input: {
   calibration: { usable: boolean; reasons: string[] };
   isolatedSamples: readonly Sample[];
   controlSamples: readonly Sample[];
+  tracedSamples?: readonly Sample[];
   path: PathStats;
   variants?: readonly PathVariant[];
 }): { budgets: BudgetResult[]; window: ExpectationWindow; flips: string[] } {
@@ -583,13 +624,7 @@ export function renderExpectations(report: ExpectationReport): string[] {
       "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
     );
     for (const [kind, rows] of Object.entries(w.tails)) {
-      const untraced = (rows ?? []).filter((t) => t.verdict === "not traced");
-      if (untraced.length > 0)
-        lines.push(
-          `| ${kind} | ${untraced.length} tail sample(s) outside the trace sample | | | | | | | | | not traced (not judged) |`,
-        );
       for (const t of rows ?? []) {
-        if (t.verdict === "not traced") continue;
         lines.push(
           `| ${kind} | ${t.id} | ${ms(t.durationMs)} | ${ms(t.excessMs)} | ${ms(t.own.gc)} | ${ms(t.own.stalls)} | ${ms(t.own.throttled)} | ${ms(t.own.waits)} | ${ms(t.own.path)} | ${ms(t.externalMs)} | ${t.verdict}${t.note ? ` (${t.note})` : ""} |`,
         );
@@ -600,10 +635,23 @@ export function renderExpectations(report: ExpectationReport): string[] {
       "Kernel lock waits are report-only and not timed. This does not relax the verdict: a tail whose time sits in an unmeasured lock wait is not attributed to a known stage, so its stage coverage falls below 90% and it is unattributed, which still misses the row.",
     );
   }
+  const traced = report.tracedWindow;
   lines.push(
     "",
-    `Tracing runs a 10 ms event-loop stall timer in every replica of both arms, formal runs included: both arms bear its cost. A formal run traces one warm connector call in ${RULES.traceWarmEvery} and the first call of each cold-grant burst, the same calls in both arms; its untraced tails are listed, not judged. The tracing overhead check compares the control arm's warm p95 with the sample on and off (at most ${pct(RULES.traceOverhead)}).`,
+    "### Traced sub-window",
+    "",
+    traced
+      ? `T_c and the tail tables come from the step's traced sub-window, before the untraced verdict windows at the same load: ${(traced.durationMs / 1000).toFixed(1)} s, ${traced.complete ? `complete (at least ${RULES.tracedTails} tail samples per tail row)` : `**partial attribution**: stopped at its ${RULES.tracedWindowMaxMs / 1000} s maximum`}; tail samples ${TAIL_KINDS.map((k) => `${k} ${traced.tails[k]}`).join(", ")}. For information only, never a verdict input: the control arm's warm p95 ${ms(traced.controlP95)} in the sub-window, ${ms(traced.verdictControlP95)} in the verdict windows.`
+      : "No traced sub-window: T_c and the tail tables come from the windows themselves (a diagnostics run traces every isolated call).",
+    "",
+    "Tracing runs the kernel's diagnostic channels and a 10 ms event-loop stall timer in every replica of both arms alike, only while the sub-window is open; the verdict windows run untraced.",
   );
+  const stop = report.laneStop;
+  if (stop)
+    lines.push(
+      "",
+      `Lane stop check (the reaper's tick to the container gone, below the ${RULES.laneStopGraceMs / 1000} s grace): ${stop.count === 0 ? "no idle reap observed" : `${stop.count} idle reap(s), longest ${ms(stop.maxMs)}`}; ${stop.ok ? "ok" : "**the step is invalid**"}.`,
+    );
   lines.push(
     "",
     "Raw calibration and loaded chain samples: `calibration-before.json`, `calibration-after.json`, `chain-samples.json`; the sealed expectations: `expectations.json`.",
