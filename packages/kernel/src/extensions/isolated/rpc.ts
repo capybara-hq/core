@@ -1043,7 +1043,8 @@ export class IsolatedRpcPeer {
     // the frame limit or under write-buffer pressure (the room left before the peer's write
     // limit), goes without them and counts them as dropped (a few bytes); only if even that
     // does not fit, plain. A traced request's frame coding goes first and is dropped first.
-    const attempts: (RpcTerminal & { frameCoding?: RpcFrameCodingReport })[] = waits
+    // an untraced frame without waits allocates nothing here
+    let attempts: (RpcTerminal & { frameCoding?: RpcFrameCodingReport })[] | undefined = waits
       ? [
           {
             ...(pgAcquire?.length && { pgAcquire }),
@@ -1056,10 +1057,10 @@ export class IsolatedRpcPeer {
             ),
           },
         ]
-      : [];
-    const frameCoding = totals && this.sealCoding(totals, { ...terminal, ...attempts[0] });
-    if (frameCoding) attempts.unshift({ ...attempts[0], frameCoding });
-    if (attempts.length > 0) {
+      : undefined;
+    const frameCoding = totals && this.sealCoding(totals, { ...terminal, ...attempts?.[0] });
+    if (frameCoding) attempts = [{ ...attempts?.[0], frameCoding }, ...(attempts ?? [])];
+    if (attempts) {
       for (const fields of attempts) {
         try {
           this.write({ ...terminal, ...fields }, trace, diagnosticCallId);
