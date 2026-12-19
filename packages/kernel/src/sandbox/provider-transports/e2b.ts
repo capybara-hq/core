@@ -17,7 +17,7 @@ import type {
   StopTarget,
   StopTransport,
 } from "./contracts.js";
-import { type ExecCredentials, pinCredentials, resolveEnv } from "./credentials.js";
+import { type ExecCredentials, pinCredentials } from "./credentials.js";
 import { E2bEndpointError } from "./e2b-endpoint.js";
 import { type E2bProfile, e2bTemplateReply } from "./e2b-profile.js";
 
@@ -295,12 +295,7 @@ function session(
     requireMatch((await exchange("POST", `${path}/pause`, { memory: false })).body === null);
     requireMatch((await inspect()).state === "paused");
   }
-  async function start(
-    token: string,
-    args: string[],
-    stdin = false,
-    secret?: ExecCredentials["secretEnv"],
-  ) {
+  async function start(token: string, args: string[]) {
     const response = await exchange(
       "POST",
       "/process.Process/Start",
@@ -308,10 +303,10 @@ function session(
         process: {
           cmd: "/opt/cap/supervisor",
           args,
-          envs: { LANG: "C.UTF-8", ...resolveEnv(secret) },
+          envs: { LANG: "C.UTF-8" },
           cwd: "/workspace",
         },
-        stdin,
+        stdin: false,
       }),
       {},
       token,
@@ -406,10 +401,12 @@ function session(
       requireMatch(/^\/workspace\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(action.path));
       if (action.method === "readFile") requireMatch(positive(action.maxBytes));
     }
-    if (action.method === "exec")
-      requireMatch(
-        deviceExecTagTime(action.tag) !== null && positive(action.timeoutMs) && action.command,
-      );
+    // Only the v2 broker may dispatch commands. The old capture transport has no
+    // authenticated supervisor channel and must never serialize command data.
+    if (action.method === "exec") {
+      await check();
+      requireMatch(false);
+    }
 
     if (action.method === "create") {
       await create(action);
@@ -460,30 +457,6 @@ function session(
       }
     } else if (action.method === "serviceStatus") {
       await start(token, ["service.status", action.service]);
-    } else if (action.method === "exec") {
-      const pid = await start(
-        token,
-        ["exec", action.tag, String(action.timeoutMs), action.command],
-        true,
-        action.secretEnv,
-      );
-      const input = async (method: "SendInput" | "CloseStdin") => {
-        requireMatch((await host.verifyProcess(binding, pid, action.tag, signal)) === true);
-        await running(token);
-        const result = await exchange(
-          "POST",
-          `/process.Process/${method}`,
-          () => ({
-            process: { pid },
-            ...(method === "SendInput" && { input: { stdin: action.secureInput?.() } }),
-          }),
-          {},
-          token,
-        );
-        z.strictObject({}).parse(result.body);
-      };
-      if (action.secureInput !== undefined) await input("SendInput");
-      await input("CloseStdin");
     } else requireMatch(false);
     return { state: "accepted" };
   }

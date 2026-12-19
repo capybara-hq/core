@@ -96,7 +96,7 @@ export async function e2bHostRoute(
  * read from the configured template alias with the live key before anything is written; then one
  * transaction writes the intent (caps, markers, route, snapshot, reservation, reconcile job) under
  * the call's own allocation id, and only then does the broker send, through the route of the
- * allocation that transaction reserved. Methods other than create stay refused (PR 5).
+ * allocation that transaction reserved. The lifecycle dispatcher owns subsequent work.
  */
 export async function e2bCreateEngine(
   deps: E2bRowDeps,
@@ -157,7 +157,7 @@ export async function e2bCreateEngine(
       markers: () => create.markers(),
       route,
       profile: { ...profile, digest: intent.profileDigest },
-      // Work, stops and their evidence come with the v2 agent (PRs 5 and 7): none here.
+      // Create does not authorize agent work or stops.
       verifyNetwork: async () => false,
       verifyProcess: async () => false,
       supervisor: async () => null,

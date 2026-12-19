@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { StaleFenceError } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { CloudCredentials } from "../erasure/cloud-credentials.js";
@@ -45,7 +46,12 @@ export type E2bCreateRequest = {
 };
 
 /** What the isolated `device-e2b` row reaches (the host finds it at the time of use). */
-export interface E2bCreateBackend {
+type E2bKey = { orgId: string; deviceId: string };
+export interface E2bCreateBackend
+  extends Pick<
+    E2bCreateIntents,
+    "checkWriter" | "reserveNetwork" | "publishNetwork" | "stopTags" | "admitTag" | "stoppedTags"
+  > {
   begin(request: E2bCreateRequest): Promise<E2bCreateIntent>;
   /** The production read-only credential store the broker opens the allocation's pin from. */
   readonly store: DeviceCredentialStore;
@@ -125,6 +131,92 @@ export class E2bCreateIntents implements E2bCreateBackend {
     @Inject(E2bCreateLock) private readonly lock: E2bCreateLock,
     @Inject(E2bRouteLock) private readonly routeLock: E2bRouteLock,
   ) {}
+
+  private async networkRow(key: E2bKey) {
+    const scope = currentScope();
+    if (scope?.kind !== "org" || scope.orgId !== key.orgId) throw new Error("Missing E2B scope");
+    await sql`INSERT INTO capybara.device_e2b_network(org_id,device_id)
+      SELECT org_id,id FROM capybara.devices WHERE org_id=${key.orgId} AND id=${key.deviceId} AND provider='device-e2b'
+      ON CONFLICT DO NOTHING`.execute(this.db.db);
+  }
+
+  @Transactional()
+  async reserveNetwork(key: E2bKey, token: number | null) {
+    if (token !== null && (!Number.isSafeInteger(token) || token < 0))
+      throw new Error("Invalid network fence");
+    await this.networkRow(key);
+    const {
+      rows: [current],
+    } = await sql<{ fence: string; policy: string | null; writer: string | null; busy: boolean }>`
+      SELECT fence,policy,writer,expires_at>clock_timestamp() AS busy FROM capybara.device_e2b_network
+      WHERE org_id=${key.orgId} AND device_id=${key.deviceId} FOR UPDATE`.execute(this.db.db);
+    if (!current || current.busy) throw new Error("E2B network writer unavailable");
+    const high = Number(current.fence);
+    if (token !== null && token < high)
+      throw new StaleFenceError("Stale E2B network fence", { current: high });
+    const writer = randomUUID();
+    await sql`UPDATE capybara.device_e2b_network SET writer=${writer},pending=${token ?? high},
+      expires_at=clock_timestamp()+interval '90 seconds'
+      WHERE org_id=${key.orgId} AND device_id=${key.deviceId}`.execute(this.db.db);
+    return {
+      writer,
+      previous: current.writer ? null : current.policy,
+      uncertain: !!current.writer || (current.policy === null && high >= 0),
+    };
+  }
+
+  /** Keep a full request budget between the last permitted send and any takeover. */
+  async checkWriter(key: E2bKey, writer: string) {
+    const scope = currentScope();
+    if (scope?.kind !== "org" || scope.orgId !== key.orgId) throw new Error("Missing E2B scope");
+    const { rows } = await sql`SELECT 1 FROM capybara.device_e2b_network
+      WHERE org_id=${key.orgId} AND device_id=${key.deviceId} AND writer=${writer}
+      AND expires_at>clock_timestamp()+interval '15 seconds'`.execute(this.db.db);
+    if (!rows.length) throw new Error("Lost E2B network writer");
+  }
+
+  @Transactional()
+  async publishNetwork(key: E2bKey, writer: string, policy: string | null) {
+    const scope = currentScope();
+    if (scope?.kind !== "org" || scope.orgId !== key.orgId) throw new Error("Missing E2B scope");
+    const { rows } = await sql`UPDATE capybara.device_e2b_network SET writer=NULL,expires_at=NULL,
+      fence=CASE WHEN ${policy}::text IS NULL THEN fence ELSE pending END, pending=NULL,policy=${policy}
+      WHERE org_id=${key.orgId} AND device_id=${key.deviceId} AND writer=${writer}
+      AND expires_at>clock_timestamp() RETURNING fence`.execute(this.db.db);
+    if (!rows.length) throw new Error("Lost E2B network writer");
+  }
+
+  @Transactional()
+  async stopTags(key: E2bKey, tags: readonly string[]) {
+    await this.networkRow(key);
+    await sql`INSERT INTO capybara.device_e2b_tags(org_id,device_id,tag,stopped)
+      SELECT ${key.orgId},${key.deviceId},unnest(${[...tags]}::text[]),true
+      ON CONFLICT(org_id,device_id,tag) DO UPDATE SET stopped=true`.execute(this.db.db);
+  }
+
+  async stoppedTags(key: E2bKey) {
+    const scope = currentScope();
+    if (scope?.kind !== "org" || scope.orgId !== key.orgId) throw new Error("Missing E2B scope");
+    const tags = await this.db
+      .selectFrom("device_e2b_tags")
+      .select("tag")
+      .where("org_id", "=", key.orgId)
+      .where("device_id", "=", key.deviceId)
+      .where("stopped", "=", true)
+      .orderBy("tag")
+      .execute();
+    return tags.map((row) => row.tag);
+  }
+
+  @Transactional()
+  async admitTag(key: E2bKey, tag: string) {
+    await this.networkRow(key);
+    const { rows } = await sql`INSERT INTO capybara.device_e2b_tags(org_id,device_id,tag,stopped)
+      VALUES(${key.orgId},${key.deviceId},${tag},false)
+      ON CONFLICT(org_id,device_id,tag) DO UPDATE SET stopped=false
+      WHERE NOT device_e2b_tags.stopped RETURNING tag`.execute(this.db.db);
+    if (!rows.length) throw new Error("Stopped E2B command");
+  }
 
   get store(): DeviceCredentialStore {
     return this.credentials;

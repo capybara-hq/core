@@ -79,7 +79,7 @@ const fault = new Error("private-message", { cause: new Error("private-cause") }
 fault.stack = "private-stack";
 afterEach(() => vi.restoreAllMocks());
 
-function fixture(local = false, now = () => performance.now()) {
+function fixture(local = false, now = () => performance.now(), plugin = identity.provider) {
   const parent = new AbortController(),
     holder = new AbortController();
   const link = linkSignals([parent.signal, holder.signal]);
@@ -109,7 +109,7 @@ function fixture(local = false, now = () => performance.now()) {
     network = vi.fn(async () => true);
   const current = vi.fn(() => true);
   const broker = createIsolatedBroker({
-    plugin: local ? "device-local" : identity.provider,
+    plugin: local ? "device-local" : plugin,
     revision: "rev",
     ctx: { log: { warn: log, info: log, error: log } } as unknown as BrokerOptions["ctx"],
     current,
@@ -834,3 +834,49 @@ it("cancels the in-flight Docker send at codec expiry and refuses a late inspect
   expect(t.readEnv).not.toHaveBeenCalled();
   closed(f);
 });
+
+it.each(["success", "forged", "stale"])(
+  "settles E2B destroyByName only on the exact receipt (%s)",
+  async (scenario) => {
+    const f = fixture(false, undefined, "device-e2b");
+    const call = { ...f.call, provider: "device-e2b", method: "destroyByName" } as const;
+    const dispatch = vi.fn(async () => {
+      if (scenario === "stale") throw new sdk.StaleFenceError("hidden", { current: 7 });
+      return null;
+    });
+    const run = withOrgScope(lane.orgId, () =>
+      runDeviceBroker(call, {
+        codec: f.codec,
+        effective: async () => ({
+          engine: {
+            kind: "device-e2b",
+            call: { method: "destroyByName", args: { name: "cap-device-d7", fence: null } },
+            dispatch,
+          },
+        }),
+        lanes: {
+          invoke: async (_, issue, scope) => {
+            const args = typeof issue === "function" ? issue() : issue;
+            const reply = (await f.broker(
+              scope.deviceWork ? "broker.device.control" : "broker.device.step",
+              [...args],
+              scope,
+              call.signal,
+              lane,
+            )) as { value: unknown };
+            expect(reply.value).toEqual({ method: "destroyByName", receipt: expect.any(String) });
+            return scenario === "forged" ? null : reply.value;
+          },
+        },
+      }),
+    );
+    if (scenario === "forged") await expect(run).rejects.toThrow(unknown);
+    else if (scenario === "stale")
+      await expect(run).resolves.toMatchObject({
+        ok: false,
+        error: { kind: "stale", current: 7, message: "Device fence is stale" },
+      });
+    else await expect(run).resolves.toEqual({ method: "destroyByName", ok: true, value: null });
+    expect(dispatch).toHaveBeenCalledOnce();
+  },
+);

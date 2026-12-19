@@ -1,0 +1,329 @@
+import { randomUUID } from "node:crypto";
+import {
+  FileSystemGoneError,
+  OPEN_PUBLIC_DENIED_CIDRS,
+  type OperationRules,
+  SandboxGoneError,
+} from "@capybara-hq/plugin-sdk";
+import { z } from "zod";
+import { E2B_DEVICE_METHODS } from "../../ctx/device-provider-check.js";
+import type { BoundDeviceCall } from "../../sandbox/provider-dispatch.js";
+import { type ExecCredentials, resolveEnv } from "../../sandbox/provider-transports/credentials.js";
+import { e2bTransport } from "../../sandbox/provider-transports/e2b.js";
+import { AGENT_DIGEST, decodeAgentBytes } from "../../sandbox/provider-transports/e2b-agent.js";
+import { E2bEndpointError } from "../../sandbox/provider-transports/e2b-endpoint.js";
+import { e2bProfileDigest } from "../../sandbox/provider-transports/e2b-profile.js";
+import type { DeviceCall } from "./codecs/device-provider.js";
+import { type E2bRowDeps, e2bCreateEngine } from "./device-e2b-host.js";
+import { resolveCloudCredentials } from "./device-provider-credentials.js";
+import type { ReviewedE2bConfig } from "./e2b-config.js";
+import { e2bInstance } from "./e2b-lifecycle.js";
+import { IsolatedRpcError } from "./rpc-frame.js";
+
+function refuse(): never {
+  throw new IsolatedRpcError("refused");
+}
+type VM = NonNullable<Awaited<ReturnType<typeof e2bInstance>>>;
+const ipv6 = ["fc00::/7", "fe80::/10", "::1/128"];
+function policy(rules: OperationRules, allowlist: boolean) {
+  if (rules.outsideSandbox || rules.privateHosts.length) refuse();
+  if (rules.publicNetwork === "open")
+    return {
+      allow_internet_access: true,
+      denyOut: [
+        ...OPEN_PUBLIC_DENIED_CIDRS.filter((s) => !s.includes(":") && s !== "0.0.0.0/8"),
+        ...ipv6,
+      ],
+    };
+  const hosts = [...rules.publicNetwork.allowlist].sort();
+  if (!hosts.length) return { allow_internet_access: false };
+  if (!allowlist) refuse();
+  return { allowOut: hosts, denyOut: ["0.0.0.0/0", ...ipv6] };
+}
+
+async function killAll(vm: VM) {
+  z.object({ matched: z.int().nonnegative(), remaining: z.literal(0) }).parse(
+    await vm.agent("kill.all"),
+  );
+}
+async function tail(vm: VM, tag: string, offset: number, maxBytes: number) {
+  const reply = z
+    .object({
+      chunks: z.array(z.object({ stream: z.enum(["stdout", "stderr"]), text: z.string() })),
+      next: z
+        .int()
+        .min(offset)
+        .max(offset + maxBytes),
+      truncated: z.boolean(),
+      done: z.boolean(),
+    })
+    .parse(await vm.agent("tail", { offset, maxBytes }, [tag]));
+  const text = { stdout: "", stderr: "" };
+  for (const c of reply.chunks) text[c.stream] += c.text;
+  return { ...text, nextByte: reply.next, truncated: reply.truncated, done: reply.done };
+}
+async function work(
+  vm: VM,
+  call: DeviceCall,
+  credentials: ExecCredentials,
+  launched: () => Promise<void>,
+) {
+  switch (call.method) {
+    case "create":
+      return { id: vm.id };
+    case "resume":
+      return "resumed";
+    case "stat":
+      return vm.agent("file.stat", { path: call.args.path });
+    case "list":
+      return vm.agent("list", { path: call.args.path, limit: call.args.limit });
+    case "scan":
+      return vm.agent("scan", { path: call.args.base });
+    case "readFile": {
+      const { path, maxBytes } = call.args;
+      const r = z
+        .object({ bytes: z.string().nullable(), truncated: z.boolean().optional() })
+        .parse(await vm.agent("file.read", { path, maxBytes }));
+      return r.bytes === null
+        ? null
+        : { data: Uint8Array.from(decodeAgentBytes(r.bytes)), truncated: r.truncated };
+    }
+    case "writeFile": {
+      const { path, bytes, rules } = call.args;
+      if (
+        rules.writeRoots !== "instance" &&
+        !rules.writeRoots.some((root) => path.startsWith(root + "/"))
+      )
+        refuse();
+      const staging = randomUUID();
+      await vm.upload(staging, bytes);
+      await vm.agent("file.commit", { target: path }, [staging]);
+      return null;
+    }
+    case "backgroundStatus":
+      return vm.agent("status", {}, [call.args.tag]);
+    case "backgroundTail": {
+      const { tag, fromByte, maxBytes } = call.args;
+      const { done, ...result } = await tail(vm, tag, fromByte, maxBytes);
+      return result;
+    }
+    case "exec":
+    case "startBackground": {
+      const { command, cwd, env, timeoutMs, maxOutputBytes, tag, background } = call.args.req;
+      const stdin = credentials.secureInput?.();
+      const started = z.object({ accepted: z.literal(true), startedAt: z.string() }).parse(
+        await vm.agent(
+          call.method === "exec" ? "exec" : "background.start",
+          {
+            command,
+            cwd: cwd ?? "/workspace",
+            env: { ...env, ...resolveEnv(credentials.secretEnv) },
+            timeoutMs,
+            maxOutputBytes,
+            runAs: "sandbox",
+            ...(stdin !== undefined && { stdin: Buffer.from(stdin).toString("base64") }),
+            ...(background && { background }),
+          },
+          [tag],
+        ),
+      );
+      if (call.method === "startBackground") return { startedAt: started.startedAt };
+      await launched();
+      let stdout = "",
+        stderr = "",
+        offset = 0,
+        truncated = false;
+      for (;;) {
+        const next = await tail(vm, tag, offset, 65536);
+        if (next.nextByte > maxOutputBytes) refuse();
+        stdout += next.stdout;
+        stderr += next.stderr;
+        offset = next.nextByte;
+        truncated ||= next.truncated;
+        if (next.done) break;
+      }
+      const status = z
+        .object({
+          state: z.literal("exited"),
+          exitCode: z.int().nullable(),
+          timedOut: z.boolean().optional(),
+        })
+        .parse(await vm.agent("status", {}, [tag]));
+      return {
+        stdout,
+        stderr,
+        truncated,
+        exitCode: status.exitCode,
+        timedOut: status.timedOut ?? false,
+      };
+    }
+    default:
+      refuse();
+  }
+}
+
+export async function e2bDispatch(
+  deps: E2bRowDeps,
+  bound: BoundDeviceCall,
+  call: DeviceCall,
+  config: ReviewedE2bConfig,
+  attempt: () => void,
+  credentials: ExecCredentials,
+): Promise<unknown> {
+  const backend = deps.create ?? refuse();
+  if (bound.method !== call.method || bound.provider !== "device-e2b") refuse();
+  if (call.method === "report" || !E2B_DEVICE_METHODS.some((method) => method === call.method))
+    refuse();
+  const args = call.args;
+  if ("name" in args && args.name !== "cap-device-" + bound.deviceId) refuse();
+  if (call.method === "createFileSystem") {
+    // The internal create ticket names the E2B API operation, not an SDK instance attach.
+    const owner = { ...bound, method: "create" as const };
+    const engine = await e2bCreateEngine(deps, owner, config);
+    const auth = await resolveCloudCredentials(bound, engine, backend.store);
+    if (auth.kind !== "device-e2b") refuse();
+    const host = { ...engine.host, db: backend.store.db, route: { ...engine.host.route, ...auth } };
+    attempt();
+    await e2bTransport(host, owner, engine.work, engine.generation, "").dispatch(owner, {
+      step: "create",
+      localIds: [],
+    });
+    const vm = (await e2bInstance(deps, bound, attempt)) ?? refuse();
+    return { id: vm.id };
+  }
+  const vm = await e2bInstance(deps, bound, attempt);
+  const pause =
+    call.method === "destroyByName" || call.method === "destroy" || call.method === "suspend";
+  const remove = call.method === "destroyFileSystem" || call.method === "destroyFileSystemByName";
+  if (!vm) {
+    if (pause || remove) return null;
+    refuse();
+  }
+  if (
+    ("h" in args && args.h.id !== vm.id) ||
+    ("fileSystem" in args && args.fileSystem.id !== vm.id)
+  )
+    refuse();
+  try {
+    if (call.method === "kill") {
+      const tags = call.args.tags;
+      await backend.stopTags(bound, tags);
+      if ((await vm.inspect()).state === "paused") return { stopped: [], killed: [] };
+      return vm.agent("kill", { tags }, tags);
+    }
+    if (remove) {
+      await vm.inspect();
+      if ((await vm.api("DELETE", vm.path)) !== null) refuse();
+      return null;
+    }
+    if (pause) {
+      const fence = call.method === "suspend" ? null : (call.args.fence?.token ?? null);
+      const reservation = await backend.reserveNetwork(bound, fence);
+      vm.setWriter(reservation.writer);
+      try {
+        await vm.pause();
+      } catch (error) {
+        await backend.publishNetwork(bound, reservation.writer, null);
+        throw error;
+      }
+      await backend.publishNetwork(bound, reservation.writer, "closed");
+      return null;
+    }
+    const command = call.method === "exec" || call.method === "startBackground";
+    const rules = command ? call.args.req.rules : "rules" in args ? args.rules : undefined;
+    if (command && rules?.writeRoots !== "instance") refuse();
+    const desired = rules ? policy(rules, config.domainAllowlist) : undefined;
+    const token =
+      call.method === "create"
+        ? call.args.fence.token
+        : "h" in args
+          ? args.h.networkFence?.token
+          : undefined;
+    if (desired && token === undefined) refuse();
+    if (command) await backend.admitTag(bound, call.args.req.tag);
+    const { writer, previous, uncertain } = await backend.reserveNetwork(
+      bound,
+      desired ? (token ?? refuse()) : null,
+    );
+    vm.setWriter(writer);
+    let released = false;
+    try {
+      const state = await vm.inspect();
+      if (
+        vm.profile !==
+        e2bProfileDigest({
+          alias: config.template,
+          templateID: state.templateID,
+          timeout: config.timeoutSeconds,
+        })
+      )
+        refuse();
+      const fresh = state.state === "paused" || previous === null || previous === "closed";
+      if (state.state === "paused" || call.method === "create" || call.method === "resume") {
+        const result = await vm.api("POST", "/v2" + vm.path + "/connect", {
+          timeout: config.timeoutSeconds,
+          ...(state.state === "paused" && { memory: false }),
+        });
+        const connected = z
+          .object({ sandboxID: z.literal(vm.id), envdAccessToken: z.string().min(1) })
+          .parse(result);
+        if ((await vm.inspect()).envdAccessToken !== connected.envdAccessToken) refuse();
+      }
+      if (fresh) {
+        await vm.network({ allow_internet_access: false });
+        const hard = z
+          .object({ hardened: z.literal(true), incarnation: z.string().min(1) })
+          .parse(await vm.agent("harden"));
+        z.object({ contract: z.literal(2), treeSha256: z.literal(AGENT_DIGEST) }).parse(
+          await vm.agent("version"),
+        );
+        z.object({ incarnation: z.literal(hard.incarnation) }).parse(
+          await vm.agent("settle", { now: Date.now(), live: [] }),
+        );
+        // A stop accepted while paused cannot touch the VM. Replay it before opening
+        // the network and require proof for every tag, including unseen tags.
+        const stops = await backend.stoppedTags(bound);
+        for (let i = 0; i < stops.length; i += 1000) {
+          const tags = stops.slice(i, i + 1000);
+          const receipt = z
+            .object({ stopped: z.array(z.string()), killed: z.array(z.string()) })
+            .parse(await vm.agent("kill", { tags }, tags));
+          if (
+            receipt.stopped.length !== tags.length ||
+            tags.some((t) => !receipt.stopped.includes(t)) ||
+            receipt.killed.some((t) => !tags.includes(t))
+          )
+            refuse();
+        }
+      } else
+        z.object({ contract: z.literal(2), treeSha256: z.literal(AGENT_DIGEST) }).parse(
+          await vm.agent("version"),
+        );
+      const next = desired ? JSON.stringify(desired) : fresh ? "closed" : previous;
+      if (desired && (fresh || previous !== next)) {
+        if (!fresh || uncertain) await killAll(vm);
+        await vm.network(desired);
+        if (!fresh || uncertain) await killAll(vm);
+      }
+      // Keep ownership through launch. Tailing an accepted command must not block narrowing.
+      const release = async () => {
+        await backend.publishNetwork(bound, writer, next);
+        released = true;
+        vm.setWriter();
+      };
+      const result = await work(vm, call, credentials, release);
+      if (!released) await release();
+      return result;
+    } catch (error) {
+      if (!released) await backend.publishNetwork(bound, writer, null);
+      throw error;
+    }
+  } catch (error) {
+    if (!(error instanceof E2bEndpointError && error.status === 404 && error.e2bFormat))
+      throw error;
+    if (pause || remove) return null;
+    if (call.method === "resume") return "gone";
+    if (call.method === "create") throw new FileSystemGoneError("E2B file system is gone");
+    throw new SandboxGoneError("E2B sandbox is gone");
+  }
+}

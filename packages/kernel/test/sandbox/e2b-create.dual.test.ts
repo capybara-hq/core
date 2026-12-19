@@ -9,6 +9,7 @@ import { CloudCredentials } from "../../src/erasure/cloud-credentials.js";
 import { CloudKeys } from "../../src/erasure/cloud-keys.js";
 import type { CloudSchedule } from "../../src/erasure/cloud-schedule.js";
 import { E2bCreateReconcile } from "../../src/erasure/e2b-create-reconcile.js";
+import { orgCatalogDrift } from "../../src/erasure/org-catalog.js";
 import type { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import type { OutboxService } from "../../src/infra/outbox/outbox.service.js";
@@ -206,4 +207,37 @@ it.each(cases)("settles once: $order, listed $listed", async ({ order, listed })
       listed ? bound : { phase: "no_effect", state: "retired", engine_resource_id: null },
     );
   }
+});
+
+it("fences network publication and command tombstones across replicas", async () => {
+  const [a, b] = replicas;
+  expect(await orgCatalogDrift(a.h.db.db)).toBeUndefined();
+  const pool = pools[0] as ReturnType<typeof createDb>;
+  const orgId = "network",
+    deviceId = randomUUID();
+  await sql`INSERT INTO capybara.orgs(id,slug,name) VALUES (${orgId},${orgId},'Network')`.execute(
+    pool,
+  );
+  await sql`INSERT INTO capybara.devices(id,org_id,owner_kind,owner_account_id,provider)
+ VALUES (${deviceId},${orgId},'personal',${admin},'device-e2b')`.execute(pool);
+  const key = { orgId, deviceId };
+  await withOrgScope(orgId, async () => {
+    const first = await a.intents.reserveNetwork(key, 3);
+    await expect(b.intents.reserveNetwork(key, 4)).rejects.toThrow();
+    await a.intents.checkWriter(key, first.writer);
+    await a.intents.publishNetwork(key, first.writer, "open");
+    await expect(a.intents.checkWriter(key, first.writer)).rejects.toThrow();
+    const second = await b.intents.reserveNetwork(key, 4);
+    expect(second.previous).toBe("open");
+    await expect(a.intents.publishNetwork(key, first.writer, "open")).rejects.toThrow();
+    await b.intents.publishNetwork(key, second.writer, "closed");
+    await expect(a.intents.reserveNetwork(key, 3)).rejects.toThrow(/stale/i);
+    await expect(a.intents.reserveNetwork(key, NaN)).rejects.toThrow();
+    const same = await a.intents.reserveNetwork(key, 4);
+    expect(same.previous).toBe("closed");
+    await a.intents.publishNetwork(key, same.writer, "closed");
+    const tag = "01d1a949-e568-7000-8000-000000000007";
+    await b.intents.stopTags(key, [tag]);
+    await expect(a.intents.admitTag(key, tag)).rejects.toThrow();
+  });
 });

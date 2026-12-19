@@ -1814,6 +1814,23 @@ export interface DeviceE2bMarkerCheckTable {
   created_at: ColumnType<Date, never, never>;
 }
 
+export interface DeviceE2bNetworkTable {
+  org_id: string;
+  device_id: string;
+  fence: CleanupCounter;
+  policy: NullableText;
+  writer: NullableText;
+  pending: NullableText;
+  expires_at: TsNullable;
+}
+
+export interface DeviceE2bTagsTable {
+  org_id: string;
+  device_id: string;
+  tag: string;
+  stopped: boolean;
+}
+
 /** A listed late-create E2B orphan the inventory sweep saw (migration 0294). */
 export interface DeviceE2bInventorySightingsTable {
   org_id: ColumnType<string, string, never>;
@@ -3014,6 +3031,8 @@ export interface KernelDatabase {
   device_host_service_starts: DeviceHostServiceStartsTable;
   device_engine_pairings: DeviceEnginePairingsTable;
   device_e2b_marker_check: DeviceE2bMarkerCheckTable;
+  device_e2b_network: DeviceE2bNetworkTable;
+  device_e2b_tags: DeviceE2bTagsTable;
   device_e2b_inventory_sightings: DeviceE2bInventorySightingsTable;
   device_service_events: DeviceServiceEventsTable;
   device_service_event_cursors: DeviceServiceEventCursorsTable;

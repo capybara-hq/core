@@ -330,28 +330,14 @@ describe("bound allocation", () => {
       }),
   );
 
-  it.each([false, true])(
-    "delivers admitted supervisor input only to the authenticated PID (secret env %s)",
-    (secret) =>
-      scoped(async () => {
-        const { work, endpoint } = fixture([
-          "inspect",
-          "inspect",
-          secret ? "secretExec" : "exec",
-          "inspect",
-          "stdin",
-          "inspect",
-          "close",
-        ]);
-        const action = secret
-          ? { ...exec, secretEnv: { DEMO_KEY: () => secrets.secretEnv } }
-          : { ...exec };
-        const { dispatch } = work(action);
-        Object.assign(action, { command: "substitution" });
-        await expect(dispatch()).resolves.toStrictEqual({ state: "accepted" });
-        endpoint.done();
-      }),
-  );
+  it("refuses the legacy exec path before exposing command data, secrets or stdin", () =>
+    scoped(async () => {
+      const { work, send } = fixture([]);
+      await expect(
+        work({ ...exec, secretEnv: { DEMO_KEY: () => secrets.secretEnv } }).dispatch(),
+      ).rejects.toThrow();
+      expect(send).not.toHaveBeenCalled();
+    }));
 
   it("sends only admitted file and service helper fields", () =>
     scoped(async () => {
@@ -372,14 +358,13 @@ describe("bound allocation", () => {
       endpoint.done();
     }));
 
-  it("requires independent policy readback before work and process ownership before stdin", () =>
+  it("requires independent policy readback before file work", () =>
     scoped(async () => {
-      const { work, host, endpoint } = fixture(["inspect", "inspect", "inspect", "exec"]);
+      const { work, host, endpoint } = fixture(["inspect"]);
       host.verifyNetwork = async () => false;
-      await expect(work(exec).dispatch()).rejects.toThrow();
-      host.verifyNetwork = async () => true;
-      host.verifyProcess = async () => false;
-      await expect(work(exec).dispatch()).rejects.toThrow();
+      await expect(
+        work({ method: "readFile", path: "/workspace/a.txt", maxBytes: 3 }).dispatch(),
+      ).rejects.toThrow();
       endpoint.done();
     }));
 
@@ -607,17 +592,6 @@ describe("bound allocation", () => {
       await expect(stop(changed)).rejects.toThrow();
       endpoint.done();
     }));
-  it("does not substitute a PID returned for a different process", () =>
-    scoped(async () => {
-      const { host, work, endpoint } = fixture(["inspect", "inspect", "exec"]);
-      host.route.send = async (wire) => {
-        const body = endpoint.receiveJson(wire);
-        return { body: endpoint.requests.length === 3 ? { event: { start: { pid: 79 } } } : body };
-      };
-      await expect(work(exec).dispatch()).rejects.toThrow();
-      endpoint.done();
-    }));
-
   it("stops the tree before escalating to a still-live recorded PID and verifies again", () =>
     scoped(async () => {
       const { stop, host, endpoint } = fixture([
@@ -750,11 +724,13 @@ describe("bound allocation", () => {
 
 it("refuses an extra field in a work Start reply", () =>
   scoped(async () => {
-    const { host, work, endpoint } = fixture(["inspect", "inspect", "exec"]);
+    const { host, work, endpoint } = fixture(["inspect", "inspect", "fileHelper"]);
     host.route.send = async (wire) => {
       const body = endpoint.receiveJson(wire);
       return { body: endpoint.requests.length === 3 ? { ...(body as object), extra: true } : body };
     };
-    await expect(work(exec).dispatch()).rejects.toThrow();
+    await expect(
+      work({ method: "readFile", path: "/workspace/a.txt", maxBytes: 3 }).dispatch(),
+    ).rejects.toThrow();
     endpoint.done();
   }));
