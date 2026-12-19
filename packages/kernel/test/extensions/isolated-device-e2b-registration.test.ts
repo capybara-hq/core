@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { E2B_DEVICE_METHODS } from "../../src/ctx/device-provider-check.js";
 import { childE2bProvider } from "../../src/extensions/isolated/child-device-provider.js";
+import type { InvokeBroker } from "../../src/extensions/isolated/child-streams.js";
 import { parseDeviceDescriptor } from "../../src/extensions/isolated/codecs/device-provider.js";
 import { inProcessE2bRefused } from "../../src/extensions/isolation-test-seam.js";
 
@@ -60,7 +61,10 @@ describe("the brokered E2B registration (child)", () => {
   it("relays the host's ticket and returns only an exact method echo", async () => {
     const outcome = { method: "exec", ok: true, value: { exitCode: 0 } };
     const broker = vi.fn(async () => ({ ok: true, value: outcome }));
-    const { invoke } = childE2bProvider({ transport: "e2b", declarations }, broker);
+    const { invoke } = childE2bProvider(
+      { transport: "e2b", declarations },
+      broker as unknown as InvokeBroker,
+    );
     await expect(invoke("exec", ["step", ["l1"], { method: "exec" }], signal)).resolves.toBe(
       outcome,
     );
