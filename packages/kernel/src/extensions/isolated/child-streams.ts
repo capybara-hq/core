@@ -5,6 +5,7 @@ import {
   type ObjectHead,
 } from "@capybara-hq/plugin-sdk";
 import { linkSignals } from "../../linked-signal.js";
+import { idleTimeoutRefusal } from "../../net/idle-bound.js";
 import { dialSocket, dialUpgrade } from "./child-net-handle.js";
 import { ISOLATED_MODEL_UPLOAD_BYTES, ISOLATED_STREAM_CHUNK } from "./child-protocol.js";
 import type { ModelFailure } from "./codecs/model-events.js";
@@ -184,6 +185,9 @@ export function childNet(
     upgrade: (url, opts) => dialUpgrade(call, currentSignal(), url, opts),
     probeIdentityPolicy: () => call("net", "probeIdentityPolicy", [], currentSignal()),
     async fetch(url, init, opts) {
+      // The same rule as in-process (#2295): 0 (no idle bound) needs the request's own signal.
+      const idleRefusal = idleTimeoutRefusal(opts?.idleTimeoutMs, init?.signal != null);
+      if (idleRefusal !== undefined) throw new TypeError(idleRefusal);
       const active = currentSignal();
       const probe = probeOnly();
       const model = !probe && modelUpload();
@@ -232,7 +236,9 @@ export function childNet(
               redirect: request.redirect,
               ...data,
             },
-            opts,
+            opts?.idleTimeoutMs === undefined
+              ? opts
+              : { ...opts, ...(init?.signal != null && { signalled: true }) },
           ],
           s,
         );

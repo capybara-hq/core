@@ -135,6 +135,7 @@ export function createModelGateway(host: Host) {
         placed: KernelNetCredential | undefined,
         confirm: () => Promise<void>,
         authority: AbortSignal | undefined,
+        idleTimeoutMs?: number,
       ) {
         if (
           keyless
@@ -184,6 +185,7 @@ export function createModelGateway(host: Host) {
               credential: "",
               model: { binding, credential, authority, keyless },
               init,
+              ...(idleTimeoutMs !== undefined && { idleTimeoutMs }),
             },
             async (consent) => {
               for (const permission of [key, consent]) {

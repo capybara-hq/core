@@ -2783,6 +2783,7 @@ export interface ExtensionNet {
     fetch(url: string, init?: RequestInit, opts?: {
         orgId?: string;
         secretRef?: SecretReference;
+        idleTimeoutMs?: number;
     }): Promise<Response>;
     probeIdentityPolicy?(): Promise<IdentityPolicyProbe>;
     upgrade?(url: string, init: ExtensionUpgradeInit): Promise<ExtensionUpgradeResult>;
@@ -4587,6 +4588,12 @@ export interface NavStateV1 {
     current: NavSectionId | null;
     items: NavItemV1[];
 }
+
+// @public
+export const NET_IDLE_TIMEOUT_DEFAULT_MS = 300000;
+
+// @public
+export const NET_IDLE_TIMEOUT_MAX_MS = 2147483647;
 
 // @public
 export type NetDeniedCode = "net.insecure_url" | "net.private_address" | "net.dns_failed" | "net.redirect" | "egress.proxy_unsupported" | "net.proxy_refused" | "egress.upgrade_limit" | "egress.upgrade_isolated_unsupported";

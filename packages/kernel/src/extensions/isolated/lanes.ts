@@ -153,6 +153,8 @@ export interface ModelLaneCall {
   readonly method: string;
   readonly sha512: string;
   readonly stream?: StreamConsumer;
+  /** A chat stream's idle watchdog (ms): the child's `ctx.net.fetch` inherits it (#2295). */
+  readonly idleMs?: number;
   confirm(): Promise<void>;
   read(payload: unknown): unknown;
   settle(reply: unknown, signal: AbortSignal): Promise<void>;

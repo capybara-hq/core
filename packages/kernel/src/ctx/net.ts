@@ -35,6 +35,7 @@ import {
   type FakeEngineBinding,
 } from "../net/device-engine.js";
 import { checkEngineRequest, collidesWithIsolation } from "../net/device-engine-policy.js";
+import { effectiveIdleTimeout, idleTimeoutRefusal } from "../net/idle-bound.js";
 import { PinnedClientPool } from "../net/pinned-client-pool.js";
 import {
   type PlatformRoute,
@@ -731,7 +732,7 @@ export function createExtensionNet(
   const route = platformRoute(deps.plugin);
   if (route) {
     const transport: PlatformTransport = async (
-      { origin, org, credential, method, operation, init, model },
+      { origin, org, credential, method, operation, init, model, idleTimeoutMs },
       current,
     ) => {
       try {
@@ -769,7 +770,7 @@ export function createExtensionNet(
           { route, current, keyless: model?.keyless },
           url.href,
           init,
-          { orgId: org },
+          { orgId: org, ...(idleTimeoutMs !== undefined && { idleTimeoutMs }) },
           undefined,
           model?.credential,
           model?.authority,
@@ -851,6 +852,10 @@ export function createExtensionNet(
     accounting: HttpAccounting,
   ): Promise<Response> {
     const [orgId, tenant] = orgs;
+    // Before any claim or I/O: a refused bound spends no reference and opens no connection.
+    const idleRefusal = idleTimeoutRefusal(opts?.idleTimeoutMs, init?.signal != null);
+    if (idleRefusal !== undefined) throw new TypeError(idleRefusal);
+    const bodyTimeoutMs = effectiveIdleTimeout(opts?.idleTimeoutMs);
     let credential = supplied;
     if (opts?.secretRef !== undefined && credential === undefined) {
       // only a connector reference resolves here; it is spent by this claim whatever follows
@@ -929,6 +934,7 @@ export function createExtensionNet(
         ...deps.seams,
         ...accounting,
         ...(redirects !== undefined && { redirects }),
+        bodyTimeoutMs,
       };
       const requestWithSignal = { ...request, signal };
       return pool

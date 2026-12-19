@@ -6,6 +6,7 @@ import {
   isCanonicalSecretOrigin,
   isNetDeniedError,
   type Lease,
+  NET_IDLE_TIMEOUT_MAX_MS,
   SCOPED_SECRET_NAME_RE,
   type SecretReferenceUse,
   type TriggerEvent,
@@ -29,6 +30,7 @@ import {
 import { loggedHost } from "../../devices/public-suffix.js";
 import { asPlatform, withOrgScope } from "../../infra/database/org-scope.js";
 import { linkSignals } from "../../linked-signal.js";
+import { idleTimeoutRefusal, modelStreamTransportIdle } from "../../net/idle-bound.js";
 import {
   type ConnectorReferences,
   isConnectorReference,
@@ -249,7 +251,21 @@ const netOptions = z.strictObject({
     .string()
     .refine((ref) => referenceId.safeParse(ref).success || isConnectorReference(ref))
     .optional(),
+  // the response body's idle bound (#2295); 0 (none) only from a request with its own signal
+  idleTimeoutMs: z.number().int().min(0).max(NET_IDLE_TIMEOUT_MAX_MS).optional(),
+  // set by the child's shim when the request carries an `init.signal`
+  signalled: z.literal(true).optional(),
 });
+type NetOptions = z.infer<typeof netOptions>;
+/**
+ * The options a child sent, with its idle bound accepted: 0 (no bound) only from a request with its
+ * own signal. The RPC signal bounds every brokered request to its invocation either way.
+ */
+function parseNetOptions(value: unknown): NetOptions {
+  const opts = netOptions.parse(value ?? {});
+  if (idleTimeoutRefusal(opts.idleTimeoutMs, opts.signalled === true) !== undefined) refuse();
+  return opts;
+}
 type IssuedSecret = SecretReferenceUse & {
   revision: string;
   namespace: string;
@@ -655,8 +671,15 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
     scope: Invocation,
     secretRef?: string,
     requester?: CodecScope,
+    stated?: number,
   ) => {
     const requested = new URL(string(urlValue));
+    // A model stream's fetch inherits the model's idle bound, behind its watchdog.
+    const idleTimeoutMs =
+      stated ??
+      (scope.model?.idleMs === undefined
+        ? undefined
+        : modelStreamTransportIdle(scope.model.idleMs));
     const init = requestInit.parse(initValue);
     const config = scope.credentialConfig;
     const gateway =
@@ -744,12 +767,22 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
       };
       if (gateway) {
         if (!scope.model || (secretRef !== undefined && !placement)) return refuse();
-        return await gateway.send(request, placement, scope.model.confirm, scope.authoritySignal);
+        return await gateway.send(
+          request,
+          placement,
+          scope.model.confirm,
+          scope.authoritySignal,
+          idleTimeoutMs,
+        );
       }
       return await ctx.net.fetch(
         url.href,
         request,
-        org === undefined ? {} : { orgId: org, ...(inherited && { publicOnly: true as const }) },
+        {
+          ...(org !== undefined && { orgId: org }),
+          ...(org !== undefined && inherited && { publicOnly: true as const }),
+          ...(idleTimeoutMs !== undefined && { idleTimeoutMs }),
+        },
         // A platform setup probe must satisfy broker policy unless the host uses a live alias.
         org === undefined ? authorize : undefined,
         credential,
@@ -1028,9 +1061,9 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
       return store.write(org, name, value).catch(() => refuse());
     },
     "net.fetch": ([url, init, requested], org, scope, signal, requester) => {
-      const opts = netOptions.parse(requested ?? {});
+      const opts = parseNetOptions(requested);
       own(org, opts.orgId ?? org);
-      return fetch(url, init, org, signal, scope, opts.secretRef, requester);
+      return fetch(url, init, org, signal, scope, opts.secretRef, requester, opts.idleTimeoutMs);
     },
     "storage.get": async ([supplied, key, opts], org, scope, signal) => {
       own(org, supplied);
@@ -1359,7 +1392,7 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
       }
       if (platformListing) {
         if (name === "net.fetch") {
-          const opts = netOptions.parse(args[2]);
+          const opts = parseNetOptions(args[2]);
           if (
             args.length !== 3 ||
             opts.orgId !== undefined ||
@@ -1367,7 +1400,16 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
             isConnectorReference(opts.secretRef)
           )
             return refuse();
-          return fetch(args[0], args[1], undefined, signal, scope, opts.secretRef, requester);
+          return fetch(
+            args[0],
+            args[1],
+            undefined,
+            signal,
+            scope,
+            opts.secretRef,
+            requester,
+            opts.idleTimeoutMs,
+          );
         }
         if (name === "net.read") return readNet(args, undefined, scope);
         if (name === "net.close") return readers.close(scope, args[0]);

@@ -18,6 +18,7 @@ import type { ExtensionEffects } from "../../src/ctx/durable-effects.service.js"
 import { bindCredentialResponse, credentialResponseSignals } from "../../src/ctx/net.js";
 import { createScopedSecrets } from "../../src/ctx/secrets.js";
 import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
+import { childNet, type InvokeBroker } from "../../src/extensions/isolated/child-streams.js";
 import { ChannelExchange } from "../../src/extensions/isolated/codecs/channel.js";
 import {
   CodecInvocation,
@@ -232,6 +233,70 @@ describe("codec invocations (3.2e)", () => {
     expect(warned).toContain('"plugin":"isolated-fixture"');
     expect(warned).not.toContain("example.test");
     codec.close();
+  });
+});
+
+describe("the child's response body idle bound (#2295)", () => {
+  const fetchWith = (opts: unknown, scope: Invocation = org) =>
+    broker(
+      "broker.net.fetch",
+      ["https://example.test/stream", { method: "GET", headers: [] }, opts],
+      scope,
+      current.signal,
+    );
+  const sentOptions = () => fetcher.mock.calls.at(-1)?.[2];
+
+  it("refuses 0 without the request's own signal before any request", async () => {
+    network.mockResolvedValue(true);
+    await expect(fetchWith({ idleTimeoutMs: 0 })).rejects.toMatchObject({ code: "refused" });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it.each([-1, 1.5, 2_147_483_648, "60000"])("refuses the malformed bound %s", async (bound) => {
+    network.mockResolvedValue(true);
+    await expect(fetchWith({ idleTimeoutMs: bound })).rejects.toThrow();
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("passes a stated bound, and 0 from a signalled request, to ctx.net", async () => {
+    network.mockResolvedValue(true);
+    await fetchWith({ idleTimeoutMs: 45_000 });
+    expect(sentOptions()).toEqual({ orgId: "org-a", idleTimeoutMs: 45_000 });
+    await fetchWith({ idleTimeoutMs: 0, signalled: true });
+    expect(sentOptions()).toEqual({ orgId: "org-a", idleTimeoutMs: 0 });
+    await fetchWith(undefined);
+    expect(sentOptions()).toEqual({ orgId: "org-a" });
+  });
+
+  it("the child's shim refuses 0 without a signal and marks a signalled request", async () => {
+    const send = vi.fn(async () => ({ status: 200, statusText: "", headers: [] }));
+    const net = childNet(
+      send as unknown as InvokeBroker,
+      () => current.signal,
+      () => false,
+      () => false,
+    );
+    const url = "https://example.test/stream";
+    await expect(net.fetch(url, {}, { idleTimeoutMs: 0 })).rejects.toThrow(
+      /idleTimeoutMs 0 \(no idle bound\) needs an init\.signal/,
+    );
+    expect(send).not.toHaveBeenCalled();
+    const own = new AbortController();
+    await net.fetch(url, { signal: own.signal }, { idleTimeoutMs: 0 });
+    await net.fetch(url, {}, { idleTimeoutMs: 45_000 });
+    await net.fetch(url);
+    expect(
+      send.mock.calls.map((call) => (call as unknown[])[2] as unknown[]).map((a) => a[2]),
+    ).toEqual([{ idleTimeoutMs: 0, signalled: true }, { idleTimeoutMs: 45_000 }, undefined]);
+  });
+
+  it("gives a model stream's fetch the model's idle bound behind its watchdog", async () => {
+    network.mockResolvedValue(true);
+    const model = { idleMs: 90_000 } as NonNullable<Invocation["model"]>;
+    await fetchWith(undefined, { ...org, model });
+    expect(sentOptions()).toEqual({ orgId: "org-a", idleTimeoutMs: 95_000 });
+    await fetchWith({ idleTimeoutMs: 10_000 }, { ...org, model });
+    expect(sentOptions()).toEqual({ orgId: "org-a", idleTimeoutMs: 10_000 });
   });
 });
 

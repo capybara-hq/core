@@ -167,6 +167,7 @@ When more than the threshold passes between two stream events, the kernel's watc
 - An ordinary chat model can leave it unset and use the kernel default;
 - A model whose reasoning / thinking phase may go a long time without events must set it large: anthropic uses 300000 uniformly (5 minutes); openai gets it per model from the deployment config `models[].streamIdleTimeoutMs`;
 - Too small treats normal long thinking as hung and retries repeatedly; too large means a real hang takes a long time to reach degradation.
+- The transport follows it (#2295): a `ctx.net.fetch` a provider makes inside its stream without its own `opts.idleTimeoutMs` gets that threshold plus 5 s as its body idle bound (`net/idle-bound.ts`: an `AsyncLocalStorage` around each stream step in-process, `ModelLaneCall.idleMs` in the isolated broker), so the watchdog fires first and the error is the watchdog's `timeout`, never undici's 300 s `UND_ERR_BODY_TIMEOUT`.
 
 ## Tests: the conformance suite, the fake model server and model-fake
 
