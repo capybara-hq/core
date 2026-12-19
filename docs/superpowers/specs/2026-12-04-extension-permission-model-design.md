@@ -367,6 +367,66 @@ can declare a separate sensitive raw-read permission with names and scope. Keep 
 kernel custody, no enumeration and no cross-org reads or writes. Send decrypted config only
 when declared, current and needed by the invocation.
 
+### Reviewed socket profiles for long connections (4.4b, coordinator ruling 2026-12-19)
+
+A vendor long connection whose endpoint discovery needs a credential runs that discovery in the
+kernel, never in the plugin: secret custody comes first, so the child never holds the credential
+the discovery request carries. Slack Socket Mode (`slack-socket`, `SLACK_SOCKET_PROFILE`) is the
+first such profile. Lark's long connection (`lark-socket`) is the second and mirrors it. A child
+that would discover the endpoint itself and have the kernel check the URL at dial time was
+rejected (it needs a body placement of the secret, and the response can echo it).
+
+A socket profile is a fixed, versioned SDK constant that a channel credential placement names. It
+fixes, with no field a plugin, connection or config chooses:
+- **Discovery.** One kernel operation: method, origin and path. Slack: `POST
+  https://slack.com/api/apps.connections.open` with the brokered app-level token. Lark: `POST
+  <region root>/callback/ws/endpoint`, where the region root is exactly `https://open.feishu.cn` or
+  `https://open.larksuite.com`, and the body is built only from the brokered `lark-tenant`
+  credential (`AppID`, `AppSecret`). No plugin-chosen URL, body, header or query. The fake vendor
+  origin is admitted only under the isolation test seam's channel fixture, never by config.
+- **Response.** Parsed strictly against a closed schema (Lark: `code`, `msg`, `data.URL`,
+  `data.ClientConfig` with its four numeric fields), bounded in size; any other shape, a non-zero
+  vendor code or an oversized body refuses the connect.
+- **Destination policy.** The discovered URL must match the profile's exact host pattern for the
+  region, scheme `wss:`, port 443 (explicit or default) and the profile's optional path prefix.
+  Refused: userinfo, a fragment, an IP literal host, any other scheme, port or host, and a
+  resolution to a private, loopback or link-local address (`ctx.net`'s checks at DNS and connect
+  time; the resolved address is pinned for the dial). The handshake treats any redirect as an
+  error. Slack: `^wss-(?:primary|backup|[0-9]+)\.slack\.com$` (unchanged). Lark:
+  `^msg(?:[0-9]+)?-frontier\.feishu\.cn$` for the Feishu region and
+  `^msg(?:[0-9]+)?-frontier\.larksuite\.com$` for the Lark region, path prefix `/ws/`.
+  Lark publishes no exact long-connection host. Its firewall guidance allows the whole vendor
+  domain (`*.feishu.cn`, [Feishu help center: firewall domain and IP allowlist](https://www.feishu.cn/hc/zh-CN/articles/360044683233)),
+  and the official SDK dials whatever discovery returns (`@larksuiteoapi/node-sdk` `WSClient`).
+  The profile narrows that to the observed `msg-frontier` hosts inside the documented domains. A
+  host Lark adds outside the pattern refuses the connect (fail closed) until a new profile version
+  admits it.
+- **Heartbeat and liveness** where the kernel owns them (Slack's native ping/pong). Lark's
+  application heartbeat, protobuf framing and fragment reassembly stay in the plugin, over the
+  socket it is handed.
+
+**The discovered URL is a credential.** Its query carries a ticket, device id or access key. The
+kernel never logs, audits, meters by, returns or puts it in an error; the socket handed to the
+child reports only the origin as its `url`, and the child never sees the URL or the discovery
+response. Refusals carry a fixed reason code only.
+
+**Grant binding and review.** The placement, with its profile, is part of the revision's
+permission keys, so it is bound in the revision grant and shown on the review page through the
+placement's purpose. It replaces `permissions.fullAccess.rawEgress` for Lark: the same change that
+adds `lark-socket` removes Lark's raw egress declaration (no compatibility path).
+
+**Reconnects.** Every reconnect reruns the kernel discovery under the current grant (the 5 s grant
+epoch). A revoked or narrowed grant closes the open socket and refuses the rediscovery.
+
+**Credential-free vendors.** A generic policy where a manifest declares WSS host suffixes and the
+plugin dials a URL it discovered itself is reserved for vendors whose discovery carries no
+credential. Nothing needs it now and it is not implemented.
+
+**Tests (red-first).** Each refusal above has a test that fails without its guard, including a
+discovery response pointing off policy (host, scheme, port, path, userinfo, fragment, IP literal,
+private resolution, redirect), an unknown response shape, an oversized response, a revoked grant
+on reconnect, and the discovered URL asserted absent from logs, audit rows and error messages.
+
 ### Brokered credential placement and push delivery
 
 The first secret reference contract (plan 2.2d) covers one shape: an org lane, a secret the plugin
@@ -533,7 +593,9 @@ calls routed to the provider. The vendor receives the request.
 
 Kernel owns gateway role, connection identity, inbound dispatch, dedupe and acknowledgement
 after successful dispatch. Use brokered long connections and webhook endpoints, typed
-message/card callbacks and scoped connection credentials.
+message/card callbacks and scoped connection credentials. A long connection whose discovery needs
+a credential is opened through a reviewed socket profile ("Reviewed socket profiles for long
+connections"): the kernel discovers and dials, the child gets only the socket.
 
 **Review exposure.** Messages, sender and destination identities, conversation/thread IDs and
 attachments delivered by its connected tenant. Can send in that connection's name.
