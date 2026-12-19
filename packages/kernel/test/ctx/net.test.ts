@@ -508,10 +508,12 @@ describe("ctx.net.fetch: config", () => {
       noProxy: [],
     };
     const net = makeNet();
-    // the proxy resolves the name (and owns SSRF protection for it): no local lookup, no pin
-    const res = await net.fetch(`https://target.example:${tlsPort}/p`, {}, { orgId: orgA });
+    const named = await refused(net.fetch("https://mcp.internal/x", {}, { orgId: orgA }));
+    expect(named.code).toBe("net.private_address");
+    expect(connects).toEqual([]);
+    const res = await net.fetch(`https://public.example:${tlsPort}/p`, {}, { orgId: orgA });
     expect(await res.text()).toBe("ok");
-    expect(connects).toEqual([`target.example:${tlsPort}`]);
+    expect(connects).toEqual([`public.example:${tlsPort}`]);
     expect(pinned).toEqual([]);
     const literal = await refused(net.fetch("https://10.0.0.1/x", {}, { orgId: orgA }));
     expect(literal).toMatchObject({ code: "net.private_address", host: "10.0.0.1" });

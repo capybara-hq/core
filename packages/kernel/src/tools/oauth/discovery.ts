@@ -1,4 +1,5 @@
 import type { KernelConfig } from "../../config/schema.js";
+import { proxyPolicy } from "../../net/proxy.js";
 import { type LookupFn, NetDeniedError, type NetPolicy } from "../../net/public-address.js";
 import { NetBodyTooLargeError, safeFetch } from "../../net/safe-fetch.js";
 import type { ConnectorFetch } from "../connector-egress.js";
@@ -42,9 +43,7 @@ export function oauthNetPolicy(cfg: KernelConfig): NetPolicy {
     allowInsecureLoopback: cfg.tools.oauthAllowInsecureLoopback,
     allowPrivateHosts: cfg.net.allowPrivateHosts,
     trustedOrigins: [],
-    ...(cfg.net.httpsProxy !== undefined && {
-      proxy: { url: cfg.net.httpsProxy, noProxy: cfg.net.noProxy },
-    }),
+    ...proxyPolicy(cfg.net),
   };
 }
 

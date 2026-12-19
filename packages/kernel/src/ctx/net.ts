@@ -53,6 +53,7 @@ import {
   UndeclaredPrivateEndpointError,
   UPGRADE_TOKEN_RE,
 } from "../net/private-endpoints.js";
+import { proxyPolicy } from "../net/proxy.js";
 import {
   isLoopbackHost,
   type LookupFn,
@@ -509,9 +510,7 @@ export function createPushEgress(
           allowPrivateHosts: [],
           trustedOrigins: [],
           extension: { privateHint: "Push egress requires a public destination." },
-          ...(net.httpsProxy !== undefined && {
-            proxy: { url: net.httpsProxy, noProxy: net.noProxy },
-          }),
+          ...proxyPolicy(net),
         },
         { ...deps.seams, maxBytes: 64 * 1024, redirects: "refuse" },
         consume,
@@ -551,9 +550,7 @@ function upgradeConfig(config: Pick<KernelConfigService, "get">): UpgradeLimitsC
  *   PG when `opts.orgId` is given (the host reads them through its per-replica cache keyed by the
  *   grant epoch, `isolated/network-policy-cache.ts`: a change applies on every replica within the
  *   5 s revocation bound; another org's allowances never apply), public addresses only without an
- *   org, and the
- *   deployment's egress proxy (`net.httpsProxy` / `net.noProxy`: a proxied https request is
- *   resolved by the proxy, which then owns SSRF protection; IP-literal targets are still checked);
+ *   org, and the deployment's egress proxy (local checks before CONNECT unless DNS is delegated);
  * - without an org, a `net.privateEndpoints` alias granted to this plugin admits its exact origin,
  *   path prefix and methods (`private-endpoints.ts`): private addresses allowed, checked and pinned
  *   locally, never through the proxy, never the isolation Engine API; an org-bound request never
@@ -1212,9 +1209,7 @@ export function createExtensionNet(
       allowInsecureLoopback: deps.isolated !== true && net.allowInsecureLoopback,
       allowPrivateHosts: exemptions.allowPrivateHosts,
       trustedOrigins: exemptions.trustedOrigins,
-      ...(net.httpsProxy !== undefined && {
-        proxy: { url: net.httpsProxy, noProxy: net.noProxy },
-      }),
+      ...proxyPolicy(net),
       extension: orgId ? { privateHint: ORG_PRIVATE_HINT } : noOrgHints(url, deps.plugin),
       ...(privateEndpoint !== undefined && { privateEndpoint }),
     };

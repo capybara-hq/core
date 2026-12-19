@@ -17,7 +17,12 @@ import { resolveGitCommit } from "../../src/catalog/git-source.js";
 import { PinnedClientPool } from "../../src/net/pinned-client-pool.js";
 import { bypassesProxy, proxyAgent, proxyUrlProblem } from "../../src/net/proxy.js";
 import { type LookupFn, NetDeniedError, type NetPolicy } from "../../src/net/public-address.js";
-import { NetBodyTooLargeError, pinnedAgent, safeFetch } from "../../src/net/safe-fetch.js";
+import {
+  checkEgress,
+  NetBodyTooLargeError,
+  pinnedAgent,
+  safeFetch,
+} from "../../src/net/safe-fetch.js";
 import { selfSigned } from "./self-signed.js";
 
 const { cert, key } = selfSigned(
@@ -118,12 +123,9 @@ const policy = (over: Partial<NetPolicy> = {}, proxyUrl?: string): NetPolicy => 
   ...over,
 });
 const init = () => ({ signal: AbortSignal.timeout(5_000) });
-/** The kernel's own DNS must never be asked for a proxied target. */
-const noLookup: LookupFn = async (host) => {
-  throw new Error(`resolved ${host} locally`);
-};
+const publicLookup: LookupFn = async () => [{ address: "93.184.216.34", family: 4 }];
 const viaProxy = {
-  lookup: noLookup,
+  lookup: publicLookup,
   proxyDispatcherFor: (u: string) => proxyAgent(u, { ca: cert }),
 };
 
@@ -137,7 +139,7 @@ async function denied(p: Promise<unknown>): Promise<NetDeniedError> {
 }
 
 describe("safeFetch through an egress proxy", () => {
-  it("tunnels with CONNECT, sends Basic proxy credentials and never resolves the target", async () => {
+  it("tunnels with CONNECT, sends Basic proxy credentials after a public DNS answer", async () => {
     const url = `http://capy:p%40ss@127.0.0.1:${httpProxyPort}`;
     const res = await safeFetch(
       `https://target.example:${targetPort}/x`,
@@ -158,7 +160,7 @@ describe("safeFetch through an egress proxy", () => {
       init(),
       policy({}, `https://127.0.0.1:${httpsProxyPort}`),
       {
-        lookup: noLookup,
+        lookup: publicLookup,
         proxyDispatcherFor: (u) => proxyAgent(u, { ca: cert, proxyCa: cert }),
       },
     );
@@ -183,15 +185,56 @@ describe("safeFetch through an egress proxy", () => {
     expect(httpLog.connects).toEqual([]);
   });
 
-  it("lets an IP-literal target exempted by allowPrivateHosts through the proxy", async () => {
-    const res = await safeFetch(
-      `https://10.1.2.3:${targetPort}/lit`,
-      init(),
-      policy({ allowPrivateHosts: ["10.1.0.0/16"] }),
-      viaProxy,
-    );
+  it.each(["10.0.0.8", "127.0.0.1", "169.254.169.254", "198.18.0.1"])(
+    "rejects a mixed DNS answer containing %s before CONNECT",
+    async (address) => {
+      const e = await denied(
+        safeFetch(`https://target.example:${targetPort}/x`, init(), policy(), {
+          ...viaProxy,
+          lookup: async () => [
+            { address: "93.184.216.34", family: 4 },
+            { address, family: 4 },
+          ],
+        }),
+      );
+      expect(e.code).toBe("net.private_address");
+      expect(httpLog.connects).toEqual([]);
+    },
+  );
+
+  it("delegates DNS only for names when explicitly enabled", async () => {
+    const p = policy();
+    if (p.proxy) p.proxy.resolvesNames = true;
+    const options = {
+      ...viaProxy,
+      lookup: async () => {
+        throw new Error("unexpected local DNS");
+      },
+    };
+    const res = await safeFetch(`https://target.example:${targetPort}/x`, init(), p, options);
     expect(await res.text()).toBe("ok");
-    expect(httpLog.connects).toEqual([`10.1.2.3:${targetPort}`]);
+    const e = await denied(safeFetch("https://10.0.0.1/x", init(), p, options));
+    expect(e.code).toBe("net.private_address");
+    expect(httpLog.connects).toEqual([`target.example:${targetPort}`]);
+  });
+
+  it("fails closed when local resolution fails", async () => {
+    const e = await denied(
+      safeFetch(`https://target.example:${targetPort}/x`, init(), policy(), {
+        ...viaProxy,
+        lookup: async () => [],
+      }),
+    );
+    expect(e.code).toBe("net.dns_failed");
+    expect(httpLog.connects).toEqual([]);
+  });
+
+  it("pins an exempt IP literal directly even with proxy DNS enabled", async () => {
+    const p = policy({ allowPrivateHosts: ["10.1.0.0/16"] });
+    if (p.proxy) p.proxy.resolvesNames = true;
+    const { route } = await checkEgress("https://10.1.2.3/lit", p, {}, init().signal);
+    expect(route).toEqual({ ips: ["10.1.2.3"] });
+    expect(httpLog.connects).toEqual([]);
   });
 
   it("goes direct for a noProxy host, resolving and pinning it locally", async () => {
@@ -200,8 +243,8 @@ describe("safeFetch through an egress proxy", () => {
       lookups += 1;
       return [{ address: "127.0.0.1", family: 4 }];
     };
-    const p = policy({ allowPrivateHosts: ["direct.example"] });
-    p.proxy = { url: p.proxy?.url ?? "", noProxy: ["example"] };
+    const p = policy({ trustedOrigins: [`https://direct.example:${targetPort}`] });
+    p.proxy = { url: p.proxy?.url ?? "", noProxy: ["example"], resolvesNames: true };
     const pinned: string[][] = [];
     const res = await safeFetch(`https://direct.example:${targetPort}/d`, init(), p, {
       lookup,
@@ -317,7 +360,7 @@ describe("the tunnel itself", () => {
     try {
       const text = await failure(
         safeFetch(`https://target.example:${targetPort}/x`, init(), policy(), {
-          lookup: noLookup,
+          lookup: publicLookup,
           proxyDispatcherFor: (u) => proxyAgent(u, { ca: [cert, other.cert] }),
         }),
       );
@@ -377,7 +420,7 @@ describe("the tunnel itself", () => {
       const started = Date.now();
       const text = await failure(
         safeFetch(`https://target.example:${targetPort}/x`, init(), policy({}, proxy.url), {
-          lookup: noLookup,
+          lookup: publicLookup,
           proxyDispatcherFor: (u) => proxyAgent(u, { ca: cert, tunnelTimeoutMs: 400 }),
         }),
       );
@@ -421,7 +464,7 @@ describe("proxy helpers", () => {
   });
 });
 
-// --- a git marketplace behind the proxy, with a fake-IP resolver ---
+// --- a git marketplace behind the proxy with delegated DNS ---
 
 describe("git through the egress proxy", () => {
   let git: FakeGitServer;
@@ -454,14 +497,15 @@ describe("git through the egress proxy", () => {
     tunnelPort = targetPort;
   });
 
-  it("resolves a commit through the proxy although local DNS would answer a fake IP", async () => {
+  it("resolves a commit through the proxy without local DNS when explicitly delegated", async () => {
     const head = await git.commit("market", { "marketplace.json": "{}" });
     tunnelPort = (front.address() as AddressInfo).port;
-    // without the proxy, git.example would be checked against the local resolver; with it, never
+    const net = policy();
+    if (net.proxy) net.proxy.resolvesNames = true;
     const sha = await resolveGitCommit(
       { url: `https://git.example:${tunnelPort}/market.git` },
       {
-        net: policy(),
+        net,
         signal: AbortSignal.timeout(30_000),
         maxBytes: 10 * 1024 * 1024,
         tempRoot,
@@ -512,7 +556,7 @@ describe("pooled HTTP/2 egress", () => {
       let addresses = [{ address: "127.0.0.1", family: 4 }];
       const lookup: LookupFn = async () => {
         lookups++;
-        return addresses;
+        return route === "connect" ? [{ address: "93.184.216.34", family: 4 }] : addresses;
       };
       const request = (url = targetUrl, consume = (response: Response) => response.text()) =>
         pool.fetch(
@@ -520,7 +564,7 @@ describe("pooled HTTP/2 egress", () => {
           { ...init(), method: "POST", body: "{}" },
           net,
           {
-            lookup: route === "connect" ? noLookup : lookup,
+            lookup,
             dispatcherFor: (ips) => pinnedAgent(ips, { ca: cert, allowH2: true }),
             proxyDispatcherFor: (url) => proxyAgent(url, { ca: cert, allowH2: true }),
           },
@@ -530,7 +574,7 @@ describe("pooled HTTP/2 egress", () => {
         expect(await request()).toBe("http2");
         expect(await request()).toBe("http2");
         expect(sessions.size).toBe(1);
-        expect(lookups).toBe(route === "direct" ? 2 : 0);
+        expect(lookups).toBe(2);
         expect(httpLog.connects).toEqual(route === "connect" ? [`target.example:${port}`] : []);
         if (route === "direct") {
           const held = request(new URL("/hold", targetUrl).href, async (response) => {
@@ -637,7 +681,7 @@ it("closes a pending CONNECT immediately when the serving client's authority is 
     `https://target.example:${targetPort}/push`,
     init(),
     policy({ proxy: { url: proxy.url, noProxy: [] } }),
-    { lookup: noLookup },
+    { lookup: publicLookup },
     ["org"],
     [authority.signal],
   );

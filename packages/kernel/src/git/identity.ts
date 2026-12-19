@@ -8,6 +8,7 @@ import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import { proxyPolicy } from "../net/proxy.js";
 import type { NetPolicy } from "../net/public-address.js";
 import {
   ConnectorEgress,
@@ -67,9 +68,7 @@ export function gitNetPolicy(config: KernelConfig): NetPolicy {
     allowInsecureLoopback: config.tools.oauthAllowInsecureLoopback,
     allowPrivateHosts: config.net.allowPrivateHosts,
     trustedOrigins: [],
-    ...(config.net.httpsProxy !== undefined && {
-      proxy: { url: config.net.httpsProxy, noProxy: config.net.noProxy },
-    }),
+    ...proxyPolicy(config.net),
   };
 }
 

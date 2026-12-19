@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { marketplaceNetPolicy } from "../../src/catalog/marketplace-fetch.js";
-import { secretValues } from "../../src/config/fields.js";
+import { configFields, secretValues } from "../../src/config/fields.js";
 import { resolveConfig } from "../../src/config/load.js";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 
@@ -14,6 +14,10 @@ describe("net.httpsProxy / net.noProxy", () => {
   it("defaults to no proxy: the marketplace policy has none", () => {
     const c = resolveConfig(base, {});
     expect(c.net.httpsProxy).toBeUndefined();
+    expect(c.net.proxyResolvesNames).toBe(false);
+    const field = configFields(KernelConfigSchema).find((f) => f.path === "net.proxyResolvesNames");
+    expect(field?.meta?.platformOnly).toBe(true);
+    expect(field?.meta?.hot).toBeFalsy();
     expect(c.net.noProxy).toEqual([]);
     expect(marketplaceNetPolicy(c).proxy).toBeUndefined();
   });
@@ -21,10 +25,12 @@ describe("net.httpsProxy / net.noProxy", () => {
   it("is read from the environment and reaches the marketplace policy", () => {
     const c = resolveConfig(base, {
       CAPYBARA_NET__HTTPS_PROXY: "http://u:pw@proxy.internal:3128",
+      CAPYBARA_NET__PROXY_RESOLVES_NAMES: "true",
       CAPYBARA_NET__NO_PROXY: '["git.internal", ".corp.example"]',
     });
     expect(marketplaceNetPolicy(c).proxy).toEqual({
       url: "http://u:pw@proxy.internal:3128",
+      resolvesNames: true,
       noProxy: ["git.internal", ".corp.example"],
     });
   });
