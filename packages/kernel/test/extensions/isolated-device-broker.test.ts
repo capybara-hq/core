@@ -272,6 +272,8 @@ function cloud(f: Fixture, child: Child) {
     effective: async () => ({
       engine: { kind: "device-docker", route: f.route, profile, work: exec },
     }),
+    // the Docker transport is unmarked (#2312): only the isolated test grant reaches it
+    cloudEngines: true,
   };
   return {
     options,
@@ -738,6 +740,42 @@ it.each([
   closed(f);
   clean(f, [String(error)]);
 });
+
+// 5.3a defense in depth: Docker and E2B stay unmarked until #2312, so without the isolated test
+// grant the broker refuses either engine kind before any step reaches the child or the engine.
+it.each(["device-docker", "device-e2b"] as const)(
+  "refuses the %s engine without the test grant, before any step",
+  async (kind) => {
+    const f = fixture();
+    const t = cloud(f, async () => {
+      throw fault;
+    });
+    delete t.options.cloudEngines;
+    const invoke = vi.spyOn(t.options.lanes, "invoke");
+    const effective = t.options.effective;
+    t.options.effective = async (call) => {
+      const config = await effective(call);
+      if (kind === "device-docker") return config;
+      // the bound call names the E2B provider, as a real E2B revision's would
+      Object.assign(call, { provider: kind });
+      const docker = config.engine as Extract<typeof config.engine, { kind: "device-docker" }>;
+      return {
+        engine: {
+          kind,
+          host: { route: f.route, profile: {} },
+          generation: identity.generation,
+          work: docker.work,
+        } as unknown as typeof config.engine,
+      };
+    };
+    const error = await t.run().catch((e: Error) => e);
+    expect(error).toMatchObject({ message: "Device provider failed" });
+    expect(invoke).not.toHaveBeenCalled();
+    expect(f.route.send).not.toHaveBeenCalled();
+    expect(t.readEnv).not.toHaveBeenCalled();
+    closed(f);
+  },
+);
 
 it("detaches an uncooperative engine and both abort listeners after a holder revocation", async () => {
   const f = fixture();

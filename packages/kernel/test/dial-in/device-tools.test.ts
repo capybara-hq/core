@@ -22,8 +22,11 @@ import { DevicesService } from "../../src/devices/devices.service.js";
 import { readEnrollment } from "../../src/devices/owner-consent.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { DialInRelay } from "../../src/dial-in/relay.js";
+import { isIsolatedPoint } from "../../src/extensions/isolated/cold-start.js";
+import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
-import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { RunExecution } from "../../src/runtime/run-execution.js";
 import { ManagedDeviceContextRecorder } from "../../src/sandbox/managed-device-context.js";
@@ -192,6 +195,39 @@ const viewOf = async (req: Req, id: string): Promise<DeviceView> => {
   expect(res.statusCode, res.body).toBe(200);
   return (res.json() as { device: DeviceView }).device;
 };
+
+// 5.3a M1: the isolated device wiring is installed at boot on every replica, with no test seam,
+// yet nothing reaches it before the marking: a released dial-in provider still carries its
+// provider forcing key and runs in process.
+describe("the isolated device wiring before the 5.3a marking", () => {
+  it("is installed at boot, and a released dial-in revision still runs in process", async () => {
+    const kdb = k.app.get(KernelDb);
+    // the boot installations hold: a second production install is refused
+    expect(() => k.app.get(DialInRelay).installIsolated(kdb)).toThrow();
+    expect(() => k.app.get(DeviceProviders).installIsolated((() => {}) as never)).toThrow();
+    const loaded = k.app
+      .get(ExtensionRegistry)
+      .list("device-provider")
+      .filter((e) => e.plugin === "fake-dial-in");
+    expect(loaded).toHaveLength(1);
+    expect(isIsolatedPoint(loaded[0]?.impl)).toBe(false);
+    const grants = await asPlatform("test: read the fixture's revision grant", () =>
+      kdb.db
+        .selectFrom("extension_revision_grants")
+        .select(["keys", "realms"])
+        .where("plugin", "=", "fake-dial-in")
+        .execute(),
+    );
+    expect(grants.length).toBeGreaterThan(0);
+    for (const g of grants) {
+      // the grant covers the server full access the provider forcing key requires
+      expect(g.keys).toContain("execution.full-access:server");
+      expect((g.realms as { server?: string[] }).server).toContain(
+        "execution.provider.unsupported:device-provider@2",
+      );
+    }
+  });
+});
 
 describe("a dial-in device through the devices API", () => {
   it("devices list shows dialIn and online for a fake-dial-in device and no machine-only fields", async () => {

@@ -33,7 +33,7 @@ import { z } from "zod";
 import type { Keyring } from "../ctx/secrets.js";
 import type { DeviceProviderOffNotice } from "../device-access/host-service-stop.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
-import type { KernelDb } from "../infra/database/kernel-db.js";
+import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform, withOrgScope, withoutOrgScope } from "../infra/database/org-scope.js";
 import { type LeaseHandle, LockService } from "../infra/lock/lock.service.js";
 import { KERNEL_BUS, KERNEL_LOGGER, KEYRING, REDIS } from "../infra/tokens.js";
@@ -1995,12 +1995,38 @@ export type DialInAdmission =
 @Injectable()
 export class DialInGateway {
   private installation: { db: KernelDb; signal: AbortSignal } | undefined;
+  private boot: { dispose: () => Promise<void> } | undefined;
   isolatedFixture() {
     return this.installation;
   }
+
+  /**
+   * Isolated serving as every gateway replica installs it at boot: a device-local connection
+   * also takes isolated items (one queue peek when its ordinary queue is empty). Only an isolated
+   * relay capture enqueues them, and only for a revision placed isolated: none before the 5.3a
+   * marking.
+   */
+  onApplicationBootstrap() {
+    if (this.installation || !(this.kdb instanceof KernelDb)) return;
+    this.boot = this.install(this.kdb);
+  }
+
+  /**
+   * Test seam: isolated serving under the named test admission. It supersedes the boot
+   * installation; a second test installation is refused.
+   */
   installIsolatedForTest(db: KernelDb, options: KernelIsolationTestSeams) {
     requireDeviceFixture(db, options);
-    if (this.installation) throw new Error("Fixture already installed");
+    if (this.installation && !this.boot) throw new Error("Fixture already installed");
+    const boot = this.boot;
+    this.boot = undefined;
+    // the boot installation's connections withdraw before the test one serves
+    void boot?.dispose();
+    this.installation = undefined;
+    return this.install(db);
+  }
+
+  private install(db: KernelDb) {
     const controller = new AbortController();
     const fixture = { db, signal: controller.signal };
     this.installation = fixture;
@@ -2060,6 +2086,8 @@ export class DialInGateway {
     @Inject(DeviceSettingsPush) readonly settings: Pick<DeviceSettingsPush, "sendCurrent">,
     /** Verifies isolated items' admission MACs (`admission-mac.ts`). */
     @Inject(KEYRING) readonly keyring: Keyring,
+    /** The database the boot installation reads isolated facts from. */
+    @Inject(KernelDb) private readonly kdb: KernelDb,
   ) {
     // ctx.dialIn.openStream on this process reaches the sockets this gateway holds
     access.serveStreams(this);

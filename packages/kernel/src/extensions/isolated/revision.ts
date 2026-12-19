@@ -95,6 +95,7 @@ import {
   assertIsolatedToolSchema,
   type IsolatedSectionGrant,
   isolatedDeploymentSchema,
+  isolatedDeviceProvider,
   isolatedEndpointSchema,
 } from "./admission.js";
 import { IsolatedGrantUncertain, type IsolatedInvocationGrant } from "./authorization.js";
@@ -897,7 +898,8 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
   if (deviceFixture || manifest.provides.includes(deviceProviderCodec.point)) {
     if (
       !deviceFixture ||
-      options.grant?.deviceProviderFixture !== true ||
+      // the isolated test grant, or a device provider whose every transport is marked (5.3a)
+      (options.grant?.deviceProviderFixture !== true && !isolatedDeviceProvider(section)) ||
       manifest.provides.length !== 1 ||
       manifest.provides[0] !== deviceProviderCodec.point ||
       section.manifest.name !== manifest.name ||

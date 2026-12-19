@@ -291,6 +291,7 @@
   "sandbox/exec-intents.test.ts",
   "sandbox/instance.test.ts",
   "sandbox/isolated-device-calls.test.ts",
+  "sandbox/isolated-widening.test.ts",
   "sandbox/lifecycle.test.ts",
   "sandbox/loopback-review.unit.test.ts",
   "sandbox/modes.test.ts",

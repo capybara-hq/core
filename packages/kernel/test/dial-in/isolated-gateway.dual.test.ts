@@ -3047,7 +3047,7 @@ it("drives the isolated point from SandboxService's lease points and narrow entr
 });
 
 /**
- * A run's use of the isolated device for an exec (#2272): a request-approval conversation of the
+ * A run's use of the isolated device for an exec (#2272): an approve-for-me conversation of the
  * device owner, its recorded paths, and the instance's committed roots and applied limits naming
  * the owner's device workspace (what a started device has verified).
  */
@@ -3056,11 +3056,28 @@ async function execUse(x: Awaited<ReturnType<typeof workSetup>>) {
   const agentId = randomUUID();
   await sql`INSERT INTO capybara.agents (id, org_id, owner_account_id, visibility, current_version)
     VALUES (${agentId}, ${orgId}, ${actor.accountId}, 'org', 1)`.execute(raw);
-  // a request-approval conversation: its owner's command runs once, without a standing grant
+  // an approve-for-me conversation with its live delegation: its owner's command runs under the
+  // standing grant ("auto"); an isolated device refuses a one-time ("once") approval (G2a)
   await sql`INSERT INTO capybara.conversations
       (id, org_id, agent_id, account_id, device_id, permission_profile)
     VALUES (${actor.conversationId}, ${orgId}, ${agentId}, ${actor.accountId}, ${x.deviceId},
-      'request-approval')`.execute(raw);
+      'approve-for-me')`.execute(raw);
+  const { consent } = await machine(x.m);
+  await db
+    .insertInto("device_delegations")
+    .values({
+      id: randomUUID(),
+      org_id: orgId,
+      device_id: x.deviceId,
+      account_id: actor.accountId,
+      conversation_id: actor.conversationId,
+      scope: JSON.stringify({
+        machineId: x.m.machineId,
+        epoch: (consent as { epoch: string }).epoch,
+      }),
+      decision: JSON.stringify({}),
+    })
+    .execute();
   // The conversation's recorded paths and the instance's committed roots and applied limits
   // name the owner's device workspace (what a started device has verified).
   const workspace = `/home/u/.capybara/workspace/${x.deviceId}`;

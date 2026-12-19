@@ -219,12 +219,35 @@ const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
  */
 @Injectable()
 export class DialInRelay {
-  private installation: AbortController | undefined;
+  private installation: { controller: AbortController; boot: boolean } | undefined;
+
+  /**
+   * The isolated capture as every replica installs it at boot (`IsolatedDeviceWiring`). It is
+   * reached only through the isolated device-local point, which only a revision its execution
+   * decision placed isolated has: before the 5.3a marking none is, because the provider's forcing
+   * key holds every released revision in process.
+   */
+  installIsolated(db: KernelDb) {
+    if (!(db instanceof KernelDb) || this.installation) refused();
+    return this.install(db, true);
+  }
+
+  /**
+   * Test seam: the same capture under the named test admission. It supersedes the boot
+   * installation (whose captures then refuse); a second test installation is refused.
+   */
   installIsolatedForTest(db: KernelDb, options: KernelIsolationTestSeams) {
     requireDeviceFixture(db, options);
-    if (this.installation) refused();
+    if (this.installation && !this.installation.boot) refused();
+    this.installation?.controller.abort();
+    this.installation = undefined;
+    return this.install(db, false);
+  }
+
+  private install(db: KernelDb, boot: boolean) {
     const controller = new AbortController();
-    this.installation = controller;
+    const installation = { controller, boot };
+    this.installation = installation;
     const host = {
       db,
       redis: this.redis,
@@ -245,7 +268,7 @@ export class DialInRelay {
       answerMarginMs: () => host.margin(),
       dispose: () => {
         controller.abort();
-        if (this.installation === controller) this.installation = undefined;
+        if (this.installation === installation) this.installation = undefined;
       },
     };
   }
