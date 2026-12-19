@@ -46,11 +46,16 @@ export class E2bEndpointError extends Error {
 
 export type E2bReply = { status: number; body: unknown; nextToken?: string };
 
+const forEnvd = Symbol("E2bEndpoint.forEnvd");
+type EndpointNet = Pick<KernelExtensionNet, "fetch"> & {
+  [forEnvd]?: (apiOrigin: string, origin: string) => Pick<KernelExtensionNet, "fetch">;
+};
+
 export interface E2bEndpointSources {
   /** `device-e2b`'s platform deployment config (stored and startup, unvalidated), if any. */
   config(): Promise<unknown>;
   /** The kernel's net under `device-e2b`'s live decisions ({@link e2bEndpointNet}). */
-  net: Pick<KernelExtensionNet, "fetch">;
+  net: EndpointNet;
 }
 
 /** A private-endpoint decision for `device-e2b`, read live (5 s fail-closed epoch). */
@@ -69,19 +74,39 @@ export function e2bEndpointNet(
   services: ExtensionNetServices & { log: Pick<Logger, "warn"> },
   decision: E2bPrivateDecision,
   signal: AbortSignal,
-): Pick<KernelExtensionNet, "fetch"> {
-  return createExtensionNet({
-    ...services,
-    plugin: E2B_PLUGIN,
-    isolated: true,
-    reuseConnections: true,
-    signal,
-    privateEndpointDeclared: (alias) => alias === E2B_PRIVATE_ENDPOINT_ALIAS,
-    privateEndpointGranted: (alias) =>
-      alias === E2B_PRIVATE_ENDPOINT_ALIAS
-        ? decision(alias)
-        : { allowed: false, reason: "ungranted" },
-  });
+): EndpointNet {
+  const make = (config: ExtensionNetServices["config"]) =>
+    createExtensionNet({
+      ...services,
+      config,
+      plugin: E2B_PLUGIN,
+      isolated: true,
+      reuseConnections: true,
+      signal,
+      privateEndpointDeclared: (alias) => alias === E2B_PRIVATE_ENDPOINT_ALIAS,
+      privateEndpointGranted: (alias) =>
+        alias === E2B_PRIVATE_ENDPOINT_ALIAS
+          ? decision(alias)
+          : { allowed: false, reason: "ungranted" },
+    });
+  const api = make(services.config);
+  return {
+    fetch: api.fetch,
+    // Only requestFor can supply a validated envd origin. Keep the alias restrictions and
+    // resolve this host independently, without changing the config seen by ctx.net.
+    [forEnvd]: (apiOrigin, origin) =>
+      make({
+        get: () => {
+          const cfg = services.config.get();
+          const alias = cfg.net.privateEndpoints?.e2b;
+          const privateEndpoints =
+            alias && new URL(alias.origin).origin === apiOrigin
+              ? { e2b: { ...alias, origin } }
+              : {};
+          return { ...cfg, net: { ...cfg.net, privateEndpoints } };
+        },
+      }),
+  };
 }
 
 /** The longest any single E2B request may run (the #2343 ruling on lease-less replicas). */
@@ -221,7 +246,10 @@ export class E2bEndpoint {
     const call = linkSignals([signal]);
     call.deadline(E2B_REQUEST_MAX_MS);
     try {
-      const response = await this.sources.net.fetch(url.toString(), {
+      const net = envd
+        ? (this.sources.net[forEnvd]?.(apiOrigin, origin) ?? this.sources.net)
+        : this.sources.net;
+      const response = await net.fetch(url.toString(), {
         method,
         headers: sent,
         ...(payload !== undefined && { body: payload }),

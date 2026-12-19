@@ -260,6 +260,8 @@ describe("E2bEndpoint: device-e2b's private-endpoint decision", () => {
   const DNS: Record<string, string> = {
     "e2b.internal": "10.9.0.5",
     "49983-sb7.e2b.internal": "10.9.0.6",
+    "49983-sb8.e2b.internal": "10.9.0.7",
+    "49983-sb9.e2b.internal": "169.254.169.254",
     "api.e2b.app": "93.184.216.34",
   };
   const lookup: LookupFn = async (host) => {
@@ -325,6 +327,34 @@ describe("E2bEndpoint: device-e2b's private-endpoint decision", () => {
       .request(privatePin, privateApi, signal)
       .catch(() => {});
     expect(pinned).toEqual([["10.9.0.5"]]);
+  });
+
+  const privateEnvd = (id: string) => envd({ origin: `https://49983-${id}.e2b.internal` });
+
+  it("pins each envd host separately under the API alias and checks each decision", async () => {
+    const decision = vi.fn(granted);
+    const endpoint = endpointWith(decision);
+    for (const id of ["sb7", "sb8"])
+      await endpoint.request(privatePin, privateEnvd(id), signal).catch(() => {});
+    expect(pinned).toEqual([["10.9.0.6"], ["10.9.0.7"]]);
+    expect(decision.mock.calls).toEqual([["e2b"], ["e2b"]]);
+  });
+
+  it("keeps the API alias restrictions on each envd request", async () => {
+    for (const change of [
+      { origin: "https://other.internal" },
+      { origin: "https://49983-sb7.e2b.internal" },
+      { pathPrefix: "/v2" },
+      { methods: ["GET"] },
+      { plugins: ["other"] },
+    ]) {
+      cfg.net.privateEndpoints = { e2b: { ...alias(), ...change } };
+      await denied(endpointWith(granted).request(privatePin, privateEnvd("sb7"), signal));
+    }
+    cfg.net.privateEndpoints = { e2b: alias() };
+    await denied(endpointWith(revoked).request(privatePin, privateEnvd("sb7"), signal));
+    await denied(endpointWith(granted).request(privatePin, privateEnvd("sb9"), signal));
+    expect(pinned).toEqual([]);
   });
 
   it("fails closed when device-e2b's private-endpoint decision is revoked", async () => {
