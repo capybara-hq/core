@@ -208,6 +208,65 @@ describe("an invocation's admission (the isolated broker)", () => {
   });
 });
 
+describe("the grant read's key test (#2308)", () => {
+  const GRANTED = [[], ["a"], ["a", "b"]];
+  const REQUIRED = [[], ["a"], ["b"], ["a", "b"], ["a", "b", "c"], ["c"]];
+
+  it("one `?&` over the required keys decides exactly as one `?` per key, ANDed", async () => {
+    for (const granted of GRANTED) {
+      for (const required of REQUIRED) {
+        const keys = sql`${JSON.stringify(granted)}::jsonb`;
+        const perKey = required.length
+          ? sql.join(
+              required.map((key) => sql`${keys} ? ${key}::text`),
+              sql` and `,
+            )
+          : sql`true`;
+        const { rows } = await sql<{ old: boolean; now: boolean }>`
+          select (${perKey}) as old, (${keys} ?& ${required}::text[]) as now
+        `.execute(pool);
+        expect(rows[0], `${granted} vs ${required}`).toEqual({
+          old: required.every((key) => granted.includes(key)),
+          now: required.every((key) => granted.includes(key)),
+        });
+      }
+    }
+  });
+
+  it("admits an invocation only when the grant holds every required key", async () => {
+    type Hook = "usage.report" | "model.request" | "tool.preExecute";
+    const keys = ["usage.report", "model.request"].map((hook) => `permissions.hooks:${hook}`);
+    await sql`
+      INSERT INTO capybara.extension_revision_grants
+        (plugin, version, sha512, generation, keys, purposes, purposes_digest, review_hash,
+         approval_scope, source, authority, publisher_evidence)
+      VALUES (${PLUGIN}, '1.0.0', ${NEW.sha512}, 1, ${JSON.stringify(keys)}::jsonb, '[]'::jsonb,
+        ${"0".repeat(64)}, 'h', 'all', 'review', 'super_admin', 'none')
+    `.execute(pool);
+    const admitted = (hooks: Hook[]) =>
+      admittedApprovalCovers(
+        db,
+        {
+          plugin: PLUGIN,
+          installedSha: undefined,
+          revision: { version: "1.0.0", sha512: NEW.sha512 },
+          orgId: undefined,
+        },
+        buildPermissionSet({
+          provides: [],
+          config: { deployment: [] },
+          tables: [],
+          permissions: { hooks },
+        }),
+      );
+    expect(await admitted([])).toBe(true);
+    expect(await admitted(["usage.report"])).toBe(true);
+    expect(await admitted(["usage.report", "model.request"])).toBe(true);
+    expect(await admitted(["usage.report", "model.request", "tool.preExecute"])).toBe(false);
+    expect(await admitted(["tool.preExecute"])).toBe(false);
+  });
+});
+
 describe("deployed revisions and history", () => {
   const serve = (replica: string, sha512: string) =>
     replicaStatusFor(pool, replica).write({

@@ -75,30 +75,49 @@ const ROLLBACK = CompiledQuery.raw("rollback");
 
 type StandaloneScope = AsyncLocalStorage<{ scope: OrgScope | undefined }>;
 
+/** Prepared reads per connection. */
+const PREPARED_READS = 64;
+/** Reads longer than this count against {@link LONG_READS} as well. */
+const LONG_READ_CHARS = 4096;
 /**
- * Reuse plans for recurring scoped reads. A connection prepares at most 64 statements and
- * remembers at most 128 first sightings; query shapes seen only once never use a prepared slot.
- * PostgreSQL still chooses between custom and generic plans for the bound parameters.
+ * Long reads prepared per connection. A long read's cached plan can hold about 1 MiB of backend
+ * memory (the isolated grant read: 12.6 KB of SQL, 22 subqueries), so this caps that part at
+ * about 4 MiB per connection.
  */
-class ReadPlans {
+const LONG_READS = 4;
+/** Reads longer than this are never prepared. */
+const MAX_READ_CHARS = 32_768;
+
+/**
+ * Reuse plans for recurring scoped reads. A connection prepares at most 64 statements, at most 4
+ * of them long, and remembers at most 128 first sightings; query shapes seen only once never use
+ * a prepared slot. PostgreSQL still chooses between custom and generic plans for the bound
+ * parameters. Exported for its unit test.
+ */
+export class ReadPlans {
   private readonly seen = new Set<string>();
   private readonly prepared = new Map<string, string>();
+  private long = 0;
 
   nameFor(sql: string, parameters: ReadonlyArray<unknown>): string | undefined {
     // Avoid expanding wildcards in persistent prepared result types during rolling migrations.
+    // `count(*)` expands nothing.
     if (
       !parameters.length ||
-      sql.length > 4096 ||
+      sql.length > MAX_READ_CHARS ||
       !sql.startsWith("select ") ||
-      sql.includes("*") ||
+      sql.replaceAll("count(*)", "").includes("*") ||
       sql === SET_SCOPE
     )
       return undefined;
     const name = this.prepared.get(sql);
-    if (name || this.prepared.size >= 64) return name;
+    if (name || this.prepared.size >= PREPARED_READS) return name;
+    const long = sql.length > LONG_READ_CHARS;
+    if (long && this.long >= LONG_READS) return undefined;
     if (this.seen.delete(sql)) {
       const prepared = `capybara_read_${this.prepared.size}`;
       this.prepared.set(sql, prepared);
+      if (long) this.long += 1;
       return prepared;
     }
     if (this.seen.size === 128) {
