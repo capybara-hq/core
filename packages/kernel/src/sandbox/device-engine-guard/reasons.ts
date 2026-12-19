@@ -22,6 +22,8 @@ export const GUARD_REASONS = [
   "caller_unauthenticated",
   "attest_busy",
   "attest_rate",
+  "body_timeout",
+  "tunnel_expired",
   "not_attested",
   "attest_stale",
   "connection_refused",

@@ -1,6 +1,6 @@
 import { chmod, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   deriveEngineKeys,
   engineTag,
@@ -45,6 +45,7 @@ const EGRESS_NETWORK = {
 
 const cleanups: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
+  vi.useRealTimers();
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
@@ -789,6 +790,46 @@ describe("the route allowlist", () => {
     expect(answer.status).toBe(403);
     expect(answer.json().reason).toBe("request_refused");
     expect(forwarded).toEqual([]);
+  });
+});
+
+describe("upgrade deadlines", () => {
+  /** Fakes only the guard's timers; sockets keep running on real I/O. */
+  async function fakeTimersOnceScheduled() {
+    while (vi.getTimerCount() === 0) await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  const upgradeHead = (length: number) =>
+    `POST /v1.44/exec/abc123/start HTTP/1.1\r\nHost: g\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Type: application/json\r\nContent-Length: ${length}\r\n\r\n`;
+
+  it("refuses an upgrade whose body does not arrive within 10 s and forwards nothing", async () => {
+    const env = await setup();
+    const client = await attested(env);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    client.socket.write(upgradeHead(15));
+    await fakeTimersOnceScheduled();
+    vi.advanceTimersByTime(9_999);
+    expect(client.socket.destroyed).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect((await readResponseHead(new ByteReader(client.socket))).status).toBe(403);
+    await client.closed;
+    expect(env.engine.business()).toEqual([]);
+  });
+
+  it("ends a tunnel after 120 s", async () => {
+    const env = await setup();
+    const client = await attested(env);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    client.socket.write(`${upgradeHead(16)}{"Detach":false}`);
+    const reader = new ByteReader(client.socket);
+    expect((await readResponseHead(reader)).status).toBe(101);
+    client.socket.write("ping");
+    expect((await reader.readExact(4)).toString()).toBe("ping");
+    await fakeTimersOnceScheduled();
+    vi.advanceTimersByTime(119_999);
+    client.socket.write("pong");
+    expect((await reader.readExact(4)).toString()).toBe("pong");
+    vi.advanceTimersByTime(1);
+    await client.closed;
   });
 });
 

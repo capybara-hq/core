@@ -52,6 +52,10 @@ export const ATTEST_BURST = 64;
 export const ATTESTS_PER_SECOND = 16;
 /** The header HAProxy sets to name the calling replica; stripped before forwarding. */
 export const SOURCE_HEADER = "x-capybara-src";
+/** An upgrade's body must arrive within this; node's parser no longer times it. */
+export const UPGRADE_BODY_DEADLINE_MS = 10_000;
+/** A tunnel's whole life, as HAProxy's tunnel timeout (spec §2.7: 120 s). */
+export const TUNNEL_LIFETIME_MS = 120_000;
 /** Request bodies are JSON with Content-Length, at most 32 KiB (spec §6, as the ACL). */
 export const MAX_REQUEST_BODY = 32 * 1024;
 
@@ -587,7 +591,16 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
         refuse("request_refused");
       if (head.length) client.unshift(head);
       const clientReader = new ByteReader(client);
-      const body = await clientReader.readExact(Number(length));
+      let bodyTimer: NodeJS.Timeout | undefined;
+      const body = await Promise.race([
+        clientReader.readExact(Number(length)),
+        new Promise<never>((_, reject) => {
+          bodyTimer = setTimeout(
+            () => reject(new GuardRefusal("body_timeout")),
+            UPGRADE_BODY_DEADLINE_MS,
+          );
+        }),
+      ]).finally(() => clearTimeout(bodyTimer));
       if (!isStrictObject(strictBody(body))) refuse("body_invalid");
       if (engine.reader.buffered > 0) refuse("engine_response_invalid");
       const headers = forwardedHeaders(req);
@@ -623,8 +636,17 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
       client.write(`HTTP/1.1 101 ${STATUS_CODES[101]}\r\n${lines}\r\n`, "latin1");
       if (fromEngine.length) client.write(fromEngine);
       if (fromClient.length) engine.socket.write(fromClient);
+      // The tunnel ends after its lifetime whatever flows; the kernel's calls take at most 60 s.
+      const lifetime = setTimeout(() => {
+        report("tunnel_expired");
+        client.destroy();
+        engine.socket.destroy();
+      }, TUNNEL_LIFETIME_MS);
       engine.socket.once("close", () => client.destroy());
-      client.once("close", () => engine.socket.destroy());
+      client.once("close", () => {
+        clearTimeout(lifetime);
+        engine.socket.destroy();
+      });
       engine.socket.pipe(client);
       client.pipe(engine.socket);
       client.resume();
