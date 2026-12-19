@@ -15,8 +15,9 @@ import { dirname, join } from "node:path";
  *   `GET /v2/sandboxes?metadata=<urlencoded k=v>&state=running,paused&limit=&nextToken=`（按元数据列出，
  *   分页游标在响应头 `x-next-token`）、`POST /v2/sandboxes/{id}/connect`（运行中 200、暂停的恢复后 201、
  *   不存在 404；`timeout` 只延长不缩短）、`POST /sandboxes/{id}/pause`（204；已暂停 409；不存在 404）、
- *   `DELETE /sandboxes/{id}`（204；不存在 404）, `GET /sandboxes/{id}` (200 `{sandboxID, templateID,
- *   domain, metadata, state, envdAccessToken?}`, the token only while running; else 404).
+ *   `DELETE /sandboxes/{id}`（204；不存在 404）。
+ * - Inspect: `GET /sandboxes/{id}` (200 `{sandboxID, templateID, domain, metadata, state,
+ *   envdAccessToken?}`, the token only while running; else 404).
  * - **envd**（同一个地址；按请求头 `E2b-Sandbox-Id` 路由，`X-Access-Token` 须与建沙箱时给的一致；沙箱不存在或
  *   已暂停时与 E2B 的边缘代理一样回 502）：`POST /files?path=&username=`（multipart 字段 `file`）、
  *   Connect 协议的 `POST /process.Process/Start`（`application/connect+json` 服务端流：start / data / end 事件，
