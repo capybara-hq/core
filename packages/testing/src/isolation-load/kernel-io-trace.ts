@@ -20,8 +20,18 @@ export interface KernelIoTiming {
   pgBorrows: number;
   /** Ask for a backend to the pool handing one over. */
   pgWaitMs: number;
-  /** `DISCARD ALL` and the org scope (one round trip). */
+  /**
+   * `DISCARD ALL` and the org scope (one round trip); for a borrow prepared ahead, the wait for
+   * that prelude still in flight.
+   */
   pgPreludeMs: number;
+  /**
+   * Preludes the call's borrows ran (#1519): on a borrow's path (every borrow that got a backend
+   * and was not prepared ahead) and ahead of the next borrow (each release that prepared one).
+   */
+  pgPreludes: number;
+  /** Borrows handed a backend prepared ahead: no prelude round trip on their path. */
+  pgPrepared: number;
   /** Prelude done to the borrow's end: the transaction itself. */
   pgExecMs: number;
   redisCommands: number;
@@ -64,7 +74,12 @@ export function kernelIoTiming(
   let pgWaitMs = 0;
   let pgPreludeMs = 0;
   let pgExecMs = 0;
+  let pgPreludes = 0;
+  let pgPrepared = 0;
   for (const borrow of pgBorrows) {
+    if (borrow.prepared) pgPrepared += 1;
+    else if (borrow.assignedAt !== null) pgPreludes += 1;
+    if (borrow.preparedAhead) pgPreludes += 1;
     const assigned = borrow.assignedAt ?? borrow.endedAt;
     const prepared = borrow.preparedAt ?? borrow.endedAt;
     pgWaitMs += Math.max(0, assigned - borrow.queuedAt);
@@ -82,6 +97,8 @@ export function kernelIoTiming(
     pgBorrows: pgBorrows.length,
     pgWaitMs,
     pgPreludeMs,
+    pgPreludes,
+    pgPrepared,
     pgExecMs,
     redisCommands: redis.length,
     redisMs,
