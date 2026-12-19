@@ -210,4 +210,116 @@ describe("compose-sandbox", () => {
       expect.stringMatching(/^compose-sandbox-read-only: sandbox-proxy .*overlays/),
     ]);
   });
+
+  /** An overlay service the shipped files do not have, added to the isolation overlay. */
+  const intruder = (lines: string) =>
+    violating("docker/compose.extension-isolation.yaml", (t) =>
+      replaceOnce(t, "services:\n", `services:\n  intruder:\n    image: busybox\n${lines}`),
+    );
+
+  it.each([
+    ['    network_mode: "service:api"\n', "service:api shares api's network namespace"],
+    ["    network_mode: host\n", "the host reaches every bridge network"],
+    ['    network_mode: "container:abc"\n', "another container's namespace"],
+  ])("counts %j as reaching the sandbox network (%s)", async (lines) => {
+    expect(await intruder(lines)).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^compose-sandbox-members: .*extra: intruder/),
+      ]),
+    );
+  });
+
+  it("fails when another service mounts the guard's socket volume", async () => {
+    expect(
+      await intruder(
+        "    volumes: [device-engine-guard-socket:/run/capybara-device-engine-guard]\n",
+      ),
+    ).toEqual([expect.stringMatching(/^compose-sandbox-guard-socket: intruder /)]);
+  });
+
+  it.each(["/var/run", "/run/", "/var", "/"])(
+    "fails when a service mounts %s, a parent of the Docker socket",
+    async (source) => {
+      expect(await intruder(`    volumes: ["${source}:/host"]\n`)).toEqual([
+        expect.stringMatching(/^compose-sandbox-socket: intruder mounts/),
+      ]);
+    },
+  );
+
+  it("fails when the guard mounts a parent directory instead of the socket itself", async () => {
+    const out = await violating("docker/compose.yaml", (t) =>
+      replaceOnce(
+        t,
+        "      - /var/run/docker.sock:/var/run/docker.sock\n",
+        "      - /var/run:/var/run\n",
+      ),
+    );
+    expect(out).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^compose-sandbox-socket: device-engine-guard mounts \/var\/run/),
+      ]),
+    );
+  });
+
+  it.each([
+    "2",
+    "${CAPYBARA_DEVICE_ENGINE_GUARD_SCALE:-2}",
+    "${CAPYBARA_DEVICE_ENGINE_GUARD_SCALE}",
+  ])("fails when the guard may run more than one replica (replicas: %s)", async (replicas) => {
+    const out = await violating("docker/compose.yaml", (t) =>
+      replaceOnce(
+        t,
+        "      replicas: ${CAPYBARA_DEVICE_ENGINE_GUARD_SCALE:-1}\n    image: *api-image\n    entrypoint:",
+        `      replicas: ${replicas}\n    image: *api-image\n    entrypoint:`,
+      ),
+    );
+    expect(out).toEqual([expect.stringMatching(/^compose-sandbox-replicas: device-engine-guard /)]);
+  });
+
+  it.each([
+    ['    group_add: ["10005"]\n', /^compose-sandbox-groups: intruder joins 10005/],
+    [
+      '    group_add: ["${CAPYBARA_DOCKER_GID}"]\n',
+      /^compose-sandbox-groups: intruder joins the Docker socket's group/,
+    ],
+    ['    group_add: ["10004"]\n', /^compose-sandbox-groups: intruder joins 10004/],
+  ])("fails when another service joins a guard group (%j)", async (lines, rule) => {
+    expect(await intruder(lines)).toEqual([expect.stringMatching(rule)]);
+  });
+
+  it("fails when sandbox-proxy or the guard gain or lose a group", async () => {
+    const proxy = await violating("docker/compose.yaml", (t) =>
+      replaceOnce(t, '    group_add: ["10005"]\n', '    group_add: ["10005", "0"]\n'),
+    );
+    expect(proxy).toEqual([expect.stringMatching(/^compose-sandbox-groups: sandbox-proxy .*"0"/)]);
+    const guard = await violating("docker/compose.yaml", (t) =>
+      t.replace(/ {4}group_add: \["\$\{CAPYBARA_DOCKER_GID:[^\n]*\n/, '    group_add: ["10005"]\n'),
+    );
+    expect(guard).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(
+          /^compose-sandbox-groups: device-engine-guard does not join the Docker socket's group/,
+        ),
+        expect.stringMatching(/^compose-sandbox-groups: device-engine-guard joins 10005/),
+      ]),
+    );
+  });
+
+  it("fails when any service sets the guard's test-only source opt-out", async () => {
+    const map = await violating("docker/compose.yaml", (t) =>
+      replaceOnce(
+        t,
+        "      DEVICE_ENGINE_KEY: /var/lib/capybara-device-engine-key/k\n",
+        '      DEVICE_ENGINE_KEY: /var/lib/capybara-device-engine-key/k\n      DEVICE_ENGINE_ALLOW_MISSING_SOURCE_FOR_TESTS: "true"\n',
+      ),
+    );
+    expect(map).toEqual([
+      expect.stringMatching(/^compose-sandbox-test-source: device-engine-guard /),
+    ]);
+    expect(
+      await intruder(
+        "    environment:\n      - DEVICE_ENGINE_ALLOW_MISSING_SOURCE_FOR_TESTS=false\n",
+      ),
+    ).toEqual([expect.stringMatching(/^compose-sandbox-test-source: intruder /)]);
+  });
 });

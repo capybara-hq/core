@@ -247,12 +247,10 @@ function acl(name: string) {
   expect(configs).toEqual([
     { source: `${name}-haproxy`, target: "/usr/local/etc/haproxy/haproxy.cfg" },
   ]);
-  const config = layout.configs[`${name}-haproxy`];
-  if (name === proxy) expect(config?.file).toBe("./extension-engine-proxy/haproxy.cfg");
-  const contents =
-    name === proxy
-      ? dockerFile("extension-engine-proxy/haproxy.cfg")
-      : config?.content?.replaceAll("$$", "$");
+  // Both proxies are read-only and mount their shipped config as a file.
+  const file = name === proxy ? "extension-engine-proxy/haproxy.cfg" : "sandbox-proxy/haproxy.cfg";
+  expect(layout.configs[`${name}-haproxy`]?.file).toBe(`./${file}`);
+  const contents = dockerFile(file);
   if (!contents) throw new Error("Missing ACL");
   return contents
     .split("\n")
