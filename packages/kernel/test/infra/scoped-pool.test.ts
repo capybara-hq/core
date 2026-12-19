@@ -113,6 +113,25 @@ describe("db.rls off", () => {
     await read();
     expect((await read()).rows).toEqual([{ n: 1 }]);
   });
+
+  it("discards a session whose prepared read's result type changed under it (#2316)", async () => {
+    const db = pool("off", 1);
+    // an extension's own migration changes a column under a live session
+    await sql`create table capybara.retyped_probe (id int primary key, v int)`.execute(db);
+    await sql`insert into capybara.retyped_probe values (1, 7)`.execute(db);
+    const read = () =>
+      sql<{ v: unknown }>`select v from capybara.retyped_probe where id = ${1}`.execute(db);
+    const pid = async () =>
+      (await sql<{ pid: number }>`select pg_backend_pid() as pid`.execute(db)).rows[0]?.pid;
+    await read();
+    await read();
+    const before = await pid();
+    await sql`alter table capybara.retyped_probe alter column v type text`.execute(db);
+    await expect(read()).rejects.toMatchObject({ code: "0A000" });
+    expect(await pid()).not.toBe(before);
+    expect((await read()).rows).toEqual([{ v: "7" }]);
+    expect((await read()).rows).toEqual([{ v: "7" }]);
+  });
 });
 
 describe("db.rls scoped", () => {

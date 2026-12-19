@@ -89,7 +89,7 @@ const LONG_READS = 4;
 const MAX_READ_CHARS = 32_768;
 
 /**
- * Reuse plans for recurring scoped reads. A connection prepares at most 64 statements, at most 4
+ * Reuse plans for recurring reads, on scoped and `db.rls` off pools alike. A connection prepares at most 64 statements, at most 4
  * of them long, and remembers at most 128 first sightings; query shapes seen only once never use
  * a prepared slot. PostgreSQL still chooses between custom and generic plans for the bound
  * parameters. Exported for its unit test.
@@ -225,7 +225,15 @@ function withScopedConnections(
                   ? pgClient.query({ text: query, values: [...parameters], name })
                   : target.query(query, parameters);
               return result.catch((error: unknown) => {
-                if (error instanceof pg.DatabaseError && error.code === "26000") discard = true;
+                // A failed named execution may leave a stale plan in the session: a deallocated
+                // statement (26000) or a result type changed by a migration under a live session
+                // (0A000 "cached plan must not change result type"). Retire the session rather
+                // than fail the read on it until the pool recycles it.
+                if (
+                  name !== undefined ||
+                  (error instanceof pg.DatabaseError && error.code === "26000")
+                )
+                  discard = true;
                 throw error;
               });
             };

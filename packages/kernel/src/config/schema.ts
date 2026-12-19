@@ -603,7 +603,7 @@ export const KernelConfigSchema = z.strictObject({
         .meta(
           meta({
             description:
-              "PostgreSQL row-level security mode where off leaves scope unset, scoped sets transaction-local scope while policies admit all rows, and enforce filters by transaction-local scope. Enforce requires the owner migration and enabled and forced org policies at startup. Both scoped modes require session-capable connections, with ordinary standalone queries sharing a round trip with their scope setup.",
+              "PostgreSQL row-level security mode where off leaves scope unset, scoped sets transaction-local scope while policies admit all rows, and enforce filters by transaction-local scope. Enforce requires the owner migration and enabled and forced org policies at startup. Every mode requires session-capable connections (no transaction-mode pooler such as PgBouncer pool_mode = transaction): recurring reads are prepared per session, and in both scoped modes ordinary standalone queries share a round trip with their scope setup.",
           }),
         ),
     })
