@@ -32,7 +32,9 @@ const CLOSE_TIMEOUT_MS = 5_000;
 /**
  * The opening handshake over `socket` (already connected, TLS included). A 3xx with a Location is
  * returned as a redirect; any other non-101 answer, a bad `Sec-WebSocket-Accept`, an unexpected
- * subprotocol or extension rejects. `signal` (the hop's deadline included) stops it.
+ * subprotocol or extension rejects. `signal` (the hop's deadline included) stops it. A completed
+ * handshake returns the socket paused, so nothing it receives is emitted before
+ * {@link KernelWebSocket} listens (its constructor resumes it).
  */
 export function websocketHandshake(
   socket: Socket,
@@ -75,7 +77,13 @@ export function websocketHandshake(
       } else resolve(outcome as HandshakeOutcome<WebSocket>);
     };
     const onAbort = () => finish(signal.reason ?? new Error("aborted"));
-    const onOpen = () => finish(null, { kind: "done", value: ws });
+    // Paused until KernelWebSocket listens: frames that came with the handshake's answer (a
+    // Slack Socket Mode server flushes queued envelopes right behind it) would otherwise be
+    // emitted while nobody listens yet, and lost (plugins#546)
+    const onOpen = () => {
+      ws.pause();
+      finish(null, { kind: "done", value: ws });
+    };
     const onError = (e: Error) => finish(new Error(`The WebSocket handshake failed: ${e.message}`));
     ws.on("unexpected-response", (req, res) => {
       const status = res.statusCode ?? 0;
@@ -166,6 +174,8 @@ export class KernelWebSocket implements ExtensionWebSocket {
     });
     ws.on("close", (code, reason) => this.closed(code, reason.toString()));
     this.guard.start();
+    // the handshake paused the socket until these listeners were in place
+    this.resumeIfRoom();
   }
 
   get protocol(): string {

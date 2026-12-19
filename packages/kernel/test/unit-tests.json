@@ -219,6 +219,7 @@
   "net/idle-bound.test.ts",
   "net/network-classes-parity.test.ts",
   "net/public-address.test.ts",
+  "net/websocket-early-frames.test.ts",
   "orgs/directory-sync-redact.test.ts",
   "orgs/roles.test.ts",
   "orgs/security-settings.test.ts",
