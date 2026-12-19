@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { startDeviceEngineGuard } from "./guard.js";
-import { guardSettingsFromEnv } from "./settings.js";
+import { guardSettingsFromEnv, guardStartupWarnings } from "./settings.js";
 
 /**
  * The device-engine guard process (spec 2026-12-19-docker-production-transport-design.md §2.2):
@@ -11,6 +11,8 @@ const { gid, options } = guardSettingsFromEnv(process.env, (path) => readFileSyn
 if (!process.getgroups?.().includes(gid) || process.getuid?.() === 0) {
   throw new Error("The device Engine guard requires a non-root identity in the socket's group");
 }
+
+for (const line of guardStartupWarnings(options)) process.stderr.write(`${line}\n`);
 
 // Node's default SIGTERM exit is the shutdown, as for the isolation guard: in-flight dispatches
 // become unknown outcomes for the kernel (spec §4).

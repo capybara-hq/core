@@ -39,6 +39,7 @@ function describe(m: DeviceEngineMeasurement, state: DeviceEnginePairingState): 
       : []),
     `  sandbox image: ${present(m.images.sandbox, "present", "missing")}`,
     `  egress image: ${present(m.images.egress, "present", "missing")}`,
+    `  source header: ${present(m.allowMissingSourceForTests, "NOT required (DEVICE_ENGINE_ALLOW_MISSING_SOURCE_FOR_TESTS, tests only)", "required")}`,
     "",
     `Impact: ${impact}`,
     "Only the record's Engine tag, mode and generation change; no device, allocation or stop record is written.",
@@ -65,6 +66,12 @@ export async function runDeviceEngineEnroll(
     if (!measured.deploymentMatches) {
       io.stderr.write(
         "capybara: the guard reports another deployment than CAPYBARA_DEPLOYMENT_ID; give the guard and the kernel the same CAPYBARA_DEPLOYMENT_ID first\n",
+      );
+      return 1;
+    }
+    if (measured.allowMissingSourceForTests) {
+      io.stderr.write(
+        "capybara: the guard runs with DEVICE_ENGINE_ALLOW_MISSING_SOURCE_FOR_TESTS, which only tests may set; remove it from the guard's environment and restart the guard first\n",
       );
       return 1;
     }

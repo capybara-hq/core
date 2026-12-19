@@ -117,6 +117,7 @@ describe("the attest", () => {
       runsc: true,
       userns: false,
       images: { sandbox: true, egress: true },
+      allowMissingSourceForTests: true,
     });
     expect(answer.text).not.toContain(ID_D);
     expect(answer.text).not.toContain(ID_D.replaceAll("-", ""));
@@ -132,6 +133,19 @@ describe("the attest", () => {
     expect(info.status).toBe(403);
     expect(info.text).not.toContain(ID_D);
     expect(env.engine.requests.filter((r) => r.path === "/v1.44/info")).toHaveLength(1);
+  });
+
+  it("reports whether it runs with the test-only source opt-out, so the kernel can refuse it", async () => {
+    for (const allowMissingSourceForTests of [true, false]) {
+      const env = await setup({ allowMissingSourceForTests });
+      const client = await env.connect();
+      cleanups.push(async () => client.destroy());
+      const answer = await client.attest(
+        allowMissingSourceForTests ? {} : { "x-capybara-src": "10.0.0.2" },
+      );
+      expect(answer.status).toBe(200);
+      expect(answer.json().allowMissingSourceForTests).toBe(allowMissingSourceForTests);
+    }
   });
 
   it("reports a missing pinned image as a false fact", async () => {

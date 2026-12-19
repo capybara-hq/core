@@ -18,6 +18,7 @@ import { startDeviceEngineGuard } from "../../src/sandbox/device-engine-guard/gu
 import type { AttestAnswer } from "../../src/sandbox/device-engine-pairing/attest-answer.js";
 import { DeviceEnginePairings } from "../../src/sandbox/device-engine-pairing/pairings.js";
 import {
+  DEVICE_ENGINE_TEST_SOURCE,
   DeviceEngineRoutes,
   type EnginePlacement,
 } from "../../src/sandbox/device-engine-pairing/routes.js";
@@ -50,6 +51,12 @@ let k: TestKernel;
 let d: FakeEngine;
 let i: FakeEngine;
 let relay: Awaited<ReturnType<typeof startProxyRelay>>;
+/**
+ * The kernel test seam: whether the route accepts a guard that runs with the test-only source
+ * opt-out. These guards run with it (no HAProxy sets x-capybara-src here); production has no seam
+ * and refuses such a guard.
+ */
+const testSource = { accepted: true };
 const guards: Record<"paired" | "deviceOnly" | "sameDaemon" | "otherDeployment", string> = {
   paired: "",
   deviceOnly: "",
@@ -113,6 +120,7 @@ beforeAll(async () => {
         dockerEngine: { url: relay.url },
       },
     }),
+    { overrides: [{ provide: DEVICE_ENGINE_TEST_SOURCE, useValue: () => testSource.accepted }] },
   );
 });
 
@@ -127,6 +135,7 @@ const routes = () => k.app.get(DeviceEngineRoutes);
 const pairings = () => k.app.get(DeviceEnginePairings);
 
 beforeEach(async () => {
+  testSource.accepted = true;
   relay.target(guards.paired);
   d.requests.length = 0;
   d.reply = undefined;
@@ -363,6 +372,23 @@ describe("the route's policy and identity checks", () => {
     await expectRefused(suspendCall(await open(inProcess({ value: true }))), "mode_mismatch");
     expect(d.business()).toEqual([]);
     expect((await row())?.mode).toBe("paired");
+  });
+
+  it("sends zero business bytes to a guard running with the test-only source opt-out, outside test config", async () => {
+    const seeded = await seedRow({});
+    testSource.accepted = false;
+    const opened = await open(isolated);
+    await expectRefused(suspendCall(opened), "test_source_flag");
+    expect(d.business()).toEqual([]);
+    // Nothing about the record changed: the refusal is the guard's configuration, not the Engine.
+    expect(await row()).toEqual(seeded);
+  });
+
+  it("refuses the automatic first enrollment through such a guard, outside test config", async () => {
+    testSource.accepted = false;
+    await expectRefused(open(isolated), "test_source_flag");
+    expect(await row()).toBeUndefined();
+    expect(await audits()).toEqual([]);
   });
 
   it("works end to end and hands the transport the record's engine_id", async () => {

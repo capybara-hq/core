@@ -33,6 +33,8 @@ export interface DeviceEngineMeasurement {
   runsc: boolean;
   peerDistinct: boolean;
   images: { sandbox: boolean; egress: boolean };
+  /** The guard runs with the test-only source opt-out: every kernel route refuses it. */
+  allowMissingSourceForTests: boolean;
 }
 
 export interface DeviceEngineCli {
@@ -93,6 +95,7 @@ export async function openDeviceEngineCli(
         runsc: answer.runsc,
         peerDistinct: answer.peerDistinct,
         images: answer.images,
+        allowMissingSourceForTests: answer.allowMissingSourceForTests,
       };
     },
     async enroll() {

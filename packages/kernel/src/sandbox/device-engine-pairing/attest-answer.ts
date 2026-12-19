@@ -20,12 +20,24 @@ export interface AttestAnswer {
   runsc: boolean;
   userns: boolean;
   images: { sandbox: boolean; egress: boolean };
+  /**
+   * The guard runs with DEVICE_ENGINE_ALLOW_MISSING_SOURCE_FOR_TESTS. Only an explicit false reads
+   * as off, so a missing or malformed value can only refuse.
+   */
+  allowMissingSourceForTests: boolean;
 }
 
 const TAG = /^[0-9a-f]{64}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const FACTS = ["peerDistinct", "seccomp", "apparmor", "cgroupV2", "runsc", "userns"] as const;
-const KEYS = new Set<string>(["engineTag", "deploymentId", "mode", "images", ...FACTS]);
+const KEYS = new Set<string>([
+  "engineTag",
+  "deploymentId",
+  "mode",
+  "images",
+  "allowMissingSourceForTests",
+  ...FACTS,
+]);
 
 /**
  * The strict parse of the guard's answer: the guard's own JSON rules (bounded size, valid UTF-8,
@@ -60,7 +72,20 @@ export function parseAttestAnswer(body: Buffer): AttestAnswer {
     runsc: fact("runsc"),
     userns: fact("userns"),
     images: { sandbox: images.sandbox === true, egress: images.egress === true },
+    allowMissingSourceForTests: value.allowMissingSourceForTests !== false,
   };
+}
+
+/**
+ * A guard that accepts requests without HAProxy's source header is a test guard: refused unless the
+ * kernel's own test seam (`DEVICE_ENGINE_TEST_SOURCE`, never config) accepts it.
+ */
+export function testSourceRefusal(
+  answer: AttestAnswer,
+  acceptTestSource: (() => boolean) | undefined,
+): EngineRouteReason | undefined {
+  if (!answer.allowMissingSourceForTests) return undefined;
+  return acceptTestSource?.() === true ? undefined : "test_source_flag";
 }
 
 /** What a placement requires of the Engine (spec §2.3 "Mode", §2.6 "Runtime", S7 (b)). */

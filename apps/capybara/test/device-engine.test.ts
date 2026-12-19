@@ -18,6 +18,7 @@ const measurement: DeviceEngineMeasurement = {
   runsc: true,
   peerDistinct: true,
   images: { sandbox: true, egress: false },
+  allowMissingSourceForTests: false,
 };
 
 function fakeCli(
@@ -108,6 +109,7 @@ describe("capybara device-engine enroll", () => {
     expect(text).toContain("mode: paired (enrolled: device-only, generation 3)");
     expect(text).toContain("runsc: registered");
     expect(text).toContain("egress image: missing");
+    expect(text).toContain("source header: required");
     expect(text).toContain("a different Engine than the enrolled one");
     expect(text).not.toMatch(/[0-9a-f]{32}/);
     expect(out().stderr).toContain("Not enrolled");
@@ -122,6 +124,15 @@ describe("capybara device-engine enroll", () => {
     const auto = fakeCli();
     expect(await runDeviceEngineEnroll({ yes: true }, io().io, async () => auto.cli)).toBe(0);
     expect(auto.calls).toEqual(["measure", "enroll", "close"]);
+  });
+
+  it("refuses a guard running with the test-only source opt-out, and writes nothing", async () => {
+    const { cli, calls } = fakeCli({ allowMissingSourceForTests: true });
+    const { io: streams, out } = io("yes");
+    expect(await runDeviceEngineEnroll({ yes: true }, streams, async () => cli)).toBe(1);
+    expect(calls).toEqual(["measure", "close"]);
+    expect(out().stdout).toContain("source header: NOT required");
+    expect(out().stderr).toContain("DEVICE_ENGINE_ALLOW_MISSING_SOURCE_FOR_TESTS");
   });
 
   it("refuses when the guard reports another deployment", async () => {

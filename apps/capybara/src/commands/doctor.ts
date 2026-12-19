@@ -1,9 +1,10 @@
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   createLogger,
+  type DeviceEngineMeasurement,
   type DeviceEnginePairingState,
   KernelConfigSchema,
   loadConfig,
@@ -44,6 +45,87 @@ export interface DoctorIsolationDeps {
   ) => Promise<number>;
   /** The device Engine pairing record, read inside a kernel container (PostgreSQL only). */
   pairingState: (env: NodeJS.ProcessEnv) => Promise<DeviceEnginePairingState>;
+  /** One challenge and attest through sandbox-proxy to the guard socket (inside a kernel container). */
+  guardCheck: (env: NodeJS.ProcessEnv) => Promise<DeviceEngineMeasurement>;
+  /** The host's Docker socket as the guard sees it (undefined: absent). */
+  engineSocket: (path: string) => EngineSocketStat | undefined;
+}
+
+export interface EngineSocketStat {
+  isSocket: boolean;
+  uid: number;
+  gid: number;
+  mode: number;
+}
+
+/** The host Docker socket the device-engine guard mounts (docker/compose.yaml). */
+export const DOCKER_SOCKET = "/var/run/docker.sock";
+
+function statEngineSocket(path: string): EngineSocketStat | undefined {
+  try {
+    const s = statSync(path);
+    return { isSocket: s.isSocket(), uid: s.uid, gid: s.gid, mode: s.mode };
+  } catch {
+    return undefined;
+  }
+}
+
+async function measureGuard(env: NodeJS.ProcessEnv): Promise<DeviceEngineMeasurement> {
+  const log = createLogger("error");
+  const config = await loadConfig(env);
+  log.addSecrets(secretValues(KernelConfigSchema, config));
+  const cli = await openDeviceEngineCli(config, { logger: log });
+  try {
+    return await cli.measure(AbortSignal.timeout(15_000));
+  } finally {
+    await cli.close();
+  }
+}
+
+/**
+ * The guard's own socket rule (spec §2.2, S6): a socket owned by root and a non-zero docker
+ * group, not writable by others. Docker Desktop's socket is root:root, which the guard refuses.
+ */
+export function describeEngineSocket(
+  path: string,
+  s: EngineSocketStat | undefined,
+): { ok: boolean; line: string } {
+  if (s === undefined)
+    return {
+      ok: true,
+      line: `Device Engine socket: ${path} not found (Docker devices need it on this host)`,
+    };
+  const mode = (s.mode & 0o777).toString(8).padStart(4, "0");
+  const problem = !s.isSocket
+    ? "is not a socket"
+    : s.uid !== 0
+      ? "is not owned by root"
+      : s.gid === 0
+        ? "is owned by gid 0: the device-engine guard refuses it (Docker Desktop's root:root). Linux hosts with root:docker are fine"
+        : (s.mode & 0o002) !== 0
+          ? "is writable by others"
+          : undefined;
+  return problem === undefined
+    ? {
+        ok: true,
+        line: `Device Engine socket: ${path} is root:${s.gid}, ${mode}; set DEVICE_ENGINE_SOCKET_GID=${s.gid}`,
+      }
+    : { ok: false, line: `Device Engine socket: ${path} ${problem}` };
+}
+
+/** What one attest through sandbox-proxy says about the guard: never a tag or an ID. */
+export function describeGuardCheck(
+  result: { measured: DeviceEngineMeasurement } | { error: unknown },
+): string {
+  if ("error" in result) {
+    const e = result.error as { message?: unknown; details?: { reason?: unknown }[] };
+    const reason = e?.details?.[0]?.reason;
+    return `Device Engine guard: not reachable or refused (${typeof reason === "string" ? reason : e instanceof Error ? e.message : String(e)})`;
+  }
+  const m = result.measured;
+  return m.allowMissingSourceForTests
+    ? `Device Engine guard: runs with ${ALLOW_MISSING_SOURCE}: every kernel route refuses it (test_source_flag). Remove it and restart the guard.`
+    : `Device Engine guard: attested through sandbox-proxy (mode ${m.mode}); the source header is required`;
 }
 
 /** The guard's test-only switch (#2304): it accepts requests without the proxy's source header. */
@@ -232,6 +314,8 @@ export async function runDoctorIsolation(
   const version = overrides.version ?? cliPackageVersion();
   const runScript = overrides.runScript ?? spawnPrecheck;
   const pairingState = overrides.pairingState ?? readPairingState;
+  const guardCheck = overrides.guardCheck ?? measureGuard;
+  const engineSocket = overrides.engineSocket ?? statEngineSocket;
 
   const container = detectContainer({ fileExists, readFile, env: io.env });
   if (container !== undefined) {
@@ -243,6 +327,12 @@ export async function runDoctorIsolation(
         `Device Engine pairing: unavailable here (${e instanceof Error ? e.message : String(e)})\n`,
       );
     }
+    // The guard socket end to end: sandbox-proxy, then the guard's challenge and attest.
+    const check = await guardCheck(io.env).then(
+      (measured) => ({ measured }),
+      (error: unknown) => ({ error }),
+    );
+    io.stdout.write(`${describeGuardCheck(check)}\n`);
     for (const line of appArmorNote(undefined)) io.stdout.write(`${line}\n`);
     const command = hostIsolationPrecheckCommand(version, options.precheckArgs);
     io.stderr.write(
@@ -288,6 +378,9 @@ export async function runDoctorIsolation(
       `Device Engine guard: ${ALLOW_MISSING_SOURCE}: not set in ${envPath} (the guard requires the source header)\n`,
     );
   }
+  const socket = describeEngineSocket(DOCKER_SOCKET, engineSocket(DOCKER_SOCKET));
+  (socket.ok ? io.stdout : io.stderr).write(`${socket.line}\n`);
+  if (!socket.ok) flagged = true;
   const code = await runScript(scriptPath, options.precheckArgs, io);
   return flagged && code === 0 ? 1 : code;
 }

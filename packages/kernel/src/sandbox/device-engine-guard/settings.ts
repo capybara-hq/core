@@ -87,3 +87,19 @@ export function guardSettingsFromEnv(
     },
   };
 }
+
+/**
+ * The startup warnings, as JSON log lines. The test-only source opt-out is always one: every
+ * attest reports it, and the kernel refuses such a guard outside its test config.
+ */
+export function guardStartupWarnings(
+  options: Pick<DeviceEngineGuardOptions, "allowMissingSourceForTests">,
+): string[] {
+  if (options.allowMissingSourceForTests !== true) return [];
+  return [
+    JSON.stringify({
+      level: "warn",
+      msg: "DEVICE_ENGINE_ALLOW_MISSING_SOURCE_FOR_TESTS is true: requests without x-capybara-src are accepted. Tests only: every attest reports it and the kernel refuses this guard",
+    }),
+  ];
+}

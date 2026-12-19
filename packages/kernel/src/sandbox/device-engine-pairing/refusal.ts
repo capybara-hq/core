@@ -14,6 +14,8 @@ export const ENGINE_ROUTE_REASONS = [
   /** The guard's challenge or attest answer was refused or failed the strict parse. */
   "attest_refused",
   "answer_invalid",
+  /** The guard runs with the test-only source opt-out, outside the kernel's test config. */
+  "test_source_flag",
   /** seccomp, AppArmor or cgroup v2 is off or not reported. */
   "facts_missing",
   "runsc_missing",

@@ -309,6 +309,8 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
       ...(options.probeSocket !== undefined && { peerDistinct: true }),
       ...facts,
       images,
+      // The kernel refuses a guard with the test-only opt-out outside its test config.
+      allowMissingSourceForTests: options.allowMissingSourceForTests === true,
     };
   }
 
