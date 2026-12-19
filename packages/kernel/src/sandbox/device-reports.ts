@@ -17,7 +17,7 @@ import type { KernelLogger } from "../log.js";
 import { untilAborted } from "../until-aborted.js";
 import { WORKER_AUTHORITY } from "./device-call-authority.js";
 import type { E2bMaintenance } from "./e2b-maintenance.js";
-import type { SandboxLeases } from "./leases.js";
+import { type SandboxLease, SandboxLeases, SandboxLockLostError, sandboxBusy } from "./leases.js";
 import { PermissionCeilingWrites } from "./permission-ceiling-writes.js";
 
 import { type DeviceProviderEntry, DeviceProviders } from "./providers.js";
@@ -67,7 +67,9 @@ export class DeviceReports {
     @Inject(KERNEL_LOGGER) private readonly log: Pick<KernelLogger, "warn">,
     @Inject(PermissionCeilingWrites)
     private readonly ceilings: Pick<PermissionCeilingWrites, "lock" | "publishLocked">,
-    @Inject(DeviceProviders) private readonly providers: Pick<DeviceProviders, "forDevice">,
+    @Inject(DeviceProviders)
+    private readonly providers: Pick<DeviceProviders, "forDevice" | "isolatedLocal" | "bound">,
+    @Inject(SandboxLeases) private readonly leases: Pick<SandboxLeases, "tryShared" | "holderLive">,
     @Optional()
     @Inject(DEVICE_REPORT_TIMEOUT)
     private readonly timeoutMs: number = DEVICE_REPORT_TIMEOUT_MS,
@@ -95,6 +97,7 @@ export class DeviceReports {
     entry: DeviceProviderEntry,
     ref: DeviceRef,
     signal: AbortSignal,
+    held?: SandboxLease,
   ): Promise<{ changed: boolean }> {
     let answer: DeviceReport;
     try {
@@ -102,7 +105,7 @@ export class DeviceReports {
         const result = await this.boundReport(ref, signal);
         if (result) return { changed: result.changed };
       }
-      answer = await this.ask(entry, ref, signal);
+      answer = await this.ask(entry, ref, signal, held);
     } catch (err) {
       if (!signal.aborted) await this.noteFailure(entry, ref.deviceId, "fetch", err);
       return { changed: false };
@@ -245,10 +248,32 @@ export class DeviceReports {
     entry: DeviceProviderEntry,
     ref: DeviceRef,
     signal: AbortSignal,
+    held?: SandboxLease,
   ): Promise<DeviceReport> {
     // abort-any(rare): once per device report refresh at a lifecycle step
     const bounded = AbortSignal.any([signal, AbortSignal.timeout(this.timeoutMs)]);
-    return parseDeviceReport(await untilAborted(entry.impl.report(ref, bounded), bounded));
+    if (!this.providers.isolatedLocal(entry))
+      return parseDeviceReport(await untilAborted(entry.impl.report(ref, bounded), bounded));
+
+    // Create and resume already hold the exclusive lease. Standalone reports, like operation
+    // reconciliation, take a shared lease even at the command cap. Exclusive work still blocks them.
+    const { deviceId } = ref;
+    const lease = held ?? (await this.leases.tryShared(deviceId, Number.MAX_SAFE_INTEGER));
+    if (!lease) throw sandboxBusy();
+    try {
+      // abort-any(rare): one isolated report under the device lease
+      const lifetime = AbortSignal.any([bounded, lease.signal]);
+      lifetime.throwIfAborted();
+      const bound = this.providers.bound(entry, { deviceId, lease, authority: WORKER_AUTHORITY });
+      if (bound === entry) throw new Error("Isolated device report requires a bound provider");
+      const answer = await untilAborted(bound.impl.report(ref, lifetime), lifetime);
+      if (!(await this.leases.holderLive(deviceId, lease.token)))
+        throw new SandboxLockLostError(deviceId);
+      lifetime.throwIfAborted();
+      return parseDeviceReport(answer);
+    } finally {
+      if (!held) await lease.release();
+    }
   }
 
   /**

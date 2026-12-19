@@ -156,11 +156,14 @@ export class DeviceProviders {
     const point = this.points.get(entry);
     const wrap = this.isolated;
     if (!point || !wrap) return entry;
-    return {
+    const bound = {
       plugin: entry.plugin,
       version: entry.version,
       impl: guardProviderConnection(wrap(entry.plugin, point, scope)),
     };
+    // A lifecycle report rebinds the same point under the worker on the existing lease.
+    this.points.set(bound, point);
+    return bound;
   }
 
   /**

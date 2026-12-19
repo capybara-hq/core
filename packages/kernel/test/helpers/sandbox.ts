@@ -122,7 +122,8 @@ export function deviceReportsFor(
     new LockService(redis, kl),
     kl,
     ceilingWritesOver(h),
-    providers,
+    { ...providers, isolatedLocal: () => false, bound: (entry) => entry },
+    sandboxLeasesFor({ redis, log }),
     timeoutMs,
   );
 }
