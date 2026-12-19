@@ -1,11 +1,11 @@
 import type { Sample } from "./driver.js";
 import {
   attributeTail,
-  type Calibration,
   type CalibrationCheck,
   clip,
   componentsOf,
   type DriftRow,
+  type Expectation,
   type ExpectationKind,
   intervalLength,
   judgeLatency,
@@ -13,6 +13,8 @@ import {
   type LeakCheck,
   mergeIntervals,
   type PathComponent,
+  type PathStats,
+  type PathVariant,
   pathStageCheck,
   RULES,
   type SealedExpectations,
@@ -20,6 +22,7 @@ import {
   type TailRow,
   tailCut,
   type WindowValidity,
+  withPath,
 } from "./expectation.js";
 import type { Budgets } from "./profile.js";
 import type { BudgetResult } from "./report.js";
@@ -186,12 +189,18 @@ export function pauseSources(sample: Sample): { gc: SourceTime; stalls: SourceTi
 export function tailTable(
   samples: readonly Sample[],
   kind: ExpectationKind,
-  pathSamples: Calibration["path"],
+  path: PathStats,
 ): TailRow[] {
   const calls = kindSamples(samples, kind);
   const cut = tailCut(calls.map((c) => c.ms));
   if (cut === null) return [];
   const median = summarize(calls.map((c) => c.ms)).p50 ?? 0;
+  // A formal run traces a bounded sample (RULES.traceWarmEvery): its untraced tails cannot be
+  // attributed and are listed, not judged. A run that traced nothing of the kind judges every
+  // tail unattributed, as before.
+  const sampled =
+    calls.some(({ sample }) => sample.kernel !== undefined) &&
+    calls.some(({ sample }) => sample.kernel === undefined);
   const waitMedian = Object.fromEntries(
     WAIT_STAGES.map((stage) => [
       stage,
@@ -203,7 +212,18 @@ export function tailTable(
   ).p50;
   return calls
     .filter((c) => c.ms >= cut)
-    .map(({ sample, ms }, index) => {
+    .map(({ sample, ms }, index): TailRow => {
+      if (sampled && sample.kernel === undefined)
+        return {
+          id: sample.diagnosticId ?? `${kind}-${index}`,
+          durationMs: ms,
+          excessMs: ms - median,
+          own: { gc: null, stalls: null, throttled: null, waits: null, path: null },
+          ownMs: null,
+          externalMs: null,
+          verdict: "not traced",
+          note: "outside the trace sample",
+        };
       const timing = sample.timing;
       // the fair queue's and lane admission's time above their medians: a wait, so not the
       // admission stage's path time too
@@ -225,8 +245,7 @@ export function tailTable(
           traced !== undefined && component === "admission"
             ? Math.max(0, traced - queueExcess)
             : traced;
-        const bench = pathSamples[component];
-        const p99 = bench && bench.length > 0 ? summarize(bench).p99 : null;
+        const p99 = path[component]?.p99 ?? null;
         if (t === undefined || p99 === null) pathKnown = false;
         else pathOver += Math.max(0, t - m * p99);
       }
@@ -264,6 +283,8 @@ export const LATENCY_ROWS: ReadonlyArray<{
   quantile: "p95" | "p99";
   reference: (budgets: Budgets) => number;
   floor?: number;
+  /** A measured added value at or below zero passes (see `judgeLatency`). */
+  nothingAddedPasses?: true;
 }> = [
   { id: "warm-p95", kind: "warm", quantile: "p95", reference: (b) => b.warmP95Ms },
   {
@@ -286,6 +307,9 @@ export const LATENCY_ROWS: ReadonlyArray<{
     kind: "first-delta",
     quantile: "p95",
     reference: (b) => b.modelFirstDeltaP95Ms,
+    // a first delta the isolated arm delivers no later than the control adds nothing
+    // (coordinator ruling on the 4.3a gate round, 2026-12-19)
+    nothingAddedPasses: true,
   },
   { id: "lane-start-p95", kind: "lane-start", quantile: "p95", reference: (b) => b.laneStartP95Ms },
   { id: "lane-start-p99", kind: "lane-start", quantile: "p99", reference: (b) => b.laneStartP99Ms },
@@ -299,6 +323,8 @@ export interface ExpectationRow {
   /** The 4 vCPU reference value: reported, it decides nothing. */
   reference: number;
   verdict: LatencyVerdict;
+  /** The verdict under each path variant, when the run had one (the flip check). */
+  variants?: Array<{ name: PathVariant["name"]; expectation: number | null; status: string }>;
 }
 
 export interface ExpectationWindow {
@@ -319,16 +345,63 @@ export interface ExpectationReport {
   before: CalibrationCheck;
   after?: CalibrationCheck;
   drift?: { ok: boolean; rows: DriftRow[] };
-  /** False: the run is no data (calibration failed or too few samples, or it drifted). */
+  /**
+   * The pin gate's and the drift's path variants the run was judged again with (coordinator
+   * ruling on the 4.3a gate round): the components each replaced.
+   */
+  variants?: Array<{ name: PathVariant["name"]; components: PathComponent[] }>;
+  /** Rows whose verdict a variant flipped: any makes the run no data. */
+  flips?: string[];
+  /** False: the run is no data (calibration failed or too few samples, a drift, or a flip). */
   usable: boolean;
   reasons: string[];
   windows: ExpectationWindow[];
 }
 
+/** A row's verdict with one set of path values. */
+function judgeRow(
+  input: {
+    window: Omit<ExpectationWindow, "rows" | "pathStages" | "tails">;
+    calibration: { usable: boolean; reasons: string[] };
+    isolatedSamples: readonly Sample[];
+    controlSamples: readonly Sample[];
+  },
+  spec: (typeof LATENCY_ROWS)[number],
+  added: number | null,
+  path: PathStats,
+  base: Expectation | undefined,
+): { verdict: LatencyVerdict; stages: ReturnType<typeof pathStageCheck>; tails: TailRow[] } {
+  const { kind } = spec;
+  const stages = pathStageCheck(kind, stageTimes(input.isolatedSamples, kind), path);
+  const tails = tailTable(input.isolatedSamples, kind, path);
+  const count = (samples: readonly Sample[]) => kindSamples(samples, kind).length;
+  const verdict = judgeLatency({
+    quantile: spec.quantile,
+    added,
+    expectation: base && withPath(base, path),
+    calibration: input.calibration,
+    validity: input.window.validity,
+    ...(spec.floor !== undefined && {
+      floors: {
+        isolated: count(input.isolatedSamples),
+        control: count(input.controlSamples),
+        minimum: spec.floor,
+      },
+    }),
+    leak: input.window.leak.status,
+    pathStages: stages.status,
+    tails,
+    ...(spec.nothingAddedPasses && { nothingAddedPasses: true }),
+  });
+  return { verdict, stages, tails };
+}
+
 /**
  * Judges a window's latency rows against its sealed expectations and replaces their fixed-ms
  * verdicts. Rows already invalid for another reason (a lane start count mismatch) and a lane start
- * row of a window without a lane start keep their status.
+ * row of a window without a lane start keep their status. With `variants` (the pin gate's and the
+ * drift's), each row is judged again with each variant's path values; `flips` lists the rows whose
+ * status changed, which makes the run no data.
  */
 export function judgeExpectationWindow(input: {
   budgets: BudgetResult[];
@@ -337,41 +410,32 @@ export function judgeExpectationWindow(input: {
   calibration: { usable: boolean; reasons: string[] };
   isolatedSamples: readonly Sample[];
   controlSamples: readonly Sample[];
-  pathSamples: Calibration["path"];
-}): { budgets: BudgetResult[]; window: ExpectationWindow } {
+  path: PathStats;
+  variants?: readonly PathVariant[];
+}): { budgets: BudgetResult[]; window: ExpectationWindow; flips: string[] } {
   const pathStages: ExpectationWindow["pathStages"] = {};
   const tails: ExpectationWindow["tails"] = {};
   const rows: ExpectationRow[] = [];
+  const flips: string[] = [];
   const budgets = input.budgets.map((budget) => {
     const spec = LATENCY_ROWS.find((row) => row.id === budget.id);
     if (!spec || budget.status === "SKIPPED") return budget;
     if (budget.status === "invalid: lane start count mismatch") return budget;
     if (budget.nullPolicy === "no-lane-start") return budget;
     const { kind } = spec;
-    pathStages[kind] ??= pathStageCheck(
-      kind,
-      stageTimes(input.isolatedSamples, kind),
-      input.pathSamples,
-    );
-    tails[kind] ??= tailTable(input.isolatedSamples, kind, input.pathSamples);
-    const expectation = input.window.sealed.expectations.find((e) => e.kind === kind);
-    const count = (samples: readonly Sample[]) => kindSamples(samples, kind).length;
-    const verdict = judgeLatency({
-      quantile: spec.quantile,
-      added: budget.value,
-      expectation,
-      calibration: input.calibration,
-      validity: input.window.validity,
-      ...(spec.floor !== undefined && {
-        floors: {
-          isolated: count(input.isolatedSamples),
-          control: count(input.controlSamples),
-          minimum: spec.floor,
-        },
-      }),
-      leak: input.window.leak.status,
-      pathStages: pathStages[kind]?.status ?? "no data",
-      tails: tails[kind] ?? [],
+    // the sealed E is the base: its path term is the calibration's before the run
+    const sealed = input.window.sealed.expectations.find((e) => e.kind === kind);
+    const judged = judgeRow(input, spec, budget.value, input.path, sealed);
+    pathStages[kind] ??= judged.stages;
+    tails[kind] ??= judged.tails;
+    const verdict = judged.verdict;
+    const variants = (input.variants ?? []).map((variant) => {
+      const other = judgeRow(input, spec, budget.value, variant.stats, sealed).verdict;
+      if (other.status !== verdict.status)
+        flips.push(
+          `${input.window.window} ${spec.id}: ${verdict.status} with the measured values, ${other.status} with the ${variant.name} values`,
+        );
+      return { name: variant.name, expectation: other.expectation, status: other.status };
     });
     const reference = spec.reference(input.reference);
     rows.push({
@@ -381,19 +445,21 @@ export function judgeExpectationWindow(input: {
       measured: budget.value,
       reference,
       verdict,
+      ...(variants.length > 0 && { variants }),
     });
     const e = verdict.expectation;
     const noData = verdict.reasons.some((r) => r.startsWith("no data"));
     const { note: _previous, ...rest } = budget;
+    const notes = [...verdict.reasons, ...(verdict.note ? [verdict.note] : [])];
     return {
       ...rest,
       target: `<= E_${spec.quantile.slice(1)} ${e === null ? "(n/a)" : `${e.toFixed(2)} ms`} (4 vCPU reference ${reference} ms)`,
       status: verdict.status,
       ...(noData && budget.value === null && { nullPolicy: "expectation-no-data" as const }),
-      ...(verdict.reasons.length > 0 && { note: verdict.reasons.join("; ") }),
+      ...(notes.length > 0 && { note: notes.join("; ") }),
     };
   });
-  return { budgets, window: { ...input.window, pathStages, tails, rows } };
+  return { budgets, window: { ...input.window, pathStages, tails, rows }, flips };
 }
 
 const ms = (value: number | null | undefined) =>
@@ -450,6 +516,13 @@ export function renderExpectations(report: ExpectationReport): string[] {
       ),
     );
   }
+  for (const v of report.variants ?? [])
+    lines.push(
+      "",
+      `Judged again with the ${v.name === "pins" ? "pinned values of the components above their pins" : "post-run values of the drifted components"} (${v.components.join(", ")}): ${(report.flips ?? []).some((f) => f.includes(`the ${v.name} values`)) ? "a verdict flips, so the run is no data" : "no verdict flips, so the run stays valid"}.`,
+    );
+  if (report.flips?.length)
+    lines.push("", "Flipped verdicts:", "", ...report.flips.map((f) => `- ${f}`));
   for (const w of report.windows) {
     lines.push(
       "",
@@ -468,22 +541,29 @@ export function renderExpectations(report: ExpectationReport): string[] {
         `| ${e.kind} | ${e.chain.count} | ${ms(e.chain.q95)} | ${ms(e.chain.q99)} | ${ms(e.path.total)} (${terms}) | ${ms(e.e95)} | ${ms(e.e99)} | ${note} |`,
       );
     }
+    const variantNames = [...new Set(w.rows.flatMap((r) => r.variants?.map((v) => v.name) ?? []))];
     lines.push(
       "",
-      "| Row | Measured | E | 4 vCPU reference | Result | Reasons |",
-      "| --- | ---: | ---: | ---: | --- | --- |",
-      ...w.rows.map(
-        (r) =>
-          `| ${r.id} | ${ms(r.measured)} | ${ms(r.verdict.expectation)} | ${r.reference} ms | ${r.verdict.status} | ${r.verdict.reasons.join("; ")} |`,
-      ),
+      `| Row | Measured | E |${variantNames.map((n) => ` E (${n}) | Result (${n}) |`).join("")} 4 vCPU reference | Result | Reasons |`,
+      `| --- | ---: | ---: |${variantNames.map(() => " ---: | --- |").join("")} ---: | --- | --- |`,
+      ...w.rows.map((r) => {
+        const cells = variantNames
+          .map((n) => {
+            const v = r.variants?.find((x) => x.name === n);
+            return ` ${ms(v?.expectation)} | ${v?.status ?? "n/a"} |`;
+          })
+          .join("");
+        const reasons = [...r.verdict.reasons, ...(r.verdict.note ? [r.verdict.note] : [])];
+        return `| ${r.id} | ${ms(r.measured)} | ${ms(r.verdict.expectation)} |${cells} ${r.reference} ms | ${r.verdict.status} | ${reasons.join("; ")} |`;
+      }),
       "",
       `Leak check (${RULES.leakDelayMs / 1000} s after the burst, at most ${pct(RULES.leakRise)} above the window's start): ${w.leak.status}.`,
       "",
-      "| Metric | Start | After | Over |",
-      "| --- | ---: | ---: | --- |",
+      "| Metric | Start | After | Over | Note |",
+      "| --- | ---: | ---: | --- | --- |",
       ...w.leak.rows.map(
         (r) =>
-          `| ${r.metric} | ${r.start ?? "not measured"} | ${r.after ?? "not measured"} | ${r.over === null ? "n/a" : r.over ? "yes" : "no"} |`,
+          `| ${r.metric} | ${r.start ?? "not measured"} | ${r.after ?? "not measured"} | ${r.over === null ? "n/a" : r.over ? "yes" : "no"} | ${r.note ?? ""} |`,
       ),
       "",
       "Each replica's heap is read after a forced full GC, before the window's measurement starts. The lanes' heap after GC is report-only, not a verdict input, and not measured yet.",
@@ -503,10 +583,17 @@ export function renderExpectations(report: ExpectationReport): string[] {
       "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
     );
     for (const [kind, rows] of Object.entries(w.tails)) {
-      for (const t of rows ?? [])
+      const untraced = (rows ?? []).filter((t) => t.verdict === "not traced");
+      if (untraced.length > 0)
+        lines.push(
+          `| ${kind} | ${untraced.length} tail sample(s) outside the trace sample | | | | | | | | | not traced (not judged) |`,
+        );
+      for (const t of rows ?? []) {
+        if (t.verdict === "not traced") continue;
         lines.push(
           `| ${kind} | ${t.id} | ${ms(t.durationMs)} | ${ms(t.excessMs)} | ${ms(t.own.gc)} | ${ms(t.own.stalls)} | ${ms(t.own.throttled)} | ${ms(t.own.waits)} | ${ms(t.own.path)} | ${ms(t.externalMs)} | ${t.verdict}${t.note ? ` (${t.note})` : ""} |`,
         );
+      }
     }
     lines.push(
       "",
@@ -515,7 +602,7 @@ export function renderExpectations(report: ExpectationReport): string[] {
   }
   lines.push(
     "",
-    "Tracing runs a 10 ms event-loop stall timer in every replica of both arms, formal runs included: both arms bear its cost.",
+    `Tracing runs a 10 ms event-loop stall timer in every replica of both arms, formal runs included: both arms bear its cost. A formal run traces one warm connector call in ${RULES.traceWarmEvery} and the first call of each cold-grant burst, the same calls in both arms; its untraced tails are listed, not judged. The tracing overhead check compares the control arm's warm p95 with the sample on and off (at most ${pct(RULES.traceOverhead)}).`,
   );
   lines.push(
     "",

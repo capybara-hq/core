@@ -29,9 +29,15 @@ import {
   canonicalJson,
   checkCalibration,
   computeExpectation,
+  driftBeyondPath,
   expectationRulesHash,
+  type LaneRise,
   type LeakMetrics,
   leakCheck,
+  type PathVariant,
+  pathStats,
+  pinnedVariant,
+  postRunVariant,
   RULES,
   recalibrationDrift,
   type SealedExpectations,
@@ -80,6 +86,7 @@ import { checkSiblingRevocation, type RevocationResult } from "./revocation.js";
 import type { ScaleRound } from "./scale-round.js";
 import { type SelfTestScale, selfTestScaleOf } from "./self-test.js";
 import { writeStallReport } from "./stall-report.js";
+import { percentile } from "./stats.js";
 
 /** A window the expectation judges: a ramp step's steady and burst windows, else the whole run. */
 export type ExpectationWindowName = "run" | "steady" | "burst";
@@ -201,6 +208,12 @@ export interface RunOptions {
   controlOnly?: boolean;
   splitHeavyUpstream?: boolean;
   diagnostics?: boolean;
+  /**
+   * Trace the formal sample (`RULES.traceWarmEvery`) without the full diagnostics. On by default
+   * on a reference host, where it cannot be turned off; elsewhere off unless set, so the tracing
+   * overhead check can compare the same step with it on and off.
+   */
+  traceSample?: boolean;
   spans?: boolean;
   /** Capacity fairness uses both ordinary measurement halves without a burst. */
   fairnessMix?: Mix;
@@ -411,16 +424,56 @@ const NOT_MEASURED: LeakMetrics = {
  * (#1519 ruling): a window that opens while another is measured passes `kernel`, the reading
  * taken before the first window, instead of forcing another.
  */
+/** Running sandbox containers on the isolation Engine; null when the Engine cannot be read. */
+async function countLanes(engineSocket: string): Promise<number | null> {
+  return engineGet(engineSocket, `/containers/json?filters=${SANDBOX_FILTER}`).then(
+    (answer) => (answer.status === 200 ? (JSON.parse(answer.body) as unknown[]).length : null),
+    () => null,
+  );
+}
+
+/**
+ * The lane start rows of a step window from the raw lane start samples (coordinator ruling on the
+ * 4.3a gate round): the `lane_start_seconds` histogram only gives a bucket bound. The raw samples
+ * must be the histogram's starts, one for one; a different count invalidates the rows.
+ */
+export function withRawLaneStarts(
+  budgets: BudgetResult[],
+  samples: readonly number[] | undefined,
+  histogramStarts: number | undefined,
+): BudgetResult[] {
+  return budgets.map((budget) => {
+    if (budget.id !== "lane-start-p95" && budget.id !== "lane-start-p99") return budget;
+    if (budget.status === "SKIPPED" || budget.status === "invalid: lane start count mismatch")
+      return budget;
+    if (samples === undefined) return budget;
+    if (histogramStarts === undefined || samples.length !== histogramStarts)
+      return {
+        ...budget,
+        value: null,
+        status: "invalid: lane start count mismatch" as const,
+        note: `${histogramStarts ?? "n/a"} starts, ${samples.length} raw lane start samples`,
+      };
+    if (samples.length === 0) return budget;
+    const sorted = [...samples].sort((a, b) => a - b);
+    const value = percentile(sorted, budget.id === "lane-start-p95" ? 95 : 99);
+    const limit = Number.parseFloat(budget.target.replace(/^<=\s*/, ""));
+    return {
+      ...budget,
+      value: value === null ? null : Math.round(value * 1000) / 1000,
+      status: value !== null && value <= limit ? ("PASS" as const) : ("MISS" as const),
+      note: `raw lane start samples (N=${samples.length}), admission to initialize`,
+    };
+  });
+}
+
 async function leakMetrics(
   arm: Arm,
   engineSocket: string,
   adminUrl: string,
   kernel?: Pick<LeakMetrics, "kernelHeapAfterGcBytes" | "kernelHandles">,
 ): Promise<LeakMetrics> {
-  const lanes = await engineGet(engineSocket, `/containers/json?filters=${SANDBOX_FILTER}`).then(
-    (answer) => (answer.status === 200 ? (JSON.parse(answer.body) as unknown[]).length : null),
-    () => null,
-  );
+  const lanes = await countLanes(engineSocket);
   const resources = kernel ? null : await arm.kernelResources().catch(() => null);
   const client = new pg.Client({ connectionString: adminUrl });
   let pgBackends: number | null = null;
@@ -452,6 +505,110 @@ async function readPressure(): Promise<{ at: number; totalUs: number } | null> {
   return pressure?.someUs == null ? null : { at: Date.now(), totalUs: pressure.someUs };
 }
 
+/** Refuses a reference-host run on a host that is not set up as one. */
+async function assertReferenceHost(
+  env: NodeJS.ProcessEnv,
+  engineSocket: string | undefined,
+): Promise<void> {
+  const problem = await referenceHostProblem(env, engineSocket);
+  if (problem) throw new Error(`Refusing to run on a reference host: ${problem}`);
+  const daemons = await referenceDaemonsProblem(env, engineSocket);
+  if (daemons) throw new Error(`Refusing to run on a reference host: ${daemons}`);
+  // The kernel under test runs in the production slice layout (#1519).
+  const placement = cgroupPlacementProblem(await readCgroupPlacement());
+  if (placement) throw new Error(`Refusing to run on a reference host: ${placement}`);
+  // The start-slot helpers fall back to a shared Redis only without this.
+  process.env.CAPYBARA_TEST_NO_SHARED = "1";
+}
+
+export interface RevocationStepOptions {
+  profile: IsolationLoadProfile;
+  outDir: string;
+  capacity?: CapacityConfig;
+  referenceHost?: boolean;
+  prodEnv?: Record<string, string>;
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+  log?: (line: string) => void;
+}
+
+/**
+ * A `capacity` round's revocation step (coordinator ruling on the 4.3a gate round, 2026-12-19):
+ * the capacity profile runs one replica, and the sibling-replica revocation gate needs two. This
+ * starts the stack and an isolated arm with {@link RULES.revocationReplicas} replicas on the same
+ * host, without load, and runs the same check as a two-replica run (revoke on one, the refusal on
+ * the other within the epoch). Skipped only where the isolated arm cannot run at all, which a
+ * formal round judges as a failed gate.
+ */
+export async function runRevocationStep(options: RevocationStepOptions): Promise<RevocationResult> {
+  const log = options.log ?? (() => {});
+  const probe = await probeIsolationProfile(options.env, options.platform);
+  if (!probe.ok) return { status: "skipped", reason: probe.reason };
+  const problem = await productionProblem(probe.profile, {
+    ...(options.env && { env: options.env }),
+    ...(options.prodEnv && { prodEnv: options.prodEnv }),
+    strict: false,
+  });
+  if (problem) throw new Error(`Refusing to run: ${problem}`);
+  if (options.referenceHost)
+    await assertReferenceHost(options.env ?? process.env, probe.profile.engineSocket);
+  const docker = dockerUnavailable();
+  if (docker) return { status: "skipped", reason: docker };
+  await mkdir(options.outDir, { recursive: true });
+  log("Revocation step: the stack and an isolated arm with two replicas");
+  const infra = await startInfra({ workDir: options.outDir, isolation: probe.profile });
+  const failure: Failure = { failed: false };
+  try {
+    if (options.referenceHost) {
+      const exposed = publishedBeyondLoopback([]);
+      if (exposed.length > 0)
+        throw new Error(`Refusing to run on a reference host: ${exposed.join("; ")}`);
+    }
+    const arm = await startArm({
+      kind: "isolated",
+      replicas: RULES.revocationReplicas,
+      infra,
+      workDir: options.outDir,
+      capacity: { laneClass: "standard", ...options.capacity },
+    });
+    const armFailure: Failure = { failed: false };
+    try {
+      const databaseUrl = new URL(infra.pgAdminUrl);
+      databaseUrl.pathname = `/${arm.database}`;
+      log("Checking revocation on the sibling replica");
+      const result = await checkSiblingRevocation({
+        arm,
+        databaseUrl: databaseUrl.toString(),
+        deadlineMs: 3 * options.profile.budgets.revocationMs,
+        probe: async (replica) => {
+          const call = await arm.call(
+            replica,
+            "connector",
+            { url: upstreamUrls(infra, arm.kind).mcp, key: "revocation" },
+            "revocation-probe",
+          );
+          if (!call.ok) throw Object.assign(new Error(call.error.message), call.error);
+        },
+      });
+      await writeFile(
+        join(options.outDir, "revocation.json"),
+        `${JSON.stringify(result, null, 2)}\n`,
+      );
+      return result;
+    } catch (error) {
+      noteFailure(armFailure, "The revocation arm", error);
+      throw error;
+    } finally {
+      await closeAfter(armFailure, "The revocation arm", () => arm.close());
+    }
+  } catch (error) {
+    noteFailure(failure, "The revocation step", error);
+    throw error;
+  } finally {
+    await closeAfter(failure, "The revocation step", () => infra.stop());
+  }
+}
+
 /**
  * Runs a profile: the in-process control arm, then (with the isolation profile) the isolated arm
  * on fresh replicas with the same schedule, then the report. Without Docker or, unless
@@ -467,6 +624,9 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
     );
   if (options.step && options.fairnessMix)
     throw new Error("A ramp step cannot also be a fairness run");
+  if (options.referenceHost && options.traceSample === false)
+    throw new Error("Refusing to run: a reference-host run always traces the formal sample");
+  const traceSample = options.traceSample ?? options.referenceHost === true;
   const startedAt = new Date();
   const source = sourceRevision();
   assertRunnable(options.profile);
@@ -518,18 +678,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
   if (options.referenceHost) {
     if (selfTest !== undefined)
       throw new Error("Refusing to run on a reference host: a scaled run is for self-tests");
-    const problem = await referenceHostProblem(options.env ?? process.env, isolation?.engineSocket);
-    if (problem) throw new Error(`Refusing to run on a reference host: ${problem}`);
-    const daemons = await referenceDaemonsProblem(
-      options.env ?? process.env,
-      isolation?.engineSocket,
-    );
-    if (daemons) throw new Error(`Refusing to run on a reference host: ${daemons}`);
-    // The kernel under test runs in the production slice layout (#1519).
-    const placement = cgroupPlacementProblem(await readCgroupPlacement());
-    if (placement) throw new Error(`Refusing to run on a reference host: ${placement}`);
-    // The start-slot helpers fall back to a shared Redis only without this.
-    process.env.CAPYBARA_TEST_NO_SHARED = "1";
+    await assertReferenceHost(options.env ?? process.env, isolation?.engineSocket);
   }
   const docker = dockerUnavailable();
   if (docker) {
@@ -547,6 +696,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
     isolation,
     splitHeavyUpstream: options.splitHeavyUpstream,
     diagnostics: options.diagnostics || options.spans,
+    traceSample: traceSample && !(options.diagnostics || options.spans),
     spans: options.spans,
   });
   if (options.referenceHost) {
@@ -606,6 +756,8 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
   > = {};
   const leakStart: Partial<Record<ExpectationWindowName, LeakMetrics>> = {};
   let leakAfter: LeakMetrics | undefined;
+  const laneRise: Partial<Record<ExpectationWindowName, LaneRise>> = {};
+  const laneStartSamples: Partial<Record<"steady" | "burst", number[]>> = {};
   const sealed: Partial<Record<ExpectationWindowName, SealedExpectations>> = {};
   let calibrationFailure: string | undefined;
   try {
@@ -792,6 +944,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
           meter.close();
           measured = await monitor.stop(collectKernel());
         }
+        const loadStoppedAt = performance.now();
         infra.processes.signal.throwIfAborted();
         if (probe && kind === "isolated" && isolation) {
           // The leak check reads the resources again 30 s after the burst ends (#1519).
@@ -799,6 +952,54 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
           log(`Leak check in ${leakDelayMs / 1000} s`);
           await delay(leakDelayMs);
           leakAfter = await leakMetrics(arm, isolation.engineSocket, infra.pgAdminUrl);
+        }
+        if (kind === "isolated") {
+          // Every lane start with its reason and the phase it completed in (#1519): the lane start
+          // rows' raw samples and the leak check's pressure starts.
+          const starts = await arm.laneStarts();
+          laneStartSamples.steady = starts
+            .filter((s) => s.phase === "steady-a")
+            .map((s) => s.milliseconds);
+          laneStartSamples.burst = starts
+            .filter((s) => s.phase === "steady-b")
+            .map((s) => s.milliseconds);
+          if (probe && isolation && leakAfter) {
+            const phases: Record<ExpectationWindowName, readonly (Phase | null)[]> = {
+              run: ["steady-a", "steady-b"],
+              steady: ["steady-a", "steady-b"],
+              burst: ["steady-b"],
+            };
+            const risen = expectationWindows.filter((window) => {
+              const a = leakStart[window]?.lanes;
+              const b = leakAfter?.lanes;
+              return a != null && b != null && b > a * (1 + RULES.leakRise);
+            });
+            if (risen.length > 0) {
+              // A lane-count rise is no leak when the extra lanes are pressure starts that the idle
+              // reaper stops in time (coordinator ruling on the 4.3a gate round): wait for the
+              // count to come back, bounded by the idle reap interval after the load stopped.
+              const idleReapMs = resolveCapacity(capacity).idleReapMs;
+              const baseline = Math.min(...risen.map((window) => leakStart[window]?.lanes ?? 0));
+              const deadline = loadStoppedAt + idleReapMs + RULES.laneStopGraceMs;
+              log(
+                `Lanes rose: waiting up to ${Math.round((deadline - performance.now()) / 1000)} s for the idle reap`,
+              );
+              let lanes = await countLanes(isolation.engineSocket);
+              while ((lanes === null || lanes > baseline) && performance.now() < deadline) {
+                await delay(1_000);
+                lanes = await countLanes(isolation.engineSocket);
+              }
+              const reaped = { lanes, afterMs: performance.now() - loadStoppedAt };
+              for (const window of risen)
+                laneRise[window] = {
+                  pressureStarts: starts.filter(
+                    (s) => s.reason === "pressure" && phases[window].includes(s.phase),
+                  ).length,
+                  reaped,
+                  idleReapMs,
+                };
+            }
+          }
         }
         // The persisted offer describes control. Validate the other arm independently too.
         if (options.fairnessMix) {
@@ -875,6 +1076,20 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
             join(options.outDir, `upstream-${kind}.jsonl`),
             traffic.map((visit) => JSON.stringify(visit)).join("\n"),
           );
+        } else if (infra.traceSample) {
+          // the traced calls' upstream time, for the net handler's T_c
+          const [shared, heavy] = await Promise.all([
+            infra.upstream.request("upstreamObservations", undefined),
+            infra.heavyUpstream?.request("upstreamObservations", undefined),
+          ]);
+          const traffic: McpTraffic[] = [
+            ...shared.visits.map((visit) => ({ ...visit, role: "upstream" as const })),
+            ...(heavy?.visits ?? []).map((visit) => ({
+              ...visit,
+              role: "heavy-upstream" as const,
+            })),
+          ];
+          joinMcpTraffic(samples, traffic, shared.dropped + (heavy?.dropped ?? 0));
         }
         if (kind === "isolated" && capacity.laneClass === "auto") {
           const manifest = {
@@ -1040,16 +1255,34 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
           .p95 ?? null;
     let expectations: ExpectationReport | undefined;
     const judgedWindows: ExpectationWindow[] = [];
+    // The reasons no variant can judge again make the run no data outright; a ratio above its pin
+    // and a drifted path p50 are judged again with the other values, and void the run only when a
+    // verdict flips (coordinator ruling on the 4.3a gate round, 2026-12-19).
+    let variants: PathVariant[] = [];
+    let hardReasons: string[] = [];
+    let softReasons: string[] = [];
+    const path = before ? pathStats(before.path) : {};
     if (before && after) {
       const beforeCheck = checkCalibration(before, mode);
       const afterCheck = checkCalibration(after, mode, { laneStart: false });
       const drift = recalibrationDrift(before, after);
-      const reasons = [
+      const aboveOnly = (reason: string) => /^path [a-z-]+: ratio above its pin$/.test(reason);
+      const pinned = pinnedVariant(beforeCheck, path);
+      const postRun = drift.ok ? undefined : postRunVariant(drift, path, after);
+      variants = [pinned, postRun].filter((v): v is PathVariant => v !== undefined);
+      const beyond = driftBeyondPath(drift);
+      hardReasons = [
         ...(selfTest !== undefined
           ? [`a self-test run: calibration counts and the leak wait at ${selfTest}`]
           : []),
-        ...beforeCheck.reasons,
-        ...(drift.ok ? [] : ["the recalibration after the run moved more than its pin"]),
+        ...beforeCheck.reasons.filter((reason) => !aboveOnly(reason)),
+        ...(beyond.length > 0
+          ? [`the recalibration after the run moved more than its pin (${beyond.join(", ")})`]
+          : []),
+      ];
+      softReasons = [
+        ...beforeCheck.reasons.filter(aboveOnly),
+        ...(postRun ? [`path p50 drifted over its pin: ${postRun.components.join(", ")}`] : []),
       ];
       expectations = {
         rulesSha256: expectationRulesHash(),
@@ -1057,25 +1290,36 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
         before: beforeCheck,
         after: afterCheck,
         drift,
-        usable: reasons.length === 0,
-        reasons,
+        ...(variants.length > 0 && {
+          variants: variants.map(({ name, components }) => ({ name, components })),
+        }),
+        usable: hardReasons.length === 0,
+        reasons: hardReasons,
         windows: judgedWindows,
       };
     }
-    const judgeExpectations = (window: ExpectationWindowName, budgets: BudgetResult[]) => {
+    const judgeExpectations = (
+      window: ExpectationWindowName,
+      budgets: BudgetResult[],
+      calibration: { usable: boolean; reasons: string[] },
+      record: boolean,
+    ): { budgets: BudgetResult[]; flips: string[] } => {
       const seal = sealed[window];
       if (calibrationFailure !== undefined)
-        return budgets.map((budget) =>
-          budget.status === "SKIPPED" || !LATENCY_ROWS.some((row) => row.id === budget.id)
-            ? budget
-            : {
-                ...budget,
-                status: "MISS" as const,
-                ...(budget.value === null && { nullPolicy: "expectation-no-data" as const }),
-                note: `no data: the calibration failed (${calibrationFailure})`,
-              },
-        );
-      if (!expectations || !seal || !before) return budgets;
+        return {
+          budgets: budgets.map((budget) =>
+            budget.status === "SKIPPED" || !LATENCY_ROWS.some((row) => row.id === budget.id)
+              ? budget
+              : {
+                  ...budget,
+                  status: "MISS" as const,
+                  ...(budget.value === null && { nullPolicy: "expectation-no-data" as const }),
+                  note: `no data: the calibration failed (${calibrationFailure})`,
+                },
+          ),
+          flips: [],
+        };
+      if (!expectations || !seal || !before) return { budgets, flips: [] };
       const cpuPressure = averagePressure(
         pressure[window]?.start ?? null,
         pressure[window]?.end ?? null,
@@ -1092,20 +1336,25 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
             firstControlP95: options.firstControlP95?.[window] ?? controlP95[window] ?? null,
             cpuPressure,
           }),
-          leak: leakCheck(leakStart[window] ?? NOT_MEASURED, leakAfter ?? NOT_MEASURED),
+          leak: leakCheck(
+            leakStart[window] ?? NOT_MEASURED,
+            leakAfter ?? NOT_MEASURED,
+            laneRise[window],
+          ),
         },
-        calibration: { usable: expectations.usable, reasons: expectations.reasons },
+        calibration,
         isolatedSamples: windowSamples.isolated[window] ?? [],
         controlSamples: windowSamples.control[window] ?? [],
-        pathSamples: before.path,
+        path,
+        variants,
       });
-      judgedWindows.push(judged.window);
-      return judged.budgets;
+      if (record) judgedWindows.push(judged.window);
+      return { budgets: judged.budgets, flips: judged.flips };
     };
     const overhead =
       arms.isolated && arms.control ? overheadOf(arms.isolated, arms.control) : undefined;
     const resolved = resolveCapacity(capacity);
-    const windowBudgets = (window: "steady" | "burst") => {
+    const windowBase = (window: "steady" | "burst") => {
       const isolatedWindow = windowArms.isolated?.[window];
       const controlWindow = windowArms.control?.[window];
       const budgets = evaluateBudgets({
@@ -1128,11 +1377,15 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
         laneStarts: isolatedWindow?.host?.laneStarts.total,
         laneObservations: isolatedWindow?.host?.laneStarts.seconds.count,
       });
-      return judgeExpectations(window, judged);
+      return withRawLaneStarts(
+        judged,
+        laneStartSamples[window],
+        isolatedWindow?.host?.laneStarts.total,
+      );
     };
-    const windows =
+    const bases =
       windowArms.isolated && windowArms.control
-        ? { steady: windowBudgets("steady"), burst: windowBudgets("burst") }
+        ? { steady: windowBase("steady"), burst: windowBase("burst") }
         : undefined;
     const fairnessChecks =
       arms.isolated && arms.control
@@ -1149,7 +1402,47 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
       revocation,
       skipReason: isolationReason,
     });
-    // A ramp step judges its latency per window; any other run judges the whole run (#1519).
+    // The judged windows: a ramp step judges its latency per window; any other run judges the
+    // whole run (#1519).
+    const judgedBases: Array<[ExpectationWindowName, BudgetResult[]]> = burstWindows
+      ? bases
+        ? [
+            ["steady", bases.steady],
+            ["burst", bases.burst],
+          ]
+        : []
+      : profile.correctnessOnly
+        ? []
+        : [["run", wholeRun]];
+    // First pass, only with a variant: does any verdict flip?
+    const base = { usable: hardReasons.length === 0, reasons: hardReasons };
+    const flips =
+      variants.length > 0
+        ? judgedBases.flatMap(
+            ([window, budgets]) => judgeExpectations(window, budgets, base, false).flips,
+          )
+        : [];
+    const calibration =
+      flips.length > 0
+        ? {
+            usable: false,
+            reasons: [...hardReasons, `a verdict flips (${softReasons.join("; ")})`],
+          }
+        : base;
+    if (expectations) {
+      expectations.usable = calibration.usable;
+      expectations.reasons = calibration.reasons;
+      if (variants.length > 0) expectations.flips = flips;
+    }
+    const final = new Map(
+      judgedBases.map(([window, budgets]) => [
+        window,
+        judgeExpectations(window, budgets, calibration, true).budgets,
+      ]),
+    );
+    const windows = bases
+      ? { steady: final.get("steady") ?? bases.steady, burst: final.get("burst") ?? bases.burst }
+      : undefined;
     const runBudgets =
       profile.correctnessOnly || burstWindows
         ? wholeRun.map((budget) =>
@@ -1163,7 +1456,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
                 }
               : budget,
           )
-        : judgeExpectations("run", wholeRun);
+        : (final.get("run") ?? wholeRun);
     const report: IsolationLoadReport = {
       harness: "isolation-load",
       version: 1,
@@ -1193,6 +1486,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
       capacity: { config: capacity, resolved },
       upstreamMode: infra.heavyUpstream ? "split" : "shared",
       diagnosticsEnabled: infra.diagnostics === true,
+      traceSampleEnabled: infra.diagnostics === true || infra.traceSample === true,
       source,
       arms,
       ...(fairnessChecks && { fairnessChecks }),

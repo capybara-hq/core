@@ -165,14 +165,15 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
   const pgChannel = channel(ISOLATED_PG_ACQUIRE_DIAGNOSTICS);
   // #1519: a traced call's lane throttling, read when it is sent to its lane and after it ended
   const throttle =
-    config.kind === "isolated" && config.diagnostics && config.engineSocket
+    config.kind === "isolated" && (config.diagnostics || config.traceSample) && config.engineSocket
       ? laneThrottle(config.engineSocket)
       : undefined;
   const throttleAtSend = new Map<string, { laneId: string; at: Promise<number | null> }>();
   const observeServing = (event: unknown) => {
     const sample = event as IsolatedServingDiagnostic;
     if (serving.has(sample.callId)) serving.set(sample.callId, sample);
-    if (throttle && serving.has(sample.callId))
+    // only a traced call reads its lane's throttling (two Engine reads)
+    if (throttle && serving.has(sample.callId) && traces.has(sample.callId))
       throttleAtSend.set(sample.callId, {
         laneId: sample.laneId,
         at: throttle.read(sample.laneId, true),
@@ -220,7 +221,18 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
       if (config.spans && preflight.policyMs !== undefined) trace.policyMs = preflight.policyMs;
     }
   };
-  const tracing = config.kind === "isolated" && config.diagnostics === true;
+  // With diagnostics every connector call is traced; with a formal run's trace sample only the
+  // calls the driver sampled, which carry a diagnostic id (coordinator ruling on the 4.3a gate
+  // round, 2026-12-19). Both subscribe the kernel's diagnostic channels.
+  const tracing =
+    config.kind === "isolated" && (config.diagnostics === true || config.traceSample === true);
+  // a lone model call's frames: diagnostics only
+  const framing = tracing && config.diagnostics === true;
+  const traced = (input: unknown) =>
+    config.diagnostics === true ||
+    (typeof input === "object" &&
+      input !== null &&
+      typeof (input as { diagnosticId?: unknown }).diagnosticId === "string");
   // #1519: the control arm counts only its connector calls' PostgreSQL round trips (the
   // in-process extension's, on the replica's pools), so the traced-call test can compare the
   // arms' borrows; the count is no sample input
@@ -310,6 +322,7 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
     laneStarts.push({
       ...sample,
       frames: startFrames.get(sample.lane) ?? { sent: 0, received: 0 },
+      phase: currentPhase,
     });
     startFrames.delete(sample.lane);
     startedLanes.add(sample.lane);
@@ -347,15 +360,19 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
     redisChannel.subscribe(observeRedis);
     pauseChannel.subscribe(observePause);
     netFetchChannel.subscribe(observeNetFetch);
-    frameChannel.subscribe(observeFrame);
+    // every RPC frame: diagnostics only, a trace sample needs none of them
+    if (config.diagnostics) frameChannel.subscribe(observeFrame);
     stageChannel.subscribe(observeStage);
     queryChannel.subscribe(observeQuery);
-    startChannel.subscribe(observeStart);
   }
+  // every isolated lane start, traced or not: the lane start rows' raw samples and the leak
+  // check's pressure starts (coordinator ruling on the 4.3a gate round)
+  if (config.kind === "isolated") startChannel.subscribe(observeStart);
   if (controlTracing) queryChannel.subscribe(observeQuery);
   // #1519: the replica's own GC pauses and event-loop stalls, read per traced call. The 10 ms
   // timer runs whenever calls are traced, in both arms, so both bear its cost (formal runs too).
-  const pauses = config.diagnostics === true ? recordKernelPauses() : undefined;
+  const pauses =
+    config.diagnostics === true || config.traceSample === true ? recordKernelPauses() : undefined;
 
   const probes = config.diagnostics ? serviceProbes(config.config) : undefined;
   const loginOwner = (owner: string) => login({ http: kernelAppHttp(app) }, owner);
@@ -376,11 +393,11 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
         redisChannel.unsubscribe(observeRedis);
         pauseChannel.unsubscribe(observePause);
         netFetchChannel.unsubscribe(observeNetFetch);
-        frameChannel.unsubscribe(observeFrame);
+        if (config.diagnostics) frameChannel.unsubscribe(observeFrame);
         stageChannel.unsubscribe(observeStage);
         queryChannel.unsubscribe(observeQuery);
-        startChannel.unsubscribe(observeStart);
       }
+      if (config.kind === "isolated") startChannel.unsubscribe(observeStart);
       if (controlTracing) queryChannel.unsubscribe(observeQuery);
       pauses?.stop();
       await closeKernelApp(app);
@@ -447,8 +464,8 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
       });
       if (workload === "model") {
         // A lone traced model call keeps its lanes' frames, counted up to the first delta.
-        const capture = tracing && ++modelCalls === 1 ? [] : undefined;
-        if (tracing && modelCalls > 1) modelFrames = undefined;
+        const capture = framing && ++modelCalls === 1 ? [] : undefined;
+        if (framing && modelCalls > 1) modelFrames = undefined;
         else if (capture) modelFrames = capture;
         try {
           const answer = await withOrgScope(orgId, () =>
@@ -462,7 +479,7 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
         } catch (error) {
           return { ok: false, error: remoteError(error), ...timing() };
         } finally {
-          if (tracing) {
+          if (framing) {
             modelCalls--;
             if (modelFrames === capture) modelFrames = undefined;
           }
@@ -495,7 +512,7 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
       if (config.kind === "isolated" && workload === "connector") serving.set(callId, undefined);
       let adoptedFence: string | undefined;
       if (controlTracing && workload === "connector") controlRoundTrips.set(callId, 0);
-      if (tracing && workload === "connector") {
+      if (tracing && workload === "connector" && traced(input)) {
         const trace: KernelTrace = { callbacks: [] };
         traces.set(callId, trace);
         if (fenceTrace) {

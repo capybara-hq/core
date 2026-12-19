@@ -31,12 +31,15 @@ import {
   SATURATED,
   stepMisses,
 } from "./report.js";
+import type { RevocationResult } from "./revocation.js";
 import {
   COLD_P99_MIN_SAMPLES,
   type ExpectationWindowName,
+  type RevocationStepOptions,
   type RunOptions,
   type RunResult,
   runIsolationLoad,
+  runRevocationStep,
   WARM_P99_MIN_SAMPLES,
 } from "./run.js";
 
@@ -74,6 +77,8 @@ export interface CapacityOptions {
   capacity?: CapacityConfig;
   /** A reference-host run (`--reference-host`): see `RunOptions.referenceHost`. */
   referenceHost?: boolean;
+  /** The formal trace sample off or on, off a reference host (`RunOptions.traceSample`). */
+  traceSample?: boolean;
   /** The deployment's env file, whose isolation Engine the run refuses. */
   prodEnv?: Record<string, string>;
   /** The PostgreSQL and Redis hosts, as the operator states them (the harness cannot see them). */
@@ -81,6 +86,10 @@ export interface CapacityOptions {
   log?: (line: string) => void;
   /** Test seam: the per-step runner. */
   runner?: (options: RunOptions) => Promise<RunResult>;
+  /** Test seam: the revocation step's runner. */
+  revocationRunner?: (options: RevocationStepOptions) => Promise<RevocationResult>;
+  /** Skip the revocation step (self-tests); a formal round then fails its gate. */
+  skipRevocation?: boolean;
   /** Test seam: adjust a step's verdict, e.g. to inject a budget miss. */
   adjustStep?: (verdict: StepVerdict<CapacityStep>) => StepVerdict<CapacityStep>;
 }
@@ -130,6 +139,12 @@ export interface SustainableLoad {
 
 export interface FairnessResult {
   members: number;
+  /**
+   * Whether `members` is the sustainable step's. The fairness phase runs at its fixed demand even
+   * when no step was sustainable (coordinator ruling on the 4.3a gate round), then at the ramp's
+   * first step.
+   */
+  atSustainable: boolean;
   memberRise: number | null;
   controlRise: number | null;
   /** Over the 20% budget: becomes a fix task before phase 3 (maintainer decision 2026-12-08). */
@@ -185,6 +200,13 @@ export interface CapacityReport {
   ramp: RampConfig & { steadyMs: number; burstMs: number };
   capacity: CapacityConfig;
   mixes: MixResult[];
+  /** The round's revocation step: an isolated arm with two replicas on the same host. */
+  revocation?: RevocationResult;
+  /**
+   * The functional gates of the round. A formal (reference-host) round with any of them skipped
+   * or failed is a failed round (coordinator ruling on the 4.3a gate round, 2026-12-19).
+   */
+  gates?: { formal: boolean; failed: string[] };
 }
 
 function windowRate(samples: readonly Sample[], phase: Sample["phase"], seconds: number) {
@@ -235,6 +257,35 @@ const WARM_MARGIN = 1.1;
  * merged repeat bursts: samples come at the offered rate either way, and one window has no extra
  * ramp-up or transition.
  */
+/**
+ * A round's functional gates: the revocation step, and each mix's fairness phase (both runs of the
+ * pair). A formal round fails when any is skipped or missed; rejections and the epoch fence are
+ * judged per step window.
+ */
+export function roundGates(
+  report: Pick<CapacityReport, "revocation" | "mixes" | "status">,
+  revocationMs: number,
+  formal: boolean,
+): { formal: boolean; failed: string[] } {
+  const failed: string[] = [];
+  const revocation = report.revocation;
+  if (!revocation) failed.push("revocation: not run");
+  else if (revocation.status === "skipped")
+    failed.push(`revocation: skipped (${revocation.reason})`);
+  else if (revocation.latencyMs === null || revocation.latencyMs > revocationMs)
+    failed.push(
+      `revocation: ${revocation.latencyMs === null ? "no refusal" : `${Math.round(revocation.latencyMs)} ms`} (budget ${revocationMs} ms)`,
+    );
+  for (const mix of report.mixes) {
+    if (!mix.fairness) failed.push(`fairness (${mix.mix}): not run`);
+    else if (mix.fairness.overBudget !== false)
+      failed.push(
+        `fairness (${mix.mix}): ${mix.fairness.overBudget === null ? "no data" : "over budget"}`,
+      );
+  }
+  return { formal, failed };
+}
+
 export function stepWindows(
   offered: { steady: OfferedLoad; burst: OfferedLoad },
   ramp: { steadyMs: number; burstMs: number },
@@ -424,6 +475,7 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
       ...(firstControlP95 && runOptions.step && { firstControlP95 }),
       ...(options.seed !== undefined && { seed: options.seed }),
       ...(options.referenceHost && { referenceHost: true }),
+      ...(options.traceSample !== undefined && { traceSample: options.traceSample }),
       ...(options.prodEnv && { prodEnv: options.prodEnv }),
       engineCheck: first && options.referenceHost ? "strict" : "running",
       log,
@@ -520,16 +572,19 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
       stop: ramped.stop,
     };
     const sustainable = ramped.sustainable;
-    if (sustainable && !skipped) {
+    // Fixed demand is the point of the fairness test: it runs whether or not a step was
+    // sustainable, at the sustainable step or else at the ramp's first step.
+    const fairnessMembers = sustainable?.members ?? ramped.steps[0]?.members;
+    if (fairnessMembers !== undefined && !skipped) {
       let perCall: number | null = null;
       if (!options.skipFairness) {
         const fairnessMs = options.fairnessMs ?? profile.durationMs;
         const heavyRate = options.heavyRate ?? profile.load.heavy.fairnessRate;
         const fairness = async (name: string, override: CapacityConfig) => {
-          log(`Fairness phase at ${sustainable.members} members (${name})`);
+          log(`Fairness phase at ${fairnessMembers} members (${name})`);
           const outDir = join(options.outDir, mix, `fairness-${name}`);
           const report = await execute({
-            profile: stepProfile(sustainable.members, fairnessMs),
+            profile: stepProfile(fairnessMembers, fairnessMs),
             fairnessMix: mix,
             outDir,
             capacity: { ...capacity, ...override },
@@ -554,7 +609,8 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
         const capOn = heavyCalls(on.samples);
         const capOff = off.samples.length > 0 ? heavyCalls(off.samples) : null;
         mixResult.fairness = {
-          members: sustainable.members,
+          members: fairnessMembers,
+          atSustainable: sustainable !== undefined,
           memberRise: isolated?.fairness.rise ?? null,
           controlRise: on.report.arms.control?.fairness.rise ?? null,
           overBudget:
@@ -581,8 +637,8 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
           preflight: isolated?.preflight,
         };
       }
-      const report = reports.get(sustainable.members);
-      if (report) {
+      const report = sustainable && reports.get(sustainable.members);
+      if (sustainable && report) {
         const dir = join(options.outDir, sustainable.detail.dir);
         mixResult.sustainable = sustainableLoad(
           sustainable.detail,
@@ -602,10 +658,24 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
       await withCounters({ ...result, finishedAt: new Date().toISOString() }),
     );
   }
+  if (!skipped && !options.skipRevocation) {
+    const revoke = options.revocationRunner ?? runRevocationStep;
+    result.revocation = await revoke({
+      profile,
+      outDir: join(options.outDir, "revocation"),
+      capacity,
+      ...(options.referenceHost && { referenceHost: true }),
+      ...(options.prodEnv && { prodEnv: options.prodEnv }),
+      log,
+    });
+  }
   if (skipped) {
     result.status = "skipped";
     result.skipReason = skipped;
   }
+  // a round without its revocation step (self-tests, a scale host's measurement) judges no gates
+  if (!options.skipRevocation)
+    result.gates = roundGates(result, profile.budgets.revocationMs, options.referenceHost === true);
   result.finishedAt = new Date().toISOString();
   const final = await withCounters(result);
   await writeCapacityReport(options.outDir, final);

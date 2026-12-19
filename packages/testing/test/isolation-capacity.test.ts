@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCapacity, stepWindows } from "../src/isolation-load/capacity.js";
+import { renderCapacityMarkdown } from "../src/isolation-load/capacity-report.js";
 import {
   type CgroupPlacement,
   cgroupPlacementProblem,
@@ -35,6 +36,7 @@ import {
   brokenReason,
   type IsolationLoadReport,
 } from "../src/isolation-load/report.js";
+import type { RevocationResult } from "../src/isolation-load/revocation.js";
 import { judgeWindow, type RunOptions } from "../src/isolation-load/run.js";
 
 const GIB = 1024 ** 3;
@@ -763,6 +765,7 @@ describe("capacity orchestration", () => {
         await runCapacity({
           profile: capacityProfile,
           outDir,
+          skipRevocation: true,
           mixes: [mix],
           ramp: { startMembers: 500, growth: 2, maxSteps: 1, bisect: false },
           runner: fakeRunner(500, calls),
@@ -783,6 +786,7 @@ describe("capacity orchestration", () => {
         const result = await runCapacity({
           profile: capacityProfile,
           outDir,
+          skipRevocation: true,
           mixes: ["reference"],
           ramp: { startMembers: 500, growth: 2, maxSteps: 1, bisect: false },
           runner: fakeRunner(500, calls),
@@ -804,6 +808,67 @@ describe("capacity orchestration", () => {
     }
   });
 
+  it("runs fairness at its fixed demand without a sustainable step (4.3a gate ruling)", async () => {
+    const outDir = await mkdtemp(join(tmpdir(), "fairness-"));
+    try {
+      const calls: RunOptions[] = [];
+      // every step misses: no sustainable step, and fairness still runs at the first step
+      const result = await runCapacity({
+        profile: capacityProfile,
+        outDir,
+        skipRevocation: true,
+        mixes: ["reference"],
+        ramp: { startMembers: 500, growth: 2, maxSteps: 1, bisect: false },
+        runner: fakeRunner(100, calls),
+      });
+      expect(result.mixes[0]?.sustainable).toBeUndefined();
+      expect(calls.map((c) => c.fairnessMix)).toEqual([undefined, "reference", "reference"]);
+      expect(calls.slice(1).map((c) => c.heavyRate)).toEqual([50, 50]);
+      expect(calls[1]?.profile.deployments[0]?.orgs[0]?.members).toBe(500);
+      expect(result.mixes[0]?.fairness).toMatchObject({ members: 500, atSustainable: false });
+    } finally {
+      await rm(outDir, { recursive: true, force: true });
+    }
+  });
+
+  it("runs the revocation step and fails a formal round whose gate is skipped", async () => {
+    const outDir = await mkdtemp(join(tmpdir(), "revocation-"));
+    try {
+      const run = (revocation: RevocationResult, referenceHost: boolean) =>
+        runCapacity({
+          profile: capacityProfile,
+          outDir,
+          mixes: ["reference"],
+          ramp: { startMembers: 500, growth: 2, maxSteps: 1, bisect: false },
+          runner: fakeRunner(500, []),
+          revocationRunner: async (options) => {
+            expect(options.outDir).toBe(join(outDir, "revocation"));
+            return revocation;
+          },
+          ...(referenceHost && { referenceHost: true }),
+        });
+      const measured: RevocationResult = {
+        status: "measured",
+        latencyMs: 1_200,
+        reason: "refused",
+        waitedMs: 1_200,
+        epoch: { before: "1", after: "2" },
+      };
+      // the fake fairness reports carry no rise: that gate is no data in this seam
+      const passed = await run(measured, true);
+      expect(passed.revocation).toEqual(measured);
+      expect(passed.gates?.failed.filter((f) => f.startsWith("revocation"))).toEqual([]);
+      const skipped = await run({ status: "skipped", reason: "needs two replicas" }, true);
+      expect(skipped.gates).toMatchObject({ formal: true });
+      expect(skipped.gates?.failed).toContain("revocation: skipped (needs two replicas)");
+      expect(renderCapacityMarkdown(skipped)).toContain("**The formal round failed**");
+      const late = await run({ ...measured, latencyMs: 6_000 }, false);
+      expect(late.gates?.failed).toContain("revocation: 6000 ms (budget 5000 ms)");
+    } finally {
+      await rm(outDir, { recursive: true, force: true });
+    }
+  });
+
   it.each([2, 3])("withholds a skipped fairness workload at call %i", async (stop) => {
     const outDir = await mkdtemp(join(tmpdir(), "fairness-"));
     try {
@@ -811,6 +876,7 @@ describe("capacity orchestration", () => {
       const result = await runCapacity({
         profile: capacityProfile,
         outDir,
+        skipRevocation: true,
         mixes: ["reference"],
         ramp: { startMembers: 500, growth: 2, maxSteps: 1, bisect: false },
         runner: async (opts) => {
@@ -837,6 +903,7 @@ describe("capacity orchestration", () => {
         await runCapacity({
           profile: capacityProfile,
           outDir,
+          skipRevocation: true,
           mixes: ["reference"],
           ramp: { startMembers: 500, growth: 2, maxSteps: 1, bisect: false },
           skipFairness: true,
@@ -867,6 +934,7 @@ describe("capacity orchestration", () => {
       const report = await runCapacity({
         profile: capacityProfile,
         outDir,
+        skipRevocation: true,
         mixes: ["reference", "connector-heavy"],
         ramp: { startMembers: 100, growth: 2, maxSteps: 5, bisect: false },
         skipFairness: true,
@@ -913,6 +981,7 @@ describe("capacity orchestration", () => {
       const report = await runCapacity({
         profile: capacityProfile,
         outDir,
+        skipRevocation: true,
         mixes: ["reference"],
         ramp: { startMembers: 100, growth: 2, maxSteps: 5, bisect: false },
         skipFairness: true,
@@ -934,6 +1003,7 @@ describe("capacity orchestration", () => {
       const report = await runCapacity({
         profile: capacityProfile,
         outDir,
+        skipRevocation: true,
         mixes: ["reference"],
         ramp: { startMembers: 100, growth: 2, maxSteps: 2, bisect: false },
         skipFairness: true,
@@ -960,6 +1030,7 @@ describe("capacity orchestration", () => {
         const result = runCapacity({
           profile: capacityProfile,
           outDir,
+          skipRevocation: true,
           mixes: ["channel-heavy"],
           ramp: { startMembers: 100, growth: 2, maxSteps: 5, bisect: true },
           skipFairness: scenario !== "fairness",
@@ -1002,6 +1073,7 @@ describe("capacity orchestration", () => {
         const result = runCapacity({
           profile: capacityProfile,
           outDir,
+          skipRevocation: true,
           mixes: ["model-heavy"],
           ramp: { startMembers: 100, growth: 2, maxSteps: 5, bisect: true },
           skipFairness: true,
@@ -1059,6 +1131,7 @@ describe("capacity orchestration", () => {
       const report = await runCapacity({
         profile: capacityProfile,
         outDir,
+        skipRevocation: true,
         mixes: ["reference"],
         ramp: { startMembers: 100, growth: 2, maxSteps: 5, bisect: false },
         skipFairness: true,
@@ -1070,6 +1143,7 @@ describe("capacity orchestration", () => {
         runCapacity({
           profile: capacityProfile,
           outDir,
+          skipRevocation: true,
           mixes: ["reference"],
           ramp: { startMembers: 100, growth: 2, maxSteps: 5, bisect: false },
           skipFairness: true,

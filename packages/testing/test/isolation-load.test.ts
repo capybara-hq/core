@@ -1131,6 +1131,7 @@ describe("channel window evidence", () => {
         const result = runCapacity({
           profile: capacityProfile,
           outDir,
+          skipRevocation: true,
           mixes: ["channel-heavy"],
           skipFairness: true,
           ramp: { startMembers: 100, growth: 2, maxSteps: 5, bisect: true },
@@ -1254,6 +1255,7 @@ describe("channel window evidence", () => {
       const result = await runCapacity({
         profile: capacityProfile,
         outDir,
+        skipRevocation: true,
         mixes: ["reference"],
         skipFairness: true,
         ramp: { startMembers: 20, growth: 2, maxSteps: 1, bisect: false },
@@ -3081,6 +3083,7 @@ describe("model pool", () => {
       await runCapacity({
         profile: capacityProfile,
         outDir,
+        skipRevocation: true,
         mixes: [mix],
         ramp: { startMembers: members, growth: 2, maxSteps: 1, bisect: false, burstMs },
         // window selection only: keep the ramp's window lengths (no warm p99 sample floor)
@@ -3255,6 +3258,7 @@ describe("model pool", () => {
           return replies;
         },
         pgAcquires: () => [],
+        laneStarts: async () => [],
         call: blockConnection,
         dropHints: blockConnection,
         disable: blockConnection,

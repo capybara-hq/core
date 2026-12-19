@@ -19,6 +19,7 @@ import {
   type Calibration,
   checkCalibration,
   computeExpectation,
+  driftBeyondPath,
   expectationRulesHash,
   INVENTORY,
   inventoryComponents,
@@ -27,18 +28,25 @@ import {
   PINS,
   type Pin,
   pathStageCheck,
+  pathStats,
+  pinnedVariant,
+  postRunVariant,
   probeRate,
   RULES,
   recalibrationDrift,
   sealExpectations,
   type TailCall,
+  tracedBySample,
+  traceOverheadCheck,
   verifySeal,
   windowValidity,
+  withPath,
 } from "../src/isolation-load/expectation.js";
 import {
   judgeExpectationWindow,
   pauseSources,
   stageTime,
+  tailTable,
   throttledSource,
 } from "../src/isolation-load/expectation-run.js";
 import { framesUntil } from "../src/isolation-load/kernel-io-trace.js";
@@ -49,7 +57,7 @@ import { D3_BUDGETS } from "../src/isolation-load/profile.js";
 import { ciProfile } from "../src/isolation-load/profiles/index.js";
 import { runRamp, type StepVerdict } from "../src/isolation-load/ramp.js";
 import type { BudgetResult } from "../src/isolation-load/report.js";
-import { runIsolationLoad } from "../src/isolation-load/run.js";
+import { runIsolationLoad, withRawLaneStarts } from "../src/isolation-load/run.js";
 import type { ScaleRound } from "../src/isolation-load/scale-round.js";
 import { selfTestScale, selfTestScaleOf } from "../src/isolation-load/self-test.js";
 import { inSlice, KERNEL_SLICE, LANES_SLICE } from "../src/isolation-load/slices.js";
@@ -63,9 +71,12 @@ import { inSlice, KERNEL_SLICE, LANES_SLICE } from "../src/isolation-load/slices
  * ×3, config fingerprint ×1, PostgreSQL 2 round trips: the kernel's prelude and policy read);
  * cold PostgreSQL 4 round trips (grant read, prelude 2, policy read), no indexed reads, no longer
  * provisional; first delta ipc 3, frame coding ×6, net handler ×2; every pin set from the load2
- * calibration (measured ratio × 1.2, 2,000 samples, CPU probe p50 37.61 ms).
+ * calibration (measured ratio × 1.2, 2,000 samples, CPU probe p50 37.61 ms). Then #1519 4.3a
+ * gate-round rulings of 2026-12-19 (a–g): rule constants only (trace sample 1 in 100 warm and
+ * each cold burst's first call, trace overhead 2%, lane stop grace 10 s, revocation replicas 2);
+ * no pin, E term or inventory changed.
  */
-const RULES_SHA256 = "7bd76bcfa22c52884a1f01779948cb3d61d643dfb15112aa9fe9cbf099e85c13";
+const RULES_SHA256 = "ea5ee826e9942ed9e9995b48745edcc17e3219db7a8b068143fa468428d89a3a";
 
 const constant = (count: number, ms: number) => Array.from({ length: count }, () => ms);
 const ramp = (count: number, from: number, to: number) =>
@@ -361,11 +372,11 @@ describe("the verdict", () => {
   it("compares the median T_c with L_c = m_c · p99_c", () => {
     const path = calibration().path;
     const within = Object.fromEntries(inventoryComponents().map((c) => [c, [0.01, 0.01, 0.5]]));
-    expect(pathStageCheck("first-delta", within, path).status).toBe("pass");
+    expect(pathStageCheck("first-delta", within, pathStats(path)).status).toBe("pass");
     // frame coding runs 6 times in a first delta: L = 6 × 0.01
     const over = { ...within, "frame-coding": [0.07, 0.07] };
-    expect(pathStageCheck("first-delta", over, path)).toMatchObject({ status: "miss" });
-    expect(pathStageCheck("first-delta", {}, path).status).toBe("no data");
+    expect(pathStageCheck("first-delta", over, pathStats(path))).toMatchObject({ status: "miss" });
+    expect(pathStageCheck("first-delta", {}, pathStats(path)).status).toBe("no data");
   });
 });
 
@@ -459,7 +470,7 @@ describe("the run's expectation verdict", () => {
       calibration: { usable: true, reasons: [] },
       isolatedSamples: [],
       controlSamples: [],
-      pathSamples: cal.path,
+      path: pathStats(cal.path),
     });
     expect(judged.budgets[0]).toMatchObject({
       status: "MISS",
@@ -777,5 +788,227 @@ describe("the self-test scale never reaches a formal run", () => {
     expect(selfTestScaleOf(undefined)).toBeUndefined();
     expect(selfTestScaleOf(selfTestScale(0.01))).toBe(0.01);
     for (const scale of [0, 1, 1.5, Number.NaN]) expect(() => selfTestScale(scale)).toThrow();
+  });
+});
+
+describe("the 4.3a gate round rulings (coordinator, 2026-12-19)", () => {
+  const usable = { usable: true, reasons: [] };
+  const valid = windowValidity({ controlP95: 10, firstControlP95: 10, cpuPressure: 0 });
+
+  it("judges a pin overshoot again with the pinned values: same verdict valid, a flip no data", () => {
+    const cal = calibration();
+    const check = checkCalibration(cal, "formal");
+    const variant = pinnedVariant(check, pathStats(cal.path));
+    // 0.005 is above every pin: each component is taken at its pin times the CPU probe
+    expect(variant?.components).toEqual(inventoryComponents());
+    expect(variant?.stats.preflight).toEqual({
+      p50: (PINS.preflight.p50 ?? 0) * 2,
+      p99: (PINS.preflight.p99 ?? 0) * 2,
+    });
+    expect(pinnedVariant(checkCalibration(calibration({ path: fastPath() }), "formal"), {})).toBe(
+      undefined,
+    );
+    const measured = computeExpectation("warm", constant(1_000, 3), cal.path);
+    const pinned = withPath(measured, variant?.stats ?? {});
+    expect(measured.e95).toBeCloseTo(3.22, 9);
+    expect(pinned.e95 ?? 0).toBeLessThan(3.01);
+    const verdict = (added: number, expectation: typeof measured) =>
+      judgeLatency({
+        quantile: "p95",
+        added,
+        expectation,
+        calibration: usable,
+        validity: valid,
+        leak: "pass",
+        pathStages: "pass",
+        tails: [],
+      }).status;
+    // below both: the same verdict, the run stays valid
+    expect([verdict(2.9, measured), verdict(2.9, pinned)]).toEqual(["PASS", "PASS"]);
+    // between the two: the verdict flips, the run is no data
+    expect([verdict(3.1, measured), verdict(3.1, pinned)]).toEqual(["PASS", "MISS"]);
+  });
+
+  it("reports each row under every variant and a flip when a status differs", () => {
+    const cal = calibration();
+    const check = checkCalibration(cal, "formal");
+    const variant = pinnedVariant(check, pathStats(cal.path));
+    const sealed = sealExpectations({
+      window: "steady",
+      writtenAt: "2026-12-19T00:00:00.000Z",
+      rulesSha256: expectationRulesHash(),
+      calibrationSha256: "c",
+      expectations: [computeExpectation("warm", constant(1_000, 3), cal.path)],
+    });
+    const judged = judgeExpectationWindow({
+      budgets: [
+        { id: "warm-p95", label: "w", target: "<= 8 ms", value: 3.1, unit: "ms", status: "PASS" },
+      ],
+      reference: D3_BUDGETS,
+      window: {
+        window: "steady",
+        sealed,
+        isolatedChainSamples: 0,
+        validity: valid,
+        leak: leakCheck(
+          { kernelHeapAfterGcBytes: 1, kernelHandles: 1, lanes: 1, pgBackends: 1 },
+          { kernelHeapAfterGcBytes: 1, kernelHandles: 1, lanes: 1, pgBackends: 1 },
+        ),
+      },
+      calibration: usable,
+      isolatedSamples: [],
+      controlSamples: [],
+      path: pathStats(cal.path),
+      variants: variant ? [variant] : [],
+    });
+    // no traced isolated sample: T_c is no data in both, so both miss and nothing flips
+    expect(judged.window.rows[0]?.variants).toEqual([
+      { name: "pins", expectation: expect.any(Number), status: "MISS" },
+    ]);
+    expect(judged.flips).toEqual([]);
+  });
+
+  it("judges a drifted path p50 again with the post-run values; a drifted probe stays no data", () => {
+    const before = calibration();
+    const slowerPath = calibration({
+      path: Object.fromEntries(
+        inventoryComponents().map((c) => [c, constant(RULES.pathSamples, 0.013)]),
+      ),
+    });
+    const drift = recalibrationDrift(before, slowerPath);
+    expect(drift.ok).toBe(false);
+    expect(driftBeyondPath(drift)).toEqual([]);
+    const variant = postRunVariant(drift, pathStats(before.path), slowerPath);
+    expect(variant?.name).toBe("post-run");
+    expect(variant?.stats.preflight?.p50).toBeCloseTo(0.013, 9);
+    const slowerCpu = calibration({ cpu: constant(RULES.cpuSamples, 2.5) });
+    expect(driftBeyondPath(recalibrationDrift(before, slowerCpu))).toEqual(["cpu"]);
+  });
+
+  it("takes a lane-count rise as no leak only for pressure lanes reaped in time", () => {
+    const start = { kernelHeapAfterGcBytes: 100, kernelHandles: 10, lanes: 6, pgBackends: 10 };
+    const after = { ...start, lanes: 7 };
+    expect(leakCheck(start, after).status).toBe("leak");
+    const rise = { pressureStarts: 1, reaped: { lanes: 5, afterMs: 125_000 }, idleReapMs: 120_000 };
+    const reaped = leakCheck(start, after, rise);
+    expect(reaped.status).toBe("pass");
+    expect(reaped.rows.find((r) => r.metric === "lanes")?.note).toContain("pressure lane");
+    // a demand start, a lane still up at the bound, or one read too late is a leak
+    expect(leakCheck(start, after, { ...rise, pressureStarts: 0 }).status).toBe("leak");
+    expect(leakCheck(start, after, { ...rise, reaped: { lanes: 7, afterMs: 1_000 } }).status).toBe(
+      "leak",
+    );
+    expect(
+      leakCheck(start, after, {
+        ...rise,
+        reaped: { lanes: 6, afterMs: 120_000 + RULES.laneStopGraceMs + 1 },
+      }).status,
+    ).toBe("leak");
+    // heap, handles and PostgreSQL backends have no exception
+    expect(leakCheck(start, { ...after, pgBackends: 12 }, rise).status).toBe("leak");
+  });
+
+  it("passes a model first delta the isolated arm delivers no later than the control", () => {
+    const base = {
+      quantile: "p95" as const,
+      expectation: undefined,
+      calibration: { usable: false, reasons: ["path preflight: ratio above its pin"] },
+      validity: valid,
+      leak: "pass" as const,
+      pathStages: "no data" as const,
+      tails: [{ verdict: "unattributed" as const }],
+      nothingAddedPasses: true,
+    };
+    expect(judgeLatency({ ...base, added: -2.46 })).toMatchObject({
+      status: "PASS",
+      note: "nothing added: isolated at or below the control",
+    });
+    expect(judgeLatency({ ...base, added: 0.5 }).status).toBe("MISS");
+    expect(judgeLatency({ ...base, added: -1, leak: "leak" }).status).toBe("MISS");
+    // the other rows keep the full verdict
+    expect(judgeLatency({ ...base, added: -1, nothingAddedPasses: false }).status).toBe("MISS");
+  });
+
+  it("traces a bounded sample: one warm call in 100 and each cold burst's first call", () => {
+    expect([0, 1, 99, 100, 200].map((n) => tracedBySample("warm", n, false))).toEqual([
+      true,
+      false,
+      false,
+      true,
+      true,
+    ]);
+    expect(tracedBySample("cold", 5, true)).toBe(true);
+    expect(tracedBySample("cold", 0, false)).toBe(false);
+    expect(traceOverheadCheck(10.1, 10)).toMatchObject({ ok: true });
+    expect(traceOverheadCheck(10.3, 10)).toMatchObject({ ok: false });
+    expect(traceOverheadCheck(null, 10)).toEqual({ rise: null, ok: null });
+  });
+
+  it("lists the untraced tails of a sampled run and judges only the traced ones", () => {
+    const sample = (ms: number, traced: boolean, id: number) =>
+      ({
+        ok: true,
+        principal: "member",
+        workload: "connector",
+        kind: "warm",
+        latencyMs: ms,
+        diagnosticId: `load-isolated-${id}`,
+        ...(traced && { kernel: { callbacks: 0, callbackAdmissionMs: 0, callbackHandlingMs: 0 } }),
+      }) as unknown as Sample;
+    const calls = [
+      ...Array.from({ length: 98 }, (_, i) => sample(1, i % 10 === 0, i)),
+      sample(9, false, 98),
+      sample(10, true, 99),
+    ];
+    const rows = tailTable(calls, "warm", pathStats(calibration().path));
+    expect(rows.map((r) => r.verdict)).toEqual(["not traced", "unattributed"]);
+    // a run that traced nothing judges every tail unattributed, as before
+    const untraced = calls.map(({ kernel: _k, ...rest }) => rest as Sample);
+    expect(tailTable(untraced, "warm", {}).map((r) => r.verdict)).toEqual([
+      "unattributed",
+      "unattributed",
+    ]);
+  });
+
+  it("judges a ramp window's lane start rows from the raw samples, never a bucket bound", () => {
+    const row = (id: string) =>
+      ({
+        id,
+        label: id,
+        target: "<= 1500 ms",
+        value: 1500,
+        unit: "ms",
+        status: "PASS",
+      }) as BudgetResult;
+    const samples = [...constant(98, 1_100), 1_200, 1_600];
+    const [p95, p99] = withRawLaneStarts(
+      [row("lane-start-p95"), row("lane-start-p99")],
+      samples,
+      100,
+    );
+    expect(p95).toMatchObject({ value: 1_100, status: "PASS" });
+    expect(p99).toMatchObject({ value: 1_200, status: "PASS" });
+    expect(p95?.note).toContain("raw lane start samples (N=100)");
+    // the raw samples must be the histogram's starts, one for one
+    expect(withRawLaneStarts([row("lane-start-p95")], samples, 99)[0]?.status).toBe(
+      "invalid: lane start count mismatch",
+    );
+  });
+
+  it("refuses to turn the trace sample on or off on a reference host", async () => {
+    expect(() =>
+      parseCli(["--profile", "capacity", "--reference-host", "--trace-sample", "off"]),
+    ).toThrow(/always traces the formal sample/);
+    expect(parseCli(["--profile", "capacity", "--trace-sample", "off"])).toMatchObject({
+      traceSample: false,
+    });
+    await expect(
+      runIsolationLoad({
+        profile: ciProfile,
+        outDir: "/nonexistent/trace",
+        referenceHost: true,
+        traceSample: false,
+      }),
+    ).rejects.toThrow(/always traces the formal sample/);
   });
 });

@@ -53,7 +53,10 @@ export interface Arm {
   pgAcquires(): Promise<IsolatedPgAcquireDiagnostic[]>;
   /** RPC frame stages per replica (#1519 instrumentation; empty without diagnostics). */
   rpcFrames(): Promise<(RpcFrameRow & { replica: number })[]>;
-  /** Lane starts with their start frames per replica (#1519; empty without diagnostics). */
+  /**
+   * Every lane start per replica with its reason and phase (#1519); its start frames only with
+   * diagnostics.
+   */
   laneStarts(): Promise<(LaneStartTrace & { replica: number })[]>;
   /** Every replica's heap after a full GC and open handles, summed (#1519 leak check). */
   kernelResources(): Promise<KernelResources>;
@@ -163,7 +166,9 @@ export async function startArm(opts: {
         ...(isolation && { modelSha512: isolation.modelSha512 }),
         ...(infra.spans && { spans: true as const }),
         ...(infra.diagnostics && { diagnostics: infra.diagnostics }),
-        ...(isolation && infra.diagnostics && { engineSocket: isolation.engineSocket }),
+        ...(infra.traceSample && { traceSample: infra.traceSample }),
+        ...(isolation &&
+          (infra.diagnostics || infra.traceSample) && { engineSocket: isolation.engineSocket }),
         ...(kind === "isolated" &&
           index === 0 &&
           opts.stallDirectory && { stallDirectory: opts.stallDirectory }),

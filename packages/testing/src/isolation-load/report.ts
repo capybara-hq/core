@@ -249,6 +249,8 @@ export interface IsolationLoadReport {
   overhead?: Overhead;
   source?: { checkout: string | null; mainBase: string | null };
   diagnosticsEnabled?: boolean;
+  /** The formal trace sample (`RULES.traceWarmEvery`) instead of the full diagnostics. */
+  traceSampleEnabled?: boolean;
   upstreamMode?: "split" | "shared";
   fairnessChecks?: ReturnType<typeof checkFairness>;
   revocation: RevocationResult;
@@ -848,7 +850,7 @@ export function evaluateBudgets(input: {
       budgets.laneStartP95Ms,
       "ms",
       isolated?.host?.laneStarts.seconds.p95,
-      "capybara.isolation.lane_start_seconds, bucket upper bound",
+      "capybara.isolation.lane_start_seconds, bucket upper bound (a ramp window: raw samples)",
     ),
     atMost(
       "lane-start-p99",
@@ -856,7 +858,7 @@ export function evaluateBudgets(input: {
       budgets.laneStartP99Ms,
       "ms",
       isolated?.host?.laneStarts.seconds.p99,
-      "capybara.isolation.lane_start_seconds, bucket upper bound",
+      "capybara.isolation.lane_start_seconds, bucket upper bound (a ramp window: raw samples)",
     ),
     atMost(
       "model-first-delta",
@@ -1292,6 +1294,10 @@ export function renderMarkdown(report: IsolationLoadReport): string {
     );
   if (report.diagnosticsEnabled !== undefined)
     lines.push(`- Diagnostic probes: ${report.diagnosticsEnabled ? "on" : "off"}`);
+  if (report.traceSampleEnabled !== undefined)
+    lines.push(
+      `- Trace sample: ${report.diagnosticsEnabled ? "every call (diagnostics)" : report.traceSampleEnabled ? "on (one warm call in 100, the first call of each cold burst)" : "off"}`,
+    );
   if (report.upstreamMode) lines.push(`- MCP upstream topology: ${report.upstreamMode}`);
   lines.push(
     `- Host: ${report.host.platform}/${report.host.arch}, ${report.host.cpus} CPUs, ${mib(report.host.memoryBytes)}, Node ${report.host.node}`,

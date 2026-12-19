@@ -1230,6 +1230,7 @@ describe.skipIf(isolationSkip !== null)(
           },
         },
         outDir: dir,
+        skipRevocation: true,
         mixes: ["reference"],
         // Keep the channel schedule reproducible across both arms.
         seed: 5,

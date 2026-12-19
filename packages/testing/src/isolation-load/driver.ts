@@ -11,6 +11,7 @@ import {
 } from "./channel-windows.js";
 import { now } from "./clock.js";
 import { monitorRunnerCpu, type RunnerCpu } from "./cpu-diagnostics.js";
+import { tracedBySample } from "./expectation.js";
 import type { Infra, Workload } from "./infra.js";
 import { upstreamUrls } from "./infra.js";
 import {
@@ -318,6 +319,9 @@ export async function drive(opts: {
     second,
   );
   let connectorSequence = 0;
+  // the formal trace sample counts the arm's warm connector calls; both arms draw the same
+  // schedule, so they trace the same calls
+  let warmSequence = 0;
   const outstanding = new Set<Promise<unknown>>();
   const nextReplica = () => rotation++ % replicas;
 
@@ -344,14 +348,20 @@ export async function drive(opts: {
     replica: number,
     kind: SampleKind,
     channel?: { chatId: string; key: string; dueAt: number },
+    burstFirst = false,
   ): Promise<Sample> => {
     const account =
       principal === "heavy" ? (heavyAccounts[member] as string) : (accounts[member] as string);
     const at = phase;
     const issuedAt = now();
     const started = performance.now();
+    const sampled =
+      workload === "connector" &&
+      infra.traceSample === true &&
+      kind !== "fenced" &&
+      tracedBySample(kind, kind === "warm" ? warmSequence++ : 0, burstFirst);
     const diagnosticId =
-      workload === "connector" && infra.diagnostics
+      workload === "connector" && (infra.diagnostics || sampled)
         ? `load-${arm.kind}-${++connectorSequence}`
         : undefined;
     const settle = (fields: Partial<Sample> & { ok: boolean }): Sample => {
@@ -525,8 +535,8 @@ export async function drive(opts: {
     const start = now();
     await arm.fenceGrant(replica);
     if (!running || signal.aborted) return;
-    const burst = Array.from({ length: profile.load.cold.burstSize }, () =>
-      issue("connector", "member", zipf(), replica, "cold"),
+    const burst = Array.from({ length: profile.load.cold.burstSize }, (_, i) =>
+      issue("connector", "member", zipf(), replica, "cold", undefined, i === 0),
     );
     await Promise.all(burst);
     fences.push({ replica, start, end: now() });

@@ -86,7 +86,7 @@ function renderMix(lines: string[], mix: MixResult): void {
   if (f) {
     lines.push(
       "",
-      `### Fairness at ${f.members} members`,
+      `### Fairness at ${f.members} members${f.atSustainable ? "" : " (no step was sustainable: the ramp's first step)"}`,
       "",
       `Members' connector p95 rise with one heavy principal: isolated ${percent(f.memberRise)}, in-process control ${percent(f.controlRise)}.${f.overBudget ? " **Above 20%: a fix task before phase 3.**" : ""}`,
       "",
@@ -165,6 +165,27 @@ export function renderCapacityMarkdown(report: CapacityReport): string {
         `| ${mix.mix} | ${mix.sustainable ? `${mix.sustainable.lowerBound ? "≥ " : ""}${mix.sustainable.members}` : "none"} | ${mix.sustainable?.rating.rating ?? "n/a"} (measured ${mix.sustainable?.measuredRating?.rating ?? "n/a"}) | ${minutes(mix.durationMs)} |`,
     ),
   );
+  const r = report.revocation;
+  lines.push(
+    "",
+    "## Functional gates",
+    "",
+    `- Revocation on the sibling replica (two replicas on this host): ${
+      !r
+        ? "not run"
+        : r.status === "skipped"
+          ? `SKIPPED (${r.reason})`
+          : r.latencyMs === null
+            ? `no refusal within ${Math.round(r.waitedMs)} ms`
+            : `${Math.round(r.latencyMs)} ms (epoch ${r.epoch.before} → ${r.epoch.after})`
+    }.`,
+  );
+  if (report.gates)
+    lines.push(
+      report.gates.failed.length === 0
+        ? "- Every functional gate of the round passed."
+        : `- ${report.gates.formal ? "**The formal round failed**" : "Failed gates (not a formal round)"}: ${report.gates.failed.join("; ")}.`,
+    );
   for (const mix of report.mixes) renderMix(lines, mix);
   lines.push("");
   return lines.join("\n");

@@ -55,6 +55,8 @@ export interface FixtureObservation {
 /** A lane start with the RPC frames its lane carried until `initialize` returned (#1519). */
 export interface LaneStartTrace extends LaneStartSample {
   frames: { sent: number; received: number };
+  /** The driver phase the lane start completed in (null outside the phases). */
+  phase: Phase | null;
 }
 
 /** The kernel's own view of an isolated call: its brokered callbacks and its preflight. */
@@ -153,6 +155,8 @@ export type WorkerStart =
       modelSha512?: string;
       installedConnector?: boolean;
       diagnostics?: true;
+      /** Trace only the calls the driver sampled (they carry a diagnostic id). */
+      traceSample?: true;
       spans?: true;
       /** Record the heavy phase's stalls into this directory (plan 2.7a-3). */
       stallDirectory?: string;
