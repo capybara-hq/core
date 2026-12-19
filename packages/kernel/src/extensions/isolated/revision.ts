@@ -98,7 +98,6 @@ import {
 } from "./admission.js";
 import { IsolatedGrantUncertain, type IsolatedInvocationGrant } from "./authorization.js";
 import { type BrokerOptions, createIsolatedBroker } from "./broker.js";
-import { InvalidOrgCapacityOverride } from "./capacity-overrides.js";
 import { type ChildCallback, ISOLATED_MAX_CALLBACKS } from "./child-protocol.js";
 import {
   CHANNEL_TERM_REQUESTS,
@@ -224,7 +223,6 @@ import {
 import {
   diagnosticCall,
   publishPreflight,
-  type StageMark,
   stageEnd,
   stageStamp,
   stageStart,
@@ -232,7 +230,6 @@ import {
   timeStage,
   traceKernelQueries,
   tracePreflight,
-  withQueryStage,
 } from "./diagnostics.js";
 import { type AdmissionIdentity, fairnessKey, type OrgAdmissionPolicy } from "./fair-queue.js";
 import { HttpExchange } from "./http-exchange.js";
@@ -805,11 +802,9 @@ interface RevisionOptions {
   roles: readonly ServingRole[];
   broker: Omit<BrokerOptions, "ctx" | "redactLog" | "revision">;
   storageGate?: StorageReadiness | undefined;
-  /** `onCheck`: the admission is about to wait on a database grant check (see `issue`). */
   authorize: (
     orgId?: string,
     storage?: { signal: AbortSignal | undefined },
-    onCheck?: () => void,
   ) => Promise<IsolatedInvocationGrant | undefined>;
   readOrgAdmissionPolicy?: ((orgId: string) => Promise<OrgAdmissionPolicy | undefined>) | undefined;
   effective: (
@@ -1118,20 +1113,15 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
             orgId === undefined
               ? { ok: true, config: ctx.config, source: "platform" }
               : options.effective(orgId),
-          policy: async (orgId, signal, deadline) => {
-            // a gone caller starts no read
-            checkPolicyCaller(signal, deadline, performance.now());
-            return readBoundedAdmissionPolicy(
-              startPolicyRead(
-                () => options.readOrgAdmissionPolicy?.(orgId) ?? Promise.resolve(undefined),
-              ),
+          policy: (orgId, signal, deadline) =>
+            readBoundedAdmissionPolicy(
+              () => options.readOrgAdmissionPolicy?.(orgId) ?? Promise.resolve(undefined),
               signal,
               deadline,
               manifest.name,
               ctx.log,
               options.observer,
-            );
-          },
+            ),
         });
         await options.beforeBind?.(instance, false);
         ctx.provide("model-provider@2", isolatedPoint({ ...point }));
@@ -1411,103 +1401,43 @@ function uiPerson(
 
 const ORG_ADMISSION_POLICY_TIMEOUT_MS = 200;
 
-/**
- * An org admission policy read started before its grant passed (#2308): a cold admission starts
- * it when its grant check goes to the database, so the two overlap. Only the kernel's own read
- * runs early. Its outcome, errors, logs and metrics are consumed only by
- * {@link readBoundedAdmissionPolicy} on the grant-pass path, and its limit counts from `startedAt`
- * to `settledAt`, as for a read started after the grant.
- */
-interface PolicyRead {
-  promise: Promise<OrgAdmissionPolicy | undefined>;
-  startedAt: number;
-  settledAt: number | undefined;
-}
-
-function startPolicyRead(read: () => Promise<OrgAdmissionPolicy | undefined>): PolicyRead {
-  const started: PolicyRead = {
-    // never synchronous: a throwing reader rejects like a failed read
-    promise: Promise.resolve().then(read),
-    startedAt: performance.now(),
-    settledAt: undefined,
-  };
-  const settled = () => {
-    started.settledAt = performance.now();
-  };
-  // observed here so an unconsumed rejection is never unhandled; consumers await `promise`
-  started.promise.then(settled, settled);
-  return started;
-}
-
-/**
- * Resolves when a policy read settles, or at its limit counted from its start, whichever is
- * first; never rejects. The preflight slot of a call that ended with the read in flight is
- * released then. Its outcome is dropped.
- */
-async function settlePolicyRead(read: PolicyRead): Promise<void> {
-  const left = read.startedAt + ORG_ADMISSION_POLICY_TIMEOUT_MS - performance.now();
-  if (read.settledAt !== undefined || left <= 0) return;
-  let timer: NodeJS.Timeout | undefined;
-  await Promise.race([
-    read.promise.then(
-      () => {},
-      () => {},
-    ),
-    new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, Math.ceil(left));
-      timer.unref();
-    }),
-  ]);
-  clearTimeout(timer);
-}
-
-/** Throws when the policy read's caller is gone: cancelled, or past its deadline. */
-function checkPolicyCaller(signal: AbortSignal, deadline: number | undefined, now: number) {
-  if (signal.aborted) throw new IsolatedRpcError("cancelled");
-  if (deadline !== undefined && now >= deadline) throw new IsolatedRpcError("deadline");
-}
-
 async function readBoundedAdmissionPolicy(
-  read: PolicyRead,
+  read: () => Promise<OrgAdmissionPolicy | undefined>,
   signal: AbortSignal,
   deadline: number | undefined,
   plugin: string,
   log: KernelExtensionContext["log"],
   observer: IsolationObserver | undefined,
 ): Promise<OrgAdmissionPolicy | undefined> {
-  const entered = performance.now();
-  const checkCaller = (now: number) => checkPolicyCaller(signal, deadline, now);
-  checkCaller(entered);
-  // the limit counts from the read's start, which a cold admission moved before its grant check
-  const limit = read.startedAt + ORG_ADMISSION_POLICY_TIMEOUT_MS;
+  const started = performance.now();
+  const checkCaller = (now: number) => {
+    if (signal.aborted) throw new IsolatedRpcError("cancelled");
+    if (deadline !== undefined && now >= deadline) throw new IsolatedRpcError("deadline");
+  };
+  checkCaller(started);
+  const limit = started + ORG_ADMISSION_POLICY_TIMEOUT_MS;
   const timeout = new AbortController();
   const timer = setTimeout(
     () => timeout.abort(),
-    Math.max(0, Math.ceil(Math.min(deadline ?? Infinity, limit) - entered)),
+    Math.ceil(Math.min(deadline ?? Infinity, limit) - started),
   );
   timer.unref();
   const bounded = linkSignals([signal, timeout.signal]);
   try {
     let result: OrgAdmissionPolicy | undefined;
     try {
-      result = await untilAborted(read.promise, bounded.signal);
+      result = await untilAborted(read(), bounded.signal);
     } catch (error) {
       const now = performance.now();
       checkCaller(now);
-      if (error instanceof ApiError && error.code === "extension.admission_refused") {
-        // the grant passed: a corrupt stored override is logged and counted now (#2308)
-        if (error instanceof InvalidOrgCapacityOverride) error.report();
+      if (error instanceof ApiError && error.code === "extension.admission_refused")
         throw new IsolatedRpcError("refused");
-      }
-      return unavailable(
-        timeout.signal.aborted || (read.settledAt ?? now) >= limit ? "timeout" : "error",
-      );
+      return unavailable(timeout.signal.aborted || now >= limit ? "timeout" : "error");
     }
-    // A late completion may run before the timer when the event loop was busy; a read that
-    // settled within its limit while the grant check ran is in time.
+    // A late completion may run before the timer when the event loop was busy.
     const now = performance.now();
     checkCaller(now);
-    if ((read.settledAt ?? now) >= limit) return unavailable("timeout");
+    if (now >= limit) return unavailable("timeout");
     return result;
   } finally {
     clearTimeout(timer);
@@ -1712,8 +1642,6 @@ async function bind(
     const invoke = async (): Promise<T> => {
       // Reserve against the same callback quota before decrypted config or grant queries can queue.
       let releaseAdmission: () => void;
-      // An early policy read still in flight when the preflight ends holds the slot (#2308).
-      let slotHeld: Promise<void> | undefined;
       // Diagnostics only: the preflight's hold time or refusal, for the load harness.
       const preflightTrace = setupCheck ? undefined : tracePreflight(dispatchCall?.callId);
       // Diagnostics only (#1519): the preflight's path stages and the kernel's own PostgreSQL
@@ -1790,66 +1718,38 @@ async function bind(
             if (pin || setupCheck) await lanes.waitForDecision(meta.signal, deadline);
             else await lanes.beforeAdmission(meta.signal, deadline);
           }
-          // Capacity reads may call through to PostgreSQL when the cache is unavailable. A cold
-          // admission starts its read when its grant check goes to the database, so the two
-          // overlap (#2308); a warm one reads after its cached grant, as before.
-          const readPolicy =
-            orgId !== undefined && !setupCheck && readOrgAdmissionPolicy
-              ? () => readOrgAdmissionPolicy(orgId)
-              : undefined;
-          let policyRead: PolicyRead | undefined;
-          let policyStage: StageMark | undefined;
-          const startPolicy = () => {
-            if (!readPolicy || policyRead) return;
-            policyStage = stageStart(stageId, "policy-read");
-            // tagged, so the trace never counts its round trip as the grant check's (#2308)
-            policyRead = startPolicyRead(() => withQueryStage("policy-read", readPolicy));
-          };
-          try {
-            const storage = codecCall?.storage ? { signal: meta.signal } : undefined;
-            const onCheck = readPolicy ? startPolicy : undefined;
-            grant = await timeStage(stageId, "grant-check", () =>
-              preflightTrace
-                ? timeGrantCheck(preflightTrace, () => authorize(orgId, storage, onCheck))
-                : authorize(orgId, storage, onCheck),
-            );
-            // Record it before the admission policy read: a fence during that read names itself too.
-            if (grant && exchange?.channel?.method === "connect")
-              gatewayAuthority = grant.authoritySignal;
-            if (grant && readPolicy) {
-              // The only consumer of the read's outcome: the grant passed.
-              const read = linkSignals([grant.signal, meta.signal, codec?.signal]);
-              const deadline = codec?.deadline ?? facts?.deadlineAt;
-              try {
-                // a warm call that is already gone starts no read
-                checkPolicyCaller(read.signal, deadline, performance.now());
-                startPolicy();
-                orgAdmissionPolicy = await readBoundedAdmissionPolicy(
-                  policyRead as PolicyRead,
-                  read.signal,
-                  deadline,
-                  manifest.name,
-                  ctx.log,
-                  observer,
-                );
-              } finally {
-                read.dispose();
-                if (preflightTrace && policyRead)
-                  preflightTrace.policyMs = performance.now() - policyRead.startedAt;
-              }
-            }
-          } finally {
-            // Every exit, the grant-pass path's own errors included: the call itself ends now, but
-            // its preflight slot stays taken until its read settles or reaches its limit, so the
-            // org never has more policy reads in flight than preflight slots. Before the grant
-            // passed, the read's outcome is dropped unseen (no log, metric or policy).
-            if (policyRead) {
-              const stage = policyStage;
-              slotHeld =
-                policyRead.settledAt === undefined
-                  ? settlePolicyRead(policyRead).then(() => stageEnd(stage))
-                  : undefined;
-              if (!slotHeld) stageEnd(stage);
+          grant = await timeStage(stageId, "grant-check", () =>
+            preflightTrace
+              ? timeGrantCheck(preflightTrace, () =>
+                  authorize(orgId, codecCall?.storage ? { signal: meta.signal } : undefined),
+                )
+              : authorize(orgId, codecCall?.storage ? { signal: meta.signal } : undefined),
+          );
+          // Record it before the admission policy read: a fence during that read names itself too.
+          if (grant && exchange?.channel?.method === "connect")
+            gatewayAuthority = grant.authoritySignal;
+          if (grant && orgId !== undefined && !setupCheck && readOrgAdmissionPolicy) {
+            // Capacity reads may call through to PostgreSQL when the cache is unavailable.
+            const read = linkSignals([grant.signal, meta.signal, codec?.signal]);
+            let policyStart: number | undefined;
+            const policyStage = stageStart(stageId, "policy-read");
+            try {
+              orgAdmissionPolicy = await readBoundedAdmissionPolicy(
+                () => {
+                  if (preflightTrace) policyStart = performance.now();
+                  return readOrgAdmissionPolicy(orgId);
+                },
+                read.signal,
+                codec?.deadline ?? facts?.deadlineAt,
+                manifest.name,
+                ctx.log,
+                observer,
+              );
+            } finally {
+              read.dispose();
+              stageEnd(policyStage);
+              if (preflightTrace && policyStart !== undefined)
+                preflightTrace.policyMs = performance.now() - policyStart;
             }
           }
         });
@@ -1858,8 +1758,7 @@ async function bind(
         grant?.release();
         throw error;
       } finally {
-        if (slotHeld) void slotHeld.then(releaseAdmission, releaseAdmission);
-        else releaseAdmission();
+        releaseAdmission();
         stageEnd(preflightStage);
         if (preflightTrace) publishPreflight(preflightTrace, "admitted");
       }
