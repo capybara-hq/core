@@ -264,11 +264,15 @@ const CONFIG_UNSUPPORTED = "execution.config.unsupported";
 const IDENTITY_UNSUPPORTED = "execution.identity.unsupported";
 const PROVIDER_UNSUPPORTED = "execution.provider.unsupported:";
 const FULL_ACCESS_ROW = "execution.full-access:";
+/** A declared host service: it runs on the person's device as them, outside the sandbox. */
+const HOST_SERVICE = "permissions.deviceaccess.host:";
 
 /** One reason a realm runs with full access: a family of forcing keys, counted. */
 export type ForcingReason =
   | { kind: "family"; family: string; count: number }
   | { kind: "provider"; point: string }
+  /** A host service, named: it runs as the device's owner, outside the device sandbox. */
+  | { kind: "hostService"; service: string }
   | { kind: "host" }
   | { kind: "config" }
   | { kind: "identity" };
@@ -353,6 +357,8 @@ export function realmRows(
         else if (key === IDENTITY_UNSUPPORTED) reasons.push({ kind: "identity" });
         else if (key.startsWith(PROVIDER_UNSUPPORTED)) {
           reasons.push({ kind: "provider", point: key.slice(PROVIDER_UNSUPPORTED.length) });
+        } else if (realm === "device" && key.startsWith(HOST_SERVICE)) {
+          reasons.push({ kind: "hostService", service: key.slice(HOST_SERVICE.length) });
         } else {
           const family = familyOf(key, rows);
           families.set(family, (families.get(family) ?? 0) + 1);

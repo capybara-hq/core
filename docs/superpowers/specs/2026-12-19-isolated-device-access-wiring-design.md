@@ -231,6 +231,15 @@ acknowledgement is accepted, on these conditions.
   - name each host service as running as the person, outside the sandbox;
   - bind the acknowledgement to `reviewHash`;
   - never label the plugin simply "isolated".
+- **As built (PR 4b).**
+  - The review's realm card already gave each realm its own line and badge, and listed the device
+    only with full access. The device's reasons now name each host service, as running as the
+    device's owner, outside the sandbox. Before, they were counted as one family.
+  - The extension page's run mode and the inventory's per-replica placement name the server
+    ("Server: isolated process"), so neither reads as the whole plugin being isolated. The org's
+    full-access disclosure says host services run on the person's own device, as that person.
+  - Every acknowledgement path already sends `fullAccessAcknowledgement` with the review's hash.
+    A test now pins that a different hash or a missing realm drops it.
 
 ## PR split (each PR gets its own security review; all seam-gated until 5.3a)
 

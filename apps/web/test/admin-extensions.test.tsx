@@ -2114,6 +2114,44 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
     );
   });
 
+  it("shows an isolated server and a full-access device as separate lines and names each host service (5.1e PR 4b)", async () => {
+    const review = permissionReview(["device"]);
+    review.review.display.execution.realms = {
+      device: ["permissions.deviceaccess.host:agents", "permissions.deviceaccess.host:indexer"],
+    };
+    const calls = detailRoutes(plugin(), {
+      "GET /api/v1/admin/extensions/demo": () => json(200, plugin()),
+      [`GET ${PERMISSION_API}/review`]: () => json(200, review),
+      [`POST ${PERMISSION_API}/approve`]: () =>
+        json(200, { plugin: "demo", revision, grant: { status: "granted", generation: 1 } }),
+    });
+    await renderRouteWithCache(APPROVE_PAGE, lastStubRoutes());
+    const submit = await screen.findByRole("button", { name: en.admin.extensions.approve.submit });
+    const copy = en.catalog.admin.permissionReview;
+    // the server and the device each get their own line, never one "isolated" label for the plugin
+    expect(screen.getByText(copy.placement.server.isolated)).toBeTruthy();
+    expect(screen.getByText(copy.placement.device["full-access"])).toBeTruthy();
+    expect(screen.getAllByText(copy.isolatedMark)).toHaveLength(1);
+    expect(screen.getAllByText(copy.risk.fullAccess).length).toBeGreaterThan(0);
+    // each host service by name, running as the device's owner outside the sandbox
+    for (const service of ["agents", "indexer"])
+      expect(screen.getByText(copy.reason.hostService.replace("{service}", service))).toBeTruthy();
+    // one consent, naming the device's full access, bound to the review's hash
+    const check = screen.getByRole("checkbox", { name: CONSENT });
+    expect(screen.getAllByRole("checkbox")).toHaveLength(1);
+    expect(check.closest("label")?.textContent ?? "").toContain(copy.realmAck.device);
+    const user = userEvent.setup();
+    await user.click(check);
+    await user.click(submit);
+    await vi.waitFor(() => {
+      expect(bodyOf(calls.find((c) => c.method === "POST"))).toEqual({
+        revision,
+        reviewHash: permissionHash,
+        fullAccessAcknowledgement: { reviewHash: permissionHash, realms: ["device"] },
+      });
+    });
+  });
+
   it("lists the silent invocation permission with a link to the registered tool", async () => {
     detailRoutes(plugin(), {
       "GET /api/v1/admin/extensions/demo": () => json(200, plugin()),

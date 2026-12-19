@@ -6517,7 +6517,7 @@
       "host_no_isolation": "The host has no isolation supervisor, so the extension runs in the platform server process.",
       "provider_contract": "A capability provided by the extension requires access to the platform server process.",
       "client_code": "The extension runs code in the platform’s browser page with access to that page.",
-      "device_host": "The extension runs a service on the device outside its sandbox.",
+      "device_host": "The extension runs host services on the person’s own device as that person, outside the device sandbox.",
       "declared": "The extension declares a capability that requires the platform server process’s privileges."
     }
   },
@@ -7003,8 +7003,8 @@
           "unreadable": "Package unavailable"
         },
         "placement": {
-          "in_process": "In process",
-          "isolated": "Isolated",
+          "in_process": "server in process",
+          "isolated": "server isolated",
           "unavailable": "Unavailable",
           "pending_review": "Pending review",
           "client_only": "Client only",
@@ -7217,7 +7217,8 @@
           "familyCount": "{family} · {count}",
           "provider": "Provides {point} (that extension point has no isolated form yet)",
           "config": "The deployment configuration goes beyond what the isolated process supports",
-          "identity": "The sign-in method declares more than isolated sign-in supports: a reviewed sign-in policy, network access and setup checks only"
+          "identity": "The sign-in method declares more than isolated sign-in supports: a reviewed sign-in policy, network access and setup checks only",
+          "hostService": "{service}: a host service that runs on the device as its owner, outside the sandbox"
         },
         "platformTitle": "Platform credentials or private endpoints for organization calls",
         "platformConsent": "I allow organization calls to use the listed platform credentials or private endpoints for these operations and destinations.",
@@ -9420,8 +9421,8 @@
     "inPackage": "An extension in the plugin package {package}",
     "runMode": "Runs as",
     "runModeValue": {
-      "isolated": "Isolated process",
-      "fullAccess": "Kernel process (full access)"
+      "isolated": "Server: isolated process",
+      "fullAccess": "Server: kernel process (full access)"
     },
     "package": "Plugin package",
     "newerVersion": "The plugin package has a newer version {version}: ",

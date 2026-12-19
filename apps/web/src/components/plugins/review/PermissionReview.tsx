@@ -529,7 +529,9 @@ const reasonKey = (reason: ForcingReason) =>
     ? `family:${reason.family}`
     : reason.kind === "provider"
       ? `provider:${reason.point}`
-      : reason.kind;
+      : reason.kind === "hostService"
+        ? `hostService:${reason.service}`
+        : reason.kind;
 
 function reasonText(
   reason: ForcingReason,
@@ -543,6 +545,8 @@ function reasonText(
         : familyLabel(reason.family);
     case "provider":
       return t("reason.provider", { point: reason.point });
+    case "hostService":
+      return t("reason.hostService", { service: reason.service });
     case "config":
       return t("reason.config");
     case "identity":

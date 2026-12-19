@@ -6505,7 +6505,7 @@
       "host_no_isolation": "主机没有配置隔离服务，因此扩展在平台的服务器进程中运行。",
       "provider_contract": "扩展提供的一项能力需要访问平台的服务器进程。",
       "client_code": "扩展在平台的浏览器页面中运行代码，可以访问该页面。",
-      "device_host": "扩展在设备沙箱之外运行一项服务。",
+      "device_host": "该扩展在成员自己的设备上以该成员的身份运行主机服务，位于设备沙箱之外。",
       "declared": "扩展声明了一项需要平台服务器进程权限的能力。"
     }
   },
@@ -6991,8 +6991,8 @@
           "unreadable": "软件包不可用"
         },
         "placement": {
-          "in_process": "进程内",
-          "isolated": "隔离运行",
+          "in_process": "服务端在进程内运行",
+          "isolated": "服务端隔离运行",
           "unavailable": "不可用",
           "pending_review": "待审阅",
           "client_only": "仅客户端",
@@ -7205,7 +7205,8 @@
           "familyCount": "{family} · {count} 项",
           "provider": "提供 {point}（该扩展点还没有隔离形式）",
           "config": "部署配置超出隔离进程支持的范围",
-          "identity": "登录方式声明的内容超出隔离登录支持的范围：只允许已审阅的登录策略、网络访问和配置检查"
+          "identity": "登录方式声明的内容超出隔离登录支持的范围：只允许已审阅的登录策略、网络访问和配置检查",
+          "hostService": "{service}：主机服务，以设备所有者的身份在设备沙箱之外运行"
         },
         "platformTitle": "组织调用使用平台凭据或专用端点",
         "platformConsent": "我同意组织调用按上述用途和目的地使用列出的平台凭据或专用端点。",
@@ -9408,8 +9409,8 @@
     "inPackage": "插件包 {package} 中的扩展",
     "runMode": "运行方式",
     "runModeValue": {
-      "isolated": "隔离进程",
-      "fullAccess": "内核进程（完全访问）"
+      "isolated": "服务端：隔离进程",
+      "fullAccess": "服务端：内核进程（完全访问）"
     },
     "package": "插件包",
     "newerVersion": "插件包有新版本 {version}：",
