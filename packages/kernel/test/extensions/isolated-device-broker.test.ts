@@ -305,6 +305,7 @@ it.each([
   "secret name",
   "hidden key",
   "hidden ref",
+  "raised timeout",
   "substitute step",
   "substitute id",
   "aborted callback",
@@ -377,6 +378,10 @@ it.each([
         break;
       case "secret name":
         Object.assign(step, { secretEnv: { OTHER: "injected" } });
+        break;
+      // the exec's bound is the kernel's own call: a child cannot raise it (PR2b)
+      case "raised timeout":
+        Object.assign(step, { timeoutMs: 24 * 60 * 60 * 1000, req: { timeoutMs: 86_400_000 } });
         break;
       case "substitute step":
         step.step = "kill";
