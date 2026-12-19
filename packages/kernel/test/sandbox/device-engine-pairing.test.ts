@@ -921,6 +921,60 @@ describe("attached execs", () => {
     await expectRefused(route.attach(start(), frame, signal), "request_refused");
   });
 
+  it("runs the agent's kill on this device's instance with the pinned images missing, and nothing else", async () => {
+    await seedRow({});
+    d.images.clear();
+    const TAG = "01d1a949-e568-7000-8000-000000000007";
+    const own = (sub: string, container = SIM_CONTAINER, ids = [TAG]) =>
+      wire(
+        "POST",
+        `/v1.44/containers/${container}/exec`,
+        {},
+        {
+          Cmd: ["/opt/cap/supervisor", sub, ...ids],
+          User: "0",
+          WorkingDir: "/",
+          Env: [],
+          AttachStdin: true,
+          AttachStdout: true,
+          AttachStderr: true,
+          Tty: false,
+          Privileged: false,
+        },
+      );
+    d.reply = (r) =>
+      r.method === "POST" && r.path === `/v1.44/containers/${SIM_CONTAINER}/exec`
+        ? jsonReply(201, { Id: EXEC })
+        : r.path === `/v1.44/exec/${EXEC}/json`
+          ? jsonReply(200, { ID: EXEC, Running: false })
+          : undefined;
+    d.tunnel = (_r, stdin) => (completeFrame(stdin) ? multiplexed([1, result]) : undefined);
+    const signal = new AbortController().signal;
+    const { route } = await open(isolated);
+    await route.attest(signal);
+    await route.send(own("kill"), signal);
+    await route.attest(signal);
+    await route.send(execInspect(), signal);
+    await route.attest(signal);
+    await expect(route.attach(start(), frame, signal)).resolves.toEqual(result);
+    // Any other verb, an empty kill, or another device's instance stays behind the images.
+    for (const text of [
+      own("status"),
+      own("kill", SIM_CONTAINER, []),
+      own("kill", `cap-device-${ID_I}-g${allocation(1)}`),
+      own("kill", CONTAINER),
+    ]) {
+      const refused = await open(isolated);
+      await refused.route.attest(signal);
+      await expectRefused(refused.route.send(text, signal), "images_missing");
+    }
+    expect(d.business().map((r) => `${r.method} ${r.path}`)).toEqual([
+      `POST /v1.44/containers/${SIM_CONTAINER}/exec`,
+      `GET /v1.44/exec/${EXEC}/json`,
+      `POST /v1.44/exec/${EXEC}/start`,
+    ]);
+  });
+
   it("refuses an attach for an exec this route did not create and inspect, sending nothing", async () => {
     await seedRow({});
     script();

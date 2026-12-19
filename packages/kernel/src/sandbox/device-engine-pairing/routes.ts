@@ -1,5 +1,6 @@
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import { KernelConfigService } from "../../infra/config/kernel-config.service.js";
+import { AGENT_ENTRY } from "../device-engine-guard/create-body.js";
 import { DEVICE_ENGINE_API } from "../device-engine-guard/engine-wire.js";
 import { GuardRefusal } from "../device-engine-guard/reasons.js";
 import { isStrictObject, parseStrictJson } from "../device-engine-guard/strict-json.js";
@@ -149,7 +150,8 @@ function strictWire(text: string, origin: string): Wire {
  * Request rules the route enforces on top of the guard (the coordinator's C3 rules):
  * - while a pinned image is missing, only `images/create?fromImage=<that exact digest>` and the
  *   stop path of the dispatch's own device (inspect, unpause, stop, kill and remove of a
- *   `cap-device-<deviceId>-g…` container) are sent: an owed stop never waits on a registry;
+ *   `cap-device-<deviceId>-g…` container, and the agent's `kill <tags…>` exec in it) are sent:
+ *   an owed stop or kill never waits on a registry;
  * - a container create names a pinned image by digest and the placement's forced runtime;
  * - a container start or restart (Docker starts a created container on restart) follows a create
  *   on this route and an inspect of that container after it;
@@ -176,8 +178,11 @@ class Route {
   private readonly created = new Map<string, { inspected: boolean; peer: string }>();
   /** Containers (by the path segment used) that a 2xx inspect on this route answered. */
   private readonly inspected = new Set<string>();
-  /** Execs created on this route, by ID, and whether a 2xx inspect of each answered since. */
-  private readonly execs = new Map<string, { inspected: boolean }>();
+  /**
+   * Execs created on this route, by ID: whether a 2xx inspect of each answered since, and whether
+   * it is the agent's `kill` on this device's instance (the one exec an owed stop needs).
+   */
+  private readonly execs = new Map<string, { inspected: boolean; kill: boolean }>();
   engineId = "";
 
   constructor(
@@ -298,7 +303,7 @@ class Route {
       stdin.length > MAX_AGENT_STDIN
     )
       this.fail("request_refused");
-    if (!this.ready) this.fail("images_missing");
+    if (!this.ready && !this.execs.get(id)?.kill) this.fail("images_missing");
     // One start per exec, whatever its outcome.
     this.execs.delete(id);
     let written = false;
@@ -376,14 +381,26 @@ class Route {
     return this.answer(wire, kind, response, progress);
   }
 
-  /** A request of the stop path on one of the dispatch's own device's instances. */
-  private stopPath(method: Wire["method"], rest: string) {
-    const match = /^\/containers\/([^/]+)(\/json|\/unpause|\/stop|\/kill)?$/.exec(rest);
+  /** One of the dispatch's own device's instances, by name. */
+  private ownInstance(name: string) {
+    const prefix = `cap-device-${this.options.deviceId}`;
+    return name.startsWith(prefix) && /^-g[A-Za-z0-9_.-]+$/.test(name.slice(prefix.length));
+  }
+
+  /**
+   * A request of the stop path on one of the dispatch's own device's instances: inspect, unpause,
+   * stop, kill and remove, and the agent's `kill <tags…>` exec (its create, its inspect, and its
+   * attached start in {@link attach}), so an owed stop or kill never waits on a registry.
+   */
+  private stopPath(wire: Wire, rest: string) {
+    const { method } = wire;
+    const exec = /^\/exec\/([^/]+)\/json$/.exec(rest);
+    if (exec) return method === "GET" && this.execs.get(exec[1] as string)?.kill === true;
+    const match = /^\/containers\/([^/]+)(\/json|\/unpause|\/stop|\/kill|\/exec)?$/.exec(rest);
     if (!match) return false;
     const [, name = "", verb] = match;
-    const prefix = `cap-device-${this.options.deviceId}`;
-    if (!name.startsWith(prefix) || !/^-g[A-Za-z0-9_.-]+$/.test(name.slice(prefix.length)))
-      return false;
+    if (!this.ownInstance(name)) return false;
+    if (verb === "/exec") return method === "POST" && killExec(wire.body);
     if (verb === "/json") return method === "GET";
     if (verb === undefined) return method === "DELETE";
     return method === "POST";
@@ -406,7 +423,7 @@ class Route {
         this.fail("request_refused");
       return "pull";
     }
-    if (!this.ready && !this.stopPath(wire.method, rest)) this.fail("images_missing");
+    if (!this.ready && !this.stopPath(wire, rest)) this.fail("images_missing");
     if (wire.method === "POST" && rest === "/containers/create") {
       const body = wire.body ?? {};
       const host = body.HostConfig;
@@ -488,7 +505,11 @@ class Route {
       }
     }
     if (kind === "exec" && isStrictObject(value) && typeof value.Id === "string")
-      if (EXEC_ID.test(value.Id)) this.execs.set(value.Id, { inspected: false });
+      if (EXEC_ID.test(value.Id)) {
+        const target = /^\/containers\/([^/]+)\/exec$/.exec(rest)?.[1] as string;
+        const kill = this.ownInstance(target) && killExec(wire.body);
+        this.execs.set(value.Id, { inspected: false, kill });
+      }
     if (kind === "exec-inspect") {
       const exec = this.execs.get(/^\/exec\/([^/]+)\/json$/.exec(rest)?.[1] as string);
       if (exec) exec.inspected = true;
@@ -502,6 +523,19 @@ class Route {
     return value;
   }
 }
+
+/** The agent's `kill <tag…>` exec body: its one entry point, the verb and at least one tag. */
+function killExec(body: Wire["body"]) {
+  const cmd = body?.Cmd;
+  return (
+    Array.isArray(cmd) &&
+    cmd.length >= 3 &&
+    cmd[0] === AGENT_ENTRY &&
+    cmd[1] === "kill" &&
+    cmd.slice(2).every((tag) => typeof tag === "string" && KILL_TAG.test(tag))
+  );
+}
+const KILL_TAG = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 function parse(body: Buffer): unknown {
   try {

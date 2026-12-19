@@ -3,7 +3,10 @@ import * as sdk from "@capybara-hq/plugin-sdk";
 import { parseDeviceServiceRules, parseOpResult } from "@capybara-hq/plugin-sdk/device-protocol";
 import { z } from "zod";
 import { checkDeviceProvider } from "../../../ctx/device-provider-check.js";
-import { DOCKER_TRANSPORT_DECLARATIONS } from "../../../sandbox/provider-transports/docker.js";
+import {
+  DOCKER_TRANSPORT_DECLARATIONS,
+  DOCKER_TRANSPORT_METHODS,
+} from "../../../sandbox/provider-transports/docker.js";
 import { IsolatedRpcError } from "../rpc-frame.js";
 import { deviceJson } from "./device-controls.js";
 import {
@@ -105,8 +108,13 @@ export function parseDeviceDescriptor(
     plugin,
     sdk.assertDeviceProviderDeclarations(raw.declarations),
   );
-  const supported = new Set(raw.methods);
-  if (supported.size !== raw.methods.length) invalid();
+  if (new Set(raw.methods).size !== raw.methods.length) invalid();
+  // device-docker gets the transport's methods only (its declarations above, likewise).
+  const supported = new Set(
+    plugin === "device-docker"
+      ? raw.methods.filter((m) => DOCKER_TRANSPORT_METHODS.has(m))
+      : raw.methods,
+  );
   const impl: Record<string, unknown> = { declarations };
   const callbacks: Record<string, unknown> = {};
   for (const key of supported) {

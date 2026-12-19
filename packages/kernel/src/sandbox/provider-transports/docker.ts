@@ -1,7 +1,14 @@
 import {
+  DEVICE_BACKGROUND_TAIL_MAX_BYTES,
+  DEVICE_BACKGROUND_TAIL_MIN_BYTES,
+  DeviceAccessError,
+  type ExecResult,
+  type ExecStatus,
+  type ExecTail,
   FileSystemGoneError,
   MAX_DEVICE_LIST_ENTRIES,
   MAX_DEVICE_SCAN_RESULTS,
+  type OperationRules,
   SANDBOX_TAG_RE,
   SandboxGoneError,
   SandboxScopeDeniedError,
@@ -21,6 +28,8 @@ import type {
   StopTarget,
   StopTransport,
 } from "./contracts.js";
+import type { ExecCredentials } from "./credentials.js";
+import { resolveEnv } from "./credentials.js";
 
 /**
  * The Docker production transport (spec 2026-12-19-docker-production-transport-design.md, C4a):
@@ -53,8 +62,29 @@ export interface DockerProfile {
   volumeDriver?: string;
 }
 
+/**
+ * A command's fields (the SDK `ExecRequest` without the kernel's provenance, which the agent never
+ * sees). `background` only for `startBackground`.
+ */
+export interface DockerCommand {
+  command: string;
+  cwd?: string;
+  env?: Record<string, string>;
+  timeoutMs: number;
+  maxOutputBytes: number;
+  tag: string;
+  rules: OperationRules;
+  background?: { outputPath: string; retainUntilMs: number; taskId: string };
+}
+
 export type DockerWork =
   | { method: "createFileSystem" | "create" | "suspend" | "destroyFileSystem" }
+  /** A foreground command: started detached, then followed by short `status` and `tail`. */
+  | (ExecCredentials & { method: "exec"; req: DockerCommand })
+  | (ExecCredentials & { method: "startBackground"; req: DockerCommand })
+  | { method: "backgroundStatus"; tag: string }
+  | { method: "backgroundTail"; tag: string; fromByte: number; maxBytes: number }
+  | { method: "kill"; tags: readonly string[] }
   /** `live`: the tags whose supervisors `settle` keeps (spec §5: settle on every resume). */
   | { method: "resume"; live: readonly string[] }
   | { method: "destroy"; fence: string | null }
@@ -80,7 +110,12 @@ export type DockerValue =
   | { data: Buffer; truncated: boolean }
   | { size: number; isDir: boolean }
   | { entries: { name: string; isDir: boolean }[]; truncated: boolean }
-  | { path: string; suggestedName: string }[];
+  | { path: string; suggestedName: string }[]
+  | ExecResult
+  | { startedAt: string }
+  | ExecStatus
+  | ExecTail
+  | { killed: string[]; stopped: string[] };
 
 type Method = DockerWork["method"];
 type Step = { step: Method; localIds: readonly string[] };
@@ -106,6 +141,8 @@ interface StopRoute extends Route {
   cleanupCredentialRef: string;
   attest: DockerRoute["attest"];
   send: DockerRoute["send"];
+  /** The agent's `kill` of an owed tag (a short attached exec, as for work). */
+  attach: DockerRoute["attach"];
   /** Independent durable evidence of admission fencing and descendant exit. */
   verifyStop: (target: StopTarget, signal: AbortSignal) => Promise<boolean>;
 }
@@ -130,6 +167,8 @@ const FRAME_MAX = 8_454_144;
 /** The agent's largest reply frame: its relay limit. */
 const REPLY_MAX = 2 * FRAME_MAX;
 const MAX_READ = 8 * MIB;
+/** A command tag: a lowercase UUIDv7 (the agent's check_tag). */
+const TAG_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
 /** The deterministic names of a device's file system and of one instance generation. */
@@ -632,14 +671,22 @@ function session(
    * One short attached exec of the agent as root (spec §2.4, §2.7): the exec is created and its
    * inspect checked against the exact command before the start, which carries the one frame.
    */
-  async function agent(sub: string, fields: Record<string, unknown> = {}) {
+  async function agent(
+    sub: string,
+    fields: Record<string, unknown> | (() => Record<string, unknown>) = {},
+    ids: readonly string[] = [],
+  ) {
     // The identity is read live: a create binds its resource ID before the first agent call.
     const resourceId = p.identity.resourceId;
     requireProof(route.attach && DOCKER_ID.test(resourceId));
-    const frame = requestFrame({ ...fields, v: FRAME_V, agentDigest: p.agentDigest });
+    // argv carries only opaque IDs (command tags); everything else travels in the frame
+    requireProof(ids.every((id) => typeof id === "string" && TAG_V7.test(id)));
+    // A frame with credentials is serialized here, right before its exchange, and never kept.
+    const own = typeof fields === "function" ? fields() : fields;
+    const frame = requestFrame({ ...own, v: FRAME_V, agentDigest: p.agentDigest });
     const created = exactKeys(
       await request("POST", `containers/${n.container}/exec`, {}, () => ({
-        Cmd: [AGENT_ENTRY, sub],
+        Cmd: [AGENT_ENTRY, sub, ...ids],
         User: "0",
         WorkingDir: "/",
         Env: [],
@@ -662,7 +709,7 @@ function session(
         same(inspected.ProcessConfig, {
           tty: false,
           entrypoint: AGENT_ENTRY,
-          arguments: [sub],
+          arguments: [sub, ...ids],
           privileged: false,
           user: "0",
         }),
@@ -746,8 +793,80 @@ const FILE_SYSTEM_METHODS = new Set<Method>([
   "destroyFileSystemByName",
 ]);
 
+/** The most tags one `kill` names (the SDK's and the agent's bound). */
+const MAX_KILL_TAGS = 1000;
+/** An environment variable name the agent accepts (its ENV_KEY). */
+const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+/** A background task's label (`bt_` and six base32 characters): never a path. */
+const TASK_ID = /^bt_[a-z2-7]{6}$/;
+/** Where a command runs when the call names no directory (the image's HOME). */
+const DEFAULT_CWD = "/workspace";
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
+
+/**
+ * A command's own fields (spec §2.4 `exec`): the transport enforces the rules it can, refuses the
+ * rest before anything is sent. Write roots other than the whole instance cannot be held inside
+ * the container, so they refuse (the kernel sends `"instance"` to a provider without an owner);
+ * private hosts and outside-sandbox runs are never declared. `secureInput` has no channel in image
+ * contract v2 (#2312: a P2 item), so it refuses as a missing capability.
+ */
+function checkCommand(
+  op: Extract<DockerWork, { method: "exec" | "startBackground" }>,
+  credentials: ExecCredentials,
+) {
+  const r = op.req;
+  requireProof(
+    isPlain(r) &&
+      typeof r.command === "string" &&
+      r.command !== "" &&
+      typeof r.tag === "string" &&
+      TAG_V7.test(r.tag) &&
+      Number.isSafeInteger(r.timeoutMs) &&
+      r.timeoutMs > 0 &&
+      Number.isSafeInteger(r.maxOutputBytes) &&
+      r.maxOutputBytes > 0,
+  );
+  agentPath(r.cwd ?? DEFAULT_CWD);
+  const env = r.env ?? {};
+  requireProof(isPlain(env));
+  for (const [key, value] of Object.entries(env))
+    requireProof(ENV_KEY.test(key) && typeof value === "string" && !value.includes("\0"));
+  for (const key of Object.keys(credentials.secretEnv ?? {}))
+    requireProof(ENV_KEY.test(key) && !Object.hasOwn(env, key));
+  if (credentials.secureInput !== undefined)
+    throw new DeviceAccessError(
+      "capability_missing",
+      "This Docker device cannot pass secure input to a command yet; run the command without it.",
+    );
+  const rules = r.rules;
+  requireProof(isPlain(rules) && rules.outsideSandbox !== true);
+  requireProof(Array.isArray(rules.privateHosts) && rules.privateHosts.length === 0);
+  if (rules.writeRoots !== "instance")
+    throw new SandboxScopeDeniedError(
+      "This Docker device enforces writes for the whole instance only; the call's write roots cannot be held.",
+    );
+  if (op.method === "exec") return requireProof(r.background === undefined);
+  const b = r.background;
+  requireProof(
+    isPlain(b) &&
+      Object.keys(b).every((key) => ["outputPath", "retainUntilMs", "taskId"].includes(key)) &&
+      Number.isSafeInteger(b.retainUntilMs) &&
+      typeof b.taskId === "string" &&
+      TASK_ID.test(b.taskId),
+  );
+  agentPath(b.outputPath);
+}
+function isPlain(value: unknown): value is Record<string, unknown> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.getPrototypeOf(value) === Object.prototype
+  );
+}
+
 /** The work's own fields, checked before anything is sent. */
-function checkWork(op: DockerWork, p: DockerProfile) {
+function checkWork(op: DockerWork, p: DockerProfile, credentials: ExecCredentials = {}) {
   const n = dockerNames(p.identity.deviceId, p.identity.generation);
   const created = p.identity.resourceId !== "";
   switch (op.method) {
@@ -800,6 +919,32 @@ function checkWork(op: DockerWork, p: DockerProfile) {
           Number.isSafeInteger(op.limit) &&
           op.limit >= 0 &&
           op.limit <= MAX_DEVICE_LIST_ENTRIES,
+      );
+    case "exec":
+    case "startBackground":
+      requireProof(created);
+      return checkCommand(op, credentials);
+    case "backgroundStatus":
+      return requireProof(created && typeof op.tag === "string" && TAG_V7.test(op.tag));
+    case "backgroundTail":
+      return requireProof(
+        created &&
+          typeof op.tag === "string" &&
+          TAG_V7.test(op.tag) &&
+          Number.isSafeInteger(op.fromByte) &&
+          op.fromByte >= 0 &&
+          Number.isSafeInteger(op.maxBytes) &&
+          op.maxBytes >= DEVICE_BACKGROUND_TAIL_MIN_BYTES &&
+          op.maxBytes <= DEVICE_BACKGROUND_TAIL_MAX_BYTES,
+      );
+    case "kill":
+      return requireProof(
+        created &&
+          Array.isArray(op.tags) &&
+          op.tags.length >= 1 &&
+          op.tags.length <= MAX_KILL_TAGS &&
+          op.tags.every((tag) => typeof tag === "string" && TAG_V7.test(tag)) &&
+          new Set(op.tags).size === op.tags.length,
       );
     default:
       throw new DockerTransportRefusal("Unsupported Docker operation");
@@ -897,6 +1042,141 @@ function fileFrame(op: DockerWork): [string, Record<string, unknown>] {
   }
 }
 
+/** The frame of `exec` and `background.start`: secrets resolved only when it is serialized. */
+function commandFrame(
+  op: Extract<DockerWork, { method: "exec" | "startBackground" }>,
+  credentials: ExecCredentials,
+  network: Record<string, string> | undefined,
+) {
+  const r = op.req;
+  return () => ({
+    runAs: "sandbox",
+    command: r.command,
+    cwd: r.cwd ?? DEFAULT_CWD,
+    env: { ...(r.env ?? {}), ...resolveEnv(credentials.secretEnv) },
+    timeoutMs: r.timeoutMs,
+    maxOutputBytes: r.maxOutputBytes,
+    ...(network && { network: { env: network } }),
+    ...(r.background && {
+      background: {
+        outputPath: r.background.outputPath,
+        retainUntilMs: r.background.retainUntilMs,
+        taskId: r.background.taskId,
+      },
+    }),
+  });
+}
+
+/** `exec` / `background.start`: the command's identity under its root supervisor. */
+function acceptedValue(value: unknown) {
+  const r = exactKeys(value, [
+    "accepted",
+    "pid",
+    "startTime",
+    "bootId",
+    "incarnation",
+    "startedAt",
+  ]);
+  requireProof(
+    typeof r.accepted === "boolean" &&
+      Number.isSafeInteger(r.pid) &&
+      (r.pid as number) > 0 &&
+      Number.isSafeInteger(r.startTime) &&
+      (r.startTime as number) >= 0 &&
+      typeof r.bootId === "string" &&
+      r.bootId.length > 0 &&
+      r.bootId.length <= 64 &&
+      typeof r.incarnation === "string" &&
+      r.incarnation.length > 0 &&
+      typeof r.startedAt === "string" &&
+      ISO_TIME.test(r.startedAt),
+  );
+  return { accepted: r.accepted as boolean, startedAt: r.startedAt as string };
+}
+
+/** `status` (a sandbox verb: untrusted data, for the model and the device page only). */
+function statusValue(value: unknown): ExecStatus {
+  const r = record(value);
+  const keys = Object.keys(r);
+  const allowed = (extra: readonly string[]) =>
+    keys.every((key) => key === "state" || extra.includes(key));
+  const started =
+    r.startedAt === undefined || (typeof r.startedAt === "string" && ISO_TIME.test(r.startedAt));
+  switch (r.state) {
+    case "running":
+      requireProof(allowed(["startedAt"]) && started);
+      return { state: "running" };
+    case "exited": {
+      requireProof(allowed(["exitCode", "startedAt", "timedOut", "finishedAt"]) && started);
+      const code = r.exitCode;
+      requireProof(
+        Object.hasOwn(r, "exitCode") &&
+          (code === null ||
+            (Number.isSafeInteger(code) && (code as number) >= 0 && (code as number) <= 255)),
+      );
+      requireProof(r.timedOut === undefined || (r.timedOut === true && code === null));
+      requireProof(
+        r.finishedAt === undefined ||
+          (typeof r.finishedAt === "string" && ISO_TIME.test(r.finishedAt)),
+      );
+      return {
+        state: "exited",
+        exitCode: code as number | null,
+        ...(r.timedOut === true && { timedOut: true as const }),
+      };
+    }
+    case "too_old":
+    case "unknown":
+      requireProof(keys.length === 1);
+      return { state: r.state };
+    default:
+      throw new DockerTransportRefusal();
+  }
+}
+
+/** `tail`: one window of the combined output, from `offset`, at most `maxBytes` of it. */
+function tailValue(value: unknown, offset: number, maxBytes: number) {
+  const r = exactKeys(value, ["chunks", "next", "done", "truncated"]);
+  requireProof(
+    Array.isArray(r.chunks) &&
+      r.chunks.length <= maxBytes &&
+      Number.isSafeInteger(r.next) &&
+      (r.next as number) >= offset &&
+      (r.next as number) - offset <= maxBytes &&
+      typeof r.done === "boolean" &&
+      typeof r.truncated === "boolean",
+  );
+  const out = { stdout: "", stderr: "" };
+  let bytes = 0;
+  for (const chunk of r.chunks as unknown[]) {
+    const c = exactKeys(chunk, ["stream", "text"]);
+    requireProof((c.stream === "stdout" || c.stream === "stderr") && typeof c.text === "string");
+    out[c.stream] += c.text;
+    bytes += Buffer.byteLength(c.text as string);
+  }
+  // Decoding replaces an invalid byte with U+FFFD (3 bytes): never more than 3 per byte read.
+  requireProof(bytes <= 3 * ((r.next as number) - offset));
+  if (r.next === offset) requireProof(bytes === 0);
+  return {
+    ...out,
+    next: r.next as number,
+    done: r.done as boolean,
+    truncated: r.truncated as boolean,
+  };
+}
+
+/** `kill`: `stopped` and `killed` (a subset of it) name only the requested tags. */
+function killValue(value: unknown, tags: readonly string[]) {
+  const r = exactKeys(value, ["killed", "stopped"]);
+  const subset = (list: unknown, of: readonly string[]) =>
+    Array.isArray(list) &&
+    list.every((tag) => typeof tag === "string" && of.includes(tag)) &&
+    new Set(list).size === list.length;
+  requireProof(subset(r.stopped, tags));
+  requireProof(subset(r.killed, r.stopped as string[]));
+  return { killed: [...(r.killed as string[])], stopped: [...(r.stopped as string[])] };
+}
+
 /** A pull's last progress line names the exact pinned reference. */
 function pulled(value: unknown, image: string) {
   const status = record(value).status;
@@ -904,6 +1184,27 @@ function pulled(value: unknown, image: string) {
     status === `Status: Downloaded newer image for ${image}` ||
       status === `Status: Image is up to date for ${image}`,
   );
+}
+
+/** How long past its own time limit a foreground command may take to be reported ended. */
+const EXEC_SETTLE_MS = 30_000;
+/** The status poll's first and longest pause. */
+const POLL_FIRST_MS = 50;
+const POLL_MAX_MS = 1000;
+
+function pause(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(signal.reason);
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", stop);
+      resolve();
+    }, ms);
+    const stop = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    signal.addEventListener("abort", stop, { once: true });
+  });
 }
 
 /** A single host-authorized transition consumes its reference synchronously.
@@ -917,7 +1218,14 @@ export function dockerTransport(
 ): DeviceTransport<Method, Step, { value: DockerValue }> {
   const route = { ...host };
   const p = structuredClone(profile);
-  const op = structuredClone(work);
+  // The host's credential bindings are functions (pinned, read only by the frame serializer):
+  // kept apart from the cloned work.
+  const { secretEnv, secureInput, ...fields } = work as DockerWork & ExecCredentials;
+  const credentials: ExecCredentials = {
+    ...(secretEnv !== undefined && { secretEnv }),
+    ...(secureInput !== undefined && { secureInput }),
+  };
+  const op = structuredClone(fields) as DockerWork;
   const i = p.identity;
   let used = false;
   return {
@@ -926,7 +1234,7 @@ export function dockerTransport(
       exactStep(step, op.method, localId);
       used = true;
       validate(route, p);
-      checkWork(op, p);
+      checkWork(op, p, credentials);
       const names = dockerNames(i.deviceId, i.generation);
       const fs = FILE_SYSTEM_METHODS.has(op.method);
       requireProof(
@@ -1026,10 +1334,39 @@ export function dockerTransport(
         requireProof(isGone(await s.request("GET", `${path}/json`)));
       }
 
+      /** Whether the instance runs now, without starting it (status, tail and kill never do). */
+      async function live(): Promise<boolean> {
+        const info = await s.inspect();
+        if (!info) throw new SandboxGoneError("The device's instance is gone.");
+        return checkContainer(info, p) === "running";
+      }
+      /** The whole retained output of a command that ended, window by window. */
+      async function output(tag: string, maxOutputBytes: number) {
+        const out = { stdout: "", stderr: "", truncated: false };
+        let offset = 0;
+        for (;;) {
+          const w = tailValue(
+            await s.agent("tail", { offset, maxBytes: DEVICE_BACKGROUND_TAIL_MAX_BYTES }, [tag]),
+            offset,
+            DEVICE_BACKGROUND_TAIL_MAX_BYTES,
+          );
+          out.stdout += w.stdout;
+          out.stderr += w.stderr;
+          out.truncated ||= w.truncated;
+          if (w.next === offset) {
+            requireProof(w.done, "The command's output is still being written.");
+            return out;
+          }
+          offset = w.next;
+          // The agent holds the output to maxOutputBytes; more is never read.
+          if (offset >= maxOutputBytes) return { ...out, truncated: out.truncated || !w.done };
+        }
+      }
+
       // The route sends only the pinned images' pulls while either is missing (C3): they come
-      // first, whatever the method.
+      // first, whatever the method, except a kill: an owed stop never waits on a registry.
       await s.guard();
-      if (!ready) {
+      if (!ready && op.method !== "kill") {
         for (const image of [p.image, p.egressImage])
           pulled(
             await s.request("POST", "images/create", { fromImage: image }, undefined, () =>
@@ -1130,6 +1467,66 @@ export function dockerTransport(
         case "destroyByName":
           await removeContainer(op.fence);
           return { value: null };
+        case "exec": {
+          await running();
+          const tag = op.req.tag;
+          // A repeated tag (a retry after a lost reply) answers the first start: followed alike.
+          acceptedValue(await s.agent("exec", commandFrame(op, credentials, undefined), [tag]));
+          const limit = performance.now() + op.req.timeoutMs + EXEC_SETTLE_MS;
+          let status: ExecStatus;
+          for (let wait = POLL_FIRST_MS; ; wait = Math.min(2 * wait, POLL_MAX_MS)) {
+            status = statusValue(await s.agent("status", {}, [tag]));
+            if (status.state === "exited") break;
+            requireProof(status.state === "running", "The command's record is missing.");
+            requireProof(
+              performance.now() < limit,
+              "The command did not end within its time limit.",
+            );
+            await pause(wait, signal);
+          }
+          const out = await output(tag, op.req.maxOutputBytes);
+          return {
+            value: {
+              exitCode: status.exitCode ?? null,
+              timedOut: status.timedOut === true,
+              stdout: out.stdout,
+              stderr: out.stderr,
+              truncated: out.truncated,
+            },
+          };
+        }
+        case "startBackground": {
+          await running();
+          const started = acceptedValue(
+            await s.agent("background.start", commandFrame(op, credentials, undefined), [
+              op.req.tag,
+            ]),
+          );
+          return { value: { startedAt: started.startedAt } };
+        }
+        case "backgroundStatus":
+          // Not running: nothing runs in it; the outcome is unknown and never rerun (SDK).
+          if (!(await live())) return { value: { state: "exited", exitCode: null } };
+          return { value: statusValue(await s.agent("status", {}, [op.tag])) };
+        case "backgroundTail": {
+          if (!(await live()))
+            return { value: { stdout: "", stderr: "", nextByte: op.fromByte, truncated: false } };
+          const w = tailValue(
+            await s.agent("tail", { offset: op.fromByte, maxBytes: op.maxBytes }, [op.tag]),
+            op.fromByte,
+            op.maxBytes,
+          );
+          return {
+            value: { stdout: w.stdout, stderr: w.stderr, nextByte: w.next, truncated: w.truncated },
+          };
+        }
+        case "kill":
+          // A paused or stopped instance runs nothing now: no tag is acknowledged, the kill stays
+          // owed (a resume's settle keeps only the live tags).
+          if (!(await live())) return { value: { killed: [], stopped: [] } };
+          return {
+            value: killValue(await s.agent("kill", { tags: [...op.tags] }, op.tags), op.tags),
+          };
         default: {
           await running();
           const [sub, fields] = fileFrame(op);
@@ -1184,8 +1581,17 @@ function stopAttempt(
           engineId: t.engineId,
           deploymentId: t.deploymentId,
         };
-        // Owed kills reach the agent from C4b; services are capability_missing until F1.
-        requireProof(target.obligation.kind === "shutdown");
+        // Services are capability_missing until F1: only shutdowns and owed kills are stopped.
+        const obligation = target.obligation;
+        // A retirement removes the instance: only a shutdown precedes it.
+        requireProof(!retirement || obligation.kind === "shutdown");
+        requireProof(
+          obligation.kind === "shutdown" ||
+            (obligation.kind === "kill" &&
+              TAG_V7.test(obligation.tag) &&
+              !!obligation.operationId &&
+              !!obligation.executionId),
+        );
         const s = session(
           route,
           p,
@@ -1223,6 +1629,23 @@ function stopAttempt(
         if (now === "paused") {
           requireProof((await s.request("POST", `${path}/unpause`)) === null);
           now = await state();
+        }
+        if (obligation.kind === "kill") {
+          // The tag's root supervisor stops its whole tree and tombstones the tag; a stopped or
+          // gone instance runs nothing. The host's stop proof settles it either way.
+          if (now === "running") {
+            const killed = killValue(
+              await s.agent("kill", { tags: [obligation.tag] }, [obligation.tag]),
+              [obligation.tag],
+            );
+            requireProof(
+              killed.stopped.includes(obligation.tag),
+              "The sandbox agent did not stop the command.",
+            );
+          }
+          requireProof((await route.verifyStop(target, signal)) === true);
+          await s.guard();
+          return { target, descendantsExited: true, admissionFenced: true } as const;
         }
         if (now === "running") {
           requireProof(
@@ -1286,3 +1709,33 @@ export const DOCKER_TRANSPORT_DECLARATIONS = {
   egressAllowlist: true,
   hostServices: false,
 } as const;
+
+/**
+ * The provider methods the transport serves (spec §2.7). A revision's other methods are dropped
+ * from its descriptor, so services (`ensureService`, `stopService`, `serviceRequest`, `openStream`
+ * and the rest) answer `capability_missing` until F1; `syncServiceNetwork` stays the child's
+ * deny-all snapshot.
+ */
+export const DOCKER_TRANSPORT_METHODS: ReadonlySet<string> = new Set([
+  "report",
+  "lowerCeiling",
+  "createFileSystem",
+  "destroyFileSystem",
+  "destroyFileSystemByName",
+  "create",
+  "resume",
+  "suspend",
+  "destroy",
+  "destroyByName",
+  "exec",
+  "startBackground",
+  "backgroundStatus",
+  "backgroundTail",
+  "kill",
+  "readFile",
+  "writeFile",
+  "stat",
+  "list",
+  "scan",
+  "syncServiceNetwork",
+]);

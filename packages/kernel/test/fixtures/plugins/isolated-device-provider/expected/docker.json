@@ -2096,5 +2096,1106 @@
         ]
       }
     }
+  },
+  "execExec": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "POST",
+      "path": "/v1.44/containers/cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-g01941f29-7c00-4000-8000-000000000001/exec",
+      "query": {},
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "Cmd": ["/opt/cap/supervisor", "exec", "01d1a949-e568-7000-8000-000000000007"],
+        "User": "0",
+        "WorkingDir": "/",
+        "Env": [],
+        "AttachStdin": true,
+        "AttachStdout": true,
+        "AttachStderr": true,
+        "Tty": false,
+        "Privileged": false
+      }
+    },
+    "response": {
+      "Id": "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"
+    }
+  },
+  "execExecInspect": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "GET",
+      "path": "/v1.44/exec/e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1/json",
+      "query": {},
+      "headers": {}
+    },
+    "response": {
+      "CanRemove": false,
+      "ContainerID": "c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7",
+      "DetachKeys": "",
+      "ExitCode": null,
+      "ID": "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1",
+      "OpenStderr": true,
+      "OpenStdin": true,
+      "OpenStdout": true,
+      "ProcessConfig": {
+        "arguments": ["exec", "01d1a949-e568-7000-8000-000000000007"],
+        "entrypoint": "/opt/cap/supervisor",
+        "privileged": false,
+        "tty": false,
+        "user": "0"
+      },
+      "Running": false,
+      "Pid": 0
+    }
+  },
+  "execAttach": {
+    "request": {
+      "attach": {
+        "origin": "http://engine.invalid",
+        "method": "POST",
+        "path": "/v1.44/exec/e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1/start",
+        "query": {},
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "Detach": false,
+          "Tty": false
+        }
+      },
+      "frame": {
+        "runAs": "sandbox",
+        "command": "echo ok",
+        "cwd": "/workspace",
+        "env": {
+          "A": "1",
+          "TOKEN": {
+            "$secret": "execToken"
+          }
+        },
+        "timeoutMs": 5000,
+        "maxOutputBytes": 1000,
+        "v": 2,
+        "agentDigest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      }
+    },
+    "response": {
+      "frame": {
+        "t": "result",
+        "ok": true,
+        "value": {
+          "accepted": true,
+          "pid": 42,
+          "startTime": 1234,
+          "bootId": "boot",
+          "incarnation": "inc7",
+          "startedAt": "2026-12-19T00:00:00.000Z"
+        }
+      }
+    }
+  },
+  "execAgainExec": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "POST",
+      "path": "/v1.44/containers/cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-g01941f29-7c00-4000-8000-000000000001/exec",
+      "query": {},
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "Cmd": ["/opt/cap/supervisor", "exec", "01d1a949-e568-7000-8000-000000000007"],
+        "User": "0",
+        "WorkingDir": "/",
+        "Env": [],
+        "AttachStdin": true,
+        "AttachStdout": true,
+        "AttachStderr": true,
+        "Tty": false,
+        "Privileged": false
+      }
+    },
+    "response": {
+      "Id": "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"
+    }
+  },
+  "execAgainExecInspect": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "GET",
+      "path": "/v1.44/exec/e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1/json",
+      "query": {},
+      "headers": {}
+    },
+    "response": {
+      "CanRemove": false,
+      "ContainerID": "c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7",
+      "DetachKeys": "",
+      "ExitCode": null,
+      "ID": "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1",
+      "OpenStderr": true,
+      "OpenStdin": true,
+      "OpenStdout": true,
+      "ProcessConfig": {
+        "arguments": ["exec", "01d1a949-e568-7000-8000-000000000007"],
+        "entrypoint": "/opt/cap/supervisor",
+        "privileged": false,
+        "tty": false,
+        "user": "0"
+      },
+      "Running": false,
+      "Pid": 0
+    }
+  },
+  "execAgainAttach": {
+    "request": {
+      "attach": {
+        "origin": "http://engine.invalid",
+        "method": "POST",
+        "path": "/v1.44/exec/e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1/start",
+        "query": {},
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "Detach": false,
+          "Tty": false
+        }
+      },
+      "frame": {
+        "runAs": "sandbox",
+        "command": "echo ok",
+        "cwd": "/workspace",
+        "env": {
+          "A": "1",
+          "TOKEN": {
+            "$secret": "execToken"
+          }
+        },
+        "timeoutMs": 5000,
+        "maxOutputBytes": 1000,
+        "v": 2,
+        "agentDigest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      }
+    },
+    "response": {
+      "frame": {
+        "t": "result",
+        "ok": true,
+        "value": {
+          "accepted": false,
+          "pid": 42,
+          "startTime": 1234,
+          "bootId": "boot",
+          "incarnation": "inc7",
+          "startedAt": "2026-12-19T00:00:00.000Z"
+        }
+      }
+    }
+  },
+  "backgroundStartExec": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "POST",
+      "path": "/v1.44/containers/cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-g01941f29-7c00-4000-8000-000000000001/exec",
+      "query": {},
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "Cmd": ["/opt/cap/supervisor", "background.start", "01d1a949-e568-7000-8000-000000000007"],
+        "User": "0",
+        "WorkingDir": "/",
+        "Env": [],
+        "AttachStdin": true,
+        "AttachStdout": true,
+        "AttachStderr": true,
+        "Tty": false,
+        "Privileged": false
+      }
+    },
+    "response": {
+      "Id": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+    }
+  },
+  "backgroundStartExecInspect": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "GET",
+      "path": "/v1.44/exec/b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1/json",
+      "query": {},
+      "headers": {}
+    },
+    "response": {
+      "CanRemove": false,
+      "ContainerID": "c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7",
+      "DetachKeys": "",
+      "ExitCode": null,
+      "ID": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+      "OpenStderr": true,
+      "OpenStdin": true,
+      "OpenStdout": true,
+      "ProcessConfig": {
+        "arguments": ["background.start", "01d1a949-e568-7000-8000-000000000007"],
+        "entrypoint": "/opt/cap/supervisor",
+        "privileged": false,
+        "tty": false,
+        "user": "0"
+      },
+      "Running": false,
+      "Pid": 0
+    }
+  },
+  "backgroundStartAttach": {
+    "request": {
+      "attach": {
+        "origin": "http://engine.invalid",
+        "method": "POST",
+        "path": "/v1.44/exec/b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1/start",
+        "query": {},
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "Detach": false,
+          "Tty": false
+        }
+      },
+      "frame": {
+        "runAs": "sandbox",
+        "command": "echo ok",
+        "cwd": "/workspace",
+        "env": {
+          "A": "1",
+          "TOKEN": {
+            "$secret": "execToken"
+          }
+        },
+        "timeoutMs": 5000,
+        "maxOutputBytes": 1000,
+        "background": {
+          "outputPath": "/workspace/.out/task.log",
+          "retainUntilMs": 1766106000000,
+          "taskId": "bt_abcdef"
+        },
+        "v": 2,
+        "agentDigest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      }
+    },
+    "response": {
+      "frame": {
+        "t": "result",
+        "ok": true,
+        "value": {
+          "accepted": true,
+          "pid": 42,
+          "startTime": 1234,
+          "bootId": "boot",
+          "incarnation": "inc7",
+          "startedAt": "2026-12-19T00:00:00.000Z"
+        }
+      }
+    }
+  },
+  "statusRunningExec": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "POST",
+      "path": "/v1.44/containers/cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-g01941f29-7c00-4000-8000-000000000001/exec",
+      "query": {},
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "Cmd": ["/opt/cap/supervisor", "status", "01d1a949-e568-7000-8000-000000000007"],
+        "User": "0",
+        "WorkingDir": "/",
+        "Env": [],
+        "AttachStdin": true,
+        "AttachStdout": true,
+        "AttachStderr": true,
+        "Tty": false,
+        "Privileged": false
+      }
+    },
+    "response": {
+      "Id": "5757575757575757575757575757575757575757575757575757575757575757"
+    }
+  },
+  "statusRunningExecInspect": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "GET",
+      "path": "/v1.44/exec/5757575757575757575757575757575757575757575757575757575757575757/json",
+      "query": {},
+      "headers": {}
+    },
+    "response": {
+      "CanRemove": false,
+      "ContainerID": "c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7",
+      "DetachKeys": "",
+      "ExitCode": null,
+      "ID": "5757575757575757575757575757575757575757575757575757575757575757",
+      "OpenStderr": true,
+      "OpenStdin": true,
+      "OpenStdout": true,
+      "ProcessConfig": {
+        "arguments": ["status", "01d1a949-e568-7000-8000-000000000007"],
+        "entrypoint": "/opt/cap/supervisor",
+        "privileged": false,
+        "tty": false,
+        "user": "0"
+      },
+      "Running": false,
+      "Pid": 0
+    }
+  },
+  "statusRunningAttach": {
+    "request": {
+      "attach": {
+        "origin": "http://engine.invalid",
+        "method": "POST",
+        "path": "/v1.44/exec/5757575757575757575757575757575757575757575757575757575757575757/start",
+        "query": {},
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "Detach": false,
+          "Tty": false
+        }
+      },
+      "frame": {
+        "v": 2,
+        "agentDigest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      }
+    },
+    "response": {
+      "frame": {
+        "t": "result",
+        "ok": true,
+        "value": {
+          "state": "running",
+          "startedAt": "2026-12-19T00:00:00.000Z"
+        }
+      }
+    }
+  },
+  "statusExitedExec": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "POST",
+      "path": "/v1.44/containers/cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-g01941f29-7c00-4000-8000-000000000001/exec",
+      "query": {},
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "Cmd": ["/opt/cap/supervisor", "status", "01d1a949-e568-7000-8000-000000000007"],
+        "User": "0",
+        "WorkingDir": "/",
+        "Env": [],
+        "AttachStdin": true,
+        "AttachStdout": true,
+        "AttachStderr": true,
+        "Tty": false,
+        "Privileged": false
+      }
+    },
+    "response": {
+      "Id": "5757575757575757575757575757575757575757575757575757575757575757"
+    }
+  },
+  "statusExitedExecInspect": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "GET",
+      "path": "/v1.44/exec/5757575757575757575757575757575757575757575757575757575757575757/json",
+      "query": {},
+      "headers": {}
+    },
+    "response": {
+      "CanRemove": false,
+      "ContainerID": "c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7",
+      "DetachKeys": "",
+      "ExitCode": null,
+      "ID": "5757575757575757575757575757575757575757575757575757575757575757",
+      "OpenStderr": true,
+      "OpenStdin": true,
+      "OpenStdout": true,
+      "ProcessConfig": {
+        "arguments": ["status", "01d1a949-e568-7000-8000-000000000007"],
+        "entrypoint": "/opt/cap/supervisor",
+        "privileged": false,
+        "tty": false,
+        "user": "0"
+      },
+      "Running": false,
+      "Pid": 0
+    }
+  },
+  "statusExitedAttach": {
+    "request": {
+      "attach": {
+        "origin": "http://engine.invalid",
+        "method": "POST",
+        "path": "/v1.44/exec/5757575757575757575757575757575757575757575757575757575757575757/start",
+        "query": {},
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "Detach": false,
+          "Tty": false
+        }
+      },
+      "frame": {
+        "v": 2,
+        "agentDigest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      }
+    },
+    "response": {
+      "frame": {
+        "t": "result",
+        "ok": true,
+        "value": {
+          "state": "exited",
+          "exitCode": 0,
+          "startedAt": "2026-12-19T00:00:00.000Z",
+          "finishedAt": "2026-12-19T00:00:00.000Z"
+        }
+      }
+    }
+  },
+  "statusTimedOutExec": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "POST",
+      "path": "/v1.44/containers/cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-g01941f29-7c00-4000-8000-000000000001/exec",
+      "query": {},
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "Cmd": ["/opt/cap/supervisor", "status", "01d1a949-e568-7000-8000-000000000007"],
+        "User": "0",
+        "WorkingDir": "/",
+        "Env": [],
+        "AttachStdin": true,
+        "AttachStdout": true,
+        "AttachStderr": true,
+        "Tty": false,
+        "Privileged": false
+      }
+    },
+    "response": {
+      "Id": "5757575757575757575757575757575757575757575757575757575757575757"
+    }
+  },
+  "statusTimedOutExecInspect": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "GET",
+      "path": "/v1.44/exec/5757575757575757575757575757575757575757575757575757575757575757/json",
+      "query": {},
+      "headers": {}
+    },
+    "response": {
+      "CanRemove": false,
+      "ContainerID": "c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7",
+      "DetachKeys": "",
+      "ExitCode": null,
+      "ID": "5757575757575757575757575757575757575757575757575757575757575757",
+      "OpenStderr": true,
+      "OpenStdin": true,
+      "OpenStdout": true,
+      "ProcessConfig": {
+        "arguments": ["status", "01d1a949-e568-7000-8000-000000000007"],
+        "entrypoint": "/opt/cap/supervisor",
+        "privileged": false,
+        "tty": false,
+        "user": "0"
+      },
+      "Running": false,
+      "Pid": 0
+    }
+  },
+  "statusTimedOutAttach": {
+    "request": {
+      "attach": {
+        "origin": "http://engine.invalid",
+        "method": "POST",
+        "path": "/v1.44/exec/5757575757575757575757575757575757575757575757575757575757575757/start",
+        "query": {},
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "Detach": false,
+          "Tty": false
+        }
+      },
+      "frame": {
+        "v": 2,
+        "agentDigest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      }
+    },
+    "response": {
+      "frame": {
+        "t": "result",
+        "ok": true,
+        "value": {
+          "state": "exited",
+          "exitCode": null,
+          "timedOut": true,
+          "startedAt": "2026-12-19T00:00:00.000Z"
+        }
+      }
+    }
+  },
+  "statusTooOldExec": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "POST",
+      "path": "/v1.44/containers/cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-g01941f29-7c00-4000-8000-000000000001/exec",
+      "query": {},
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "Cmd": ["/opt/cap/supervisor", "status", "01d1a949-e568-7000-8000-000000000007"],
+        "User": "0",
+        "WorkingDir": "/",
+        "Env": [],
+        "AttachStdin": true,
+        "AttachStdout": true,
+        "AttachStderr": true,
+        "Tty": false,
+        "Privileged": false
+      }
+    },
+    "response": {
+      "Id": "5757575757575757575757575757575757575757575757575757575757575757"
+    }
+  },
+  "statusTooOldExecInspect": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "GET",
+      "path": "/v1.44/exec/5757575757575757575757575757575757575757575757575757575757575757/json",
+      "query": {},
+      "headers": {}
+    },
+    "response": {
+      "CanRemove": false,
+      "ContainerID": "c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7",
+      "DetachKeys": "",
+      "ExitCode": null,
+      "ID": "5757575757575757575757575757575757575757575757575757575757575757",
+      "OpenStderr": true,
+      "OpenStdin": true,
+      "OpenStdout": true,
+      "ProcessConfig": {
+        "arguments": ["status", "01d1a949-e568-7000-8000-000000000007"],
+        "entrypoint": "/opt/cap/supervisor",
+        "privileged": false,
+        "tty": false,
+        "user": "0"
+      },
+      "Running": false,
+      "Pid": 0
+    }
+  },
+  "statusTooOldAttach": {
+    "request": {
+      "attach": {
+        "origin": "http://engine.invalid",
+        "method": "POST",
+        "path": "/v1.44/exec/5757575757575757575757575757575757575757575757575757575757575757/start",
+        "query": {},
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "Detach": false,
+          "Tty": false
+        }
+      },
+      "frame": {
+        "v": 2,
+        "agentDigest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      }
+    },
+    "response": {
+      "frame": {
+        "t": "result",
+        "ok": true,
+        "value": {
+          "state": "too_old"
+        }
+      }
+    }
+  },
+  "tailFirstExec": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "POST",
+      "path": "/v1.44/containers/cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-g01941f29-7c00-4000-8000-000000000001/exec",
+      "query": {},
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "Cmd": ["/opt/cap/supervisor", "tail", "01d1a949-e568-7000-8000-000000000007"],
+        "User": "0",
+        "WorkingDir": "/",
+        "Env": [],
+        "AttachStdin": true,
+        "AttachStdout": true,
+        "AttachStderr": true,
+        "Tty": false,
+        "Privileged": false
+      }
+    },
+    "response": {
+      "Id": "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a"
+    }
+  },
+  "tailFirstExecInspect": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "GET",
+      "path": "/v1.44/exec/7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a/json",
+      "query": {},
+      "headers": {}
+    },
+    "response": {
+      "CanRemove": false,
+      "ContainerID": "c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7",
+      "DetachKeys": "",
+      "ExitCode": null,
+      "ID": "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a",
+      "OpenStderr": true,
+      "OpenStdin": true,
+      "OpenStdout": true,
+      "ProcessConfig": {
+        "arguments": ["tail", "01d1a949-e568-7000-8000-000000000007"],
+        "entrypoint": "/opt/cap/supervisor",
+        "privileged": false,
+        "tty": false,
+        "user": "0"
+      },
+      "Running": false,
+      "Pid": 0
+    }
+  },
+  "tailFirstAttach": {
+    "request": {
+      "attach": {
+        "origin": "http://engine.invalid",
+        "method": "POST",
+        "path": "/v1.44/exec/7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a/start",
+        "query": {},
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "Detach": false,
+          "Tty": false
+        }
+      },
+      "frame": {
+        "offset": 0,
+        "maxBytes": 65536,
+        "v": 2,
+        "agentDigest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      }
+    },
+    "response": {
+      "frame": {
+        "t": "result",
+        "ok": true,
+        "value": {
+          "chunks": [
+            {
+              "stream": "stdout",
+              "text": "ok\n"
+            },
+            {
+              "stream": "stderr",
+              "text": "warn\n"
+            }
+          ],
+          "next": 8,
+          "done": true,
+          "truncated": false
+        }
+      }
+    }
+  },
+  "tailEndExec": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "POST",
+      "path": "/v1.44/containers/cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-g01941f29-7c00-4000-8000-000000000001/exec",
+      "query": {},
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "Cmd": ["/opt/cap/supervisor", "tail", "01d1a949-e568-7000-8000-000000000007"],
+        "User": "0",
+        "WorkingDir": "/",
+        "Env": [],
+        "AttachStdin": true,
+        "AttachStdout": true,
+        "AttachStderr": true,
+        "Tty": false,
+        "Privileged": false
+      }
+    },
+    "response": {
+      "Id": "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a"
+    }
+  },
+  "tailEndExecInspect": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "GET",
+      "path": "/v1.44/exec/7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a/json",
+      "query": {},
+      "headers": {}
+    },
+    "response": {
+      "CanRemove": false,
+      "ContainerID": "c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7",
+      "DetachKeys": "",
+      "ExitCode": null,
+      "ID": "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a",
+      "OpenStderr": true,
+      "OpenStdin": true,
+      "OpenStdout": true,
+      "ProcessConfig": {
+        "arguments": ["tail", "01d1a949-e568-7000-8000-000000000007"],
+        "entrypoint": "/opt/cap/supervisor",
+        "privileged": false,
+        "tty": false,
+        "user": "0"
+      },
+      "Running": false,
+      "Pid": 0
+    }
+  },
+  "tailEndAttach": {
+    "request": {
+      "attach": {
+        "origin": "http://engine.invalid",
+        "method": "POST",
+        "path": "/v1.44/exec/7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a/start",
+        "query": {},
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "Detach": false,
+          "Tty": false
+        }
+      },
+      "frame": {
+        "offset": 8,
+        "maxBytes": 65536,
+        "v": 2,
+        "agentDigest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      }
+    },
+    "response": {
+      "frame": {
+        "t": "result",
+        "ok": true,
+        "value": {
+          "chunks": [],
+          "next": 8,
+          "done": true,
+          "truncated": false
+        }
+      }
+    }
+  },
+  "backgroundTailExec": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "POST",
+      "path": "/v1.44/containers/cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-g01941f29-7c00-4000-8000-000000000001/exec",
+      "query": {},
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "Cmd": ["/opt/cap/supervisor", "tail", "01d1a949-e568-7000-8000-000000000007"],
+        "User": "0",
+        "WorkingDir": "/",
+        "Env": [],
+        "AttachStdin": true,
+        "AttachStdout": true,
+        "AttachStderr": true,
+        "Tty": false,
+        "Privileged": false
+      }
+    },
+    "response": {
+      "Id": "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a"
+    }
+  },
+  "backgroundTailExecInspect": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "GET",
+      "path": "/v1.44/exec/7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a/json",
+      "query": {},
+      "headers": {}
+    },
+    "response": {
+      "CanRemove": false,
+      "ContainerID": "c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7",
+      "DetachKeys": "",
+      "ExitCode": null,
+      "ID": "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a",
+      "OpenStderr": true,
+      "OpenStdin": true,
+      "OpenStdout": true,
+      "ProcessConfig": {
+        "arguments": ["tail", "01d1a949-e568-7000-8000-000000000007"],
+        "entrypoint": "/opt/cap/supervisor",
+        "privileged": false,
+        "tty": false,
+        "user": "0"
+      },
+      "Running": false,
+      "Pid": 0
+    }
+  },
+  "backgroundTailAttach": {
+    "request": {
+      "attach": {
+        "origin": "http://engine.invalid",
+        "method": "POST",
+        "path": "/v1.44/exec/7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a/start",
+        "query": {},
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "Detach": false,
+          "Tty": false
+        }
+      },
+      "frame": {
+        "offset": 3,
+        "maxBytes": 16,
+        "v": 2,
+        "agentDigest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      }
+    },
+    "response": {
+      "frame": {
+        "t": "result",
+        "ok": true,
+        "value": {
+          "chunks": [
+            {
+              "stream": "stderr",
+              "text": "warn\n"
+            }
+          ],
+          "next": 8,
+          "done": false,
+          "truncated": false
+        }
+      }
+    }
+  },
+  "killExec": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "POST",
+      "path": "/v1.44/containers/cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-g01941f29-7c00-4000-8000-000000000001/exec",
+      "query": {},
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "Cmd": [
+          "/opt/cap/supervisor",
+          "kill",
+          "01d1a949-e568-7000-8000-000000000007",
+          "01d1a949-e568-7000-8000-000000000008"
+        ],
+        "User": "0",
+        "WorkingDir": "/",
+        "Env": [],
+        "AttachStdin": true,
+        "AttachStdout": true,
+        "AttachStderr": true,
+        "Tty": false,
+        "Privileged": false
+      }
+    },
+    "response": {
+      "Id": "6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b"
+    }
+  },
+  "killExecInspect": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "GET",
+      "path": "/v1.44/exec/6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b/json",
+      "query": {},
+      "headers": {}
+    },
+    "response": {
+      "CanRemove": false,
+      "ContainerID": "c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7",
+      "DetachKeys": "",
+      "ExitCode": null,
+      "ID": "6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b",
+      "OpenStderr": true,
+      "OpenStdin": true,
+      "OpenStdout": true,
+      "ProcessConfig": {
+        "arguments": [
+          "kill",
+          "01d1a949-e568-7000-8000-000000000007",
+          "01d1a949-e568-7000-8000-000000000008"
+        ],
+        "entrypoint": "/opt/cap/supervisor",
+        "privileged": false,
+        "tty": false,
+        "user": "0"
+      },
+      "Running": false,
+      "Pid": 0
+    }
+  },
+  "killAttach": {
+    "request": {
+      "attach": {
+        "origin": "http://engine.invalid",
+        "method": "POST",
+        "path": "/v1.44/exec/6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b/start",
+        "query": {},
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "Detach": false,
+          "Tty": false
+        }
+      },
+      "frame": {
+        "tags": ["01d1a949-e568-7000-8000-000000000007", "01d1a949-e568-7000-8000-000000000008"],
+        "v": 2,
+        "agentDigest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      }
+    },
+    "response": {
+      "frame": {
+        "t": "result",
+        "ok": true,
+        "value": {
+          "killed": ["01d1a949-e568-7000-8000-000000000007"],
+          "stopped": [
+            "01d1a949-e568-7000-8000-000000000007",
+            "01d1a949-e568-7000-8000-000000000008"
+          ]
+        }
+      }
+    }
+  },
+  "killOneExec": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "POST",
+      "path": "/v1.44/containers/cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-g01941f29-7c00-4000-8000-000000000001/exec",
+      "query": {},
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "Cmd": ["/opt/cap/supervisor", "kill", "01d1a949-e568-7000-8000-000000000007"],
+        "User": "0",
+        "WorkingDir": "/",
+        "Env": [],
+        "AttachStdin": true,
+        "AttachStdout": true,
+        "AttachStderr": true,
+        "Tty": false,
+        "Privileged": false
+      }
+    },
+    "response": {
+      "Id": "6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b"
+    }
+  },
+  "killOneExecInspect": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "GET",
+      "path": "/v1.44/exec/6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b/json",
+      "query": {},
+      "headers": {}
+    },
+    "response": {
+      "CanRemove": false,
+      "ContainerID": "c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7",
+      "DetachKeys": "",
+      "ExitCode": null,
+      "ID": "6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b",
+      "OpenStderr": true,
+      "OpenStdin": true,
+      "OpenStdout": true,
+      "ProcessConfig": {
+        "arguments": ["kill", "01d1a949-e568-7000-8000-000000000007"],
+        "entrypoint": "/opt/cap/supervisor",
+        "privileged": false,
+        "tty": false,
+        "user": "0"
+      },
+      "Running": false,
+      "Pid": 0
+    }
+  },
+  "killOneAttach": {
+    "request": {
+      "attach": {
+        "origin": "http://engine.invalid",
+        "method": "POST",
+        "path": "/v1.44/exec/6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b/start",
+        "query": {},
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "Detach": false,
+          "Tty": false
+        }
+      },
+      "frame": {
+        "tags": ["01d1a949-e568-7000-8000-000000000007"],
+        "v": 2,
+        "agentDigest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      }
+    },
+    "response": {
+      "frame": {
+        "t": "result",
+        "ok": true,
+        "value": {
+          "killed": ["01d1a949-e568-7000-8000-000000000007"],
+          "stopped": ["01d1a949-e568-7000-8000-000000000007"]
+        }
+      }
+    }
   }
 }

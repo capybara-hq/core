@@ -1,5 +1,6 @@
 import {
   DEVICE_PROVIDER_EXTENSION_POINT,
+  DeviceAccessError,
   FileSystemGoneError,
   SandboxGoneError,
   SandboxScopeDeniedError,
@@ -68,7 +69,11 @@ const profile: DockerProfile = {
   nanoCpus: 1_000_000_000,
   diskMb: 1024,
 };
-const secrets = { registryAuth: "synthetic-registry", seccompOpt: SANDBOX_SECCOMP_OPT };
+const secrets = {
+  registryAuth: "synthetic-registry",
+  seccompOpt: SANDBOX_SECCOMP_OPT,
+  execToken: "synthetic-exec-token",
+};
 const proof = {
   engineId: "engine",
   deploymentId: "deployment",
@@ -163,7 +168,7 @@ function harness(steps: StepName[] = [], hostile?: Hostile) {
     bind: vi.fn(async () => true),
     verifyStop: async () => true,
     authorizeRetirement: async () => true,
-    secret: (key) => secrets[key],
+    secret: (key) => secrets[key as "registryAuth"],
   };
   function work(op: DockerWork, p: DockerProfile = profile) {
     const fs = ["createFileSystem", "destroyFileSystem", "destroyFileSystemByName"].includes(
@@ -786,6 +791,240 @@ describe("files", () => {
   });
 });
 
+const TAG2 = "01d1a949-e568-7000-8000-000000000008";
+const rules = {
+  writeRoots: "instance" as const,
+  publicNetwork: { allowlist: [] },
+  privateHosts: [],
+};
+const command = {
+  command: "echo ok",
+  env: { A: "1" },
+  timeoutMs: 5000,
+  maxOutputBytes: 1000,
+  tag: TAG,
+  rules,
+};
+const secretEnv = { TOKEN: () => secrets.execToken };
+const exec = (req: object = {}, extra: object = {}) =>
+  ({ method: "exec", req: { ...command, ...req }, secretEnv, ...extra }) as DockerWork;
+const background = {
+  outputPath: "/workspace/.out/task.log",
+  retainUntilMs: NOW + 3_600_000,
+  taskId: "bt_abcdef",
+};
+
+describe("commands", () => {
+  it("starts a foreground command detached, follows its status and reads its output", async () => {
+    const { endpoint, work } = harness([
+      "running",
+      ...agent("exec"),
+      ...agent("statusRunning"),
+      ...agent("statusExited"),
+      ...agent("tailFirst"),
+      ...agent("tailEnd"),
+    ]);
+    await expect(work(exec()).run()).resolves.toEqual({
+      value: { exitCode: 0, timedOut: false, stdout: "ok\n", stderr: "warn\n", truncated: false },
+    });
+    endpoint.done();
+    // The secret reached the agent only inside its frame: the record keeps the marker.
+    expect(JSON.stringify(endpoint.requests)).not.toContain(secrets.execToken);
+    expect(JSON.stringify(endpoint.requests)).toContain('"$secret":"execToken"');
+  });
+
+  it("starts a paused instance first, and reports a command its time limit ended", async () => {
+    const { endpoint, work } = harness([
+      "paused",
+      "unpause",
+      "running",
+      ...agent("exec"),
+      ...agent("statusTimedOut"),
+      ...agent("tailFirst"),
+      ...agent("tailEnd"),
+    ]);
+    await expect(work(exec()).run()).resolves.toEqual({
+      value: { exitCode: null, timedOut: true, stdout: "ok\n", stderr: "warn\n", truncated: false },
+    });
+    endpoint.done();
+  });
+
+  it("follows a repeated tag's first start (a retry after a lost reply)", async () => {
+    const { endpoint, work } = harness([
+      "running",
+      ...agent("execAgain"),
+      ...agent("statusExited"),
+      ...agent("tailFirst"),
+      ...agent("tailEnd"),
+    ]);
+    await expect(work(exec()).run()).resolves.toEqual({
+      value: { exitCode: 0, timedOut: false, stdout: "ok\n", stderr: "warn\n", truncated: false },
+    });
+    endpoint.done();
+  });
+
+  it.each([
+    ["secure input", exec({}, { secureInput: () => "pin" }), DeviceAccessError],
+    [
+      "write roots",
+      exec({ rules: { ...rules, writeRoots: ["/workspace"] } }),
+      SandboxScopeDeniedError,
+    ],
+    ["a private host", exec({ rules: { ...rules, privateHosts: [{ host: "db" }] } }), Error],
+    ["outside the sandbox", exec({ rules: { ...rules, outsideSandbox: true } }), Error],
+    ["a tag that is not a UUIDv7", exec({ tag: "01941f29-7c00-4000-8000-000000000001" }), Error],
+    ["background fields", exec({ background }), Error],
+    ["an invalid variable name", exec({ env: { "A=B": "1" } }), Error],
+    ["a NUL in a value", exec({ env: { A: "x\0y" } }), Error],
+    ["a secret named like a variable", exec({ env: { TOKEN: "plain" } }), Error],
+    ["an empty command", exec({ command: "" }), Error],
+    ["a relative directory", exec({ cwd: "workspace" }), Error],
+    ["no time limit", exec({ timeoutMs: 0 }), Error],
+  ])("refuses %s before any request", async (_, op, kind) => {
+    const { endpoint, work } = harness();
+    const error = await work(op)
+      .run()
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(kind);
+    if (kind === DeviceAccessError) expect(error).toMatchObject({ code: "capability_missing" });
+    expect(endpoint.requests).toEqual([]);
+  });
+
+  it("refuses a command whose record is gone while it is followed", async () => {
+    const { endpoint, work } = harness(["running", ...agent("exec"), ...agent("statusTooOld")]);
+    await expect(work(exec()).run()).rejects.toThrow("record is missing");
+    endpoint.done();
+  });
+
+  it.each([
+    ["an exit code that is text", { state: "exited", exitCode: "0" }],
+    ["a timeout with an exit code", { state: "exited", exitCode: 0, timedOut: true }],
+    ["no exit code", { state: "exited" }],
+    ["an extra field", { state: "running", pid: 1 }],
+    ["another state", { state: "lost" }],
+  ])("refuses a status answer with %s", async (_, value) => {
+    const { endpoint, work } = harness(
+      ["running", ...agent("exec"), ...agent("statusExited")],
+      (step, v) => (step === "statusExitedAttach" ? { t: "result", ok: true, value } : v),
+    );
+    await expect(work(exec()).run()).rejects.toThrow();
+    endpoint.done();
+  });
+
+  it("starts a background command with its retention and answers when it started", async () => {
+    const { endpoint, work } = harness(["running", ...agent("backgroundStart")]);
+    await expect(
+      work({
+        method: "startBackground",
+        req: { ...command, background },
+        secretEnv,
+      } as DockerWork).run(),
+    ).resolves.toEqual({ value: { startedAt: "2026-12-19T00:00:00.000Z" } });
+    endpoint.done();
+  });
+
+  it("reads a status and a window on a running instance only, never starting one", async () => {
+    const status = harness(["running", ...agent("statusRunning")]);
+    await expect(status.work({ method: "backgroundStatus", tag: TAG }).run()).resolves.toEqual({
+      value: { state: "running" },
+    });
+    status.endpoint.done();
+    const tail = harness(["running", ...agent("backgroundTail")]);
+    await expect(
+      tail.work({ method: "backgroundTail", tag: TAG, fromByte: 3, maxBytes: 16 }).run(),
+    ).resolves.toEqual({ value: { stdout: "", stderr: "warn\n", nextByte: 8, truncated: false } });
+    tail.endpoint.done();
+    for (const state of ["paused", "exited"] as const) {
+      const quiet = harness([state, state]);
+      await expect(quiet.work({ method: "backgroundStatus", tag: TAG }).run()).resolves.toEqual({
+        value: { state: "exited", exitCode: null },
+      });
+      await expect(
+        quiet.work({ method: "backgroundTail", tag: TAG, fromByte: 3, maxBytes: 16 }).run(),
+      ).resolves.toEqual({ value: { stdout: "", stderr: "", nextByte: 3, truncated: false } });
+      quiet.endpoint.done();
+    }
+    const gone = harness(["removed"]);
+    await expect(gone.work({ method: "backgroundStatus", tag: TAG }).run()).rejects.toBeInstanceOf(
+      SandboxGoneError,
+    );
+    gone.endpoint.done();
+  });
+
+  it.each([
+    ["a window past maxBytes", { chunks: [], next: 30, done: true, truncated: false }],
+    ["a window behind its start", { chunks: [], next: 2, done: true, truncated: false }],
+    [
+      "text without bytes",
+      { chunks: [{ stream: "stdout", text: "x" }], next: 3, done: true, truncated: false },
+    ],
+    [
+      "another stream",
+      { chunks: [{ stream: "stdin", text: "x" }], next: 4, done: true, truncated: false },
+    ],
+  ])("refuses a tail answer with %s", async (_, value) => {
+    const { endpoint, work } = harness(["running", ...agent("backgroundTail")], (step, v) =>
+      step === "backgroundTailAttach" ? { t: "result", ok: true, value } : v,
+    );
+    await expect(
+      work({ method: "backgroundTail", tag: TAG, fromByte: 3, maxBytes: 16 }).run(),
+    ).rejects.toThrow();
+    endpoint.done();
+  });
+
+  it("kills tags under their supervisors and answers only the requested tags", async () => {
+    const { endpoint, work } = harness(["running", ...agent("kill")]);
+    await expect(work({ method: "kill", tags: [TAG, TAG2] }).run()).resolves.toEqual({
+      value: { killed: [TAG], stopped: [TAG, TAG2] },
+    });
+    endpoint.done();
+    for (const value of [
+      { killed: [TAG], stopped: [] },
+      { killed: [], stopped: ["01d1a949-e568-7000-8000-000000000009"] },
+      { killed: [], stopped: [TAG, TAG] },
+    ]) {
+      const hostile = harness(["running", ...agent("kill")], (step, v) =>
+        step === "killAttach" ? { t: "result", ok: true, value } : v,
+      );
+      await expect(hostile.work({ method: "kill", tags: [TAG, TAG2] }).run()).rejects.toThrow();
+      hostile.endpoint.done();
+    }
+  });
+
+  it("kills with the pinned images missing and never pulls", async () => {
+    const { endpoint, route, work } = harness(["running", ...agent("killOne")]);
+    route.attest = vi.fn(async () => ({ ...proof, imagesReady: false }));
+    await expect(work({ method: "kill", tags: [TAG] }).run()).resolves.toEqual({
+      value: { killed: [TAG], stopped: [TAG] },
+    });
+    endpoint.done();
+  });
+
+  it("acknowledges no tag on a paused instance, and throws on a gone one", async () => {
+    const paused = harness(["paused"]);
+    await expect(paused.work({ method: "kill", tags: [TAG] }).run()).resolves.toEqual({
+      value: { killed: [], stopped: [] },
+    });
+    paused.endpoint.done();
+    const gone = harness(["removed"]);
+    await expect(gone.work({ method: "kill", tags: [TAG] }).run()).rejects.toBeInstanceOf(
+      SandboxGoneError,
+    );
+    gone.endpoint.done();
+  });
+
+  it.each([
+    ["no tag", []],
+    ["a repeated tag", [TAG, TAG]],
+    ["a tag that is not a UUIDv7", ["bt_abcdef"]],
+    ["too many tags", Array.from({ length: 1001 }, () => TAG)],
+  ])("refuses a kill with %s before any request", async (_, tags) => {
+    const { endpoint, work } = harness();
+    await expect(work({ method: "kill", tags }).run()).rejects.toThrow();
+    expect(endpoint.requests).toEqual([]);
+  });
+});
+
 describe("dispatch admission", () => {
   it("rejects step overrides, hidden keys and other ids before any request", async () => {
     const { endpoint, work } = harness();
@@ -892,6 +1131,44 @@ describe("stop and retirement", () => {
     retired.endpoint.done();
   });
 
+  const kill = { kind: "kill", operationId: "op", executionId: "e", tag: TAG } as const;
+  it("settles an owed kill through the agent's kill of its tag, then the stop proof", async () => {
+    const running = harness(["running", ...agent("killOne")]);
+    const proved = vi.fn(async () => true);
+    running.route.verifyStop = proved;
+    expect(await stop(running.route, target(kill))).toMatchObject({ descendantsExited: true });
+    expect(proved).toHaveBeenCalledOnce();
+    running.endpoint.done();
+    // paused: started again so the agent can stop the tag; stopped or gone: nothing runs
+    const paused = harness(["paused", "unpause", "running", ...agent("killOne")]);
+    await stop(paused.route, target(kill));
+    paused.endpoint.done();
+    for (const step of ["exited", "removed"] as const) {
+      const quiet = harness([step]);
+      await stop(quiet.route, target(kill));
+      quiet.endpoint.done();
+    }
+  });
+
+  it("settles an owed kill with the pinned images missing, and never pulls", async () => {
+    const { route, endpoint } = harness(["running", ...agent("killOne")]);
+    route.attest = vi.fn(async () => ({ ...proof, imagesReady: false }));
+    await stop(route, target(kill));
+    endpoint.done();
+  });
+
+  it("keeps a kill owed when the agent does not stop its tag or the proof is missing", async () => {
+    const open = harness(["running", ...agent("killOne")], (step, v) =>
+      step === "killOneAttach" ? { t: "result", ok: true, value: { killed: [], stopped: [] } } : v,
+    );
+    await expect(stop(open.route, target(kill))).rejects.toThrow();
+    open.endpoint.done();
+    const unproven = harness(["running", ...agent("killOne")]);
+    unproven.route.verifyStop = async () => false;
+    await expect(stop(unproven.route, target(kill))).rejects.toThrow();
+    unproven.endpoint.done();
+  });
+
   it("retires a stopped instance by name and keeps every volume", async () => {
     const { route, endpoint } = harness(["running", "stop", "exited", "retire", "removed"]);
     await scoped(() =>
@@ -905,9 +1182,9 @@ describe("stop and retirement", () => {
     await expect(stop(replaced.route)).rejects.toThrow();
     replaced.endpoint.done();
     const { route, endpoint } = harness();
-    const kill = { kind: "kill", operationId: "op", executionId: "e", tag: TAG } as const;
     for (const debt of [
-      target(kill),
+      target({ kind: "kill", operationId: "op", executionId: "e", tag: "bt_abcdef" }),
+      target({ kind: "kill", operationId: "", executionId: "e", tag: TAG }),
       target({ kind: "stopService", service: "demo.echo" }),
       { ...target(), generation: uid(9) },
       { ...target(), instanceId: CONTAINER },
@@ -919,6 +1196,14 @@ describe("stop and retirement", () => {
     unproven.route.verifyStop = async () => false;
     await expect(stop(unproven.route)).rejects.toThrow();
     unproven.endpoint.done();
+    // A retirement removes the instance: an owed kill never reaches it.
+    const killing = harness();
+    await expect(
+      scoped(() =>
+        retireDockerInstance(killing.route, profile, target(kill), new AbortController().signal),
+      ),
+    ).rejects.toThrow();
+    killing.endpoint.done();
     const unauthorized = harness();
     unauthorized.route.authorizeRetirement = async () => false;
     await expect(
