@@ -3,7 +3,7 @@
   "schemaVersion": 1,
   "marketplace": {
     "url": "https://github.com/capybara-hq/plugins.git",
-    "commit": "3b7ba6c145c625ed198c3b369048bdd0a529372a"
+    "commit": "8c7b31b215cb03f1bfdab550c6edd4a5bdcfcd5a"
   },
   "plugins": [
     {

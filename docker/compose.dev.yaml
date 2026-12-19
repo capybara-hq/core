@@ -50,44 +50,101 @@ services:
         || echo "s3.bucket.create -name capybara" | weed shell -master=seaweedfs:9333
     restart: "no"
 
-  # ---- Conversation sandboxes (the device-docker plugin), optional:
+  # ---- Conversation sandboxes (the device-docker plugin), optional, on a Linux Docker Engine:
   #   docker compose -p capybara-dev -f docker/compose.dev.yaml --profile sandbox up -d sandbox-proxy
-  # The Docker socket proxy: the only container that mounts docker.sock, and it allows only the calls
-  # the plugin makes (see sandbox-proxy/haproxy.cfg). For local development only it is published on
-  # 127.0.0.1:2375 so a kernel on the host can reach it: set the plugin's endpoint to
-  # tcp://127.0.0.1:2375 (CAPYBARA_EXTENSION_CONFIG__DEVICE_DOCKER__ENDPOINT in .env, or the admin
-  # console; docs/development.md "Docker devices"). On Docker Desktop a container reaches the host
-  # loopback through host.docker.internal; the devices' egress proxies refuse loopback and private
-  # addresses. Never publish it on a host address in production: keep it on the kernel's internal
-  # network (endpoint tcp://sandbox-proxy:2375), or on a separate Docker host's private address
-  # (docs/deploy/README.md "Docker devices on a separate host").
-  # device-docker defaults to gVisor (runtime runsc), which Docker Desktop does not have: set the
-  # plugin's runtime to "runc" (CAPYBARA_EXTENSION_CONFIG__DEVICE_DOCKER__RUNTIME=runc).
+  # The route is the deployment's (docker/compose.yaml): sandbox-proxy (HAProxy, the allowlist of
+  # sandbox-proxy/haproxy.cfg) -> the Unix socket of device-engine-guard, the only container that
+  # mounts docker.sock. The guard refuses a Docker socket owned by gid 0, so Docker Desktop
+  # (root:root inside its VM) cannot run it; a Linux host's root:docker can. Values come from
+  # docker/.env (CAPYBARA_DEPLOYMENT_ID, CAPYBARA_DEVICE_ENGINE_CALLER_SECRET, CAPYBARA_DOCKER_GID)
+  # (the guard refuses to start without them) and the guard image is a kernel image that carries
+  # the guard (default: capybara-api:test, built by docker/test/kernel-image.sh; or set
+  # CAPYBARA_IMAGE_PREFIX and CAPYBARA_VERSION). For local development only the proxy is published on
+  # 127.0.0.1:2375 so a kernel on the host can reach it (sandbox.dockerEngine.url
+  # http://127.0.0.1:2375, the same deployment.id and sandbox.engineGuard.callerSecret; docs/development.md
+  # "Docker devices"). Never publish it on a host address in production.
   sandbox-proxy:
     profiles: ["sandbox"]
     image: haproxy:3.2-alpine@sha256:254e6370f01cd654e0744edf607c67f33777c1b6a9dc0d4b28bcba7171460122
     # Back after a Docker Desktop or machine restart, as in compose.yaml: docker devices need it
     restart: unless-stopped
-    user: root
+    user: "99:99"
+    group_add: ["10005"]
+    read_only: true
+    cap_drop: ["ALL"]
+    depends_on:
+      device-engine-guard:
+        condition: service_started
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
       - ./sandbox-proxy/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+      - device-engine-guard-socket:/run/capybara-device-engine-guard
     ports:
       - "127.0.0.1:2375:2375"
+
+  device-engine-guard:
+    profiles: ["sandbox"]
+    image: ${CAPYBARA_IMAGE_PREFIX-}capybara-api:${CAPYBARA_VERSION:-test}
+    entrypoint: ["node", "/app/node_modules/@capybara-hq/kernel/dist/sandbox/device-engine-guard/main.js"]
+    user: "10003:10003"
+    group_add: ["${CAPYBARA_DOCKER_GID:-0}"]
+    restart: unless-stopped
+    cap_drop: ["ALL"]
+    healthcheck:
+      disable: true
+    depends_on:
+      device-engine-guard-volumes:
+        condition: service_completed_successfully
+    environment:
+      DEVICE_ENGINE_GUARD_SOCKET: /run/capybara-device-engine-guard/guard.sock
+      DEVICE_ENGINE_SOCKET_GID: ${CAPYBARA_DOCKER_GID:-0}
+      DEVICE_ENGINE_KEY: /var/lib/capybara-device-engine-key/k
+      DEVICE_ENGINE_SANDBOX_IMAGE: ${CAPYBARA_DEVICE_ENGINE_SANDBOX_IMAGE:-ghcr.io/capybara-hq/capybara-sandbox@sha256:260175271444e313209ce5ed76f9067da584c847bc30d4689dae36668e22da4d}
+      DEVICE_ENGINE_EGRESS_IMAGE: ${CAPYBARA_DEVICE_ENGINE_EGRESS_IMAGE:-ghcr.io/capybara-hq/capybara-sandbox-egress@sha256:bc8b096d463eb4280dca8cdf597f2fa7e5dc3c418ed90e146e24e3ddc45f98ba}
+      CAPYBARA_DEPLOYMENT_ID: ${CAPYBARA_DEPLOYMENT_ID:-}
+      DEVICE_ENGINE_CALLER_SECRET_FILE: /run/secrets/device_engine_caller_secret
+    secrets:
+      - source: device_engine_caller_secret
+        uid: "10003"
+        gid: "10003"
+        mode: 0400
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - device-engine-guard-socket:/run/capybara-device-engine-guard
+      - device-engine-key:/var/lib/capybara-device-engine-key
+    network_mode: none
+
+  device-engine-guard-volumes:
+    profiles: ["sandbox"]
+    image: ${CAPYBARA_IMAGE_PREFIX-}capybara-api:${CAPYBARA_VERSION:-test}
+    user: "0"
+    restart: "no"
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        install -d -o 10003 -g 10005 -m 2750 /run/capybara-device-engine-guard
+        install -d -o 10003 -g 10004 -m 2750 /var/lib/capybara-device-engine-key
+    healthcheck:
+      disable: true
+    volumes:
+      - device-engine-guard-socket:/run/capybara-device-engine-guard
+      - device-engine-key:/var/lib/capybara-device-engine-key
+    network_mode: none
 
   # One-shot, profile sandbox-build: offline route: build the images locally and set
   # CAPYBARA_SANDBOX__IMAGE and the plugin's egressProxyImage. Both build from plugins/device-docker of
   # capybara-hq/plugins at bootstrap.json's marketplace.commit (pnpm check: bootstrap-compose-ref).
   sandbox-image:
     profiles: ["sandbox-build"]
-    build: https://github.com/capybara-hq/plugins.git#3b7ba6c145c625ed198c3b369048bdd0a529372a:plugins/device-docker/image
+    build: https://github.com/capybara-hq/plugins.git#8c7b31b215cb03f1bfdab550c6edd4a5bdcfcd5a:plugins/device-docker/image
     image: capybara-sandbox:latest
     command: ["true"]
     restart: "no"
 
   sandbox-egress-image:
     profiles: ["sandbox-build"]
-    build: https://github.com/capybara-hq/plugins.git#3b7ba6c145c625ed198c3b369048bdd0a529372a:plugins/device-docker/egress-proxy
+    build: https://github.com/capybara-hq/plugins.git#8c7b31b215cb03f1bfdab550c6edd4a5bdcfcd5a:plugins/device-docker/egress-proxy
     image: capybara-sandbox-egress:latest
     command: ["node", "-e", "0"]
     restart: "no"
@@ -105,6 +162,12 @@ configs:
         ]
       }
 
+secrets:
+  device_engine_caller_secret:
+    environment: CAPYBARA_DEVICE_ENGINE_CALLER_SECRET
+
 volumes:
   pgdata:
   seaweedfsdata:
+  device-engine-guard-socket:
+  device-engine-key:
