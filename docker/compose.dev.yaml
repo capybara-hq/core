@@ -118,6 +118,9 @@ services:
     image: ${CAPYBARA_IMAGE_PREFIX-}capybara-api:${CAPYBARA_VERSION:-test}
     user: "0"
     restart: "no"
+    cap_drop: ["ALL"]
+    cap_add: ["CHOWN", "FOWNER", "DAC_OVERRIDE"]
+    security_opt: ["no-new-privileges:true"]
     entrypoint:
       - /bin/sh
       - -c

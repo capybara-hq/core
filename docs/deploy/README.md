@@ -1906,14 +1906,18 @@ socket proxy running there.
    API=ghcr.io/capybara-hq/capybara-api:<version>
    docker volume create capybara-guard-socket
    docker volume create --label dev.capybara.backup=exclude capybara-guard-key   # never back it up
-   umask 077; printf '%s' '<CAPYBARA_DEVICE_ENGINE_CALLER_SECRET>' > caller-secret
+   # The caller secret, typed at the prompt (not in shell history), into a file only uid 10003 reads.
+   read -rs -p 'CAPYBARA_DEVICE_ENGINE_CALLER_SECRET: ' secret; echo
+   printf '%s' "$secret" | sudo install -D -o 10003 -g 10003 -m 0400 /dev/stdin \
+     /etc/capybara/device-engine-caller-secret
+   unset secret
    # Own the volumes for the guard (uid 10003): socket group 10005, key group 10004.
-   docker run --rm --user 0 --network none --entrypoint sh \
+   docker run --rm --user 0 --network none --entrypoint sh --cap-drop ALL \
+     --cap-add CHOWN --cap-add FOWNER --cap-add DAC_OVERRIDE --security-opt no-new-privileges:true \
      -v capybara-guard-socket:/run/capybara-device-engine-guard \
      -v capybara-guard-key:/var/lib/capybara-device-engine-key "$API" -c \
      'install -d -o 10003 -g 10005 -m 2750 /run/capybara-device-engine-guard &&
       install -d -o 10003 -g 10004 -m 2750 /var/lib/capybara-device-engine-key'
-   sudo chown 10003 caller-secret
    docker run -d --name device-engine-guard --restart unless-stopped --network none \
      --user 10003:10003 --group-add "$(stat -c %g /var/run/docker.sock)" \
      --read-only --cap-drop ALL --security-opt no-new-privileges:true \
@@ -1924,7 +1928,7 @@ socket proxy running there.
      -e DEVICE_ENGINE_EGRESS_IMAGE=<the pinned egress image digest> \
      -e CAPYBARA_DEPLOYMENT_ID=<the kernel's CAPYBARA_DEPLOYMENT_ID> \
      -e DEVICE_ENGINE_CALLER_SECRET_FILE=/run/secrets/caller \
-     -v "$PWD/caller-secret:/run/secrets/caller:ro" \
+     -v /etc/capybara/device-engine-caller-secret:/run/secrets/caller:ro \
      -v /var/run/docker.sock:/var/run/docker.sock \
      -v capybara-guard-socket:/run/capybara-device-engine-guard \
      -v capybara-guard-key:/var/lib/capybara-device-engine-key \
