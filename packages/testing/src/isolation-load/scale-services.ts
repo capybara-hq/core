@@ -106,6 +106,11 @@ export interface ScaleServices {
   redisUrl: string;
   /** The run's CA, for the replica processes' `NODE_EXTRA_CA_CERTS` (never host-wide). */
   caFile: string;
+  /**
+   * The exact `ADDRESS:PORT` bindings beyond loopback that this host's own test containers may
+   * publish: host 1's two services on its private address; none on a secondary.
+   */
+  published: string[];
   pgRttMs: number;
 }
 export type Cleanup = Array<() => Promise<unknown>>;
@@ -191,8 +196,8 @@ export async function startServices(stack: Cleanup) {
     .start();
   stack.push(() => redis.stop({ remove: true, removeVolumes: true }));
   await rm(join(dir, "server.key"));
-  const exposed = [scalePorts.postgres, scalePorts.valkey].map((port) => `${address}:${port}`);
-  if (publishedBeyondLoopback(exposed).length) throw new Error("Service binding was not private");
+  if (publishedBeyondLoopback(servicePublished(address)).length)
+    throw new Error("Service binding was not private");
   const ticket = {
     address,
     pgPort: postgres.getMappedPort(5432),
@@ -207,6 +212,10 @@ export async function startServices(stack: Cleanup) {
   const local = await attachServices(stack, ticket, false);
   await closePublicConnect(local.pgAdminUrl);
   return { ticket, containers: { postgres: postgres.getId(), valkey: redis.getId() } };
+}
+
+function servicePublished(address: string) {
+  return [scalePorts.postgres, scalePorts.valkey].map((port) => `${address}:${port}`);
 }
 
 function checkPorts(ticket: ServiceTicket) {
@@ -285,7 +294,13 @@ export async function attachServices(
     // its own service clients (probes, preparation) trust the run's CA in-process; the replica
     // processes get it through their own NODE_EXTRA_CA_CERTS. Nothing host-wide trusts it.
     trustInProcess(ticket.ca);
-    return { pgAdminUrl: admin.href, redisUrl, caFile, pgRttMs: (performance.now() - start) / 10 };
+    return {
+      pgAdminUrl: admin.href,
+      redisUrl,
+      caFile,
+      published: remote ? [] : servicePublished(privateServiceAddress(ticket.address)),
+      pgRttMs: (performance.now() - start) / 10,
+    };
   } finally {
     await client.end();
   }

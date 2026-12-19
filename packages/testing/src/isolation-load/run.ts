@@ -431,7 +431,8 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
     spans: options.spans,
   });
   if (options.referenceHost) {
-    const exposed = publishedBeyondLoopback();
+    // Scale: host 1's two services on its private address, exactly; nothing else beyond loopback.
+    const exposed = publishedBeyondLoopback(options.scale?.services.published ?? []);
     if (exposed.length > 0) {
       await infra.stop();
       throw new Error(
