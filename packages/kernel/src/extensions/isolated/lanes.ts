@@ -539,6 +539,8 @@ const BINARY_BROKER_METHODS: ReadonlySet<string> = new Set([
   // device access uploads and one-chunk request bodies (5.1e PR 2b)
   "broker.deviceAccess.write",
   "broker.deviceAccess.request",
+  // a person's host service request body, one chunk at most (5.1e PR 4p)
+  "broker.deviceAccess.hostRequest",
   // a route's panel request body, one chunk at most (5.1e PR 3b)
   "broker.deviceAccess.route.request",
 ]);

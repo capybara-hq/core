@@ -3519,7 +3519,15 @@ export class ExtensionHost {
     }
     if (a.isolated && decision.action !== "pending") {
       try {
-        assertIsolatedSection(a.isolated.section, a.isolated.grant);
+        // a config-declared archive's host services take the device realm from its live grant
+        // (#2278 L1: the boot check left it to activation; the seam's flags never give it)
+        assertIsolatedSection(
+          a.isolated.section,
+          a.isolated.sha512 !== undefined &&
+            (a.isolated.section.manifest.permissions?.deviceAccess?.hostServices?.length ?? 0) > 0
+            ? await this.isolatedGrantFor({ manifest, isolated: a.isolated })
+            : a.isolated.grant,
+        );
         manifest = isolatedManifestOf(a.isolated.section);
       } catch (error) {
         return failSoft("import_failed", error, {
