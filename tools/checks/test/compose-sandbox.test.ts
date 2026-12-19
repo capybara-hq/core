@@ -322,4 +322,47 @@ describe("compose-sandbox", () => {
       ),
     ).toEqual([expect.stringMatching(/^compose-sandbox-test-source: intruder /)]);
   });
+
+  it.each([
+    [
+      "an extra capability",
+      '    cap_add: ["CHOWN", "FOWNER", "DAC_OVERRIDE", "FSETID"]\n',
+      '    cap_add: ["CHOWN", "FOWNER", "DAC_OVERRIDE", "FSETID", "SYS_ADMIN"]\n',
+    ],
+    [
+      "a missing capability",
+      '    cap_add: ["CHOWN", "FOWNER", "DAC_OVERRIDE", "FSETID"]\n',
+      '    cap_add: ["CHOWN", "FOWNER", "DAC_OVERRIDE"]\n',
+    ],
+    [
+      "no cap_drop ALL",
+      '    cap_drop: ["ALL"]\n    cap_add: ["CHOWN", "FOWNER", "DAC_OVERRIDE", "FSETID"]\n',
+      '    cap_add: ["CHOWN", "FOWNER", "DAC_OVERRIDE", "FSETID"]\n',
+    ],
+    [
+      "a missing no-new-privileges",
+      '    cap_add: ["CHOWN", "FOWNER", "DAC_OVERRIDE", "FSETID"]\n    security_opt: ["no-new-privileges:true"]\n',
+      '    cap_add: ["CHOWN", "FOWNER", "DAC_OVERRIDE", "FSETID"]\n',
+    ],
+  ])("fails when the guard's volume one-shot has %s", async (_, from, to) => {
+    const out = await violating("docker/compose.yaml", (t) => replaceOnce(t, from, to));
+    expect(out).toEqual([
+      expect.stringMatching(/^compose-sandbox-one-shot-caps: device-engine-guard-volumes /),
+    ]);
+  });
+
+  it("fails when an overlay adds a capability to the one-shot", async () => {
+    // Compose appends an overlay's cap_add to the base list.
+    expect(
+      await violating("docker/compose.extension-isolation.yaml", (t) =>
+        replaceOnce(
+          t,
+          "  device-engine-guard-volumes:\n    volumes:\n",
+          '  device-engine-guard-volumes:\n    cap_add: ["SETUID"]\n    volumes:\n',
+        ),
+      ),
+    ).toEqual([
+      expect.stringMatching(/^compose-sandbox-one-shot-caps: device-engine-guard-volumes .*SETUID/),
+    ]);
+  });
 });
