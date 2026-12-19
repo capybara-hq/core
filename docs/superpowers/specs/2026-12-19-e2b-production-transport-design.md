@@ -165,10 +165,10 @@ erasure. The plugin and its child never send to E2B.
        nowhere here), the request refuses.
   - A revoked decision, or an alias that no longer lists `device-e2b`, refuses with no fallback.
     The job records the refusal and retries it.
-- **Private envd hosts (proposed, awaiting the coordinator's ruling; implemented with PR 5).**
+- **Private envd hosts (approved by the coordinator on 2026-12-19; implemented with PR 5).**
   Work methods also reach `https://49983-<sandbox>.<domain>`, and on a private E2B those hosts
-  are private too. Today they stay refused, because the alias admits only its exact origin.
-  - The proposal: no general wildcard alias. The `e2b` alias that admits `apiOrigin` also admits
+  are private too. They stay refused until PR 5, because the alias admits only its exact origin.
+  - The rule: no general wildcard alias. The `e2b` alias that admits `apiOrigin` also admits
     exactly `https://49983-<[a-z0-9]{1,56}>.<domain>`, where `<domain>` is the pinned
     route's domain.
   - It applies under the same decision as `apiOrigin`, with the same methods and path prefix, and
