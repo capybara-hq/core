@@ -486,7 +486,7 @@ The gate is derived from hardware. Reference class: 4 vCPU / 16 GiB per kernel a
 | 4.3d | *Optional:* a literal run at 100k members, only when a customer needs that size and provides the environment; its result is added to the table as a validation row. Not part of the gate. | normal | Claude (operator: customer environment) |
 
 4.3b, maintainer ruling 2026-12-19: a reference round, not a gate. It runs two hosts at N = 500
-per replica, then 2N and back to N, then fairness at N. Errors, refusals, hangs, latency per
+per replica, then 2N and back to N (no fairness step). Errors, refusals, hangs, latency per
 phase, recovery, CPU and memory are reported for the coordinator to read. Details are in the
 capacity spec §8, "4.3b as a reference round". The coordinator amends the 4.3b row.
 

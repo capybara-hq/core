@@ -1028,8 +1028,9 @@ and data slices both saturate is measured before these weights become shipped de
 不报错，能基本流畅，就可以了": 4.3b is no longer the `scale` row's ramp and gate. It is one round
 on two reference-class hosts, one replica each, at N = 500 members per replica (the level 4.3a
 measured smooth at 87d334e26, S = 563). The round runs N for 10 min, then 2N for 10 min and back
-to N for 10 min on the same stack, then one fairness run at N
-(`packages/testing/src/isolation-load/scale-reference.ts`). It reports errors and rejections,
+to N for 10 min on the same stack (`packages/testing/src/isolation-load/scale-reference.ts`).
+Fairness is not part of it: the scale agents' fairness step fails at org setup after earlier steps
+in the same session, and the coordinator ruled it is skipped unless it comes cheaply. It reports errors and rejections,
 `overloaded` refusals, hung calls (deadlines, or aborts outside a fence), latency p50 / p95 / p99
 per phase, the recovery after 2N minute by minute, and CPU and memory. The coordinator reads it as
 "no errors, basically smooth, does not collapse at 2×". There are no seals, manifest or admission

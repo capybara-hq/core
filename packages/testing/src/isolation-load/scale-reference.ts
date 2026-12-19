@@ -11,8 +11,10 @@ import { type Summary, summarize } from "./stats.js";
  * The 4.3b reference round (#1519, maintainer ruling 2026-12-19: it need not be this rigorous; a
  * rough reference value, no errors and basically smooth use are enough). Two hosts, one replica
  * each, N members per replica: the normal load for 10 min, then double it for 10 min and back to
- * N for 10 min on the same stack, then a fairness run at N. No gate and no admission: the round reports what it measured (errors,
- * refusals, hangs, latency per phase and per minute, CPU and memory) for the coordinator to read.
+ * N for 10 min on the same stack. No gate and no admission: the round reports what it measured
+ * (errors, refusals, hangs, latency per phase and per minute, CPU and memory) for the coordinator
+ * to read. Fairness is left out: the scale agents' fairness step fails at org setup after earlier
+ * steps in the same session, and the coordinator ruled it is skipped unless it comes cheaply.
  */
 export const SCALE_REFERENCE = {
   members: 500,
@@ -143,7 +145,6 @@ export function renderReference(report: {
   hosts: number;
   normal: Measurement[];
   overload: Measurement[];
-  fairness: Measurement[];
 }) {
   const n = SCALE_REFERENCE.members;
   const steps: Step[] = [
@@ -177,15 +178,6 @@ export function renderReference(report: {
         );
   lines.push(
     "",
-    "## Fairness at N (a heavy principal's effect on others' warm p95)",
-    "",
-    "| Host | Isolated rise | Control rise | Heavy calls |",
-    "|---|---|---|---|",
-    ...report.fairness.map(
-      (row, host) =>
-        `| ${host + 1} | ${row.fairness?.isolated ?? "n/a"} | ${row.fairness?.control ?? "n/a"} | ${row.fairness?.calls ?? "n/a"} |`,
-    ),
-    "",
     "## CPU and memory",
     "",
     "| Host | Step | Host CPU peak | Host memory peak (non-free) | Isolated kernel | Control kernel |",
@@ -196,7 +188,7 @@ export function renderReference(report: {
   return lines.join("\n");
 }
 
-/** The controller: two hosts, normal, then overload and recovery, then fairness. */
+/** The controller: two hosts, normal, then overload and recovery. */
 export async function runScaleReference(out: string) {
   rejectExternalServices(process.env);
   const targets = aliases(process.env.CAPYBARA_SCALE_AGENTS ?? "");
@@ -210,7 +202,6 @@ export async function runScaleReference(out: string) {
     hosts: targets.length,
     normal: [],
     overload: [],
-    fairness: [],
   };
   const save = async () => {
     await writeFile(join(out, "scale-reference.json"), `${JSON.stringify(report, null, 2)}\n`);
@@ -220,8 +211,6 @@ export async function runScaleReference(out: string) {
     report.normal = await measureTogether(peers, { task: "normal", members: n });
     await save();
     report.overload = await measureTogether(peers, { task: "overload", members: 2 * n });
-    await save();
-    report.fairness = await measureTogether(peers, { task: "fairness", members: n });
     await save();
     console.log(`Reference round written to ${join(out, "scale-reference.md")}`);
   } finally {

@@ -65,15 +65,14 @@ describe("the 4.3b reference round summary", () => {
     expect(phases["steady-b"].attempts).toBe(2);
   });
 
-  it("renders every phase, the recovery by minute, fairness and resources", () => {
+  it("renders every phase, the recovery by minute and resources", () => {
     const phases = summarizePhases([
       sample({ phase: "steady-a", latencyMs: 30 }),
       sample({ phase: "steady-b", latencyMs: 6 }),
     ]);
-    const row = (fairness?: Measurement["fairness"]) =>
+    const row = () =>
       ({
         phases: { isolated: phases, control: phases },
-        fairness,
         usage: {
           isolated: { kernel: { cpuCores: 1.5, rssPeakBytes: 2 ** 30, rssMeanBytes: 0 } },
           control: { kernel: { cpuCores: 1, rssPeakBytes: 2 ** 29, rssMeanBytes: 0 } },
@@ -91,14 +90,12 @@ describe("the 4.3b reference round summary", () => {
       hosts: 2,
       normal: [row(), row()],
       overload: [row(), row()],
-      fairness: [row({ control: 0.01, isolated: 0.05, calls: 100 }), row()],
     });
     expect(markdown).toContain("| 1 | isolated | N=500 | 1 | none | 0 (p99 n/a) | 0 |");
     expect(markdown).toContain("| 2 | isolated | 2N=1000 |");
     expect(markdown).toContain("| 2 | control | back to N=500 |");
     expect(markdown).toContain("| 1 | N | 1 | 1 | 6.0 ms | 6.0 ms |");
-    expect(markdown).toContain("| 1 | 0.05 | 0.01 | 100 |");
-    expect(markdown).toContain("| 2 | n/a | n/a | n/a |");
+    expect(markdown).not.toContain("Fairness");
     expect(markdown).toContain(
       "| 1 | normal | 20% | 4.00 GiB | 1.50 cores, RSS peak 1.00 GiB | 1.00 cores, RSS peak 0.50 GiB |",
     );
