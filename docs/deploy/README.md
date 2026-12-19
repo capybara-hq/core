@@ -30,8 +30,8 @@ Compose v2.23 or newer (the file uses inline `configs: content:`).
 
 ### First start
 
-You need only `docker/compose.yaml`, `docker/db-roles.sql` (beside it) and `docker/.env.example`
-from the repository. The default deployment includes conversation sandbox support and needs the
+You need only `docker/compose.yaml`, `docker/db-roles.sql` and `docker/sandbox-proxy/haproxy.cfg`
+(beside it, in the same layout) and `docker/.env.example` from the repository. The default deployment includes conversation sandbox support and needs the
 host Docker socket at `/var/run/docker.sock`. See [Conversation sandboxes](#conversation-sandboxes)
 for offline builds and deployments without a Docker socket.
 
@@ -59,6 +59,11 @@ grep -vE '^(POSTGRES_PASSWORD|CAPYBARA_DB_(OWNER|RUNTIME|PROVISIONER)_PASSWORD|C
   echo "CAPYBARA_S3_SECRET_KEY=$(openssl rand -hex 24)"
   echo "CAPYBARA_SETUP_TOKEN=$(openssl rand -hex 16)"
 } >> .env
+mkdir -p secrets   # the guard's copy of the caller secret: a file only uid 10003 reads
+grep '^CAPYBARA_DEVICE_ENGINE_CALLER_SECRET=' .env | cut -d= -f2- | tr -d '\n' \
+  > secrets/device_engine_caller_secret
+sudo chown 10003:10003 secrets/device_engine_caller_secret
+sudo chmod 0400 secrets/device_engine_caller_secret
 ```
 
 What the values are:
@@ -78,9 +83,11 @@ What the values are:
   The kernel reads it as `deployment.id`, `device-engine-guard` reports it in every attest, and
   the Docker device route refuses on a mismatch.
 - `CAPYBARA_DEVICE_ENGINE_CALLER_SECRET`: 32 random bytes, base64. The kernel roles prove it to
-  `device-engine-guard` before every attest (`sandbox.engineGuard.callerSecret`). Compose gives it
-  to the guard as a 0400 file (a Compose secret, `DEVICE_ENGINE_CALLER_SECRET_FILE`), never as the
-  guard's environment, which `docker inspect` would show.
+  `device-engine-guard` before every attest (`sandbox.engineGuard.callerSecret`). The guard reads
+  the same value from `secrets/device_engine_caller_secret` beside `compose.yaml` (or the file
+  `CAPYBARA_DEVICE_ENGINE_CALLER_SECRET_FILE` names), never from its environment, which
+  `docker inspect` would show. The guard is read-only, so Compose bind-mounts that file as it is:
+  keep it 0400 and owned by uid 10003, as the commands above leave it.
 - `CAPYBARA_DOCKER_GID`: the group that owns `/var/run/docker.sock`. The guard joins it and refuses
   a socket owned by gid 0, so Docker Desktop's `root:root` socket does not work; a Linux host's
   `root:docker` does. See [Conversation sandboxes](#conversation-sandboxes).
