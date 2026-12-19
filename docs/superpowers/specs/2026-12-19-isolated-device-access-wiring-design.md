@@ -152,16 +152,27 @@ The host-side registration keeps `host_not_declared`, the
   - **The dispatch.** Each event is a unary `service` method of `conversation-target@1` on a
     worker lane. The host resolves the org's effective config, as for a queue job. Its limit is
     the delivery job's handler limit (`SERVICE_EVENT_CODEC_MS` equals
-    `SERVICE_EVENT_HANDLER_TIMEOUT_MS`), and the job keeps its own deadline. A body above the
+    `SERVICE_EVENT_HANDLER_TIMEOUT_MS`). The call also ends with its delivery attempt: the bind
+    sets `codecCall.deadline` to the attempt's limit and passes the attempt's signal
+    (`serviceEventAttemptSignal`, aborted on the attempt's timeout or a host key withdrawal), so
+    a handler does not keep writing after its attempt failed (#2281 review L1). A body above the
     inline budget is pulled. The answer must be `null`, and the grant must be confirmed after
-    the call. Otherwise the job fails and retries in `seq` order. A revoked grant refuses the
-    event before the child runs.
+    the call. Otherwise the attempt fails and the job retries in `seq` order. A revoked grant
+    refuses the event before the child runs.
+  - **A failed attempt is at least once, not without effect.** Writes the handler made before
+    the attempt failed stay committed, each in its own `ctx.conversations` transaction. Only the
+    cursor (`markDelivered`) waits for a resolved handler. The retry delivers the same `seq`
+    again, so handlers stay idempotent by `seq`, as the SDK's at-least-once contract says.
   - **The mirror.** `issueServiceMirror` binds the event's org, owner and device, with no
     conversation. Each write names its conversation, and the backend checks the live row
     against that owner and device. The reference ends with the call.
   - **No person.** A service event carries no person handle, so its handler makes no host
     service calls (`TargetExchange.person` and `owner` refuse). The same holds in process.
-  - **Evidence owed to ⑤.** A real child with a delivered event on the container tier.
+  - **Evidence owed to ⑤.** A real child with a delivered event on the container tier. In the
+    same run, a service handler's writes to (a) another owner's conversation on the same device,
+    (b) the owner's conversation on another device and (c) a deleted conversation each get
+    `invalid_args` from the backend's live-row check (`ownRow`), and nothing is written (#2281
+    review L3).
 
 ## Realm placement (④)
 
@@ -272,7 +283,9 @@ acknowledgement is accepted, on these conditions.
    - **4b.** The consent and review UI for the server and device realms.
 5. **Container evidence.** Browser and Local Agents on the real isolated tier on two replicas.
    Revocation mid-call, owner mismatch, a synthetic call and an expired grant are all refused.
-   The plugins' isolated tests follow.
+   The plugins' isolated tests follow. Also owed here: the ④p revocation path on a real lane
+   (L3), ④e's delivered event and its three backend-check cases, the Local Agents page start
+   cut at the action limit (no detached call), and Local Agents' boot-deferral evidence.
 
 ## AGENTS.md rules touched
 

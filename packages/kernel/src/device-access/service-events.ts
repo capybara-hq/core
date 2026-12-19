@@ -23,6 +23,7 @@ import { LockedCron } from "../infra/schedule/locked-cron.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import { linkSignals } from "../linked-signal.js";
 import type { KernelLogger } from "../log.js";
+import { withServiceEventAttempt } from "./service-event-attempt.js";
 import { SERVICE_EVENTS_BACKEND } from "./token.js";
 
 /** The queue of device service event deliveries (one consumer, {@link ServiceEventProcessor}). */
@@ -521,8 +522,9 @@ export class ServiceEvents {
       body: new Uint8Array(body),
       seq,
     };
-    // Withdrawal ends this attempt without advancing its cursor, so delivery can retry. The
-    // callback has no signal and may still finish, but lease checks refuse its withdrawn authority.
+    // Withdrawal ends this attempt without advancing its cursor, so delivery can retry. An
+    // in-process callback has no signal and may still finish, but lease checks refuse its
+    // withdrawn authority; an isolated one ends with the attempt (`serviceEventAttemptSignal`).
     await instance.inflight.run(signal, (s) => callWithin(() => handler(event), s), [
       `${DEVICE_HOST_KEY_PREFIX}${d.service}`,
     ]);
@@ -613,7 +615,7 @@ const gapExpired = (createdAt: Date): boolean =>
   Date.now() - new Date(createdAt).getTime() >= SERVICE_EVENTS_STALL_MS;
 
 /** Runs `fn`, rejecting after {@link SERVICE_EVENT_HANDLER_TIMEOUT_MS} or when `signal` aborts. */
-async function callWithin(fn: () => Promise<void>, signal: AbortSignal): Promise<void> {
+export async function callWithin(fn: () => Promise<void>, signal: AbortSignal): Promise<void> {
   // a linked signal with a cleared deadline: nothing stays on `signal` (the instance's) after the call
   const bounded = linkSignals([signal]);
   bounded.deadline(SERVICE_EVENT_HANDLER_TIMEOUT_MS);
@@ -626,7 +628,7 @@ async function callWithin(fn: () => Promise<void>, signal: AbortSignal): Promise
   });
   aborted.catch(() => {});
   try {
-    await Promise.race([Promise.resolve().then(fn), aborted]);
+    await Promise.race([Promise.resolve().then(() => withServiceEventAttempt(limit, fn)), aborted]);
   } finally {
     limit.removeEventListener("abort", onAbort);
     bounded.dispose();

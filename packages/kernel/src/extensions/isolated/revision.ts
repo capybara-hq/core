@@ -63,6 +63,7 @@ import {
 import type { ExtensionDbCredentials } from "../../db/extension-db-pool.js";
 import { assertSameMigrationDatabase } from "../../db/migrator.js";
 import { personOf } from "../../device-access/person-handles.js";
+import { serviceEventAttemptSignal } from "../../device-access/service-event-attempt.js";
 import { ApiError } from "../../errors.js";
 import { asPlatform, currentScope, withOrgScope } from "../../infra/database/org-scope.js";
 import type { RlsMode } from "../../infra/database/scoped-dialect.js";
@@ -182,7 +183,12 @@ import {
   pushProviderCodec,
   pushReply,
 } from "./codecs/push-provider.js";
-import { parseBytes, targetCodec, targetMethods } from "./codecs/target-wire.js";
+import {
+  parseBytes,
+  SERVICE_EVENT_CODEC_MS,
+  targetCodec,
+  targetMethods,
+} from "./codecs/target-wire.js";
 import {
   type TriggerSourceWithDeadline,
   triggerDeclarations,
@@ -2287,11 +2293,14 @@ async function bind(
       const deviceAccess = ctx.deviceAccess;
       if (!deviceAccess || !manifest.provides.includes(targetCodec.point))
         throw new IsolatedRpcError("refused");
-      deviceAccess.onServiceEvent(descriptor.service, (event) =>
-        send<void>(
+      deviceAccess.onServiceEvent(descriptor.service, (event) => {
+        // the delivery attempt's end and deadline bound the child's call: a handler does not
+        // keep writing after its attempt failed (#2281 review L1)
+        const attempt = serviceEventAttemptSignal();
+        return send<void>(
           id,
           () => [],
-          { orgId: event.orgId },
+          { orgId: event.orgId, ...(attempt && { signal: attempt }) },
           {
             // the delivery job carries no config: the org's effective config is read here
             orgIngress: true,
@@ -2310,13 +2319,14 @@ async function bind(
               },
               roles: ["worker"],
               admission: { accountId: event.accountId },
+              deadline: performance.now() + SERVICE_EVENT_CODEC_MS,
             },
             finish: (value) => {
               if (value !== null) throw new IsolatedRpcError("invalid");
             },
           },
-        ),
-      );
+        );
+      });
       break;
     }
     case "queue":

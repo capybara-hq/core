@@ -69,6 +69,7 @@
   "device-access/host-decisions.unit.test.ts",
   "device-access/listing-history-columns.unit.test.ts",
   "device-access/provider-refusal.test.ts",
+  "device-access/service-event-attempt.test.ts",
   "devices/label.test.ts",
   "devices/project-paths.test.ts",
   "devices/sandbox-state.test.ts",

@@ -27,6 +27,7 @@ import { z } from "zod";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
 import type { ExtensionDbCredentials } from "../../src/db/extension-db-pool.js";
+import { withServiceEventAttempt } from "../../src/device-access/service-event-attempt.js";
 import { ApiError } from "../../src/errors.js";
 import { isolatedConfigFingerprint } from "../../src/extensions/effective-config.js";
 import { assertIsolatedSection } from "../../src/extensions/isolated/admission.js";
@@ -37,6 +38,7 @@ import {
 import { createChildSession } from "../../src/extensions/isolated/child-session.js";
 import { counterCodec } from "../../src/extensions/isolated/codecs/counter.js";
 import { identitySourceCodec } from "../../src/extensions/isolated/codecs/identity-source.js";
+import { SERVICE_EVENT_CODEC_MS } from "../../src/extensions/isolated/codecs/target-wire.js";
 import type { TriggerSourceWithDeadline } from "../../src/extensions/isolated/codecs/trigger-source.js";
 import {
   IsolatedLaneColdStart,
@@ -2862,6 +2864,43 @@ describe("an isolated onServiceEvent registration (5.1e PR 4e)", () => {
       }),
     ).rejects.toMatchObject({ code: "refused" });
     expect(transport.invoke).not.toHaveBeenCalled();
+  });
+
+  it("ends the child's call with its delivery attempt and within the attempt's limit (#2281 L1)", async () => {
+    transport.register.mockResolvedValue([descriptor]);
+    const service = serviceFixture(["web-search@1", "conversation-target@1"]);
+    await (await service.adapter()).setup();
+    const event = {
+      orgId: "org-a",
+      accountId: "owner",
+      deviceId: "dev-1",
+      seq: 1,
+      body: new Uint8Array([1]),
+    };
+    // an attempt that already ended reaches no child
+    const ended = new AbortController();
+    ended.abort();
+    await expect(
+      withServiceEventAttempt(ended.signal, () => service.deliver(event)),
+    ).rejects.toMatchObject({ code: "refused" });
+    expect(transport.invoke).not.toHaveBeenCalled();
+    // a live attempt: the child's call is bound by its deadline and ends when the attempt does
+    const attempt = new AbortController();
+    let seen: Invocation | undefined;
+    transport.invoke.mockImplementationOnce(async (_id, _args, scope) => {
+      seen = scope;
+      attempt.abort();
+      return null as never;
+    });
+    const before = performance.now();
+    await expect(
+      withServiceEventAttempt(attempt.signal, () => service.deliver(event)),
+    ).rejects.toThrow();
+    // the whole call, its pre-lane phase included, not only the child's method limit
+    const { parentDeadline } = (seen?.codec ?? {}) as unknown as { parentDeadline: number };
+    expect(parentDeadline).toBeLessThanOrEqual(performance.now() + SERVICE_EVENT_CODEC_MS);
+    expect(parentDeadline).toBeGreaterThanOrEqual(before);
+    expect(seen?.signal?.aborted).toBe(true);
   });
 
   it("fails a delivery whose child answers anything but null", async () => {
