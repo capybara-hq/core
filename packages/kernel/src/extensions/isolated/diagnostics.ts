@@ -290,14 +290,6 @@ export const ISOLATED_PG_BORROW_DIAGNOSTICS = "capybara.isolation.pgBorrow";
  * Execution is `endedAt - preparedAt`. `roundTrips` counts the borrow's round trips with
  * PostgreSQL: each prelude 1 (its two pipelined simple queries answer together) and each
  * ReadyForQuery the borrower's own messages drew 1.
- *
- * A borrow handed a backend its connection's previous borrow prepared ahead (`prepared`) ran no
- * prelude of its own: its `assignedAt` to `preparedAt` is the wait for that prelude still in
- * flight, if any. `preparedAhead` marks a released borrow whose backend the pool started
- * preparing for the same connection (one more prelude, off the borrow's path), so the preludes
- * of a call are its borrows without `prepared` plus those with `preparedAhead`. `logins` counts the
- * backends logged in for this borrow (a retry after a failed prelude can add one), and `busy` marks
- * a borrow refused because too many borrows waited (`PgPoolBusyError`).
  */
 export interface IsolatedPgBorrowDiagnostic {
   lane: string;
@@ -306,10 +298,6 @@ export interface IsolatedPgBorrowDiagnostic {
   assignedAt: number | null;
   preparedAt: number | null;
   roundTrips: number;
-  prepared: boolean;
-  preparedAhead: boolean;
-  logins: number;
-  busy: boolean;
   endedAt: number;
   outcome: "released" | "lost" | "closed" | "refused";
 }
