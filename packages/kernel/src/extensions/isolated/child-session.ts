@@ -60,6 +60,7 @@ import {
 import { ChildRegistrationLedger, IsolatedContractRefusal } from "./child-registration.js";
 import { createChildRequestBus } from "./child-request-bus.js";
 import { childNet, childStorage, type InvokeBroker } from "./child-streams.js";
+import { INVOCATION_PERSON } from "./codecs/device-access.js";
 import { readPreview } from "./codecs/file-preview.js";
 import { MODEL_TRANSFERS } from "./codecs/model-transfer.js";
 import { storageNamingConfig } from "./codecs/object-store.js";
@@ -73,6 +74,8 @@ import type { StreamHandler, StreamWriter } from "./rpc-stream.js";
 type Invocation = DeviceAccessInvocation & {
   id: string;
   active: boolean;
+  /** The person placeholder an org UI action or query was handed (5.1e PR 4p). */
+  uiPerson?: object;
   providerProbe?: boolean;
   modelUpload?: boolean;
   config: unknown;
@@ -222,6 +225,20 @@ export function createChildSession(
   function acquired(invocation: DbInvocation, seconds: number, ok: boolean): void {
     const state = invocation as Invocation;
     if (state.active) state.pgAcquire?.add(seconds, ok);
+  }
+
+  /**
+   * An org UI action's or query's args with a fresh person handle in place of the kernel's
+   * placeholder (5.1e PR 4p): bound to this invocation only, so a handle kept from an earlier one
+   * maps to nothing. The host holds the person itself.
+   */
+  function withUiPerson(arg: unknown): unknown {
+    if (arg === null || typeof arg !== "object" || !("person" in arg)) return arg;
+    const state = scope.getStore();
+    if (!state?.active) return arg;
+    const person = Object.freeze({ kind: "device-person" as const });
+    state.uiPerson = person;
+    return { ...arg, person };
   }
 
   function invocation() {
@@ -505,9 +522,13 @@ export function createChildSession(
         view: (target, render) =>
           ledger.ui("view", target, (arg) => render(arg as Parameters<typeof render>[0])),
         action: (target, action) =>
-          ledger.ui("action", target, (arg) => action(arg as Parameters<typeof action>[0])),
+          ledger.ui("action", target, (arg) =>
+            action(withUiPerson(arg) as Parameters<typeof action>[0]),
+          ),
         query: (target, query) =>
-          ledger.ui("query", target, (arg) => query(arg as Parameters<typeof query>[0])),
+          ledger.ui("query", target, (arg) =>
+            query(withUiPerson(arg) as Parameters<typeof query>[0]),
+          ),
         invalidate: (target) => broker("ui", "invalidate", [target]),
         verifyEmbedToken: unsupported,
       },
@@ -748,6 +769,14 @@ export function createChildSession(
       toolCall: invocationToolCall(call.callback, call.args),
       // an HTTP route invocation: its viewer methods cross, the host admits only a unary org embed
       route: call.callback.startsWith("http:"),
+      // a person invocation: the handle it passed maps to the reference the host resolves
+      ...(call.callback.startsWith("conversation-target.") && {
+        person: (candidate: unknown) => target.personReference(signal, candidate),
+      }),
+      ...((call.callback.startsWith("ui.action:") || call.callback.startsWith("ui.query:")) && {
+        person: (candidate: unknown) =>
+          candidate !== undefined && candidate === state.uiPerson ? INVOCATION_PERSON : undefined,
+      }),
       ...(call.dbLease !== undefined &&
         mode === "org" && {
           dbLease: {

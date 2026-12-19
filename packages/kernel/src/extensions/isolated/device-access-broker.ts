@@ -3,9 +3,11 @@ import {
   DEVICE_SERVICE_MAX_MESSAGE,
   DeviceAccessError,
   type DeviceAccessScope,
+  type DevicePersonScope,
   type ToolCallContext,
 } from "@capybara-hq/plugin-sdk";
 import { type KernelExtensionContext, routeDeviceAccessOf } from "../../ctx/create-ctx.js";
+import { personOf } from "../../device-access/person-handles.js";
 import { ApiError } from "../../errors.js";
 import { linkSignals } from "../../linked-signal.js";
 import { liveCallIdentity } from "../../tools/call-scope.js";
@@ -15,12 +17,18 @@ import {
   DEVICE_TRANSFERS_PER_CALL,
   type DeviceAccessReply,
   type DeviceCallIdentity,
+  type DevicePersonAt,
   type DeviceRouteMethod,
   type DeviceRouteScope,
+  INVOCATION_PERSON,
   parseBlockedHostsReport,
   parseEnsureService,
+  parseHostEnsure,
+  parseHostRequest,
   parseLoopbackGrantResult,
   parseLoopbackPortsToolRequest,
+  parsePersonalDevices,
+  parsePersonalDevicesRequest,
   parseRouteFrame,
   parseServiceRequest,
   parseServiceStatus,
@@ -34,7 +42,7 @@ import {
   routeApiFailure,
 } from "./codecs/device-access.js";
 import { encodeDeviceBrokerError } from "./codecs/device-provider-errors.js";
-import type { CodecSinkBudget } from "./codecs/index.js";
+import type { CodecScope, CodecSinkBudget } from "./codecs/index.js";
 import type { Invocation } from "./lanes.js";
 import { createListingHost } from "./listing-host.js";
 import {
@@ -59,7 +67,13 @@ function refuse(): never {
   throw new IsolatedRpcError("refused");
 }
 
-type Dispatch = (args: unknown[], org: string, scope: Invocation, signal: AbortSignal) => unknown;
+type Dispatch = (
+  args: unknown[],
+  org: string,
+  scope: Invocation,
+  signal: AbortSignal,
+  requester?: CodecScope,
+) => unknown;
 
 interface LiveCall {
   call: ToolCallContext;
@@ -92,10 +106,74 @@ function liveCall(
   return { call, identity };
 }
 
+/**
+ * The kernel's own person of a person invocation (5.1e PR 4p), for the reference the child sent:
+ * a conversation target call's `PersonReference` (resolved in the dispatch's own lane scope, to
+ * the device the dispatch restricts it to), or an org UI action's or query's handle (the child
+ * names it {@link INVOCATION_PERSON}). Never in a tool, watcher or route invocation, never in
+ * another org, and only while the handle is live. The backend checks the person's own device.
+ */
+function personUse(
+  scope: Invocation,
+  org: string,
+  requester: CodecScope | undefined,
+  sent: DevicePersonAt,
+): DevicePersonScope {
+  if (
+    scope.toolCall !== undefined ||
+    scope.watchCall !== undefined ||
+    scope.route !== undefined ||
+    scope.mode !== "org"
+  )
+    return refuse();
+  let handle: DevicePersonScope["person"];
+  if (scope.target !== undefined) {
+    if (requester === undefined || requester.orgId !== org || scope.person !== undefined)
+      return refuse();
+    handle = scope.target.person(requester, sent.person, sent.deviceId);
+  } else if (scope.person !== undefined && sent.person === INVOCATION_PERSON) {
+    if (!(scope.person.deadline > performance.now())) return refuse();
+    handle = scope.person.handle;
+  } else return refuse();
+  const owner = personOf(handle);
+  if (owner === null || owner.orgId !== org) return refuse();
+  return { person: handle, deviceId: sent.deviceId };
+}
+
+/** The org and account a person invocation runs for (`personalDevices` reads only theirs). */
+function personOwner(
+  scope: Invocation,
+  org: string,
+  requester: CodecScope | undefined,
+): { orgId: string; accountId: string } {
+  if (
+    scope.toolCall !== undefined ||
+    scope.watchCall !== undefined ||
+    scope.route !== undefined ||
+    scope.mode !== "org"
+  )
+    return refuse();
+  let owner: { orgId: string; accountId: string } | null;
+  if (scope.target !== undefined) {
+    if (requester === undefined || requester.orgId !== org || scope.person !== undefined)
+      return refuse();
+    owner = scope.target.owner(requester);
+  } else if (scope.person !== undefined && scope.person.deadline > performance.now()) {
+    owner = personOf(scope.person.handle);
+  } else return refuse();
+  if (owner === null || owner.orgId !== org) return refuse();
+  return { orgId: owner.orgId, accountId: owner.accountId };
+}
+
 /** The remaining time of the invocation's trusted deadline (`performance.now()` clock). */
 function remainingMs(scope: Invocation): number {
-  // a unary route's device access budget bounds it too (5.1e PR 3b)
-  const deadline = Math.min(scope.deadline ?? Infinity, scope.route?.deadline ?? Infinity);
+  // a unary route's device access budget bounds it too (5.1e PR 3b), and a UI call's limit
+  // (5.1e PR 4p)
+  const deadline = Math.min(
+    scope.deadline ?? Infinity,
+    scope.route?.deadline ?? Infinity,
+    scope.person?.deadline ?? Infinity,
+  );
   if (!Number.isFinite(deadline)) return refuse();
   const left = Math.floor(deadline - performance.now());
   return left > 0 ? left : refuse();
@@ -437,10 +515,12 @@ export function deviceAccessDispatch(
     return deviceAccess;
   };
   return {
-    "deviceAccess.openUpload": (args, org, scope) => {
+    "deviceAccess.openUpload": (args, org, scope, _signal, requester) => {
       if (args.length !== 1) return refuse();
       const open = parseUploadOpen(args[0]);
-      liveCall(scope, org, open.call, "accept");
+      if ("call" in open) liveCall(scope, org, open.call, "accept");
+      // a host service call's body or files: the invocation's person, resolved again at use
+      else personUse(scope, org, requester, open.at);
       return openTransfer(scope, "upload", open.size, () => new Uint8Array(open.size), budget);
     },
     // One chunk at the upload's next offset: full chunks, the last one may be shorter.
@@ -524,6 +604,8 @@ export function deviceAccessDispatch(
           }),
         );
         // the backend settled: its body is no longer held
+        // frees the transfer's sink budget before the answer reserves its own (idempotent; the
+        // finally below covers the throwing paths)
         upload?.release();
         if (!reply.ok) return reply;
         return bytesReply(scope, reply.value, budget);
@@ -628,7 +710,97 @@ export function deviceAccessDispatch(
         root: identity.rootConversationId,
       });
     },
+    ...personMethods(api, budget),
     ...routeMethods(ctx, budget),
+  };
+}
+
+/**
+ * The host service methods of a person invocation (5.1e PR 4p): each runs the revision's own
+ * `ctx.deviceAccess` with the kernel's person handle in place of the child's reference
+ * ({@link personUse}); the backend runs its full host admission (declared host service, enabled
+ * extension, live personal device, consent, the revision's grant). A call that outlives its
+ * invocation is refused with it: nothing here is detached.
+ */
+function personMethods(
+  api: () => NonNullable<KernelExtensionContext["deviceAccess"]>,
+  budget: CodecSinkBudget | undefined,
+): Record<string, Dispatch> {
+  return {
+    "deviceAccess.personalDevices": async (args, org, scope, signal, requester) => {
+      if (args.length !== 1) return refuse();
+      const sent = parsePersonalDevicesRequest(args[0]);
+      const owner = personOwner(scope, org, requester);
+      // only the invocation's own person (wiring design, "Methods and scopes")
+      if (sent.orgId !== owner.orgId || sent.accountId !== owner.accountId) return refuse();
+      const reply = await answer(scope, signal, () => api().personalDevices(owner));
+      if (!reply.ok) return reply;
+      return { ok: true, value: parsePersonalDevices(reply.value) } satisfies DeviceAccessReply;
+    },
+    "deviceAccess.ensureHostService": async (args, org, scope, signal, requester) => {
+      if (args.length !== 1) return refuse();
+      const frame = parseHostEnsure(args[0]);
+      const at = personUse(scope, org, requester, frame.at);
+      const total = frame.spec.files.reduce((sum, [, size]) => sum + size, 0);
+      if ((total === 0) !== (frame.upload === undefined)) return refuse();
+      const upload =
+        frame.upload === undefined ? undefined : takeUpload(scope, frame.upload, total);
+      try {
+        const files: Record<string, Uint8Array> = Object.create(null);
+        let offset = 0;
+        for (const [path, size] of frame.spec.files) {
+          files[path] = (upload?.data ?? new Uint8Array(0)).subarray(offset, offset + size);
+          offset += size;
+        }
+        const reply = await answer(scope, signal, () =>
+          api().ensureHostService(at, { ...frame.spec, files }),
+        );
+        if (!reply.ok) return reply;
+        return { ok: true, value: parseServiceStatus(reply.value) } satisfies DeviceAccessReply;
+      } finally {
+        upload?.release();
+      }
+    },
+    "deviceAccess.hostRequest": async (args, org, scope, signal, requester) => {
+      if (args.length < 1 || args.length > 2) return refuse();
+      const frame = parseHostRequest(args[0]);
+      const at = personUse(scope, org, requester, frame.at);
+      let body: Uint8Array = new Uint8Array(0);
+      let upload: Transfer | undefined;
+      if (frame.upload !== undefined) {
+        if (args.length !== 1) return refuse();
+        upload = takeUpload(scope, frame.upload);
+        body = upload.data;
+      } else if (args.length === 2) {
+        const inline = args[1];
+        if (
+          !(inline instanceof Uint8Array) ||
+          inline.byteLength === 0 ||
+          inline.byteLength > DEVICE_TRANSFER_CHUNK
+        )
+          return refuse();
+        body = Uint8Array.from(inline);
+      }
+      if (!roomBesides(scope, upload)) {
+        upload?.release();
+        return refuse();
+      }
+      try {
+        const reply = await answer(scope, signal, () =>
+          api().hostRequest(at, {
+            service: frame.service,
+            body,
+            timeoutMs: Math.min(frame.timeoutMs, remainingMs(scope)),
+            ...(frame.ifRunning !== undefined && { ifRunning: frame.ifRunning }),
+          }),
+        );
+        upload?.release();
+        if (!reply.ok) return reply;
+        return bytesReply(scope, reply.value, budget);
+      } finally {
+        upload?.release();
+      }
+    },
   };
 }
 

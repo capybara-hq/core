@@ -297,6 +297,15 @@ export interface Invocation {
     readonly viewer: ViewerSnapshot | null;
     readonly deadline: number;
   };
+  /**
+   * An org UI action's or query's person (5.1e PR 4p): the kernel's own handle, never the child's,
+   * and the deadline of the UI call (`performance.now()` clock). The invocation's host service
+   * calls run for it while both hold.
+   */
+  person?: {
+    readonly handle: import("@capybara-hq/plugin-sdk").DevicePersonHandle;
+    readonly deadline: number;
+  };
   cleanup?: Set<() => Promise<unknown> | undefined>;
   /** `performance.now()` when the kernel took the call, for the call overhead metric. */
   receivedAt?: number;

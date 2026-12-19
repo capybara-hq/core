@@ -89,6 +89,7 @@ import {
 import { HOST_STOP_REOWE_AFTER_MS } from "./host-service-stop-sweep.js";
 import { LocalAdmissions } from "./local-admissions.js";
 import { issuePersonHandle, personOf, revokePersonHandle } from "./person-handles.js";
+import { HOST_SCOPE_TEXT } from "./scope-text.js";
 
 /** The audit action of a host service start (local agents spec, call 4). */
 export const HOST_SERVICE_STARTED_ACTION = "device.host_service.started";
@@ -112,9 +113,8 @@ export function hostConsentText(
   return details?.reason === "disabled" ? HOST_CONSENT_DISABLED_TEXT : HOST_CONSENT_GENERIC_TEXT;
 }
 
-/** What a scope the kernel did not issue is refused with. */
-export const HOST_SCOPE_TEXT =
-  "A host service call takes { call, deviceId } with the tool call the kernel passed to the running tool handler, or { person, deviceId } with the person handle the kernel passed to the running page action or query; neither is valid after its handler settles.";
+/** What a scope the kernel did not issue is refused with (also the isolated child's text). */
+export { HOST_SCOPE_TEXT };
 
 /**
  * The holder of a person-scoped use of the device (a page action before any conversation): no

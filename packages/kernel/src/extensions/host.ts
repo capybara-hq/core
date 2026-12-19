@@ -215,6 +215,7 @@ import {
   assertPlacementFits,
   BOOTSTRAP_PIN_MOVED,
   BootstrapPinMovedError,
+  bootAdmission,
   decidePlacement,
   type ExtensionTier,
   GrantReadError,
@@ -1060,7 +1061,10 @@ export class ExtensionHost {
       }
       const source = isolation.get(name);
       if (source) {
-        assertIsolatedSection(source.section, testSectionGrantFor(opts, name, source));
+        assertIsolatedSection(
+          source.section,
+          bootAdmission(source.section, testSectionGrantFor(opts, name, source)),
+        );
       }
       const r = await migratePlugin(
         target,
@@ -1966,7 +1970,8 @@ export class ExtensionHost {
       if (!isolated) continue;
       const test = testSectionGrantFor(this.options, manifest.name, isolated);
       try {
-        assertIsolatedSection(isolated.section, test);
+        // the device realm of host services is checked at activation, from the live grant
+        assertIsolatedSection(isolated.section, bootAdmission(isolated.section, test));
       } catch (cause) {
         await this.reportAdmissionRefusal(
           manifest.name,
