@@ -869,6 +869,9 @@ function base64(value: unknown, max: number): Buffer {
   return data;
 }
 
+/** Exported for tests only: the transport's per-call Engine session. */
+export { session as dockerSessionForTests };
+
 function session(
   route: Pick<DockerRoute, "origin" | "send"> & Partial<Pick<DockerRoute, "attach">>,
   p: DockerProfile,
@@ -903,6 +906,10 @@ function session(
       ...(body && { body }),
     });
   }
+  /**
+   * One Engine request with the call's check (attest and lease) before and after it. Keep both:
+   * publish()'s explicit lease checks are only sound because every step passes through here.
+   */
   async function request(
     method: "GET" | "POST" | "DELETE",
     path: string,
@@ -910,21 +917,55 @@ function session(
     body?: () => object,
     auth?: () => string,
   ) {
-    await guard();
-    const result = await route.send(wire(method, path, query, body?.(), auth?.()), signal);
+    // Sent, and its answer known, before the trailing check: a create this call made is
+    // remembered even when that check then fails (the lease was lost meanwhile).
+    const result = await sendChecked(method, path, query, body, auth);
     await guard();
     return result;
   }
+  async function sendChecked(
+    method: "GET" | "POST" | "DELETE",
+    path: string,
+    query: Record<string, string>,
+    body?: () => object,
+    auth?: () => string,
+  ) {
+    await guard();
+    const result = await route.send(wire(method, path, query, body?.(), auth?.()), signal);
+    // A strictly parsed answer has no prototype: read the own field only.
+    const id =
+      typeof result === "object" && result !== null && Object.hasOwn(result, "Id")
+        ? (result as { Id?: unknown }).Id
+        : undefined;
+    if (
+      method === "POST" &&
+      path === "containers/create" &&
+      query.name === n.egress &&
+      typeof id === "string" &&
+      DOCKER_ID.test(id)
+    )
+      createdEgress.add(id);
+    return result;
+  }
+  /** The Ids of this device's egress proxy that this call's own creates answered (C4b). */
+  const createdEgress = new Set<string>();
   /**
    * Removes a container this call created, by its Id, on an attested Engine but without the
    * lease: a call that lost its lease still takes back what it made (fail closed), and a full Id
    * can name nothing a newer holder created.
    */
   async function removeOwn(id: string) {
-    requireProof(DOCKER_ID.test(id));
+    // Only what this call itself created for its own device's proxy: never an Id an earlier
+    // call, another call or another device's create returned, nor one this call only inspected.
+    requireProof(DOCKER_ID.test(id) && createdEgress.has(id));
     signal.throwIfAborted();
     await attested();
-    return route.send(wire("DELETE", `containers/${id}`, { force: "true", v: "false" }), signal);
+    const removed = await route.send(
+      wire("DELETE", `containers/${id}`, { force: "true", v: "false" }),
+      signal,
+    );
+    createdEgress.delete(id);
+    return removed;
   }
   /** The container by its deterministic name; undefined when the Engine has none. */
   async function inspect(name: string = n.container): Promise<Record<string, unknown> | undefined> {
@@ -1746,6 +1787,11 @@ export function dockerTransport(
         await ensureNetwork(p.egress.network, false);
         await ensureNetwork(names.network, true);
         const path = `containers/${names.egress}`;
+        // The explicit `call.check()`s below (before the delete, before the create, after the
+        // create, after the healthy wait) repeat what `s.request` already does: it checks the
+        // lease before and after every Engine request. They are acceptable as written only
+        // because that per-request check covers each step; it must never be removed or
+        // "simplified" on the strength of these.
         const raced = () =>
           new StaleFenceError("Another holder republished this device's network meanwhile.");
         if (found) {

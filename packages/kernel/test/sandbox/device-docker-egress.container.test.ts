@@ -96,6 +96,25 @@ async function inInstance(instance: string, cmd: string[]) {
   return { code: info.ExitCode as number, out: out.text };
 }
 /**
+ * The test image, pulled when missing. A pull answers 200 with a stream of JSON lines and reports
+ * a failure inside it (`error` / `errorDetail`), so each line is read, and the image is inspected
+ * again afterwards.
+ */
+async function ensureImage() {
+  if ((await docker("GET", `/images/${IMAGE}/json`)).status === 200) return;
+  const [repo, tag] = IMAGE.split(":") as [string, string];
+  const pull = await docker("POST", `/images/create?fromImage=${repo}&tag=${tag}`);
+  if (pull.status !== 200) throw new Error(`pull ${IMAGE}: ${pull.status} ${pull.text}`);
+  for (const line of pull.text.split("\n")) {
+    if (line.trim() === "") continue;
+    const event = JSON.parse(line) as { error?: unknown; errorDetail?: unknown };
+    if (event.error !== undefined || event.errorDetail !== undefined)
+      throw new Error(`pull ${IMAGE}: ${line}`);
+  }
+  const after = await docker("GET", `/images/${IMAGE}/json`);
+  if (after.status !== 200) throw new Error(`pull ${IMAGE}: still missing (${after.status})`);
+}
+/**
  * A tiny HTTP server on port 3128: busybox nc runs the reply script per connection, which reads
  * the request head first (a close with unread input resets the connection).
  */
@@ -107,9 +126,7 @@ const serve = [
 let outsideIp = "";
 
 beforeAll(async () => {
-  const image = await docker("GET", `/images/${IMAGE}/json`);
-  if (image.status === 404)
-    await ok("POST", `/images/create?fromImage=${IMAGE.split(":")[0]}&tag=${IMAGE.split(":")[1]}`);
+  await ensureImage();
   await ok("POST", "/networks/create", dockerInternalNetworkBody(device));
   await ok("POST", "/networks/create", dockerEgressNetworkBody(shared));
   // Something outside the instance's network that answers: on the egress network only.

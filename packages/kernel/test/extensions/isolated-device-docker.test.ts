@@ -32,6 +32,7 @@ import {
   type DockerRoute,
   type DockerWork,
   dockerContainerBody,
+  dockerSessionForTests,
   dockerStopTransport,
   dockerTransport,
   MAX_CREATE_BODY,
@@ -1679,5 +1680,94 @@ describe("stop and retirement", () => {
       ),
     ).rejects.toThrow();
     unauthorized.endpoint.done();
+  });
+});
+
+describe("a removal without the lease (C4b, coordinator condition)", () => {
+  const OTHER = "1c8f0b63-4d52-4e9f-8a21-8b3c4d5e6f70";
+  const ids = { a: "a1".repeat(32), b: "b2".repeat(32), other: "c3".repeat(32) };
+  /** One call's session on a fake route; the lease check always refuses (the lease is lost). */
+  function call(deviceId: string, answers: Record<string, unknown>) {
+    const sent: string[] = [];
+    const p = { ...profile, identity: { ...profile.identity, deviceId } };
+    const route = {
+      origin: proof.origin,
+      send: async (text: string) => {
+        const w = JSON.parse(text) as { method: string; path: string; query: { name?: string } };
+        const key = `${w.method} ${w.path}${w.query.name ? `?name=${w.query.name}` : ""}`;
+        sent.push(key);
+        return key in answers ? answers[key] : null;
+      },
+    };
+    let leased = true;
+    const s = dockerSessionForTests(
+      route,
+      p,
+      async () => {
+        if (!leased) throw new Error("lease lost");
+      },
+      new AbortController().signal,
+      async () => {},
+    );
+    const egress = `cap-device-${deviceId}-egress`;
+    const create = (name: string) => s.request("POST", "containers/create", { name }, () => ({}));
+    return { s, sent, egress, create, lose: () => (leased = false) };
+  }
+  const createOf = (deviceId: string, name = `cap-device-${deviceId}-egress`) =>
+    `POST /v1.44/containers/create?name=${name}`;
+
+  it("removes the egress proxy this call created, with the lease lost", async () => {
+    const c = call(DEVICE, { [createOf(DEVICE)]: { Id: ids.a, Warnings: [] } });
+    await c.create(c.egress);
+    c.lose();
+    await c.s.removeOwn(ids.a);
+    expect(c.sent.at(-1)).toBe(`DELETE /v1.44/containers/${ids.a}`);
+  });
+
+  it.each([
+    ["an Id an earlier call created", "earlier"],
+    ["an Id another call on the same device created", "sibling"],
+    ["an Id another device's create returned", "device"],
+    ["the Id of this call's own instance create", "instance"],
+    ["an Id this call only inspected", "inspected"],
+    ["an Id it already removed", "again"],
+  ] as const)("refuses %s and sends nothing", async (_, kind) => {
+    const answers = {
+      [createOf(DEVICE)]: { Id: ids.a, Warnings: [] },
+      [createOf(OTHER)]: { Id: ids.other, Warnings: [] },
+      [createOf(DEVICE, `cap-device-${DEVICE}-g1`)]: { Id: ids.b, Warnings: [] },
+      [`GET /v1.44/containers/cap-device-${DEVICE}-egress/json`]: { Id: ids.b },
+    };
+    const mine = call(DEVICE, answers);
+    let target: string = ids.a;
+    if (kind === "earlier" || kind === "sibling") {
+      // the Id came from another session's create: this call never made it
+      const other = call(DEVICE, answers);
+      await other.create(other.egress);
+      if (kind === "earlier") await other.s.removeOwn(ids.a);
+    }
+    if (kind === "device") {
+      const other = call(OTHER, answers);
+      await other.create(other.egress);
+      // this call even sends a create under that device's name: it never counts as its own
+      await mine.create(other.egress);
+      target = ids.other;
+    }
+    if (kind === "instance") {
+      await mine.create(`cap-device-${DEVICE}-g1`);
+      target = ids.b;
+    }
+    if (kind === "inspected") {
+      await mine.s.inspect(mine.egress);
+      target = ids.b;
+    }
+    if (kind === "again") {
+      await mine.create(mine.egress);
+      await mine.s.removeOwn(ids.a);
+    }
+    mine.lose();
+    const before = mine.sent.length;
+    await expect(mine.s.removeOwn(target)).rejects.toThrow();
+    expect(mine.sent.length).toBe(before);
   });
 });
