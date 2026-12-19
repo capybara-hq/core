@@ -30,6 +30,7 @@ export const GUARD_REASONS = [
   "connection_refused",
   "request_refused",
   "body_invalid",
+  "create_refused",
   "network_refused",
   "image_refused",
   "runtime_refused",

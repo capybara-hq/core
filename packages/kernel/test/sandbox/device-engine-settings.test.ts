@@ -54,4 +54,19 @@ describe("the guard's environment", () => {
     expect(settings.options.probeSocket).toBe("/run/probe/probe.sock");
     expect(settings.options.engineSocket).toBe("/var/run/docker.sock");
   });
+
+  it("reads the configured volume driver; empty or unset means the local driver only", () => {
+    expect(guardSettingsFromEnv(base, read).options.volumeDriver).toBeUndefined();
+    expect(
+      guardSettingsFromEnv({ ...base, DEVICE_ENGINE_VOLUME_DRIVER: "" }, read).options.volumeDriver,
+    ).toBeUndefined();
+    expect(
+      guardSettingsFromEnv({ ...base, DEVICE_ENGINE_VOLUME_DRIVER: "zfs-quota" }, read).options
+        .volumeDriver,
+    ).toBe("zfs-quota");
+    for (const bad of ["local", "a b", "x/../y"])
+      expect(() =>
+        guardSettingsFromEnv({ ...base, DEVICE_ENGINE_VOLUME_DRIVER: bad }, read),
+      ).toThrow("DEVICE_ENGINE_VOLUME_DRIVER");
+  });
 });

@@ -4,9 +4,8 @@ import { refuse } from "./reasons.js";
 /**
  * The guard's own copy of the §2.5 path allowlist (spec 2026-12-19 §2.5): the guard does not rely
  * on HAProxy alone. A business request is forwarded only if its method and path match a row, and
- * its query has only the row's keys. The body field rules (privileged, binds, devices and the
- * rest) stay HAProxy's regex backstop and the C4 transport's closed templates; the guard parses
- * and checks the bodies that decide reachability (container and network creates, exec start).
+ * its query has only the row's keys. The guard parses and checks every body itself: the create
+ * body's field allowlist (`create-body.ts`) is its own, with HAProxy's regexes a second layer.
  */
 export type RouteKind =
   | "plain"
@@ -14,7 +13,8 @@ export type RouteKind =
   | "network-create"
   | "volume-create"
   | "exec-create"
-  | "exec-start";
+  | "exec-start"
+  | "image-pull";
 
 interface Row {
   method: "GET" | "POST" | "DELETE";
@@ -76,7 +76,7 @@ const ROWS: readonly Row[] = [
   {
     method: "POST",
     path: /^\/images\/create$/,
-    kind: "plain",
+    kind: "image-pull",
     required: { fromImage: new RegExp(`^${IMAGE}$`) },
   },
 ];
@@ -100,7 +100,10 @@ export function parseQuery(query: string | undefined): Map<string, string> {
 }
 
 /** The route of a business request; anything off the allowlist refuses `request_refused`. */
-export function matchRoute(method: string, url: string): { kind: RouteKind; path: string } {
+export function matchRoute(
+  method: string,
+  url: string,
+): { kind: RouteKind; path: string; query: ReadonlyMap<string, string> } {
   const at = url.indexOf("?");
   const path = at < 0 ? url : url.slice(0, at);
   const query = at < 0 ? undefined : url.slice(at + 1);
@@ -119,5 +122,5 @@ export function matchRoute(method: string, url: string): { kind: RouteKind; path
   // Own keys only: `in` would also see `constructor`, `__proto__` and the rest of the prototype.
   for (const key of pairs.keys())
     if (!Object.hasOwn(required, key) && !row.keys?.includes(key)) refuse("request_refused");
-  return { kind: row.kind, path };
+  return { kind: row.kind, path, query: pairs };
 }

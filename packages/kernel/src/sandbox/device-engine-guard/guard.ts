@@ -10,6 +10,7 @@ import {
   MIN_CALLER_SECRET_BYTES,
   verifyCaller,
 } from "./caller.js";
+import { checkCreateFields, checkExecCreate, checkVolumeCreate } from "./create-body.js";
 import {
   deriveEngineKeys,
   engineTag,
@@ -81,6 +82,11 @@ export interface DeviceEngineGuardOptions {
   images: { sandbox: string; egress: string };
   /** The shared egress network's name (default `cap-sandbox`). */
   egressNetwork?: string;
+  /**
+   * The configured volume driver (the plugin's `volumeDriver`, spec §2.3). A volume create uses
+   * the local driver, or exactly this one with only a `size` option; unset means local only.
+   */
+  volumeDriver?: string;
   /** The probe socket: configured means paired mode, absent means device-only. */
   probeSocket?: string;
   limits?: {
@@ -198,6 +204,7 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
   const callerSecret = options.callerSecret;
   const egressNetwork = options.egressNetwork ?? DEFAULT_EGRESS_NETWORK;
   const paired = options.probeSocket !== undefined;
+  const pinned = [options.images.sandbox, options.images.egress];
   const report = (reason: GuardReason) => options.onRefusal?.(reason);
   const maxAttests = options.limits?.attests ?? MAX_CONCURRENT_ATTESTS;
   const attestBuckets = new TokenBuckets(
@@ -376,22 +383,19 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
   }
 
   /** S3: every network a create names must be the kernel's and not Compose's. */
-  async function checkCreate(engine: EngineConnection, body: Buffer) {
+  async function checkCreate(engine: EngineConnection, body: Buffer, name: string) {
     const create = strictBody(body);
     if (!isStrictObject(create)) refuse("body_invalid");
     const hostConfig = jsonField(create, "HostConfig");
+    if (!isStrictObject(hostConfig)) refuse("create_refused");
     const image = jsonField(create, "Image");
-    // Paired mode (isolated placement) runs only the two pinned images, under runsc: the guard
-    // holds this even if a route reads a false runtime or image fact as ok.
-    if (paired) {
-      if (jsonField(hostConfig, "Runtime") !== "runsc") refuse("runtime_refused");
-      if (image !== options.images.sandbox && image !== options.images.egress)
-        refuse("image_refused");
-    }
     const mode = jsonField(hostConfig, "NetworkMode");
     // No NetworkMode means the default network; `container:` shares another namespace.
     if (typeof mode !== "string" || (mode !== "none" && !CAP_NAME.test(mode)))
       refuse("network_refused");
+    // The field allowlist, then the runtime and the pinned image: in paired mode (isolated
+    // placement) only runsc, so the guard holds even if a route reads a false fact as ok.
+    checkCreateFields(create, { paired, images: pinned, name });
     const names = new Set<string>(mode === "none" ? [] : [mode]);
     const networking = jsonField(create, "NetworkingConfig");
     if (networking !== undefined && networking !== null) {
@@ -410,14 +414,17 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
   /** The bodies the guard decides on itself: strict JSON, then the per-route rule. */
   async function checkBody(
     engine: EngineConnection,
-    kind: ReturnType<typeof matchRoute>["kind"],
+    { kind, query }: ReturnType<typeof matchRoute>,
     body: Buffer,
   ) {
-    if (kind === "plain") {
+    if (kind === "plain" || kind === "image-pull") {
       if (body.length > 0) refuse("body_invalid");
+      // Device-only mode pins images too: a pull names exactly one of the pinned references.
+      if (kind === "image-pull" && !pinned.includes(query.get("fromImage") ?? ""))
+        refuse("image_refused");
       return;
     }
-    if (kind === "container-create") return checkCreate(engine, body);
+    if (kind === "container-create") return checkCreate(engine, body, query.get("name") ?? "");
     const parsed = strictBody(body);
     if (!isStrictObject(parsed)) refuse("body_invalid");
     if (kind === "network-create") {
@@ -425,18 +432,8 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
       if (typeof name !== "string" || !hasKernelProfile(parsed, name, egressNetwork, "create"))
         refuse("network_refused");
     }
-    if (kind === "volume-create") {
-      const name = jsonField(parsed, "Name");
-      const opts = jsonField(parsed, "DriverOpts") ?? {};
-      // The local driver's device, o and type options would make the volume a bind mount.
-      if (
-        typeof name !== "string" ||
-        !CAP_NAME.test(name) ||
-        !isStrictObject(opts) ||
-        Object.keys(opts).some((key) => ["device", "o", "type"].includes(key.toLowerCase()))
-      )
-        refuse("body_invalid");
-    }
+    if (kind === "volume-create") checkVolumeCreate(parsed, options.volumeDriver);
+    if (kind === "exec-create") checkExecCreate(parsed);
     // A plain exec start hijacks the connection unless detached; only the upgrade path attaches.
     if (kind === "exec-start" && jsonField(parsed, "Detach") !== true) refuse("request_refused");
   }
@@ -516,8 +513,7 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
     body: Buffer,
   ) {
     const method = req.method ?? "";
-    const { kind } = matchRoute(method, req.url ?? "");
-    await checkBody(engine, kind, body);
+    await checkBody(engine, matchRoute(method, req.url ?? ""), body);
     if (engine.reader.buffered > 0) refuse("engine_response_invalid");
     const headers = forwardedHeaders(req);
     if (body.length > 0 || method === "POST") headers.push(["Content-Length", String(body.length)]);

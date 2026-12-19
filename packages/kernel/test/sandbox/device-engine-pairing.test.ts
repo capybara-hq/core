@@ -28,6 +28,7 @@ import {
   EGRESS_IMAGE,
   type FakeEngine,
   jsonReply,
+  profileCreate,
   SANDBOX_IMAGE,
   shortTmp,
   startFakeEngine,
@@ -579,10 +580,8 @@ describe("required facts", () => {
         "POST",
         "/v1.44/containers/create",
         { name: CONTAINER },
-        {
-          Image: image,
-          HostConfig: { Runtime: runtime, NetworkMode: "none" },
-        },
+        // The guard admits only the profile body (#2312); this container name mounts nothing.
+        profileCreate({ Runtime: runtime, Mounts: undefined }, { Image: image }),
       );
     for (const [image, runtime] of [
       ["ghcr.io/capybara-hq/capybara-sandbox:latest", "runsc"],
@@ -615,7 +614,7 @@ describe("container lifecycle gates", () => {
       "POST",
       "/v1.44/containers/create",
       { name: CONTAINER },
-      { Image: SANDBOX_IMAGE, HostConfig: { Runtime: "runsc", NetworkMode: "none" } },
+      profileCreate({ Runtime: "runsc", Mounts: undefined }),
     );
   const restart = () => wire("POST", `/v1.44/containers/${CONTAINER}/restart`);
   const unpause = () => wire("POST", `/v1.44/containers/${CONTAINER}/unpause`);

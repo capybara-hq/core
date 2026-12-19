@@ -274,6 +274,7 @@
   "runtime/write-base.test.ts",
   "sandbox/device-call-authority-callers.test.ts",
   "sandbox/device-engine-attest-answer.test.ts",
+  "sandbox/device-engine-create.test.ts",
   "sandbox/device-engine-guard.test.ts",
   "sandbox/device-engine-peer.test.ts",
   "sandbox/device-engine-settings.test.ts",

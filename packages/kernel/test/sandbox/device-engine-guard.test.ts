@@ -12,11 +12,13 @@ import {
 } from "../../src/sandbox/device-engine-guard/guard.js";
 import {
   ATTEST_LINE,
+  CONTAINER_CREATE,
   callerProof,
   connectRaw,
   EGRESS_IMAGE,
   type FakeEngine,
   jsonReply,
+  profileCreate,
   SANDBOX_IMAGE,
   shortTmp,
   startFakeEngine,
@@ -92,8 +94,9 @@ async function attested(env: Awaited<ReturnType<typeof setup>>) {
   return client;
 }
 
+/** The profile body (`profileCreate`) with these HostConfig and top-level fields. */
 function createBody(hostConfig: Record<string, unknown>, extra: Record<string, unknown> = {}) {
-  return JSON.stringify({ Image: SANDBOX_IMAGE, HostConfig: hostConfig, ...extra });
+  return JSON.stringify(profileCreate(hostConfig, extra));
 }
 
 describe("the attest", () => {
@@ -563,7 +566,7 @@ describe("container create networks", () => {
     const env = await setup();
     for (const [name, value] of Object.entries(networks)) env.engine.networks.set(name, value);
     const client = await attested(env);
-    const answer = await client.send("POST", "/v1.44/containers/create?name=cap-device-1-g1", {
+    const answer = await client.send("POST", CONTAINER_CREATE, {
       body,
     });
     const creates = env.engine.requests.filter((r) =>
@@ -582,11 +585,13 @@ describe("container create networks", () => {
   });
 
   const onEgress = (image: string) =>
-    JSON.stringify({
-      Image: image,
-      HostConfig: { NetworkMode: "cap-device-1-net" },
-      NetworkingConfig: { EndpointsConfig: { "cap-device-1-net": {}, "cap-sandbox": null } },
-    });
+    createBody(
+      { NetworkMode: "cap-device-1-net" },
+      {
+        Image: image,
+        NetworkingConfig: { EndpointsConfig: { "cap-device-1-net": {}, "cap-sandbox": {} } },
+      },
+    );
   const egressNetworks = { "cap-device-1-net": INSTANCE_NETWORK, "cap-sandbox": EGRESS_NETWORK };
 
   it("forwards the pinned egress image onto the egress network", async () => {
@@ -652,7 +657,7 @@ describe("container create networks", () => {
     ["a missing network", { NetworkMode: "cap-gone" }],
     ["the bridge network", { NetworkMode: "bridge" }],
     ["a container network mode", { NetworkMode: "container:abc" }],
-    ["no NetworkMode (the default network)", {}],
+    ["no NetworkMode (the default network)", { NetworkMode: undefined }],
   ])("refuses %s", async (_name, hostConfig) => {
     const { answer, creates } = await create(createBody(hostConfig), networks);
     expect(answer.status).toBe(403);
@@ -682,7 +687,9 @@ describe("container create networks", () => {
   it.each([
     [
       "a lower-case networkmode Docker reads all the same",
-      JSON.stringify({ Image: SANDBOX_IMAGE, hostconfig: { networkmode: "cap-forged" } }),
+      createBody({})
+        .replace('"HostConfig"', '"hostconfig"')
+        .replace('"NetworkMode":"none"', '"networkmode":"cap-forged"'),
       "network_refused",
     ],
     [
