@@ -808,11 +808,15 @@ describe("enrollment", () => {
       return txRun(fn as never, o as never);
     }) as typeof tx.run);
     await open(isolated);
-    expect(order.slice(0, 3)).toEqual([
+    // The spy sees every transaction in the app, background jobs' included: read from the lock on.
+    const at = order.indexOf("lock device-engine-pairing in-tx=false");
+    expect(order.filter((entry) => entry.startsWith("lock device-engine-pairing"))).toEqual([
       "lock device-engine-pairing in-tx=false",
-      "transaction",
-      "lock released",
     ]);
+    const held = order.slice(at, order.indexOf("lock released", at) + 1);
+    expect(held[0]).toBe("lock device-engine-pairing in-tx=false");
+    expect(held.at(-1)).toBe("lock released");
+    expect(held).toContain("transaction");
   });
 
   it("enrolls exactly once under concurrent first enrollments, and the key admits one row", async () => {
