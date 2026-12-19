@@ -1,10 +1,15 @@
-# Docker production transport for an isolated device-docker
+# Docker production transport for device-docker
 
-For [#1519](https://github.com/capybara-hq/core/issues/1519), 2026-12-19. Draft for coordinator
-review. Nothing here is implemented until the coordinator approves it and the sign-off items in
-§3 are settled. Written against core `main` at `af9b5bc76` and plugins `main` at `fc18dc52`.
+For [#1519](https://github.com/capybara-hq/core/issues/1519), 2026-12-19. Revision 2 for coordinator
+review. It folds in:
+- the security design review of #2298 (Must fix 1–9 and the notes);
+- the coordinator's rulings (H2, the cuts, S1 and S6);
+- the agent contract agreed with the E2B transport owner (#2299 §4).
 
-Related specs: the [Engine pairing design](2026-12-12-device-engine-pairing-design.md) and
+Nothing is implemented until the maintainer signs off S1, S3 and S7 (§3). Written against core
+`main` at `4dc31588e` and plugins `main` at `fc18dc52`.
+
+Related: the [Engine pairing design](2026-12-12-device-engine-pairing-design.md) and
 [protocol](2026-12-12-device-engine-pairing-protocol.md); the
 [isolated device gateway](2026-12-15-isolated-device-gateway-design.md); the
 [device-access wiring](2026-12-19-isolated-device-access-wiring-design.md); the
@@ -13,402 +18,604 @@ Related specs: the [Engine pairing design](2026-12-12-device-engine-pairing-desi
 
 ## 1. What is true today
 
-These facts were verified in the code before the design was written.
+Each point below was checked in the code. The review confirmed each one.
 
-- **The plugin runs in process.** device-docker rc.42 declares `permissions.fullAccess.rawEgress`
-  and dials the Engine itself through `node:http` (`src/docker-api.ts`), to the deployment config
-  `endpoint` (`tcp://sandbox-proxy:2375` in Compose). Admission refuses raw egress outside the
-  server full-access realm (`isolated/admission.ts:532`).
-- **`device-provider@2` is not isolatable.** It is absent from `ISOLATED_SINCE`
-  (`plugin-sdk/src/permission-catalog.ts:653-682`). Only the test seam's
-  `deviceProviderFixture` admits it (`isolation-test-seam.ts:110`), and the seam is hard-wired
-  to device-local (`dial-in/relay.ts:737-747`). No seam names device-docker.
-- **The isolated model is already chosen: the host builds every Engine request.** In the 5.1b
-  broker the child relays a prepared step, so it gets the method name and never the bytes
-  (`isolated/revision.ts:1891-1896`). The child never gets an Engine client
-  (`device-provider-broker.ts`, `prepare`). For `device-docker` the broker calls the kernel's
-  `dockerTransport` (`sandbox/provider-transports/docker.ts`). That transport validates the org
-  scope against the bound device, builds the requests, and calls `route.attest()` before and
-  after every send. The production `effective` resolver returns `device-local` only
-  (`revision.ts:1901-1913`). **No production `DockerRoute` exists.** Only unit tests supply one.
-- **The earlier finding holds.** `DockerRoute.attest` must prove all of these:
-  - `engineId` and `deploymentId`;
-  - private pid, uts and cgroup namespaces, and user namespace remapping;
-  - the pinned image;
-  - `proxyRestricted`, `supervisor` and `quota`.
+- **device-docker runs in process.** rc.42 declares `permissions.fullAccess.rawEgress` and dials
+  the Engine itself through `node:http` (`src/docker-api.ts`), at the config `endpoint`
+  (`tcp://sandbox-proxy:2375` in Compose). Isolated admission refuses raw egress
+  (`isolated/admission.ts:532`).
+- **`device-provider@2` is not isolatable.**
+  - It is not in `ISOLATED_SINCE` (`plugin-sdk/src/permission-catalog.ts:653-682`).
+  - Only the test seam's `deviceProviderFixture` admits it (`isolation-test-seam.ts:110`), and that
+    seam is hard-wired to device-local (`dial-in/relay.ts:737-747`).
+- **The host already builds every isolated Engine request.**
+  - In the 5.1b broker the child relays a prepared step: it gets the method name and never the
+    bytes (`isolated/revision.ts:1891-1896`).
+  - For `device-docker` the broker calls the kernel's `dockerTransport`
+    (`sandbox/provider-transports/docker.ts`). That transport derives every name, label and body
+    from the bound device under the org scope, and calls `route.attest()` before and after every
+    send.
+  - The production `effective` resolver returns `device-local` only (`revision.ts:1898-1913`), and
+    no production `DockerRoute` exists.
+- **Production has no route that can attest.** `attest` must prove the Engine and deployment
+  identity and a set of daemon and profile facts. Only the pairing design could supply them, and
+  every item in its [plan](../plans/2026-12-12-device-engine-pairing.md) is still open.
+- **The plugin-facing Engine client is closed everywhere.**
+  - In the child, `deviceEngine()` throws (`child-streams.ts:167-180`).
+  - The host denies isolated callers (`ctx/net.ts:1797-1805`).
+  - In process it needs a test-only `FakeEngineBinding` (`net/device-engine.ts:214`).
+- **The transport's profile is fixture-grade.**
+  - It runs `/opt/cap/init` and `/opt/cap/supervisor` with `runc` as `1000:1000`, at API `/v1.45`.
+  - Its only network is internal, created without rc.42's hardening (no `inhibit_ipv4`), and it
+    has no egress proxy.
+  - It addresses containers and networks by Docker ID and sends
+    `seccomp=builtin, apparmor=docker-default`.
+  - Its stop transport lists `GET /containers/json?filters=…`.
+  - It always sends `DriverOpts.size`.
+  - It covers only `createFileSystem`, `create`, `resume`, `suspend`, `exec`, `readFile`, `stat`,
+    `serviceStatus` and a deny-all `syncServiceNetwork`, plus stop and retire.
+- **The ACL rejects most of that fixture traffic** (`docker/sandbox-proxy/haproxy.cfg`):
+  - only `cap-` container and volume names and `cap…` network names are accepted;
+  - `NetworkMode` must be `none` or `cap…`;
+  - `SecurityOpt` may only be `no-new-privileges`;
+  - there is no `pause`;
+  - there is no container listing.
 
-  Nothing in production can supply that proof. The pairing design is what would supply it.
-  Every checkbox of its [plan](../plans/2026-12-12-device-engine-pairing.md) is open. The
-  protocol says "Neither existing Compose installation path can enable this protocol today".
-  No pairing code, flag or supervisor exists in `packages/kernel/src` or `docker/`.
-- **The plugin-facing Engine client is closed everywhere.** In the child, `deviceEngine()` throws
-  (`child-streams.ts:167-180`). The host denies isolated callers (`ctx/net.ts:1797-1805`).
-  In-process use needs a test-only `FakeEngineBinding` (`net/device-engine.ts:214`).
-- **The kernel transport's profile is fixture-grade.** It runs `/opt/cap/init` and
-  `/opt/cap/supervisor` as user `1000:1000` with `Runtime: "runc"`. Its only network is
-  `Internal: true`, with no egress proxy. It speaks `/v1.45`. The published sandbox image has
-  none of these:
-  - it runs `sleep infinity`;
-  - the in-container operation agent is sent inline from `runtime-source.ts`;
-  - services run as `capybara-svc` (uid 1100);
-  - the plugin and the ACL use `v1.44`;
-  - the plugin defaults to `runsc`.
-
-  The transport also covers only `createFileSystem`, `create`, `resume`, `suspend`, `exec`,
-  `readFile`, `stat`, `serviceStatus` and a deny-all `syncServiceNetwork`, plus the stop and
-  retire transports. A usable device needs `destroy*`, `writeFile`, `list`, `scan`, the
-  background methods, `kill`, the services and `openStream`.
-- **The engines are already separate.** Compose mounts the host socket only into
-  `sandbox-proxy` (HAProxy, `sandbox` internal network, no published port). The isolation
-  overlay runs a second rootful daemon with `userns-remap` at
-  `/run/capybara-isolation-engine/engine.sock`. Only `extension-engine-guard` reaches that daemon,
-  behind its own ACL. The separation rests on Compose wiring and is measured nowhere.
+  It also admits any `/v1.NN` prefix and unversioned paths. Its `cap…` network rule admits
+  Compose's own `capybara_sandbox` and `capybara_default` (Postgres), since the project is named
+  `capybara`. The plugin's `network` config regex `^cap…` admits them too.
+- **The in-container agent is plugin code embedded as strings.** About 1,300 lines of Python and
+  shell sit in device-docker's `provider.ts`, `services.ts` and `listing.ts`, plus
+  `BACKGROUND_SCRIPT` in `operations.ts`. They run through `docker exec python3 -I -c` /
+  `sh -c`. (The `runtime-source.ts` that revision 1 cited belongs to capybara-device,
+  `packages/device/src/exec`.)
+- **The engines are separate by Compose wiring only.**
+  - Compose mounts the host socket only into `sandbox-proxy`, on the internal `sandbox` network.
+  - The isolation overlay adds a second rootful daemon with `userns-remap`
+    (`/run/capybara-isolation-engine/engine.sock`), reachable only through `extension-engine-guard`.
+  - Nothing measures the separation. The host daemon D also runs the Compose stack itself and has
+    no `userns-remap`.
 
 ## 2. Decisions
 
-### 2.1 The kernel builds the requests, and the child never reaches the Engine
+### 2.1 One revision, served by the kernel in both placements (H2 ruling)
 
-An isolated device-docker revision keeps `declarations`, `report` and `lowerCeiling` in the child.
-The host serves every work method through `dockerTransport`, over a production `DockerRoute`. The
-child has no network (`NetworkMode: "none"`), no socket and no Engine client. It cannot name a
-resource the bound device does not own, because the host derives every name, label and body from
-the device's PG row under the caller's org scope (`validate`, `labels`, `container`).
+device-docker ships one revision **with no `rawEgress`**. Its manifest keeps:
+- `declarations`;
+- `report`;
+- `lowerCeiling`;
+- the deployment config schema;
+- the image pin (§2.6).
 
-The alternative was the 3.1c named broker, `ctx.net.deviceEngine` with `ENGINE_OPERATIONS`. It is
-rejected for the isolated tier. Its policy confines a request to `cap-` names only, so a hostile
-revision could exec into another org's `cap-device-*` container. Org confinement needs
-kernel-built requests. **The unused plugin-facing broker is removed** (§7, C6): it was never
-reachable outside tests, and keeping it would leave two Engine paths to review.
+The plugin's `docker-api.ts` client and its in-process provider bodies are deleted, and the
+plugin's work methods are stubs that refuse. In both placements the host serves every work method
+through `dockerTransport`:
 
-### 2.2 The route: guard behind the existing ACL, measured socket, live peer comparison
+- **Isolated** (a host with the supervisor). The child has `NetworkMode: "none"`, no socket and no
+  Engine client. The 5.1b broker dispatches each step to `dockerTransport`. The route runs the
+  **paired** attest (§2.3).
+- **In process** (a host configured without isolation). The revision is placed under its reviewed
+  `host.no-isolation` grant. `SandboxService` sends its work calls to the same `dockerTransport`
+  through a new in-process dispatch. A work call never reaches the plugin object. The route runs the
+  **device-only** attest: D's facts plus the pairing row, with no peer. That mode is admitted only
+  while the revision's live grant carries `host.no-isolation`. A host configured for isolation whose
+  supervisor fails is `isolation_unavailable` and never device-only.
+- **Moving to isolation.** When the supervisor becomes ready, the existing retirement of
+  `host.no-isolation` drains the in-process generation and starts the isolated one. The revision is
+  the same, so nothing is reinstalled.
+
+The kernel serves an engine kind only for the provider name it is keyed by (`device-docker`), as
+the 5.1b broker does. The 3.1c plugin-facing broker (`ctx.net.deviceEngine`,
+`permissions.net.deviceengine`, `net.deviceEngines`) has no caller and is removed in its own PR,
+off the critical path (C6).
+
+**Declarations are the transport's, not the child's** (Must fix 8). The host replaces the child's
+`declarations` with the capability set that `dockerTransport` enforces. A revision that claims
+more is refused at admission, because a revision cannot misstate enforcement in reviews or to the
+model. The first ship declares:
+
+| `owner` | `outsideSandbox` | `privateHosts` | `egressAllowlist` | `hostServices` | services |
+| --- | --- | --- | --- | --- | --- |
+| false | false | false | true | false | none (`capability_missing`) |
+
+Services, `openStream`, `privateHosts` and the in-place network update follow as their own step,
+F1 (§7). Each one raises the transport's capability set in the PR that enforces it.
+
+### 2.2 The route: ACL, then a guard that is the only path to the socket
 
 ```
 kernel role (api / worker / gateway)
-  │  HTTP/1.1, internal `sandbox` network, no published port
+  │  HTTP/1.1 on the internal `sandbox` network (members: api, worker, gateway, sandbox-proxy)
   ▼
-sandbox-proxy (HAProxy, existing ACL, http-reuse never, no retries or redispatch)
-  │  private Unix socket on a guard-only volume
+sandbox-proxy (HAProxy, the ACL of §2.5, http-reuse never, retries 0, no published port)
+  │  Unix socket on a volume mounted only by sandbox-proxy and the guard
   ▼
-device-engine-guard (new; sole holder of /var/run/docker.sock)
-  │  one fresh Engine connection per kernel connection, measured before use
+device-engine-guard (new; sole holder of /var/run/docker.sock; on no network)
+  │  per guard connection: one Unix connection to D, measured and gated (below)
   ▼
-device Engine D                     isolation guard ◄── private guard-to-guard Unix socket
-                                         │
-                                         ▼
-                                    isolation Engine I
+device Engine D           isolation guard ◄── probe socket (§2.3), paired mode only
+                               ▼
+                          isolation Engine I
 ```
 
-1. **The socket moves.** `/var/run/docker.sock` moves from `sandbox-proxy` to a new
-   `device-engine-guard`. That guard is a small Node service built from the same package as
-   `engine-proxy-main.ts`, non-root, in the socket's group, on no network at all. HAProxy's backend
-   becomes the guard's Unix socket on a volume that only these two services mount. HAProxy can
-   then reach no Engine. The ACL, its body filters and the cross-repo byte-for-byte copy
-   (`bootstrap-haproxy`) stay. One exact new path is allowed: `GET /_capybara/attest`. The ACL
-   gains `http-reuse never` and `retries 0`, so one backend connection serves exactly one kernel
-   connection. Nothing is published on a host address.
-2. **One kernel connection carries one dispatch.** The production `DockerRoute` is created per
-   `dockerTransport` call. It opens one keep-alive connection to `sandbox-proxy`, and all
-   `attest` and `send` calls of that dispatch use it. A dropped connection ends the dispatch and
-   is never redialled, because the dispatch's outcome is then unknown (§4).
-3. **Measurement happens on the business socket.** For each accepted connection the guard opens
-   one Unix connection to D and keeps it for that connection's life. It reads `GET /info` on that
-   same Engine connection and parses the response strictly:
-   - bounded size, a 200 status and unambiguous framing;
-   - exactly one canonical `ID`;
-   - no duplicate or case-conflicting keys.
+- **Process.** The guard is a small Node service in the kernel package, next to
+  `engine-proxy-main.ts`. It runs non-root, in the socket's group, with exactly one replica
+  (`scale: 1`). HAProxy reaches no Engine.
+- **The socket (S6).** On every open of the Engine socket the guard checks with `lstat` that the
+  path is a socket (`S_ISSOCK`), owned by root and the configured docker gid, and not writable by
+  others. Otherwise it refuses.
+- **Gating (Must fix 2).** Each guard connection has its own state, and safety never depends on
+  HAProxy pairing frontend and backend connections:
+  - `new` → `attested` after a successful `GET /_capybara/attest` on this connection. In paired
+    mode that includes the peer comparison.
+  - A business request is forwarded only in `attested`, and only while the last attest is at most
+    30 s old when the request starts. Otherwise the guard answers 403 and forwards nothing.
+  - A failed attest moves the connection to `refused`: every later request gets 403, and the guard
+    closes it.
+  - A 101 upgrade moves it to `tunnel`, which is terminal: the connection closes with the tunnel.
+  - HAProxy may open a new backend connection after a close. That connection starts in `new`.
+- **Measurement on the business socket.** For a new guard connection the guard opens one Unix
+  connection to D and keeps it for the connection's life. Every attest re-reads `GET /info` on that
+  same Engine connection. The response must pass a strict parse:
+  - bounded size, status 200 and unambiguous framing;
+  - exactly one canonical `ID`;
+  - no duplicate or case-conflicting keys.
 
-   A Unix socket connection terminates at the daemon that accepted it, so this binds the
-   measurement to the bytes that follow. The guard never forwards `/info`. It never reconnects
-   between measurement and operation.
-4. **Each attest compares with the peer live.** `GET /_capybara/attest` is answered by the guard
-   and is never forwarded. Each answer does all of the following:
-   - It re-reads `/info` on the held D connection.
-   - It asks the isolation guard over the private guard-to-guard socket for a fresh measurement
-     of I, with a nonce. The isolation guard opens its own connection, reads its Engine's `ID`
-     and answers `HMAC(K, "engine-id" ‖ ID)` with the nonce.
-   - It compares that with `HMAC(K, "engine-id" ‖ ID_D)`.
+  The guard never forwards `/info`. It never reconnects between measurement and operation. A Unix
+  connection terminates at the daemon that accepted it, so the measurement binds the bytes that
+  follow.
+- **Compose networks (S3).** Before it forwards a container create or exec, the guard parses the
+  JSON body. For each network the body names (`NetworkMode`, `EndpointsConfig`), it inspects the
+  network on the same Engine connection. It refuses unless the network carries the kernel profile
+  label `dev.capybara.owner=kernel` and has no `com.docker.compose.project` label.
+- **One guard is a single point of failure.** That is acceptable for single-host Compose. A guard
+  restart turns the dispatches in flight into unknown outcomes (§4).
 
-   K is a 256-bit comparison key. It is generated once, on a volume mounted only by the two
-   guards. An equal tag, a missing peer, a timeout or any parse doubt answers `refused`. No result
-   is cached. The kernel receives the D tag as `engineId`, never a raw ID.
-5. **Attestation facts.** The attest answer carries what `DockerRoute.attest` checks today. The
-   guard measures every fact from D's `/info` on the held connection:
-   - `userns: "remapped"`: `SecurityOptions` names `userns`;
-   - private pid, uts and cgroup namespaces: Engine defaults `CgroupnsMode=private` plus the
-     container profile;
-   - `quota`: the local volume driver supports `size`;
-   - `supervisor`: the pinned image exists with the supervisor entrypoint, checked by image
-     inspect on the same connection;
-   - `proxyRestricted`: a constant of the guard build, true because the guard only listens
-     behind the ACL;
-   - `deploymentId`: from the guard's environment, compared with the pairing record (§2.3).
-6. **Isolation and device on one daemon.** If both guards are pointed at one daemon, the tags are
-   equal and every attest refuses. Zero business requests are forwarded.
+### 2.3 Attest, the peer comparison and the pairing record
 
-### 2.3 Pairing record and enrollment, in the smallest form that fails closed
+**What the attest answers.** The guard answers `GET /_capybara/attest` itself and never forwards it
+(Must fix 4).
 
-The full pairing protocol needs two things that do not exist:
-- an independent provisioning authority, with an anti-rollback register outside the
-  application's backup domain;
-- a host supervisor outside Compose.
+| Fact | How | Kind |
+| --- | --- | --- |
+| `engineTag` | `HMAC(K_cmp, "engine-id" ‖ ID_D)` from the held connection's `/info` | measured |
+| `deploymentId` | the guard's env, from install config | configured |
+| seccomp and AppArmor active | `/info` `SecurityOptions` lists `name=seccomp` with the builtin profile and `name=apparmor` | measured |
+| cgroup v2 | `/info` `CgroupVersion` = `2` | measured |
+| runtime | `/info` `Runtimes` includes `runsc` (needed under S7 (b)) | measured |
+| user namespace remapping | `/info` `SecurityOptions` lists `name=userns` (needed only under S7 (a)) | measured |
+| pinned image present | `GET /images/<digest>/json` on the held connection, with the expected `RepoDigests` | measured |
+| peer distinct | the probe below (paired mode only) | measured |
 
-This design does **not** build them (sign-off S1). It keeps the protocol's runtime invariant,
-D ∩ I = ∅ measured online on the business socket, and drops its rollback and restore guarantees.
-The [permission plan](../plans/2026-12-04-extension-permission-model.md) rules out drain,
-rollback, mixed-version handling and historical recovery before 0.1.0. That ruling removes the
-protocol's Draining state, its rollout barriers and its lost-anchor recovery. The ruling does not
-remove the anti-rollback anchor. Dropping the anchor is sign-off S1 itself.
+**What the profile enforces.** These are container profile constants, not measurements. The
+transport's inspect checks them on the created container before `start`:
+- private pid, ipc, uts and cgroup namespaces;
+- a read-only root, `CapDrop: ["ALL"]` and `no-new-privileges`;
+- no `Binds` and no ports.
 
-- **Record.** A platform table `device_engine_pairings` holds one row. It is platform-only and has
-  no `org_id`, so no RLS applies, and extension logins get no grant. Its columns are
-  `deployment_id` (uuid), `engine_tag` (the D tag), `generation` (bigint), `enrolled_by` and
-  `enrolled_at`. A missing row means closed.
-- **Enrollment** is an explicit super admin action. The operator runs
-  `capybara device-engine enroll`. The CLI asks the guard for a fresh attest and shows the role,
-  the measured facts and the impact. It never shows a tag or an ID. Confirmation writes the row,
-  with an audit event `device_engine.enrolled`, in one `@Transactional()` write under a
-  `LockService` deployment lock. The lock is taken outside the transaction.
-- **The web.** The admin web shows the state read-only. Enrollment is a platform tool exclusion:
-  it is security consent made by a human.
-- **A changed tag refuses.** A new daemon or a wiped data root changes the D tag, and every attest
-  then mismatches the row. The use fails `device.unavailable`, and files and instance stay as the
-  provider-per-device rule requires. Re-enrollment raises `generation`. Devices whose stored
-  identity names the old `engineId` stay unavailable until they are reset or deleted. That loses
-  data, and it is acceptable before 0.1.0.
-- **The guard's deployment id.** The init service writes `deploymentId` into the guard's env file
-  once, from the row's `deployment_id`. A guard whose id differs from the record refuses.
+seccomp and AppArmor stay on the daemon's defaults, measured above. The profile no longer sends
+them, which also keeps the ACL's `SecurityOpt` rule unchanged.
 
-### 2.4 The production profile follows the image, not the fixture
+**Disk quota.** There is no `quota` fact, because `/info` cannot show whether the local driver
+supports `size`. As in rc.42, `DriverOpts.size` is sent only when a `volumeDriver` is configured.
+Without one, the device's disk limit is not enforced, and the device page says so.
 
-The kernel profile is rebuilt to one **image contract v2**, published by the plugins repository
-and pinned by digest. The kernel never ships plugin code: the in-container agent moves from inline
-source into the image.
+**The peer probe (Must fix 1, S5).** In paired mode every attest compares D with I.
 
-- `/opt/cap/init` is PID 1 and holds the container alive.
-- `/opt/cap/supervisor <verb> …` is the operation agent. Its verbs are `exec`, `readFile`,
-  `writeFile`, `stat`, `list`, `scan`, `background.*`, `kill`, `service.*` and `service.network`.
-  It does the following:
-  - keeps tags, tombstones and the watermark on the device's own volume;
-  - enforces each command's time budget inside the container;
-  - kills the whole process tree on abort or timeout.
-- Services run as `capybara-svc` (uid 1100) and agent commands as the sandbox user, as in rc.42.
-- `/workspace`, `/skills` (read-only) and `/var/lib/capybara/svc` are the mounts, as rc.42 uses.
+- **The key.** K is 256 bits. Its only creator is the device guard, which creates it once with
+  `O_EXCL` on its own volume and never regenerates it while it exists. The isolation guard mounts
+  that volume read-only and only reads K. Either guard refuses every probe while K is missing or
+  unreadable. Subkeys are derived by HKDF-SHA-256 with domain separation: `K_cmp` ("cap engine
+  compare v1") and `K_kc` ("cap engine key-confirm v1").
+- **The exchange.** It runs on a Unix socket mounted only by the two guards.
+  - The device guard sends a fixed 32-byte nonce.
+  - The isolation guard opens a fresh connection to I and reads `ID_I` with the same strict parse.
+    It answers a fixed 64 bytes: `tagI = HMAC(K_cmp, "engine-id" ‖ ID_I)` and
+    `kc = HMAC(K_kc, nonce ‖ tagI)`.
+  - The device guard verifies `kc`. That proves the same K and binds the nonce and the tag. It
+    then refuses when `tagI == tagD`.
+  - A missing peer, a timeout, a bad `kc` or a wrong size refuses.
+- **What makes it fail closed.** Two guards holding different keys fail at `kc`. A replay fails at
+  the nonce. If D and I are one daemon, the tags are equal.
+- **Limits.** The probe has one verb, at most 32 concurrent probes and a 2 s deadline inside the
+  attest's 10 s. It is code separate from the isolation guard's forwarding router and has no path
+  into it.
 
-The kernel profile takes these fields from the effective device-docker deployment config, read on
-the host only. The child never sees them.
-- `runtime` (`runsc` by default, `runc` opt-out);
-- `network`, `deniedCidrs`, `refuseOpenNetwork`, `volumeDriver` and `egressProxyImage` (digest
-  pinned).
+**The pairing record (Must fix 7, the S4 cut).**
 
-`endpoint` leaves the plugin config. The kernel reads the route URL from a new platform-only,
-non-hot field, `sandbox.dockerEngine.url` (Compose default `http://sandbox-proxy:2375`). The
-plugin's in-process path keeps its own `endpoint` (§2.6). The API version is settled at `v1.44`
-for both the transport and the ACL.
+- **The deployment id.** The installer generates `CAPYBARA_DEPLOYMENT_ID` (a UUID) into `.env`.
+  The kernel reads it as `deployment.id` (platform-only, non-hot), and the guard reads it as env. No
+  init step writes into a guard volume. The guard compares nothing with PG.
+- **The table.** `device_engine_pairings` is a single-row platform table: `deployment_id`,
+  `engine_tag`, `mode` (`paired` or `device-only`), `generation`, `enrolled_by` and `enrolled_at`.
+  It has no `org_id`, so no RLS applies, and extension logins get no grant.
+- **The kernel's check.** On every attest the kernel route compares the answer's `deploymentId`
+  with `deployment.id` and with the row, its `engineTag` with the row, and its mode with the
+  placement. The row is read from PG on each attest, with no cache.
+- **First enrollment is automatic.** When no row exists and no `device-docker` device exists in
+  any org, the first fully successful attest writes the row under a `LockService` deployment lock,
+  taken outside the transaction. It writes in one `@Transactional()` with the platform audit event
+  `device_engine.enrolled` (actor `system`).
+- **Re-enrollment is human.** `capybara device-engine enroll` is a CLI run inside a kernel
+  container, because it must reach `sandbox-proxy`. It shows the measured facts and the impact,
+  never a tag or an ID, and asks for confirmation. In the same transaction it:
+  - writes the new tag;
+  - raises `generation`;
+  - rewrites the stored `engineId` of every live `device-docker` instance identity to the new tag
+    (`deviceId` and allocation unchanged);
+  - audits the change.
 
-**Network.** The profile adds the egress proxy as rc.42 does. Each instance gets an internal
-network and an egress proxy container from the pinned egress image. The proxy is attached to the
-shared `cap…` network, and its allowlist and denied ranges come from the call's `OperationRules`.
-Without this, the isolated provider would have no public network, and its declarations
-`privateHosts` and `egressAllowlist` would be false. In-place network updates follow the 11-23
-spec.
+  If the daemon is really the same one, which happens after K is lost, every container is
+  reachable again and owed stops deliver. If the daemon really changed, the next use finds
+  resources gone, and the existing `SandboxGoneError` and `FileSystemGoneError` paths apply. Owed
+  stops then settle only on a positive 404 inspect on the enrolled Engine, never from silence.
+- **No HTTP route.** No HTTP route enrolls, so `check:platform-ops` has nothing to exclude.
+  `capybara doctor isolation` prints the state.
+- **Backups (S1 mitigation).** The guard's K volume is excluded from backups. A host or PG restore
+  then brings back an old row with a new K. Every tag changes, so every Docker device fails closed
+  as `device.unavailable` until the super admin re-enrolls. The restore runbook and a `doctor`
+  check say so. Losing K has the same effect, and it is intended.
 
-### 2.5 Methods
+### 2.4 The agent contract under `/opt/cap` (image contract v2, shared with E2B)
 
-The kernel transport gains the missing work methods. Each one is a closed request template with
-validated responses, the same pattern as the existing methods:
-- `destroy`, `destroyByName`, `destroyFileSystem`, `destroyFileSystemByName`;
-- `writeFile`, using stdin bytes over the hijacked exec with the existing `secureInput` path;
-- `list`, `scan`, `startBackground`, `backgroundStatus`, `backgroundTail`, `kill`;
-- `ensureService`, `stopService`, `serviceRequest` and `openStream`, with the stream through the
-  existing `DeviceStreamHold`.
+The plugins repository owns, builds and publishes the image, pinned by digest. The kernel never
+ships agent code: the embedded scripts move from `provider.ts`, `services.ts`, `listing.ts` and
+`operations.ts` into the image, behind one dispatcher. The same contract serves Docker exec and
+E2B's envd `process.Start`. The E2B owner agreed the rows below, and they bind both transports.
 
-`stopHostService` stays refused, because device-docker declares `hostServices: false`. The
-supervisor receives only fixed argv built by the kernel. The command text is one argv element and
-is never parsed by a shell outside the sandbox user.
+- **Entry.** The only entry point is `/opt/cap/supervisor <subcommand> [opaque ids…]`, and argv
+  carries only those. Command text, environment, secrets, paths and file bytes travel on **stdin
+  as one request frame**: a 4-byte big-endian length, then canonical JSON with `v`. The frame is
+  capped at 8 MiB + 64 KiB and refused past that.
+- **No Docker-only facts.** The contract never depends on PID 1, labels, `/.dockerenv` or a proxy
+  socket. Network arguments are optional, and E2B never passes them.
+- **Output.** stdout is a stream of length-prefixed frames typed `out`, `err` or `result`, with
+  exactly one `result`, and it comes last. stderr is diagnostics only and is never parsed.
+- **Users.** Each subcommand names its required user: `sandbox`, `capybara-svc` or `root`, never a
+  numeric uid. The dispatcher refuses when the effective uid is not that user's. The Docker profile
+  uses names.
+- **Durable state** lives on disk under `/var/lib/capybara`: spools, exit records, stop barriers,
+  tombstones and the watermark. Root-only data lives under `/var/lib/capybara/root` (root, 0700).
+- **Process identity** is `{bootId, incarnation, pid, startTime}`. Only the root `settle` creates
+  `/run/cap/incarnation` (a root-owned file at 0644, in a root-owned directory at 0755). A non-root
+  subcommand that finds it missing refuses and never creates it. On E2B `/run` is lost on every
+  resume, so a resume gives a new incarnation. On Docker, `unpause` keeps it, and a recreated
+  container gets a new one. Docker containers share the host's boot id, which is why the
+  incarnation is needed. The kernel profile mounts `/run/cap` as a root-owned tmpfs at 0755.
+- **Subreaper.** The background supervisor sets `PR_SET_CHILD_SUBREAPER` itself, and the in-VM
+  timeout stays as the backstop.
+- **Integrity.** Python always runs with `-I`. The dispatcher sets a fixed `PATH`, and the system
+  `PATH` is used only for helpers.
+  - `/opt/cap` is root-owned, 0755 for directories and 0644 or 0755 for files, with no group or
+    other write. It holds **no symlink at all**.
+  - `version` walks the whole tree and checks those modes, and that `/var/lib/capybara/root` is
+    root and 0700. Only then does it return the contract version and the sha256 of the tree.
+  - The kernel compares both with the revision's pin before the first work on each incarnation. A
+    refusal counts as a mismatch, and no work runs.
 
-### 2.6 Placement on hosts without isolation
-
-A host without the supervisor cannot run an isolated revision, and it has no I to compare with.
-There the revision is placed in process under its reviewed full access (`host.no-isolation`,
-`rawEgress`), and the plugin's own Engine client keeps serving it through `sandbox-proxy`, exactly
-as today. That makes two implementations of one image contract. Both run
-`runDeviceProviderConformance` in the plugins CI, and the capture fixtures pin their request bytes.
-The alternative is to require isolation for Docker devices. That would remove Docker devices from
-every macOS and Docker Desktop development setup, so it is rejected (decision H2 in §8).
-
-## 3. Security sign-off items for the maintainer
-
-The pairing production binding switches on only when each of these is signed off.
-
-| # | Item | What this design proposes | What the pairing protocol required |
+| Subcommand | User | Frame fields | `result` |
 | --- | --- | --- | --- |
-| S1 | **Trust anchor** | Single-host Compose. The installer, host OS and operator are trusted. The pairing record lives in platform PG, and K lives on a guard-only volume. Restoring a host or PG snapshot, a cloned daemon identity, or root on the host is **outside the guarantee**. | An independent provisioning authority with an anti-rollback register, plus a host supervisor outside Compose. The protocol calls both "irreducible". |
-| S2 | **Measurement granularity** | Measure D on the held business connection once per kernel connection, and again on every attest. Measure I live on every attest. No cache. One kernel connection per dispatch. | A new direct socket and a fresh measurement for every child operation, with signed role endorsements. |
-| S3 | **Kernel-to-guard authentication** | Network position only: the internal `sandbox` network, which only api, worker, gateway and the proxy join. Same as today's sandbox-proxy. mTLS is a follow-up if S3 is refused, estimated at +2 days. | Deployment-issued mutual TLS per role, with keys outside the kernel. |
-| S4 | **Enrollment** | An explicit super admin CLI confirmation of a freshly measured attest. First enrollment is not proven fresh. | A one-use creation capability from the independent authority. No human enrollment on the fresh path. |
-| S5 | **Peer probe surface** | The isolation guard gains one private probe handler. It answers only `HMAC(K, ID)` with a nonce, on a Unix socket mounted only by the two guards. It has no network listener and no kernel or plugin caller. | The same shape, with an authenticated, role-bound CBOR exchange. |
-| S6 | **Residual race** | A daemon swapped behind a held Unix connection is outside the model: that needs root on the host, which S1 already accepts. | The host supervisor fences listeners continuously. |
+| `version` | root | — | `{contract, treeSha256}` or refusal |
+| `settle` | root | `{now}` | `{incarnation, swept}`; creates the incarnation, syncs barriers, sweeps marked processes; run on every resume before any work or stream |
+| `exec <tag>` | sandbox | `{command, cwd, env, timeoutMs, maxOutputBytes, network?}` | `{accepted, pid, startTime, bootId, incarnation}`; the command runs detached under the supervisor, with output and exit on disk |
+| `background.start <tag>` | sandbox | as `exec`, plus retention | as `exec` |
+| `status <tag>` | sandbox | `{}` | `{state, exitCode?, startedAt, finishedAt?}`, or `too_old` / `unknown` by the watermark rules |
+| `tail <tag>` | sandbox | `{offset, maxBytes}` | `{chunks, next, done}`; UTF-8-boundary truncation |
+| `kill <tag…>` | root | `{tags}` (≤ 1000) | `{killed, stopped}`; tombstones unseen tags |
+| `kill.all` | root | `{}` | `{matched, remaining: 0}` only after a rescan finds no `CAPYBARA_EXEC`-marked command or service process; idempotent |
+| `proc.verify <tag>` | root | `{pid, startTime, bootId, incarnation}` | `{alive}` or `{gone}` with proof |
+| `file.read` | sandbox | `{path, maxBytes}` | `{bytes}` |
+| `file.write` | sandbox | `{path, bytes}` | `{written}` (Docker) |
+| `file.commit <staging-id>` | root | `{target}` | `{written}` (E2B) |
+| `file.stat`, `list`, `scan` | sandbox | `{path, …}` | as the SDK shapes |
+| `service.*`, `service.network` | capybara-svc | per F1 | per F1 (not in the first ship) |
 
-If S1 is refused, the binding stays closed until the authority and the supervisor exist. That is
-a separate, multi-week design, and nothing below ships.
+For `file.commit`, the staging id is a lowercase UUIDv4 that the kernel mints, matched against an
+exact pattern before the path `/var/lib/capybara/root/staging/<id>` is built. The command:
+1. opens the staging file with `O_NOFOLLOW`;
+2. drops to the sandbox user (`setresgid`, then `setresuid`, then verified);
+3. opens the target by a descriptor-relative walk that follows no link;
+4. deletes the staging file in every case.
+
+`file.write` and `file.commit` share the code that writes and replies.
+
+capybara-device's docker mode also consumes this image (`Entrypoint: null`, Dockerfile lines
+24–31). v2 keeps that, and the device pin moves with `gen:device-image-pin` in the same release.
+
+### 2.5 The ACL the transport actually needs (Must fix 3, S3)
+
+The transport addresses everything **by its deterministic `cap-` name**. After every create it
+verifies the returned Docker ID by inspecting by name, and it compares that ID with the bound
+identity. It never sends an ID in a path or in `NetworkMode`.
+
+- Container names are `cap-device-<deviceId>-g<generation>`.
+- Network names are `cap-device-<deviceId>-net` (per instance) and `cap-sandbox` (shared egress,
+  renamed from `capybara-sandbox`).
+- The stop transport's label listing is replaced by an inspect of the deterministic name, where a
+  404 means absent on the enrolled Engine.
+
+The ACL changes are:
+
+| Rule | Today | After |
+| --- | --- | --- |
+| API version | any `/v1.NN` or none | exactly `/v1.44/` on every path; anything else is 403. The transport moves from `/v1.45` to `/v1.44`. |
+| `/_ping`, `/version` | allowed | `/v1.44/version` only (the guard does its own probing) |
+| `/_capybara/attest` | — | `GET`, exact path, no query |
+| network names (`p_network`, `b_netname_cap`, `b_netmode_ok`, `b_endpoints_ok`) | `cap[a-z0-9_.-]*` | `cap-[a-z0-9_.-]+` |
+| container ops | start, stop, kill, restart, unpause | adds `pause` |
+| listing | — | none needed |
+| methods | GET, HEAD, POST, DELETE | GET, POST, DELETE (HEAD dropped) |
+| `SecurityOpt` | `no-new-privileges` only | unchanged |
+
+The plugin's `network` config regex narrows to `^cap-`, and the default becomes `cap-sandbox`.
+Pre-0.1.0, the name is renamed directly.
+
+The change is cross-repo. It lands in plugins first, with a violating case per row tested against
+the real HAProxy. Then core takes `docker/sandbox-proxy/haproxy.cfg` and the `marketplace.commit`
+bump (`bootstrap-haproxy`, `bootstrap-compose-ref`). Every template's capture fixture is replayed
+through the real HAProxy in the container tier (T8).
+
+### 2.6 The production profile
+
+- **Image.** The image is the digest-pinned v2 contract image. Its digest ships in the plugin
+  archive (`images.json`), so the reviewed revision grant covers it. An offline deployment may set
+  the platform-only `sandboxImage` config field, in digest form only. The kernel's `sandbox.image`
+  and any device-pinned image are refused for this provider with an actionable error. The attest
+  checks exactly that digest.
+- **Runtime.** It follows S7 (§3). The recommendation:
+  - isolated placement forces `runsc`, and the attest requires it registered;
+  - device-only placement keeps the `runtime` config, with `runsc` by default and `runc` as the
+    explicit opt-out, as rc.42 has it.
+- **Networks (Must fix 5).**
+  - The per-instance network is created with rc.42's `internalNetworkCreateBody`: `Internal: true`,
+    `EnableIPv6: false` and `com.docker.network.bridge.inhibit_ipv4: "true"`. The sandbox therefore
+    has no host-side gateway.
+  - The shared egress network `cap-sandbox` is a bridge with `enable_icc=false`.
+  - Both carry `dev.capybara.owner=kernel`. The guard refuses any other network (§2.2).
+- **Egress proxy.** Each instance runs an egress proxy container from the digest-pinned egress
+  image. It sits on the instance network and `cap-sandbox`, with the allowlist and denied ranges
+  taken from the call's `OperationRules` and the config (`deniedCidrs`, `refuseOpenNetwork`). It
+  checks every resolved address, as rc.42 does.
+- **Disk.** `DriverOpts.size` only with a configured `volumeDriver` (§2.3).
+- **Config.** The host reads the plugin's deployment config fields `runtime`, `network`,
+  `deniedCidrs`, `refuseOpenNetwork`, `volumeDriver` and `sandboxImage`. The child never sees
+  them.
+  - `endpoint` is removed.
+  - The route URL is the kernel's platform-only, non-hot `sandbox.dockerEngine.url` (Compose
+    default `http://sandbox-proxy:2375`).
+  - `adding-config` applies, and `docs/config.md` is regenerated.
+
+### 2.7 Methods and the output path (Must fix 6)
+
+Every Docker call is a **short attached exec**:
+1. create the exec;
+2. inspect it;
+3. `start` with a 101 upgrade;
+4. write one stdin frame;
+5. read the framed stdout to its `result`;
+6. close.
+
+Each call takes at most the 60 s operation deadline. A command never holds a connection:
+- `exec` and `background.start` launch the command detached under the supervisor, which writes
+  output and exit to the device volume;
+- foreground results and background tails come from short `status` and `tail` dispatches;
+- `writeFile` carries its bytes in the frame.
+
+A hijacked connection is terminal in the guard (§2.2). The transport's post-send attest therefore
+runs on a fresh connection, which starts in `new` and attests before anything else. The 8 h
+HAProxy tunnel timeout drops to 120 s.
+
+The first ship's methods:
+- `createFileSystem`, `destroyFileSystem`, `destroyFileSystemByName`;
+- `create`, `resume`, `suspend`, `destroy`, `destroyByName`;
+- `exec`, `startBackground`, `backgroundStatus`, `backgroundTail`, `kill`;
+- `readFile`, `writeFile`, `stat`, `list`, `scan`;
+- `report` and `lowerCeiling` (child);
+- the stop and retire transports.
+
+`ensureService`, `stopService`, `serviceRequest` and `openStream` answer `capability_missing` until
+F1, and `syncServiceNetwork` keeps its deny-all snapshot. `stopHostService` stays refused. Each
+method is a closed request template with validated responses and a capture fixture.
+
+## 3. Sign-off items for the maintainer
+
+The pairing production binding switches on only when each item below is signed off. S1, S3 and S7
+go to the maintainer. The coordinator has accepted S2, S4, S5 and S6 with the mitigations shown.
+
+| # | Item | This design | Mitigation |
+| --- | --- | --- | --- |
+| **S1** | **Trust anchor** | The pairing row lives in PG and K on a guard-only volume, on single-host Compose. The installer, host OS and operator are trusted. **No claim is made against a restored host or PG snapshot, a cloned daemon identity or root on the host.** The pairing protocol's independent authority and host supervisor are dropped. | The K volume is excluded from backups, so a restore changes every tag and every device fails closed until re-enrollment. A runbook line and a `doctor` check cover it. |
+| S2 | Measurement granularity | D is measured on the held business connection at every attest, and I live at every attest, with no cache. The guard forwards only on a connection whose own last attest succeeded. | The attest cost (two `/info` calls plus the probe) is measured and budgeted in T9. |
+| **S3** | **Kernel-to-guard authentication** | Network position only, with no mTLS. A hostile isolated revision has no network. | `cap-` names only. The guard refuses Compose-labelled and unlabelled networks. `doctor` and `check:compose-sandbox` assert the `sandbox` network's members and that `internal: true` holds. |
+| S4 | Enrollment | Automatic and audited when no row and no Docker device exist. Re-enrollment needs a human CLI confirmation. | D ≠ I is still checked live on every attest. |
+| S5 | Peer probe | Nonce-bound key confirmation, a single creator of K, refusal when K is missing, a fixed size and a concurrency bound. | Tested with two keys and D = I (T3b). |
+| S6 | Swapped daemon | Root on the host is outside the model. | `S_ISSOCK` and owner checks on each open. |
+| **S7** | **D's containment** | (a) a dedicated device daemon with `userns-remap`, prepared by a `--role device` variant of `docker/isolation-host/setup.sh`: +2 to 3 days, and a third daemon on the host. **(b, recommended)** D stays the host daemon, isolated placement forces `runsc` and the attest requires it, and `runc` is allowed only in device-only placement. No days added. | (b): T1 runs on `runsc`. (a): T1 runs on dind with `userns-remap`, together with `runsc`. That combination is not yet proven. |
+
+If S1 is refused, the binding stays closed until the authority and supervisor exist, which is a
+separate multi-week design.
 
 ## 4. Fail-closed behaviour
 
 | Condition | Result |
 | --- | --- |
-| No pairing row, a tag mismatch, a deployment id mismatch, a peer that is missing, slow or equal, or an attest that cannot be parsed | `attest` refuses. `dockerTransport` throws before its first send. The tool sees `device.unavailable`. Zero business bytes reach D (§6, T3). |
-| Guard or proxy unreachable before the first send | `DeviceRequestNotSentError`. The kernel records nothing as sent. |
+| No row, or a tag, deployment id or mode mismatch; peer missing, slow or equal; bad `kc`; K missing; parse doubt | `attest` refuses. The transport throws before its first send. The tool sees `device.unavailable`, and zero business bytes reach D (T3). |
+| Business request on a guard connection that has not attested, or whose attest is stale or refused | 403, nothing forwarded (T3c) |
+| Guard or proxy unreachable before the first send | `DeviceRequestNotSentError`, nothing recorded as sent (T5) |
 | Connection lost after a send | The outcome is unknown and never replayed. Tags stay owed, and the stop transport settles them. |
-| Revision grant revoked, epoch past 5 s, or caller aborts | `call.check()` fails inside `guard()`. The connection closes. Owed kills follow through the outbox. |
-| ACL denies a request | 403 from HAProxy. The transport treats any non-validated response as a refusal. |
-| A rule the provider cannot enforce, such as `refuseOpenNetwork` with open rules | Refused before dispatch with the error naming the setting, as rc.42 does. |
-| Isolation supervisor down on a replica | `isolation_unavailable`. There is no in-process fallback for an isolated revision. |
-| Request to `/info`, an unknown path, another API version or a raw socket | Denied by the ACL, and the guard cannot reach them either. |
+| Grant revoked, epoch past 5 s, or caller aborts | `call.check()` fails in `guard()`, and the connection closes. Owed kills follow through the outbox (T6). |
+| ACL or guard refuses a request | 403. The transport treats any response it cannot validate as a refusal. |
+| `version` refuses or mismatches the pin | No work on that incarnation, `device.unavailable` |
+| A network not labelled by the kernel, or a Compose network | Refused by the guard (T11) |
+| The provider cannot enforce a rule (`refuseOpenNetwork` with open rules) | Refused before dispatch, naming the setting |
+| Supervisor configured but down | `isolation_unavailable`, never device-only |
 
-Errors and logs never contain the raw Engine ID, K, a tag, a registry credential or another org's
-identifiers. They carry fixed reason codes only.
+**Residual.** While the attest refuses, owed kills cannot be delivered. Commands then run to their
+own in-sandbox timeout (at most `maxCommandSeconds`) on an Engine that is no longer verified. The
+bound comes from the supervisor, and the design accepts it. Errors and logs never contain a raw
+Engine ID, K, a tag, a registry credential or another org's identifiers.
 
 ## 5. Leases, stops, kill on abort, multi-replica
 
-- **Leases** are unchanged. `SandboxService`'s Redis shared and exclusive leases and the
-  generation fence apply. The transport's `bind` commits `allocationId → resourceId` in PG under
-  the lease generation, so a stale holder gets `StaleFenceError` and cannot tear down a
-  replacement. Provider calls stay outside transactions.
-- **Kill on abort.** An abort closes the dispatch connection, and the guard then closes its D
-  connection. Docker does not stop an exec when its client goes away. The in-container supervisor
-  enforces the command's own timeout and kills its tree whether or not any replica lives. The
-  kernel's cancellation owner sends `kill({ tags })` through `dockerStopTransport` as an outbox
-  row in the cancelling transaction. The supervisor persists tombstones for unseen tags. Stops
-  stay owed until `verifyStop` proves them.
-- **Suspend and destroy** are exclusive-lease lifecycle steps (`pause`, `unpause`, container and
-  volume removal). The idle and inactive sweeps run per loaded provider, as today.
+- **Leases.** These are unchanged:
+  - `SandboxService`'s Redis shared and exclusive leases and the generation fence;
+  - `bind` committing `allocationId → resourceId` in PG under the lease generation, with
+    `StaleFenceError` for a stale holder;
+  - provider calls outside transactions.
+- **Kill on abort.** Commands run detached under the in-container supervisor, so an abort never
+  depends on a connection. The supervisor enforces each command's own timeout and kills its whole
+  tree under its subreaper, whether or not any replica lives. The cancellation owner owes
+  `kill({ tags })` as an outbox row in the cancelling transaction. The supervisor tombstones tags
+  it has not seen. Stops stay owed until `proc.verify` or the stop transport's `verifyStop` proves
+  them. Suspend and destroy are exclusive-lease steps (`pause`, `unpause`, removal).
+- **Resume.** `settle` runs on every resume before any work.
 - **Multi-replica.**
-  - Every kernel role replica builds its own route per dispatch and holds no process state beyond
-    that dispatch.
-  - The pairing row is read from PG on each attest. The guard holds only the comparison key and
-    per-connection state.
-  - Every replica connects to one guard. A guard restart drops in-flight dispatches as unknown,
-    and new dispatches measure afresh.
-  - Streams (`openStream`) stay on the gateway replica that holds them, as the existing stream
-    holds require.
-  - Scaling the guard is refused. Exactly one copy runs per host, set by `scale: 1`, and
-    `capybara doctor isolation` checks it.
+  - Every kernel replica builds its route per dispatch and keeps no process state beyond that
+    dispatch.
+  - The pairing row is read from PG at each attest, and the guard holds only K and per-connection
+    state.
+  - Every replica uses the one guard. No connection outlives a 60 s call, so connection counts
+    track live calls, not live commands.
 
 ## 6. Limits
 
 | Limit | Value | Source |
 | --- | --- | --- |
-| Identity measurement plus peer probe per attest | 10 s total, shared with the dispatch's deadline | 3.1c §6.2 |
-| Ordinary Engine operation | 60 s; validated body read 60 s | 3.1c §6.2 |
+| Attest (D re-read, image check, probe) | 10 s, with the probe at 2 s; shared with the call deadline | 3.1c §6.2 |
+| Ordinary Engine call, including a short attached exec | 60 s; validated body read 60 s | 3.1c §6.2 |
 | Image pull | 15 min | 3.1c §6.2 |
-| Request body | ≤ 32 KiB, JSON, Content-Length (ACL) | haproxy.cfg |
-| JSON response | ≤ 4 MiB | plugin parity |
-| `writeFile` and stdin bytes | `DEVICE_SERVICE_MAX_MESSAGE` (8 MiB) per call, in 64 KiB chunks | wiring spec |
-| Guard connections | 256 in total, 64 per kernel replica incarnation; past the limit the connection is refused, never queued | new |
+| Request body | ≤ 32 KiB JSON with Content-Length (ACL); stdin frame ≤ 8 MiB + 64 KiB | haproxy.cfg, §2.4 |
+| JSON response | ≤ 4 MiB | parity |
+| HAProxy tunnel timeout | 120 s (from 8 h) | §2.7 |
+| Guard connections | 256 in total, 64 per kernel replica incarnation; over the cap a connection is refused, never queued | new, checked by T9 |
+| Concurrent peer probes | 32 | new |
 | Concurrent commands per device | `sandbox.maxConcurrentCommands` (6) | existing |
-| Exec output | `maxOutputBytes`, UTF-8 boundary truncation inside the supervisor | contract |
 
-The 256 and 64 values are first guesses. They are checked by the T7 load run (§7), not fitted to
-any one host.
+The guard connection values are starting points. The load run T9 checks them, and they are not
+tuned to any one host.
 
-## 7. Test plan
+## 7. Tests, PR split, estimate
 
-Tests are written red first. Unit and integration tests need no Docker. The container tests join
-`packages/kernel/test/container-tests.json`, run one file at a time locally with
-`CAPYBARA_TEST_WORKERS=2`, and are gated by CI on Linux.
+Tests are written red first. Unit and integration tests need no Docker. Container tests join
+`packages/kernel/test/container-tests.json`. Locally they run one file at a time with
+`CAPYBARA_TEST_WORKERS=2`, and CI on Linux gates them.
 
-- **Unit (kernel).**
-  - The guard parses `/info` strictly: duplicate keys, case conflicts, trailing bytes, truncated
-    bodies and a missing ID each refuse.
-  - Tags are compared under the HMAC.
-  - Each attest fact is derived as specified.
-  - A transport template exists for each new method. Its capture fixture fails on any byte
-    change, and a hostile step, name or response mutant is refused.
-- **Integration (kernel).**
-  - The route over fake Engines from `packages/testing` engine-pairing fakes covers:
-    - zero dials on policy refusal;
-    - zero business bytes on a missing, equal or changed tag;
-    - no redial after loss;
-    - revocation mid-dispatch.
-  - Enrollment covers: the CLI confirmation, the audit row, the lock outside the transaction, and
-    re-enrollment raising `generation`.
-- **Container tier (kernel, real daemons).** D is a `docker:dind` container with
-  `userns-remap`. I is the CI isolation Engine. The tier uses the real HAProxy, the real guard and
-  two kernel replicas.
-  - T1: an isolated device-docker revision under a seam flag for device-docker creates a device.
-    It then runs exec, `writeFile`, `readFile`, background start, tail and status, suspend,
-    resume and destroy, with the work split across both replicas.
-  - T2: abort mid-exec. The supervisor kills the tree, the owed kill settles, and the device
-    accepts new work.
-  - T3: D and I on one daemon. Every attest refuses, and the guard's forward counter stays at
-    zero.
-  - T4: restart dind with a new data root, which gives a new ID. The device fails
-    `device.unavailable`, and nothing is recreated.
-  - T5: the guard is down. The call fails with `DeviceRequestNotSentError`, and nothing is
-    recorded as sent.
-  - T6: revoke the grant mid-exec. The connection closes within 5 s, and the kill is owed.
-  - T7: the replica holding a background command dies. The command runs to its own timeout, and
-    the other replica settles it.
-  - T8: `/info`, an unknown version and a raw path through the ACL are each denied.
-- **Plugins.** Image contract v2 tests run the supervisor verbs under the real image. The
-  conformance suite runs against both placements. An isolated job proves that the revision has no
-  full-access grant.
+**Unit tests (kernel).**
+- The guard's strict `/info` parse: duplicate keys, case conflicts, trailing bytes, truncation and
+  a missing ID.
+- The guard's state machine: `new`, `attested`, stale, `refused`, `tunnel`.
+- Probe framing and `kc`.
+- Each attest fact.
+- Per method: the template and capture fixture, with hostile steps, names and responses refused.
+- The declarations replacement, including a child that claims more.
+- `version` mode checks: group write, a symlink, a wrong owner.
 
-**PR split.** Each security-relevant PR gets the coordinator's review.
+**Integration tests (kernel).**
+- The route over the `packages/testing` engine-pairing fakes:
+  - zero dials on a policy refusal;
+  - zero business bytes on a missing, equal or changed tag;
+  - no redial;
+  - revocation mid-call;
+  - a device-only attest refused unless the grant carries `host.no-isolation`.
+- Enrollment:
+  - automatic first enrollment with its audit;
+  - refused automatic enrollment while a device exists;
+  - the CLI re-enrollment rewriting `engineId` and raising `generation`;
+  - the lock outside the transaction.
 
-| PR | Repo | Content | Security |
-| --- | --- | --- | --- |
-| C1 | core | This spec | — |
-| P1 | plugins | Image contract v2: `/opt/cap/init`, `/opt/cap/supervisor`, the verbs moved from `runtime-source.ts` into the image | yes |
-| C2 | core | `device-engine-guard`, the isolation guard's peer probe, the HAProxy backend move (ACL change lands in plugins first, then the `marketplace.commit` bump), compose wiring | yes |
-| C3 | core | `device_engine_pairings` migration, enrollment CLI and audit, production `DockerRoute`, `sandbox.dockerEngine.url` | yes |
-| C4 | core | Profile v2 and the missing methods, egress proxy in the profile (two or three PRs by method family) | yes |
-| C5 | core | Production `effective` resolver for device-docker, a seam flag naming device-docker, container tier T1–T8 | yes |
-| C6 | core | Remove `ctx.net.deviceEngine`, `permissions.net.deviceengine`, `net.deviceEngines` (SDK changeset) | low |
-| P2 | plugins | Isolated device-docker revision: drop `rawEgress` from the isolated build, isolated CI job | yes |
+**Container tier.** Real HAProxy, the real guard, two kernel replicas, D in a dind container
+(S7(a): with `userns-remap` and `runsc`) and I as the CI isolation Engine.
 
-Marking `device-provider@2` isolatable stays with 5.3a.
+| # | Case |
+| --- | --- |
+| T1 | An isolated device-docker revision, under a seam flag naming device-docker, runs: create, exec, `writeFile`, `readFile`, background start, tail and status, list, scan, suspend, resume (with `settle`) and destroy. The work is split across the replicas. |
+| T1b | The same revision in process under `host.no-isolation`, with the device-only attest, and then retired to isolation with no reinstall. |
+| T2 | Abort mid-exec: the supervisor kills the tree, the owed kill settles, and new work is admitted. |
+| T3 | D and I on one daemon: every attest refuses, and the guard forwards zero requests. |
+| T3b | Two different keys with D = I: refused at `kc`. |
+| T3c | Business bytes before any attest on a connection: 403, zero forwarded. |
+| T4 | A new D (new data root): `device.unavailable`, nothing recreated. Then re-enrollment, after which the gone paths apply. |
+| T5 | The guard is down: `DeviceRequestNotSentError`. |
+| T6 | Grant revoked mid-call: the connection closes within 5 s, and the kill is owed. |
+| T7 | The replica holding a background command dies: the command runs to its own timeout, and the other replica settles it. |
+| T8 | Every capture fixture replayed through the real HAProxy. `/info`, another version, unversioned paths and HEAD are each denied. |
+| T9 | **Load run** with the isolation-load tool: attest latency p50 and p95 (two `/info` calls plus the probe), guard connection counts and the refusal at the cap. |
+| T10 | A real isolated child cannot reach `sandbox-proxy` (a negative network probe from inside the child). |
+| T11 | A create naming `capybara_default`, `capybara_sandbox` or any network without the kernel label is refused by both the ACL and the guard. |
+| T12 | Long output across many `tail` dispatches, with no held connection. |
 
-**Estimate.** About 8 to 11 working days. The brief estimated 2 to 3 days of implementation, but
-that did not include these gaps:
-- the image contract (P1);
-- the missing transport methods and the egress proxy (C4);
-- the guard (C2).
+**Plugins.** The image contract v2 tests run every subcommand under the real image as its named
+user, including the `version` mode checks and `file.commit`'s link refusal. An isolated CI job
+proves the revision has no full-access grant.
 
-The E2B peer shares the `effective` resolver in `revision.ts` and `resolveCloudCredentials`.
-Changes to their shape go through the coordinator.
+**New check.** `check:compose-sandbox` asserts on the rendered Compose model:
+- neither `sandbox-proxy` nor the guard has `ports:`;
+- `sandbox` keeps `internal: true` with exactly the expected members;
+- only the guard mounts the Docker socket.
 
-## 8. The three hardest decisions
+It is proven red with violating fixtures, listed in `tools/checks/README.md`, and runs in full on
+PRs because it is cheap and reads only `docker/`.
 
-- **H1, the trust anchor (S1).** The design keeps the measured invariant D ∩ I = ∅ and drops the
-  independent anti-rollback authority and the host supervisor. Without that drop there is no
-  production binding this quarter. With it, the system makes no claim against restored snapshots
-  or host root.
-- **H2, two implementations.** The isolated placement uses the kernel's request builder. The
-  in-process placement on hosts without isolation keeps the plugin's own client. One image
-  contract and one conformance suite bind them. The alternative was to require isolation for
-  Docker devices.
-- **H3, measurement granularity (S2 and S3).** The design measures per held connection and
-  compares with the peer live on every attest, behind network-position authentication. The
-  pairing protocol instead required a fresh socket per operation, signed endorsements and mTLS.
+**PR split.** Each PR marked "yes" gets the coordinator's review.
+
+| PR | Repo | Content | Security | Days |
+| --- | --- | --- | --- | --- |
+| C1 | core | This spec | — | — |
+| P1 | plugins | Image contract v2: dispatcher, subcommands and frames moved from the embedded scripts; `images.json`; `cap-sandbox`; ACL rows with violating cases | yes | 2 |
+| C2 | core | `device-engine-guard` (state machine, socket checks, network label checks), the isolation guard's probe, the HAProxy backend move plus the ACL copy and `marketplace.commit` bump, `check:compose-sandbox` | yes | 2 |
+| C3 | core | `device_engine_pairings` migration, automatic and CLI enrollment, the production `DockerRoute` (paired and device-only), `deployment.id`, `sandbox.dockerEngine.url` | yes | 1.5 |
+| C4 | core | Profile v2 (names, hardening, egress proxy, image pin, runtime), the methods of §2.7 with their fixtures, the declarations replacement; two PRs (lifecycle and files, then commands and egress) | yes | 3 |
+| C5 | core | In-process dispatch into `dockerTransport` under `host.no-isolation`; the production `effective` resolver; the device-docker seam flag | yes | 1 |
+| C7 | core | Container tier T1–T12 | — | 2 |
+| P2 | plugins | The revision: drop `rawEgress`, `docker-api.ts` and the provider bodies, narrow the config; isolated CI job | yes | 0.5 |
+| C6 | core | Remove `ctx.net.deviceEngine`, `permissions.net.deviceengine` and `net.deviceEngines` (`gen:sdk-api`, plugin-sdk changeset), off the critical path | low | 0.5 |
+| F1 | both | Services, `openStream`, `privateHosts`, in-place network update | yes | 2–3, next step |
+
+**Estimate.** The critical path, P1 through P2, takes **about 12 days with S7 (b)** and **14 to 15
+days with S7 (a)**. C6 adds half a day off the path, and F1 follows as its own step. The review
+estimated 9 to 12 days with the cuts. My figure is at the top of that range because C7 now carries
+T1b, T9 and T10–T12. 5.3a, marking `device-provider@2` isolatable, stays held. E2B shares the
+`effective` resolver, `resolveCloudCredentials` and the §2.4 contract, so any change to their shape
+goes through the coordinator.
 
 ## AGENTS.md rules touched
 
-- **Sandboxes.** Each device stays bound to its provider for life. `OperationRules` are enforced
-  per call, including write roots and network access through the egress proxy. Every command is
-  reviewed and the review fails closed. A process tree is killed on abort. The socket proxy and
-  the new guard are never published on a host address, and no sandbox joins their networks.
-- **Extensions.** Each revision runs under its own grant. The isolated revision holds no full
-  access, and the in-process placement keeps its reviewed `rawEgress`. A failed isolation refuses
-  activation, with no in-process fallback. Org calls carry the effective config, read on the host.
-- **Multi-replica discipline.** No process state outlives a dispatch. The pairing row lives in PG.
-  Enrollment is `@Transactional()`, with its lock outside the transaction. Owed kills are outbox
-  rows. Leases and fences are unchanged.
-- **Migrations.** One new platform table, with no `org_id` and no extension login grant. It is
-  plain SQL with `IF NOT EXISTS`.
-- **Config.** `sandbox.dockerEngine.url` is platform-only and non-hot. The `endpoint` field leaves
-  the isolated build's config.
-- **Platform tool.** Enrollment is a human security-consent exclusion.
+- **Sandboxes.**
+  - A device stays bound to its provider for life.
+  - `OperationRules` are enforced per call: write roots, and network through the egress proxy.
+  - Command review fails closed, and a process tree is killed on abort by the in-sandbox
+    supervisor.
+  - Neither the socket proxy nor the guard is published on a host address.
+  - **No sandbox joins a Compose network.** The guard enforces this, and `check:compose-sandbox`
+    is a new check, proven red.
+  - The Security section of `writing-device-providers` changes: the socket moves to the guard, and
+    the measured attest, the `cap-` names and the backup exclusion are added.
+- **Extensions.**
+  - One revision without `rawEgress` runs under its own grant: isolated, or in process only while
+    `host.no-isolation` is granted.
+  - A failed isolation refuses activation, with no in-process fallback.
+  - Declarations come from the enforcing transport.
+  - Org calls carry the effective config, read on the host.
+- **Plugins and the catalog.**
+  - The image contract is pinned by digest inside the reviewed archive.
+  - The ACL is a cross-repo copy, with the `marketplace.commit` bump (`bootstrap-haproxy`,
+    `bootstrap-compose-ref`).
+  - capybara-device's image pin moves with `gen:device-image-pin`.
+- **Multi-replica discipline.**
+  - No process state outlives a call, and the pairing row lives in PG.
+  - Enrollment is `@Transactional()`, with its lock outside the transaction.
+  - Owed kills are outbox rows. Leases and fences are unchanged.
+- **Migrations.** One platform table, with no `org_id` and no extension login grant, in plain SQL
+  with `IF NOT EXISTS`.
+- **Config.**
+  - `deployment.id` and `sandbox.dockerEngine.url` are platform-only and non-hot (`adding-config`,
+    with `docs/config.md` regenerated).
+  - The plugin's `network` regex narrows to `^cap-`, and `endpoint` is removed.
+- **Kernel.** The new CLI command `capybara device-engine enroll` and the route are Nest providers
+  with explicit `@Inject`.
+- **Deploy docs.** `docs/deploy` covers the S7 choice for D, the backup exclusion of the K volume,
+  the restore runbook and `CAPYBARA_DEPLOYMENT_ID`.
 - **Public API reports.** C6 changes the SDK: `pnpm gen:sdk-api` plus a plugin-sdk changeset.
-- **Tests.** New unit and container tests join their lists. There are no fixed sleeps.
+  P2 changes the plugin's config.
+- **Tests.** New unit and container tests join their lists, and none uses a fixed sleep.
 - A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
