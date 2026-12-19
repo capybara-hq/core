@@ -1884,7 +1884,7 @@ cover the same steps.
 The normal upgrade applies 0226, including on installations using their original database login.
 Compose applies it through `init`. The migration requires an `org_scope` policy on each kernel
 table with an `org_id` column and enables and forces those policies in one transaction.
-A non-superuser schema owner can continue to serve requests with `db.rls=off` (the default)
+A non-superuser schema owner can continue to serve requests with an explicit `db.rls=off`
 or `scoped`, because the policies admit all rows in these modes.
 
 **Backups and restores.** After 0226, a non-superuser owner subject to RLS must pass
@@ -1918,7 +1918,7 @@ describe the fixture and timing.
 
 ### Enable enforcement after the upgrade
 
-`db.rls` defaults to `off` in the kernel, but **the Compose default is `enforce`**: `compose.yaml`
+The kernel and Compose both default to `db.rls=enforce`. The Compose file
 sets `CAPYBARA_DB__RLS=enforce` with split roles for every kernel role, so a Compose deployment
 needs none of the steps below. Other deployments enable it like this:
 

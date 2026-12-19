@@ -129,6 +129,22 @@ describe.each([
         expect(await rlsEnforceProblem(owner, "capybara_owner")).toMatch(
           /owns or is a member of the owner/,
         );
+        expect.soft(KernelConfigSchema.shape.db.parse({ url: runtimeUrl }).rls).toBe("enforce");
+        await sql`CREATE ROLE probe_owner NOLOGIN`.execute(admin);
+        await sql`CREATE TABLE capybara.owner_probe (id integer)`.execute(admin);
+        try {
+          await sql`ALTER TABLE capybara.owner_probe OWNER TO capybara_runtime`.execute(admin);
+          expect(await rlsEnforceProblem(runtime, "capybara_owner")).toContain(
+            "owns capybara.owner_probe",
+          );
+          await sql`ALTER TABLE capybara.owner_probe OWNER TO probe_owner;
+            GRANT probe_owner TO capybara_runtime`.execute(admin);
+          expect(await rlsEnforceProblem(runtime, "capybara_owner")).toContain(
+            "owns capybara.owner_probe",
+          );
+        } finally {
+          await sql`DROP TABLE capybara.owner_probe; DROP ROLE probe_owner`.execute(admin);
+        }
         await sql`ALTER ROLE capybara_runtime BYPASSRLS`.execute(admin);
         try {
           expect(await rlsEnforceProblem(runtime, "capybara_owner")).toBe(
