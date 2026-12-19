@@ -1,4 +1,3 @@
-import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { assertAuthorityWriteHeld } from "../sandbox/permission-authority-lock.js";
@@ -40,7 +39,6 @@ export async function assertOutsideEnableSafe(
     .where("device_id", "=", who.deviceId)
     .where("account_id", "=", who.accountId)
     .where("revoked_at", "is", null)
-    .where(sql<boolean>`expires_at IS NULL`)
     .execute();
   for (const grant of grants) {
     const scope = GrantScope.safeParse(grant.scope);

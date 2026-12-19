@@ -127,9 +127,8 @@ export async function assertSplitRolesServer(pool: QueryExecutorProvider): Promi
 /** {@link assertSplitRolesServer} over a short-lived connection to `db.url`. */
 export async function checkSplitRolesServer(
   db: Pick<KernelConfig["db"], "url" | "connectTimeoutMs">,
-  onIdleError?: (err: Error) => void,
 ): Promise<void> {
-  const pool = createDb(db.url, 1, onIdleError, { connectTimeoutMs: db.connectTimeoutMs });
+  const pool = createDb(db.url, 1, undefined, { connectTimeoutMs: db.connectTimeoutMs });
   try {
     await assertSplitRolesServer(pool);
   } finally {

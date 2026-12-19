@@ -4,7 +4,7 @@
  * the instrumentations can patch them; then runs the CLI. Without an endpoint no OpenTelemetry
  * module is imported at all.
  */
-import { isCutover, parseCli } from "./args.js";
+import { parseCli } from "./args.js";
 import { loadEnvFile, takeEnvFileOption } from "./env-file.js";
 import { metricsEnabled, tracingEnabled } from "./tracing-env.js";
 
@@ -13,7 +13,7 @@ let command: ReturnType<typeof parseCli> | undefined;
 try {
   // The CLI loads the env file again and reports errors; here it only has to see OTEL_* in it.
   const { argv: rest, file } = takeEnvFileOption(argv);
-  if (!isCutover(argv)) loadEnvFile(file, process.cwd());
+  loadEnvFile(file, process.cwd());
   command = parseCli(rest);
 } catch {
   command = undefined;

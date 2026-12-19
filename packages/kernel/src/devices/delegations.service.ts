@@ -53,11 +53,6 @@ export class Delegations {
     await this.owners.lock(who);
     const rows = await this.rows(who)
       .select(["id", "revision", "scope", "conversation_id", "task_id", "revoked_at"])
-      .select(
-        sql<boolean>`expires_at IS NOT NULL AND (revoked_at IS NULL OR revoked_reason = 'duration_removed')`.as(
-          "requiresConfirmation",
-        ),
-      )
       .select((eb) => {
         const profile = eb
           .selectFrom("conversations as c")
@@ -127,7 +122,6 @@ export class Delegations {
         taskId: r.task_id,
         targetTitle: r.task_id ? r.taskTitle : r.conversationTitle,
         revokedAt: r.revoked_at,
-        ...(r.requiresConfirmation && { requiresConfirmation: true }),
         profile: r.profile,
         profileRevision: r.profileRevision,
         stopPending: r.task_id ? tasks.has(r.task_id) : roots.has(r.conversation_id),
@@ -272,7 +266,6 @@ export class Delegations {
       throw staleDecision();
     const prior = await this.rows(who)
       .select(["id", "revision", "revoked_at", "scope"])
-      .select(sql<boolean>`expires_at IS NULL`.as("untimed"))
       .where(taskId ? "task_id" : "conversation_id", "=", taskId ?? conversationId ?? "")
       .orderBy("revision", "desc")
       .orderBy(sql`revoked_at IS NULL`, "desc")
@@ -292,8 +285,7 @@ export class Delegations {
       previous.data.machineId === machineId &&
       previous.data.epoch === ceiling.epoch &&
       previous.data.taskRevision === scope.taskRevision;
-    // An explicit review can replace a dated decision, never continue its identity.
-    const active = prior?.untimed && !prior.revoked_at && continuous;
+    const active = prior && !prior.revoked_at && continuous;
     const unchanged = active && isDeepStrictEqual(previous.data, scope);
     const id = active ? prior.id : randomUUID();
     const revision = unchanged ? expectedRevision : expectedRevision + 1;

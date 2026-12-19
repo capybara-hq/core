@@ -1013,7 +1013,7 @@ describe("where the choice shows (editable in a new conversation and an owner's 
   });
 });
 
-it.each(["revoked", "missing", "dated"])(
+it.each(["revoked", "missing"])(
   "offers another authorization for the same Auto profile after %s",
   async (reason) => {
     resetNavigation("/chat/c1");
@@ -1032,25 +1032,7 @@ it.each(["revoked", "missing", "dated"])(
       "POST /api/v1/orgs/o1/devices/e1/delegations": () => json(201, {}),
       "GET /api/v1/orgs/o1/devices/e1/delegations": () =>
         json(200, {
-          delegations:
-            reason === "revoked"
-              ? [revoked]
-              : reason === "dated"
-                ? [
-                    {
-                      ...revoked,
-                      revokedAt: null,
-                      requiresConfirmation: true,
-                      scope: {
-                        kinds: ["private-host"],
-                        hosts: ["old.test:443"],
-                        directories: [],
-                        services: [],
-                        serviceScopes: {},
-                      },
-                    },
-                  ]
-                : [],
+          delegations: reason === "revoked" ? [revoked] : [],
         }),
       "PATCH /api/v1/orgs/o1/conversations/c1/permissions": () => json(200, { revision: 1 }),
     };

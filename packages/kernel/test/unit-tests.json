@@ -200,7 +200,6 @@
   "identity/sso-decisions.unit.test.ts",
   "identity/sso-paths.test.ts",
   "infra/config.test.ts",
-  "infra/cutover-reservation.test.ts",
   "infra/kernel-events.test.ts",
   "infra/org-scope.test.ts",
   "infra/process-guards.test.ts",

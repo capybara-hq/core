@@ -8,8 +8,6 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { currentTreeAuthority } from "../../src/device-access/host-decisions.js";
-import { bindExec } from "../../src/devices/grant-exec.js";
 import {
   changeAuthority,
   confirmTree,
@@ -20,20 +18,13 @@ import {
 } from "../../src/devices/grant-lifecycle.js";
 import { GrantRepair } from "../../src/devices/grant-repair.js";
 import { GrantWorker } from "../../src/devices/grant-worker.js";
-import { liveDelegation } from "../../src/devices/live-delegation.js";
 import { assertWithdrawalComplete, fenceWithdrawal } from "../../src/devices/withdrawal-fence.js";
 import { oweConnectedStops } from "../../src/dial-in/connected-stops.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { sha256Hex } from "../../src/identity/hash.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
-import { XactLock } from "../../src/infra/database/xact-lock.js";
-import {
-  ConversationDirectories,
-  liveConversationDirectories,
-} from "../../src/sandbox/conversation-directories.js";
+import { liveConversationDirectories } from "../../src/sandbox/conversation-directories.js";
 import { killTag } from "../../src/sandbox/operation-revoke.js";
-import { PermissionAuthorityEpochStore } from "../../src/sandbox/permission-authority-epochs.js";
-import { PermissionAuthorityLock } from "../../src/sandbox/permission-authority-lock.js";
 import { ceilingWritesOver } from "../helpers/identity.js";
 import { fixture, id, machineId, owner, placementId, tree } from "./grant-fixture.js";
 
@@ -420,106 +411,6 @@ it("delivers ceiling reductions in order and keeps debt on stale enrollment or a
     expect(await head()).toEqual([]);
     expect(lowerCeiling).toHaveBeenCalledTimes(4);
   }));
-
-it.each(["-1 hour", "1 hour"])("never adopts dated authority (%s) into untimed work", (age) =>
-  withOrgScope("o", async () => {
-    const a = replica();
-    const key = tree("one");
-    const grant = await a.grant();
-    const { bindingId } = await a.tx.run(() => reserveTree(a.db.db, a.outbox, { ...key, grant }));
-    const treeLive = () =>
-      a.db
-        .selectFrom("device_work_bindings as b")
-        .select("b.id")
-        .where("b.org_id", "=", "o")
-        .where("b.id", "=", bindingId)
-        .where(currentTreeAuthority)
-        .executeTakeFirst();
-    expect(await treeLive()).toBeDefined();
-    await sql`update capybara.device_delegations set starts_at=now()-interval '2 hours', expires_at=now()+${age}::interval where org_id='o' and id=${id}`.execute(
-      a.db.db,
-    );
-    expect(await liveDelegation(a.db.db, { ...owner, taskId: "task" })).toBeUndefined();
-    expect(await treeLive()).toBeUndefined();
-    await expect(
-      a.tx.run(() => reserveTree(a.db.db, a.outbox, { ...tree("two"), grant })),
-    ).rejects.toThrow();
-  }),
-);
-
-it.each(["-1 hour", "1 hour"])(
-  "reapproval retires dated directories (%s) and stops the original command",
-  (age) =>
-    withOrgScope("o", async () => {
-      const { tx, db, outbox } = replica();
-      const subject = { orgId: "o", deviceId: "d", rootConversationId: "one" };
-      const lock = new PermissionAuthorityLock(db, tx, new XactLock(db, tx));
-      const directories = new ConversationDirectories(
-        db,
-        tx,
-        new PermissionAuthorityEpochStore(db, tx, lock),
-        outbox,
-      );
-      const approve = () =>
-        tx.run(async () => {
-          await lock.acquire(subject, { kind: "write", level: "root" });
-          return directories.grantLocked({
-            ...subject,
-            path: "/extra",
-            grantedBy: "a",
-            approvalId: null,
-          });
-        });
-      const original = await approve();
-      const bind = async () => {
-        const tag = deviceExecTag(Date.now(), randomUUID());
-        const rules = { privateHosts: [], publicNetwork: "open" as const, writeRoots: ["/extra"] };
-        await sql`INSERT INTO capybara.sandbox_operation_intents
-          (operation_id,org_id,account_id,device_id,root_conversation_id,conversation_id,ordinal,method,input_hash,tag,rules,epochs,
-           provider,provider_version,instance_machine_id,instance_id,instance_created_at,deadline,retain_until,state,execution_id)
-          VALUES (${randomUUID()},'o','a','d','one','one',0,'exec','input',${tag},${JSON.stringify(rules)}::jsonb,'{}',
-          'device-local','1',${machineId},'instance',now(),now()+interval '1 minute',now()+interval '1 day','dispatching',${randomUUID()})`.execute(
-          db.db,
-        );
-        const row = await db
-          .selectFrom("sandbox_operation_intents")
-          .selectAll()
-          .where("org_id", "=", "o")
-          .where("tag", "=", tag)
-          .executeTakeFirstOrThrow();
-        await tx.run(() =>
-          bindExec(db.db, row, rules, {
-            grant: undefined,
-            authoritySource: "once",
-            outside: false,
-            unattended: false,
-            directories: [],
-            hosts: [],
-          }),
-        );
-        return () =>
-          db
-            .selectFrom("device_work_bindings")
-            .select("status")
-            .where("org_id", "=", "o")
-            .where("tag", "=", tag)
-            .executeTakeFirst();
-      };
-      const prior = await bind();
-      expect(await prior()).toEqual({ status: "dispatching" });
-      await sql`update capybara.conversation_device_directories set expires_at=now()+${age}::interval where org_id='o' and id=${original.id}`.execute(
-        db.db,
-      );
-      expect(await liveConversationDirectories(db.db, subject)).toEqual([]);
-      // The same path can occur independently in the base rules.
-      expect(await (await bind())()).toBeUndefined();
-      const next = await approve();
-      expect(next.id).not.toBe(original.id);
-      expect(await approve()).toEqual(next);
-      expect(await prior()).toEqual({ status: "stopping" });
-      expect(await liveConversationDirectories(db.db, subject)).toEqual([next]);
-    }),
-);
 
 it.each(["receipt", "replacement"])(
   "replays a stopping tree on connect and verifies the %s",

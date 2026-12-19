@@ -23,7 +23,7 @@ const latestOf = (p: { build: { latest: boolean }[] }) => {
 };
 
 describe("IMAGES", () => {
-  it("ships the API role and one-shot CLI entrypoint required by directory cutover", () => {
+  it("ships the API role and the CLI entrypoint in the API image", () => {
     const api = IMAGES.find((target) => target.image === "capybara-api");
     if (!api) throw Error("Missing API release target");
     expect(api.roles).toBe("api");

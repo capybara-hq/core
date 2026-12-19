@@ -450,6 +450,8 @@ the maintenance window. Announce protocol 9 downtime before the outage. Stop new
 drain old jobs and commands, withdraw dated decisions and verify stops. Fence old replicas
 and back up the deployment. Preserve audit history and outstanding stop obligations.
 Ask owners to reconfirm projects and Auto mode scopes before use.
+The contract migration `0291` drops the old timing columns and refuses to run while a
+timed decision is still live, so upgrade through a release before it first.
 
 Replacing the binary does not stop protocol 9 processes. Protocol 10 refuses a protocol 9
 credential and asks for a new login. It neither resumes old launches nor takes over their

@@ -8,7 +8,7 @@ import {
   LOG_FORMATS,
   type LogFormat,
 } from "@capybara-hq/kernel";
-import { type Command, isCutover, parseCli, USAGE, UsageError } from "./args.js";
+import { type Command, parseCli, USAGE, UsageError } from "./args.js";
 import { type PasswordInput, runAdminCreate } from "./commands/admin-create.js";
 import { runAdminGrant } from "./commands/admin-grant.js";
 import { runBootstrap, runBootstrapApprove, runBootstrapReview } from "./commands/bootstrap.js";
@@ -29,7 +29,6 @@ import { runPluginsImport, runPluginsList } from "./commands/plugins.js";
 import { runReloginResidual } from "./commands/relogin-residual.js";
 import { runSecretsRewrap } from "./commands/secrets.js";
 import { runStart } from "./commands/start.js";
-import { runWithdrawal } from "./commands/withdraw-dated-directories.js";
 import { loadEnvFile, takeEnvFileOption } from "./env-file.js";
 import { exitAfterShutdown, runShutdownHooks } from "./shutdown.js";
 
@@ -101,12 +100,9 @@ export async function main(
   let cmd: Command;
   let envFile: string | undefined;
   try {
-    if (isCutover(argv)) cmd = parseCli(argv);
-    else {
-      const { argv: rest, file } = takeEnvFileOption(argv);
-      envFile = loadEnvFile(file, io.cwd, envFileLoader(env));
-      cmd = parseCli(rest);
-    }
+    const { argv: rest, file } = takeEnvFileOption(argv);
+    envFile = loadEnvFile(file, io.cwd, envFileLoader(env));
+    cmd = parseCli(rest);
   } catch (e) {
     if (!(e instanceof UsageError)) throw e;
     io.stderr.write(`capybara: ${e.message}\n\n${USAGE}\n`);
@@ -115,7 +111,7 @@ export async function main(
   const useLogger = opts.onCommand?.(cmd.command, log) ?? (() => {});
   // An admin command works across the deployment: the platform org scope (RLS spec §5.1).
   // `capybara start` scopes each entry point of the running kernel itself.
-  if (cmd.command === "start" || cmd.command === "withdraw-dated-directories") return dispatch();
+  if (cmd.command === "start") return dispatch();
   return asPlatform(`capybara ${cmd.command}`, dispatch);
 
   async function dispatch(): Promise<number | undefined> {
@@ -123,8 +119,6 @@ export async function main(
       case "help":
         io.stdout.write(`${USAGE}\n`);
         return 0;
-      case "withdraw-dated-directories":
-        return runWithdrawal(io);
       case "migrate":
         return runMigrate(log, env);
       case "bootstrap":
@@ -228,15 +222,6 @@ export async function main(
  * every other command is short-lived and exits with 1 on the first one.
  */
 function installFatalHandlers(command: string, log: KernelLogger): (log: KernelLogger) => void {
-  if (command === "withdraw-dated-directories") {
-    const fatal = () => {
-      process.stderr.write("stage=failed\n");
-      process.exit(1);
-    };
-    process.on("unhandledRejection", fatal);
-    process.on("uncaughtException", fatal);
-    return () => {};
-  }
   if (command === "start") {
     let current: KernelLogger = log;
     installProcessGuards({
