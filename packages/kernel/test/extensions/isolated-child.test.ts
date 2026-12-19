@@ -1218,18 +1218,44 @@ it("refuses every device access method in the child without a broker frame (5.1e
 });
 
 it("registers a conversation target provider's onServiceEvent during setup only (5.1e PR 4e)", async () => {
-  const { handle } = await fixture(`
+  const { handle, broker } = await fixture(`
     export default {
       name: "test-plugin", version: "1.0.0", sdk: "*", provides: ["conversation-target@1"],
-      permissions: {},
+      permissions: { tools: ["late"] },
       setup(ctx) {
         ctx.deviceAccess.onServiceEvent("agents", async () => {});
+        ctx.tools.register({name: "late", description: "Late", inputSchema: {}}, async () => {
+          try {
+            ctx.deviceAccess.onServiceEvent("later", async () => {});
+            return "registered";
+          } catch (e) {
+            return e.message;
+          }
+        });
       }
     };
   `);
   expect(await handle("initialize", initialize, signal)).toMatchObject({
-    callbacks: [{ kind: "service.event", id: "service.event:agents", service: "agents" }],
+    callbacks: [
+      { kind: "service.event", id: "service.event:agents", service: "agents" },
+      { kind: "tool", id: "tool:late" },
+    ],
   });
+  await prepareFixtureConfig(handle);
+  // after setup the ledger is sealed: no further service event registers, and nothing is sent
+  expect(
+    await handle(
+      "invoke",
+      {
+        callback: "tool:late",
+        invocation: "late",
+        configVersion: fixtureConfigVersion,
+        args: [null, {}],
+      },
+      signal,
+    ),
+  ).toBe("Isolated callbacks must be registered during setup");
+  expect(broker).not.toHaveBeenCalled();
 });
 
 it("brokers the tool-scoped device access methods and settles reports before the result (5.1e PR 2)", async () => {
