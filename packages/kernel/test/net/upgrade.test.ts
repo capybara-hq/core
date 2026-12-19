@@ -1007,6 +1007,73 @@ it("keeps Slack control deadlines separate from traffic and other sockets", () =
   }
 });
 
+/** A Slack heartbeat guard on fake timers whose clock runs `lag()` ms late (a busy event loop). */
+function slackGuard(lag: () => number) {
+  const now = vi.spyOn(performance, "now").mockImplementation(() => Date.now() + lag());
+  const close = vi.fn(),
+    ping = vi.fn();
+  const guard = new ConnectionGuard(
+    {
+      plugin: "slack",
+      kind: "websocket",
+      maxMessageBytes: 1024,
+      idleMs: 600000,
+      bucket: new ByteBucket(100000),
+      meter: vi.fn(),
+      slackHeartbeat: true,
+    },
+    close,
+    ping,
+  );
+  guard.start();
+  guard.serverPing();
+  return { guard, close, ping, restore: () => now.mockRestore() };
+}
+
+it("keeps a Slack socket whose pongs come in time when the ping ticks run late", () => {
+  vi.useFakeTimers();
+  // Each tick runs 50 ms later than the one before (load); every pong comes 1 ms after its ping
+  let lag = 0;
+  const s = slackGuard(() => lag);
+  try {
+    for (let tick = 1; tick <= 6; tick++) {
+      vi.advanceTimersByTime(5000);
+      expect(s.ping).toHaveBeenCalledTimes(tick);
+      vi.advanceTimersByTime(1);
+      s.guard.pong();
+      s.guard.serverPing();
+      lag += 50;
+    }
+    expect(s.close).not.toHaveBeenCalled();
+  } finally {
+    s.guard.stop();
+    s.restore();
+    vi.useRealTimers();
+  }
+});
+
+it("still expires a Slack socket after 5 s without a pong to its ping", () => {
+  vi.useFakeTimers();
+  const s = slackGuard(() => 0);
+  try {
+    vi.advanceTimersByTime(5000);
+    vi.advanceTimersByTime(1);
+    s.guard.pong();
+    s.guard.serverPing();
+    // The next ping is never answered: the tick 5 s after it expires the socket
+    vi.advanceTimersByTime(4999);
+    expect(s.ping).toHaveBeenCalledTimes(2);
+    expect(s.close).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(5000);
+    expect(s.close).toHaveBeenCalledWith({ code: 1008, reason: "heartbeat expired", why: "idle" });
+    expect(s.ping).toHaveBeenCalledTimes(2);
+  } finally {
+    s.guard.stop();
+    s.restore();
+    vi.useRealTimers();
+  }
+});
+
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
 import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
 import { childNet } from "../../src/extensions/isolated/child-streams.js";

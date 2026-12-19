@@ -258,11 +258,14 @@ export class ConnectionGuard {
   private stopped = false;
   private watchdog?: NodeJS.Timeout;
   private lastPong?: number;
+  /** When the oldest ping still waiting for its pong was sent. */
+  private pingSentAt: number | undefined;
   private unanswered = 0;
 
   pong() {
     this.activity();
     this.lastPong = performance.now();
+    this.pingSentAt = undefined;
   }
 
   serverPing() {
@@ -296,12 +299,16 @@ export class ConnectionGuard {
     }
     if (this.policy.slackHeartbeat && this.ping) {
       this.pingTimer = setInterval(() => {
+        // The pong deadline runs from the oldest unanswered ping, not from the last pong: a tick
+        // the event loop runs late must not expire a socket whose pong came back in time
         if (
           this.lastPong === undefined
             ? this.unanswered++ >= slack.initialMisses
-            : performance.now() - this.lastPong > slack.pongTimeoutMs
+            : this.pingSentAt !== undefined &&
+              performance.now() - this.pingSentAt >= slack.pongTimeoutMs
         )
           return this.expire();
+        this.pingSentAt ??= performance.now();
         this.ping?.();
       }, slack.pingIntervalMs);
       this.pingTimer.unref();
