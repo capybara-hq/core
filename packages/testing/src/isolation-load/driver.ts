@@ -489,8 +489,11 @@ export async function drive(opts: {
 
   // One stream per run, back to back. A failed stream waits out its nominal length so a refused
   // admission does not turn into a tight retry loop.
-  const streamer = async (target?: number) => {
-    while (running && !signal.aborted) {
+  // Streams at or above this index stop after their current stream: a burst below the steady
+  // offer (the 4.3b recovery, back from 2N to N) lowers the closed loop instead of adding to it.
+  let streamLimit = Number.POSITIVE_INFINITY;
+  const streamer = async (target?: number, index = 0) => {
+    while (running && !signal.aborted && index < streamLimit) {
       const begun = performance.now();
       const sample = await issue("model", "member", zipf(), target ?? nextReplica(), "warm");
       const rest = streamMs - (performance.now() - begun);
@@ -577,11 +580,11 @@ export async function drive(opts: {
   };
 
   await opts.onPhase("warmup");
-  const streamers = Array.from({ length: offered.modelStreams }, (_, i) => streamer(targets?.[i]));
-  const stops = [
-    arrivals(offered.toolInvocationsPerSecond),
-    replay(warmup, now(), profile.warmupMs),
-  ];
+  const streamers = Array.from({ length: offered.modelStreams }, (_, i) =>
+    streamer(targets?.[i], i),
+  );
+  const steadyArrivals = arrivals(offered.toolInvocationsPerSecond);
+  const stops = [steadyArrivals, replay(warmup, now(), profile.warmupMs)];
   const heavy: Promise<void>[] = [];
   let probeTimer: NodeJS.Timeout | undefined;
   let stopRunnerCpu: (() => RunnerCpu) | undefined;
@@ -651,11 +654,19 @@ export async function drive(opts: {
     if (second > 0) stops.push(replay(last, heavyStartedAt, second));
     stopRunnerCpu = monitorRunnerCpu();
     heavyOn = true;
-    // The burst adds the difference to the steady load: more streams and faster arrivals.
+    // The burst adds the difference to the steady load: more streams and faster arrivals. A
+    // burst below the steady offer replaces it instead: the extra streams end after their current
+    // stream and the arrivals restart at the burst rate.
     const burst = schedule?.burst?.offered;
-    if (burst) {
+    if (burst && burst.toolInvocationsPerSecond < offered.toolInvocationsPerSecond) {
+      if (burst.modelStreams > offered.modelStreams)
+        throw new Error("A lower burst cannot add model streams");
+      streamLimit = burst.modelStreams;
+      steadyArrivals();
+      stops.push(arrivals(burst.toolInvocationsPerSecond));
+    } else if (burst) {
       for (let index = offered.modelStreams; index < burst.modelStreams; index++) {
-        streamers.push(streamer());
+        streamers.push(streamer(undefined, index));
       }
       stops.push(arrivals(burst.toolInvocationsPerSecond - offered.toolInvocationsPerSecond));
     }

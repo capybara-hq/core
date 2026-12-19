@@ -3148,3 +3148,14 @@ describe("scale failure evidence", () => {
     }
   });
 });
+
+describe("a closed scale session", () => {
+  // The first reference round's controller wrote `stop` to an agent whose session had ended: the
+  // write waited for a drain that never came, the event loop emptied and the process exited with
+  // only Node's "unsettled top-level await" warning instead of the cause.
+  it("rejects a write instead of waiting for a drain", async () => {
+    const { controller } = session();
+    controller.close();
+    await expect(controller.write({ task: "stop" })).rejects.toThrow("Scale connection closed");
+  });
+});

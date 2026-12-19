@@ -230,7 +230,7 @@ interface Methods {
   trace: [{ on: boolean }, null];
   /** The replica's heap after a full GC and its open handles (#1519 leak check). */
   kernelResources: [undefined, KernelResources];
-  createOrg: [{ login: string }, string];
+  createOrg: [{ login: string; name: string }, string];
   call: [{ orgId: string; workload: Workload; input: unknown; accountId: string }, CallResult];
   fence: [{ orgId: string }, null];
   installConnector: [{ archive: string; upgrade: boolean }, null];
