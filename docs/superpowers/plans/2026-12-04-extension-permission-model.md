@@ -485,6 +485,11 @@ The gate is derived from hardware. Reference class: 4 vCPU / 16 GiB per kernel a
 | 4.3c | **Sizing table and extrapolation.** Publish the 4.3a/4.3b results in `docs/deploy/isolation-capacity.md`: members per vCPU and per GiB per mix, the scaling ratios, and the PostgreSQL and Redis sizes used; size the reference large deployment (one 100k org plus four 5k orgs) and a 4 × 5k deployment from it as "N hosts of class X". | normal | Claude |
 | 4.3d | *Optional:* a literal run at 100k members, only when a customer needs that size and provides the environment; its result is added to the table as a validation row. Not part of the gate. | normal | Claude (operator: customer environment) |
 
+4.3b, maintainer ruling 2026-12-19: a reference round, not a gate. It runs two hosts at N = 500
+per replica, then 2N and back to N, then fairness at N. Errors, refusals, hangs, latency per
+phase, recovery, CPU and memory are reported for the coordinator to read. Details are in the
+capacity spec §8, "4.3b as a reference round". The coordinator amends the 4.3b row.
+
 ### Wave 4.4: after 4.3a and 4.3b pass (4.3c publishes their table)
 
 | Task | Deliverable | Gate | Risk | Executor |

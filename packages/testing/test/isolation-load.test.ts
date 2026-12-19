@@ -1661,6 +1661,74 @@ describe("channel window evidence", () => {
     }
   });
 
+  it("lowers the load to a burst below the steady offer (the 4.3b recovery)", async () => {
+    vi.useFakeTimers();
+    try {
+      let models = 0;
+      const concurrent: { at: number; models: number }[] = [];
+      const arm = {
+        kind: "control",
+        replicas: [{}],
+        async call(_replica: number, workload: string) {
+          if (workload === "model") {
+            models++;
+            concurrent.push({ at: Date.now(), models });
+            await new Promise((resolve) => setTimeout(resolve, 100));
+            models--;
+          }
+          return { ok: true, answer: {}, latencyMs: 1 };
+        },
+      } as unknown as Arm;
+      const fake = { url: "fake" };
+      const infra = {
+        processes: new AbortController(),
+        upstream: { ready: {} },
+        mcp: fake,
+        channel: fake,
+        model: fake,
+      } as unknown as Parameters<typeof drive>[0]["infra"];
+      let burstAt = 0;
+      const pending = drive({
+        arm,
+        infra,
+        members: 100,
+        heavyPrincipals: 0,
+        seed: 1,
+        profile: {
+          ...ciProfile,
+          warmupMs: 100,
+          load: { ...ciProfile.load, cold: { bursts: 0, burstSize: 1 } },
+        },
+        schedule: {
+          offered: { modelStreams: 4, toolInvocationsPerSecond: 40, inboundEventsPerSecond: 0 },
+          steadyMs: 2000,
+          burst: {
+            offered: { modelStreams: 2, toolInvocationsPerSecond: 10, inboundEventsPerSecond: 0 },
+            durationMs: 2000,
+          },
+        },
+        onPhase: async (phase) => {
+          if (phase === "steady-b") burstAt = Date.now();
+        },
+      });
+      await vi.advanceTimersByTimeAsync(5_000);
+      const { samples } = await pending;
+      const connector = (phase: string) =>
+        samples.filter((s) => s.workload === "connector" && s.phase === phase).length;
+      // about 80 calls in the 2 s at 40/s, about 20 at 10/s: the arrivals restarted lower
+      expect(connector("steady-a")).toBeGreaterThan(50);
+      expect(connector("steady-b")).toBeGreaterThan(5);
+      expect(connector("steady-b")).toBeLessThan(40);
+      // four streams before the switch, at most two once the running streams ended
+      expect(Math.max(...concurrent.filter((c) => c.at < burstAt).map((c) => c.models))).toBe(4);
+      const after = concurrent.filter((c) => c.at > burstAt + 150).map((c) => c.models);
+      expect(after.length).toBeGreaterThan(0);
+      expect(Math.max(...after)).toBeLessThanOrEqual(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("replays identical channel offers despite different model completion rates", async () => {
     vi.useFakeTimers();
     try {

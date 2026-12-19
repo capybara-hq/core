@@ -46,7 +46,8 @@ export async function scaleRamp<T extends { members: number; misses: string[] }>
 export function checkout() {
   return execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
 }
-export type Task = "ramp" | "soak" | "fairness";
+// `normal` and `overload` are the 4.3b reference round's steps (scale-reference.ts).
+export type Task = "ramp" | "soak" | "fairness" | "normal" | "overload";
 export interface Init {
   index: number;
   count: number;

@@ -1023,6 +1023,21 @@ and data slices both saturate is measured before these weights become shipped de
 | `capacity` | Manual workflow, one replica on one reference-class host | Ramp mode: load rises in steps (each held 5 min at steady state, then a 3% burst step) per workload mix until a §1 budget (a latency expectation or a hard gate) is missed or a step is `invalid: host saturated` (§1); the last step that meets every budget is the sustainable load | Records, per mix: sustainable concurrent isolated calls and streams, invocations/s and callbacks/s, lane count, memory per lane and per node, kernel CPU, PostgreSQL backends, and the members that load maps to under the §1 model (sustainable concurrent runs ÷ 2% steady, ÷ 3% burst; the smaller is the rating). Lanes and memory per lane within 20% of §4, or §4 is updated with the measured figures in the same PR. Zero `overloaded` rejections at the sustainable load |
 | `scale` | Manual workflow, N replicas on N reference-class hosts, N = 2 and 3 | The same ramp for the reference mix, across the replicas; 30 min steady at the sustainable load plus a burst; a rolling upgrade and a revision cutover during the run | Sustainable load ≥ 0.8 × N × the `capacity` result for that mix. At that load: revocation ≤ 5 s after commit on every replica, the grant epoch fence holds through an epoch outage (refusals and fences within 5 s, recovery after), fair queuing holds (a heavy principal or org raises others' p95 by at most 20%), every §1 latency budget holds, zero `overloaded` rejections |
 
+
+**4.3b as a reference round (maintainer ruling 2026-12-19).** "不需要这么严谨，大概有个参考值，
+不报错，能基本流畅，就可以了": 4.3b is no longer the `scale` row's ramp and gate. It is one round
+on two reference-class hosts, one replica each, at N = 500 members per replica (the level 4.3a
+measured smooth at 87d334e26, S = 563). The round runs N for 10 min, then 2N for 10 min and back
+to N for 10 min on the same stack, then one fairness run at N
+(`packages/testing/src/isolation-load/scale-reference.ts`). It reports errors and rejections,
+`overloaded` refusals, hung calls (deadlines, or aborts outside a fence), latency p50 / p95 / p99
+per phase, the recovery after 2N minute by minute, and CPU and memory. The coordinator reads it as
+"no errors, basically smooth, does not collapse at 2×". There are no seals, manifest or admission
+replay, and no rolling upgrade or cutover. Revocation is not drilled in this round. Under load it
+is bounded by the 5 s fail-closed grant epoch whatever the load
+(`packages/testing/test/isolation-revocation-step.container.test.ts`, "refuses the sibling
+replica's next call within the epoch after a revocation").
+
 **Fairness on shared runners (maintainer decision 2026-12-08).** The `ci` profile's 20% member
 rise assumes the host is within capacity. #1689 showed that on a CI runner the in-process control
 arm itself can rise by more than 100%, because both replicas, the driver and the fake upstreams
