@@ -350,6 +350,8 @@ RTT was 0.190 ms off and 0.181 ms enforced. [Equal-cache benchmark and raw resul
 The equal-cache comparison measures the added cost of scope setup and policy enforcement.
 The turn comparison has 20 observations per mode, as in the preceding five-minute run
 where turn p95 rose 6.1%. The maintainer accepted the equal-cache results for the rollout in §10.
+Since #2316 `off` pools prepare recurring reads with the same ReadPlans, so the benchmark
+(`tools/dev/phase5-benchmark`) compares equal caches without its former patch.
 
 ## 9. Open questions for the maintainer
 
