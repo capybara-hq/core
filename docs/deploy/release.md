@@ -156,8 +156,9 @@ A required pin with mismatched bytes fails startup. Collab follows its official 
 revision.
 
 A socket-proxy config change lands in `plugins/device-docker/test/sandbox-proxy/haproxy.cfg` in
-the plugins repository first. Core then updates `docker/sandbox-proxy/haproxy.cfg`, the config
-inlined in `docker/compose.yaml`, and the marketplace and Compose pins together.
+the plugins repository first. Core then updates `docker/sandbox-proxy/haproxy.cfg` (which
+`docker/compose.yaml` mounts from `sandbox-proxy/` beside it) and the marketplace and Compose pins
+together.
 
 ### Gates that keep the order (all in code)
 
