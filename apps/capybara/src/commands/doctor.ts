@@ -108,7 +108,7 @@ export function describeEngineSocket(
   return problem === undefined
     ? {
         ok: true,
-        line: `Device Engine socket: ${path} is root:${s.gid}, ${mode}; set DEVICE_ENGINE_SOCKET_GID=${s.gid}`,
+        line: `Device Engine socket: ${path} is root:${s.gid}, ${mode}; set CAPYBARA_DOCKER_GID=${s.gid} in .env`,
       }
     : { ok: false, line: `Device Engine socket: ${path} ${problem}` };
 }

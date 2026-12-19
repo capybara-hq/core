@@ -102,6 +102,12 @@ export async function openDeviceEngineCli(
       if (!measured) throw new Error("Measure the Engine before enrolling it");
       if (!deploymentId) throw new Error("deployment.id (CAPYBARA_DEPLOYMENT_ID) is not set");
       const answer = measured;
+      // The CLI's own check, not only the command's: production wiring has no test-source seam,
+      // so no path enrolls a guard that accepts requests without HAProxy's source header.
+      if (answer.allowMissingSourceForTests)
+        throw new Error(
+          "The guard runs with DEVICE_ENGINE_ALLOW_MISSING_SOURCE_FOR_TESTS (tests only); remove it and restart the guard before enrolling",
+        );
       await asPlatform("device engine re-enrollment by the operator", () =>
         pairings.reenroll(answer, deploymentId),
       );
