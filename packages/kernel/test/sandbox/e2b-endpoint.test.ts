@@ -162,6 +162,31 @@ describe("E2bEndpoint: the wire check", () => {
     }
   });
 
+  it("caps every request at 15 s, whatever the caller's signal (#2343 ruling)", async () => {
+    vi.useFakeTimers();
+    try {
+      let seen: AbortSignal | undefined;
+      const net = {
+        fetch: vi.fn(
+          (_url: string, init?: RequestInit) =>
+            new Promise<Response>((_resolve, reject) => {
+              seen = init?.signal ?? undefined;
+              seen?.addEventListener("abort", () => reject(seen?.reason), { once: true });
+            }),
+        ),
+      };
+      const e = new E2bEndpoint({ config: async () => config, net });
+      const pending = e.request(pin, api(), new AbortController().signal).catch((err) => err);
+      await vi.advanceTimersByTimeAsync(14_999);
+      expect(seen?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(seen?.aborted).toBe(true);
+      expect(await pending).toBeInstanceOf(Error);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("never follows a redirect", async () => {
     const { e } = endpoint(
       fakeNet(

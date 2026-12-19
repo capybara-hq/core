@@ -8,6 +8,7 @@ import {
   type PrivateEndpointRefusal,
 } from "../../ctx/net.js";
 import { type E2bEndpointConfig, e2bEndpointConfig } from "../../extensions/isolated/e2b-config.js";
+import { linkSignals } from "../../linked-signal.js";
 import { e2bEndpointDigest } from "./e2b.js";
 
 /** The plugin whose grant the kernel's E2B requests are made under (spec §3.1, N7). */
@@ -74,6 +75,8 @@ export function e2bEndpointNet(
   });
 }
 
+/** The longest any single E2B request may run (the #2343 ruling on lease-less replicas). */
+export const E2B_REQUEST_MAX_MS = 15_000;
 const SANDBOX = /^[a-z0-9]{1,56}$/;
 const ENVD_PORT = 49983;
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
@@ -204,23 +207,31 @@ export class E2bEndpoint {
       const json = Buffer.from(JSON.stringify(body));
       payload = type === "application/connect+json" ? envelope(json) : json;
     }
-    const response = await this.sources.net.fetch(url.toString(), {
-      method,
-      headers: sent,
-      ...(payload !== undefined && { body: payload }),
-      redirect: "manual",
-      signal,
-    });
-    if (response.status >= 300 && response.status <= 399) {
-      await response.body?.cancel().catch(() => {});
-      throw new E2bEndpointError("redirect", response.status);
+    // At most 15 s per request, reading the body included: a replica without a device-e2b lease
+    // has no revocation signal, so this bounds a request that outlives a revocation (#2343).
+    const call = linkSignals([signal]);
+    call.deadline(E2B_REQUEST_MAX_MS);
+    try {
+      const response = await this.sources.net.fetch(url.toString(), {
+        method,
+        headers: sent,
+        ...(payload !== undefined && { body: payload }),
+        redirect: "manual",
+        signal: call.signal,
+      });
+      if (response.status >= 300 && response.status <= 399) {
+        await response.body?.cancel().catch(() => {});
+        throw new E2bEndpointError("redirect", response.status);
+      }
+      const nextToken = response.headers.get("x-next-token") ?? undefined;
+      const streamed =
+        type === "application/connect+json" &&
+        response.headers.get("content-type")?.startsWith("application/connect+json");
+      const decoded = streamed ? await firstMessage(response) : await json(response);
+      return { status: response.status, body: decoded, ...(nextToken && { nextToken }) };
+    } finally {
+      call.dispose();
     }
-    const nextToken = response.headers.get("x-next-token") ?? undefined;
-    const streamed =
-      type === "application/connect+json" &&
-      response.headers.get("content-type")?.startsWith("application/connect+json");
-    const decoded = streamed ? await firstMessage(response) : await json(response);
-    return { status: response.status, body: decoded, ...(nextToken && { nextToken }) };
   }
 }
 
