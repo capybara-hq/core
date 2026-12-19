@@ -54,6 +54,12 @@ export interface PinnedImages {
 export interface DockerRouteOptions {
   placement: EnginePlacement;
   images: PinnedImages;
+  /**
+   * The device the dispatch serves (a UUID). While a pinned image is missing, only this device's
+   * instances (`cap-device-<deviceId>-g…`) can be inspected, unpaused, stopped, killed or removed:
+   * a stop owed now must never wait on a registry.
+   */
+  deviceId: string;
   /** Commits allocation → resource under the lease generation (the caller's ledger, C5). */
   bind: DockerRoute["bind"];
   /** The host-held registry credential for the image pull. */
@@ -86,6 +92,7 @@ export const MAX_AGENT_STDIN = 4 + 8 * 1024 * 1024 + 64 * 1024;
 export const MAX_AGENT_STDOUT = 2 * (8 * 1024 * 1024 + 64 * 1024) + 64 * 1024;
 /** An exec ID as dockerd mints it. */
 const EXEC_ID = /^[0-9a-f]{64}$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 interface Wire {
   method: "GET" | "POST" | "DELETE";
@@ -140,7 +147,9 @@ function strictWire(text: string, origin: string): Wire {
  * since the previous send, and only the attested connection carries it.
  *
  * Request rules the route enforces on top of the guard (the coordinator's C3 rules):
- * - while a pinned image is missing, only `images/create?fromImage=<that exact digest>` is sent;
+ * - while a pinned image is missing, only `images/create?fromImage=<that exact digest>` and the
+ *   stop path of the dispatch's own device (inspect, unpause, stop, kill and remove of a
+ *   `cap-device-<deviceId>-g…` container) are sent: an owed stop never waits on a registry;
  * - a container create names a pinned image by digest and the placement's forced runtime;
  * - a container start or restart (Docker starts a created container on restart) follows a create
  *   on this route and an inspect of that container after it;
@@ -367,6 +376,19 @@ class Route {
     return this.answer(wire, kind, response, progress);
   }
 
+  /** A request of the stop path on one of the dispatch's own device's instances. */
+  private stopPath(method: Wire["method"], rest: string) {
+    const match = /^\/containers\/([^/]+)(\/json|\/unpause|\/stop|\/kill)?$/.exec(rest);
+    if (!match) return false;
+    const [, name = "", verb] = match;
+    const prefix = `cap-device-${this.options.deviceId}`;
+    if (!name.startsWith(prefix) || !/^-g[A-Za-z0-9_.-]+$/.test(name.slice(prefix.length)))
+      return false;
+    if (verb === "/json") return method === "GET";
+    if (verb === undefined) return method === "DELETE";
+    return method === "POST";
+  }
+
   /** The route's request rules; refused requests send nothing. */
   private admit(
     wire: Wire,
@@ -384,7 +406,7 @@ class Route {
         this.fail("request_refused");
       return "pull";
     }
-    if (!this.ready) this.fail("images_missing");
+    if (!this.ready && !this.stopPath(wire.method, rest)) this.fail("images_missing");
     if (wire.method === "POST" && rest === "/containers/create") {
       const body = wire.body ?? {};
       const host = body.HostConfig;
@@ -584,7 +606,11 @@ export class DeviceEngineRoutes {
     if (!required) refuseRoute("placement_refused");
     const settings = configured(this.config);
     if (!settings) refuseRoute("route_unconfigured");
-    if (!DIGEST_REF.test(options.images.sandbox) || !DIGEST_REF.test(options.images.egress))
+    if (
+      !DIGEST_REF.test(options.images.sandbox) ||
+      !DIGEST_REF.test(options.images.egress) ||
+      !UUID.test(options.deviceId)
+    )
       refuseRoute("request_refused");
     const route = new Route(
       this.pairings,

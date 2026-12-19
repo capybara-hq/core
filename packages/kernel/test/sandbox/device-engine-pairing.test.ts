@@ -191,6 +191,7 @@ function open(placement: EnginePlacement, signal = new AbortController().signal)
   return routes().open({
     placement,
     images: IMAGES,
+    deviceId: DEVICE_ID,
     bind: async () => true,
     secret: () => "registry",
     signal,
@@ -371,6 +372,25 @@ describe("the route's policy and identity checks", () => {
     await expectRefused(open(inProcess({ value: false })), "placement_refused");
     expect(relay.dials).toBe(before);
     expect(await row()).toBeUndefined();
+  });
+
+  it("dials nothing for a route whose device is not a UUID", async () => {
+    await seedRow({});
+    const before = relay.dials;
+    for (const deviceId of ["d7", "", `${DEVICE_ID}-g1`]) {
+      await expectRefused(
+        routes().open({
+          placement: isolated,
+          images: IMAGES,
+          deviceId,
+          bind: async () => true,
+          secret: () => "registry",
+          signal: new AbortController().signal,
+        }),
+        "request_refused",
+      );
+    }
+    expect(relay.dials).toBe(before);
   });
 
   it("sends zero business bytes on a changed tag", async () => {
@@ -638,6 +658,47 @@ describe("required facts", () => {
     expect(d.business().map((r) => r.path)).toEqual([
       `/v1.44/images/create?fromImage=${EGRESS_IMAGE}`,
     ]);
+  });
+
+  it("sends inspect, unpause, stop, kill and remove without the pinned images, for this device's containers only", async () => {
+    await seedRow({});
+    d.images.clear();
+    const signal = new AbortController().signal;
+    const own = `/v1.44/containers/${SIM_CONTAINER}`;
+    const { route } = await open(isolated);
+    const sends = [
+      wire("GET", `${own}/json`),
+      wire("POST", `${own}/unpause`),
+      wire("POST", `${own}/stop`, { t: "5" }),
+      wire("POST", `${own}/kill`),
+      wire("DELETE", own, { v: "false" }),
+    ];
+    for (const text of sends) {
+      await route.attest(signal);
+      await route.send(text, signal);
+    }
+    expect(d.business().map((r) => `${r.method} ${r.path}`)).toEqual([
+      `GET ${own}/json`,
+      `POST ${own}/unpause`,
+      `POST ${own}/stop?t=5`,
+      `POST ${own}/kill`,
+      `DELETE ${own}?v=false`,
+    ]);
+    const other = `cap-device-${ID_I}-g${allocation(1)}`;
+    for (const path of [
+      // Another device's instance, names outside the instance form, and work verbs.
+      `/v1.44/containers/${other}/stop`,
+      `/v1.44/containers/${CONTAINER}/stop`,
+      `/v1.44/containers/${SIM_FS}-g/stop`,
+      `/v1.44/containers/${SIM_CONTAINER}/pause`,
+      `/v1.44/containers/${SIM_CONTAINER}/start`,
+      `/v1.44/containers/${SIM_CONTAINER}/exec`,
+    ]) {
+      const refused = await open(isolated);
+      await refused.route.attest(signal);
+      await expectRefused(refused.route.send(wire("POST", path), signal), "images_missing");
+    }
+    expect(d.business()).toHaveLength(sends.length);
   });
 
   it("admits a create only with a pinned digest and the forced runtime, and a start only after an inspect", async () => {
