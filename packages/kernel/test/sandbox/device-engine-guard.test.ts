@@ -26,6 +26,22 @@ import {
 const ID_D = "0d0d0d0d-1111-4222-8333-444455556666";
 const DEPLOYMENT = "7e57e57e-aaaa-4bbb-8ccc-dddddddddddd";
 const KERNEL_LABELS = { "dev.capybara.owner": "kernel" };
+/** The per-instance network as spec §2.6 creates it: internal, no IPv6, no host-side gateway. */
+const INSTANCE_NETWORK = {
+  Driver: "bridge",
+  Internal: true,
+  EnableIPv6: false,
+  Options: { "com.docker.network.bridge.inhibit_ipv4": "true" },
+  Labels: KERNEL_LABELS,
+};
+/** The shared egress network `cap-sandbox`: a bridge with inter-container traffic off. */
+const EGRESS_NETWORK = {
+  Driver: "bridge",
+  Internal: false,
+  EnableIPv6: false,
+  Options: { "com.docker.network.bridge.enable_icc": "false" },
+  Labels: KERNEL_LABELS,
+};
 
 const cleanups: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
@@ -371,15 +387,15 @@ describe("per-connection gating", () => {
     env.engine.reply = (r) =>
       r.path.startsWith("/v1.44/images/create")
         ? jsonReply(200, stream, "chunked")
-        : r.path === "/v1.44/containers/cap-a/logs"
+        : r.path === "/v1.44/containers/cap-a/json"
           ? `HTTP/1.1 200 OK\r\nContent-Type: application/vnd.docker.raw-stream\r\n\r\n${"x".repeat(100_000)}`
           : undefined;
-    const pulled = await client.send("POST", "/v1.44/images/create?fromImage=x");
+    const pulled = await client.send("POST", `/v1.44/images/create?fromImage=${SANDBOX_IMAGE}`);
     expect(pulled.text).toBe(stream);
     const socket = client.socket;
-    const logs = client.send("GET", "/v1.44/containers/cap-a/logs");
+    const logs = client.send("GET", "/v1.44/containers/cap-a/json");
     // The fake writes the close-delimited body and then the Engine connection ends.
-    await env.engine.waitForRequest("/v1.44/containers/cap-a/logs");
+    await env.engine.waitForRequest("/v1.44/containers/cap-a/json");
     env.engine.dropConnections();
     expect((await logs).text).toHaveLength(100_000);
     await client.closed;
@@ -514,9 +530,9 @@ describe("the Engine socket checks", () => {
 });
 
 describe("container create networks", () => {
-  async function create(body: string, labels: Record<string, Record<string, string>> = {}) {
+  async function create(body: string, networks: Record<string, Record<string, unknown>> = {}) {
     const env = await setup();
-    for (const [name, value] of Object.entries(labels)) env.engine.networks.set(name, value);
+    for (const [name, value] of Object.entries(networks)) env.engine.networks.set(name, value);
     const client = await attested(env);
     const answer = await client.send("POST", "/v1.44/containers/create?name=cap-device-1-g1", {
       body,
@@ -527,13 +543,13 @@ describe("container create networks", () => {
     return { answer, creates, env };
   }
 
-  it("forwards a create whose networks all carry the kernel label", async () => {
+  it("forwards a create on the kernel's instance and egress networks", async () => {
     const { answer, creates } = await create(
       createBody(
         { NetworkMode: "cap-device-1-net" },
         { NetworkingConfig: { EndpointsConfig: { "cap-device-1-net": {}, "cap-sandbox": null } } },
       ),
-      { "cap-device-1-net": KERNEL_LABELS, "cap-sandbox": KERNEL_LABELS },
+      { "cap-device-1-net": INSTANCE_NETWORK, "cap-sandbox": EGRESS_NETWORK },
     );
     expect(answer.status).toBe(201);
     expect(creates).toHaveLength(1);
@@ -546,63 +562,233 @@ describe("container create networks", () => {
     expect(creates).toHaveLength(1);
   });
 
-  const compose = { ...KERNEL_LABELS, "com.docker.compose.project": "capybara" };
+  const composeLabels = { ...KERNEL_LABELS, "com.docker.compose.project": "capybara" };
+  const networks = {
+    capybara_default: { ...INSTANCE_NETWORK, Labels: composeLabels },
+    "cap-compose": { ...INSTANCE_NETWORK, Labels: composeLabels },
+    "cap-plain": { ...INSTANCE_NETWORK, Labels: {} },
+    // The label alone is forgeable: these carry it without the profile's properties.
+    "cap-forged": { Driver: "bridge", Internal: false, EnableIPv6: false, Labels: KERNEL_LABELS },
+    "cap-gateway": { ...INSTANCE_NETWORK, Options: {} },
+    "cap-ipv6": { ...INSTANCE_NETWORK, EnableIPv6: true },
+    "cap-overlay": { ...INSTANCE_NETWORK, Driver: "overlay" },
+    "cap-sandbox": {
+      ...EGRESS_NETWORK,
+      Options: { "com.docker.network.bridge.enable_icc": "true" },
+    },
+    // Egress properties under a name that is not the configured egress network.
+    "cap-other-egress": EGRESS_NETWORK,
+    bridge: { Driver: "bridge", Labels: {} },
+  };
   it.each([
-    [
-      "a Compose-labelled network",
-      createBody({ NetworkMode: "capybara_default" }),
-      "network_refused",
-    ],
-    ["an unlabelled network", createBody({ NetworkMode: "cap-plain" }), "network_refused"],
-    ["a missing network", createBody({ NetworkMode: "cap-gone" }), "network_refused"],
-    ["the bridge network", createBody({ NetworkMode: "bridge" }), "network_refused"],
-    ["a container network mode", createBody({ NetworkMode: "container:abc" }), "network_refused"],
-    ["no NetworkMode (the default network)", createBody({}), "network_refused"],
-    [
-      "an EndpointsConfig naming a Compose network",
+    ["a Compose network by its own name", { NetworkMode: "capybara_default" }],
+    ["a Compose-labelled cap- network", { NetworkMode: "cap-compose" }],
+    ["an unlabelled network", { NetworkMode: "cap-plain" }],
+    ["a forged-label network with no profile properties", { NetworkMode: "cap-forged" }],
+    ["an internal network with a host-side gateway", { NetworkMode: "cap-gateway" }],
+    ["an internal network with IPv6", { NetworkMode: "cap-ipv6" }],
+    ["a network of another driver", { NetworkMode: "cap-overlay" }],
+    ["a missing network", { NetworkMode: "cap-gone" }],
+    ["the bridge network", { NetworkMode: "bridge" }],
+    ["a container network mode", { NetworkMode: "container:abc" }],
+    ["no NetworkMode (the default network)", {}],
+  ])("refuses %s", async (_name, hostConfig) => {
+    const { answer, creates } = await create(createBody(hostConfig), networks);
+    expect(answer.status).toBe(403);
+    expect(answer.json().reason).toBe("network_refused");
+    expect(creates).toEqual([]);
+  });
+
+  it.each([
+    ["the egress network with inter-container traffic on", "cap-sandbox"],
+    ["egress properties under another name", "cap-other-egress"],
+    ["a forged-label network", "cap-forged"],
+    ["a Compose network", "capybara_sandbox"],
+  ])("refuses an EndpointsConfig naming %s", async (_name, network) => {
+    const { answer, creates } = await create(
       createBody(
         { NetworkMode: "none" },
-        { NetworkingConfig: { EndpointsConfig: { capybara_sandbox: {} } } },
+        { NetworkingConfig: { EndpointsConfig: { [network]: {} } } },
       ),
-      "network_refused",
-    ],
+      networks,
+    );
+    expect(answer.status).toBe(403);
+    expect(answer.json().reason).toBe("network_refused");
+    expect(creates).toEqual([]);
+  });
+
+  it.each([
     [
       "a lower-case networkmode Docker reads all the same",
-      JSON.stringify({ Image: SANDBOX_IMAGE, hostconfig: { networkmode: "capybara_default" } }),
+      JSON.stringify({ Image: SANDBOX_IMAGE, hostconfig: { networkmode: "cap-forged" } }),
       "network_refused",
     ],
     [
       "a duplicate key",
-      `{"HostConfig":{"NetworkMode":"none","NetworkMode":"capybara_default"}}`,
+      `{"HostConfig":{"NetworkMode":"none","NetworkMode":"cap-forged"}}`,
       "body_invalid",
     ],
     [
       "a case-conflicting key",
-      `{"HostConfig":{"NetworkMode":"none","networkMode":"capybara_default"}}`,
+      `{"HostConfig":{"NetworkMode":"none","networkMode":"cap-forged"}}`,
       "body_invalid",
     ],
     ["trailing bytes", `${createBody({ NetworkMode: "none" })}{}`, "body_invalid"],
   ])("refuses %s", async (_name, body, reason) => {
-    const { answer, creates } = await create(body, {
-      capybara_default: compose,
-      capybara_sandbox: compose,
-      "cap-plain": {},
-      bridge: {},
-    });
+    const { answer, creates } = await create(body, networks);
     expect(answer.status).toBe(403);
     expect(answer.json().reason).toBe(reason);
     expect(creates).toEqual([]);
   });
+});
 
-  it("checks the network named by a network connect the same way", async () => {
+describe("network creates", () => {
+  const internal = {
+    Name: "cap-device-1-net",
+    Driver: "bridge",
+    Internal: true,
+    EnableIPv6: false,
+    Options: { "com.docker.network.bridge.inhibit_ipv4": "true" },
+    Labels: KERNEL_LABELS,
+  };
+  const egress = {
+    Name: "cap-sandbox",
+    Driver: "bridge",
+    Options: { "com.docker.network.bridge.enable_icc": "false" },
+    Labels: KERNEL_LABELS,
+  };
+
+  async function createNetwork(body: unknown) {
     const env = await setup();
-    env.engine.networks.set("capybara_default", compose);
     const client = await attested(env);
-    const answer = await client.send("POST", "/v1.44/networks/capybara_default/connect", {
-      body: JSON.stringify({ Container: "cap-device-1-g1" }),
+    const answer = await client.send("POST", "/v1.44/networks/create", {
+      body: typeof body === "string" ? body : JSON.stringify(body),
     });
+    return { answer, forwarded: env.engine.business() };
+  }
+
+  it.each([
+    ["the internal instance network", internal],
+    ["the egress network", egress],
+  ])("forwards %s", async (_name, body) => {
+    const { answer, forwarded } = await createNetwork(body);
+    expect(answer.status).toBe(200);
+    expect(forwarded.map((r) => r.path)).toEqual(["/v1.44/networks/create"]);
+  });
+
+  it.each([
+    ["a forged label with no properties", { Name: "cap-forged", Labels: KERNEL_LABELS }],
+    ["no kernel label", { ...internal, Labels: {} }],
+    [
+      "a Compose label",
+      { ...internal, Labels: { ...KERNEL_LABELS, "com.docker.compose.project": "x" } },
+    ],
+    ["a host-side gateway", { ...internal, Options: {} }],
+    ["IPv6", { ...internal, EnableIPv6: true }],
+    ["another driver", { ...internal, Driver: "macvlan" }],
+    ["a name outside cap-", { ...internal, Name: "capybara_default" }],
+    ["egress properties under another name", { ...egress, Name: "cap-other" }],
+    ["the egress network with inter-container traffic on", { ...egress, Options: {} }],
+    ["a config-only network", { ...internal, ConfigOnly: true }],
+    ["a network built from another's config", { ...internal, ConfigFrom: { Network: "x" } }],
+    ["an ingress network", { ...internal, Ingress: true }],
+    ["a duplicate key", '{"Name":"cap-a","Name":"cap-b"}'],
+  ])("refuses %s", async (_name, body) => {
+    const { answer, forwarded } = await createNetwork(body);
     expect(answer.status).toBe(403);
-    expect(env.engine.business()).toEqual([]);
+    expect(forwarded).toEqual([]);
+  });
+});
+
+describe("the route allowlist", () => {
+  async function plain(method: string, target: string, body?: string) {
+    const env = await setup();
+    env.engine.networks.set("cap-x", INSTANCE_NETWORK);
+    const client = await attested(env);
+    // Everything the Engine sees after the attest: the request itself, if forwarded.
+    const before = env.engine.requests.length;
+    const answer = await client.send(method, target, body === undefined ? {} : { body });
+    return { answer, forwarded: env.engine.requests.slice(before) };
+  }
+
+  it.each([
+    ["GET", "/v1.44/version", undefined],
+    ["GET", "/v1.44/containers/cap-a/json", undefined],
+    ["POST", "/v1.44/containers/cap-a/start", undefined],
+    ["POST", "/v1.44/containers/cap-a/pause", undefined],
+    ["POST", "/v1.44/containers/cap-a/stop?t=10", undefined],
+    ["POST", "/v1.44/containers/cap-a/kill?signal=KILL", undefined],
+    ["DELETE", "/v1.44/containers/cap-a?force=true&v=true", undefined],
+    ["POST", "/v1.44/containers/cap-a/exec", '{"Cmd":["/opt/cap/agent"],"AttachStdin":true}'],
+    ["POST", "/v1.44/exec/abc123/start", '{"Detach":true}'],
+    ["GET", "/v1.44/exec/abc123/json", undefined],
+    ["POST", "/v1.44/volumes/create", '{"Name":"cap-device-1-ws","Labels":{}}'],
+    ["GET", "/v1.44/volumes/cap-device-1-ws", undefined],
+    ["DELETE", "/v1.44/volumes/cap-device-1-ws?force=true", undefined],
+    ["GET", "/v1.44/networks/cap-x", undefined],
+    ["DELETE", "/v1.44/networks/cap-x", undefined],
+    ["GET", `/v1.44/images/${SANDBOX_IMAGE}/json`, undefined],
+    ["POST", `/v1.44/images/create?fromImage=${SANDBOX_IMAGE}`, undefined],
+  ])("forwards %s %s", async (method, target, body) => {
+    const { answer, forwarded } = await plain(method, target, body);
+    expect(answer.status).toBe(200);
+    expect(forwarded.map((r) => `${r.method} ${r.path}`)).toEqual([`${method} ${target}`]);
+  });
+
+  it.each([
+    [
+      "a plain container attach",
+      "POST",
+      "/v1.44/containers/cap-a/attach?stream=1&stdin=1",
+      undefined,
+    ],
+    ["a websocket attach", "GET", "/v1.44/containers/cap-a/attach/ws?stream=1", undefined],
+    ["an exec start with Detach false", "POST", "/v1.44/exec/abc123/start", '{"Detach":false}'],
+    ["an exec start with no Detach", "POST", "/v1.44/exec/abc123/start", '{"Tty":false}'],
+    ["an exec start with no body", "POST", "/v1.44/exec/abc123/start", undefined],
+    ["a container listing", "GET", "/v1.44/containers/json?all=1", undefined],
+    ["a container outside cap-", "GET", "/v1.44/containers/postgres/json", undefined],
+    ["container logs", "GET", "/v1.44/containers/cap-a/logs", undefined],
+    ["a network connect", "POST", "/v1.44/networks/cap-x/connect", '{"Container":"cap-a"}'],
+    ["a network outside cap-", "GET", "/v1.44/networks/capybara_default", undefined],
+    ["_ping", "GET", "/v1.44/_ping", undefined],
+    ["a volume outside cap-", "DELETE", "/v1.44/volumes/pgdata", undefined],
+    ["an image import", "POST", "/v1.44/images/create?fromImage=x&fromSrc=y", undefined],
+    [
+      "a create with no name",
+      "POST",
+      "/v1.44/containers/create",
+      '{"HostConfig":{"NetworkMode":"none"}}',
+    ],
+    [
+      "a create outside cap-",
+      "POST",
+      "/v1.44/containers/create?name=evil",
+      '{"HostConfig":{"NetworkMode":"none"}}',
+    ],
+    ["an unknown query key", "DELETE", "/v1.44/containers/cap-a?force=true&link=true", undefined],
+  ])("refuses %s", async (_name, method, target, body) => {
+    const { answer, forwarded } = await plain(method, target, body);
+    expect(answer.status).toBe(403);
+    expect(forwarded).toEqual([]);
+  });
+
+  it.each([
+    ["a percent-encoded key", "/v1.44/containers/create?%6Eame=evil&name=cap-y"],
+    ["a duplicate key", "/v1.44/containers/create?name=cap-x&name=cap-y"],
+    ["a semicolon separator", "/v1.44/containers/create?name=cap-x;name=evil"],
+    ["a percent-encoded value", "/v1.44/containers/create?name=cap-%78"],
+    ["a key outside [A-Za-z0-9_]", "/v1.44/containers/create?name=cap-x&n.ame=y"],
+    ["an empty pair", "/v1.44/containers/create?name=cap-x&"],
+  ])("refuses a query with %s", async (_name, target) => {
+    const { answer, forwarded } = await plain(
+      "POST",
+      target,
+      '{"HostConfig":{"NetworkMode":"none"}}',
+    );
+    expect(answer.status).toBe(403);
+    expect(answer.json().reason).toBe("request_refused");
+    expect(forwarded).toEqual([]);
   });
 });
 

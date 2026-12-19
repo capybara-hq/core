@@ -14,6 +14,8 @@ const {
   DEVICE_ENGINE_KEY: keyPath,
   DEVICE_ENGINE_SANDBOX_IMAGE: sandboxImage,
   DEVICE_ENGINE_EGRESS_IMAGE: egressImage,
+  // The shared egress network's name; unset is cap-sandbox.
+  DEVICE_ENGINE_EGRESS_NETWORK: egressNetwork,
   // Set: paired mode (every attest compares D with the isolation Engine). Unset: device-only.
   DEVICE_ENGINE_PROBE_SOCKET: probeSocket,
   CAPYBARA_DEPLOYMENT_ID: deploymentId,
@@ -63,6 +65,7 @@ await startDeviceEngineGuard({
   callerSecret,
   images: { sandbox: sandboxImage, egress: egressImage },
   ...(probeSocket !== undefined && { probeSocket }),
+  ...(egressNetwork !== undefined && { egressNetwork }),
   // Only the fixed reason code is logged: never an Engine ID, K, a tag or a request body.
   onRefusal: (reason) =>
     process.stderr.write(`${JSON.stringify({ level: "warn", msg: "refused", reason })}\n`),

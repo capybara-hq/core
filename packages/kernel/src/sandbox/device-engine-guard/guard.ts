@@ -27,8 +27,10 @@ import {
   readResponseHead,
   requestHead,
 } from "./engine-wire.js";
+import { DEFAULT_EGRESS_NETWORK, hasKernelProfile } from "./networks.js";
 import { verifyDistinctPeer } from "./peer.js";
 import { type GuardReason, GuardRefusal, reasonOf, refuse } from "./reasons.js";
+import { CAP_NAME, matchRoute } from "./routes.js";
 import { isStrictObject, jsonField, parseStrictJson } from "./strict-json.js";
 import { closeServer, listenUnix } from "./unix-listen.js";
 
@@ -46,8 +48,6 @@ export const MAX_CONNECTIONS_PER_SOURCE = 64;
 export const SOURCE_HEADER = "x-capybara-src";
 /** Request bodies are JSON with Content-Length, at most 32 KiB (spec §6, as the ACL). */
 export const MAX_REQUEST_BODY = 32 * 1024;
-export const KERNEL_NETWORK_LABEL = "dev.capybara.owner";
-export const COMPOSE_PROJECT_LABEL = "com.docker.compose.project";
 
 export interface DeviceEngineGuardOptions {
   /** The Unix socket the guard listens on (shared only with sandbox-proxy). */
@@ -66,6 +66,8 @@ export interface DeviceEngineGuardOptions {
   deploymentId: string;
   /** The pinned image references, `repository@sha256:<hex>`. */
   images: { sandbox: string; egress: string };
+  /** The shared egress network's name (default `cap-sandbox`). */
+  egressNetwork?: string;
   /** The probe socket: configured means paired mode, absent means device-only. */
   probeSocket?: string;
   limits?: { connections?: number; perSource?: number };
@@ -106,11 +108,6 @@ const SOFT: ReadonlySet<GuardReason> = new Set([
 const IMAGE_REF = /^[a-z0-9][a-z0-9._/:-]*@sha256:[a-f0-9]{64}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SOURCE = /^[A-Za-z0-9._:-]{1,128}$/;
-const NETWORK_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$/;
-const SEGMENT = /^[A-Za-z0-9._:@-]+$/;
-const QUERY = /^[\x21-\x22\x24-\x7e]*$/;
-const EXEC_START = /^\/v1\.44\/exec\/[A-Za-z0-9]+\/start$/;
-const NETWORK_CONNECT = /^\/v1\.44\/networks\/([^/]+)\/connect$/;
 const HOP_BY_HOP = new Set([
   "connection",
   "keep-alive",
@@ -128,19 +125,6 @@ const HOP_BY_HOP = new Set([
 
 function refusalBody(reason: GuardReason) {
   return JSON.stringify({ code: "device_engine_guard", reason });
-}
-
-/** The request target split and checked: exactly `/v1.44/`, plain segments, no `/info`. */
-function businessTarget(url: string): { path: string; query: string | undefined } {
-  const at = url.indexOf("?");
-  const path = at < 0 ? url : url.slice(0, at);
-  const query = at < 0 ? undefined : url.slice(at + 1);
-  if (!path.startsWith(`${DEVICE_ENGINE_API}/`)) refuse("request_refused");
-  const segments = path.slice(DEVICE_ENGINE_API.length + 1).split("/");
-  if (segments.some((s) => !SEGMENT.test(s) || s === "." || s === "..")) refuse("request_refused");
-  if (segments[0] === "info") refuse("request_refused");
-  if (query !== undefined && !QUERY.test(query)) refuse("request_refused");
-  return { path, query };
 }
 
 function forwardedHeaders(req: IncomingMessage): [string, string][] {
@@ -183,6 +167,7 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
   const perSource = options.limits?.perSource ?? MAX_CONNECTIONS_PER_SOURCE;
   const now = options.now ?? Date.now;
   const callerSecret = options.callerSecret;
+  const egressNetwork = options.egressNetwork ?? DEFAULT_EGRESS_NETWORK;
   const report = (reason: GuardReason) => options.onRefusal?.(reason);
   const connections = new Map<Socket, Connection>();
   const sources = new Map<string, number>();
@@ -280,8 +265,9 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
     }
   }
 
+  /** A network the create attaches to: inspected on the held connection, kernel profile only. */
   async function checkNetwork(engine: EngineConnection, name: string) {
-    if (!NETWORK_NAME.test(name)) refuse("network_refused");
+    if (!CAP_NAME.test(name)) refuse("network_refused");
     const found = await engineCall(engine, "GET", `${DEVICE_ENGINE_API}/networks/${name}`);
     if (found.status !== 200) refuse("network_refused");
     let network: unknown;
@@ -290,12 +276,10 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
     } catch {
       refuse("network_refused");
     }
-    const labels = jsonField(network, "Labels");
+    // The exact name asked for: an ID prefix never stands in for a name.
     if (
       jsonField(network, "Name") !== name ||
-      !isStrictObject(labels) ||
-      labels[KERNEL_NETWORK_LABEL] !== "kernel" ||
-      Object.keys(labels).some((key) => key.toLowerCase() === COMPOSE_PROJECT_LABEL)
+      !hasKernelProfile(network, name, egressNetwork, "inspect")
     )
       refuse("network_refused");
   }
@@ -314,7 +298,8 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
     if (!isStrictObject(create)) refuse("body_invalid");
     const mode = jsonField(jsonField(create, "HostConfig"), "NetworkMode");
     // No NetworkMode means the default network; `container:` shares another namespace.
-    if (typeof mode !== "string" || mode === "" || mode.includes(":")) refuse("network_refused");
+    if (typeof mode !== "string" || (mode !== "none" && !CAP_NAME.test(mode)))
+      refuse("network_refused");
     const names = new Set<string>(mode === "none" ? [] : [mode]);
     const networking = jsonField(create, "NetworkingConfig");
     if (networking !== undefined && networking !== null) {
@@ -326,6 +311,40 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
       }
     }
     for (const name of names) await checkNetwork(engine, name);
+  }
+
+  /** The bodies the guard decides on itself: strict JSON, then the per-route rule. */
+  async function checkBody(
+    engine: EngineConnection,
+    kind: ReturnType<typeof matchRoute>["kind"],
+    body: Buffer,
+  ) {
+    if (kind === "plain") {
+      if (body.length > 0) refuse("body_invalid");
+      return;
+    }
+    if (kind === "container-create") return checkCreate(engine, body);
+    const parsed = strictBody(body);
+    if (!isStrictObject(parsed)) refuse("body_invalid");
+    if (kind === "network-create") {
+      const name = jsonField(parsed, "Name");
+      if (typeof name !== "string" || !hasKernelProfile(parsed, name, egressNetwork, "create"))
+        refuse("network_refused");
+    }
+    if (kind === "volume-create") {
+      const name = jsonField(parsed, "Name");
+      const opts = jsonField(parsed, "DriverOpts") ?? {};
+      // The local driver's device, o and type options would make the volume a bind mount.
+      if (
+        typeof name !== "string" ||
+        !CAP_NAME.test(name) ||
+        !isStrictObject(opts) ||
+        Object.keys(opts).some((key) => ["device", "o", "type"].includes(key.toLowerCase()))
+      )
+        refuse("body_invalid");
+    }
+    // A plain exec start hijacks the connection unless detached; only the upgrade path attaches.
+    if (kind === "exec-start" && jsonField(parsed, "Detach") !== true) refuse("request_refused");
   }
 
   async function requestBody(req: IncomingMessage): Promise<Buffer> {
@@ -403,15 +422,8 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
     body: Buffer,
   ) {
     const method = req.method ?? "";
-    if (method !== "GET" && method !== "POST" && method !== "DELETE") refuse("request_refused");
-    const { path } = businessTarget(req.url ?? "");
-    if (method === "POST" && path === `${DEVICE_ENGINE_API}/containers/create`)
-      await checkCreate(engine, body);
-    const connect = method === "POST" ? NETWORK_CONNECT.exec(path) : null;
-    if (connect) {
-      strictBody(body);
-      await checkNetwork(engine, connect[1] as string);
-    }
+    const { kind } = matchRoute(method, req.url ?? "");
+    await checkBody(engine, kind, body);
     if (engine.reader.buffered > 0) refuse("engine_response_invalid");
     const headers = forwardedHeaders(req);
     if (body.length > 0 || method === "POST") headers.push(["Content-Length", String(body.length)]);
@@ -522,12 +534,10 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
       gate(conn);
       const engine = await engineFor(conn);
       const url = req.url ?? "";
-      const { path, query } = businessTarget(url);
+      const { kind } = matchRoute(req.method ?? "", url);
       const length = req.headers["content-length"] ?? "0";
       if (
-        req.method !== "POST" ||
-        !EXEC_START.test(path) ||
-        query !== undefined ||
+        kind !== "exec-start" ||
         req.headers.upgrade?.toLowerCase() !== "tcp" ||
         req.headers["transfer-encoding"] !== undefined ||
         !/^[0-9]{1,6}$/.test(length) ||
@@ -537,6 +547,7 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
       if (head.length) client.unshift(head);
       const clientReader = new ByteReader(client);
       const body = await clientReader.readExact(Number(length));
+      if (!isStrictObject(strictBody(body))) refuse("body_invalid");
       if (engine.reader.buffered > 0) refuse("engine_response_invalid");
       const headers = forwardedHeaders(req);
       headers.push(["Connection", "Upgrade"], ["Upgrade", "tcp"], ["Content-Length", length]);

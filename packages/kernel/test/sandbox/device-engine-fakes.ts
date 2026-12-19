@@ -76,7 +76,8 @@ export async function startFakeEngine(dir: string, name: string, id: string) {
     info: defaultInfo(id) as Record<string, unknown> | string,
     infoFraming: "chunked" as "length" | "chunked",
     images: new Set<string>([SANDBOX_IMAGE, EGRESS_IMAGE]),
-    networks: new Map<string, Record<string, string>>(),
+    /** Network name to its inspect body (without Name and Id). */
+    networks: new Map<string, Record<string, unknown>>(),
     /** Raw reply override; undefined falls back to the defaults. */
     reply: undefined as ((request: FakeEngineRequest) => string | undefined) | undefined,
     /** The business requests: everything but the guard's own measurements and inspections. */
@@ -120,9 +121,9 @@ export async function startFakeEngine(dir: string, name: string, id: string) {
     }
     const network = /^\/v1\.44\/networks\/([^/]+)$/.exec(p)?.[1];
     if (method === "GET" && network) {
-      const labels = engine.networks.get(network);
-      return labels
-        ? jsonReply(200, { Name: network, Id: "d".repeat(64), Labels: labels })
+      const found = engine.networks.get(network);
+      return found
+        ? jsonReply(200, { Name: network, Id: "d".repeat(64), ...found })
         : jsonReply(404, { message: "network not found" });
     }
     if (method === "POST" && p.startsWith("/v1.44/containers/create"))
