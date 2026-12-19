@@ -850,7 +850,9 @@ export class DeviceStreamViewers {
     } catch (err) {
       await hold.release();
       if (life.signal.aborted) return;
-      if (isElsewhere(err) && ticketId !== null) {
+      // a minted binding wrote its ticket's marker: the ticket cannot open again on any replica,
+      // so a machine that moved meanwhile is a 4409 and the panel reconnects with a new ticket
+      if (isElsewhere(err) && ticketId !== null && binding === undefined) {
         await this.hop(end, ticketId, record);
         return;
       }
@@ -979,8 +981,14 @@ export class DeviceStreamViewers {
         } else {
           stream.close("send failed");
           const { reason } = await stream.closed;
-          closeCode = reason === "device-offline" ? VIEWER_CLOSE.offline : VIEWER_CLOSE.gone;
-          end.close(closeCode, reason === "device-offline" ? "device-offline" : "stream closed");
+          if (reason === "cap" && binding) {
+            // the send that reached a bound stream's byte cap: reconnect with a new ticket
+            closeCode = VIEWER_CLOSE.restart;
+            end.close(closeCode, "stream cap");
+          } else {
+            closeCode = reason === "device-offline" ? VIEWER_CLOSE.offline : VIEWER_CLOSE.gone;
+            end.close(closeCode, reason === "device-offline" ? "device-offline" : "stream closed");
+          }
         }
       } else if (settled.side === "viewer" || settled.side === "send" || life.signal.aborted) {
         stream.close("viewer closed");

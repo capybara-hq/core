@@ -175,6 +175,8 @@ function boundStreamGateway(
       )
         refused();
       await bound.check();
+      // the child's open step ran meanwhile: an expired binding opens nothing
+      if (stream.expiresAt <= performance.now()) refused();
       return open(id, target, signal, stream.connectionId);
     },
   });
@@ -217,6 +219,9 @@ export function isolatedDeviceFacade(
     if (
       method === "openStream" &&
       (!stream ||
+        // an expired binding opens nothing (the capture's floor and the host's margin would
+        // otherwise still admit it)
+        stream.expiresAt <= performance.now() ||
         !installation.streams ||
         grant.narrow ||
         grant.base.kind !== "account" ||

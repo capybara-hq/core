@@ -58,8 +58,9 @@ afterEach(() => {
 });
 
 /** A machine-side stream: what it was sent, and a way to push or end. */
-function deviceStream() {
+function deviceStream(o: { capOnSend?: boolean } = {}) {
   const sent: Uint8Array[] = [];
+  let capped = false;
   const queue: Uint8Array[] = [];
   let wake: (() => void) | undefined;
   let ended = false;
@@ -70,12 +71,17 @@ function deviceStream() {
   const close = vi.fn((reason = "closed") => {
     if (ended) return;
     ended = true;
-    settle({ reason });
+    settle({ reason: capped ? "cap" : reason });
     wake?.();
   });
   const stream: DeviceStream = {
     send: vi.fn(async (m: Uint8Array) => {
       if (ended) throw new Error("closed");
+      if (o.capOnSend) {
+        // a host stream's send past the byte cap: refused, the stream closing as `cap`
+        capped = true;
+        throw new Error("closed");
+      }
       sent.push(m);
     }),
     close,
@@ -102,20 +108,28 @@ interface Harness {
   device: ReturnType<typeof deviceStream>;
   ticketCheck: ReturnType<typeof vi.fn>;
   openStream: ReturnType<typeof vi.fn>;
+  holderAddress: ReturnType<typeof vi.fn>;
 }
 
 function harness(
-  o: { isolated?: boolean; openFails?: boolean; servingConnection?: string | undefined } = {},
+  o: {
+    isolated?: boolean;
+    openFails?: boolean;
+    openError?: unknown;
+    capOnSend?: boolean;
+    servingConnection?: string | undefined;
+  } = {},
 ): Harness {
   const markers = new Map<string, number>();
   const order: string[] = [];
   const bindings: StreamBinding[] = [];
   const release = vi.fn(async () => {});
-  const device = deviceStream();
+  const device = deviceStream({ capOnSend: o.capOnSend === true });
   const ticketCheck = vi.fn(async () => "stands" as const);
   const openStream = vi.fn(async () => {
     order.push("open");
     if (o.openFails) throw new Error("the machine refused the stream");
+    if (o.openError) throw o.openError;
     return device.stream;
   });
   const holdForStream = vi.fn(
@@ -140,6 +154,8 @@ function harness(
       return hold;
     },
   );
+  // a holder elsewhere: a hop would try to reach it
+  const holderAddress = vi.fn(async () => "http://127.0.0.1:9");
   const viewers = new DeviceStreamViewers(
     {
       takeTicket: vi.fn(async () => record) as never,
@@ -152,7 +168,7 @@ function harness(
     },
     {
       holdsLocally: () => true,
-      holderAddress: async () => null,
+      holderAddress,
       servingConnectionId: () => ("servingConnection" in o ? o.servingConnection : "connection-1"),
     },
     { forDevice: (async () => ({ plugin: "device-local" })) as never },
@@ -169,7 +185,17 @@ function harness(
     { get: () => ({ devices: { dialIn: { maxFrameBytes: 1 << 20 } } }) as never },
     { debug: vi.fn(), warn: vi.fn() },
   );
-  return { viewers, markers, order, bindings, release, device, ticketCheck, openStream };
+  return {
+    viewers,
+    markers,
+    order,
+    bindings,
+    release,
+    device,
+    ticketCheck,
+    openStream,
+    holderAddress,
+  };
 }
 
 /** Connects a browser socket and serves it with `ticketId`; resolves with its close code. */
@@ -318,4 +344,33 @@ it("an in-process provider's view mints nothing and writes no marker", async () 
   // closed by the viewer, never by a cap
   expect((await v.closed).code).not.toBe(VIEWER_CLOSE.restart);
   await v.served;
+});
+
+it("closes with 4409 and never hops when the machine moved after the mint", async () => {
+  // the marker is written: the same ticket would fail NX on the new holder, so a new ticket
+  const x = harness({ openError: { code: "device.stream_elsewhere" } });
+  const v = await view(x, ticket());
+  expect((await v.closed).code).toBe(VIEWER_CLOSE.offline);
+  await v.served;
+  expect(x.markers.size).toBe(1);
+  expect(x.holderAddress).not.toHaveBeenCalled();
+  expect(x.release).toHaveBeenCalledOnce();
+});
+
+it("an in-process view whose machine moved still hops with its ticket", async () => {
+  const x = harness({ isolated: false, openError: { code: "device.stream_elsewhere" } });
+  const v = await view(x, ticket());
+  await v.closed;
+  await v.served;
+  expect(x.holderAddress).toHaveBeenCalledOnce();
+});
+
+it("ends a bound view with 1012 when a send reaches the byte cap", async () => {
+  const x = harness({ capOnSend: true });
+  const v = await view(x, ticket());
+  await vi.waitFor(() => expect(x.openStream).toHaveBeenCalledOnce());
+  v.client.send(Buffer.from("past the cap"));
+  expect(await v.closed).toEqual({ code: VIEWER_CLOSE.restart, reason: "stream cap" });
+  await v.served;
+  expect(x.release).toHaveBeenCalledOnce();
 });

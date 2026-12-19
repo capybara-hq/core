@@ -272,6 +272,17 @@ describe("bound streams (5.3a)", () => {
     expect(invoke).toHaveBeenCalledTimes(1);
   });
 
+  it("refuses an expired binding before any capture", async () => {
+    await refused(() =>
+      open(streamFacade(viewer, { stream: binding({ expiresAt: performance.now() - 1 }) })),
+    );
+    await refused(() =>
+      open(streamFacade(viewer, { stream: binding({ expiresAt: performance.now() }) })),
+    );
+    expect(relay.capture).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
   it("a refused open still spends its binding", async () => {
     const b = binding();
     await refused(() => open(streamFacade(viewer, { stream: b }), "demo.other"));
