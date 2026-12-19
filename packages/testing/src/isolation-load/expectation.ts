@@ -588,6 +588,34 @@ export function computeExpectation(
 }
 
 /**
+ * A window's E for every kind, as the run seals it before the isolated arm: the chain kinds from
+ * the window's loaded chain samples of the control arm, lane start from the calibration's lane
+ * start probe, each with the calibration's path values. The run and the scale400 admission (which
+ * recomputes E from the recorded inputs, never trusting the sealed values) both call this.
+ */
+export function windowExpectations(
+  loaded: ReadonlyArray<{ kind: ChainKind; ms: number }>,
+  calibration: Pick<Calibration, "path" | "laneStart">,
+): Expectation[] {
+  return [
+    ...CHAIN_KINDS.map((kind) =>
+      computeExpectation(
+        kind,
+        loaded.filter((sample) => sample.kind === kind).map((sample) => sample.ms),
+        calibration.path,
+      ),
+    ),
+    computeExpectation("lane-start", calibration.laneStart ?? [], calibration.path),
+  ];
+}
+
+/**
+ * A calibration reason a path variant judges again rather than voiding the run (a component's
+ * ratio above its pin); every other reason of the calibration before the run voids it.
+ */
+export const ratioAbovePin = (reason: string) => /^path [a-z-]+: ratio above its pin$/.test(reason);
+
+/**
  * The same expectation with other path values (a {@link PathVariant}): the chain quantiles are
  * the window's, only the path term is computed again.
  */

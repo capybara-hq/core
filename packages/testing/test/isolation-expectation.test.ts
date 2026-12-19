@@ -963,7 +963,7 @@ describe("the 4.3a gate round rulings (coordinator, 2026-12-19)", () => {
     });
     // no traced isolated sample: T_c is no data in both, so both miss and nothing flips
     expect(judged.window.rows[0]?.variants).toEqual([
-      { name: "pins", expectation: expect.any(Number), status: "MISS" },
+      { name: "pins", expectation: expect.any(Number), status: "MISS", inputs: expect.any(Object) },
     ]);
     expect(judged.flips).toEqual([]);
   });

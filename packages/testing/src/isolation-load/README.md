@@ -494,6 +494,13 @@ both report digests and the supporting step and fairness report digests. Admissi
 each step report's expected windows and cold bursts from `stepPlan` in `capacity.ts`, the
 plan `runCapacity` runs, so the lengthened windows of the warm-sample floor stay in step.
 Both inputs must be formal reference rounds with passed gates (revocation and fairness).
+Latency rows judged against the hardware-derived E (#2287) are never taken from the report:
+admission reads each step's `calibration-before.json`, `calibration-after.json` and
+`chain-samples.json`, recomputes the calibration checks, drift, path variants and E with the
+functions in `expectation.ts`, verifies every seal, and replays each row from its recorded
+`inputs` through the row builder `run.ts` uses (`replayExpectationWindow` in
+`expectation-run.ts`). A missing file, a broken seal, a different E or a row the replay does not
+reproduce refuses the input. The fixed D3 limits appear only in the target text.
 At 400 members the plan lengthens the 300 s steady and 60 s burst windows to 688 s and
 459 s. Budget about 85 minutes for the single-host 400 control with both fairness probes
 (82 minutes on the 4.3 reference host). Each separately approved size takes about 40

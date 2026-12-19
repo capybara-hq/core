@@ -31,10 +31,8 @@ import {
 import {
   averagePressure,
   type Calibration,
-  CHAIN_KINDS,
   canonicalJson,
   checkCalibration,
-  computeExpectation,
   driftBeyondPath,
   expectationRulesHash,
   type LaneRise,
@@ -47,11 +45,13 @@ import {
   pinnedVariant,
   postRunVariant,
   RULES,
+  ratioAbovePin,
   recalibrationDrift,
   type SealedExpectations,
   sealExpectations,
   sha256,
   tailCount,
+  windowExpectations,
   windowValidity,
 } from "./expectation.js";
 import {
@@ -1250,16 +1250,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
           writtenAt: new Date().toISOString(),
           rulesSha256: expectationRulesHash(),
           calibrationSha256,
-          expectations: [
-            ...CHAIN_KINDS.map((kind) =>
-              computeExpectation(
-                kind,
-                loaded.filter((sample) => sample.kind === kind).map((sample) => sample.ms),
-                calibration.path,
-              ),
-            ),
-            computeExpectation("lane-start", calibration.laneStart ?? [], calibration.path),
-          ],
+          expectations: windowExpectations(loaded, calibration),
         });
       }
       await writeFile(
@@ -1324,7 +1315,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
       const beforeCheck = checkCalibration(before, mode);
       const afterCheck = checkCalibration(after, mode, { laneStart: false });
       const drift = recalibrationDrift(before, after);
-      const aboveOnly = (reason: string) => /^path [a-z-]+: ratio above its pin$/.test(reason);
+      const aboveOnly = ratioAbovePin;
       const pinned = pinnedVariant(beforeCheck, path);
       const postRun = drift.ok ? undefined : postRunVariant(drift, path, after);
       variants = [pinned, postRun].filter((v): v is PathVariant => v !== undefined);

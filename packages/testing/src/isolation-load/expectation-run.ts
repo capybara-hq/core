@@ -440,6 +440,12 @@ export const LATENCY_ROWS: ReadonlyArray<{
   { id: "lane-start-p99", kind: "lane-start", quantile: "p99", reference: (b) => b.laneStartP99Ms },
 ];
 
+/**
+ * Everything a latency verdict is judged from except E. Recorded in each row, so a reader (the
+ * scale400 admission) replays the verdict with E it computed itself from the recorded inputs.
+ */
+export type LatencyInputs = Omit<Parameters<typeof judgeLatency>[0], "expectation">;
+
 export interface ExpectationRow {
   id: string;
   kind: ExpectationKind;
@@ -448,8 +454,14 @@ export interface ExpectationRow {
   /** The 4 vCPU reference value: reported, it decides nothing. */
   reference: number;
   verdict: LatencyVerdict;
+  inputs: LatencyInputs;
   /** The verdict under each path variant, when the run had one (the flip check). */
-  variants?: Array<{ name: PathVariant["name"]; expectation: number | null; status: string }>;
+  variants?: Array<{
+    name: PathVariant["name"];
+    expectation: number | null;
+    status: string;
+    inputs: LatencyInputs;
+  }>;
 }
 
 export interface ExpectationWindow {
@@ -505,7 +517,12 @@ function judgeRow(
   added: number | null,
   path: PathStats,
   base: Expectation | undefined,
-): { verdict: LatencyVerdict; stages: ReturnType<typeof pathStageCheck>; tails: TailRow[] } {
+): {
+  verdict: LatencyVerdict;
+  stages: ReturnType<typeof pathStageCheck>;
+  tails: TailRow[];
+  inputs: LatencyInputs;
+} {
   const { kind } = spec;
   // T_c and the tails come from the traced sub-window, never from the untraced verdict window,
   // and only from calls the child reported its frame coding for (counted in `childCodingGaps`)
@@ -518,10 +535,9 @@ function judgeRow(
   );
   const tails = tailTable(traced, kind, path);
   const count = (samples: readonly Sample[]) => kindSamples(samples, kind).length;
-  const verdict = judgeLatency({
+  const inputs: LatencyInputs = {
     quantile: spec.quantile,
     added,
-    expectation: base && withPath(base, path),
     calibration: input.calibration,
     validity: input.window.validity,
     ...(spec.floor !== undefined && {
@@ -535,9 +551,80 @@ function judgeRow(
     pathStages: stages.status,
     tails,
     ...(spec.nothingAddedPasses && { nothingAddedPasses: true }),
-  });
-  return { verdict, stages, tails };
+  };
+  const verdict = judgeLatency({ ...inputs, expectation: base && withPath(base, path) });
+  return { verdict, stages, tails, inputs };
 }
+
+/** A latency row's target once judged against E; the 4 vCPU reference value is text only. */
+export function expectationTarget(quantile: "p95" | "p99", e: number | null, limit: number) {
+  return `<= E_${quantile.slice(1)} ${e === null ? "(n/a)" : `${e.toFixed(2)} ms`} (4 vCPU reference ${limit} ms)`;
+}
+
+/** Whether `target` is the {@link expectationTarget} of some E for this quantile and limit. */
+export function isExpectationTarget(target: string, quantile: "p95" | "p99", limit: number) {
+  const match = /^<= E_\d+ (?:\(n\/a\)|(\d+\.\d+) ms) \(/.exec(target);
+  if (!match) return false;
+  const e = match[1] === undefined ? null : Number(match[1]);
+  return expectationTarget(quantile, e, limit) === target;
+}
+
+/** Whether `judgeExpectationWindow` judges this budget row against E (else it keeps it as is). */
+export const judgedByExpectation = (budget: BudgetResult) => judgedSpec(budget) !== undefined;
+
+function judgedSpec(budget: BudgetResult) {
+  const spec = LATENCY_ROWS.find((row) => row.id === budget.id);
+  if (!spec || budget.status === "SKIPPED") return undefined;
+  if (budget.status === "invalid: lane start count mismatch") return undefined;
+  if (budget.nullPolicy === "no-lane-start") return undefined;
+  return spec;
+}
+
+/**
+ * A judged latency row: the budget row that replaces the fixed-ms one and the expectation row.
+ * The single builder of both, used by the run and by the replay, so the two cannot drift apart.
+ */
+function latencyRow(
+  budget: BudgetResult,
+  spec: (typeof LATENCY_ROWS)[number],
+  reference: Budgets,
+  verdict: LatencyVerdict,
+  inputs: LatencyInputs,
+  variants: NonNullable<ExpectationRow["variants"]>,
+): { budget: BudgetResult; row: ExpectationRow } {
+  const limit = spec.reference(reference);
+  const e = verdict.expectation;
+  const noData = verdict.reasons.some((r) => r.startsWith("no data"));
+  const { note: _previous, ...rest } = budget;
+  const notes = [...verdict.reasons, ...(verdict.note ? [verdict.note] : [])];
+  return {
+    budget: {
+      ...rest,
+      target: expectationTarget(spec.quantile, e, limit),
+      status: verdict.status,
+      ...(noData && budget.value === null && { nullPolicy: "expectation-no-data" as const }),
+      ...(notes.length > 0 && { note: notes.join("; ") }),
+    },
+    row: {
+      id: spec.id,
+      kind: spec.kind,
+      quantile: spec.quantile,
+      measured: budget.value,
+      reference: limit,
+      verdict,
+      inputs,
+      ...(variants.length > 0 && { variants }),
+    },
+  };
+}
+
+const flipText = (
+  window: string,
+  id: string,
+  status: string,
+  other: string,
+  variant: PathVariant["name"],
+) => `${window} ${id}: ${status} with the measured values, ${other} with the ${variant} values`;
 
 /**
  * Judges a window's latency rows against its sealed expectations and replaces their fixed-ms
@@ -564,10 +651,8 @@ export function judgeExpectationWindow(input: {
   const rows: ExpectationRow[] = [];
   const flips: string[] = [];
   const budgets = input.budgets.map((budget) => {
-    const spec = LATENCY_ROWS.find((row) => row.id === budget.id);
-    if (!spec || budget.status === "SKIPPED") return budget;
-    if (budget.status === "invalid: lane start count mismatch") return budget;
-    if (budget.nullPolicy === "no-lane-start") return budget;
+    const spec = judgedSpec(budget);
+    if (!spec) return budget;
     const { kind } = spec;
     // the sealed E is the base: its path term is the calibration's before the run
     const sealed = input.window.sealed.expectations.find((e) => e.kind === kind);
@@ -576,36 +661,128 @@ export function judgeExpectationWindow(input: {
     tails[kind] ??= judged.tails;
     const verdict = judged.verdict;
     const variants = (input.variants ?? []).map((variant) => {
-      const other = judgeRow(input, spec, budget.value, variant.stats, sealed).verdict;
-      if (other.status !== verdict.status)
+      const other = judgeRow(input, spec, budget.value, variant.stats, sealed);
+      if (other.verdict.status !== verdict.status)
         flips.push(
-          `${input.window.window} ${spec.id}: ${verdict.status} with the measured values, ${other.status} with the ${variant.name} values`,
+          flipText(
+            input.window.window,
+            spec.id,
+            verdict.status,
+            other.verdict.status,
+            variant.name,
+          ),
         );
-      return { name: variant.name, expectation: other.expectation, status: other.status };
+      return {
+        name: variant.name,
+        expectation: other.verdict.expectation,
+        status: other.verdict.status,
+        inputs: other.inputs,
+      };
     });
-    const reference = spec.reference(input.reference);
-    rows.push({
-      id: spec.id,
-      kind,
-      quantile: spec.quantile,
-      measured: budget.value,
-      reference,
-      verdict,
-      ...(variants.length > 0 && { variants }),
-    });
-    const e = verdict.expectation;
-    const noData = verdict.reasons.some((r) => r.startsWith("no data"));
-    const { note: _previous, ...rest } = budget;
-    const notes = [...verdict.reasons, ...(verdict.note ? [verdict.note] : [])];
-    return {
-      ...rest,
-      target: `<= E_${spec.quantile.slice(1)} ${e === null ? "(n/a)" : `${e.toFixed(2)} ms`} (4 vCPU reference ${reference} ms)`,
-      status: verdict.status,
-      ...(noData && budget.value === null && { nullPolicy: "expectation-no-data" as const }),
-      ...(notes.length > 0 && { note: notes.join("; ") }),
-    };
+    const built = latencyRow(budget, spec, input.reference, verdict, judged.inputs, variants);
+    rows.push(built.row);
+    return built.budget;
   });
   return { budgets, window: { ...input.window, pathStages, tails, rows }, flips };
+}
+
+/**
+ * Replays a judged window from its record: each latency row's verdict again from the row's
+ * recorded inputs and E supplied by the caller (never the record's E), through the builder the
+ * run used. `expectations` are the base E per kind, `path` the calibration's path values and
+ * `variants` the path variants, all recomputed by the caller from the recorded raw inputs.
+ * Returns the budget rows and expectation rows the run would have written, or the reason the
+ * record cannot be replayed (a row missing, an input that disagrees with the window).
+ */
+export function replayExpectationWindow(input: {
+  budgets: readonly BudgetResult[];
+  reference: Budgets;
+  window: ExpectationWindow;
+  expectations: readonly Expectation[];
+  calibration: { usable: boolean; reasons: string[] };
+  path: PathStats;
+  variants: readonly PathVariant[];
+}): { budgets: BudgetResult[]; rows: ExpectationRow[]; flips: string[] } | { refused: string } {
+  const rows: ExpectationRow[] = [];
+  const flips: string[] = [];
+  const budgets: BudgetResult[] = [];
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  for (const budget of input.budgets) {
+    const spec = judgedSpec(budget);
+    if (!spec) {
+      budgets.push(budget);
+      continue;
+    }
+    const recorded = input.window.rows.filter((row) => row.id === spec.id);
+    const row = recorded[0];
+    if (!row || recorded.length !== 1) return { refused: `${spec.id}: no single expectation row` };
+    const { inputs } = row;
+    const stages = input.window.pathStages[spec.kind];
+    const tails = input.window.tails[spec.kind] ?? [];
+    // the recorded inputs must be the window's own, and the row's spec
+    if (
+      inputs.quantile !== spec.quantile ||
+      inputs.added !== budget.value ||
+      inputs.nothingAddedPasses !== spec.nothingAddedPasses ||
+      inputs.floors?.minimum !== spec.floor ||
+      !same(inputs.calibration, input.calibration) ||
+      !same(inputs.validity, input.window.validity) ||
+      inputs.leak !== input.window.leak.status ||
+      inputs.pathStages !== stages?.status ||
+      !same(
+        inputs.tails.map((t) => t.verdict),
+        tails.map((t) => t.verdict),
+      )
+    )
+      return { refused: `${spec.id}: recorded inputs disagree with the window` };
+    const base = input.expectations.find((e) => e.kind === spec.kind);
+    const verdict = judgeLatency({ ...inputs, expectation: base && withPath(base, input.path) });
+    const recordedVariants = row.variants ?? [];
+    if (recordedVariants.length !== input.variants.length)
+      return { refused: `${spec.id}: variants differ` };
+    const variants: NonNullable<ExpectationRow["variants"]> = [];
+    for (const [i, variant] of input.variants.entries()) {
+      const other = recordedVariants[i];
+      if (other?.name !== variant.name) return { refused: `${spec.id}: variants differ` };
+      const vi = other.inputs;
+      // a variant changes only the path values, so T_c and the tails; the rest is the row's
+      if (
+        !same(
+          { ...vi, pathStages: undefined, tails: undefined },
+          { ...inputs, pathStages: undefined, tails: undefined },
+        )
+      )
+        return { refused: `${spec.id}: variant inputs disagree with the row` };
+      const judged = judgeLatency({ ...vi, expectation: base && withPath(base, variant.stats) });
+      if (judged.status !== verdict.status)
+        flips.push(
+          flipText(input.window.window, spec.id, verdict.status, judged.status, variant.name),
+        );
+      variants.push({
+        name: variant.name,
+        expectation: judged.expectation,
+        status: judged.status,
+        inputs: vi,
+      });
+    }
+    // the budget row as the stock evaluation left it, before the expectation replaced it
+    const { target: _t, status: _s, note: _n, ...stock } = budget;
+    const before = (
+      stock.nullPolicy === "expectation-no-data" ? { ...stock, nullPolicy: undefined } : stock
+    ) as BudgetResult;
+    if (before.nullPolicy === undefined) delete before.nullPolicy;
+    const built = latencyRow(
+      { ...before, target: "", status: "MISS" },
+      spec,
+      input.reference,
+      verdict,
+      inputs,
+      variants,
+    );
+    rows.push(built.row);
+    budgets.push(built.budget);
+  }
+  return { budgets, rows, flips };
 }
 
 const ms = (value: number | null | undefined) =>

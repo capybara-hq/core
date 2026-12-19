@@ -5,9 +5,30 @@ import { mkdir, readFile, realpath } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { resolveCapacity } from "@capybara-hq/kernel";
+import type { LoadedSample } from "./calibration-entry.js";
 import type { CapacityReport } from "./capacity.js";
 import { stepPlan } from "./capacity.js";
 import type { HeavyRateStats } from "./driver.js";
+import {
+  type Calibration,
+  canonicalJson,
+  checkCalibration,
+  expectationRulesHash,
+  type PathVariant,
+  pathStats,
+  pinnedVariant,
+  postRunVariant,
+  ratioAbovePin,
+  recalibrationDrift,
+  sha256,
+  verifySeal,
+  windowExpectations,
+} from "./expectation.js";
+import {
+  isExpectationTarget,
+  judgedByExpectation,
+  replayExpectationWindow,
+} from "./expectation-run.js";
 import { referenceClass } from "./host.js";
 import { mixLoad } from "./load-model.js";
 import { D3_BUDGETS as limits } from "./profile.js";
@@ -100,9 +121,29 @@ const thresholds: Record<string, [number, BudgetResult["unit"]]> = {
   "model-throughput": [limits.modelThroughputLoss, "ratio"],
 };
 
-// brokenReason checks coverage, status and the two allowed null policies first.
+// brokenReason checks coverage, status and the two allowed null policies first. A row the
+// hardware-derived expectation judged (#2287) is replayed by checkExpectations instead: the fixed
+// D3 limits stay only in its target text, never in the comparison.
 function compareWindow(rows: BudgetResult[]) {
   for (const row of rows) {
+    const stockLimit = thresholds[row.id]?.[0];
+    const quantile = row.id.endsWith("p99") ? "p99" : "p95";
+    if (
+      judgedByExpectation(row) &&
+      stockLimit !== undefined &&
+      isExpectationTarget(row.target, quantile, stockLimit)
+    ) {
+      // its verdict and target are the expectation's (replayed by checkExpectations in
+      // admission); the D3 limit is only in the target text
+      same(row.unit, "ms", "unit");
+      requireEvidence(
+        row.value === null
+          ? row.nullPolicy === "expectation-no-data"
+          : row.nullPolicy === undefined && Number.isFinite(row.value),
+        "value",
+      );
+      continue;
+    }
     const threshold = thresholds[row.id];
     if (!threshold || !Object.hasOwn(thresholds, row.id)) continue;
     const [limit, unit] = threshold;
@@ -124,6 +165,96 @@ function compareWindow(rows: BudgetResult[]) {
     rows.find((r) => r.id === "lane-start-p99")?.value === null,
     "lane starts",
   );
+}
+
+const json = (value: unknown) =>
+  value === undefined ? undefined : (JSON.parse(JSON.stringify(value)) as unknown);
+/** Equal as the JSON a report records (absent and undefined fields are the same). */
+function sameJson(actual: unknown, expected: unknown, field: string) {
+  same(json(actual), json(expected), field);
+}
+
+/**
+ * A step's hardware-derived expectations (#2287), never trusted from the report: E is recomputed
+ * from the step's recorded raw inputs (the calibrations and the control arm's loaded chain
+ * samples) with the run's own functions, every seal is checked, and every latency row is replayed
+ * with the recomputed E through the run's row builder. The side files are not in the manifest: the
+ * bound report's seal pins the calibration before by SHA-256, and the chain samples and the
+ * calibration after must reproduce the sealed E, checks and drift, so a substitute changes nothing.
+ */
+async function checkExpectations(read: Read, dir: string, report: IsolationLoadReport) {
+  const e = report.expectations;
+  requireEvidence(e && e.mode === "formal", "expectations");
+  const rules = expectationRulesHash();
+  same(e.rulesSha256, rules, "expectation rules");
+  const input = async <T>(name: string) =>
+    JSON.parse((await read(join(dir, name))).toString("utf8")) as T;
+  const before = await input<Calibration>("calibration-before.json");
+  const after = await input<Calibration>("calibration-after.json");
+  const chain =
+    await input<Record<"control" | "isolated", Record<string, LoadedSample[]>>>(
+      "chain-samples.json",
+    );
+  const beforeCheck = checkCalibration(before, "formal");
+  sameJson(e.before, beforeCheck, "calibration before");
+  sameJson(e.after, checkCalibration(after, "formal", { laneStart: false }), "calibration after");
+  const drift = recalibrationDrift(before, after);
+  sameJson(e.drift, drift, "drift");
+  const path = pathStats(before.path);
+  const variants = [
+    pinnedVariant(beforeCheck, path),
+    drift.ok ? undefined : postRunVariant(drift, path, after),
+  ].filter((v): v is PathVariant => v !== undefined);
+  sameJson(
+    e.variants,
+    variants.length > 0
+      ? variants.map(({ name, components }) => ({ name, components }))
+      : undefined,
+    "variants",
+  );
+  // the calibration's own voiding reasons cannot be dropped from the record
+  for (const reason of beforeCheck.reasons.filter((r) => !ratioAbovePin(r)))
+    requireEvidence(e.reasons.includes(reason), "calibration reasons");
+  requireEvidence(e.usable === (e.reasons.length === 0), "usable");
+  const calibration = { usable: e.usable, reasons: e.reasons };
+  const calibrationSha256 = sha256(canonicalJson(before));
+  const windows = report.windows;
+  requireEvidence(windows, "windows");
+  same(
+    e.windows.map((w) => w.window),
+    ["steady", "burst"],
+    "expectation windows",
+  );
+  const flips: string[] = [];
+  for (const window of e.windows) {
+    const phase = window.window as "steady" | "burst";
+    const sealed = window.sealed;
+    requireEvidence(
+      verifySeal(sealed) &&
+        sealed.window === phase &&
+        sealed.rulesSha256 === rules &&
+        sealed.calibrationSha256 === calibrationSha256,
+      "expectation seal",
+    );
+    const expectations = windowExpectations(chain.control?.[phase] ?? [], before);
+    sameJson(sealed.expectations, expectations, "E");
+    same(window.isolatedChainSamples, chain.isolated?.[phase]?.length ?? 0, "isolated chain");
+    const replay = replayExpectationWindow({
+      budgets: windows[phase],
+      reference: profile.budgets,
+      window,
+      expectations,
+      calibration,
+      path,
+      variants,
+    });
+    requireEvidence(!("refused" in replay), "expectation replay");
+    sameJson(windows[phase], replay.budgets, "latency rows");
+    sameJson(window.rows, replay.rows, "expectation rows");
+    flips.push(...replay.flips);
+  }
+  // a usable record had no flip; a flip makes the run no data, which the rows then carry
+  if (e.usable) sameJson(e.flips ?? [], flips, "flips");
 }
 
 function completed(report: CapacityReport | IsolationLoadReport, approval: Approval) {
@@ -420,7 +551,9 @@ async function replay(read: Read, path: string, approval: Approval, role: "basel
       join(dirname(path), dir, "report.json"),
       binding.reports[dir] ?? "",
     );
-    return { report, ...checkReport(report, summary.host, approval, members, mode, ramp) };
+    const checked = checkReport(report, summary.host, approval, members, mode, ramp);
+    if (mode === "step") await checkExpectations(read, join(dirname(path), dir), report);
+    return { report, ...checked };
   };
   const result = await runRamp(ramp, async (members, index) => {
     const step = mix.steps[index];
@@ -713,11 +846,13 @@ function checkedArm(row: Measurement, kind: (typeof kinds)[number]) {
   return { windows, samples };
 }
 
+// The stock floor tag, or the same null row once the expectation judged it (#2287 replaces the
+// tag with its own no-data policy: the measured value is null either way).
 function isFloor(row: BudgetResult) {
   return (
     row.id === "cold-p99" &&
     row.value === null &&
-    row.nullPolicy === "cold-sample-floor" &&
+    (row.nullPolicy === "cold-sample-floor" || row.nullPolicy === "expectation-no-data") &&
     row.status === "MISS"
   );
 }
@@ -736,7 +871,9 @@ function verifiedFloor(row: Measurement, phase: Phase) {
     budget !== undefined &&
     isFloor(budget) &&
     budget.unit === "ms" &&
-    budget.target === `<= ${limits.coldP99Ms} ms`
+    (budget.nullPolicy === "expectation-no-data"
+      ? isExpectationTarget(budget.target, "p99", limits.coldP99Ms)
+      : budget.target === `<= ${limits.coldP99Ms} ms`)
   );
 }
 

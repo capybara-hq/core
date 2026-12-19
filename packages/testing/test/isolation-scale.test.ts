@@ -17,6 +17,26 @@ import * as capacity from "../src/isolation-load/capacity.js";
 import { parseCli } from "../src/isolation-load/cli.js";
 import type { HeavyRateStats, Sample } from "../src/isolation-load/driver.js";
 import {
+  type Calibration,
+  canonicalJson,
+  checkCalibration,
+  expectationRulesHash,
+  inventoryComponents,
+  leakCheck,
+  pathStats,
+  RULES,
+  recalibrationDrift,
+  sealExpectations,
+  sha256,
+  windowExpectations,
+  windowValidity,
+} from "../src/isolation-load/expectation.js";
+import {
+  type ExpectationReport,
+  judgeExpectationWindow,
+  replayExpectationWindow,
+} from "../src/isolation-load/expectation-run.js";
+import {
   closeAfter,
   FAILED_STEPS,
   keepFailedStep,
@@ -28,6 +48,7 @@ import { localAddress } from "../src/isolation-load/infra.js";
 import { mixLoad } from "../src/isolation-load/load-model.js";
 import { workerEnv } from "../src/isolation-load/process-group.js";
 import { remoteError } from "../src/isolation-load/process-protocol.js";
+import { D3_BUDGETS } from "../src/isolation-load/profile.js";
 import { capacityProfile } from "../src/isolation-load/profiles/capacity.js";
 import { profileNamed } from "../src/isolation-load/profiles/index.js";
 import { DEFAULT_RAMP, stepMembers } from "../src/isolation-load/ramp.js";
@@ -674,6 +695,132 @@ const stepRuns = await capturedStepRuns([
   563,
   ...Array.from({ length: 12 }, (_, i) => stepMembers(ramp, i)),
 ]);
+/**
+ * The hardware-derived expectations (#2287) of a fixture step, produced by the run's own
+ * judgement (`judgeExpectationWindow`, which run.ts calls) from a usable formal calibration, the
+ * control arm's loaded chain samples and traced calls whose stages and tails pass. The step report
+ * keeps its stock rows until it is bound; `judgedStep` then judges them, so a test edits a stock
+ * row and the bound report carries the run's verdict of it.
+ */
+const fixtureCalibration: Calibration = {
+  at: "2026-12-19T00:00:00.000Z",
+  chainIdle: {
+    warm: Array.from({ length: RULES.idleChainSamples }, () => 1),
+    cold: Array.from({ length: RULES.idleChainSamples }, () => 1.5),
+    "first-delta": Array.from({ length: RULES.idleChainSamples }, () => 0.3),
+  },
+  laneStart: Array.from({ length: RULES.laneStartSamples }, () => 900),
+  cpu: Array.from({ length: RULES.cpuSamples }, () => 2),
+  path: Object.fromEntries(
+    inventoryComponents().map((c) => [c, Array.from({ length: RULES.pathSamples }, () => 1e-7)]),
+  ),
+};
+const chainSamples = (count: number) =>
+  (["warm", "cold", "first-delta"] as const).flatMap((kind) =>
+    Array.from({ length: count }, (_, i) => ({ kind, at: i, ms: 1 + (i % 10) * 0.01 })),
+  );
+const fixtureChain = {
+  control: { steady: chainSamples(1_100), burst: chainSamples(1_100) },
+  isolated: { steady: chainSamples(1_050), burst: chainSamples(1_050) },
+};
+/** A traced member connector call whose stages take no time and whose duration they cover. */
+function tracedCall(kind: "warm" | "cold", i: number): Sample {
+  const ms = 2 + (i % 100) * 0.01;
+  const stage = (name: string) => ({ stage: name, startedAt: 0, endedAt: 0, waitMs: 0 });
+  return {
+    ok: true,
+    principal: "member",
+    workload: "connector",
+    kind,
+    latencyMs: ms,
+    diagnosticId: `${kind}-${i}`,
+    replicaAcceptedAt: 0,
+    timing: {
+      preflightMs: ms,
+      fairQueueMs: 0,
+      laneAdmissionMs: 0,
+      requestTransportMs: 0,
+      childMs: 0,
+      responseTransportMs: 0,
+    },
+    mcp: { serverMs: 0 },
+    kernel: {
+      callbacks: 0,
+      callbackAdmissionMs: 0,
+      callbackHandlingMs: 0,
+      stages: [
+        "preflight",
+        "grant-check",
+        "admission",
+        "kv-handler",
+        "net-handler",
+        "frame-coding",
+        "multiplexer-borrow",
+        "config-fingerprint",
+      ].map(stage),
+      childFrameCoding: { ms: 0, frames: 12 },
+      io: { redisMs: 0, pgWaitMs: 0 },
+      pauses: { gc: [], stalls: [] },
+      childPause: { loopMaxMs: 0 },
+      laneThrottledMs: 0,
+    },
+  } as unknown as Sample;
+}
+const fixtureCalls = [
+  ...Array.from({ length: RULES.warmP99Floor + 100 }, (_, i) => tracedCall("warm", i)),
+  ...Array.from({ length: RULES.coldP99Floor + 20 }, (_, i) => tracedCall("cold", i)),
+];
+const sameLeak = { kernelHeapAfterGcBytes: 1, kernelHandles: 1, lanes: 1, pgBackends: 1 };
+function judgedStep(report: ReturnType<typeof referenceReport>) {
+  const before = checkCalibration(fixtureCalibration, "formal");
+  const windows = present(report.windows);
+  const judged = (["steady", "burst"] as const).map((phase) =>
+    judgeExpectationWindow({
+      budgets: windows[phase],
+      reference: D3_BUDGETS,
+      window: {
+        window: phase,
+        sealed: sealExpectations({
+          window: phase,
+          writtenAt: "2026-12-19T00:00:00.000Z",
+          rulesSha256: expectationRulesHash(),
+          calibrationSha256: sha256(canonicalJson(fixtureCalibration)),
+          expectations: windowExpectations(fixtureChain.control[phase], fixtureCalibration),
+        }),
+        isolatedChainSamples: fixtureChain.isolated[phase].length,
+        validity: windowValidity({ controlP95: 10, firstControlP95: 10, cpuPressure: 0 }),
+        leak: leakCheck(sameLeak, sameLeak),
+      },
+      calibration: { usable: true, reasons: [] },
+      isolatedSamples: fixtureCalls,
+      controlSamples: fixtureCalls,
+      path: pathStats(fixtureCalibration.path),
+    }),
+  );
+  const [steady, burst] = judged.map((j) => j.budgets);
+  const expectations: ExpectationReport = {
+    rulesSha256: expectationRulesHash(),
+    mode: "formal",
+    before,
+    after: checkCalibration(fixtureCalibration, "formal", { laneStart: false }),
+    drift: recalibrationDrift(fixtureCalibration, fixtureCalibration),
+    usable: true,
+    reasons: [],
+    windows: judged.map((j) => j.window),
+  };
+  return {
+    report: {
+      ...report,
+      windows: { steady: present(steady), burst: present(burst) },
+      expectations,
+    },
+    files: {
+      "calibration-before.json": fixtureCalibration,
+      "calibration-after.json": fixtureCalibration,
+      "chain-samples.json": fixtureChain,
+    },
+  };
+}
 function referenceReport(members: number, mode: "step" | "on" | "off", miss = false) {
   const fair = mode !== "step";
   const run = present(stepRuns.get(members));
@@ -741,11 +888,12 @@ function referenceReport(members: number, mode: "step" | "on" | "off", miss = fa
       budgets: capacityProfile.budgets,
       tokensPerSecond: 20,
       revocation: { status: "skipped", reason: "fixture" },
-    }).map((row) => ({
-      ...row,
-      status: "PASS" as const,
-      value: row.id === "heavy-principal" ? 0.2 : 0,
-    }));
+    }).map((row) =>
+      // no lane started in a fixture window: the stock zero-start pass, never judged against E
+      row.id.startsWith("lane-start-")
+        ? { ...row, status: "PASS" as const, value: null, nullPolicy: "no-lane-start" as const }
+        : { ...row, status: "PASS" as const, value: row.id === "heavy-principal" ? 0.2 : 0 },
+    );
   const windows = { steady: budgets(), burst: budgets() };
   if (miss) Object.assign(present(windows.steady[0]), { value: 9, status: "MISS" });
   return {
@@ -862,13 +1010,26 @@ function fixture(mode: Parameters<typeof series>[0] = "baseline", size = 2) {
     files.set(name, bytes);
     return createHash("sha256").update(bytes).digest("hex");
   };
+  const judgedBudgets = new WeakMap<object, unknown>();
+  /** Edits a judged step before it is bound: a record that differs from the run's own verdict. */
+  const hooks: { afterJudge?: (dir: string, judged: ReturnType<typeof judgedStep>) => void } = {};
   function bind(role: string, s: ReturnType<typeof series>) {
     const reports: Record<string, string> = {};
     function support(dir: string, value: unknown) {
       reports[dir] = put(`${role}/${dir}/report.json`, value);
     }
     s.reports.forEach((report, i) => {
-      support(present(s.mix.steps[i]).dir, report);
+      const step = present(s.mix.steps[i]);
+      const judged = judgedStep(report);
+      hooks.afterJudge?.(`${role}/${step.dir}`, judged);
+      // the summary carries the judged rows, unless a test replaced them on purpose
+      if (step.budgets === report.windows || step.budgets === judgedBudgets.get(step)) {
+        step.budgets = judged.report.windows;
+        judgedBudgets.set(step, step.budgets);
+      }
+      support(step.dir, judged.report);
+      for (const [name, value] of Object.entries(judged.files))
+        put(`${role}/${step.dir}/${name}`, value);
     });
     support("reference/fairness-cap-on", s.on);
     support("reference/fairness-cap-off", s.off);
@@ -927,7 +1088,7 @@ function fixture(mode: Parameters<typeof series>[0] = "baseline", size = 2) {
   async function run(...args: Parameters<typeof input>) {
     return prepareScale400(...input(...args));
   }
-  return { baseline, control, argv, env, run, read, create, canonical, input };
+  return { baseline, control, argv, env, run, read, create, canonical, input, hooks };
 }
 
 describe("scale400 admission", () => {
@@ -1004,6 +1165,173 @@ describe("scale400 admission", () => {
     const fairness = fixture();
     fairness.baseline.mix.fairness.atSustainable = false;
     await rejected(fairness);
+  });
+  describe("hardware-derived latency rows (#2287)", () => {
+    // The third staleness of the D3 shape after #2187 and #2217: admission compared #2287's E rows
+    // against the fixed 8 / 40 ms limits. It now replays every row with the run's own judgement.
+    const step = "base/reference/step-01-500";
+    const edit = (change: (judged: ReturnType<typeof judgedStep>) => void) => {
+      const f = fixture();
+      f.hooks.afterJudge = (dir, judged) => {
+        if (dir === step) change(judged);
+      };
+      return f;
+    };
+    const warm = (judged: ReturnType<typeof judgedStep>) => ({
+      row: present(judged.report.windows.steady[0]),
+      sealed: present(judged.report.expectations.windows[0]).sealed,
+      record: present(present(judged.report.expectations.windows[0]).rows[0]),
+    });
+    async function refusedFor(f: Fixture, field: string) {
+      await expect(f.run()).rejects.toThrow(`Invalid scale400 evidence (${field})`);
+    }
+    it("replays a row that passes E", async () => {
+      const f = fixture();
+      let row: BudgetResult | undefined;
+      f.hooks.afterJudge = (dir, judged) => {
+        if (dir === step) row = warm(judged).row;
+      };
+      await expect(f.run()).resolves.toMatchObject({ control: { members: 400 } });
+      expect(row).toMatchObject({ id: "warm-p95", status: "PASS", value: 0 });
+      expect(row?.target).toMatch(/^<= E_95 \d+\.\d+ ms \(4 vCPU reference 8 ms\)$/);
+    });
+    it("refuses a step judged against the fixed limit before #2287", async () => {
+      const stock = present(present(referenceReport(500, "step").windows).steady[0]).target;
+      expect(stock).not.toMatch(/E_95/);
+      await refusedFor(
+        edit((judged) => (warm(judged).row.target = stock)),
+        "latency rows",
+      );
+      // a step report without the expectation record at all
+      await refusedFor(
+        edit((judged) => delete (judged.report as { expectations?: unknown }).expectations),
+        "expectations",
+      );
+    });
+    it("refuses a doctored E", async () => {
+      const value = (judged: ReturnType<typeof judgedStep>) => {
+        const { sealed } = warm(judged);
+        return present(sealed.expectations.find((e) => e.kind === "warm"));
+      };
+      // the seal no longer matches its body
+      await refusedFor(
+        edit((judged) => (value(judged).e95 = 8)),
+        "expectation seal",
+      );
+      // resealed, but not the E the recorded calibration and chain samples give
+      await refusedFor(
+        edit((judged) => {
+          value(judged).e95 = 8;
+          const windows = judged.report.expectations.windows;
+          const first = present(windows[0]);
+          const { sha256: _, ...body } = first.sealed;
+          windows[0] = { ...first, sealed: sealExpectations(body) };
+        }),
+        "E",
+      );
+      // the recorded inputs changed under an intact seal
+      await refusedFor(
+        edit((judged) => {
+          const chain = judged.files["chain-samples.json"].control.steady;
+          judged.files["chain-samples.json"] = {
+            ...judged.files["chain-samples.json"],
+            control: {
+              ...judged.files["chain-samples.json"].control,
+              steady: chain.map((s) => ({ ...s, ms: s.ms * 4 })),
+            },
+          };
+        }),
+        "E",
+      );
+      // the target text carries a different E than the sealed one
+      await refusedFor(
+        edit((judged) => {
+          const { row } = warm(judged);
+          row.target = row.target.replace(/E_95 \d+\.\d+ ms/, "E_95 8.00 ms");
+        }),
+        "latency rows",
+      );
+    });
+    it("refuses a row that misses E but passes the old 8 ms", async () => {
+      // 5 ms added: inside the fixed 4 vCPU 8 ms, far above this host's E_95; recorded as a pass
+      await refusedFor(
+        edit((judged) => {
+          const { row, record } = warm(judged);
+          row.value = 5;
+          record.inputs = { ...record.inputs, added: 5 };
+        }),
+        "latency rows",
+      );
+      // the run's own judgement of the same inputs is a miss
+      const judged = judgedStep(referenceReport(500, "step"));
+      const { record } = warm(judged);
+      expect(record.inputs.added).toBe(0);
+      const window = present(judged.report.expectations.windows[0]);
+      const replay = replayExpectationWindow({
+        budgets: judged.report.windows.steady.map((row) =>
+          row.id === "warm-p95" ? { ...row, value: 5 } : row,
+        ),
+        reference: D3_BUDGETS,
+        window: {
+          ...window,
+          rows: window.rows.map((row) =>
+            row.id === "warm-p95" ? { ...row, inputs: { ...row.inputs, added: 5 } } : row,
+          ),
+        },
+        expectations: window.sealed.expectations,
+        calibration: { usable: true, reasons: [] },
+        path: pathStats(fixtureCalibration.path),
+        variants: [],
+      });
+      expect(replay).toMatchObject({ budgets: expect.any(Array) });
+      if ("refused" in replay) throw new Error(replay.refused);
+      expect(replay.budgets.find((row) => row.id === "warm-p95")).toMatchObject({
+        status: "MISS",
+        value: 5,
+      });
+    });
+    it("refuses a missing side file and an expectation row that disagrees with its inputs", async () => {
+      const f = fixture();
+      await refusedFor(
+        edit(
+          (judged) =>
+            (judged.report.expectations.windows[0] = present(
+              judged.report.expectations.windows[1],
+            )),
+        ),
+        "expectation windows",
+      );
+      await expect(
+        f.run(undefined, (files) => files.delete(`${step}/chain-samples.json`)),
+      ).rejects.toThrow();
+      await refusedFor(
+        edit((judged) => (warm(judged).record.inputs.quantile = "p99")),
+        "expectation replay",
+      );
+    });
+    it("shares one row schema with the run: its rows replay to themselves", () => {
+      // judgeExpectationWindow is what run.ts calls; admission replays through the same builder
+      for (const members of [500, 400]) {
+        const judged = judgedStep(referenceReport(members, "step"));
+        for (const [i, phase] of (["steady", "burst"] as const).entries()) {
+          const window = present(judged.report.expectations.windows[i]);
+          const replay = replayExpectationWindow({
+            budgets: judged.report.windows[phase],
+            reference: D3_BUDGETS,
+            window,
+            expectations: window.sealed.expectations,
+            calibration: { usable: true, reasons: [] },
+            path: pathStats(fixtureCalibration.path),
+            variants: [],
+          });
+          expect(replay).toEqual({
+            budgets: judged.report.windows[phase],
+            rows: window.rows,
+            flips: [],
+          });
+        }
+      }
+    });
   });
   it("keeps the formal CLI and default ladder fixed", () => {
     for (const option of ["--start-members", "--max-steps", "--steady", "--burst", "--growth"]) {
@@ -1297,14 +1625,15 @@ describe("scale400 admission", () => {
     "false pass": (s) =>
       Object.assign(present(s.firstWindows.steady[0]), { value: 9, status: "MISS" }),
     "wrong verdict": (s) => (present(s.firstWindows.steady[0]).value = 9),
-    "wrong limit": (s) => (present(s.firstWindows.steady[0]).target = "<= 9 ms"),
+    // a row the expectation does not judge keeps its stock target (rejections)
+    "wrong limit": (s) => (present(s.firstWindows.steady[4]).target = "<= 9"),
     "wrong unit": (s) => (present(s.firstWindows.steady[0]).unit = "count"),
     "missing budget": (s) => s.firstWindows.burst.pop(),
     "duplicate budget": (s) => s.firstWindows.burst.push(present(s.firstWindows.burst[0])),
     "lane mismatch": (s) =>
       (present(s.firstWindows.steady[8]).status = "invalid: lane start count mismatch"),
     "invalid control": (s) =>
-      (present(s.firstWindows.steady[10]).status = "invalid: host/harness saturated"),
+      (present(s.firstWindows.steady[11]).status = "invalid: host/harness saturated"),
     null: (s) => (present(s.firstWindows.steady[0]).value = null),
     divergence: (s) => (present(s.mix.steps[0]).budgets = { steady: [], burst: [] }),
     instrumentation: (s) => (present(s.reports[0]).diagnosticsEnabled = true),
