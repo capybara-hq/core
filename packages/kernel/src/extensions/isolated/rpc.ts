@@ -22,6 +22,7 @@ import {
   isId,
   isMethod,
   pgAcquireDropped,
+  type RpcCallbackHops,
   type RpcFrame,
   type RpcFrameCodingReport,
   type RpcRequest,
@@ -293,6 +294,8 @@ interface Pending {
   graceTimer?: ReturnType<typeof setTimeout>;
   pgAcquire?: (report: PgAcquireReport) => void;
   diagnosticCallId?: string;
+  /** A reporting peer's traced callback (#2307). */
+  hop?: CallbackHop;
 }
 
 /** A frame's receipt, for diagnostics only (#1519). */
@@ -306,6 +309,8 @@ interface FrameReceipt {
 interface FrameCoding {
   startedAt: number;
   endedAt: number;
+  /** When the chunk that completed the frame arrived (#2307); before a read budget wait. */
+  arrivedAt?: number;
 }
 
 /**
@@ -329,6 +334,30 @@ interface CodingTotals {
   ms: number;
   frames: number;
   firstDataMs?: number;
+  /** Its brokered callbacks that got an answer, and where their time went (#2307). */
+  callbacks?: RpcCallbackHops;
+}
+
+/**
+ * One traced brokered callback's stamps on a reporting peer (#2307, diagnostics only): its entry,
+ * its request's encode and write, and its answer's arrival and decode.
+ */
+interface CallbackHop {
+  callId: string;
+  enteredAt: number;
+  encodeAt?: number;
+  encodedAt?: number;
+  writtenAt?: number;
+  arrivedAt?: number;
+  decodeAt?: number;
+  decodedAt?: number;
+}
+
+/** The stamps of one frame's write, filled only for a traced call while this side stamps frames. */
+interface WriteStamps {
+  encodeAt?: number;
+  encodedAt?: number;
+  writtenAt?: number;
 }
 
 /** One authenticated supervisor pipe. The caller owns higher-level identity and method authority. */
@@ -451,6 +480,15 @@ export class IsolatedRpcPeer {
         ? this.options.frameCoding.outgoing?.(payload)
         : undefined);
     if (signal?.aborted) throw new IsolatedRpcError(cancellationCode(signal.reason));
+    // a reporting peer's unary callback of a request it traces: where its time goes (#2307,
+    // diagnostics only; the clock is read only for such a call)
+    const hop: CallbackHop | undefined =
+      this.options.frameCoding?.report &&
+      diagnosticCallId !== undefined &&
+      !stream &&
+      this.coding.has(diagnosticCallId)
+        ? { callId: diagnosticCallId, enteredAt: diagnosticClock() }
+        : undefined;
     const transfer = this.transfers.get(method);
     if (
       !isMethod(method) ||
@@ -478,7 +516,7 @@ export class IsolatedRpcPeer {
     const startedAt = performance.now();
     const hardAt = lease ? startedAt + lease.hardMs : undefined;
     let expiresAt = startedAt + term;
-    return new Promise((resolve, reject) => {
+    const answer = new Promise<unknown>((resolve, reject) => {
       const onAbort = () =>
         this.cancelOutgoing(id, cancellationCode(signal?.reason), cancelGraceMs);
       const expire = () => this.cancelOutgoing(id, "deadline", cancelGraceMs);
@@ -514,6 +552,7 @@ export class IsolatedRpcPeer {
         ...(transfer !== undefined && { transferExpired: () => performance.now() >= expiresAt }),
         ...(pgAcquire && { pgAcquire }),
         ...(diagnosticCallId !== undefined && { diagnosticCallId }),
+        ...(hop && { hop }),
         resolve,
         reject,
         cleanup: () => {
@@ -555,12 +594,50 @@ export class IsolatedRpcPeer {
           },
           undefined,
           diagnosticCallId,
+          hop,
         );
         if (lease && term < lease.hardMs) renew(term);
       } catch (error) {
         this.takeOutgoing(id)?.reject(safeError(error, "invalid"));
       }
     });
+    // the caller's continuation closes a traced callback's stamps (#2307): its resume
+    return hop
+      ? answer.then((value) => {
+          this.recordHop(hop);
+          return value;
+        })
+      : answer;
+  }
+
+  /** A traced callback got its answer (#2307): its stamps join its request's totals. */
+  private recordHop(hop: CallbackHop): void {
+    const totals = this.coding.get(hop.callId);
+    const { enteredAt, encodeAt, encodedAt, writtenAt, arrivedAt, decodeAt, decodedAt } = hop;
+    if (
+      !totals ||
+      encodeAt === undefined ||
+      encodedAt === undefined ||
+      writtenAt === undefined ||
+      arrivedAt === undefined ||
+      decodeAt === undefined ||
+      decodedAt === undefined
+    )
+      return;
+    const sums = (totals.callbacks ??= {
+      count: 0,
+      preMs: 0,
+      writeMs: 0,
+      waitMs: 0,
+      readMs: 0,
+      resumeMs: 0,
+    });
+    sums.count++;
+    sums.preMs += Math.max(0, encodeAt - enteredAt);
+    sums.writeMs += Math.max(0, writtenAt - encodedAt);
+    sums.waitMs += Math.max(0, arrivedAt - writtenAt);
+    sums.readMs += Math.max(0, decodeAt - arrivedAt);
+    sums.resumeMs += Math.max(0, diagnosticClock() - decodedAt);
   }
 
   close(error = new IsolatedRpcError("closed")): void {
@@ -621,11 +698,14 @@ export class IsolatedRpcPeer {
     if (!pending.replied) this.writeOrClose({ v: VERSION, t: "cancel", id, code });
   }
 
-  private read(chunk: unknown, offset = 0, arrivedAt?: number): void {
+  private read(chunk: unknown, offset = 0, arrivedAt?: number, codingArrivedAt?: number): void {
     if (this.closed) return;
     // Diagnostics only: when the chunk first arrived, kept across a read budget wait.
     const receivedAt =
       arrivedAt ?? (isolationRpcFrameDiagnostics.hasSubscribers ? diagnosticClock() : undefined);
+    // ... and for a traced call's frame coding (#2307): read only while this side stamps frames
+    const codingArrival =
+      codingArrivedAt ?? (this.options.frameCoding?.active() ? diagnosticClock() : undefined);
     if (!Buffer.isBuffer(chunk)) {
       this.terminate(new IsolatedRpcError("invalid"), "protocol");
       return;
@@ -658,7 +738,7 @@ export class IsolatedRpcPeer {
             this.input.pause();
             this.readTimer = setTimeout(() => {
               this.readTimer = undefined;
-              this.read(chunk, offset, receivedAt);
+              this.read(chunk, offset, receivedAt, codingArrival);
               if (!this.readTimer && !this.closed) this.input.resume();
             }, wait);
             this.readTimer.unref();
@@ -693,7 +773,11 @@ export class IsolatedRpcPeer {
           const coding =
             codingAt === undefined
               ? undefined
-              : { startedAt: codingAt, endedAt: diagnosticClock() };
+              : {
+                  startedAt: codingAt,
+                  endedAt: diagnosticClock(),
+                  ...(codingArrival !== undefined && { arrivedAt: codingArrival }),
+                };
           this.body = undefined;
           this.receive(
             frame,
@@ -808,6 +892,12 @@ export class IsolatedRpcPeer {
         if (frame.id > this.lastSent) throw new IsolatedRpcError("invalid");
         const live = this.outgoing.get(frame.id);
         if (live?.replied) throw new IsolatedRpcError("invalid");
+        // a reporting peer's traced callback: its answer's arrival and decode (#2307)
+        if (live?.hop && coding && frame.t === "reply") {
+          if (coding.arrivedAt !== undefined) live.hop.arrivedAt = coding.arrivedAt;
+          live.hop.decodeAt = coding.startedAt;
+          live.hop.decodedAt = coding.endedAt;
+        }
         // the child's side of a traced call's frame coding (#1519): published before the call
         // settles; one the kernel did not trace is dropped
         if (frame.frameCoding && live?.diagnosticCallId !== undefined)
@@ -856,6 +946,7 @@ export class IsolatedRpcPeer {
       ms: report.ms,
       frames: report.frames,
       ...(report.firstDataMs !== undefined && { firstDataMs: report.firstDataMs }),
+      ...(report.callbacks && { callbacks: report.callbacks }),
     } satisfies IsolatedChildFrameCodingDiagnostic);
   }
 
@@ -901,6 +992,7 @@ export class IsolatedRpcPeer {
       ...(totals.firstDataMs !== undefined && {
         firstDataMs: Math.min(totals.firstDataMs, FRAME_CODING_MAX_MS),
       }),
+      ...(totals.callbacks && { callbacks: boundedHops(totals.callbacks) }),
     };
   }
 
@@ -936,6 +1028,20 @@ export class IsolatedRpcPeer {
       diagnosticCallId !== undefined && decoded && this.options.frameCoding?.report === true;
     if (reporting && decoded)
       this.coding.set(diagnosticCallId, { ms: decoded.endedAt - decoded.startedAt, frames: 1 });
+    // the kernel's side of a traced call's brokered callback (#2307, diagnostics only): its
+    // chunk's arrival to its decode, its decode to its handler, the handler, and the handler's
+    // end to its answer's write; stamped only for a request decoded while stages are listened to
+    const kernelHop = !reporting && diagnosticCallId !== undefined ? decoded : undefined;
+    let handleAt: number | undefined;
+    let settledAt: number | undefined;
+    const publishHop = (written: boolean) => {
+      if (!kernelHop || diagnosticCallId === undefined) return;
+      publishStage(diagnosticCallId, "callback-read", kernelHop.arrivedAt, kernelHop.startedAt);
+      publishStage(diagnosticCallId, "callback-dispatch", kernelHop.endedAt, handleAt);
+      if (handleAt !== undefined)
+        publishStage(diagnosticCallId, "callback-handle", handleAt, settledAt);
+      if (written) publishStage(diagnosticCallId, "callback-reply", settledAt);
+    };
     // Diagnostics only: the request's handling and its terminal frame's write.
     const trace: IsolatedRpcFrameDiagnostic | undefined = received && {
       lane: this.options.diagnosticLane ?? null,
@@ -973,6 +1079,7 @@ export class IsolatedRpcPeer {
     let terminal: RpcFrame;
     // what the handler attaches to the terminal frame, whichever it turns out to be
     const attached: RpcTerminal = {};
+    if (kernelHop) handleAt = diagnosticClock();
     try {
       const handler = (this.accepted ?? this.options.streams)?.get(frame.method);
       let result: unknown;
@@ -1012,6 +1119,7 @@ export class IsolatedRpcPeer {
       };
     } finally {
       if (trace) trace.settledAt = diagnosticClock();
+      if (kernelHop) settledAt = diagnosticClock();
       // Check both handler outcomes before clear drops the live term. An earlier abort
       // already removed the term and its reason takes precedence below.
       const term = this.transferTerms.get(frame.id);
@@ -1025,6 +1133,7 @@ export class IsolatedRpcPeer {
     if (reporting) this.coding.delete(diagnosticCallId);
     if (this.closed) {
       if (trace) isolationRpcFrameDiagnostics.publish(trace);
+      publishHop(false);
       return;
     }
     if (ctrl.signal.aborted) {
@@ -1065,6 +1174,7 @@ export class IsolatedRpcPeer {
         try {
           this.write({ ...terminal, ...fields }, trace, diagnosticCallId);
           if (trace) isolationRpcFrameDiagnostics.publish(trace);
+          publishHop(true);
           return;
         } catch {
           // try the smaller frame
@@ -1073,6 +1183,7 @@ export class IsolatedRpcPeer {
     }
     this.writeOrClose(terminal, trace, diagnosticCallId);
     if (trace) isolationRpcFrameDiagnostics.publish(trace);
+    publishHop(!this.closed);
   }
 
   private writeOrClose(
@@ -1091,6 +1202,7 @@ export class IsolatedRpcPeer {
     frame: RpcFrame,
     trace?: IsolatedRpcFrameDiagnostic,
     diagnosticCallId?: string,
+    stamps?: WriteStamps,
   ): void {
     if (this.failure) throw this.failure;
     const remaining = Math.min(
@@ -1104,11 +1216,18 @@ export class IsolatedRpcPeer {
         ? diagnosticClock()
         : undefined;
     const encoded = encodeFrame(frame, this.limits.frameBytes, remaining);
-    if (codingAt !== undefined)
-      this.recordCoding(diagnosticCallId, codingAt, diagnosticClock(), frame.t === "data");
+    if (codingAt !== undefined) {
+      const encodedAt = diagnosticClock();
+      this.recordCoding(diagnosticCallId, codingAt, encodedAt, frame.t === "data");
+      if (stamps) {
+        stamps.encodeAt = codingAt;
+        stamps.encodedAt = encodedAt;
+      }
+    }
     if (trace) trace.encodedAt = diagnosticClock();
     this.output.write(encoded);
     if (trace) trace.writtenAt = diagnosticClock();
+    if (stamps && codingAt !== undefined) stamps.writtenAt = diagnosticClock();
     if (isolationRpcFrameDiagnostics.hasSubscribers) {
       // Diagnostics only: every frame this side wrote (#1519 hardware-derived expectations).
       const at = diagnosticClock();
@@ -1128,6 +1247,19 @@ export class IsolatedRpcPeer {
       } satisfies IsolatedRpcFrameDiagnostic);
     }
   }
+}
+
+/** A report's callback sums within the bounds its decode checks. */
+function boundedHops(hops: RpcCallbackHops): RpcCallbackHops {
+  const ms = (value: number) => Math.min(value, FRAME_CODING_MAX_MS);
+  return {
+    count: Math.min(hops.count, FRAME_CODING_MAX_FRAMES),
+    preMs: ms(hops.preMs),
+    writeMs: ms(hops.writeMs),
+    waitMs: ms(hops.waitMs),
+    readMs: ms(hops.readMs),
+    resumeMs: ms(hops.resumeMs),
+  };
 }
 
 function safeError(error: unknown, fallback: IsolatedRpcErrorCode): IsolatedRpcError {

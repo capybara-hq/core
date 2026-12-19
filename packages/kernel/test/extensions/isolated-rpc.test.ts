@@ -693,9 +693,11 @@ describe("traced frame coding (#1519)", () => {
       channel(ISOLATED_STAGE_DIAGNOSTICS).unsubscribe(observe);
     }
     // the kernel's side of the traced call: invoke encode, callback decode, its reply's encode and
-    // the answer's decode; the untraced call stamps nothing
-    expect(stages).toHaveLength(4);
-    expect(stages.every((s) => s.callId === "traced" && s.stage === "frame-coding")).toBe(true);
+    // the answer's decode, and the callback's own stages (#2307); the untraced call stamps nothing
+    const coding = stages.filter((s) => s.stage === "frame-coding");
+    expect(coding).toHaveLength(4);
+    expect(stages.filter((s) => s.stage.startsWith("callback-"))).toHaveLength(4);
+    expect(stages.every((s) => s.callId === "traced")).toBe(true);
     expect(stages.every((s) => s.waitMs === null)).toBe(true);
   });
 
@@ -817,5 +819,89 @@ describe("traced frame coding (#1519)", () => {
       null,
     ])
       expect(() => decode(bad)).toThrow(IsolatedRpcError);
+    const hops = { count: 2, preMs: 0.1, writeMs: 0.1, waitMs: 1, readMs: 0.1, resumeMs: 0.1 };
+    expect(decode({ ms: 1, frames: 3, callbacks: hops })).toMatchObject({
+      frameCoding: { ms: 1, frames: 3, callbacks: hops },
+    });
+    for (const callbacks of [
+      { ...hops, count: 0 },
+      { ...hops, waitMs: -1 },
+      { ...hops, resumeMs: framing.FRAME_CODING_MAX_MS + 1 },
+      { ...hops, extra: 1 },
+      { count: 1, preMs: 0 },
+      null,
+    ])
+      expect(() => decode({ ms: 1, frames: 3, callbacks })).toThrow(IsolatedRpcError);
+  });
+
+  it("splits a traced call's brokered callbacks on both sides, nothing for an untraced one (#2307)", async () => {
+    const { channel } = await import("node:diagnostics_channel");
+    const { ISOLATED_CHILD_FRAME_CODING_DIAGNOSTICS, ISOLATED_STAGE_DIAGNOSTICS } = await import(
+      "../../src/extensions/isolated/diagnostics.js"
+    );
+    const reports: Array<{ callId: string; callbacks?: Record<string, number> }> = [];
+    const observe = (event: unknown) => reports.push(event as (typeof reports)[number]);
+    const stages: Array<{ callId: string; stage: string; startedAt: number; endedAt: number }> = [];
+    const observeStage = (event: unknown) => stages.push(event as (typeof stages)[number]);
+    const one = new PassThrough();
+    const two = new PassThrough();
+    const kernel = new IsolatedRpcPeer(one, two, {
+      frameCoding: kernelCoding,
+      handle: async () => {
+        await new Promise((resolve) => setImmediate(resolve));
+        return "callback reply";
+      },
+    });
+    const child = new IsolatedRpcPeer(two, one, {
+      frameCoding: {
+        active: () => true,
+        request: (payload) =>
+          (payload as { diagnostics?: boolean }).diagnostics
+            ? (payload as { call: string }).call
+            : undefined,
+        outgoing: (payload) => (payload as { call?: string } | null)?.call,
+        report: true,
+      },
+      handle: async (_method, payload) => {
+        const call = (payload as { call?: string }).call;
+        await child.call("broker.kv.get", { call });
+        await child.call("broker.kv.get", { call });
+        return "answer";
+      },
+    });
+    peers.push(kernel, child);
+    channel(ISOLATED_CHILD_FRAME_CODING_DIAGNOSTICS).subscribe(observe);
+    channel(ISOLATED_STAGE_DIAGNOSTICS).subscribe(observeStage);
+    try {
+      // a call the kernel does not trace: its callbacks name no traced call
+      await kernel.call("invoke", {});
+      await kernel.call("invoke", { call: "c", diagnostics: true }, { diagnosticCallId: "c" });
+    } finally {
+      channel(ISOLATED_CHILD_FRAME_CODING_DIAGNOSTICS).unsubscribe(observe);
+      channel(ISOLATED_STAGE_DIAGNOSTICS).unsubscribe(observeStage);
+    }
+    // the child's side: both answered callbacks, every segment timed
+    expect(reports).toHaveLength(1);
+    const hops = reports[0]?.callbacks;
+    expect(reports[0]?.callId).toBe("c");
+    expect(hops?.count).toBe(2);
+    for (const field of framing.CALLBACK_HOP_FIELDS)
+      expect(hops?.[field]).toBeGreaterThanOrEqual(0);
+    // the wait holds the kernel's turnaround, whose handler waits a turn of the loop
+    expect(hops?.waitMs).toBeGreaterThan(hops?.preMs ?? Infinity);
+    // the kernel's side: each callback's four stages, in order, for the traced call only
+    const kinds = ["callback-read", "callback-dispatch", "callback-handle", "callback-reply"];
+    const callbackStages = stages.filter((stage) => stage.stage.startsWith("callback-"));
+    expect(callbackStages.every((stage) => stage.callId === "c")).toBe(true);
+    for (const kind of kinds)
+      expect(callbackStages.filter((stage) => stage.stage === kind)).toHaveLength(2);
+    for (let i = 0; i < 2; i++) {
+      const [read, dispatch, handle, reply] = kinds.map(
+        (kind) => callbackStages.filter((stage) => stage.stage === kind)[i],
+      );
+      expect(read?.endedAt).toBeLessThanOrEqual(dispatch?.startedAt ?? -1);
+      expect(dispatch?.endedAt).toBeLessThanOrEqual(handle?.startedAt ?? -1);
+      expect(handle?.endedAt).toBeLessThanOrEqual(reply?.startedAt ?? -1);
+    }
   });
 });

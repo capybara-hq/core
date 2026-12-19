@@ -20,6 +20,8 @@ export {
   tracedNetFetch,
 } from "../../net/fetch-trace.js";
 
+import type { RpcCallbackHops } from "./rpc-frame.js";
+
 export const ISOLATED_SERVING_DIAGNOSTICS = "capybara.isolation.serving";
 
 export interface IsolatedServingReservation {
@@ -408,6 +410,8 @@ export interface IsolatedChildFrameCodingDiagnostic {
   ms: number;
   frames: number;
   firstDataMs?: number;
+  /** The child's side of the call's brokered callbacks (#2307, `RpcCallbackHops`). */
+  callbacks?: RpcCallbackHops;
 }
 
 /** Published only for a call the kernel asked the child to trace; see the pause channel. */
@@ -474,7 +478,14 @@ export type IsolatedStage =
   | "lane-start"
   | "invoke-scope"
   | "invoke-entry"
-  | "lane-bind";
+  | "lane-bind"
+  // a traced call's brokered callback on the kernel (#2307): its chunk's arrival to its decode,
+  // its decode to its handler, the handler (its broker handler stage inside), and the handler's
+  // end to its answer's write (that encode included)
+  | "callback-read"
+  | "callback-dispatch"
+  | "callback-handle"
+  | "callback-reply";
 
 /**
  * One stage on the host wall clock. `waitMs` is the kernel main thread's run-queue wait over the
