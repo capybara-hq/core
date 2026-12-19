@@ -13,8 +13,7 @@ import { type Summary, summarize } from "./stats.js";
  * each, N members per replica: the normal load for 10 min, then double it for 10 min and back to
  * N for 10 min on the same stack. No gate and no admission: the round reports what it measured
  * (errors, refusals, hangs, latency per phase and per minute, CPU and memory) for the coordinator
- * to read. Fairness is left out: the scale agents' fairness step fails at org setup after earlier
- * steps in the same session, and the coordinator ruled it is skipped unless it comes cheaply.
+ * to read. Fairness is left out by the coordinator's ruling.
  */
 export const SCALE_REFERENCE = {
   members: 500,
@@ -207,14 +206,23 @@ export async function runScaleReference(out: string) {
     await writeFile(join(out, "scale-reference.json"), `${JSON.stringify(report, null, 2)}\n`);
     await writeFile(join(out, "scale-reference.md"), renderReference(report));
   };
+  let step = "normal";
   try {
     report.normal = await measureTogether(peers, { task: "normal", members: n });
     await save();
+    step = "overload";
     report.overload = await measureTogether(peers, { task: "overload", members: 2 * n });
     await save();
     console.log(`Reference round written to ${join(out, "scale-reference.md")}`);
-  } finally {
+  } catch (error) {
+    // The step's failure is the cause: a cleanup failure after it must not replace it. The agents'
+    // own error text stays on their hosts (journal and failed-steps), never relayed here.
     await save().catch(() => {});
-    await closeAgents(peers);
+    await closeAgents(peers).catch(() => {});
+    throw new Error(
+      `Scale reference step ${step} failed: ${error instanceof Error ? error.message : "unknown error"}; the agent journals and failed-steps on the hosts hold the cause`,
+    );
   }
+  await save();
+  await closeAgents(peers);
 }

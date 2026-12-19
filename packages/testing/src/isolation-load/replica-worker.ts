@@ -514,9 +514,9 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
       await host.converge();
       return registry.current(WORKLOADS.connector.plugin)?.version ?? "absent";
     },
-    async createOrg({ login: owner }: Argument<"createOrg">) {
+    async createOrg({ login: owner, name }: Argument<"createOrg">) {
       const req = await loginOwner(owner);
-      const orgId = await createOrg(req, "Isolation load");
+      const orgId = await createOrg(req, name);
       for (const name of FIXTURE_NAMES) await enableOrgExtension(req, orgId, name);
       return orgId;
     },

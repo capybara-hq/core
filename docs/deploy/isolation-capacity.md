@@ -174,6 +174,30 @@ and per-replica timings in `scale-report.json`. Require a ratio of at least 0.8 
 zero overloads, no capacity dip (failed or empty transition windows, too few overlapping streams or more than 5% throughput loss fail), the five-second authority bounds and at most 20% p95 rise.
 Two loopback agents test orchestration only and never supply sizing data.
 
+## First-release reference (4.3b, 2026-12-19)
+
+The 4.3b round (maintainer ruling 2026-12-19) ran once at commit 73c511276. It used two
+reference-class hosts with one kernel replica each and the reference mix at N = 500 members per
+replica. Each host ran N for 10 min, then 2N = 1000 for 10 min and back to N for 10 min on the
+same stack (`packages/testing/src/isolation-load/scale-reference.ts`). This is a rough reference
+for the first release. It is not a capacity guarantee, and the sizing table below stays pending.
+
+| Phase (per replica) | Calls per host | Failed / `overloaded` / hung | Isolated warm p50 / p95 / p99 | End-to-end p99 | Model first delta p95 |
+| --- | ---: | --- | --- | --- | --- |
+| N = 500 | 5,910–5,977 | 0 / 0 / 0 | 5.6–5.8 / 7.9–8.6 / 13.4–13.7 ms | ≤ 14.1 ms | 52–54 ms |
+| 2N = 1000 | 9,698–9,762 | 0 / 0 / 0 | 6.6–6.7 / 10.8–11.9 / 17.2–21.3 ms | ≤ 23.5 ms | 55 ms |
+| Back to N | 4,967–4,979 | 0 / 0 / 0 | 6.5–6.6 / 9.0–9.7 / 14.5 ms | ≤ 15.2 ms | 52–54 ms |
+
+Latency is a warm member connector call, measured from replica acceptance to the handler's
+reply. End-to-end is the same call measured by the caller, from issue to answer. Back at N, every
+minute's warm p95 and p99 were at N levels from the first minute on. The in-process control arm
+measured p99 of about 5 ms at N and 6 ms at 2N.
+
+Resources per host: CPU peaked at 29–48%, and non-free memory peaked at 4.9–5.4 GiB. The isolated
+kernel used 0.10–0.15 cores, with an RSS peak of 0.56–0.71 GiB. The control kernel used
+0.04–0.06 cores, with an RSS peak of 0.53–0.54 GiB. The first host also ran PostgreSQL and
+Valkey, and every host ran its own load drivers and fake upstreams.
+
 ## Sizing table
 
 Every measurement cell is **pending 4.3**. Record PostgreSQL and Valkey versions, vCPU,

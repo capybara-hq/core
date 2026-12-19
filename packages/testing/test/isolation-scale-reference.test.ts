@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { armOrgNames } from "../src/isolation-load/arm.js";
 import type { Sample } from "../src/isolation-load/driver.js";
 import {
   renderReference,
@@ -99,5 +100,16 @@ describe("the 4.3b reference round summary", () => {
     expect(markdown).toContain(
       "| 1 | normal | 20% | 4.00 GiB | 1.50 cores, RSS peak 1.00 GiB | 1.00 cores, RSS peak 0.50 GiB |",
     );
+  });
+});
+
+describe("an arm's orgs", () => {
+  // The kernel derives an org's slug from its name: two orgs with one name collide on the second
+  // create (`org.slug_taken`), which failed the first reference round's fairness step on host 1.
+  it("have distinct names, so a scale fairness step's second org gets its own slug", () => {
+    expect(armOrgNames(false)).toHaveLength(1);
+    const heavy = armOrgNames(true);
+    expect(heavy).toHaveLength(2);
+    expect(new Set(heavy).size).toBe(2);
   });
 });

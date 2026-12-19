@@ -9,10 +9,24 @@ if (!values.out) {
   console.error("Usage: scale-reference-entry.ts --out DIR");
   process.exit(2);
 }
+// A wait that nothing can end (an agent session gone without an answer) empties the event loop:
+// fail with that cause instead of Node's bare "unsettled top-level await" warning.
+let settled = false;
+process.once("beforeExit", () => {
+  if (settled) return;
+  console.error(
+    "Scale reference round failed: the controller was left waiting on an agent with nothing left to run; check the agent journals and failed-steps on the hosts",
+  );
+  process.exit(1);
+});
 process.exit(
   await runScaleReference(resolve(values.out)).then(
-    () => 0,
+    () => {
+      settled = true;
+      return 0;
+    },
     (error: unknown) => {
+      settled = true;
       // Never relay remote error text, credentials or aliases.
       console.error(
         "Scale reference round failed:",

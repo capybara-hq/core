@@ -100,6 +100,14 @@ async function allowFakeOrigins(adminUrl: string, orgId: string, urls: string[])
   }
 }
 
+/**
+ * The orgs an arm creates: the measured org, and for a scale fairness step a second org for the
+ * heavy principal. The kernel derives an org's slug from its name, so each name must be distinct.
+ */
+export function armOrgNames(heavy: boolean): string[] {
+  return heavy ? ["Isolation load", "Isolation load heavy"] : ["Isolation load"];
+}
+
 /** Starts an arm with a private database and one process for each kernel replica. */
 export async function startArm(opts: {
   kind: ArmKind;
@@ -209,8 +217,8 @@ export async function startArm(opts: {
       } finally {
         await raw.destroy();
       }
-      orgs.push(await workerFor(0).request("createOrg", { login: ownerLogin }));
-      if (scale?.heavy) orgs.push(await workerFor(0).request("createOrg", { login: ownerLogin }));
+      for (const name of armOrgNames(Boolean(scale?.heavy)))
+        orgs.push(await workerFor(0).request("createOrg", { login: ownerLogin, name }));
     }
     if (scale) orgs = await scale.sync("orgs", orgs);
     const orgId = orgs[0];
