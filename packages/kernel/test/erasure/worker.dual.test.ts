@@ -755,7 +755,7 @@ it("skips an uncommitted expiry page on another replica and removes each ticket 
   const sweep = (job: ErasureSweep) => job["expireCandidates"]();
   await asPlatform("test concurrent candidate expiry", async () => {
     await a.txHost.run(async () => {
-      await sql`INSERT INTO capybara.device_orphan_expiry(allocation_id,abandoned_at)
+      await sql`INSERT INTO capybara.device_orphan_expiry(orphan_id,abandoned_at)
       SELECT gen_random_uuid(),now()-interval '722 hours' FROM generate_series(1,34)`.execute(
         first.app.get(KernelDb).db,
       );
@@ -783,8 +783,8 @@ it("commits lookup-only recovery before the original org disappears across repli
     route = randomUUID();
   await sql`INSERT INTO capybara.device_cleanup_routes VALUES
  (${route},'device-docker',${engine},${deployment},${Buffer.alloc(32, 5)},'keyless')`.execute(db);
-  await sql`INSERT INTO capybara.device_provider_allocations(org_id,allocation_id,device_id,provider,deployment_id,engine_id,profile_digest,resource_role,instance_generation,fence)
- VALUES(${f.orgId},${id},${randomUUID()},'device-docker',${deployment},${engine},repeat('a',64),'instance',gen_random_uuid(),1)`.execute(
+  await sql`INSERT INTO capybara.device_provider_allocations(org_id,allocation_id,device_id,provider,deployment_id,engine_id,profile_digest,resource_role,instance_generation,fence,credential_origin)
+ VALUES(${f.orgId},${id},${randomUUID()},'device-docker',${deployment},${engine},repeat('a',64),'instance',gen_random_uuid(),1,'keyless')`.execute(
     db,
   );
   await sql`INSERT INTO capybara.device_create_intents(org_id,allocation_id,source_id,provider,deployment_id,engine_id,instance_generation,resource_role,created_at,fence,route_version,credential_origin,request_digest,dispatch_lease,dispatch_until)

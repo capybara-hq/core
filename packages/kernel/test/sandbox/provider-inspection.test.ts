@@ -10,6 +10,7 @@ import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { reserveDeviceAllocation } from "../../src/sandbox/provider-allocation.js";
 import { currentAllocation, hostInspectionRoute } from "../../src/sandbox/provider-inspection.js";
 
+import { seedCloudVersion } from "../helpers/cloud-credentials.js";
 import { handlesFor } from "../helpers/identity.js";
 
 let pg: Awaited<ReturnType<typeof startTestPostgres>>, raw: ReturnType<typeof createDb>;
@@ -27,6 +28,7 @@ afterAll(async () => {
 });
 const origin = { engineId: "host-engine", deploymentId: "host-deployment" };
 it("refuses missing, reserved, mismatched, retired and ambiguous instances on fresh ledger reads", async () => {
+  const { version } = await seedCloudVersion(raw);
   const db = kernelDb(raw);
   const h = handlesFor(raw);
   const load = currentAllocation(db, origin);
@@ -49,7 +51,8 @@ it("refuses missing, reserved, mismatched, retired and ambiguous instances on fr
             resource_role: "instance",
             instance_generation: randomUUID(),
             fence: 1,
-            cleanup_credential_ref: randomUUID(),
+            credential_origin: "platform",
+            cleanup_credential_ref: version,
             parent_fs_allocation_id: null,
           }),
         )

@@ -1,6 +1,6 @@
 import { Inject, Injectable } from "@nestjs/common";
 import { type Expression, type ExpressionBuilder, type SqlBool, sql } from "kysely";
-import type { KernelDatabase } from "../db/kernel-schema.js";
+import type { KernelDatabase, OrphanReason } from "../db/kernel-schema.js";
 import { avatarColumns, personAvatarUrl } from "../identity/account-avatar.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
@@ -14,14 +14,20 @@ import {
 } from "../infra/paging/paged-read.js";
 import { type AuditTargetKind, auditKindActions, auditTargetKind } from "./audit-targets.js";
 
+/** A cloud resource the kernel could not clean up: an allocation (search by its marker) or an
+ * engine resource id (delete it in the vendor console). Exactly one of the two is set. */
 export type OrphanCandidate = {
-  allocationId: string;
+  orphanId: string;
+  allocationId: string | null;
+  resourceId: string | null;
+  reason: OrphanReason;
   provider: string;
   deploymentId: string;
   engineId: string;
-  generation: string;
-  role: string;
-  createdAt: Date;
+  generation: string | null;
+  role: string | null;
+  createdAt: Date | null;
+  abandonedAt: Date;
 };
 
 /**
@@ -173,16 +179,19 @@ export class AuditLogService {
       "super admin manual investigation of unconfirmed cloud resources",
       async () => {
         const { rows } = await sql<OrphanCandidate>`
-        select allocation_id as "allocationId", provider, deployment_id as "deploymentId",
+        select orphan_id as "orphanId", allocation_id as "allocationId",
+          cleanup_resource_id as "resourceId", reason, provider, deployment_id as "deploymentId",
           engine_id as "engineId", instance_generation as generation, resource_role as role,
-          created_at as "createdAt"
+          created_at as "createdAt", abandoned_at as "abandonedAt"
         from capybara.device_orphan_candidates
-        order by created_at desc, allocation_id limit 21 offset ${(page - 1) * 20}
+        order by abandoned_at desc, orphan_id limit 21 offset ${(page - 1) * 20}
       `.execute(this.kdb.db);
         return {
-          items: rows
-            .slice(0, 20)
-            .map((row) => ({ ...row, createdAt: row.createdAt.toISOString() })),
+          items: rows.slice(0, 20).map((row) => ({
+            ...row,
+            createdAt: row.createdAt?.toISOString() ?? null,
+            abandonedAt: row.abandonedAt.toISOString(),
+          })),
           more: rows.length > 20,
         };
       },

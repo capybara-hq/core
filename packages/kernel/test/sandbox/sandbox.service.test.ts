@@ -751,6 +751,24 @@ describe("lost files", () => {
     expect(await ops()).toHaveLength(before);
   });
 
+  it("a device whose cloud key was retired as dead refuses every use and create with device.engine_unauthorized", async () => {
+    const s = service();
+    const id = await newDevice();
+    await db
+      .updateTable("devices")
+      .set({ engine_unauthorized_at: new Date(Date.now() - 1000) })
+      .where("id", "=", id)
+      .execute();
+    const before = (await ops()).length;
+    const err = await use(s, id).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err).toMatchObject({ code: "device.engine_unauthorized", status: 409 });
+    expect((err as ApiError).message).toMatch(/Delete the device/);
+    // refused before the provider: no create, no instance
+    expect(await ops()).toHaveLength(before);
+    expect(await row(id)).toBeUndefined();
+  });
+
   it("resetFileSystem starts an empty workspace", async () => {
     const s = service();
     await writeIn(s, "a.txt", "old");

@@ -8,7 +8,7 @@ import { cloudRoleProblem } from "../infra/database/rls-role.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { CloudKeys } from "./cloud-keys.js";
-import { cloudOutcome, type RecoveryKey } from "./cloud-outcomes.js";
+import { cloudOutcome, type RecoveryKey, recordOrphan } from "./cloud-outcomes.js";
 import { CloudRecovery } from "./cloud-recovery.js";
 import { CloudSchedule } from "./cloud-schedule.js";
 
@@ -283,13 +283,7 @@ export class CloudStaging {
   }
   private async transfer(i: Intent & { created_at_exact: string }) {
     if (!i.engine_resource_id && i.credential_origin === "org") {
-      await sql`INSERT INTO capybara.device_orphan_expiry(allocation_id) VALUES (${i.allocation_id})`.execute(
-        this.db.db,
-      );
-      await sql`INSERT INTO capybara.device_orphan_records SELECT allocation_id,provider,deployment_id,engine_id,instance_generation,resource_role,created_at
-    FROM capybara.device_create_intents WHERE org_id=${i.org_id} AND allocation_id=${i.allocation_id}`.execute(
-        this.db.db,
-      );
+      await recordOrphan(this.db.db, "erasure_unresolved", i);
       await cloudOutcome(this.db.db, "abandoned_unresolved");
       return;
     }

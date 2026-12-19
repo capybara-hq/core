@@ -117,6 +117,7 @@ export const AUDIT_ACTION_KEYS: Readonly<Record<string, string>> = {
   "connector.updated": "connectorUpdated",
   "device.cloud_erasure": "deviceCloudErasure",
   "device.cloud_erasure_abandonment": "deviceCloudErasureAbandonment",
+  "device.credential_retired": "deviceCredentialRetired",
   "device_engine.enrolled": "deviceEngineEnrolled",
   "device_engine.mode_raised": "deviceEngineModeRaised",
   "device_engine.reenrolled": "deviceEngineReenrolled",
@@ -313,6 +314,7 @@ const AREA_SCOPES: Readonly<Record<string, AuditActionScope>> = {
 export const AUDIT_ACTION_SCOPES: Readonly<Record<string, AuditActionScope>> = {
   "device.cloud_erasure": "platform",
   "device.cloud_erasure_abandonment": "platform",
+  "device.credential_retired": "platform",
   "device.network_published": "both",
   "account.updated": "platform",
   "account.profile_updated": "platform",

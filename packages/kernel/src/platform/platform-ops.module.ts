@@ -9,6 +9,7 @@ import { ChannelsModule } from "../channels/channels.module.js";
 import { ClientModule } from "../client/client.module.js";
 import { ConversationsModule } from "../conversations/conversations.module.js";
 import { DevicesModule } from "../devices/devices.module.js";
+import { CloudCredentialsModule } from "../erasure/cloud-credentials.module.js";
 import { EvalsModule } from "../evals/evals.module.js";
 import { CapabilityAvailabilityModule } from "../extensions/capability-availability.js";
 import { ExtensionsModule } from "../extensions/extensions.module.js";
@@ -38,6 +39,7 @@ import { BackgroundOperations } from "./ops/background.ops.js";
 import { CapabilityAvailabilityOperations } from "./ops/capability-availability.ops.js";
 import { CatalogAdminOperations } from "./ops/catalog-admin.ops.js";
 import { ChannelsOperations } from "./ops/channels.ops.js";
+import { CloudCredentialsOperations } from "./ops/cloud-credentials.ops.js";
 import { ComponentsOperations } from "./ops/components.ops.js";
 import { ConnectorsOperations } from "./ops/connectors.ops.js";
 import { ConversationsOperations } from "./ops/conversations.ops.js";
@@ -124,6 +126,8 @@ export const PLATFORM_OPERATION_PROVIDERS = [
   PlatformIconsOperations,
   // the person's file library (file library spec §6)
   FilesOperations,
+  // retained cloud credential versions (E2B transport spec §3.4)
+  CloudCredentialsOperations,
 ] as const;
 
 /**
@@ -135,6 +139,7 @@ export const PLATFORM_OPERATION_PROVIDERS = [
   imports: [
     PlatformModule,
     AdminModule,
+    CloudCredentialsModule,
     SkillsModule,
     AgentsModule,
     OrgsModule,

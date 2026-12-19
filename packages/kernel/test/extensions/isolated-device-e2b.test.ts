@@ -17,6 +17,7 @@ import {
   e2bTransport,
 } from "../../src/sandbox/provider-transports/e2b.js";
 import { capture } from "../fixtures/plugins/isolated-device-provider/capture.js";
+import { seedCloudVersion } from "../helpers/cloud-credentials.js";
 import { handlesFor } from "../helpers/identity.js";
 
 let pg: Awaited<ReturnType<typeof startTestPostgres>>,
@@ -38,6 +39,7 @@ const reservation = {
   resource_role: "instance",
   instance_generation: generation,
   fence: 1,
+  credential_origin: "platform" as const,
   cleanup_credential_ref: cleanupCredentialRef,
   parent_fs_allocation_id: null,
 };
@@ -48,6 +50,7 @@ beforeAll(async () => {
   raw = createDb(pg.url, 2);
   h = handlesFor(raw);
   await sql`INSERT INTO capybara.orgs(id,slug,name) VALUES ('one','one','One')`.execute(raw);
+  await seedCloudVersion(raw, { version: cleanupCredentialRef });
 });
 afterAll(async () => {
   await raw?.destroy();

@@ -233,6 +233,9 @@ export const ENV_UNAVAILABLE_TEXT =
  */
 export const ENV_FILES_LOST_TEXT =
   "This device's files are gone. Ask the user to reset its files on the devices page, or, where its provider offers no reset, to set the device up again (for a device served by a machine: sign that machine in to it again), then retry.";
+/** The cloud key that created the device was retired as dead (`device.engine_unauthorized`). */
+export const ENV_ENGINE_UNAUTHORIZED_TEXT =
+  "The cloud key that created this conversation's device no longer works, so the device cannot run again. Ask the user to delete it on the devices page and start a new conversation on another device.";
 /**
  * A provider call that never connected (refused, unknown host, unreachable network): the request
  * did not reach the provider, so the call did nothing in the sandbox.
@@ -654,6 +657,8 @@ export function mapSandboxError(e: unknown, log: Pick<Logger, "warn"> | undefine
       );
     if (e.code === "device.unavailable") return new ToolError(ENV_UNAVAILABLE_TEXT);
     if (e.code === "device.files_lost") return new ToolError(ENV_FILES_LOST_TEXT);
+    if (e.code === "device.engine_unauthorized")
+      return new ToolError(ENV_ENGINE_UNAUTHORIZED_TEXT, { kind: "unavailable" });
     if (e.code === "device.offline") return new ToolError(DEVICE_OFFLINE_TEXT);
     if (e.code === "device.program_outdated") return new ToolError(DEVICE_OUTDATED_TEXT);
     if (e.code === "device.outside_sandbox_not_allowed")

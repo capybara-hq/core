@@ -150,25 +150,30 @@ function Candidates({ onClose }: { onClose: () => void }) {
           <ItemList label={t("title")} empty={t("empty")}>
             {data.items.map((item) => (
               <ItemListItem
-                key={item.allocationId}
+                key={item.orphanId}
                 title={item.provider}
-                meta={<DateTime value={item.createdAt} />}
+                meta={<DateTime value={item.abandonedAt} />}
               >
                 <KeyValue
                   keyWidth="14ch"
                   rows={[
-                    {
-                      k: t("marker"),
-                      v:
-                        item.provider === "device-e2b"
-                          ? `cap-alloc-${item.allocationId}`
-                          : item.allocationId,
-                      mono: true,
-                    },
+                    { k: t("reason"), v: t(`reasons.${item.reason}`) },
+                    item.allocationId !== null
+                      ? {
+                          k: t("marker"),
+                          v:
+                            item.provider === "device-e2b"
+                              ? `cap-alloc-${item.allocationId}`
+                              : item.allocationId,
+                          mono: true,
+                        }
+                      : { k: t("resource"), v: item.resourceId ?? "", mono: true },
                     { k: t("deployment"), v: item.deploymentId, mono: true },
                     { k: t("engine"), v: item.engineId, mono: true },
-                    { k: t("generation"), v: item.generation, mono: true },
-                    { k: t("role"), v: item.role },
+                    ...(item.generation !== null
+                      ? [{ k: t("generation"), v: item.generation, mono: true }]
+                      : []),
+                    ...(item.role !== null ? [{ k: t("role"), v: item.role }] : []),
                   ]}
                 />
               </ItemListItem>

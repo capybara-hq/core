@@ -490,6 +490,13 @@ export const deviceFilesLost = (): ApiError =>
     "The device's files are gone; reset its files from the devices page to start with an empty workspace.",
   );
 
+/** The cloud key that created the device was retired as dead (409): only deleting it helps. */
+export const deviceEngineUnauthorized = (): ApiError =>
+  new ApiError(
+    "device.engine_unauthorized",
+    "The provider key that created this device no longer works. Delete the device and create a new one.",
+  );
+
 /**
  * Keep provider-specific details in the log when open public access is refused on create
  * or update. The public response only describes policy and provider remedies.
@@ -849,8 +856,16 @@ export class SandboxService {
    * `device.not_found`.
    */
   private async require(deviceId: string, orgId: string): Promise<DeviceProviderEntry> {
-    const provider = await this.deviceProvider(deviceId, orgId);
-    if (provider === undefined) throw deviceNotFound();
+    const row = await this.db
+      .selectFrom("devices")
+      .select(["provider", "engine_unauthorized_at"])
+      .where("id", "=", deviceId)
+      .where("org_id", "=", orgId)
+      .executeTakeFirst();
+    if (row === undefined) throw deviceNotFound();
+    // The cloud key that created it was retired as dead: no use or create can succeed again.
+    if (row.engine_unauthorized_at !== null) throw deviceEngineUnauthorized();
+    const provider = row.provider;
     const p = this.providers.forDevice(provider);
     if (!p || !(await this.selection.isOnInOrg(orgId, p.plugin))) throw deviceUnavailable(provider);
     return p;

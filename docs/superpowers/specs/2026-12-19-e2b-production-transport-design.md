@@ -136,16 +136,18 @@ A new migration:
   - `fingerprint bytea` (32 bytes);
   - `fingerprint_key_version uuid` (FK to `device_cleanup_digest_keys`);
   - `retired_at timestamptz` (§3.4);
-- adds an **insert-time pin check** on `device_provider_allocations` (E1). A
-  `BEFORE INSERT` trigger requires that a non-null `cleanup_credential_ref` names an existing
-  version that is not retired. There is deliberately **no FK**:
-  - 0279 freezes `cleanup_credential_ref`, and retired allocations stay until terminal erasure;
-  - an FK would therefore make any version an allocation ever pinned undeletable, and
-    `ON DELETE SET NULL` would trip the same frozen-column trigger;
-  - after insert, a retired allocation may name a released version. Every live reference is
-    checked by `release` and retire (§3.3, §3.4).
+- adds `credential_origin` (`org`, `platform` or `keyless`) to `device_provider_allocations`, and
+  a stored generated `platform_credential_ref` (the pin when the origin is `platform`) with an
+  **FK to the version, `ON DELETE RESTRICT`** (E1, ruled on PR 1). An org-origin pin names the
+  org-sealed copy, not a retained version, so the FK covers platform pins only. Two companions:
+  - the 0279 guard lets a pin go to NULL only on a `retired` allocation, and the CHECK allows a
+    NULL pin on a `retired` row; `release` clears those pins before it deletes the version;
+  - E2B allocations are always `platform`; a keyless pin is Docker only.
+- adds the **insert check** in the kernel, not in a trigger: the reservation reads the version
+  `FOR SHARE` under `asPlatform` in its own transaction and refuses a missing or retired one. The
+  share lock blocks a concurrent retire, which then sees the committed allocation.
 
-  The column stays nullable for Docker keyless routes.
+  `cleanup_credential_ref` stays nullable for Docker keyless routes.
 
 Every allocation pins one route and one version, and work and cleanup use only that version.
 There is one exception: the sweep's deletion of a late orphan (§5.3, E2).
@@ -203,7 +205,12 @@ The kernel cannot revoke a key at E2B. The operator revokes it in E2B's console.
   `CloudRecovery`'s caps (20 failures or 168 h). The abandonment path is changed so that
   `retireCloud(…, "abandoned")` also writes `device_orphan_expiry` and `device_orphan_records`
   for **recovery** rows, as it already does for lookup rows.
-- **Listing versions is a Platform operation**, `devices.cloudCredentials.list`. For each
+- **Orphan records (0293, one model).** `device_orphan_records` names either an allocation (a
+  lookup that never resolved, a revoked key) or a cleanup resource by its engine resource id
+  (abandoned recovery), exactly one of the two, with a reason (`erasure_unresolved`,
+  `erasure_abandoned`, `key_revoked`, `create_multiple`, `create_unresolved`). Records and their
+  expiry are keyed by a surrogate `orphan_id`.
+- **Listing versions is a Platform operation**, `devices.list-cloud-credentials`. For each
   version it returns id, route, `seq`, created time and pin counts by kind, never the
   fingerprint. It also returns a handoff card to the web retire page.
 - **Retire is a `human-only` Platform exclusion.** The precedent is "Deletes the whole org".
@@ -212,6 +219,17 @@ The kernel cannot revoke a key at E2B. The operator revokes it in E2B's console.
   - **What it does:** it **never deletes**. It sets `retired_at` on the version. A retired
     version never opens for creates or work. Deleting the row is left to `release`, once
     nothing references it (E1).
+  - **The tombstone (ruled on PR 1).** Retirement also writes the version's keyed fingerprint to
+    `device_cleanup_retired_fingerprints`, which is never changed or deleted. A snapshot refuses
+    a key that matches any tombstone of its route, so neither release nor a later key (A → B →
+    A) brings a retired key back as a live version.
+  - **The device.** Every device whose allocation the 401 path retires gets
+    `engine_unauthorized_at`; every later use or create of it is refused with
+    `device.engine_unauthorized` (delete the device).
+  - **The probe** runs before the transaction, with the version's own key, only for an `https`
+    endpoint whose digest the route retains. Only an E2B-format 401 (`{ code: 401, message }`)
+    is proof. Its sender stays closed until the brokered registration (PR 3, N7) wires the
+    reviewed host sender, so until then a pinned version cannot be retired.
   - **When it is allowed:** only in one of two cases.
     - **Nothing un-retired pins the version:** no `bound` or `retiring` allocation, no `pending`
       or `identified` intent, and no recovery or lookup row. The transaction only sets
@@ -219,11 +237,14 @@ The kernel cannot revoke a key at E2B. The operator revokes it in E2B's console.
     - **The key is proven dead:** the retire request itself just received an authenticated
       E2B-format 401 for that key (`GET /v2/sandboxes?limit=1`). One transaction, under the
       route's row lock, handles everything that names the version and strands nothing silently:
-      - each `pending` or `identified` intent goes to `abandoned_unresolved`, with an orphan
-        record (reason `key_revoked`). The §5.2 migration lets the guard permit this when the
-        intent's pinned version has `retired_at` set in the same transaction;
-      - each `bound` or `retiring` allocation goes to `retired`, with an orphan record (reason
-        `key_revoked`), and its device is marked `device.engine_unauthorized`;
+      - each `pending` intent goes to `abandoned_unresolved`, with an orphan record (reason
+        `key_revoked`). The guard permits this for a platform intent whose pinned version has
+        `retired_at` set (0293). An `identified` intent **stays `identified`** (ruled on PR 1):
+        its allocation is retired below, and the inventory sweep (§5.3) deletes the resource
+        through the confined head-key path, so none stays stuck;
+      - each `reserved`, `bound` or `retiring` allocation goes to `retired`, with an orphan record
+        (reason `key_revoked`, plus one for its engine resource id when it has one), and its
+        device is marked `device.engine_unauthorized` (`devices.engine_unauthorized_at`);
       - `retired` allocations are left as they are;
       - each recovery and lookup row is abandoned with orphan records (`retireCloud`, extended
         as above);

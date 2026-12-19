@@ -8,7 +8,12 @@ import type {
   DockerWork,
   dockerTransport,
 } from "../../sandbox/provider-transports/docker.js";
-import type { E2bAction, E2bHost } from "../../sandbox/provider-transports/e2b.js";
+import {
+  E2B_ENVD_USER_AUTH,
+  type E2bAction,
+  type E2bHost,
+  e2bEndpointDigest,
+} from "../../sandbox/provider-transports/e2b.js";
 import { IsolatedRpcError } from "./rpc-frame.js";
 
 export type CloudEngine =
@@ -27,14 +32,15 @@ export type CloudEngine =
       work: E2bAction;
     };
 
-/** Fixture-only read capability. The host seals route metadata separately from the
- * retained version. Neither the plugin's secret namespace nor a latest key is eligible.
+/** Read capability: `CloudCredentials` in production. The host retains route metadata separately
+ * from the retained version. Neither the plugin's secret namespace nor a latest key is eligible.
  * This adapter has no write, rotate, list, recovery or deletion operation. */
 export interface DeviceCredentialStore {
   readonly db: Pick<KernelDb, "selectFrom">;
   describe(orgId: string, allocationId: string): Promise<unknown>;
   open(
     orgId: string,
+    allocationId: string,
     namespace: "kernel",
     name: "device-docker" | "device-e2b",
     version: string,
@@ -45,7 +51,7 @@ function requireMatch(value: unknown): asserts value {
   if (!value) throw new IsolatedRpcError("refused");
 }
 const value = z.string().min(1);
-const e2b = z.strictObject({ apiKey: value, userAuth: value });
+const e2b = z.strictObject({ apiKey: value });
 const docker = z.strictObject({ registryAuth: value });
 
 /** Resolve a version only after the admitted route matches both the immutable
@@ -119,7 +125,12 @@ export async function resolveCloudCredentials(
     namespace: "kernel" as const,
     name: engine.kind,
     ...(engine.kind === "device-e2b"
-      ? { origin: engine.host.route.apiOrigin, domain: engine.host.route.domain }
+      ? {
+          endpointDigest: e2bEndpointDigest(
+            engine.host.route.apiOrigin,
+            engine.host.route.domain,
+          ).toString("hex"),
+        }
       : { origin: engine.route.origin }),
   };
   requireMatch(isDeepStrictEqual(retained, source));
@@ -131,11 +142,17 @@ export async function resolveCloudCredentials(
       },
     };
   requireMatch(version);
-  const secret = await store.open(source.orgId, source.namespace, source.name, version);
+  const secret = await store.open(
+    source.orgId,
+    source.allocationId,
+    source.namespace,
+    source.name,
+    version,
+  );
   await bound.check();
   if (engine.kind === "device-docker") {
     const { registryAuth } = docker.parse(secret);
     return { kind: engine.kind, secret: () => registryAuth };
   }
-  return { kind: engine.kind, ...e2b.parse(secret) };
+  return { kind: engine.kind, ...e2b.parse(secret), userAuth: E2B_ENVD_USER_AUTH };
 }
