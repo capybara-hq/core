@@ -333,14 +333,15 @@ E2B's envd `process.Start`. The E2B owner agreed the rows below, and they bind b
     the kernel's pin, never a value read back from PG. Before it parses anything else, the root
     dispatcher re-hashes the tree and checks its ownership chain and modes against that digest,
     and refuses on any difference (E2B's `ROOT_AGENT_PRECHECK`). The root frames are `version`,
-    `settle`, `kill`, `kill.all`, `proc.verify` and `file.commit`.
+    `harden`, `settle`, `kill`, `kill.all`, `proc.verify` and `file.commit`.
 - **Runtime hardening (`harden`, coordinator ruling).** E2B's final template stage re-adds an
   account `user` after our build steps: uid 1001, in `sudo`, with an empty password and
   `NOPASSWD ALL`. With `pam_unix nullok`, any unprivileged account then reaches root through
   `su user` and `sudo`. As root, `harden` closes that chain:
   - it locks every account whose password is empty or `NP`, root included;
-  - it removes every account other than `sandbox` and `capybara-svc` from the `sudo`, `wheel` and
-    `admin` groups and gives it a nologin shell;
+  - it empties the `sudo`, `wheel` and `admin` groups: no account stays a member, `sandbox` and
+    `capybara-svc` included;
+  - it gives every account other than `sandbox` and `capybara-svc` a nologin shell;
   - it strips every `NOPASSWD` rule from `/etc/sudoers` and `/etc/sudoers.d`;
   - it drops `nullok` from every `/etc/pam.d` file;
   - it writes a hardened-state record under `/var/lib/capybara/root`, bound to `agentDigest` and
@@ -348,6 +349,8 @@ E2B's envd `process.Start`. The E2B owner agreed the rows below, and they bind b
 
   On E2B the lockdown survives pause and resume, and the record is renewed with each incarnation.
   `version` verifies all of it on every incarnation, alongside the no-escalation and setuid checks.
+  It refuses if any account is a member of `sudo`, `wheel` or `admin`, `sandbox` and
+  `capybara-svc` included.
   Every non-root subcommand refuses with `not_hardened` when the current incarnation and digest
   have no valid record. On Docker's own image, `harden` is a verified no-op.
 - **Finding processes (N3b).** No environment value ever selects or exempts a process: a sandbox
