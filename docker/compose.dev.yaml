@@ -118,6 +118,7 @@ services:
     image: ${CAPYBARA_IMAGE_PREFIX-}capybara-api:${CAPYBARA_VERSION:-test}
     user: "0"
     restart: "no"
+    # As compose.yaml: FSETID keeps the socket directory's setgid bit (see the comment there).
     cap_drop: ["ALL"]
     cap_add: ["CHOWN", "FOWNER", "DAC_OVERRIDE", "FSETID"]
     security_opt: ["no-new-privileges:true"]

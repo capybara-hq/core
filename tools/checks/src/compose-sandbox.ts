@@ -34,6 +34,11 @@ const DOCKER_SOCKETS = ["/var/run/docker.sock", "/run/docker.sock"] as const;
 export const GUARD_SOCKET_VOLUME = "device-engine-guard-socket";
 /** Its one-shot owner, which only creates the directory and exits. */
 const GUARD_VOLUMES = "device-engine-guard-volumes";
+/**
+ * The one-shot's capabilities, exactly: root only to own the two directories (CHOWN, FOWNER,
+ * DAC_OVERRIDE) and keep their setgid bit (FSETID).
+ */
+export const GUARD_VOLUMES_CAPS = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID"] as const;
 /** The guard's test-only opt-out (the kernel refuses such a guard; Compose never sets it). */
 const TEST_SOURCE_ENV = "DEVICE_ENGINE_ALLOW_MISSING_SOURCE_FOR_TESTS";
 /** The guard socket's group (sandbox-proxy's) and K's group (the isolation guard's). */
@@ -75,6 +80,10 @@ interface Service {
   replicas: unknown;
   /** `group_add`, appended. */
   groups: string[];
+  /** `cap_drop`, `cap_add` and `security_opt`, appended. */
+  capDrop: string[];
+  capAdd: string[];
+  securityOpt: string[];
   /** Environment variable names, merged. */
   env: Set<string>;
   /** By target, as Compose merges them. */
@@ -133,6 +142,9 @@ async function render(root: string, files: readonly string[]): Promise<Model> {
           readOnly: undefined,
           replicas: undefined,
           groups: [],
+          capDrop: [],
+          capAdd: [],
+          securityOpt: [],
           env: new Set(),
           mounts: new Map(),
         };
@@ -145,6 +157,10 @@ async function render(root: string, files: readonly string[]): Promise<Model> {
       if ("scale" in svc) service.replicas = svc.scale;
       if (isObject(svc.deploy) && "replicas" in svc.deploy) service.replicas = svc.deploy.replicas;
       if (Array.isArray(svc.group_add)) service.groups.push(...svc.group_add.map(String));
+      if (Array.isArray(svc.cap_drop)) service.capDrop.push(...svc.cap_drop.map(String));
+      if (Array.isArray(svc.cap_add)) service.capAdd.push(...svc.cap_add.map(String));
+      if (Array.isArray(svc.security_opt))
+        service.securityOpt.push(...svc.security_opt.map(String));
       if (Array.isArray(svc.environment))
         for (const entry of svc.environment) service.env.add(String(entry).split("=")[0] ?? "");
       else if (isObject(svc.environment))
@@ -204,6 +220,8 @@ const reaches = (networks: string[], name: string) =>
  *   Docker socket's group (CAPYBARA_DOCKER_GID) and at most the probe group 10006; nobody else
  *   joins 10005 or the Docker group, and only extension-engine-guard joins K's group 10004;
  * - `compose-sandbox-test-source`: no service sets DEVICE_ENGINE_ALLOW_MISSING_SOURCE_FOR_TESTS;
+ * - `compose-sandbox-one-shot-caps`: device-engine-guard-volumes drops ALL, adds exactly CHOWN,
+ *   FOWNER, DAC_OVERRIDE and FSETID, and sets no-new-privileges;
  * - `compose-sandbox-reach`: sandbox-proxy shares no network with anything but those members, so
  *   extension lanes and sandbox containers cannot reach it: its only network is `sandbox`, and no
  *   Compose network (nor the project, which prefixes them) takes a `cap-` name, which the guard's
@@ -322,6 +340,28 @@ export async function checkComposeSandbox(root: string): Promise<Finding[]> {
         add(
           "compose-sandbox-groups",
           `${name} joins ${KEY_GROUP}, K's group: only extension-engine-guard may`,
+        );
+    }
+    const oneShot = model.services.get(GUARD_VOLUMES);
+    if (oneShot) {
+      const caps = (list: string[]) =>
+        [...new Set(list.map((c) => c.toUpperCase().replace(/^CAP_/, "")))].sort();
+      const added = caps(oneShot.capAdd);
+      const problems = [
+        ...(caps(oneShot.capDrop).join() === "ALL" ? [] : ["cap_drop must be exactly [ALL]"]),
+        ...(added.join() === GUARD_VOLUMES_CAPS.join()
+          ? []
+          : [
+              `cap_add must be exactly ${GUARD_VOLUMES_CAPS.join(", ")}, not ${added.join(", ") || "none"}`,
+            ]),
+        ...(oneShot.securityOpt.some((o) => /^no-new-privileges(:true)?$/.test(o))
+          ? []
+          : ["security_opt must set no-new-privileges:true"]),
+      ];
+      if (problems.length > 0)
+        add(
+          "compose-sandbox-one-shot-caps",
+          `${GUARD_VOLUMES} runs as root: ${problems.join("; ")}`,
         );
     }
     if (guard && guard.replicas !== undefined && !AT_MOST_ONE.test(String(guard.replicas)))
