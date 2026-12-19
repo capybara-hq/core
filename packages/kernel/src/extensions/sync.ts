@@ -10,14 +10,17 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { packagePath } from "../packages/tgz.js";
 import { type ExtensionPackageLimits, extractExtensionPackage } from "./package.js";
+import { type PackageFileDigests, reviewedPackageFiles } from "./package-files.js";
 
 /**
  * 把内容寻址的插件包同步到本副本的本地目录（C13）：`<dir>/<name>/<sha256 前 16 位>/`。
  *
- * - 目录里有校验文件 {@link MARKER} 且其中每个文件的 sha256 都对得上 → 直接复用（同一 sha 重启不再下载）；
- * - Otherwise fetch the package (`blobs.get` reads it from the recorded location and checks the
- *   sha256), unpack it into a sibling temporary directory, write the host package links and the
- *   marker, then rename it in. Concurrent processes on the same machine each unpack into their own
+ * - Every sync reads the package (`blobs.get` checks its sha256) and derives its file digests. A
+ *   root in place is reused only when its files equal those digests ({@link MARKER} is only the
+ *   completeness record; it binds nothing by itself), so a tampered or swapped root is unpacked
+ *   again from the verified bytes.
+ * - Otherwise unpack the verified bytes into a sibling temporary directory, write the host
+ *   package links and the marker, then rename it in. Concurrent processes on the same machine each unpack into their own
  *   temporary directory; when the rename finds a root in place, a complete one is used as is and
  *   never moved (a peer may be reading it), and only an incomplete one is moved aside atomically
  *   and deleted (never removed in place, see {@link clearBrokenRoot}) before one more rename.
@@ -68,8 +71,18 @@ function hostPackageDirs(): Map<string, string> {
   return hostDirs;
 }
 
-/** 已就位的目录是否完整：校验文件的 sha256 对得上、每个文件内容对得上、宿主包链接都在。 */
-async function intact(root: string, sha: string): Promise<Marker | undefined> {
+/**
+ * Whether a root in place is complete and is the reviewed package: its marker names `sha`, its
+ * file list and digests equal `reviewed` (derived from the package bytes verified against `sha`,
+ * never from the marker), every file's content matches, and the host package links are there.
+ * The marker alone binds nothing (it is written into the same root): a root unpacked from another
+ * archive with a self-consistent marker does not match `reviewed` and is never reused.
+ */
+async function intact(
+  root: string,
+  sha: string,
+  reviewed: PackageFileDigests,
+): Promise<Marker | undefined> {
   let marker: Marker;
   try {
     marker = JSON.parse(await readFile(join(root, MARKER), "utf8")) as Marker;
@@ -78,6 +91,9 @@ async function intact(root: string, sha: string): Promise<Marker | undefined> {
   }
   if (marker.sha256 !== sha || typeof marker.files !== "object" || !marker.files) return undefined;
   if (typeof marker.entry !== "string" || !Object.hasOwn(marker.files, marker.entry))
+    return undefined;
+  const listed = Object.entries(marker.files);
+  if (listed.length !== reviewed.size || listed.some(([path, d]) => reviewed.get(path) !== d))
     return undefined;
   for (const [path, digest] of Object.entries(marker.files)) {
     if (!isSafePackagePath(path)) return undefined;
@@ -133,19 +149,23 @@ export async function syncPackage(
   const root = join(base, sha.slice(0, 16));
   const urlOf = (m: Marker) => pathToFileURL(join(root, ...m.entry.split("/"))).href;
 
-  const existing = await intact(root, sha);
+  // The package bytes are read (and verified) on every sync, a reused root included: only they
+  // say which files the root must hold (`intact`).
+  const bytes = await blobs.get(sha);
+  if (sha256(bytes) !== sha) throw new PackageShaMismatchError(name, sha);
+  const unpackLimits = limits ?? { maxBytes: bytes.byteLength };
+  const reviewed = await reviewedPackageFiles(name, bytes, { sha256: sha }, unpackLimits);
+  const existing = await intact(root, sha, reviewed);
   if (existing) {
     // a directory synced before 0.1.0 is complete but in the old format: refuse it the same way
     await extensionEntryOf(root, name);
     return urlOf(existing);
   }
 
-  const bytes = await blobs.get(sha);
-  if (sha256(bytes) !== sha) throw new PackageShaMismatchError(name, sha);
   await mkdir(base, { recursive: true, mode: 0o755 });
   const tmp = join(base, `.tmp-${sha.slice(0, 16)}-${randomBytes(4).toString("hex")}`);
   try {
-    await extractExtensionPackage(bytes, tmp, limits ?? { maxBytes: bytes.byteLength });
+    await extractExtensionPackage(bytes, tmp, unpackLimits);
     const entry = await extensionEntryOf(tmp, name);
     const files: Record<string, string> = {};
     for (const f of await listFiles(tmp)) files[f] = sha256(await readFile(join(tmp, f)));
@@ -166,10 +186,10 @@ export async function syncPackage(
         await rename(tmp, root);
         return urlOf(marker);
       } catch (e) {
-        const other = await intact(root, sha);
+        const other = await intact(root, sha, reviewed);
         if (other) return urlOf(other);
         if (attempt > 0) throw e;
-        const restored = await clearBrokenRoot(root, sha);
+        const restored = await clearBrokenRoot(root, sha, reviewed);
         if (restored) return urlOf(restored);
       }
     }
@@ -215,7 +235,11 @@ async function extensionEntryOf(root: string, name: string): Promise<string> {
  * when yet another process filled the root meanwhile, that one is used) and returned; otherwise the
  * moved-aside copy is deleted. Exported for tests.
  */
-export async function clearBrokenRoot(root: string, sha: string): Promise<Marker | undefined> {
+export async function clearBrokenRoot(
+  root: string,
+  sha: string,
+  reviewed: PackageFileDigests,
+): Promise<Marker | undefined> {
   if (!(await exists(root))) return undefined;
   const aside = join(dirname(root), `.old-${sha.slice(0, 16)}-${randomBytes(4).toString("hex")}`);
   try {
@@ -225,13 +249,13 @@ export async function clearBrokenRoot(root: string, sha: string): Promise<Marker
     throw e;
   }
   try {
-    const moved = await intact(aside, sha);
+    const moved = await intact(aside, sha, reviewed);
     if (!moved) return undefined;
     try {
       await rename(aside, root);
       return moved;
     } catch {
-      return await intact(root, sha);
+      return await intact(root, sha, reviewed);
     }
   } finally {
     await rm(aside, { recursive: true, force: true }).catch(() => {});

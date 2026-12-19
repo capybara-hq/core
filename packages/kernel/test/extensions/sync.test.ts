@@ -6,6 +6,7 @@ import {
   readdir,
   readFile,
   readlink,
+  rename,
   rm,
   stat,
   writeFile,
@@ -15,7 +16,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionManifest } from "@capybara-hq/plugin-sdk";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { clearBrokenRoot, syncPackage } from "../../src/extensions/sync.js";
+import { reviewedPackageFiles } from "../../src/extensions/package-files.js";
+import { clearBrokenRoot, MARKER, syncPackage } from "../../src/extensions/sync.js";
 import { legacyTgz, pluginTgz } from "../helpers/plugin-packages.js";
 
 const sha = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
@@ -40,6 +42,8 @@ beforeAll(async () => {
 afterAll(async () => {
   await rm(dir, { recursive: true, force: true });
 });
+const files = () =>
+  reviewedPackageFiles("sync-demo", bytes, { sha256: digest }, { maxBytes: bytes.byteLength });
 
 describe("syncPackage", () => {
   it("an old-format package is refused naming the missing plugin.json, nothing left on disk", async () => {
@@ -69,10 +73,14 @@ describe("syncPackage", () => {
     expect(mod.default.name).toBe("sync-demo");
   });
 
-  it("同一 sha 再次同步时复用本地目录（不再取包）", async () => {
+  it("reuses the local root for the same sha after checking it against the verified package", async () => {
+    const root = join(dir, "sync-demo", digest.slice(0, 16));
+    const ino = (await stat(join(root, "dist/index.mjs"))).ino;
     const before = gets;
     const url = await syncPackage(dir, "sync-demo", digest, blobs);
-    expect(gets).toBe(before);
+    // the bytes are read and verified again; the root is not unpacked again
+    expect(gets).toBe(before + 1);
+    expect((await stat(join(root, "dist/index.mjs"))).ino).toBe(ino);
     expect(fileURLToPath(url)).toBe(join(dir, "sync-demo", digest.slice(0, 16), "dist/index.mjs"));
   });
 
@@ -83,6 +91,34 @@ describe("syncPackage", () => {
     await syncPackage(dir, "sync-demo", digest, blobs);
     expect(gets).toBe(before + 1);
     expect(await readFile(join(root, "dist/index.mjs"), "utf8")).toContain("defineExtension");
+  });
+
+  it("never reuses a root unpacked from another archive, even with a self-consistent marker", async () => {
+    // Another archive's root, renamed to this revision's path with its marker naming this sha:
+    // files and marker agree with each other, but not with the verified package.
+    const own = await mkdtemp(join(tmpdir(), "plugin-sync-swap-"));
+    const other = await pluginTgz({
+      manifest: { name: "sync-demo" },
+      extension: {},
+      files: { "planted.mjs": "export const planted = true;" },
+    });
+    expect(sha(other)).not.toBe(digest);
+    await syncPackage(own, "sync-demo", sha(other), { get: async () => other });
+    const root = join(own, "sync-demo", digest.slice(0, 16));
+    await rename(join(own, "sync-demo", sha(other).slice(0, 16)), root);
+    const marker = JSON.parse(await readFile(join(root, MARKER), "utf8")) as { sha256: string };
+    await writeFile(join(root, MARKER), JSON.stringify({ ...marker, sha256: digest }));
+    const url = await syncPackage(own, "sync-demo", digest, blobs);
+    expect(fileURLToPath(url)).toBe(join(root, "dist/index.mjs"));
+    // unpacked again from the verified bytes: the planted file is gone
+    expect((await readdir(root)).sort()).not.toContain("planted.mjs");
+    expect([...(await files()).keys()].sort()).toEqual(
+      (await readdir(root, { recursive: true, withFileTypes: true }))
+        .filter((e) => e.isFile() && e.name !== MARKER)
+        .map((e) => join(e.parentPath, e.name).slice(root.length + 1))
+        .sort(),
+    );
+    await rm(own, { recursive: true, force: true });
   });
 
   it("多出不在校验文件里的文件时也重新解包", async () => {
@@ -137,7 +173,7 @@ describe("syncPackage", () => {
     const url = await syncPackage(dir, "sync-demo", digest, blobs);
     const root = join(dir, "sync-demo", digest.slice(0, 16));
     const ino = (await stat(root)).ino;
-    const kept = await clearBrokenRoot(root, digest);
+    const kept = await clearBrokenRoot(root, digest, await files());
     expect(kept?.sha256).toBe(digest);
     expect((await stat(root)).ino).toBe(ino);
     expect(await readdir(join(dir, "sync-demo"))).toEqual([digest.slice(0, 16)]);
@@ -147,9 +183,9 @@ describe("syncPackage", () => {
   it("clearBrokenRoot moves a broken root aside and deletes it; a missing root is a no-op", async () => {
     const root = join(dir, "sync-demo", digest.slice(0, 16));
     await writeFile(join(root, "extra.txt"), "not in the marker");
-    expect(await clearBrokenRoot(root, digest)).toBeUndefined();
+    expect(await clearBrokenRoot(root, digest, await files())).toBeUndefined();
     expect(await readdir(join(dir, "sync-demo"))).toEqual([]);
-    expect(await clearBrokenRoot(root, digest)).toBeUndefined();
+    expect(await clearBrokenRoot(root, digest, await files())).toBeUndefined();
   });
 
   it("concurrent syncs of one sha never move the complete root aside while a peer reads it", async () => {
@@ -188,5 +224,25 @@ describe("syncPackage", () => {
     const liar = { get: async () => bytes };
     await expect(syncPackage(dir, "sync-demo", fake, liar)).rejects.toThrow(/sha256/);
     await expect(lstat(join(dir, "sync-demo", fake.slice(0, 16)))).rejects.toThrow();
+  });
+});
+
+describe("reviewedPackageFiles", () => {
+  it("derives the file digests only from bytes that match the reviewed digests", async () => {
+    const sha512 = createHash("sha512").update(bytes).digest("hex");
+    const limits = { maxBytes: bytes.byteLength };
+    const reviewed = await reviewedPackageFiles(
+      "sync-demo",
+      bytes,
+      { sha256: digest, sha512 },
+      limits,
+    );
+    expect(reviewed.get("dist/index.mjs")).toMatch(/^[0-9a-f]{64}$/);
+    await expect(
+      reviewedPackageFiles("sync-demo", bytes, { sha256: "0".repeat(64) }, limits),
+    ).rejects.toThrow(/reviewed digest/);
+    await expect(
+      reviewedPackageFiles("sync-demo", bytes, { sha256: digest, sha512: "0".repeat(128) }, limits),
+    ).rejects.toThrow(/reviewed digest/);
   });
 });
