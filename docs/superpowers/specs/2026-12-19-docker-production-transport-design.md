@@ -1,8 +1,9 @@
 # Docker production transport for device-docker
 
-For [#1519](https://github.com/capybara-hq/core/issues/1519), 2026-12-19. Revision 2 for coordinator
+For [#1519](https://github.com/capybara-hq/core/issues/1519), 2026-12-19. Revision 3 for coordinator
 review. It folds in:
-- the security design review of #2298 (Must fix 1–9 and the notes);
+- the security design review of #2298 (Must fix 1–9 and the notes) and its delta review (N1–N3
+  and the should-fix items);
 - the coordinator's rulings (H2, the cuts, S1 and S6);
 - the agent contract agreed with the E2B transport owner (#2299 §4).
 
@@ -164,10 +165,12 @@ device Engine D           isolation guard ◄── probe socket (§2.3), paired
   The guard never forwards `/info`. It never reconnects between measurement and operation. A Unix
   connection terminates at the daemon that accepted it, so the measurement binds the bytes that
   follow.
-- **Compose networks (S3).** Before it forwards a container create or exec, the guard parses the
-  JSON body. For each network the body names (`NetworkMode`, `EndpointsConfig`), it inspects the
-  network on the same Engine connection. It refuses unless the network carries the kernel profile
-  label `dev.capybara.owner=kernel` and has no `com.docker.compose.project` label.
+- **Compose networks (S3).** Before it forwards a container create, the guard parses the JSON body
+  with the same strict rules as `/info`: duplicate or case-conflicting keys are refused, so HAProxy,
+  the guard and dockerd cannot read one body differently. Exec bodies name no networks. For each
+  network the create body names (`NetworkMode`, `EndpointsConfig`), the guard inspects the network
+  on the same Engine connection. It refuses unless the network carries the kernel profile label
+  `dev.capybara.owner=kernel` and has no `com.docker.compose.project` label.
 - **One guard is a single point of failure.** That is acceptable for single-host Compose. A guard
   restart turns the dispatches in flight into unknown outcomes (§4).
 
@@ -184,7 +187,7 @@ device Engine D           isolation guard ◄── probe socket (§2.3), paired
 | cgroup v2 | `/info` `CgroupVersion` = `2` | measured |
 | runtime | `/info` `Runtimes` includes `runsc` (needed under S7 (b)) | measured |
 | user namespace remapping | `/info` `SecurityOptions` lists `name=userns` (needed only under S7 (a)) | measured |
-| pinned image present | `GET /images/<digest>/json` on the held connection, with the expected `RepoDigests` | measured |
+| pinned sandbox and egress images present | `GET /images/<digest>/json` for both pinned digests on the held connection, with the expected `RepoDigests` | measured |
 | peer distinct | the probe below (paired mode only) | measured |
 
 **What the profile enforces.** These are container profile constants, not measurements. The
@@ -224,31 +227,55 @@ Without one, the device's disk limit is not enforced, and the device page says s
 **The pairing record (Must fix 7, the S4 cut).**
 
 - **The deployment id.** The installer generates `CAPYBARA_DEPLOYMENT_ID` (a UUID) into `.env`.
-  The kernel reads it as `deployment.id` (platform-only, non-hot), and the guard reads it as env. No
+  The kernel reads it as `deployment.id` (platform-only, non-hot, added in C3), and the guard reads
+  it as env. `deployment.id` is **the one deployment identity for every transport**: the E2B routes'
+  `deployment_id` (#2299) read the same setting, so the two specs mint no second identity. No
   init step writes into a guard volume. The guard compares nothing with PG.
-- **The table.** `device_engine_pairings` is a single-row platform table: `deployment_id`,
-  `engine_tag`, `mode` (`paired` or `device-only`), `generation`, `enrolled_by` and `enrolled_at`.
-  It has no `org_id`, so no RLS applies, and extension logins get no grant.
-- **The kernel's check.** On every attest the kernel route compares the answer's `deploymentId`
-  with `deployment.id` and with the row, its `engineTag` with the row, and its mode with the
-  placement. The row is read from PG on each attest, with no cache.
+- **The table.** `device_engine_pairings` is a platform table with a single-row constraint (a
+  `singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton)` column). Its other columns are:
+  `deployment_id`, `engine_id` (uuid), `engine_tag`, `mode` (`paired` or `device-only`),
+  `generation`, `enrolled_by` and `enrolled_at`. It has no `org_id`, so no RLS applies, and
+  extension logins get no grant.
+- **The stable `engine_id` (N1).** At first enrollment the row mints `engine_id` as a random UUID.
+  It never changes afterwards. The route's `engineId`, and so every allocation, stop evidence and
+  0282 cleanup row, carries that UUID, which fits the 0282 `uuid` columns and the 0279 immutability
+  triggers unchanged. The measured HMAC tag never leaves the guard-to-kernel attest and the row's
+  `engine_tag`.
+- **The kernel's check.** On every attest the kernel route compares:
+  - the answer's `deploymentId` with `deployment.id` and with the row;
+  - its `engineTag` with the row's `engine_tag`;
+  - its mode with the mode the placement requires (below).
+
+  It then hands `dockerTransport` the row's `engine_id`. The row is read from PG on each attest,
+  with no cache.
+- **Mode (N2).** The **placement decides the required mode**: isolated requires `paired`, and in
+  process under `host.no-isolation` requires `device-only`. The guard's own mode comes from its
+  configuration (a probe socket configured or not), never from whether a peer answered. A
+  configured probe socket with no answer refuses.
+  - **device-only → paired** is automatic and audited (`device_engine.mode_raised`). On the first
+    paired attest whose tag equals the row's tag, the kernel raises the row to `paired` under the
+    deployment lock, with the same `engine_id` and `generation`. The check becomes stricter and the
+    Engine is the same one. This is the T1b path once the supervisor becomes ready.
+  - **paired → device-only** is never automatic. A device-only attest against a `paired` row is
+    refused unless the revision's live grant carries `host.no-isolation`. Even then it needs the
+    human re-enrollment below, which writes `device-only`.
 - **First enrollment is automatic.** When no row exists and no `device-docker` device exists in
-  any org, the first fully successful attest writes the row under a `LockService` deployment lock,
-  taken outside the transaction. It writes in one `@Transactional()` with the platform audit event
-  `device_engine.enrolled` (actor `system`).
+  any org, the first fully successful attest writes the row. It writes under a `LockService`
+  deployment lock, taken outside the transaction, in one `@Transactional()` with the platform audit
+  event `device_engine.enrolled` (actor `system`). Inside the transaction, under the lock, it checks
+  "no row and no device" again (the device count runs `asPlatform` with its
+  `// org-filter: deployment-wide …` marker). The single-row constraint makes a second concurrent
+  insert fail, so two replicas can never enroll twice.
 - **Re-enrollment is human.** `capybara device-engine enroll` is a CLI run inside a kernel
   container, because it must reach `sandbox-proxy`. It shows the measured facts and the impact,
-  never a tag or an ID, and asks for confirmation. In the same transaction it:
-  - writes the new tag;
-  - raises `generation`;
-  - rewrites the stored `engineId` of every live `device-docker` instance identity to the new tag
-    (`deviceId` and allocation unchanged);
-  - audits the change.
-
-  If the daemon is really the same one, which happens after K is lost, every container is
-  reachable again and owed stops deliver. If the daemon really changed, the next use finds
-  resources gone, and the existing `SandboxGoneError` and `FileSystemGoneError` paths apply. Owed
-  stops then settle only on a positive 404 inspect on the enrolled Engine, never from silence.
+  never a tag or an ID, and asks for confirmation. It then updates only the row's `engine_tag`,
+  `mode` and `generation` (raised), and audits the change. It writes nothing else: no allocation,
+  stop row or device row changes.
+  - If the daemon is really the same one, which happens after K is lost, every container is
+    reachable again under the unchanged `engine_id`, and owed stops deliver.
+  - If the daemon really changed, the next inspect by name answers 404, and the existing
+    `SandboxGoneError` and `FileSystemGoneError` paths apply. Owed stops settle only on that
+    positive 404 inspect on the enrolled Engine, never from silence.
 - **No HTTP route.** No HTTP route enrolls, so `check:platform-ops` has nothing to exclude.
   `capybara doctor isolation` prints the state.
 - **Backups (S1 mitigation).** The guard's K volume is excluded from backups. A host or PG restore
@@ -289,24 +316,58 @@ E2B's envd `process.Start`. The E2B owner agreed the rows below, and they bind b
   - `/opt/cap` is root-owned, 0755 for directories and 0644 or 0755 for files, with no group or
     other write. It holds **no symlink at all**.
   - `version` walks the whole tree and checks those modes, and that `/var/lib/capybara/root` is
-    root and 0700. Only then does it return the contract version and the sha256 of the tree.
+    root and 0700. It also proves that `sandbox` and `capybara-svc` cannot become root:
+    - no sudoers rule grants them anything;
+    - they belong to none of the `sudo`, `wheel` or `admin` groups;
+    - the root password is locked;
+    - no setuid or setgid file and no file capability exists anywhere in the image outside a
+      pinned allowlist that ships with the contract.
+
+    Only when all of that passes does it return the contract version and the sha256 of the tree.
+    On Docker, `no-new-privileges` already makes the escalation part redundant, but the check runs
+    anyway because the contract is shared. E2B's stock `user` has passwordless sudo, which is
+    tolerated only because no call runs as `user` (#2299 §4.3).
   - The kernel compares both with the revision's pin before the first work on each incarnation. A
     refusal counts as a mismatch, and no work runs.
+  - **Every root invocation checks again (N3a).** Every root frame carries `agentDigest`, which is
+    the kernel's pin, never a value read back from PG. Before it parses anything else, the root
+    dispatcher re-hashes the tree and checks its ownership chain and modes against that digest,
+    and refuses on any difference (E2B's `ROOT_AGENT_PRECHECK`). The root frames are `version`,
+    `settle`, `kill`, `kill.all`, `proc.verify` and `file.commit`.
+- **Finding processes (N3b).** No environment value ever selects or exempts a process: a sandbox
+  command can drop `CAPYBARA_EXEC` for its children (`env -i`, or a double fork with a clean
+  environment). The agent finds processes by:
+  - **uid:** every process whose real or effective uid is `sandbox` or `capybara-svc`, apart from
+    the dispatcher's own process;
+  - **subreaper descendants:** every descendant of a supervisor. Each supervisor is a
+    `PR_SET_CHILD_SUBREAPER`, so `setsid` and double forks still reparent to it. A process whose
+    supervisor died reparents to PID 1, and the uid rule still finds it.
+
+  How each subcommand uses those rules:
+  - `kill <tag>` kills the subreaper subtree of that tag's supervisor, then any process of the two
+    uids that a rescan attributes to the tag's recorded identity.
+  - `kill.all` kills every process of the two uids, then rescans by uid. It answers
+    `remaining: 0` only when that rescan finds none.
+  - `settle` kills every process of the two uids that is not a descendant of a supervisor whose
+    record `{pid, startTime, bootId, incarnation}` is live and not tombstoned. On Docker after
+    `unpause` that keeps live work alive. On E2B after a resume everything is already gone, so
+    `settle` sweeps nothing but stale records.
+  - `CAPYBARA_EXEC` remains only as a label in diagnostics.
 
 | Subcommand | User | Frame fields | `result` |
 | --- | --- | --- | --- |
-| `version` | root | — | `{contract, treeSha256}` or refusal |
-| `settle` | root | `{now}` | `{incarnation, swept}`; creates the incarnation, syncs barriers, sweeps marked processes; run on every resume before any work or stream |
+| `version` | root | `{agentDigest}` | `{contract, treeSha256}` after the mode and no-escalation checks, or refusal |
+| `settle` | root | `{agentDigest, now}` | `{incarnation, swept}`; creates the incarnation, syncs barriers, sweeps processes by the N3b rules; run on every resume before any work or stream |
 | `exec <tag>` | sandbox | `{command, cwd, env, timeoutMs, maxOutputBytes, network?}` | `{accepted, pid, startTime, bootId, incarnation}`; the command runs detached under the supervisor, with output and exit on disk |
 | `background.start <tag>` | sandbox | as `exec`, plus retention | as `exec` |
 | `status <tag>` | sandbox | `{}` | `{state, exitCode?, startedAt, finishedAt?}`, or `too_old` / `unknown` by the watermark rules |
 | `tail <tag>` | sandbox | `{offset, maxBytes}` | `{chunks, next, done}`; UTF-8-boundary truncation |
-| `kill <tag…>` | root | `{tags}` (≤ 1000) | `{killed, stopped}`; tombstones unseen tags |
-| `kill.all` | root | `{}` | `{matched, remaining: 0}` only after a rescan finds no `CAPYBARA_EXEC`-marked command or service process; idempotent |
-| `proc.verify <tag>` | root | `{pid, startTime, bootId, incarnation}` | `{alive}` or `{gone}` with proof |
+| `kill <tag…>` | root | `{agentDigest, tags}` (≤ 1000) | `{killed, stopped}`; kills each subreaper subtree; tombstones unseen tags |
+| `kill.all` | root | `{agentDigest}` | `{matched, remaining: 0}` only after a rescan by uid finds no `sandbox` or `capybara-svc` process; idempotent |
+| `proc.verify <tag>` | root | `{agentDigest, pid, startTime, bootId, incarnation}` | `{alive}` or `{gone}` with proof |
 | `file.read` | sandbox | `{path, maxBytes}` | `{bytes}` |
 | `file.write` | sandbox | `{path, bytes}` | `{written}` (Docker) |
-| `file.commit <staging-id>` | root | `{target}` | `{written}` (E2B) |
+| `file.commit <staging-id>` | root | `{agentDigest, target}` | `{written}` (E2B) |
 | `file.stat`, `list`, `scan` | sandbox | `{path, …}` | as the SDK shapes |
 | `service.*`, `service.network` | capybara-svc | per F1 | per F1 (not in the first ship) |
 
@@ -520,7 +581,9 @@ Tests are written red first. Unit and integration tests need no Docker. Containe
 - Enrollment:
   - automatic first enrollment with its audit;
   - refused automatic enrollment while a device exists;
-  - the CLI re-enrollment rewriting `engineId` and raising `generation`;
+  - the CLI re-enrollment changing only `engine_tag`, `mode` and `generation`: no allocation or
+    stop row is touched, so the 0279 triggers never fire;
+  - the automatic `device-only` → `paired` raise and both refused directions (N2);
   - the lock outside the transaction.
 
 **Container tier.** Real HAProxy, the real guard, two kernel replicas, D in a dind container
@@ -529,7 +592,8 @@ Tests are written red first. Unit and integration tests need no Docker. Containe
 | # | Case |
 | --- | --- |
 | T1 | An isolated device-docker revision, under a seam flag naming device-docker, runs: create, exec, `writeFile`, `readFile`, background start, tail and status, list, scan, suspend, resume (with `settle`) and destroy. The work is split across the replicas. |
-| T1b | The same revision in process under `host.no-isolation`, with the device-only attest, and then retired to isolation with no reinstall. |
+| T1b | The same revision in process under `host.no-isolation`, with the device-only attest, and then retired to isolation with no reinstall. The row is raised automatically from `device-only` to `paired`, with the same `engine_id` and an audit event, and isolated work proceeds. Negative cases: a paired placement against a `device-only` row whose tag differs is refused; a device-only attest against a `paired` row is refused without `host.no-isolation`; with the grant it is still refused until a human re-enrolls. |
+| T1c | Two replicas race the first enrollment: exactly one row and one audit event. |
 | T2 | Abort mid-exec: the supervisor kills the tree, the owed kill settles, and new work is admitted. |
 | T3 | D and I on one daemon: every attest refuses, and the guard forwards zero requests. |
 | T3b | Two different keys with D = I: refused at `kc`. |
@@ -545,7 +609,14 @@ Tests are written red first. Unit and integration tests need no Docker. Containe
 | T12 | Long output across many `tail` dispatches, with no held connection. |
 
 **Plugins.** The image contract v2 tests run every subcommand under the real image as its named
-user, including the `version` mode checks and `file.commit`'s link refusal. An isolated CI job
+user. They include:
+- the `version` mode and no-escalation checks, with violating images: a group-writable file, a
+  symlink, a sudoers rule, a setuid binary, an unlocked root;
+- every root subcommand refusing a wrong `agentDigest` before it parses anything;
+- `file.commit`'s link refusal;
+- `kill.all` and `kill` killing an `env -i` grandchild and a double-forked, `setsid` process, with
+  `remaining: 0` only after they are gone;
+- `settle` keeping a live supervisor's tree and killing an orphan of the sandbox uid. An isolated CI job
 proves the revision has no full-access grant.
 
 **New check.** `check:compose-sandbox` asserts on the rendered Compose model:
