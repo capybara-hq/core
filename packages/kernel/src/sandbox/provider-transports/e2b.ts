@@ -1,8 +1,6 @@
-import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { deviceExecTagTime } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
-import { cleanupFields } from "../../ctx/secrets.js";
 import type { KernelDb } from "../../infra/database/kernel-db.js";
 import { currentScope } from "../../infra/database/org-scope.js";
 import { linkSignals } from "../../linked-signal.js";
@@ -20,13 +18,12 @@ import type {
   StopTransport,
 } from "./contracts.js";
 import { type ExecCredentials, pinCredentials, resolveEnv } from "./credentials.js";
+import { E2bEndpointError } from "./e2b-endpoint.js";
+import { type E2bProfile, e2bTemplateReply } from "./e2b-profile.js";
 
 type Binding = CloudStopIdentity & { cleanupCredentialRef: string };
 
-/** The route's endpoint digest (§3.1): sha256 over the length-prefixed API origin and domain. */
-export function e2bEndpointDigest(apiOrigin: string, domain: string): Buffer {
-  return createHash("sha256").update(cleanupFields(apiOrigin, domain)).digest();
-}
+export { e2bEndpointDigest } from "./e2b-endpoint.js";
 
 /** Every /opt/cap dispatcher entry starts as root (§4.3), so envd's user is fixed: no secret. */
 export const E2B_ENVD_USER_AUTH = `Basic ${Buffer.from("root:").toString("base64")}`;
@@ -65,15 +62,8 @@ export interface E2bHost {
     userAuth: string;
     send: (wire: string, signal: AbortSignal) => Promise<Response>;
   };
-  profile: {
-    alias: string;
-    templateID: string;
-    cpuCount: number;
-    memoryMB: number;
-    diskSizeMB: number;
-    timeout: number;
-    digest: string;
-  };
+  /** The allocation's create profile ({@link E2bProfile}) and its `profile_digest`. */
+  profile: E2bProfile & { digest: string };
   /** Independent host readback of the deny-all policy and pinned supervisor. */
   verifyNetwork: (binding: Binding, signal: AbortSignal) => Promise<boolean>;
   /** Match the live PID against both the exact tag and the original process start
@@ -101,8 +91,12 @@ export interface E2bHost {
 export type E2bAction =
   | {
       method: "create";
-      claim: () => Promise<boolean>;
+      /** The one-use dispatch claim: the send budget left in PG time (ms), or 0 when refused. */
+      claim: () => Promise<number>;
+      /** A definite reply: the intent is identified and the allocation bound, in one transaction. */
       record: (sandboxID: string) => Promise<void>;
+      /** A definite refusal before any effect: the intent ends `no_effect`, the allocation retired. */
+      refused: () => Promise<void>;
     }
   | { method: "report" | "resume" | "suspend" }
   | (ExecCredentials & {
@@ -183,9 +177,6 @@ function session(
       (creating || sandbox.safeParse(resourceId).success) &&
       /^[a-zA-Z0-9_-]+$/.test(profile.alias) &&
       profile.templateID &&
-      positive(profile.cpuCount) &&
-      positive(profile.memoryMB) &&
-      positive(profile.diskSizeMB) &&
       positive(profile.timeout) &&
       profile.timeout <= 86400,
   );
@@ -242,6 +233,7 @@ function session(
     payload?: unknown,
     query: Record<string, string> = {},
     token?: string,
+    sendSignal = signal,
   ) {
     await check();
     // Every request refuses without verified markers, whatever it carries.
@@ -262,7 +254,7 @@ function session(
     const origin = token ? `https://49983-${resourceId}.${domain}` : apiOrigin;
     const wire = JSON.stringify({ origin, method, path, headers, query, body });
     active();
-    const response = await send(wire, signal);
+    const response = await send(wire, sendSignal);
     await check();
     return response;
   }
@@ -327,30 +319,44 @@ function session(
     return (cleanup ? stopStarted : workStarted).parse(response.body).event.start.pid;
   }
   async function create(action: Extract<E2bAction, { method: "create" }>) {
-    const template = z.object({
-      templateID: z.literal(profile.templateID),
-      status: z.literal("ready"),
-      cpuCount: z.literal(profile.cpuCount),
-      memoryMB: z.literal(profile.memoryMB),
-      diskSizeMB: z.literal(profile.diskSizeMB),
-    });
+    const template = e2bTemplateReply.extend({ templateID: z.literal(profile.templateID) });
     template.parse((await exchange("GET", `/templates/aliases/${profile.alias}`)).body);
-    // A one-use host claim comes only from the committed reservation winner.
-    requireMatch((await action.claim()) === true);
+    // A one-use host claim comes only from the committed reservation winner. Its budget is PG
+    // time: the send is aborted after it, never by this replica's clock (spec §5.1 step 3).
+    const budget = await action.claim();
+    requireMatch(Number.isFinite(budget) && budget > 0);
     const markers = await host.markers();
-    const response = await exchange("POST", "/v2/sandboxes", {
-      templateID: profile.templateID,
-      metadata: {
-        [name]: e2bAllocationMarker(markers, allocationId),
-        [deployment]: markers.deployment(deploymentId),
-      },
-      timeout: profile.timeout,
-      autoPause: true,
-      autoPauseMemory: false,
-      secure: true,
-      allow_internet_access: false,
-      network: policy(),
-    });
+    const fence = linkSignals([signal]);
+    fence.deadline(budget);
+    let response: Response;
+    try {
+      response = await exchange(
+        "POST",
+        "/v2/sandboxes",
+        {
+          templateID: profile.templateID,
+          metadata: {
+            [name]: e2bAllocationMarker(markers, allocationId),
+            [deployment]: markers.deployment(deploymentId),
+          },
+          timeout: profile.timeout,
+          autoPause: true,
+          autoPauseMemory: false,
+          secure: true,
+          allow_internet_access: false,
+          network: policy(),
+        },
+        {},
+        undefined,
+        fence.signal,
+      );
+    } catch (error) {
+      // Only a definite answer settles here; anything else stays pending for the reconcile.
+      if (definitelyRefused(error)) await action.refused();
+      throw error;
+    } finally {
+      fence.dispose();
+    }
     const result = z
       .object({
         sandboxID: sandbox,
@@ -541,6 +547,27 @@ function session(
     return { target, admissionFenced: true, descendantsExited: true };
   }
   return { work, stop };
+}
+
+/**
+ * A create that E2B definitely refused before any effect (spec §5.1 step 6): an E2B-format 4xx
+ * (`{ code, message }` with the same code; never 408 or 429, whose effect is unknown), or a
+ * request the endpoint refused before sending it (a changed endpoint, a malformed wire). A reply
+ * that cannot be read after the send proves nothing.
+ */
+function definitelyRefused(error: unknown): boolean {
+  if (!(error instanceof E2bEndpointError)) return false;
+  if (!error.sent) return true;
+  const status = error.status;
+  return (
+    error.reason === "status" &&
+    status !== undefined &&
+    status >= 400 &&
+    status <= 499 &&
+    status !== 408 &&
+    status !== 429 &&
+    error.e2bFormat === true
+  );
 }
 
 function pin(host: E2bHost) {

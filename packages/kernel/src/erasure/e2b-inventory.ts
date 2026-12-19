@@ -13,7 +13,11 @@ import { KERNEL_LOGGER } from "../infra/tokens.js";
 import { linkSignals } from "../linked-signal.js";
 import type { KernelLogger } from "../log.js";
 import { type E2bMarkerSet, E2bMarkers } from "../sandbox/e2b-markers.js";
-import { type E2bEndpoint, E2bEndpointError } from "../sandbox/provider-transports/e2b-endpoint.js";
+import {
+  type E2bEndpoint,
+  E2bEndpointError,
+  isE2bError,
+} from "../sandbox/provider-transports/e2b-endpoint.js";
 import { CloudKeys } from "./cloud-keys.js";
 import { CloudSchedule } from "./cloud-schedule.js";
 
@@ -113,14 +117,7 @@ function wire(
 const listedItem = z.object({ sandboxID: z.string(), metadata: z.record(z.string(), z.unknown()) });
 /** E2B's own 404 (`{ code: 404, message }`): a bare 404 from a proxy proves nothing. */
 function isE2bNotFound(reply: { status: number; body: unknown }): boolean {
-  const body = reply.body as { code?: unknown; message?: unknown } | null;
-  return (
-    reply.status === 404 &&
-    typeof body === "object" &&
-    body !== null &&
-    body.code === 404 &&
-    typeof body.message === "string"
-  );
+  return reply.status === 404 && isE2bError(reply);
 }
 
 const NAME = "capybara-sandbox-name";

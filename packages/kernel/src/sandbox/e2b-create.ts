@@ -1,0 +1,385 @@
+import { randomUUID } from "node:crypto";
+import { Inject, Injectable } from "@nestjs/common";
+import { sql } from "kysely";
+import { CloudCredentials } from "../erasure/cloud-credentials.js";
+import type { DeviceCredentialStore } from "../extensions/isolated/device-provider-credentials.js";
+import { KernelDb } from "../infra/database/kernel-db.js";
+import { asPlatform, currentScope } from "../infra/database/org-scope.js";
+import { currentStore, TransactionHost } from "../infra/database/transaction-host.js";
+import { Transactional } from "../infra/database/transactional.decorator.js";
+import { XactLock } from "../infra/database/xact-lock.js";
+import { kernelMeter } from "../infra/metrics/kernel-metrics.js";
+import { OutboxService } from "../infra/outbox/outbox.service.js";
+import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
+import { type E2bMarkerSet, E2bMarkers } from "./e2b-markers.js";
+import { reserveDeviceAllocation } from "./provider-allocation.js";
+import { e2bAllocationMarker } from "./provider-dispatch.js";
+import { e2bEndpointDigest } from "./provider-transports/e2b-endpoint.js";
+import {
+  type E2bProfile,
+  e2bProfileDigest,
+  e2bRequestDigest,
+} from "./provider-transports/e2b-profile.js";
+
+/** How long the send of a create may run, in PG time from the intent (spec §5.1, §7). */
+export const CREATE_SEND_BUDGET_MS = 60_000;
+/** The assumed bound on E2B committing a create after its send budget (spec §5.2, H2). */
+export const CREATE_FENCE_MS = 120_000;
+/** Pending creates per device and per org (N3). */
+export const E2B_PENDING_PER_DEVICE = 1;
+export const E2B_PENDING_PER_ORG = 4;
+/** The lost-create reconcile job (`device-create-reconcile-<allocationId>`, spec §6.2). */
+export const E2B_CREATE_RECONCILE = "device-create-reconcile";
+
+export type E2bCreateRequest = {
+  orgId: string;
+  deviceId: string;
+  /** The bound create call's allocation id (`BoundDeviceCall.generation`): one use. */
+  allocationId: string;
+  deploymentId: string;
+  apiOrigin: string;
+  domain: string;
+  /** The live key from `device-e2b`'s platform config, snapshotted here and never kept. */
+  apiKey: string;
+  profile: E2bProfile;
+};
+
+/** What the isolated `device-e2b` row reaches (the host finds it at the time of use). */
+export interface E2bCreateBackend {
+  begin(request: E2bCreateRequest): Promise<E2bCreateIntent>;
+  /** The production read-only credential store the broker opens the allocation's pin from. */
+  readonly store: DeviceCredentialStore;
+  /** The verified markers, resolved again for every E2B request. */
+  markers(): Promise<E2bMarkerSet>;
+}
+
+/** What the create call needs after the intent committed: never the key. */
+export type E2bCreateIntent = {
+  allocationId: string;
+  instanceGeneration: string;
+  engineId: string;
+  version: string;
+  profileDigest: string;
+  /** The one-use dispatch claim, the definite reply and the definite refusal (spec §5.1). */
+  claim: () => Promise<number>;
+  record: (sandboxID: string) => Promise<void>;
+  refused: () => Promise<void>;
+};
+
+export class E2bCreateRefusedError extends Error {
+  constructor(readonly reason: "transaction" | "scope" | "cap" | "input") {
+    super(`The E2B create was refused before any effect (${reason})`);
+    this.name = "E2bCreateRefusedError";
+  }
+}
+
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const meter = () => kernelMeter();
+
+/** The create cap lock of one org (decision R9: one provider per transaction-scoped lock). */
+@Injectable()
+export class E2bCreateLock {
+  constructor(
+    @Inject(XactLock) private readonly xactLock: XactLock,
+    @Inject(TransactionHost) readonly txHost: TransactionHost,
+  ) {}
+
+  @Transactional({ propagation: "mandatory" })
+  async lock(orgId: string): Promise<void> {
+    await this.xactLock.lock(`device-e2b-create:${orgId}`);
+  }
+}
+
+/**
+ * The route mint lock of one deployment: two orgs' first creates cannot mint two engines for one
+ * E2B endpoint (§3.1: an engine id per endpoint digest). Taken after the org's create lock.
+ */
+@Injectable()
+export class E2bRouteLock {
+  constructor(
+    @Inject(XactLock) private readonly xactLock: XactLock,
+    @Inject(TransactionHost) readonly txHost: TransactionHost,
+  ) {}
+
+  @Transactional({ propagation: "mandatory" })
+  async lock(deploymentId: string): Promise<void> {
+    await this.xactLock.lock(`device-e2b-route:${deploymentId}`);
+  }
+}
+
+/**
+ * The E2B create intent (spec §5.1): reached only through the fixture-gated `device-e2b` row of
+ * the isolated resolver table (revision.ts), so production writes no E2B route yet (§8 rule 1).
+ * One transaction counts the caps under the org's create lock, initializes the marker check
+ * value, finds or mints the endpoint's route, snapshots the live key, reserves the allocation and
+ * writes the pending intent with its reconcile job. Only then may the create be sent.
+ */
+@Injectable()
+export class E2bCreateIntents implements E2bCreateBackend {
+  constructor(
+    @Inject(KernelDb) private readonly db: KernelDb,
+    @Inject(TransactionHost) readonly txHost: TransactionHost,
+    @Inject(CloudCredentials) private readonly credentials: CloudCredentials,
+    @Inject(E2bMarkers) private readonly markerSource: E2bMarkers,
+    @Inject(OutboxService) private readonly outbox: OutboxService,
+    @Inject(E2bCreateLock) private readonly lock: E2bCreateLock,
+    @Inject(E2bRouteLock) private readonly routeLock: E2bRouteLock,
+  ) {}
+
+  get store(): DeviceCredentialStore {
+    return this.credentials;
+  }
+
+  markers(): Promise<E2bMarkerSet> {
+    return this.markerSource.markers();
+  }
+
+  async begin(request: E2bCreateRequest): Promise<E2bCreateIntent> {
+    // The intent must be committed before anything is sent: never inside a caller's transaction.
+    if (currentStore()) throw new E2bCreateRefusedError("transaction");
+    const scope = currentScope();
+    if (scope?.kind !== "org" || scope.orgId !== request.orgId)
+      throw new E2bCreateRefusedError("scope");
+    if (
+      !uuid.test(request.allocationId) ||
+      !uuid.test(request.deploymentId) ||
+      !request.apiKey ||
+      !request.deviceId
+    )
+      throw new E2bCreateRefusedError("input");
+    const written = await this.write(request);
+    const lease = written.lease;
+    const key = { orgId: request.orgId, allocationId: request.allocationId };
+    return {
+      allocationId: request.allocationId,
+      instanceGeneration: written.instanceGeneration,
+      engineId: written.engineId,
+      version: written.version,
+      profileDigest: written.profileDigest,
+      claim: () => this.claim(key, lease),
+      record: (sandboxID) => this.record(key, sandboxID),
+      refused: () => this.refuse(key),
+    };
+  }
+
+  @Transactional()
+  private async write(request: E2bCreateRequest) {
+    const { orgId, deviceId, allocationId } = request;
+    await this.lock.lock(orgId);
+    const {
+      rows: [counts],
+    } = await sql<{ device: number; org: number }>`SELECT
+ count(*) FILTER (WHERE a.device_id=${deviceId})::int AS device, count(*)::int AS org
+ FROM capybara.device_create_intents i JOIN capybara.device_provider_allocations a USING (org_id,allocation_id)
+ WHERE i.org_id=${orgId} AND i.provider='device-e2b' AND i.phase='pending'`.execute(this.db.db);
+    if (!counts || counts.device >= E2B_PENDING_PER_DEVICE || counts.org >= E2B_PENDING_PER_ORG) {
+      meter().createCounter("capybara.device.e2b_create_refused").add(1, { reason: "cap" });
+      throw new E2bCreateRefusedError("cap");
+    }
+    // Before the snapshot (the PR 2 obligation): the first create stores the check value.
+    const markers = await this.markerSource.ensureInitialized();
+    const digest = e2bEndpointDigest(request.apiOrigin, request.domain);
+    const route = await this.route(request.deploymentId, digest);
+    const version = await this.credentials.snapshot(route.route_version, request.apiKey);
+    const profileDigest = e2bProfileDigest(request.profile);
+    const instanceGeneration = randomUUID();
+    const { created, row } = await reserveDeviceAllocation(this.db, {
+      org_id: orgId,
+      device_id: deviceId,
+      provider: "device-e2b",
+      deployment_id: request.deploymentId,
+      engine_id: route.engine_id,
+      profile_digest: profileDigest,
+      resource_role: "instance",
+      instance_generation: instanceGeneration,
+      fence: 1,
+      credential_origin: "platform",
+      cleanup_credential_ref: version,
+      parent_fs_allocation_id: null,
+      allocation_id: allocationId,
+    });
+    if (!created || row.allocation_id !== allocationId) throw new E2bCreateRefusedError("input");
+    const requestDigest = e2bRequestDigest({
+      templateID: request.profile.templateID,
+      domain: request.domain,
+      sandboxMarker: e2bAllocationMarker(markers, allocationId),
+      deploymentMarker: markers.deployment(request.deploymentId),
+    });
+    const lease = randomUUID();
+    // The reservation's own columns, copied in SQL: created_at keeps PG's microseconds.
+    const {
+      rows: [intent],
+    } = await sql<{ dispatch_until: Date }>`INSERT INTO capybara.device_create_intents
+ (org_id,allocation_id,source_id,provider,deployment_id,engine_id,instance_generation,resource_role,
+ created_at,fence,route_version,credential_origin,platform_version,request_digest,dispatch_lease,dispatch_until)
+ SELECT org_id,allocation_id,allocation_id,provider,deployment_id::uuid,engine_id::uuid,instance_generation,
+ resource_role,created_at,fence,${route.route_version},'platform',cleanup_credential_ref,${requestDigest},
+ ${lease},clock_timestamp()+${CREATE_SEND_BUDGET_MS}*interval '1 millisecond'
+ FROM capybara.device_provider_allocations
+ WHERE org_id=${orgId} AND allocation_id=${allocationId} AND state='reserved'
+ RETURNING dispatch_until`.execute(this.db.db);
+    if (!intent) throw new E2bCreateRefusedError("input");
+    // The reconcile owns any outcome the send leaves unknown; PG decides when it may act (§5.2).
+    await this.outbox.add({
+      queue: MAINTENANCE_QUEUE_NAME,
+      name: E2B_CREATE_RECONCILE,
+      jobId: `${E2B_CREATE_RECONCILE}-${allocationId}`,
+      data: { orgId, allocationId },
+      runAt: new Date(intent.dispatch_until.getTime() + CREATE_FENCE_MS + 1),
+    });
+    meter().createCounter("capybara.device.e2b_create_intents").add(1);
+    return {
+      lease,
+      instanceGeneration,
+      engineId: route.engine_id,
+      version,
+      profileDigest,
+    };
+  }
+
+  /** The endpoint's platform route of this deployment, minted once (an engine id per digest). */
+  private async route(deploymentId: string, digest: Buffer) {
+    // org-filter: deployment-wide routes carry no org; the intent written next stays org-scoped.
+    const find = () =>
+      asPlatform("find the E2B route", () =>
+        this.db
+          .selectFrom("device_cleanup_routes")
+          .select(["route_version", "engine_id"])
+          .where("provider", "=", "device-e2b")
+          .where("credential_origin", "=", "platform")
+          .where("deployment_id", "=", deploymentId)
+          .where("endpoint_digest", "=", digest)
+          .orderBy("route_version")
+          .limit(1)
+          .executeTakeFirst(),
+      );
+    const found = await find();
+    if (found) return found;
+    // Mint under the deployment's route lock; the read after it sees a route another org's
+    // first create committed meanwhile.
+    await this.routeLock.lock(deploymentId);
+    const raced = await find();
+    if (raced) return raced;
+    const route = { route_version: randomUUID(), engine_id: randomUUID() };
+    // org-filter: deployment-wide a new route carries no org.
+    await asPlatform("mint the E2B route", () =>
+      this.db
+        .insertInto("device_cleanup_routes")
+        .values({
+          ...route,
+          provider: "device-e2b",
+          deployment_id: deploymentId,
+          endpoint_digest: digest,
+          credential_origin: "platform",
+        })
+        .execute(),
+    );
+    return route;
+  }
+
+  /**
+   * The one-use dispatch claim (0282 trigger): the budget left in PG time, in milliseconds, or 0
+   * when the intent is no longer pending, was already dispatched, or its budget ran out.
+   */
+  @Transactional()
+  private async claim(key: { orgId: string; allocationId: string }, lease: string) {
+    try {
+      const row = await this.db
+        .updateTable("device_create_intents")
+        .set({ dispatched_at: sql<Date>`clock_timestamp()` })
+        .where("org_id", "=", key.orgId)
+        .where("allocation_id", "=", key.allocationId)
+        .where("dispatch_lease", "=", lease)
+        .where("phase", "=", "pending")
+        .where("dispatched_at", "is", null)
+        .returning(
+          sql<number>`floor(extract(epoch FROM (dispatch_until-dispatched_at))*1000)::float8`.as(
+            "remaining",
+          ),
+        )
+        .executeTakeFirst();
+      return row && row.remaining > 0 ? row.remaining : 0;
+    } catch (error) {
+      // The trigger refuses an expired budget or an unreserved allocation: nothing is sent.
+      if ((error as { code?: unknown }).code === "23514") return 0;
+      throw error;
+    }
+  }
+
+  /** A definite reply: the intent identified and the allocation bound, in one transaction. */
+  @Transactional()
+  private async record(key: { orgId: string; allocationId: string }, sandboxID: string) {
+    const intent = await this.pendingIntent(key);
+    if (!intent?.dispatched_at) throw new Error("The E2B create intent is no longer pending");
+    await settleBound(this.db, key, sandboxID);
+    meter()
+      .createCounter("capybara.device.e2b_create_settled")
+      .add(1, { outcome: "bound", by: "reply" });
+  }
+
+  /** A definite refusal before any effect: `no_effect`, and the allocation retired. */
+  @Transactional()
+  private async refuse(key: { orgId: string; allocationId: string }) {
+    if (!(await this.pendingIntent(key))) return;
+    await settleNoEffect(this.db, key);
+    meter()
+      .createCounter("capybara.device.e2b_create_settled")
+      .add(1, { outcome: "no_effect", by: "reply" });
+  }
+
+  private pendingIntent(key: { orgId: string; allocationId: string }) {
+    return this.db
+      .selectFrom("device_create_intents")
+      .select(["phase", "dispatched_at"])
+      .where("org_id", "=", key.orgId)
+      .where("allocation_id", "=", key.allocationId)
+      .where("phase", "=", "pending")
+      .forUpdate()
+      .executeTakeFirst();
+  }
+}
+
+/** The intent `identified` and its allocation `bound` to the sandbox (caller holds the intent lock). */
+export async function settleBound(
+  db: KernelDb,
+  key: { orgId: string; allocationId: string },
+  sandboxID: string,
+): Promise<void> {
+  await db
+    .updateTable("device_create_intents")
+    .set({ phase: "identified", engine_resource_id: sandboxID })
+    .where("org_id", "=", key.orgId)
+    .where("allocation_id", "=", key.allocationId)
+    .where("phase", "=", "pending")
+    .execute();
+  const bound = await db
+    .updateTable("device_provider_allocations")
+    .set({ state: "bound", engine_resource_id: sandboxID })
+    .where("org_id", "=", key.orgId)
+    .where("allocation_id", "=", key.allocationId)
+    .where("state", "=", "reserved")
+    .where("engine_resource_id", "is", null)
+    .executeTakeFirst();
+  if (bound.numUpdatedRows !== 1n) throw new Error("The E2B allocation is no longer reserved");
+}
+
+/** The intent ends `no_effect` and its allocation `retired` (caller holds the intent lock). */
+export async function settleNoEffect(
+  db: KernelDb,
+  key: { orgId: string; allocationId: string },
+): Promise<void> {
+  await db
+    .updateTable("device_create_intents")
+    .set({ phase: "no_effect" })
+    .where("org_id", "=", key.orgId)
+    .where("allocation_id", "=", key.allocationId)
+    .where("phase", "=", "pending")
+    .execute();
+  await db
+    .updateTable("device_provider_allocations")
+    .set({ state: "retired" })
+    .where("org_id", "=", key.orgId)
+    .where("allocation_id", "=", key.allocationId)
+    .where("state", "=", "reserved")
+    .execute();
+}

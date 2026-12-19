@@ -30,7 +30,7 @@ Production stays closed: everything here runs only behind `deviceProviderFixture
 
 ## Tasks
 
-1. **Migration `0295_device_e2b_create_finality.sql`** (expand only):
+1. **Migration `0296_device_e2b_create_finality.sql`** (expand only):
    - Add `device_create_intents.reconcile_failures integer NOT NULL DEFAULT 0 CHECK (>= 0)`,
      mutable in the guard and never decreasing.
    - The guard also allows a platform intent to go from `pending` to `abandoned_unresolved` under

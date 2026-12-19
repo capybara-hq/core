@@ -10,7 +10,9 @@ import { expect, it } from "vitest";
 // reachable only through the fixture-gated device-e2b row (revision.ts `deviceEngines`).
 
 const SRC = fileURLToPath(new URL("../../src/", import.meta.url));
-const ALLOWED_ROUTE_WRITERS: string[] = [];
+// sandbox/e2b-create.ts: the create intent (PR 4), reached only from revision.ts's fixture-gated
+// device-e2b row (`e2bCreateEngine`).
+const ALLOWED_ROUTE_WRITERS: string[] = ["sandbox/e2b-create.ts"];
 const WRITE =
   /insertInto\(\s*["']device_cleanup_routes["']\s*\)|INSERT\s+INTO\s+(?:capybara\.)?device_cleanup_routes\b/i;
 

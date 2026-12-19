@@ -117,6 +117,8 @@ import { OrgNetworkAllowances } from "../orgs/network-allowances.service.js";
 import { packagePath } from "../packages/tgz.js";
 import { PLUGIN_READS_BACKEND } from "../plugin-reads/token.js";
 import { DeviceReports } from "../sandbox/device-reports.js";
+import type { E2bCreateBackend } from "../sandbox/e2b-create.js";
+import { E2B_CREATE_BACKEND } from "../sandbox/e2b-create-token.js";
 import { E2B_PLUGIN, type E2bEndpoint } from "../sandbox/provider-transports/e2b-endpoint.js";
 import { ShareLiveness } from "../shares/liveness.js";
 import { canonicalJson } from "../tools/canonical-json.js";
@@ -1376,6 +1378,7 @@ export class ExtensionHost {
       get(token: typeof TRIGGER_EVENTS_BACKEND, opts: { strict: false }): TriggersBackend;
       get(token: typeof INBOX_ITEMS_BACKEND, opts: { strict: false }): InboxBackend;
       get(token: typeof PLUGIN_READS_BACKEND, opts: { strict: false }): PluginReadsBackend;
+      get(token: typeof E2B_CREATE_BACKEND, opts: { strict: false }): E2bCreateBackend;
       get(
         token: typeof EXTERNAL_CONVERSATIONS_BACKEND,
         opts: { strict: false },
@@ -2414,6 +2417,15 @@ export class ExtensionHost {
    * schema (no secret is decrypted), sent through the kernel net under `device-e2b`'s standing
    * private-endpoint decision on this replica.
    */
+  /** The E2B create intent (#2312 PR 4), found at the time of use; absent refuses every create. */
+  private e2bCreate(): E2bCreateBackend | undefined {
+    try {
+      return this.modules?.get(E2B_CREATE_BACKEND, { strict: false });
+    } catch {
+      return undefined;
+    }
+  }
+
   e2bEndpoint(): E2bEndpoint {
     const services = this.deps.net;
     if (!services) throw new Error("The kernel net is unavailable for the E2B endpoint");
@@ -5690,6 +5702,7 @@ export class ExtensionHost {
               db: this.kernelDbHandle,
               endpoint: this.e2bEndpoint(),
               deploymentId: () => this.config.get().deployment.id,
+              create: this.e2bCreate(),
             }),
           },
           policyInputBudget: this.policyInputBudget,

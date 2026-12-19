@@ -95,6 +95,7 @@
   "runtime/waits-dual.test.ts",
   "sandbox/approval-only-profiles.dual.test.ts",
   "sandbox/concurrent.dual.test.ts",
+  "sandbox/e2b-create.dual.test.ts",
   "sandbox/exec-intents.dual.test.ts",
   "sandbox/mode-limits.dual.test.ts",
   "sandbox/permission-profiles.dual.test.ts",

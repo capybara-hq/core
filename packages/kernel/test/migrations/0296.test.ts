@@ -131,7 +131,7 @@ it("abandons under the live claim after a create_multiple record, and only that 
   const record = (reason: "create_multiple" | "create_unresolved") =>
     asPlatform("test orphan", () =>
       h.txHost.run(() =>
-        recordOrphan(h.db, reason, {
+        recordOrphan(h.db.db, reason, {
           provider: row.provider,
           deployment_id: row.deployment_id,
           engine_id: row.engine_id,
@@ -148,7 +148,7 @@ it("abandons under the live claim after a create_multiple record, and only that 
   await claim(other.allocation);
   await asPlatform("test orphan", () =>
     h.txHost.run(() =>
-      recordOrphan(h.db, "create_multiple", {
+      recordOrphan(h.db.db, "create_multiple", {
         provider: other.row.provider,
         deployment_id: other.row.deployment_id,
         engine_id: other.row.engine_id,

@@ -437,3 +437,57 @@ describe("the inventory host and the retire probe through the endpoint", () => {
     expect(await new CloudKeyProbe().probe(endpoint, "k", signal)).toBe("inconclusive");
   });
 });
+
+describe("E2bEndpoint: whether a refused request was sent (#2312 PR 4)", () => {
+  async function error(p: Promise<unknown>) {
+    const e = await p.then(
+      () => undefined,
+      (err: unknown) => err,
+    );
+    expect(e).toBeInstanceOf(E2bEndpointError);
+    return e as E2bEndpointError;
+  }
+
+  it("marks only refusals before the send as not sent", async () => {
+    const net = fakeNet(() => new Response("<html>proxy</html>", { status: 200 }));
+    const e = new E2bEndpoint({ config: async () => config, net });
+    // A changed endpoint and a malformed wire refuse before anything leaves.
+    const moved = new E2bEndpoint({
+      config: async () => ({ ...config, domain: "other.app" }),
+      net,
+    });
+    expect(await error(moved.request(pin, api(), signal))).toMatchObject({
+      reason: "endpoint",
+      sent: false,
+    });
+    expect(await error(e.request(pin, api({ path: "/../x" }), signal))).toMatchObject({
+      reason: "wire",
+      sent: false,
+    });
+    expect(net.fetch).not.toHaveBeenCalled();
+    // An unreadable reply after the send proves nothing about the effect.
+    expect(await error(e.request(pin, api(), signal))).toMatchObject({
+      reason: "wire",
+      sent: true,
+    });
+  });
+
+  it("tells E2B's own error format from a bare status", async () => {
+    const body = JSON.stringify({ code: 400, message: "bad template" });
+    const own = new E2bEndpoint({
+      config: async () => config,
+      net: fakeNet(() => new Response(body, { status: 400 })),
+    });
+    expect(await error(own.sender(pin)(api(), signal))).toMatchObject({
+      reason: "status",
+      status: 400,
+      e2bFormat: true,
+      sent: true,
+    });
+    const bare = new E2bEndpoint({
+      config: async () => config,
+      net: fakeNet(() => new Response(JSON.stringify({ code: 502 }), { status: 400 })),
+    });
+    expect(await error(bare.sender(pin)(api(), signal))).toMatchObject({ e2bFormat: false });
+  });
+});

@@ -1,4 +1,4 @@
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import type { Logger } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
 import {
@@ -7,9 +7,14 @@ import {
   type KernelExtensionNet,
   type PrivateEndpointRefusal,
 } from "../../ctx/net.js";
+import { cleanupFields } from "../../ctx/secrets.js";
 import { type E2bEndpointConfig, e2bEndpointConfig } from "../../extensions/isolated/e2b-config.js";
 import { linkSignals } from "../../linked-signal.js";
-import { e2bEndpointDigest } from "./e2b.js";
+
+/** The route's endpoint digest (§3.1): sha256 over the length-prefixed API origin and domain. */
+export function e2bEndpointDigest(apiOrigin: string, domain: string): Buffer {
+  return createHash("sha256").update(cleanupFields(apiOrigin, domain)).digest();
+}
 
 /** The plugin whose grant the kernel's E2B requests are made under (spec §3.1, N7). */
 export const E2B_PLUGIN = "device-e2b";
@@ -29,6 +34,10 @@ export class E2bEndpointError extends Error {
   constructor(
     readonly reason: E2bEndpointRefusal,
     readonly status?: number,
+    /** A `status` answer in E2B's own error format (`{ code, message }`, the same code). */
+    readonly e2bFormat = false,
+    /** Whether the request may have reached E2B: only a refusal before the send is false. */
+    readonly sent = reason === "status" || reason === "redirect",
   ) {
     super(`The E2B endpoint refused the request (${reason})`);
     this.name = "E2bEndpointError";
@@ -138,7 +147,7 @@ export class E2bEndpoint {
     return async (request: string, signal: AbortSignal) => {
       const reply = await this.request(endpointDigest, request, signal);
       if (reply.status < 200 || reply.status > 299)
-        throw new E2bEndpointError("status", reply.status);
+        throw new E2bEndpointError("status", reply.status, isE2bError(reply));
       return { body: reply.body, ...(reply.nextToken && { nextToken: reply.nextToken }) };
     };
   }
@@ -235,6 +244,18 @@ export class E2bEndpoint {
   }
 }
 
+/** E2B's own error body (`{ code, message }` with the status as its code): a bare status from a
+ * proxy or load balancer proves nothing about what E2B did. */
+export function isE2bError(reply: { status: number; body: unknown }): boolean {
+  const body = reply.body as { code?: unknown; message?: unknown } | null;
+  return (
+    typeof body === "object" &&
+    body !== null &&
+    body.code === reply.status &&
+    typeof body.message === "string"
+  );
+}
+
 /** A Connect streaming envelope: flags, a 32-bit big-endian length, the message. */
 function envelope(message: Uint8Array): Uint8Array {
   const out = new Uint8Array(5 + message.length);
@@ -249,14 +270,14 @@ async function json(response: Response): Promise<unknown> {
   try {
     return JSON.parse(text);
   } catch {
-    throw new E2bEndpointError("wire");
+    throw new E2bEndpointError("wire", undefined, false, true);
   }
 }
 
 /** The first message of a Connect stream (the process start event); the rest is dropped. */
 async function firstMessage(response: Response): Promise<unknown> {
   const reader = response.body?.getReader();
-  if (!reader) throw new E2bEndpointError("wire");
+  if (!reader) throw new E2bEndpointError("wire", undefined, false, true);
   let buffered = new Uint8Array(0);
   try {
     for (;;) {
@@ -264,7 +285,7 @@ async function firstMessage(response: Response): Promise<unknown> {
         const view = new DataView(buffered.buffer, buffered.byteOffset);
         const flags = view.getUint8(0);
         const length = view.getUint32(1);
-        if (length > MAX_BODY_BYTES) throw new E2bEndpointError("wire");
+        if (length > MAX_BODY_BYTES) throw new E2bEndpointError("wire", undefined, false, true);
         if (buffered.length >= 5 + length) {
           const message = new TextDecoder().decode(buffered.subarray(5, 5 + length));
           // An end-of-stream frame first means the call failed (its error is not echoed).
@@ -273,15 +294,18 @@ async function firstMessage(response: Response): Promise<unknown> {
         }
       }
       const { done, value } = await reader.read();
-      if (done) throw new E2bEndpointError("wire");
-      if (buffered.length + value.length > MAX_BODY_BYTES + 5) throw new E2bEndpointError("wire");
+      if (done) throw new E2bEndpointError("wire", undefined, false, true);
+      if (buffered.length + value.length > MAX_BODY_BYTES + 5)
+        throw new E2bEndpointError("wire", undefined, false, true);
       const next = new Uint8Array(buffered.length + value.length);
       next.set(buffered);
       next.set(value, buffered.length);
       buffered = next;
     }
   } catch (error) {
-    throw error instanceof E2bEndpointError ? error : new E2bEndpointError("wire");
+    throw error instanceof E2bEndpointError
+      ? error
+      : new E2bEndpointError("wire", undefined, false, true);
   } finally {
     await reader.cancel().catch(() => {});
   }
@@ -297,7 +321,7 @@ async function bounded(response: Response): Promise<Uint8Array> {
       const { done, value } = await reader.read();
       if (done) break;
       size += value.length;
-      if (size > MAX_BODY_BYTES) throw new E2bEndpointError("wire");
+      if (size > MAX_BODY_BYTES) throw new E2bEndpointError("wire", undefined, false, true);
       chunks.push(value);
     }
   } finally {
