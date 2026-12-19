@@ -78,6 +78,7 @@ import {
 } from "./resource-diagnostics.js";
 import { checkSiblingRevocation, type RevocationResult } from "./revocation.js";
 import type { ScaleRound } from "./scale-round.js";
+import { type SelfTestScale, selfTestScaleOf } from "./self-test.js";
 import { writeStallReport } from "./stall-report.js";
 
 /** A window the expectation judges: a ramp step's steady and burst windows, else the whole run. */
@@ -243,11 +244,12 @@ export interface RunOptions {
    */
   calibration?: Calibration;
   /**
-   * Harness self-tests only: the share of each calibration rule's sample count
-   * (`startCalibrationProbe`'s `sampleScale`) and of the leak check's wait. Below 1 the run's
-   * expectations are no data, its latency rows never judged; `referenceHost` refuses it.
+   * Harness self-tests only (`selfTestScale()`): the share of each calibration rule's sample
+   * count (`startCalibrationProbe`'s `sampleScale`) and of the leak check's wait. The run's
+   * expectations are then no data, its latency rows never judged. A reference-host run and a scale
+   * round refuse it, and so does any value not made by `selfTestScale()`.
    */
-  selfTestScale?: number;
+  selfTest?: SelfTestScale;
   /** The first step's control member warm p95 per window, the base of the control rise. */
   firstControlP95?: Partial<Record<ExpectationWindowName, number | null>>;
   /** Progress lines. */
@@ -457,6 +459,12 @@ async function readPressure(): Promise<{ at: number; totalUs: number } | null> {
  */
 export async function runIsolationLoad(options: RunOptions): Promise<RunResult> {
   const log = options.log ?? (() => {});
+  // first, before anything starts: a formal run never takes the self-test scale
+  const selfTest = selfTestScaleOf(options.selfTest);
+  if (selfTest !== undefined && (options.referenceHost || options.scale))
+    throw new Error(
+      `Refusing to run: a self-test scale is not for a ${options.referenceHost ? "reference-host run" : "scale round"}`,
+    );
   if (options.step && options.fairnessMix)
     throw new Error("A ramp step cannot also be a fairness run");
   const startedAt = new Date();
@@ -508,7 +516,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
     if (problem) throw new Error(`Refusing to run: ${problem}`);
   }
   if (options.referenceHost) {
-    if (options.selfTestScale !== undefined && options.selfTestScale !== 1)
+    if (selfTest !== undefined)
       throw new Error("Refusing to run on a reference host: a scaled run is for self-tests");
     const problem = await referenceHostProblem(options.env ?? process.env, isolation?.engineSocket);
     if (problem) throw new Error(`Refusing to run on a reference host: ${problem}`);
@@ -614,7 +622,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
           image: isolation.image,
           pgUrl: infra.pgAdminUrl,
           ...(options.referenceHost && { referenceHost: true }),
-          ...(options.selfTestScale !== undefined && { sampleScale: options.selfTestScale }),
+          ...(selfTest !== undefined && { sampleScale: selfTest }),
           log,
         });
         before ??= await probe.calibrate({ laneStart: true });
@@ -787,7 +795,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
         infra.processes.signal.throwIfAborted();
         if (probe && kind === "isolated" && isolation) {
           // The leak check reads the resources again 30 s after the burst ends (#1519).
-          const leakDelayMs = RULES.leakDelayMs * (options.selfTestScale ?? 1);
+          const leakDelayMs = RULES.leakDelayMs * (selfTest ?? 1);
           log(`Leak check in ${leakDelayMs / 1000} s`);
           await delay(leakDelayMs);
           leakAfter = await leakMetrics(arm, isolation.engineSocket, infra.pgAdminUrl);
@@ -1037,8 +1045,8 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
       const afterCheck = checkCalibration(after, mode, { laneStart: false });
       const drift = recalibrationDrift(before, after);
       const reasons = [
-        ...(options.selfTestScale !== undefined && options.selfTestScale !== 1
-          ? [`a self-test run: calibration counts and the leak wait at ${options.selfTestScale}`]
+        ...(selfTest !== undefined
+          ? [`a self-test run: calibration counts and the leak wait at ${selfTest}`]
           : []),
         ...beforeCheck.reasons,
         ...(drift.ok ? [] : ["the recalibration after the run moved more than its pin"]),

@@ -54,6 +54,7 @@ import {
 import { capacityProfile, ciProfile } from "../src/isolation-load/profiles/index.js";
 import type { IsolationLoadReport } from "../src/isolation-load/report.js";
 import { type RunOptions, runIsolationLoad } from "../src/isolation-load/run.js";
+import { selfTestScale } from "../src/isolation-load/self-test.js";
 import {
   createOrg,
   enableOrgExtension,
@@ -87,9 +88,9 @@ describe.runIf(required && isolationSkip !== null)("the isolation profile is req
 const SMOKE = { durationMs: 6_000, warmupMs: 1_500, coldBursts: 2 } as const;
 /**
  * The smokes' share of each calibration rule's sample count and of the leak check's wait
- * (`RunOptions.selfTestScale`).
+ * (`RunOptions.selfTest`).
  */
-const SMOKE_SCALE = 0.01;
+const SMOKE_SCALE = selfTestScale(0.01);
 const BUDGET_IDS = [
   "warm-p95",
   "warm-p99",
@@ -349,7 +350,7 @@ async function driveSmoke(options: RunOptions) {
     // A shape smoke runs every calibration probe at 1% of the rules' counts and waits 1% of the
     // leak check's 30 s (#1519): the full ones take over 4 minutes a run on a 4 vCPU host. Its
     // expectations are then no data, its latency rows never judged.
-    selfTestScale: SMOKE_SCALE,
+    selfTest: SMOKE_SCALE,
     ...options,
     async beforeDrive(arm, infra) {
       const { model, channel } = upstreamUrls(infra, arm.kind);

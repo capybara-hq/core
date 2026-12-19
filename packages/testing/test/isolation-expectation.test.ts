@@ -1,3 +1,6 @@
+import { readdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   decodeFrame,
   encodeFrame,
@@ -8,6 +11,7 @@ import {
 import { defineExtension } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it } from "vitest";
 import { START_PROBE_SOURCE, startCalibrationProbe } from "../src/isolation-load/calibration.js";
+import { parseCli } from "../src/isolation-load/cli.js";
 import type { Sample } from "../src/isolation-load/driver.js";
 import {
   attributeTail,
@@ -42,8 +46,12 @@ import { pausesBetween, prunePauses } from "../src/isolation-load/kernel-pauses.
 import { parseThrottledMs } from "../src/isolation-load/lane-throttle.js";
 import { RECORDED_WARM_FRAMES, WARM_CALL_FRAMES } from "../src/isolation-load/path-fixtures.js";
 import { D3_BUDGETS } from "../src/isolation-load/profile.js";
+import { ciProfile } from "../src/isolation-load/profiles/index.js";
 import { runRamp, type StepVerdict } from "../src/isolation-load/ramp.js";
 import type { BudgetResult } from "../src/isolation-load/report.js";
+import { runIsolationLoad } from "../src/isolation-load/run.js";
+import type { ScaleRound } from "../src/isolation-load/scale-round.js";
+import { selfTestScale, selfTestScaleOf } from "../src/isolation-load/self-test.js";
 import { inSlice, KERNEL_SLICE, LANES_SLICE } from "../src/isolation-load/slices.js";
 
 /**
@@ -707,5 +715,67 @@ describe("calibration placement and traced crossings", () => {
         20,
       ),
     ).toEqual({ sent: 2, received: 3, callbacks: { net: 1 } });
+  });
+});
+
+describe("the self-test scale never reaches a formal run", () => {
+  const src = fileURLToPath(new URL("../src/", import.meta.url));
+
+  it("is no option of the CLI for any profile", () => {
+    for (const profile of ["ci", "capacity", "scale"])
+      for (const flag of ["--self-test", "--self-test-scale", "--selfTest", "--sample-scale"])
+        expect(
+          () => parseCli(["--profile", profile, flag, "0.01"]),
+          `${profile} ${flag}`,
+        ).toThrow();
+    // a parsed command line carries no self-test option, so the CLI's run options cannot either
+    for (const argv of [
+      ["--profile", "ci"],
+      ["--profile", "capacity", "--reference-host", "--mixes", "reference", "--fairness", "10m"],
+    ])
+      expect(JSON.stringify(parseCli(argv) ?? {})).not.toMatch(/selfTest|sampleScale/i);
+    // --capacity is the kernel's capacity config, nested under `capacity`: a key in it never
+    // becomes a run option
+    const parsed = parseCli([
+      "--profile",
+      "capacity",
+      "--capacity",
+      '{"laneClass":"standard","selfTest":{"scale":0.01}}',
+    ]);
+    expect(parsed && Object.keys(parsed)).not.toContain("selfTest");
+  });
+
+  it("is made only by the harness self-tests", async () => {
+    // only self-test.ts makes one and only run.ts reads it: no CLI, controller, worker or ticket
+    // code under src
+    const files = (await readdir(src, { recursive: true })).filter((f) => f.endsWith(".ts"));
+    const users = [];
+    for (const file of files) {
+      const text = await readFile(join(src, file), "utf8");
+      if (/selfTestScale|selfTest\b/.test(text)) users.push(file);
+    }
+    expect(users.sort()).toEqual(["isolation-load/run.ts", "isolation-load/self-test.ts"]);
+  });
+
+  it("refuses a forged value and a formal run before anything starts", async () => {
+    const base = { profile: ciProfile, outDir: "/nonexistent/self-test" };
+    // a number, a plain object and a JSON round trip of a real one are all forged
+    for (const forged of [0.01, { scale: 0.01 }, JSON.parse(JSON.stringify(selfTestScale(0.01)))])
+      await expect(runIsolationLoad({ ...base, selfTest: forged as never })).rejects.toThrow(
+        /selfTest takes only a selfTestScale\(\) value/,
+      );
+    await expect(
+      runIsolationLoad({ ...base, selfTest: selfTestScale(0.01), referenceHost: true }),
+    ).rejects.toThrow(/not for a reference-host run/);
+    await expect(
+      runIsolationLoad({
+        ...base,
+        selfTest: selfTestScale(0.01),
+        scale: {} as unknown as ScaleRound,
+      }),
+    ).rejects.toThrow(/not for a scale round/);
+    expect(selfTestScaleOf(undefined)).toBeUndefined();
+    expect(selfTestScaleOf(selfTestScale(0.01))).toBe(0.01);
+    for (const scale of [0, 1, 1.5, Number.NaN]) expect(() => selfTestScale(scale)).toThrow();
   });
 });
