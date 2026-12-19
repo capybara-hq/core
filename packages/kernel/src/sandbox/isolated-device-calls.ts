@@ -105,6 +105,9 @@ function narrowAllows(
       return false;
     }
   }
+  // a reconcile status read names only its operation's own tag
+  if (narrow.entry === "operationReconcile" && (!narrow.tag || named.tag !== narrow.tag))
+    return false;
   // a conversation target reaches only its own plugin's services
   if (narrow.plugin !== undefined) {
     const service = spec ? spec.name : named.name;

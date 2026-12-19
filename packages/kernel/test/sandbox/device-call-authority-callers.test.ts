@@ -46,6 +46,7 @@ const NARROW_ENTRIES: Record<string, string> = {
   grantRotationAuthority: "device-access/host-services.ts",
   hostIntentAuthority: "device-access/host-services.ts",
   conversationTargetAuthority: "conversations/external/external-conversations.service.ts",
+  operationReconcileAuthority: "sandbox/operation-reconcile.job.ts",
 };
 
 const DEFINITION = "sandbox/device-call-authority.ts";
