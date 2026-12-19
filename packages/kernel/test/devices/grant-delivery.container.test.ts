@@ -647,3 +647,26 @@ it("replays only unacknowledged command stops of the connected enrollment with t
       expect(await jobs()).toHaveLength(2);
     }
   }));
+
+it.each(["expiry", "reminder", "refresh"])("drops a leftover %s job owed before 0291", (kind) =>
+  withOrgScope("o", async () => {
+    const a = replica();
+    const warn = vi.fn();
+    const worker = new GrantWorker(
+      a.db,
+      a.tx,
+      a.outbox,
+      {} as never,
+      {} as never,
+      {} as never,
+      undefined,
+      { warn },
+    );
+    await worker.process({ orgId: "o", deviceId: "d", kind, id: id, revision: 1 } as never);
+    expect(warn).toHaveBeenCalledWith("Dropped an obsolete device grant timing job", {
+      orgId: "o",
+      deviceId: "d",
+      kind,
+    });
+  }),
+);

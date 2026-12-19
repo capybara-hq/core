@@ -77,6 +77,17 @@ export class GrantWorker {
   }
   async process(job: GrantJob | WithdrawalPage) {
     if (job.kind === "withdraw") return this.withdraw(job);
+    // Expiry, reminder and refresh jobs were owed by timed grants before migration 0291. Their
+    // rows are withdrawn and the timing is gone, so a leftover job is dropped, never retried.
+    const kind: string = job.kind;
+    if (kind === "expiry" || kind === "reminder" || kind === "refresh") {
+      this.log?.warn("Dropped an obsolete device grant timing job", {
+        orgId: job.orgId,
+        deviceId: job.deviceId,
+        kind,
+      });
+      return;
+    }
     switch (job.kind) {
       case "abandoned":
         return this.abandoned(job);
