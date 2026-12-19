@@ -2972,6 +2972,7 @@ export interface KernelDatabase {
   device_orphan_tickets: DeviceOrphanTicketsTable;
   device_orphan_expiry: DeviceOrphanExpiryTable;
   device_orphan_records: DeviceOrphanRecordsTable;
+  device_cleanup_retired_fingerprints: DeviceCleanupRetiredFingerprintsTable;
   device_provider_allocations: DeviceProviderAllocationsTable;
   device_provider_stop_evidence: DeviceProviderStopEvidenceTable;
   device_enrollment_debts: DeviceEnrollmentDebtsTable;
@@ -3974,6 +3975,14 @@ interface CleanupAttempt extends DeviceCleanupDigestsTable {
   retry_at: Ts;
   claim_generation: CleanupCounter;
   claim_until: TsNullable;
+}
+
+/** The fingerprint of a retired credential version (0293), kept after release; never changed. */
+export interface DeviceCleanupRetiredFingerprintsTable {
+  route_version: ColumnType<string, never, never>;
+  fingerprint_key_version: ColumnType<string, never, never>;
+  fingerprint: ColumnType<Buffer, never, never>;
+  retired_at: ColumnType<Date, never, never>;
 }
 
 export interface DeviceCleanupRecoveryTable extends CleanupAttempt {

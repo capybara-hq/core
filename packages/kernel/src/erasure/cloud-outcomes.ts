@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { Inject, Injectable } from "@nestjs/common";
 import { type Selectable, sql } from "kysely";
 import type {
@@ -34,35 +35,20 @@ export type Orphan =
   | (Engine & { cleanup_resource_id: string; allocation_id?: undefined });
 
 /** Writes one orphan record with its own expiry, in the caller's platform transaction. A record
- * already listed for the same allocation or resource is kept as it is. */
+ * already listed for the same allocation or resource is kept as it is: the insert does nothing on
+ * either unique key (a read could not see a record past the 720 h window that RLS hides), and only
+ * a new record gets its expiry, whose reference is checked at commit. */
 export async function recordOrphan(db: KernelSchemaDb, reason: OrphanReason, orphan: Orphan) {
   if (currentScope()?.kind !== "platform" || !currentStore())
     throw new Error("Missing cleanup transaction");
-  const listed = db
-    .selectFrom("device_orphan_records")
-    .select("orphan_id")
-    .where("provider", "=", orphan.provider);
-  const existing = await (orphan.cleanup_resource_id === undefined
-    ? listed.where("allocation_id", "=", orphan.allocation_id)
-    : listed
-        .where("engine_id", "=", orphan.engine_id)
-        .where("deployment_id", "=", orphan.deployment_id)
-        .where("cleanup_resource_id", "=", orphan.cleanup_resource_id)
-  ).executeTakeFirst();
-  if (existing) return;
-  const { orphan_id } = await db
-    .insertInto("device_orphan_expiry")
-    .defaultValues()
-    .returning("orphan_id")
-    .executeTakeFirstOrThrow();
   const engine = {
-    orphan_id,
+    orphan_id: randomUUID(),
     reason,
     provider: orphan.provider,
     deployment_id: orphan.deployment_id,
     engine_id: orphan.engine_id,
   };
-  await db
+  const written = await db
     .insertInto("device_orphan_records")
     .values(
       orphan.cleanup_resource_id === undefined
@@ -83,7 +69,11 @@ export async function recordOrphan(db: KernelSchemaDb, reason: OrphanReason, orp
             created_at: null,
           },
     )
-    .execute();
+    .onConflict((oc) => oc.doNothing())
+    .returning("orphan_id")
+    .executeTakeFirst();
+  if (!written) return;
+  await db.insertInto("device_orphan_expiry").values({ orphan_id: written.orphan_id }).execute();
 }
 
 /** Caller holds the exact deployment row lock. The registration digest survives the cascade.

@@ -234,9 +234,9 @@ export class CloudCredentialAdmin {
         actorAccountId: accountId,
         action: "device.credential_retired",
         target: versionId,
-        detail: { proven: pinned, ...(counts && { counts }) },
+        detail: { proven: dead, ...(counts && { counts }) },
       });
-      return { retired: true, proven: pinned };
+      return { retired: true, proven: dead };
     });
   }
 
@@ -266,6 +266,13 @@ export class CloudCredentialAdmin {
     // org-filter: deployment-wide everything that names one retained version, across orgs.
     return asPlatform("strand a dead cloud credential", async () => {
       const db = this.db.db;
+      // Lock order: the devices first, as a device delete takes them before their allocations;
+      // then intents (whose guard locks their allocation) and allocations. The version row lock
+      // held by the caller keeps new pins out meanwhile.
+      await sql`SELECT d.id FROM capybara.devices d WHERE EXISTS (
+       SELECT FROM capybara.device_provider_allocations a WHERE a.org_id=d.org_id AND a.device_id=d.id
+       AND a.platform_credential_ref=${versionId} AND a.state<>'retired')
+       ORDER BY d.org_id, d.id FOR UPDATE OF d`.execute(db);
       // org-filter: deployment-wide every pending intent of one retained version.
       const pending = await this.db
         .selectFrom("device_create_intents")

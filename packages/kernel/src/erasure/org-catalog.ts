@@ -99,7 +99,9 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 // times; the allocation's credential_origin and its generated platform pin (FK to the retained
 // version, ON DELETE RESTRICT: erasure deletes allocations, never versions); the orphan expiry and
 // records rebuilt on a surrogate orphan_id with an allocation or a cleanup resource key (no org or
-// account references); devices.engine_unauthorized_at is a device column erased with its row.
+// account references); the retired-fingerprint tombstones are route state with no org or account
+// reference, kept after release; devices.engine_unauthorized_at is a device column erased with
+// its row.
 // The fingerprint includes relation/column identities and ordered PK, UNIQUE and inbound/outbound FK
 // columns and actions, including FKs from outside the kernel schema.
 export async function orgCatalogDrift(db: KernelSchemaDb): Promise<string | undefined> {
@@ -131,5 +133,5 @@ WITH catalog AS (
 SELECT md5(string_agg(entry, chr(10) ORDER BY entry COLLATE "C")) AS fingerprint FROM catalog
 `.execute(db);
 
-  return rows[0]?.fingerprint === "2461df3a3a289713c15844c08fbcce73" ? undefined : "schema-drift";
+  return rows[0]?.fingerprint === "c6a885dfae841faebda86622e4b6eeb6" ? undefined : "schema-drift";
 }

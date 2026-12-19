@@ -219,6 +219,13 @@ The kernel cannot revoke a key at E2B. The operator revokes it in E2B's console.
   - **What it does:** it **never deletes**. It sets `retired_at` on the version. A retired
     version never opens for creates or work. Deleting the row is left to `release`, once
     nothing references it (E1).
+  - **The tombstone (ruled on PR 1).** Retirement also writes the version's keyed fingerprint to
+    `device_cleanup_retired_fingerprints`, which is never changed or deleted. A snapshot refuses
+    a key that matches any tombstone of its route, so neither release nor a later key (A → B →
+    A) brings a retired key back as a live version.
+  - **The device.** Every device whose allocation the 401 path retires gets
+    `engine_unauthorized_at`; every later use or create of it is refused with
+    `device.engine_unauthorized` (delete the device).
   - **The probe** runs before the transaction, with the version's own key, only for an `https`
     endpoint whose digest the route retains. Only an E2B-format 401 (`{ code: 401, message }`)
     is proof. Its sender stays closed until the brokered registration (PR 3, N7) wires the

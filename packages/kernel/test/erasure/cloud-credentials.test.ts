@@ -13,7 +13,7 @@ import {
 } from "../../src/erasure/cloud-credential-retire.js";
 import { CloudCredentials } from "../../src/erasure/cloud-credentials.js";
 import { CloudKeys } from "../../src/erasure/cloud-keys.js";
-import { retireCloud } from "../../src/erasure/cloud-outcomes.js";
+import { recordOrphan, retireCloud } from "../../src/erasure/cloud-outcomes.js";
 import { CloudSweep } from "../../src/erasure/cloud-sweep.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
@@ -143,6 +143,8 @@ async function waitForLockWait() {
     await new Promise((r) => setImmediate(r));
   }
 }
+const releaser = () =>
+  new CloudSweep(h.db, h.txHost, undefined as never, undefined as never, undefined as never);
 async function seedDevice(id: string) {
   await sql`INSERT INTO capybara.devices(id,org_id,owner_kind,owner_account_id,provider)
  VALUES (${id},'one','personal',${admin},'device-e2b')`.execute(pool);
@@ -190,6 +192,64 @@ describe("snapshot", () => {
     );
     await expect(snapshot(route, "key-dead")).rejects.toThrow("Cloud credential unavailable");
     expect(await snapshot(route, "key-new")).not.toBe(version);
+  });
+
+  it("keeps refusing a retired key after release deleted its version, and after another key", async () => {
+    const route = await newRoute();
+    const leaked = await snapshot(route, "key-leaked");
+    expect(await retirement().retire(admin, leaked)).toEqual({ retired: true, proven: false });
+    await releaser().release();
+    expect(await versions(route)).toEqual([]);
+    await expect(snapshot(route, "key-leaked")).rejects.toThrow("Cloud credential unavailable");
+    const next = await snapshot(route, "key-next");
+    await expect(snapshot(route, "key-leaked")).rejects.toThrow("Cloud credential unavailable");
+    expect((await versions(route)).map((r) => r.version_id)).toEqual([next]);
+    // the tombstone is never changed or deleted
+    await expect(
+      sql`DELETE FROM capybara.device_cleanup_retired_fingerprints WHERE route_version=${route.route_version}`.execute(
+        pool,
+      ),
+    ).rejects.toThrow("Immutable device cleanup identity");
+  });
+
+  it("holds a reused head FOR SHARE: a release meanwhile skips it, so the create's reservation still pins it", async () => {
+    const route = await newRoute();
+    const version = await snapshot(route, "key-share");
+    let commit: () => void = () => {};
+    let snapped: () => void = () => {};
+    const held = new Promise<void>((r) => {
+      snapped = r;
+    });
+    const create = withOrgScope("one", () =>
+      h.txHost.run(async () => {
+        const reused = await credentials.snapshot(route.route_version, "key-share");
+        snapped();
+        await new Promise<void>((r) => {
+          commit = r;
+        });
+        await reserveDeviceAllocation(h.db, {
+          org_id: "one",
+          device_id: randomUUID(),
+          provider: "device-e2b",
+          deployment_id: route.deployment_id,
+          engine_id: route.engine_id,
+          profile_digest: "a".repeat(64),
+          resource_role: "instance",
+          instance_generation: randomUUID(),
+          fence: 1,
+          credential_origin: "platform",
+          cleanup_credential_ref: reused,
+          parent_fs_allocation_id: null,
+        });
+      }),
+    );
+    await held;
+    await releaser().release();
+    expect((await versions(route)).map((r) => r.version_id)).toEqual([version]);
+    commit();
+    await create;
+    await releaser().release();
+    expect((await versions(route)).map((r) => r.version_id)).toEqual([version]);
   });
 
   it("never stores the key or exposes its fingerprint in the list", async () => {
@@ -281,6 +341,32 @@ describe("pins", () => {
         pool,
       ),
     ).rejects.toMatchObject({ code: "23514" });
+  });
+
+  it("guards intents: the origin must match the allocation's, and a platform abandon needs a pending intent and a retired version", async () => {
+    const route = await newRoute();
+    const version = await snapshot(route, "key-guard");
+    const { row } = await reserve(route, version);
+    await expect(
+      sql`INSERT INTO capybara.device_create_intents
+ (org_id,allocation_id,source_id,provider,deployment_id,engine_id,instance_generation,resource_role,created_at,fence,
+ route_version,credential_origin,platform_version,request_digest,dispatch_lease,dispatch_until)
+ SELECT org_id,allocation_id,allocation_id,provider,deployment_id::uuid,engine_id::uuid,instance_generation,resource_role,created_at,
+ fence,${route.route_version},'keyless',NULL,${randomBytes(32)},gen_random_uuid(),now()+interval '1 hour'
+ FROM capybara.device_provider_allocations WHERE allocation_id=${row.allocation_id}`.execute(pool),
+    ).rejects.toThrow();
+    await intent(route, row.allocation_id);
+    const abandon = () =>
+      sql`UPDATE capybara.device_create_intents SET phase='abandoned_unresolved',claim_until=NULL
+ WHERE allocation_id=${row.allocation_id}`.execute(pool);
+    // pending, but the version is not retired
+    await expect(abandon()).rejects.toThrow();
+    await identify(row.allocation_id, "sbxguard");
+    await sql`UPDATE capybara.device_cleanup_credentials SET retired_at=now() WHERE version_id=${version}`.execute(
+      pool,
+    );
+    // retired version, but the intent is identified
+    await expect(abandon()).rejects.toThrow();
   });
 
   it("serializes a retire with a concurrent reservation: the retire sees the committed pin", async () => {
@@ -402,6 +488,53 @@ describe("retire", () => {
     await expect(retirement().retire(admin, randomUUID())).rejects.toMatchObject({
       code: "device.credential_not_found",
     });
+  });
+
+  it("records the real proof: an unpinned key proven dead is audited as proven", async () => {
+    const route = await newRoute();
+    const version = await snapshot(route, CANARY);
+    replies.push({ status: 401, body: { code: 401, message: "Invalid API key" } });
+    expect(await retirement().retire(admin, version, endpoint)).toEqual({
+      retired: true,
+      proven: true,
+    });
+    const audits = await sql<{
+      detail: unknown;
+    }>`SELECT detail FROM capybara.audit_events WHERE action='device.credential_retired' AND target=${version}`.execute(
+      pool,
+    );
+    expect(audits.rows).toEqual([{ detail: { proven: true } }]);
+  });
+
+  it("serializes a retire behind a snapshot on the route lock: the retire sees the committed head", async () => {
+    const route = await newRoute();
+    const first = await snapshot(route, "key-before");
+    let commit: () => void = () => {};
+    let snapped: () => void = () => {};
+    const held = new Promise<void>((r) => {
+      snapped = r;
+    });
+    let head = "";
+    const create = withOrgScope("one", () =>
+      h.txHost.run(async () => {
+        head = await credentials.snapshot(route.route_version, "key-after");
+        snapped();
+        await new Promise<void>((r) => {
+          commit = r;
+        });
+      }),
+    );
+    await held;
+    const retire = retirement().retire(admin, first);
+    await waitForLockWait();
+    commit();
+    await create;
+    expect(await retire).toEqual({ retired: true, proven: false });
+    const rows = await versions(route);
+    expect(rows.map((r) => [r.version_id, r.retired_at !== null])).toEqual([
+      [first, true],
+      [head, false],
+    ]);
   });
 
   it("refuses a pinned version without a proven-dead key: no proof, a bare 401, a wrong endpoint, a live key", async () => {
@@ -623,6 +756,56 @@ it("lists abandoned recovery by its engine resource id", async () => {
       created_at: null,
     },
   ]);
+});
+
+it("keeps a record already listed past the 720 h window, and ties the reason to the record kind", async () => {
+  const allocation = randomUUID();
+  const engine = {
+    provider: "device-e2b" as const,
+    deployment_id: randomUUID(),
+    engine_id: randomUUID(),
+  };
+  const old = randomUUID();
+  await pool.transaction().execute(async (tx) => {
+    await sql`INSERT INTO capybara.device_orphan_records
+ (orphan_id,allocation_id,reason,provider,deployment_id,engine_id,instance_generation,resource_role,created_at)
+ VALUES (${old},${allocation},'create_unresolved','device-e2b',${engine.deployment_id},${engine.engine_id},gen_random_uuid(),'instance',now()-interval '900 hours')`.execute(
+      tx,
+    );
+    await sql`INSERT INTO capybara.device_orphan_expiry(orphan_id,abandoned_at) VALUES (${old},now()-interval '800 hours')`.execute(
+      tx,
+    );
+  });
+  const visible = async () =>
+    (
+      await sql<{
+        n: number;
+      }>`SELECT count(*)::int AS n FROM capybara.device_orphan_expiry`.execute(pool)
+    ).rows[0]?.n;
+  const before = await visible();
+  await platform(() =>
+    h.txHost.run(() =>
+      recordOrphan(h.db.db, "key_revoked", {
+        ...engine,
+        allocation_id: allocation,
+        instance_generation: randomUUID(),
+        resource_role: "instance",
+        created_at: new Date(Date.now() - 3_600_000),
+      }),
+    ),
+  );
+  expect(await visible()).toBe(before);
+  await expect(
+    pool.transaction().execute(async (tx) => {
+      const id = randomUUID();
+      await sql`INSERT INTO capybara.device_orphan_records
+ (orphan_id,cleanup_resource_id,reason,provider,deployment_id,engine_id)
+ VALUES (${id},'sbxkind','create_multiple','device-e2b',${engine.deployment_id},${engine.engine_id})`.execute(
+        tx,
+      );
+      await sql`INSERT INTO capybara.device_orphan_expiry(orphan_id) VALUES (${id})`.execute(tx);
+    }),
+  ).rejects.toThrow(/check constraint/);
 });
 
 it("treats only an E2B-format 401 as proof", () => {

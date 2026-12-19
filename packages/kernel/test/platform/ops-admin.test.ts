@@ -263,13 +263,13 @@ describe("registration and who may call", () => {
 });
 
 describe("cloud credentials", () => {
-  it("lists retained versions for a super admin only, as the HTTP route does, and hands off retire to the web", async () => {
+  it("lists retained versions for a super admin only, as the HTTP route does, with no handoff yet", async () => {
     const operation = op("devices.list-cloud-credentials");
     expect(operation.confirm).toBe("read");
     expect(availability(operation, facts("owner", { isSuperAdmin: true }))).toEqual({ ok: true });
     expect(availability(operation, facts("owner")).ok).toBe(false);
     const empty = await inPlatform(() => run(operation.id, {}));
-    expect(operation.handoff?.({}, empty, ctxOf(rootId))).toBeNull();
+    expect(empty).toEqual({ items: [], more: false });
     const route = randomUUID(),
       version = randomUUID();
     await sql`INSERT INTO capybara.device_cleanup_routes VALUES
@@ -289,10 +289,8 @@ describe("cloud credentials", () => {
       more: false,
     });
     expect(JSON.stringify(result)).not.toContain("fingerprint");
-    expect(operation.handoff?.({}, result, ctxOf(rootId))).toMatchObject({
-      kind: "handoff",
-      target: { type: "link", url: "/admin/devices/cloud-credentials" },
-    });
+    // No handoff until the web page exists: never a dead link.
+    expect(operation.handoff).toBeUndefined();
     const retire = await root({
       method: "POST",
       url: `/api/v1/admin/devices/cloud-credentials/${version}/retire`,

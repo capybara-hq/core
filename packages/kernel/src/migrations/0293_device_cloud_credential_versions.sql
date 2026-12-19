@@ -33,20 +33,64 @@ $$;
 CREATE OR REPLACE TRIGGER guard_device_cleanup_retirement BEFORE UPDATE ON device_cleanup_credentials
   FOR EACH ROW EXECUTE FUNCTION guard_device_cleanup_retirement();
 
+-- The fingerprint of every retired version, kept after release deletes the version: a snapshot
+-- refuses a key matching any of its route's tombstones, so neither release nor a later key
+-- (A -> B -> A) brings a retired key back as a live version. Written by the retirement itself and
+-- never changed or deleted.
+CREATE TABLE IF NOT EXISTS device_cleanup_retired_fingerprints (
+  route_version uuid NOT NULL REFERENCES device_cleanup_routes(route_version),
+  fingerprint_key_version uuid NOT NULL REFERENCES device_cleanup_digest_keys(version_id),
+  fingerprint bytea NOT NULL CHECK (octet_length(fingerprint) = 32),
+  retired_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  PRIMARY KEY (route_version, fingerprint_key_version, fingerprint)
+);
+CREATE OR REPLACE TRIGGER guard_device_cleanup_identity BEFORE UPDATE OR DELETE ON device_cleanup_retired_fingerprints
+  FOR EACH ROW EXECUTE FUNCTION guard_device_cleanup_identity();
+CREATE OR REPLACE FUNCTION record_device_cleanup_retirement() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF OLD.retired_at IS NULL AND NEW.retired_at IS NOT NULL AND NEW.fingerprint IS NOT NULL THEN
+    INSERT INTO capybara.device_cleanup_retired_fingerprints
+      (route_version, fingerprint_key_version, fingerprint)
+    VALUES (NEW.route_version, NEW.fingerprint_key_version, NEW.fingerprint)
+    ON CONFLICT DO NOTHING;
+  END IF;
+  RETURN NULL;
+END
+$$;
+CREATE OR REPLACE TRIGGER record_device_cleanup_retirement AFTER UPDATE ON device_cleanup_credentials
+  FOR EACH ROW EXECUTE FUNCTION record_device_cleanup_retirement();
+REVOKE ALL ON FUNCTION record_device_cleanup_retirement() FROM PUBLIC;
+
 -- Every allocation records where its credential lives. A platform pin references its retained
 -- version and blocks its deletion. The kernel refuses a missing or retired version at reservation,
 -- holding the version row FOR SHARE in the same transaction. Only release clears the pin of a
 -- retired allocation, so release never trips the reference.
 ALTER TABLE device_provider_allocations ADD COLUMN IF NOT EXISTS credential_origin text;
 ALTER TABLE device_provider_allocations DISABLE TRIGGER guard_device_provider_allocation;
+-- E2B allocations are always platform-origin; a Docker allocation is keyless without a pin, else
+-- platform when its version or only a platform route of its engine exists. A retired platform
+-- allocation whose version an earlier release already deleted drops its pin.
 UPDATE device_provider_allocations a SET credential_origin = CASE
+    WHEN a.provider = 'device-e2b' THEN 'platform'
     WHEN a.cleanup_credential_ref IS NULL THEN 'keyless'
     WHEN EXISTS (SELECT FROM device_cleanup_credentials c WHERE c.version_id = a.cleanup_credential_ref)
+      THEN 'platform'
+    WHEN EXISTS (SELECT FROM device_cleanup_routes r WHERE r.provider = a.provider
+        AND r.engine_id::text = a.engine_id AND r.deployment_id::text = a.deployment_id AND r.credential_origin = 'platform')
+      AND NOT EXISTS (SELECT FROM device_cleanup_routes r WHERE r.provider = a.provider
+        AND r.engine_id::text = a.engine_id AND r.deployment_id::text = a.deployment_id AND r.credential_origin = 'org')
       THEN 'platform'
     ELSE 'org' END
   WHERE a.credential_origin IS NULL;
 ALTER TABLE device_provider_allocations ENABLE TRIGGER guard_device_provider_allocation;
 ALTER TABLE device_provider_allocations ALTER COLUMN credential_origin SET NOT NULL;
+ALTER TABLE device_provider_allocations DROP CONSTRAINT IF EXISTS device_provider_allocations_check1;
+ALTER TABLE device_provider_allocations DISABLE TRIGGER guard_device_provider_allocation;
+UPDATE device_provider_allocations a SET cleanup_credential_ref = NULL
+  WHERE a.credential_origin = 'platform' AND a.state = 'retired' AND a.cleanup_credential_ref IS NOT NULL
+    AND NOT EXISTS (SELECT FROM device_cleanup_credentials c WHERE c.version_id = a.cleanup_credential_ref);
+ALTER TABLE device_provider_allocations ENABLE TRIGGER guard_device_provider_allocation;
 ALTER TABLE device_provider_allocations ADD COLUMN IF NOT EXISTS platform_credential_ref uuid
   GENERATED ALWAYS AS (CASE WHEN credential_origin = 'platform' THEN cleanup_credential_ref END) STORED;
 ALTER TABLE device_provider_allocations DROP CONSTRAINT IF EXISTS device_provider_allocations_platform_credential_fkey;
@@ -54,7 +98,6 @@ ALTER TABLE device_provider_allocations ADD CONSTRAINT device_provider_allocatio
   FOREIGN KEY (platform_credential_ref) REFERENCES device_cleanup_credentials(version_id) ON DELETE RESTRICT;
 CREATE INDEX IF NOT EXISTS device_provider_allocations_platform_credential_idx
   ON device_provider_allocations(platform_credential_ref) WHERE platform_credential_ref IS NOT NULL;
-ALTER TABLE device_provider_allocations DROP CONSTRAINT IF EXISTS device_provider_allocations_check1;
 ALTER TABLE device_provider_allocations DROP CONSTRAINT IF EXISTS device_provider_allocations_credential_check;
 ALTER TABLE device_provider_allocations ADD CONSTRAINT device_provider_allocations_credential_check CHECK (
   credential_origin IN ('org','platform','keyless')
@@ -193,8 +236,10 @@ CREATE OR REPLACE TRIGGER enqueue_device_orphan_ticket AFTER INSERT ON device_or
   FOR EACH ROW EXECUTE FUNCTION issue_device_orphan_ticket();
 CREATE OR REPLACE TRIGGER guard_device_cleanup_identity BEFORE UPDATE OR DELETE ON device_orphan_expiry
   FOR EACH ROW EXECUTE FUNCTION guard_device_cleanup_identity();
+-- The record is written first (ON CONFLICT DO NOTHING keeps a record already listed, even one
+-- past the 720 h window that RLS hides), its expiry after it: the reference is checked at commit.
 CREATE TABLE IF NOT EXISTS device_orphan_records (
-  orphan_id uuid PRIMARY KEY REFERENCES device_orphan_expiry(orphan_id) ON DELETE CASCADE,
+  orphan_id uuid PRIMARY KEY REFERENCES device_orphan_expiry(orphan_id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
   allocation_id uuid UNIQUE,
   cleanup_resource_id text CHECK (cleanup_resource_id ~ '^[A-Za-z0-9_-]{1,255}$'),
   reason text NOT NULL CHECK (reason IN
@@ -209,7 +254,11 @@ CREATE TABLE IF NOT EXISTS device_orphan_records (
   CHECK ((allocation_id IS NULL) <> (cleanup_resource_id IS NULL)),
   CHECK (allocation_id IS NULL
     OR (instance_generation IS NOT NULL AND resource_role IS NOT NULL AND created_at IS NOT NULL)),
-  CHECK (provider = 'device-docker' OR resource_role IS NULL OR resource_role = 'instance')
+  CHECK (provider = 'device-docker' OR resource_role IS NULL OR resource_role = 'instance'),
+  -- An allocation record is an unresolved lookup or create, a resource record an undeleted
+  -- resource; a revoked key strands either kind.
+  CHECK (CASE WHEN allocation_id IS NULL THEN reason IN ('erasure_abandoned','key_revoked')
+    ELSE reason IN ('erasure_unresolved','key_revoked','create_multiple','create_unresolved') END)
 );
 CREATE OR REPLACE TRIGGER guard_device_cleanup_identity BEFORE UPDATE ON device_orphan_records
   FOR EACH ROW EXECUTE FUNCTION guard_device_cleanup_identity();

@@ -32,8 +32,8 @@ export class CloudCredentials implements DeviceCredentialStore {
    * The version a create pins for the live key, inside the create-intent transaction. The route
    * row lock serializes snapshots of one route. Only the head (highest seq) is compared, under its
    * own fingerprint key version: a match reuses it, anything else appends a new head, so A → B → A
-   * gives three versions and the live key is always the head. A retired head that matches refuses:
-   * the configured key was retired and must change.
+   * gives three versions and the live key is always the head. A key matching any retired
+   * version of the route (its tombstone outlives the version) refuses: it must change.
    */
   @Transactional({ propagation: "mandatory" })
   async snapshot(routeVersion: string, apiKey: string): Promise<string> {
@@ -47,12 +47,30 @@ export class CloudCredentials implements DeviceCredentialStore {
         .forUpdate()
         .executeTakeFirst();
       if (!route || route.credential_origin !== "platform") refuse();
+      // A retired key stays refused after release deleted its version, and after other keys.
+      const tombstones = await this.kdb
+        .selectFrom("device_cleanup_retired_fingerprints")
+        .select(["fingerprint_key_version", "fingerprint"])
+        .where("route_version", "=", routeVersion)
+        .execute();
+      const digests = new Map<string, Buffer>();
+      for (const tombstone of tombstones) {
+        const keyVersion = tombstone.fingerprint_key_version;
+        let digest = digests.get(keyVersion);
+        if (!digest) {
+          digest = (await this.keys.fingerprint(routeVersion, apiKey, keyVersion)).digest;
+          digests.set(keyVersion, digest);
+        }
+        if (timingSafeEqual(digest, tombstone.fingerprint)) refuse();
+      }
+      // FOR SHARE: a reused head cannot be released before the caller's reservation pins it.
       const head = await this.kdb
         .selectFrom("device_cleanup_credentials")
         .select(["version_id", "fingerprint", "fingerprint_key_version", "retired_at"])
         .where("route_version", "=", routeVersion)
         .orderBy("seq", "desc")
         .limit(1)
+        .forShare()
         .executeTakeFirst();
       if (head?.fingerprint && head.fingerprint_key_version) {
         const { digest } = await this.keys.fingerprint(
