@@ -1643,6 +1643,7 @@ class DeviceConnection {
     await releaseStoppedExecs(this.gw.redis, {
       deviceId: this.deviceId,
       connectionId: this.connectionId,
+      holder: this.token,
       orgId: item.pin.orgId,
       accountId: item.pin.accountId,
       tags: stopped,
@@ -2309,6 +2310,7 @@ local item=cjson.decode(ARGV[2])
 if not matches() or not owner(item) or redis.call('HGET',KEYS[5],'phase')~='may-have-sent' then return 0 end
 -- The caller has gone, so nothing is answered. The device has confirmed the end: free its slot.
 if redis.call('HEXISTS',KEYS[5],'closed')==1 then
+ if redis.call('HEXISTS',KEYS[5],'ended')==1 then return 0 end
  redis.call('HSET',KEYS[5],'ended',1)
  redis.call('ZREM',KEYS[4],ARGV[4])
  return 2
