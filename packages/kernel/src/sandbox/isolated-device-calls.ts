@@ -3,8 +3,12 @@ import {
   type DeviceProvider,
   deviceServiceFilesDigest,
 } from "@capybara-hq/plugin-sdk";
-import type { DialInRelay } from "../dial-in/relay.js";
-import { requireDeviceFixture } from "../dial-in/relay.js";
+import {
+  type DialInRelay,
+  ISOLATED_EXEC_CAPTURE_MS,
+  ISOLATED_UNARY_CAPTURE_MS,
+  requireDeviceFixture,
+} from "../dial-in/relay.js";
 import {
   type DeviceHostMethod,
   deviceCallArgs,
@@ -38,10 +42,23 @@ interface Installation {
 }
 const installations = new WeakSet<Installation>();
 
-/** The longest isolated capture: the relay's own cap on one request's lifetime. */
-const MAX_CAPTURE_MS = 60_000;
+/** The longest isolated capture of a unary request: the relay's own cap on its lifetime. */
+const MAX_CAPTURE_MS = ISOLATED_UNARY_CAPTURE_MS;
 /** Everything else: room for the lane, the admission queue and the machine's answer. */
 const DEFAULT_CAPTURE_MS = 30_000;
+
+/**
+ * An exec's capture: the command's own bound (`req.timeoutMs`, already cut by the kernel to
+ * `sandbox.limits.maxCommandSeconds` and the run's time left), the relay's answer margin and room
+ * for the lane and the admission queue; never less than a unary request, never more than the
+ * relay's exec cap (the isolated RPC's hard maximum).
+ */
+function execCaptureMs(named: Record<string, unknown>, answerMarginMs: number): number {
+  const timeoutMs = (named.req as { timeoutMs?: unknown } | undefined)?.timeoutMs;
+  if (typeof timeoutMs !== "number" || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1) refused();
+  const want = timeoutMs + answerMarginMs + DEFAULT_CAPTURE_MS;
+  return Math.min(ISOLATED_EXEC_CAPTURE_MS, Math.max(MAX_CAPTURE_MS, want));
+}
 
 /**
  * The bound host entry for the isolated device-local provider (TESTS ONLY). The only source is
@@ -139,12 +156,19 @@ export function isolatedDeviceFacade(
     if (grant.narrow && !narrow && !WORKER_METHODS.some((m) => m === method)) refused();
     if (narrow && !narrowAllows(narrow, plugin, deviceId, method, named)) refused();
     const principal = narrow ? narrow.owner : grant.base;
-    // the methods whose machine work is long get the relay's whole request lifetime
-    const long = method === "exec" || method === "serviceRequest" || method === "ensureService";
+    // an exec gets its command's own bound; the other methods whose machine work is long get the
+    // relay's whole unary lifetime
+    const long = method === "serviceRequest" || method === "ensureService";
+    const captureMs =
+      method === "exec"
+        ? execCaptureMs(named, installation.relay.answerMarginMs())
+        : long
+          ? MAX_CAPTURE_MS
+          : DEFAULT_CAPTURE_MS;
     const c: Captured = await installation.relay.capture(
       deviceId,
       captureFor(method, named),
-      long ? MAX_CAPTURE_MS : DEFAULT_CAPTURE_MS,
+      captureMs,
     );
     const g = c.gateway;
     if (narrow && narrow.orgId !== g.orgId) {
@@ -191,7 +215,7 @@ export function isolatedDeviceFacade(
         ? undefined
         : {
             gateway: g,
-            timeoutMs: long ? MAX_CAPTURE_MS : DEFAULT_CAPTURE_MS,
+            timeoutMs: captureMs,
             ...(method === "lowerCeiling" && c.ceiling && { ceiling: c.ceiling }),
           },
     );

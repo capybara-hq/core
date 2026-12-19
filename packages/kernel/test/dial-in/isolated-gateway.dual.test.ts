@@ -44,7 +44,12 @@ import { GrantWorker } from "../../src/devices/grant-worker.js";
 import { OwnerDecisions } from "../../src/devices/owner-decisions.service.js";
 import { retireBindings } from "../../src/devices/retirement.js";
 import { DialInAccess } from "../../src/dial-in/access.js";
-import { encodeIsolated, isolatedKeys, isolatedWorkBody } from "../../src/dial-in/envelope.js";
+import {
+  encodeIsolated,
+  ISOLATED_UNARY_DEADLINE_MS,
+  isolatedKeys,
+  isolatedWorkBody,
+} from "../../src/dial-in/envelope.js";
 import { DialInGateway } from "../../src/dial-in/gateway.js";
 import {
   deviceLeaseKey,
@@ -2082,6 +2087,82 @@ async function instanceStatus(deviceId: string, status: "creating" | "running" |
     .execute();
 }
 
+// PR2b: an exec may outlast a unary request, to its command's own timeout; a change of its
+// authority while it runs ends it then, never at the command's deadline.
+it("lets only an exec outlast a unary request, and ends it when its authority goes", async () => {
+  const x = await workSetup();
+  const child = await childRevision();
+  try {
+    const h = { id: x.deviceId };
+    const actor = { accountId: x.m.who.accountId, conversationId: randomUUID(), runId: "run8" };
+    const owner = {
+      kind: "account",
+      accountId: actor.accountId,
+      conversationId: actor.conversationId,
+    } as const;
+    const timeoutMs = 600_000;
+    const req = {
+      command: "sleep 3600",
+      cwd: "/w",
+      env: {},
+      timeoutMs,
+      maxOutputBytes: 4096,
+      tag: "01d1a949-e568-7000-8000-000000000008",
+      actor,
+      rules: workRules,
+      authoritySource: "auto",
+    };
+    // the command's bound and the answer margin (30 s here), past one unary request
+    const budget = timeoutMs + 40_000;
+    // any other work refuses a capture longer than a unary request, before any frame
+    const stat = { method: "stat", args: { h, path: "/w/a.txt", rules: workRules } } as never;
+    const before = requests(x.socket).length;
+    const refusedStat = await child.work(await x.capture(budget), stat, owner, budget).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(refusedStat).toBeDefined();
+    expect(requests(x.socket)).toHaveLength(before);
+    // the exec is sent with its whole bound
+    const c = await x.capture(budget);
+    let settled: { ok: boolean; error?: unknown } | undefined;
+    const sent = child.work(c, { method: "exec", args: { h, req } } as never, owner, budget).then(
+      () => {
+        settled = { ok: true };
+      },
+      (error: unknown) => {
+        settled = { ok: false, error };
+      },
+    );
+    const frame = await waitFor(async () => {
+      if (settled) throw Error(`No exec frame: ${String(settled.error)}`);
+      return requests(x.socket)[before];
+    });
+    if (frame.type !== "req") throw Error("Expected a request");
+    expect(frame.body).toMatchObject({ op: "exec", args: { timeoutMs } });
+    expect(frame.deadlineMs).toBeGreaterThan(ISOLATED_UNARY_DEADLINE_MS);
+    // the instance is abandoned: the isolated call's own checks end the wait (the frame may have
+    // reached the machine, so its outcome is unknown)
+    const abandon = (at: Date | null) =>
+      db
+        .updateTable("device_instances")
+        .set({ abandoned_at: at })
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", x.deviceId)
+        .execute();
+    await abandon(new Date());
+    try {
+      const ended = await waitFor(async () => settled, 15_000, "the long exec ends");
+      expect(ended.ok).toBe(false);
+      await sent;
+    } finally {
+      await abandon(null);
+    }
+  } finally {
+    await child.close();
+  }
+});
+
 it("runs lifecycle, file and command work through the real child", async () => {
   const x = await workSetup();
   const child = await childRevision();
@@ -2585,47 +2666,7 @@ it("drives the isolated point from SandboxService's lease points and narrow entr
 
     // A lease-point exec: a use's held operations act for the use's actor. The use may read the
     // working directory first; each frame gets the answer of its op.
-    const actor = { accountId: x.m.who.accountId, conversationId: randomUUID() };
-    const agentId = randomUUID();
-    await sql`INSERT INTO capybara.agents (id, org_id, owner_account_id, visibility, current_version)
-      VALUES (${agentId}, ${orgId}, ${actor.accountId}, 'org', 1)`.execute(raw);
-    // a request-approval conversation: its owner's command runs once, without a standing grant
-    await sql`INSERT INTO capybara.conversations
-        (id, org_id, agent_id, account_id, device_id, permission_profile)
-      VALUES (${actor.conversationId}, ${orgId}, ${agentId}, ${actor.accountId}, ${x.deviceId},
-        'request-approval')`.execute(raw);
-    // The conversation's recorded paths and the instance's committed roots and applied limits
-    // name the owner's device workspace (what a started device has verified).
-    const workspace = `/home/u/.capybara/workspace/${x.deviceId}`;
-    const roots = { workspace, skills: "/skills", tmp: "/tmp" };
-    await db
-      .updateTable("device_instances")
-      .set({
-        handle: JSON.stringify({ id: x.deviceId, roots }),
-        permission_roots: JSON.stringify(roots),
-        instance_limits: JSON.stringify({
-          networkGeneration: 0,
-          mode: "auto",
-          network: { kind: "open-public", hosts: [] },
-        }),
-      })
-      .where("org_id", "=", orgId)
-      .where("device_id", "=", x.deviceId)
-      .execute();
-    await sql`INSERT INTO capybara.conversation_events (conversation_id, org_id, seq, type, payload)
-      VALUES (${actor.conversationId}, ${orgId}, 1, 'device_paths',
-        ${JSON.stringify({ roots })}::jsonb)`.execute(raw);
-    await sql`UPDATE capybara.conversations SET last_seq = 1 WHERE id = ${actor.conversationId}`.execute(
-      raw,
-    );
-    // the run's tool call: the request-borne account, minted where the use starts
-    const use = {
-      orgId,
-      deviceId: x.deviceId,
-      holderConversationId: actor.conversationId,
-      actor,
-      authority: accountAuthority(actor),
-    };
+    const { use, workspace, actor } = await execUse(x);
     const results: Record<string, unknown> = {
       stat: { size: 0, isDir: true },
       exec: { exitCode: 0, timedOut: false, stdout: "ok", stderr: "", truncated: false },
@@ -2670,6 +2711,56 @@ it("drives the isolated point from SandboxService's lease points and narrow entr
     await child.close();
   }
 });
+
+/**
+ * A run's use of the isolated device for an exec (#2272): a request-approval conversation of the
+ * device owner, its recorded paths, and the instance's committed roots and applied limits naming
+ * the owner's device workspace (what a started device has verified).
+ */
+async function execUse(x: Awaited<ReturnType<typeof workSetup>>) {
+  const actor = { accountId: x.m.who.accountId, conversationId: randomUUID() };
+  const agentId = randomUUID();
+  await sql`INSERT INTO capybara.agents (id, org_id, owner_account_id, visibility, current_version)
+    VALUES (${agentId}, ${orgId}, ${actor.accountId}, 'org', 1)`.execute(raw);
+  // a request-approval conversation: its owner's command runs once, without a standing grant
+  await sql`INSERT INTO capybara.conversations
+      (id, org_id, agent_id, account_id, device_id, permission_profile)
+    VALUES (${actor.conversationId}, ${orgId}, ${agentId}, ${actor.accountId}, ${x.deviceId},
+      'request-approval')`.execute(raw);
+  // The conversation's recorded paths and the instance's committed roots and applied limits
+  // name the owner's device workspace (what a started device has verified).
+  const workspace = `/home/u/.capybara/workspace/${x.deviceId}`;
+  const roots = { workspace, skills: "/skills", tmp: "/tmp" };
+  await db
+    .updateTable("device_instances")
+    .set({
+      handle: JSON.stringify({ id: x.deviceId, roots }),
+      permission_roots: JSON.stringify(roots),
+      instance_limits: JSON.stringify({
+        networkGeneration: 0,
+        mode: "auto",
+        network: { kind: "open-public", hosts: [] },
+      }),
+    })
+    .where("org_id", "=", orgId)
+    .where("device_id", "=", x.deviceId)
+    .execute();
+  await sql`INSERT INTO capybara.conversation_events (conversation_id, org_id, seq, type, payload)
+    VALUES (${actor.conversationId}, ${orgId}, 1, 'device_paths',
+      ${JSON.stringify({ roots })}::jsonb)`.execute(raw);
+  await sql`UPDATE capybara.conversations SET last_seq = 1 WHERE id = ${actor.conversationId}`.execute(
+    raw,
+  );
+  // the run's tool call: the request-borne account, minted where the use starts
+  const use = {
+    orgId,
+    deviceId: x.deviceId,
+    holderConversationId: actor.conversationId,
+    actor,
+    authority: accountAuthority(actor),
+  };
+  return { use, workspace, actor };
+}
 
 // The #2272 seam suite: the isolated seam installed over the real child, its host and the
 // authenticated socket, nothing mocked. Every kernel entry reaches the point only bound to a lease
@@ -3375,6 +3466,95 @@ it("keeps an isolated owed tree stop owed, visibly, when nothing can deliver it"
     .executeTakeFirstOrThrow();
   expect(binding.status).toBe("stopping");
 });
+
+/**
+ * PR2b: a run's exec of `timeoutMs` through the managed use route on the seam. Answers the use's
+ * working directory read and returns the exec frame unanswered, with the call's settlement.
+ */
+async function longExec(s: Awaited<ReturnType<typeof seam>>, timeoutMs: number) {
+  const { use, workspace } = await execUse(s.x);
+  const start = requests(s.x.socket).length;
+  let settled: { ok: boolean; value?: unknown; error?: unknown } | undefined;
+  const ran = scoped(() =>
+    managedUseOn(
+      b,
+      raw,
+      use,
+      (h, p, _info, sig) =>
+        p.exec(h, {
+          command: "sleep 3600",
+          cwd: workspace,
+          timeoutMs,
+          maxOutputBytes: 4096,
+          signal: sig,
+        }),
+      AbortSignal.timeout(timeoutMs + 120_000),
+    ),
+  ).then(
+    (value) => {
+      settled = { ok: true, value };
+    },
+    (error: unknown) => {
+      settled = { ok: false, error };
+    },
+  );
+  for (let seen = start; ; seen++) {
+    const frame = await waitFor(async () => {
+      if (settled) throw Error(`No exec frame: ${String(settled.error ?? "resolved")}`);
+      return requests(s.x.socket)[seen];
+    });
+    if (frame.type !== "req") throw Error("Expected a request");
+    const op = (frame.body as { op: string }).op;
+    if (op === "exec") return { frame, ran, settled: () => settled };
+    if (op !== "stat") throw Error(`Unexpected ${op}`);
+    await completedReply(s.x.socket, frame.id, { ok: true, result: { size: 0, isDir: true } });
+  }
+}
+
+it("runs an isolated exec past the unary bound, to its command's own timeout", async () => {
+  const s = await seam();
+  const timeoutMs = 120_000;
+  const run = await longExec(s, timeoutMs);
+  // the machine gets the command's whole bound and its answer margin, past one unary request
+  expect(run.frame.deadlineMs).toBeGreaterThan(ISOLATED_UNARY_DEADLINE_MS);
+  expect(run.frame.deadlineMs).toBeGreaterThanOrEqual(timeoutMs);
+  expect(run.frame.body).toMatchObject({ op: "exec", args: { timeoutMs } });
+  await completedReply(s.x.socket, run.frame.id, {
+    ok: true,
+    result: { exitCode: 0, timedOut: false, stdout: "done", stderr: "", truncated: false },
+  });
+  await run.ran;
+  expect(run.settled()).toMatchObject({ ok: true, value: { exitCode: 0, stdout: "done" } });
+});
+
+it.each(["revocation", "disabled owner", "lease loss"] as const)(
+  "ends a long isolated exec at a %s, not at its deadline",
+  async (loss) => {
+    const s = await seam();
+    const run = await longExec(s, 600_000);
+    if (loss === "revocation")
+      await db
+        .updateTable("device_machines")
+        .set({ revoked_at: new Date() })
+        .where("org_id", "=", orgId)
+        .where("id", "=", s.x.m.machineId)
+        .execute();
+    else if (loss === "disabled owner")
+      await sql`update capybara.accounts set status = 'disabled' where id = ${s.owner}`.execute(
+        raw,
+      );
+    // the isolated lane goes: the call's lease point loses its child
+    else await s.child.close();
+    // within a few rechecks, ten minutes before the command's own deadline; the frame may have
+    // reached the machine, so the outcome is unknown and the kernel's kill owes the rest
+    const ended = await waitFor(async () => run.settled(), 15_000, "the long exec ends");
+    expect(ended.ok).toBe(false);
+    // nothing further is sent for it
+    const count = requests(s.x.socket).length;
+    await run.ran;
+    expect(requests(s.x.socket)).toHaveLength(count);
+  },
+);
 
 // 5.1b T14: device services through the real child and the authenticated socket. Stops take
 // the reserved control path; the rest are ordinary steps.
