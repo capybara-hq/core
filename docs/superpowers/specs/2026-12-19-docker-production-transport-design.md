@@ -334,6 +334,22 @@ E2B's envd `process.Start`. The E2B owner agreed the rows below, and they bind b
     dispatcher re-hashes the tree and checks its ownership chain and modes against that digest,
     and refuses on any difference (E2B's `ROOT_AGENT_PRECHECK`). The root frames are `version`,
     `settle`, `kill`, `kill.all`, `proc.verify` and `file.commit`.
+- **Runtime hardening (`harden`, coordinator ruling).** E2B's final template stage re-adds an
+  account `user` after our build steps: uid 1001, in `sudo`, with an empty password and
+  `NOPASSWD ALL`. With `pam_unix nullok`, any unprivileged account then reaches root through
+  `su user` and `sudo`. As root, `harden` closes that chain:
+  - it locks every account whose password is empty or `NP`, root included;
+  - it removes every account other than `sandbox` and `capybara-svc` from the `sudo`, `wheel` and
+    `admin` groups and gives it a nologin shell;
+  - it strips every `NOPASSWD` rule from `/etc/sudoers` and `/etc/sudoers.d`;
+  - it drops `nullok` from every `/etc/pam.d` file;
+  - it writes a hardened-state record under `/var/lib/capybara/root`, bound to `agentDigest` and
+    the incarnation.
+
+  On E2B the lockdown survives pause and resume, and the record is renewed with each incarnation.
+  `version` verifies all of it on every incarnation, alongside the no-escalation and setuid checks.
+  Every non-root subcommand refuses with `not_hardened` when the current incarnation and digest
+  have no valid record. On Docker's own image, `harden` is a verified no-op.
 - **Finding processes (N3b).** No environment value ever selects or exempts a process: a sandbox
   command can drop `CAPYBARA_EXEC` for its children (`env -i`, or a double fork with a clean
   environment). The agent finds processes by:
@@ -357,6 +373,7 @@ E2B's envd `process.Start`. The E2B owner agreed the rows below, and they bind b
 | Subcommand | User | Frame fields | `result` |
 | --- | --- | --- | --- |
 | `version` | root | `{agentDigest}` | `{contract, treeSha256}` after the mode and no-escalation checks, or refusal |
+| `harden` | root | `{agentDigest}` | `{hardened}`; idempotent, run with `settle` on the first root call of an incarnation, before any non-root exec and before the network opens (see below) |
 | `settle` | root | `{agentDigest, now}` | `{incarnation, swept}`; creates the incarnation, syncs barriers, sweeps processes by the N3b rules; run on every resume before any work or stream |
 | `exec <tag>` | sandbox | `{command, cwd, env, timeoutMs, maxOutputBytes, network?}` | `{accepted, pid, startTime, bootId, incarnation}`; the command runs detached under the supervisor, with output and exit on disk |
 | `background.start <tag>` | sandbox | as `exec`, plus retention | as `exec` |
@@ -529,7 +546,7 @@ Engine ID, K, a tag, a registry credential or another org's identifiers.
   `kill({ tags })` as an outbox row in the cancelling transaction. The supervisor tombstones tags
   it has not seen. Stops stay owed until `proc.verify` or the stop transport's `verifyStop` proves
   them. Suspend and destroy are exclusive-lease steps (`pause`, `unpause`, removal).
-- **Resume.** `settle` runs on every resume before any work.
+- **Resume.** `harden` and `settle` run on every resume before any work.
 - **Multi-replica.**
   - Every kernel replica builds its route per dispatch and keeps no process state beyond that
     dispatch.
@@ -616,6 +633,7 @@ user. They include:
 - `file.commit`'s link refusal;
 - `kill.all` and `kill` killing an `env -i` grandchild and a double-forked, `setsid` process, with
   `remaining: 0` only after they are gone;
+- `harden` on an E2B-style fixture (uid 1001 `user` in `sudo` with an empty password and `NOPASSWD`, `nullok`): `version` fails before and passes after, `su` then `sudo` cannot reach uid 0, a second run is the same, a non-root exec before it is refused, and on the plain image it is a no-op;
 - `settle` keeping a live supervisor's tree and killing an orphan of the sandbox uid. An isolated CI job
 proves the revision has no full-access grant.
 
