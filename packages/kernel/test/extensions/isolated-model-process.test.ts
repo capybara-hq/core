@@ -668,7 +668,13 @@ it("routes both embedding sizes and reference images once, with no dispatch for 
       Array.from({ length: 140 }, (_, idx) => String(idx).padStart(2048, "x")),
       ["x".repeat(2049), "a"],
     ]) {
-      const embed = await prepareEmbedding(provider, { ...site, input }, undefined, live);
+      const observer = { has: () => true, run: vi.fn(async () => ({ allowed: true as const })) };
+      const embed = await prepareEmbedding(provider, { ...site, input }, observer, live);
+      expect(observer.run).toHaveBeenCalledExactlyOnceWith(
+        "model.request",
+        { ...site, input },
+        live,
+      );
       const req = { model: site.model, input };
       const answer = embed(req, { signal: live });
       if (input[0]?.length === 2049) {
@@ -676,6 +682,7 @@ it("routes both embedding sizes and reference images once, with no dispatch for 
         continue;
       }
       const result = await answer;
+      expect(observer.run).toHaveBeenCalledOnce();
       expect(result.vectors).toHaveLength(input.length);
       expect(result.usage.inputTokens).toBe(input.length === 2 ? 2 : 140 * 512);
       expect(seen.at(-1)).toBe(digest({ method: "embed", request: req, info: lane.embedding }));

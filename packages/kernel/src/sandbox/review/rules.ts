@@ -1,5 +1,5 @@
 /**
- * Command review, stage 1: the pure rule table of the auto-mode spec §5.2.
+ * Command review starts with this deterministic rule table.
  *
  * `reviewRules` parses a shell command line without spawning anything and applies every rule; the
  * strictest outcome wins (`deny` > `ask` > `unsure` > `allow`). `reviewWrite` applies the same
@@ -11,9 +11,8 @@
  * `unsure`, never a guess: the classifier (spec §5.3) decides those. No shell-parser dependency
  * (P-D10).
  *
- * The table is best-effort, not a security boundary (the device owner's machine is reachable by the
- * agent in auto mode; the spec says so). Accepted, documented gaps: a git value inspection is
- * shallow, so `ssh -o ProxyCommand=…`, `ssh -F FILE` (whose file can hold a ProxyCommand) and
+ * The sandbox enforces the device scope independently of this best-effort review.
+ * Git value inspection is shallow, so `ssh -o ProxyCommand=…`, `ssh -F FILE` (whose file can hold a ProxyCommand) and
  * `ssh -o LocalCommand=…` inside `core.sshCommand`/`GIT_SSH_COMMAND`, and a pager or editor value
  * such as `PAGER='less ~/.ssh/id_rsa'` or `EDITOR='vim ~/.aws/credentials'`, are not inspected
  * (only shell metacharacters and a few network/decoder programs are); `git --config-env=…` is not
@@ -1400,7 +1399,7 @@ function isHomeSecretPath(path: string, facts: ResolvedFacts): boolean {
 }
 
 /**
- * A home-level sensitive path (auto mode spec §5.2: shell rc files, `~/.ssh`, `~/.gitconfig`,
+ * A home-level sensitive path (shell rc files, `~/.ssh`, `~/.gitconfig`,
  * launch agents, crontab and the secret paths), judged by its absolute path against the owner's
  * home. These rules apply whether or not the path is inside the workspace fact: the workspace's
  * exemption covers ordinary files only, so a project at the owner's home (project root spec
@@ -3378,7 +3377,7 @@ function ghStatusShowsToken(args: string[]): boolean {
  * `export -p`, `declare -x`, `printenv`, every `ps` environment display, `launchctl getenv`) or a
  * stored credential (`gh auth token`, `gh auth status --show-token`, `git credential fill`). Plain
  * shell reads allow these programs, yet their output is the owner's exported cloud keys and tokens
- * (auto mode) or a stored login. Printing one asks; piping it into a network command is a secret
+ * or a stored login. Printing one asks; piping it into a network command is a secret
  * exfiltration (see `readsSecret`).
  *
  * Only the printing forms count: `env VAR=1 cmd` never reaches here (the parser unwraps it),
