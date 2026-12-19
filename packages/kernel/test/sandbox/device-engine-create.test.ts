@@ -1,8 +1,13 @@
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { startDeviceEngineGuard } from "../../src/sandbox/device-engine-guard/guard.js";
 import {
+  type DeviceEngineGuardOptions,
+  startDeviceEngineGuard,
+} from "../../src/sandbox/device-engine-guard/guard.js";
+import {
+  CONTAINER_CREATE,
   connectRaw,
+  DEVICE_ID,
   EGRESS_IMAGE,
   profileCreate,
   SANDBOX_IMAGE,
@@ -31,7 +36,7 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-async function attested() {
+async function attested(overrides: Partial<DeviceEngineGuardOptions> = {}) {
   const tmp = await shortTmp();
   cleanups.push(tmp.remove);
   const engine = await startFakeEngine(tmp.dir, "d", ID_D);
@@ -48,6 +53,7 @@ async function attested() {
     callerSecret: TEST_CALLER_SECRET,
     images: { sandbox: SANDBOX_IMAGE, egress: EGRESS_IMAGE },
     allowMissingSourceForTests: true,
+    ...overrides,
   });
   cleanups.push(guard.close);
   const client = await connectRaw(listen);
@@ -57,17 +63,25 @@ async function attested() {
 }
 
 /** Sends one request after the attest; `forwarded` is what reached the Engine. */
-async function send(method: string, target: string, body?: string) {
-  const { client, engine } = await attested();
+async function send(
+  method: string,
+  target: string,
+  body?: string,
+  overrides: Partial<DeviceEngineGuardOptions> = {},
+) {
+  const { client, engine } = await attested(overrides);
   const before = engine.requests.length;
   const answer = await client.send(method, target, body === undefined ? {} : { body });
   return { answer, forwarded: engine.requests.slice(before) };
 }
 
-const CREATE = "/v1.44/containers/create?name=cap-device-1-g1";
 /** A container create; `forwarded` keeps only creates (the guard also inspects networks). */
 async function create(body: unknown) {
-  const sent = await send("POST", CREATE, typeof body === "string" ? body : JSON.stringify(body));
+  const sent = await send(
+    "POST",
+    CONTAINER_CREATE,
+    typeof body === "string" ? body : JSON.stringify(body),
+  );
   const forwarded = sent.forwarded.filter((r) => r.path.startsWith("/v1.44/containers/create"));
   return { answer: sent.answer, forwarded };
 }
@@ -92,7 +106,10 @@ describe("the container create profile", () => {
       ),
     ],
     ["the egress image", profileCreate({}, { Image: EGRESS_IMAGE })],
-    ["no optional field", profileCreate({ PidMode: undefined, Init: undefined, Tmpfs: undefined })],
+    [
+      "no optional field",
+      profileCreate({ PidMode: undefined, Tmpfs: undefined, Mounts: undefined }),
+    ],
   ])("forwards %s", async (_name, body) => {
     const { answer, forwarded } = await create(body);
     expect(answer.status).toBe(201);
@@ -201,7 +218,7 @@ describe("the container create profile", () => {
 
   const mount = {
     Type: "volume",
-    Source: "cap-device-1-ws",
+    Source: `cap-device-${DEVICE_ID}-ws`,
     Target: "/workspace",
     ReadOnly: false,
   };
@@ -328,7 +345,7 @@ describe("an adversarial body", () => {
     const filler: Record<string, string> = {};
     let i = 0;
     const shell = JSON.stringify(profileCreate({ Privileged: true }, { Labels: {} }));
-    while (JSON.stringify(filler).length + shell.length < 32 * 1024 - 64) {
+    while (JSON.stringify(filler).length + shell.length < 32 * 1024 - 160) {
       filler[`l${i++}`] = `"hostconfig"${" ".repeat(40)}:"type"${" ".repeat(40)}:"bind`;
     }
     const body = JSON.stringify(profileCreate({ Privileged: true }, { Labels: filler }));
@@ -342,5 +359,206 @@ describe("an adversarial body", () => {
     expect(Buffer.byteLength(body)).toBeLessThanOrEqual(32 * 1024);
     expect(body.endsWith('"Privileged":true}}')).toBe(true);
     await expectRefused(body, "create_refused");
+  });
+});
+
+describe("the required profile fields", () => {
+  it.each([
+    ["CapDrop", { CapDrop: undefined }],
+    ["ReadonlyRootfs", { ReadonlyRootfs: undefined }],
+    ["Init", { Init: undefined }],
+  ])("refuses a create without %s", async (_name, hostConfig) => {
+    await expectRefused(profileCreate(hostConfig), "create_refused");
+  });
+
+  it.each([
+    ["CapDrop of one capability", { CapDrop: ["NET_RAW"] }],
+    ["CapDrop of ALL and more", { CapDrop: ["ALL", "NET_RAW"] }],
+    ["an empty CapDrop", { CapDrop: [] }],
+    ["CapDrop ALL twice", { CapDrop: ["ALL", "ALL"] }],
+    ["ReadonlyRootfs false", { ReadonlyRootfs: false }],
+    ["Init false", { Init: false }],
+  ])("refuses %s", async (_name, hostConfig) => {
+    await expectRefused(profileCreate(hostConfig), "create_refused");
+  });
+
+  it("forwards CapDrop all in lower case, which Docker reads as ALL", async () => {
+    const { answer, forwarded } = await create(profileCreate({ CapDrop: ["all"] }));
+    expect(answer.status).toBe(201);
+    expect(forwarded).toHaveLength(1);
+  });
+});
+
+describe("volume mounts belong to the creating device", () => {
+  const OTHER = "0f0f0f0f-1111-4222-8333-444455556666";
+  const volume = (Source: string) => ({ Type: "volume", Source, Target: "/workspace" });
+
+  it("forwards a mount of the same device's volume", async () => {
+    const { answer, forwarded } = await create(
+      profileCreate({ Mounts: [volume(`cap-device-${DEVICE_ID}-skills`)] }),
+    );
+    expect(answer.status).toBe(201);
+    expect(forwarded).toHaveLength(1);
+  });
+
+  it.each([
+    ["another device's volume", `cap-device-${OTHER}-ws`],
+    ["a volume of no device", "cap-shared"],
+    ["the device prefix without its separator", `cap-device-${DEVICE_ID}`],
+  ])("refuses a mount of %s", async (_name, source) => {
+    await expectRefused(profileCreate({ Mounts: [volume(source)] }), "create_refused");
+  });
+
+  it.each([
+    ["no device id", "/v1.44/containers/create?name=cap-egress-1"],
+    ["a device id that is not a UUID", "/v1.44/containers/create?name=cap-device-1-g1"],
+    ["no generation", `/v1.44/containers/create?name=cap-device-${DEVICE_ID}`],
+  ])("refuses mounts on a create whose name has %s", async (_name, target) => {
+    const { answer, forwarded } = await send("POST", target, JSON.stringify(profileCreate()));
+    expect(answer.status).toBe(403);
+    expect(answer.json().reason).toBe("create_refused");
+    expect(forwarded).toEqual([]);
+  });
+
+  it("forwards a create without mounts whatever its cap- name", async () => {
+    const { answer } = await send(
+      "POST",
+      "/v1.44/containers/create?name=cap-egress-1",
+      JSON.stringify(profileCreate({ Mounts: undefined }, { Image: EGRESS_IMAGE })),
+    );
+    expect(answer.status).toBe(201);
+  });
+});
+
+describe("tmpfs options", () => {
+  it.each([
+    ["the profile's options", "size=64m,mode=0700,nosuid,nodev,noexec"],
+    ["a size in bytes", "size=1048576"],
+    ["a size in kilobytes", "size=512k"],
+    ["a size in gigabytes", "size=1g"],
+    ["only flags", "noexec,nosuid,nodev"],
+  ])("forwards %s", async (_name, options) => {
+    const { answer } = await create(profileCreate({ Tmpfs: { "/tmp": options } }));
+    expect(answer.status).toBe(201);
+  });
+
+  it.each([
+    ["exec", "size=1m,exec"],
+    ["suid", "suid"],
+    ["dev", "dev"],
+    ["uid=0", "uid=0"],
+    ["gid=0", "gid=0"],
+    ["a mode that is not octal", "mode=0999"],
+    ["a mode of five digits", "mode=01777"],
+    ["a mode of three digits", "mode=777"],
+    ["a size in percent", "size=50%"],
+    ["an empty size", "size="],
+    ["an empty option", "size=1m,,nodev"],
+    ["nr_inodes", "nr_inodes=0"],
+    ["a space", "size=1m, nodev"],
+  ])("refuses %s", async (_name, options) => {
+    await expectRefused(profileCreate({ Tmpfs: { "/tmp": options } }), "create_refused");
+  });
+});
+
+describe("volume creates", () => {
+  const volumeCreate = (body: Record<string, unknown>, volumeDriver?: string) =>
+    send(
+      "POST",
+      "/v1.44/volumes/create",
+      JSON.stringify(body),
+      volumeDriver === undefined ? {} : { volumeDriver },
+    );
+  const NAME = `cap-device-${DEVICE_ID}-ws`;
+
+  it.each([
+    ["no driver", { Name: NAME, Labels: { a: "b" } }, undefined],
+    ["the local driver", { Name: NAME, Driver: "local" }, undefined],
+    ["the local driver with an empty DriverOpts", { Name: NAME, DriverOpts: {} }, undefined],
+    [
+      "the configured driver with a size",
+      { Name: NAME, Driver: "zfs-quota", DriverOpts: { size: "10G" } },
+      "zfs-quota",
+    ],
+    ["the local driver when one is configured", { Name: NAME, Driver: "local" }, "zfs-quota"],
+  ])("forwards %s", async (_name, body, driver) => {
+    const { answer, forwarded } = await volumeCreate(body, driver);
+    expect(answer.status).toBe(200);
+    expect(forwarded).toHaveLength(1);
+  });
+
+  it.each([
+    ["another driver", { Name: NAME, Driver: "nfs" }, undefined],
+    ["a driver when none is configured", { Name: NAME, Driver: "zfs-quota" }, undefined],
+    ["a driver other than the configured one", { Name: NAME, Driver: "nfs" }, "zfs-quota"],
+    ["a size on the local driver", { Name: NAME, DriverOpts: { size: "10G" } }, undefined],
+    [
+      "a size on the local driver when one is configured",
+      { Name: NAME, Driver: "local", DriverOpts: { size: "10G" } },
+      "zfs-quota",
+    ],
+    [
+      "a device option on the configured driver",
+      { Name: NAME, Driver: "zfs-quota", DriverOpts: { device: "/dev/sda" } },
+      "zfs-quota",
+    ],
+    [
+      "o and type on the local driver",
+      { Name: NAME, DriverOpts: { type: "none", o: "bind", device: "/" } },
+      undefined,
+    ],
+    [
+      "a size that is not a string",
+      { Name: NAME, Driver: "zfs-quota", DriverOpts: { size: 10 } },
+      "zfs-quota",
+    ],
+    ["an unknown key", { Name: NAME, ClusterVolumeSpec: {} }, undefined],
+    ["a name outside cap-", { Name: "pgdata" }, undefined],
+    ["Labels with a number", { Name: NAME, Labels: { a: 1 } }, undefined],
+  ])("refuses %s", async (_name, body, driver) => {
+    const { answer, forwarded } = await volumeCreate(body, driver);
+    expect(answer.status).toBe(403);
+    expect(answer.json().reason).toBe("body_invalid");
+    expect(forwarded).toEqual([]);
+  });
+});
+
+describe("the exec create allowlist", () => {
+  const exec = (body: Record<string, unknown>) =>
+    send("POST", "/v1.44/containers/cap-a/exec", JSON.stringify(body));
+
+  it("forwards every allowed key", async () => {
+    const { answer, forwarded } = await exec({
+      Cmd: ["/opt/cap/agent"],
+      User: "0",
+      WorkingDir: "/workspace",
+      Env: ["A=1"],
+      AttachStdin: true,
+      AttachStdout: true,
+      AttachStderr: true,
+      Tty: false,
+      Privileged: false,
+    });
+    expect(answer.status).toBe(200);
+    expect(forwarded).toHaveLength(1);
+  });
+
+  it.each([
+    ["DetachKeys", { DetachKeys: "ctrl-p" }],
+    ["ConsoleSize", { ConsoleSize: [24, 80] }],
+    ["an unknown key", { Capabilities: ["SYS_ADMIN"] }],
+    ["no Cmd", { Cmd: undefined }],
+    ["Cmd as a string", { Cmd: "/bin/sh" }],
+    ["User as a number", { User: 0 }],
+    ["Env with a number", { Env: [1] }],
+    ["Tty as a string", { Tty: "false" }],
+  ])("refuses %s", async (_name, extra) => {
+    const body = Object.fromEntries(
+      Object.entries({ Cmd: ["/opt/cap/agent"], ...extra }).filter(([, v]) => v !== undefined),
+    );
+    const { answer, forwarded } = await exec(body);
+    expect(answer.status).toBe(403);
+    expect(answer.json().reason).toBe("create_refused");
+    expect(forwarded).toEqual([]);
   });
 });

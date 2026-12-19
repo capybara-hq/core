@@ -10,7 +10,7 @@ import {
   MIN_CALLER_SECRET_BYTES,
   verifyCaller,
 } from "./caller.js";
-import { checkCreateFields } from "./create-body.js";
+import { checkCreateFields, checkExecCreate, checkVolumeCreate } from "./create-body.js";
 import {
   deriveEngineKeys,
   engineTag,
@@ -82,6 +82,11 @@ export interface DeviceEngineGuardOptions {
   images: { sandbox: string; egress: string };
   /** The shared egress network's name (default `cap-sandbox`). */
   egressNetwork?: string;
+  /**
+   * The configured volume driver (the plugin's `volumeDriver`, spec §2.3). A volume create uses
+   * the local driver, or exactly this one with only a `size` option; unset means local only.
+   */
+  volumeDriver?: string;
   /** The probe socket: configured means paired mode, absent means device-only. */
   probeSocket?: string;
   limits?: {
@@ -378,7 +383,7 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
   }
 
   /** S3: every network a create names must be the kernel's and not Compose's. */
-  async function checkCreate(engine: EngineConnection, body: Buffer) {
+  async function checkCreate(engine: EngineConnection, body: Buffer, name: string) {
     const create = strictBody(body);
     if (!isStrictObject(create)) refuse("body_invalid");
     const hostConfig = jsonField(create, "HostConfig");
@@ -390,7 +395,7 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
       refuse("network_refused");
     // The field allowlist, then the runtime and the pinned image: in paired mode (isolated
     // placement) only runsc, so the guard holds even if a route reads a false fact as ok.
-    checkCreateFields(create, { paired, images: pinned });
+    checkCreateFields(create, { paired, images: pinned, name });
     const names = new Set<string>(mode === "none" ? [] : [mode]);
     const networking = jsonField(create, "NetworkingConfig");
     if (networking !== undefined && networking !== null) {
@@ -419,7 +424,7 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
         refuse("image_refused");
       return;
     }
-    if (kind === "container-create") return checkCreate(engine, body);
+    if (kind === "container-create") return checkCreate(engine, body, query.get("name") ?? "");
     const parsed = strictBody(body);
     if (!isStrictObject(parsed)) refuse("body_invalid");
     if (kind === "network-create") {
@@ -427,22 +432,8 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
       if (typeof name !== "string" || !hasKernelProfile(parsed, name, egressNetwork, "create"))
         refuse("network_refused");
     }
-    if (kind === "volume-create") {
-      const name = jsonField(parsed, "Name");
-      const opts = jsonField(parsed, "DriverOpts") ?? {};
-      // The local driver's device, o and type options would make the volume a bind mount.
-      if (
-        typeof name !== "string" ||
-        !CAP_NAME.test(name) ||
-        !isStrictObject(opts) ||
-        Object.keys(opts).some((key) => ["device", "o", "type"].includes(key.toLowerCase()))
-      )
-        refuse("body_invalid");
-    }
-    if (kind === "exec-create") {
-      const privileged = jsonField(parsed, "Privileged");
-      if (privileged !== undefined && privileged !== false) refuse("create_refused");
-    }
+    if (kind === "volume-create") checkVolumeCreate(parsed, options.volumeDriver);
+    if (kind === "exec-create") checkExecCreate(parsed);
     // A plain exec start hijacks the connection unless detached; only the upgrade path attaches.
     if (kind === "exec-start" && jsonField(parsed, "Detach") !== true) refuse("request_refused");
   }

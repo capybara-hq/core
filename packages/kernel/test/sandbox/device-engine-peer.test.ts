@@ -8,6 +8,7 @@ import { startEnginePeerProbe } from "../../src/extensions/isolated/engine-peer-
 import { startDeviceEngineGuard } from "../../src/sandbox/device-engine-guard/guard.js";
 import { exchangePeerProbe } from "../../src/sandbox/device-engine-guard/peer.js";
 import {
+  CONTAINER_CREATE,
   connectRaw,
   EGRESS_IMAGE,
   jsonReply,
@@ -204,7 +205,7 @@ describe("container creates in paired mode", () => {
     env.d.networks.set("cap-device-1-net", network);
     const { client, answer } = await attest(env);
     expect(answer.status).toBe(200);
-    const created = await client.send("POST", "/v1.44/containers/create?name=cap-device-1-g1", {
+    const created = await client.send("POST", CONTAINER_CREATE, {
       body: JSON.stringify(
         profileCreate(
           { NetworkMode: "cap-device-1-net", Runtime: undefined, ...hostConfig },

@@ -17,7 +17,13 @@ export interface CreatePolicy {
   paired: boolean;
   /** The pinned image references; the create's Image must be exactly one of them. */
   images: readonly string[];
+  /** The create's `?name=`: `cap-device-<deviceId>-g<generation>` scopes its volume mounts. */
+  name: string;
 }
+
+/** A sandbox container's name (spec §2.5); the device ID is a UUID, so no prefix is ambiguous. */
+const DEVICE_CONTAINER =
+  /^cap-device-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})-g[A-Za-z0-9_.-]+$/;
 
 type Rule = (value: unknown) => boolean;
 
@@ -30,6 +36,10 @@ const oneOf =
     allowed.includes(v);
 const positiveInteger: Rule = (v) => Number.isSafeInteger(v) && (v as number) > 0;
 const ABSOLUTE = /^\/[A-Za-z0-9_./-]*$/;
+/** tmpfs options: no exec, suid, dev, uid or gid; a size in bytes, k, m or g; an octal mode. */
+const TMPFS_OPTION = /^(?:noexec|nosuid|nodev|size=[1-9][0-9]*[kmg]?|mode=[0-7]{4})$/;
+const tmpfsOptions: Rule = (v) =>
+  typeof v === "string" && v.split(",").every((option) => TMPFS_OPTION.test(option));
 
 /** A volume mount of a kernel volume; binds, tmpfs, npipe and every option key are refused. */
 const MOUNT_KEYS: Readonly<Record<string, Rule>> = {
@@ -47,7 +57,8 @@ const MOUNT_KEYS: Readonly<Record<string, Rule>> = {
  */
 const HOST_CONFIG_KEYS: Readonly<Record<string, Rule>> = {
   privileged: oneOf(false),
-  capdrop: stringArray,
+  // Every capability dropped; Docker reads `all` as `ALL`.
+  capdrop: (v) => Array.isArray(v) && v.length === 1 && (v[0] === "ALL" || v[0] === "all"),
   // Checked by the guard's network rule (`none` or a kernel network).
   networkmode: isString,
   // The empty string is the private default for each namespace; host and container:* share one.
@@ -60,8 +71,10 @@ const HOST_CONFIG_KEYS: Readonly<Record<string, Rule>> = {
   securityopt: (v) => Array.isArray(v) && v.length === 1 && v[0] === "no-new-privileges",
   mounts: (v) =>
     Array.isArray(v) && v.every((m) => fieldsAllowed(m, MOUNT_KEYS, ["type", "source", "target"])),
-  readonlyrootfs: oneOf(true, false),
-  tmpfs: (v) => stringMap(v) && Object.keys(v as StrictObject).every((path) => ABSOLUTE.test(path)),
+  readonlyrootfs: oneOf(true),
+  tmpfs: (v) =>
+    isStrictObject(v) &&
+    Object.entries(v).every(([path, options]) => ABSOLUTE.test(path) && tmpfsOptions(options)),
   // Checked by the runtime rule below.
   runtime: isString,
   init: oneOf(true),
@@ -82,6 +95,16 @@ const NETWORKING_KEYS: Readonly<Record<string, Rule>> = {
     ),
 };
 
+/** Without these the profile does not hold (runc would keep Docker's default capabilities). */
+const HOST_CONFIG_REQUIRED = [
+  "networkmode",
+  "securityopt",
+  "runtime",
+  "capdrop",
+  "readonlyrootfs",
+  "init",
+] as const;
+
 const TOP_KEYS: Readonly<Record<string, Rule>> = {
   // Checked by the image rule below.
   image: () => true,
@@ -90,7 +113,7 @@ const TOP_KEYS: Readonly<Record<string, Rule>> = {
   env: stringArray,
   cmd: stringArray,
   labels: stringMap,
-  hostconfig: (v) => fieldsAllowed(v, HOST_CONFIG_KEYS, ["networkmode", "securityopt", "runtime"]),
+  hostconfig: (v) => fieldsAllowed(v, HOST_CONFIG_KEYS, HOST_CONFIG_REQUIRED),
   networkingconfig: (v) => fieldsAllowed(v, NETWORKING_KEYS, []),
 };
 
@@ -129,4 +152,58 @@ export function checkCreateFields(create: unknown, policy: CreatePolicy): void {
   const image = field(create, "image");
   if (typeof image !== "string" || !policy.images.includes(image)) refuse("image_refused");
   if (!fieldsAllowed(create, TOP_KEYS, ["image", "hostconfig"])) refuse("create_refused");
+  // A device mounts only its own volumes. A create whose name is not a device's (the egress
+  // proxy's name is C4's) mounts nothing.
+  const mounts = field(host, "mounts");
+  if (Array.isArray(mounts) && mounts.length > 0) {
+    const device = DEVICE_CONTAINER.exec(policy.name)?.[1];
+    if (device === undefined) refuse("create_refused");
+    for (const mount of mounts) {
+      const source = field(mount as StrictObject, "source");
+      if (typeof source !== "string" || !source.startsWith(`cap-device-${device}-`))
+        refuse("create_refused");
+    }
+  }
 }
+
+/** An exec create: the transport's keys only, Cmd required, and never privileged. */
+const EXEC_KEYS: Readonly<Record<string, Rule>> = {
+  cmd: (v) => stringArray(v) && (v as unknown[]).length > 0,
+  user: isString,
+  workingdir: isString,
+  env: stringArray,
+  attachstdin: oneOf(true, false),
+  attachstdout: oneOf(true, false),
+  attachstderr: oneOf(true, false),
+  tty: oneOf(true, false),
+  privileged: oneOf(false),
+};
+
+export function checkExecCreate(body: unknown): void {
+  if (!fieldsAllowed(body, EXEC_KEYS, ["cmd"])) refuse("create_refused");
+}
+
+/**
+ * A volume create: a `cap-` name, string labels, and either the local driver with no options
+ * (its device, o and type options would make a bind mount) or exactly the configured driver
+ * with only `size` (spec §2.3).
+ */
+export function checkVolumeCreate(body: unknown, volumeDriver: string | undefined): void {
+  if (!isStrictObject(body)) refuse("body_invalid");
+  const field = (name: string) =>
+    Object.entries(body).find(([key]) => key.toLowerCase() === name)?.[1];
+  const driver = field("driver") ?? "local";
+  const configured = volumeDriver !== undefined && driver === volumeDriver;
+  const rules: Readonly<Record<string, Rule>> = {
+    name: (v) => typeof v === "string" && CAP_NAME.test(v),
+    labels: stringMap,
+    driver: (v) => v === "local" || configured,
+    driveropts: (v) =>
+      isStrictObject(v) &&
+      (Object.keys(v).length === 0 ||
+        (configured &&
+          fieldsAllowed(v, { size: (s) => typeof s === "string" && SIZE.test(s) }, []))),
+  };
+  if (!fieldsAllowed(body, rules, ["name"])) refuse("body_invalid");
+}
+const SIZE = /^[1-9][0-9]*[A-Za-z]{0,3}$/;

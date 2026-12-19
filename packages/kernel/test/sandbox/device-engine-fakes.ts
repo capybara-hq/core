@@ -26,6 +26,10 @@ export interface FakeEngineRequest {
 export const SANDBOX_IMAGE = `ghcr.io/capybara-hq/capybara-sandbox@sha256:${"a".repeat(64)}`;
 export const EGRESS_IMAGE = `ghcr.io/capybara-hq/capybara-sandbox-egress@sha256:${"b".repeat(64)}`;
 
+/** The device the profile bodies belong to, and its container create's path and query. */
+export const DEVICE_ID = "0e0e0e0e-1111-4222-8333-444455556666";
+export const CONTAINER_CREATE = `/v1.44/containers/create?name=cap-device-${DEVICE_ID}-g1`;
+
 /**
  * A container create body the guard admits: the transport's profile with the forbidden keys left
  * out (spec §2.6). `hostConfig` and `top` override or add fields; an `undefined` value drops one.
@@ -55,10 +59,15 @@ export function profileCreate(
       UsernsMode: "",
       SecurityOpt: ["no-new-privileges"],
       Mounts: [
-        { Type: "volume", Source: "cap-device-1-ws", Target: "/workspace", ReadOnly: false },
+        {
+          Type: "volume",
+          Source: `cap-device-${DEVICE_ID}-ws`,
+          Target: "/workspace",
+          ReadOnly: false,
+        },
       ],
       ReadonlyRootfs: true,
-      Tmpfs: { "/tmp": "size=64m,uid=1000,mode=0700,nosuid,nodev" },
+      Tmpfs: { "/tmp": "size=64m,mode=0700,nosuid,nodev,noexec" },
       Runtime: "runc",
       Init: true,
       NanoCpus: 1_000_000_000,

@@ -12,6 +12,7 @@ import {
 } from "../../src/sandbox/device-engine-guard/guard.js";
 import {
   ATTEST_LINE,
+  CONTAINER_CREATE,
   callerProof,
   connectRaw,
   EGRESS_IMAGE,
@@ -565,7 +566,7 @@ describe("container create networks", () => {
     const env = await setup();
     for (const [name, value] of Object.entries(networks)) env.engine.networks.set(name, value);
     const client = await attested(env);
-    const answer = await client.send("POST", "/v1.44/containers/create?name=cap-device-1-g1", {
+    const answer = await client.send("POST", CONTAINER_CREATE, {
       body,
     });
     const creates = env.engine.requests.filter((r) =>
