@@ -597,6 +597,7 @@ describe("container create networks", () => {
     "cap-forged": { Driver: "bridge", Internal: false, EnableIPv6: false, Labels: KERNEL_LABELS },
     "cap-gateway": { ...INSTANCE_NETWORK, Options: {} },
     "cap-ipv6": { ...INSTANCE_NETWORK, EnableIPv6: true },
+    "cap-external": { ...INSTANCE_NETWORK, Internal: false },
     "cap-overlay": { ...INSTANCE_NETWORK, Driver: "overlay" },
     "cap-sandbox": {
       ...EGRESS_NETWORK,
@@ -613,6 +614,7 @@ describe("container create networks", () => {
     ["a forged-label network with no profile properties", { NetworkMode: "cap-forged" }],
     ["an internal network with a host-side gateway", { NetworkMode: "cap-gateway" }],
     ["an internal network with IPv6", { NetworkMode: "cap-ipv6" }],
+    ["a network that is not internal", { NetworkMode: "cap-external" }],
     ["a network of another driver", { NetworkMode: "cap-overlay" }],
     ["a missing network", { NetworkMode: "cap-gone" }],
     ["the bridge network", { NetworkMode: "bridge" }],
@@ -711,6 +713,7 @@ describe("network creates", () => {
     ],
     ["a host-side gateway", { ...internal, Options: {} }],
     ["IPv6", { ...internal, EnableIPv6: true }],
+    ["a network that is not internal", { ...internal, Internal: false }],
     ["another driver", { ...internal, Driver: "macvlan" }],
     ["a name outside cap-", { ...internal, Name: "capybara_default" }],
     ["egress properties under another name", { ...egress, Name: "cap-other" }],
