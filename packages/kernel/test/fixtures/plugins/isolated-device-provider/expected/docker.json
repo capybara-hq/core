@@ -404,6 +404,7 @@
       "Id": "c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7",
       "Name": "/cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-g01941f29-7c00-4000-8000-000000000001",
       "Image": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "AppArmorProfile": "docker-default",
       "State": {
         "Status": "created",
         "Running": false,
@@ -427,20 +428,82 @@
         }
       },
       "HostConfig": {
-        "Privileged": false,
-        "CapDrop": ["ALL"],
+        "Binds": null,
+        "ContainerIDFile": "",
+        "LogConfig": {
+          "Type": "local",
+          "Config": {}
+        },
         "NetworkMode": "none",
-        "PidMode": "",
-        "IpcMode": "private",
+        "PortBindings": {},
+        "RestartPolicy": {
+          "Name": "no",
+          "MaximumRetryCount": 0
+        },
+        "AutoRemove": false,
+        "VolumeDriver": "",
+        "VolumesFrom": null,
+        "ConsoleSize": [0, 0],
+        "CapAdd": null,
+        "CapDrop": ["ALL"],
         "CgroupnsMode": "private",
-        "UTSMode": "",
-        "UsernsMode": "",
+        "Dns": null,
+        "DnsOptions": null,
+        "DnsSearch": null,
+        "ExtraHosts": null,
+        "GroupAdd": null,
+        "IpcMode": "private",
+        "Cgroup": "",
+        "Links": null,
+        "OomScoreAdj": 0,
+        "PidMode": "",
+        "Privileged": false,
+        "PublishAllPorts": false,
+        "ReadonlyRootfs": true,
         "SecurityOpt": [
           "no-new-privileges",
           {
             "$secret": "seccompOpt"
           }
         ],
+        "Tmpfs": {
+          "/tmp": "size=256m,mode=1777,nosuid,nodev",
+          "/run/cap": "size=8m,mode=0755,nosuid,nodev,noexec"
+        },
+        "UTSMode": "",
+        "UsernsMode": "",
+        "ShmSize": 134217728,
+        "Runtime": "runc",
+        "Isolation": "",
+        "CpuShares": 0,
+        "Memory": 536870912,
+        "NanoCpus": 1000000000,
+        "CgroupParent": "",
+        "BlkioWeight": 0,
+        "BlkioWeightDevice": null,
+        "BlkioDeviceReadBps": null,
+        "BlkioDeviceWriteBps": null,
+        "BlkioDeviceReadIOps": null,
+        "BlkioDeviceWriteIOps": null,
+        "CpuPeriod": 0,
+        "CpuQuota": 0,
+        "CpuRealtimePeriod": 0,
+        "CpuRealtimeRuntime": 0,
+        "CpusetCpus": "",
+        "CpusetMems": "",
+        "Devices": null,
+        "DeviceCgroupRules": null,
+        "DeviceRequests": null,
+        "MemoryReservation": 0,
+        "MemorySwap": 536870912,
+        "MemorySwappiness": null,
+        "OomKillDisable": false,
+        "PidsLimit": 1024,
+        "Ulimits": null,
+        "CpuCount": 0,
+        "CpuPercent": 0,
+        "IOMaximumIOps": 0,
+        "IOMaximumBandwidth": 0,
         "Mounts": [
           {
             "Type": "volume",
@@ -459,25 +522,22 @@
             "Target": "/var/lib/capybara"
           }
         ],
-        "ReadonlyRootfs": true,
-        "Tmpfs": {
-          "/tmp": "size=256m,mode=1777,nosuid,nodev",
-          "/run/cap": "size=8m,mode=0755,nosuid,nodev,noexec"
-        },
-        "Runtime": "runc",
-        "Init": true,
-        "NanoCpus": 1000000000,
-        "Memory": 536870912,
-        "MemorySwap": 536870912,
-        "PidsLimit": 1024,
-        "ShmSize": 134217728,
-        "CapAdd": null,
-        "Binds": null,
-        "Devices": null,
-        "PortBindings": {},
-        "VolumesFrom": null,
-        "DeviceRequests": null,
-        "PublishAllPorts": false
+        "MaskedPaths": [
+          "/proc/acpi",
+          "/proc/asound",
+          "/proc/interrupts",
+          "/proc/kcore",
+          "/proc/keys",
+          "/proc/latency_stats",
+          "/proc/sched_debug",
+          "/proc/scsi",
+          "/proc/timer_list",
+          "/proc/timer_stats",
+          "/sys/devices/virtual/powercap",
+          "/sys/firmware"
+        ],
+        "ReadonlyPaths": ["/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"],
+        "Init": true
       },
       "Mounts": [
         {
@@ -532,6 +592,7 @@
       "Id": "c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7",
       "Name": "/cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-g01941f29-7c00-4000-8000-000000000001",
       "Image": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "AppArmorProfile": "docker-default",
       "State": {
         "Status": "running",
         "Running": true,
@@ -555,20 +616,82 @@
         }
       },
       "HostConfig": {
-        "Privileged": false,
-        "CapDrop": ["ALL"],
+        "Binds": null,
+        "ContainerIDFile": "",
+        "LogConfig": {
+          "Type": "local",
+          "Config": {}
+        },
         "NetworkMode": "none",
-        "PidMode": "",
-        "IpcMode": "private",
+        "PortBindings": {},
+        "RestartPolicy": {
+          "Name": "no",
+          "MaximumRetryCount": 0
+        },
+        "AutoRemove": false,
+        "VolumeDriver": "",
+        "VolumesFrom": null,
+        "ConsoleSize": [0, 0],
+        "CapAdd": null,
+        "CapDrop": ["ALL"],
         "CgroupnsMode": "private",
-        "UTSMode": "",
-        "UsernsMode": "",
+        "Dns": null,
+        "DnsOptions": null,
+        "DnsSearch": null,
+        "ExtraHosts": null,
+        "GroupAdd": null,
+        "IpcMode": "private",
+        "Cgroup": "",
+        "Links": null,
+        "OomScoreAdj": 0,
+        "PidMode": "",
+        "Privileged": false,
+        "PublishAllPorts": false,
+        "ReadonlyRootfs": true,
         "SecurityOpt": [
           "no-new-privileges",
           {
             "$secret": "seccompOpt"
           }
         ],
+        "Tmpfs": {
+          "/tmp": "size=256m,mode=1777,nosuid,nodev",
+          "/run/cap": "size=8m,mode=0755,nosuid,nodev,noexec"
+        },
+        "UTSMode": "",
+        "UsernsMode": "",
+        "ShmSize": 134217728,
+        "Runtime": "runc",
+        "Isolation": "",
+        "CpuShares": 0,
+        "Memory": 536870912,
+        "NanoCpus": 1000000000,
+        "CgroupParent": "",
+        "BlkioWeight": 0,
+        "BlkioWeightDevice": null,
+        "BlkioDeviceReadBps": null,
+        "BlkioDeviceWriteBps": null,
+        "BlkioDeviceReadIOps": null,
+        "BlkioDeviceWriteIOps": null,
+        "CpuPeriod": 0,
+        "CpuQuota": 0,
+        "CpuRealtimePeriod": 0,
+        "CpuRealtimeRuntime": 0,
+        "CpusetCpus": "",
+        "CpusetMems": "",
+        "Devices": null,
+        "DeviceCgroupRules": null,
+        "DeviceRequests": null,
+        "MemoryReservation": 0,
+        "MemorySwap": 536870912,
+        "MemorySwappiness": null,
+        "OomKillDisable": false,
+        "PidsLimit": 1024,
+        "Ulimits": null,
+        "CpuCount": 0,
+        "CpuPercent": 0,
+        "IOMaximumIOps": 0,
+        "IOMaximumBandwidth": 0,
         "Mounts": [
           {
             "Type": "volume",
@@ -587,25 +710,22 @@
             "Target": "/var/lib/capybara"
           }
         ],
-        "ReadonlyRootfs": true,
-        "Tmpfs": {
-          "/tmp": "size=256m,mode=1777,nosuid,nodev",
-          "/run/cap": "size=8m,mode=0755,nosuid,nodev,noexec"
-        },
-        "Runtime": "runc",
-        "Init": true,
-        "NanoCpus": 1000000000,
-        "Memory": 536870912,
-        "MemorySwap": 536870912,
-        "PidsLimit": 1024,
-        "ShmSize": 134217728,
-        "CapAdd": null,
-        "Binds": null,
-        "Devices": null,
-        "PortBindings": {},
-        "VolumesFrom": null,
-        "DeviceRequests": null,
-        "PublishAllPorts": false
+        "MaskedPaths": [
+          "/proc/acpi",
+          "/proc/asound",
+          "/proc/interrupts",
+          "/proc/kcore",
+          "/proc/keys",
+          "/proc/latency_stats",
+          "/proc/sched_debug",
+          "/proc/scsi",
+          "/proc/timer_list",
+          "/proc/timer_stats",
+          "/sys/devices/virtual/powercap",
+          "/sys/firmware"
+        ],
+        "ReadonlyPaths": ["/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"],
+        "Init": true
       },
       "Mounts": [
         {
@@ -660,6 +780,7 @@
       "Id": "c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7",
       "Name": "/cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-g01941f29-7c00-4000-8000-000000000001",
       "Image": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "AppArmorProfile": "docker-default",
       "State": {
         "Status": "paused",
         "Running": true,
@@ -683,20 +804,82 @@
         }
       },
       "HostConfig": {
-        "Privileged": false,
-        "CapDrop": ["ALL"],
+        "Binds": null,
+        "ContainerIDFile": "",
+        "LogConfig": {
+          "Type": "local",
+          "Config": {}
+        },
         "NetworkMode": "none",
-        "PidMode": "",
-        "IpcMode": "private",
+        "PortBindings": {},
+        "RestartPolicy": {
+          "Name": "no",
+          "MaximumRetryCount": 0
+        },
+        "AutoRemove": false,
+        "VolumeDriver": "",
+        "VolumesFrom": null,
+        "ConsoleSize": [0, 0],
+        "CapAdd": null,
+        "CapDrop": ["ALL"],
         "CgroupnsMode": "private",
-        "UTSMode": "",
-        "UsernsMode": "",
+        "Dns": null,
+        "DnsOptions": null,
+        "DnsSearch": null,
+        "ExtraHosts": null,
+        "GroupAdd": null,
+        "IpcMode": "private",
+        "Cgroup": "",
+        "Links": null,
+        "OomScoreAdj": 0,
+        "PidMode": "",
+        "Privileged": false,
+        "PublishAllPorts": false,
+        "ReadonlyRootfs": true,
         "SecurityOpt": [
           "no-new-privileges",
           {
             "$secret": "seccompOpt"
           }
         ],
+        "Tmpfs": {
+          "/tmp": "size=256m,mode=1777,nosuid,nodev",
+          "/run/cap": "size=8m,mode=0755,nosuid,nodev,noexec"
+        },
+        "UTSMode": "",
+        "UsernsMode": "",
+        "ShmSize": 134217728,
+        "Runtime": "runc",
+        "Isolation": "",
+        "CpuShares": 0,
+        "Memory": 536870912,
+        "NanoCpus": 1000000000,
+        "CgroupParent": "",
+        "BlkioWeight": 0,
+        "BlkioWeightDevice": null,
+        "BlkioDeviceReadBps": null,
+        "BlkioDeviceWriteBps": null,
+        "BlkioDeviceReadIOps": null,
+        "BlkioDeviceWriteIOps": null,
+        "CpuPeriod": 0,
+        "CpuQuota": 0,
+        "CpuRealtimePeriod": 0,
+        "CpuRealtimeRuntime": 0,
+        "CpusetCpus": "",
+        "CpusetMems": "",
+        "Devices": null,
+        "DeviceCgroupRules": null,
+        "DeviceRequests": null,
+        "MemoryReservation": 0,
+        "MemorySwap": 536870912,
+        "MemorySwappiness": null,
+        "OomKillDisable": false,
+        "PidsLimit": 1024,
+        "Ulimits": null,
+        "CpuCount": 0,
+        "CpuPercent": 0,
+        "IOMaximumIOps": 0,
+        "IOMaximumBandwidth": 0,
         "Mounts": [
           {
             "Type": "volume",
@@ -715,25 +898,22 @@
             "Target": "/var/lib/capybara"
           }
         ],
-        "ReadonlyRootfs": true,
-        "Tmpfs": {
-          "/tmp": "size=256m,mode=1777,nosuid,nodev",
-          "/run/cap": "size=8m,mode=0755,nosuid,nodev,noexec"
-        },
-        "Runtime": "runc",
-        "Init": true,
-        "NanoCpus": 1000000000,
-        "Memory": 536870912,
-        "MemorySwap": 536870912,
-        "PidsLimit": 1024,
-        "ShmSize": 134217728,
-        "CapAdd": null,
-        "Binds": null,
-        "Devices": null,
-        "PortBindings": {},
-        "VolumesFrom": null,
-        "DeviceRequests": null,
-        "PublishAllPorts": false
+        "MaskedPaths": [
+          "/proc/acpi",
+          "/proc/asound",
+          "/proc/interrupts",
+          "/proc/kcore",
+          "/proc/keys",
+          "/proc/latency_stats",
+          "/proc/sched_debug",
+          "/proc/scsi",
+          "/proc/timer_list",
+          "/proc/timer_stats",
+          "/sys/devices/virtual/powercap",
+          "/sys/firmware"
+        ],
+        "ReadonlyPaths": ["/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"],
+        "Init": true
       },
       "Mounts": [
         {
@@ -788,6 +968,7 @@
       "Id": "c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7",
       "Name": "/cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-g01941f29-7c00-4000-8000-000000000001",
       "Image": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "AppArmorProfile": "docker-default",
       "State": {
         "Status": "exited",
         "Running": false,
@@ -811,20 +992,82 @@
         }
       },
       "HostConfig": {
-        "Privileged": false,
-        "CapDrop": ["ALL"],
+        "Binds": null,
+        "ContainerIDFile": "",
+        "LogConfig": {
+          "Type": "local",
+          "Config": {}
+        },
         "NetworkMode": "none",
-        "PidMode": "",
-        "IpcMode": "private",
+        "PortBindings": {},
+        "RestartPolicy": {
+          "Name": "no",
+          "MaximumRetryCount": 0
+        },
+        "AutoRemove": false,
+        "VolumeDriver": "",
+        "VolumesFrom": null,
+        "ConsoleSize": [0, 0],
+        "CapAdd": null,
+        "CapDrop": ["ALL"],
         "CgroupnsMode": "private",
-        "UTSMode": "",
-        "UsernsMode": "",
+        "Dns": null,
+        "DnsOptions": null,
+        "DnsSearch": null,
+        "ExtraHosts": null,
+        "GroupAdd": null,
+        "IpcMode": "private",
+        "Cgroup": "",
+        "Links": null,
+        "OomScoreAdj": 0,
+        "PidMode": "",
+        "Privileged": false,
+        "PublishAllPorts": false,
+        "ReadonlyRootfs": true,
         "SecurityOpt": [
           "no-new-privileges",
           {
             "$secret": "seccompOpt"
           }
         ],
+        "Tmpfs": {
+          "/tmp": "size=256m,mode=1777,nosuid,nodev",
+          "/run/cap": "size=8m,mode=0755,nosuid,nodev,noexec"
+        },
+        "UTSMode": "",
+        "UsernsMode": "",
+        "ShmSize": 134217728,
+        "Runtime": "runc",
+        "Isolation": "",
+        "CpuShares": 0,
+        "Memory": 536870912,
+        "NanoCpus": 1000000000,
+        "CgroupParent": "",
+        "BlkioWeight": 0,
+        "BlkioWeightDevice": null,
+        "BlkioDeviceReadBps": null,
+        "BlkioDeviceWriteBps": null,
+        "BlkioDeviceReadIOps": null,
+        "BlkioDeviceWriteIOps": null,
+        "CpuPeriod": 0,
+        "CpuQuota": 0,
+        "CpuRealtimePeriod": 0,
+        "CpuRealtimeRuntime": 0,
+        "CpusetCpus": "",
+        "CpusetMems": "",
+        "Devices": null,
+        "DeviceCgroupRules": null,
+        "DeviceRequests": null,
+        "MemoryReservation": 0,
+        "MemorySwap": 536870912,
+        "MemorySwappiness": null,
+        "OomKillDisable": false,
+        "PidsLimit": 1024,
+        "Ulimits": null,
+        "CpuCount": 0,
+        "CpuPercent": 0,
+        "IOMaximumIOps": 0,
+        "IOMaximumBandwidth": 0,
         "Mounts": [
           {
             "Type": "volume",
@@ -843,25 +1086,22 @@
             "Target": "/var/lib/capybara"
           }
         ],
-        "ReadonlyRootfs": true,
-        "Tmpfs": {
-          "/tmp": "size=256m,mode=1777,nosuid,nodev",
-          "/run/cap": "size=8m,mode=0755,nosuid,nodev,noexec"
-        },
-        "Runtime": "runc",
-        "Init": true,
-        "NanoCpus": 1000000000,
-        "Memory": 536870912,
-        "MemorySwap": 536870912,
-        "PidsLimit": 1024,
-        "ShmSize": 134217728,
-        "CapAdd": null,
-        "Binds": null,
-        "Devices": null,
-        "PortBindings": {},
-        "VolumesFrom": null,
-        "DeviceRequests": null,
-        "PublishAllPorts": false
+        "MaskedPaths": [
+          "/proc/acpi",
+          "/proc/asound",
+          "/proc/interrupts",
+          "/proc/kcore",
+          "/proc/keys",
+          "/proc/latency_stats",
+          "/proc/sched_debug",
+          "/proc/scsi",
+          "/proc/timer_list",
+          "/proc/timer_stats",
+          "/sys/devices/virtual/powercap",
+          "/sys/firmware"
+        ],
+        "ReadonlyPaths": ["/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"],
+        "Init": true
       },
       "Mounts": [
         {

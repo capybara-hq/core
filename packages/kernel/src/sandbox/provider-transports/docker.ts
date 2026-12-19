@@ -345,17 +345,80 @@ export function dockerContainerBody(p: DockerProfile) {
 
 type State = "created" | "running" | "paused" | "exited";
 
+/** Docker's default masked and read-only /proc and /sys paths (dockerd 29); none may be missing. */
+const MASKED_PATHS = [
+  "/proc/acpi",
+  "/proc/asound",
+  "/proc/interrupts",
+  "/proc/kcore",
+  "/proc/keys",
+  "/proc/latency_stats",
+  "/proc/sched_debug",
+  "/proc/scsi",
+  "/proc/timer_list",
+  "/proc/timer_stats",
+  "/sys/firmware",
+];
+const READONLY_PATHS = ["/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"];
+const covers = (value: unknown, paths: readonly string[]) =>
+  Array.isArray(value) &&
+  value.every((path) => typeof path === "string") &&
+  paths.every((path) => value.includes(path));
+/**
+ * The HostConfig fields the profile does not set but Docker answers with a non-empty default.
+ * Every other field the profile does not set must be empty (null, "", 0, false, [] or {}), so a
+ * field this transport does not know fails closed unless it is off (#2312 C4a review).
+ */
+const HOST_DEFAULTS: Readonly<Record<string, (value: unknown) => boolean>> = {
+  // The daemon's log driver: daemon configuration, not the create's.
+  LogConfig: (v) =>
+    isStrictObject(v) &&
+    typeof v.Type === "string" &&
+    isStrictObject(v.Config) &&
+    Object.keys(v).length === 2,
+  RestartPolicy: (v) =>
+    isStrictObject(v) &&
+    (v.Name === "no" || v.Name === "") &&
+    v.MaximumRetryCount === 0 &&
+    Object.keys(v).length === 2,
+  ConsoleSize: (v) => same(v, [0, 0]),
+  MaskedPaths: (v) => covers(v, MASKED_PATHS),
+  ReadonlyPaths: (v) => covers(v, READONLY_PATHS),
+};
+const off = (value: unknown) =>
+  value === "" || value === 0 || value === false || value === undefined || empty(value);
+/** Image metadata labels Docker copies onto the container; inert to Docker itself. */
+const IMAGE_LABEL = /^org\.opencontainers\.image\.[a-z.]+$/;
+
 /**
  * The profile constants on the inspected container (spec §2.3, #2312): the identity, the image
  * and command, every namespace, the capability and seccomp layers, the quota, the mounts and the
- * network. Anything else, including an unknown state, refuses.
+ * network; every other HostConfig field at its default (HOST_DEFAULTS) or off, Docker's masked
+ * and read-only paths kept, the default AppArmor profile, and no label but ours and the image's
+ * metadata. Anything else, including an unknown state, refuses.
  */
 function checkContainer(info: Record<string, unknown>, p: DockerProfile): State {
   const n = dockerNames(p.identity.deviceId, p.identity.generation);
   const config = record(info.Config);
   const host = record(info.HostConfig);
   const labels = record(config.Labels);
-  for (const [key, value] of Object.entries(instanceLabels(p))) requireProof(labels[key] === value);
+  const own = instanceLabels(p);
+  for (const [key, value] of Object.entries(own)) requireProof(labels[key] === value);
+  requireProof(
+    Object.keys(labels).every((key) => Object.hasOwn(own, key) || IMAGE_LABEL.test(key)),
+  );
+  const profiled = record(dockerContainerBody(p).HostConfig);
+  for (const [key, value] of Object.entries(host)) {
+    if (Object.hasOwn(profiled, key)) continue;
+    const rule = HOST_DEFAULTS[key];
+    requireProof(rule ? rule(value) : off(value));
+  }
+  requireProof(
+    HOST_DEFAULTS.MaskedPaths?.(host.MaskedPaths) &&
+      HOST_DEFAULTS.ReadonlyPaths?.(host.ReadonlyPaths),
+  );
+  // The daemon's default AppArmor profile; the guard refuses every AppArmor option.
+  requireProof(info.AppArmorProfile === "" || info.AppArmorProfile === "docker-default");
   const mounts = host.Mounts;
   requireProof(
     info.Id === p.identity.resourceId &&
@@ -695,6 +758,8 @@ function checkWork(op: DockerWork, p: DockerProfile) {
       return requireProof(!created);
     case "destroyByName":
     case "destroyFileSystemByName":
+      // Both name the device: its file system name (`cap-device-<id>`). The container's name
+      // follows from the device and this instance's generation (dockerNames).
       requireProof(op.name === n.fileSystem);
       if (op.method === "destroyFileSystemByName") return;
       return requireProof(op.fence === null || FENCE.test(op.fence));
@@ -741,6 +806,13 @@ function checkWork(op: DockerWork, p: DockerProfile) {
   }
 }
 
+/** A file name's bound (one path segment on Linux). */
+const NAME_MAX = 255;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: the C0 and C1 controls are the point
+const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: the C0 and C1 controls are the point
+const CONTROLS = /[\u0000-\u001f\u007f-\u009f]/g;
+
 function fileValue(op: DockerWork, value: unknown): DockerValue {
   switch (op.method) {
     case "readFile": {
@@ -776,7 +848,8 @@ function fileValue(op: DockerWork, value: unknown): DockerValue {
             e.name !== "." &&
             e.name !== ".." &&
             !e.name.includes("/") &&
-            !e.name.includes("\0") &&
+            !CONTROL.test(e.name) &&
+            Buffer.byteLength(e.name) <= NAME_MAX &&
             typeof e.isDir === "boolean",
         );
         return { name: e.name, isDir: e.isDir };
@@ -789,8 +862,16 @@ function fileValue(op: DockerWork, value: unknown): DockerValue {
         const e = exactKeys(entry, ["path", "suggestedName"]);
         requireProof(typeof e.path === "string" && typeof e.suggestedName === "string");
         agentPath(e.path);
-        requireProof(under(e.path, op.path) && e.suggestedName !== "");
-        return { path: e.path, suggestedName: e.suggestedName };
+        // A display name the agent suggests: control characters dropped, one plain segment.
+        const name = e.suggestedName.replace(CONTROLS, "");
+        requireProof(
+          under(e.path, op.path) &&
+            name !== "" &&
+            !name.includes("/") &&
+            !name.includes("..") &&
+            Buffer.byteLength(name) <= NAME_MAX,
+        );
+        return { path: e.path, suggestedName: name };
       });
     }
     default:
@@ -916,6 +997,26 @@ export function dockerTransport(
             current: Number(labels.fence),
           });
       }
+      /**
+       * After a started instance's prepare refused: remove it in the same dispatch, so no method
+       * ever works against an agent that was not settled, hardened and proven (#2312 C4a review).
+       * The prepare's refusal is what the caller sees; a removal that cannot be sent leaves the
+       * name to the kernel's owed destroy, and the agent refuses hardened verbs meanwhile.
+       */
+      async function preparedOrRemoved(live: readonly string[]) {
+        try {
+          await s.prepare(live);
+        } catch (error) {
+          try {
+            const path = `containers/${names.container}`;
+            requireProof((await s.request("DELETE", path, { force: "true", v: "false" })) === null);
+            requireProof(isGone(await s.request("GET", `${path}/json`)));
+          } catch {
+            // The refusal above stands either way.
+          }
+          throw error;
+        }
+      }
       async function removeContainer(fence: string | null, id?: string) {
         const info = await s.inspect();
         if (!info) return;
@@ -995,7 +1096,7 @@ export function dockerTransport(
           requireProof((await s.request("POST", `containers/${names.container}/start`)) === null);
           const started = await s.inspect();
           requireProof(started && checkContainer(started, p) === "running");
-          await s.prepare([]);
+          await preparedOrRemoved([]);
           return { value: { resourceId } };
         }
         case "resume": {
@@ -1011,7 +1112,7 @@ export function dockerTransport(
             const after = await s.inspect();
             requireProof(after && checkContainer(after, p) === "running");
           }
-          await s.prepare(op.live);
+          await preparedOrRemoved(op.live);
           return { value: "resumed" };
         }
         case "suspend": {

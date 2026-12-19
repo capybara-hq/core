@@ -14,3 +14,13 @@ attached execs of `/opt/cap/supervisor` as root, one v2 frame each; create and r
 `harden` and `version` against the pinned agent digest before any work. The guard and the
 sandbox-proxy ACL admit exactly that `SecurityOpt` and that exec, and device-docker's declarations
 are the transport's.
+
+While a pinned image is missing the route still sends the stop path (inspect, unpause, stop, kill
+and remove) of the dispatch's own device. A started instance whose `settle`, `harden` or `version`
+refuses is removed in the same dispatch. The inspect also fails closed on any HostConfig field
+outside the profile that is not at Docker's default, on missing masked or read-only paths, on an
+AppArmor profile other than the default and on foreign labels. The guard holds each image to its
+exact profile: sandbox mounts only at `/workspace`, `/skills` (read-only) and `/var/lib/capybara`,
+tmpfs only at `/tmp` and `/run/cap`, user `0`, `PidsLimit` 1024 and no swap; the egress proxy
+mount-free as user `1000` with fixed limits. runsc counts as registered only with `--oci-seccomp`,
+without which gVisor ignores the seccomp profile.

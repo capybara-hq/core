@@ -3,6 +3,7 @@ import {
   DEVICE_PROVIDER_EXTENSION_POINT,
   isDeviceRequestNotSent,
   isSandboxOperationOutcomeUnknownError,
+  SandboxGoneError,
 } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
@@ -174,7 +175,10 @@ function defaultInfoD(): Record<string, unknown> {
     ID: ID_D,
     SecurityOptions: ["name=apparmor", "name=seccomp,profile=builtin", "name=cgroupns"],
     CgroupVersion: "2",
-    Runtimes: { runc: { path: "runc" }, runsc: { path: "/usr/local/bin/runsc" } },
+    Runtimes: {
+      runc: { path: "runc" },
+      runsc: { path: "/usr/local/bin/runsc", runtimeArgs: ["--oci-seccomp"] },
+    },
   };
 }
 
@@ -611,6 +615,16 @@ describe("required facts", () => {
   it("refuses isolated placement without runsc, before any business byte", async () => {
     await seedRow({});
     d.info = { ...defaultInfoD(), Runtimes: { runc: { path: "runc" } } };
+    await expectRefused(suspendCall(await open(isolated)), "runsc_missing");
+    expect(d.business()).toEqual([]);
+  });
+
+  it("refuses isolated placement when runsc does not apply the container's seccomp profile", async () => {
+    await seedRow({});
+    d.info = {
+      ...defaultInfoD(),
+      Runtimes: { runc: { path: "runc" }, runsc: { path: "/usr/local/bin/runsc" } },
+    };
     await expectRefused(suspendCall(await open(isolated)), "runsc_missing");
     expect(d.business()).toEqual([]);
   });
@@ -1251,6 +1265,33 @@ describe("the Docker transport over the guard", () => {
     const starts = d.business().filter((r) => /\/exec\/[0-9a-f]{64}\/start$/.test(r.path));
     expect(starts).toHaveLength(3);
     expect(new Set(starts.map((r) => r.connection)).size).toBe(3);
+  });
+
+  it("removes an instance whose agent fails its version check, so later work finds it gone", async () => {
+    await seedRow({});
+    const sim = startDockerSim(d, AGENT_DIGEST);
+    const base = dockerProfile(await route());
+    await transportCall(await route(), base, { method: "createFileSystem" });
+    sim.agent = (sub, value) =>
+      sub === "version"
+        ? {
+            t: "result",
+            ok: true,
+            value: { ...(value as { value: object }).value, treeSha256: "e".repeat(64) },
+          }
+        : value;
+    await expect(transportCall(await route(), base, { method: "create" })).rejects.toThrow(
+      "does not match the pinned version",
+    );
+    expect(sim.containers.has(SIM_CONTAINER)).toBe(false);
+    expect(d.business().map((r) => `${r.method} ${r.path}`)).toContain(
+      `DELETE /v1.44/containers/${SIM_CONTAINER}?force=true&v=false`,
+    );
+    const resourceId = "e".repeat(64);
+    const profile = { ...base, identity: { ...base.identity, resourceId } };
+    await expect(
+      transportCall(await route(), profile, { method: "stat", path: "/workspace" }),
+    ).rejects.toBeInstanceOf(SandboxGoneError);
   });
 
   it("writes, reads, stats, lists and scans through attached agent execs", async () => {

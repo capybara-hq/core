@@ -422,7 +422,16 @@ describe("volume mounts belong to the creating device", () => {
 
   it("forwards a mount of the same device's volume", async () => {
     const { answer, forwarded } = await create(
-      profileCreate({ Mounts: [volume(`cap-device-${DEVICE_ID}-skills`)] }),
+      profileCreate({
+        Mounts: [
+          {
+            Type: "volume",
+            Source: `cap-device-${DEVICE_ID}-skills`,
+            Target: "/skills",
+            ReadOnly: true,
+          },
+        ],
+      }),
     );
     expect(answer.status).toBe(201);
     expect(forwarded).toHaveLength(1);
@@ -600,5 +609,108 @@ describe("the exec create allowlist", () => {
     expect(answer.status).toBe(403);
     expect(answer.json().reason).toBe("create_refused");
     expect(forwarded).toEqual([]);
+  });
+});
+
+/** The guard holds each image to its exact profile (#2312 C4a review). */
+describe("the exact sandbox profile", () => {
+  const ws = { Type: "volume", Source: `cap-device-${DEVICE_ID}-ws`, Target: "/workspace" };
+  const skills = {
+    Type: "volume",
+    Source: `cap-device-${DEVICE_ID}-skills`,
+    Target: "/skills",
+    ReadOnly: true,
+  };
+  const state = {
+    Type: "volume",
+    Source: `cap-device-${DEVICE_ID}-state`,
+    Target: "/var/lib/capybara",
+  };
+  const tmpfs = {
+    "/tmp": "size=64m,mode=1777,nosuid,nodev",
+    "/run/cap": "size=8m,mode=0755,nosuid,nodev,noexec",
+  };
+
+  it("forwards the three device volumes at their targets and both tmpfs mounts", async () => {
+    const { answer, forwarded } = await create(
+      profileCreate({ Mounts: [ws, skills, state], Tmpfs: tmpfs }),
+    );
+    expect(answer.status).toBe(201);
+    expect(forwarded).toHaveLength(1);
+  });
+
+  it.each([
+    ["a workspace volume at /etc", [{ ...ws, Target: "/etc" }]],
+    ["a workspace volume at /skills", [{ ...ws, Target: "/skills", ReadOnly: true }]],
+    ["a writable skills mount", [{ ...skills, ReadOnly: false }]],
+    ["a skills mount without ReadOnly", [{ ...skills, ReadOnly: undefined }]],
+    ["a read-only workspace", [{ ...ws, ReadOnly: true }]],
+    ["the state volume at /workspace", [{ ...state, Target: "/workspace" }]],
+    ["a target twice", [ws, ws]],
+  ])("refuses %s", async (_name, mounts) => {
+    await expectRefused(
+      profileCreate({ Mounts: JSON.parse(JSON.stringify(mounts)) }),
+      "create_refused",
+    );
+  });
+
+  it.each([
+    ["at /var/tmp", { ...tmpfs, "/var/tmp": "size=1m" }],
+    ["at /workspace", { "/workspace": "size=1m" }],
+    ["at /run", { "/run": "size=1m" }],
+  ])("refuses a tmpfs %s", async (_name, Tmpfs) => {
+    await expectRefused(profileCreate({ Tmpfs }), "create_refused");
+  });
+
+  it.each([
+    ["PidsLimit", { PidsLimit: undefined }],
+    ["Memory", { Memory: undefined }],
+    ["MemorySwap", { MemorySwap: undefined }],
+    ["NanoCpus", { NanoCpus: undefined }],
+  ])("refuses a create without %s", async (_name, hostConfig) => {
+    await expectRefused(profileCreate(hostConfig), "create_refused");
+  });
+
+  it.each([
+    ["another pids limit", { PidsLimit: 4096 }],
+    ["unlimited swap", { MemorySwap: -1 }],
+    ["swap beyond the memory", { MemorySwap: 2 * 536_870_912 }],
+  ])("refuses %s", async (_name, hostConfig) => {
+    await expectRefused(profileCreate(hostConfig), "create_refused");
+  });
+
+  it.each([
+    ["another user", { User: "1000" }],
+    ["a user by name", { User: "root" }],
+    ["no user", { User: undefined }],
+  ])("refuses %s", async (_name, top) => {
+    await expectRefused(profileCreate({}, top), "create_refused");
+  });
+});
+
+describe("the exact egress profile", () => {
+  it("forwards the mount-free egress proxy as the image's user with its fixed limits", async () => {
+    const { answer, forwarded } = await create(profileCreate({}, { Image: EGRESS_IMAGE }));
+    expect(answer.status).toBe(201);
+    expect(forwarded).toHaveLength(1);
+  });
+
+  it.each([
+    [
+      "a mount",
+      {
+        Mounts: [{ Type: "volume", Source: `cap-device-${DEVICE_ID}-ws`, Target: "/workspace" }],
+      },
+    ],
+    ["a tmpfs", { Tmpfs: { "/tmp": "size=1m" } }],
+    ["the sandbox's pids limit", { PidsLimit: 1024 }],
+    ["more memory", { Memory: 536_870_912, MemorySwap: 536_870_912 }],
+    ["more CPU", { NanoCpus: 1_000_000_000 }],
+  ])("refuses an egress proxy with %s", async (_name, hostConfig) => {
+    await expectRefused(profileCreate(hostConfig, { Image: EGRESS_IMAGE }), "create_refused");
+  });
+
+  it("refuses an egress proxy running as root", async () => {
+    await expectRefused(profileCreate({}, { Image: EGRESS_IMAGE, User: "0" }), "create_refused");
   });
 });

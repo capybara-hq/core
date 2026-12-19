@@ -397,7 +397,7 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
       refuse("network_refused");
     // The field allowlist, then the runtime and the pinned image: in paired mode (isolated
     // placement) only runsc, so the guard holds even if a route reads a false fact as ok.
-    checkCreateFields(create, { paired, images: pinned, name });
+    checkCreateFields(create, { paired, images: pinned, egressImage: options.images.egress, name });
     const names = new Set<string>(mode === "none" ? [] : [mode]);
     const networking = jsonField(create, "NetworkingConfig");
     if (networking !== undefined && networking !== null) {

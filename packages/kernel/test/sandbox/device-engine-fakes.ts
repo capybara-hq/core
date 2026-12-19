@@ -35,12 +35,47 @@ export const CONTAINER_CREATE = `/v1.44/containers/create?name=cap-device-${DEVI
  * A container create body the guard admits: the transport's profile with the forbidden keys left
  * out (spec §2.6). `hostConfig` and `top` override or add fields; an `undefined` value drops one.
  */
+/**
+ * The transport's create body for the image `top.Image` names (the sandbox by default): the
+ * sandbox profile, or the mount-free egress proxy profile. `undefined` drops a field.
+ */
 export function profileCreate(
   hostConfig: Record<string, unknown> = {},
   top: Record<string, unknown> = {},
 ): Record<string, unknown> {
   const drop = (value: Record<string, unknown>) =>
     Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined));
+  const egress = top.Image === EGRESS_IMAGE;
+  const common = {
+    Privileged: false,
+    CapDrop: ["ALL"],
+    NetworkMode: "none",
+    PidMode: "",
+    IpcMode: "private",
+    CgroupnsMode: "private",
+    UTSMode: "",
+    UsernsMode: "",
+    SecurityOpt: ["no-new-privileges", SANDBOX_SECCOMP_OPT],
+    ReadonlyRootfs: true,
+    Runtime: "runc",
+    Init: true,
+  };
+  if (egress)
+    return drop({
+      Image: EGRESS_IMAGE,
+      User: "1000",
+      Env: ["CAP_EGRESS_ALLOW=[]"],
+      Labels: { "dev.capybara.owner": "kernel" },
+      ...top,
+      HostConfig: drop({
+        ...common,
+        NanoCpus: 500_000_000,
+        Memory: 134_217_728,
+        MemorySwap: 134_217_728,
+        PidsLimit: 128,
+        ...hostConfig,
+      }),
+    });
   return drop({
     Image: SANDBOX_IMAGE,
     WorkingDir: "/workspace",
@@ -50,15 +85,7 @@ export function profileCreate(
     Labels: { "dev.capybara.owner": "kernel" },
     ...top,
     HostConfig: drop({
-      Privileged: false,
-      CapDrop: ["ALL"],
-      NetworkMode: "none",
-      PidMode: "",
-      IpcMode: "private",
-      CgroupnsMode: "private",
-      UTSMode: "",
-      UsernsMode: "",
-      SecurityOpt: ["no-new-privileges", SANDBOX_SECCOMP_OPT],
+      ...common,
       Mounts: [
         {
           Type: "volume",
@@ -67,14 +94,11 @@ export function profileCreate(
           ReadOnly: false,
         },
       ],
-      ReadonlyRootfs: true,
       Tmpfs: { "/tmp": "size=64m,mode=0700,nosuid,nodev,noexec" },
-      Runtime: "runc",
-      Init: true,
       NanoCpus: 1_000_000_000,
       Memory: 536_870_912,
       MemorySwap: 536_870_912,
-      PidsLimit: 128,
+      PidsLimit: 1024,
       ShmSize: 67_108_864,
       ...hostConfig,
     }),
@@ -87,7 +111,10 @@ export function defaultInfo(id: string): Record<string, unknown> {
     Containers: 3,
     SecurityOptions: ["name=apparmor", "name=seccomp,profile=builtin", "name=cgroupns"],
     CgroupVersion: "2",
-    Runtimes: { runc: { path: "runc" }, runsc: { path: "/usr/local/bin/runsc" } },
+    Runtimes: {
+      runc: { path: "runc" },
+      runsc: { path: "/usr/local/bin/runsc", runtimeArgs: ["--oci-seccomp"] },
+    },
     Labels: [],
   };
 }

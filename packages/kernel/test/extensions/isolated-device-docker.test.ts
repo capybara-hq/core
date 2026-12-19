@@ -11,6 +11,7 @@ import {
   checkCreateFields,
   checkExecCreate,
   checkVolumeCreate,
+  SANDBOX_PIDS_LIMIT,
 } from "../../src/sandbox/device-engine-guard/create-body.js";
 import { matchRoute } from "../../src/sandbox/device-engine-guard/routes.js";
 import { SANDBOX_SECCOMP_OPT } from "../../src/sandbox/device-engine-guard/seccomp-profile.js";
@@ -25,6 +26,7 @@ import {
   dockerContainerBody,
   dockerStopTransport,
   dockerTransport,
+  PIDS_LIMIT,
   retireDockerInstance,
 } from "../../src/sandbox/provider-transports/docker.js";
 import { capture } from "../fixtures/plugins/isolated-device-provider/capture.js";
@@ -113,6 +115,7 @@ function admittedByGuard(wire: unknown) {
     checkCreateFields(r.body, {
       paired: false,
       images: [profile.image, profile.egressImage],
+      egressImage: profile.egressImage,
       name: r.query.name ?? "",
     });
   if (route.kind === "exec-create") checkExecCreate(r.body);
@@ -293,6 +296,11 @@ describe("create", () => {
     expect(JSON.stringify(endpoint.requests)).not.toContain(secrets.registryAuth);
   });
 
+  it("sends the process cap the guard pins", () => {
+    expect(PIDS_LIMIT).toBe(SANDBOX_PIDS_LIMIT);
+    expect(dockerContainerBody(fresh).HostConfig.PidsLimit).toBe(SANDBOX_PIDS_LIMIT);
+  });
+
   it("keeps the create body with the inline seccomp profile under HAProxy's 32 KiB limit", () => {
     const body = Buffer.byteLength(JSON.stringify(dockerContainerBody(fresh)));
     expect(body).toBeGreaterThan(9_470);
@@ -359,6 +367,21 @@ describe("create", () => {
     ["another name", (i) => (i.Name = "/cap-device-other")],
     ["another fence label", (i) => (i.Config.Labels.fence = "10")],
     ["a running state", (i) => (i.State = { Status: "running", Running: true, Paused: false })],
+    // Fields the profile does not set: each must keep its default (#2312 C4a review).
+    ["a sysctl", (i) => (i.HostConfig.Sysctls = { "net.ipv4.ip_forward": "1" })],
+    ["no masked paths", (i) => (i.HostConfig.MaskedPaths = [])],
+    ["fewer masked paths", (i) => (i.HostConfig.MaskedPaths = ["/proc/kcore"])],
+    ["no read-only paths", (i) => (i.HostConfig.ReadonlyPaths = [])],
+    ["a cgroup parent", (i) => (i.HostConfig.CgroupParent = "/system.slice")],
+    ["a ulimit", (i) => (i.HostConfig.Ulimits = [{ Name: "nofile", Soft: 1, Hard: 1 }])],
+    ["an added group", (i) => (i.HostConfig.GroupAdd = ["0"])],
+    ["a device cgroup rule", (i) => (i.HostConfig.DeviceCgroupRules = ["c *:* rwm"])],
+    ["the OOM killer off", (i) => (i.HostConfig.OomKillDisable = true)],
+    ["a restart policy", (i) => (i.HostConfig.RestartPolicy = { Name: "always" })],
+    ["an extra host", (i) => (i.HostConfig.ExtraHosts = ["metadata:169.254.169.254"])],
+    ["an unknown HostConfig field", (i) => (i.HostConfig.FutureField = { on: true })],
+    ["an unconfined AppArmor profile", (i) => (i.AppArmorProfile = "unconfined")],
+    ["an unexpected label", (i) => (i.Config.Labels["com.docker.compose.project"] = "x")],
   ];
   it.each(constants)("refuses %s on the created container and never starts it", async (_, edit) => {
     const steps = createSteps.slice(0, createSteps.indexOf("created") + 1);
@@ -379,7 +402,7 @@ describe("create", () => {
     ["ptrace open", { ptraceScope: 0 }],
   ])("refuses a version answer with %s", async (_, change) => {
     vi.spyOn(Date, "now").mockReturnValue(NOW);
-    const { endpoint, work } = harness(createSteps, (step, value) =>
+    const { endpoint, work } = harness([...createSteps, "remove", "removed"], (step, value) =>
       step === "versionAttach"
         ? { ...(value as object), value: { ...(value as { value: object }).value, ...change } }
         : value,
@@ -392,7 +415,7 @@ describe("create", () => {
 
   it("refuses a version answer with an extra field", async () => {
     vi.spyOn(Date, "now").mockReturnValue(NOW);
-    const { endpoint, work } = harness(createSteps, (step, value) =>
+    const { endpoint, work } = harness([...createSteps, "remove", "removed"], (step, value) =>
       step === "versionAttach"
         ? { ...(value as object), value: { ...(value as { value: object }).value, extra: true } }
         : value,
@@ -400,10 +423,42 @@ describe("create", () => {
     await expect(work({ method: "create" }, fresh).run()).rejects.toThrow();
     endpoint.done();
   });
+
+  it("removes the started instance when settle or harden refuses, and later work finds it gone", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(NOW);
+    for (const failing of ["settleAttach", "hardenAttach"]) {
+      const at = createSteps.indexOf(failing as StepName) + 1;
+      const { endpoint, work } = harness(
+        [...createSteps.slice(0, at), "remove", "removed"],
+        (step, value) =>
+          step === failing ? { t: "result", ok: false, error: { code: "internal" } } : value,
+      );
+      await expect(work({ method: "create" }, fresh).run()).rejects.toThrow();
+      endpoint.done();
+    }
+    const later = harness(["removed"]);
+    await expect(later.work(file.stat).run()).rejects.toBeInstanceOf(SandboxGoneError);
+    later.endpoint.done();
+  });
+
+  it("keeps the refusal when the removal after a failed prepare cannot be sent", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(NOW);
+    const { endpoint, work } = harness([...createSteps, "remove"], (step, value) => {
+      if (step === "remove") throw new Error("connection lost");
+      return step === "versionAttach"
+        ? { ...(value as object), value: { ...(value as { value: object }).value, contract: 1 } }
+        : value;
+    });
+    await expect(work({ method: "create" }, fresh).run()).rejects.toThrow(
+      "does not match the pinned version",
+    );
+    endpoint.done();
+  });
 });
 
 type Inspect = {
   Id: string;
+  AppArmorProfile?: string;
   Name: string;
   State: Record<string, unknown>;
   Config: { User: string; Cmd: string[]; Image: string; Labels: Record<string, string> };
@@ -527,6 +582,21 @@ describe("lifecycle", () => {
     }
   });
 
+  it("removes the instance when its prepare refuses on resume", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(NOW);
+    const { endpoint, work } = harness(
+      ["running", ...prepare, "remove", "removed"],
+      (step, value) =>
+        step === "versionAttach"
+          ? { ...(value as object), value: { ...(value as { value: object }).value, contract: 1 } }
+          : value,
+    );
+    await expect(work({ method: "resume", live: [] }).run()).rejects.toThrow(
+      "does not match the pinned version",
+    );
+    endpoint.done();
+  });
+
   it("refuses resume tags that are not tags before sending", async () => {
     const { endpoint, work } = harness();
     for (const live of [["Bad Tag"], [""], ["a".repeat(65)]])
@@ -607,6 +677,49 @@ describe("files", () => {
     await expect(work(op).run()).resolves.toEqual({
       value: values[name as keyof typeof values],
     });
+    endpoint.done();
+  });
+
+  it.each([
+    ["a slash", [{ path: "/workspace/app", suggestedName: "a/b" }]],
+    ["a parent step", [{ path: "/workspace/app", suggestedName: ".." }]],
+    ["a hidden parent step", [{ path: "/workspace/app", suggestedName: "x..y" }]],
+    ["an overlong name", [{ path: "/workspace/app", suggestedName: "a".repeat(256) }]],
+    ["only control characters", [{ path: "/workspace/app", suggestedName: "\u0007\u001b" }]],
+  ])("refuses a scan suggestion with %s", async (_, value) => {
+    const { endpoint, work } = harness(["running", ...agent("scan")], (step, answer) =>
+      step === "scanAttach" ? { ...(answer as object), value } : answer,
+    );
+    await expect(work(file.scan).run()).rejects.toThrow();
+    endpoint.done();
+  });
+
+  it("strips control characters from a scan suggestion", async () => {
+    const { endpoint, work } = harness(["running", ...agent("scan")], (step, answer) =>
+      step === "scanAttach"
+        ? {
+            ...(answer as object),
+            value: [{ path: "/workspace/app", suggestedName: "a\u0000p\u001b[31mp\u0085\u007f" }],
+          }
+        : answer,
+    );
+    await expect(work(file.scan).run()).resolves.toEqual({
+      value: [{ path: "/workspace/app", suggestedName: "ap[31mp" }],
+    });
+    endpoint.done();
+  });
+
+  it.each([
+    ["an overlong name", "a".repeat(256)],
+    ["a control character", "a\u001bb"],
+    ["a C1 control character", "a\u0085b"],
+  ])("refuses a list entry with %s", async (_, name) => {
+    const { endpoint, work } = harness(["running", ...agent("list")], (step, answer) =>
+      step === "listAttach"
+        ? { ...(answer as object), value: { entries: [{ name, isDir: false }], truncated: false } }
+        : answer,
+    );
+    await expect(work(file.list).run()).rejects.toThrow();
     endpoint.done();
   });
 
@@ -761,6 +874,20 @@ describe("stop and retirement", () => {
     const gone = harness(["removed"]);
     await stop(gone.route);
     gone.endpoint.done();
+  });
+
+  it("stops and retires with the pinned images missing, and never pulls", async () => {
+    const missing = { ...proof, imagesReady: false };
+    const stopped = harness(["paused", "unpause", "running", "stop", "running", "kill", "exited"]);
+    stopped.route.attest = vi.fn(async () => missing);
+    await stop(stopped.route);
+    stopped.endpoint.done();
+    const retired = harness(["running", "stop", "exited", "retire", "removed"]);
+    retired.route.attest = vi.fn(async () => missing);
+    await scoped(() =>
+      retireDockerInstance(retired.route, profile, target(), new AbortController().signal),
+    );
+    retired.endpoint.done();
   });
 
   it("retires a stopped instance by name and keeps every volume", async () => {

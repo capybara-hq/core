@@ -18,6 +18,9 @@ export interface CreatePolicy {
   paired: boolean;
   /** The pinned image references; the create's Image must be exactly one of them. */
   images: readonly string[];
+  /** The pinned egress proxy image: its create is held to the egress profile, any other to the
+   * sandbox profile. */
+  egressImage: string;
   /** The create's `?name=`: `cap-device-<deviceId>-g<generation>` scopes its volume mounts. */
   name: string;
 }
@@ -109,7 +112,31 @@ const HOST_CONFIG_REQUIRED = [
   "capdrop",
   "readonlyrootfs",
   "init",
+  "pidslimit",
+  "memory",
+  "memoryswap",
+  "nanocpus",
 ] as const;
+
+/**
+ * The sandbox profile's exact values (spec §2.6; the transport's `dockerContainerBody`): a mount
+ * is one of the device's three volumes at its own target, with the skills volume read-only.
+ * Memory and CPU are the device's configured size, so the guard holds them to "no swap" only.
+ */
+export const SANDBOX_PIDS_LIMIT = 1024;
+const SANDBOX_MOUNTS: Readonly<Record<string, { suffix: string; readOnly: boolean }>> = {
+  "/workspace": { suffix: "ws", readOnly: false },
+  "/skills": { suffix: "skills", readOnly: true },
+  "/var/lib/capybara": { suffix: "state", readOnly: false },
+};
+const SANDBOX_TMPFS = ["/tmp", "/run/cap"];
+/** The egress proxy profile's exact values (C4b; rc.42's): mount-free, its image's user. */
+export const EGRESS_PROFILE = {
+  user: "1000",
+  pidsLimit: 128,
+  memory: 128 * 1024 * 1024,
+  nanoCpus: 500_000_000,
+} as const;
 
 const TOP_KEYS: Readonly<Record<string, Rule>> = {
   // Checked by the image rule below.
@@ -157,17 +184,49 @@ export function checkCreateFields(create: unknown, policy: CreatePolicy): void {
     refuse("runtime_refused");
   const image = field(create, "image");
   if (typeof image !== "string" || !policy.images.includes(image)) refuse("image_refused");
-  if (!fieldsAllowed(create, TOP_KEYS, ["image", "hostconfig"])) refuse("create_refused");
-  // A device mounts only its own volumes. A create whose name is not a device's (the egress
-  // proxy's name is C4's) mounts nothing.
+  if (!fieldsAllowed(create, TOP_KEYS, ["image", "hostconfig", "user"])) refuse("create_refused");
   const mounts = field(host, "mounts");
+  const tmpfs = field(host, "tmpfs");
+  const memory = field(host, "memory");
+  if (field(host, "memoryswap") !== memory) refuse("create_refused");
+  if (image === policy.egressImage) {
+    // The egress proxy mounts nothing and runs with fixed, small limits.
+    if (
+      field(create, "user") !== EGRESS_PROFILE.user ||
+      (Array.isArray(mounts) && mounts.length > 0) ||
+      (isStrictObject(tmpfs) && Object.keys(tmpfs).length > 0) ||
+      field(host, "pidslimit") !== EGRESS_PROFILE.pidsLimit ||
+      memory !== EGRESS_PROFILE.memory ||
+      field(host, "nanocpus") !== EGRESS_PROFILE.nanoCpus
+    )
+      refuse("create_refused");
+    return;
+  }
+  if (field(create, "user") !== "0" || field(host, "pidslimit") !== SANDBOX_PIDS_LIMIT)
+    refuse("create_refused");
+  if (isStrictObject(tmpfs) && Object.keys(tmpfs).some((path) => !SANDBOX_TMPFS.includes(path)))
+    refuse("create_refused");
+  // A device mounts only its own volumes, each at its own target. A create whose name is not a
+  // device's mounts nothing.
   if (Array.isArray(mounts) && mounts.length > 0) {
     const device = DEVICE_CONTAINER.exec(policy.name)?.[1];
     if (device === undefined) refuse("create_refused");
+    const targets = new Set<string>();
     for (const mount of mounts) {
-      const source = field(mount as StrictObject, "source");
-      if (typeof source !== "string" || !source.startsWith(`cap-device-${device}-`))
+      const target = field(mount as StrictObject, "target");
+      // Own keys only: the table is a plain object with a prototype.
+      const expected =
+        typeof target === "string" && Object.hasOwn(SANDBOX_MOUNTS, target)
+          ? SANDBOX_MOUNTS[target]
+          : undefined;
+      if (
+        !expected ||
+        targets.has(target as string) ||
+        field(mount as StrictObject, "source") !== `cap-device-${device}-${expected.suffix}` ||
+        (field(mount as StrictObject, "readonly") ?? false) !== expected.readOnly
+      )
         refuse("create_refused");
+      targets.add(target as string);
     }
   }
 }
