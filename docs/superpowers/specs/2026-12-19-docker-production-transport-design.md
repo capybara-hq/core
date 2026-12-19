@@ -203,6 +203,39 @@ device Engine D           isolation guard ◄── probe socket (§2.3), paired
 - On failure the guard answers nothing (no `engineTag`, no `deploymentId`) and closes the
   connection.
 - A missing measured fact (image, `runsc`, seccomp) is a refusal in C3, never an "ok".
+- **The S3 residual.** A process that can impersonate `sandbox-proxy` could relay a guard
+  challenge to a kernel replica and use the replica's proof on its own connection. The secret
+  never leaves the replicas, but a relayed proof is usable. That case is covered by network
+  position: only the kernel replicas and the guard sit on the networks where `sandbox-proxy` is
+  reachable, and `check:compose-sandbox` (C2b) proves that extension lanes and sandbox containers
+  cannot reach it. HAProxy deletes any client copy of `x-capybara-src`, sets it from the client
+  address, and never reuses a backend connection across clients; the guard requires the header
+  by default (C2b, #2304).
+- **Fail closed on the guard side as well (#2304 review).**
+  - The challenge is `GET /_capybara/challenge` and returns only the nonce. Unauthenticated
+    connections have a per-source cap and a short idle timeout before attest, so challenges cannot
+    fill the connection cap.
+  - In paired mode the guard refuses a container create unless `HostConfig.Runtime` is `runsc` and
+    `Image` is exactly one of the pinned digest references. It allows the egress network only for
+    the pinned egress image.
+  - The guard still *reports* image presence and `runsc` rather than refusing the attest, because
+    the first pull runs through the guard.
+- **C3 acceptance criteria (coordinator).**
+  - The attest answer is parsed strictly, and a missing or non-boolean fact counts as false.
+  - `deploymentId` equals `deployment.id` and the row; `engineTag` equals the row's tag; the mode
+    matches the placement.
+  - Isolated placement requires `runsc`. Device-only requires `runsc` unless the config explicitly
+    opts into `runc`.
+  - While an image is false, only `images/create?fromImage=<exact pinned digest>` is allowed on
+    that connection, followed by a re-attest. No create, start or exec runs until both images are
+    present.
+  - Every create uses a digest reference and the forced runtime, and the container is inspected
+    before start.
+- **The caller secret.** The installer generates `sandbox.engineGuard.callerSecret` as 32 random
+  bytes in base64 and prefers the `_FILE` form, because an env value is visible in
+  `docker inspect`.
+- **SELinux hosts.** The attest refuses without AppArmor, so it fails closed on SELinux hosts.
+  `capybara doctor isolation` says so and gives the fix.
 
 | Fact | How | Kind |
 | --- | --- | --- |
@@ -221,8 +254,9 @@ transport's inspect checks them on the created container before `start`:
 - a read-only root, `CapDrop: ["ALL"]` and `no-new-privileges`;
 - no `Binds` and no ports.
 
-seccomp and AppArmor stay on the daemon's defaults, measured above. The profile no longer sends
-them, which also keeps the ACL's `SecurityOpt` rule unchanged.
+AppArmor stays on the daemon's default, measured above. seccomp is measured on the daemon as
+well, and C4 adds one per-container profile on top: the default minus the ptrace family (§2.6).
+That is the only `SecurityOpt` value the ACL gains besides `no-new-privileges`.
 
 **Disk quota.** There is no `quota` fact, because `/info` cannot show whether the local driver
 supports `size`. As in rc.42, `DriverOpts.size` is sent only when a `volumeDriver` is configured.
@@ -323,14 +357,18 @@ E2B's envd `process.Start`. The E2B owner agreed the rows below, and they bind b
   socket. Network arguments are optional, and E2B never passes them.
 - **Output.** stdout is a stream of length-prefixed frames typed `out`, `err` or `result`, with
   exactly one `result`, and it comes last. stderr is diagnostics only and is never parsed.
-- **Users.** Each subcommand names its required user: `sandbox`, `capybara-svc` or `root`, never a
-  numeric uid. The dispatcher refuses when the effective uid is not that user's. The Docker profile
-  uses names.
+- **Users.** Every dispatcher entry starts as **root**, and every `docker exec` runs as `User: "0"`.
+  Each subcommand names the user its work runs as: `sandbox`, `capybara-svc` or `root`, never a
+  numeric uid. For a `sandbox` verb, the root dispatcher forks a child that drops to that user and
+  relays its reply (see "ptrace by construction" below). The dispatcher refuses when it does not
+  start as root.
 - **Durable state** lives on disk under `/var/lib/capybara`. Every piece of state that decides a
   stop, a kill, a sweep or an eviction is root-owned and written only by root through `O_NOFOLLOW`
   directory descriptors (`unlinkat` included):
-  - per-tag identity, start markers, exit records and spools in `/var/lib/capybara/cmd` (root
-    0755, files root 0644);
+  - per-tag identity, start markers and exit records in `/var/lib/capybara/cmd` (root 0755, files
+    root 0644);
+  - spools in `/var/lib/capybara/cmd/spool` (root:sandbox 0750, files root:sandbox 0640), so
+    `capybara-svc` cannot read the agent's command output;
   - tombstones and the watermark in `/var/lib/capybara/stops` (root 0755);
   - staging and the hardened-state record in `/var/lib/capybara/root` (root 0700).
 
@@ -339,11 +377,32 @@ E2B's envd `process.Start`. The E2B owner agreed the rows below, and they bind b
 - **The watermark (M2)** advances only from the kernel's `settle` frame `now`, over the root-owned
   index of root-written records. A tag time later than `now` is ignored, and no tombstone is ever
   deleted because of sandbox-controlled contents.
-- **Non-root replies are untrusted data.** `status`, `tail`, `file.read`, `file.stat`, `list` and
-  `scan` run as the sandbox user, so a sandbox process could interfere with them. The kernel treats
-  their answers as data for the model and the device page only. It takes stop, kill and liveness
-  evidence only from root verbs. Every sandbox-uid dispatcher first calls
-  `prctl(PR_SET_DUMPABLE, 0)`, so no other sandbox-uid process can attach to it with `ptrace`.
+  - `settle` sweeps tombstones at or below the watermark unless the tag still has a record, so
+    tombstones of tags that never ran do not pile up. `kill` writes no tombstone for an unrecorded
+    tag at or below the watermark and answers `stopped`. `status` then says `too_old`, and `exec`
+    refuses with `too_old`.
+  - `exec` and `background.start` re-check the watermark after writing the tag's `.rec`, and refuse
+    with `too_old` if a `settle` raised it in between.
+- **ptrace by construction (coordinator ruling, from live E2B evidence).** E2B's kernel 6.1 has no
+  Yama, and no seccomp profile can be set there, so the window before `PR_SET_DUMPABLE` takes
+  effect is closed by construction, the same way on Docker and E2B:
+  - every dispatcher starts as root and calls `prctl(PR_SET_DUMPABLE, 0)` first. It then runs the
+    digest precheck before reading stdin;
+  - sandbox-verb work (`status`, `tail`, `file.*`, `list`, `scan`) runs in a forked child that drops
+    (`setgroups([])`, `setresgid`, `setresuid`, verified, and a `setresuid(0)` that must fail). A
+    credential change leaves the process non-dumpable, so no sandbox process can attach to it at
+    any point;
+  - the child calls `PR_SET_DUMPABLE 0` again right after the drop, because a credential change
+    resets the flag to `fs.suid_dumpable`, which is 1 on some hosts. The output opener and the
+    command child do the same; for the command child that covers the window up to `execve`;
+  - root reads the child's single result frame under a deadline: the verb's own timeout plus a
+    margin, or a fixed bound. On expiry it sends SIGKILL, reaps, and refuses with
+    `relay_timeout`. The relayed frame is capped at twice the frame limit and parsed with the
+    duplicate-key and canonical checks;
+  - agent commands stay dumpable after `execve`: they are the same uid and the same trust as today.
+
+  The replies of sandbox verbs are still **untrusted data**. The kernel uses them for the model and
+  the device page only, and takes stop, kill and liveness evidence only from root verbs.
 - **Process identity** is `{bootId, incarnation, pid, startTime}`. Only the root `settle` creates
   `/run/cap/incarnation` (a root-owned file at 0644, in a root-owned directory at 0755). A non-root
   subcommand that finds it missing refuses and never creates it. On E2B `/run` is lost on every
@@ -361,8 +420,19 @@ E2B's envd `process.Start`. The E2B owner agreed the rows below, and they bind b
   - The in-VM timeout stays as the backstop.
   - A `/opt/cap/supervisor` the sandbox user starts fails every root verb's user check and never
     gains a subreaper role.
-- **Integrity.** Python always runs with `-I`. The dispatcher sets a fixed `PATH`, and the system
-  `PATH` is used only for helpers.
+  - The output file is opened by a child dropped to the run-as user, and its descriptor is passed
+    back to root. The handoff has a 5 s deadline. On expiry the opener is killed, the call refuses
+    with `open_timeout`, and the tag stays unknown.
+- **Command environment.** A command never inherits the dispatcher's environment (envd or root
+  variables). Its environment is a fixed base plus the frame's `env`:
+  - `PATH` is a constant in the hashed `/opt/cap` tree. It lists the system directories and the
+    image's documented tool directories, the npm-global bin included, so agent tools work without
+    the kernel knowing the image layout. A frame `PATH` is prepended to it, never a replacement;
+  - `HOME` comes from the run-as account's passwd entry, which is authoritative (`/workspace` in
+    this image);
+  - `LANG=C.UTF-8`.
+- **Integrity.** Python always runs with `-I`. The dispatcher sets the fixed `PATH` above, and the
+  system `PATH` is used only for helpers.
   - `/opt/cap` is root-owned, 0755 for directories and 0644 or 0755 for files, with no group or
     other write. It holds **no symlink at all**.
   - `version` walks the whole tree and checks those modes, and that `/var/lib/capybara/root` is
@@ -372,19 +442,32 @@ E2B's envd `process.Start`. The E2B owner agreed the rows below, and they bind b
     - they have no supplementary groups at all (`disk`, `shadow`, `docker`, gid 0 and the sudo
       groups included);
     - every uid-0 account is locked;
-    - the `su` PAM stack, includes followed, has no `pam_rootok` and no `pam_permit` except
-      Debian's stock `required pam_permit.so` directly after `requisite pam_deny.so` in the same
-      file; no PAM file has `nullok`;
+    - the `auth` stacks of `su` and `su-l`, or of `other` when either is missing, are, after
+      includes are expanded in stack order, **exactly the stock Debian shape** with only
+      allowlisted modules. A substack refuses. No `sufficient`, `done` or `ok` control is allowed
+      except the stock `[success=1 default=ignore] pam_unix.so` entry, which must be followed by
+      `requisite pam_deny.so` and then `required pam_permit.so`. So `pam_rootok`,
+      `auth sufficient pam_succeed_if.so uid >= 0` and `[success=done …]` on any module all
+      refuse. No PAM file has `nullok`;
     - no file capability exists, and no setuid or setgid file outside a pinned allowlist that ships
-      with the contract, except files owned by `sandbox` or `capybara-svc`, which grant nothing
-      beyond those accounts. The walk covers every mount except `proc`, `sys`, `dev` and mounts
+      with the contract. Files owned by `sandbox` or `capybara-svc` get **no exemption**: a setuid
+      `capybara-svc` file would let `sandbox` become `capybara-svc` and break their separation
+      (plugins#210). The walk covers every mount except `proc`, `sys`, `dev` and mounts
       marked `nosuid` in `/proc/self/mountinfo`. (Requiring `nosuid` everywhere is impossible:
       Docker named volumes such as `/workspace` cannot be mounted `nosuid`.) `/workspace` is walked
       only by `harden` and by `settle`, once per incarnation, not by every `version`: the check
       exists to catch image and template escalation paths, and a root-owned setid file placed
       there at runtime would already need root (coordinator ruling);
-    - `kernel.yama.ptrace_scope` is at least 1 where `/proc/sys` is writable (`harden` sets it on
-      E2B). Where `/proc/sys` is read-only, as on Docker, the host value is only reported.
+    - Yama: where it exists and is writable, `harden` raises `ptrace_scope` to at least 1; where it
+      exists, is unwritable and is 0, `version` refuses; where it is absent (E2B's kernel 6.1),
+      `version` reports `ptraceScope: "absent"` and does not refuse for that alone;
+    - **the ptrace self-probe** (in `version` and `harden`): the root dispatcher drops a
+      non-dumpable `sandbox` target, and a separately dropped `sandbox` prober tries
+      `PTRACE_ATTACH`, `process_vm_readv`, and reads of `/proc/<pid>/mem` and
+      `/proc/<pid>/environ` against it. Any success refuses with `ptrace_possible`. The red case
+      runs against a dumpable target from a helper that exists only in a test image layer, outside
+      the hashed tree; the production image has no such helper, flag or hook, and a test asserts
+      that.
 
     Only when all of that passes does it return the contract version and the sha256 of the tree.
     On Docker, `no-new-privileges` already makes the escalation part redundant, but the check runs
@@ -411,19 +494,23 @@ E2B's envd `process.Start`. The E2B owner agreed the rows below, and they bind b
     keep theirs;
   - it strips every `NOPASSWD` rule from `/etc/sudoers` and `/etc/sudoers.d`;
   - it drops `nullok` from every `/etc/pam.d` file;
-  - it sets `kernel.yama.ptrace_scope` to at least 1 where `/proc/sys` is writable;
-  - only when every `version` check then passes, it writes a hardened-state record under
-    `/var/lib/capybara/root`, bound to `agentDigest` and the incarnation. It also writes a
-    root-owned 0644 copy at `/run/cap/hardened`, because non-root calls cannot read the root
-    directory. Non-root calls check that copy against the current incarnation and their own hash
-    of `/opt/cap`.
+  - it sets `kernel.yama.ptrace_scope` to at least 1 where Yama exists and is writable;
+  - it walks `/workspace` for setid files and file capabilities, once per incarnation (as `settle`
+    does), and records a pass in `/run/cap/workspace-walked` (root 0644);
+  - it runs the ptrace self-probe;
+  - only when every `version` check and the escalation checks then pass, it writes a
+    hardened-state record under `/var/lib/capybara/root`, bound to `agentDigest` and the
+    incarnation. Otherwise it refuses with `escalation_possible` and writes nothing. Every
+    subcommand starts as root, so every check reads that root-only record; no readable copy
+    exists.
 
   On E2B the lockdown survives pause and resume, and the record is renewed with each incarnation.
   `version` verifies all of it on every incarnation, alongside the no-escalation and setuid checks.
   It refuses if any account is a member of `sudo`, `wheel` or `admin`, `sandbox` and
   `capybara-svc` included.
-  Every non-root subcommand refuses with `not_hardened` when the current incarnation and digest
-  have no valid record. On Docker's own image, `harden` is a verified no-op.
+  Every subcommand other than `version`, `harden` and `settle` refuses with `not_hardened` when the
+  current incarnation and digest have no valid record. On Docker's own image, `harden` changes
+  nothing and still runs every check.
 - **Finding processes (N3b).** No environment value ever selects or exempts a process: a sandbox
   command can drop `CAPYBARA_EXEC` for its children (`env -i`, or a double fork with a clean
   environment). The agent finds processes by:
@@ -440,30 +527,34 @@ E2B's envd `process.Start`. The E2B owner agreed the rows below, and they bind b
   - `kill.all` kills every process of the two uids, then rescans by uid. It answers
     `remaining: 0` only when that rescan finds none.
   - `settle` keeps only the root supervisors whose tags appear in the frame's `live` list, which
-    the kernel supplies, and their subtrees. It kills every other supervisor and every process of
-    the two uids outside those subtrees. On Docker after `unpause` that keeps the kernel's live
-    work alive. On E2B after a resume everything is already gone.
+    the kernel supplies, and their subtrees. It finds supervisors in the process table too, so a
+    dispatcher still launching (with no record yet) is killed. It kills every other supervisor and
+    every process of the two uids outside those subtrees. On Docker after `unpause` that keeps the
+    kernel's live work alive. On E2B after a resume everything is already gone.
+  - **`settle` fails closed.** After the kills it waits for its victims and rescans. If any unkept
+    supervisor or orphan remains, or a new one appeared, it refuses with `processes_remain`.
+    `kill.all` uses the same process-table scan.
   - `CAPYBARA_EXEC` remains only as a label in diagnostics.
 - **`init`** refuses to run as either sandbox user, since `kill.all` would otherwise end the
   container.
 
 | Subcommand | User | Frame fields | `result` |
 | --- | --- | --- | --- |
-| `version` | root | `{agentDigest}` | `{contract, treeSha256}` after the mode and no-escalation checks, or refusal |
+| `version` | root | `{agentDigest}` | `{contract, treeSha256, ptraceScope, workspaceChecked}` after the mode, no-escalation and ptrace checks, or refusal |
 | `harden` | root | `{agentDigest}` | `{hardened}`; idempotent, run with `settle` on the first root call of an incarnation, before any non-root exec and before the network opens (see below) |
 | `settle` | root | `{agentDigest, now, live}` | `{incarnation, swept}`; creates the incarnation, syncs barriers, advances the watermark from `now`, keeps only the `live` tags' supervisors; run on every resume before any work or stream |
 | `exec <tag>` | root (runs the command as `sandbox`) | `{agentDigest, runAs, command, cwd, env, timeoutMs, maxOutputBytes, network?}` | `{accepted, pid, startTime, startedAt, bootId, incarnation}`; a repeated tag answers `accepted: false` with the first identity; the command runs detached under a root supervisor, with output and exit in root-owned state |
 | `background.start <tag>` | root (runs the command as `sandbox`) | as `exec`, plus retention | as `exec` |
-| `status <tag>` | sandbox (untrusted) | `{}` | `{state, exitCode?, startedAt, finishedAt?}`, or `too_old` / `unknown` by the watermark rules |
-| `tail <tag>` | sandbox (untrusted) | `{offset, maxBytes}` | `{chunks: [{stream, text}], next, done, truncated}`; UTF-8-boundary truncation, chunks in arrival order |
+| `status <tag>` | root, work dropped to sandbox (untrusted) | `{}` | `{state, exitCode?, startedAt, finishedAt?}`, or `too_old` / `unknown` by the watermark rules |
+| `tail <tag>` | root, work dropped to sandbox (untrusted) | `{offset, maxBytes}` | `{chunks: [{stream, text}], next, done, truncated}`; UTF-8-boundary truncation, chunks in arrival order |
 | `kill <tag…>` | root | `{agentDigest, tags}` (≤ 1000, equal to argv) | `{killed, stopped}`; kills each root supervisor's subtree; tombstones unseen tags |
 | `kill.all` | root | `{agentDigest}` | `{matched, remaining: 0}` only after a rescan by uid finds no `sandbox` or `capybara-svc` process; idempotent |
 | `proc.verify <tag>` | root | `{agentDigest, pid, startTime, bootId, incarnation}` | `{alive}` or `{gone, proof: {reason}}` |
-| `file.read` | sandbox (untrusted) | `{path, maxBytes}` | `{bytes, truncated}` |
-| `file.write` | sandbox | `{path, bytes}` | `{written}` (Docker); the target is walked without following any link |
+| `file.read` | root, work dropped to sandbox (untrusted) | `{path, maxBytes}` | `{bytes, truncated}` |
+| `file.write` | root, work dropped to sandbox | `{path, bytes}` | `{written}` (Docker); the target is walked without following any link |
 | `file.commit <staging-id>` | root | `{agentDigest, target}` | `{written}` (E2B) |
-| `file.stat`, `list`, `scan` | sandbox | `{path, …}` | as the SDK shapes |
-| `service.*`, `service.network` | capybara-svc | per F1 | per F1 (not in the first ship) |
+| `file.stat`, `list`, `scan` | root, work dropped to sandbox (untrusted) | `{path, …}` | as the SDK shapes |
+| `service.*`, `service.network` | root, work dropped to capybara-svc | per F1 | per F1 (not in the first ship) |
 
 For `file.commit`, the staging id is a lowercase UUIDv4 that the kernel mints, matched against an
 exact pattern before the path `/var/lib/capybara/root/staging/<id>` is built. The command:
@@ -497,12 +588,12 @@ The ACL changes are:
 | --- | --- | --- |
 | API version | any `/v1.NN` or none | exactly `/v1.44/` on every path; anything else is 403. The transport moves from `/v1.45` to `/v1.44`. |
 | `/_ping`, `/version` | allowed | `/v1.44/version` only (the guard does its own probing) |
-| `/_capybara/attest` | — | `GET`, exact path, no query |
+| `/_capybara/challenge`, `/_capybara/attest` | — | `GET`, exact paths, no query; the guard mirrors the whole allowlist itself |
 | network names (`p_network`, `b_netname_cap`, `b_netmode_ok`, `b_endpoints_ok`) | `cap[a-z0-9_.-]*` | `cap-[a-z0-9_.-]+` |
 | container ops | start, stop, kill, restart, unpause | adds `pause` |
 | listing | — | none needed |
 | methods | GET, HEAD, POST, DELETE | GET, POST, DELETE (HEAD dropped) |
-| `SecurityOpt` | `no-new-privileges` only | unchanged |
+| `SecurityOpt` | `no-new-privileges` only | unchanged in C2; C4 adds exactly the kernel's seccomp profile (§2.6) |
 
 The plugin's `network` config regex narrows to `^cap-`, and the default becomes `cap-sandbox`.
 Pre-0.1.0, the name is renamed directly.
@@ -536,13 +627,23 @@ through the real HAProxy in the container tier (T8).
 - **Disk.** `DriverOpts.size` only with a configured `volumeDriver` (§2.3).
 - **Agent placement (accepted for C4 from P1a).**
   - The container runs `Cmd: ["/opt/cap/init"]` as root with `Init: true`.
-  - `/run/cap` is a root-owned tmpfs at 0755. It holds the incarnation and the readable
-    hardened-state copy.
+  - Every `docker exec` of the agent runs as `User: "0"` (§2.4, ptrace by construction).
+  - `/run/cap` is a root-owned tmpfs at 0755. It holds the incarnation and the per-incarnation
+    `workspace-walked` record.
   - `/var/lib/capybara` lives on the device's own volume, because the root file system is read-only
     and the tombstones, the watermark, the root state and the command records must survive instance
     recreation. Docker copies the image's per-directory ownership onto an empty volume at its first
-    mount, so the mixed owners survive: `bg` belongs to `sandbox` at 0700, `stops` to root at 0755,
-    `root` to root at 0700 and `svc` to `capybara-svc`.
+    mount, so the mixed owners survive: `cmd` belongs to root at 0755, `cmd/spool` to root:sandbox
+    at 0750, `stops` to root at 0755, `root` to root at 0700, `svc` to `capybara-svc`, and `bg`
+    (rc.42 only, until P2) to `sandbox` at 0700.
+- **seccomp layer (defence in depth).** The sandbox container's seccomp profile is the Docker
+  default minus `ptrace`, `process_vm_readv` and `process_vm_writev`. Its limit: a profile without
+  `ptrace` still leaves same-uid `/proc/<pid>/mem` reads open against a **dumpable** process, as P1a
+  measured. So seccomp alone does not protect a dumpable target. What protects the dispatchers is
+  that they are never dumpable (§2.4), and the self-probe proves it on every incarnation. The
+  layer is a C4 item. The kernel sends the profile in `SecurityOpt`, so in C4 the ACL's
+  `SecurityOpt` row and the guard's create check widen to exactly that profile, and nothing else.
+  The daemon's measured seccomp fact (§2.3) is unchanged.
 - **Config.** The host reads the plugin's deployment config fields `runtime`, `network`,
   `deniedCidrs`, `refuseOpenNetwork`, `volumeDriver` and `sandboxImage`. The child never sees
   them.
