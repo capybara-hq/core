@@ -1,5 +1,24 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.230
+
+### Patch Changes
+
+- 4f020f8: Drop the obsolete device grant timing columns (migration 0295): grant and directory expiry,
+  the reminder revision, work deadlines and acknowledged revisions, and dependency expiry. The
+  migration refuses to run while a timed grant or directory is still live. Remove the dated
+  withdrawal sweep and jobs, the owner list's `requiresConfirmation` flag and the one-shot
+  `capybara devices withdraw-dated-directories` command.
+- Updated dependencies [4f020f8]
+- Updated dependencies [b429ed5]
+- Updated dependencies [b57164d]
+- Updated dependencies [8ca9090]
+- Updated dependencies [5ae659d]
+- Updated dependencies [ee8405f]
+- Updated dependencies [3a86ad9]
+- Updated dependencies [102f82e]
+  - @capybara-hq/kernel@0.1.0-rc.201
+
 ## 0.1.0-rc.229
 
 ### Minor Changes
