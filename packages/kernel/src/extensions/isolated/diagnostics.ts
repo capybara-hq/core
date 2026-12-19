@@ -6,8 +6,10 @@ import { readFileSync } from "node:fs";
 export {
   KERNEL_QUERY_DIAGNOSTICS,
   type KernelQueryDiagnostic,
+  type KernelQueryStage,
   type KernelQueryStatement,
   traceKernelQueries,
+  withQueryStage,
 } from "../../infra/database/query-trace.js";
 
 // A brokered net.fetch's stages are traced inside the kernel's net client (#1519).

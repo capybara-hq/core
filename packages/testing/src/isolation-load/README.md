@@ -1053,7 +1053,9 @@ Each run archives unprobed and probed comparisons on the same runner. Set
 `spans=true` to add connector details to the probed comparison only. Local ci
 runs can use `--spans` (implies diagnostics). Inspect samples-isolated.jsonl for
 kernel.policyMs (reader invocation to the end of the bounded wait, including a
-refusal), kernel.methods, and connectorTiming. The latter separates KV reads and
+refusal; a cold call starts the read with its database grant check, so its policyMs
+counts from that early start and is recorded only when the grant passed),
+kernel.methods, and connectorTiming. The latter separates KV reads and
 writes, first connection acquisition, select, upsert and network. The first checkout
 includes any socket and lease work. The upsert acquires separately. SQL and MCP
 still run on KV hits. Callback intervals overlap the child timings. Keep unprobed

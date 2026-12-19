@@ -631,9 +631,19 @@ failure. Log the plugin and reason and count these refusals in
 `capybara_isolation_capacity_override_read_failures_total` with only `plugin` and
 `reason` (timeout or error). Caller cancellation and deadline expiry stay distinct.
 
+A cold admission (its grant check goes to the database) starts this read with the grant
+check, so the two round trips overlap (#2308); the 200 ms counts from the read's start.
+The read stays kernel-internal and org-scoped. It is applied, logged or counted only after
+the grant passed; a denied or unconfirmed grant discards it, and a denied cold grant costs
+two queries instead of one. The trade-off: a cold call that ends early (grant refused,
+caller cancelled, deadline passed) returns at once, but its org preflight slot stays held
+until its read settles, up to 200 ms, regardless of the abort and the deadline. So early
+reads in flight never exceed the org's preflight slots (`preflightsPerOrg`), however fast
+a revoked extension's calls are refused.
+
 A stored org row that fails validation refuses admission
 for that extension and org, including new upgrades. Log the plugin and org without
-the stored data. Count each invalid read, including admin reads, in
+the stored data. Count each invalid read the call consumes, including admin reads, in
 `capybara_isolation_invalid_org_overrides_total` by plugin only. The super admin
 can replace the invalid row through the existing org capacity PATCH with explicit
 weight, maxShare, maxUpgrades and dedicated mode. Record the repair in the audit

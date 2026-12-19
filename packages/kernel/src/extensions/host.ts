@@ -175,6 +175,7 @@ import {
   isolatedDeploymentSchema,
 } from "./isolated/admission.js";
 import {
+  gateAdmission,
   IsolatedInvocationGrants,
   type IsolatedRevocation,
   readIsolatedGrant,
@@ -5439,67 +5440,71 @@ export class ExtensionHost {
             !authority.signal.aborted &&
             !this.closed &&
             !this.stopping;
-          if (this.stopping || (active && this.drainingInstances.has(active)))
-            return Promise.reject(new ExtensionDrainingError(name));
-          if (active && this.predecessors.has(active))
-            return Promise.reject(new ExtensionDrainingError(name));
-          if (
-            (!current() || (!this.workersOpen && !(storage && storageGate?.ready()))) &&
-            !preparing()
-          )
-            return Promise.resolve(undefined);
-          const scope = orgId === undefined ? { plugin: name } : { plugin: name, orgId };
-          let firstProbeRead = preparing() && !current();
-          return this.isolatedGrants.issue(
-            scope,
-            async () => {
-              if (preparing()) {
-                const first = firstProbeRead;
-                firstProbeRead = false;
-                const previous = first ? this.registry.current(name) : undefined;
-                const epoch = this.grantEpoch.fresh();
-                if (epoch === undefined || !(await checkGrant()) || this.stopping) return false;
-                const observed = this.grantEpoch.fresh();
-                if (observed === undefined) return false;
-                // A periodic recheck can span publication only for this exact instance
-                // at the same epoch. Never carry an old result across both changes.
-                if (observed === epoch) return preparing() || current();
-                // A sibling publishing its status can advance the epoch during the first
-                // private admission. issue() tags this read with its original epoch, so
-                // it must read PostgreSQL again before it can issue the probe grant.
-                return first && preparing() && this.registry.current(name) === previous;
-              }
-              if (!canConfirm()) return false;
-              const old = active && this.predecessors.get(active);
-              if (!old?.publishedSha && (await checkGrant(orgId))) return canConfirm();
-              // Only a retained grant can get here after the local freeze. Admission is
-              // fenced at the lanes as well, including previously reserved calls.
-              const epoch = this.grantEpoch.fresh();
-              if (!old || !spec.sha256 || epoch === undefined) return false;
-              const read = () =>
-                confirmInstallPredecessor(db, {
-                  plugin: name,
-                  attemptId: old.attemptId,
-                  generation: old.generation,
-                  sha256: spec.sha256 as string,
-                  permissions: spec.permissions,
-                  ...(orgId !== undefined && { orgId }),
-                });
-              return (
-                (await (orgId === undefined ? read() : withOrgScope(orgId, read))) &&
-                canConfirm() &&
-                this.grantEpoch.fresh() === epoch
+          // refused here, a call never reaches the grant cache, its check or `onCheck` (#2308)
+          return gateAdmission(
+            {
+              draining: this.stopping || (!!active && this.drainingInstances.has(active)),
+              predecessor: !!active && this.predecessors.has(active),
+              current,
+              open: () => this.workersOpen || !!(storage && storageGate?.ready()),
+              preparing,
+            },
+            () => new ExtensionDrainingError(name),
+            () => {
+              const scope = orgId === undefined ? { plugin: name } : { plugin: name, orgId };
+              let firstProbeRead = preparing() && !current();
+              return this.isolatedGrants.issue(
+                scope,
+                async () => {
+                  if (preparing()) {
+                    const first = firstProbeRead;
+                    firstProbeRead = false;
+                    const previous = first ? this.registry.current(name) : undefined;
+                    const epoch = this.grantEpoch.fresh();
+                    if (epoch === undefined || !(await checkGrant()) || this.stopping) return false;
+                    const observed = this.grantEpoch.fresh();
+                    if (observed === undefined) return false;
+                    // A periodic recheck can span publication only for this exact instance
+                    // at the same epoch. Never carry an old result across both changes.
+                    if (observed === epoch) return preparing() || current();
+                    // A sibling publishing its status can advance the epoch during the first
+                    // private admission. issue() tags this read with its original epoch, so
+                    // it must read PostgreSQL again before it can issue the probe grant.
+                    return first && preparing() && this.registry.current(name) === previous;
+                  }
+                  if (!canConfirm()) return false;
+                  const old = active && this.predecessors.get(active);
+                  if (!old?.publishedSha && (await checkGrant(orgId))) return canConfirm();
+                  // Only a retained grant can get here after the local freeze. Admission is
+                  // fenced at the lanes as well, including previously reserved calls.
+                  const epoch = this.grantEpoch.fresh();
+                  if (!old || !spec.sha256 || epoch === undefined) return false;
+                  const read = () =>
+                    confirmInstallPredecessor(db, {
+                      plugin: name,
+                      attemptId: old.attemptId,
+                      generation: old.generation,
+                      sha256: spec.sha256 as string,
+                      permissions: spec.permissions,
+                      ...(orgId !== undefined && { orgId }),
+                    });
+                  return (
+                    (await (orgId === undefined ? read() : withOrgScope(orgId, read))) &&
+                    canConfirm() &&
+                    this.grantEpoch.fresh() === epoch
+                  );
+                },
+                () => {
+                  if (orgId === undefined) storageGate?.lost();
+                  lanes?.revokeOrg(orgId);
+                  const cutover = this.isolatedCutovers.get(name);
+                  if (orgId !== undefined && cutover !== undefined && cutover.previous === active)
+                    this.withdrawCutoverOrg(cutover, orgId);
+                },
+                authority.signal,
+                onCheck,
               );
             },
-            () => {
-              if (orgId === undefined) storageGate?.lost();
-              lanes?.revokeOrg(orgId);
-              const cutover = this.isolatedCutovers.get(name);
-              if (orgId !== undefined && cutover !== undefined && cutover.previous === active)
-                this.withdrawCutoverOrg(cutover, orgId);
-            },
-            authority.signal,
-            onCheck,
           );
         };
         let configuredFloor: number | undefined;
@@ -5595,7 +5600,10 @@ export class ExtensionHost {
             forget: (orgId) => this.laneDemand?.forget(name, revision, orgId),
           },
           readOrgAdmissionPolicy: async (orgId) => {
-            const result = await this.capacityOverrides?.readFor(name, orgId);
+            // reported by the preflight only once the grant passed (#2308)
+            const result = await this.capacityOverrides?.readFor(name, orgId, {
+              deferReport: true,
+            });
             if (result?.org) {
               const { weight, maxShare } = result.org;
               return { weight, maxShare };

@@ -78,12 +78,17 @@ function mergeSpans<T extends { startedAt: number; endedAt: number }>(
 }
 
 /**
- * The kernel's own PostgreSQL round trips inside a stage: external, the chain probe's. Round
- * trips that overlap (a cold call's policy read beside its grant read, #2308) count once.
+ * The stage's own PostgreSQL round trips inside it: external, the chain probe's. A round trip
+ * tagged with another stage (a cold call's policy read, which runs during its grant check, #2308)
+ * is that stage's and never subtracted here, so the enclosing stage is not understated. Own round
+ * trips that overlap count once.
  */
 function queriesIn(sample: Sample, stage: Stage): number {
   const inside = (sample.kernel?.kernelQueries ?? []).flatMap((q) =>
-    q.endedAt === null || q.startedAt < stage.startedAt || q.endedAt > stage.endedAt
+    q.endedAt === null ||
+    q.stage !== undefined ||
+    q.startedAt < stage.startedAt ||
+    q.endedAt > stage.endedAt
       ? []
       : [{ startedAt: q.startedAt, endedAt: q.endedAt }],
   );

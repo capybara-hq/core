@@ -492,3 +492,32 @@ export class IsolatedInvocationGrants {
     return pending;
   }
 }
+
+/** What the host knows about a revision when one of its calls asks for a grant. */
+export interface AdmissionGateState {
+  /** The replica is stopping, or this instance is draining. */
+  draining: boolean;
+  /** This instance is a predecessor kept only for a cutover. */
+  predecessor: boolean;
+  current: () => boolean;
+  /** Serving is open (workers started), or this storage call's store is ready. */
+  open: () => boolean;
+  /** A private storage probe of the instance being prepared. */
+  preparing: () => boolean;
+}
+
+/**
+ * The host's refusals before the grant cache (#2308): a draining, stopping or predecessor
+ * instance rejects with `draining()`, one that is not current or not yet serving is refused
+ * (undefined). Only an admissible call reaches `admit` ({@link IsolatedInvocationGrants.issue}),
+ * so a refused call never runs a database grant check or its `onCheck`.
+ */
+export function gateAdmission(
+  state: AdmissionGateState,
+  draining: () => Error,
+  admit: () => Promise<IsolatedInvocationGrant | undefined>,
+): Promise<IsolatedInvocationGrant | undefined> {
+  if (state.draining || state.predecessor) return Promise.reject(draining());
+  if ((!state.current() || !state.open()) && !state.preparing()) return Promise.resolve(undefined);
+  return admit();
+}

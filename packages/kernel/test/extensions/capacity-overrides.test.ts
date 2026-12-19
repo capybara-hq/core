@@ -9,7 +9,10 @@ import { sql } from "kysely";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
-import { CapacityOverrides } from "../../src/extensions/isolated/capacity-overrides.js";
+import {
+  CapacityOverrides,
+  InvalidOrgCapacityOverride,
+} from "../../src/extensions/isolated/capacity-overrides.js";
 import { OrgCapacityOverride } from "../../src/extensions/isolated/capacity-overrides.schemas.js";
 import { LaneDemandStore, MINUTE_MS } from "../../src/extensions/isolated/demand.js";
 import * as isolationMetrics from "../../src/extensions/isolated/metrics.js";
@@ -418,6 +421,37 @@ it("refuses a corrupt org override without affecting other orgs, plugins or depl
     });
     expect(await peer.readFor(name)).toEqual({ extension: { maxLanesPerGroup: 3 }, org: null });
     expect(await peer.readFor("other-plugin", orgB)).toEqual({ extension: null, org: null });
+    expect(invalid).toHaveBeenCalledExactlyOnceWith(name);
+  } finally {
+    log.mockRestore();
+    invalid.mockRestore();
+  }
+});
+
+it("leaves a deferred corrupt org override unreported until its consumer reports it (#2308)", async () => {
+  const name = "capacity-corrupt-deferred";
+  await db
+    .insertInto("extension_capacity_overrides")
+    .values({ plugin: name, org_id: orgB, overrides: '{"maxUpgrades":0,"bad":"private-canary"}' })
+    .execute();
+  const invalid = vi.spyOn(isolationMetrics, "recordInvalidOrgOverride");
+  const log = vi
+    .spyOn(kernel.app.get<KernelLogger>(KERNEL_ROOT_LOGGER), "error")
+    .mockImplementation(() => {});
+  try {
+    const error = await peer.readFor(name, orgB, { deferReport: true }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(InvalidOrgCapacityOverride);
+    expect(error).toMatchObject({ code: "extension.admission_refused" });
+    // a cold admission whose grant is then denied drops it here: nothing was logged or counted
+    expect(log).not.toHaveBeenCalled();
+    expect(invalid).not.toHaveBeenCalled();
+    (error as InvalidOrgCapacityOverride).report();
+    (error as InvalidOrgCapacityOverride).report();
+    expect(log).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("capacity"), {
+      plugin: name,
+      orgId: orgB,
+    });
+    expect(JSON.stringify(log.mock.calls)).not.toContain("private-canary");
     expect(invalid).toHaveBeenCalledExactlyOnceWith(name);
   } finally {
     log.mockRestore();

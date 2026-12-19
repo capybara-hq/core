@@ -24,14 +24,36 @@ export type KernelQueryStatement =
 export interface KernelQueryDiagnostic {
   callId: string;
   statement: KernelQueryStatement;
+  /**
+   * The preflight stage the round trip ran for when it is not the stage that encloses it: a cold
+   * call's policy read runs during its grant check (#2308). Absent otherwise.
+   */
+  stage?: KernelQueryStage;
   startedAt: number;
+  /**
+   * When the reply arrived: a promise's settlement, or the callback of a submitted query object
+   * (the scoped standalone reads). Null only for a submittable without a callback (a cursor).
+   */
   endedAt: number | null;
   ok: boolean | null;
 }
 
+/** A preflight stage that tags its round trips ({@link withQueryStage}). */
+export type KernelQueryStage = "policy-read";
+
 export const kernelQueryDiagnostics = channel(KERNEL_QUERY_DIAGNOSTICS);
 
 const queryContext = new AsyncLocalStorage<string>();
+const stageContext = new AsyncLocalStorage<KernelQueryStage>();
+
+/**
+ * Runs `run` with its round trips tagged as `stage`. Without a subscriber it only calls `run`, so
+ * an untraced call allocates nothing for it.
+ */
+export function withQueryStage<T>(stage: KernelQueryStage, run: () => T): T {
+  if (!kernelQueryDiagnostics.hasSubscribers) return run();
+  return stageContext.run(stage, run);
+}
 
 const wallClock = () => performance.timeOrigin + performance.now();
 
@@ -95,10 +117,12 @@ export function traceCheckout(client: pg.PoolClient): void {
     if (callId === undefined) return original.apply(this, args);
     const startedAt = wallClock();
     const statement = statementOf(args[0]);
+    const stage = stageContext.getStore();
     const publish = (endedAt: number | null, ok: boolean | null) =>
       kernelQueryDiagnostics.publish({
         callId,
         statement,
+        ...(stage !== undefined && { stage }),
         startedAt,
         endedAt,
         ok,

@@ -1,9 +1,11 @@
 import { getEventListeners } from "node:events";
 import { expect, it, vi } from "vitest";
 import {
+  type AdmissionGateState,
   GRANT_FULL_REVALIDATION_MS,
   type GrantEpochView,
   type GrantFence,
+  gateAdmission,
   IsolatedGrantUncertain,
   IsolatedInvocationGrants,
 } from "../../src/extensions/isolated/authorization.js";
@@ -661,4 +663,44 @@ it("reports each admission that joins a pending check (#2308)", async () => {
   expect(check).toHaveBeenCalledTimes(1);
   resolve(true);
   for (const grant of await Promise.all(admissions)) grant?.release();
+});
+
+it("refuses a draining, stopping, predecessor, not current or not serving call before the grant cache (#2308)", async () => {
+  const open: AdmissionGateState = {
+    draining: false,
+    predecessor: false,
+    current: () => true,
+    open: () => true,
+    preparing: () => false,
+  };
+  const draining = () => new Error("draining");
+  const { grants } = epochGrants();
+  const check = vi.fn(async () => true);
+  const onCheck = vi.fn();
+  const owner = instance().signal;
+  const admit = vi.fn(() =>
+    grants.issue({ plugin: "p", orgId: "o" }, check, undefined, owner, onCheck),
+  );
+  const refusals: Array<[string, Partial<AdmissionGateState>, "rejects" | "refused"]> = [
+    // a stopping replica and a draining instance share the flag
+    ["draining or stopping", { draining: true }, "rejects"],
+    ["predecessor", { predecessor: true }, "rejects"],
+    ["not current", { current: () => false }, "refused"],
+    ["not serving yet", { open: () => false }, "refused"],
+  ];
+  for (const [, change, outcome] of refusals) {
+    const gated = gateAdmission({ ...open, ...change }, draining, admit);
+    if (outcome === "rejects") await expect(gated).rejects.toThrow("draining");
+    else await expect(gated).resolves.toBeUndefined();
+  }
+  expect(admit).not.toHaveBeenCalled();
+  expect(check).not.toHaveBeenCalled();
+  expect(onCheck).not.toHaveBeenCalled();
+  // the storage probe of an instance being prepared still reaches the cache
+  (
+    await gateAdmission({ ...open, current: () => false, preparing: () => true }, draining, admit)
+  )?.release();
+  (await gateAdmission(open, draining, admit))?.release();
+  expect(admit).toHaveBeenCalledTimes(2);
+  expect(onCheck).toHaveBeenCalledTimes(1);
 });

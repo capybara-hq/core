@@ -98,6 +98,7 @@ import {
 } from "./admission.js";
 import { IsolatedGrantUncertain, type IsolatedInvocationGrant } from "./authorization.js";
 import { type BrokerOptions, createIsolatedBroker } from "./broker.js";
+import { InvalidOrgCapacityOverride } from "./capacity-overrides.js";
 import { type ChildCallback, ISOLATED_MAX_CALLBACKS } from "./child-protocol.js";
 import {
   CHANNEL_TERM_REQUESTS,
@@ -230,6 +231,7 @@ import {
   timeStage,
   traceKernelQueries,
   tracePreflight,
+  withQueryStage,
 } from "./diagnostics.js";
 import { type AdmissionIdentity, fairnessKey, type OrgAdmissionPolicy } from "./fair-queue.js";
 import { HttpExchange } from "./http-exchange.js";
@@ -1115,8 +1117,10 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
             orgId === undefined
               ? { ok: true, config: ctx.config, source: "platform" }
               : options.effective(orgId),
-          policy: (orgId, signal, deadline) =>
-            readBoundedAdmissionPolicy(
+          policy: async (orgId, signal, deadline) => {
+            // a gone caller starts no read
+            checkPolicyCaller(signal, deadline, performance.now());
+            return readBoundedAdmissionPolicy(
               startPolicyRead(
                 () => options.readOrgAdmissionPolicy?.(orgId) ?? Promise.resolve(undefined),
               ),
@@ -1125,7 +1129,8 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
               manifest.name,
               ctx.log,
               options.observer,
-            ),
+            );
+          },
         });
         await options.beforeBind?.(instance, false);
         ctx.provide("model-provider@2", isolatedPoint({ ...point }));
@@ -1434,9 +1439,9 @@ function startPolicyRead(read: () => Promise<OrgAdmissionPolicy | undefined>): P
 }
 
 /**
- * Waits for an unconsumed policy read to settle, at most its limit, so a refused admission keeps
- * its preflight slot while its read runs: a refused call cannot have more reads in flight than
- * the preflight slots admit. Its outcome is dropped.
+ * Resolves when a policy read settles, or at its limit counted from its start, whichever is
+ * first; never rejects. The preflight slot of a call that ended with the read in flight is
+ * released then. Its outcome is dropped.
  */
 async function settlePolicyRead(read: PolicyRead): Promise<void> {
   const left = read.startedAt + ORG_ADMISSION_POLICY_TIMEOUT_MS - performance.now();
@@ -1455,6 +1460,12 @@ async function settlePolicyRead(read: PolicyRead): Promise<void> {
   clearTimeout(timer);
 }
 
+/** Throws when the policy read's caller is gone: cancelled, or past its deadline. */
+function checkPolicyCaller(signal: AbortSignal, deadline: number | undefined, now: number) {
+  if (signal.aborted) throw new IsolatedRpcError("cancelled");
+  if (deadline !== undefined && now >= deadline) throw new IsolatedRpcError("deadline");
+}
+
 async function readBoundedAdmissionPolicy(
   read: PolicyRead,
   signal: AbortSignal,
@@ -1464,10 +1475,7 @@ async function readBoundedAdmissionPolicy(
   observer: IsolationObserver | undefined,
 ): Promise<OrgAdmissionPolicy | undefined> {
   const entered = performance.now();
-  const checkCaller = (now: number) => {
-    if (signal.aborted) throw new IsolatedRpcError("cancelled");
-    if (deadline !== undefined && now >= deadline) throw new IsolatedRpcError("deadline");
-  };
+  const checkCaller = (now: number) => checkPolicyCaller(signal, deadline, now);
   checkCaller(entered);
   // the limit counts from the read's start, which a cold admission moved before its grant check
   const limit = read.startedAt + ORG_ADMISSION_POLICY_TIMEOUT_MS;
@@ -1485,8 +1493,11 @@ async function readBoundedAdmissionPolicy(
     } catch (error) {
       const now = performance.now();
       checkCaller(now);
-      if (error instanceof ApiError && error.code === "extension.admission_refused")
+      if (error instanceof ApiError && error.code === "extension.admission_refused") {
+        // the grant passed: a corrupt stored override is logged and counted now (#2308)
+        if (error instanceof InvalidOrgCapacityOverride) error.report();
         throw new IsolatedRpcError("refused");
+      }
       return unavailable(
         timeout.signal.aborted || (read.settledAt ?? now) >= limit ? "timeout" : "error",
       );
@@ -1700,6 +1711,8 @@ async function bind(
     const invoke = async (): Promise<T> => {
       // Reserve against the same callback quota before decrypted config or grant queries can queue.
       let releaseAdmission: () => void;
+      // An early policy read still in flight when the preflight ends holds the slot (#2308).
+      let slotHeld: Promise<void> | undefined;
       // Diagnostics only: the preflight's hold time or refusal, for the load harness.
       const preflightTrace = setupCheck ? undefined : tracePreflight(dispatchCall?.callId);
       // Diagnostics only (#1519): the preflight's path stages and the kernel's own PostgreSQL
@@ -1788,7 +1801,8 @@ async function bind(
           const startPolicy = () => {
             if (!readPolicy || policyRead) return;
             policyStage = stageStart(stageId, "policy-read");
-            policyRead = startPolicyRead(readPolicy);
+            // tagged, so the trace never counts its round trip as the grant check's (#2308)
+            policyRead = startPolicyRead(() => withQueryStage("policy-read", readPolicy));
           };
           try {
             const storage = codecCall?.storage ? { signal: meta.signal } : undefined;
@@ -1803,33 +1817,38 @@ async function bind(
               gatewayAuthority = grant.authoritySignal;
             if (grant && readPolicy) {
               // The only consumer of the read's outcome: the grant passed.
-              startPolicy();
-              const started = policyRead as PolicyRead;
-              // consumed from here on: the cleanup below never sees it
-              policyRead = undefined;
               const read = linkSignals([grant.signal, meta.signal, codec?.signal]);
+              const deadline = codec?.deadline ?? facts?.deadlineAt;
               try {
+                // a warm call that is already gone starts no read
+                checkPolicyCaller(read.signal, deadline, performance.now());
+                startPolicy();
                 orgAdmissionPolicy = await readBoundedAdmissionPolicy(
-                  started,
+                  policyRead as PolicyRead,
                   read.signal,
-                  codec?.deadline ?? facts?.deadlineAt,
+                  deadline,
                   manifest.name,
                   ctx.log,
                   observer,
                 );
               } finally {
                 read.dispose();
-                stageEnd(policyStage);
-                if (preflightTrace) preflightTrace.policyMs = performance.now() - started.startedAt;
+                if (preflightTrace && policyRead)
+                  preflightTrace.policyMs = performance.now() - policyRead.startedAt;
               }
             }
           } finally {
-            // Refused, unconfirmed or failed before the grant passed: the early read's outcome is
-            // dropped unseen (no log, metric or policy), but the call keeps its preflight slot
-            // until the read settles or reaches its limit.
+            // Every exit, the grant-pass path's own errors included: the call itself ends now, but
+            // its preflight slot stays taken until its read settles or reaches its limit, so the
+            // org never has more policy reads in flight than preflight slots. Before the grant
+            // passed, the read's outcome is dropped unseen (no log, metric or policy).
             if (policyRead) {
-              await settlePolicyRead(policyRead);
-              stageEnd(policyStage);
+              const stage = policyStage;
+              slotHeld =
+                policyRead.settledAt === undefined
+                  ? settlePolicyRead(policyRead).then(() => stageEnd(stage))
+                  : undefined;
+              if (!slotHeld) stageEnd(stage);
             }
           }
         });
@@ -1838,7 +1857,8 @@ async function bind(
         grant?.release();
         throw error;
       } finally {
-        releaseAdmission();
+        if (slotHeld) void slotHeld.then(releaseAdmission, releaseAdmission);
+        else releaseAdmission();
         stageEnd(preflightStage);
         if (preflightTrace) publishPreflight(preflightTrace, "admitted");
       }
