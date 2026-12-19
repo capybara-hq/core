@@ -9,6 +9,7 @@ import {
 } from "./channel-windows.js";
 import type { RunnerCpu } from "./cpu-diagnostics.js";
 import type { DriverResult, HeavyRateStats, Phase, Sample } from "./driver.js";
+import { type ExpectationReport, renderExpectations } from "./expectation-run.js";
 import type { ServiceDescription } from "./host.js";
 import {
   type BucketSummary,
@@ -49,6 +50,7 @@ export type BudgetStatus =
   | "MISS"
   | "SKIPPED"
   | "invalid: host/harness saturated"
+  | "invalid: host saturated"
   | "invalid: boundary sensitive"
   | "invalid: lane start count mismatch";
 const FAIRNESS_RISE_LIMIT = 0.2;
@@ -64,7 +66,12 @@ export interface BudgetResult {
   value: number | null;
   unit: "ms" | "ratio" | "count";
   status: BudgetStatus;
-  nullPolicy?: "cold-sample-floor" | "warm-sample-floor" | "no-lane-start";
+  nullPolicy?:
+    | "cold-sample-floor"
+    | "warm-sample-floor"
+    | "no-lane-start"
+    /** A latency row judged against the hardware-derived expectation without data (a miss). */
+    | "expectation-no-data";
   note?: string;
 }
 
@@ -258,6 +265,10 @@ export interface IsolationLoadReport {
   callbackWindows?: Record<"steady" | "burst", Record<string, number> | null>;
   /** The PostgreSQL and Redis versions and limits the run used (capacity spec §8). */
   services?: ServiceDescription;
+  /** The hardware-derived expectations the latency rows were judged against (§1, #1519). */
+  expectations?: ExpectationReport;
+  /** Why the calibration failed: every latency row is then no data, judged a miss. */
+  calibrationFailure?: string;
   notes: string[];
 }
 
@@ -284,15 +295,29 @@ function appliesToStep(id: string, phase: "steady" | "burst", load: IsolationLoa
   return true;
 }
 
-/** The step budgets that missed in either window, as `id (window)`. */
+/** Marks a step miss that is a saturated host, not a budget: it ends the ramp (#1519). */
+export const SATURATED = "invalid: host saturated";
+
+/**
+ * The step budgets that missed in either window, as `id (window)`, and those whose window the
+ * expectation found saturated, as `id (window): invalid: host saturated`.
+ */
 export function stepMisses(
   windows: NonNullable<IsolationLoadReport["windows"]>,
   load: IsolationLoadReport["load"],
 ): string[] {
   return (["steady", "burst"] as const).flatMap((window) =>
     windows[window]
-      .filter((budget) => appliesToStep(budget.id, window, load) && budget.status === "MISS")
-      .map((budget) => `${budget.id} (${window})`),
+      .filter(
+        (budget) =>
+          appliesToStep(budget.id, window, load) &&
+          (budget.status === "MISS" || budget.status === SATURATED),
+      )
+      .map((budget) =>
+        budget.status === SATURATED
+          ? `${budget.id} (${window}): ${SATURATED}`
+          : `${budget.id} (${window})`,
+      ),
   );
 }
 
@@ -945,6 +970,8 @@ function unusableWindow({ load, windows, isolation }: IsolationLoadReport): stri
       const rows = windows[phase]?.filter((b) => b.id === id);
       const row = rows?.[0];
       const reason = `${phase} comparison unusable for ${id}`;
+      // A window the expectation found saturated is a result, not missing data (#1519).
+      if (row?.status === "invalid: host saturated" && rows?.length === 1) continue;
       if (row && row.status !== "PASS" && row.status !== "MISS")
         return `${reason} (${row.status})${row.note ? `: ${row.note}` : ""}`;
       if (!row || rows?.length !== 1) return `${reason} (expected one result)`;
@@ -960,7 +987,8 @@ function unusableWindow({ load, windows, isolation }: IsolationLoadReport): stri
         row.value === null &&
         row.status === "MISS" &&
         ((id === "cold-p99" && row.nullPolicy === "cold-sample-floor") ||
-          (id === "warm-p99" && row.nullPolicy === "warm-sample-floor"))
+          (id === "warm-p99" && row.nullPolicy === "warm-sample-floor") ||
+          row.nullPolicy === "expectation-no-data")
       )
         continue;
       return `${reason} (missing or nonfinite measurement)`;
@@ -1294,6 +1322,14 @@ export function renderMarkdown(report: IsolationLoadReport): string {
       `| ${budget.label} | ${budget.target} | ${budgetValue(budget)} | ${budget.status} | ${budget.note ?? ""} |`,
     );
   }
+  if (report.expectations) lines.push("", ...renderExpectations(report.expectations));
+  if (report.calibrationFailure !== undefined)
+    lines.push(
+      "",
+      "## Hardware-derived expectations",
+      "",
+      `**No data:** the calibration failed (${report.calibrationFailure}); every latency row is judged a miss.`,
+    );
   const control = report.arms.control;
   const isolated = report.arms.isolated;
   if (control?.modelWindows) {

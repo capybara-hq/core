@@ -8,12 +8,16 @@ import type {
   IsolatedPreflightDiagnostic,
   IsolatedRedisDiagnostic,
   IsolatedServingDiagnostic,
+  IsolatedStageDiagnostic,
   KernelConfig,
+  KernelQueryDiagnostic,
+  LaneStartSample,
 } from "@capybara-hq/kernel";
 import type { ChannelInput } from "./channel-session.js";
 import type { MetricPoint } from "./host-metrics.js";
 import type { Workload } from "./infra.js";
 import type { RpcFrameRow } from "./kernel-io-trace.js";
+import type { KernelPauses } from "./kernel-pauses.js";
 import type { Phase, ProcessPhase } from "./process-metrics.js";
 import type { ServiceProbe } from "./resource-diagnostics.js";
 
@@ -36,9 +40,30 @@ export interface FixtureObservation {
     upstreamMs: number;
   };
   kernelTrace?: KernelTrace;
+  /**
+   * The control arm's connector call with diagnostics: its PostgreSQL round trips, one per query
+   * on the replica's pools (the in-process extension's), for the traced-call test (#1519).
+   */
+  pgRoundTrips?: number;
+  /**
+   * A lone traced model call's frames, written and received by the kernel, from its acceptance to
+   * its first delta (#1519 hardware-derived expectations).
+   */
+  kernelFrames?: { sent: number; received: number; callbacks: Partial<Record<string, number>> };
+}
+
+/** A lane start with the RPC frames its lane carried until `initialize` returned (#1519). */
+export interface LaneStartTrace extends LaneStartSample {
+  frames: { sent: number; received: number };
 }
 
 /** The kernel's own view of an isolated call: its brokered callbacks and its preflight. */
+export interface KernelResources {
+  heapAfterGcBytes: number;
+  /** Active handles and requests (`process.getActiveResourcesInfo`), timers excluded. */
+  handles: number;
+}
+
 export interface KernelTrace {
   policyMs?: number;
   callbacks: Omit<IsolatedCallbackDiagnostic, "callId">[];
@@ -53,6 +78,17 @@ export interface KernelTrace {
   childPause?: Omit<IsolatedChildPauseDiagnostic, "callId">;
   /** The stages of the call's brokered upstream fetches (#1519). */
   netFetches?: Omit<IsolatedNetFetchDiagnostic, "callId">[];
+  /** The call's path stages with their schedstat wait (#1519 hardware-derived expectations). */
+  stages?: Omit<IsolatedStageDiagnostic, "callId">[];
+  /**
+   * The kernel's own PostgreSQL round trips in the call's preflight, one per query, with a traced
+   * fence's grant refresh that a cold call joins (#1519).
+   */
+  kernelQueries?: Omit<KernelQueryDiagnostic, "callId">[];
+  /** The replica's GC pauses and event-loop stalls that overlapped the call (#1519). */
+  kernelPauses?: KernelPauses;
+  /** The call's lane's `throttled_usec` delta over the call, ms; null: not measured (#1519). */
+  laneThrottledMs?: number | null;
 }
 
 /** Timing values are captured inside the replica even when the handler refuses the call. */
@@ -120,6 +156,8 @@ export type WorkerStart =
       spans?: true;
       /** Record the heavy phase's stalls into this directory (plan 2.7a-3). */
       stallDirectory?: string;
+      /** The Engine socket, to read a traced call's lane throttling (#1519). */
+      engineSocket?: string;
     };
 
 export type UpstreamUrls = { model: string; channel: string; mcp: string };
@@ -157,6 +195,9 @@ interface Methods {
   metrics: [undefined, MetricPoint[]];
   pgAcquires: [undefined, IsolatedPgAcquireDiagnostic[]];
   rpcFrames: [undefined, RpcFrameRow[]];
+  laneStarts: [undefined, LaneStartTrace[]];
+  /** The replica's heap after a full GC and its open handles (#1519 leak check). */
+  kernelResources: [undefined, KernelResources];
   createOrg: [{ login: string }, string];
   call: [{ orgId: string; workload: Workload; input: unknown; accountId: string }, CallResult];
   fence: [{ orgId: string }, null];

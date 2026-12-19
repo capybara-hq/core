@@ -1,15 +1,28 @@
+import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
+import type pg from "pg";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   type IsolatedRedisDiagnostic,
   type IsolatedRpcFrameDiagnostic,
+  type IsolatedStageDiagnostic,
   isolationRedisDiagnostics,
   isolationRpcFrameDiagnostics,
+  isolationStageDiagnostics,
   redisCallContext,
   rpcMethodClass,
+  stageStart,
+  threadWaitMs,
+  timeStage,
   tracedRedis,
+  traceKernelQueries,
 } from "../../src/extensions/isolated/diagnostics.js";
 import { IsolatedRpcPeer } from "../../src/extensions/isolated/rpc.js";
+import {
+  type KernelQueryDiagnostic,
+  kernelQueryDiagnostics,
+  traceCheckout,
+} from "../../src/infra/database/query-trace.js";
 
 // #1519 instrumentation: the kernel's I/O stages of isolated calls, published only to a
 // diagnostics subscriber and carrying bounded labels.
@@ -19,7 +32,9 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
 });
 
-function listen<T>(target: typeof isolationRedisDiagnostics): T[] {
+function listen<T>(
+  target: Pick<typeof isolationRedisDiagnostics, "subscribe" | "unsubscribe">,
+): T[] {
   const events: T[] = [];
   const sink = (event: unknown) => events.push(event as T);
   target.subscribe(sink);
@@ -104,5 +119,110 @@ describe("isolated I/O diagnostics", () => {
       receiver.close();
     });
     await expect(caller.call("broker.kv.get", null)).resolves.toBeNull();
+  });
+
+  it("traces every frame a side writes as sent, and a stream record as data", async () => {
+    const one = new PassThrough();
+    const two = new PassThrough();
+    const caller = new IsolatedRpcPeer(one, two, { diagnosticLane: "lane-caller" });
+    const receiver = new IsolatedRpcPeer(two, one, {
+      diagnosticLane: "lane-kernel",
+      handle: async () => null,
+    });
+    cleanups.push(() => {
+      caller.close();
+      receiver.close();
+    });
+    const events = listen<IsolatedRpcFrameDiagnostic>(isolationRpcFrameDiagnostics);
+    await caller.call("broker.kv.get", null);
+    const sent = events.filter((event) => event.kind === "sent");
+    expect(sent.map((event) => [event.lane, event.frame, event.method])).toEqual([
+      ["lane-caller", "request", "kv"],
+      ["lane-kernel", "reply", null],
+    ]);
+  });
+
+  it("times a stage with the thread's schedstat wait only with a subscriber and a call id", async () => {
+    expect(stageStart("call-1", "grant-check")).toBeUndefined();
+    const events = listen<IsolatedStageDiagnostic>(isolationStageDiagnostics);
+    expect(stageStart(undefined, "grant-check")).toBeUndefined();
+    await expect(timeStage("call-1", "grant-check", async () => 7)).resolves.toBe(7);
+    await expect(
+      timeStage("call-1", "kv-handler", async () => {
+        throw new Error("refused");
+      }),
+    ).rejects.toThrow("refused");
+    expect(events.map((event) => [event.callId, event.stage])).toEqual([
+      ["call-1", "grant-check"],
+      ["call-1", "kv-handler"],
+    ]);
+    const [first] = events;
+    expect(first?.endedAt).toBeGreaterThanOrEqual(first?.startedAt ?? Infinity);
+    // schedstat exists on Linux only; elsewhere the wait is reported unavailable
+    if (process.platform === "linux") expect(typeof first?.waitMs).toBe("number");
+    else {
+      expect(threadWaitMs()).toBeNull();
+      expect(first?.waitMs).toBeNull();
+    }
+  });
+
+  it("traces the kernel's own round trips only inside a traced preflight", async () => {
+    const pool = new EventEmitter();
+    pool.on("acquire", traceCheckout);
+    const issued: unknown[] = [];
+    const client = {
+      query: async (query: unknown) => {
+        issued.push(query);
+        return { rows: [] };
+      },
+    } as unknown as pg.PoolClient;
+    const checkout = async () => {
+      pool.emit("acquire", client);
+      await client.query("select 1");
+    };
+    // no subscriber: the client stays as it was
+    await traceKernelQueries("call-1", checkout);
+    const events = listen<KernelQueryDiagnostic>(kernelQueryDiagnostics);
+    await checkout();
+    expect(events).toEqual([]);
+    await traceKernelQueries("call-1", async () => {
+      await checkout();
+      await client.query({ text: "BEGIN" } as never);
+      await client.query("update capybara.x set y = 1");
+    });
+    // an untraced query on the wrapped client publishes nothing
+    await client.query("select 2");
+    expect(events.map((event) => [event.callId, event.statement, event.ok])).toEqual([
+      ["call-1", "select", true],
+      ["call-1", "begin", true],
+      ["call-1", "update", true],
+    ]);
+    expect(issued).toHaveLength(6);
+  });
+
+  it("reads the call when a query is issued, never at checkout", async () => {
+    const pool = new EventEmitter();
+    pool.on("acquire", traceCheckout);
+    const client = {
+      query: async () => ({ rows: [] }),
+    } as unknown as pg.PoolClient;
+    const events = listen<KernelQueryDiagnostic>(kernelQueryDiagnostics);
+    // the pool hands the client over outside the call (a new session's connect, a release to a
+    // waiter): the call's own prelude and read on it are still its round trips
+    pool.emit("acquire", client);
+    await traceKernelQueries("call-2", async () => {
+      await client.query("select pg_catalog.set_config('capybara.org_id', '', false); prepare p");
+      await client.query("select org_id from capybara.extension_capacity_overrides");
+    });
+    // checked out again under another call: wrapped once, attributed per query
+    await traceKernelQueries("call-3", async () => {
+      pool.emit("acquire", client);
+      await client.query("select 1");
+    });
+    expect(events.map((event) => [event.callId, event.statement])).toEqual([
+      ["call-2", "select"],
+      ["call-2", "select"],
+      ["call-3", "select"],
+    ]);
   });
 });

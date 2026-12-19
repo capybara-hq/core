@@ -2,6 +2,8 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { CapacityReport, MixResult } from "./capacity.js";
 import { renderChannelStart } from "./channel-windows.js";
+import { expectationRulesHash } from "./expectation.js";
+import { LATENCY_ROWS } from "./expectation-run.js";
 import { renderPreflight } from "./kernel-trace.js";
 
 const GIB = 1024 ** 3;
@@ -17,7 +19,7 @@ function renderMix(lines: string[], mix: MixResult): void {
     "",
     `## Mix: ${mix.mix}`,
     "",
-    `Run time: ${minutes(mix.durationMs)}. Ramp stopped at: ${mix.stop}.`,
+    `Run time: ${minutes(mix.durationMs)}. Ramp stopped at: ${mix.stop}.${mix.stop === "saturated" ? " **The host saturated first:** a step was `invalid: host saturated`, so the sustainable load is the last valid passing step." : ""}`,
   );
   lines.push(
     "",
@@ -40,6 +42,23 @@ function renderMix(lines: string[], mix: MixResult): void {
   mix.steps.forEach((step, i) => {
     for (const c of step.channelColdStarts ?? [])
       lines.push(`- Step ${i + 1}, ${renderChannelStart(c.arm, c)}`);
+  });
+  lines.push(
+    "",
+    "### Hardware-derived expectations by step",
+    "",
+    `Inventory and pins SHA-256 \`${expectationRulesHash()}\`. Each step's \`report.md\` holds the full section (calibration, E with its terms and SHA-256, validity, leak check, T_c, tails). The 4 vCPU reference values decide nothing.`,
+    "",
+    "| Step | Window | Row | Target | Measured | Result | Note |",
+    "| ---: | --- | --- | --- | ---: | --- | --- |",
+  );
+  mix.steps.forEach((step, i) => {
+    for (const window of ["steady", "burst"] as const)
+      for (const row of step.budgets?.[window] ?? [])
+        if (LATENCY_ROWS.some((latency) => latency.id === row.id))
+          lines.push(
+            `| ${i + 1} | ${window} | ${row.id} | ${row.target} | ${row.value === null ? "n/a" : `${row.value.toFixed(2)} ms`} | ${row.status} | ${row.note ?? ""} |`,
+          );
   });
   const s = mix.sustainable;
   if (!s) {

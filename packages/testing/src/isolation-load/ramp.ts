@@ -28,6 +28,11 @@ export interface StepVerdict<T> {
   pass: boolean;
   /** Budget ids that missed, e.g. `warm-p95 (burst)`. */
   misses: string[];
+  /**
+   * The step was `invalid: host saturated` (capacity spec §1, #1519): it ends the ramp without a
+   * bisection, and the sustainable load is the last valid passing step.
+   */
+  saturated?: boolean;
   /** The step's measurements (report, durations), carried through to the result. */
   detail: T;
 }
@@ -36,7 +41,7 @@ export interface RampResult<T> {
   steps: StepVerdict<T>[];
   /** The last passing step, or undefined when the first step already missed. */
   sustainable: StepVerdict<T> | undefined;
-  stop: "miss" | "max-steps";
+  stop: "miss" | "max-steps" | "saturated";
 }
 
 /** The members of step `index` (0-based) of the geometric ladder. */
@@ -70,6 +75,7 @@ export async function runRamp<T>(
     }
     lastPass = verdict;
   }
+  if (miss?.saturated) return { steps, sustainable: lastPass, stop: "saturated" };
   if (miss && lastPass && config.bisect && steps.length < config.maxSteps) {
     const members = Math.round((lastPass.members + miss.members) / 2);
     if (members > lastPass.members && members < miss.members) {

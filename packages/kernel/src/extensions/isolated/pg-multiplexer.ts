@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { chmod, lstat, realpath, rm } from "node:fs/promises";
 import { createServer, type Server, type Socket } from "node:net";
 import { basename, isAbsolute, join } from "node:path";
+import { Duplex } from "node:stream";
 import pg from "pg";
 import {
   diagnosticClock,
@@ -720,7 +721,10 @@ class BackendPool {
   ): Promise<Backend> {
     for (let attempt = 0; ; attempt++) {
       const backend = await this.borrowRaw(orgId, principal, signal);
-      if (trace) trace.assignedAt = diagnosticClock();
+      if (trace) {
+        trace.assignedAt = diagnosticClock();
+        trace.roundTrips += 1;
+      }
       try {
         await this.prelude(backend, orgId, signal);
         if (trace) trace.preparedAt = diagnosticClock();
@@ -1617,6 +1621,7 @@ class ClientConnection {
           queuedAt: diagnosticClock(),
           assignedAt: null,
           preparedAt: null,
+          roundTrips: 0,
         }
       : undefined;
     try {
@@ -1688,6 +1693,7 @@ class ClientConnection {
 
   /** A ReadyForQuery: the borrow ends when the backend is idle with nothing outstanding. */
   backendReady(backend: Backend): void {
+    if (this.borrowTrace) this.borrowTrace.roundTrips += 1;
     if (backend.outstanding > 0) return;
     if (backend.status === "I") {
       this.endBorrow("released");
@@ -1912,5 +1918,61 @@ export async function startPgMultiplexer(options: PgMultiplexerOptions): Promise
       return { ...pool.stats(), clients, bufferedBytes };
     },
     close,
+  };
+}
+
+/**
+ * Test seam, the `path` benchmarks only (#1519 hardware-derived expectations): one borrow's own
+ * work in the real backend pool, without its I/O. A pool of one idle backend whose socket answers
+ * the prelude's two simple queries at once in process (CommandComplete and ReadyForQuery each);
+ * `borrow` takes it, prepares it for the org and releases it back to idle. Never used by the host.
+ */
+export function pgBorrowBenchmark(): { borrow(orgId: string): Promise<void>; close(): void } {
+  const ready = Buffer.concat([message("Z", Buffer.from("I"))]);
+  const answer = Buffer.concat([
+    message("C", Buffer.from("DISCARD ALL\0")),
+    ready,
+    message("C", Buffer.from("SELECT 1\0")),
+    ready,
+  ]);
+  const socket = new Duplex({
+    read() {},
+    write(_chunk, _encoding, done) {
+      this.push(answer);
+      done();
+    },
+  });
+  const limits: PgMultiplexerLimits = {
+    backendsPerLogin: 1,
+    backendIdleMs: 60_000,
+    statementTimeoutMs: 60_000,
+    idleInTransactionMs: 60_000,
+  };
+  const pool = new BackendPool({
+    directory: "/nonexistent",
+    upstream: { kind: "socket", path: "/nonexistent/.s.PGSQL.5432", port: 5432 },
+    login: "path_bench",
+    database: "path_bench",
+    schema: "plugin_path_bench",
+    credential: {
+      current: () => ({ revision: 0, password: "" }),
+      recover: async () => undefined,
+    },
+    rls: "enforce",
+    limits: () => limits,
+    budgets: new PgLoginBudgets(),
+  });
+  const backend = new Backend(socket as unknown as Socket, undefined, pool);
+  pool.backends.add(backend);
+  pool.release(backend);
+  const signal = new AbortController().signal;
+  return {
+    async borrow(orgId) {
+      pool.release(await pool.borrow(orgId, signal, "service"));
+    },
+    close() {
+      clearTimeout(backend.idleTimer);
+      socket.destroy();
+    },
   };
 }

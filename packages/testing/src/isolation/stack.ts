@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { chmod, lstat, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdtemp, readFile, rm } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,10 +12,18 @@ import {
   Network,
   StartedNetwork,
   type StartedTestContainer,
-  Wait,
+  type WaitStrategy,
 } from "testcontainers";
 import { startPostgresContainer } from "../containers.js";
 import { ENGINE_API, resolveRuntimeImage } from "./engine.js";
+import {
+  containerState,
+  demuxDockerLogs,
+  lastLines,
+  READINESS_LOG_LINES,
+  waitUntilReady,
+  writeReadableFile,
+} from "./readiness.js";
 import { ISOLATION_RUNTIME_IMAGE } from "./runtime-image.js";
 import { stateDirectoryProblem } from "./state-directory.js";
 
@@ -70,6 +78,75 @@ async function loopbackOpen(port: number): Promise<boolean> {
   });
 }
 
+/** The container calls the readiness wait makes: Dockerode's, narrowed. */
+interface WaitedContainer {
+  inspect(): Promise<{ State?: { Running?: boolean; ExitCode?: number; Status?: string } }>;
+  logs(opts: { stdout: true; stderr: true; tail: number; follow: false }): Promise<Buffer>;
+}
+
+/**
+ * Ready once `port` accepts a connection on 127.0.0.1: the container's own port on the host
+ * network, or its published host port. Fails at once when the container exits, with its exit
+ * code and last log lines (#2245: a config HAProxy could not read only timed out before).
+ */
+export class ListeningOrExited implements WaitStrategy {
+  private timeoutMs = 30_000;
+  private timeoutSet = false;
+  constructor(
+    private readonly port: number,
+    private readonly published: boolean,
+  ) {}
+  async waitUntilReady(
+    container: WaitedContainer,
+    boundPorts: { getBinding(port: number): number },
+  ): Promise<void> {
+    const port = this.published ? boundPorts.getBinding(this.port) : this.port;
+    await waitUntilReady({
+      what: `The container listening on 127.0.0.1:${port}`,
+      ready: () => loopbackOpen(port),
+      state: async () => containerState(await container.inspect()),
+      logs: async () =>
+        demuxDockerLogs(
+          await container.logs({
+            stdout: true,
+            stderr: true,
+            tail: READINESS_LOG_LINES,
+            follow: false,
+          }),
+        ),
+      timeoutMs: this.timeoutMs,
+    });
+  }
+  withStartupTimeout(startupTimeoutMs: number): this {
+    this.timeoutMs = startupTimeoutMs;
+    this.timeoutSet = true;
+    return this;
+  }
+  isStartupTimeoutSet(): boolean {
+    return this.timeoutSet;
+  }
+  getStartupTimeout(): number {
+    return this.timeoutMs;
+  }
+}
+
+/**
+ * A private copy of an HAProxy config readable by HAProxy's user 99 (0644 in a 0755 directory),
+ * set explicitly so it does not depend on the caller's umask (#2245: under umask 077 the copy was
+ * 0600 and HAProxy exited).
+ */
+async function stageProxyConfig(
+  content: string,
+  stops: (() => Promise<unknown>)[],
+): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "capybara-engine-proxy-"));
+  stops.push(() => rm(dir, { recursive: true, force: true }));
+  await chmod(dir, 0o755);
+  const config = join(dir, "haproxy.cfg");
+  await writeReadableFile(config, content);
+  return config;
+}
+
 async function startLoopbackEngineProxy(guard: string, port: number): Promise<EngineProxy> {
   const stops: (() => Promise<unknown>)[] = [];
   let stopped: Promise<void> | undefined;
@@ -80,15 +157,9 @@ async function startLoopbackEngineProxy(guard: string, port: number): Promise<En
     return stopped;
   };
   try {
-    // A private copy readable by HAProxy's user 99.
-    const dir = await mkdtemp(join(tmpdir(), "capybara-engine-proxy-"));
-    stops.push(() => rm(dir, { recursive: true, force: true }));
-    await chmod(dir, 0o755);
-    const config = join(dir, "haproxy.cfg");
-    await writeFile(
-      config,
+    const config = await stageProxyConfig(
       loopbackEngineProxyConfig(await readFile(ENGINE_PROXY_CONFIG, "utf8"), port),
-      { mode: 0o644 },
+      stops,
     );
     const container = await new HardenedContainer(ENGINE_PROXY_IMAGE)
       .withBindMounts([
@@ -98,13 +169,9 @@ async function startLoopbackEngineProxy(guard: string, port: number): Promise<En
       .withUser("99:99")
       .harden({ memoryBytes: 128 * 1024 * 1024, pids: 32 })
       .withNetworkMode("host")
+      .withWaitStrategy(new ListeningOrExited(port, false))
       .start();
     stops.push(() => container.stop());
-    const deadline = Date.now() + 30_000;
-    while (!(await loopbackOpen(port))) {
-      if (Date.now() > deadline) throw new Error(`HAProxy did not listen on 127.0.0.1:${port}`);
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
     return { container, engineUrl: `http://127.0.0.1:${port}`, stop };
   } catch (error) {
     await stop();
@@ -275,15 +342,17 @@ export async function startEngineProxy(opts: {
     return stopped;
   };
   try {
+    // the shipped file's own mode follows the checkout's umask: hand HAProxy a readable copy
+    const config = await stageProxyConfig(await readFile(ENGINE_PROXY_CONFIG, "utf8"), stops);
     const image = new HardenedContainer(ENGINE_PROXY_IMAGE)
       .withBindMounts([
-        { source: ENGINE_PROXY_CONFIG, target: "/usr/local/etc/haproxy/haproxy.cfg", mode: "ro" },
+        { source: config, target: "/usr/local/etc/haproxy/haproxy.cfg", mode: "ro" },
       ])
       .withEnvironment({ EXTENSION_ENGINE_GUARD: opts.guard })
       .withUser("99:99")
       .harden({ memoryBytes: 128 * 1024 * 1024, pids: 32 })
       .publishOnLoopback(2375)
-      .withWaitStrategy(Wait.forListeningPorts());
+      .withWaitStrategy(new ListeningOrExited(2375, true));
     if (opts.internal) {
       const front = await new Network().start();
       stops.push(() => front.stop());
@@ -431,8 +500,25 @@ export async function startIsolationStack(opts: IsolationStackOptions): Promise<
     const proxy = await startEngineProxy({ guard: `${GUARD_ALIAS}:${GUARD_PORT}`, internal });
     stops.push(() => proxy.stop());
     const proxyLog = await tailLogs(proxy.container);
-    await waitForEngine(proxy.engineUrl, opts.readyTimeoutMs ?? 60_000, signal, () =>
-      [`guard log: ${tail(guardLog)}`, `HAProxy log: ${tail(proxyLog)}`].join("; "),
+    const client = await getContainerRuntimeClient();
+    const watched = [
+      { name: "the guard", id: guard.getId(), log: guardLog },
+      { name: "HAProxy", id: proxy.container.getId(), log: proxyLog },
+    ];
+    await waitForEngine(
+      proxy.engineUrl,
+      opts.readyTimeoutMs ?? 60_000,
+      signal,
+      () => [`guard log: ${tail(guardLog)}`, `HAProxy log: ${tail(proxyLog)}`].join("; "),
+      // fail at once when one of them exited (#2245), with its exit code and last log lines
+      async () => {
+        for (const c of watched) {
+          const state = containerState(await client.container.getById(c.id).inspect());
+          if (!state.running)
+            return `${c.name} exited (exit code ${state.exitCode ?? "unknown"}, ${state.status}); last log lines:\n${lastLines(c.log.join(""))}`;
+        }
+        return undefined;
+      },
     );
 
     let postgresSocket: string | undefined;
@@ -490,6 +576,7 @@ async function waitForEngine(
   timeoutMs: number,
   signal: AbortSignal | undefined,
   diagnostics: () => string,
+  exited: () => Promise<string | undefined> = async () => undefined,
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   const owner = randomBytes(32).toString("hex");
@@ -510,6 +597,9 @@ async function waitForEngine(
     } catch (error) {
       last = String(error);
     }
+    const gone = await exited();
+    if (gone !== undefined)
+      throw new Error(`The dedicated Engine's chain is down before it answered (${last}): ${gone}`);
     if (Date.now() > deadline) {
       throw new Error(
         `The dedicated Engine did not answer through HAProxy and the guard within ${timeoutMs} ms ` +

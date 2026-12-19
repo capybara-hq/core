@@ -82,6 +82,8 @@ export interface ExtensionSandbox {
   /** Settles when the private transport ends. `close` acknowledges OCI cleanup. */
   exited: Promise<void>;
   close(): Promise<void>;
+  /** The guard requests the start made, up to the authenticated socket (diagnostics only). */
+  engineRequests?: number;
 }
 
 export class ExtensionSandboxError extends Error {
@@ -119,6 +121,8 @@ function deadline(signal?: AbortSignal, timeoutMs = ENGINE_TIMEOUT_MS): AbortSig
 
 class Engine {
   private readonly origin: URL;
+  /** Requests sent to the guard, attaches included (diagnostics of a lane start, #1519). */
+  requests = 0;
 
   constructor(value: string) {
     const url = new URL(value);
@@ -142,6 +146,7 @@ class Engine {
     signal?: AbortSignal,
     timeoutMs?: number,
   ): Promise<T> {
+    this.requests++;
     return new Promise((resolve, reject) => {
       const fail = () =>
         reject(new ExtensionSandboxError("The isolated Docker daemon refused the request"));
@@ -216,6 +221,7 @@ class Engine {
   }
 
   attach(id: string, signal?: AbortSignal): Promise<Duplex> {
+    this.requests++;
     return new Promise((resolve, reject) => {
       const fail = () =>
         reject(
@@ -752,6 +758,7 @@ export async function startExtensionSandbox(
       output: rpc,
       stderr,
       exited,
+      engineRequests: engine.requests,
       close: () => {
         disconnect();
         removal ??= engine.remove(name).catch((error: unknown) => {

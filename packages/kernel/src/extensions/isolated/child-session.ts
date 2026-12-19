@@ -146,8 +146,17 @@ function dbFor(
  * kernel's warn log only. Never an identity source's refusal, whose text stays in the child
  * (#1815, #1821), and nothing for a value that is not an Error.
  */
+/** Why `initialize` failed, kept beside the closed `initialization_failed` error it threw. */
+const initializationCauses = new WeakMap<IsolatedRpcError, unknown>();
+
 export function childFailureDetail(error: unknown): string | undefined {
   try {
+    if (error instanceof IsolatedRpcError) {
+      const cause = initializationCauses.get(error);
+      return cause instanceof Error && !isIdentitySourceRefused(cause)
+        ? sanitizeChildErrorDetail(cause.message)
+        : undefined;
+    }
     if (!(error instanceof Error) || isIdentitySourceRefused(error)) return undefined;
     return sanitizeChildErrorDetail(error.message);
   } catch {
@@ -536,7 +545,10 @@ export function createChildSession(
       ) {
         throw new IsolatedRpcError(error.code);
       }
-      throw new IsolatedRpcError("initialization_failed");
+      // the kernel gets the closed code, and the cause's sanitized message as its detail
+      const failed = new IsolatedRpcError("initialization_failed");
+      initializationCauses.set(failed, error);
+      throw failed;
     }
   }
 

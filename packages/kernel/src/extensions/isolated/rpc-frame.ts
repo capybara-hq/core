@@ -61,9 +61,19 @@ export type CancelReason = "draining" | "deadline" | "refused" | "invalid" | "ca
 export const CHILD_ERROR_DETAIL_MAX = 300;
 /** The longest `detail` an error frame may carry (the receiver sanitizes it again). */
 const FRAME_DETAIL_MAX = 1_024;
+/**
+ * The codes an error frame may carry a child's `detail` with: a `failed` call, and a failed
+ * `initialize` (the reason the extension could not start, for the kernel's warn log and the
+ * isolation load harness's lane start probe, #2245).
+ */
+export const DETAIL_CODES: ReadonlySet<IsolatedRpcErrorCode> = new Set([
+  "failed",
+  "initialization_failed",
+]);
 
 /**
- * The child's own error message of a `failed` call, kept beside the error and never in it: the
+ * The child's own error message of a `failed` call or a failed `initialize`, kept beside the
+ * error and never in it: the
  * error's message and enumerable fields stay the closed code's, so nothing that returns, records
  * or serializes the error (a caller's answer, an event, an audit record, the logger's error
  * fields) carries child text. Only the kernel's warn log reads it ({@link childErrorDetail}).
@@ -93,7 +103,7 @@ export function sanitizeChildErrorDetail(text: unknown): string | undefined {
 
 function failedWithDetail(code: IsolatedRpcErrorCode, detail: unknown): IsolatedRpcError {
   const error = new IsolatedRpcError(code);
-  const clean = code === "failed" ? sanitizeChildErrorDetail(detail) : undefined;
+  const clean = DETAIL_CODES.has(code) ? sanitizeChildErrorDetail(detail) : undefined;
   if (clean !== undefined) childDetails.set(error, clean);
   return error;
 }
@@ -323,7 +333,7 @@ export function decodeFrame(
         Object.hasOwn(messages, value.code) &&
         (count === 4 ||
           (count === 5 &&
-            value.code === "failed" &&
+            DETAIL_CODES.has(value.code as IsolatedRpcErrorCode) &&
             typeof value.detail === "string" &&
             value.detail.length <= FRAME_DETAIL_MAX))
       ) {

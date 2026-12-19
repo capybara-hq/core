@@ -269,8 +269,9 @@ gauges the samples inside it, summed over the arm's replicas; histogram percenti
 upper bounds. Added overhead stays a harness measurement, because it compares the two arms. The
 report says so under "How this was measured".
 
-Budgets (D3): warm p95 ≤ 5 ms and p99 ≤ 10 ms, cold p95 ≤ 20 ms and p99 ≤ 40 ms, zero rejections,
-and revocation on the sibling replica within 5 s. The absolute budget for the isolated arm's
+Budgets (D3): the latency rows (warm and cold p95 / p99, model first delta p95, lane start
+p95 / p99) are judged against the run host's hardware-derived expectation (below); zero
+rejections and revocation on the sibling replica within 5 s. The absolute budget for the isolated arm's
 member p95 rise is 20%. It is marked `invalid: host/harness saturated` when control rises by
 more than 20%. The same rise flags heavy-phase model diagnostics as saturated.
 
@@ -293,8 +294,63 @@ and control failures end the run. The CI profile requires zero failed steady mod
 The isolated-minus-control rise check always reports PASS or MISS against
 its 20 percentage point limit. Each arm's rise is shown overall and per replica, alongside
 the count of heavy calls on each replica.
-Also reported are the cold-wait ratio (≤ 0.1%), lane start p95 (≤ 1.5 s) and p99 (≤ 3 s),
-added model time to first delta (≤ 10 ms) and throughput loss (≤ 5%).
+Also reported are the cold-wait ratio (≤ 0.1%) and the throughput loss (≤ 5%).
+
+### Hardware-derived expectations
+
+Since 2026-12-19 (#1519, capacity design §1 "Hardware-derived expectations") a latency row is
+judged against `E_q = Q_q(loaded chain) + Σ m_c · p50_c`, computed on the run host
+(`expectation.ts`: the inventory, the pins, the formula and the rules; `calibration.ts` and
+`calibration-entry.ts`: the probes; `expectation-run.ts`: the verdict and the report section).
+With the isolation profile every run:
+
+- calibrates before its first arm (a capacity run once, before its first step): the idle chain
+  probe (2,000 per kind), the lane start probe (100 lane starts through the guard, the kernel's
+  own `startExtensionSandbox` with a probe extension, to `initialize` returning), the CPU probe
+  and the `path` benchmarks; on a `--reference-host` run the probe processes must be in
+  `capybara-kernel.slice` and the chain probe's container in `capybara-lanes.slice`, or the
+  calibration refuses (no data);
+- runs the loaded chain probe during each window of both arms at the rate that plans 1,100
+  samples per kind (at least 5/s); only the control arm's samples enter `E`;
+- writes `expectations.json` (E, its inputs and their SHA-256) before the isolated arm starts;
+- reads the leak check's resources 30 s after the isolated arm, and recalibrates after it.
+
+The harness self-test's smokes (`isolation-load.container.test.ts`) run at 1% (`selfTest:
+selfTestScale(0.01)`, `self-test.ts`; no argv, file, command or ticket can carry it):
+each calibration probe's sample count (at least one sample) and the leak check's 30 s wait. They
+exercise every probe in seconds; their expectations are no data ("a self-test run"), their latency
+rows never judged. A reference-host run and a scale round refuse it; every other run takes the
+rules in full.
+
+A window is `invalid: host saturated` when its control member p95 rose more than 20% over the
+first step's or its control-arm CPU pressure is above 10%; that ends a capacity ramp (`Ramp
+stopped at: saturated`). The 8 / 10 / 40 ms, 10 ms and 1.5 / 3 s figures are listed as the
+4 vCPU reference values and decide nothing. Every pin is set from the load2 calibration of
+2026-12-19 (measured ratio × 1.2, 2,000 samples, CPU probe p50 37.61 ms), so every run applies the
+pin gate; a pin left unset would make a `--reference-host` run no data, and a `ci` or self-test
+run would then report the ratios without the gate and say so. The warm inventory and the `frame-coding` benchmark's input frames are those of a real
+warm call recorded on load2 (`path-fixtures.ts`, the lease token a placeholder). The `path` benchmarks run each component's real code with
+its I/O answered in process (frame coding in the probe, the others through the kernel's
+`openPathBenches`: 500 warm-up and 2,000 timed samples each). `T_c` is read from the traced
+stages, each without the thread's schedstat run-queue wait (Linux; off Linux nothing is
+subtracted) and the external time the chain probe carries; frame coding, the multiplexer borrow
+and the supervisor's lane start have no per-call stage, so their path-stage check is no data. The
+tail table reads, per traced call, the replica's GC pauses and event-loop stalls (a 10 ms timer's
+late ticks, each with its schedstat wait), the child's longest stall and the lane's throttled time
+(its cgroup's `throttled_usec` delta, read when the call is sent to its lane and after it ended).
+The stall timer runs whenever calls are traced, in every replica of both arms and in formal runs
+too, so both arms bear its cost. The leak check reads every replica's heap after a forced full GC
+and its open handles (timers excluded); the forced GC runs only before the first window's
+measurement starts (a burst window reuses that reading). Kernel lock waits and the lanes' heap
+after GC are report-only, not verdict inputs; that does not relax the verdict: a tail whose time
+sits in an unmeasured lock wait is not attributed to a known stage, its stage coverage falls below
+90% and it still misses. Each connector call resolves the fixture's effective config before it
+runs, as the tool pipeline does before every plugin tool call; both arms do, so it is no
+inventory component. Only the isolated arm keys the config per call (`config-fingerprint`). PostgreSQL
+counts are round trips: the traced-call test counts the kernel's own (attributed to the call when
+issued, a traced fence's grant refresh included: the cold call joins its read) plus the
+extension's borrow round trips minus the control arm's. Raw samples:
+`calibration-before.json`, `calibration-after.json`, `chain-samples.json`.
 
 ### Channel cold start
 

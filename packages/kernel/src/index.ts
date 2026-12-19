@@ -209,6 +209,9 @@ export {
   readStoredDeploymentConfig,
   type SecretEntry,
 } from "./extensions/deployment-config.js";
+// Isolation load harness only (#1519): a call's effective config, resolved as the tool pipeline
+// resolves it before every plugin tool call.
+export { EffectiveConfigs } from "./extensions/effective-config.js";
 export {
   CONFIG_SCHEMA_UNSUPPORTED_KEY,
   describeExecution,
@@ -280,6 +283,7 @@ export {
   ISOLATED_REDIS_DIAGNOSTICS,
   ISOLATED_RPC_FRAME_DIAGNOSTICS,
   ISOLATED_SERVING_DIAGNOSTICS,
+  ISOLATED_STAGE_DIAGNOSTICS,
   ISOLATED_START_DIAGNOSTICS,
   type IsolatedCallbackDiagnostic,
   type IsolatedChildPauseDiagnostic,
@@ -291,10 +295,42 @@ export {
   type IsolatedRedisDiagnostic,
   type IsolatedRpcFrameDiagnostic,
   type IsolatedServingDiagnostic,
+  type IsolatedStage,
+  type IsolatedStageDiagnostic,
+  KERNEL_QUERY_DIAGNOSTICS,
+  type KernelQueryDiagnostic,
   type LaneStartSample,
+  traceKernelQueries,
 } from "./extensions/isolated/diagnostics.js";
+// Isolation load harness only (#1519 hardware-derived expectations): the calibration's probe
+// container takes a lane's resources, and the `path` benchmarks run the real path code.
+export { guardCapacity } from "./extensions/isolated/engine-admission.js";
+export {
+  extensionContainerOptions,
+  SANDBOX_RPC_SOCKET,
+  sandboxBind,
+} from "./extensions/isolated/engine-policy.js";
+// Isolation load harness only (#1519): the `path` benchmarks run each component's real code.
+export {
+  openPathBenches,
+  type PathBench,
+  type PathBenchComponent,
+} from "./extensions/isolated/path-bench.js";
 // Isolation load harness only: the adaptive cap's provisional constants, reported by 2.7a.
 export { CAP_DECREASE, CAP_FLOOR, CAP_INCREASE } from "./extensions/isolated/principal-cap.js";
+export { IsolatedRpcPeer } from "./extensions/isolated/rpc.js";
+export {
+  // Isolation load harness only (#2245): a failed lane start probe reports the child's reason.
+  childErrorDetail,
+  decodeFrame,
+  encodeFrame,
+  RpcByteChunk,
+  type RpcFrame,
+  readFrameHeader,
+} from "./extensions/isolated/rpc-frame.js";
+// Isolation load harness only (#1519): the lane start probe starts a sandbox through the guard
+// as a lane start does.
+export { startExtensionSandbox } from "./extensions/isolated/sandbox.js";
 export {
   ExtensionLifecycle,
   PLUGINS_RECONCILE_JOB,

@@ -1,0 +1,115 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { channel } from "node:diagnostics_channel";
+import type pg from "pg";
+
+export const KERNEL_QUERY_DIAGNOSTICS = "capybara.isolation.kernelQuery";
+
+/** The statement class of a traced round trip: never its text or parameters. */
+export type KernelQueryStatement =
+  | "begin"
+  | "commit"
+  | "rollback"
+  | "select"
+  | "insert"
+  | "update"
+  | "delete"
+  | "other";
+
+/**
+ * One round trip the kernel made on its own PostgreSQL pool while a traced isolated call's
+ * preflight ran (#1519 hardware-derived expectations: a new session's scope prelude, the cold
+ * grant read, the capacity policy read), on the host wall clock. `endedAt` is null for a
+ * submitted query object whose end the trace cannot see (a cursor). Diagnostics only.
+ */
+export interface KernelQueryDiagnostic {
+  callId: string;
+  statement: KernelQueryStatement;
+  startedAt: number;
+  endedAt: number | null;
+  ok: boolean | null;
+}
+
+export const kernelQueryDiagnostics = channel(KERNEL_QUERY_DIAGNOSTICS);
+
+const queryContext = new AsyncLocalStorage<string>();
+
+const wallClock = () => performance.timeOrigin + performance.now();
+
+/**
+ * Runs `run` with its kernel PostgreSQL round trips traced under `callId`. Without a subscriber
+ * or a call id it only calls `run`: nothing is allocated and the clock is not read.
+ */
+export function traceKernelQueries<T>(
+  callId: string | undefined,
+  run: () => Promise<T>,
+): Promise<T> {
+  if (!kernelQueryDiagnostics.hasSubscribers || callId === undefined) return run();
+  return queryContext.run(callId, run);
+}
+
+const STATEMENTS: ReadonlySet<string> = new Set([
+  "begin",
+  "commit",
+  "rollback",
+  "select",
+  "insert",
+  "update",
+  "delete",
+]);
+
+function statementOf(query: unknown): KernelQueryStatement {
+  const text =
+    typeof query === "string"
+      ? query
+      : typeof (query as { text?: unknown } | null)?.text === "string"
+        ? (query as { text: string }).text
+        : "";
+  const word = /^\s*([a-z]+)/i.exec(text)?.[1]?.toLowerCase() ?? "";
+  // a CTE is a read unless it writes; the class is a hint, not a parser
+  if (word === "with") return "select";
+  return STATEMENTS.has(word) ? (word as KernelQueryStatement) : "other";
+}
+
+const TRACED = Symbol("capybara.kernelQueryTrace");
+
+/**
+ * Called on each pool checkout. While a subscriber listens, the client's `query` is wrapped
+ * once: the wrapper publishes only for a round trip issued under a traced call (the context
+ * above), and otherwise calls the original unchanged. The call is read when the query is issued,
+ * never at checkout: the pool emits a checkout in whatever context hands the client over (a new
+ * session's connect, another caller's release to a waiter), so a checkout's context does not name
+ * the call that queries. Each `query` is one round trip (a pipelined scope prelude and its
+ * statement, or a multi-statement simple query, count once). A pool that never served a checkout
+ * while a subscriber listened is never wrapped.
+ */
+export function traceCheckout(client: pg.PoolClient): void {
+  if (!kernelQueryDiagnostics.hasSubscribers) return;
+  const holder = client as unknown as Record<symbol, true | undefined> & {
+    query: (...args: unknown[]) => unknown;
+  };
+  if (holder[TRACED]) return;
+  holder[TRACED] = true;
+  const original = holder.query;
+  holder.query = function tracedQuery(this: unknown, ...args: unknown[]) {
+    const callId = kernelQueryDiagnostics.hasSubscribers ? queryContext.getStore() : undefined;
+    if (callId === undefined) return original.apply(this, args);
+    const startedAt = wallClock();
+    const statement = statementOf(args[0]);
+    const publish = (endedAt: number | null, ok: boolean | null) =>
+      kernelQueryDiagnostics.publish({
+        callId,
+        statement,
+        startedAt,
+        endedAt,
+        ok,
+      } satisfies KernelQueryDiagnostic);
+    const result = original.apply(this, args);
+    if (result && typeof (result as Promise<unknown>).then === "function") {
+      (result as Promise<unknown>).then(
+        () => publish(wallClock(), true),
+        () => publish(wallClock(), false),
+      );
+    } else publish(null, null);
+    return result;
+  };
+}

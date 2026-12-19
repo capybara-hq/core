@@ -2,12 +2,17 @@ import { execFileSync } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { arch, cpus, platform, totalmem } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { type CapacityConfig, resolveCapacity } from "@capybara-hq/kernel";
+import pg from "pg";
 import { withRedis } from "../containers.js";
+import { engineGet } from "../isolation/engine.js";
 import { type Arm, type ArmKind, startArm } from "./arm.js";
+import { type CalibrationProbe, startCalibrationProbe } from "./calibration.js";
+import type { LoadedSample } from "./calibration-entry.js";
 import { cgroupPlacementProblem, readCgroupPlacement } from "./cgroup-placement.js";
 import type { ChannelProbe } from "./channel-windows.js";
-import { classify, drive, type StepSchedule } from "./driver.js";
+import { classify, drive, type Sample, type StepSchedule } from "./driver.js";
 import {
   dockerUnavailable,
   type IsolationProfile,
@@ -17,6 +22,29 @@ import {
   referenceDaemonsProblem,
   referenceHostProblem,
 } from "./environment.js";
+import {
+  averagePressure,
+  type Calibration,
+  CHAIN_KINDS,
+  canonicalJson,
+  checkCalibration,
+  computeExpectation,
+  expectationRulesHash,
+  type LeakMetrics,
+  leakCheck,
+  RULES,
+  recalibrationDrift,
+  type SealedExpectations,
+  sealExpectations,
+  sha256,
+  windowValidity,
+} from "./expectation.js";
+import {
+  type ExpectationReport,
+  type ExpectationWindow,
+  judgeExpectationWindow,
+  LATENCY_ROWS,
+} from "./expectation-run.js";
 import { closeAfter, type Failure, noteFailure } from "./failed-steps.js";
 import { describeServices } from "./host.js";
 import {
@@ -43,10 +71,18 @@ import {
   overheadOf,
   renderMarkdown,
 } from "./report.js";
-import { summarizeResources, summarizeServiceProbes } from "./resource-diagnostics.js";
+import {
+  readCpuPressure,
+  summarizeResources,
+  summarizeServiceProbes,
+} from "./resource-diagnostics.js";
 import { checkSiblingRevocation, type RevocationResult } from "./revocation.js";
 import type { ScaleRound } from "./scale-round.js";
+import { type SelfTestScale, selfTestScaleOf } from "./self-test.js";
 import { writeStallReport } from "./stall-report.js";
+
+/** A window the expectation judges: a ramp step's steady and burst windows, else the whole run. */
+export type ExpectationWindowName = "run" | "steady" | "burst";
 
 function sourceRevision(): { checkout: string | null; mainBase: string | null } {
   const git = (...args: string[]) => {
@@ -202,6 +238,20 @@ export interface RunOptions {
   platform?: NodeJS.Platform;
   /** Test seam for short smokes that must complete cold startup before their timed windows. */
   beforeDrive?: (arm: Arm, infra: Infra) => Promise<ChannelProbe[]>;
+  /**
+   * The calibration taken before a capacity run's first step, reused by its later steps (#1519):
+   * a run without one calibrates before its first arm.
+   */
+  calibration?: Calibration;
+  /**
+   * Harness self-tests only (`selfTestScale()`): the share of each calibration rule's sample
+   * count (`startCalibrationProbe`'s `sampleScale`) and of the leak check's wait. The run's
+   * expectations are then no data, its latency rows never judged. A reference-host run and a scale
+   * round refuse it, and so does any value not made by `selfTestScale()`.
+   */
+  selfTest?: SelfTestScale;
+  /** The first step's control member warm p95 per window, the base of the control rise. */
+  firstControlP95?: Partial<Record<ExpectationWindowName, number | null>>;
   /** Progress lines. */
   log?: (line: string) => void;
 }
@@ -258,6 +308,10 @@ export function projectScale400(arms: WindowArms, offers: Record<ArmKind | "burs
 export interface RunResult {
   evidence?: ReturnType<typeof projectScale400>;
   report: IsolationLoadReport;
+  /** The calibration before the run, for the later steps of a capacity run. */
+  calibration?: Calibration;
+  /** The control member warm p95 per window, for the later steps' control rise. */
+  controlP95?: Partial<Record<ExpectationWindowName, number | null>>;
   /** Set when the harness itself failed to produce data: the CLI exits non-zero. */
   broken?: string;
 }
@@ -341,6 +395,63 @@ function skippedReport(
   };
 }
 
+const SANDBOX_FILTER = encodeURIComponent(
+  JSON.stringify({ label: ["com.capybara.extension-sandbox=1"] }),
+);
+const NOT_MEASURED: LeakMetrics = {
+  kernelHeapAfterGcBytes: null,
+  kernelHandles: null,
+  lanes: null,
+  pgBackends: null,
+};
+
+/**
+ * The leak check's resources (#1519): the lanes and PostgreSQL backends, and every replica's heap
+ * after a full GC and open handles, summed. The forced GC may run only before measurement starts
+ * (#1519 ruling): a window that opens while another is measured passes `kernel`, the reading
+ * taken before the first window, instead of forcing another.
+ */
+async function leakMetrics(
+  arm: Arm,
+  engineSocket: string,
+  adminUrl: string,
+  kernel?: Pick<LeakMetrics, "kernelHeapAfterGcBytes" | "kernelHandles">,
+): Promise<LeakMetrics> {
+  const lanes = await engineGet(engineSocket, `/containers/json?filters=${SANDBOX_FILTER}`).then(
+    (answer) => (answer.status === 200 ? (JSON.parse(answer.body) as unknown[]).length : null),
+    () => null,
+  );
+  const resources = kernel ? null : await arm.kernelResources().catch(() => null);
+  const client = new pg.Client({ connectionString: adminUrl });
+  let pgBackends: number | null = null;
+  try {
+    await client.connect();
+    const result = await client.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = $1",
+      [arm.database],
+    );
+    pgBackends = result.rows[0]?.n ?? null;
+  } catch {
+    pgBackends = null;
+  } finally {
+    await client.end().catch(() => {});
+  }
+  return {
+    ...NOT_MEASURED,
+    kernelHeapAfterGcBytes: kernel
+      ? kernel.kernelHeapAfterGcBytes
+      : (resources?.heapAfterGcBytes ?? null),
+    kernelHandles: kernel ? kernel.kernelHandles : (resources?.handles ?? null),
+    lanes,
+    pgBackends,
+  };
+}
+
+async function readPressure(): Promise<{ at: number; totalUs: number } | null> {
+  const pressure = await readCpuPressure("/proc/pressure/cpu");
+  return pressure?.someUs == null ? null : { at: Date.now(), totalUs: pressure.someUs };
+}
+
 /**
  * Runs a profile: the in-process control arm, then (with the isolation profile) the isolated arm
  * on fresh replicas with the same schedule, then the report. Without Docker or, unless
@@ -348,6 +459,12 @@ function skippedReport(
  */
 export async function runIsolationLoad(options: RunOptions): Promise<RunResult> {
   const log = options.log ?? (() => {});
+  // first, before anything starts: a formal run never takes the self-test scale
+  const selfTest = selfTestScaleOf(options.selfTest);
+  if (selfTest !== undefined && (options.referenceHost || options.scale))
+    throw new Error(
+      `Refusing to run: a self-test scale is not for a ${options.referenceHost ? "reference-host run" : "scale round"}`,
+    );
   if (options.step && options.fairnessMix)
     throw new Error("A ramp step cannot also be a fairness run");
   const startedAt = new Date();
@@ -399,6 +516,8 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
     if (problem) throw new Error(`Refusing to run: ${problem}`);
   }
   if (options.referenceHost) {
+    if (selfTest !== undefined)
+      throw new Error("Refusing to run on a reference host: a scaled run is for self-tests");
     const problem = await referenceHostProblem(options.env ?? process.env, isolation?.engineSocket);
     if (problem) throw new Error(`Refusing to run on a reference host: ${problem}`);
     const daemons = await referenceDaemonsProblem(
@@ -457,7 +576,67 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
     status: "skipped",
     reason: isolationReason ?? "the isolated arm did not run",
   };
+  // Hardware-derived expectations (#1519): the calibration probe, the loaded chain samples per
+  // arm and window, the control arm's CPU pressure and the leak check's resources.
+  const mode = options.referenceHost ? "formal" : "ci";
+  const burstWindows = Boolean(options.step?.schedule.burst);
+  const expectationWindows: ExpectationWindowName[] = burstWindows ? ["steady", "burst"] : ["run"];
+  const windowMs = (window: ExpectationWindowName) =>
+    window === "steady"
+      ? (options.step?.schedule.steadyMs ?? profile.durationMs)
+      : window === "burst"
+        ? (options.step?.schedule.burst?.durationMs ?? profile.durationMs)
+        : profile.durationMs;
+  let probe: CalibrationProbe | undefined;
+  let before: Calibration | undefined = options.calibration;
+  let after: Calibration | undefined;
+  const chainSamples: Record<ArmKind, Partial<Record<ExpectationWindowName, LoadedSample[]>>> = {
+    control: {},
+    isolated: {},
+  };
+  const windowSamples: Record<ArmKind, Partial<Record<ExpectationWindowName, Sample[]>>> = {
+    control: {},
+    isolated: {},
+  };
+  const pressure: Partial<
+    Record<
+      ExpectationWindowName,
+      { start: { at: number; totalUs: number } | null; end: { at: number; totalUs: number } | null }
+    >
+  > = {};
+  const leakStart: Partial<Record<ExpectationWindowName, LeakMetrics>> = {};
+  let leakAfter: LeakMetrics | undefined;
+  const sealed: Partial<Record<ExpectationWindowName, SealedExpectations>> = {};
+  let calibrationFailure: string | undefined;
   try {
+    if (isolation) {
+      log("Calibrating the run host (hardware-derived expectations)");
+      try {
+        const stack = infra.isolation;
+        if (!stack) throw new Error("The isolation stack is not up");
+        probe = await startCalibrationProbe({
+          outDir: options.outDir,
+          engineSocket: isolation.engineSocket,
+          engineUrl: stack.engineUrl,
+          stagingDir: stack.socketDir,
+          image: isolation.image,
+          pgUrl: infra.pgAdminUrl,
+          ...(options.referenceHost && { referenceHost: true }),
+          ...(selfTest !== undefined && { sampleScale: selfTest }),
+          log,
+        });
+        before ??= await probe.calibrate({ laneStart: true });
+        await writeFile(join(options.outDir, "calibration-before.json"), JSON.stringify(before));
+      } catch (error) {
+        // The calibration failed: the latency rows are no data, judged a miss; the run goes on
+        // for its other gates.
+        calibrationFailure = error instanceof Error ? error.message : String(error);
+        log(`The calibration failed: ${calibrationFailure}`);
+        await probe?.close().catch(() => {});
+        probe = undefined;
+        before = undefined;
+      }
+    }
     const runArm = async (kind: ArmKind) => {
       log(`Starting the ${kind} arm (${replicas} replicas)`);
       const arm: Arm = await startArm({
@@ -509,7 +688,43 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
         // and opens burst, so even a start between periodic ticks is counted once.
         const expected = modelPoolWindows && arm.replicas.map(({ index }) => index);
         const boundaries: Array<PoolCut & { points: MetricPoint[] }> = [];
+        let openWindow: ExpectationWindowName | undefined;
+        // The loaded chain probe runs during each window of both arms; only the control arm's
+        // samples enter E, the isolated arm's are recorded for symmetry.
+        const probeWindow = async (phase: Phase | null) => {
+          if (!probe) return;
+          if (
+            openWindow !== undefined &&
+            (phase === null || (phase === "steady-b" && burstWindows))
+          ) {
+            chainSamples[kind][openWindow] = await probe.stopLoaded();
+            const reading = pressure[openWindow];
+            if (kind === "control" && reading) reading.end = await readPressure();
+            openWindow = undefined;
+          }
+          const opening =
+            phase === "steady-a"
+              ? expectationWindows[0]
+              : phase === "steady-b" && burstWindows
+                ? "burst"
+                : undefined;
+          if (!opening) return;
+          if (kind === "control") pressure[opening] = { start: await readPressure(), end: null };
+          else if (isolation) {
+            // the burst window opens while the steady window is measured: no second forced GC
+            const first = opening === "burst" ? (leakStart.steady ?? NOT_MEASURED) : undefined;
+            leakStart[opening] = await leakMetrics(
+              arm,
+              isolation.engineSocket,
+              infra.pgAdminUrl,
+              first,
+            );
+          }
+          await probe.startLoaded(windowMs(opening));
+          openWindow = opening;
+        };
         const onPhase = async (phase: Phase | null) => {
+          await probeWindow(phase);
           if (phase === "steady-a" && options.scale) {
             await options.scale.sync(`steady-${kind}`);
             if (options.scale.soak && kind === "isolated") {
@@ -578,6 +793,13 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
           measured = await monitor.stop(collectKernel());
         }
         infra.processes.signal.throwIfAborted();
+        if (probe && kind === "isolated" && isolation) {
+          // The leak check reads the resources again 30 s after the burst ends (#1519).
+          const leakDelayMs = RULES.leakDelayMs * (selfTest ?? 1);
+          log(`Leak check in ${leakDelayMs / 1000} s`);
+          await delay(leakDelayMs);
+          leakAfter = await leakMetrics(arm, isolation.engineSocket, infra.pgAdminUrl);
+        }
         // The persisted offer describes control. Validate the other arm independently too.
         if (options.fairnessMix) {
           const expected = mixLoad(org.members, options.fairnessMix).steady;
@@ -603,6 +825,14 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
             JSON.stringify(await arm.rpcFrames()),
           );
         const samples = classify(driven);
+        for (const window of expectationWindows)
+          windowSamples[kind][window] = samples.filter((sample) =>
+            window === "steady"
+              ? sample.phase === "steady-a"
+              : window === "burst"
+                ? sample.phase === "steady-b"
+                : sample.phase === "steady-a" || sample.phase === "steady-b",
+          );
         let upstreamDropped: number | undefined;
         let diagnostics: Pick<ArmReport, "serviceProbes" | "resourceDiagnostics"> = {};
         if (infra.diagnostics) {
@@ -760,6 +990,34 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
     };
 
     const offered = await runArm("control");
+    if (probe && before) {
+      // E and its inputs are written, with their SHA-256, before the isolated arm starts.
+      const calibration = before;
+      const calibrationSha256 = sha256(canonicalJson(calibration));
+      for (const window of expectationWindows) {
+        const loaded = chainSamples.control[window] ?? [];
+        sealed[window] = sealExpectations({
+          window,
+          writtenAt: new Date().toISOString(),
+          rulesSha256: expectationRulesHash(),
+          calibrationSha256,
+          expectations: [
+            ...CHAIN_KINDS.map((kind) =>
+              computeExpectation(
+                kind,
+                loaded.filter((sample) => sample.kind === kind).map((sample) => sample.ms),
+                calibration.path,
+              ),
+            ),
+            computeExpectation("lane-start", calibration.laneStart ?? [], calibration.path),
+          ],
+        });
+      }
+      await writeFile(
+        join(options.outDir, "expectations.json"),
+        `${JSON.stringify(Object.values(sealed), null, 2)}\n`,
+      );
+    }
     let isolatedOffer: OfferedLoad | undefined;
     if (isolation) {
       if (options.scale) {
@@ -769,6 +1027,81 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
       } else await withRedis(infra.redisUrl, (redis) => redis.flushall());
       isolatedOffer = await runArm("isolated");
     }
+    if (probe) {
+      log("Recalibrating the run host");
+      after = await probe.calibrate({ laneStart: false });
+      await writeFile(join(options.outDir, "calibration-after.json"), JSON.stringify(after));
+      await writeFile(join(options.outDir, "chain-samples.json"), JSON.stringify(chainSamples));
+    }
+    const controlP95: Partial<Record<ExpectationWindowName, number | null>> = {};
+    for (const window of expectationWindows)
+      controlP95[window] =
+        (window === "run" ? arms.control : windowArms.control?.[window])?.workloads.connector.warm
+          .p95 ?? null;
+    let expectations: ExpectationReport | undefined;
+    const judgedWindows: ExpectationWindow[] = [];
+    if (before && after) {
+      const beforeCheck = checkCalibration(before, mode);
+      const afterCheck = checkCalibration(after, mode, { laneStart: false });
+      const drift = recalibrationDrift(before, after);
+      const reasons = [
+        ...(selfTest !== undefined
+          ? [`a self-test run: calibration counts and the leak wait at ${selfTest}`]
+          : []),
+        ...beforeCheck.reasons,
+        ...(drift.ok ? [] : ["the recalibration after the run moved more than its pin"]),
+      ];
+      expectations = {
+        rulesSha256: expectationRulesHash(),
+        mode,
+        before: beforeCheck,
+        after: afterCheck,
+        drift,
+        usable: reasons.length === 0,
+        reasons,
+        windows: judgedWindows,
+      };
+    }
+    const judgeExpectations = (window: ExpectationWindowName, budgets: BudgetResult[]) => {
+      const seal = sealed[window];
+      if (calibrationFailure !== undefined)
+        return budgets.map((budget) =>
+          budget.status === "SKIPPED" || !LATENCY_ROWS.some((row) => row.id === budget.id)
+            ? budget
+            : {
+                ...budget,
+                status: "MISS" as const,
+                ...(budget.value === null && { nullPolicy: "expectation-no-data" as const }),
+                note: `no data: the calibration failed (${calibrationFailure})`,
+              },
+        );
+      if (!expectations || !seal || !before) return budgets;
+      const cpuPressure = averagePressure(
+        pressure[window]?.start ?? null,
+        pressure[window]?.end ?? null,
+      );
+      const judged = judgeExpectationWindow({
+        budgets,
+        reference: profile.budgets,
+        window: {
+          window,
+          sealed: seal,
+          isolatedChainSamples: chainSamples.isolated[window]?.length ?? 0,
+          validity: windowValidity({
+            controlP95: controlP95[window] ?? null,
+            firstControlP95: options.firstControlP95?.[window] ?? controlP95[window] ?? null,
+            cpuPressure,
+          }),
+          leak: leakCheck(leakStart[window] ?? NOT_MEASURED, leakAfter ?? NOT_MEASURED),
+        },
+        calibration: { usable: expectations.usable, reasons: expectations.reasons },
+        isolatedSamples: windowSamples.isolated[window] ?? [],
+        controlSamples: windowSamples.control[window] ?? [],
+        pathSamples: before.path,
+      });
+      judgedWindows.push(judged.window);
+      return judged.budgets;
+    };
     const overhead =
       arms.isolated && arms.control ? overheadOf(arms.isolated, arms.control) : undefined;
     const resolved = resolveCapacity(capacity);
@@ -786,7 +1119,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
         revocation: { status: "skipped", reason: "not part of a ramp step" },
         skipReason: isolationReason,
       });
-      return judgeWindow(budgets, {
+      const judged = judgeWindow(budgets, {
         cold: isolatedWindow?.workloads.connector.cold.count ?? 0,
         minimum: options.step?.minColdSamples ?? COLD_P99_MIN_SAMPLES,
         warm: isolatedWindow?.workloads.connector.warm.count ?? 0,
@@ -795,6 +1128,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
         laneStarts: isolatedWindow?.host?.laneStarts.total,
         laneObservations: isolatedWindow?.host?.laneStarts.seconds.count,
       });
+      return judgeExpectations(window, judged);
     };
     const windows =
       windowArms.isolated && windowArms.control
@@ -804,6 +1138,32 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
       arms.isolated && arms.control
         ? checkFairness(arms.isolated, arms.control, resolved.maxUnaryPerPrincipal)
         : undefined;
+    const wholeRun = evaluateBudgets({
+      profile: profile.name,
+      ...(profile.correctnessOnly && { correctnessOnly: true }),
+      tokensPerSecond: profile.load.model.tokensPerSecond,
+      budgets: profile.budgets,
+      isolated: arms.isolated,
+      control: arms.control,
+      overhead,
+      revocation,
+      skipReason: isolationReason,
+    });
+    // A ramp step judges its latency per window; any other run judges the whole run (#1519).
+    const runBudgets =
+      profile.correctnessOnly || burstWindows
+        ? wholeRun.map((budget) =>
+            burstWindows &&
+            budget.status !== "SKIPPED" &&
+            LATENCY_ROWS.some((row) => row.id === budget.id)
+              ? {
+                  ...budget,
+                  status: "SKIPPED" as const,
+                  note: "judged per window against the hardware-derived expectation",
+                }
+              : budget,
+          )
+        : judgeExpectations("run", wholeRun);
     const report: IsolationLoadReport = {
       harness: "isolation-load",
       version: 1,
@@ -847,17 +1207,9 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
         },
       }),
       services,
-      budgets: evaluateBudgets({
-        profile: profile.name,
-        ...(profile.correctnessOnly && { correctnessOnly: true }),
-        tokensPerSecond: profile.load.model.tokensPerSecond,
-        budgets: profile.budgets,
-        isolated: arms.isolated,
-        control: arms.control,
-        overhead,
-        revocation,
-        skipReason: isolationReason,
-      }),
+      budgets: runBudgets,
+      ...(expectations && { expectations }),
+      ...(calibrationFailure !== undefined && { calibrationFailure }),
       notes: NOTES,
     };
     await writeReport(options.outDir, report);
@@ -872,11 +1224,18 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
             burst: burst.offered,
           })
         : undefined;
-    return { report, ...(broken !== undefined && { broken }), ...(evidence && { evidence }) };
+    return {
+      report,
+      ...(broken !== undefined && { broken }),
+      ...(evidence && { evidence }),
+      ...(before && { calibration: before }),
+      controlP95,
+    };
   } catch (error) {
     noteFailure(runFailure, "The run", error);
     throw error;
   } finally {
+    await probe?.close().catch(() => {});
     disconnected?.removeEventListener("abort", cancel);
     await closeAfter(runFailure, "The run", () => infra.stop());
   }

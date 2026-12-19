@@ -41,6 +41,7 @@ import {
   engineGet,
   probeIsolationProfile,
 } from "../src/isolation-load/environment.js";
+import { LATENCY_ROWS } from "../src/isolation-load/expectation-run.js";
 import { installHostMetrics } from "../src/isolation-load/host-metrics.js";
 import {
   FIXTURE_NAMES,
@@ -53,6 +54,7 @@ import {
 import { capacityProfile, ciProfile } from "../src/isolation-load/profiles/index.js";
 import type { IsolationLoadReport } from "../src/isolation-load/report.js";
 import { type RunOptions, runIsolationLoad } from "../src/isolation-load/run.js";
+import { selfTestScale } from "../src/isolation-load/self-test.js";
 import {
   createOrg,
   enableOrgExtension,
@@ -84,6 +86,11 @@ describe.runIf(required && isolationSkip !== null)("the isolation profile is req
 });
 
 const SMOKE = { durationMs: 6_000, warmupMs: 1_500, coldBursts: 2 } as const;
+/**
+ * The smokes' share of each calibration rule's sample count and of the leak check's wait
+ * (`RunOptions.selfTest`).
+ */
+const SMOKE_SCALE = selfTestScale(0.01);
 const BUDGET_IDS = [
   "warm-p95",
   "warm-p99",
@@ -322,6 +329,14 @@ async function runSmoke(options: RunOptions) {
  */
 async function keepFailedSmokeLogs(dir: string): Promise<void> {
   if (!required || process.env.GITHUB_ACTIONS !== "true" || !process.env.OUT) return;
+  // a run refused before it started (a capacity step's directory) left nothing to keep
+  if (
+    !(await access(dir).then(
+      () => true,
+      () => false,
+    ))
+  )
+    return;
   // under $OUT/logs: the workflow uploads it (isolation-load.yml), not every folder of $OUT
   const target = join(process.env.OUT, "logs", "smoke-failures", basename(dir));
   await cp(dir, target, {
@@ -332,6 +347,10 @@ async function keepFailedSmokeLogs(dir: string): Promise<void> {
 
 async function driveSmoke(options: RunOptions) {
   const result = await runIsolationLoad({
+    // A shape smoke runs every calibration probe at 1% of the rules' counts and waits 1% of the
+    // leak check's 30 s (#1519): the full ones take over 4 minutes a run on a 4 vCPU host. Its
+    // expectations are then no data, its latency rows never judged.
+    selfTest: SMOKE_SCALE,
     ...options,
     async beforeDrive(arm, infra) {
       const { model, channel } = upstreamUrls(infra, arm.kind);
@@ -419,6 +438,10 @@ function expectShape(report: IsolationLoadReport, replicas = 2) {
       (report.arms.control?.fairness.rise ?? 0) > 0.2
     ) {
       expect(budget.status).toBe("invalid: host/harness saturated");
+    } else if (LATENCY_ROWS.some((row) => row.id === budget.id)) {
+      // a hardware-derived latency row: a window whose control rose over 20% or whose control-arm
+      // CPU pressure passed its pin is invalid, not judged (#1519; a short smoke on a shared host)
+      expect(["PASS", "MISS", "SKIPPED", "invalid: host saturated"]).toContain(budget.status);
     } else {
       expect(["PASS", "MISS", "SKIPPED"]).toContain(budget.status);
     }
@@ -1164,6 +1187,12 @@ describe.skipIf(isolationSkip !== null)(
       expect(report).toMatchObject({ upstreamMode: "split", diagnosticsEnabled: true });
       expectShape(report);
       expect(report.isolation.available).toBe(true);
+      // the smoke's scaled calibration ran every probe and stays below the rules' floors: the
+      // latency rows are no data, never judged
+      expect(report.expectations?.usable).toBe(false);
+      expect(report.expectations?.reasons.join("\n")).toMatch(
+        /lane start probe: 1 samples, fewer than 100/,
+      );
       const isolated = report.arms.isolated;
       expect(isolated?.samples.total).toBeGreaterThan(0);
       expect(isolated?.host?.channelStreams.frames).toBeGreaterThan(0);
