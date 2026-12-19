@@ -638,6 +638,19 @@ through the real HAProxy in the container tier (T8).
   image. It sits on the instance network and `cap-sandbox`, with the allowlist and denied ranges
   taken from the call's `OperationRules` and the config (`deniedCidrs`, `refuseOpenNetwork`). It
   checks every resolved address, as rc.42 does.
+  - **Publication per call (C4b ruling).** The egress container `cap-device-<id>-egress` is
+    mount-free and carries the call's network fence as a label. Before every rules-bearing call
+    the transport inspects that label and throws `StaleFenceError` if the label's token is higher
+    than the call's.
+  - When the rules differ or the call's token is higher, the transport republishes: delete,
+    create and start the egress container with the new policy and fence. It runs `call.check()`
+    first, and it does this **only under the device's exclusive lease**. Calls with unchanged rules
+    stay on the shared lease. Network changes are rare, so serialising them costs little.
+  - During the gap the sandbox has no egress path at all: it sits only on its internal device
+    network, so it fails closed by construction. A narrowing cuts every connection.
+  - The per-device high-water mark lives in that label and dies with the instance. Across instance
+    replacement, the kernel's PG generation is the fence.
+  - F1 replaces the republish with the in-place list swap (spec 2026-11-23).
 - **Disk.** `DriverOpts.size` only with a configured `volumeDriver` (§2.3).
 - **Agent placement (accepted for C4 from P1a).**
   - The container runs `Cmd: ["/opt/cap/init"]` as root with `Init: true`.
@@ -658,6 +671,24 @@ through the real HAProxy in the container tier (T8).
   layer is a C4 item. The kernel sends the profile in `SecurityOpt`, so in C4 the ACL's
   `SecurityOpt` row and the guard's create check widen to exactly that profile, and nothing else.
   The daemon's measured seccomp fact (§2.3) is unchanged.
+  - **Under `runsc`, seccomp is defence in depth.** gVisor applies a container's seccomp profile
+    only when `runsc` runs with `--oci-seccomp`. `/info` reports each runtime's `runtimeArgs`, so
+    the attest counts `runsc` as registered only when its last `--oci-seccomp` flag is on. The
+    installer and the deploy docs configure it.
+- **Limits (C4a ruling).** The guard refuses a sandbox create whose memory or CPU exceed
+  `DEVICE_ENGINE_MAX_MEMORY_MB` or `DEVICE_ENGINE_MAX_CPUS`. The kernel's platform-only
+  `sandbox.limits.maxMemoryMb` and `maxCpu` carry the same values, from one `.env` pair. The kernel
+  refuses defaults above them at load, and org overrides above them at save.
+- **Images missing (C4a ruling).** While a pinned image is missing, only pulls and inspect,
+  unpause, stop, kill and delete of the bound `cap-device-<uuid>-g<gen>` names pass. An owed kill
+  therefore never waits on a registry.
+- **Interrupted creates (C4a ruling).** A create that fails after the container exists leaves a
+  `creating` row with no handle, so no work reaches that container. The every-minute sweep
+  destroys any such row older than twice the create deadline, by name and by database time, so an
+  orphan lives minutes at most.
+- **secureInput.** Contract v2 adds a `stdin` frame field in P2, agreed with E2B. Until then the
+  Docker transport refuses `secureInput` with `capability_missing`. The set lands together with
+  P2, so no release carries Docker without it.
 - **Config.** The host reads the plugin's deployment config fields `runtime`, `network`,
   `deniedCidrs`, `refuseOpenNetwork`, `volumeDriver` and `sandboxImage`. The child never sees
   them.
