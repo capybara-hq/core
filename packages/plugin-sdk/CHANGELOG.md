@@ -1,5 +1,19 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.136
+
+### Patch Changes
+
+- d2cf04a: `ctx.deviceAccess.request` takes a viewer's `DeviceAccessScope` instead of a tool call inside a
+  unary route handler serving that verified viewer: the kernel checks the scope against the route's
+  viewer field by field, always runs it `ifRunning`, cuts its timeout to the route's remaining
+  budget, and refuses `not_owner` anywhere else. A Browser request made with a tool call context
+  that is not a live tool call is refused (the panel uses the scope form). An `ifRunning` request no
+  longer binds a device to a conversation without one. A unary route's device access budget counts
+  from the request's receipt, in process too, and a clamped loopback refresh leaves the answer a
+  second. The route device access seam is host-only, and an expired embed caller is refused at use.
+- 33783dc: The dial-in `settled` receipt no longer has a `sameBoot` proof: protocol 8 work recorded no process containment, so only a reboot of the original machine settles it. The kernel now challenges a machine that owes legacy work on its original boot even when only host debt is owed, so the device can stop what it can and ask its user to restart, and it accepts only a reboot receipt. The fake dial-in machine's `settle` option returns `false` or a reboot proof.
+
 ## 0.1.0-rc.135
 
 ### Minor Changes

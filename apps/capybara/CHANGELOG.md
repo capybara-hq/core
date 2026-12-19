@@ -1,5 +1,94 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.227
+
+### Patch Changes
+
+- 6062722: A background task on a device machine that is logged out, signed out, deleted or replaced by a new login, or whose account is signed out everywhere, now ends as lost with an unknown outcome instead of showing as running forever; TaskOutput reports its status even when the device cannot be read.
+- a671460: Isolation host CPU weights (#1519): `docker/isolation-host/setup.sh engine` installs
+  `capybara.slice` (`CPUWeight=1000`) at the cgroup root and inside it `capybara-kernel.slice`
+  (400), `capybara-data.slice` (400) and `capybara-lanes.slice` (100, with the existing sandbox
+  caps), and sets the dedicated Engine's `cgroup-parent` to `capybara-lanes.slice` (it replaces
+  `capyiso.slice`). `compose.isolation-host.yaml` puts the kernel roles, the guard and HAProxy in
+  `capybara-kernel.slice` and PostgreSQL and Valkey in `capybara-data.slice`. `preflight` checks the
+  weights, that a probe sandbox lands in the lanes slice and where each running container sits.
+  Security agents, `docker.service` and `containerd.service` are untouched. The isolation-load
+  harness refuses a `--reference-host` run outside `capybara-kernel.slice` or with other weights,
+  and the capacity report records the cgroup weights the run used.
+- 70aa638: Isolation host load harness test dockerd (#1519): `docker/isolation-host/setup.sh load-engine` takes
+  optional `--data-engine-unit`, `--data-engine-config` and `--data-engine-socket` for the harness's
+  test dockerd and sets its `cgroup-parent` to `capybara-data.slice`, so the harness's PostgreSQL,
+  Valkey and HAProxy run in the data slice (its unit stays in `system.slice`, no drop-in). They follow
+  the Engine options' rules (canonical paths, the unit's `ExecStart` passes the config, the socket is
+  served by it, never the default, dedicated or harness Engine, also by ID), and the dockerd restarts
+  only when its config changed and it runs no containers. `rollback-load-engine` puts its daemon JSON
+  back byte for byte, and refuses without the options while that change is recorded. The state
+  directory `/var/lib/capybara-load-engine` and its per-unit directories are now created `0700`, as
+  the dry run prints (they were `755`).
+- 2a3131e: Isolation host CPU weights for a load harness Engine (#1519): `docker/isolation-host/setup.sh
+  load-engine --engine-unit UNIT --engine-config FILE --engine-socket PATH` installs the same four
+  slices as `engine`, sets the given Engine's `cgroup-parent` to `capybara-lanes.slice` and adds a
+  `Slice=capybara-kernel.slice` drop-in to its unit, restarting it only when something changed and
+  it runs no containers; nothing else of the production setup. The three options must name one
+  Engine (the unit's `ExecStart` passes the config, the socket is served by it, canonical paths),
+  never the default or the production one (also by Engine ID). `rollback-load-engine` puts back the
+  original daemon JSON byte for byte and any slice file that existed before, and removes the
+  drop-in and the other slices unless the production Engine is installed. The isolation-load
+  reference host steps run both test dockerds as units and use it; the harness's placement errors
+  name it.
+- 2014389: The 4.3b scale agent runs as a socket-activated systemd unit (#1519): `docker/isolation-host/setup.sh
+  scale-agent` installs `capybara-scale-agent.socket` and `capybara-scale-agent@.service` (the load
+  account, `capybara-kernel.slice`, a read-only file system but the guard state directory, a private
+  `/tmp`) and the root-owned forced command that relays the controller's SSH session to it;
+  `rollback-scale-agent` removes them. The agent speaks over that session's stdio only: no loopback
+  listener, tunnel or bootstrap token. `scale-smoke-entry.ts` proves the wiring with one small step
+  and no rating.
+- f7c6a81: Files and directories staged for isolated extensions get their modes set explicitly, so a host
+  with umask 077 no longer narrows them: the kernel's package archive stays 0640 for the guard, and
+  the guard's vault directories (0755), unpacked package files (0644) and vault class file (0444)
+  stay readable to the sandbox user (#1519).
+- 33783dc: The dial-in `settled` receipt no longer has a `sameBoot` proof: protocol 8 work recorded no process containment, so only a reboot of the original machine settles it. The kernel now challenges a machine that owes legacy work on its original boot even when only host debt is owed, so the device can stop what it can and ask its user to restart, and it accepts only a reboot receipt. The fake dial-in machine's `settle` option returns `false` or a reboot proof.
+- cc1ddcd: Breaking: object storage runs only in the isolated tier once the isolated `object-store-s3`
+  0.1.0-rc.18 is pinned. There is no migration path: reset the database and bucket, configure the
+  isolation host and storage again (`docs/deploy/upgrade.md`, "Breaking: object storage runs only
+  isolated"; #1519).
+- 30ce6de: Object storage runs only in the isolated extension tier. A replica without
+  `extensionHost.isolation` refuses its object store and does not start. Any other `object-store@1`
+  provider beside the required bootstrap store is refused, not elected. The CLI no longer sets up
+  object storage: `capybara bootstrap` leaves entries whose files need it to the next kernel start,
+  and `capybara plugins import` refuses them (import from `/admin/plugins`). The isolation harness's
+  `storage` option accepts only `{ isolated: true, s3 }` and installs the brokered store.
+  Isolated dual replicas also offer `replica.createOrg(owner, plugins)` (an org created through the
+  kernel's route with `plugins` switched on) and `replica.callTool(call)` (a tool of an isolated
+  plugin called through its isolated lane, as the runtime would).
+- 863f650: Add `capybara relogin residual`, a super-admin operator command that lists (dry run by default)
+  and with `--apply --reason` erases terminal device replacement decisions whose personal device is
+  gone, which otherwise block every account erasure until their org is purged.
+- Updated dependencies [aedeafe]
+- Updated dependencies [1ed5858]
+- Updated dependencies [b5f3638]
+- Updated dependencies [ff63b67]
+- Updated dependencies [d2cf04a]
+- Updated dependencies [2745ca4]
+- Updated dependencies [31475dd]
+- Updated dependencies [35afa1c]
+- Updated dependencies [d2cf04a]
+- Updated dependencies [5ea2851]
+- Updated dependencies [ca233c0]
+- Updated dependencies [3286121]
+- Updated dependencies [064d2d2]
+- Updated dependencies [961b9cc]
+- Updated dependencies [7e0e369]
+- Updated dependencies [ca0cebd]
+- Updated dependencies [67fa838]
+- Updated dependencies [b24c099]
+- Updated dependencies [33783dc]
+- Updated dependencies [30ce6de]
+- Updated dependencies [9365e1b]
+- Updated dependencies [c123294]
+- Updated dependencies [89d6d6c]
+  - @capybara-hq/kernel@0.1.0-rc.198
+
 ## 0.1.0-rc.226
 
 ### Patch Changes

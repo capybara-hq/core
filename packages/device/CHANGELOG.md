@@ -1,5 +1,16 @@
 # @capybara-hq/device
 
+## 0.1.0-rc.74
+
+### Patch Changes
+
+- 4a5eafc: On macOS, a process that exits while the process table is being read no longer hides a child it
+  forked during that read: command completion, recovery and host stops stay pending until a later
+  scan proves the tree gone, while unrelated exits never block them. Host service exit scans run in a
+  child process with a timeout and cancellation, so the device keeps answering requests while one
+  runs; a failed or cancelled scan leaves the stop owed.
+- 22d27b5: Commands the earlier device program (protocol 8) started are no longer reported as stopped on the same boot, on Linux and macOS: they ran without process containment, so a process that left their session could still run unseen. The device still stops what it can prove is theirs, says once (and in `capybara-device status`) that the computer needs a restart, and settles them with the deployment after the restart.
+
 ## 0.1.0-rc.73
 
 ### Patch Changes

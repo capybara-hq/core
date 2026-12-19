@@ -1,5 +1,109 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.105
+
+### Patch Changes
+
+- 92f58c6: Export `@capybara-hq/testing/fixture-names` so package builders record fixture extension names without dynamically importing the full `@capybara-hq/testing` barrel inside unit tests.
+- a671460: Isolation host CPU weights (#1519): `docker/isolation-host/setup.sh engine` installs
+  `capybara.slice` (`CPUWeight=1000`) at the cgroup root and inside it `capybara-kernel.slice`
+  (400), `capybara-data.slice` (400) and `capybara-lanes.slice` (100, with the existing sandbox
+  caps), and sets the dedicated Engine's `cgroup-parent` to `capybara-lanes.slice` (it replaces
+  `capyiso.slice`). `compose.isolation-host.yaml` puts the kernel roles, the guard and HAProxy in
+  `capybara-kernel.slice` and PostgreSQL and Valkey in `capybara-data.slice`. `preflight` checks the
+  weights, that a probe sandbox lands in the lanes slice and where each running container sits.
+  Security agents, `docker.service` and `containerd.service` are untouched. The isolation-load
+  harness refuses a `--reference-host` run outside `capybara-kernel.slice` or with other weights,
+  and the capacity report records the cgroup weights the run used.
+- 2a3131e: Isolation host CPU weights for a load harness Engine (#1519): `docker/isolation-host/setup.sh
+  load-engine --engine-unit UNIT --engine-config FILE --engine-socket PATH` installs the same four
+  slices as `engine`, sets the given Engine's `cgroup-parent` to `capybara-lanes.slice` and adds a
+  `Slice=capybara-kernel.slice` drop-in to its unit, restarting it only when something changed and
+  it runs no containers; nothing else of the production setup. The three options must name one
+  Engine (the unit's `ExecStart` passes the config, the socket is served by it, canonical paths),
+  never the default or the production one (also by Engine ID). `rollback-load-engine` puts back the
+  original daemon JSON byte for byte and any slice file that existed before, and removes the
+  drop-in and the other slices unless the production Engine is installed. The isolation-load
+  reference host steps run both test dockerds as units and use it; the harness's placement errors
+  name it.
+- ca0cebd: The isolation load harness judges its latency rows (warm and cold p95 / p99, model first delta,
+  lane start) against an expectation computed on the run host instead of fixed milliseconds
+  (#1519): it calibrates the host (chain, lane start, CPU and `path` probes), writes the
+  expectation and its SHA-256 before the isolated arm, marks a saturated window invalid (which ends
+  a capacity ramp), and reports a "Hardware-derived expectations" section. The fixed figures stay
+  as 4 vCPU reference values. For the harness only, the kernel exports the RPC frame coding, the
+  sandbox start and RPC peer (the lane start probe goes through the guard), the path benchmarks
+  of each platform component (`openPathBenches`), `EffectiveConfigs` (the harness resolves a
+  call's config as the tool pipeline does), and diagnostics channels for a traced call's path
+  stages (with the thread's schedstat wait) and its own kernel PostgreSQL round trips; they
+  publish nothing without a subscriber and a call id; a kernel round trip is attributed to the
+  call that issued it whatever context checked its client out, and a traced borrow counts its round
+  trips. The isolation stack's readiness waits fail at once when a container exits, with its exit
+  code and last log lines, and the files it hands to containers are made readable whatever the
+  umask. A failed isolated `initialize` carries the child's reason as the error's detail (never in
+  the error itself), so a lane that cannot start says why.
+- 67fa838: Isolation diagnostics: a traced isolated call's brokered `net.fetch` now publishes its stages on
+  `capybara.isolation.netFetch` (policy, egress check and DNS lookups, dispatch, new or reused
+  upstream socket with its connect time, response headers). The isolation load harness reports them
+  per call as `kernelTiming.net`, with the `net.read` callbacks that deliver the body (#1519).
+  Diagnostics only: untraced calls allocate nothing and no behaviour changes.
+- 2014389: The 4.3b scale agent runs as a socket-activated systemd unit (#1519): `docker/isolation-host/setup.sh
+  scale-agent` installs `capybara-scale-agent.socket` and `capybara-scale-agent@.service` (the load
+  account, `capybara-kernel.slice`, a read-only file system but the guard state directory, a private
+  `/tmp`) and the root-owned forced command that relays the controller's SSH session to it;
+  `rollback-scale-agent` removes them. The agent speaks over that session's stdio only: no loopback
+  listener, tunnel or bootstrap token. `scale-smoke-entry.ts` proves the wiring with one small step
+  and no rating.
+- 6f99b32: Scale secondaries reach host 1's PostgreSQL and Valkey directly at its private address
+  (`CAPYBARA_SCALE_SERVICE_ADDRESS`), no longer through an SSH forward, which added about 40 ms per
+  statement. Valkey speaks TLS only with the run's CA; the replica processes alone trust that CA,
+  through their own `NODE_EXTRA_CA_CERTS`. `setup.sh scale-agent` drops `--forward-user` and refuses
+  `NODE_EXTRA_CA_CERTS` in the agent environment.
+- 3b7467b: Scale runs keep a failing arm's own error ahead of close errors, record failed calls by class in each replica's row, name each host's stage on a barrier mismatch, and keep a failed step's logs and samples (bounded, pruned) in the guard state directory.
+- 87d334e: A reference-host scale run on host 1 allows its two services' exact bindings on the private
+  address in the run-level guard too, as the service start already did; any other binding beyond
+  loopback is still refused.
+- 9074285: The 4.3b wiring smoke measures its one step at a warm-sample floor of 100, so it takes minutes; formal scale steps keep the full floor and refuse any field that would change it.
+- 33783dc: The dial-in `settled` receipt no longer has a `sameBoot` proof: protocol 8 work recorded no process containment, so only a reboot of the original machine settles it. The kernel now challenges a machine that owes legacy work on its original boot even when only host debt is owed, so the device can stop what it can and ask its user to restart, and it accepts only a reboot receipt. The fake dial-in machine's `settle` option returns `false` or a reboot proof.
+- 30ce6de: Object storage runs only in the isolated extension tier. A replica without
+  `extensionHost.isolation` refuses its object store and does not start. Any other `object-store@1`
+  provider beside the required bootstrap store is refused, not elected. The CLI no longer sets up
+  object storage: `capybara bootstrap` leaves entries whose files need it to the next kernel start,
+  and `capybara plugins import` refuses them (import from `/admin/plugins`). The isolation harness's
+  `storage` option accepts only `{ isolated: true, s3 }` and installs the brokered store.
+  Isolated dual replicas also offer `replica.createOrg(owner, plugins)` (an org created through the
+  kernel's route with `plugins` switched on) and `replica.callTool(call)` (a tool of an isolated
+  plugin called through its isolated lane, as the runtime would).
+- a10cdb2: `@capybara-hq/testing/isolation` accepts the kernel's `deviceProviderFixture` and `channelFixture`
+  admission flags and maps them to `device-provider@2` and `channel@1`, so plugin isolated tests can
+  admit a device provider or a channel before the catalog marks the point.
+- Updated dependencies [aedeafe]
+- Updated dependencies [1ed5858]
+- Updated dependencies [b5f3638]
+- Updated dependencies [ff63b67]
+- Updated dependencies [d2cf04a]
+- Updated dependencies [2745ca4]
+- Updated dependencies [31475dd]
+- Updated dependencies [35afa1c]
+- Updated dependencies [d2cf04a]
+- Updated dependencies [5ea2851]
+- Updated dependencies [ca233c0]
+- Updated dependencies [3286121]
+- Updated dependencies [064d2d2]
+- Updated dependencies [961b9cc]
+- Updated dependencies [7e0e369]
+- Updated dependencies [ca0cebd]
+- Updated dependencies [67fa838]
+- Updated dependencies [b24c099]
+- Updated dependencies [33783dc]
+- Updated dependencies [30ce6de]
+- Updated dependencies [9365e1b]
+- Updated dependencies [c123294]
+- Updated dependencies [89d6d6c]
+  - @capybara-hq/kernel@0.1.0-rc.198
+  - @capybara-hq/plugin-sdk@0.1.0-rc.136
+  - @capybara-hq/plugin-tools@0.1.0-rc.47
+
 ## 0.1.0-rc.104
 
 ### Patch Changes
