@@ -792,6 +792,66 @@ describe("the route allowlist", () => {
   });
 });
 
+describe("sources and attest floods", () => {
+  it("refuses a request without the source header when one is required", async () => {
+    const env = await setup({ requireSource: true });
+    const bare = await env.connect();
+    const answer = await bare.challenge();
+    expect(answer.answer.status).toBe(403);
+    expect(answer.answer.json().reason).toBe("source_invalid");
+    await bare.closed;
+    const named = await env.connect();
+    cleanups.push(async () => named.destroy());
+    const headers = { "x-capybara-src": "replica-1" };
+    expect((await named.attest(headers)).status).toBe(200);
+    expect((await named.send("GET", "/v1.44/version", { headers })).status).toBe(200);
+    expect(env.engine.connections).toBe(1);
+  });
+
+  it("refuses an attest past the concurrent attest cap", async () => {
+    const env = await setup({ limits: { attests: 2 } });
+    env.engine.holdInfo = true;
+    const first = await env.connect();
+    const second = await env.connect();
+    cleanups.push(
+      async () => first.destroy(),
+      async () => second.destroy(),
+    );
+    const pending = [first.attest(), second.attest()];
+    await env.engine.waitForRequest("/v1.44/info", 2);
+    const third = await env.connect();
+    const busy = await third.attest();
+    expect(busy.status).toBe(403);
+    expect(busy.json().reason).toBe("attest_busy");
+    await third.closed;
+    env.engine.releaseInfo();
+    expect((await Promise.all(pending)).map((a) => a.status)).toEqual([200, 200]);
+    expect(env.engine.connections).toBe(2);
+  });
+
+  it("rate-limits attests per source and refills over time", async () => {
+    const env = await setup({ limits: { attestBurst: 2, attestPerSecond: 1 } });
+    const headers = { "x-capybara-src": "replica-1" };
+    const client = await env.connect();
+    expect((await client.attest(headers)).status).toBe(200);
+    expect((await client.attest(headers)).status).toBe(200);
+    const limited = await client.attest(headers);
+    expect(limited.status).toBe(403);
+    expect(limited.json().reason).toBe("attest_rate");
+    await client.closed;
+    // Another source has its own bucket.
+    const other = await env.connect();
+    cleanups.push(async () => other.destroy());
+    expect((await other.attest({ "x-capybara-src": "replica-2" })).status).toBe(200);
+    // One second refills one attest for the first source.
+    env.clock.now += 1_000;
+    const later = await env.connect();
+    cleanups.push(async () => later.destroy());
+    expect((await later.attest(headers)).status).toBe(200);
+    expect((await later.attest(headers)).status).toBe(403);
+  });
+});
+
 describe("connection limits", () => {
   it("refuses a connection over the total cap without queueing it", async () => {
     const env = await setup({ limits: { connections: 2, perSource: 2 } });

@@ -14,6 +14,9 @@ const {
   DEVICE_ENGINE_KEY: keyPath,
   DEVICE_ENGINE_SANDBOX_IMAGE: sandboxImage,
   DEVICE_ENGINE_EGRESS_IMAGE: egressImage,
+  // "true": refuse any request without x-capybara-src (HAProxy sets it after deleting the
+  // client's copy).
+  DEVICE_ENGINE_REQUIRE_SOURCE: requireSource,
   // The shared egress network's name; unset is cap-sandbox.
   DEVICE_ENGINE_EGRESS_NETWORK: egressNetwork,
   // Set: paired mode (every attest compares D with the isolation Engine). Unset: device-only.
@@ -39,6 +42,9 @@ if (paths.some((path) => !path || !isAbsolute(path)) || !sandboxImage || !egress
   throw new Error(
     "The device Engine guard requires absolute socket and key paths and both pinned images",
   );
+}
+if (requireSource !== undefined && requireSource !== "true" && requireSource !== "false") {
+  throw new Error("DEVICE_ENGINE_REQUIRE_SOURCE must be true or false");
 }
 if (!deploymentId) throw new Error("The device Engine guard requires CAPYBARA_DEPLOYMENT_ID");
 if ((callerSecretFile === undefined) === (callerSecretValue === undefined)) {
@@ -66,6 +72,7 @@ await startDeviceEngineGuard({
   images: { sandbox: sandboxImage, egress: egressImage },
   ...(probeSocket !== undefined && { probeSocket }),
   ...(egressNetwork !== undefined && { egressNetwork }),
+  requireSource: requireSource === "true",
   // Only the fixed reason code is logged: never an Engine ID, K, a tag or a request body.
   onRefusal: (reason) =>
     process.stderr.write(`${JSON.stringify({ level: "warn", msg: "refused", reason })}\n`),

@@ -29,6 +29,7 @@ import {
 } from "./engine-wire.js";
 import { DEFAULT_EGRESS_NETWORK, hasKernelProfile } from "./networks.js";
 import { verifyDistinctPeer } from "./peer.js";
+import { TokenBuckets } from "./rate.js";
 import { type GuardReason, GuardRefusal, reasonOf, refuse } from "./reasons.js";
 import { CAP_NAME, matchRoute } from "./routes.js";
 import { isStrictObject, jsonField, parseStrictJson } from "./strict-json.js";
@@ -44,6 +45,11 @@ export const PROBE_DEADLINE_MS = 2_000;
 /** Spec §6: guard connections in total and per kernel replica incarnation. */
 export const MAX_GUARD_CONNECTIONS = 256;
 export const MAX_CONNECTIONS_PER_SOURCE = 64;
+/** Attests in flight at once on the device side: the peer probe's own cap (spec §6). */
+export const MAX_CONCURRENT_ATTESTS = 32;
+/** Attests per source: a burst, then a steady rate (a token bucket per x-capybara-src). */
+export const ATTEST_BURST = 64;
+export const ATTESTS_PER_SECOND = 16;
 /** The header HAProxy sets to name the calling replica; stripped before forwarding. */
 export const SOURCE_HEADER = "x-capybara-src";
 /** Request bodies are JSON with Content-Length, at most 32 KiB (spec §6, as the ACL). */
@@ -70,7 +76,15 @@ export interface DeviceEngineGuardOptions {
   egressNetwork?: string;
   /** The probe socket: configured means paired mode, absent means device-only. */
   probeSocket?: string;
-  limits?: { connections?: number; perSource?: number };
+  limits?: {
+    connections?: number;
+    perSource?: number;
+    attests?: number;
+    attestBurst?: number;
+    attestPerSecond?: number;
+  };
+  /** Refuse any request without x-capybara-src (HAProxy sets it, after deleting the client's). */
+  requireSource?: boolean;
   /** Test seams: shorter deadlines. */
   deadlines?: { attestMs?: number; probeMs?: number };
   /** Test seam: the clock of the attest age. */
@@ -169,6 +183,13 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
   const callerSecret = options.callerSecret;
   const egressNetwork = options.egressNetwork ?? DEFAULT_EGRESS_NETWORK;
   const report = (reason: GuardReason) => options.onRefusal?.(reason);
+  const maxAttests = options.limits?.attests ?? MAX_CONCURRENT_ATTESTS;
+  const attestBuckets = new TokenBuckets(
+    options.limits?.attestBurst ?? ATTEST_BURST,
+    options.limits?.attestPerSecond ?? ATTESTS_PER_SECOND,
+    now,
+  );
+  let attestsInFlight = 0;
   const connections = new Map<Socket, Connection>();
   const sources = new Map<string, number>();
   const changes = new EventEmitter();
@@ -193,7 +214,8 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
     const values = req.headersDistinct[SOURCE_HEADER];
     if (values && values.length !== 1) refuse("source_invalid");
     const value = values?.[0] ?? null;
-    if (value !== null && !SOURCE.test(value)) refuse("source_invalid");
+    if (value === null ? options.requireSource === true : !SOURCE.test(value))
+      refuse("source_invalid");
     if (conn.source === undefined) {
       if (value !== null) {
         const count = sources.get(value) ?? 0;
@@ -243,7 +265,27 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
     };
   }
 
-  async function attest(conn: Connection, engine: EngineConnection) {
+  async function attest(conn: Connection) {
+    if (attestsInFlight >= maxAttests) {
+      conn.state = "refused";
+      refuse("attest_busy");
+    }
+    if (!attestBuckets.take(conn.source ?? "")) {
+      conn.state = "refused";
+      refuse("attest_rate");
+    }
+    attestsInFlight++;
+    try {
+      return await measured(conn, await engineFor(conn));
+    } catch (error) {
+      conn.state = "refused";
+      throw error;
+    } finally {
+      attestsInFlight--;
+    }
+  }
+
+  async function measured(conn: Connection, engine: EngineConnection) {
     const started = now();
     let timer: NodeJS.Timeout | undefined;
     const deadline = new Promise<never>((_, reject) => {
@@ -491,8 +533,7 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
           conn.state = "refused";
           refuse("attest_request_invalid");
         }
-        const engine = await engineFor(conn);
-        const answer = JSON.stringify(await attest(conn, engine));
+        const answer = JSON.stringify(await attest(conn));
         res.writeHead(200, {
           "Content-Type": "application/json",
           "Content-Length": Buffer.byteLength(answer),
@@ -621,7 +662,10 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
       if (typeof conn.source === "string") {
         const left = (sources.get(conn.source) ?? 1) - 1;
         if (left > 0) sources.set(conn.source, left);
-        else sources.delete(conn.source);
+        else {
+          sources.delete(conn.source);
+          attestBuckets.forget(conn.source);
+        }
       }
       void conn.engine?.then(
         (held) => held.socket.destroy(),

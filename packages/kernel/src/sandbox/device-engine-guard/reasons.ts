@@ -20,6 +20,8 @@ export const GUARD_REASONS = [
   "attest_timeout",
   "attest_request_invalid",
   "caller_unauthenticated",
+  "attest_busy",
+  "attest_rate",
   "not_attested",
   "attest_stale",
   "connection_refused",

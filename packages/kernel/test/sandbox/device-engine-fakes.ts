@@ -65,6 +65,7 @@ export async function startFakeEngine(dir: string, name: string, id: string) {
   const path = join(dir, name);
   const live = new Set<Socket>();
   const changes = new EventEmitter();
+  const held: (() => void)[] = [];
   let connections = 0;
   const engine = {
     path,
@@ -90,8 +91,15 @@ export async function startFakeEngine(dir: string, name: string, id: string) {
       );
     },
     /** Resolves once a request for `path` arrived. */
-    async waitForRequest(path: string) {
-      while (!engine.requests.some((r) => r.path === path)) await once(changes, "request");
+    async waitForRequest(path: string, count = 1) {
+      while (engine.requests.filter((r) => r.path === path).length < count)
+        await once(changes, "request");
+    },
+    /** While set, `/info` answers wait for `releaseInfo()`. */
+    holdInfo: false,
+    releaseInfo() {
+      engine.holdInfo = false;
+      for (const send of held.splice(0)) send();
     },
     /** Ends every Engine connection after its pending writes (a close-delimited body ends here). */
     dropConnections() {
@@ -171,7 +179,10 @@ export async function startFakeEngine(dir: string, name: string, id: string) {
           pending = Buffer.alloc(0);
           return;
         }
-        socket.write(answer(request));
+        if (engine.holdInfo && request.path === "/v1.44/info") {
+          const reply = answer(request);
+          held.push(() => socket.write(reply));
+        } else socket.write(answer(request));
       }
     });
   }
