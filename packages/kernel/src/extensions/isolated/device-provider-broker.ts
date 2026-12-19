@@ -58,6 +58,12 @@ type Options = {
   cancel?: AbortSignal;
   /** An openStream call: the host keeps the invocation, its tickets and the binding open. */
   hold?: DeviceStreamHold;
+  /**
+   * Whether the Docker and E2B engine kinds may run: only under the isolated test grant
+   * (`deviceProviderFixture`) until #2312 marks those transports. Every other revision reaches
+   * only `device-local`; a cloud engine is refused before anything is sent.
+   */
+  cloudEngines?: boolean;
 };
 function requireBound(ok: unknown): asserts ok {
   if (!ok) throw new IsolatedRpcError("refused");
@@ -333,7 +339,7 @@ export async function runDeviceBroker(
 
 async function invokeBound(
   bound: BoundDeviceCall,
-  { codec, lanes, effective, cancel, store, execInputs, hold }: Options,
+  { codec, lanes, effective, cancel, store, execInputs, hold, cloudEngines }: Options,
 ): Promise<DeviceOutcome> {
   const lifetime = linkSignals([bound.signal, codec.signal]);
   let cancelExec: (() => void) | undefined;
@@ -376,6 +382,8 @@ async function invokeBound(
     await check();
     const effectiveConfig = await untilAborted(effective(bound), lifetime.signal);
     requireBound(!effectiveConfig.plaintextRequired && !("credentials" in effectiveConfig));
+    // defense in depth (5.3a): Docker and E2B stay unmarked until #2312
+    requireBound(effectiveConfig.engine.kind === "device-local" || cloudEngines === true);
     const protectedValues = new Set<string>();
     const credentials = pinCredentials(execInputs?.(bound) ?? {}, (v) => protectedValues.add(v));
     let evidence: DeviceEvidence | undefined;

@@ -822,3 +822,66 @@ describe("identity sources and the sign-in slice at catalog 11 (2.5a, #1823 H1)"
     ).toMatchObject({ placement: "in_process", uncovered: {} });
   });
 });
+
+// 5.3a M1 (wiring design "The 5.3a marking"): the isolated device wiring is installed at boot, yet
+// before the marking nothing reaches it. A released device provider still carries its forcing
+// keys, so it runs in process under a covering grant and is never placed isolated; the admission
+// isolates only a provider whose every transport class is marked.
+describe("device providers before the 5.3a marking", () => {
+  const dialInSection = sectionOf({
+    provides: ["device-provider@2"],
+    permissions: { dialIn: { protocol: "capybara-device/10" } },
+  });
+  const purpose = { zh: "运行容器", en: "Runs containers" };
+  const engineSection = sectionOf({
+    provides: ["device-provider@2"],
+    permissions: { net: { deviceEngine: [{ name: "docker", purpose }] } },
+  });
+  const cloudSection = sectionOf({ provides: ["device-provider@2"] });
+  const mixedSection = sectionOf({
+    provides: ["device-provider@2"],
+    permissions: {
+      dialIn: { protocol: "capybara-device/10" },
+      net: { deviceEngine: [{ name: "docker", purpose }] },
+    },
+  });
+  const provider = "execution.provider.unsupported:device-provider@2";
+  const dialIn = "permissions.dialin:capybara-device/10";
+
+  it("keeps a released dial-in revision's forcing keys: in process, never isolated", () => {
+    const placed = revisionPlacementOf(install(dialInSection), "available", undefined);
+    expect(placed.decision.server).toEqual({
+      mode: "full-access",
+      forcingKeys: expect.arrayContaining([provider, dialIn]),
+    });
+    expect(placed).toMatchObject({ placement: "pending_review" });
+    // a grant that covers the forcing keys runs it in process
+    const server = placed.decision.server;
+    if (server.mode !== "full-access") throw new Error("expected server full access");
+    const covering = grant({ server: server.forcingKeys });
+    expect(revisionPlacementOf(install(dialInSection), "available", covering)).toMatchObject({
+      placement: "in_process",
+      uncovered: {},
+    });
+    // a grant without them waits for a review: no grant places it isolated
+    for (const g of [undefined, grant({}), grant({ server: [dialIn] })])
+      expect(revisionPlacementOf(install(dialInSection), "available", g).placement).not.toBe(
+        "isolated",
+      );
+    // and the admission refuses to isolate it whatever placement a caller computed
+    expect(() => assertIsolatedSection(dialInSection)).toThrow();
+  });
+
+  it("isolates a device provider only when every transport class is marked", () => {
+    // the M2 marking: only dial-in
+    const marked = ["dial-in"] as const;
+    expect(() => assertIsolatedSection(dialInSection, {}, marked)).not.toThrow();
+    for (const section of [engineSection, cloudSection, mixedSection])
+      expect(() => assertIsolatedSection(section, {}, marked)).toThrow(
+        "requires trusted execution",
+      );
+    // nothing is marked before M2
+    for (const section of [dialInSection, engineSection, cloudSection, mixedSection])
+      expect(() => assertIsolatedSection(section)).toThrow("requires trusted execution");
+  });
+});

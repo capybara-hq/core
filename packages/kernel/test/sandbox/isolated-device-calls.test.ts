@@ -355,7 +355,13 @@ describe("exec capture (PR2b)", () => {
   const exec = (timeoutMs: number) =>
     facade(accountAuthority({ accountId: "a7", conversationId: "c7" })).exec(
       h,
-      { command: "sleep 3600", cwd: "/w", timeoutMs, maxOutputBytes: 4096 } as never,
+      {
+        command: "sleep 3600",
+        cwd: "/w",
+        timeoutMs,
+        maxOutputBytes: 4096,
+        rules: { writeRoots: "instance", privateHosts: [], publicNetwork: "open" },
+      } as never,
       signal(),
     );
   const captured = () => (relay.capture.mock.calls.at(-1) as unknown[] | undefined)?.[2];

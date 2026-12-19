@@ -59,14 +59,29 @@ export class DeviceProviders {
   /** The isolated device point behind each entry handed out (bound per lease point). */
   private readonly points = new WeakMap<DeviceProviderEntry, DeviceProvider>();
 
+  private boot: IsolatedDeviceWrap | undefined;
+
   /**
-   * Test seam: hand out isolated device points through the bound host entry made by
-   * `installIsolatedDeviceCalls` (its gate checks the named test admission). Without it an
-   * isolated point refuses every call. Returns the uninstall.
+   * The bound host entry every replica installs at boot (`installBootDeviceCalls`, from
+   * `IsolatedDeviceWiring`). Isolated device points are handed out only through it; without it an
+   * isolated point refuses every call.
+   */
+  installIsolated(wrap: IsolatedDeviceWrap): void {
+    if (!isIsolatedDeviceWrap(wrap) || this.isolated)
+      throw new Error("Isolated device wiring refused");
+    this.isolated = wrap;
+    this.boot = wrap;
+  }
+
+  /**
+   * Test seam: the bound host entry made by `installIsolatedDeviceCalls` (its gate checks the
+   * named test admission). It supersedes the boot entry, which its uninstall does not restore; a
+   * second test entry is refused. Returns the uninstall.
    */
   installIsolatedForTest(wrap: IsolatedDeviceWrap): () => void {
-    if (!isIsolatedDeviceWrap(wrap) || this.isolated)
+    if (!isIsolatedDeviceWrap(wrap) || (this.isolated && this.isolated !== this.boot))
       throw new Error("Isolated device seam refused");
+    this.boot = undefined;
     this.isolated = wrap;
     return () => {
       if (this.isolated === wrap) this.isolated = undefined;
