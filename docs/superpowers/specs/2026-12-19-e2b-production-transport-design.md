@@ -5,6 +5,11 @@ transports belong to #1519. This spec covers E2B only.
 
 - **Revision 2** folds in the security review of #2299 (M1–M12, N1–N11), the coordinator's
   rulings D1–D5 and the agreed `/opt/cap` agent contract.
+- **Revision 3** folds in the delta review: E1 (no FK; retire marks and never deletes; nothing
+  stranded), E2 (the head-version exception for late orphans), E3 (no passwordless sudo or
+  unlocked account anywhere) and Docker N3 (uid-based kills, digest in every root frame). It
+  also covers the should-fix items: `XactLock` for the caps, the check-value first write,
+  `deployment.id`, 429 as assumed, and multi-match as abandoned.
 - **Docker** has its own spec (#2298). Docker owns the shared agent contract (§4.3); this
   transport consumes it.
 
@@ -107,6 +112,9 @@ nothing beyond its declarations and its schema.
      user, not a secret.
 3. **The route** is a `device_cleanup_routes` row: provider `device-e2b`, `engine_id`,
    `deployment_id`, and `endpoint_digest = sha256(apiOrigin ‖ domain)`.
+   - `deployment_id` is the kernel's `deployment.id` (`CAPYBARA_DEPLOYMENT_ID`, a UUID from the
+     installer, platform-only, not hot). Docker uses the same setting (#2298), so both
+     transports share one deployment identity. When it is unset, the transport refuses.
    - `engine_id` is a kernel UUID minted per distinct endpoint digest.
    - Changing `apiUrl` or `domain` mints a new route, and old allocations keep their old route.
    - Self-hosted E2B on a private address goes through the `e2b` `net.privateEndpoints` alias.
@@ -115,14 +123,24 @@ nothing beyond its declarations and its schema.
 
 A new migration:
 
-- adds `seq bigint` (monotonic, per route, from a sequence), `fingerprint bytea` (32 bytes) and
-  `fingerprint_key_version uuid` (FK to `device_cleanup_digest_keys`) to
-  `device_cleanup_credentials`;
-- adds an FK from `device_provider_allocations.cleanup_credential_ref` to
-  `device_cleanup_credentials(version_id)` (M4). The column stays nullable for Docker keyless
-  routes.
+- adds these columns to `device_cleanup_credentials`:
+  - `seq bigint` (monotonic, per route, from a sequence);
+  - `fingerprint bytea` (32 bytes);
+  - `fingerprint_key_version uuid` (FK to `device_cleanup_digest_keys`);
+  - `retired_at timestamptz` (§3.4);
+- adds an **insert-time pin check** on `device_provider_allocations` (E1). A
+  `BEFORE INSERT` trigger requires that a non-null `cleanup_credential_ref` names an existing
+  version that is not retired. There is deliberately **no FK**:
+  - 0279 freezes `cleanup_credential_ref`, and retired allocations stay until terminal erasure;
+  - an FK would therefore make any version an allocation ever pinned undeletable, and
+    `ON DELETE SET NULL` would trip the same frozen-column trigger;
+  - after insert, a retired allocation may name a released version. Every live reference is
+    checked by `release` and retire (§3.3, §3.4).
+
+  The column stays nullable for Docker keyless routes.
 
 Every allocation pins one route and one version, and work and cleanup use only that version.
+There is one exception: the sweep's deletion of a late orphan (§5.3, E2).
 
 ### 3.2 Snapshot
 
@@ -155,9 +173,16 @@ probe with another key.
 - Rotation adoption is a later, separately reviewed change. It was cut from the first release
   with no loss of security.
 
-**Release (M5).** `CloudSweep.release` deletes a version only when nothing references it. That
-means no `device_provider_allocations` row in a non-`retired` state, and no intent, recovery or
-lookup row. The allocation check is added. A test proves that a pinned version survives release.
+**Release (M5, E1).** `CloudSweep.release` is the only code that deletes a version row. It
+deletes one only when all of these hold:
+
+- no `device_provider_allocations` row in a non-`retired` state names it;
+- no `device_create_intents` row in **any** phase names it (`platform_version`, 0282 FK);
+- no `device_cleanup_recovery` or `device_cleanup_lookups` row names it (0282 FKs).
+
+Intents stay until terminal erasure, so in practice a version lives as long as the intent rows
+that used it. A late orphan's pinned version therefore normally still opens (§5.3). Tests prove
+that a pinned version survives release, and that release never trips an FK.
 
 ### 3.4 Revocation and retirement (D3, M6)
 
@@ -175,19 +200,31 @@ The kernel cannot revoke a key at E2B. The operator revokes it in E2B's console.
   fingerprint. It also returns a handoff card to the web retire page.
 - **Retire is a `human-only` Platform exclusion.** The precedent is "Deletes the whole org".
   The route is `@SuperAdmin`, takes `SuperAdminLock` and is audited (`device.credential_retired`,
-  ids and counts only). It is allowed only when one of these holds:
-  - nothing un-retired pins the version: no bound or retiring allocation, no pending or
-    identified intent, no recovery or lookup row;
-  - **or** the retire request itself just received an authenticated E2B-format 401 for that key
-    (`GET /v2/sandboxes?limit=1`). In that case, one transaction:
-    - moves every pinned `bound` allocation to `retiring`;
-    - marks those devices with `device.engine_unauthorized`;
-    - abandons the pinned recovery and lookup rows **with orphan records** (reason
-      `key_revoked`);
-    - deletes the version.
+  ids and counts only).
+  - **What it does:** it **never deletes**. It sets `retired_at` on the version. A retired
+    version never opens for creates or work. Deleting the row is left to `release`, once
+    nothing references it (E1).
+  - **When it is allowed:** only in one of two cases.
+    - **Nothing un-retired pins the version:** no `bound` or `retiring` allocation, no `pending`
+      or `identified` intent, and no recovery or lookup row. The transaction only sets
+      `retired_at`.
+    - **The key is proven dead:** the retire request itself just received an authenticated
+      E2B-format 401 for that key (`GET /v2/sandboxes?limit=1`). One transaction, under the
+      route's row lock, handles everything that names the version and strands nothing silently:
+      - each `pending` or `identified` intent goes to `abandoned_unresolved`, with an orphan
+        record (reason `key_revoked`). The §5.2 migration lets the guard permit this when the
+        intent's pinned version has `retired_at` set in the same transaction;
+      - each `bound` or `retiring` allocation goes to `retired`, with an orphan record (reason
+        `key_revoked`), and its device is marked `device.engine_unauthorized`;
+      - `retired` allocations are left as they are;
+      - each recovery and lookup row is abandoned with orphan records (`retireCloud`, extended
+        as above);
+      - `retired_at` is set.
 
-  Retiring access is not revoking it, so a live key is never dropped while user data that only
-  it can delete is still in E2B.
+  Retiring access is not revoking it, so a live key is never retired while user data that only
+  it can delete is still in E2B. After a proven-dead key, the orphan records list exactly what
+  the operator must delete in E2B's console. A test covers a 401 retire with a pending intent, an
+  identified intent, a `retiring` allocation and a `retired` allocation all pinning the version.
 - **Uninstalling or disabling `device-e2b` drops no version.** Stops, erasure and the inventory
   run without the plugin.
 
@@ -263,27 +300,44 @@ agreed points:
     Non-root calls refuse when it is missing.
   - On E2B every resume gives a new incarnation. The kernel calls `settle` on every resume
     before any work.
-- **Kills and identity.** `kill.all` (root, idempotent) returns `{matched, remaining: 0}` only
-  after a clean rescan. `proc.verify` confirms an identity for SIGKILL escalation.
+- **Kills and identity.** `kill.all` and `settle` (root, idempotent) find their targets by
+  **uid**: every process of `sandbox` or `capybara-svc`, plus every descendant of the agent's
+  subreapers. They never use the `CAPYBARA_EXEC` environment marker, which a process can clear
+  (Docker N3). They return `{matched, remaining: 0}` only after a clean rescan. `proc.verify`
+  confirms an identity for SIGKILL escalation.
 - **File writes.** `file.commit <staging-id>`: the staging id is a lowercase kernel-minted
   UUIDv4 matched against an exact pattern. The staging file is opened with `O_NOFOLLOW`, and
   privileges drop to `sandbox` before the target is walked component by component without
   following links.
 - **Integrity (M9, strict).**
   - `/opt/cap` is root-owned, with no group or other write and **no symlinks at all**.
-  - **Before every root run**, the root invocation re-hashes the on-disk agent tree inline and
-    checks its ownership chain and modes against the digest the kernel sends in the frame. It
-    refuses before doing anything else. This is the plugin's `ROOT_AGENT_PRECHECK`, kept.
+  - **Every root frame carries the expected agent digest.** Before every root run, the root
+    invocation re-hashes the on-disk agent tree inline and checks its ownership chain and modes
+    against that digest. It refuses before doing anything else. This is the plugin's
+    `ROOT_AGENT_PRECHECK`, kept.
   - The kernel never relies on a digest recorded in PG.
+  - The shared contract in #2298 defines both the per-frame digest and the escalation check
+    below. c47674ba is adding them (Docker N3).
 - **The template check** is the `version` subcommand, run as root on the first call of each
-  incarnation. It must prove:
+  incarnation. It must prove that nothing reachable from `sandbox` or `capybara-svc` leads to
+  root (E3):
   - the agent digest equals the kernel's pin;
-  - `sandbox` and `capybara-svc` cannot become root: no sudoers rule grants them anything, they
-    belong to none of the `sudo` / `wheel` / `admin` groups, and the root password is locked;
-  - no setuid or setgid file and no file capability exists outside a pinned allowlist.
+  - **no `NOPASSWD` rule** exists anywhere in sudoers (`/etc/sudoers`, `/etc/sudoers.d/*`), for
+    any user or group, and no rule at all names `sandbox` or `capybara-svc`;
+  - **every account except root** has a locked password or no password field (`!` / `*` in
+    shadow), and none has an empty password. This includes E2B's stock `user`. The root password
+    is locked too. PAM `nullok` therefore has nothing to accept;
+  - `sandbox` and `capybara-svc` belong only to their own primary groups;
+  - no setuid or setgid file and no file capability exists outside a pinned allowlist;
+  - no file under another account's home is writable by `sandbox` or `capybara-svc`.
 
-  E2B's stock `user` has passwordless sudo. The check tolerates it only because no kernel call
-  runs as `user` and no code path switches to it.
+  A template that keeps E2B's stock `user` with passwordless sudo is **refused**. The operator's
+  template must lock `user` and remove its sudoers rule, and the README gives the Dockerfile
+  lines.
+  - **Assumed (H2):** that E2B does not re-add `user` or its sudoers rule after the
+    template's own build steps. The live suite checks it.
+  - If E2B does re-add it, the transport cannot run on that E2B, and I bring it to the
+    coordinator as a decision. The kernel does not mutate the template at runtime.
 - **Templates are operator-built only (N8).** `template` is required. The host refuses creates
   when the alias or id is missing, public or not ready. The kernel builds no templates.
 
@@ -300,8 +354,10 @@ the previous read before each step. It never appears in logs, audit, metrics or 
 E2B's `POST /v2/sandboxes` has no idempotency key and no conditional write. A lost reply leaves
 the outcome unknown. **A create is never retried.**
 
-1. **Caps (N3).** At most one pending intent per device and four per org. They are counted under
-   the org's lock inside the intent transaction, and a create past a cap is refused before any
+1. **Caps (N3).** At most one pending intent per device and four per org. They are counted
+   inside the intent transaction under a transaction-scoped advisory lock: the `XactLock`
+   provider `device-e2b-create:<orgId>`, `pg_advisory_xact_lock`, released at commit. No
+   `LockService` lock is held in the transaction. A create past a cap is refused before any
    effect. Orphans spend the team-wide running quota, so the caps bound one org's ability to
    exhaust it for others.
 2. **Intent transaction** (`@Transactional`, org scope, with the §3.2 platform sections):
@@ -348,17 +404,22 @@ and an adopted sandbox gets its network re-applied before any work.
      `bound`, with its id.
    - **More than one match:** bind none. Every match except the allocation's
      `engine_resource_id`, if a definite reply set one meanwhile, is written to
-     `device_cleanup_resources` for deletion. The intent goes to `no_effect`, the allocation to
-     `retired`, and the device fails creation.
+     `device_cleanup_resources` for deletion. The intent goes to **`abandoned_unresolved`** with
+     an orphan record (reason `create_multiple`), not to `no_effect`: an effect did happen. The
+     allocation goes to `retired`, and the device fails creation.
    - **No match:** `no_effect`, and the allocation goes to `retired`. A sandbox E2B commits
      later is caught by the inventory (§5.3), because its marker maps to a retired allocation.
      The lookup-row watch of revision 1 is dropped.
 5. **Exhaustion.** Lookups that fail (auth, 5xx) retry with `CloudRecovery`'s backoff. After
    20 failures or 168 h, the intent goes to `abandoned_unresolved` and an orphan record is
    written (reason `create_unresolved`).
-   - A new migration allows `abandoned_unresolved` for **platform-origin** intents. The guard
-     permits it only from `pending`, only with the reconcile's live `claim_generation`, and only
-     when the failure cap or the time cap is reached. The org-origin erasure path is unchanged.
+   - A new migration allows `abandoned_unresolved` for **platform-origin** intents in exactly
+     three cases. The org-origin erasure path is unchanged.
+     - From `pending`, with the reconcile's live `claim_generation`, at the failure cap or the
+       time cap.
+     - From `pending`, with the live claim, on the multi-match settle.
+     - From `pending` or `identified`, when the intent's pinned version has `retired_at` set
+       (the 401 retire, §3.4).
    - Reason: a platform-origin intent needs a terminal "could not tell" state. Without one it
      stays pending forever and keeps its version pinned.
 
@@ -393,6 +454,13 @@ route with a retained version.
   allocation is a late-create orphan.
   - It is deleted through `CloudErasureHost` (§5.4) after a second observation at least 10 min
     later.
+  - **The credential (E2).** The deletion uses the dead allocation's pinned version, which
+    normally still opens because its intent row keeps it (§3.3). If that version is released or
+    retired, **one confined exception** applies: the route's head version may send a single
+    `DELETE /sandboxes/{id}` for this listed sandbox. It makes no other request and no envd use.
+    It is allowed only when the marker recomputed from PG maps to a dead allocation of that same
+    route. It writes its own audit `device.cloud_orphan_deleted_with_head` (ids only). No other
+    path ever uses a version that is not the pin.
   - At most **20 deletions per org per run**. The rest wait for the next run.
   - Each deletion writes the audit `device.cloud_orphan_found`: org, allocation, sandbox id,
     and age since `dispatch_until`. Never a token or a key.
@@ -431,6 +499,14 @@ The marker secret makes clones safe by construction where that is cheap:
     created by the §5.2 migration.
   - The E2B transport refuses every call (fail closed) when the secret is missing, or when the
     check value differs.
+  - **The first write of the check value** happens only when the table is empty **and** no
+    `device-e2b` route, allocation or intent exists, inside the first create's transaction. It
+    is audited as `device.e2b_marker_initialized`.
+  - **A missing check row** while routes or allocations exist refuses everything. It never
+    re-initializes, so deleting the row cannot make the transport accept any secret.
+  - **A lost secret blocks erasure too.** `absent` needs the marker listing (§5.4), so user
+    data stays in E2B until the operator restores the secret. The deploy docs say to back the
+    secret up with the kernel config.
 - **What a clone can and cannot do.** A restored or cloned database running with a **different**
   secret computes different markers. It refuses E2B entirely, because its check value fails. Even
   if the check were reset, its markers match none of production's sandboxes, so it cannot adopt,
@@ -510,7 +586,7 @@ A stream never migrates to another replica.
 | Reconcile lookup | 100 per page, 10 pages | new |
 | Inventory | every 10 min; 100 per page, 50 pages (5,000) per route; 20 deletions per org per run; 2 observations ≥ 10 min apart | new (N4, ruling b) |
 | Recovery and reconcile exhaustion | ≤ 20 failures, 168 h, backoff `min(21600, 60·2^n)` s | `CloudRecovery` |
-| Team running quota | vendor 429, mapped to a definite refusal before effect | E2B |
+| Team running quota | vendor 429. **Assumed** (H2) to mean no effect, and treated as unknown, like any non-definite reply, until the live suite confirms it | E2B |
 | Sandbox timeout | 60–86,400 s | plugin config |
 | Exec capture | `timeoutMs` + margin + 30 s, 60 s – 24 h | 5.1b |
 | Agent frame | 8 MiB + 64 KiB stdin frame; 64 KiB chunks; tail 64 KiB; `maxOutputBytes` | #2298, 5.1b |
@@ -581,8 +657,13 @@ Every new unit or container test joins its list in the same PR.
   - a second team;
   - **a second kernel on the same team**, as a database clone with and without the same marker
     secret;
-  - a template with `sudo` for the sandbox user, a setuid binary outside the allowlist, or a
-    group-writable or symlinked `/opt/cap`.
+  - a template with any of these:
+    - `sudo` for the sandbox user;
+    - E2B's stock `user` with `NOPASSWD`;
+    - any account with an empty password;
+    - a setuid binary outside the allowlist;
+    - a group-writable or symlinked `/opt/cap`;
+  - a late orphan whose pinned version was released, deleted with the head (E2).
 
 **Canaries (M10).** A canary key and a canary envd token are asserted absent from:
 
@@ -597,7 +678,7 @@ This runs in PRs 1, 3 and 8.
 
 | PR | Scope | Key evidence |
 | --- | --- | --- |
-| 1 | Credentials: the `seq`, fingerprint and FK migration, lazy snapshot with head-only dedupe, `CloudCredentials`, `release` checking allocations, the version list operation and the `human-only` retire with the 401 path, orphan records on abandoned recovery | A → B → A gives three rows; release keeps a pinned version; retire refused while anything un-retired pins the version; retire after a fresh 401 writes orphan records; canaries |
+| 1 | Credentials: the `seq`, fingerprint, `retired_at` and insert-check migration, lazy snapshot with head-only dedupe, `CloudCredentials`, `release` checking allocations, the version list operation and the `human-only` retire with the 401 path, orphan records on abandoned recovery | A → B → A gives three rows; release keeps a pinned version and never trips an FK; the insert check refuses a missing or retired version; retire only marks a version; retire refused while anything un-retired pins the version; a 401 retire with a pending and an identified intent and a retiring and a retired allocation strands nothing without an orphan record; canaries |
 | 2 | Marker secret and check value; the inventory sweep with positive-evidence deletion, caps, audit, metrics and alert | A clone with a different secret refuses and matches nothing; a clone with the same secret is reported (the documented case); unknown markers are reported only; reserved and pending allocations are never deleted; truncation metric |
 | 3 | Brokered registration `{ transport: "e2b" }`, static admission naming `apiKey`, `reviewedE2bConfig` (https, no defaults), host route and profile from effective config, in-process refusal under the seam | Admission parity: the key is brokered only for this exact shape; an `http:` URL or a schema default refuses; canaries |
 | 4 | Create finality: intent producer and caps, dispatch claim with PG-time abort, reconcile with claim, PG gate and the safe multi-match path, platform `abandoned_unresolved` migration | Lost reply then adopt; late commit then orphan, deleted by the sweep; two matches bind none; reconcile racing a definite reply on two replicas; early BullMQ fire under skew re-delays |
@@ -639,8 +720,12 @@ PRs 1, 2, 3, 4, 7 and 8 are security-relevant and get the coordinator's review.
 
 - **H1.** The 5.3a marking stays with the coordinator. This spec supplies evidence and enables
   nothing.
-- **H2.** Three vendor assumptions stay **assumed** until the live suite runs: the 180 s
-  create-commit bound, list consistency after create, and `memory: false` connects.
+- **H2.** Five vendor assumptions stay **assumed** until the live suite runs:
+  - the 180 s create-commit bound;
+  - list consistency after create;
+  - `memory: false` connects;
+  - a 429 having no effect;
+  - E2B not re-adding a sudo `user` after the template's build steps.
 - **The constraint.** One live database per E2B team (§5.5). Clones with their own marker secret
   are safe by construction. Clones that also copy the config are under the constraint.
 - **Later steps.** Rotation adoption, marker-secret rotation and service streams (PR 6, before
@@ -663,8 +748,8 @@ PRs 1, 2, 3, 4, 7 and 8 are security-relevant and get the coordinator's review.
   `@LockedCron`. Locks are `LockService`, never inside a transaction. Every kernel read is
   org-scoped or inside `asPlatform(reason)` with the `// org-filter: deployment-wide` marker.
 - **Migrations:** new SQL migrations:
-  - the credential `seq`, fingerprint and FK;
-  - the platform-origin `abandoned_unresolved` guard;
+  - the credential `seq`, fingerprint and `retired_at`, plus the insert-time pin check (no FK);
+  - the platform-origin `abandoned_unresolved` guard (three cases);
   - the marker check-value table;
   - `device_e2b_network`, with RLS enabled and forced in the same file.
 
