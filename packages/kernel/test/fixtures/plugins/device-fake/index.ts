@@ -269,10 +269,15 @@ function connectSocket(path: string, signal: AbortSignal): Promise<Socket> {
   });
 }
 
-/** Rules observed by running-service refreshes, in dispatch order. */
+/**
+ * Rules observed by running-service refreshes, in dispatch order. A refresh may still be appending
+ * its line while a test reads: only lines ended by their newline are complete, so a partial last
+ * line is left for the next read.
+ */
 export async function readFakeServiceRules(root: string): Promise<OperationRules[]> {
   const text = await readFile(join(root, "service-rules.log"), "utf8").catch(() => "");
-  return text
+  const complete = text.slice(0, text.lastIndexOf("\n") + 1);
+  return complete
     .split("\n")
     .filter(Boolean)
     .map((line) => JSON.parse(line) as OperationRules);
