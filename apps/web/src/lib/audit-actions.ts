@@ -117,6 +117,9 @@ export const AUDIT_ACTION_KEYS: Readonly<Record<string, string>> = {
   "connector.updated": "connectorUpdated",
   "device.cloud_erasure": "deviceCloudErasure",
   "device.cloud_erasure_abandonment": "deviceCloudErasureAbandonment",
+  "device_engine.enrolled": "deviceEngineEnrolled",
+  "device_engine.mode_raised": "deviceEngineModeRaised",
+  "device_engine.reenrolled": "deviceEngineReenrolled",
   "device.command_allowed": "deviceCommandAllowed",
   "device.command_denied": "deviceCommandDenied",
   "device.created": "deviceCreated",
@@ -274,6 +277,7 @@ const AREA_SCOPES: Readonly<Record<string, AuditActionScope>> = {
   // super admin and deployment work: written with no org
   auth: "platform",
   bootstrap: "platform",
+  device_engine: "platform",
   identity: "platform",
   login_sources: "platform",
   marketplace: "platform",

@@ -34,11 +34,11 @@ it("enforces order and detects missing and surplus requests", () => {
   const start = {
     origin: "http://engine.invalid",
     method: "POST",
-    path: "/v1.45/containers/c7/start",
+    path: "/v1.44/containers/c7/start",
     headers: {},
     query: {},
   };
-  const pause = { ...start, path: "/v1.45/containers/c7/pause" };
+  const pause = { ...start, path: "/v1.44/containers/c7/pause" };
   expect(() => capture("docker", ["start"]).receive(pause)).toThrow("Request mismatch");
   endpoint.receive(start);
   expect(() => endpoint.done()).toThrow("Missing request");
@@ -94,7 +94,7 @@ it("requires the configured byte length even for multibyte input", () => {
 const create = {
   method: "POST",
   origin: "http://engine.invalid",
-  path: "/v1.45/containers/create",
+  path: "/v1.44/containers/create",
   query: { name: "cap-device-d7-g01941f29-7c00-4000-8000-000000000001" },
   headers: { "Content-Type": "application/json" },
   body: {
@@ -239,7 +239,7 @@ const secrets = {
 const dockerExec = {
   origin: "http://engine.invalid",
   method: "POST",
-  path: "/v1.45/containers/c7/exec",
+  path: "/v1.44/containers/c7/exec",
   headers: { "Content-Type": "application/json" },
   query: {},
   body: {

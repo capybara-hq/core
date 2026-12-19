@@ -441,6 +441,12 @@ export {
 } from "./identity/settings.js";
 export { runDirectoryCutover } from "./infra/cli/cutover-command.js";
 export {
+  type DeviceEngineCli,
+  type DeviceEngineMeasurement,
+  type DeviceEnginePairingState,
+  openDeviceEngineCli,
+} from "./infra/cli/device-engine.js";
+export {
   type KernelCliOptions,
   openKernelCli,
   openKernelCliOverPool,
@@ -526,6 +532,7 @@ export { MAINTENANCE_QUEUE_NAME } from "./runtime/maintenance-queue.js";
 export { ProviderRegistry, prepareModelStream } from "./runtime/providers.js";
 export { type OrphanCandidate, queuedRunsWithoutJob } from "./runtime/run-orphan-check.job.js";
 export { runJobId } from "./runtime/run-queue.js";
+export { deviceEngineEnrollRefusalMessage } from "./sandbox/device-engine-pairing/refusal.js";
 export {
   SANDBOX_DESTROY_JOB,
   SANDBOX_SUSPEND_JOB,

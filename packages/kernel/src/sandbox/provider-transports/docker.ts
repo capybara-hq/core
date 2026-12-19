@@ -19,6 +19,8 @@ type Profile = Record<Role, Volume> & {
   identity: DockerStopIdentity;
   network: Volume & { resourceId: string };
   image: string;
+  /** The runtime the route forces: always runsc in isolated placement (spec §2.6, S7 (b)). */
+  runtime: "runsc" | "runc";
   memory: number;
   nanoCpus: number;
   diskMb: number;
@@ -48,20 +50,17 @@ type Step = { step: Method; localIds: readonly string[] };
 type Check = () => Promise<void>;
 type Route = InspectionOrigin & { origin: string };
 
-/** Supplied only by the host. send is bound to one authenticated, non-redirecting
- * route. attest independently verifies the daemon defaults and the pinned image.
+/** Supplied only by the host (`DeviceEngineRoutes`). send is bound to one attested connection
+ * and never redials. attest measures the Engine through the guard, checks the pairing record and
+ * every required fact, and answers the enrolled engine_id, the pinned image and the forced
+ * runtime. The profile constants (namespaces, read-only root, capabilities) are checked on the
+ * created container by inspect before start (spec §2.3), never claimed by attest.
  * bind commits a new immutable engine identity before it can be used. */
 export interface DockerRoute extends Route {
   attest: (signal: AbortSignal) => Promise<
     Route & {
-      pid: string;
-      uts: string;
-      cgroupns: string;
-      userns: string;
       image: string;
-      proxyRestricted: boolean;
-      quota: boolean;
-      supervisor: boolean;
+      runtime: "runsc" | "runc";
     }
   >;
   send: (wire: string, signal: AbortSignal) => Promise<unknown>;
@@ -139,6 +138,7 @@ function validate(route: Route, p: Profile) {
   requireProof(
     /^[a-z0-9][a-z0-9.-]*(?:\/[a-z0-9][a-z0-9._-]*)+@sha256:[a-f0-9]{64}$/.test(p.image),
   );
+  requireProof(p.runtime === "runsc" || p.runtime === "runc");
   positive(p.nanoCpus);
   positive(p.memory);
   positive(p.diskMb);
@@ -192,7 +192,7 @@ function container(p: Profile) {
         "/tmp": "size=64m,uid=1000,mode=0700,nosuid,nodev",
         "/run/cap": "size=8m,uid=1000,mode=0700,nosuid,nodev",
       },
-      Runtime: "runc",
+      Runtime: p.runtime,
       Init: true,
       NanoCpus: p.nanoCpus,
       Memory: p.memory,
@@ -259,7 +259,7 @@ function session(route: StopRoute | DockerRoute, p: Profile, check: Check, signa
     return exchange(() => ({
       origin: route.origin,
       method,
-      path: `/v1.45/${path}`,
+      path: `/v1.44/${path}`,
       query,
       headers: auth
         ? { "X-Registry-Auth": auth() }
@@ -416,14 +416,8 @@ export function dockerTransport(
             proof.engineId === route.engineId &&
             proof.deploymentId === route.deploymentId &&
             proof.origin === route.origin &&
-            proof.pid === "private" &&
-            proof.uts === "private" &&
-            proof.cgroupns === "private" &&
-            proof.userns === "remapped" &&
             proof.image === p.image &&
-            proof.proxyRestricted === true &&
-            proof.supervisor === true &&
-            proof.quota === true,
+            proof.runtime === p.runtime,
         );
         await call.check();
         requireProof(performance.now() < call.parentDeadline);

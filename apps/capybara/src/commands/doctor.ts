@@ -2,7 +2,15 @@ import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { OFFICIAL_IMAGE_MARKER } from "@capybara-hq/kernel";
+import {
+  createLogger,
+  type DeviceEnginePairingState,
+  KernelConfigSchema,
+  loadConfig,
+  OFFICIAL_IMAGE_MARKER,
+  openDeviceEngineCli,
+  secretValues,
+} from "@capybara-hq/kernel";
 import type { CliIo } from "../cli.js";
 
 /** Container runtime indicators checked in `/proc/1/cgroup` on Linux. */
@@ -34,6 +42,72 @@ export interface DoctorIsolationDeps {
     args: readonly string[],
     io: Pick<CliIo, "stdout" | "stderr" | "env" | "cwd">,
   ) => Promise<number>;
+  /** The device Engine pairing record, read inside a kernel container (PostgreSQL only). */
+  pairingState: (env: NodeJS.ProcessEnv) => Promise<DeviceEnginePairingState>;
+}
+
+/** The guard's test-only switch (#2304): it accepts requests without the proxy's source header. */
+export const ALLOW_MISSING_SOURCE = "DEVICE_ENGINE_ALLOW_MISSING_SOURCE_FOR_TESTS";
+
+async function readPairingState(env: NodeJS.ProcessEnv): Promise<DeviceEnginePairingState> {
+  const log = createLogger("error");
+  const config = await loadConfig(env);
+  log.addSecrets(secretValues(KernelConfigSchema, config));
+  const cli = await openDeviceEngineCli(config, { logger: log });
+  try {
+    return await cli.state();
+  } finally {
+    await cli.close();
+  }
+}
+
+/** The pairing record as the operator reads it: never a tag, an Engine ID or an engine_id. */
+export function describePairing(state: DeviceEnginePairingState): string[] {
+  const devices = `${state.devices} Docker device(s) in ${state.orgs} org(s)`;
+  if (!state.enrolled) {
+    return [
+      state.devices === 0
+        ? `Device Engine pairing: not enrolled: the first successful attest enrolls it automatically (${devices})`
+        : `Device Engine pairing: not enrolled, and Docker devices exist: run capybara device-engine enroll inside a kernel container (${devices})`,
+    ];
+  }
+  return [
+    `Device Engine pairing: enrolled, mode ${state.mode}, generation ${state.generation}, by ${state.enrolledBy} at ${state.enrolledAt}; ${devices}`,
+    ...(state.deploymentMatches === false
+      ? [
+          "  WARNING: the record belongs to another deployment than CAPYBARA_DEPLOYMENT_ID: every Docker device fails closed until a human re-enrolls",
+        ]
+      : []),
+  ];
+}
+
+/**
+ * The fail-closed AppArmor rule (#2304 refuses every attest whose Engine reports no AppArmor) and
+ * what it means on an SELinux host, with the fix. `selinux`: whether this host has SELinux active
+ * (undefined: not known here, inside a container).
+ */
+export function appArmorNote(selinux: boolean | undefined): string[] {
+  return [
+    selinux === true
+      ? "Device Engine: SELinux is active on this host. The device-engine guard refuses every attest without AppArmor, so Docker devices here are refused: the attest fails closed (device.unavailable)."
+      : "Device Engine: the device-engine guard refuses every attest without AppArmor; on an SELinux host (Fedora, RHEL and derivatives) Docker reports no AppArmor, so Docker devices fail closed (device.unavailable).",
+    "  Fix: run the device Engine on a host with AppArmor enabled (Debian or Ubuntu: the apparmor service on, Docker restarted) and check that `docker info --format '{{.SecurityOptions}}'` lists name=apparmor and name=seccomp,profile=builtin.",
+  ];
+}
+
+function envFileValue(text: string | undefined, name: string): string | undefined {
+  if (text === undefined) return undefined;
+  let value: string | undefined;
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line);
+    if (m?.[1] === name) value = (m[2] ?? "").replace(/^(["'])(.*)\1$/, "$2");
+  }
+  return value;
+}
+
+function composeDir(precheckArgs: readonly string[]): string {
+  const at = precheckArgs.indexOf("--compose-dir");
+  return at >= 0 && precheckArgs[at + 1] ? (precheckArgs[at + 1] as string) : "/opt/capybara";
 }
 
 /**
@@ -157,9 +231,19 @@ export async function runDoctorIsolation(
   const readFile = overrides.readFile ?? readOptionalFile;
   const version = overrides.version ?? cliPackageVersion();
   const runScript = overrides.runScript ?? spawnPrecheck;
+  const pairingState = overrides.pairingState ?? readPairingState;
 
   const container = detectContainer({ fileExists, readFile, env: io.env });
   if (container !== undefined) {
+    // Inside a kernel container: the pairing record (PostgreSQL) is readable, the host is not.
+    try {
+      for (const line of describePairing(await pairingState(io.env))) io.stdout.write(`${line}\n`);
+    } catch (e) {
+      io.stdout.write(
+        `Device Engine pairing: unavailable here (${e instanceof Error ? e.message : String(e)})\n`,
+      );
+    }
+    for (const line of appArmorNote(undefined)) io.stdout.write(`${line}\n`);
     const command = hostIsolationPrecheckCommand(version, options.precheckArgs);
     io.stderr.write(
       "capybara doctor isolation must run on the Docker host, not inside a container.\n" +
@@ -184,5 +268,26 @@ export async function runDoctorIsolation(
     return 1;
   }
 
-  return runScript(scriptPath, options.precheckArgs, io);
+  // On the host: the AppArmor rule against this host's SELinux state, and the guard's test switch
+  // in the compose directory's .env (the guard's environment comes from it; C2b wires the guard).
+  const enforce = readFile("/sys/fs/selinux/enforce");
+  for (const line of appArmorNote(enforce !== undefined && enforce.trim() === "1"))
+    io.stdout.write(`${line}\n`);
+  const dir = composeDir(options.precheckArgs);
+  const envPath = join(dir, ".env");
+  const allowMissing =
+    envFileValue(readFile(envPath), ALLOW_MISSING_SOURCE) ?? io.env[ALLOW_MISSING_SOURCE];
+  let flagged = false;
+  if (allowMissing?.trim().toLowerCase() === "true") {
+    flagged = true;
+    io.stderr.write(
+      `Device Engine guard: ${ALLOW_MISSING_SOURCE}=true (${envPath}). The guard then accepts requests without sandbox-proxy's source header, which only tests may do. Remove it and restart the guard.\n`,
+    );
+  } else {
+    io.stdout.write(
+      `Device Engine guard: ${ALLOW_MISSING_SOURCE}: not set in ${envPath} (the guard requires the source header)\n`,
+    );
+  }
+  const code = await runScript(scriptPath, options.precheckArgs, io);
+  return flagged && code === 0 ? 1 : code;
 }

@@ -1805,6 +1805,18 @@ export interface DeviceHostServiceStartsTable {
   at: Ts;
 }
 
+/** The device Engine pairing record (migration 0292): one platform row, no org, no account. */
+export interface DeviceEnginePairingsTable {
+  singleton: ColumnType<boolean, boolean | undefined, never>;
+  deployment_id: string;
+  engine_id: ColumnType<string, string, never>;
+  engine_tag: string;
+  mode: "paired" | "device-only";
+  generation: ColumnType<number, number | undefined, number>;
+  enrolled_by: "system" | "operator";
+  enrolled_at: Ts;
+}
+
 /**
  * 0223: an event a host device service emitted (`ctx.devices.serviceEvent`), delivered in `seq`
  * order per (device, extension, service) to the extension's `onServiceEvent` handler;
@@ -2977,6 +2989,7 @@ export interface KernelDatabase {
   device_host_decisions: DeviceHostDecisionsTable;
   device_host_services: DeviceHostServicesTable;
   device_host_service_starts: DeviceHostServiceStartsTable;
+  device_engine_pairings: DeviceEnginePairingsTable;
   device_service_events: DeviceServiceEventsTable;
   device_service_event_cursors: DeviceServiceEventCursorsTable;
   background_tasks: BackgroundTasksTable;

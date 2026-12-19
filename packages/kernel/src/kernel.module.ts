@@ -49,6 +49,7 @@ import { PluginReadsModule } from "./plugin-reads/plugin-reads.service.js";
 import { GatewayModule } from "./roles/gateway.module.js";
 import { WorkerModule } from "./roles/worker.module.js";
 import { UsageReportModule } from "./runtime/usage-report.js";
+import { DeviceEnginePairingModule } from "./sandbox/device-engine-pairing/device-engine-pairing.module.js";
 import { PermissionAuthorityModule } from "./sandbox/permission-authority.module.js";
 
 /**
@@ -151,6 +152,9 @@ export class KernelModule {
         // ctx.conversations' external methods and the external conversation calls' queue (found at
         // the time of use)
         ExternalConversationsModule,
+        // the device Engine pairing record and the production Docker route on it (every role
+        // dispatches device work; #1519 C3, wired into the dispatch by C5)
+        DeviceEnginePairingModule,
         // the Platform tool's operation registry and actor facts
         PlatformModule,
         // its operations (skills, agents, ...), registered at start on every role

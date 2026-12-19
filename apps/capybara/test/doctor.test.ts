@@ -145,7 +145,7 @@ describe("runDoctorIsolation", () => {
     });
     expect(code).toBe(1);
     expect(invoked).toBe(false);
-    expect(output().stdout).toBe("");
+    expect(output().stdout).toContain("Device Engine pairing");
     expect(output().stderr).toContain("must run on the Docker host, not inside a container");
     expect(output().stderr).toContain(EXPECTED_PRECHECK_COMMAND_0_1_0_RC_180);
   });
@@ -198,7 +198,102 @@ describe("runDoctorIsolation", () => {
       container: "docker",
     });
     expect(r.code).toBe(1);
-    expect(r.stdout).toBe("");
+    expect(r.stdout).toContain("Device Engine pairing: unavailable");
     expect(r.stderr).toContain(hostIsolationPrecheckCommand(cliPackageVersion()));
+  });
+});
+
+describe("doctor isolation: the device Engine", () => {
+  const pairing = {
+    enrolled: true,
+    mode: "paired" as const,
+    generation: 2,
+    enrolledBy: "operator" as const,
+    enrolledAt: "2026-12-19T00:00:00.000Z",
+    deploymentMatches: true,
+    devices: 3,
+    orgs: 1,
+  };
+
+  it("prints the pairing state inside a kernel container, never a tag or an ID", async () => {
+    const { io, output } = captureIo();
+    await runDoctorIsolation({ precheckArgs: [] }, io, {
+      fileExists: (p) => p === "/.dockerenv",
+      readFile: () => undefined,
+      version: "0.1.0-rc.180",
+      pairingState: async () => pairing,
+    });
+    const text = output().stdout;
+    expect(text).toContain("Device Engine pairing: enrolled, mode paired, generation 2");
+    expect(text).toContain("by operator at 2026-12-19T00:00:00.000Z");
+    expect(text).toContain("3 Docker device(s) in 1 org(s)");
+    expect(text).not.toMatch(/[0-9a-f]{32}/);
+  });
+
+  it("says how a missing record is enrolled and flags a deployment mismatch", async () => {
+    for (const [state, expected] of [
+      [
+        { enrolled: false, devices: 0, orgs: 0 },
+        "not enrolled: the first successful attest enrolls it automatically",
+      ],
+      [
+        { enrolled: false, devices: 2, orgs: 1 },
+        "not enrolled, and Docker devices exist: run capybara device-engine enroll",
+      ],
+      [
+        { ...pairing, deploymentMatches: false },
+        "WARNING: the record belongs to another deployment",
+      ],
+    ] as const) {
+      const { io, output } = captureIo();
+      await runDoctorIsolation({ precheckArgs: [] }, io, {
+        fileExists: (p) => p === "/.dockerenv",
+        readFile: () => undefined,
+        pairingState: async () => state,
+      });
+      expect(output().stdout).toContain(expected);
+    }
+  });
+
+  it("says that a missing AppArmor fails closed on SELinux hosts, with the fix", async () => {
+    const { io, output } = captureIo();
+    await runDoctorIsolation({ precheckArgs: [] }, io, {
+      fileExists: () => false,
+      readFile: (p) => (p === "/sys/fs/selinux/enforce" ? "1\n" : undefined),
+      scriptPath: "/repo/docker/isolation-host/setup.sh",
+      runScript: async () => 0,
+    });
+    const text = output().stdout;
+    expect(text).toContain("SELinux is active on this host");
+    expect(text).toContain("refuses every attest without AppArmor");
+    expect(text).toContain("fails closed");
+    expect(text).toContain("Fix:");
+  });
+
+  it("flags the guard's missing-source test switch in the compose .env and fails", async () => {
+    const { io, output } = captureIo();
+    const code = await runDoctorIsolation({ precheckArgs: ["--compose-dir", "/srv/cap"] }, io, {
+      fileExists: () => false,
+      readFile: (p) =>
+        p === "/srv/cap/.env"
+          ? "A=1\nDEVICE_ENGINE_ALLOW_MISSING_SOURCE_FOR_TESTS=true\n"
+          : undefined,
+      scriptPath: "/repo/docker/isolation-host/setup.sh",
+      runScript: async () => 0,
+    });
+    expect(code).toBe(1);
+    expect(output().stderr).toContain("DEVICE_ENGINE_ALLOW_MISSING_SOURCE_FOR_TESTS=true");
+    const clean = captureIo();
+    expect(
+      await runDoctorIsolation({ precheckArgs: [] }, clean.io, {
+        fileExists: () => false,
+        readFile: (p) => (p === "/opt/capybara/.env" ? "A=1\n" : undefined),
+        scriptPath: "/repo/docker/isolation-host/setup.sh",
+        runScript: async () => 0,
+      }),
+    ).toBe(0);
+    expect(clean.output().stdout).toContain(
+      "DEVICE_ENGINE_ALLOW_MISSING_SOURCE_FOR_TESTS: not set in /opt/capybara/.env",
+    );
   });
 });
