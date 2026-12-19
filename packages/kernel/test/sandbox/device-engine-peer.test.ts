@@ -78,6 +78,7 @@ async function lab(
     images: { sandbox: SANDBOX_IMAGE, egress: EGRESS_IMAGE },
     probeSocket,
     deadlines: { attestMs: 2_000, probeMs: 300 },
+    allowMissingSourceForTests: true,
   });
   cleanups.push(guard.close);
   if (!options.probe) {
@@ -186,6 +187,63 @@ describe("the paired attest", () => {
     const env = await lab();
     await rm(env.keyPath);
     await refusedWith(env, "key_missing");
+  });
+});
+
+describe("container creates in paired mode", () => {
+  const network = {
+    Driver: "bridge",
+    Internal: true,
+    EnableIPv6: false,
+    Options: { "com.docker.network.bridge.inhibit_ipv4": "true" },
+    Labels: { "dev.capybara.owner": "kernel" },
+  };
+  async function create(hostConfig: Record<string, unknown>, image: string) {
+    const env = await lab();
+    env.d.networks.set("cap-device-1-net", network);
+    const { client, answer } = await attest(env);
+    expect(answer.status).toBe(200);
+    const created = await client.send("POST", "/v1.44/containers/create?name=cap-device-1-g1", {
+      body: JSON.stringify({
+        Image: image,
+        HostConfig: { NetworkMode: "cap-device-1-net", ...hostConfig },
+      }),
+    });
+    return {
+      created,
+      creates: env.d.requests.filter((r) => r.path.startsWith("/v1.44/containers/create")),
+    };
+  }
+
+  it.each([
+    ["the sandbox image", SANDBOX_IMAGE],
+    ["the egress image", EGRESS_IMAGE],
+  ])("forwards %s under runsc", async (_name, image) => {
+    const { created, creates } = await create({ Runtime: "runsc" }, image);
+    expect(created.status).toBe(201);
+    expect(creates).toHaveLength(1);
+  });
+
+  it.each([
+    ["runc", { Runtime: "runc" }, SANDBOX_IMAGE, "runtime_refused"],
+    ["a missing Runtime", {}, SANDBOX_IMAGE, "runtime_refused"],
+    [
+      "a tag reference",
+      { Runtime: "runsc" },
+      "ghcr.io/capybara-hq/capybara-sandbox:latest",
+      "image_refused",
+    ],
+    [
+      "an unpinned digest",
+      { Runtime: "runsc" },
+      `ghcr.io/capybara-hq/capybara-sandbox@sha256:${"f".repeat(64)}`,
+      "image_refused",
+    ],
+  ])("refuses %s", async (_name, hostConfig, image, reason) => {
+    const { created, creates } = await create(hostConfig, image);
+    expect(created.status).toBe(403);
+    expect(created.json().reason).toBe(reason);
+    expect(creates).toEqual([]);
   });
 });
 

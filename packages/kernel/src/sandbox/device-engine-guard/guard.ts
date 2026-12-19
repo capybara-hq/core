@@ -50,6 +50,9 @@ export const MAX_CONCURRENT_ATTESTS = 32;
 /** Attests per source: a burst, then a steady rate (a token bucket per x-capybara-src). */
 export const ATTEST_BURST = 64;
 export const ATTESTS_PER_SECOND = 16;
+/** Connections per source that have not attested yet, and how long one may stay unattested. */
+export const MAX_UNATTESTED_PER_SOURCE = 8;
+export const UNATTESTED_TIMEOUT_MS = 5_000;
 /** The header HAProxy sets to name the calling replica; stripped before forwarding. */
 export const SOURCE_HEADER = "x-capybara-src";
 /** An upgrade's body must arrive within this; node's parser no longer times it. */
@@ -86,9 +89,13 @@ export interface DeviceEngineGuardOptions {
     attests?: number;
     attestBurst?: number;
     attestPerSecond?: number;
+    unattestedPerSource?: number;
   };
-  /** Refuse any request without x-capybara-src (HAProxy sets it, after deleting the client's). */
-  requireSource?: boolean;
+  /**
+   * Test only: accept requests without x-capybara-src. Production always requires it; HAProxy
+   * deletes the client's copy and sets it from the client address (C2b).
+   */
+  allowMissingSourceForTests?: boolean;
   /** Test seams: shorter deadlines. */
   deadlines?: { attestMs?: number; probeMs?: number };
   /** Test seam: the clock of the attest age. */
@@ -112,6 +119,10 @@ interface Connection {
   queue: Promise<void>;
   busy: boolean;
   engineGone: boolean;
+  /** The unattested-count key while the connection has not attested. */
+  unattested: string | undefined;
+  unattestedTimer: NodeJS.Timeout | undefined;
+  unattestedExpired: boolean;
 }
 
 /** Refusals that leave the connection usable: nothing was forwarded and the framing is intact. */
@@ -186,6 +197,7 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
   const now = options.now ?? Date.now;
   const callerSecret = options.callerSecret;
   const egressNetwork = options.egressNetwork ?? DEFAULT_EGRESS_NETWORK;
+  const paired = options.probeSocket !== undefined;
   const report = (reason: GuardReason) => options.onRefusal?.(reason);
   const maxAttests = options.limits?.attests ?? MAX_CONCURRENT_ATTESTS;
   const attestBuckets = new TokenBuckets(
@@ -194,7 +206,20 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
     now,
   );
   let attestsInFlight = 0;
+  const maxUnattested = options.limits?.unattestedPerSource ?? MAX_UNATTESTED_PER_SOURCE;
+  const unattested = new Map<string, number>();
   const connections = new Map<Socket, Connection>();
+
+  /** The connection attested or closed: it leaves the unattested count and its deadline. */
+  function settleUnattested(conn: Connection) {
+    clearTimeout(conn.unattestedTimer);
+    const key = conn.unattested;
+    if (key === undefined) return;
+    conn.unattested = undefined;
+    const left = (unattested.get(key) ?? 1) - 1;
+    if (left > 0) unattested.set(key, left);
+    else unattested.delete(key);
+  }
   const sources = new Map<string, number>();
   const changes = new EventEmitter();
 
@@ -218,7 +243,7 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
     const values = req.headersDistinct[SOURCE_HEADER];
     if (values && values.length !== 1) refuse("source_invalid");
     const value = values?.[0] ?? null;
-    if (value === null ? options.requireSource === true : !SOURCE.test(value))
+    if (value === null ? options.allowMissingSourceForTests !== true : !SOURCE.test(value))
       refuse("source_invalid");
     if (conn.source === undefined) {
       if (value !== null) {
@@ -230,6 +255,13 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
         sources.set(value, count + 1);
       }
       conn.source = value;
+      // Before its attest a connection counts against its source's unattested cap, so a flood of
+      // challenges cannot hold the connection cap.
+      const key = value ?? "";
+      const waiting = unattested.get(key) ?? 0;
+      if (waiting >= maxUnattested) refuse("unattested_cap");
+      unattested.set(key, waiting + 1);
+      conn.unattested = key;
     } else if (conn.source !== value) refuse("source_invalid");
   }
 
@@ -306,6 +338,7 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
       const answer = await Promise.race([measure(engine), deadline]);
       conn.state = "attested";
       conn.attestedAt = started;
+      settleUnattested(conn);
       return answer;
     } catch (error) {
       conn.state = "refused";
@@ -346,7 +379,16 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
   async function checkCreate(engine: EngineConnection, body: Buffer) {
     const create = strictBody(body);
     if (!isStrictObject(create)) refuse("body_invalid");
-    const mode = jsonField(jsonField(create, "HostConfig"), "NetworkMode");
+    const hostConfig = jsonField(create, "HostConfig");
+    const image = jsonField(create, "Image");
+    // Paired mode (isolated placement) runs only the two pinned images, under runsc: the guard
+    // holds this even if a route reads a false runtime or image fact as ok.
+    if (paired) {
+      if (jsonField(hostConfig, "Runtime") !== "runsc") refuse("runtime_refused");
+      if (image !== options.images.sandbox && image !== options.images.egress)
+        refuse("image_refused");
+    }
+    const mode = jsonField(hostConfig, "NetworkMode");
     // No NetworkMode means the default network; `container:` shares another namespace.
     if (typeof mode !== "string" || (mode !== "none" && !CAP_NAME.test(mode)))
       refuse("network_refused");
@@ -360,6 +402,8 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
         for (const name of Object.keys(endpoints)) names.add(name);
       }
     }
+    // Only the egress proxy joins the egress network; anything else there skips the proxy.
+    if (names.has(egressNetwork) && image !== options.images.egress) refuse("image_refused");
     for (const name of names) await checkNetwork(engine, name);
   }
 
@@ -557,6 +601,10 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
     } finally {
       conn.busy = false;
       if (conn.engineGone && !conn.client.destroyed) conn.client.end();
+      if (conn.unattestedExpired && conn.state !== "attested" && !conn.client.destroyed) {
+        report("unattested_timeout");
+        conn.client.destroy();
+      }
     }
   }
 
@@ -680,11 +728,23 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
       queue: Promise.resolve(),
       busy: false,
       engineGone: false,
+      unattested: undefined,
+      unattestedTimer: undefined,
+      unattestedExpired: false,
     };
+    // A connection must attest within 5 s of its accept, whatever it asks meanwhile.
+    conn.unattestedTimer = setTimeout(() => {
+      if (conn.state === "attested") return;
+      conn.unattestedExpired = true;
+      if (conn.busy) return;
+      report("unattested_timeout");
+      client.destroy();
+    }, UNATTESTED_TIMEOUT_MS);
     connections.set(client, conn);
     changes.emit("change");
     client.once("close", () => {
       connections.delete(client);
+      settleUnattested(conn);
       if (typeof conn.source === "string") {
         const left = (sources.get(conn.source) ?? 1) - 1;
         if (left > 0) sources.set(conn.source, left);

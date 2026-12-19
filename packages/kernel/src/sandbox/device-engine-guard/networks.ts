@@ -17,6 +17,11 @@ export const DEFAULT_EGRESS_NETWORK = "cap-sandbox";
  * - the one configured egress network (`cap-sandbox`): `enable_icc=false`, so the containers on
  *   it cannot reach each other. It keeps its gateway: the egress proxies leave through it.
  */
+/** A map entry by own key only (the strict parser's objects have no prototype; this holds anyway). */
+function own(map: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(map, key) ? map[key] : undefined;
+}
+
 export function hasKernelProfile(
   network: unknown,
   name: string,
@@ -27,7 +32,7 @@ export function hasKernelProfile(
   const labels = jsonField(network, "Labels");
   if (
     !isStrictObject(labels) ||
-    labels[KERNEL_NETWORK_LABEL] !== "kernel" ||
+    own(labels, KERNEL_NETWORK_LABEL) !== "kernel" ||
     Object.keys(labels).some((key) => key.toLowerCase() === COMPOSE_PROJECT_LABEL)
   )
     return false;
@@ -45,6 +50,6 @@ export function hasKernelProfile(
     return false;
   const options = jsonField(network, "Options") ?? {};
   if (!isStrictObject(options)) return false;
-  if (name === egressNetwork) return options[ENABLE_ICC_OPTION] === "false";
-  return jsonField(network, "Internal") === true && options[INHIBIT_IPV4_OPTION] === "true";
+  if (name === egressNetwork) return own(options, ENABLE_ICC_OPTION) === "false";
+  return jsonField(network, "Internal") === true && own(options, INHIBIT_IPV4_OPTION) === "true";
 }

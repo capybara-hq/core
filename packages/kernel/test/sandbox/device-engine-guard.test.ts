@@ -67,6 +67,8 @@ async function setup(overrides: Partial<DeviceEngineGuardOptions> = {}) {
     images: { sandbox: SANDBOX_IMAGE, egress: EGRESS_IMAGE },
     now: () => clock.now,
     onRefusal: (reason) => refusals.push(reason),
+    // Most tests send no x-capybara-src; the source tests below drop this opt-out.
+    allowMissingSourceForTests: true,
     ...overrides,
   };
   const guard = await startDeviceEngineGuard(options);
@@ -518,6 +520,7 @@ describe("the Engine socket checks", () => {
       deploymentId: DEPLOYMENT,
       callerSecret: TEST_CALLER_SECRET,
       images: { sandbox: SANDBOX_IMAGE, egress: EGRESS_IMAGE },
+      allowMissingSourceForTests: true,
       onRefusal: (reason) => refusals.push(reason),
       ...overrides,
     });
@@ -569,17 +572,47 @@ describe("container create networks", () => {
     return { answer, creates, env };
   }
 
-  it("forwards a create on the kernel's instance and egress networks", async () => {
-    const { answer, creates } = await create(
-      createBody(
-        { NetworkMode: "cap-device-1-net" },
-        { NetworkingConfig: { EndpointsConfig: { "cap-device-1-net": {}, "cap-sandbox": null } } },
-      ),
-      { "cap-device-1-net": INSTANCE_NETWORK, "cap-sandbox": EGRESS_NETWORK },
-    );
+  it("forwards a sandbox on its instance network", async () => {
+    const { answer, creates } = await create(createBody({ NetworkMode: "cap-device-1-net" }), {
+      "cap-device-1-net": INSTANCE_NETWORK,
+    });
     expect(answer.status).toBe(201);
     expect(creates).toHaveLength(1);
     expect(creates[0]?.body.toString()).toContain("cap-device-1-net");
+  });
+
+  const onEgress = (image: string) =>
+    JSON.stringify({
+      Image: image,
+      HostConfig: { NetworkMode: "cap-device-1-net" },
+      NetworkingConfig: { EndpointsConfig: { "cap-device-1-net": {}, "cap-sandbox": null } },
+    });
+  const egressNetworks = { "cap-device-1-net": INSTANCE_NETWORK, "cap-sandbox": EGRESS_NETWORK };
+
+  it("forwards the pinned egress image onto the egress network", async () => {
+    const { answer, creates } = await create(onEgress(EGRESS_IMAGE), egressNetworks);
+    expect(answer.status).toBe(201);
+    expect(creates).toHaveLength(1);
+  });
+
+  it.each([
+    ["the sandbox image", SANDBOX_IMAGE],
+    ["a tag of the egress image", "ghcr.io/capybara-hq/capybara-sandbox-egress:latest"],
+    ["another digest", `ghcr.io/capybara-hq/capybara-sandbox-egress@sha256:${"f".repeat(64)}`],
+  ])("refuses %s on the egress network: it would skip the egress proxy", async (_name, image) => {
+    const { answer, creates } = await create(onEgress(image), egressNetworks);
+    expect(answer.status).toBe(403);
+    expect(answer.json().reason).toBe("image_refused");
+    expect(creates).toEqual([]);
+  });
+
+  it("refuses the egress network named as NetworkMode by a non-egress image", async () => {
+    const { answer, creates } = await create(
+      createBody({ NetworkMode: "cap-sandbox" }),
+      egressNetworks,
+    );
+    expect(answer.status).toBe(403);
+    expect(creates).toEqual([]);
   });
 
   it("forwards a create with NetworkMode none", async () => {
@@ -633,10 +666,11 @@ describe("container create networks", () => {
     ["a forged-label network", "cap-forged"],
     ["a Compose network", "capybara_sandbox"],
   ])("refuses an EndpointsConfig naming %s", async (_name, network) => {
+    // The egress image, so the network profile (not the image rule) is what refuses.
     const { answer, creates } = await create(
       createBody(
         { NetworkMode: "none" },
-        { NetworkingConfig: { EndpointsConfig: { [network]: {} } } },
+        { Image: EGRESS_IMAGE, NetworkingConfig: { EndpointsConfig: { [network]: {} } } },
       ),
       networks,
     );
@@ -796,6 +830,9 @@ describe("the route allowlist", () => {
       '{"HostConfig":{"NetworkMode":"none"}}',
     ],
     ["an unknown query key", "DELETE", "/v1.44/containers/cap-a?force=true&link=true", undefined],
+    ["a constructor key", "DELETE", "/v1.44/containers/cap-a?constructor=x", undefined],
+    ["a __proto__ key", "DELETE", "/v1.44/containers/cap-a?__proto__=x", undefined],
+    ["a toString key", "GET", "/v1.44/version?toString=x", undefined],
   ])("refuses %s", async (_name, method, target, body) => {
     const { answer, forwarded } = await plain(method, target, body);
     expect(answer.status).toBe(403);
@@ -809,6 +846,8 @@ describe("the route allowlist", () => {
     ["a percent-encoded value", "/v1.44/containers/create?name=cap-%78"],
     ["a key outside [A-Za-z0-9_]", "/v1.44/containers/create?name=cap-x&n.ame=y"],
     ["an empty pair", "/v1.44/containers/create?name=cap-x&"],
+    ["a constructor key", "/v1.44/containers/create?name=cap-x&constructor=x"],
+    ["a __proto__ key", "/v1.44/containers/create?name=cap-x&__proto__=x"],
   ])("refuses a query with %s", async (_name, target) => {
     const { answer, forwarded } = await plain(
       "POST",
@@ -862,8 +901,9 @@ describe("upgrade deadlines", () => {
 });
 
 describe("sources and attest floods", () => {
-  it("refuses a request without the source header when one is required", async () => {
-    const env = await setup({ requireSource: true });
+  it("refuses a request without the source header by default", async () => {
+    // The default: no opt-out, so the header is required.
+    const env = await setup({ allowMissingSourceForTests: false });
     const bare = await env.connect();
     const answer = await bare.challenge();
     expect(answer.answer.status).toBe(403);
@@ -918,6 +958,66 @@ describe("sources and attest floods", () => {
     cleanups.push(async () => later.destroy());
     expect((await later.attest(headers)).status).toBe(200);
     expect((await later.attest(headers)).status).toBe(403);
+  });
+});
+
+describe("connections that have not attested", () => {
+  it("caps unattested connections per source and frees a slot on attest", async () => {
+    const env = await setup({
+      limits: { unattestedPerSource: 2 },
+      allowMissingSourceForTests: false,
+    });
+    const headers = { "x-capybara-src": "replica-1" };
+    const a = await env.connect();
+    const b = await env.connect();
+    cleanups.push(
+      async () => a.destroy(),
+      async () => b.destroy(),
+    );
+    expect((await a.challenge(headers)).answer.status).toBe(200);
+    expect((await b.challenge(headers)).answer.status).toBe(200);
+    const over = await env.connect();
+    const refused = await over.challenge(headers);
+    expect(refused.answer.status).toBe(403);
+    expect(refused.answer.json().reason).toBe("unattested_cap");
+    await over.closed;
+    // Another source is not affected.
+    const other = await env.connect();
+    cleanups.push(async () => other.destroy());
+    expect((await other.challenge({ "x-capybara-src": "replica-2" })).answer.status).toBe(200);
+    // An attest moves a connection out of the unattested count.
+    expect((await a.attest(headers)).status).toBe(200);
+    const next = await env.connect();
+    cleanups.push(async () => next.destroy());
+    expect((await next.challenge(headers)).answer.status).toBe(200);
+    expect(env.engine.connections).toBe(1);
+  });
+
+  async function timersOnceScheduled() {
+    while (vi.getTimerCount() === 0) await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+
+  it("closes a connection that has not attested within 5 s, even while it asks challenges", async () => {
+    const env = await setup();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const client = await env.connect();
+    expect((await client.challenge()).answer.status).toBe(200);
+    await timersOnceScheduled();
+    vi.advanceTimersByTime(4_999);
+    expect((await client.challenge()).answer.status).toBe(200);
+    vi.advanceTimersByTime(1);
+    await client.closed;
+    expect(env.engine.connections).toBe(0);
+    expect(env.refusals).toContain("unattested_timeout");
+  });
+
+  it("keeps an attested connection open past 5 s", async () => {
+    const env = await setup();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const client = await attested(env);
+    vi.advanceTimersByTime(5_000);
+    expect((await client.send("GET", "/v1.44/version")).status).toBe(200);
+    expect(client.socket.destroyed).toBe(false);
   });
 });
 

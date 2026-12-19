@@ -31,6 +31,10 @@ export const GUARD_REASONS = [
   "request_refused",
   "body_invalid",
   "network_refused",
+  "image_refused",
+  "runtime_refused",
+  "unattested_cap",
+  "unattested_timeout",
   "source_invalid",
   "source_cap",
 ] as const;

@@ -116,7 +116,8 @@ export function matchRoute(method: string, url: string): { kind: RouteKind; path
     const value = pairs.get(key);
     if (value === undefined || !pattern.test(value)) refuse("request_refused");
   }
+  // Own keys only: `in` would also see `constructor`, `__proto__` and the rest of the prototype.
   for (const key of pairs.keys())
-    if (!(key in required) && !row.keys?.includes(key)) refuse("request_refused");
+    if (!Object.hasOwn(required, key) && !row.keys?.includes(key)) refuse("request_refused");
   return { kind: row.kind, path };
 }
