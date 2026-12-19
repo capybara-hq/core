@@ -444,6 +444,46 @@ provider that needs it; device-docker and device-e2b stay fail-closed under isol
 - **Then the marking.** Only with this binding in place does the per-transport marking retire
   forcing for dial-in providers (device-local). Docker- and E2B-shaped manifests keep forcing,
   and the broker keeps refusing their engines outside the seam.
+- **As built (still seam-gated; the production installation is the 5.3a seam removal).**
+  - **Where each check lives.**
+    - `sandbox/stream-binding.ts` mints, registers and takes bindings. The binding is spent
+      before any check, so a refused open spends it too.
+    - `SandboxService.holdForStream` asks the viewer's binder only for an isolated device-local
+      point. It then binds the point to the hold, acting for the binding's account. A refused
+      mint releases the hold.
+    - The facade (`isolated-device-calls.ts`) serves only the bound form. Its call check reads
+      the hold (`SandboxLeases.streamHoldLive`) and the gateway's connection, and an
+      unreadable hold is a refusal. Its one open goes through this replica's gateway on the
+      binding's connection.
+    - The relay's `stream` capture (`dial-in/relay.ts`) reads the same PostgreSQL facts as
+      every isolated call: a personal device, its owner's machine, not revoked, the instance
+      running. It sends nothing through the relay, and it refuses a pin whose account, org or
+      connection differs from the binding. That is where "the acting account still owns the
+      device" is enforced. There is no separate `not_personal_device` at mint, and a mismatch
+      closes the view as 4404.
+    - `revision.ts` admits a hold's deadline past 60 s only for a registered binding, and at
+      most to its expiry plus the marker margin. The facade captures with half the margin,
+      because the capture's deadline is taken a moment later.
+    - `HostDeviceStream` counts the byte cap.
+  - **Marker.** The viewer writes `capk:device-stream-bound:<sha256>` with NX through
+    `LockService.lease`, after the hold and before the open, and never clears it. A failed open
+    leaves it in place.
+  - **Drain.** A replica shutdown closes bound views with the existing 1001 ("reconnect with a
+    new ticket"), the same as in-process views. It releases the stream, the codec, the hold and
+    the counts once. 1012 is used only for the caps.
+  - **Fail closed.** A viewer recheck that cannot be read closes with 1011. A
+    `HostDeviceStream` recheck that cannot be read closes as `revoked`.
+  - **Evidence.**
+    - `viewer-bound-stream.test.ts`: marker order, kept on a failed open, reuse 4401, 4409 off
+      the holder, lifetime and byte caps 1012, 5 s recheck, unreadable recheck, drain, no marker
+      in process.
+    - `isolated-device-calls.test.ts`: bound-form checks, a single open, the binding spent,
+      fail-closed checks.
+    - `isolated-device-stream.test.ts`: byte cap both ways, unreadable recheck.
+    - `isolated-gateway.dual.test.ts`: the real child on the holder, both ways; hold end; the
+      machine moving to the other replica; stream capture refusals.
+    - Each guard was proven red by putting back its old behaviour. The hop itself is the
+      existing viewer hop (`viewer.dual.test.ts`), which ends in the same local open.
 
 ## PR split (each PR gets its own security review; all seam-gated until 5.3a)
 

@@ -81,6 +81,7 @@ import {
 } from "../../push/isolated-delivery.js";
 import type { BoundDeviceCall } from "../../sandbox/provider-dispatch.js";
 import type { LocalGateway } from "../../sandbox/provider-transports/local.js";
+import { BOUND_STREAM_MARKER_MARGIN_MS, isStreamBinding } from "../../sandbox/stream-binding.js";
 import { toolCallDeadlines } from "../../tools/call-deadline.js";
 import { callScopeOf } from "../../tools/call-scope.js";
 import { canonicalJson } from "../../tools/canonical-json.js";
@@ -1262,7 +1263,12 @@ export async function invokeIsolatedDevice(
   io?: FixtureIO,
 ) {
   const link = linkSignals([bound.signal]);
-  const hold = call.method === "openStream" ? new DeviceStreamHold() : undefined;
+  // a bound stream carries its own byte cap; an unbound one keeps the unary life below
+  const boundStream = isStreamBinding(bound.stream) ? bound.stream : undefined;
+  const hold =
+    call.method === "openStream"
+      ? new DeviceStreamHold(undefined, boundStream?.maxBytes)
+      : undefined;
   try {
     const ambient = currentScope();
     const args = call.args as Record<string, unknown>;
@@ -2044,9 +2050,16 @@ async function bind(
         const call = parsed as Extract<DeviceCall, { method: DeviceHostMethod }>;
         const principal = bound.principal;
         if ((method === "openStream") !== !!hold) throw new IsolatedRpcError("refused");
-        // A held stream pins the grant, the caller's link and the codec for its whole life.
-        // Until streams get their own binding, a longer life is refused before any open.
-        if (hold && bound.parentDeadline - performance.now() > DEVICE_STREAM_MAX_LIFETIME_MS)
+        // A held stream pins the grant, the caller's link and the codec for its whole life. An
+        // unbound one lives at most one unary call; a bound one (a minted viewer binding) at most
+        // its binding's lifetime and the marker margin.
+        const streamBinding = isStreamBinding(bound.stream) ? bound.stream : undefined;
+        if (
+          hold &&
+          (streamBinding
+            ? bound.parentDeadline > streamBinding.expiresAt + BOUND_STREAM_MARKER_MARGIN_MS
+            : bound.parentDeadline - performance.now() > DEVICE_STREAM_MAX_LIFETIME_MS)
+        )
           throw new IsolatedRpcError("refused");
         // Streams that hold no child slot stay within the org's lane capacity (refused first).
         const releaseOrg = hold && reserveOrgStream(quota, quota.limits(), bound.orgId);

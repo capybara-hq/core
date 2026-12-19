@@ -77,7 +77,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-async function setup(recheckMs = 60_000) {
+async function setup(recheckMs = 60_000, maxBytes?: number) {
   const caller = new AbortController();
   const invocation = new CodecInvocation<unknown, unknown>(scope, {
     parentDeadline: performance.now() + 60_000,
@@ -86,7 +86,11 @@ async function setup(recheckMs = 60_000) {
     signal: caller.signal,
   });
   let allowed = true;
-  const check = vi.fn(async () => allowed);
+  let readFails = false;
+  const check = vi.fn(async () => {
+    if (readFails) throw new Error("redis down");
+    return allowed;
+  });
   const budget = new CodecSinkBudget();
   const controls = new DeviceControls(invocation, {
     connection,
@@ -103,7 +107,7 @@ async function setup(recheckMs = 60_000) {
   // The broker's lifetime: the caller's signal and the invocation.
   const grant = new AbortController();
   const lifetime = linkSignals([grant.signal, invocation.signal]);
-  const hold = new DeviceStreamHold(recheckMs);
+  const hold = new DeviceStreamHold(recheckMs, maxBytes);
   const stream = hold.attach(tickets, controls, lifetime.signal);
   const cleanup = vi.fn(() => lifetime.dispose());
   hold.release(cleanup);
@@ -119,6 +123,9 @@ async function setup(recheckMs = 60_000) {
     caller,
     revoke: () => {
       allowed = false;
+    },
+    failReads: () => {
+      readFails = true;
     },
   };
 }
@@ -208,6 +215,44 @@ it("closes an idle stream once its authority no longer checks, as on an epoch ch
   expect(await x.stream.closed).toEqual({ reason: "revoked" });
   await released(x);
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it("closes an idle stream when its recheck cannot read the authority (fail closed)", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const x = await setup(1000);
+  x.failReads();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(await x.stream.closed).toEqual({ reason: "revoked" });
+  await released(x);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("closes a bound stream past its byte cap, counting both ways (5.3a)", async () => {
+  const sending = await setup(60_000, 10);
+  await sending.stream.send(new Uint8Array(6));
+  await expect(sending.stream.send(new Uint8Array(6))).rejects.toThrow();
+  expect(await sending.stream.closed).toEqual({ reason: "cap" });
+  // the refused message never reached the machine
+  expect(sending.m.sent).toEqual([new Uint8Array(6)]);
+  await released(sending);
+
+  const both = await setup(60_000, 10);
+  await both.stream.send(new Uint8Array(6));
+  both.m.push(new Uint8Array(4));
+  both.m.push(new Uint8Array(1));
+  const reader = both.stream.messages[Symbol.asyncIterator]();
+  expect(await reader.next()).toEqual({ done: false, value: new Uint8Array(4) });
+  // the eleventh byte is over: nothing more is handed out
+  expect(await reader.next()).toEqual({ done: true, value: undefined });
+  expect(await both.stream.closed).toEqual({ reason: "cap" });
+  await released(both);
+});
+
+it("an unbound stream has no byte cap", async () => {
+  const x = await setup();
+  await x.stream.send(new Uint8Array(100_000));
+  await x.stream.send(new Uint8Array(100_000));
+  expect(x.hold.stream?.ended).toBe(false);
 });
 
 it("refuses an operation once the authority fails mid-stream and closes", async () => {

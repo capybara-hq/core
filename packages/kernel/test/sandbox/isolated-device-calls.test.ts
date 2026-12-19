@@ -1,6 +1,7 @@
 import {
   type DeviceProvider,
   type DeviceServiceSpec,
+  type DeviceStream,
   deviceServiceFilesDigest,
 } from "@capybara-hq/plugin-sdk";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -25,6 +26,8 @@ import { installIsolatedDeviceCalls } from "../../src/sandbox/isolated-device-ca
 import type { DeviceCallScope } from "../../src/sandbox/isolated-device-seam.js";
 import type { SandboxLease } from "../../src/sandbox/leases.js";
 import type { BoundDeviceCall } from "../../src/sandbox/provider-dispatch.js";
+import type { LocalGateway } from "../../src/sandbox/provider-transports/local.js";
+import { mintStreamBinding, type StreamBinding } from "../../src/sandbox/stream-binding.js";
 
 /**
  * The isolated device facade binds each call to the lease and authority its lease point passed
@@ -100,6 +103,42 @@ const wrap = installIsolatedDeviceCalls(
 const facade = (authority: DeviceCallAuthority, scope: Partial<DeviceCallScope> = {}) =>
   wrap("device-local", point(), { deviceId: "d7", lease, authority, ...scope });
 const principal = () => (invoke.mock.calls.at(-1)?.[1] as BoundDeviceCall | undefined)?.principal;
+const opened = { close: vi.fn(), closed: new Promise(() => {}) } as unknown as DeviceStream;
+const openLocal = vi.fn(async (..._args: unknown[]) => opened);
+const streamWrap = installIsolatedDeviceCalls(
+  {} as KernelDb,
+  {} as never,
+  relay as never,
+  { holderLive } as never,
+  openLocal,
+);
+const streamFacade = (authority: DeviceCallAuthority, scope: Partial<DeviceCallScope> = {}) =>
+  streamWrap("device-local", point(), { deviceId: "d7", lease, authority, ...scope });
+const holdLive = vi.fn(async () => true);
+const connectionLive = vi.fn(() => true);
+const binding = (fields: Partial<StreamBinding> = {}) =>
+  mintStreamBinding({
+    ticketHash: "h".repeat(64),
+    orgId: "o7",
+    accountId: "a7",
+    conversationId: "c7",
+    rootConversationId: "c7",
+    deviceId: "d7",
+    provider: "device-local",
+    service: "demo.echo",
+    holdToken: "t7",
+    connectionId: "c7",
+    expiresAt: performance.now() + 15 * 60_000,
+    maxBytes: 1024,
+    holdLive,
+    connectionLive,
+    ...fields,
+  });
+const viewer = accountAuthority({ accountId: "a7", conversationId: "c7" });
+const open = (p: DeviceProvider, service = "demo.echo") => p.openStream?.(h, { service }, signal());
+/** The gateway the facade handed the bound call (its one stream open). */
+const boundGateway = () =>
+  (invoke.mock.calls.at(-1)?.[3] as { gateway: LocalGateway } | undefined)?.gateway;
 const owner = { kind: "account", accountId: "a7", conversationId: null } as const;
 
 /** A kernel row reader: each `selectFrom(table)` chain resolves to that table's row. */
@@ -128,6 +167,10 @@ async function refused(run: () => Promise<unknown> | unknown) {
 beforeEach(() => {
   invoke.mockClear();
   holderLive.mockClear();
+  holdLive.mockReset().mockResolvedValue(true);
+  connectionLive.mockReset().mockReturnValue(true);
+  openLocal.mockClear();
+  relay.capture.mockClear();
 });
 
 describe("explicit authority", () => {
@@ -155,12 +198,20 @@ describe("explicit authority", () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
-  it("never opens a stream through the facade", async () => {
+  it("never opens an unbound stream through the facade", async () => {
     await refused(() =>
       facade(accountAuthority({ accountId: "a7", conversationId: "c7" })).openStream?.(
         h,
         { service: "demo.echo" },
-        { signal: signal() } as never,
+        signal(),
+      ),
+    );
+    // an installation with a stream opener still refuses a scope without a binding
+    await refused(() =>
+      streamFacade(accountAuthority({ accountId: "a7", conversationId: "c7" })).openStream?.(
+        h,
+        { service: "demo.echo" },
+        signal(),
       ),
     );
     expect(invoke).not.toHaveBeenCalled();
@@ -169,6 +220,123 @@ describe("explicit authority", () => {
   it("refuses at the call check once the lease's holder is gone", async () => {
     holderLive.mockResolvedValueOnce(false);
     await refused(() => facade(WORKER_AUTHORITY).serviceStatus?.(h, "demo.echo", signal()));
+  });
+});
+
+describe("bound streams (5.3a)", () => {
+  it("opens a stream bound to its viewer's binding, through a stream capture", async () => {
+    const b = binding();
+    await open(streamFacade(viewer, { stream: b }));
+    expect(relay.capture).toHaveBeenCalledTimes(1);
+    const [deviceId, op, ms, bound] = relay.capture.mock.calls[0] as unknown[];
+    expect(deviceId).toBe("d7");
+    expect(op).toEqual({ stream: "demo.echo" });
+    expect(bound).toBe(b);
+    // the binding's own lifetime, never the unary 60 s
+    expect(ms as number).toBeGreaterThan(15 * 60_000);
+    const call = invoke.mock.calls.at(-1)?.[1] as BoundDeviceCall;
+    expect(call.stream).toBe(b);
+    expect(call.principal).toEqual({ kind: "account", accountId: "a7", conversationId: "c7" });
+    // the bound call's check reads the hold and the connection, never the holder records
+    expect(holdLive).toHaveBeenCalled();
+    expect(connectionLive).toHaveBeenCalled();
+    expect(holderLive).not.toHaveBeenCalled();
+  });
+
+  it("refuses a binding for another service, device, provider, hold or account", async () => {
+    await refused(() => open(streamFacade(viewer, { stream: binding() }), "demo.other"));
+    for (const fields of [
+      { deviceId: "d8" },
+      { provider: "device-docker" },
+      { holdToken: "t8" },
+      { accountId: "a8" },
+    ])
+      await refused(() => open(streamFacade(viewer, { stream: binding(fields) })));
+    // never as the worker or under a narrow entry, only the binding's own account
+    await refused(() => open(streamFacade(WORKER_AUTHORITY, { stream: binding() })));
+    expect(invoke).not.toHaveBeenCalled();
+    expect(relay.capture).not.toHaveBeenCalled();
+  });
+
+  it("opens once per binding and never for a copy or a look-alike", async () => {
+    const b = binding();
+    await open(streamFacade(viewer, { stream: b }));
+    // the same binding again, in the same or another scope
+    await refused(() => open(streamFacade(viewer, { stream: b })));
+    for (const forged of [
+      { ...binding() },
+      structuredClone({ ...binding(), holdLive: undefined, connectionLive: undefined }),
+      Object.create(binding()),
+    ])
+      await refused(() => open(streamFacade(viewer, { stream: forged as StreamBinding })));
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("a refused open still spends its binding", async () => {
+    const b = binding();
+    await refused(() => open(streamFacade(viewer, { stream: b }), "demo.other"));
+    await refused(() => open(streamFacade(viewer, { stream: b })));
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("fails closed when the hold is gone, its read fails or the connection changed", async () => {
+    holdLive.mockResolvedValueOnce(false);
+    await refused(() => open(streamFacade(viewer, { stream: binding() })));
+    holdLive.mockRejectedValueOnce(new Error("redis down"));
+    await refused(() => open(streamFacade(viewer, { stream: binding() })));
+    connectionLive.mockReturnValueOnce(false);
+    await refused(() => open(streamFacade(viewer, { stream: binding() })));
+  });
+
+  it("opens the machine stream once, on the binding's device, service and connection", async () => {
+    const b = binding();
+    await open(streamFacade(viewer, { stream: b }));
+    const g = boundGateway();
+    const opener = g?.openStream;
+    if (!opener) throw new Error("expected the bound gateway's open");
+    await refused(() =>
+      opener("d8", { service: "demo.echo" }, { signal: signal(), expectedConnectionId: "c7" }),
+    );
+    // the one open is spent even by a refused attempt
+    await refused(() =>
+      opener("d7", { service: "demo.echo" }, { signal: signal(), expectedConnectionId: "c7" }),
+    );
+    expect(openLocal).not.toHaveBeenCalled();
+
+    await open(streamFacade(viewer, { stream: binding() }));
+    const next = boundGateway()?.openStream;
+    if (!next) throw new Error("expected the bound gateway's open");
+    for (const [target, cid] of [
+      [{ service: "demo.other" }, "c7"],
+      [{ service: "demo.echo", extra: 1 }, "c7"],
+    ] as const) {
+      await open(streamFacade(viewer, { stream: binding() }));
+      const o = boundGateway()?.openStream;
+      if (!o) throw new Error("expected the bound gateway's open");
+      await refused(() => o("d7", target, { signal: signal(), expectedConnectionId: cid }));
+    }
+    await open(streamFacade(viewer, { stream: binding() }));
+    const wrongConnection = boundGateway()?.openStream;
+    if (!wrongConnection) throw new Error("expected the bound gateway's open");
+    await refused(() =>
+      wrongConnection(
+        "d7",
+        { service: "demo.echo" },
+        { signal: signal(), expectedConnectionId: "c8" },
+      ),
+    );
+    expect(openLocal).not.toHaveBeenCalled();
+    await expect(
+      next("d7", { service: "demo.echo" }, { signal: signal(), expectedConnectionId: "c7" }),
+    ).resolves.toBe(opened);
+    expect(openLocal).toHaveBeenCalledTimes(1);
+    expect(openLocal.mock.calls[0]?.slice(0, 2)).toEqual(["d7", { service: "demo.echo" }]);
+    expect(openLocal.mock.calls[0]?.[3]).toBe("c7");
+  });
+
+  it("refuses every bound open when the installation has no stream opener", async () => {
+    await refused(() => open(facade(viewer, { stream: binding() })));
+    expect(invoke).not.toHaveBeenCalled();
   });
 });
 

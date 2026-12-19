@@ -91,7 +91,11 @@ export function heldDeviceStreams(owner: object) {
 export class DeviceStreamHold {
   stream: HostDeviceStream | undefined;
   private readonly cleanups: (() => void)[] = [];
-  constructor(private readonly recheckMs = DEVICE_STREAM_RECHECK_MS) {}
+  constructor(
+    private readonly recheckMs = DEVICE_STREAM_RECHECK_MS,
+    /** A bound stream's byte cap (both ways together); none for an unbound one. */
+    private readonly maxBytes?: number,
+  ) {}
 
   get attached(): boolean {
     return this.stream !== undefined;
@@ -105,6 +109,7 @@ export class DeviceStreamHold {
       controls,
       lifetime,
       this.recheckMs,
+      this.maxBytes,
       () => {
         for (const cleanup of this.cleanups.splice(0)) {
           try {
@@ -147,12 +152,15 @@ export class HostDeviceStream implements DeviceStream {
   private sending: Promise<unknown> = Promise.resolve();
   private readonly timer: ReturnType<typeof setInterval>;
   private readonly onAbort = () => this.close("cancelled");
+  /** Bytes carried both ways, against {@link maxBytes}. */
+  private carried = 0;
 
   constructor(
     tickets: DeviceStreamTickets,
     private readonly controls: DeviceControls,
     private readonly lifetime: AbortSignal,
     recheckMs: number,
+    private readonly maxBytes: number | undefined,
     private readonly cleanup: () => void,
   ) {
     this.closed = new Promise((resolve) => {
@@ -242,6 +250,7 @@ export class HostDeviceStream implements DeviceStream {
       if (typeof text !== "string") refused();
       const bytes = Buffer.from(text, "base64");
       if (bytes.toString("base64") !== text) refused();
+      if (!this.carry(bytes.byteLength)) return undefined;
       return Uint8Array.from(bytes);
     } catch {
       this.close("failed");
@@ -262,6 +271,7 @@ export class HostDeviceStream implements DeviceStream {
 
   private async sendOne(message: Uint8Array): Promise<void> {
     if (this.done) throw new IsolatedRpcError("closed");
+    if (!this.carry(message.byteLength)) throw new IsolatedRpcError("closed");
     try {
       let offset = 0;
       do {
@@ -285,6 +295,17 @@ export class HostDeviceStream implements DeviceStream {
       this.close("failed");
       throw error instanceof IsolatedRpcError ? error : new IsolatedRpcError("failed");
     }
+  }
+
+  /**
+   * Counts `n` more bytes; past the cap the stream closes as `cap` (the viewer reconnects with a
+   * new ticket, so the next stream is a fresh binding) and false is returned.
+   */
+  private carry(n: number): boolean {
+    this.carried += n;
+    if (this.maxBytes === undefined || this.carried <= this.maxBytes) return true;
+    this.close("cap");
+    return false;
   }
 
   /** Idempotent. Ends the invocation (which closes the machine stream) and every hold once. */

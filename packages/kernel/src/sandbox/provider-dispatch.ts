@@ -20,6 +20,7 @@ import type {
   ProcessIdentity,
 } from "./provider-transports/contracts.js";
 import { LOCAL_DEVICE_PROVIDER } from "./providers.js";
+import type { StreamBinding } from "./stream-binding.js";
 
 type Connection = Readonly<NonNullable<DeviceBinding["connection"]>>;
 type Principal =
@@ -45,6 +46,8 @@ export interface BoundDeviceCall<Method extends DeviceMethod = DeviceMethod> {
   /** The host releases the binding in finally, after the last stream or callback. */
   readonly dispose: () => void;
   readonly check: () => Promise<void>;
+  /** A bound isolated stream's binding (`openStream` only): its lifetime and byte cap. */
+  readonly stream?: StreamBinding;
 }
 
 interface Authority {

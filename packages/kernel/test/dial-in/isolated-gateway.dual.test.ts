@@ -115,7 +115,12 @@ import {
 } from "../../src/sandbox/provider-emergency-stop.js";
 import type { LocalGateway } from "../../src/sandbox/provider-transports/local.js";
 import { DeviceProviders, LOCAL_DEVICE_PROVIDER } from "../../src/sandbox/providers.js";
-import { SandboxService } from "../../src/sandbox/sandbox.service.js";
+import { SandboxService, type StreamBinder } from "../../src/sandbox/sandbox.service.js";
+import {
+  mintStreamBinding,
+  type StreamBinding,
+  ticketHash,
+} from "../../src/sandbox/stream-binding.js";
 import fixture from "../fixtures/plugins/isolated-device-provider/index.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { helloEnvelope } from "../helpers/dial-in-machine.js";
@@ -2081,6 +2086,7 @@ async function workSetup() {
     capture,
     captureLocal,
     caller,
+    local,
     cache: a.app.get(DialInGateway).redis,
   };
 }
@@ -4225,4 +4231,214 @@ it("syncs a service network through the real child on the network capture", asyn
   } finally {
     await child.close();
   }
+});
+
+/**
+ * A viewer-bound isolated stream (5.3a, wiring design "Stream binding for isolated revisions"):
+ * SandboxService's stream hold on the holder replica (A), the bound facade, the real child and
+ * the fake machine socket. The binder stands in for the viewer's mint (its marker and ticket are
+ * the viewer's own, tested in viewer-bound-stream.test.ts).
+ */
+async function boundSeam() {
+  const x = await workSetup();
+  // a started device: its committed roots and applied limits, as a real instance has them
+  await execUse(x);
+  const child = await childRevision({ openGrant: true });
+  releases.add(() => child.close());
+  const registry = a.app.get(ExtensionRegistry);
+  const list = registry.list.bind(registry);
+  vi.spyOn(registry, "list").mockImplementation((point) =>
+    list(point).map((e) =>
+      point === "device-provider" && e.plugin === provider ? { ...e, impl: child.point } : e,
+    ),
+  );
+  const access = a.app.get(DialInAccess);
+  const wrap = installIsolatedDeviceCalls(
+    a.app.get(KernelDb),
+    optIn,
+    x.local,
+    a.app.get(SandboxLeases),
+    (id, body, signal, expected) => access.openStream(id, body, signal, expected),
+  );
+  releases.add(a.app.get(DeviceProviders).installIsolatedForTest(wrap));
+  const gateway = a.app.get(DialInGateway);
+  const bindings: StreamBinding[] = [];
+  const bind =
+    (fields: Partial<StreamBinding> = {}): StreamBinder =>
+    async (held) => {
+      const connectionId = gateway.servingConnectionId(x.deviceId);
+      if (!connectionId) throw Error("Expected the holder's connection");
+      const conversationId = randomUUID();
+      const binding = mintStreamBinding({
+        ticketHash: ticketHash(randomUUID()),
+        orgId,
+        accountId: x.m.who.accountId,
+        conversationId,
+        rootConversationId: conversationId,
+        deviceId: x.deviceId,
+        provider,
+        service: "demo.echo",
+        holdToken: held.token,
+        connectionId,
+        expiresAt: performance.now() + 60_000,
+        maxBytes: 1 << 20,
+        holdLive: held.live,
+        connectionLive: () => gateway.servingConnectionId(x.deviceId) === connectionId,
+        ...fields,
+      });
+      bindings.push(binding);
+      return binding;
+    };
+  const sandbox = a.app.get(SandboxService);
+  /**
+   * Runs `run` while answering the machine's requests: the hold applies the instance limits
+   * first, a workspace `stat` that publishes the rules.
+   */
+  const answering = async <T>(run: () => Promise<T>): Promise<T> => {
+    let seen = requests(x.socket).length;
+    let settled: { ok: true; value: T } | { ok: false; error: unknown } | undefined;
+    const sent = scoped(run).then(
+      (value) => {
+        settled = { ok: true, value };
+      },
+      (error: unknown) => {
+        settled = { ok: false, error };
+      },
+    );
+    await waitFor(async () => {
+      for (const frame = requests(x.socket)[seen]; frame !== undefined; ) {
+        seen++;
+        if (frame.type !== "req") throw Error("Expected a request");
+        if ((frame.body as { op?: string }).op !== "stat") throw Error("Unexpected request");
+        await completedReply(x.socket, frame.id, { ok: true, result: { size: 0, isDir: true } });
+        return false;
+      }
+      return settled !== undefined;
+    });
+    await sent;
+    const outcome = settled as NonNullable<typeof settled>;
+    if (!outcome.ok) throw outcome.error;
+    return outcome.value;
+  };
+  const holdFor = (binder: StreamBinder, signal: AbortSignal) =>
+    answering(() => sandbox.holdForStream(x.deviceId, orgId, signal, binder));
+  /** Opens the bound stream and answers the machine's stream-open; returns the stream. */
+  const open = async (binder: StreamBinder = bind()) => {
+    const life = new AbortController();
+    const hold = await holdFor(binder, life.signal);
+    const before = streamFrames(x.socket, "stream-open").length;
+    const pending = scoped(() => hold.p.openStream(hold.h, { service: "demo.echo" }, hold.signal));
+    const frame = await Promise.race([
+      waitFor(async () => streamFrames(x.socket, "stream-open")[before]),
+      pending.then(() => {
+        throw Error("Opened without a machine answer");
+      }),
+    ]);
+    expect(frame.body).toStrictEqual({ service: "demo.echo" });
+    x.socket.ws.send(JSON.stringify({ type: "stream-opened", streamId: frame.streamId, ok: true }));
+    const stream = await pending;
+    return { stream, hold, life, streamId: frame.streamId };
+  };
+  return { x, child, bind, bindings, sandbox, open, holdFor };
+}
+
+it("opens a viewer-bound stream through the hold and the real child, both ways (5.3a)", async () => {
+  const s = await boundSeam();
+  const held = await s.open();
+  // the child is not in the data path: its slot is free, the host holds the stream
+  expect(s.child.quota.admission.reserved("stream")).toBe(0);
+  s.x.socket.ws.send(
+    JSON.stringify({ type: "stream-data", streamId: held.streamId, data: "aGk=" }),
+  );
+  const reader = held.stream.messages[Symbol.asyncIterator]();
+  expect(await reader.next()).toEqual({ done: false, value: Uint8Array.from(Buffer.from("hi")) });
+  await held.stream.send(Uint8Array.from(Buffer.from("ok")));
+  const data = await waitFor(async () =>
+    streamFrames(s.x.socket, "stream-data").find((f) => f.streamId === held.streamId),
+  );
+  expect(data.data).toBe("b2s=");
+  // longer than one unary call is admitted for a bound stream: its capture is the binding's
+  expect(s.bindings).toHaveLength(1);
+  held.stream.close("viewer closed");
+  await scoped(() => held.hold.release());
+  await waitFor(async () =>
+    streamFrames(s.x.socket, "stream-close").find((f) => f.streamId === held.streamId),
+  );
+});
+
+it("refuses a bound open for another service and spends the binding (5.3a)", async () => {
+  const s = await boundSeam();
+  const life = new AbortController();
+  const hold = await s.holdFor(s.bind(), life.signal);
+  const before = streamFrames(s.x.socket, "stream-open").length;
+  await expect(
+    scoped(() => hold.p.openStream(hold.h, { service: "demo.other" }, hold.signal)),
+  ).rejects.toThrow();
+  await expect(
+    scoped(() => hold.p.openStream(hold.h, { service: "demo.echo" }, hold.signal)),
+  ).rejects.toThrow();
+  expect(streamFrames(s.x.socket, "stream-open")).toHaveLength(before);
+  await scoped(() => hold.release());
+});
+
+it("ends a bound stream when its hold ends, as for a lifecycle change (5.3a)", async () => {
+  const s = await boundSeam();
+  const held = await s.open();
+  // an exclusive lease (a lifecycle change) ends every stream hold of the device
+  const leases = a.app.get(SandboxLeases);
+  const lease = await leases.acquireExclusive(s.x.deviceId, AbortSignal.timeout(30_000), 30_000);
+  try {
+    expect((await held.stream.closed).reason).toBeTypeOf("string");
+    await waitFor(async () =>
+      streamFrames(s.x.socket, "stream-close").find((f) => f.streamId === held.streamId),
+    );
+  } finally {
+    await lease.release();
+    await scoped(() => held.hold.release());
+  }
+});
+
+it("ends a bound stream when the machine moves and opens the next one on the new holder only (5.3a)", async () => {
+  const s = await boundSeam();
+  const held = await s.open();
+  // the machine reconnects on replica B: A's stream ends, and A can no longer bind or open one
+  await connect(b, s.x.m);
+  await held.stream.closed;
+  await scoped(() => held.hold.release());
+  await waitFor(async () => !a.app.get(DialInGateway).holdsLocally(s.x.deviceId));
+  const life = new AbortController();
+  await expect(s.holdFor(s.bind(), life.signal)).rejects.toThrow();
+  // a binding minted for the old connection is refused on the stream capture before any open
+  const stale = await s.holdFor(
+    async (h) =>
+      mintStreamBinding({
+        ...(s.bindings[0] as StreamBinding),
+        holdToken: h.token,
+        holdLive: h.live,
+        connectionLive: () => true,
+      }),
+    life.signal,
+  );
+  await expect(
+    scoped(() => stale.p.openStream(stale.h, { service: "demo.echo" }, stale.signal)),
+  ).rejects.toThrow();
+  await scoped(() => stale.release());
+});
+
+it("refuses a stream capture without a minted binding (5.3a)", async () => {
+  const x = await workSetup();
+  const b0 = { deviceId: x.deviceId, service: "demo.echo" };
+  // no binding, a look-alike, or one for another service
+  await expect(
+    scoped(() => x.local.capture(x.deviceId, { stream: "demo.echo" }, 10_000)),
+  ).rejects.toThrow();
+  await expect(
+    scoped(() =>
+      x.local.capture(x.deviceId, { stream: "demo.echo" }, 10_000, b0 as unknown as StreamBinding),
+    ),
+  ).rejects.toThrow();
+  // only a stream capture asks for a stream's lifetime (and an exec its own command's)
+  await expect(
+    scoped(() => x.local.capture(x.deviceId, "lowerCeiling", 15 * 60_000)),
+  ).rejects.toThrow();
 });

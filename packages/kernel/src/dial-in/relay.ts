@@ -35,6 +35,12 @@ import {
   isDeviceRequestNotSent,
 } from "../sandbox/request-not-sent.js";
 import {
+  BOUND_STREAM_MARKER_MARGIN_MS,
+  DEVICE_STREAM_BOUND_MAX_LIFETIME_MS,
+  isStreamBinding,
+  type StreamBinding,
+} from "../sandbox/stream-binding.js";
+import {
   type DialInConnectionFence,
   dispatchPair,
   encodeIsolated,
@@ -229,7 +235,8 @@ export class DialInRelay {
         deviceId: string,
         method: Exclude<Operation, { work: unknown }> | "work",
         timeoutMs: number,
-      ) => captureIsolated(host, deviceId, method, timeoutMs),
+        binding?: StreamBinding,
+      ) => captureIsolated(host, deviceId, method, timeoutMs, binding),
       /** The answer margin a capture's machine work must leave (`fitsBudget`). */
       answerMarginMs: () => host.margin(),
       dispose: () => {
@@ -761,7 +768,12 @@ const publication = z.strictObject({
 });
 
 /** `work` carries a host-built ordinary request (5.1b T13); `null` reads the pin facts only. */
-type Operation = "lowerCeiling" | { networkService: string } | { work: unknown };
+type Operation =
+  | "lowerCeiling"
+  | { networkService: string }
+  | { work: unknown }
+  /** A bound isolated stream to one service (`stream-binding.ts`): facts only, no request. */
+  | { stream: string };
 
 /** The instance states each isolated work request may target. */
 function workStatuses(op: Operation): ("creating" | "running" | "suspended")[] {
@@ -903,6 +915,17 @@ export async function isolatedFacts(
         .digest("hex"),
     };
     return { pin, generation, body, expected: undefined };
+  }
+  if (typeof op === "object" && "stream" in op) {
+    // A stream sends no request through the relay: the pin binds the service it opens.
+    const pin: IsolatedPin = {
+      ...base,
+      targetDigest: createHash("sha256")
+        .update("isolated-stream-v1\0")
+        .update(op.stream)
+        .digest("hex"),
+    };
+    return { pin, generation, body: null, expected: undefined };
   }
   if (op === "lowerCeiling") {
     const head = row.pending_ceiling_reductions[0];
@@ -1138,14 +1161,22 @@ export const ISOLATED_UNARY_CAPTURE_MS = ISOLATED_UNARY_DEADLINE_MS;
  * the kernel before the call; this only refuses a capture no exec could need.
  */
 export const ISOLATED_EXEC_CAPTURE_MS = ISOLATED_EXEC_DEADLINE_MS;
+/**
+ * The longest bound stream capture: the binding's own lifetime and the marker margin (the
+ * viewer's cap closes the stream first). Only a minted stream binding asks for one.
+ */
+export const ISOLATED_STREAM_CAPTURE_MS =
+  DEVICE_STREAM_BOUND_MAX_LIFETIME_MS + BOUND_STREAM_MARKER_MARGIN_MS;
 
 async function captureIsolated(
   host: FixtureHost,
   deviceId: string,
   operation: Exclude<Operation, { work: unknown }> | "work",
   timeoutMs: number,
+  binding?: StreamBinding,
 ) {
   const { redis, db, bus } = host;
+  const stream = typeof operation === "object" && "stream" in operation;
   if (
     currentStore() ||
     currentScope()?.kind !== "org" ||
@@ -1153,7 +1184,21 @@ async function captureIsolated(
     !z.uuid().safeParse(deviceId).success ||
     !Number.isSafeInteger(timeoutMs) ||
     timeoutMs < 1 ||
-    timeoutMs > (operation === "work" ? ISOLATED_EXEC_CAPTURE_MS : ISOLATED_UNARY_CAPTURE_MS)
+    timeoutMs >
+      (operation === "work"
+        ? ISOLATED_EXEC_CAPTURE_MS
+        : stream
+          ? ISOLATED_STREAM_CAPTURE_MS
+          : ISOLATED_UNARY_CAPTURE_MS)
+  )
+    refused();
+  // only a minted binding for this device and service captures a stream (never a plain call)
+  if (
+    stream !== (binding !== undefined) ||
+    (binding &&
+      (!isStreamBinding(binding) ||
+        binding.deviceId !== deviceId ||
+        binding.service !== (operation as { stream: string }).stream))
   )
     refused();
   const work = operation === "work";
@@ -1163,7 +1208,9 @@ async function captureIsolated(
     ? { work: null }
     : typeof operation === "string"
       ? z.literal("lowerCeiling").parse(operation)
-      : z.strictObject({ networkService: z.string().min(1).max(128) }).parse(operation);
+      : stream
+        ? z.strictObject({ stream: z.string().min(1).max(256) }).parse(operation)
+        : z.strictObject({ networkService: z.string().min(1).max(128) }).parse(operation);
   const deadline = performance.now() + timeoutMs;
   const lifetime = linkSignals([host.signal]);
   lifetime.deadline(timeoutMs);
@@ -1190,7 +1237,16 @@ async function captureIsolated(
         expiresAt: queuedAt + timeoutMs,
         request: { deadlineMs: timeoutMs, body },
       });
-    let encoded = work ? undefined : encode();
+    // A stream sends nothing through the relay: its send stays refused (no frame is encoded).
+    let encoded = work || stream ? undefined : encode();
+    // the stream acts for the binding's account, which owns the device, on its own connection
+    if (
+      binding &&
+      (pin.accountId !== binding.accountId ||
+        pin.orgId !== binding.orgId ||
+        pin.connectionId !== binding.connectionId)
+    )
+      refused();
 
     const route = {
       orgId: pin.orgId,
