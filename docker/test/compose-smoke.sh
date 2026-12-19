@@ -37,7 +37,6 @@
 #   (docker/bootstrap-preseed.json) with no approval step, and a stale preseed grants nothing,
 #   leaves init passing (the batch is already granted, so the start gate stays clear) and makes the
 #   start log the approve command.
-# (`pnpm check` keeps the inline haproxy config in sync with docker/sandbox-proxy/haproxy.cfg.)
 # Written for bash 3.2 (macOS) too. Needs Docker, node and curl on the host, and
 # pnpm with dependencies installed unless MODEL_FAKE_TGZ is given; init needs the npm registry.
 #
@@ -138,6 +137,12 @@ WEB_PORT="$(node -e 'const s = require("node:net").createServer().listen(0, "127
   console.log(s.address().port); s.close(); });')"
 # Local images: no registry prefix, tag "test" (the tags docker/test/{kernel,web}-image.sh use).
 # The database values are the quickstart's: compose builds every URL from them.
+# The guard reads the caller secret from a file bind mount (it is read-only). World-readable
+# here so uid 10003 reads it on any host; a deployment makes it 0400 and owned by 10003.
+CALLER_SECRET="$(head -c 32 /dev/urandom | base64)"
+CALLER_SECRET_FILE="$TMP/device_engine_caller_secret"
+printf '%s' "$CALLER_SECRET" >"$CALLER_SECRET_FILE"
+chmod 0444 "$CALLER_SECRET_FILE"
 cat >"$ENV_FILE" <<EOF
 CAPYBARA_IMAGE_PREFIX=
 CAPYBARA_VERSION=$TAG
@@ -155,7 +160,8 @@ CAPYBARA_INIT_ADMIN_NAME=Root
 CAPYBARA_SETUP_TOKEN=$SETUP_TOKEN
 CAPYBARA_OFFICIAL_MARKETPLACE=false
 CAPYBARA_DEPLOYMENT_ID=$(hex 16 | sed -E 's/^(.{8})(.{4}).(.{3}).(.{3})(.{12})$/\1-\2-4\3-a\4-\5/')
-CAPYBARA_DEVICE_ENGINE_CALLER_SECRET=$(head -c 32 /dev/urandom | base64)
+CAPYBARA_DEVICE_ENGINE_CALLER_SECRET=$CALLER_SECRET
+CAPYBARA_DEVICE_ENGINE_CALLER_SECRET_FILE=$CALLER_SECRET_FILE
 CAPYBARA_DOCKER_GID=$(stat -c %g /var/run/docker.sock 2>/dev/null || stat -L -f %g /var/run/docker.sock)
 EOF
 if [ -n "$ISOLATION_ENV" ]; then
@@ -310,7 +316,7 @@ missing_out="$(dc_base run --rm --no-deps -T -e CAPYBARA_DB_RUNTIME_PASSWORD= db
   || fail "db-roles did not refuse a missing password ($code): $missing_out"
 
 if [ "${ISOLATION_CONFIG_ONLY:-}" = "1" ]; then
-  echo "==> validate the base sandbox proxy's inline configuration"
+  echo "==> validate the base sandbox proxy's configuration (docker/sandbox-proxy/haproxy.cfg)"
   dc_base run --rm -T --no-deps --entrypoint haproxy sandbox-proxy -c -f /usr/local/etc/haproxy/haproxy.cfg
   exit 0
 fi

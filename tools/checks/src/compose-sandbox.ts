@@ -23,6 +23,11 @@ export const SANDBOX_MODELS: readonly (readonly string[])[] = [
 export const SANDBOX_MEMBERS = ["api", "gateway", "sandbox-proxy", "worker"] as const;
 export const PROXY = "sandbox-proxy";
 export const GUARD = "device-engine-guard";
+/**
+ * Read-only on every model that has them: the Engine route's proxy and both guards (their configs
+ * and secrets are file bind mounts, so nothing at start writes into them).
+ */
+export const READ_ONLY = [PROXY, GUARD, "extension-engine-guard"] as const;
 /** The host Docker daemon's socket, at either of its usual paths. */
 const DOCKER_SOCKET = /^\/(var\/)?run\/docker\.sock$/;
 /** Names the guard's and the ACL's network rule admits (`cap-…`): no Compose network takes one. */
@@ -37,6 +42,8 @@ interface Service {
   networks: Set<string>;
   networkMode: string | undefined;
   ports: unknown[];
+  /** `read_only`, the last value. */
+  readOnly: unknown;
   /** By target, as Compose merges them. */
   mounts: Map<string, Mount>;
 }
@@ -70,7 +77,8 @@ function networkNames(value: unknown): string[] {
 
 /**
  * Renders one model the way `docker compose config` merges overlays, for the fields this check
- * reads: a service's networks are the union, `network_mode` and the project `name` the last value,
+ * reads: a service's networks are the union, `network_mode`, `read_only` and the project `name`
+ * the last value,
  * `ports` are appended, volumes are replaced by target, and top-level networks merge by key.
  * Values stay uninterpolated: every rule reads names and literal paths.
  */
@@ -85,12 +93,19 @@ async function render(root: string, files: readonly string[]): Promise<Model> {
       const svc = isObject(value) ? value : {};
       let service = model.services.get(name);
       if (!service) {
-        service = { networks: new Set(), networkMode: undefined, ports: [], mounts: new Map() };
+        service = {
+          networks: new Set(),
+          networkMode: undefined,
+          ports: [],
+          readOnly: undefined,
+          mounts: new Map(),
+        };
         model.services.set(name, service);
       }
       for (const net of networkNames(svc.networks)) service.networks.add(net);
       if (typeof svc.network_mode === "string") service.networkMode = svc.network_mode;
       if (Array.isArray(svc.ports)) service.ports.push(...svc.ports);
+      if ("read_only" in svc) service.readOnly = svc.read_only;
       for (const entry of Array.isArray(svc.volumes) ? svc.volumes : []) {
         const mount = mountOf(entry);
         if (mount) service.mounts.set(mount.target, mount);
@@ -120,6 +135,7 @@ function attached(service: Service): string[] {
  * - `compose-sandbox-members`: its members are exactly api, worker, gateway and sandbox-proxy;
  * - `compose-sandbox-guard-network`: the guard is on no network (`network_mode: none`);
  * - `compose-sandbox-socket`: only the guard mounts the host Docker socket, and it does;
+ * - `compose-sandbox-read-only`: sandbox-proxy and both Engine guards keep `read_only: true`;
  * - `compose-sandbox-reach`: sandbox-proxy shares no network with anything but those members, so
  *   extension lanes and sandbox containers cannot reach it: its only network is `sandbox`, and no
  *   Compose network (nor the project, which prefixes them) takes a `cap-` name, which the guard's
@@ -152,6 +168,14 @@ export async function checkComposeSandbox(root: string): Promise<Finding[]> {
         add(
           "compose-sandbox-ports",
           `${name} publishes a port; whoever reaches it reaches the Docker socket's guard: never publish it, not even on 127.0.0.1`,
+        );
+    }
+    for (const name of READ_ONLY) {
+      const service = model.services.get(name);
+      if (service && service.readOnly !== true)
+        add(
+          "compose-sandbox-read-only",
+          `${name} must keep read_only: true: it holds the Engine route, and its config and secrets are file bind mounts`,
         );
     }
     const sandbox = model.networks.get("sandbox");

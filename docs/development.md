@@ -140,7 +140,8 @@ that carries it (`docker/test/kernel-image.sh` builds `capybara-api:test`, the d
 ```bash
 # docker/.env, read by compose for the guard's values
 CAPYBARA_DEPLOYMENT_ID=<a UUID>
-CAPYBARA_DEVICE_ENGINE_CALLER_SECRET=<openssl rand -base64 32>
+CAPYBARA_DEVICE_ENGINE_CALLER_SECRET_FILE=<a file holding openssl rand -base64 32, no newline,
+  readable by uid 10003: the guard is read-only and bind-mounts it>
 CAPYBARA_DOCKER_GID=<stat -c %g /var/run/docker.sock>
 ```
 
@@ -159,7 +160,7 @@ device-docker → Extension** or in `.env` before `pnpm dev:kernel`, the same wa
 
 ```dotenv
 CAPYBARA_DEPLOYMENT__ID=<the same UUID>
-CAPYBARA_SANDBOX__ENGINE_GUARD__CALLER_SECRET=<the same secret>
+CAPYBARA_SANDBOX__ENGINE_GUARD__CALLER_SECRET=<the secret in that file>
 CAPYBARA_SANDBOX__DOCKER_ENGINE__URL=http://127.0.0.1:2375
 CAPYBARA_EXTENSION_CONFIG__DEVICE_DOCKER__ENDPOINT=tcp://127.0.0.1:2375
 CAPYBARA_EXTENSION_CONFIG__DEVICE_DOCKER__RUNTIME=runc

@@ -89,6 +89,7 @@ services:
     group_add: ["${CAPYBARA_DOCKER_GID:-0}"]
     restart: unless-stopped
     cap_drop: ["ALL"]
+    read_only: true
     healthcheck:
       disable: true
     depends_on:
@@ -103,10 +104,7 @@ services:
       CAPYBARA_DEPLOYMENT_ID: ${CAPYBARA_DEPLOYMENT_ID:-}
       DEVICE_ENGINE_CALLER_SECRET_FILE: /run/secrets/device_engine_caller_secret
     secrets:
-      - source: device_engine_caller_secret
-        uid: "10003"
-        gid: "10003"
-        mode: 0400
+      - device_engine_caller_secret
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - device-engine-guard-socket:/run/capybara-device-engine-guard
@@ -165,8 +163,10 @@ configs:
       }
 
 secrets:
+  # A file bind mount (the guard is read-only), readable by uid 10003: the same value the dev
+  # kernel's sandbox.engineGuard.callerSecret holds.
   device_engine_caller_secret:
-    environment: CAPYBARA_DEVICE_ENGINE_CALLER_SECRET
+    file: ${CAPYBARA_DEVICE_ENGINE_CALLER_SECRET_FILE:-/dev/null}
 
 volumes:
   pgdata:

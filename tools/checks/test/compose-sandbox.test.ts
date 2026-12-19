@@ -171,4 +171,43 @@ describe("compose-sandbox", () => {
       ]),
     );
   });
+
+  it.each([
+    [
+      "docker/compose.yaml",
+      "sandbox-proxy",
+      "    # Read-only: the config is a file bind mount, and HAProxy writes nothing at run time.\n    read_only: true\n",
+    ],
+    [
+      "docker/compose.yaml",
+      "device-engine-guard",
+      "    # mount, readable by uid 10003 on the host (docs/deploy/README.md, First start).\n    read_only: true\n",
+    ],
+    [
+      "docker/compose.extension-isolation.yaml",
+      "extension-engine-guard",
+      '    user: "10002:10002"\n    restart: unless-stopped\n    read_only: true\n',
+    ],
+  ])("fails when %s drops read_only on %s", async (file, service, anchor) => {
+    const out = await violating(file, (t) =>
+      replaceOnce(t, anchor, anchor.replace("read_only: true", "read_only: false")),
+    );
+    expect(out).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(new RegExp(`^compose-sandbox-read-only: ${service} `)),
+      ]),
+    );
+  });
+
+  it("fails when an overlay turns read_only off again", async () => {
+    const out = await violating("docker/isolation-host/compose.isolation-host.yaml", (t) =>
+      `${t.trimEnd()}\n`.replace(
+        /\nservices:\n/,
+        "\nservices:\n  sandbox-proxy:\n    read_only: false\n",
+      ),
+    );
+    expect(out).toEqual([
+      expect.stringMatching(/^compose-sandbox-read-only: sandbox-proxy .*overlays/),
+    ]);
+  });
 });
