@@ -387,8 +387,7 @@ E2B's envd `process.Start`. The E2B owner agreed the rows below, and they bind b
   - tombstones and the watermark in `/var/lib/capybara/stops` (root 0755);
   - staging and the hardened-state record in `/var/lib/capybara/root` (root 0700).
 
-  No decision reads sandbox-writable data. (`/var/lib/capybara/bg` belongs to the rc.42 provider
-  until P2 and has no role in the contract.)
+  No decision reads sandbox-writable data. P2 removes the legacy `/var/lib/capybara/bg` directory.
 - **The watermark (M2)** advances only from the kernel's `settle` frame `now`, over the root-owned
   index of root-written records. A tag time later than `now` is ignored, and no tombstone is ever
   deleted because of sandbox-controlled contents.
@@ -558,8 +557,8 @@ E2B's envd `process.Start`. The E2B owner agreed the rows below, and they bind b
 | `version` | root | `{agentDigest}` | `{contract, treeSha256, ptraceScope, workspaceChecked}` after the mode, no-escalation and ptrace checks, or refusal |
 | `harden` | root | `{agentDigest}` | `{hardened}`; idempotent, run with `settle` on the first root call of an incarnation, before any non-root exec and before the network opens (see below) |
 | `settle` | root | `{agentDigest, now, live}` | `{incarnation, swept}`; creates the incarnation, syncs barriers, advances the watermark from `now`, keeps only the `live` tags' supervisors; run on every resume before any work or stream |
-| `exec <tag>` | root (runs the command as `sandbox`) | `{agentDigest, runAs, command, cwd, env, timeoutMs, maxOutputBytes, network?}` | `{accepted, pid, startTime, startedAt, bootId, incarnation}`; a repeated tag answers `accepted: false` with the first identity; the command runs detached under a root supervisor, with output and exit in root-owned state |
-| `background.start <tag>` | root (runs the command as `sandbox`) | as `exec`, plus retention | as `exec` |
+| `exec <tag>` | root (runs the command as `sandbox`) | `{agentDigest, runAs, command, cwd, env, timeoutMs, maxOutputBytes, network?, stdin?}` | `{accepted, pid, startTime, startedAt, bootId, incarnation}`; a repeated tag answers `accepted: false` with the first identity; the command runs detached under a root supervisor, with output and exit in root-owned state |
+| `background.start <tag>` | root (runs the command as `sandbox`) | as `exec`, including optional `stdin`, plus retention | as `exec` |
 | `status <tag>` | root, work dropped to sandbox (untrusted) | `{}` | `{state, exitCode?, startedAt, finishedAt?}`, or `too_old` / `unknown` by the watermark rules |
 | `tail <tag>` | root, work dropped to sandbox (untrusted) | `{offset, maxBytes}` | `{chunks: [{stream, text}], next, done, truncated}`; UTF-8-boundary truncation, chunks in arrival order |
 | `kill <tag…>` | root | `{agentDigest, tags}` (≤ 1000, equal to argv) | `{killed, stopped}`; kills each root supervisor's subtree; tombstones unseen tags |
@@ -567,9 +566,17 @@ E2B's envd `process.Start`. The E2B owner agreed the rows below, and they bind b
 | `proc.verify <tag>` | root | `{agentDigest, pid, startTime, bootId, incarnation}` | `{alive}` or `{gone, proof: {reason}}` |
 | `file.read` | root, work dropped to sandbox (untrusted) | `{path, maxBytes}` | `{bytes, truncated}` |
 | `file.write` | root, work dropped to sandbox | `{path, bytes}` | `{written}` (Docker); the target is walked without following any link |
+| `skills.sync` | root after hardening | `{agentDigest, path, bytes}` (canonical padded standard base64 for `bytes`) | `{written}` for one file below `/skills/` only, through the same volume mounted privately at `/opt/capybara/skills`, no links |
 | `file.commit <staging-id>` | root | `{agentDigest, target}` | `{written}` (E2B) |
 | `file.stat`, `list`, `scan` | root, work dropped to sandbox (untrusted) | `{path, …}` | as the SDK shapes |
 | `service.*`, `service.network` | root, work dropped to capybara-svc | per F1 | per F1 (not in the first ship) |
+
+For `exec` and `background.start`, absent `stdin` gives the command `/dev/null`. A present
+string, including the empty string, must be canonical padded standard base64 within the frame
+limit or the frame is refused. After the verified drop the supervisor pumps the decoded bytes
+into a pipe alongside stdout and stderr, wipes its buffer and closes the pipe for EOF. Broken
+pipes and early exit are silent. The supervisor never copies input to argv, environment,
+process metadata, files, logs, replies, status or tail. The command controls its own output.
 
 For `file.commit`, the staging id is a lowercase UUIDv4 that the kernel mints, matched against an
 exact pattern before the path `/var/lib/capybara/root/staging/<id>` is built. The command:
@@ -647,6 +654,30 @@ through the real HAProxy in the container tier (T8).
   image. It sits on the instance network and `cap-sandbox`, with the allowlist and denied ranges
   taken from the call's `OperationRules` and the config (`deniedCidrs`, `refuseOpenNetwork`). It
   checks every resolved address, as rc.42 does.
+  - **Proxy by IP on every runtime.** The sandbox has no name resolution. The proxy resolves
+    destination names and checks the resulting addresses. For each command the kernel reads
+    the proxy's IPv4 address on the device's internal network from the same inspect that
+    checks the fence label. It sets both `HTTP_PROXY` and `HTTPS_PROXY` to
+    `http://<ipv4>:<port>`. A missing proxy or missing IPv4 address refuses the launch before
+    sending the command. There is no hostname fallback.
+  - After a republish, the next command gets the freshly inspected address. A running
+    background command keeps its original environment and fails closed when that address
+    disappears. The runsc arguments remain exactly `--oci-seccomp` and attest is unchanged.
+    C4b tests check both proxy variables before and after a change of address and verify
+    refusal when either the proxy or its internal IPv4 address is missing.
+
+    The [load1 DNS ruling](https://github.com/capybara-hq/core/issues/2312#issuecomment-7870732893)
+    records these results on an internal bridge with Docker 29.1.3 and runsc
+    `release-20251215.0`. A named HTTP peer stood in for the egress proxy. Docker's embedded
+    resolver on the container's loopback was unreachable from gVisor's separate network stack.
+
+    | Runtime | Peer lookup | Fetch by name | External lookup | Fetch by IPv4 |
+    | --- | --- | --- | --- | --- |
+    | runc | Resolves | Succeeds | Refused | Succeeds |
+    | runsc `--oci-seccomp` | Fails | Fails | Refused | Succeeds |
+    | runsc `--oci-seccomp --reproduce-nat` | Fails | Fails | Refused | Succeeds |
+    | Same runsc flags with iptables-legacy | Fails | Fails | Refused | Succeeds |
+
   - **Publication per call (C4b ruling).** The egress container `cap-device-<id>-egress` is
     mount-free and carries the call's network fence as a label. Before every rules-bearing call
     the transport inspects that label and throws `StaleFenceError` if the label's token is higher
@@ -701,6 +732,13 @@ through the real HAProxy in the container tier (T8).
       no ledger row.
   - F1 replaces the republish with the in-place list swap (spec 2026-11-23).
 - **Disk.** `DriverOpts.size` only with a configured `volumeDriver` (§2.3).
+- **Skills volume.** The profile mounts the device's skills volume twice. Commands read it at
+  `/skills` (read-only). The hardened root verb `skills.sync` writes through
+  `/opt/capybara/skills` (read-write) under `/opt/capybara` (root, 0700). Both mount roots
+  are root-owned, 0755. The guard checks the source, targets and access modes on create,
+  and the transport checks them on inspect. The agent verifies both paths name the same
+  directory and refuses links throughout the walk. The kernel never issues arbitrary root
+  writes for skills.
 - **Agent placement (accepted for C4 from P1a).**
   - The container runs `Cmd: ["/opt/cap/init"]` as root with `Init: true`.
   - Every `docker exec` of the agent runs as `User: "0"` (§2.4, ptrace by construction).
@@ -710,8 +748,7 @@ through the real HAProxy in the container tier (T8).
     and the tombstones, the watermark, the root state and the command records must survive instance
     recreation. Docker copies the image's per-directory ownership onto an empty volume at its first
     mount, so the mixed owners survive: `cmd` belongs to root at 0755, `cmd/spool` to root:sandbox
-    at 0750, `stops` to root at 0755, `root` to root at 0700, `svc` to `capybara-svc`, and `bg`
-    (rc.42 only, until P2) to `sandbox` at 0700.
+    at 0750, `stops` to root at 0755, `root` to root at 0700 and `svc` to `capybara-svc`.
 - **seccomp layer (defence in depth).** The sandbox container's seccomp profile is the Docker
   default minus `ptrace`, `process_vm_readv` and `process_vm_writev`. Its limit: a profile without
   `ptrace` still leaves same-uid `/proc/<pid>/mem` reads open against a **dumpable** process, as P1a
@@ -735,9 +772,10 @@ through the real HAProxy in the container tier (T8).
   `creating` row with no handle, so no work reaches that container. The every-minute sweep
   destroys any such row older than twice the create deadline, by name and by database time, so an
   orphan lives minutes at most.
-- **secureInput.** Contract v2 adds a `stdin` frame field in P2, agreed with E2B. Until then the
-  Docker transport refuses `secureInput` with `capability_missing`. The set lands together with
-  P2, so no release carries Docker without it.
+- **secureInput.** The kernel maps `secureInput` to `stdin` (§2.4) on `exec` and
+  `startBackground`. It checks the entire encoded frame against the 8 MiB + 64 KiB limit
+  before sending. On overflow it asks the caller to reduce the input without logging or
+  echoing its contents. The transport and P2 land together.
 - **Config.** The host reads the plugin's deployment config fields `runtime`, `network`,
   `deniedCidrs`, `refuseOpenNetwork`, `volumeDriver` and `sandboxImage`. The child never sees
   them.
@@ -907,13 +945,16 @@ Tests are written red first. Unit and integration tests need no Docker. Containe
 | T10 | A real isolated child cannot reach `sandbox-proxy` (a negative network probe from inside the child). |
 | T11 | A create naming `capybara_default`, `capybara_sandbox` or any network without the kernel label is refused by both the ACL and the guard. |
 | T12 | Long output across many `tail` dispatches, with no held connection. |
+| T13 | On a Linux host with runsc, a sandbox fetch through the proxy by inspected IPv4 succeeds. Lookups of the proxy name and an external name both fail. |
 
 **Plugins.** The image contract v2 tests run every subcommand under the real image as its named
 user. They include:
 - the `version` mode and no-escalation checks, with violating images: a group-writable file, a
   symlink, a sudoers rule, a setuid binary, an unlocked root;
 - every root subcommand refusing a wrong `agentDigest` before it parses anything;
-- `file.commit`'s link refusal;
+- `file.commit` and `skills.sync` link refusal, a symlink at a textual write root and mismatched skills mounts;
+- absent, empty, binary and malformed stdin on both launch verbs, output backpressure,
+  early exit, buffer wiping and no input echoed in status or tail;
 - `kill.all` and `kill` killing an `env -i` grandchild and a double-forked, `setsid` process, with
   `remaining: 0` only after they are gone;
 - `harden` on an E2B-style fixture (uid 1001 `user` in `sudo` with an empty password and `NOPASSWD`, `nullok`): `version` fails before and passes after, `su` then `sudo` cannot reach uid 0, a second run is the same, a non-root exec before it is refused, and on the plain image it is a no-op;
@@ -938,15 +979,15 @@ PRs because it is cheap and reads only `docker/`.
 | C3 | core | `device_engine_pairings` migration, automatic and CLI enrollment, the production `DockerRoute` (paired and device-only), `deployment.id`, `sandbox.dockerEngine.url` | yes | 1.5 |
 | C4 | core | Profile v2 (names, hardening, egress proxy, image pin, runtime), the methods of §2.7 with their fixtures, the declarations replacement; two PRs (lifecycle and files, then commands and egress) | yes | 3 |
 | C5 | core | In-process dispatch into `dockerTransport` under `host.no-isolation`; the production `effective` resolver; the device-docker seam flag | yes | 1 |
-| C7 | core | Container tier T1–T12 | — | 2 |
-| P2 | plugins | The revision: drop `rawEgress`, `docker-api.ts` and the provider bodies, narrow the config; isolated CI job | yes | 0.5 |
+| C7 | core | Container tier T1–T13 | — | 2 |
+| P2 | plugins | The revision: drop `rawEgress`, `docker-api.ts` and the provider bodies, narrow the config, add isolated CI and extend contract v2 with `stdin` and `skills.sync` | yes | 0.5 |
 | C6 | core | Remove `ctx.net.deviceEngine`, `permissions.net.deviceengine` and `net.deviceEngines` (`gen:sdk-api`, plugin-sdk changeset), off the critical path | low | 0.5 |
 | F1 | both | Services, `openStream`, `privateHosts`, in-place network update | yes | 2–3, next step |
 
 **Estimate.** The critical path, P1 through P2, takes **about 12 days with S7 (b)** and **14 to 15
 days with S7 (a)**. C6 adds half a day off the path, and F1 follows as its own step. The review
 estimated 9 to 12 days with the cuts. My figure is at the top of that range because C7 now carries
-T1b, T9 and T10–T12. 5.3a, marking `device-provider@2` isolatable, stays held. E2B shares the
+T1b, T9 and T10–T13. 5.3a, marking `device-provider@2` isolatable, stays held. E2B shares the
 `effective` resolver, `resolveCloudCredentials` and the §2.4 contract, so any change to their shape
 goes through the coordinator.
 
