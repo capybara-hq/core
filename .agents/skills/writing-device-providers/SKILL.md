@@ -179,6 +179,14 @@ Never use reported tags to select arbitrary server rows.
   Keep live tags owed until their processes are gone. Settle stops before admitting work or
   streams on resume. Only verified destruction of the entire VM and file system permits E2B
   to acknowledge every requested tag with an empty `killed` on every retry.
+- E2B sandboxes carry keyed markers only: `capybara-sandbox-name` is
+  `E2bMarkerSet.sandbox(allocationId)` and `capybara-deployment` is `deployment(deploymentId)`,
+  both HMACs of `devices.e2b.markerSecret`. Take them from `E2bMarkers.markers()` (refuses without
+  the secret or on a check-value mismatch); only the first create calls `ensureInitialized()`.
+  Never store a marker in PG. One live database per E2B team: a clone needs its own secret.
+- The inventory sweep (`E2bInventory`) deletes only on positive evidence: a dead allocation of the
+  same route, seen twice 10 min apart in PG time, at most 20 per org per run; unknown markers are
+  only counted. A head-key `DELETE` writes its attempt first and never replays an unclear outcome.
 
 ### Owner decisions and delegation
 

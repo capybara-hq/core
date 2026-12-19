@@ -658,6 +658,8 @@ export const listPlatformAudit = (args: PagedArgs<PlatformAuditFilters>) =>
 type OrphanCandidate = {
   orphanId: string;
   allocationId: string | null;
+  /** What to search the vendor console for; null when the kernel cannot tell it. */
+  marker: string | null;
   resourceId: string | null;
   reason: OrphanReason;
   provider: string;

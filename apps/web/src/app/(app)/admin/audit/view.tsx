@@ -161,11 +161,8 @@ function Candidates({ onClose }: { onClose: () => void }) {
                     item.allocationId !== null
                       ? {
                           k: t("marker"),
-                          v:
-                            item.provider === "device-e2b"
-                              ? `cap-alloc-${item.allocationId}`
-                              : item.allocationId,
-                          mono: true,
+                          v: item.marker ?? t("noMarker"),
+                          mono: item.marker !== null,
                         }
                       : { k: t("resource"), v: item.resourceId ?? "", mono: true },
                     { k: t("deployment"), v: item.deploymentId, mono: true },

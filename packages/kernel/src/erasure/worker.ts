@@ -12,6 +12,7 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OrgLockModule } from "../orgs/org-lock.js";
 import { RetentionReportObligationsModule } from "../retention/report-obligations.js";
+import { E2bMarkersModule } from "../sandbox/e2b-markers.module.js";
 import { StorageModule } from "../storage/storage.module.js";
 import { AccountErasure } from "./account-worker.js";
 import { CloudKeysModule } from "./cloud-keys.module.js";
@@ -21,6 +22,7 @@ import { CloudSchedule } from "./cloud-schedule.js";
 import { CloudStaging } from "./cloud-staging.js";
 import { CloudSweep } from "./cloud-sweep.js";
 import { AccountDeviceCleanup } from "./device-cleanup.js";
+import { E2bInventory, E2bInventoryHost } from "./e2b-inventory.js";
 import { ErasureModule } from "./erasure.module.js";
 import { parseErasureGeneration } from "./jobs.js";
 import { OrgErasure } from "./org-worker.js";
@@ -85,6 +87,7 @@ export class ErasureWorker {
     OrgLockModule,
     StorageModule,
     CloudKeysModule,
+    E2bMarkersModule,
   ],
   providers: [
     CloudStaging,
@@ -93,6 +96,8 @@ export class ErasureWorker {
     CloudRecovery,
     CloudErasureHost,
     CloudSweep,
+    E2bInventory,
+    E2bInventoryHost,
     CloudAbandonment,
     ErasureWorker,
     OrgErasure,

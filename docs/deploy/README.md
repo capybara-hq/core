@@ -787,9 +787,12 @@ within the cap are abandoned. Undeleted resources may retain content and incur c
 An unknown ID with an org credential is abandoned after the bounded terminal lookup pass.
 Deployment credentials permit read-only lookup until the same recovery cap. In **Admin → Audit**,
 a super admin can inspect abandoned unresolved candidates for 30 days. Each entry contains the
-allocation UUID, provider, deployment, engine, generation, role and original creation time.
-The UUID can correlate with an external provider. Check ownership in the provider console before
-manual cleanup. A copied marker cannot prove ownership. No action is available from this list.
+allocation UUID, provider, deployment, engine, generation, role and original creation time, plus
+the marker to search the provider console for: the allocation UUID for Docker, and for E2B the
+`capybara-sandbox-name` metadata the kernel computes from the marker secret (none when the secret
+is missing or fails its check, see [The E2B marker secret](#the-e2b-marker-secret)). Check
+ownership in the provider console before manual cleanup. A copied marker cannot prove ownership.
+No action is available from this list.
 
 Monitor `capybara.device.cleanup_registry` (bytes including indexes), `capybara.device.cloud_erasure`
 (counts by outcome), `capybara.device.erasure_staging_rounds` (staging rounds per org erasure job)
@@ -1947,6 +1950,45 @@ projects.
 The Collab, Memory, Todo and Device Local plugin policies stay dark until their two-org
 enforce tests pass. Keep Device Local trusted and its policies dark until a release ships the
 [authenticated first-hello org binding fix](https://github.com/capybara-hq/plugins/pull/394).
+
+## The E2B marker secret
+
+`devices.e2b.markerSecret` (`CAPYBARA_DEVICES__E2B__MARKER_SECRET`, 32 random bytes in base64,
+for example `openssl rand -base64 32`) keys the markers of every E2B sandbox this deployment
+creates: `capybara-sandbox-name` per allocation and `capybara-deployment` per deployment, both
+HMAC-SHA256 values. It lives in kernel config only. PostgreSQL holds its check value,
+`HMAC(secret, "check")`, written once by the first E2B create, when no E2B route, allocation or
+intent exists yet (audited as `device.e2b_marker_initialized`). Every replica needs the same value.
+
+- **Without the secret, or with a different one, every E2B call refuses.** That includes erasure:
+  proving a sandbox absent needs its marker listing, so user data stays in E2B until you restore
+  the secret. Back it up with the rest of the kernel config, never with the database.
+- **Never rotate it.** A new secret detaches every E2B device of the deployment, and the check
+  value never changes. Deleting the check row while E2B state exists refuses too; it never
+  re-initializes.
+- **One live database per E2B team.** A restored or cloned database running with another secret
+  refuses E2B and matches none of production's sandboxes, so it can adopt, match or delete none
+  of them. A clone that also copies the secret is a second live deployment on the same E2B
+  team: never run one. A staging copy gets its own secret or its own E2B team
+  ([restoring a database](upgrade.md#restoring-or-cloning-a-database)).
+
+**Inventory sweep.** Every 10 minutes the worker lists each E2B route's sandboxes by this
+deployment's marker, running and paused, 100 per page and at most 50 pages. It deletes only on
+positive evidence: a listed sandbox whose marker maps to a dead allocation of the same route
+(retired, or a create that never took effect), seen again at least 10 minutes later in database
+time. Alive allocations are never touched. The deletion goes through cloud erasure recovery on the
+allocation's own key version; when that version was released or retired, the route's newest key
+sends one `DELETE` for that sandbox (audited as `device.cloud_orphan_deleted_with_head`). At most
+20 deletions per org per run. Monitor:
+
+- `capybara.device.e2b_orphans{reason}`: any non-zero value alerts. `late_create` means a create
+  landed after its intent was given up; `unknown` means a listed sandbox carries this deployment's
+  marker but no allocation here, which is never deleted (another kernel uses the marker).
+- `capybara.device.e2b_inventory_truncated`: a run saw more than 5,000 sandboxes on one route.
+  Cleanup is only delayed.
+- `capybara.device.e2b_inventory_unavailable{reason,placement}`: the sweep could not list (`reason`
+  `markers`: the secret is missing or fails its check; `closed`: no reachable E2B route). Alert only
+  on `placement="configured"`, where isolated E2B placement is configured.
 
 ## Rotating the master key
 

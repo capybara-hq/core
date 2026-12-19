@@ -376,6 +376,7 @@ it("orphan candidates load only when opened and derive the search marker for man
             orphanId: "orphan-1",
             provider: "device-e2b",
             allocationId: "uuid",
+            marker: "m-0123456789abcdef0123456789abcdef",
             resourceId: null,
             reason: "erasure_unresolved",
             createdAt: T,
@@ -389,6 +390,7 @@ it("orphan candidates load only when opened and derive the search marker for man
             orphanId: "orphan-2",
             provider: "device-e2b",
             allocationId: null,
+            marker: null,
             resourceId: "sbx-resource",
             reason: "key_revoked",
             createdAt: null,
@@ -406,7 +408,7 @@ it("orphan candidates load only when opened and derive the search marker for man
   const button = await screen.findByRole("button", { name: en.admin.audit.orphans.title });
   expect(calls.some((c) => c.url.includes("orphan-candidates"))).toBe(false);
   await userEvent.setup().click(button);
-  expect(await screen.findByText("cap-alloc-uuid")).toBeTruthy();
+  expect(await screen.findByText("m-0123456789abcdef0123456789abcdef")).toBeTruthy();
   expect(screen.getByText(en.admin.audit.orphans.hint)).toBeTruthy();
   expect(screen.getAllByText("engine-uuid")).toHaveLength(2);
   expect(screen.getByText("sbx-resource")).toBeTruthy();

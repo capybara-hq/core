@@ -5411,7 +5411,8 @@
           "key_revoked": "其密钥已作为失效密钥停用",
           "create_multiple": "一次创建留下了多个资源",
           "create_unresolved": "一次创建无法确认结果"
-        }
+        },
+        "noMarker": "不可用：未配置 E2B 标记密钥或密钥不匹配"
       },
       "title": "审计日志",
       "description": "平台级操作的记录，最新的在前。在「组织」筛选中选一个组织，可查看该组织内的操作。",
@@ -5609,6 +5610,9 @@
         "deviceCloudErasure": "记录了设备资源清理结果",
         "deviceCloudErasureAbandonment": "放弃了设备资源清理",
         "deviceCredentialRetired": "停用了一个设备服务商密钥版本",
+        "deviceOrphanFound": "在服务商处发现了遗留的设备资源",
+        "deviceOrphanDeletedWithHead": "用最新的服务商密钥删除了遗留的设备资源",
+        "deviceE2bMarkerInitialized": "记录了 E2B 标记密钥的校验值",
         "deviceEngineEnrolled": "登记了设备 Engine",
         "deviceEngineModeRaised": "将设备 Engine 配对提升为双引擎校验",
         "deviceEngineReenrolled": "重新登记了设备 Engine",

@@ -12,6 +12,7 @@ import { DeviceStopHost, verifiedDockerExit } from "../../src/sandbox/provider-e
 import type { StopTarget } from "../../src/sandbox/provider-transports/contracts.js";
 import { e2bCleanup } from "../../src/sandbox/provider-transports/e2b.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
+import { TEST_E2B_MARKERS } from "../helpers/e2b-markers.js";
 import { barrier } from "../helpers/managed-background.js";
 import { runConfig, startKernelUnscheduled, type TestKernel } from "../helpers/runs.js";
 import { debt, verified } from "./provider-emergency-stop.fixture.js";
@@ -433,12 +434,13 @@ async function e2bStop(startReply: unknown = { event: { start: { pid: 78 } } }) 
               domain: "example.invalid",
               state: "running",
               envdAccessToken: "fixture",
-              metadata: { "capybara-sandbox-name": `cap-alloc-${route.allocationId}` },
+              metadata: { "capybara-sandbox-name": TEST_E2B_MARKERS.sandbox(route.allocationId) },
             }
           : startReply,
     };
   });
   const host = {
+    markers: TEST_E2B_MARKERS,
     db: kernelDb(raw),
     recordFailure: vi.fn(),
     route: {

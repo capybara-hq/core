@@ -1807,6 +1807,25 @@ export interface DeviceHostServiceStartsTable {
   at: Ts;
 }
 
+/** The E2B marker secret's check value (migration 0294): one platform row, written once. */
+export interface DeviceE2bMarkerCheckTable {
+  singleton: ColumnType<boolean, boolean | undefined, never>;
+  check_value: ColumnType<Buffer, Buffer, never>;
+  created_at: ColumnType<Date, never, never>;
+}
+
+/** A listed late-create E2B orphan the inventory sweep saw (migration 0294). */
+export interface DeviceE2bInventorySightingsTable {
+  org_id: ColumnType<string, string, never>;
+  allocation_id: ColumnType<string, string, never>;
+  route_version: ColumnType<string, string, never>;
+  sandbox_id: ColumnType<string, string, never>;
+  phase: Generated<"seen" | "staged" | "deleting" | "outcome_unknown">;
+  first_seen_at: ColumnType<Date, never, never>;
+  last_seen_at: Generated<Date>;
+  attempted_at: Date | null;
+}
+
 /** The device Engine pairing record (migration 0292): one platform row, no org, no account. */
 export interface DeviceEnginePairingsTable {
   singleton: ColumnType<boolean, boolean | undefined, never>;
@@ -2993,6 +3012,8 @@ export interface KernelDatabase {
   device_host_services: DeviceHostServicesTable;
   device_host_service_starts: DeviceHostServiceStartsTable;
   device_engine_pairings: DeviceEnginePairingsTable;
+  device_e2b_marker_check: DeviceE2bMarkerCheckTable;
+  device_e2b_inventory_sightings: DeviceE2bInventorySightingsTable;
   device_service_events: DeviceServiceEventsTable;
   device_service_event_cursors: DeviceServiceEventCursorsTable;
   background_tasks: BackgroundTasksTable;

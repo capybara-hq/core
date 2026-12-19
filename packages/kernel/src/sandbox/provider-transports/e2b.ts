@@ -6,6 +6,7 @@ import { cleanupFields } from "../../ctx/secrets.js";
 import type { KernelDb } from "../../infra/database/kernel-db.js";
 import { currentScope } from "../../infra/database/org-scope.js";
 import { linkSignals } from "../../linked-signal.js";
+import type { E2bMarkerSet } from "../e2b-markers.js";
 import {
   assertE2bStopIdentity,
   type BoundDeviceCall,
@@ -53,6 +54,8 @@ type Response = { body: unknown; nextToken?: string };
  * redirect-free sender together. No production registration until provider review. */
 export interface E2bHost {
   recordFailure: (stage: FailureStage) => void;
+  /** The verified markers ({@link E2bMarkers.markers}): no host exists without them. */
+  markers: E2bMarkerSet;
   db: Pick<KernelDb, "selectFrom">;
   route: Pick<Binding, "engineId" | "deploymentId" | "cleanupCredentialRef"> & {
     apiOrigin: string;
@@ -133,6 +136,7 @@ const workStarted = z.strictObject({
   event: z.strictObject({ start: z.strictObject(started.shape.event.shape.start.shape) }),
 });
 const name = "capybara-sandbox-name";
+const deployment = "capybara-deployment";
 const policy = () => ({ allowOut: [], denyOut: ["0.0.0.0/0"] });
 function requireMatch(value: unknown): asserts value {
   if (!value) throw new Error("E2B operation unavailable");
@@ -151,7 +155,7 @@ function session(
   const { db, route, profile } = host;
   const { apiOrigin, apiKey, domain, userAuth, send, engineId, deploymentId } = route;
   const { orgId, deviceId, allocationId, generation, provider, resourceId } = binding;
-  const marker = e2bAllocationMarker(allocationId);
+  const marker = e2bAllocationMarker(host.markers, allocationId);
   const cleanup = "obligation" in authority;
   const snapshot = cleanup
     ? {
@@ -264,6 +268,7 @@ function session(
     const row = await check();
     attempt.stage = "marker";
     assertE2bStopIdentity(
+      host.markers,
       {
         orgId: row.org_id,
         provider: row.provider,
@@ -330,7 +335,7 @@ function session(
     requireMatch((await action.claim()) === true);
     const response = await exchange("POST", "/v2/sandboxes", {
       templateID: profile.templateID,
-      metadata: { [name]: marker },
+      metadata: { [name]: marker, [deployment]: host.markers.deployment(deploymentId) },
       timeout: profile.timeout,
       autoPause: true,
       autoPauseMemory: false,

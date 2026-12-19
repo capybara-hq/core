@@ -1011,7 +1011,7 @@ it("cloud cleanup counts the same request once before and after account detachme
   expect(await read()).toMatchObject({ count: 0 });
 });
 
-it("orphan candidates expose seven fields only to super admins, excluding expired rows", async () => {
+it("orphan candidates expose their fields only to super admins, excluding expired rows", async () => {
   await accounts.createLocal({
     login: "root",
     password: PW,
@@ -1042,6 +1042,8 @@ it("orphan candidates expose seven fields only to super admins, excluding expire
         role: "instance",
         createdAt: expect.any(String),
         abandonedAt: expect.any(String),
+        // No marker secret here: E2B markers cannot be told, so none is shown.
+        marker: null,
       },
     ],
     more: false,

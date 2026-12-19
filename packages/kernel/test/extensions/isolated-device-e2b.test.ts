@@ -18,6 +18,7 @@ import {
 } from "../../src/sandbox/provider-transports/e2b.js";
 import { capture } from "../fixtures/plugins/isolated-device-provider/capture.js";
 import { seedCloudVersion } from "../helpers/cloud-credentials.js";
+import { TEST_E2B_MARKERS } from "../helpers/e2b-markers.js";
 import { handlesFor } from "../helpers/identity.js";
 
 let pg: Awaited<ReturnType<typeof startTestPostgres>>,
@@ -64,7 +65,7 @@ it("mints host UUIDs once and rejects durable reuse after retirement", () =>
     const first = await reserve();
     const id = first.row.allocation_id;
     expect(id).toMatch(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
-    expect(e2bAllocationMarker(id)).toBe(`cap-alloc-${id}`);
+    expect(e2bAllocationMarker(TEST_E2B_MARKERS, id)).toBe(TEST_E2B_MARKERS.sandbox(id));
     expect((await reserve()).row.allocation_id).toBe(id);
     await h.txHost.run(() =>
       h.db
@@ -118,6 +119,7 @@ function fixture(steps: Parameters<typeof capture<"e2b">>[1]) {
     };
   });
   const host: E2bHost = {
+    markers: TEST_E2B_MARKERS,
     db: h.db,
     recordFailure: vi.fn(),
     route: {
@@ -440,7 +442,7 @@ describe("bound allocation", () => {
 
   it("rejects all partial and extended markers and forged envd origins", () =>
     scoped(async () => {
-      const marker = `cap-alloc-${allocationId}`;
+      const marker = TEST_E2B_MARKERS.sandbox(allocationId);
       for (const mismatch of [
         { metadata: { "capybara-sandbox-name": marker.slice(0, -1) } },
         { metadata: { "capybara-sandbox-name": `${marker}0` } },
@@ -503,7 +505,9 @@ describe("bound allocation", () => {
             body: [
               {
                 sandboxID,
-                metadata: { "capybara-sandbox-name": e2bAllocationMarker(allocationId) },
+                metadata: {
+                  "capybara-sandbox-name": e2bAllocationMarker(TEST_E2B_MARKERS, allocationId),
+                },
               },
             ],
           };
