@@ -13,19 +13,13 @@ out=$(cd "$out" && pwd)
 
 export BENCH_PG_CONTAINER="capybara-rls-$$-pg"
 redis_container="capybara-rls-$$-redis"
-patch_applied=false
 cleanup() {
   docker rm -f "$BENCH_PG_CONTAINER" "$redis_container" >/dev/null 2>&1 || true
-  if "$patch_applied"; then
-    git apply --reverse "$harness/equal-cache.patch"
-  fi
 }
 trap cleanup EXIT
 
-# Give all modes the same ReadPlans implementation for this comparison only.
-# Use a dedicated checkout. The patch is removed when the benchmark exits.
-git apply "$harness/equal-cache.patch"
-patch_applied=true
+# Every mode prepares recurring reads with the same ReadPlans (#2316), so the comparison needs
+# no patch.
 
 pg_image=pgvector/pgvector@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
 redis_image=valkey/valkey@sha256:640c5e62cea04b6d6f2084232651d0cc70362d31f4f805e7be94dbed6855e8f2
