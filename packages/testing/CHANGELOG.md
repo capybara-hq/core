@@ -1,5 +1,29 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.108
+
+### Patch Changes
+
+- 102f82e: The isolated PostgreSQL multiplexer no longer prepares a released backend ahead for its
+  connection: every borrow runs its prelude (`DISCARD ALL` and the org scope) on its own path again,
+  as before #2328. The paired 500-member round showed no gain and a regression (the extra prelude
+  per call, few cold borrows prepared). Borrow traces and the load harness drop the prepare-ahead
+  fields with it.
+- 8325510: The 4.3b reference round (#1519): the `scale` agents run `normal` (N for 10 min) and `overload`
+  (2N for 10 min, then back to N on the same stack) steps, and `scale-reference-entry.ts` runs normal
+  and overload on two hosts and writes a plain markdown summary. A ramp step's burst may now
+  be below its steady offer.
+- Updated dependencies [4f020f8]
+- Updated dependencies [b429ed5]
+- Updated dependencies [b57164d]
+- Updated dependencies [8ca9090]
+- Updated dependencies [5ae659d]
+- Updated dependencies [ee8405f]
+- Updated dependencies [3a86ad9]
+- Updated dependencies [102f82e]
+  - @capybara-hq/kernel@0.1.0-rc.201
+  - @capybara-hq/plugin-tools@0.1.0-rc.47
+
 ## 0.1.0-rc.107
 
 ### Patch Changes

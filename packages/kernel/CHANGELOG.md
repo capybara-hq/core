@@ -1,5 +1,85 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.201
+
+### Minor Changes
+
+- b429ed5: E2B: `device-e2b` registers the kernel-brokered `{ transport: "e2b", declarations }` provider. Its
+  `apiKey` is brokered only for the reviewed config shape. Every E2B request goes through one
+  kernel-owned endpoint, pinned to each route's endpoint digest and sent under `device-e2b`'s
+  standing private-endpoint decision. The inventory sweep and the retire probe now send through it,
+  and a route whose endpoint changed is reported as `e2b_inventory_unavailable{reason="endpoint"}`.
+- b57164d: E2B sandboxes get keyed markers and an inventory sweep (#2312). The new kernel config
+  `devices.e2b.markerSecret` (secret, platform-only, 32 bytes in base64) keys each sandbox's
+  `capybara-sandbox-name` and the deployment's `capybara-deployment` metadata as HMACs. PostgreSQL
+  keeps only its check value, written once by the first E2B create; a missing secret or a check
+  mismatch refuses every E2B transport call, so a database clone with another secret can adopt,
+  match or delete none of the deployment's sandboxes. Never rotate the secret, and run one live
+  database per E2B team.
+  
+  Every 10 minutes the worker lists each E2B route's sandboxes by the deployment marker and deletes
+  only late-create orphans: a sandbox whose marker maps to a dead allocation, seen twice at least
+  10 minutes apart in database time, at most 20 per org per run. It stages the deletion on the
+  allocation's own key version, or, when that version was released or retired (or recovery ended
+  with the sandbox still listed), sends one `DELETE` with the route's newest key after recording
+  the attempt. An unclear outcome is never replayed blindly: a later listing settles it, with
+  retries backing off and taking at most 5 of the 20. Markers match across the deployment's E2B
+  routes; only an allocation's own route acts on it, and unknown markers are only counted. New
+  metrics: `capybara.device.e2b_orphans{reason}`, `capybara.device.e2b_orphans_outcome_unknown`,
+  `capybara.device.e2b_inventory_truncated` and
+  `capybara.device.e2b_inventory_unavailable{reason,placement}` (`markers`, `closed`, `no_head`).
+  The E2B transport resolves its markers for every request. The production E2B listing stays
+  closed until the brokered host route ships.
+  
+  The super admin's orphan candidate list shows the marker to search the provider console for (the
+  keyed E2B marker, or none without a verified secret) instead of asking to correlate UUIDs.
+
+### Patch Changes
+
+- 4f020f8: Drop the obsolete device grant timing columns (migration 0295): grant and directory expiry,
+  the reminder revision, work deadlines and acknowledged revisions, and dependency expiry. The
+  migration refuses to run while a timed grant or directory is still live. Remove the dated
+  withdrawal sweep and jobs, the owner list's `requiresConfirmation` flag and the one-shot
+  `capybara devices withdraw-dated-directories` command.
+- 8ca9090: Isolated dial-in requests carry an admission MAC keyed from the kernel keyring, bound to the org,
+  device, request, connection, generation and expiry, and the gateway verifies it before writing a
+  frame or correlating an answer: write access to Redis alone can no longer forge or redirect work.
+- 5ae659d: Bind an isolated device-local stream to its viewer ticket: a kernel-minted, single-use binding
+  with lifetime and byte caps, rechecked within the grant epoch and failing closed (still behind
+  the isolation test seam).
+- ee8405f: A traced isolated call now splits its brokered callbacks on both sides of the pipe (#2307). The
+  child's frame coding report carries the answered callbacks of the request, summed:
+  - `preMs`: entry to encode;
+  - `writeMs`: encode to write;
+  - `waitMs`: write to the answer's arrival;
+  - `readMs`: arrival to decode;
+  - `resumeMs`: decode to the caller's continuation.
+  
+  The kernel publishes each callback's `callback-read`, `callback-dispatch`, `callback-handle` and
+  `callback-reply` stages. Transit is then the child's wait minus the kernel's turnaround, with no
+  clock shared across processes. Diagnostics only: nothing is stamped and no clock is read for an
+  untraced call, and the harness verdicts ignore the new stages.
+  
+  The traced invocation itself is split too. The kernel publishes:
+  - `invoke-prepare`: from the serving diagnostic's `sendingAt` to the RPC call;
+  - `invoke-write`: the call to the request's write;
+  - `reply-read`: the reply's arrival to its decode;
+  - `reply-resume`: the decode to the RPC caller's continuation;
+  - `invoke-release`: the invocation's return to the end of its release.
+  
+  The child's report carries the request's `arrivedAt` with its `readMs`, `decodeMs`, `dispatchMs`
+  and `handleMs`.
+- 3a86ad9: A cold isolated admission reads its org capacity policy after its grant check again, as before
+  #2323: the overlap brought no measurable gain at 500 members, so its extra code and the preflight
+  slot it held for up to 200 ms after an early end are gone. The preflight query trace (the end and
+  outcome of scoped standalone reads, the stage tag) and the load harness's overlap-aware stage
+  accounting stay.
+- 102f82e: The isolated PostgreSQL multiplexer no longer prepares a released backend ahead for its
+  connection: every borrow runs its prelude (`DISCARD ALL` and the org scope) on its own path again,
+  as before #2328. The paired 500-member round showed no gain and a regression (the extra prelude
+  per call, few cold borrows prepared). Borrow traces and the load harness drop the prepare-ahead
+  fields with it.
+
 ## 0.1.0-rc.200
 
 ### Minor Changes
