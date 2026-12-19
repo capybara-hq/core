@@ -161,6 +161,7 @@ function supervisor(
       engineUrl: "http://engine-proxy",
       image: "test-image",
       packageRoot: "/test-extension",
+      packageFiles: new Map(),
     },
     postgres: { kind: "socket", path: "/db/.s.PGSQL.5432", port: 5432 },
     credential: {

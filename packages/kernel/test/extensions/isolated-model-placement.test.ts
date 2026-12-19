@@ -13,7 +13,7 @@ import {
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import fake from "../../../../plugins/model-fake/src/index.js";
 import { executionDecision } from "../../src/extensions/execution-realm.js";
-import { configuredReviewedRevision } from "../../src/extensions/host.js";
+import { isolatedModelStart, reviewedIsolatedRevisionOf } from "../../src/extensions/host.js";
 import {
   assertIsolatedSection,
   deploymentConfigIsolatable,
@@ -37,6 +37,7 @@ import {
   isolatedModelLanes,
 } from "../../src/extensions/isolated/model-lane.js";
 import { MODEL_RESOLUTION } from "../../src/extensions/isolated/model-resolution.js";
+import { revisionPlacementOf } from "../../src/extensions/isolated/tier.js";
 import {
   testAdmissionFor,
   testIsolatedPointsFor,
@@ -505,8 +506,19 @@ describe("embedding facts from the host-resolved listing", () => {
   it("refuses an input over the listing's maxInputTokens before any call reaches the child", async () => {
     await expect(call(emb, ["x".repeat(33)])).rejects.toMatchObject({ kind: "invalid_request" });
     await expect(call(emb, ["中".repeat(9)])).rejects.toMatchObject({ kind: "invalid_request" });
-    await expect(call(emb, ["a"], "emb-y")).rejects.toMatchObject({ kind: "invalid_request" });
     expect(authorize).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+  it("refuses a resolution for another model as a wiring fault, not caller input", async () => {
+    await expect(call(emb, ["a"], "emb-y")).rejects.toMatchObject({
+      reason: "resolution",
+      code: "agent.model_unavailable",
+    });
+    await expect(
+      withOrgScope("a", async () =>
+        bound().embed?.({ model: "emb-x", input: ["a"] }, { orgId: "a", signal } as never),
+      ),
+    ).rejects.toMatchObject({ reason: "resolution", code: "agent.model_unavailable" });
     expect(invoke).not.toHaveBeenCalled();
   });
   it.each([
@@ -597,25 +609,142 @@ it("refuses an unreviewed vendor path at admission", () => {
   expect(() => assertIsolatedSection(section, grant(section))).toThrow("reviewed vendor request");
 });
 
-it("takes a configured archive's reviewed identity only from the archive being started", () => {
+describe("the reviewed identity of an isolated start (host wiring)", () => {
   const sha512 = "d".repeat(128);
-  const isolated = { sha512, digest: "sha256-of-archive" };
-  const declared = { version: "1.2.3", sha512 };
-  expect(configuredReviewedRevision("p", isolated, "sha256-of-archive", declared)).toEqual({
-    plugin: "p",
-    version: "1.2.3",
-    sha512,
+  const row = { plugin: "p", version: "1.2.3", sha512 };
+  const install = (over: object = {}) => ({
+    source: "install" as const,
+    sha256: "pkg-sha256",
+    manifest: { name: "p", version: "1.2.3" },
+    isolated: {
+      root: "/r",
+      section: archive.review.section,
+      // never what an install's identity is taken from
+      sha512: "f".repeat(128),
+    },
+    ...over,
   });
-  expect(configuredReviewedRevision("p", isolated, "other-revision", declared)).toBeUndefined();
+  it("takes an install's identity from its package row, never from the activation", async () => {
+    const read = vi.fn(async () => row);
+    expect(await reviewedIsolatedRevisionOf(install(), "pkg-sha256", read)).toEqual(row);
+    expect(read).toHaveBeenCalledWith("p", "pkg-sha256");
+    const started = await isolatedModelStart(install(), "pkg-sha256", read, options);
+    expect(started.reviewed?.sha512).toBe(sha512);
+  });
+  it.each([
+    ["a missing package row", async () => undefined, "pkg-sha256"],
+    ["a row whose sha512 is not recorded", async () => null, "pkg-sha256"],
+    ["another plugin's row", async () => ({ ...row, plugin: "q" }), "pkg-sha256"],
+    ["a start of another package", async () => row, "other-sha256"],
+  ])("refuses an install start with %s", async (_case, read, revision) => {
+    const started = await isolatedModelStart(install(), revision, read, options);
+    expect(started.reviewed).toBeUndefined();
+    expect(() =>
+      isolatedModelLanes(
+        archive.review.section,
+        archive.review.section.manifest,
+        started.reviewed,
+        ["worker"],
+      ),
+    ).toThrow();
+  });
+  it("refuses an install start whose package row is another version", async () => {
+    const started = await isolatedModelStart(
+      install(),
+      "pkg-sha256",
+      async () => ({ ...row, plugin: plugin, version: "0.0.0" }),
+      options,
+    );
+    expect(() =>
+      isolatedModelLanes(
+        archive.review.section,
+        archive.review.section.manifest,
+        started.reviewed,
+        ["worker"],
+      ),
+    ).toThrow();
+  });
+  it("takes a configured archive's identity only from the archive being started", async () => {
+    const config = (isolated: object | undefined) => ({
+      source: "config" as const,
+      sha256: null,
+      manifest: { name: "p", version: "1.2.3" },
+      isolated: isolated as never,
+    });
+    const read = vi.fn(async () => row);
+    const isolated = { sha512, digest: "archive-sha256" };
+    expect(await reviewedIsolatedRevisionOf(config(isolated), "archive-sha256", read)).toEqual(row);
+    expect(await reviewedIsolatedRevisionOf(config(isolated), "other", read)).toBeUndefined();
+    expect(
+      await reviewedIsolatedRevisionOf(
+        config({ digest: "archive-sha256" }),
+        "archive-sha256",
+        read,
+      ),
+    ).toBeUndefined();
+    expect(await reviewedIsolatedRevisionOf(config(undefined), "archive-sha256", read)).toBe(
+      undefined,
+    );
+    expect(read).not.toHaveBeenCalled();
+  });
+  it("passes nothing model-specific for a section that provides no model", async () => {
+    const plain = structuredClone(archive.review.section);
+    plain.manifest.provides = [];
+    const read = vi.fn(async () => row);
+    expect(
+      await isolatedModelStart(
+        install({ isolated: { root: "/r", section: plain } }),
+        "pkg-sha256",
+        read,
+        options,
+      ),
+    ).toEqual({});
+    expect(read).not.toHaveBeenCalled();
+  });
+  it("hands the load member reader only from the seam that admits the plugin", async () => {
+    const readMember = () => ({ orgId: "a", accountId: "x" });
+    const seam = (flags: object) =>
+      ({
+        [KERNEL_ISOLATION_TEST_SEAMS]: {
+          admission: { p: flags },
+          readModelLoadMember: readMember,
+        },
+      }) as KernelIsolationTestSeams;
+    const read = async () => row;
+    expect(
+      (
+        await isolatedModelStart(
+          install(),
+          "pkg-sha256",
+          read,
+          seam({ modelProviderFixture: true }),
+        )
+      ).testModelLoadMember,
+    ).toBe(readMember);
+    expect(
+      (await isolatedModelStart(install(), "pkg-sha256", read, seam({}))).testModelLoadMember,
+    ).toBeUndefined();
+  });
+});
+
+it("does not place a model archive isolated without the seam's flag", () => {
+  const desired = {
+    name: plugin,
+    version,
+    section: archive.review.section,
+  };
+  const grant = {
+    keys: permissionKeys(permissionSetOfPackage(archive.review)),
+    realms: {},
+    disabledKeys: [],
+    retiredKeys: [],
+    retiredForcing: {},
+    state: "approved" as const,
+    generation: 1,
+  };
+  expect(revisionPlacementOf(desired, "available", grant).placement).not.toBe("isolated");
+  expect(revisionPlacementOf(desired, "available", grant, [point]).placement).toBe("isolated");
   expect(
-    configuredReviewedRevision("p", isolated, "sha256-of-archive", {
-      ...declared,
-      sha512: "e".repeat(128),
-    }),
-  ).toBeUndefined();
-  expect(configuredReviewedRevision("p", isolated, "sha256-of-archive", undefined)).toBeUndefined();
-  expect(
-    configuredReviewedRevision("p", { digest: "sha256-of-archive" }, "sha256-of-archive", declared),
-  ).toBeUndefined();
-  expect(configuredReviewedRevision("p", undefined, "sha256-of-archive", declared)).toBeUndefined();
+    revisionPlacementOf(desired, "available", grant, testIsolatedPointsFor({}, plugin)).placement,
+  ).not.toBe("isolated");
 });

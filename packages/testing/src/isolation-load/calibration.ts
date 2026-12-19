@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { closeSync, openSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -291,6 +291,18 @@ export async function startCalibrationProbe(opts: {
           image: opts.image,
           stagingDir: opts.stagingDir,
           packageRoot: startProbe,
+          // the probe tree this harness wrote is its reviewed package
+          packageFiles: Object.fromEntries(
+            [
+              ["package.json", '{"type":"module"}\n'],
+              [START_PROBE_ENTRY, START_PROBE_SOURCE],
+            ].map(([path, text]) => [
+              path,
+              createHash("sha256")
+                .update(text as string)
+                .digest("hex"),
+            ]),
+          ),
           entry: START_PROBE_ENTRY,
         });
       }

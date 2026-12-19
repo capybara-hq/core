@@ -567,9 +567,11 @@ export function bindIsolatedModelProvider(
   const project: Projection | undefined = schema
     ? (call) => projectModelConfig(schema, call, placements)
     : undefined;
-  function resolved(opts: Options, model: string, kind: string) {
+  // The registry resolves the model before it calls the provider: a missing resolution or one for
+  // another model or kind is a kernel wiring fault, not caller input (model_unavailable).
+  function resolved(opts: Options, model: string, kind: string, method: Method) {
     const info = opts[MODEL_RESOLUTION]?.info;
-    if (!info || info.id !== model || info.kind !== kind) throw modelError("invalid_request");
+    if (!info || info.id !== model || info.kind !== kind) refusedLogged(host, method, "resolution");
     return info;
   }
   // bindModelProvider verifies the lanes' digest against the reviewed archive before exposing
@@ -584,7 +586,7 @@ export function bindIsolatedModelProvider(
       )) as ModelInfo[];
     },
     chat(request, opts: Options) {
-      const info = resolved(opts, request.model, "chat");
+      const info = resolved(opts, request.model, "chat", "stream");
       const facts = opts[MODEL_RESOLUTION];
       if (!facts?.idleMs || facts.mediaBytes === undefined)
         refusedLogged(host, "stream", "media_facts");
@@ -597,7 +599,12 @@ export function bindIsolatedModelProvider(
       );
     },
     async image(request, opts: Options) {
-      const info = resolved(opts, request.model, "image_generation").imageGeneration;
+      const info = resolved(
+        opts,
+        request.model,
+        "image_generation",
+        "generateImage",
+      ).imageGeneration;
       if (!info) refusedLogged(host, "generateImage", "image_info");
       return (await resultRequest(
         { method: "generateImage", info, request },
@@ -606,7 +613,9 @@ export function bindIsolatedModelProvider(
       )) as ImageGenerateResult;
     },
     embedding(request, opts: Options) {
-      const info = validEmbeddingInfo(resolved(opts, request.model, "embedding").embedding);
+      const info = validEmbeddingInfo(
+        resolved(opts, request.model, "embedding", "embed").embedding,
+      );
       if (!info) refusedLogged(host, "embed", "embedding_info");
       return { info, dispatch: dispatch(host, lanes, "embed", opts, project) };
     },

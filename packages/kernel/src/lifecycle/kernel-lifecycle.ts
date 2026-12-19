@@ -50,6 +50,7 @@ import {
 } from "../extensions/isolated/tier.js";
 import { ExtensionLifecycle } from "../extensions/lifecycle.js";
 import { ensureMigrated } from "../extensions/migrate-lock.js";
+import { reviewedPackageFiles } from "../extensions/package-files.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
 import { ExtensionRevocations } from "../extensions/revocation.js";
 import { ReplicaStatusStore } from "../extensions/sources.js";
@@ -375,6 +376,13 @@ export class KernelLifecycle
           syncPackage(cfg().extensionHost.dir, d.name, d.sha256, this.blobs, {
             maxBytes: cfg().packages.maxBytes,
           }),
+        packageFiles: async (d) =>
+          reviewedPackageFiles(
+            d.name,
+            await this.blobs.get(d.sha256),
+            { sha256: d.sha256 },
+            { maxBytes: cfg().packages.maxBytes },
+          ),
         migrate: async (d, dir, signal) =>
           d.migratedSha === d.sha256
             ? "migrated"

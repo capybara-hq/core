@@ -243,6 +243,7 @@ import {
 } from "./isolation-test-seam.js";
 import { parseLoadGate } from "./org-levels.js";
 import { declaredDisplayName, permissionSetOfSection, readMigrationSql } from "./package.js";
+import { type PackageFileDigests, reviewedPackageFiles } from "./package-files.js";
 import { computePermissionSet, type PermissionSet, permissionKeys } from "./permission-set.js";
 import { type ExtensionPointEntry, ExtensionRegistry } from "./registry.js";
 import {
@@ -435,6 +436,11 @@ type IsolatedSource = {
   digest?: string;
   /** A config-declared archive's lowercase hex sha512: the identity its revision grant has. */
   sha512?: string;
+  /**
+   * A config-declared archive's file digests, from its reviewed snapshot bytes (an install's are
+   * read from its verified package at each isolated start, {@link InstalledExtensionLoader}).
+   */
+  files?: PackageFileDigests;
   migrationSql?: Awaited<ReturnType<typeof readMigrationSql>>;
   displayName?: LocalizedName;
   npmName?: string;
@@ -468,6 +474,13 @@ async function importEntries(
     }
     const snapshot = await readConfiguredExtensionPackage(spec, resolveFrom, maxBytes);
     const { section, sha256, migrationSql, displayName, packageJson } = snapshot.review;
+    // the files the isolated child may run, from the reviewed snapshot (never the cache)
+    const files = await reviewedPackageFiles(
+      section.name,
+      snapshot.bytes(),
+      { sha256, sha512: snapshot.sha512 },
+      { maxBytes: snapshot.maxBytes },
+    );
     const staged =
       cacheDir === undefined
         ? undefined
@@ -482,6 +495,7 @@ async function importEntries(
         root,
         digest: sha256,
         sha512: snapshot.sha512,
+        files,
         migrationSql,
         ...(displayName && { displayName }),
         ...(typeof packageJson.name === "string" && { npmName: packageJson.name }),
@@ -598,20 +612,53 @@ export function declaredRevisionFacts(
 }
 
 /**
- * The reviewed revision of a config-declared isolated archive being started: its own sha512, the
- * identity its grant is keyed by, only when the started revision (`revision`, the archive's sha256
- * digest) is that archive and the declared revision facts carry the same sha512. Undefined
- * otherwise, so a model provider start is refused.
+ * The reviewed revision an isolated start runs, as its grant is bound to, or undefined when there
+ * is none (the caller refuses a model provider without it):
+ * - an install: its `extension_packages` row (`readInstalled`, by the started package's sha256
+ *   and the plugin's name; null while its sha512 is not recorded), whatever the activation carries;
+ * - a config-declared archive: its own sha512, only when the started revision (`revision`, the
+ *   archive's sha256 digest) is that archive. The binding is the snapshot itself: the sha256 and
+ *   the sha512 are hashed from the same bytes read once (`readConfiguredExtensionPackage`), and the
+ *   files the child runs are checked against digests derived from those bytes (`stagePackage`).
  */
-export function configuredReviewedRevision(
-  plugin: string,
-  isolated: Pick<IsolatedSource, "sha512" | "digest"> | undefined,
+export async function reviewedIsolatedRevisionOf(
+  spec: Pick<InstanceSpec, "source" | "sha256" | "isolated"> & {
+    manifest: { name: string; version: string };
+  },
   revision: string,
-  declared: { version: string; sha512: string } | undefined,
-): RevisionIdentity | undefined {
-  if (!isolated?.sha512 || isolated.digest !== revision || declared?.sha512 !== isolated.sha512)
-    return undefined;
-  return { plugin, version: declared.version, sha512: declared.sha512 };
+  readInstalled: (plugin: string, sha256: string) => Promise<RevisionIdentity | null | undefined>,
+): Promise<RevisionIdentity | undefined> {
+  const plugin = spec.manifest.name;
+  if (spec.source === "install") {
+    if (!spec.sha256 || spec.sha256 !== revision) return undefined;
+    const row = await readInstalled(plugin, spec.sha256);
+    return row && row.plugin === plugin ? row : undefined;
+  }
+  const isolated = spec.isolated;
+  if (!isolated?.sha512 || isolated.digest !== revision) return undefined;
+  return { plugin, version: spec.manifest.version, sha512: isolated.sha512 };
+}
+
+/**
+ * What an isolated start passes `isolatedRevision` for a model provider (`{}` for any other
+ * section): the reviewed revision ({@link reviewedIsolatedRevisionOf}) and, from the isolation
+ * test seam only, the load driver's member reader.
+ */
+export async function isolatedModelStart(
+  spec: Parameters<typeof reviewedIsolatedRevisionOf>[0] & { isolated: IsolatedSource },
+  revision: string,
+  readInstalled: Parameters<typeof reviewedIsolatedRevisionOf>[2],
+  seams: KernelIsolationTestSeams | undefined,
+): Promise<{
+  reviewed?: RevisionIdentity | undefined;
+  testModelLoadMember?: ReturnType<typeof testModelLoadMemberFor>;
+}> {
+  const provides = extensionPointRefs(spec.isolated.section.manifest.provides);
+  if (!provides.includes(MODEL_PROVIDER_EXTENSION_POINT_V2)) return {};
+  return {
+    reviewed: await reviewedIsolatedRevisionOf(spec, revision, readInstalled),
+    testModelLoadMember: testModelLoadMemberFor(seams, spec.manifest.name),
+  };
 }
 
 /**
@@ -746,6 +793,12 @@ export interface InstalledExtensionLoader {
   tier?(d: DesiredExtension, verifyBytes: boolean): Promise<ExtensionTier>;
   desired(): Promise<DesiredExtension[]>;
   sync(d: DesiredExtension): Promise<string>;
+  /**
+   * The file digests of the package `sha256` names, from its bytes verified against that digest
+   * (never the unpacked cache): what an isolated start of the install checks its staged tree
+   * against ({@link PackageFileDigests}).
+   */
+  packageFiles(d: { name: string; sha256: string }): Promise<PackageFileDigests>;
   /**
    * 该包的迁移（`dir` 为审阅过的 `capybara.migrations` 的绝对路径，没有迁移时为 undefined）：
    * 已迁移或本副本持锁迁移完成 → `migrated`；别的副本正在迁移 → `busy`（记 pending / migration，等
@@ -2569,23 +2622,16 @@ export class ExtensionHost {
   }
 
   /**
-   * The reviewed revision an isolated instance start runs, as its grant is bound to: a
-   * config-declared archive's own sha512 (only when the started digest is that archive's), an
-   * install's package row. Undefined when there is none (an install whose sha512 is not recorded
-   * yet): the caller refuses what needs it.
+   * The reviewed file digests an isolated start checks its package tree against: a configured
+   * archive's from its snapshot, an install's from its package bytes verified by sha256 (read
+   * again at each start, never from the unpacked cache). Throws when there are none.
    */
-  private async reviewedIsolatedRevision(
-    spec: InstanceSpec,
-    revision: string,
-    declared: { version: string; sha512: string } | undefined,
-  ): Promise<RevisionIdentity | undefined> {
+  private async reviewedPackageFilesOf(spec: InstanceSpec): Promise<PackageFileDigests> {
     const name = spec.manifest.name;
-    if (spec.source === "install") {
-      if (!spec.sha256 || spec.sha256 !== revision) return undefined;
-      const db = kernelDb(this.deps.db);
-      return (await instanceRevision(db, name, { sha256: spec.sha256 })) ?? undefined;
-    }
-    return configuredReviewedRevision(name, spec.isolated, revision, declared);
+    if (spec.isolated?.files) return spec.isolated.files;
+    if (spec.source === "install" && spec.sha256 && this.installLoader)
+      return this.installLoader.packageFiles({ name, sha256: spec.sha256 });
+    throw new Error(`plugin ${name}: the reviewed package files of its isolated start are unknown`);
   }
 
   /** The tier this replica serves the exact revision in, or undefined when it does not serve it. */
@@ -5614,12 +5660,12 @@ export class ExtensionHost {
           observer,
           section: spec.isolated.section,
           // a model provider's lanes and binding are keyed by the reviewed archive digest
-          ...(extensionPointRefs(spec.isolated.section.manifest.provides).includes(
-            MODEL_PROVIDER_EXTENSION_POINT_V2,
-          ) && {
-            reviewed: await this.reviewedIsolatedRevision(spec, revision, declaredRevision),
-            testModelLoadMember: testModelLoadMemberFor(this.options, name),
-          }),
+          ...(await isolatedModelStart(
+            { ...spec, isolated: spec.isolated },
+            revision,
+            (plugin, sha256) => instanceRevision(kernelDb(this.deps.db), plugin, { sha256 }),
+            this.options,
+          )),
           // a staged start reuses the convergence's admission, except the device realm of host
           // services, read again from the live grant (#2278 L5; the lease refuses per call too)
           grant:
@@ -5638,6 +5684,7 @@ export class ExtensionHost {
             image: isolation.image,
             postgresSocket: isolation.postgresSocket,
             packageRoot: spec.isolated.root,
+            packageFiles: await this.reviewedPackageFilesOf(spec),
           },
           // a TCP upstream without TLS only for a loopback PostgreSQL in dev and tests
           allowInsecureLoopback: this.config.get().net.allowInsecureLoopback,

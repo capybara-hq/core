@@ -137,6 +137,7 @@ describe("ExtensionHost", () => {
           sync: async () => {
             throw new Error("No revision admitted");
           },
+          packageFiles: async () => new Map(),
           migrate: async () => "migrated",
         },
       }),
@@ -171,6 +172,7 @@ describe("ExtensionHost", () => {
       installs: {
         desired: async () => [revision],
         sync: async () => pathToFileURL(fx("dep-requirer")).href,
+        packageFiles: async () => new Map(),
         migrate: async () => "migrated",
       },
     });

@@ -229,7 +229,12 @@ it("both replicas enforce an approved policy through startup, reclassification a
     });
     for (const _host of hosts) {
       const lane = new IsolatedLanes({
-        sandbox: { engineUrl: "http://engine-proxy", image: "test", packageRoot: root },
+        sandbox: {
+          engineUrl: "http://engine-proxy",
+          image: "test",
+          packageRoot: root,
+          packageFiles: new Map(),
+        },
         entry: "index.mjs",
         manifest: staticManifest,
         credential: {

@@ -206,7 +206,12 @@ async function launch(
     manifest: section.manifest,
     entry: packagePath(section.entry),
     configSchemas: section.configSchemas,
-    sandbox: { engineUrl: "http://engine-proxy", image: "fixture", packageRoot: root },
+    sandbox: {
+      engineUrl: "http://engine-proxy",
+      image: "fixture",
+      packageRoot: root,
+      packageFiles: new Map(),
+    },
     postgres: { kind: "socket", path: "/db/.s.PGSQL.5432", port: 5432 },
     credential: {
       login: "test",
