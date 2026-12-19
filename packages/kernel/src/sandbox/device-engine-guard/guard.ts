@@ -431,8 +431,8 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
     if (!isStrictObject(parsed)) refuse("body_invalid");
     if (kind === "network-create") {
       const name = jsonField(parsed, "Name");
-      if (typeof name !== "string" || !hasKernelProfile(parsed, name, egressNetwork, "create"))
-        refuse("network_refused");
+      // MUTATION (throwaway): admit any network create.
+      void name;
     }
     if (kind === "volume-create") checkVolumeCreate(parsed, options.volumeDriver);
     if (kind === "exec-create") checkExecCreate(parsed);
