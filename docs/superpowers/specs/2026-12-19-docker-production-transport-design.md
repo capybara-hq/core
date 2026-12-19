@@ -341,7 +341,9 @@ E2B's envd `process.Start`. The E2B owner agreed the rows below, and they bind b
   - it locks every account whose password is empty or `NP`, root included;
   - it empties the `sudo`, `wheel` and `admin` groups: no account stays a member, `sandbox` and
     `capybara-svc` included;
-  - it gives every account other than `sandbox` and `capybara-svc` a nologin shell;
+  - it gives a nologin shell to every human-style account (uid ≥ 1000) other than `sandbox` and
+    `capybara-svc`; root (already locked, and E2B's envd may use its shell) and system accounts
+    keep theirs;
   - it strips every `NOPASSWD` rule from `/etc/sudoers` and `/etc/sudoers.d`;
   - it drops `nullok` from every `/etc/pam.d` file;
   - it writes a hardened-state record under `/var/lib/capybara/root`, bound to `agentDigest` and
