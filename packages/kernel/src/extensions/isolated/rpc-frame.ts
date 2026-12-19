@@ -217,7 +217,46 @@ export interface RpcFrameCodingReport {
   ms: number;
   frames: number;
   firstDataMs?: number;
+  /** The request's brokered callbacks that got an answer, and where their time went (#2307). */
+  callbacks?: RpcCallbackHops;
+  /** The request's own way through the child up to its handler's end (#2307). */
+  request?: RpcRequestHop;
 }
+
+/**
+ * The child's side of a traced request itself (#2307, diagnostics only): `arrivedAt`, on the host
+ * wall clock, when the chunk that completed the request arrived; `readMs` from there to its
+ * decode, `decodeMs` the decode, `dispatchMs` from the decode to the handler's call and `handleMs`
+ * the handler up to its settling. The terminal frame's encode and write follow it.
+ */
+export interface RpcRequestHop {
+  arrivedAt: number;
+  readMs: number;
+  decodeMs: number;
+  dispatchMs: number;
+  handleMs: number;
+}
+
+export const REQUEST_HOP_FIELDS = ["readMs", "decodeMs", "dispatchMs", "handleMs"] as const;
+
+/**
+ * The child's side of a traced request's brokered callbacks (#2307, diagnostics only), summed over
+ * those that got an answer. Each callback is timed on the child's clock from the call's entry:
+ * `preMs` to its request's encode, `writeMs` from that encode to the write's return, `waitMs` from
+ * there to the arrival of the chunk that completed its answer (the kernel's turnaround and the
+ * transit both ways), `readMs` from that arrival to the answer's decode and `resumeMs` from the
+ * decode to the caller's continuation. The encode and decode themselves are in `ms`.
+ */
+export interface RpcCallbackHops {
+  count: number;
+  preMs: number;
+  writeMs: number;
+  waitMs: number;
+  readMs: number;
+  resumeMs: number;
+}
+
+export const CALLBACK_HOP_FIELDS = ["preMs", "writeMs", "waitMs", "readMs", "resumeMs"] as const;
 
 /** Bounds of a {@link RpcFrameCodingReport} on decode. */
 export const FRAME_CODING_MAX_MS = 600_000;
@@ -226,14 +265,36 @@ export const FRAME_CODING_MAX_FRAMES = 1_000_000;
 const isCodingMs = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= FRAME_CODING_MAX_MS;
 
+const isCallbackHops = (value: unknown): value is RpcCallbackHops =>
+  isRecord(value) &&
+  Object.keys(value).length === CALLBACK_HOP_FIELDS.length + 1 &&
+  Number.isSafeInteger(value.count) &&
+  (value.count as number) >= 1 &&
+  (value.count as number) <= FRAME_CODING_MAX_FRAMES &&
+  CALLBACK_HOP_FIELDS.every((field) => isCodingMs(value[field]));
+
+const isRequestHop = (value: unknown): value is RpcRequestHop =>
+  isRecord(value) &&
+  Object.keys(value).length === REQUEST_HOP_FIELDS.length + 1 &&
+  typeof value.arrivedAt === "number" &&
+  Number.isFinite(value.arrivedAt) &&
+  value.arrivedAt >= 0 &&
+  REQUEST_HOP_FIELDS.every((field) => isCodingMs(value[field]));
+
 const isFrameCoding = (value: unknown): value is RpcFrameCodingReport =>
   isRecord(value) &&
-  Object.keys(value).length === (Object.hasOwn(value, "firstDataMs") ? 3 : 2) &&
+  Object.keys(value).length ===
+    2 +
+      Number(Object.hasOwn(value, "firstDataMs")) +
+      Number(Object.hasOwn(value, "callbacks")) +
+      Number(Object.hasOwn(value, "request")) &&
   isCodingMs(value.ms) &&
   Number.isSafeInteger(value.frames) &&
   (value.frames as number) >= 1 &&
   (value.frames as number) <= FRAME_CODING_MAX_FRAMES &&
-  (!Object.hasOwn(value, "firstDataMs") || isCodingMs(value.firstDataMs));
+  (!Object.hasOwn(value, "firstDataMs") || isCodingMs(value.firstDataMs)) &&
+  (!Object.hasOwn(value, "callbacks") || isCallbackHops(value.callbacks)) &&
+  (!Object.hasOwn(value, "request") || isRequestHop(value.request));
 
 /** A frame's dropped wait count, saturated at {@link PG_ACQUIRE_DROPPED_MAX}. */
 export function pgAcquireDropped(count: number): number {

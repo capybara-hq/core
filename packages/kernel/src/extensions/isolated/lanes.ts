@@ -1757,6 +1757,7 @@ export class IsolatedLanes {
     // The lanes, the codec and the grant outlive the call: a linked signal that the finally below
     // aborts, which also detaches it from them (linked-signal.ts).
     let issuedPin: DeviceExecPin | undefined;
+    let releasing: number | undefined;
     const call = linkSignals([this.lifetime, scope.codec?.signal, scope.signal]);
     if (deviceWork) call.follow(scope.authoritySignal);
     if (parent) call.follow(parent.signal);
@@ -1863,7 +1864,7 @@ export class IsolatedLanes {
       codec?.bindLane(codecScope(lane.identity, bound));
       lane.invocations.set(invocation, bound);
       const laneId = lane.identity.lane;
-      return await this.sendInvoke(
+      const result = await this.sendInvoke(
         lane,
         callback,
         invocation,
@@ -1894,6 +1895,10 @@ export class IsolatedLanes {
           }
         },
       );
+      // a traced call's return to the end of its release below (#2307)
+      if (scope.diagnosticCallId !== undefined && isolationStageDiagnostics.hasSubscribers)
+        releasing = diagnosticClock();
+      return result;
     } catch (error) {
       // before the finally's cleanup: the broker still holds the call's sensitive values
       if (call.signal.reason instanceof IsolatedRpcError) throw call.signal.reason;
@@ -1934,6 +1939,7 @@ export class IsolatedLanes {
       } else if (lane) {
         await lane.close();
       }
+      publishStage(scope.diagnosticCallId, "invoke-release", releasing);
     }
   }
 
@@ -2191,6 +2197,12 @@ export class IsolatedLanes {
       const timeoutMs = remainingCallMs(deadlineAt);
       const lease = leased ? { hardMs: leaseRemainingMs(deadlineAt) } : undefined;
       onDispatch();
+      // a traced call's way from its serving diagnostic's sendingAt to the RPC call (#2307)
+      const stageId =
+        scope?.diagnosticCallId !== undefined && isolationStageDiagnostics.hasSubscribers
+          ? scope.diagnosticCallId
+          : undefined;
+      const preparing = stageId === undefined ? undefined : diagnosticClock();
       const control = reservedSlot(scope?.deviceWork);
       // A traced plain invocation asks the child for its pauses (diagnostics only, #1519).
       const tracedCall =
@@ -2213,6 +2225,7 @@ export class IsolatedLanes {
       // Its connection checkout waits travel on its terminal frame, never in a callback of their
       // own: an answer, an error, or the error that acknowledges a cancellation within the grace.
       const pgAcquired = !model && scope ? lane.pgAcquireSink(scope) : undefined;
+      publishStage(stageId, "invoke-prepare", preparing);
       const sent = lane.rpc.call(
         model?.stream ? model.method : "invoke",
         {

@@ -20,6 +20,8 @@ export {
   tracedNetFetch,
 } from "../../net/fetch-trace.js";
 
+import type { RpcCallbackHops, RpcRequestHop } from "./rpc-frame.js";
+
 export const ISOLATED_SERVING_DIAGNOSTICS = "capybara.isolation.serving";
 
 export interface IsolatedServingReservation {
@@ -408,6 +410,10 @@ export interface IsolatedChildFrameCodingDiagnostic {
   ms: number;
   frames: number;
   firstDataMs?: number;
+  /** The child's side of the call's brokered callbacks (#2307, `RpcCallbackHops`). */
+  callbacks?: RpcCallbackHops;
+  /** The request's own way through the child (#2307, `RpcRequestHop`). */
+  request?: RpcRequestHop;
 }
 
 /** Published only for a call the kernel asked the child to trace; see the pause channel. */
@@ -474,7 +480,23 @@ export type IsolatedStage =
   | "lane-start"
   | "invoke-scope"
   | "invoke-entry"
-  | "lane-bind";
+  | "lane-bind"
+  // a traced call's brokered callback on the kernel (#2307): its chunk's arrival to its decode,
+  // its decode to its handler, the handler (its broker handler stage inside), and the handler's
+  // end to its answer's write (that encode included)
+  | "callback-read"
+  | "callback-dispatch"
+  | "callback-handle"
+  | "callback-reply"
+  // a traced invocation's own way on the kernel (#2307): from its serving diagnostic's
+  // `sendingAt` to the RPC call (the database lease and the payload), the call to its request's
+  // write (its encode included), its reply's chunk arrival to the decode, the decode to the RPC
+  // caller's continuation, and the invocation's return to the end of its release
+  | "invoke-prepare"
+  | "invoke-write"
+  | "reply-read"
+  | "reply-resume"
+  | "invoke-release";
 
 /**
  * One stage on the host wall clock. `waitMs` is the kernel main thread's run-queue wait over the
