@@ -134,7 +134,8 @@ changes such as `RESET ALL` cannot affect the next transaction.
   configured mode. PostgreSQL discards the transaction-local settings at `Sync` and skips the
   application statement if the prelude fails. A missing prepared statement (SQLSTATE `26000`)
   discards the connection when the checkout ends. SQL batches and cursors use explicit transactions.
-- Scoped connections can reuse prepared plans for recurring, parameterized reads with explicit
+- Kernel pool connections (every `db.rls` mode, since #2316; `off` sends no session setup for
+  it) can reuse prepared plans for recurring, parameterized reads with explicit
   projections (`count(*)` expands nothing and is allowed). Each connection caps the number of
   prepared queries at 64. At most 4 of them may be longer than 4,096 characters, and nothing
   longer than 32,768 characters is prepared. A long read's cached plan can hold about 1 MiB of

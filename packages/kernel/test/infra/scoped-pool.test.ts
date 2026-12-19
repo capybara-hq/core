@@ -81,6 +81,38 @@ describe("db.rls off", () => {
     expect(s.org ?? "").toBe("");
     expect(s.rls ?? "").toBe("");
   });
+
+  it("reuses the plan of a recurring read, bounded like a scoped pool's (#2316)", async () => {
+    const db = pool("off", 1);
+    const read = (n: number) =>
+      sql<{ n: number }>`select ${n}::int as n where ${n}::int > 0`.execute(db);
+    for (const n of [1, 2, 3]) expect((await read(n)).rows).toEqual([{ n }]);
+    const prepared = await sql<{ name: string; statement: string }>`
+      select name, statement from pg_prepared_statements`.execute(db);
+    // prepared on its second sighting; the session carries no prepared scope statement
+    expect(prepared.rows).toEqual([
+      { name: "capybara_read_0", statement: expect.stringContaining("as n where") },
+    ]);
+    // still nothing in the session settings
+    const s = await settings(db);
+    expect(s.rls ?? "").toBe("");
+  });
+
+  it("discards a session whose prepared read was deallocated (#2316)", async () => {
+    const db = pool("off", 1);
+    const read = () => sql<{ n: number }>`select ${1}::int as n`.execute(db);
+    const pid = async () =>
+      (await sql<{ pid: number }>`select pg_backend_pid() as pid`.execute(db)).rows[0]?.pid;
+    await read();
+    await read();
+    const before = await pid();
+    await sql`deallocate all`.execute(db);
+    await expect(read()).rejects.toMatchObject({ code: "26000" });
+    expect(await pid()).not.toBe(before);
+    // a fresh session prepares the read again on its own sightings
+    await read();
+    expect((await read()).rows).toEqual([{ n: 1 }]);
+  });
 });
 
 describe("db.rls scoped", () => {

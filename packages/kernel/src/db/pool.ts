@@ -128,7 +128,8 @@ export function createDbOnPool(
   // biome-ignore lint/suspicious/noExplicitAny: the kernel holds no table types; callers narrow it
 ): Kysely<any> {
   return new Kysely({
-    dialect: new ScopedPostgresDialect({ pool }, rls, rls !== "off"),
+    // the kernel's pools reuse read plans in every mode (#2316)
+    dialect: new ScopedPostgresDialect({ pool }, rls, true),
     plugins: rls !== "off" && unscopedQueryCheck() ? [captureUnscopedQueryOrigins] : [],
   });
 }
