@@ -1475,6 +1475,27 @@
                                   "field"
                                 ],
                                 "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "kind": {
+                                    "type": "string",
+                                    "const": "vendor-region"
+                                  },
+                                  "profile": {
+                                    "type": "string",
+                                    "enum": [
+                                      "ark-v1",
+                                      "bailian-v1"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "kind",
+                                  "profile"
+                                ],
+                                "additionalProperties": false
                               }
                             ]
                           },
