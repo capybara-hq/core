@@ -1264,7 +1264,10 @@ export class HostServiceAccess {
     if (
       approved !== undefined &&
       (approved.version !== own.version || approved.sha512 !== own.sha512) &&
-      !(await grantCoversHostServiceLocked(this.db, approved, service))
+      // the same test as the stops owed on grant changes (#2278 M1)
+      !(await grantCoversHostServiceLocked(this.db, approved, service, {
+        isolatedDeviceAccess: isolatedDeviceAccessFor(this.appOptions, approved.plugin),
+      }))
     )
       return hostKeyDropped(caller.extension, service);
     return null;

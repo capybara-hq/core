@@ -175,15 +175,23 @@ function hostServicesByKey(grant: HostKeyGrant): string[] {
  * entry (`isolatedDeviceAccess`, from `testIsolatedPointsFor`; 5.1e PR 4), whose grant records the
  * device realm alone. Production is unchanged before 5.3a: the hostServices placement rule makes
  * every grant with host keys carry the server realm.
+ *
+ * Under the seam, a grant that records a server realm still in force (forcing keys not retired)
+ * whose acknowledgement is revoked keeps no host service: the server may then need full access it
+ * no longer has, and the revision goes pending, so its services stop as without the seam (#2278
+ * L2). Only a grant whose review never needed the server realm keeps them on the device realm.
  */
 export function grantHostServices(
   grant: HostKeyGrant & Pick<RevisionGrant, "realms" | "retiredForcing">,
   opts: { isolatedDeviceAccess?: boolean } = {},
 ): string[] {
   const realms = effectiveRealms(grant);
-  return realms.device && (realms.server || opts.isolatedDeviceAccess === true)
-    ? hostServicesByKey(grant)
-    : [];
+  if (!realms.device) return [];
+  if (realms.server) return hostServicesByKey(grant);
+  if (opts.isolatedDeviceAccess !== true) return [];
+  const retired = new Set(grant.retiredForcing.server ?? []);
+  const serverForcing = (grant.realms.server ?? []).filter((key) => !retired.has(key));
+  return serverForcing.length === 0 ? hostServicesByKey(grant) : [];
 }
 
 /** Tests only: the revision's server brokers ctx.deviceAccess isolated (the seam entry). */

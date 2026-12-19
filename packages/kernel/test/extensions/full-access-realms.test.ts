@@ -30,6 +30,7 @@ import {
   sha512HexOfIntegrity,
   withTestAdmission,
 } from "../../src/extensions/isolated/tier.js";
+import { testAdmissionFor, testSectionGrantFor } from "../../src/extensions/isolation-test-seam.js";
 import {
   fullAccessKey,
   grantHostServices,
@@ -37,6 +38,8 @@ import {
   type RevisionGrantState,
 } from "../../src/extensions/revision-grants.js";
 import type { GrantSurface } from "../../src/extensions/revocation-leases.js";
+import type { KernelIsolationTestSeams } from "../../src/lifecycle/tokens.js";
+import { KERNEL_ISOLATION_TEST_SEAMS } from "../../src/lifecycle/tokens.js";
 
 /**
  * Full-access realm placement for each execution decision in the specification,
@@ -597,6 +600,41 @@ describe("device access under the isolation test seam: admission and placement a
     });
   });
 
+  it("drops a forged deviceFullAccess at the seam's source, so config-declared boot refuses it (#2278 M2)", () => {
+    const forged = {
+      [KERNEL_ISOLATION_TEST_SEAMS]: {
+        admission: {
+          realm: { deviceAccessFixture: true, deviceFullAccess: true },
+        },
+      },
+      // a cast the typed seam would refuse: the kernel drops the flag all the same
+    } as unknown as KernelIsolationTestSeams;
+    expect(testAdmissionFor(forged, "realm")).toEqual({ deviceAccessFixture: true });
+    expect(testAdmissionFor(forged, "other")).toBeUndefined();
+    // what the migrate and config-declared boot checks admit with (host.ts)
+    const declared = testSectionGrantFor(forged, "realm", { section: withHost });
+    expect(declared).toEqual({ deviceAccessFixture: true });
+    expect(() => assertIsolatedSection(withHost, declared)).toThrow(/requires trusted execution/);
+    // and the merge with a live grant keeps only the grant's
+    expect(withTestAdmission({}, testAdmissionFor(forged, "realm"))).toEqual({
+      deviceAccessFixture: true,
+    });
+  });
+
+  it("takes deviceFullAccess only from a live grant that still covers the device realm (#2278 L4)", () => {
+    const device = grant({ device: [HOST] });
+    const disabled = { ...device, disabledKeys: [fullAccessKey("device")] };
+    expect(isolatedSectionGrant(install(withHost), disabled)).toEqual({ deviceFullAccess: false });
+    expect(isolatedSectionGrant(install(withHost), { ...device, state: "revoked" })).toEqual({});
+    expect(isolatedSectionGrant(install(withHost), { ...device, state: "retired" })).toEqual({});
+    // placement agrees: the revoked device realm sends the revision back to review
+    expect(() => assertPlacementFits(install(withHost), "available", disabled, seam)).toThrow();
+    expect(revisionPlacementOf(install(withHost), "available", disabled, seam)).toMatchObject({
+      placement: "pending_review",
+      uncovered: { device: [HOST] },
+    });
+  });
+
   it("keeps host services under a device-only grant only for the seam's isolated server", () => {
     const g = {
       state: "approved" as const,
@@ -618,6 +656,20 @@ describe("device access under the isolation test seam: admission and placement a
     // revoking the device realm's key ends them, seam or not
     const deviceRevoked = { ...g, disabledKeys: [fullAccessKey("device")] };
     expect(grantHostServices(deviceRevoked as never, { isolatedDeviceAccess: true })).toEqual([]);
+    // a server realm the review recorded, then revoked: the server may need it, so they stop
+    // under the seam too (#2278 L2); once its forcing keys retired, the device realm alone keeps them
+    const serverRevoked = {
+      ...g,
+      realms: { server: ["permissions.secrets"], device: [HOST] },
+      disabledKeys: [fullAccessKey("server")],
+    };
+    expect(grantHostServices(serverRevoked as never, { isolatedDeviceAccess: true })).toEqual([]);
+    expect(
+      grantHostServices(
+        { ...serverRevoked, retiredForcing: { server: ["permissions.secrets"] } } as never,
+        { isolatedDeviceAccess: true },
+      ),
+    ).toEqual(["agents"]);
   });
 });
 

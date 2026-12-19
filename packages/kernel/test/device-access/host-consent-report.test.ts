@@ -703,9 +703,13 @@ describe("host service stops on grant revocation", () => {
     await stoppedOn(m.deviceId);
   });
 
-  it("under the seam, a device-only grant keeps host services until its device realm is revoked (5.1e PR 4)", async () => {
-    // the isolated server's grant: under the device access seam entry the host key forces only
-    // the device realm, so the grant records no server realm
+  /**
+   * Runs `test` with the device access seam on the two singletons that decide host services from a
+   * grant (the grant store's owed stops and the start check). A unit of grant logic: review,
+   * placement and the extension host stay unseamed, so this is not the seam end to end (PR 5's
+   * container evidence is).
+   */
+  async function underSeam(test: () => Promise<void>): Promise<void> {
     const seam = {
       [KERNEL_ISOLATION_TEST_SEAMS]: { admission: { [EXT]: { deviceAccessFixture: true } } },
     };
@@ -718,11 +722,49 @@ describe("host service stops on grant revocation", () => {
     const before = seamed.map((service) => service.appOptions);
     for (const service of seamed) service.appOptions = seam;
     try {
-      const m = await started();
-      const revision = await granted({
-        purposes: [kv, host, { key: fullAccessKey("device"), zh: "设备", en: "Device access" }],
-        realms: { device: [HOST_KEY] },
+      await test();
+    } finally {
+      seamed.forEach((service, i) => {
+        service.appOptions = before[i];
       });
+    }
+  }
+
+  /** The isolated server's grant: under the seam the host key forces only the device realm. */
+  const deviceOnly = {
+    purposes: [kv, host, { key: fullAccessKey("device"), zh: "设备", en: "Device access" }],
+    realms: { device: [HOST_KEY] },
+  };
+
+  /** Asserts the device realm's revocation owes the stop in its own transaction (rolled back). */
+  async function deviceRealmRevocationOwes(revision: RevisionIdentity, deviceId: string) {
+    const rolledBack = new Error("roll back");
+    await expect(
+      asPlatform("revoke the device realm, then roll back", () =>
+        k.app.get(TransactionHost).run(async () => {
+          await k.app
+            .get(ExtensionRevocations)
+            .revokeKeys(revision, [fullAccessKey("device")], { accountId: null });
+          const owed = await withOrgScope(orgId, () =>
+            k.app
+              .get(KernelDb)
+              .db.selectFrom("device_host_services")
+              .select("stop_owed_at")
+              .where("device_id", "=", deviceId)
+              .executeTakeFirstOrThrow(),
+          );
+          expect(owed.stop_owed_at).not.toBeNull();
+          throw rolledBack;
+        }),
+      ),
+    ).rejects.toBe(rolledBack);
+    expect(await placements(deviceId)).toEqual([expect.objectContaining({ stop_owed_at: null })]);
+  }
+
+  it("under the seam, a device-only grant keeps host services until its device realm is revoked (5.1e PR 4)", () =>
+    underSeam(async () => {
+      const m = await started();
+      const revision = await granted(deviceOnly);
       // the host service is covered by the device realm alone: an unrelated revocation owes nothing
       await asPlatform("revoke a key", () =>
         k.app
@@ -741,7 +783,9 @@ describe("host service stops on grant revocation", () => {
           ),
         ),
       ).toBe(true);
-      // revoking only the device realm withdraws the host key from the lease and owes the stop
+      // revoking only the device realm withdraws the host key from the lease and owes the stop,
+      // in the revoking transaction
+      await deviceRealmRevocationOwes(revision, m.deviceId);
       await asPlatform("revoke the device realm", () =>
         k.app
           .get(ExtensionRevocations)
@@ -761,12 +805,20 @@ describe("host service stops on grant revocation", () => {
         ),
       ).toBe(false);
       await stoppedOn(m.deviceId);
-    } finally {
-      seamed.forEach((service, i) => {
-        service.appOptions = before[i];
-      });
-    }
-  });
+    }));
+
+  it("under the seam, revoking a server realm the grant recorded stops the host services (#2278 L2)", () =>
+    underSeam(async () => {
+      const m = await started();
+      // the review recorded the server realm: without it the server may not place isolated
+      const revision = await granted();
+      await asPlatform("revoke the server realm", () =>
+        k.app
+          .get(ExtensionRevocations)
+          .revokeKeys(revision, [fullAccessKey("server")], { accountId: null }),
+      );
+      await stoppedOn(m.deviceId);
+    }));
 
   it("revoking a host key recorded without realms still stops an existing placement", async () => {
     const m = await started();
@@ -970,6 +1022,66 @@ describe("host service stops on grant revocation", () => {
       ...CALLER,
       revision: { version: revision.version, sha512: revision.sha512 },
     });
+
+    /** A machine of the owner with the echo host service approved and consented. */
+    async function consented() {
+      const m = await machineWith(consentOf());
+      await approveFixture(db, orgId, m.deviceId, m.me.accountId, KEY, echoHostServiceSpec());
+      setFakeHostConsent(m.deviceId, KEY, true);
+      return m;
+    }
+
+    it("under the seam, an upgrade starts on device-only grants until the approved one's realm goes (#2278 M1)", () =>
+      underSeam(async () => {
+        const own = await granted(deviceOnly);
+        const caller = runningAs(own);
+        // the approved revision differs (an upgrade in progress) and is device-only too: both
+        // start checks take the seam's isolated server, as the owed stops do
+        const approved = await granted(deviceOnly);
+        await install(approved);
+        const m = await consented();
+        expect(await access.ensureHostService(caller, m.at, echoHostServiceSpec())).toMatchObject({
+          state: "running",
+        });
+        expect(fakeHostServiceRunning(m.deviceId, KEY)).toBe(true);
+        expect(await placements(m.deviceId)).toEqual([
+          expect.objectContaining({ stop_owed_at: null }),
+        ]);
+        // the approved revision's device realm: owed in the revoking transaction, then refused
+        await deviceRealmRevocationOwes(approved, m.deviceId);
+        await asPlatform("revoke the device realm", () =>
+          k.app
+            .get(ExtensionRevocations)
+            .revokeKeys(approved, [fullAccessKey("device")], { accountId: null }),
+        );
+        await stoppedOn(m.deviceId);
+        const refused = await refusal(
+          access.ensureHostService(caller, m.at, echoHostServiceSpec()),
+        );
+        expect(refused).toMatchObject({ code: "capability_missing", message: /approved revision/ });
+        expect(fakeHostServiceRunning(m.deviceId, KEY)).toBe(false);
+      }));
+
+    it("under the seam, the running revision's device-only grant decides its start (#2278 M1)", () =>
+      underSeam(async () => {
+        const own = await granted(deviceOnly);
+        const caller = runningAs(own);
+        const m = await consented();
+        expect(await access.ensureHostService(caller, m.at, echoHostServiceSpec())).toMatchObject({
+          state: "running",
+        });
+        await asPlatform("revoke the device realm", () =>
+          k.app
+            .get(ExtensionRevocations)
+            .revokeKeys(own, [fullAccessKey("device")], { accountId: null }),
+        );
+        await stoppedOn(m.deviceId);
+        const refused = await refusal(
+          access.ensureHostService(caller, m.at, echoHostServiceSpec()),
+        );
+        expect(refused).toMatchObject({ code: "capability_missing", message: /revoked/ });
+        expect(fakeHostServiceRunning(m.deviceId, KEY)).toBe(false);
+      }));
 
     /** Runs `write` in a transaction held open until the returned `commit` is called. */
     async function heldOpen(write: () => Promise<unknown>) {

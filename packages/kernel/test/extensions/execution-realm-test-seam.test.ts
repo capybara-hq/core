@@ -345,15 +345,15 @@ describe("the device access seam entry (5.1e)", () => {
       mode: "full-access",
       forcingKeys: [RAW_EGRESS],
     });
-    // not configured: no isolated tier, nothing is added either way
+    // not configured: no isolated tier, the whole decision is the same either way (#2278 L4)
     expect(
       executionDecision({
         keys: [HOST],
         server: true,
         host: "not_configured",
         testIsolatedPoints: [DEVICE_ACCESS_SEAM_ENTRY],
-      }).device,
-    ).toEqual(executionDecision({ keys: [HOST], server: true, host: "not_configured" }).device);
+      }),
+    ).toEqual(executionDecision({ keys: [HOST], server: true, host: "not_configured" }));
   });
 
   it("never lets the seam entry stand for an extension point", () => {

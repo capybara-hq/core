@@ -230,6 +230,7 @@ import { ExtensionUsageCounters, ExtensionUsageFlusher } from "./isolated/usage.
 import {
   channelFixtureFor,
   modelFixtureFor,
+  testAdmissionFor,
   testIsolatedPointsFor,
   testSectionGrantFor,
 } from "./isolation-test-seam.js";
@@ -2457,7 +2458,7 @@ export class ExtensionHost {
 
   /** Installed revisions retain only the named test grants. The model pin is config-only. */
   private testAdmission(name: string): IsolatedSectionGrant | undefined {
-    return this.options[KERNEL_ISOLATION_TEST_SEAMS]?.admission?.[name];
+    return testAdmissionFor(this.options, name);
   }
 
   /**
@@ -5527,7 +5528,13 @@ export class ExtensionHost {
               version: manifest.version,
               sha512: spec.isolated.sha512,
             }) && { modelFixture: { seams: this.options, sha512: spec.isolated.sha512 } }),
-          grant: stage ? spec.isolated.grant : await this.isolatedGrantFor(spec),
+          // a staged start reuses the convergence's admission, except the device realm of host
+          // services, read again from the live grant (#2278 L5; the lease refuses per call too)
+          grant:
+            stage &&
+            !(spec.isolated.section.manifest.permissions?.deviceAccess?.hostServices?.length ?? 0)
+              ? spec.isolated.grant
+              : await this.isolatedGrantFor(spec),
           // the kernel's permission set (tables parsed from the migration SQL), never the author's
           // annotation: what the grant was reviewed for
           declaresTables: spec.permissions.tables.length > 0,

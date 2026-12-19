@@ -168,6 +168,27 @@ acknowledgement is accepted, on these conditions.
     the hostServices rule gives every grant with host keys the server realm.
   - The revocation test was green without a new realm check in `create-ctx.ts`: the lease already
     withdraws host keys with a revoked device realm.
+- **Review fixes (#2278).**
+  - The promotion branch of the start check (the approved revision's grant) takes the same seam
+    flag, so the start check and the owed stops agree on every branch (M1).
+  - `testAdmissionFor` drops `deviceFullAccess` from the seam's flags at their one source, so the
+    migrate and config-declared boot checks never see one either (M2). `withTestAdmission` stays as
+    a second guard.
+  - Under the seam, a grant that records a server realm still in force keeps no host service once
+    that realm is revoked. The server may need the full access, and the revision goes pending, so
+    the stop is owed as without the seam (L2).
+  - A staged start of a revision with host services reads its grant again, not the convergence's
+    snapshot (L5). The lease still refuses per call within the 5 s epoch.
+- **Owed by the later ④ PRs.**
+  - **Config-declared archives (L1, ④p/⑤).** Under the seam, the config-declared boot check admits
+    from the seam flags alone, with no grant. A config-declared archive with host services is
+    therefore refused at boot, even after a real review covers its device realm. This fails
+    closed. Plan: defer the host services part of that check to activation, where
+    `isolatedGrantFor` reads the grant. The plugins harness loads plugins as config-declared
+    archives, so ④p's Local Agents test and ⑤ need this.
+  - **Isolated host calls after revocation (L3, ④p/④e).** The revocation tests prove the owed stop
+    and the lease withdrawal. Refusing the isolated broker's `ensureHostService` and `hostRequest`
+    after revocation is proven in ④p, and `onServiceEvent` delivery in ④e.
 - **Consent UI (④b).** The review and consent screens:
   - show "server: isolated" and "device: full access" as separate lines;
   - name each host service as running as the person, outside the sandbox;
