@@ -506,6 +506,19 @@ export class ServiceEvents {
     if (!instance) throw new Error(`extension ${d.extension} is not loaded on this replica`);
     const handler = instance.serviceEventHandlers.get(d.service);
     if (!handler) {
+      // A handler withdrawn by a revocation (the host key or the device realm): the service is
+      // stopped and a later grant means a new start, so the event has no consumer. Say so
+      // rather than "no handler"; an unconfirmed grant retries (fail closed).
+      const grant = await instance.owedEffectGrant(`${DEVICE_HOST_KEY_PREFIX}${d.service}`);
+      if (grant === "unconfirmed")
+        throw new Error(`the grant of ${d.extension} cannot be confirmed now`);
+      if (grant === "revoked") {
+        this.log.info(
+          "device service event dropped: the host service permission was revoked",
+          fields,
+        );
+        return this.markDelivered(d, seq);
+      }
       this.log.warn("device service event dropped: the extension registered no handler", fields);
       return this.markDelivered(d, seq);
     }
