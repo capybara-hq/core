@@ -23,6 +23,10 @@ import {
   extensionDbLoginReader,
 } from "../../src/db/extension-db.js";
 import { createDb } from "../../src/db/pool.js";
+import {
+  type IsolatedPgBorrowDiagnostic,
+  isolationPgBorrowDiagnostics,
+} from "../../src/extensions/isolated/diagnostics.js";
 import { IsolatedDbCredential } from "../../src/extensions/isolated/pg-credential.js";
 import {
   type PgLaneSocket,
@@ -316,10 +320,20 @@ describe.each(["socket", "tcp+tls"] as const)("over a %s upstream", (transport) 
         perform pg_catalog.set_config('capybara.org_id', '${ORG_B}', false); end $$`,
     );
     // the same connection's next transaction, on the backend prepared ahead for it
-    await expect.poll(() => mux.stats().borrowed).toBe(0);
-    const { rows } = await a.query(
-      "select pg_catalog.current_setting('app.marker', true) as marker, pg_catalog.current_setting('capybara.org_id') as org",
-    );
+    await expect.poll(() => mux.stats().prepared).toBe(1);
+    const traces: IsolatedPgBorrowDiagnostic[] = [];
+    const sink = (event: unknown) => traces.push(event as IsolatedPgBorrowDiagnostic);
+    isolationPgBorrowDiagnostics.subscribe(sink);
+    let rows: { marker?: string; org?: string }[];
+    try {
+      ({ rows } = await a.query(
+        "select pg_catalog.current_setting('app.marker', true) as marker, pg_catalog.current_setting('capybara.org_id') as org",
+      ));
+      await expect.poll(() => traces.length).toBe(1);
+    } finally {
+      isolationPgBorrowDiagnostics.unsubscribe(sink);
+    }
+    expect(traces[0]).toMatchObject({ prepared: true, roundTrips: 1 });
     expect(rows[0]?.marker ?? "").toBe("");
     expect(rows[0]?.org).toBe(ORG_A);
     expect(mux.stats().backends).toBe(1);

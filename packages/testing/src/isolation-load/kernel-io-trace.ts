@@ -32,6 +32,10 @@ export interface KernelIoTiming {
   pgPreludes: number;
   /** Borrows handed a backend prepared ahead: no prelude round trip on their path. */
   pgPrepared: number;
+  /** Backends logged in for the call's borrows (none when an idle one served them). */
+  pgLogins: number;
+  /** Borrows refused because too many borrows waited for a backend (`PgPoolBusyError`). */
+  pgBusy: number;
   /** Prelude done to the borrow's end: the transaction itself. */
   pgExecMs: number;
   redisCommands: number;
@@ -76,7 +80,11 @@ export function kernelIoTiming(
   let pgExecMs = 0;
   let pgPreludes = 0;
   let pgPrepared = 0;
+  let pgLogins = 0;
+  let pgBusy = 0;
   for (const borrow of pgBorrows) {
+    pgLogins += borrow.logins;
+    if (borrow.busy) pgBusy += 1;
     if (borrow.prepared) pgPrepared += 1;
     else if (borrow.assignedAt !== null) pgPreludes += 1;
     if (borrow.preparedAhead) pgPreludes += 1;
@@ -99,6 +107,8 @@ export function kernelIoTiming(
     pgPreludeMs,
     pgPreludes,
     pgPrepared,
+    pgLogins,
+    pgBusy,
     pgExecMs,
     redisCommands: redis.length,
     redisMs,

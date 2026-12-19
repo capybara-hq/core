@@ -179,6 +179,12 @@ export interface PgMultiplexerStats {
   /** Backends a borrower holds or one is being prepared in (a prepare-ahead's prelude too). */
   borrowed: number;
   waiting: number;
+  /** Prepare-ahead preludes in flight (#1519), counted in `borrowed` too. */
+  preparing: number;
+  /** Borrows waiting for a prepare-ahead prelude in flight to answer. */
+  claims: number;
+  /** Idle backends prepared ahead for a connection. */
+  prepared: number;
   clients: number;
   /** Client bytes held in the kernel: partial messages, unhandled messages and open batches. */
   bufferedBytes: number;
@@ -360,6 +366,8 @@ class Backend {
    * leaves idle, when another borrower takes it and when the connection closes.
    */
   preparedFor: PreparedFor | undefined;
+  /** Logged in and not handed to a borrow yet: the next borrow's trace counts the login. */
+  fresh = true;
   /** In the prelude mode for a prepare-ahead. */
   ahead: AheadPrelude | undefined;
   idleTimer: NodeJS.Timeout | undefined;
@@ -719,12 +727,21 @@ class BackendPool {
 
   stats() {
     let borrowed = 0;
-    for (const b of this.backends) if (b.mode === "borrowed" || b.mode === "prelude") borrowed++;
+    let preparing = 0;
+    let claims = 0;
+    for (const b of this.backends) {
+      if (b.mode === "borrowed" || b.mode === "prelude") borrowed++;
+      if (b.ahead) preparing++;
+      if (b.ahead?.claim) claims++;
+    }
     return {
       backends: this.backends.size,
       idle: this.idle.length,
       borrowed,
       waiting: this.waiters.size,
+      preparing,
+      claims,
+      prepared: this.idle.filter((b) => b.preparedFor).length,
     };
   }
 
@@ -732,6 +749,8 @@ class BackendPool {
   async serverParameters(signal: AbortSignal): Promise<Buffer> {
     if (this.parameters) return this.parameters;
     const backend = await this.borrowRaw("", "service", signal);
+    // the connection's handshake logged it in, not a borrow
+    backend.fresh = false;
     this.release(backend);
     return this.parameters ?? Buffer.alloc(0);
   }
@@ -755,7 +774,7 @@ class BackendPool {
       if (trace) trace.assignedAt = diagnosticClock();
       const prepared = await this.takePrepared(owner, signal);
       if (prepared) {
-        if (this.preparable(owner) && !signal.aborted) {
+        if (prepared.mode !== "closed" && this.preparable(owner) && !signal.aborted) {
           if (trace) {
             trace.preparedAt = diagnosticClock();
             trace.prepared = true;
@@ -763,11 +782,15 @@ class BackendPool {
           return prepared;
         }
         // the lease or the connection ended while the prelude answered: never handed over
-        this.release(prepared);
+        if (prepared.mode !== "closed") this.release(prepared);
       }
     }
     for (let attempt = 0; ; attempt++) {
       const backend = await this.borrowRaw(orgId, principal, signal);
+      if (backend.fresh) {
+        backend.fresh = false;
+        if (trace) trace.logins += 1;
+      }
       // the borrow's own work: the hand-off to the prelude's write, then its answer to here
       const handOff = stageStamp(diagnosticCallId);
       if (trace) {
@@ -1815,6 +1838,8 @@ class ClientConnection {
           roundTrips: 0,
           prepared: false,
           preparedAhead: false,
+          logins: 0,
+          busy: false,
         }
       : undefined;
     try {
@@ -1840,7 +1865,10 @@ class ClientConnection {
       this.transactionTimer.unref();
       return true;
     } catch (error) {
-      if (trace) publishBorrow(trace, this.closed ? "closed" : "refused");
+      if (trace) {
+        trace.busy = error instanceof PgPoolBusyError;
+        publishBorrow(trace, this.closed ? "closed" : "refused");
+      }
       if (this.closed) return false;
       // the batch that needed it is dropped; the client may retry
       this.socket.write(
