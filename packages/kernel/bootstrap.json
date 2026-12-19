@@ -3,7 +3,7 @@
   "schemaVersion": 1,
   "marketplace": {
     "url": "https://github.com/capybara-hq/plugins.git",
-    "commit": "3b7ba6c145c625ed198c3b369048bdd0a529372a"
+    "commit": "908eba1b4bd5aa97cea7f348841d0eec86d18f38"
   },
   "plugins": [
     {
@@ -90,8 +90,8 @@
       "name": "device-docker",
       "source": "npm",
       "npm": "@capybara-hq/plugin-device-docker",
-      "version": "0.1.0-rc.42",
-      "integrity": "sha512-om8Gp/9a4bp/iy9ksLbGOylHXdnvfhRX4SItZDgyiaXdgtUc0NucW2bFTisEhyrBz8IFZE86FobyaSvu+FMHag==",
+      "version": "0.1.0-rc.43",
+      "integrity": "sha512-r22NymV3w3y6LpZp4PfDCvLB0OkWTQecFn8GZddxIT0S5FcVi2hohTVcndGP2z5mGYgDeemIkfiOShWKOYhqrg==",
       "required": false
     },
     {
