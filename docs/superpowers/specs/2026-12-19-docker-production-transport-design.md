@@ -379,7 +379,10 @@ E2B's envd `process.Start`. The E2B owner agreed the rows below, and they bind b
       with the contract, except files owned by `sandbox` or `capybara-svc`, which grant nothing
       beyond those accounts. The walk covers every mount except `proc`, `sys`, `dev` and mounts
       marked `nosuid` in `/proc/self/mountinfo`. (Requiring `nosuid` everywhere is impossible:
-      Docker named volumes such as `/workspace` cannot be mounted `nosuid`.);
+      Docker named volumes such as `/workspace` cannot be mounted `nosuid`.) `/workspace` is walked
+      only by `harden` and by `settle`, once per incarnation, not by every `version`: the check
+      exists to catch image and template escalation paths, and a root-owned setid file placed
+      there at runtime would already need root (coordinator ruling);
     - `kernel.yama.ptrace_scope` is at least 1 where `/proc/sys` is writable (`harden` sets it on
       E2B). Where `/proc/sys` is read-only, as on Docker, the host value is only reported.
 
