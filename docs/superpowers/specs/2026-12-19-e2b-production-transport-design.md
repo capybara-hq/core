@@ -10,6 +10,10 @@ transports belong to #1519. This spec covers E2B only.
   unlocked account anywhere) and Docker N3 (uid-based kills, digest in every root frame). It
   also covers the should-fix items: `XactLock` for the caps, the check-value first write,
   `deployment.id`, 429 as assumed, and multi-match as abandoned.
+- **Revision 4** replaces E3's "refuse the stock template" with the coordinator's ruling
+  "option A". The kernel hardens each VM disk with `harden` and verifies it on every
+  incarnation; the template is never changed. It records the H2 live evidence, and adds the
+  envd token requirement and its probe from the P1a review (§4.3).
 - **Docker** has its own spec (#2298). Docker owns the shared agent contract (§4.3); this
   transport consumes it.
 
@@ -318,26 +322,73 @@ agreed points:
   - The kernel never relies on a digest recorded in PG.
   - The shared contract in #2298 defines both the per-frame digest and the escalation check
     below. c47674ba is adding them (Docker N3).
-- **The template check** is the `version` subcommand, run as root on the first call of each
-  incarnation. It must prove that nothing reachable from `sandbox` or `capybara-svc` leads to
-  root (E3):
+- **VM hardening and the template check (E3, ruling "option A").** The template is never
+  changed. The kernel hardens **each VM's disk once**, with the `harden` verb of the shared
+  /opt/cap contract. It runs as root on the first root call after create, while the network is
+  still closed and before any `sandbox` or `capybara-svc` work. `harden`:
+  - locks every account with an empty password in `/etc/shadow`, root included, and sets an
+    empty `/etc/passwd` password field to `x`;
+  - locks E2B's `user`, gives it the shell `/usr/sbin/nologin` and removes it from the `sudo`
+    and `admin` groups. It empties `sudo`, `admin` and `wheel` in `group` and `gshadow`;
+  - deletes every `NOPASSWD` (and `!authenticate`) rule in `/etc/sudoers` and
+    `/etc/sudoers.d/*`;
+  - removes `nullok` and `nullok_secure` from **every** file in `/etc/pam.d` (and
+    `/etc/pam.conf`);
+  - then runs the checks below.
+
+  Then on **every incarnation**, `version` runs as root on the first call. It verifies that
+  state without changing anything and must prove that nothing reachable from `sandbox` or
+  `capybara-svc` leads to root:
   - the agent digest equals the kernel's pin;
-  - **no `NOPASSWD` rule** exists anywhere in sudoers (`/etc/sudoers`, `/etc/sudoers.d/*`), for
-    any user or group, and no rule at all names `sandbox` or `capybara-svc`;
-  - **every account except root** has a locked password or no password field (`!` / `*` in
-    shadow), and none has an empty password. This includes E2B's stock `user`. The root password
-    is locked too. PAM `nullok` therefore has nothing to accept;
-  - `sandbox` and `capybara-svc` belong only to their own primary groups;
-  - no setuid or setgid file and no file capability exists outside a pinned allowlist;
+  - no `NOPASSWD` or `!authenticate` rule exists anywhere in sudoers, for any user or group;
+    sudoers includes nothing except `/etc/sudoers.d`; no rule names `sandbox` or `capybara-svc`;
+  - no account has an empty password, `user` is locked with no login shell, and no uid 0 exists
+    except root;
+  - no PAM file has `nullok`;
+  - `sandbox` and `capybara-svc` belong only to their own primary groups, and the `sudo`,
+    `admin` and `wheel` groups have no members;
+  - no setuid or setgid file and no file capability exists outside a pinned allowlist. The
+    allowlist is the image's Debian set plus E2B's `sudo`, `fusermount3` and `mount.nfs`. The scan
+    skips directories that are not root's or that anyone may write: only root makes a root-owned
+    setuid file there. It takes about 50 ms on a VM;
   - no file under another account's home is writable by `sandbox` or `capybara-svc`.
 
-  A template that keeps E2B's stock `user` with passwordless sudo is **refused**. The operator's
-  template must lock `user` and remove its sudoers rule, and the README gives the Dockerfile
-  lines.
-  - **Assumed (H2):** that E2B does not re-add `user` or its sudoers rule after the
-    template's own build steps. The live suite checks it.
-  - If E2B does re-add it, the transport cannot run on that E2B, and I bring it to the
-    coordinator as a decision. The kernel does not mutate the template at runtime.
+  A failed check **fails closed**: the host refuses every non-root exec on an incarnation that
+  is unhardened or fails `version`, and reports the device unusable. `harden` is idempotent, and
+  an existing VM (made before `harden` existed) is hardened on its next first root call.
+- **Live evidence (H2 settled, 2026-12-19).** E2B's template build logs show a `[base]` stage
+  (`DEFAULT USER user`) and a final `[config]` stage ("Create default user 'user'", "Add sudo to
+  'user' with no password"). The `[config]` stage runs **after** the template's own build steps,
+  so a lock done in a build step does not hold for `user`. A root lock does survive, because
+  `[config]` doesn't touch root. On the production template `capybara-sandbox-0-1-0-rc-37`:
+  - `user` is uid 1101, has an empty password and is in `sudo` (27);
+  - `/etc/sudoers` has `user ALL=(ALL:ALL) NOPASSWD: ALL`;
+  - root's password is empty;
+  - `/etc/pam.d/common-auth` has `pam_unix.so nullok`.
+
+  As the sandbox user, `su user` then `sudo -n id -u` printed `0`, and `su root` worked
+  directly. After the runtime hardening both fail (`Authentication failure`). The hardening
+  survives a pause without memory and a later connect. The probe stays in the live suite
+  permanently, as a regression check, next to the envd probe below (plugins#550 adds both to the
+  in-process plugin as a hotfix).
+- **envd needs its token (P1a review).** envd runs as root on port 49983 inside the VM and is
+  reachable from every uid. The host creates every sandbox with `secure: true`, so envd requires
+  the access token, and a create answer without a token is refused (as `targetOf` does today).
+  The token must never be visible to the sandbox user: not in its environment, not in files,
+  not in envd's `/proc`. Live probe as the sandbox user, without the token:
+  - `GET /files?path=/etc/shadow` with the root user, and with `username=root`: 401 (`missing
+    signature query parameter`);
+  - `process.Process/Start` as root: 401;
+  - no token-like variable in the environment, and envd's `/proc/<pid>/environ` and `fd`: denied;
+  - a root search for the token over the file system and every `/proc/*/environ` and `cmdline`:
+    no match.
+
+  E2B now issues a token and enforces it **even when `secure: false` is requested** (by the SDK
+  and by `POST /sandboxes`), so a token-less envd could not be produced to test against. The
+  host still asks for `secure: true` explicitly and refuses a token-less answer. **Residual:**
+  any uid can get an MMDS v2 session token (`PUT /latest/api/token`) and read MMDS, which holds
+  `accessTokenHash` (128 hex digits). That is a hash of a random token, not the token, and it
+  gives no envd access. The live suite records the MMDS fields so a change is visible.
 - **Templates are operator-built only (N8).** `template` is required. The host refuses creates
   when the alias or id is missing, public or not ready. The kernel builds no templates.
 
@@ -657,10 +708,15 @@ Every new unit or container test joins its list in the same PR.
   - a second team;
   - **a second kernel on the same team**, as a database clone with and without the same marker
     secret;
-  - a template with any of these:
+  - a template in E2B's stock state (`user` with an empty password, `sudo` and `NOPASSWD`, root
+    with an empty password, PAM `nullok`): `harden` locks it on the first root call, and
+    `version` passes after that;
+  - a VM where any of these comes back after `harden`, or that `harden` cannot fix, refused for
+    non-root exec:
     - `sudo` for the sandbox user;
-    - E2B's stock `user` with `NOPASSWD`;
-    - any account with an empty password;
+    - a `NOPASSWD` rule or a sudoers include outside `/etc/sudoers.d`;
+    - any account with an empty password, or a second uid 0;
+    - PAM `nullok`;
     - a setuid binary outside the allowlist;
     - a group-writable or symlinked `/opt/cap`;
   - a late orphan whose pinned version was released, deleted with the head (E2).
@@ -682,7 +738,7 @@ This runs in PRs 1, 3 and 8.
 | 2 | Marker secret and check value; the inventory sweep with positive-evidence deletion, caps, audit, metrics and alert | A clone with a different secret refuses and matches nothing; a clone with the same secret is reported (the documented case); unknown markers are reported only; reserved and pending allocations are never deleted; truncation metric |
 | 3 | Brokered registration `{ transport: "e2b" }`, static admission naming `apiKey`, `reviewedE2bConfig` (https, no defaults), host route and profile from effective config, in-process refusal under the seam | Admission parity: the key is brokered only for this exact shape; an `http:` URL or a schema default refuses; canaries |
 | 4 | Create finality: intent producer and caps, dispatch claim with PG-time abort, reconcile with claim, PG gate and the safe multi-match path, platform `abandoned_unresolved` migration | Lost reply then adopt; late commit then orphan, deleted by the sweep; two matches bind none; reconcile racing a definite reply on two replicas; early BullMQ fire under skew re-delays |
-| 5 | Lifecycle and work methods through the v2 agent; network ordering host-side; template and integrity checks | Most recent rules win across two replicas; narrowing runs `kill.all` both sides; closed before pause; the sudo, setuid or tampered-agent template refused; `runDeviceProviderConformance` on isolated E2B |
+| 5 | Lifecycle and work methods through the v2 agent; network ordering host-side; template and integrity checks | Most recent rules win across two replicas; narrowing runs `kill.all` both sides; closed before pause; `harden` on the first root call, an unhardened or failing incarnation refused for non-root exec, a tampered agent refused; live su/sudo and envd-without-token probes; `runDeviceProviderConformance` on isolated E2B |
 | 7 | Stops and erasure: cloud `recordStop`, production `DeviceStopHost` resolver, tree and host-service owners, `E2bCloudErasure` (paused as stopped), bind report | Owed kill within 5 s with the plugin uninstalled; erasure from pending, identified and bound, through to absent; revoked key → abandonment with orphan records |
 | 8 | Container evidence: two replicas, a real isolated child, the full flow, revocation mid-call | `isolated-device-e2b.dual.test.ts` in the `container` project; canaries |
 | 6 | **Later, before P1:** services and host-held service streams through the v2 agent | Stream closes on generation change; relay killed; viewer caps |
@@ -720,12 +776,14 @@ PRs 1, 2, 3, 4, 7 and 8 are security-relevant and get the coordinator's review.
 
 - **H1.** The 5.3a marking stays with the coordinator. This spec supplies evidence and enables
   nothing.
-- **H2.** Five vendor assumptions stay **assumed** until the live suite runs:
+- **H2.** Four vendor assumptions stay **assumed** until the live suite runs:
   - the 180 s create-commit bound;
   - list consistency after create;
   - `memory: false` connects;
-  - a 429 having no effect;
-  - E2B not re-adding a sudo `user` after the template's build steps.
+  - a 429 having no effect.
+
+  The fifth, E2B not re-adding a sudo `user` after the template's build steps, was checked
+  live and is **false**. It is answered by the `harden` verb (§4.3).
 - **The constraint.** One live database per E2B team (§5.5). Clones with their own marker secret
   are safe by construction. Clones that also copy the config are under the constraint.
 - **Later steps.** Rotation adoption, marker-secret rotation and service streams (PR 6, before
