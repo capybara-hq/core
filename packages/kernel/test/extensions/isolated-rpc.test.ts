@@ -717,6 +717,58 @@ describe("traced frame coding (#1519)", () => {
     expect(store).not.toHaveBeenCalled();
   });
 
+  it("reads no diagnostic clock and adds no frame fields for an untraced exchange (#2307)", async () => {
+    // every diagnostic stamp reads the wall clock, `performance.timeOrigin + performance.now()`;
+    // the RPC layer reads `timeOrigin` nowhere else, so its reads count the stamps taken
+    const origin = vi.spyOn(performance, "timeOrigin", "get");
+    const one = new PassThrough();
+    const two = new PassThrough();
+    const sent: string[] = [];
+    two.on("data", (chunk: Buffer) => sent.push(chunk.toString("latin1")));
+    one.on("data", (chunk: Buffer) => sent.push(chunk.toString("latin1")));
+    // as in production: the kernel stamps only while a stage subscriber listens, the child only
+    // for a request the kernel asked it to trace
+    const kernel = new IsolatedRpcPeer(one, two, {
+      frameCoding: kernelCoding,
+      handle: async () => "callback reply",
+    });
+    const child = new IsolatedRpcPeer(two, one, {
+      frameCoding: {
+        active: () => false,
+        request: (payload) =>
+          (payload as { diagnostics?: boolean }).diagnostics
+            ? (payload as { call: string }).call
+            : undefined,
+        outgoing: (payload) => (payload as { call?: string } | null)?.call,
+        report: true,
+      },
+      handle: async (_method, payload) => {
+        await child.call("broker.kv.get", { call: (payload as { call?: string }).call });
+        return "answer";
+      },
+    });
+    peers.push(kernel, child);
+    try {
+      expect(isolationStageDiagnostics.hasSubscribers).toBe(false);
+      origin.mockClear();
+      await expect(kernel.call("invoke", { call: "c" })).resolves.toBe("answer");
+      expect(origin).not.toHaveBeenCalled();
+      // nor does any frame carry a report
+      expect(sent.join("")).not.toContain("frameCoding");
+      // the control: the same call traced, under a subscriber, does read it
+      const observe = () => {};
+      isolationStageDiagnostics.subscribe(observe);
+      try {
+        await kernel.call("invoke", { call: "c" }, { diagnosticCallId: "c" });
+      } finally {
+        isolationStageDiagnostics.unsubscribe(observe);
+      }
+      expect(origin).toHaveBeenCalled();
+    } finally {
+      origin.mockRestore();
+    }
+  });
+
   it("reports the child's own frame coding of a traced call on its terminal frame", async () => {
     const { channel } = await import("node:diagnostics_channel");
     const { ISOLATED_CHILD_FRAME_CODING_DIAGNOSTICS, ISOLATED_STAGE_DIAGNOSTICS } = await import(

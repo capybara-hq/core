@@ -386,6 +386,23 @@ it("traces a model stream under the harness's diagnostic call id, with the child
   expect(report?.firstDataMs).toBeGreaterThanOrEqual(0);
 });
 
+it("reads no diagnostic clock on an untraced stream through the lane (#2307)", async () => {
+  const chat = await registry.resolve("a", ref("fake-1"));
+  // warm the lane first, so only the call's own path is counted
+  for await (const _event of chat.provider.stream(request("echo:warm"), { signal })) {
+  }
+  // every diagnostic stamp reads `performance.timeOrigin`; untraced, nothing on the way should
+  const origin = vi.spyOn(performance, "timeOrigin", "get");
+  try {
+    expect(isolationStageDiagnostics.hasSubscribers).toBe(false);
+    for await (const event of chat.provider.stream(request("echo:hello"), { signal }))
+      expect(event).toBeDefined();
+    expect(origin).not.toHaveBeenCalled();
+  } finally {
+    origin.mockRestore();
+  }
+});
+
 it("reconfirms each broker callback even without a deployment schema", async () => {
   const { provider } = await registry.resolve("a", ref("fake-1"));
   for await (const _event of provider.stream(
