@@ -60,5 +60,10 @@ if (listenHost === undefined) proxy.listen(2376);
 else proxy.listen(2376, listenHost);
 // A server of its own on its own socket: it shares no route with the forwarding proxy above.
 if (probeSocket !== undefined && probeKey !== undefined) {
-  await startEnginePeerProbe({ listen: probeSocket, engineSocket: socket, keyPath: probeKey });
+  await startEnginePeerProbe({
+    listen: probeSocket,
+    engineSocket: socket,
+    engineGid: gid,
+    keyPath: probeKey,
+  });
 }

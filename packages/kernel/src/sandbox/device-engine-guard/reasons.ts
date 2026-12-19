@@ -10,6 +10,7 @@ export const GUARD_REASONS = [
   "engine_response_invalid",
   "json_invalid",
   "info_invalid",
+  "facts_missing",
   "image_invalid",
   "key_missing",
   "peer_missing",

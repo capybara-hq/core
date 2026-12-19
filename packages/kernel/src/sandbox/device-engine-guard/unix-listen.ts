@@ -1,9 +1,10 @@
 import { once } from "node:events";
-import { lstat, unlink } from "node:fs/promises";
+import { chmod, lstat, unlink } from "node:fs/promises";
 import type { Server } from "node:net";
 
 /**
- * Listens on a Unix socket path. A socket left at the path by an earlier run is removed first;
+ * Listens on a Unix socket path with mode 0660 (owner and group: the one peer that shares the
+ * socket's volume and group). A socket left at the path by an earlier run is removed first;
  * anything else at the path (a file, a directory, a symlink) refuses to start.
  */
 export async function listenUnix(server: Server, path: string): Promise<void> {
@@ -22,6 +23,7 @@ export async function listenUnix(server: Server, path: string): Promise<void> {
       throw error;
     }),
   ]);
+  await chmod(path, 0o660);
 }
 
 /** Stops the server and destroys every connection it still holds. */

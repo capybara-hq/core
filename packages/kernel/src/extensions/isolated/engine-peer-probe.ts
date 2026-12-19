@@ -1,4 +1,5 @@
 import { EventEmitter, once } from "node:events";
+import { lstat } from "node:fs/promises";
 import { createConnection, createServer, type Socket } from "node:net";
 import {
   deriveEngineKeys,
@@ -26,6 +27,10 @@ export interface EnginePeerProbeOptions {
   listen: string;
   /** The isolation Engine I. */
   engineSocket: string;
+  /** The group that must own I's socket. */
+  engineGid: number;
+  /** Test seam: the owner I's socket must have (production: root, 0). */
+  engineOwnerUid?: number;
   /** K, created by the device guard; this side only reads it. */
   keyPath: string;
   maxConcurrent?: number;
@@ -33,8 +38,24 @@ export interface EnginePeerProbeOptions {
   onRefusal?: (reason: GuardReason) => void;
 }
 
-/** I's ID through the strict parse, on a fresh connection closed after the one request. */
-async function isolationEngineId(path: string, signal: AbortSignal): Promise<string> {
+/**
+ * I's ID through the strict parse, on a fresh connection closed after the one request. The socket
+ * is checked with lstat first, as the device guard checks D's: a socket, the expected owner and
+ * group, not writable by others.
+ */
+async function isolationEngineId(
+  options: EnginePeerProbeOptions,
+  signal: AbortSignal,
+): Promise<string> {
+  const path = options.engineSocket;
+  const info = await lstat(path).catch(() => refuse("engine_socket_unsafe"));
+  if (
+    !info.isSocket() ||
+    info.uid !== (options.engineOwnerUid ?? 0) ||
+    info.gid !== options.engineGid ||
+    (info.mode & 0o002) !== 0
+  )
+    refuse("engine_socket_unsafe");
   const socket = createConnection({ path, signal });
   socket.on("error", () => socket.destroy());
   try {
@@ -66,7 +87,7 @@ export async function startEnginePeerProbe(options: EnginePeerProbeOptions) {
 
   async function answer(socket: Socket, nonce: Buffer, signal: AbortSignal) {
     const keys = deriveEngineKeys(await readEngineKey(options.keyPath));
-    const tag = engineTag(keys.cmp, await isolationEngineId(options.engineSocket, signal));
+    const tag = engineTag(keys.cmp, await isolationEngineId(options, signal));
     if (!socket.destroyed) socket.end(Buffer.concat([tag, keyConfirm(keys.kc, nonce, tag)]));
   }
 

@@ -139,6 +139,31 @@ describe("the attest", () => {
     expect(answer.json().images).toEqual({ sandbox: true, egress: false });
   });
 
+  it("listens with mode 0660", async () => {
+    const env = await setup();
+    expect((await stat(env.options.listen)).mode & 0o777).toBe(0o660);
+  });
+
+  it.each([
+    [
+      "seccomp is not on its builtin profile",
+      { SecurityOptions: ["name=apparmor", "name=seccomp,profile=unconfined"] },
+    ],
+    ["AppArmor is off", { SecurityOptions: ["name=seccomp,profile=builtin"] }],
+    ["cgroup v1", { CgroupVersion: "1" }],
+  ])(
+    "refuses the attest when %s: a missing daemon default never reads as ok",
+    async (_name, change) => {
+      const env = await setup();
+      env.engine.info = { ...(env.engine.info as Record<string, unknown>), ...change };
+      const client = await env.connect();
+      const answer = await client.attest();
+      expect(answer.status).toBe(403);
+      expect(answer.json()).toEqual({ code: "device_engine_guard", reason: "facts_missing" });
+      await client.closed;
+    },
+  );
+
   it("creates K once and never regenerates it while it exists", async () => {
     const env = await setup();
     const first = await readFile(env.options.keyPath);

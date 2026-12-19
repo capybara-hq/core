@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { rm, writeFile } from "node:fs/promises";
+import { chmod, rm, stat, writeFile } from "node:fs/promises";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -19,6 +19,11 @@ import {
 
 const ID_D = "0d0d0d0d-1111-4222-8333-444455556666";
 const ID_I = "1a1a1a1a-1111-4222-8333-444455556666";
+/** The isolation Engine socket's expected owner: the test process (production: root, the docker gid). */
+const ENGINE_OWNER = {
+  engineGid: process.getgid?.() ?? 0,
+  engineOwnerUid: process.getuid?.() ?? 0,
+};
 const DEPLOYMENT = "7e57e57e-aaaa-4bbb-8ccc-dddddddddddd";
 
 const cleanups: (() => Promise<unknown>)[] = [];
@@ -77,6 +82,7 @@ async function lab(
   cleanups.push(guard.close);
   if (!options.probe) {
     const probe = await startEnginePeerProbe({
+      ...ENGINE_OWNER,
       listen: probeSocket,
       engineSocket: i.path,
       keyPath: probeKey,
@@ -126,6 +132,7 @@ describe("the paired attest", () => {
     const env = await lab({ probe: "custom" });
     const real = join(env.tmp.dir, "real");
     const probe = await startEnginePeerProbe({
+      ...ENGINE_OWNER,
       listen: real,
       engineSocket: env.i.path,
       keyPath: env.keyPath,
@@ -165,6 +172,7 @@ describe("the paired attest", () => {
   it("refuses while the isolation side cannot read K", async () => {
     const env = await lab({ probe: "custom" });
     const probe = await startEnginePeerProbe({
+      ...ENGINE_OWNER,
       listen: env.probeSocket,
       engineSocket: env.i.path,
       keyPath: join(env.tmp.dir, "absent"),
@@ -182,7 +190,11 @@ describe("the paired attest", () => {
 });
 
 describe("the isolation guard's probe", () => {
-  async function probeLab(maxConcurrent?: number) {
+  async function probeLab(
+    maxConcurrent?: number,
+    overrides: Partial<Parameters<typeof startEnginePeerProbe>[0]> = {},
+    prepare?: (engine: string) => Promise<void>,
+  ) {
     const tmp = await shortTmp();
     cleanups.push(tmp.remove);
     const i = await startFakeEngine(tmp.dir, "i", ID_I);
@@ -190,15 +202,18 @@ describe("the isolation guard's probe", () => {
     const keyPath = join(tmp.dir, "k");
     await writeFile(keyPath, randomBytes(32), { mode: 0o440 });
     const listenPath = join(tmp.dir, "p");
+    await prepare?.(i.path);
     const probe = await startEnginePeerProbe({
+      ...ENGINE_OWNER,
       listen: listenPath,
       engineSocket: i.path,
       keyPath,
       ...(maxConcurrent !== undefined && { maxConcurrent }),
       deadlineMs: 300,
+      ...overrides,
     });
     cleanups.push(probe.close);
-    return { i, listenPath, probe };
+    return { i, listenPath, probe, keyPath };
   }
 
   async function raw(path: string, bytes: Buffer) {
@@ -241,6 +256,43 @@ describe("the isolation guard's probe", () => {
     env.i.reply = (r) =>
       r.path === "/v1.44/info" ? jsonReply(200, `{"ID":"${ID_I}","ID":"${ID_I}"}`) : undefined;
     expect(await raw(env.listenPath, randomBytes(32))).toHaveLength(0);
+  });
+
+  it("listens with mode 0660", async () => {
+    const env = await probeLab();
+    expect((await stat(env.listenPath)).mode & 0o777).toBe(0o660);
+  });
+
+  it.each([
+    ["a regular file", async (engine: string) => ({ engineSocket: `${engine}.file` }), true],
+    [
+      "a socket writable by others",
+      async (engine: string) => {
+        await chmod(engine, 0o777);
+        return {};
+      },
+      false,
+    ],
+    ["the wrong owner", async () => ({ engineOwnerUid: ENGINE_OWNER.engineOwnerUid + 1 }), false],
+    ["the wrong group", async () => ({ engineGid: ENGINE_OWNER.engineGid + 1 }), false],
+  ])("answers nothing and never connects when I's socket is %s", async (_name, change, file) => {
+    let overrides: Partial<Parameters<typeof startEnginePeerProbe>[0]> = {};
+    const env = await probeLab(undefined, {}, async (engine) => {
+      if (file) await writeFile(`${engine}.file`, "");
+      overrides = await change(engine);
+    });
+    await env.probe.close();
+    const probe = await startEnginePeerProbe({
+      ...ENGINE_OWNER,
+      listen: `${env.listenPath}2`,
+      engineSocket: env.i.path,
+      keyPath: env.keyPath,
+      deadlineMs: 300,
+      ...overrides,
+    });
+    cleanups.push(probe.close);
+    expect(await raw(`${env.listenPath}2`, randomBytes(32))).toHaveLength(0);
+    expect(env.i.connections).toBe(0);
   });
 
   it("closes probes over the concurrency cap without answering", async () => {

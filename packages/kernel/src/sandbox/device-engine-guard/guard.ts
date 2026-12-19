@@ -244,6 +244,10 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
     const info = await engineCall(engine, "GET", `${DEVICE_ENGINE_API}/info`);
     if (info.status !== 200) refuse("info_invalid");
     const { id, facts } = parseEngineInfo(info.body);
+    // The daemon defaults every placement needs refuse here, so they can never read as ok. The
+    // runtime (runsc or userns, by S7 and placement) and the pinned images (pulled through this
+    // guard) are reported for the kernel route, which must refuse on a false one (C3).
+    if (!facts.seccomp || !facts.apparmor || !facts.cgroupV2) refuse("facts_missing");
     const present = async (ref: string) => {
       const image = await engineCall(engine, "GET", `${DEVICE_ENGINE_API}/images/${ref}/json`);
       if (image.status === 404) return false;
