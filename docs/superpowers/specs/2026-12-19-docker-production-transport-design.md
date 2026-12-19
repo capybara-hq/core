@@ -170,7 +170,21 @@ device Engine D           isolation guard ◄── probe socket (§2.3), paired
   the guard and dockerd cannot read one body differently. Exec bodies name no networks. For each
   network the create body names (`NetworkMode`, `EndpointsConfig`), the guard inspects the network
   on the same Engine connection. It refuses unless the network carries the kernel profile label
-  `dev.capybara.owner=kernel` and has no `com.docker.compose.project` label.
+  `dev.capybara.owner=kernel`, has no `com.docker.compose.project` label, **and** has the §2.6
+  properties: `Internal: true`, or it is the one configured egress network with ICC off and no
+  gateway. A label can be forged by anyone who creates a `cap-` network, so the properties are what
+  count. The guard checks `POST networks/create` bodies the same way and refuses a create that
+  lacks them.
+- **Path allowlist in the guard.** The guard mirrors the §2.5 allowlist itself, so it does not rely
+  on HAProxy alone:
+  - `containers/*/attach` and `attach/ws` are refused;
+  - `exec/*/start` is forwarded as a plain request only with `Detach: true` in a strict-JSON body,
+    and the only admitted upgrade is `POST /v1.44/exec/<id>/start` with `Upgrade: tcp`;
+  - query keys match `[A-Za-z0-9_]+`, with no `%`, no `;` and no duplicate key;
+  - the upgrade path has a body-read deadline, and a tunnel lives at most 120 s.
+- **Source and floods.** HAProxy deletes any client copy of `x-capybara-src` and sets its own (C2b).
+  The guard requires the header, rate-limits attests per source, and bounds concurrent probes to
+  the probe cap.
 - **One guard is a single point of failure.** That is acceptable for single-host Compose. A guard
   restart turns the dispatches in flight into unknown outcomes (§4).
 
@@ -178,6 +192,17 @@ device Engine D           isolation guard ◄── probe socket (§2.3), paired
 
 **What the attest answers.** The guard answers `GET /_capybara/attest` itself and never forwards it
 (Must fix 4).
+
+**Who may attest (S3).**
+- A secret, non-hot, platform-only kernel config field holds a per-deployment caller secret. Only
+  the kernel replicas and the guard have it; extension lanes and sandboxes never do.
+- On a new connection the guard first issues a 32-byte nonce, single-use, bound to that connection
+  and valid for 10 s. The challenge reveals nothing else.
+- The attest carries `HMAC-SHA256(secret, "cap engine caller v1" ‖ nonce ‖ request line)`. The guard
+  checks it with `timingSafeEqual` before it does anything else.
+- On failure the guard answers nothing (no `engineTag`, no `deploymentId`) and closes the
+  connection.
+- A missing measured fact (image, `runsc`, seccomp) is a refusal in C3, never an "ok".
 
 | Fact | How | Kind |
 | --- | --- | --- |
@@ -559,7 +584,7 @@ go to the maintainer. The coordinator has accepted S2, S4, S5 and S6 with the mi
 | --- | --- | --- | --- |
 | **S1** | **Trust anchor** | The pairing row lives in PG and K on a guard-only volume, on single-host Compose. The installer, host OS and operator are trusted. **No claim is made against a restored host or PG snapshot, a cloned daemon identity or root on the host.** The pairing protocol's independent authority and host supervisor are dropped. | The K volume is excluded from backups, so a restore changes every tag and every device fails closed until re-enrollment. A runbook line and a `doctor` check cover it. |
 | S2 | Measurement granularity | D is measured on the held business connection at every attest, and I live at every attest, with no cache. The guard forwards only on a connection whose own last attest succeeded. | The attest cost (two `/info` calls plus the probe) is measured and budgeted in T9. |
-| **S3** | **Kernel-to-guard authentication** | Network position only, with no mTLS. A hostile isolated revision has no network. | `cap-` names only. The guard refuses Compose-labelled and unlabelled networks. `doctor` and `check:compose-sandbox` assert the `sandbox` network's members and that `internal: true` holds. |
+| **S3** | **Kernel-to-guard authentication** | A per-deployment caller secret, with no mTLS (coordinator ruling after the #2304 review). Network position is a second layer, not the basis. A hostile isolated revision has no network and no secret. | Every attest carries an HMAC over a single-use guard nonce and the request line (§2.3). `cap-` names only. The guard refuses Compose-labelled and unlabelled networks and networks without the §2.6 properties. `doctor` and `check:compose-sandbox` assert the `sandbox` network's members, that `internal: true` holds, and that extension lanes and sandbox containers cannot reach sandbox-proxy. |
 | S4 | Enrollment | Automatic and audited when no row and no Docker device exist. Re-enrollment needs a human CLI confirmation. | D ≠ I is still checked live on every attest. |
 | S5 | Peer probe | Nonce-bound key confirmation, a single creator of K, refusal when K is missing, a fixed size and a concurrency bound. | Tested with two keys and D = I (T3b). |
 | S6 | Swapped daemon | Root on the host is outside the model. | `S_ISSOCK` and owner checks on each open. |
