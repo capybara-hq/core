@@ -1977,18 +1977,23 @@ deployment's marker, running and paused, 100 per page and at most 50 pages. It d
 positive evidence: a listed sandbox whose marker maps to a dead allocation of the same route
 (retired, or a create that never took effect), seen again at least 10 minutes later in database
 time. Alive allocations are never touched. The deletion goes through cloud erasure recovery on the
-allocation's own key version; when that version was released or retired, the route's newest key
-sends one `DELETE` for that sandbox (audited as `device.cloud_orphan_deleted_with_head`). At most
-20 deletions per org per run. Monitor:
+allocation's own key version; when that version was released or retired, or recovery ended while
+the sandbox is still listed, the route's newest key sends one `DELETE` for that sandbox (audited as
+`device.cloud_orphan_deleted_with_head`). A `DELETE` with an unclear outcome is retried only after
+a later listing, backing off from 10 minutes up to about 21 hours. At most 20 deletions per org per
+run, of which at most 5 are such retries. Monitor:
 
 - `capybara.device.e2b_orphans{reason}`: any non-zero value alerts. `late_create` means a create
   landed after its intent was given up; `unknown` means a listed sandbox carries this deployment's
   marker but no allocation here, which is never deleted (another kernel uses the marker).
+- `capybara.device.e2b_orphans_outcome_unknown`: a head-key `DELETE` timed out or got an unclear
+  reply. A steady rate means E2B refuses the route's newest key: replace it.
 - `capybara.device.e2b_inventory_truncated`: a run saw more than 5,000 sandboxes on one route.
   Cleanup is only delayed.
 - `capybara.device.e2b_inventory_unavailable{reason,placement}`: the sweep could not list (`reason`
-  `markers`: the secret is missing or fails its check; `closed`: no reachable E2B route). Alert only
-  on `placement="configured"`, where isolated E2B placement is configured.
+  `markers`: the secret is missing or fails its check; `closed`: no reachable E2B route; `no_head`: a
+  route has no unretired key, so its sandboxes wait for a new one). Alert only on
+  `placement="configured"`, where isolated E2B placement is configured.
 
 ## Rotating the master key
 

@@ -119,7 +119,7 @@ function fixture(steps: Parameters<typeof capture<"e2b">>[1]) {
     };
   });
   const host: E2bHost = {
-    markers: TEST_E2B_MARKERS,
+    markers: async () => TEST_E2B_MARKERS,
     db: h.db,
     recordFailure: vi.fn(),
     route: {
@@ -412,6 +412,22 @@ describe("bound allocation", () => {
       await expect(stop({ ...target, obligation: { kind: "shutdown" } })).rejects.toThrow();
       expect(host.recordFailure).toHaveBeenCalledExactlyOnceWith("verifyStop");
       endpoint.done();
+    }));
+
+  it("resolves the markers for every request: a long-lived host refuses once they stop verifying", () =>
+    scoped(async () => {
+      const { stop, host, send, endpoint } = fixture(["inspect", "inspect", "tagStop"]);
+      let verified = true;
+      host.markers = async () => {
+        if (!verified) throw new Error("E2B markers unavailable");
+        return TEST_E2B_MARKERS;
+      };
+      expect((await stop()).target).toBe(target);
+      endpoint.done();
+      const sent = send.mock.calls.length;
+      verified = false;
+      await expect(stop()).rejects.toThrow();
+      expect(send).toHaveBeenCalledTimes(sent);
     }));
 
   it("refuses route, generation, credential and resource changes before any exchange", () =>

@@ -17,6 +17,7 @@ import { createDb } from "../../src/db/pool.js";
 import { CloudCredentialAdmin, CloudKeyProbe } from "../../src/erasure/cloud-credential-retire.js";
 import { CloudCredentials } from "../../src/erasure/cloud-credentials.js";
 import { CloudKeys } from "../../src/erasure/cloud-keys.js";
+import { retireCloud } from "../../src/erasure/cloud-outcomes.js";
 import type { CloudSchedule } from "../../src/erasure/cloud-schedule.js";
 import {
   type DeleteOutcome,
@@ -55,6 +56,8 @@ const schedule = { due: async (_key: unknown, date: Date) => void dues.push(date
 /** The seam host over the fake E2B: list and the single DELETE, with the head key. */
 class FakeHost extends E2bInventoryHost {
   configured = true;
+  /** List every sandbox, ignoring the metadata filter (the sweep must filter by itself). */
+  unfiltered = false;
   /** Replace the next DELETEs' outcomes (a timeout or an unclear reply), in order. */
   failDeletes: (() => Promise<DeleteOutcome>)[] = [];
   override placementConfigured() {
@@ -68,7 +71,7 @@ class FakeHost extends E2bInventoryHost {
     signal: AbortSignal,
   ): Promise<InventoryPage | undefined> {
     const query = new URLSearchParams({
-      metadata: `capybara-deployment=${deploymentMarker}`,
+      ...(!this.unfiltered && { metadata: `capybara-deployment=${deploymentMarker}` }),
       state: "running,paused",
       limit: "100",
       ...(nextToken !== undefined && { nextToken }),
@@ -101,7 +104,12 @@ class FakeHost extends E2bInventoryHost {
 
 let host: FakeHost;
 function inventory(
-  opts: { markers?: E2bMarkerSet | undefined; host?: E2bInventoryHost; redis?: Redis } = {},
+  opts: {
+    markers?: E2bMarkerSet | undefined;
+    host?: E2bInventoryHost;
+    redis?: Redis;
+    lock?: LockService;
+  } = {},
 ) {
   const markers = "markers" in opts ? opts.markers : MARKERS;
   return new E2bInventory(
@@ -111,7 +119,7 @@ function inventory(
     keys,
     schedule as unknown as CloudSchedule,
     opts.host ?? host,
-    new LockService(opts.redis ?? (redis[0] as Redis), log),
+    opts.lock ?? new LockService(opts.redis ?? (redis[0] as Redis), log),
     log,
   );
 }
@@ -151,12 +159,12 @@ beforeEach(async () => {
   await sql`DELETE FROM capybara.device_e2b_inventory_sightings`.execute(pool);
 });
 
-async function newRoute() {
+async function newRoute(deployment: string = randomUUID(), version: string = randomUUID()) {
   const route = {
-    route_version: randomUUID(),
+    route_version: version,
     provider: "device-e2b" as const,
     engine_id: randomUUID(),
-    deployment_id: randomUUID(),
+    deployment_id: deployment,
     endpoint_digest: e2bEndpointDigest(endpoint.apiOrigin, endpoint.domain),
     credential_origin: "platform" as const,
   };
@@ -214,14 +222,19 @@ const setState = (allocation: string, state: string) =>
     pool,
   );
 /** A sandbox listed in E2B under this deployment's markers for `allocation`. */
-function sandbox(route: Route, allocation: string, markers: E2bMarkerSet = MARKERS) {
+function sandbox(
+  route: Route,
+  allocation: string,
+  markers: E2bMarkerSet = MARKERS,
+  deployment: string = markers.deployment(route.deployment_id),
+) {
   const id = `i${randomBytes(9).toString("hex")}`;
   fake.sandboxes.set(id, {
     id,
     templateID: "t",
     metadata: {
       "capybara-sandbox-name": markers.sandbox(allocation),
-      "capybara-deployment": markers.deployment(route.deployment_id),
+      "capybara-deployment": deployment,
     },
     state: "paused",
     timeout: 300,
@@ -234,6 +247,11 @@ function sandbox(route: Route, allocation: string, markers: E2bMarkerSet = MARKE
 /** Moves every sighting's first sighting back past the 10-minute gate (PG time). */
 const age = () =>
   sql`UPDATE capybara.device_e2b_inventory_sightings SET first_seen_at=now()-interval '11 minutes'`.execute(
+    pool,
+  );
+/** Moves every attempt back past its retry backoff (the first: 10 minutes). */
+const ageAttempts = () =>
+  sql`UPDATE capybara.device_e2b_inventory_sightings SET attempted_at=now()-interval '11 minutes' WHERE attempted_at IS NOT NULL`.execute(
     pool,
   );
 async function sightings() {
@@ -342,7 +360,11 @@ describe("E2B inventory sweep", () => {
       metrics.restore();
     }
     expect(
-      metrics.added.filter((m) => m.name === "capybara.device.e2b_inventory_unavailable"),
+      metrics.added.filter(
+        (m) =>
+          m.name === "capybara.device.e2b_inventory_unavailable" &&
+          (m.attrs as { reason: string }).reason !== "no_head",
+      ),
     ).toEqual([
       {
         name: "capybara.device.e2b_inventory_unavailable",
@@ -393,8 +415,34 @@ describe("E2B inventory sweep", () => {
       pool,
     );
     expect(audits.rows).toEqual([{ detail: { sandboxId: id, path: "recovery" } }]);
-    // Staged once: a later listing stages nothing again; a complete one without it drops it.
-    expect(await inventory().run()).toMatchObject({ staged: 0 });
+    // Staged once: while recovery holds it, a later listing does nothing.
+    expect(await inventory().run()).toMatchObject({ staged: 0, deletedWithHead: 0 });
+    expect(deletes()).toEqual([]);
+    // Recovery was abandoned (its resource row goes) but the sandbox is still listed: path (b).
+    await platform(() =>
+      h.txHost.run(async () => {
+        const key = await h.db
+          .selectFrom("device_cleanup_resources")
+          .select(["key_version", "digest"])
+          .where("engine_resource_id", "=", id)
+          .executeTakeFirstOrThrow();
+        await retireCloud(h.db.db, key, "abandoned");
+      }),
+    );
+    expect(await inventory().run()).toMatchObject({ staged: 0, deletedWithHead: 1 });
+    expect(deletes()).toEqual([`/sandboxes/${id}`]);
+    expect(await sightings()).toEqual([]);
+  });
+
+  it("drops a staged sighting once a complete listing no longer shows it", async () => {
+    const route = await newRoute();
+    const version = await snapshot(route, fake.apiKey);
+    const dead = await reserve(route, version);
+    await setState(dead, "retired");
+    const id = sandbox(route, dead);
+    await inventory().run();
+    await age();
+    expect(await inventory().run()).toMatchObject({ staged: 1 });
     fake.sandboxes.delete(id);
     await inventory().run();
     expect(await sightings()).toEqual([]);
@@ -446,7 +494,8 @@ describe("E2B inventory sweep", () => {
       },
       {
         action: "device.cloud_orphan_found",
-        detail: expect.objectContaining({ sandboxId: id, path: "head" }),
+        // PG time: the dispatch deadline is an hour ahead, so the age clamps to 0.
+        detail: { sandboxId: id, path: "head", ageSeconds: 0 },
       },
     ]);
     expect(metrics.added).toContainEqual({
@@ -485,11 +534,16 @@ describe("E2B inventory sweep", () => {
       ].sort((x, y) => x.sandbox_id.localeCompare(y.sandbox_id)),
     );
     expect(fake.sandboxes.size).toBe(2);
+    // Backed off: the next complete listing retries nothing until the attempt is 10 min old.
+    expect(await inventory().run()).toMatchObject({ outcomeUnknown: 0, deletedWithHead: 0 });
+    expect(deletes()).toEqual([]);
+    await ageAttempts();
     // Never replayed blindly: a truncated listing that omits them sends nothing.
+    const complete = host.list.bind(host);
     host.list = async () => ({ items: [], nextToken: "more" });
     expect(await inventory().run()).toMatchObject({ truncated: 1, outcomeUnknown: 0 });
     expect(deletes()).toEqual([]);
-    host = new FakeHost();
+    host.list = complete;
     // One is gone already (E2B answers 404), the other is still listed: both end deleted.
     fake.sandboxes.delete(sa);
     expect(await inventory().run()).toMatchObject({ deletedWithHead: 2 });
@@ -525,7 +579,7 @@ describe("E2B inventory sweep", () => {
     }
   });
 
-  it("deletes at most 20 per org per run across both paths, and two replicas never act for one org at once", async () => {
+  it("deletes at most 20 per org per run across both paths; a replica holding the org lock keeps the other out", async () => {
     const route = await newRoute();
     const old = await snapshot(route, `e2b_old_${randomBytes(8).toString("hex")}`);
     const staging: string[] = [];
@@ -549,26 +603,251 @@ describe("E2B inventory sweep", () => {
     }
     await inventory().run();
     await age();
-    const reports = await Promise.all([
-      inventory({ redis: redis[0] as Redis }).run(),
-      inventory({ redis: redis[1] as Redis }).run(),
-    ]);
-    const acted = reports.reduce((n, r) => n + r.staged + r.deletedWithHead, 0);
-    // Org one: 20 of its 25 (whichever replica held its lock); org two: all 3.
-    expect(acted).toBe(23);
-    const paths = deletes();
-    expect(new Set(paths).size).toBe(paths.length);
-    const phases = await sql<{
-      org_id: string;
-      phase: string;
-      n: number;
-    }>`SELECT org_id,phase,count(*)::int AS n FROM capybara.device_e2b_inventory_sightings GROUP BY 1,2 ORDER BY 1,2`.execute(
-      pool,
-    );
-    const left = phases.rows.filter((r) => r.org_id === "one" && r.phase === "seen");
-    expect(left.reduce((n, r) => n + r.n, 0)).toBe(5);
-    // The next run finishes org one.
+    // Another replica holds org one's lock: this run does nothing for org one, all of org two.
+    const held = await new LockService(redis[1] as Redis, log).acquire("device-e2b-inventory-one", {
+      ttlMs: 60_000,
+    });
+    expect(held).toBeDefined();
+    try {
+      const blocked = await inventory().run();
+      expect(blocked.staged + blocked.deletedWithHead).toBe(3);
+    } finally {
+      await held?.release();
+    }
+    const phases = async (org: string) =>
+      (
+        await sql<{
+          phase: string;
+          n: number;
+        }>`SELECT phase,count(*)::int AS n FROM capybara.device_e2b_inventory_sightings WHERE org_id=${org} GROUP BY 1 ORDER BY 1`.execute(
+          pool,
+        )
+      ).rows;
+    expect(await phases("one")).toEqual([{ phase: "seen", n: 25 }]);
+    const first = await inventory().run();
+    expect(first.staged + first.deletedWithHead).toBe(20);
     const next = await inventory().run();
     expect(next.staged + next.deletedWithHead).toBe(5);
+    const paths = deletes();
+    expect(new Set(paths).size).toBe(paths.length);
+    expect(paths).toHaveLength(12);
+  });
+
+  it("keeps budget for fresh orphans: stuck unresolved DELETEs retry at most 5 per run, with backoff", async () => {
+    const route = await newRoute();
+    const old = await snapshot(route, `e2b_old_${randomBytes(8).toString("hex")}`);
+    const stuck: string[] = [];
+    for (let i = 0; i < 20; i++) stuck.push(await reserve(route, old));
+    await sql`UPDATE capybara.device_cleanup_credentials SET retired_at=now() WHERE version_id=${old}`.execute(
+      pool,
+    );
+    const head = await snapshot(route, fake.apiKey);
+    for (const x of stuck) {
+      await setState(x, "retired");
+      sandbox(route, x);
+    }
+    await inventory().run();
+    await age();
+    // E2B refuses every DELETE (the head key does not work there): all 20 stay unresolved.
+    const refuse = () => Array.from({ length: 30 }, () => async () => "unknown" as const);
+    host.failDeletes = refuse();
+    const metrics = counters();
+    try {
+      expect(await inventory().run()).toMatchObject({ outcomeUnknown: 20 });
+      const fresh = await reserve(route, head);
+      await setState(fresh, "retired");
+      const id = sandbox(route, fresh);
+      await inventory().run();
+      await age();
+      await ageAttempts();
+      host.failDeletes = refuse();
+      expect(await inventory().run()).toMatchObject({ outcomeUnknown: 5, staged: 1 });
+      expect(await sightings()).toContainEqual({ sandbox_id: id, phase: "staged" });
+      // The 5 retried rows back off further (20 min after a second attempt): the next 5 are
+      // the ones tried once.
+      await ageAttempts();
+      host.failDeletes = refuse();
+      expect(await inventory().run()).toMatchObject({ outcomeUnknown: 5 });
+    } finally {
+      metrics.restore();
+    }
+    expect(
+      metrics.added.filter((m) => m.name === "capybara.device.e2b_orphans_outcome_unknown"),
+    ).toHaveLength(30);
+    const { rows } = await sql<{
+      attempts: number;
+      n: number;
+    }>`SELECT attempts,count(*)::int AS n FROM capybara.device_e2b_inventory_sightings WHERE attempts>0 GROUP BY 1 ORDER BY 1`.execute(
+      pool,
+    );
+    expect(rows).toEqual([
+      { attempts: 1, n: 10 },
+      { attempts: 2, n: 10 },
+    ]);
+  });
+
+  it("never re-claims a DELETE another run attempted recently", async () => {
+    const route = await newRoute();
+    const old = await snapshot(route, `e2b_old_${randomBytes(8).toString("hex")}`);
+    const dead = await reserve(route, old);
+    await sql`UPDATE capybara.device_cleanup_credentials SET retired_at=now() WHERE version_id=${old}`.execute(
+      pool,
+    );
+    await snapshot(route, fake.apiKey);
+    await setState(dead, "retired");
+    const id = sandbox(route, dead);
+    await inventory().run();
+    await age();
+    // Another run claimed it and its DELETE may still be in flight.
+    await sql`UPDATE capybara.device_e2b_inventory_sightings SET phase='deleting',attempted_at=now(),attempts=1`.execute(
+      pool,
+    );
+    expect(await inventory().run()).toMatchObject({ deletedWithHead: 0, outcomeUnknown: 0 });
+    expect(deletes()).toEqual([]);
+    await ageAttempts();
+    expect(await inventory().run()).toMatchObject({ deletedWithHead: 1 });
+    expect(deletes()).toEqual([`/sandboxes/${id}`]);
+  });
+
+  it("refuses a DELETE another replica claimed between classification and action", async () => {
+    const route = await newRoute();
+    const old = await snapshot(route, `e2b_old_${randomBytes(8).toString("hex")}`);
+    const dead = await reserve(route, old);
+    await sql`UPDATE capybara.device_cleanup_credentials SET retired_at=now() WHERE version_id=${old}`.execute(
+      pool,
+    );
+    await snapshot(route, fake.apiKey);
+    await setState(dead, "retired");
+    const id = sandbox(route, dead);
+    await inventory().run();
+    await age();
+    class Racing extends LockService {
+      override async acquire(...args: Parameters<LockService["acquire"]>) {
+        await sql`UPDATE capybara.device_e2b_inventory_sightings SET phase='deleting',attempted_at=now(),attempts=1`.execute(
+          pool,
+        );
+        return super.acquire(...args);
+      }
+    }
+    const lock = new Racing(redis[0] as Redis, log);
+    expect(await inventory({ lock }).run()).toMatchObject({
+      deletedWithHead: 0,
+      outcomeUnknown: 0,
+    });
+    expect(deletes()).toEqual([]);
+    expect(await sightings()).toEqual([{ sandbox_id: id, phase: "deleting" }]);
+  });
+
+  it("decides again under the lock: an allocation alive again by then is never touched", async () => {
+    const route = await newRoute();
+    const old = await snapshot(route, `e2b_old_${randomBytes(8).toString("hex")}`);
+    const headless = await reserve(route, old);
+    await intent(route, headless);
+    await sql`UPDATE capybara.device_cleanup_credentials SET retired_at=now() WHERE version_id=${old}`.execute(
+      pool,
+    );
+    const head = await snapshot(route, fake.apiKey);
+    const pinned = await reserve(route, head);
+    await intent(route, pinned);
+    // Both creates were given up (reserved with a terminal intent is dead): one abandoned on
+    // its retired key, one proven to have had no effect.
+    await sql`UPDATE capybara.device_create_intents SET phase='abandoned_unresolved' WHERE allocation_id=${headless}`.execute(
+      pool,
+    );
+    await sql`UPDATE capybara.device_create_intents SET phase='no_effect' WHERE allocation_id=${pinned}`.execute(
+      pool,
+    );
+    const ids = [sandbox(route, headless), sandbox(route, pinned)];
+    await inventory().run();
+    await age();
+    expect((await sightings()).map((r) => r.phase)).toEqual(["seen", "seen"]);
+    // Between classification and action, a late reply binds both (they are alive again).
+    class Reviving extends LockService {
+      override async acquire(...args: Parameters<LockService["acquire"]>) {
+        for (const [i, x] of [headless, pinned].entries())
+          await sql`UPDATE capybara.device_provider_allocations SET state='bound',engine_resource_id=${ids[i]} WHERE allocation_id=${x}`.execute(
+            pool,
+          );
+        return super.acquire(...args);
+      }
+    }
+    const lock = new Reviving(redis[0] as Redis, log);
+    expect(await inventory({ lock }).run()).toMatchObject({ staged: 0, deletedWithHead: 0 });
+    expect(deletes()).toEqual([]);
+    expect((await sightings()).map((r) => r.phase)).toEqual(["seen", "seen"]);
+    expect([...fake.sandboxes.keys()].sort()).toEqual([...ids].sort());
+  });
+
+  it("filters the listing by its own deployment marker even when E2B does not", async () => {
+    const route = await newRoute();
+    const version = await snapshot(route, fake.apiKey);
+    const dead = await reserve(route, version);
+    await setState(dead, "retired");
+    // The allocation's marker, under another deployment's marker.
+    const foreign = sandbox(route, dead, MARKERS, MARKERS.deployment(randomUUID()));
+    host.unfiltered = true;
+    for (let i = 0; i < 2; i++) {
+      expect(await inventory().run()).toMatchObject({ staged: 0, unknown: 0 });
+      await age();
+    }
+    expect(await sightings()).toEqual([]);
+    expect(fake.sandboxes.has(foreign)).toBe(true);
+  });
+
+  it("matches markers across the deployment's E2B routes but acts only within the allocation's route", async () => {
+    const deployment = randomUUID();
+    // The other route sorts first, so it sees the sandbox before the allocation's own route.
+    const suffix = () => randomBytes(6).toString("hex");
+    const moved = await newRoute(deployment, `00000000-0000-4000-8000-${suffix()}`);
+    const mine = await newRoute(deployment, `ffffffff-ffff-4fff-bfff-${suffix()}`);
+    const version = await snapshot(mine, fake.apiKey);
+    await snapshot(moved, fake.apiKey);
+    const dead = await reserve(mine, version);
+    await setState(dead, "retired");
+    // One team behind both routes: each listing sees the sandbox.
+    sandbox(mine, dead);
+    const metrics = counters();
+    try {
+      for (let i = 0; i < 2; i++) {
+        expect(await inventory().run()).toMatchObject({ unknown: 0 });
+        await age();
+      }
+    } finally {
+      metrics.restore();
+    }
+    expect(metrics.added.filter((m) => m.name === "capybara.device.e2b_orphans")).toEqual([
+      { name: "capybara.device.e2b_orphans", attrs: { reason: "late_create" } },
+    ]);
+    const { rows } = await sql<{
+      route_version: string;
+    }>`SELECT route_version FROM capybara.device_e2b_inventory_sightings`.execute(pool);
+    expect(rows).toEqual([{ route_version: mine.route_version }]);
+  });
+
+  it("records a route without a working head key as unavailable (no_head), with the placement", async () => {
+    const route = await newRoute();
+    const version = await snapshot(route, fake.apiKey);
+    const dead = await reserve(route, version);
+    await setState(dead, "retired");
+    sandbox(route, dead);
+    await sql`UPDATE capybara.device_cleanup_credentials SET retired_at=now() WHERE version_id=${version}`.execute(
+      pool,
+    );
+    const metrics = counters();
+    try {
+      const report = await inventory().run();
+      expect(report.noHead).toBeGreaterThanOrEqual(1);
+      expect(report.unavailable).toBeUndefined();
+      host.configured = false;
+      await inventory().run();
+    } finally {
+      metrics.restore();
+    }
+    const placements = metrics.added
+      .filter((m) => m.name === "capybara.device.e2b_inventory_unavailable")
+      .map((m) => m.attrs as { reason: string; placement: string });
+    expect(placements.every((a) => a.reason === "no_head")).toBe(true);
+    expect(new Set(placements.map((a) => a.placement))).toEqual(new Set(["configured", "none"]));
+    expect(await sightings()).toEqual([]);
   });
 });

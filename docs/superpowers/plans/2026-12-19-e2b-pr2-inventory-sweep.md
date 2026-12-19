@@ -67,3 +67,21 @@ Stacked on PR 1 (#2326: retained credential versions, orphan model).
    - concurrent `ensureInitialized`.
 7. Docs: deploy README (secret backup, monitors, the one-live-database constraint), the upgrade
    restore section, the device providers skill. Changeset.
+
+## Review rulings on #2330 (2026-12-19)
+
+1. `E2bHost.markers` is a per-request resolver; every E2B request refuses without verified markers.
+2. Unresolved DELETEs back off (10 min doubling, capped at 2^7) and take at most 5 of the org's 20
+   per run; `capybara.device.e2b_orphans_outcome_unknown` counts unclear outcomes.
+3. A route without an unretired head records `e2b_inventory_unavailable{reason="no_head"}`.
+4. Markers match across every E2B allocation of the deployment; only the allocation's own route
+   acts.
+5. `claimDelete` refuses an unresolved row whose attempt is within its backoff, and every action
+   rechecks `dead()` under the sighting lock.
+6. The lock test holds the org lock instead of relying on two overlapping runs.
+7. `ageSeconds` comes from PG time.
+8. A staged sighting whose recovery ended (resource row gone) while the sandbox is still listed
+   goes to path (b).
+9. **Owed by PR 4:** the intent producer calls `E2bMarkers.ensureInitialized()` in the first
+   create's transaction, before the credential snapshot creates the route, with a test that a
+   first create on an empty deployment initializes and a create with another secret refuses.

@@ -64,8 +64,18 @@ const DEPLOYMENT = "capybara-deployment";
 const SANDBOX = /^[a-z0-9]{1,56}$/;
 const PAGES = 50;
 const PER_ORG = 20;
+/** Unresolved DELETEs take at most this much of an org's budget: fresh orphans keep the rest. */
+const UNRESOLVED_PER_ORG = 5;
 const RUN_MS = 300_000;
 const CALL_MS = 15_000;
+/** An attempted DELETE is due again after 10 min, doubling per attempt, capped at 2^7 (~21 h). */
+const RETRY_DUE = sql<boolean>`(s.attempted_at IS NULL OR s.attempted_at <=
+  now()-interval '10 minutes'*power(2,least(greatest(s.attempts,1)-1,7)))`;
+/** Whether cloud erasure recovery still holds work for the sighted sandbox (path a in flight). */
+const RECOVERY_LIVE = sql<boolean>`EXISTS (SELECT FROM capybara.device_cleanup_resources r
+  JOIN capybara.device_cleanup_recovery c USING (key_version,digest)
+  WHERE r.provider='device-e2b' AND r.engine_id::text=a.engine_id::text
+  AND r.deployment_id::text=a.deployment_id::text AND r.engine_resource_id=s.sandbox_id)`;
 
 type Allocation = {
   org_id: string;
@@ -77,19 +87,22 @@ type Allocation = {
   deployment_id: string;
   pin: string | null;
   intent_phase: string | null;
-  intent_resource: string | null;
-  dispatch_until: Date | null;
 };
+type Phase = "seen" | "staged" | "deleting" | "outcome_unknown";
 type Sighting = {
   org_id: string;
   allocation_id: string;
   sandbox_id: string;
-  phase: "seen" | "staged" | "deleting" | "outcome_unknown";
+  phase: Phase;
   due: boolean;
+  retry_due: boolean;
+  recovery_live: boolean;
 };
 type Action = Sighting & { allocation: Allocation; route: InventoryRoute };
 export type InventoryReport = {
   unavailable?: "markers" | "closed";
+  /** Routes skipped because no unretired head key opens. */
+  noHead: number;
   truncated: number;
   unknown: number;
   staged: number;
@@ -108,10 +121,10 @@ async function bounded<T>(signal: AbortSignal, fn: (signal: AbortSignal) => Prom
     linked.dispose();
   }
 }
-/** Rechecked under the sighting lock: an allocation that is bound or retiring again is alive. */
-const alive = (state: string) => state === "bound" || state === "retiring";
-function dead(a: Allocation) {
-  if (a.state === "bound" || a.state === "retiring") return false;
+const unresolved = (phase: Phase) => phase === "deleting" || phase === "outcome_unknown";
+/** Positive evidence that nothing will use the allocation's sandbox: decided again under the
+ * sighting lock before every action. */
+function dead(a: Pick<Allocation, "state" | "intent_phase">) {
   if (a.state === "reserved")
     return a.intent_phase === "no_effect" || a.intent_phase === "abandoned_unresolved";
   return a.state === "retired";
@@ -145,6 +158,7 @@ export class E2bInventory {
 
   async run(signal: AbortSignal = AbortSignal.timeout(RUN_MS)): Promise<InventoryReport> {
     const report: InventoryReport = {
+      noHead: 0,
       truncated: 0,
       unknown: 0,
       staged: 0,
@@ -159,7 +173,12 @@ export class E2bInventory {
     for (const route of routes) {
       signal.throwIfAborted();
       const key = await this.headKey(route.routeVersion);
-      if (key === undefined) continue;
+      if (key === undefined) {
+        // Nothing can list this route: its sandboxes wait for a new key (or are never swept).
+        report.noHead++;
+        this.recordUnavailable("no_head");
+        continue;
+      }
       const listed = await this.list(route, key, markers, signal);
       if (!listed) return this.unavailable(report, "closed");
       if (listed.truncated) {
@@ -180,11 +199,22 @@ export class E2bInventory {
       });
       if (!lock) continue;
       try {
+        // Unresolved DELETEs first, but at most UNRESOLVED_PER_ORG of them: rows stuck at E2B
+        // (a refused head key) can never take the budget fresh orphans need.
         let budget = PER_ORG;
-        for (const action of list) {
+        let retries = UNRESOLVED_PER_ORG;
+        const ordered = [
+          ...list.filter((a) => unresolved(a.phase)),
+          ...list.filter((a) => !unresolved(a.phase)),
+        ];
+        for (const action of ordered) {
           if (budget <= 0 || lock.lost.aborted) break;
-          const done = await this.act(action, signal, report);
-          if (done) budget--;
+          const retry = unresolved(action.phase);
+          if (retry && retries <= 0) continue;
+          if (await this.act(action, signal, report)) {
+            budget--;
+            if (retry) retries--;
+          }
         }
       } finally {
         await lock.release();
@@ -193,12 +223,16 @@ export class E2bInventory {
     return report;
   }
 
-  private unavailable(report: InventoryReport, reason: "markers" | "closed") {
-    report.unavailable = reason;
+  private recordUnavailable(reason: "markers" | "closed" | "no_head") {
     meter()
       .createCounter("capybara.device.e2b_inventory_unavailable")
       .add(1, { reason, placement: this.host.placementConfigured() ? "configured" : "none" });
     this.log.debug("device-e2b inventory unavailable", { reason });
+  }
+
+  private unavailable(report: InventoryReport, reason: "markers" | "closed") {
+    report.unavailable = reason;
+    this.recordUnavailable(reason);
     return report;
   }
 
@@ -302,18 +336,19 @@ export class E2bInventory {
     listed: { items: Map<string, string>; truncated: boolean },
     report: InventoryReport,
   ): Promise<Action[]> {
-    // org-filter: deployment-wide every allocation of one route, to recompute its marker.
+    // org-filter: deployment-wide every E2B allocation, to recompute its marker.
     return asPlatform("classify E2B inventory", async () => {
+      // Markers are matched across every E2B route of the deployment (one team seen through a
+      // changed endpoint is not "unknown"), but only an allocation of this route is acted on.
       const { rows } = await sql<Allocation>`
    SELECT a.org_id,a.allocation_id,a.state,a.fence::text AS fence,a.provider,a.engine_id,a.deployment_id,
-    coalesce(i.platform_version,a.platform_credential_ref) AS pin,i.phase AS intent_phase,
-    i.engine_resource_id AS intent_resource,i.dispatch_until
+    coalesce(i.platform_version,a.platform_credential_ref) AS pin,i.phase AS intent_phase
    FROM capybara.device_provider_allocations a
    LEFT JOIN capybara.device_create_intents i ON i.org_id=a.org_id AND i.allocation_id=a.allocation_id
-   WHERE a.provider='device-e2b' AND a.engine_id=${route.engineId} AND a.deployment_id=${route.deploymentId}`.execute(
-        this.db.db,
-      );
+   WHERE a.provider='device-e2b'`.execute(this.db.db);
       const byMarker = new Map(rows.map((a) => [markers.sandbox(a.allocation_id), a]));
+      const own = (a: Allocation) =>
+        a.engine_id === route.engineId && a.deployment_id === route.deploymentId;
       const seen = new Set<string>();
       for (const [sandbox, marker] of listed.items) {
         const allocation = byMarker.get(marker);
@@ -322,7 +357,7 @@ export class E2bInventory {
           meter().createCounter("capybara.device.e2b_orphans").add(1, { reason: "unknown" });
           continue;
         }
-        if (!dead(allocation)) continue;
+        if (!own(allocation) || !dead(allocation)) continue;
         seen.add(sandbox);
         await sql`INSERT INTO capybara.device_e2b_inventory_sightings
      (org_id,allocation_id,route_version,sandbox_id) VALUES
@@ -332,17 +367,21 @@ export class E2bInventory {
         );
       }
       const { rows: sightings } = await sql<Sighting>`
-   SELECT org_id,allocation_id,sandbox_id,phase,first_seen_at<=now()-interval '10 minutes' AS due
-   FROM capybara.device_e2b_inventory_sightings WHERE route_version=${route.routeVersion}
-   ORDER BY first_seen_at,sandbox_id`.execute(this.db.db);
+   SELECT s.org_id,s.allocation_id,s.sandbox_id,s.phase,
+    s.first_seen_at<=now()-interval '10 minutes' AS due,${RETRY_DUE} AS retry_due,
+    ${RECOVERY_LIVE} AS recovery_live
+   FROM capybara.device_e2b_inventory_sightings s
+   JOIN capybara.device_provider_allocations a USING (org_id,allocation_id)
+   WHERE s.route_version=${route.routeVersion}
+   ORDER BY s.first_seen_at,s.sandbox_id`.execute(this.db.db);
       const actions: Action[] = [];
       for (const s of sightings) {
         const allocation = rows.find(
           (a) => a.org_id === s.org_id && a.allocation_id === s.allocation_id,
         );
         if (!allocation) continue;
-        const unresolved = s.phase === "deleting" || s.phase === "outcome_unknown";
-        if (!seen.has(s.sandbox_id) && !unresolved) {
+        const listedNow = seen.has(s.sandbox_id);
+        if (!listedNow && !unresolved(s.phase)) {
           // A complete listing without it: nothing is left to delete for this sighting.
           if (!listed.truncated)
             await this.db
@@ -353,10 +392,16 @@ export class E2bInventory {
               .execute();
           continue;
         }
-        // An unresolved DELETE is retried only after this re-listing: listed again (still there),
-        // or absent from a complete listing (its DELETE answers E2B's 404 then).
-        if (unresolved ? seen.has(s.sandbox_id) || !listed.truncated : s.phase === "seen" && s.due)
-          actions.push({ ...s, allocation, route });
+        let due: boolean;
+        if (unresolved(s.phase))
+          // Retried only after this re-listing, once its backoff ran out: listed again (still
+          // there), or absent from a complete listing (its DELETE answers E2B's 404 then).
+          due = s.retry_due && (listedNow || !listed.truncated);
+        else if (s.phase === "staged")
+          // Recovery finished or was abandoned, yet the sandbox is still listed: path (b).
+          due = !s.recovery_live;
+        else due = s.due;
+        if (due) actions.push({ ...s, allocation, route });
       }
       return actions;
     });
@@ -364,11 +409,12 @@ export class E2bInventory {
 
   /** One deletion; true when it spent the org's budget. */
   private async act(action: Action, signal: AbortSignal, report: InventoryReport) {
-    const pin = await this.pinOpens(action.allocation.pin);
-    if (pin && action.phase === "seen") {
-      if (await this.stage(action, pin)) report.staged++;
-      return true;
-    }
+    const pin = action.phase === "seen" ? await this.pinOpens(action.allocation.pin) : undefined;
+    if (pin)
+      return this.stage(action, pin).then((staged) => {
+        if (staged) report.staged++;
+        return staged;
+      });
     if (!(await this.claimDelete(action))) return false;
     const key = await this.headKey(action.route.routeVersion);
     let outcome: DeleteOutcome = "unknown";
@@ -382,7 +428,10 @@ export class E2bInventory {
       }
     await this.settleDelete(action, outcome, key?.version);
     if (outcome === "deleted") report.deletedWithHead++;
-    else report.outcomeUnknown++;
+    else {
+      report.outcomeUnknown++;
+      meter().createCounter("capybara.device.e2b_orphans_outcome_unknown").add(1);
+    }
     return true;
   }
 
@@ -400,32 +449,43 @@ export class E2bInventory {
     });
   }
 
+  /** The sighting, locked, with everything an action decides again under that lock. */
   private async locked(action: Action) {
     return (
-      await sql<{ phase: Sighting["phase"]; state: string }>`
-   SELECT s.phase,a.state FROM capybara.device_e2b_inventory_sightings s
+      await sql<{
+        phase: Phase;
+        state: string;
+        intent_phase: string | null;
+        retry_due: boolean;
+        recovery_live: boolean;
+      }>`
+   SELECT s.phase,a.state,i.phase AS intent_phase,${RETRY_DUE} AS retry_due,${RECOVERY_LIVE} AS recovery_live
+   FROM capybara.device_e2b_inventory_sightings s
    JOIN capybara.device_provider_allocations a USING (org_id,allocation_id)
+   LEFT JOIN capybara.device_create_intents i USING (org_id,allocation_id)
    WHERE s.org_id=${action.org_id} AND s.allocation_id=${action.allocation_id}
    AND s.sandbox_id=${action.sandbox_id} FOR UPDATE OF s`.execute(this.db.db)
     ).rows[0];
   }
 
-  private found(action: Action, path: "recovery" | "head") {
-    const { allocation } = action;
+  private async found(action: Action, path: "recovery" | "head") {
     meter().createCounter("capybara.device.e2b_orphans").add(1, { reason: "late_create" });
-    return audit(this.db.db, {
+    // The age since the create's dispatch deadline, in PG time.
+    const {
+      rows: [age],
+    } = await sql<{ seconds: number | null }>`
+   SELECT greatest(0,round(extract(epoch FROM now()-dispatch_until)))::int AS seconds
+   FROM capybara.device_create_intents WHERE org_id=${action.org_id} AND allocation_id=${action.allocation_id}`.execute(
+      this.db.db,
+    );
+    await audit(this.db.db, {
       orgId: action.org_id,
       action: "device.cloud_orphan_found",
       target: action.allocation_id,
       detail: {
         sandboxId: action.sandbox_id,
         path,
-        ...(allocation.dispatch_until && {
-          ageSeconds: Math.max(
-            0,
-            Math.round((Date.now() - allocation.dispatch_until.getTime()) / 1000),
-          ),
-        }),
+        ...(typeof age?.seconds === "number" && { ageSeconds: age.seconds }),
       },
     });
   }
@@ -436,7 +496,7 @@ export class E2bInventory {
     // org-filter: deployment-wide one sighting, its route and the recovery registry.
     return asPlatform("stage a late E2B orphan", async () => {
       const row = await this.locked(action);
-      if (row?.phase !== "seen" || alive(row.state)) return false;
+      if (row?.phase !== "seen" || !dead(row)) return false;
       const { allocation } = action;
       const target = {
         provider: "device-e2b" as const,
@@ -484,10 +544,18 @@ export class E2bInventory {
     // org-filter: deployment-wide one sighting.
     return asPlatform("claim a head-key E2B delete", async () => {
       const row = await this.locked(action);
-      if (!row || row.phase === "staged" || alive(row.state)) return false;
+      if (!row || !dead(row)) return false;
+      // Recovery still holds the sandbox: path (a) is in flight.
+      if (row.phase === "staged" && row.recovery_live) return false;
+      // A recent attempt (another run's DELETE may still be in flight) is never re-claimed.
+      if (unresolved(row.phase) && !row.retry_due) return false;
       await this.db
         .updateTable("device_e2b_inventory_sightings")
-        .set({ phase: "deleting", attempted_at: sql`now()` })
+        .set((eb) => ({
+          phase: "deleting",
+          attempted_at: sql`now()`,
+          attempts: eb("attempts", "+", 1),
+        }))
         .where("org_id", "=", action.org_id)
         .where("allocation_id", "=", action.allocation_id)
         .where("sandbox_id", "=", action.sandbox_id)

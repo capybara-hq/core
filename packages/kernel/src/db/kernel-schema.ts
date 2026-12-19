@@ -1824,6 +1824,7 @@ export interface DeviceE2bInventorySightingsTable {
   first_seen_at: ColumnType<Date, never, never>;
   last_seen_at: Generated<Date>;
   attempted_at: Date | null;
+  attempts: Generated<number>;
 }
 
 /** The device Engine pairing record (migration 0292): one platform row, no org, no account. */

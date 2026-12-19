@@ -440,7 +440,7 @@ async function e2bStop(startReply: unknown = { event: { start: { pid: 78 } } }) 
     };
   });
   const host = {
-    markers: TEST_E2B_MARKERS,
+    markers: async () => TEST_E2B_MARKERS,
     db: kernelDb(raw),
     recordFailure: vi.fn(),
     route: {

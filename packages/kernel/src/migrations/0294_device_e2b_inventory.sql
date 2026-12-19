@@ -27,7 +27,8 @@ REVOKE ALL ON FUNCTION guard_device_e2b_marker_check() FROM PUBLIC;
 -- - staged: handed to cloud erasure recovery on the allocation's pinned version;
 -- - deleting: the single head-key DELETE is about to be sent (written and committed first);
 -- - outcome_unknown: that DELETE timed out or got an unclear reply; never replayed blindly, the
---   next run re-lists and treats E2B's 404 as deleted.
+--   next run re-lists and treats E2B's 404 as deleted. Retries back off by attempts (10 min
+--   doubling, at most about 21 h) and take at most a quarter of the org's per-run budget.
 -- The row goes with its allocation (and so with its org) and holds no account reference.
 CREATE TABLE IF NOT EXISTS device_e2b_inventory_sightings (
   org_id text NOT NULL,
@@ -39,6 +40,7 @@ CREATE TABLE IF NOT EXISTS device_e2b_inventory_sightings (
   first_seen_at timestamptz NOT NULL DEFAULT now(),
   last_seen_at timestamptz NOT NULL DEFAULT now(),
   attempted_at timestamptz,
+  attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
   PRIMARY KEY (org_id, allocation_id, sandbox_id),
   UNIQUE (route_version, sandbox_id),
   FOREIGN KEY (org_id, allocation_id)

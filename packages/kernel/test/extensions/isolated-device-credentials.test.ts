@@ -248,7 +248,7 @@ async function run(
         },
       });
       const host = {
-        markers: TEST_E2B_MARKERS,
+        markers: async () => TEST_E2B_MARKERS,
         db,
         recordFailure: vi.fn(),
         route: {
