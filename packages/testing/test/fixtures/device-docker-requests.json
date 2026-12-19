@@ -1,5 +1,5 @@
 {
-  "source": "capybara-hq/plugins plugins/device-docker at 8c7b31b215cb03f1bfdab550c6edd4a5bdcfcd5a (plugins#554)",
+  "source": "capybara-hq/plugins plugins/device-docker at 908eba1b4bd5aa97cea7f348841d0eec86d18f38 (the merge of plugins#554)",
   "how": "The real createDockerSandbox (src/provider.ts, its src/docker-api.ts client on the wire) driven through createFileSystem, create, suspend, destroy and destroyFileSystemByName against a recording Engine; each distinct request kept once, in order. Placeholders: {fs} the file system name, {name} the instance name, {exec} an exec ID, {sandboxImage} and {egressImage} the pinned references. The egress proxy env DENIED_CIDRS (the recording host addresses) is replaced by a documentation range. Host and the per-request Connection: close of the client (agent: false) are the transport's own headers, and content-length is the recorded body's: the replay sends the recorded method, target, content type and body (and the upgrade headers of an exec start) on its own connection.",
   "requests": [
     {
