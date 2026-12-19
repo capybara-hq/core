@@ -226,6 +226,7 @@ import {
   publishPreflight,
   type StageMark,
   stageEnd,
+  stageStamp,
   stageStart,
   timeGrantCheck,
   timeStage,
@@ -1863,6 +1864,8 @@ async function bind(
         if (preflightTrace) publishPreflight(preflightTrace, "admitted");
       }
       if (!grant) throw new IsolatedRpcError("refused");
+      // diagnostics only (#2308): the start of `invoke-scope`, published by the lanes' invoke
+      const scopeAt = stageStamp(stageId);
       // assigned inside the traced preflight closure, so narrowed here for the closures below
       const admitted: IsolatedInvocationGrant = grant;
       // The caller's signal may follow long-lived sources: a linked signal for this invocation,
@@ -1888,6 +1891,7 @@ async function bind(
           admission,
           deadline: codec?.deadline ?? facts?.deadlineAt,
           diagnosticCallId: stageId ?? dispatchCall?.callId,
+          ...(scopeAt !== undefined && { diagnosticScopeAt: scopeAt }),
           orgAdmissionPolicy,
           orgId,
           role,

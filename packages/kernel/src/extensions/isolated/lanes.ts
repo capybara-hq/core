@@ -55,6 +55,8 @@ import {
   isolationStageDiagnostics,
   type LaneStartSample,
   publishCallback,
+  publishStage,
+  stageStamp,
   startDiagnostics,
   timeStage,
   traceCallback,
@@ -267,6 +269,8 @@ export interface Invocation {
   /** Scheduling metadata supplied only by the kernel dispatcher. */
   admission?: AdmissionIdentity | undefined;
   diagnosticCallId?: string | undefined;
+  /** When the traced call's preflight ended (`invoke-scope`, #2308); diagnostics only. */
+  diagnosticScopeAt?: number | undefined;
   orgAdmissionPolicy?: OrgAdmissionPolicy | undefined;
   config?: unknown;
   signal?: AbortSignal | undefined;
@@ -1682,6 +1686,9 @@ export class IsolatedLanes {
     args: readonly unknown[] | (() => readonly unknown[]),
     scope: Invocation,
   ): Promise<unknown> {
+    // diagnostics only (#2308): the kernel's own work from the preflight's end to the send
+    const entryAt = stageStamp(scope.diagnosticCallId);
+    publishStage(scope.diagnosticCallId, "invoke-scope", scope.diagnosticScopeAt, entryAt);
     const deviceWork = scope.deviceWork;
     const control = reservedSlot(deviceWork);
     const cutoff = control
@@ -1746,6 +1753,7 @@ export class IsolatedLanes {
     const invocation = scope.codec?.scope.invocation ?? randomUUID();
     const cleanup = new Set<() => Promise<unknown> | undefined>();
     let diagnostic: Omit<IsolatedServingDiagnostic, "sendingAt" | "laneId"> | undefined;
+    let bindAt: number | undefined;
     // The lanes, the codec and the grant outlive the call: a linked signal that the finally below
     // aborts, which also detaches it from them (linked-signal.ts).
     let issuedPin: DeviceExecPin | undefined;
@@ -1773,6 +1781,7 @@ export class IsolatedLanes {
           throw new IsolatedRpcError("refused");
         }
         const queuedAt = performance.now();
+        publishStage(scope.diagnosticCallId, "invoke-entry", entryAt);
         const reserved = control
           ? await this.admitDeviceControl(
               this.getGroup(mode, orgId, role),
@@ -1794,6 +1803,7 @@ export class IsolatedLanes {
                 callback.startsWith("device-provider."),
               ),
             );
+        bindAt = stageStamp(scope.diagnosticCallId);
         serving = reserved.slot;
         release = reserved.release;
         if (deviceWork) observer?.deviceCapacity?.(deviceWork, "reserve");
@@ -1819,12 +1829,14 @@ export class IsolatedLanes {
           lane = await timeStage(scope.diagnosticCallId, "lane-start", () =>
             this.waitForColdLane(serving as ServingLane, labels, deadlineAt, callSignal, codec),
           );
+          bindAt = stageStamp(scope.diagnosticCallId);
         } else {
           observer?.coldWait(labels);
           cold = true;
           lane = await timeStage(scope.diagnosticCallId, "lane-start", () =>
             this.waitForServingLane(serving as ServingLane, labels, deadline, callSignal),
           );
+          bindAt = stageStamp(scope.diagnosticCallId);
         }
       }
       if (codec) {
@@ -1861,6 +1873,8 @@ export class IsolatedLanes {
         deadlineAt,
         leased,
         () => {
+          // up to the boundary of the send path's own stages (sendingAt)
+          publishStage(scope.diagnosticCallId, "lane-bind", bindAt);
           if (scope.receivedAt !== undefined) {
             observer?.overhead(labels, (performance.now() - scope.receivedAt) / 1000, cold);
           }

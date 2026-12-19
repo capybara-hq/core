@@ -220,6 +220,19 @@ coordinator rulings on #2245):
 | Model stream, first delta | 6 frames to the first delta (invoke, `net.fetch` and `net.read` with their replies, the text delta; no credit frames) = **3** | 0 | 0 | preflight ×1, admission ×1, frame coding ×6, `net` handler ×2 |
 | Lane start | the start protocol's frames to `initialize` returning | supervisor and guard round trips | 0 | supervisor lane start ×1 |
 
+**E is a per-call, idle model; the cold row is a burst (coordinator ruling, #2308, 2026-12-19).**
+`E` prices one call's crossings and components on an idle stack. The cold rows measure every
+call of the burst the driver issues right after a grant fence: `profile.load.cold.burstSize`
+calls at once, sharing one grant decision and the group's ready lanes. The rows judge the added
+quantile over the control arm, which runs the same burst in process. The contention the burst
+creates in the isolated arm alone (the kernel's callback handling, PostgreSQL borrows, the lanes'
+CPU quota) is not in `E` and counts against isolation by design. The burst after a fence is a
+real business pattern, so neither `E` nor the probe's shape changes to absorb it. On the 4.3a
+evidence (ca0cebd5, 500 members), the unprobed cold added p95 was 23.7 ms. The child's callbacks
+under the burst account for the largest part (+17 ms over the control at p95), then the
+preflight (about 8 ms before #2319). Queueing among the burst's own calls is small (rank 0
+already 20.9 ms at p50).
+
 **2. Calibration.** On each kernel host, before the first step of every `ci`, `capacity` and
 `scale` run, with the run's stack up:
 

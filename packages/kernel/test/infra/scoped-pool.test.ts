@@ -10,6 +10,11 @@ import {
   withOrgScope,
   withUnscopedQueryCheck,
 } from "../../src/infra/database/org-scope.js";
+import {
+  type KernelQueryDiagnostic,
+  kernelQueryDiagnostics,
+  traceKernelQueries,
+} from "../../src/infra/database/query-trace.js";
 import { ScopedPostgresDialect } from "../../src/infra/database/scoped-dialect.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { createLogger } from "../../src/log.js";
@@ -148,6 +153,41 @@ describe("db.rls scoped", () => {
       scope: "platform",
       rls: "off",
     });
+  });
+
+  it("traces a traced call's pool checkout as a wait, naming the session it opened (#2308)", async () => {
+    const db = pool("enforce", 1);
+    const read = () => sql<{ n: number }>`select ${1}::int as n`.execute(db);
+    const events: KernelQueryDiagnostic[] = [];
+    const sink = (event: unknown) => events.push(event as KernelQueryDiagnostic);
+    kernelQueryDiagnostics.subscribe(sink);
+    try {
+      // untraced: nothing, even with a subscriber
+      await read();
+      expect(events.filter((event) => event.wait !== undefined)).toEqual([]);
+    } finally {
+      kernelQueryDiagnostics.unsubscribe(sink);
+    }
+    const fresh = pool("enforce", 1);
+    const again = () => sql<{ n: number }>`select ${1}::int as n`.execute(fresh);
+    kernelQueryDiagnostics.subscribe(sink);
+    try {
+      await traceKernelQueries("call-acquire", async () => {
+        await again();
+        await again();
+      });
+    } finally {
+      kernelQueryDiagnostics.unsubscribe(sink);
+    }
+    const waits = events.filter((event) => event.wait !== undefined);
+    // the first checkout opened the pool's session; the second reused it
+    expect(waits.map(({ callId, wait, ok, newSession }) => [callId, wait, ok, newSession])).toEqual(
+      [
+        ["call-acquire", "acquire", true, true],
+        ["call-acquire", "acquire", true, false],
+      ],
+    );
+    for (const wait of waits) expect(wait.endedAt).toBeGreaterThanOrEqual(wait.startedAt);
   });
 
   it("enforce sends capybara.rls = enforce", async () => {

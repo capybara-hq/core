@@ -9,7 +9,12 @@ import {
   IsolatedGrantUncertain,
   IsolatedInvocationGrants,
 } from "../../src/extensions/isolated/authorization.js";
+import { traceKernelQueries } from "../../src/extensions/isolated/diagnostics.js";
 import { IsolatedRpcError } from "../../src/extensions/isolated/rpc-frame.js";
+import {
+  type KernelQueryDiagnostic,
+  kernelQueryDiagnostics,
+} from "../../src/infra/database/query-trace.js";
 
 const instance = () => new AbortController();
 
@@ -580,6 +585,49 @@ it("reports an admission whose check found no epoch as unconfirmed even if a rea
   ).rejects.toMatchObject({ reason: "epoch_unconfirmed", phase: "admission" });
   expect(check).not.toHaveBeenCalled();
   expect(ensureFresh).toHaveBeenCalledTimes(3);
+});
+
+it("traces an epoch read a traced admission waits on as a wait, nothing when fresh or untraced (#2308)", async () => {
+  let fresh: string | undefined;
+  const ensureFresh = vi.fn(async () => {
+    fresh = "1";
+    return "1";
+  });
+  const grants = new IsolatedInvocationGrants(
+    { start: () => {}, fresh: () => fresh, ensureFresh },
+    10,
+    () => 0,
+  );
+  const events: KernelQueryDiagnostic[] = [];
+  const sink = (event: unknown) => events.push(event as KernelQueryDiagnostic);
+  kernelQueryDiagnostics.subscribe(sink);
+  try {
+    const owner = instance().signal;
+    // untraced: no wait is published, even with a subscriber
+    await grants.issue({ plugin: "p", orgId: "org-a" }, async () => true, undefined, owner);
+    expect(events).toEqual([]);
+    fresh = undefined;
+    await traceKernelQueries("call-epoch", () =>
+      grants.issue({ plugin: "p", orgId: "org-b" }, async () => true, undefined, owner),
+    );
+    // fresh: nothing awaited, nothing published
+    await traceKernelQueries("call-fresh", () =>
+      grants.issue({ plugin: "p", orgId: "org-c" }, async () => true, undefined, owner),
+    );
+  } finally {
+    kernelQueryDiagnostics.unsubscribe(sink);
+  }
+  expect(events).toEqual([
+    {
+      callId: "call-epoch",
+      statement: "other",
+      wait: "epoch",
+      ok: true,
+      startedAt: expect.any(Number),
+      endedAt: expect.any(Number),
+    },
+  ]);
+  expect(ensureFresh).toHaveBeenCalledTimes(2);
 });
 
 it("keeps a revocation and a denial plain refusals, never uncertain (#2195)", async () => {

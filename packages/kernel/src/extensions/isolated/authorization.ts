@@ -1,4 +1,5 @@
 import type { KernelSchemaDb } from "../../db/kernel-schema.js";
+import { kernelWaitStart, publishKernelWait } from "../../infra/database/query-trace.js";
 import { linkSignals } from "../../linked-signal.js";
 import { admittedApprovalCovers } from "../approved-permissions.js";
 import type { PermissionSet } from "../permission-set.js";
@@ -169,7 +170,7 @@ export class IsolatedInvocationGrants {
     this.epochs.start();
     // No await when the epoch is fresh: the grant entry must exist before a revocation can race it.
     if (this.epochs.fresh() === undefined) {
-      const epoch = await this.epochs.ensureFresh();
+      const epoch = await this.freshEpoch();
       if (instance.aborted) return undefined;
       if (epoch === undefined) throw this.unconfirmed(plugin, orgId);
     }
@@ -217,7 +218,7 @@ export class IsolatedInvocationGrants {
     let checked = false;
     try {
       for (;;) {
-        const epoch = this.epochs.fresh() ?? (await this.epochs.ensureFresh());
+        const epoch = this.epochs.fresh() ?? (await this.freshEpoch());
         if (entry.abort.signal.aborted) return refusal(entry.abort.signal);
         if (epoch === undefined) throw this.unconfirmed(plugin, orgId);
         if (this.valid(entry, epoch)) break;
@@ -345,6 +346,20 @@ export class IsolatedInvocationGrants {
       this.fenced(entry, "epoch_expired");
       entry.abort.abort(new IsolatedGrantUncertain("epoch_expired", "in_flight"));
     }
+  }
+
+  /**
+   * A fresh epoch read an admission or check waits on. Traced as a wait (#2308): the Redis read is
+   * otherwise invisible in a call's grant check.
+   */
+  private freshEpoch(): Promise<string | undefined> {
+    const startedAt = kernelWaitStart();
+    // untraced: the read itself, with nothing added
+    if (startedAt === undefined) return this.epochs.ensureFresh();
+    return this.epochs.ensureFresh().then((epoch) => {
+      publishKernelWait("epoch", startedAt, epoch !== undefined);
+      return epoch;
+    });
   }
 
   private valid(entry: CachedGrant, epoch: string): boolean {
@@ -487,7 +502,7 @@ export class IsolatedInvocationGrants {
     };
     // Start the query in this tick when the epoch is fresh, so concurrent callers coalesce on it.
     const known = this.epochs.fresh();
-    const pending = known !== undefined ? run(known) : this.epochs.ensureFresh().then(run);
+    const pending = known !== undefined ? run(known) : this.freshEpoch().then(run);
     entry.pending = pending;
     return pending;
   }

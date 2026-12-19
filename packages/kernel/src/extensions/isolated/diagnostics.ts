@@ -440,7 +440,12 @@ export const ISOLATED_STAGE_DIAGNOSTICS = "capybara.isolation.stage";
  * cheap stamps without a schedstat read: `frame-coding` (the kernel's encode or decode of one of
  * the call's RPC frames), `multiplexer-borrow` (a backend borrow's own work: its hand-off up to the
  * prelude's write, the prelude's answer to the prepared backend, and the release) and
- * `config-fingerprint` (the call's config JSON and its fingerprint).
+ * `config-fingerprint` (the call's config JSON and its fingerprint). Three more cheap stamps
+ * cover the kernel's own work between the preflight and the request's send (#2308, report only):
+ * `invoke-scope` (from the preflight's end to the lanes' invoke: the call's invocation scope),
+ * `invoke-entry` (the lanes' invoke up to its admission) and `lane-bind` (from the admission, or
+ * the lane start it waited for, to the dispatch that stamps the serving `sendingAt`: ingress,
+ * binding, the config prepare with its `config-fingerprint` nested, and the request payload).
  */
 export type IsolatedStage =
   | "frame-coding"
@@ -454,7 +459,10 @@ export type IsolatedStage =
   | "admission"
   | "kv-handler"
   | "net-handler"
-  | "lane-start";
+  | "lane-start"
+  | "invoke-scope"
+  | "invoke-entry"
+  | "lane-bind";
 
 /**
  * One stage on the host wall clock. `waitMs` is the kernel main thread's run-queue wait over the
