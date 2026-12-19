@@ -9,23 +9,28 @@ import { LockService } from "../infra/lock/lock.service.js";
 import { LockedInterval } from "../infra/schedule/locked-interval.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import { WORKER_AUTHORITY } from "./device-call-authority.js";
 import { SandboxLeases } from "./leases.js";
 import { type OperationIntent, SandboxOperationIntents } from "./operation-intents.js";
 import { killTag } from "./operation-revoke.js";
 import { ProviderEmergencyStop } from "./provider-emergency-stop.js";
-import { DeviceProviders } from "./providers.js";
+import { type DeviceProviderEntry, DeviceProviders } from "./providers.js";
 
 /** A repair job can inspect or stop the original work. It has no dispatch path. */
 @Injectable()
 export class SandboxOperationReconcileJob {
   constructor(
     @Inject(SandboxOperationIntents) private readonly intents: SandboxOperationIntents,
-    @Inject(DeviceProviders) private readonly providers: Pick<DeviceProviders, "forDevice">,
+    @Inject(DeviceProviders)
+    private readonly providers: Pick<DeviceProviders, "forDevice"> &
+      Partial<Pick<DeviceProviders, "bound" | "isolatedLocal">>,
     @Inject(BackgroundTaskStore)
     private readonly tasks: Pick<BackgroundTaskStore, "byOperation" | "settleOwedCancel">,
     @Inject(BackgroundTaskStopper)
     private readonly stopper: Pick<BackgroundTaskStopper, "settleStopped">,
-    @Inject(SandboxLeases) private readonly leases: Pick<SandboxLeases, "holderLive">,
+    @Inject(SandboxLeases)
+    private readonly leases: Pick<SandboxLeases, "holderLive"> &
+      Partial<Pick<SandboxLeases, "tryShared">>,
     @Optional() @Inject(EventLog) private readonly events?: Pick<EventLog, "publishChanged">,
     @Optional() @Inject(ProviderEmergencyStop) private readonly emergency?: ProviderEmergencyStop,
   ) {}
@@ -42,7 +47,33 @@ export class SandboxOperationReconcileJob {
     // Identity is the registered v2 plugin. A package upgrade does not change its tags.
     if (!entry || entry.plugin !== row.provider || row.legacy)
       throw new Error("The original provider is unavailable");
-    return { provider: entry.impl, handle: await this.intents.originalHandle(row) };
+    return { entry, provider: entry.impl, handle: await this.intents.originalHandle(row) };
+  }
+  /**
+   * Runs an owed stop on `entry`'s provider. The isolated device-local point has no lease-free
+   * binding: the stop binds it, as the kernel's worker (`kill` is a worker method), to a shared
+   * lease held for this one call. That lease ignores the command cap, so running commands never
+   * hold the stop back; an exclusive holder (a destroy, which ends the commands itself) does,
+   * and the stop is retried.
+   */
+  private async asWorker<T>(
+    row: OperationIntent,
+    entry: DeviceProviderEntry,
+    stop: (provider: DeviceProviderEntry["impl"]) => Promise<T>,
+  ): Promise<T> {
+    if (!this.providers.isolatedLocal?.(entry)) return stop(entry.impl);
+    const lease = await this.leases.tryShared?.(row.device_id, Number.MAX_SAFE_INTEGER);
+    if (!lease || !this.providers.bound) throw new Error("The device is busy");
+    try {
+      const bound = this.providers.bound(entry, {
+        deviceId: row.device_id,
+        lease,
+        authority: WORKER_AUTHORITY,
+      });
+      return await stop(bound.impl);
+    } finally {
+      await lease.release();
+    }
   }
   async reconcile(id: string, orgId?: string) {
     const row = await this.lookup(id);
@@ -133,8 +164,10 @@ export class SandboxOperationReconcileJob {
         // A tombstone on an unseen legacy ID says nothing about the old process.
         if (original.legacy) return;
         if (await this.emergency?.recover(original, () => finish(false))) return;
-        const { provider, handle } = await this.original(original);
-        await killTag(provider, handle, original.tag, AbortSignal.timeout(30000));
+        const { entry, handle } = await this.original(original);
+        await this.asWorker(original, entry, (p) =>
+          killTag(p, handle, original.tag, AbortSignal.timeout(30000)),
+        );
         await this.intents.verifyReply(original);
       }
       await this.intents.acknowledgeRevocation(

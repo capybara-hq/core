@@ -24,6 +24,7 @@ import {
   DEVICE_DIAL_IN_PROTOCOL,
   type DeviceBodies,
   parseDeviceFrame,
+  parseOpResult,
 } from "@capybara-hq/plugin-sdk/device-protocol";
 import type { WebSocket } from "@fastify/websocket";
 import { Inject, Injectable } from "@nestjs/common";
@@ -82,6 +83,7 @@ import {
   isolatedRefuse,
   LIST_TTL_MARGIN_MS,
   leaseDigest,
+  releaseStoppedExecs,
   requireDeviceFixture,
 } from "./relay.js";
 import { DEVICES_STOP_MS } from "./stop-budget.js";
@@ -1615,16 +1617,37 @@ class DeviceConnection {
       if (frame.id !== item.id || !(await this.authenticated(item))) return true;
       const run = isolatedCommand(this.gw.redis, this.token, { item, raw, digest });
       const answer = JSON.stringify({ type: "res", id: frame.id, body: frame.body });
-      if (
-        Buffer.byteLength(answer) <= this.effectiveCap &&
-        this.localPin(item.pin) &&
-        (await run(ANSWER, answer)) === 1
-      )
-        await this.gw.bus.publish(deviceResTopic(frame.id), { id: frame.id });
+      if (Buffer.byteLength(answer) > this.effectiveCap || !this.localPin(item.pin)) return true;
+      const answered = await run(ANSWER, answer);
+      if (answered === 1) await this.gw.bus.publish(deviceResTopic(frame.id), { id: frame.id });
+      if (answered === 1 || answered === 2) await this.releaseKilled(item, frame.body);
       return true;
     } catch {
       return true;
     }
+  }
+
+  /**
+   * An isolated kill this connection sent, answered by the authenticated machine, confirms that
+   * the commands it reports stopped have ended ({@link releaseStoppedExecs}). Only tags the
+   * kernel requested count; a returned tag never selects anything by itself.
+   */
+  private async releaseKilled(item: IsolatedItem, body: unknown) {
+    const request = item.request.body as { op?: unknown; args?: { tags?: unknown } };
+    if (request.op !== "kill" || !Array.isArray(request.args?.tags)) return;
+    const reply = parseDeviceFrame(body, "res");
+    if (!reply.ok) return;
+    const requested = new Set(request.args.tags);
+    const stopped = parseOpResult("kill", reply.result).stopped.filter((t) => requested.has(t));
+    if (!stopped.length) return;
+    await releaseStoppedExecs(this.gw.redis, {
+      deviceId: this.deviceId,
+      connectionId: this.connectionId,
+      holder: this.token,
+      orgId: item.pin.orgId,
+      accountId: item.pin.accountId,
+      tags: stopped,
+    });
   }
 
   private probeKey(id: string): Buffer {
@@ -2284,7 +2307,15 @@ return 1`;
 const ANSWER = `-- isolated:answer
 ${isolatedOwner}
 local item=cjson.decode(ARGV[2])
-if redis.call('HEXISTS',KEYS[5],'closed')==1 or not matches() or not owner(item) or now>=item.expiresAt or redis.call('HGET',KEYS[5],'phase')~='may-have-sent' then return 0 end
+if not matches() or not owner(item) or redis.call('HGET',KEYS[5],'phase')~='may-have-sent' then return 0 end
+-- The caller has gone, so nothing is answered. The device has confirmed the end: free its slot.
+if redis.call('HEXISTS',KEYS[5],'closed')==1 then
+ if redis.call('HEXISTS',KEYS[5],'ended')==1 then return 0 end
+ redis.call('HSET',KEYS[5],'ended',1)
+ redis.call('ZREM',KEYS[4],ARGV[4])
+ return 2
+end
+if now>=item.expiresAt then return 0 end
 redis.call('HSET',KEYS[5],'phase','answered')
 redis.call('ZREM',KEYS[4],ARGV[4])
 redis.call('SET',KEYS[6],ARGV[5],'PX',redis.call('PTTL',KEYS[5]))

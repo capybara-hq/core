@@ -104,7 +104,8 @@ import {
 } from "../../src/sandbox/device-call-authority.js";
 import { installIsolatedDeviceCalls } from "../../src/sandbox/isolated-device-calls.js";
 import { SandboxLeases } from "../../src/sandbox/leases.js";
-import { SandboxOperationIntents } from "../../src/sandbox/operation-intents.js";
+import { OPERATION_REVOKE, SandboxOperationIntents } from "../../src/sandbox/operation-intents.js";
+import { SandboxOperationReconcileJob } from "../../src/sandbox/operation-reconcile.job.js";
 import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
 import type { BoundDeviceCall } from "../../src/sandbox/provider-dispatch.js";
 import {
@@ -1258,6 +1259,11 @@ it.each(["abort", "same-run", "new-run", "generation"])(
     }
     await completedReply(next, req.id, { ok: true, result: x.debt.pair.expected });
     await unanswered(x, req.id, next);
+    // T15: only the authenticated holder's answer to an abandoned request frees its slot early;
+    // otherwise the slot stays charged until its original deadline
+    const charged = await x.cache.zscore(x.keys.pending, req.id);
+    expect(charged === null).toBe(kind === "abort");
+    expect(await x.cache.hget(x.keys.state(req.id), "ended")).toBe(kind === "abort" ? "1" : null);
     if (kind === "generation") {
       expect(c.signal.aborted).toBe(false);
       expect(await x.cache.hexists(x.keys.state(req.id), "closed")).toBe(0);
@@ -2159,6 +2165,153 @@ it("lets only an exec outlast a unary request, and ends it when its authority go
       await abandon(null);
     }
   } finally {
+    await child.close();
+  }
+});
+
+// T15: an abandoned exec's outstanding slot is freed once the device confirms its end, and an
+// owed stop is never refused for want of a slot.
+async function abandonedExec(
+  x: Awaited<ReturnType<typeof workSetup>>,
+  child: Awaited<ReturnType<typeof childRevision>>,
+  tag: string,
+) {
+  const accountId = x.m.who.accountId;
+  const conversationId = randomUUID();
+  const req = {
+    command: "sleep 3600",
+    cwd: "/w",
+    env: {},
+    timeoutMs: 600_000,
+    maxOutputBytes: 4096,
+    tag,
+    actor: { accountId, conversationId, runId: "run15" },
+    rules: workRules,
+    authoritySource: "auto",
+  };
+  const budget = 640_000;
+  const c = await x.capture(budget);
+  const before = requests(x.socket).length;
+  const owner = { kind: "account", accountId, conversationId } as const;
+  const call = { method: "exec", args: { h: { id: x.deviceId }, req } } as never;
+  const sent = child.work(c, call, owner, budget).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  const frame = await waitFor(async () => requests(x.socket)[before]);
+  c.dispose();
+  expect(await sent).toBeDefined();
+  const keys = isolatedKeys(x.deviceId, x.socket.ready.connectionId);
+  await waitFor(async () => (await x.cache.hexists(keys.state(frame.id), "closed")) === 1);
+  // abandoned, the slot is still charged until the original deadline
+  expect(Number(await x.cache.zscore(keys.pending, frame.id))).toBeGreaterThan(
+    Date.now() + 500_000,
+  );
+  return { id: frame.id, keys };
+}
+
+async function killOn(
+  x: Awaited<ReturnType<typeof workSetup>>,
+  child: Awaited<ReturnType<typeof childRevision>>,
+  tags: string[],
+  result: { killed: string[]; stopped: string[] },
+) {
+  const c = await x.capture(10000);
+  const before = requests(x.socket).length;
+  const call = { method: "kill", args: { h: { id: x.deviceId }, tags } } as never;
+  const sent = child.work(c, call, { kind: "worker" }, 10000).catch((e: unknown) => e);
+  const frame = await waitFor(async () => requests(x.socket)[before]);
+  expect(frame.body).toStrictEqual({ op: "kill", args: { tags } });
+  await completedReply(x.socket, frame.id, { ok: true, result });
+  await sent;
+  c.dispose();
+}
+
+it("frees an abandoned exec's slot when the device answers it late, answering nobody", async () => {
+  const x = await workSetup();
+  const child = await childRevision();
+  try {
+    const { id, keys } = await abandonedExec(x, child, "01d1a949-e568-7000-8000-000000000015");
+    await completedReply(x.socket, id, {
+      ok: true,
+      result: { exitCode: 0, timedOut: false, stdout: "", stderr: "", truncated: false },
+    });
+    expect(await x.cache.zscore(keys.pending, id)).toBeNull();
+    expect(await x.cache.hget(keys.state(id), "ended")).toBe("1");
+    expect(await x.cache.hget(keys.state(id), "phase")).toBe("may-have-sent");
+    expect(await x.cache.exists(keys.result(id))).toBe(0);
+  } finally {
+    await child.close();
+  }
+});
+
+it("frees an abandoned exec's slot only on a kill that requested and stopped its tag", async () => {
+  const x = await workSetup();
+  const child = await childRevision();
+  try {
+    const one = "01d1a949-e568-7000-8000-000000000151";
+    const two = "01d1a949-e568-7000-8000-000000000152";
+    const first = await abandonedExec(x, child, one);
+    const second = await abandonedExec(x, child, two);
+    const held = async (id: string) => (await x.cache.zscore(first.keys.pending, id)) !== null;
+    // nothing reported stopped: both still charged
+    await killOn(x, child, [one], { killed: [], stopped: [] });
+    expect([await held(first.id), await held(second.id)]).toEqual([true, true]);
+    // a stopped tag the kill never requested selects nothing
+    await killOn(x, child, [one], { killed: [one], stopped: [one, two] });
+    expect([await held(first.id), await held(second.id)]).toEqual([false, true]);
+    await killOn(x, child, [two], { killed: [], stopped: [two] });
+    expect(await held(second.id)).toBe(false);
+    // the kills' own slots are freed by their answers
+    expect(await x.cache.zcard(first.keys.pending)).toBe(0);
+  } finally {
+    await child.close();
+  }
+});
+
+it("admits an owed stop past a lane full of ordinary work, within its own headroom", async () => {
+  const x = await workSetup();
+  const child = await childRevision();
+  const keys = isolatedKeys(x.deviceId, x.socket.ready.connectionId);
+  const fill = async (n: number) => {
+    const at = Date.now() + 600_000;
+    for (let i = 0; i < n; i++) await x.cache.zadd(keys.pending, at, randomUUID());
+  };
+  try {
+    await fill(32);
+    const before = requests(x.socket).length;
+    const stat = {
+      method: "stat",
+      args: { h: { id: x.deviceId }, path: "/w/a.txt", rules: workRules },
+    } as never;
+    const owner = {
+      kind: "account",
+      accountId: x.m.who.accountId,
+      conversationId: randomUUID(),
+    } as const;
+    const c = await x.capture(10000);
+    const refusedStat = await child.work(c, stat, owner, 10000).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    c.dispose();
+    expect(refusedStat).toBeDefined();
+    expect(requests(x.socket)).toHaveLength(before);
+    const tag = "01d1a949-e568-7000-8000-000000000153";
+    await killOn(x, child, [tag], { killed: [], stopped: [tag] });
+    // the headroom is bounded too
+    await fill(40 - (await x.cache.zcard(keys.pending)));
+    const k = await x.capture(10000);
+    const call = { method: "kill", args: { h: { id: x.deviceId }, tags: [tag] } } as never;
+    const refusedKill = await child.work(k, call, { kind: "worker" }, 10000).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    k.dispose();
+    expect(refusedKill).toBeDefined();
+    expect(requests(x.socket)).toHaveLength(before + 1);
+  } finally {
+    await x.cache.del(keys.pending);
     await child.close();
   }
 });
@@ -3471,7 +3624,11 @@ it("keeps an isolated owed tree stop owed, visibly, when nothing can deliver it"
  * PR2b: a run's exec of `timeoutMs` through the managed use route on the seam. Answers the use's
  * working directory read and returns the exec frame unanswered, with the call's settlement.
  */
-async function longExec(s: Awaited<ReturnType<typeof seam>>, timeoutMs: number) {
+async function longExec(
+  s: Awaited<ReturnType<typeof seam>>,
+  timeoutMs: number,
+  signal = AbortSignal.timeout(timeoutMs + 120_000),
+) {
   const { use, workspace } = await execUse(s.x);
   const start = requests(s.x.socket).length;
   let settled: { ok: boolean; value?: unknown; error?: unknown } | undefined;
@@ -3488,7 +3645,7 @@ async function longExec(s: Awaited<ReturnType<typeof seam>>, timeoutMs: number) 
           maxOutputBytes: 4096,
           signal: sig,
         }),
-      AbortSignal.timeout(timeoutMs + 120_000),
+      signal,
     ),
   ).then(
     (value) => {
@@ -3555,6 +3712,172 @@ it.each(["revocation", "disabled owner", "lease loss"] as const)(
     expect(requests(s.x.socket)).toHaveLength(count);
   },
 );
+
+/** T15: a run's 10-minute exec on the seam, cancelled; its kill is owed. The revoke job is built
+ * on the replica that does not hold the socket (background task stores are unused here). */
+async function cancelledExec(s: Awaited<ReturnType<typeof seam>>) {
+  const cancel = new AbortController();
+  const run = await longExec(s, 600_000, cancel.signal);
+  const tag = (run.frame.body as { args: { tag: string } }).args.tag;
+  const keys = isolatedKeys(s.x.deviceId, s.x.socket.ready.connectionId);
+  expect(await s.x.cache.zscore(keys.pending, run.frame.id)).not.toBeNull();
+  const seen = requests(s.x.socket).length;
+  cancel.abort();
+  const ended = await waitFor(async () => run.settled(), 15_000, "the cancelled exec ends");
+  expect(ended.ok).toBe(false);
+  await run.ran;
+  const intent = await waitFor(
+    () =>
+      db
+        .selectFrom("sandbox_operation_intents")
+        .select(["operation_id", "state", "revoke_attempt"])
+        .where("org_id", "=", orgId)
+        .where("tag", "=", tag)
+        .where("state", "=", "revoked")
+        .executeTakeFirst(),
+    15_000,
+    "the owed stop",
+  );
+  const job = new SandboxOperationReconcileJob(
+    b.app.get(SandboxOperationIntents),
+    b.app.get(DeviceProviders),
+    {} as never,
+    {} as never,
+    b.app.get(SandboxLeases),
+  );
+  const row = () =>
+    db
+      .selectFrom("sandbox_operation_intents")
+      .select(["state", "revoke_acknowledged", "revoke_attempt"])
+      .where("org_id", "=", orgId)
+      .where("tag", "=", tag)
+      .executeTakeFirstOrThrow();
+  const kills = () =>
+    requests(s.x.socket)
+      .slice(seen)
+      .filter((f) => (f.body as { op?: string }).op === "kill");
+  /** Runs the job once, answering its kill as stopped. */
+  const revoke = async () => {
+    const before = kills().length;
+    const revoking = scoped(() => job.revoke(intent.operation_id, undefined, orgId));
+    const kill = await waitFor(async () => kills()[before], 15_000, "the owed kill");
+    expect(kill.body).toStrictEqual({ op: "kill", args: { tags: [tag] } });
+    await completedReply(s.x.socket, kill.id, {
+      ok: true,
+      result: { killed: [tag], stopped: [tag] },
+    });
+    await revoking;
+  };
+  return { run, tag, keys, intent, job, row, kills, revoke };
+}
+
+it("delivers a cancelled isolated exec's owed kill at once, settles it once and frees its slot", async () => {
+  const s = await seam();
+  const c = await cancelledExec(s);
+  // the owed job is due at once (no backoff, no sweep); the cancelling transaction writes it
+  // (enqueueStop), which this row alone does not prove
+  const owedJob = await sql<{ run_at: Date | null }>`
+    select run_at from capybara.outbox
+    where org_id = ${orgId} and job_id = ${`${OPERATION_REVOKE}-${c.intent.operation_id}`}`.execute(
+    raw,
+  );
+  expect(owedJob.rows).toEqual([{ run_at: null }]);
+  expect(c.intent.revoke_attempt).toBe(0);
+  // run on the replica that does not hold the socket, it sends one kill for this tag only
+  await c.revoke();
+  // the device confirmed the end: the exec's slot is free before its ten minute deadline
+  expect(await s.x.cache.zscore(c.keys.pending, c.run.frame.id)).toBeNull();
+  expect(await c.row()).toMatchObject({ state: "revoked", revoke_acknowledged: true });
+  // settled once: a duplicate delivery of the job, on either replica, sends nothing
+  await scoped(() => c.job.revoke(c.intent.operation_id, undefined, orgId));
+  await scoped(() => c.job.revoke(c.intent.operation_id, 0, orgId));
+  expect(c.kills()).toHaveLength(1);
+});
+
+it("defers an owed isolated kill behind an exclusive holder, with its slot still charged", async () => {
+  const s = await seam();
+  const c = await cancelledExec(s);
+  const leases = b.app.get(SandboxLeases);
+  const exclusive = required(await leases.tryExclusive(s.x.deviceId));
+  try {
+    await scoped(() => c.job.revoke(c.intent.operation_id, undefined, orgId));
+    expect(c.kills()).toEqual([]);
+    expect(await c.row()).toMatchObject({ revoke_acknowledged: false, revoke_attempt: 1 });
+    expect(await s.x.cache.zscore(c.keys.pending, c.run.frame.id)).not.toBeNull();
+  } finally {
+    await exclusive.release();
+  }
+  // the retry gets through once the holder is gone
+  await c.revoke();
+  expect(await c.row()).toMatchObject({ revoke_acknowledged: true });
+});
+
+it("sends an owed isolated kill past a device full of shared holders", async () => {
+  const s = await seam();
+  const c = await cancelledExec(s);
+  const leases = b.app.get(SandboxLeases);
+  // more running commands than any command cap: the stop's lease ignores the cap
+  const held = await Promise.all(
+    Array.from({ length: 16 }, () => leases.tryShared(s.x.deviceId, 16).then(required)),
+  );
+  try {
+    await c.revoke();
+    expect(await c.row()).toMatchObject({ revoke_acknowledged: true });
+  } finally {
+    await Promise.all(held.map((l) => l.release()));
+  }
+});
+
+it("keeps a waiting exec's slot when a kill names its tag, until its own answer", async () => {
+  const x = await workSetup();
+  // host-built work frames, sent through the relay capture as the host transport does
+  const send = async (body: unknown, budget: number) => {
+    const c = await x.capture(budget);
+    const g = c.gateway;
+    const frame = { type: "req", id: g.requestId(), deadlineMs: budget, body };
+    const wire = JSON.stringify({
+      deviceId: g.deviceId,
+      expectedConnectionId: g.connectionId,
+      maxFrameBytes: g.maxFrameBytes,
+      frame,
+    });
+    const before = requests(x.socket).length;
+    const sent = scoped(() => g.send(wire, c.signal)).catch((e: unknown) => e);
+    const out = await waitFor(async () => requests(x.socket)[before]);
+    return { c, id: out.id, sent };
+  };
+  const tag = "01d1a949-e568-7000-8000-000000000154";
+  const accountId = x.m.who.accountId;
+  const exec = await send(
+    {
+      op: "exec",
+      args: {
+        command: "sleep 3600",
+        cwd: "/w",
+        env: {},
+        timeoutMs: 600_000,
+        maxOutputBytes: 4096,
+        tag,
+        actor: { accountId, conversationId: randomUUID(), runId: "run15w" },
+        rules: workRules,
+        authoritySource: "auto",
+      },
+    },
+    640_000,
+  );
+  const keys = isolatedKeys(x.deviceId, x.socket.ready.connectionId);
+  // the exec's caller still waits: a confirmed kill of its tag leaves the slot to its own answer
+  const kill = await send({ op: "kill", args: { tags: [tag] } }, 10_000);
+  await completedReply(x.socket, kill.id, { ok: true, result: { killed: [tag], stopped: [tag] } });
+  await kill.sent;
+  expect(await x.cache.zscore(keys.pending, exec.id)).not.toBeNull();
+  const result = { exitCode: null, timedOut: false, stdout: "", stderr: "", truncated: false };
+  await completedReply(x.socket, exec.id, { ok: true, result });
+  expect(await exec.sent).toMatchObject({ type: "res", id: exec.id });
+  expect(await x.cache.zscore(keys.pending, exec.id)).toBeNull();
+  exec.c.dispose();
+  kill.c.dispose();
+});
 
 // 5.1b T14: device services through the real child and the authenticated socket. Stops take
 // the reserved control path; the rest are ordinary steps.
