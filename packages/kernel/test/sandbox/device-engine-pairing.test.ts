@@ -84,6 +84,9 @@ beforeAll(async () => {
       images: IMAGES,
       ...(extra.probeSocket && { probeSocket: extra.probeSocket }),
       deadlines: { attestMs: 3_000, probeMs: 1_000 },
+      // Every test attests through these guards from one source (no x-capybara-src): the
+      // default burst of 64 would refuse attest_rate partway through the file.
+      limits: { attestBurst: 1_024 },
       allowMissingSourceForTests: true,
     });
     teardown.push(g.close);
