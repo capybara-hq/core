@@ -72,8 +72,8 @@ it("one live host per device", async () => {
 
   const dir = (id: string) => sql`
     INSERT INTO capybara.conversation_device_directories
-      (id, org_id, root_conversation_id, device_id, path, expires_at)
-    VALUES (${id}, 'one', 'conv-a', 'dev-a', '/Users/alice/notes', now() + interval '1 day')`;
+      (id, org_id, root_conversation_id, device_id, path)
+    VALUES (${id}, 'one', 'conv-a', 'dev-a', '/Users/alice/notes')`;
   await dir("dir-1").execute(db);
   await expect(dir("dir-2").execute(db)).rejects.toThrow(
     /conversation_device_directories_live_uidx/,
@@ -88,8 +88,8 @@ it("cross-org read returns nothing under org scope", async () => {
     INSERT INTO capybara.device_private_hosts (id, org_id, device_id, host, granted_by)
     VALUES ('host-b', 'two', 'dev-b', 'printer.lan', 'bob');
     INSERT INTO capybara.conversation_device_directories
-      (id, org_id, root_conversation_id, device_id, path, granted_by, expires_at)
-    VALUES ('dir-b', 'two', 'conv-b', 'dev-b', '/home/bob', 'bob', now() + interval '1 day');
+      (id, org_id, root_conversation_id, device_id, path, granted_by)
+    VALUES ('dir-b', 'two', 'conv-b', 'dev-b', '/home/bob', 'bob');
   `.execute(db);
   const runtime = createDb(runtimeUrl, 1);
   try {
