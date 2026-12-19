@@ -7,6 +7,8 @@ import {
   dispatchPair,
   encodeIsolated,
   GATEWAY_NOT_SENT,
+  ISOLATED_EXEC_DEADLINE_MS,
+  ISOLATED_UNARY_DEADLINE_MS,
   isolatedFrame,
   isolatedKeys,
   isolatedWorkBody,
@@ -237,6 +239,43 @@ describe("isolated queue v1", () => {
     request: { deadlineMs: 2000, body },
   };
   const list = isolatedKeys(deviceId, connectionId).list;
+  it("lets only an exec outlast a unary request, up to the leased bound (PR2b)", () => {
+    const exec = {
+      op: "exec",
+      args: {
+        command: "sleep 3600",
+        cwd: "/w",
+        env: {},
+        timeoutMs: 600_000,
+        maxOutputBytes: 4096,
+        tag: "01d1a949-e568-7000-8000-000000000008",
+        actor: { accountId: pin.accountId, conversationId: randomUUID(), runId: "run8" },
+        rules: { writeRoots: ["/w"], privateHosts: [], publicNetwork: "open" },
+        authoritySource: "auto",
+      },
+    };
+    const at = (deadlineMs: number, body: unknown) => ({
+      ...item,
+      expiresAt: item.queuedAt + deadlineMs,
+      request: { deadlineMs, body },
+    });
+    const long = 640_000;
+    expect(encodeIsolated(at(long, exec)).item.request.deadlineMs).toBe(long);
+    expect(encodeIsolated(at(ISOLATED_EXEC_DEADLINE_MS, exec)).item.request.deadlineMs).toBe(
+      ISOLATED_EXEC_DEADLINE_MS,
+    );
+    // past the leased bound, or any other work past one unary request: refused
+    expect(() => encodeIsolated(at(ISOLATED_EXEC_DEADLINE_MS + 1, exec))).toThrow();
+    expect(encodeIsolated(at(ISOLATED_UNARY_DEADLINE_MS, body)).item.request.deadlineMs).toBe(
+      ISOLATED_UNARY_DEADLINE_MS,
+    );
+    for (const other of [
+      body,
+      { op: "kill", args: { tags: ["t"] } },
+      { op: "service.request", name: "demo.echo", body: "b2sK", timeoutMs: 5000 },
+    ])
+      expect(() => encodeIsolated(at(ISOLATED_UNARY_DEADLINE_MS + 1, other))).toThrow();
+  });
   it("projects exactly the SDK frame and authenticates the original bytes and list", () => {
     const { raw, digest } = encodeIsolated(item);
     const read = (s = raw, d = digest, l = list, now = 1200) => decodeIsolated(s, d, l, 4096, now);

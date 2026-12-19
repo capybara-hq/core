@@ -39,6 +39,8 @@ import {
   dispatchPair,
   encodeIsolated,
   hostStopOf,
+  ISOLATED_EXEC_DEADLINE_MS,
+  ISOLATED_UNARY_DEADLINE_MS,
   type IsolatedPin,
   isolatedFrame,
   isolatedKeys,
@@ -228,6 +230,8 @@ export class DialInRelay {
         method: Exclude<Operation, { work: unknown }> | "work",
         timeoutMs: number,
       ) => captureIsolated(host, deviceId, method, timeoutMs),
+      /** The answer margin a capture's machine work must leave (`fitsBudget`). */
+      answerMarginMs: () => host.margin(),
       dispose: () => {
         controller.abort();
         if (this.installation === controller) this.installation = undefined;
@@ -1055,6 +1059,15 @@ type FixtureHost = {
   signal: AbortSignal;
 };
 
+/** The longest isolated capture of anything but an exec: one unary request's lifetime. */
+export const ISOLATED_UNARY_CAPTURE_MS = ISOLATED_UNARY_DEADLINE_MS;
+/**
+ * The longest isolated exec capture: the isolated RPC's hard maximum for a leased call (24 h).
+ * The command's own bound (`sandbox.limits.maxCommandSeconds`, the run's time left) is applied by
+ * the kernel before the call; this only refuses a capture no exec could need.
+ */
+export const ISOLATED_EXEC_CAPTURE_MS = ISOLATED_EXEC_DEADLINE_MS;
+
 async function captureIsolated(
   host: FixtureHost,
   deviceId: string,
@@ -1069,10 +1082,12 @@ async function captureIsolated(
     !z.uuid().safeParse(deviceId).success ||
     !Number.isSafeInteger(timeoutMs) ||
     timeoutMs < 1 ||
-    timeoutMs > 60000
+    timeoutMs > (operation === "work" ? ISOLATED_EXEC_CAPTURE_MS : ISOLATED_UNARY_CAPTURE_MS)
   )
     refused();
   const work = operation === "work";
+  // only an exec may outlast a unary request (checked when the work body is bound at send)
+  const long = timeoutMs > ISOLATED_UNARY_CAPTURE_MS;
   const op: Operation = work
     ? { work: null }
     : typeof operation === "string"
@@ -1155,7 +1170,9 @@ async function captureIsolated(
     };
     async function bindWork(wire: string) {
       const wrapper = JSON.parse(wire);
-      workBody = isolatedWorkBody(wrapper?.frame?.body);
+      const parsed = isolatedWorkBody(wrapper?.frame?.body);
+      if (long && (parsed as { op: string }).op !== "exec") refused();
+      workBody = parsed;
       const bound = await read();
       // Only the body digest may differ from the facts read at capture.
       if (!isDeepStrictEqual({ ...bound.pin, targetDigest: "" }, { ...pin, targetDigest: "" }))

@@ -338,13 +338,23 @@ const isolatedPin = z.strictObject({
     }),
 });
 export type IsolatedPin = z.infer<typeof isolatedPin>;
+/** The longest isolated request but an exec (one unary request). */
+export const ISOLATED_UNARY_DEADLINE_MS = 60_000;
+/** The longest isolated exec: the isolated RPC's hard maximum for a leased call. */
+export const ISOLATED_EXEC_DEADLINE_MS = 24 * 60 * 60 * 1000;
 const isolatedItem = z.strictObject({
   type: z.literal("isolated.req.v1"),
   id: uuid,
   queuedAt: positive,
   expiresAt: positive,
   pin: isolatedPin,
-  request: z.strictObject({ deadlineMs: positive.max(60000), body: z.unknown() }),
+  request: z
+    .strictObject({ deadlineMs: positive.max(ISOLATED_EXEC_DEADLINE_MS), body: z.unknown() })
+    // only an exec outlasts a unary request (the isolated RPC's leased bound, 24 h)
+    .refine(
+      (r) =>
+        r.deadlineMs <= ISOLATED_UNARY_DEADLINE_MS || (isRecord(r.body) && r.body.op === "exec"),
+    ),
 });
 export type IsolatedItem = z.infer<typeof isolatedItem>;
 

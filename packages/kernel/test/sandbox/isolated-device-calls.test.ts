@@ -4,6 +4,7 @@ import {
   deviceServiceFilesDigest,
 } from "@capybara-hq/plugin-sdk";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ISOLATED_EXEC_CAPTURE_MS, ISOLATED_UNARY_CAPTURE_MS } from "../../src/dial-in/relay.js";
 import { markIsolatedPoint } from "../../src/extensions/isolated/cold-start.js";
 import { invokeIsolatedDevice } from "../../src/extensions/isolated/revision.js";
 import { IsolatedRpcError } from "../../src/extensions/isolated/rpc-frame.js";
@@ -60,6 +61,7 @@ const relay = {
     check: async () => {},
     dispose: () => {},
   })),
+  answerMarginMs: vi.fn(() => 30_000),
 };
 const holderLive = vi.fn(async () => true);
 const lease = { deviceId: "d7", token: "t7", signal: new AbortController().signal } as SandboxLease;
@@ -77,6 +79,7 @@ function point(): DeviceProvider {
         egressAllowlist: false,
         hostServices: true,
       },
+      exec: fn(),
       serviceStatus: fn(),
       serviceRequest: fn(),
       ensureService: fn(),
@@ -166,6 +169,34 @@ describe("explicit authority", () => {
   it("refuses at the call check once the lease's holder is gone", async () => {
     holderLive.mockResolvedValueOnce(false);
     await refused(() => facade(WORKER_AUTHORITY).serviceStatus?.(h, "demo.echo", signal()));
+  });
+});
+
+describe("exec capture (PR2b)", () => {
+  const exec = (timeoutMs: number) =>
+    facade(accountAuthority({ accountId: "a7", conversationId: "c7" })).exec(
+      h,
+      { command: "sleep 3600", cwd: "/w", timeoutMs, maxOutputBytes: 4096 } as never,
+      signal(),
+    );
+  const captured = () => (relay.capture.mock.calls.at(-1) as unknown[] | undefined)?.[2];
+  const io = () => (invoke.mock.calls.at(-1)?.[3] as { timeoutMs?: number } | undefined)?.timeoutMs;
+  it("gives an exec its command's own bound, the answer margin and room for the lane", async () => {
+    await exec(600_000);
+    expect(captured()).toBe(600_000 + 30_000 + 30_000);
+    expect(io()).toBe(600_000 + 30_000 + 30_000);
+  });
+  it("never less than one unary request, never more than the leased bound", async () => {
+    // a short command under a short answer margin still gets one unary request
+    relay.answerMarginMs.mockReturnValueOnce(10_000);
+    await exec(5000);
+    expect(captured()).toBe(ISOLATED_UNARY_CAPTURE_MS);
+    await exec(25 * 60 * 60 * 1000);
+    expect(captured()).toBe(ISOLATED_EXEC_CAPTURE_MS);
+  });
+  it("leaves the other methods' captures as they were", async () => {
+    await facade(WORKER_AUTHORITY).serviceStatus?.(h, "demo.echo", signal());
+    expect(captured()).toBe(30_000);
   });
 });
 
