@@ -11,9 +11,12 @@ import {
  * The Docker property the C4b egress rests on, on a real dockerd (#2312 C4b): an instance on its
  * device's internal network alone (the transport's own network bodies) has no egress path while
  * the device's proxy is absent, the gap between a republication's delete and its start. It reaches
- * no address outside and resolves no name but its network's members; with a stand-in proxy on
- * both networks it reaches the proxy alone, so the refusals are not vacuous. Only containers and
- * networks this file names are touched, and all are removed at the end.
+ * no address outside and resolves no name but its network's members (an Engine from 26.0.0 on no
+ * longer forwards such a container's DNS to external servers: moby/moby#47589, CVE-2024-29018);
+ * with a stand-in proxy on both networks it reaches the proxy alone, so the refusals are not
+ * vacuous. It runs under runc, and under runsc too where the Engine has that runtime (gVisor runs
+ * its own network stack). Only containers and networks this file names are touched, and all are
+ * removed at the end.
  */
 const IMAGE = "alpine:3.23";
 const socketPath = process.env.DOCKER_HOST?.startsWith("unix://")
@@ -52,26 +55,38 @@ async function ok(method: string, path: string, body?: unknown) {
 const device = randomUUID();
 const names = dockerNames(device, "1");
 const shared = `cap-test-${device.slice(0, 8)}-egress`;
+const info = await ok("GET", "/info");
+/** runc always; runsc where this Engine has it (local Macs and CI's runners have none). */
+const runtimes = ["runc", ...("runsc" in (info.Runtimes ?? {}) ? ["runsc"] : [])];
 const containers = {
-  instance: names.container,
   proxy: names.egress,
   outside: `cap-test-${device.slice(0, 8)}-outside`,
 };
+/** One instance per runtime, on the device's internal network alone. */
+const instances: Record<string, string> = Object.fromEntries(
+  runtimes.map((runtime) => [runtime, `${names.container}-${runtime}`] as const),
+);
 
-async function run(name: string, network: string, cmd: string[], endpoints: string[] = []) {
+async function run(
+  name: string,
+  network: string,
+  cmd: string[],
+  endpoints: string[] = [],
+  runtime = "runc",
+) {
   await ok("POST", `/containers/create?name=${name}`, {
     Image: IMAGE,
     Cmd: cmd,
-    HostConfig: { NetworkMode: network, CapDrop: ["ALL"], Init: true },
+    HostConfig: { NetworkMode: network, CapDrop: ["ALL"], Init: true, Runtime: runtime },
     NetworkingConfig: {
       EndpointsConfig: Object.fromEntries([network, ...endpoints].map((n) => [n, {}])),
     },
   });
   await ok("POST", `/containers/${name}/start`);
 }
-/** A command in the instance: its exit code and output (Docker's multiplexed stream). */
-async function inInstance(cmd: string[]) {
-  const exec = await ok("POST", `/containers/${containers.instance}/exec`, {
+/** A command in an instance: its exit code and output (Docker's multiplexed stream). */
+async function inInstance(instance: string, cmd: string[]) {
+  const exec = await ok("POST", `/containers/${instance}/exec`, {
     Cmd: cmd,
     AttachStdout: true,
     AttachStderr: true,
@@ -101,41 +116,53 @@ beforeAll(async () => {
   await run(containers.outside, shared, serve);
   const info = await ok("GET", `/containers/${containers.outside}/json`);
   outsideIp = info.NetworkSettings.Networks[shared].IPAddress;
-  await run(containers.instance, names.network, ["sleep", "600"]);
+  for (const runtime of runtimes)
+    await run(instances[runtime] as string, names.network, ["sleep", "600"], [], runtime);
 });
 
 afterAll(async () => {
-  for (const name of Object.values(containers))
+  for (const name of [...Object.values(containers), ...Object.values(instances)])
     await docker("DELETE", `/containers/${name}?force=true`);
   for (const network of [names.network, shared]) await docker("DELETE", `/networks/${network}`);
 });
 
-const fetch = (target: string) => inInstance(["wget", "-q", "-T", "3", "-O", "-", target]);
+it.each(runtimes)(
+  "gives an instance under %s on its internal network alone no egress path while its proxy is absent",
+  async (runtime) => {
+    const instanceName = instances[runtime] as string;
+    const fetch = (target: string) =>
+      inInstance(instanceName, ["wget", "-q", "-T", "3", "-O", "-", target]);
+    // An external name: the Engine's resolver must not forward it (review M2).
+    const lookup = (name = "example.com") =>
+      inInstance(instanceName, ["nslookup", "-timeout=2", "-retry=1", name]);
+    const network = await ok("GET", `/networks/${names.network}`);
+    expect(network).toMatchObject({ Internal: true, EnableIPv6: false });
+    expect(network.Options["com.docker.network.bridge.inhibit_ipv4"]).toBe("true");
+    const instance = await ok("GET", `/containers/${instanceName}/json`);
+    expect(Object.keys(instance.NetworkSettings.Networks)).toEqual([names.network]);
 
-it("gives the instance on its internal network alone no egress path while its proxy is absent", async () => {
-  const network = await ok("GET", `/networks/${names.network}`);
-  expect(network).toMatchObject({ Internal: true, EnableIPv6: false });
-  expect(network.Options["com.docker.network.bridge.inhibit_ipv4"]).toBe("true");
-  const instance = await ok("GET", `/containers/${containers.instance}/json`);
-  expect(Object.keys(instance.NetworkSettings.Networks)).toEqual([names.network]);
+    // The gap: no proxy. Nothing outside by address, no proxy by name.
+    expect((await fetch(`http://${outsideIp}:3128/`)).code).not.toBe(0);
+    expect((await fetch("http://1.1.1.1/")).code).not.toBe(0);
+    expect((await fetch(`http://${names.egress}:3128/`)).code).not.toBe(0);
+    expect((await lookup()).code).not.toBe(0);
 
-  // The gap: no proxy. Nothing outside by address, no proxy by name.
-  expect((await fetch(`http://${outsideIp}:3128/`)).code).not.toBe(0);
-  expect((await fetch("http://1.1.1.1/")).code).not.toBe(0);
-  expect((await fetch(`http://${names.egress}:3128/`)).code).not.toBe(0);
+    // A stand-in proxy on both networks: the instance reaches it, and still nothing else.
+    await run(containers.proxy, shared, serve, [names.network]);
+    // Until its server listens (the transport waits for the real proxy's probe instead).
+    let reached = await fetch(`http://${names.egress}:3128/`);
+    for (let n = 0; reached.code !== 0 && n < 10; n++)
+      reached = await fetch(`http://${names.egress}:3128/`);
+    expect(reached).toMatchObject({ code: 0 });
+    expect(reached.out).toContain("ok");
+    expect((await fetch(`http://${outsideIp}:3128/`)).code).not.toBe(0);
+    // The lookup itself works: the proxy's name resolves, an external one still not.
+    expect((await lookup(names.egress)).code).toBe(0);
+    expect((await lookup()).code).not.toBe(0);
 
-  // A stand-in proxy on both networks: the instance reaches it, and still nothing else.
-  await run(containers.proxy, shared, serve, [names.network]);
-  // Until its server listens (the transport waits for the real proxy's probe instead).
-  let reached = await fetch(`http://${names.egress}:3128/`);
-  for (let n = 0; reached.code !== 0 && n < 10; n++)
-    reached = await fetch(`http://${names.egress}:3128/`);
-  expect(reached).toMatchObject({ code: 0 });
-  expect(reached.out).toContain("ok");
-  expect((await fetch(`http://${outsideIp}:3128/`)).code).not.toBe(0);
-
-  // Deleted again (a republication's delete): the path is gone with it.
-  await ok("DELETE", `/containers/${containers.proxy}?force=true`);
-  expect((await fetch(`http://${names.egress}:3128/`)).code).not.toBe(0);
-  expect((await fetch(`http://${outsideIp}:3128/`)).code).not.toBe(0);
-});
+    // Deleted again (a republication's delete): the path is gone with it.
+    await ok("DELETE", `/containers/${containers.proxy}?force=true`);
+    expect((await fetch(`http://${names.egress}:3128/`)).code).not.toBe(0);
+    expect((await fetch(`http://${outsideIp}:3128/`)).code).not.toBe(0);
+  },
+);

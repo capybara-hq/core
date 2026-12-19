@@ -20,7 +20,9 @@ import type { PreparationPurpose, SandboxPreparation } from "./held-operations.j
 import { createHeldOperations, type HeldProvider, type SandboxBrowse } from "./held-operations.js";
 import {
   isNetworkRepublishRequired,
+  type NetworkNotSentError,
   type NetworkRepublishRequiredError,
+  networkConsumed,
   networkNotRestored,
 } from "./network-republish.js";
 import { SandboxOperationAuthority } from "./operation-authority.js";
@@ -100,6 +102,7 @@ import { ApiError } from "../errors.js";
 import { readSandboxLimitOverride } from "../identity/settings.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { recordNetworkRepublish } from "../infra/metrics/kernel-metrics.js";
 import { KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { effectiveSandboxLimits } from "../orgs/settings.service.js";
@@ -296,7 +299,7 @@ function bareHandle({ networkFence: _ignored, ...handle }: SandboxHandle): Sandb
  * Republish refusals a consumed operation settled as `not_sent` ({@link SandboxService.runAs}):
  * the use republishes and answers that nothing ran, never retrying the identity in place.
  */
-const consumedRefusals = new WeakSet<NetworkRepublishRequiredError>();
+const consumedRefusals = new WeakSet<NetworkNotSentError>();
 
 function forDispatch(handle: SandboxHandle, generation: number): SandboxHandle {
   return { ...handle, networkFence: { token: generation } };
@@ -2071,7 +2074,7 @@ export class SandboxService {
         return await this.runAs(e, ctx, p, route, signal);
       } catch (err) {
         if (isFileSystemGoneError(err)) throw await this.filesGone(env, p, e);
-        if (isNetworkRepublishRequired(err)) {
+        if (isNetworkRepublishRequired(err) || consumedRefusals.has(err as NetworkNotSentError)) {
           // A shared call found the device's network not as published (#2312 C4b): one exclusive
           // upgrade republishes it, then a read retries once (a second refusal is thrown on) and
           // a consumed call answers that nothing ran, the network already restored for its next
@@ -2080,7 +2083,8 @@ export class SandboxService {
           await this.leave(env, e);
           left = true;
           const restored = await this.republishNetwork(ctx, p, held, signal);
-          if (consumedRefusals.has(err)) throw restored ? err : networkNotRestored();
+          // the consumed call's recorded text, whatever the outcome (logged and counted above)
+          if (consumedRefusals.has(err as NetworkNotSentError)) throw err;
           if (!restored) throw networkNotRestored();
           e = await seen(await this.enter(ctx, p, signal, null, want));
           left = false;
@@ -2188,6 +2192,7 @@ export class SandboxService {
         this.log.info("republished the device's network after a refused shared call", {
           deviceId: env,
         });
+        recordNetworkRepublish("restored");
         return true;
       } finally {
         await lease.release();
@@ -2197,6 +2202,7 @@ export class SandboxService {
         deviceId: env,
         err,
       });
+      recordNetworkRepublish("failed");
       return false;
     }
   }
@@ -2424,6 +2430,18 @@ export class SandboxService {
           );
           sig.throwIfAborted();
         } catch (error) {
+          // A network refusal consumed this identity: it records and answers one neutral text,
+          // whatever the republication that follows does (#2312 C4b, amendment A).
+          if (isNetworkRepublishRequired(error)) {
+            const consumed = networkConsumed();
+            await runOutsideTransaction(() =>
+              this.operationIntents.settle(row, {
+                $failure: { kind: "not_sent", message: consumed.message },
+              }),
+            );
+            consumedRefusals.add(consumed);
+            throw consumed;
+          }
           if (
             isSandboxScopeDeniedError(error) ||
             (error instanceof ToolError && error.kind !== "unavailable")
@@ -2434,8 +2452,6 @@ export class SandboxService {
             await runOutsideTransaction(() =>
               this.operationIntents.settle(row, { $failure: failure }),
             );
-            // the refusal consumed this identity (settled not_sent): never retried in place
-            if (isNetworkRepublishRequired(error)) consumedRefusals.add(error);
             throw error;
           }
           await runOutsideTransaction(() =>

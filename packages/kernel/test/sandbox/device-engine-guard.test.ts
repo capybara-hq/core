@@ -17,6 +17,7 @@ import {
   connectRaw,
   DEVICE_ID,
   DEVICE_NETWORK,
+  defaultInfo,
   EGRESS_CREATE,
   EGRESS_IMAGE,
   type FakeEngine,
@@ -242,6 +243,34 @@ describe("the attest", () => {
     await client.closed;
     expect(env.engine.business()).toEqual([]);
   });
+
+  // moby/moby#47589 (26.0.0, CVE-2024-29018): older Engines forward an internal-only
+  // container's DNS queries to external servers, past the egress proxy.
+  it.each([
+    ["25.0.5", "25.0.5"],
+    ["24.0.9", "24.0.9"],
+    ["a missing version", undefined],
+    ["a version with leading zeros", "026.0.0"],
+    ["a version with no patch", "26.0"],
+    ["a version with spaces", " 29.1.2"],
+  ])("refuses an Engine below 26.0.0: %s", async (_name, version) => {
+    const env = await setup();
+    env.engine.info = { ...defaultInfo(ID_D), ServerVersion: version };
+    const client = await env.connect();
+    const answer = await client.attest();
+    expect(answer.status).toBe(403);
+    expect(answer.json().reason).toBe("engine_too_old");
+    await client.closed;
+  });
+
+  it.each(["26.0.0", "26.1.5+dfsg1", "27.0.3-ce", "29.1.2"])(
+    "pairs with Engine %s",
+    async (version) => {
+      const env = await setup();
+      env.engine.info = { ...defaultInfo(ID_D), ServerVersion: version };
+      await attested(env);
+    },
+  );
 
   it("answers 403 to a request pipelined behind a failed attest and closes", async () => {
     const env = await setup();
@@ -742,6 +771,39 @@ describe("container create networks", () => {
     expect(creates).toEqual([]);
   });
 
+  // C4b review: the device's own network, inspected with options or IPAM off the profile.
+  it.each([
+    [
+      "an option off the profile",
+      { "com.docker.network.bridge.enable_ip_masquerade": "false" },
+      undefined,
+    ],
+    ["an Engine option at another value", { "com.docker.network.enable_ipv6": "true" }, undefined],
+    ["IPAM options", {}, { Driver: "default", Options: { x: "y" }, Config: [] }],
+    [
+      "an IPAM pool with more than a subnet and gateway",
+      {},
+      {
+        Driver: "default",
+        Options: null,
+        Config: [{ Subnet: "10.9.0.0/16", IPRange: "10.9.1.0/24" }],
+      },
+    ],
+    ["another IPAM driver", {}, { Driver: "dhcp", Options: null, Config: [] }],
+  ])("refuses the device's network with %s", async (_name, options, ipam) => {
+    const variant = {
+      ...INSTANCE_NETWORK,
+      Options: { ...INSTANCE_NETWORK.Options, ...options },
+      ...(ipam && { IPAM: ipam }),
+    };
+    const { answer, creates } = await create(createBody({ NetworkMode: DEVICE_NETWORK }), {
+      [DEVICE_NETWORK]: variant,
+    });
+    expect(answer.status).toBe(403);
+    expect(answer.json().reason).toBe("network_refused");
+    expect(creates).toEqual([]);
+  });
+
   it.each([
     ["the egress network with inter-container traffic on", "cap-sandbox"],
     ["egress properties under another name", "cap-other-egress"],
@@ -847,6 +909,36 @@ describe("network creates", () => {
     ["a network built from another's config", { ...internal, ConfigFrom: { Network: "x" } }],
     ["an ingress network", { ...internal, Ingress: true }],
     ["a duplicate key", '{"Name":"cap-a","Name":"cap-b"}'],
+    // C4b review: the profile's one option and no IPAM, on either network.
+    [
+      "the egress network with its own gateway mode",
+      {
+        ...egress,
+        Options: { ...egress.Options, "com.docker.network.bridge.gateway_mode_ipv4": "routed" },
+      },
+    ],
+    [
+      "the egress network without masquerading",
+      {
+        ...egress,
+        Options: { ...egress.Options, "com.docker.network.bridge.enable_ip_masquerade": "false" },
+      },
+    ],
+    [
+      "an internal network with a host binding",
+      {
+        ...internal,
+        Options: { ...internal.Options, "com.docker.network.bridge.host_binding_ipv4": "0.0.0.0" },
+      },
+    ],
+    [
+      "an Engine-reported option in a create",
+      { ...internal, Options: { ...internal.Options, "com.docker.network.enable_ipv4": "true" } },
+    ],
+    [
+      "an IPAM in a create",
+      { ...egress, IPAM: { Driver: "default", Config: [{ Subnet: "10.0.0.0/8" }] } },
+    ],
   ])("refuses %s", async (_name, body) => {
     const { answer, forwarded } = await createNetwork(body);
     expect(answer.status).toBe(403);
@@ -989,6 +1081,59 @@ describe("the stop path without the pinned images", () => {
     const { answer, forwarded } = await withoutImages(method, target);
     expect(answer.status).toBe(403);
     expect(forwarded).toEqual([]);
+  });
+});
+
+describe("an egress proxy removed by its Id (C4b, review M1)", () => {
+  const ID = "e9".repeat(32);
+  const target = `/v1.44/containers/${ID}?force=true&v=false`;
+  const proxy = {
+    Id: ID,
+    Name: `/cap-device-${DEVICE_ID}-egress`,
+    Config: { Image: EGRESS_IMAGE },
+  };
+  async function remove(inspected: Record<string, unknown> | undefined, path = target) {
+    const env = await setup();
+    env.engine.reply = (r) =>
+      r.method === "GET" && r.path === `/v1.44/containers/${ID}/json`
+        ? inspected
+          ? jsonReply(200, inspected)
+          : jsonReply(404, { message: "No such container" })
+        : undefined;
+    const client = await attested(env);
+    const answer = await client.send("DELETE", path, {});
+    return { answer, sent: env.engine.business().map((r) => `${r.method} ${r.path}`) };
+  }
+
+  it("forwards the removal of a device's egress proxy after inspecting that exact Id", async () => {
+    const { answer, sent } = await remove(proxy);
+    expect(answer.status).toBe(200);
+    expect(sent).toEqual([`GET /v1.44/containers/${ID}/json`, `DELETE ${target}`]);
+  });
+
+  it("forwards an Id that is already gone: the Engine's 404 is the answer", async () => {
+    const { sent } = await remove(undefined);
+    expect(sent.at(-1)).toBe(`DELETE ${target}`);
+  });
+
+  it.each([
+    ["an instance", { ...proxy, Name: `/cap-device-${DEVICE_ID}-g1` }],
+    ["a foreign container", { ...proxy, Name: "/postgres" }],
+    ["another image under the proxy's name", { ...proxy, Config: { Image: SANDBOX_IMAGE } }],
+    ["another Id", { ...proxy, Id: "e8".repeat(32) }],
+  ])("refuses %s and sends no removal", async (_, inspected) => {
+    const { answer, sent } = await remove(inspected);
+    expect(answer.status).toBe(403);
+    expect(sent.filter((r) => r.startsWith("DELETE"))).toEqual([]);
+  });
+
+  it.each([
+    ["an Id prefix", `/v1.44/containers/${"e9".repeat(6)}`],
+    ["an extra query key", `${target}&link=true`],
+  ])("refuses %s before any inspect", async (_, path) => {
+    const { answer, sent } = await remove(proxy, path);
+    expect(answer.status).toBe(403);
+    expect(sent).toEqual([]);
   });
 });
 

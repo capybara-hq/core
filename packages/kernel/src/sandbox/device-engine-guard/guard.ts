@@ -22,6 +22,7 @@ import {
 import {
   deriveEngineKeys,
   engineTag,
+  engineVersionSupported,
   ensureEngineKey,
   parseEngineInfo,
   readEngineKey,
@@ -40,7 +41,7 @@ import { DEFAULT_EGRESS_NETWORK, hasKernelProfile } from "./networks.js";
 import { verifyDistinctPeer } from "./peer.js";
 import { TokenBuckets } from "./rate.js";
 import { type GuardReason, GuardRefusal, reasonOf, refuse } from "./reasons.js";
-import { CAP_NAME, matchRoute } from "./routes.js";
+import { CAP_NAME, CONTAINER_ID, matchRoute } from "./routes.js";
 import { isStrictObject, jsonField, parseStrictJson } from "./strict-json.js";
 import { closeServer, listenUnix } from "./unix-listen.js";
 
@@ -295,7 +296,9 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
     const keys = deriveEngineKeys(await readEngineKey(options.keyPath));
     const info = await engineCall(engine, "GET", `${DEVICE_ENGINE_API}/info`);
     if (info.status !== 200) refuse("info_invalid");
-    const { id, facts } = parseEngineInfo(info.body);
+    const { id, facts, version } = parseEngineInfo(info.body);
+    // An older Engine forwards an internal-only container's DNS past the egress proxy (C4b).
+    if (!engineVersionSupported(version)) refuse("engine_too_old");
     // The daemon defaults every placement needs refuse here, so they can never read as ok. The
     // runtime (runsc or userns, by S7 and placement) and the pinned images (pulled through this
     // guard) are reported for the kernel route, which must refuse on a false one (C3).
@@ -445,12 +448,47 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
     for (const network of names) await checkNetwork(engine, network);
   }
 
+  /**
+   * A removal by container Id (C4b, review M1): forwarded only for a device's egress proxy on the
+   * pinned egress image, inspected by that exact Id on the held connection. An Id that is already
+   * gone is forwarded too: a full Id names one container for its lifetime, so the Engine's 404 is
+   * the answer and nothing else can be removed.
+   */
+  async function checkEgressRemove(engine: EngineConnection, path: string) {
+    const id = path.slice(`${DEVICE_ENGINE_API}/containers/`.length);
+    if (!CONTAINER_ID.test(id)) refuse("request_refused");
+    const found = await engineCall(engine, "GET", `${DEVICE_ENGINE_API}/containers/${id}/json`);
+    if (found.status === 404) return;
+    if (found.status !== 200) refuse("request_refused");
+    let container: unknown;
+    try {
+      container = parseStrictJson(found.body, MAX_JSON_RESPONSE);
+    } catch {
+      refuse("request_refused");
+    }
+    const name = jsonField(container, "Name");
+    const config = jsonField(container, "Config");
+    if (
+      jsonField(container, "Id") !== id ||
+      typeof name !== "string" ||
+      !name.startsWith("/") ||
+      deviceOfContainer(name.slice(1))?.kind !== "egress" ||
+      !isStrictObject(config) ||
+      jsonField(config, "Image") !== options.images.egress
+    )
+      refuse("request_refused");
+  }
+
   /** The bodies the guard decides on itself: strict JSON, then the per-route rule. */
   async function checkBody(
     engine: EngineConnection,
-    { kind, query }: ReturnType<typeof matchRoute>,
+    { kind, path, query }: ReturnType<typeof matchRoute>,
     body: Buffer,
   ) {
+    if (kind === "egress-remove") {
+      if (body.length > 0) refuse("body_invalid");
+      return checkEgressRemove(engine, path);
+    }
     if (kind === "plain" || kind === "image-pull") {
       if (body.length > 0) refuse("body_invalid");
       // Device-only mode pins images too: a pull names exactly one of the pinned references.

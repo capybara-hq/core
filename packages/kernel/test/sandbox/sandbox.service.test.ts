@@ -34,7 +34,12 @@ import {
 } from "../../src/infra/lock/shared-lease.js";
 import type { HeldProvider } from "../../src/sandbox/held-operations.js";
 import { SandboxLeases } from "../../src/sandbox/leases.js";
-import { NetworkRepublishRequiredError } from "../../src/sandbox/network-republish.js";
+import {
+  NETWORK_CONSUMED_TEXT,
+  NETWORK_NOT_RESTORED_TEXT,
+  NetworkNotSentError,
+  NetworkRepublishRequiredError,
+} from "../../src/sandbox/network-republish.js";
 import type { OperationIntent } from "../../src/sandbox/operation-intents.js";
 import {
   INTERRUPTED_CREATE_AFTER_MS,
@@ -2147,6 +2152,10 @@ describe("a shared call refused for its device's network (#2312 C4b, amendment A
         gate();
         return base.exec(h, input, sig);
       },
+      startBackground: async (h, input, sig) => {
+        gate();
+        return base.startBackground(h, input, sig);
+      },
     };
     return { wrapped, state };
   }
@@ -2208,33 +2217,49 @@ describe("a shared call refused for its device's network (#2312 C4b, amendment A
     expect(state).toMatchObject({ republishes: 1, refusals: 2 });
   });
 
-  it.each(["exec", "writeFile"] as const)(
+  it.each(["exec", "backgroundStart", "writeFile"] as const)(
     "%s: settled not sent after the republication; the next call runs at once, nothing republished",
     async (method) => {
       const { wrapped, state } = diverging();
       const s = service(() => wrapped);
       await use(s);
       state.diverged = true;
+      let task = 0;
       const run = (h: SandboxHandle, p: HeldProvider, sig: AbortSignal) =>
         method === "exec"
           ? exec(h, p, sig)
-          : p.writeFile(h, "/workspace/b.txt", text("b"), sig).then(() => "written");
+          : method === "backgroundStart"
+            ? p.backgroundStart(h, {
+                command: "sleep 1",
+                cwd: "/workspace",
+                timeoutMs: 5000,
+                maxOutputBytes: 1000,
+                signal: sig,
+                taskId: `bt_aaaaa${"bcdefg"[++task]}`,
+                outputPath: `/workspace/.out/task${task}.log`,
+                retainUntilMs: Date.now() + 3_600_000,
+              })
+            : p.writeFile(h, "/workspace/b.txt", text("b"), sig).then(() => "written");
       let calls = 0;
       const err = await inUse(s, state, async (h, p, _i, sig) => {
         calls++;
         return run(h, p, sig);
       }).catch((e: unknown) => e);
       // nothing ran, and the model is told to run the call again; the identity is consumed
-      expect(err).toBeInstanceOf(NetworkRepublishRequiredError);
-      expect((err as Error).message).toBe(
-        "Nothing ran: the device's network was being restored when this call started. Run the call again.",
-      );
+      expect(err).toBeInstanceOf(NetworkNotSentError);
+      expect((err as Error).message).toBe(NETWORK_CONSUMED_TEXT);
       expect(calls).toBe(1);
       // the republication finished before the answer
       expect(state).toMatchObject({ republishes: 1, refusals: 1, diverged: false });
       // the model's next call runs on its first try
       const next = await inUse(s, state, async (h, p, _i, sig) => run(h, p, sig));
-      expect(next).toMatchObject(method === "exec" ? { stdout: "ok\n" } : {});
+      expect(next).toMatchObject(
+        method === "exec"
+          ? { stdout: "ok\n" }
+          : method === "backgroundStart"
+            ? { startedAt: expect.any(String) }
+            : {},
+      );
       expect(state).toMatchObject({ republishes: 1, refusals: 1 });
       // (a replay of the consumed identity: the real ledger, managed-device-context.test.ts)
       expect(state).toMatchObject({ republishes: 1, refusals: 1 });
@@ -2253,9 +2278,11 @@ describe("a shared call refused for its device's network (#2312 C4b, amendment A
         calls++;
         return kind === "read" ? p.stat(h, "/workspace", sig) : exec(h, p, sig);
       }).catch((e: unknown) => e);
+      // a read has no ledger row: it may say the restore failed; a consumed call keeps the one
+      // neutral text it recorded before the republication
       expect(err).toBeInstanceOf(DeviceRequestNotSentError);
       expect((err as Error).message).toBe(
-        "Nothing ran: the device's network could not be restored, so it has no network access for now. Run the call again later.",
+        kind === "read" ? NETWORK_NOT_RESTORED_TEXT : NETWORK_CONSUMED_TEXT,
       );
       expect(calls).toBe(1);
       expect(state).toMatchObject({ republishes: 1, refusals: 1 });

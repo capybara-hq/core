@@ -221,7 +221,12 @@ export function startDockerSim(engine: FakeEngine, agentDigest: string) {
         Ingress: false,
         ConfigFrom: { Network: "" },
         ConfigOnly: false,
-        Options: { ...(body.Options ?? {}), "com.docker.network.enable_ipv4": "true" },
+        Options: {
+          ...(body.Options ?? {}),
+          "com.docker.network.enable_ipv4": "true",
+          "com.docker.network.enable_ipv6": "false",
+        },
+        IPAM: { Driver: "default", Options: {}, Config: [{ Subnet: "192.168.32.0/20" }] },
         Labels: body.Labels ?? {},
         Containers: {},
       });
@@ -286,7 +291,9 @@ export function startDockerSim(engine: FakeEngine, agentDigest: string) {
     }
     m = /^\/containers\/([^/]+)(?:\/([a-z]+))?$/.exec(p);
     if (m) {
-      const c = containers.get(m[1] as string);
+      // By name or by full Id, as dockerd resolves a container reference.
+      const ref = m[1] as string;
+      const c = containers.get(ref) ?? [...containers.values()].find((x) => x.id === ref);
       if (!c) return missing();
       const verb = m[2];
       if (r.method === "GET" && verb === "json") {

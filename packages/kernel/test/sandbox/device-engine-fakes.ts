@@ -115,6 +115,7 @@ export function profileCreate(
 export function defaultInfo(id: string): Record<string, unknown> {
   return {
     ID: id,
+    ServerVersion: "29.1.2",
     Containers: 3,
     SecurityOptions: ["name=apparmor", "name=seccomp,profile=builtin", "name=cgroupns"],
     CgroupVersion: "2",
@@ -150,6 +151,13 @@ export function jsonReply(
  * (fixed Content-Length bodies only), records every one, and answers from its defaults unless
  * `reply` returns raw bytes. An `Upgrade: tcp` request gets 101 and then an echo tunnel.
  */
+/** The IPAM a network inspect shows when its create chose none (dockerd 29). */
+export const DEFAULT_IPAM = {
+  Driver: "default",
+  Options: {},
+  Config: [{ Subnet: "192.168.32.0/20" }],
+};
+
 export async function startFakeEngine(dir: string, name: string, id: string) {
   const path = join(dir, name);
   const live = new Set<Socket>();
@@ -231,7 +239,7 @@ export async function startFakeEngine(dir: string, name: string, id: string) {
     if (method === "GET" && network) {
       const found = engine.networks.get(network);
       return found
-        ? jsonReply(200, { Name: network, Id: "d".repeat(64), ...found })
+        ? jsonReply(200, { Name: network, Id: "d".repeat(64), IPAM: DEFAULT_IPAM, ...found })
         : jsonReply(404, { message: "network not found" });
     }
     if (method === "POST" && p.startsWith("/v1.44/containers/create"))

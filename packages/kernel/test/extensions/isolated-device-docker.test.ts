@@ -78,6 +78,8 @@ const profile: DockerProfile = {
   egress: { network: "cap-sandbox", deniedCidrs: [], refuseOpenNetwork: false },
 };
 const EGRESS = `${FS}-egress`;
+/** The proxy's container Id in the fixture: a republication deletes it by this, never by name. */
+const EGRESS_ID = "e9".repeat(32);
 const NETWORK = `${FS}-net`;
 /** The rules every rules-bearing test call carries unless it changes them, and their fence. */
 const allowed = { allowlist: ["example.com"] };
@@ -1100,7 +1102,7 @@ describe("commands", () => {
 const republish = (key: "" | "Wide" | "Narrow", found: boolean): StepName[] => [
   "netEgress",
   "netDevice",
-  ...(found ? (["egressRemove", "egressMissing"] as const) : []),
+  ...(found ? (["egressRemoveId", "egressMissing"] as const) : []),
   `egressCreate${key}`,
   `egressCreated${key}`,
   "egressStart",
@@ -1213,7 +1215,7 @@ describe("egress (C4b)", () => {
     await work(exec({ rules: { ...rules, publicNetwork: none } }, { networkFence: "10" })).run();
     endpoint.done();
     const paths = sentPaths(endpoint);
-    const removed = paths.indexOf(`DELETE /v1.44/containers/${EGRESS}`);
+    const removed = paths.indexOf(`DELETE /v1.44/containers/${EGRESS_ID}`);
     expect(removed).toBeGreaterThan(0);
     expect(removed).toBeLessThan(paths.indexOf("POST /v1.44/containers/create"));
     const created = (endpoint.requests as { body?: { Env?: string[] } }[]).find((r) => r.body?.Env);
@@ -1267,7 +1269,14 @@ describe("egress (C4b)", () => {
   ];
   it.each(edits)("refuses %s on the created proxy and never starts it", async (_, edit) => {
     const { endpoint, work } = harness(
-      ["egressMissing", "netEgress", "netDevice", "egressCreate", "egressCreated"],
+      [
+        "egressMissing",
+        "netEgress",
+        "netDevice",
+        "egressCreate",
+        "egressCreated",
+        "egressRemoveId",
+      ],
       (step, value) => {
         if (step !== "egressCreated") return value;
         const info = structuredClone(value) as Egress;
@@ -1282,7 +1291,7 @@ describe("egress (C4b)", () => {
   it("refuses a proxy whose probe fails, and one that stops", async () => {
     for (const health of ["unhealthy", "stopped"]) {
       const { endpoint, work } = harness(
-        ["egressMissing", ...republish("", false), "egressStarting"],
+        ["egressMissing", ...republish("", false), "egressStarting", "egressRemoveId"],
         (step, value) => {
           if (step !== "egressStarting") return value;
           const info = structuredClone(value) as Egress;
@@ -1295,6 +1304,97 @@ describe("egress (C4b)", () => {
       await expect(work(file.stat, profile, true).run()).rejects.toThrow("egress proxy");
       endpoint.done();
     }
+  });
+
+  describe("a lease lost mid-publication (review M1)", () => {
+    /** A republication whose lease is lost once the step `at` was answered (never if absent). */
+    function losing(steps: StepName[], at?: StepName, edit?: Hostile) {
+      let lost = false;
+      const h = harness(steps, (step, value) => {
+        const v = edit ? edit(step, value) : value;
+        if (step === at) lost = true;
+        return v;
+      });
+      const w = h.work(statOp({ allowlist: [] }, "10"), profile, true);
+      vi.mocked(w.call.check).mockImplementation(async () => {
+        if (lost) throw new Error("lease lost");
+      });
+      return { ...h, run: w.run };
+    }
+    const deletes = (endpoint: { requests: unknown[] }) =>
+      sentPaths(endpoint).filter((p) => p.startsWith("DELETE"));
+
+    it("before the delete: nothing is deleted or created", async () => {
+      const { endpoint, run } = losing(["egressServing", "netEgress", "netDevice"], "netDevice");
+      await expect(run()).rejects.toThrow("lease lost");
+      endpoint.done();
+      expect(deletes(endpoint)).toEqual([]);
+    });
+
+    it("the inspected proxy already removed by a newer holder: aborts, never deletes by name", async () => {
+      const { endpoint, run } = losing([
+        "egressServing",
+        "netEgress",
+        "netDevice",
+        "egressRemoveIdGone",
+      ]);
+      await expect(run()).rejects.toBeInstanceOf(StaleFenceError);
+      endpoint.done();
+      expect(deletes(endpoint)).toEqual([`DELETE /v1.44/containers/${EGRESS_ID}`]);
+      expect(sentPaths(endpoint)).not.toContain("POST /v1.44/containers/create");
+    });
+
+    it("a newer holder's proxy under the name after the delete survives: no create", async () => {
+      const { endpoint, run } = losing([
+        "egressServing",
+        "netEgress",
+        "netDevice",
+        "egressRemoveId",
+        "egressServingNewer",
+      ]);
+      await expect(run()).rejects.toBeInstanceOf(StaleFenceError);
+      endpoint.done();
+      expect(deletes(endpoint)).toEqual([`DELETE /v1.44/containers/${EGRESS_ID}`]);
+      expect(sentPaths(endpoint)).not.toContain("POST /v1.44/containers/create");
+    });
+
+    it("between the delete and the create: nothing is created", async () => {
+      const { endpoint, run } = losing(
+        ["egressServing", "netEgress", "netDevice", "egressRemoveId", "egressMissing"],
+        "egressMissing",
+      );
+      await expect(run()).rejects.toThrow("lease lost");
+      endpoint.done();
+      expect(sentPaths(endpoint)).not.toContain("POST /v1.44/containers/create");
+    });
+
+    it.each([
+      ["after the create", "egressCreatedNarrow", ["egressRemoveId"]],
+      ["after the healthy wait", "egressServingNarrow", ["egressRemoveId"]],
+    ] as const)(
+      "%s: the created proxy is removed by its Id, failing closed",
+      async (_, at, tail) => {
+        const steps: StepName[] = [
+          "egressServing",
+          ...republish("Narrow", true),
+          "egressServingNarrow",
+          ...tail,
+        ];
+        // lost at the create's inspect: no start is sent
+        const { endpoint, run } = losing(
+          at === "egressCreatedNarrow"
+            ? steps.filter((s) => s !== "egressStart" && s !== "egressServingNarrow")
+            : steps,
+          at,
+        );
+        await expect(run()).rejects.toThrow("lease lost");
+        endpoint.done();
+        const paths = sentPaths(endpoint);
+        expect(paths.at(-1)).toBe(`DELETE /v1.44/containers/${EGRESS_ID}`);
+        if (at === "egressCreatedNarrow")
+          expect(paths).not.toContain(`POST /v1.44/containers/${EGRESS}/start`);
+      },
+    );
   });
 
   it("creates the network before the instance on a fresh device", async () => {
@@ -1437,7 +1537,16 @@ describe("stop and retirement", () => {
     stopped.route.attest = vi.fn(async () => missing);
     await stop(stopped.route);
     stopped.endpoint.done();
-    const retired = harness(["running", "stop", "exited", "retire", "removed"]);
+    const retired = harness([
+      "running",
+      "stop",
+      "exited",
+      "retire",
+      "removed",
+      "egressServing",
+      "egressRemove",
+      "egressMissing",
+    ]);
     retired.route.attest = vi.fn(async () => missing);
     await scoped(() =>
       retireDockerInstance(retired.route, profile, target(), new AbortController().signal),
@@ -1483,11 +1592,55 @@ describe("stop and retirement", () => {
     unproven.endpoint.done();
   });
 
-  it("retires a stopped instance by name and keeps every volume", async () => {
-    const { route, endpoint } = harness(["running", "stop", "exited", "retire", "removed"]);
+  it("retires a stopped instance by name with the device's proxy, and keeps every volume", async () => {
+    const { route, endpoint } = harness([
+      "running",
+      "stop",
+      "exited",
+      "retire",
+      "removed",
+      "egressServing",
+      "egressRemove",
+      "egressMissing",
+    ]);
     await scoped(() =>
       retireDockerInstance(route, profile, target(), new AbortController().signal),
     );
+    endpoint.done();
+  });
+
+  it("retires idempotently: a missing proxy or instance is done, a retried retirement too", async () => {
+    // the proxy already gone (a retried retirement, or a destroy before it)
+    const once = harness(["running", "stop", "exited", "retire", "removed", "egressMissing"]);
+    await scoped(() =>
+      retireDockerInstance(once.route, profile, target(), new AbortController().signal),
+    );
+    once.endpoint.done();
+    // the instance gone and the proxy left over: the retry removes the proxy alone
+    const retried = harness(["removed", "egressServing", "egressRemove", "egressMissing"]);
+    await scoped(() =>
+      retireDockerInstance(retried.route, profile, target(), new AbortController().signal),
+    );
+    retried.endpoint.done();
+  });
+
+  it("refuses to retire a proxy that is not the device's own", async () => {
+    const { route, endpoint } = harness(
+      ["running", "stop", "exited", "retire", "removed", "egressServing"],
+      (step, v) =>
+        step === "egressServing"
+          ? {
+              ...(v as object),
+              Config: {
+                ...((v as { Config: object }).Config as object),
+                Labels: { owner: "someone", role: "egress" },
+              },
+            }
+          : v,
+    );
+    await expect(
+      scoped(() => retireDockerInstance(route, profile, target(), new AbortController().signal)),
+    ).rejects.toThrow();
     endpoint.done();
   });
 

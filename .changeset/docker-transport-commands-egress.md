@@ -14,15 +14,19 @@ out is the device's egress proxy `cap-device-<device>-egress`: mount-free, user 
 limits, on the shared egress network and the device network. Its labels carry the network fence
 and a digest of its rules, and it is checked by inspect and its health probe before use. Only a
 call under the device's exclusive lease republishes the proxy: it refuses a higher published
-fence, then deletes, creates and starts the proxy. While the proxy is missing, the instance has no
-egress path.
+fence, then deletes the inspected proxy by its Id, creates and starts the new one, checking the
+lease before each step and removing what it created if anything fails. While the proxy is missing,
+the instance has no egress path. Retiring a device removes its proxy too.
 
 A shared call that finds the proxy different is refused, typed, after inspects alone. The kernel
 then makes one exclusive upgrade and republishes the confirmed publication. A read retries once.
-`exec`, `startBackground` and `writeFile` answer that nothing ran, with the network already
-restored for their next try. A failed republication answers that the device's network could not
-be restored. Nothing loops.
+`exec`, `startBackground` and `writeFile` record and answer one neutral text, live and on replay:
+nothing ran, run the call again. A failed republication is logged and counted
+(`capybara.device.network_republishes`). Nothing loops.
 
 The device-engine guard scopes networks the way it scopes mounts. An instance may join only its
 own device's network, and the egress proxy only that network and the egress network. Network
-creates are limited to those names.
+creates are limited to those names, with the profile's one driver option and no IPAM choice. It
+refuses an Engine older than 26.0.0, which forwards an internal-only container's DNS to external
+servers (moby/moby#47589, CVE-2024-29018). It removes a container by Id only for a device's egress
+proxy. The kernel route binds container and network names to the dispatch's device.

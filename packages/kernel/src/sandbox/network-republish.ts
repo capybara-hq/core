@@ -3,7 +3,14 @@ import { DeviceRequestNotSentError, type OperationRules } from "@capybara-hq/plu
 /** What a refused call answers once its device's network is published again: model-visible. */
 export const NETWORK_RESTORING_TEXT =
   "Nothing ran: the device's network was being restored when this call started. Run the call again.";
-/** What a refused call answers when its republication failed (fail closed): model-visible. */
+/**
+ * What a refused call that consumed its operation identity answers and records, the same text
+ * whether its republication then succeeded or failed (the record is written first, and what the
+ * model sees equals what the log and a replay give): model-visible.
+ */
+export const NETWORK_CONSUMED_TEXT =
+  "Nothing ran: the device's network was being restored when this call started. Run the call again; if it fails the same way, the device has no network access for now.";
+/** What a refused read answers when its republication failed (fail closed): model-visible. */
 export const NETWORK_NOT_RESTORED_TEXT =
   "Nothing ran: the device's network could not be restored, so it has no network access for now. Run the call again later.";
 const MESSAGE = NETWORK_RESTORING_TEXT;
@@ -14,8 +21,7 @@ const MESSAGE = NETWORK_RESTORING_TEXT;
  * so the transport refuses before anything but inspects was sent. Nothing ran (a not-sent scope
  * refusal). The kernel answers it once: one upgrade to the exclusive lease and one publication;
  * then a read retries once (a second refusal surfaces with this message), and a call that
- * consumed its operation identity answers with this message, its next try running on the
- * restored network.
+ * consumed its operation identity records and answers {@link NETWORK_CONSUMED_TEXT}.
  *
  * Constructed only host-side by a kernel transport: a value from a child never becomes one.
  */
@@ -31,9 +37,9 @@ export class NetworkRepublishRequiredError extends DeviceRequestNotSentError {
 }
 
 /**
- * A not-sent answer of the network republication, with one of the texts above: the refusal a
- * consumed call recorded and now replays, or the answer of a failed republication. Kernel-made
- * only: a child's value never becomes one.
+ * A not-sent answer of the network republication, with one of the texts above: the answer a
+ * consumed call recorded (live and replayed alike), or a read's failed republication.
+ * Kernel-made only: a child's value never becomes one.
  */
 export class NetworkNotSentError extends DeviceRequestNotSentError {
   readonly networkNotSent = true as const;
@@ -47,11 +53,14 @@ export function networkNotRestored(): NetworkNotSentError {
   return new NetworkNotSentError(NETWORK_NOT_RESTORED_TEXT);
 }
 
+/** The consumed refused call's answer, recorded and returned alike. */
+export function networkConsumed(): NetworkNotSentError {
+  return new NetworkNotSentError(NETWORK_CONSUMED_TEXT);
+}
+
 /** The recorded not-sent failure of a consumed refused call, rebuilt with its text (a replay). */
 export function replayedNetworkNotSent(message: string): NetworkNotSentError | undefined {
-  return message === NETWORK_RESTORING_TEXT || message === NETWORK_NOT_RESTORED_TEXT
-    ? new NetworkNotSentError(message)
-    : undefined;
+  return message === NETWORK_CONSUMED_TEXT ? new NetworkNotSentError(message) : undefined;
 }
 
 /** The model-visible text of a network republication's not-sent answer, or undefined. */

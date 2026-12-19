@@ -874,6 +874,7 @@ function session(
   p: DockerProfile,
   check: Check,
   signal: AbortSignal,
+  attested: Check = check,
 ) {
   const i = p.identity;
   const n = dockerNames(i.deviceId, i.generation);
@@ -913,6 +914,17 @@ function session(
     const result = await route.send(wire(method, path, query, body?.(), auth?.()), signal);
     await guard();
     return result;
+  }
+  /**
+   * Removes a container this call created, by its Id, on an attested Engine but without the
+   * lease: a call that lost its lease still takes back what it made (fail closed), and a full Id
+   * can name nothing a newer holder created.
+   */
+  async function removeOwn(id: string) {
+    requireProof(DOCKER_ID.test(id));
+    signal.throwIfAborted();
+    await attested();
+    return route.send(wire("DELETE", `containers/${id}`, { force: "true", v: "false" }), signal);
   }
   /** The container by its deterministic name; undefined when the Engine has none. */
   async function inspect(name: string = n.container): Promise<Record<string, unknown> | undefined> {
@@ -1031,7 +1043,7 @@ function session(
       "The sandbox agent does not match the pinned version.",
     );
   }
-  return { n, request, inspect, verifyVolume, volumes, agent, prepare, guard };
+  return { n, request, removeOwn, inspect, verifyVolume, volumes, agent, prepare, guard };
 }
 
 // Inspect own data descriptors before any await or JSON serialization can hide an override.
@@ -1557,7 +1569,7 @@ export function dockerTransport(
       );
       const { signal } = call;
       let ready = false;
-      async function check() {
+      async function attested() {
         const proof = await route.attest(signal);
         requireProof(
           proof &&
@@ -1569,10 +1581,13 @@ export function dockerTransport(
             typeof proof.imagesReady === "boolean",
         );
         ready = proof.imagesReady;
+      }
+      async function check() {
+        await attested();
         await call.check();
         requireProof(performance.now() < call.parentDeadline);
       }
-      const s = session(route, p, check, signal);
+      const s = session(route, p, check, signal, attested);
       async function bind(allocation: string, id: string) {
         await s.guard();
         requireProof((await route.bind(allocation, id, signal)) === true);
@@ -1730,12 +1745,24 @@ export function dockerTransport(
         if (call.exclusive !== true) throw new NetworkRepublishRequiredError(publicNetwork, fence);
         await ensureNetwork(p.egress.network, false);
         await ensureNetwork(names.network, true);
-        await call.check();
         const path = `containers/${names.egress}`;
+        const raced = () =>
+          new StaleFenceError("Another holder republished this device's network meanwhile.");
         if (found) {
-          requireProof((await s.request("DELETE", path, { force: "true", v: "false" })) === null);
-          requireProof(isGone(await s.request("GET", `${path}/json`)));
+          // The proxy this call inspected, by its Id: a lease lost after the check can remove
+          // only that one, never a newer holder's proxy under the same name.
+          const old = found.Id;
+          requireProof(typeof old === "string" && DOCKER_ID.test(old));
+          await call.check();
+          const removed = await s.request("DELETE", `containers/${old}`, {
+            force: "true",
+            v: "false",
+          });
+          if (isGone(removed)) throw raced();
+          requireProof(removed === null);
+          if (await s.inspect(names.egress)) throw raced();
         }
+        await call.check();
         const created = exactKeys(
           await s.request("POST", "containers/create", { name: names.egress }, () =>
             dockerEgressBody(p, rules, fence),
@@ -1744,19 +1771,28 @@ export function dockerTransport(
         );
         const id = created.Id;
         requireProof(typeof id === "string" && DOCKER_ID.test(id));
-        requireProof(created.Warnings === null || Array.isArray(created.Warnings));
-        // The profile constants on inspect, before the start (spec §2.3).
-        const made = await s.inspect(names.egress);
-        requireProof(made && made.Id === id);
-        const before = checkEgress(made, p);
-        requireProof(
-          before.state === "created" &&
-            before.fence === fence &&
-            before.rules === digest &&
-            same(before.env, env),
-        );
-        requireProof((await s.request("POST", `${path}/start`)) === null);
-        await egressReady(id);
+        try {
+          requireProof(created.Warnings === null || Array.isArray(created.Warnings));
+          // The profile constants on inspect, before the start (spec §2.3).
+          const made = await s.inspect(names.egress);
+          requireProof(made && made.Id === id);
+          const before = checkEgress(made, p);
+          requireProof(
+            before.state === "created" &&
+              before.fence === fence &&
+              before.rules === digest &&
+              same(before.env, env),
+          );
+          await call.check();
+          requireProof((await s.request("POST", `${path}/start`)) === null);
+          await egressReady(id);
+          await call.check();
+        } catch (error) {
+          // Fail closed: the proxy this call created goes, by its Id; the device then has no
+          // egress until the next publication. Best effort: a dead route leaves it to that one.
+          await s.removeOwn(id).catch(() => undefined);
+          throw error;
+        }
       }
 
       /** Whether the instance runs now, without starting it (status, tail and kill never do). */
@@ -2108,6 +2144,26 @@ function stopAttempt(
         if (retirement && now === "stopped") {
           requireProof((await s.request("DELETE", path, { v: "false" })) === null);
           requireProof(isGone(await s.request("GET", `${path}/json`)));
+        }
+        // The device's egress proxy goes with a retirement, before it settles (#2312 C4b):
+        // idempotent (a missing one is done), so a retried retirement or a later destroy finds
+        // it gone. A newer instance of the device then has no egress until its next publication
+        // (fail closed).
+        if (retirement) {
+          const egress = `containers/${names.egress}`;
+          const found = await s.inspect(names.egress);
+          if (found) {
+            const labels = record(record(found.Config).Labels);
+            requireProof(
+              found.Name === `/${names.egress}` &&
+                labels.owner === "kernel" &&
+                labels.device === `cap-device-${i.deviceId}` &&
+                labels.role === "egress",
+            );
+            const removed = await s.request("DELETE", egress, { force: "true", v: "false" });
+            requireProof(removed === null || isGone(removed));
+            requireProof(isGone(await s.request("GET", `${egress}/json`)));
+          }
         }
         return { target, descendantsExited: true, admissionFenced: true } as const;
       }

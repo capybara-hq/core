@@ -60,6 +60,8 @@ const OTHER_DEPLOYMENT = "7e57e57e-aaaa-4bbb-8ccc-eeeeeeeeeeee";
 const IMAGES = { sandbox: SANDBOX_IMAGE, egress: EGRESS_IMAGE };
 const OWNER = { engineGid: process.getgid?.() ?? 0, engineOwnerUid: process.getuid?.() ?? 0 };
 const CONTAINER = "cap-device-d7-g1";
+/** One of the route's own device's instances: the route binds create names to them (C4b). */
+const OWN_CONTAINER = `cap-device-${DEVICE_ID}-g1`;
 
 let pgc: TestContainer;
 let rd: TestContainer;
@@ -174,6 +176,7 @@ afterEach(() => vi.restoreAllMocks());
 function defaultInfoD(): Record<string, unknown> {
   return {
     ID: ID_D,
+    ServerVersion: "29.1.2",
     SecurityOptions: ["name=apparmor", "name=seccomp,profile=builtin", "name=cgroupns"],
     CgroupVersion: "2",
     Runtimes: {
@@ -197,6 +200,7 @@ function open(placement: EnginePlacement, signal = new AbortController().signal)
     placement,
     images: IMAGES,
     deviceId: DEVICE_ID,
+    egressNetwork: "cap-sandbox",
     bind: async () => true,
     secret: () => "registry",
     signal,
@@ -394,6 +398,27 @@ describe("the route's policy and identity checks", () => {
           placement: isolated,
           images: IMAGES,
           deviceId,
+          egressNetwork: "cap-sandbox",
+          bind: async () => true,
+          secret: () => "registry",
+          signal: new AbortController().signal,
+        }),
+        "request_refused",
+      );
+    }
+    expect(relay.dials).toBe(before);
+  });
+
+  it("dials nothing for a route whose egress network is a device's or not the kernel's (C4b)", async () => {
+    await seedRow({});
+    const before = relay.dials;
+    for (const egressNetwork of [`cap-device-${DEVICE_ID}-net`, "bridge", "cap-", ""]) {
+      await expectRefused(
+        routes().open({
+          placement: isolated,
+          images: IMAGES,
+          deviceId: DEVICE_ID,
+          egressNetwork,
           bind: async () => true,
           secret: () => "registry",
           signal: new AbortController().signal,
@@ -687,12 +712,16 @@ describe("required facts", () => {
     const signal = new AbortController().signal;
     const own = `/v1.44/containers/${SIM_CONTAINER}`;
     const { route } = await open(isolated);
+    const proxy = `/v1.44/containers/${SIM_FS}-egress`;
     const sends = [
       wire("GET", `${own}/json`),
       wire("POST", `${own}/unpause`),
       wire("POST", `${own}/stop`, { t: "5" }),
       wire("POST", `${own}/kill`),
       wire("DELETE", own, { v: "false" }),
+      // a retirement's removal of the device's proxy
+      wire("GET", `${proxy}/json`),
+      wire("DELETE", proxy, { force: "true", v: "false" }),
     ];
     for (const text of sends) {
       await route.attest(signal);
@@ -704,6 +733,8 @@ describe("required facts", () => {
       `POST ${own}/stop?t=5`,
       `POST ${own}/kill`,
       `DELETE ${own}?v=false`,
+      `GET ${proxy}/json`,
+      `DELETE ${proxy}?force=true&v=false`,
     ]);
     const other = `cap-device-${ID_I}-g${allocation(1)}`;
     for (const path of [
@@ -714,6 +745,10 @@ describe("required facts", () => {
       `/v1.44/containers/${SIM_CONTAINER}/pause`,
       `/v1.44/containers/${SIM_CONTAINER}/start`,
       `/v1.44/containers/${SIM_CONTAINER}/exec`,
+      // the proxy: its inspect and removal only
+      `/v1.44/containers/${SIM_FS}-egress/stop`,
+      `/v1.44/containers/${SIM_FS}-egress/start`,
+      `/v1.44/containers/cap-device-${ID_I}-egress/json`,
     ]) {
       const refused = await open(isolated);
       await refused.route.attest(signal);
@@ -729,7 +764,7 @@ describe("required facts", () => {
       wire(
         "POST",
         "/v1.44/containers/create",
-        { name: CONTAINER },
+        { name: OWN_CONTAINER },
         // The guard admits only the profile body (#2312); this container name mounts nothing.
         profileCreate({ Runtime: runtime, Mounts: undefined }, { Image: image }),
       );
@@ -747,13 +782,13 @@ describe("required facts", () => {
     await route.send(create(SANDBOX_IMAGE, "runsc"), signal);
     await route.attest(signal);
     await expectRefused(
-      route.send(wire("POST", `/v1.44/containers/${CONTAINER}/start`), signal),
+      route.send(wire("POST", `/v1.44/containers/${OWN_CONTAINER}/start`), signal),
       "request_refused",
     );
     const again = await open(isolated);
     await again.route.attest(signal);
     expect(d.business().map((r) => r.path)).toEqual([
-      "/v1.44/containers/create?name=cap-device-d7-g1",
+      `/v1.44/containers/create?name=${OWN_CONTAINER}`,
     ]);
   });
 });
@@ -763,12 +798,12 @@ describe("container lifecycle gates", () => {
     wire(
       "POST",
       "/v1.44/containers/create",
-      { name: CONTAINER },
+      { name: OWN_CONTAINER },
       profileCreate({ Runtime: "runsc", Mounts: undefined }),
     );
-  const restart = () => wire("POST", `/v1.44/containers/${CONTAINER}/restart`);
-  const unpause = () => wire("POST", `/v1.44/containers/${CONTAINER}/unpause`);
-  const inspect = () => wire("GET", `/v1.44/containers/${CONTAINER}/json`);
+  const restart = () => wire("POST", `/v1.44/containers/${OWN_CONTAINER}/restart`);
+  const unpause = () => wire("POST", `/v1.44/containers/${OWN_CONTAINER}/unpause`);
+  const inspect = () => wire("GET", `/v1.44/containers/${OWN_CONTAINER}/json`);
 
   it("gates restart like start: only after a create and an inspect on this route", async () => {
     await seedRow({});
@@ -786,10 +821,10 @@ describe("container lifecycle gates", () => {
     await second.route.attest(signal);
     await second.route.send(restart(), signal);
     expect(d.business().map((r) => r.path)).toEqual([
-      `/v1.44/containers/create?name=${CONTAINER}`,
-      `/v1.44/containers/create?name=${CONTAINER}`,
-      `/v1.44/containers/${CONTAINER}/json`,
-      `/v1.44/containers/${CONTAINER}/restart`,
+      `/v1.44/containers/create?name=${OWN_CONTAINER}`,
+      `/v1.44/containers/create?name=${OWN_CONTAINER}`,
+      `/v1.44/containers/${OWN_CONTAINER}/json`,
+      `/v1.44/containers/${OWN_CONTAINER}/restart`,
     ]);
   });
 
@@ -805,8 +840,90 @@ describe("container lifecycle gates", () => {
     await second.route.attest(signal);
     await second.route.send(unpause(), signal);
     expect(d.business().map((r) => r.path)).toEqual([
-      `/v1.44/containers/${CONTAINER}/json`,
-      `/v1.44/containers/${CONTAINER}/unpause`,
+      `/v1.44/containers/${OWN_CONTAINER}/json`,
+      `/v1.44/containers/${OWN_CONTAINER}/unpause`,
+    ]);
+  });
+});
+
+describe("names bound to the route's device (C4b, review)", () => {
+  const OWN_EGRESS = `cap-device-${DEVICE_ID}-egress`;
+  const ID = "e9".repeat(32);
+  const create = (name: string, image: string) =>
+    wire(
+      "POST",
+      "/v1.44/containers/create",
+      { name },
+      profileCreate({ Runtime: "runsc", Mounts: undefined }, { Image: image }),
+    );
+  async function refusedAll(sends: string[]) {
+    for (const text of sends) {
+      const { route } = await open(isolated);
+      await route.attest(new AbortController().signal);
+      await expectRefused(route.send(text, new AbortController().signal), "request_refused");
+    }
+    expect(d.business()).toEqual([]);
+  }
+
+  it("refuses a create under another device's or a foreign name, or on the other image", async () => {
+    await seedRow({});
+    await refusedAll([
+      create(CONTAINER, SANDBOX_IMAGE),
+      create("cap-device-d7-egress", EGRESS_IMAGE),
+      create("cap-anything", SANDBOX_IMAGE),
+      create(OWN_EGRESS, SANDBOX_IMAGE),
+      create(OWN_CONTAINER, EGRESS_IMAGE),
+    ]);
+  });
+
+  it("refuses a network create other than the device's own network and the egress network", async () => {
+    await seedRow({});
+    const network = (Name: string) => wire("POST", "/v1.44/networks/create", {}, { Name });
+    await refusedAll([
+      network("cap-device-d7-net"),
+      network("cap-other"),
+      network(`cap-device-${DEVICE_ID}-egress`),
+    ]);
+  });
+
+  it("removes by Id only the egress proxy's Id an inspect on this route answered", async () => {
+    await seedRow({});
+    const signal = new AbortController().signal;
+    d.reply = (r) =>
+      r.method === "GET" &&
+      [OWN_EGRESS, CONTAINER, ID].some((x) => r.path === `/v1.44/containers/${x}/json`)
+        ? jsonReply(200, { Id: ID, Name: `/${OWN_EGRESS}`, Config: { Image: EGRESS_IMAGE } })
+        : undefined;
+    const remove = wire("DELETE", `/v1.44/containers/${ID}`, { force: "true", v: "false" });
+    // Unseen on this route, or seen only under another name: refused, nothing sent.
+    const unseen = await open(isolated);
+    await unseen.route.attest(signal);
+    await expectRefused(unseen.route.send(remove, signal), "request_refused");
+    const other = await open(isolated);
+    await other.route.attest(signal);
+    await other.route.send(wire("GET", `/v1.44/containers/${CONTAINER}/json`), signal);
+    await other.route.attest(signal);
+    await expectRefused(other.route.send(remove, signal), "request_refused");
+    const keyed = await open(isolated);
+    await keyed.route.attest(signal);
+    await keyed.route.send(wire("GET", `/v1.44/containers/${OWN_EGRESS}/json`), signal);
+    await keyed.route.attest(signal);
+    await expectRefused(
+      keyed.route.send(wire("DELETE", `/v1.44/containers/${ID}`, { link: "true" }), signal),
+      "request_refused",
+    );
+    const seen = await open(isolated);
+    await seen.route.attest(signal);
+    await seen.route.send(wire("GET", `/v1.44/containers/${OWN_EGRESS}/json`), signal);
+    await seen.route.attest(signal);
+    await seen.route.send(remove, signal);
+    expect(d.business().map((r) => `${r.method} ${r.path}`)).toEqual([
+      `GET /v1.44/containers/${CONTAINER}/json`,
+      `GET /v1.44/containers/${OWN_EGRESS}/json`,
+      `GET /v1.44/containers/${OWN_EGRESS}/json`,
+      // The guard's own inspect of the Id, then the removal.
+      `GET /v1.44/containers/${ID}/json`,
+      `DELETE /v1.44/containers/${ID}?force=true&v=false`,
     ]);
   });
 });
@@ -1466,12 +1583,21 @@ describe("the Docker transport over the guard", () => {
     await withOrgScope("org", () =>
       retireDockerInstance(stopRoute, profile, target, new AbortController().signal),
     );
-    // The stop path touches the instance alone; the device's proxy goes with its destroy.
-    expect([...sim.containers.keys()]).toEqual([`${SIM_FS}-egress`]);
+    // The retirement removes the instance and the device's egress proxy; the volumes stay.
+    expect([...sim.containers.keys()]).toEqual([]);
     expect(sim.volumes.size).toBe(3);
     expect(d.business().map((r) => `${r.method} ${r.path}`)).toContain(
       `POST /v1.44/containers/${SIM_CONTAINER}/stop?t=5`,
     );
+    // a later destroy finds both gone and succeeds; so does the retirement again
+    await expect(
+      transportCall(await route(), profile, { method: "destroy", fence: "9" } as DockerWork),
+    ).resolves.toEqual({ value: null });
+    const again = { ...stopRoute, ...(await route()).route };
+    await withOrgScope("org", () =>
+      retireDockerInstance(again, profile, target, new AbortController().signal),
+    );
+    expect(d.networks.has(`${SIM_FS}-net`)).toBe(false);
   });
 
   it("never starts a created container whose inspect breaks the profile", async () => {
@@ -1576,12 +1702,13 @@ describe("the Docker transport over the guard", () => {
     await expect(transportCall(await route(), profile, changed)).resolves.toBeDefined();
   });
 
+  const BY_ID = /^\/containers\/[0-9a-f]{64}$/;
   it("leaves the instance no egress path at all while its proxy is republished", async () => {
     const { sim, profile } = await provisioned();
     const seen: [string, boolean, string[]][] = [];
     sim.onRequest = (method, path) => {
       const instance = sim.containers.get(SIM_CONTAINER);
-      if (path.includes(SIM_EGRESS) || path === "/containers/create")
+      if (path.includes(SIM_EGRESS) || path === "/containers/create" || BY_ID.test(path))
         seen.push([
           `${method} ${path}`,
           sim.egressPath(SIM_CONTAINER, EGRESS_IMAGE),
@@ -1599,7 +1726,10 @@ describe("the Docker transport over the guard", () => {
     const at = (request: string) => seen.find(([r]) => r === request);
     // Served until the delete, none from it until the new proxy serves; the instance never
     // left its internal network.
-    expect(at(`DELETE /containers/${SIM_EGRESS}`)?.[1]).toBe(true);
+    // The old proxy goes by its inspected Id, never by its name (review M1).
+    const removed = seen.find(([r]) => r.startsWith("DELETE /containers/"));
+    expect(removed?.[0]).toMatch(/^DELETE \/containers\/[0-9a-f]{64}$/);
+    expect(removed?.[1]).toBe(true);
     expect(at("POST /containers/create")?.[1]).toBe(false);
     expect(at(`POST /containers/${SIM_EGRESS}/start`)?.[1]).toBe(false);
     expect(seen.every(([, , networks]) => networks.join() === SIM_NETWORK)).toBe(true);
