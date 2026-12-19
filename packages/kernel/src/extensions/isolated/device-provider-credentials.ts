@@ -105,7 +105,7 @@ export async function resolveCloudCredentials(
         identity.engineId === row.engine_id &&
         identity.deploymentId === row.deployment_id &&
         (bound.method === "createFileSystem"
-          ? engine.profile.workspace.allocationId
+          ? engine.profile.fileSystem.allocationId
           : identity.allocationId) === row.allocation_id &&
         (creation || identity.resourceId === row.engine_resource_id) &&
         identity.deviceId === row.device_id &&

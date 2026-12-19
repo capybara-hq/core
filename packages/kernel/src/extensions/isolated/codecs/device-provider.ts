@@ -3,6 +3,7 @@ import * as sdk from "@capybara-hq/plugin-sdk";
 import { parseDeviceServiceRules, parseOpResult } from "@capybara-hq/plugin-sdk/device-protocol";
 import { z } from "zod";
 import { checkDeviceProvider } from "../../../ctx/device-provider-check.js";
+import { DOCKER_TRANSPORT_DECLARATIONS } from "../../../sandbox/provider-transports/docker.js";
 import { IsolatedRpcError } from "../rpc-frame.js";
 import { deviceJson } from "./device-controls.js";
 import {
@@ -100,7 +101,10 @@ export function parseDeviceDescriptor(
   dialIn?: { protocol: string },
 ) {
   const raw = codecValue(descriptor, value);
-  const declarations = sdk.assertDeviceProviderDeclarations(raw.declarations);
+  const declarations = transportDeclarations(
+    plugin,
+    sdk.assertDeviceProviderDeclarations(raw.declarations),
+  );
   const supported = new Set(raw.methods);
   if (supported.size !== raw.methods.length) invalid();
   const impl: Record<string, unknown> = { declarations };
@@ -118,6 +122,19 @@ export function parseDeviceDescriptor(
   };
   Object.defineProperty(snapshot, validated, { enumerable: false });
   return Object.freeze(snapshot);
+}
+
+/**
+ * device-docker's work is served by the kernel's `dockerTransport` in both placements, so its
+ * declarations are the transport's, not the child's (spec 2026-12-19 docker production transport
+ * §2.1, Must fix 8): a revision that claims a capability the transport does not enforce is
+ * refused, and one that claims less is given the transport's set.
+ */
+function transportDeclarations(plugin: string, declared: sdk.DeviceProviderDeclarations) {
+  if (plugin !== "device-docker") return declared;
+  for (const key of Object.keys(declared) as (keyof sdk.DeviceProviderDeclarations)[])
+    if (declared[key] && !DOCKER_TRANSPORT_DECLARATIONS[key]) invalid();
+  return { ...DOCKER_TRANSPORT_DECLARATIONS };
 }
 
 export function describeDeviceProvider(

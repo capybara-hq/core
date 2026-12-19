@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { SANDBOX_SECCOMP_OPT } from "../../src/sandbox/device-engine-guard/seccomp-profile.js";
 import { capture } from "../fixtures/plugins/isolated-device-provider/capture.js";
 
 const connect = {
@@ -29,16 +30,18 @@ it.each([
   expect(() => endpoint.receive(request)).toThrow("Request mismatch");
 });
 
+const container =
+  "cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-g01941f29-7c00-4000-8000-000000000001";
 it("enforces order and detects missing and surplus requests", () => {
   const endpoint = capture("docker", ["start", "pause"]);
   const start = {
     origin: "http://engine.invalid",
     method: "POST",
-    path: "/v1.44/containers/c7/start",
+    path: `/v1.44/containers/${container}/start`,
     headers: {},
     query: {},
   };
-  const pause = { ...start, path: "/v1.44/containers/c7/pause" };
+  const pause = { ...start, path: `/v1.44/containers/${container}/pause` };
   expect(() => capture("docker", ["start"]).receive(pause)).toThrow("Request mismatch");
   endpoint.receive(start);
   expect(() => endpoint.done()).toThrow("Missing request");
@@ -60,17 +63,6 @@ it("checks secure input at the supervisor and the negotiated connection", () => 
   ).toThrow("Request mismatch");
   endpoint.receive(open);
   endpoint.done();
-  const stdin = capture("docker", ["stdin"], { secureInput: "private!" });
-  const input = { destination: "exec7/stdin", bytes: 8, data: "private!" };
-  expect(() =>
-    capture("docker", ["stdin"], { secureInput: "private!" }).receive({
-      ...input,
-      data: "redacted",
-    }),
-  ).toThrow("Request mismatch");
-  stdin.receive(input);
-  stdin.done();
-  expect(JSON.stringify(stdin.requests)).not.toContain("private!");
 });
 
 it("fails the whole trace if the sender swallows a mismatch and retries", () => {
@@ -83,29 +75,30 @@ it("fails the whole trace if the sender swallows a mismatch and retries", () => 
 });
 
 it("requires the configured byte length even for multibyte input", () => {
-  expect(() => capture("docker", ["stdin"], { secureInput: "é1234567" })).toThrow(
+  expect(() => capture("e2b", ["stdin"], { secureInput: "é1234567" })).toThrow(
     "invalid test secret",
   );
 });
 
 // Independent sender samples. Only the receiving endpoint decodes the serialized data.
-// The 51-byte Docker name uses the lifecycle UUID for readability and uniqueness only.
-// It carries no authority. Identity and stop checks require the labels and container ID.
+// The Docker name carries the device and lifecycle UUIDs for uniqueness only. It carries no
+// authority: identity and stop checks require the labels and the container ID.
+const device = "cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f";
 const create = {
   method: "POST",
   origin: "http://engine.invalid",
   path: "/v1.44/containers/create",
-  query: { name: "cap-device-d7-g01941f29-7c00-4000-8000-000000000001" },
+  query: { name: container },
   headers: { "Content-Type": "application/json" },
   body: {
     Cmd: ["/opt/cap/init"],
-    User: "1000:1000",
+    User: "0",
     WorkingDir: "/workspace",
     Env: ["LANG=C.UTF-8"],
     Image:
       "registry.invalid/sandbox@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     Labels: {
-      device: "cap-device-d7",
+      device,
       owner: "kernel",
       role: "instance",
       generation: "01941f29-7c00-4000-8000-000000000001",
@@ -113,50 +106,50 @@ const create = {
       binding: "01941f29-7c00-4000-8000-000000000004",
     },
     HostConfig: {
-      NetworkMode: "net7",
+      NetworkMode: "none",
       Privileged: false,
       CapDrop: ["ALL"],
-      CapAdd: [],
-      Devices: [],
-      SecurityOpt: ["no-new-privileges", "seccomp=builtin", "apparmor=docker-default"],
+      SecurityOpt: ["no-new-privileges", SANDBOX_SECCOMP_OPT],
       PidMode: "",
       UsernsMode: "",
       UTSMode: "",
       IpcMode: "private",
       CgroupnsMode: "private",
-      Binds: [],
-      PortBindings: {},
       ReadonlyRootfs: true,
       Mounts: [
-        { Source: "fs7", Type: "volume", ReadOnly: false, Target: "/workspace" },
-        { Source: "skills7", Type: "volume", ReadOnly: true, Target: "/opt/skills" },
-        { Source: "services7", Type: "volume", ReadOnly: false, Target: "/var/lib/cap" },
+        { Source: `${device}-ws`, Type: "volume", ReadOnly: false, Target: "/workspace" },
+        { Source: `${device}-skills`, Type: "volume", ReadOnly: true, Target: "/skills" },
+        { Source: `${device}-state`, Type: "volume", ReadOnly: false, Target: "/var/lib/capybara" },
       ],
       Tmpfs: {
-        "/tmp": "size=64m,uid=1000,mode=0700,nosuid,nodev",
-        "/run/cap": "size=8m,uid=1000,mode=0700,nosuid,nodev",
+        "/tmp": "size=256m,mode=1777,nosuid,nodev",
+        "/run/cap": "size=8m,mode=0755,nosuid,nodev,noexec",
       },
       MemorySwap: 536870912,
       Memory: 536870912,
-      ShmSize: 67108864,
-      PidsLimit: 128,
+      ShmSize: 134217728,
+      PidsLimit: 1024,
       Runtime: "runc",
       Init: true,
       NanoCpus: 1000000000,
     },
   },
 };
+const seccomp = { seccompOpt: SANDBOX_SECCOMP_OPT };
 
 it("decodes the exact Docker create before issuing its container id", () => {
-  const endpoint = capture("docker", ["create"]);
-  expect(endpoint.receiveJson(JSON.stringify(create))).toStrictEqual({ Id: "c7" });
+  const endpoint = capture("docker", ["create"], seccomp);
+  expect(endpoint.receiveJson(JSON.stringify(create))).toStrictEqual({
+    Id: "c7".repeat(32),
+    Warnings: [],
+  });
   endpoint.done();
 });
 
 it.each(["delete", "extra", "value"])(
   "rejects a serialized HostConfig change (%s) and poisons completion",
   (kind) => {
-    const endpoint = capture("docker", ["create"]);
+    const endpoint = capture("docker", ["create"], seccomp);
     const request = structuredClone(create);
     const host: Record<string, unknown> = request.body.HostConfig;
     if (kind === "delete") delete host.ReadonlyRootfs;
@@ -236,31 +229,6 @@ const secrets = {
   envdToken: "token",
   userAuth: "user",
 };
-const dockerExec = {
-  origin: "http://engine.invalid",
-  method: "POST",
-  path: "/v1.44/containers/c7/exec",
-  headers: { "Content-Type": "application/json" },
-  query: {},
-  body: {
-    User: "1000:1000",
-    WorkingDir: "/workspace",
-    Env: ["LANG=C.UTF-8", "DEMO_KEY=env-only"],
-    Cmd: [
-      "/opt/cap/supervisor",
-      "exec",
-      "01d1a949-e568-7000-8000-000000000007",
-      "5000",
-      "printf ok",
-    ],
-    AttachStdin: true,
-    AttachStdout: true,
-    AttachStderr: true,
-    Tty: false,
-    Privileged: false,
-  },
-};
-const dockerInput = { destination: "exec7/stdin", bytes: 8, data: "in-only!" };
 const envdExec = {
   origin: "https://49983-sb7.example.invalid",
   method: "POST",
@@ -302,57 +270,17 @@ it("keeps the local secret in the admitted env without adding an unsupported std
   endpoint.done();
   assertRedacted(endpoint.requests);
 });
-it.each([
-  ["docker", dockerExec, dockerInput],
-  ["e2b", envdExec, envdInput],
-] as const)("checks both destinations and redacts the %s trace", (profile, exec, input) => {
-  const endpoint = capture(profile, ["secretExec", "stdin"], secrets);
-  endpoint.receiveJson(JSON.stringify(exec));
+it("checks both destinations and redacts the e2b trace", () => {
+  const endpoint = capture("e2b", ["secretExec", "stdin"], secrets);
+  endpoint.receiveJson(JSON.stringify(envdExec));
   expect(() => endpoint.done()).toThrow("Missing request");
-  endpoint.receiveJson(JSON.stringify(input));
+  endpoint.receiveJson(JSON.stringify(envdInput));
   endpoint.done();
   assertRedacted(endpoint.requests);
 });
-it.each([
-  [
-    "swapped env",
-    { ...dockerExec, body: { ...dockerExec.body, Env: ["LANG=C.UTF-8", "DEMO_KEY=in-only!"] } },
-  ],
-  ["missing env", { ...dockerExec, body: { ...dockerExec.body, Env: ["LANG=C.UTF-8"] } }],
-  [
-    "misplaced env",
-    { ...dockerExec, body: { ...dockerExec.body, Env: ["LANG=C.UTF-8", "OTHER=env-only"] } },
-  ],
-  [
-    "misplaced stdin",
-    {
-      ...dockerExec,
-      body: { ...dockerExec.body, Env: [...dockerExec.body.Env, "INPUT=in-only!"] },
-    },
-  ],
-])("rejects %s without echoing either secret", (_, wrong) => {
-  const endpoint = capture("docker", ["secretExec", "stdin"], secrets);
-  expect(() => endpoint.receiveJson(JSON.stringify(wrong))).toThrow(
-    /^Request mismatch at docker\.secretExec$/,
-  );
-  expect(() => endpoint.done()).toThrow("Rejected request");
-  assertRedacted(endpoint.requests);
-});
-it.each([{ data: "env-only" }, { data: "" }, { destination: "exec8/stdin" }])(
-  "rejects swapped, empty or misdirected stdin %#",
-  (change) => {
-    const endpoint = capture("docker", ["secretExec", "stdin"], secrets);
-    endpoint.receive(dockerExec);
-    expect(() => endpoint.receiveJson(JSON.stringify({ ...dockerInput, ...change }))).toThrow(
-      /^Request mismatch at docker\.stdin$/,
-    );
-    expect(() => endpoint.done()).toThrow("Rejected request");
-    assertRedacted(endpoint.requests);
-  },
-);
 
 it("redacts malformed wire input and poisons completion", () => {
-  const endpoint = capture("docker", ["secretExec"], secrets);
+  const endpoint = capture("e2b", ["secretExec"], secrets);
   expect(() => endpoint.receiveJson('{"broken":"env-only in-only!"')).toThrow(
     /^Malformed request$/,
   );
