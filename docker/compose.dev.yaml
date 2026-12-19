@@ -114,7 +114,9 @@ services:
     network_mode: none
 
   device-engine-guard-volumes:
-    profiles: ["sandbox"]
+    # Also under extension-isolation: the isolation overlay's guard mounts the probe and key
+    # volumes this prepares, with or without the device guard.
+    profiles: ["sandbox", "extension-isolation"]
     image: ${CAPYBARA_IMAGE_PREFIX-}capybara-api:${CAPYBARA_VERSION:-test}
     user: "0"
     restart: "no"
