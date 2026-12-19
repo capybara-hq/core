@@ -135,8 +135,12 @@ changes such as `RESET ALL` cannot affect the next transaction.
   application statement if the prelude fails. A missing prepared statement (SQLSTATE `26000`)
   discards the connection when the checkout ends. SQL batches and cursors use explicit transactions.
 - Scoped connections can reuse prepared plans for recurring, parameterized reads with explicit
-  projections. Each connection caps the number of prepared queries at 64. PostgreSQL chooses a
-  custom or generic plan and reads the scope for the current execution in either case.
+  projections (`count(*)` expands nothing and is allowed). Each connection caps the number of
+  prepared queries at 64. At most 4 of them may be longer than 4,096 characters, and nothing
+  longer than 32,768 characters is prepared. A long read's cached plan can hold about 1 MiB of
+  backend memory (the isolated grant read, #2308), so long reads cost at most about 4 MiB per
+  connection. PostgreSQL chooses a custom or generic plan and reads the scope for the current
+  execution in either case.
 - The workspace agent list and conversation detail and events group their database reads in
   read-only transactions. The transactions cover only those reads.
 
