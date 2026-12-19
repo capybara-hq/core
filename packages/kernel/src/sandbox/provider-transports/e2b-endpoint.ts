@@ -1,4 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
+import type { Logger } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
 import {
   createExtensionNet,
@@ -55,7 +56,7 @@ export type E2bPrivateDecision = (
  * redirects are followed and nothing goes through the isolation Engine API.
  */
 export function e2bEndpointNet(
-  services: ExtensionNetServices & { log: { warn: (msg: string, fields?: object) => void } },
+  services: ExtensionNetServices & { log: Pick<Logger, "warn"> },
   decision: E2bPrivateDecision,
   signal: AbortSignal,
 ): Pick<KernelExtensionNet, "fetch"> {

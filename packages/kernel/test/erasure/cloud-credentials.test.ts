@@ -35,8 +35,9 @@ let pg: Awaited<ReturnType<typeof startTestPostgres>>,
 const replies: { status: number; body: unknown }[] = [];
 const probed: string[] = [];
 class FakeProbe extends CloudKeyProbe {
-  protected override async send(url: string, headers: Record<string, string>) {
-    probed.push(`${url} ${headers["X-API-Key"] === CANARY ? "canary" : "other"}`);
+  protected override async send(endpoint: { apiOrigin: string }, apiKey: string) {
+    const url = `${endpoint.apiOrigin}/v2/sandboxes?limit=1`;
+    probed.push(`${url} ${apiKey === CANARY ? "canary" : "other"}`);
     return replies.shift();
   }
 }

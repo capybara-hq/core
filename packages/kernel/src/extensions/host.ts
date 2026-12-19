@@ -16,6 +16,7 @@ import {
   type ObjectStore,
   type PluginExtensionSection,
   POLICY_HOOK_KEY_PREFIX,
+  PRIVATE_ENDPOINT_KEY_PREFIX,
   parseExtensionPoint,
   SDK_VERSION,
   type StaticExtensionManifest,
@@ -116,6 +117,11 @@ import { OrgNetworkAllowances } from "../orgs/network-allowances.service.js";
 import { packagePath } from "../packages/tgz.js";
 import { PLUGIN_READS_BACKEND } from "../plugin-reads/token.js";
 import { DeviceReports } from "../sandbox/device-reports.js";
+import {
+  E2B_PLUGIN,
+  E2bEndpoint,
+  e2bEndpointNet,
+} from "../sandbox/provider-transports/e2b-endpoint.js";
 import { ShareLiveness } from "../shares/liveness.js";
 import { canonicalJson } from "../tools/canonical-json.js";
 import { ConnectorReferences } from "../tools/connector-references.js";
@@ -1186,6 +1192,10 @@ export class ExtensionHost {
   private readonly isolatedGrants: IsolatedInvocationGrants;
   /** The permission leases of this replica's instances (revocation, plan task 1.3e). */
   private readonly revisionLeases: RevisionLeases;
+  /** The kernel-owned E2B sender (#2312 N7), built on first use; closed with the host. */
+  private e2b: E2bEndpoint | undefined;
+  private readonly kernelOwned = new AbortController();
+  private readonly kernelDbHandle: KernelDb;
   /**
    * This replica's view of the deployment grant epoch; polls once an isolated grant was issued or
    * an instance with a package opened its permission lease.
@@ -1482,6 +1492,7 @@ export class ExtensionHost {
         recordGrantFence(plugin, reason, calls);
       },
     );
+    this.kernelDbHandle = kdb;
     const grantReads = kernelDb(kdb.pool);
     this.revisionLeases = new RevisionLeases({
       epochs: this.grantEpoch,
@@ -2399,6 +2410,35 @@ export class ExtensionHost {
         })),
       },
     };
+  }
+
+  /**
+   * The kernel-owned E2B endpoint (spec N7): `device-e2b`'s configured endpoint, read without its
+   * schema (no secret is decrypted), sent through the kernel net under `device-e2b`'s standing
+   * private-endpoint decision on this replica.
+   */
+  e2bEndpoint(): E2bEndpoint {
+    const services = this.deps.net;
+    if (!services) throw new Error("The kernel net is unavailable for the E2B endpoint");
+    this.e2b ??= new E2bEndpoint({
+      config: () => this.rawConfigOf(E2B_PLUGIN, undefined),
+      net: e2bEndpointNet(
+        { ...services, log: this.log },
+        async (alias) => {
+          const decision = await this.revisionLeases.standing(
+            E2B_PLUGIN,
+            `${PRIVATE_ENDPOINT_KEY_PREFIX}${alias}`,
+          );
+          if (decision.allowed) return decision;
+          return {
+            allowed: false,
+            reason: decision.reason === "undeclared" ? "ungranted" : decision.reason,
+          };
+        },
+        this.kernelOwned.signal,
+      ),
+    });
+    return this.e2b;
   }
 
   /**
@@ -5655,6 +5695,13 @@ export class ExtensionHost {
           effective: (orgId) => this.effective.get(orgId, name),
           webFetchMaxChars: () => this.config.get().web.fetch.maxPageChars,
           codecSinkBudget: this.codecSinkBudget,
+          deviceEngines: {
+            e2b: () => ({
+              db: this.kernelDbHandle,
+              endpoint: this.e2bEndpoint(),
+              deploymentId: () => this.config.get().deployment.id,
+            }),
+          },
           policyInputBudget: this.policyInputBudget,
           authorize,
           broker: {
@@ -6697,6 +6744,7 @@ export class ExtensionHost {
    */
   async close(opts: { lifecycleWaitMs?: number } = {}): Promise<void> {
     this.closed = true;
+    this.kernelOwned.abort();
     this.silentToolWarnings.clear();
     this.grantEpoch.stop();
     const demandStopped = this.laneDemand?.stop();

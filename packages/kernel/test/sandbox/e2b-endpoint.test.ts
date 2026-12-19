@@ -1,5 +1,7 @@
 import { Agent } from "undici";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { CloudKeyProbe } from "../../src/erasure/cloud-credential-retire.js";
+import { E2bInventoryHost } from "../../src/erasure/e2b-inventory.js";
 import type { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import type { LookupFn } from "../../src/net/public-address.js";
 import { e2bEndpointDigest } from "../../src/sandbox/provider-transports/e2b.js";
@@ -326,5 +328,76 @@ describe("E2bEndpoint: device-e2b's private-endpoint decision", () => {
     });
     await endpoint.request(pin, api(), signal).catch(() => {});
     expect(pinned).toEqual([["93.184.216.34"]]);
+  });
+});
+
+describe("the inventory host and the retire probe through the endpoint", () => {
+  const route = { routeVersion: "r", engineId: "e", deploymentId: "d", endpointDigest: pin };
+  const source = (response: () => Response, value: object = config) => {
+    const net = fakeNet(response);
+    return {
+      net,
+      source: { e2bEndpoint: () => new E2bEndpoint({ config: async () => value, net }) },
+    };
+  };
+
+  it("lists one page of this deployment's sandboxes with the head key", async () => {
+    const { net, source: s } = source(
+      () =>
+        new Response(JSON.stringify([{ sandboxID: "sb7", metadata: { a: "b" } }]), {
+          headers: { "x-next-token": "n2" },
+        }),
+    );
+    const page = await new E2bInventoryHost(s).list(route, "head", "d-mark", "n1", signal);
+    expect(page).toEqual({ items: [{ sandboxID: "sb7", metadata: { a: "b" } }], nextToken: "n2" });
+    const url = new URL(String(net.fetch.mock.calls[0]?.[0]));
+    expect(url.origin + url.pathname).toBe("https://api.e2b.app/v2/sandboxes");
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      metadata: "capybara-deployment=d-mark",
+      state: "running,paused",
+      limit: "100",
+      nextToken: "n1",
+    });
+  });
+
+  it("throws the endpoint refusal when the route's endpoint changed, and lists nothing closed", async () => {
+    const { net, source: s } = source(() => new Response("[]"), { ...config, domain: "x.example" });
+    expect(await reason(new E2bInventoryHost(s).list(route, "head", "d", undefined, signal))).toBe(
+      "endpoint",
+    );
+    expect(net.fetch).not.toHaveBeenCalled();
+    expect(
+      await new E2bInventoryHost().list(route, "head", "d", undefined, signal),
+    ).toBeUndefined();
+  });
+
+  it("counts a DELETE as done only on 204 or E2B's own 404", async () => {
+    const outcome = async (res: () => Response, id = "sb7") =>
+      new E2bInventoryHost(source(res).source).deleteSandbox(route, "head", id, signal);
+    expect(await outcome(() => new Response(null, { status: 204 }))).toBe("deleted");
+    expect(
+      await outcome(
+        () => new Response(JSON.stringify({ code: 404, message: "not found" }), { status: 404 }),
+      ),
+    ).toBe("deleted");
+    expect(await outcome(() => new Response("gone", { status: 404 }))).toBe("unknown");
+    expect(await outcome(() => new Response(null, { status: 500 }))).toBe("unknown");
+    expect(await outcome(() => new Response(null, { status: 204 }), "../x")).toBe("unknown");
+    expect(await new E2bInventoryHost().deleteSandbox(route, "head", "sb7", signal)).toBe(
+      "unknown",
+    );
+  });
+
+  it("proves a key dead only by an E2B-format 401 at the version's own endpoint", async () => {
+    const dead = () =>
+      new Response(JSON.stringify({ code: 401, message: "Invalid API key" }), { status: 401 });
+    const endpoint = { apiOrigin: "https://api.e2b.app", domain: "e2b.app" };
+    expect(await new CloudKeyProbe(source(dead).source).probe(endpoint, "k", signal)).toBe(
+      "unauthorized",
+    );
+    const moved = source(dead, { ...config, apiUrl: "https://api.moved.example" });
+    expect(await new CloudKeyProbe(moved.source).probe(endpoint, "k", signal)).toBe("inconclusive");
+    expect(moved.net.fetch).not.toHaveBeenCalled();
+    expect(await new CloudKeyProbe().probe(endpoint, "k", signal)).toBe("inconclusive");
   });
 });
