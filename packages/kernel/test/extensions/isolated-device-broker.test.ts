@@ -50,6 +50,7 @@ const profile = {
   memory: 536870912,
   nanoCpus: 1_000_000_000,
   diskMb: 1024,
+  runtime: "runc" as const,
   workspace: { name: "fs7", allocationId: id(2) },
   skills: { name: "skills7", allocationId: id(5) },
   services: { name: "services7", allocationId: id(6) },
@@ -71,14 +72,8 @@ const proof = {
   engineId: "engine",
   deploymentId: "deployment",
   origin: "http://engine.invalid",
-  pid: "private",
-  uts: "private",
-  cgroupns: "private",
-  userns: "remapped",
   image,
-  proxyRestricted: true,
-  quota: true,
-  supervisor: true,
+  runtime: "runc" as const,
 };
 const fault = new Error("private-message", { cause: new Error("private-cause") });
 fault.stack = "private-stack";

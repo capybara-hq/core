@@ -22,6 +22,7 @@ const dependents = [
   ["device_service_events", "extension, service, seq"],
   ["device_service_event_cursors", "extension, service"],
   ["device_host_services", "extension, service"],
+  ["device_host_service_starts", "extension, service"],
   ["device_defaults", "account_id"],
   ["device_delegations", "id"],
   ["device_host_decisions", "id"],
@@ -60,6 +61,7 @@ const scopedDeviceReferences = [
   "device_defaults",
   "device_delegations",
   "device_host_services",
+  "device_host_service_starts",
   "device_instances",
   "device_loopback_grants",
   "device_machines",
@@ -183,6 +185,7 @@ export class AccountDeviceCleanup {
       UNION ALL SELECT FROM capybara.device_conversation_notices WHERE device_id=${device.id}
       UNION ALL SELECT FROM capybara.device_instances WHERE device_id=${device.id} AND org_id<>${orgId}
       UNION ALL SELECT FROM capybara.device_host_services WHERE device_id=${device.id} AND org_id<>${orgId}
+      UNION ALL SELECT FROM capybara.device_host_service_starts WHERE device_id=${device.id} AND org_id<>${orgId}
       UNION ALL SELECT FROM capybara.device_service_events WHERE device_id=${device.id} AND org_id<>${orgId}
       UNION ALL SELECT FROM capybara.device_service_event_cursors WHERE device_id=${device.id} AND org_id<>${orgId}
       UNION ALL SELECT FROM capybara.device_provider_stop_evidence WHERE device_id=${device.id} AND org_id<>${orgId}

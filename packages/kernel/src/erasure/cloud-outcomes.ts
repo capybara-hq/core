@@ -1,6 +1,12 @@
+import { randomUUID } from "node:crypto";
 import { Inject, Injectable } from "@nestjs/common";
 import { type Selectable, sql } from "kysely";
-import type { DeviceCleanupDigestsTable, KernelSchemaDb } from "../db/kernel-schema.js";
+import type {
+  CleanupIdentity,
+  DeviceCleanupDigestsTable,
+  KernelSchemaDb,
+  OrphanReason,
+} from "../db/kernel-schema.js";
 import { audit } from "../identity/audit.js";
 import { SuperAdminLock } from "../identity/super-admin.js";
 import { afterCommit } from "../infra/database/after-commit.js";
@@ -23,21 +29,93 @@ export async function cloudOutcome(db: KernelSchemaDb, outcome: Outcome, count =
   );
 }
 
-/** Caller holds the exact deployment row lock. The registration digest survives the cascade. */
-export async function retireCloud(db: KernelSchemaDb, key: RecoveryKey, outcome: Outcome) {
+type Engine = Pick<CleanupIdentity, "provider" | "deployment_id" | "engine_id">;
+export type Orphan =
+  | (CleanupIdentity & { cleanup_resource_id?: undefined })
+  | (Engine & { cleanup_resource_id: string; allocation_id?: undefined });
+
+/** Writes one orphan record with its own expiry, in the caller's platform transaction. A record
+ * already listed for the same allocation or resource is kept as it is: the insert does nothing on
+ * either unique key (a read could not see a record past the 720 h window that RLS hides), and only
+ * a new record gets its expiry, whose reference is checked at commit. */
+export async function recordOrphan(db: KernelSchemaDb, reason: OrphanReason, orphan: Orphan) {
+  if (currentScope()?.kind !== "platform" || !currentStore())
+    throw new Error("Missing cleanup transaction");
+  const engine = {
+    orphan_id: randomUUID(),
+    reason,
+    provider: orphan.provider,
+    deployment_id: orphan.deployment_id,
+    engine_id: orphan.engine_id,
+  };
+  const written = await db
+    .insertInto("device_orphan_records")
+    .values(
+      orphan.cleanup_resource_id === undefined
+        ? {
+            ...engine,
+            allocation_id: orphan.allocation_id,
+            cleanup_resource_id: null,
+            instance_generation: orphan.instance_generation,
+            resource_role: orphan.resource_role,
+            created_at: orphan.created_at,
+          }
+        : {
+            ...engine,
+            allocation_id: null,
+            cleanup_resource_id: orphan.cleanup_resource_id,
+            instance_generation: null,
+            resource_role: null,
+            created_at: null,
+          },
+    )
+    .onConflict((oc) => oc.doNothing())
+    .returning("orphan_id")
+    .executeTakeFirst();
+  if (!written) return;
+  await db.insertInto("device_orphan_expiry").values({ orphan_id: written.orphan_id }).execute();
+}
+
+/** Caller holds the exact deployment row lock. The registration digest survives the cascade.
+ * Abandoning a lookup lists its allocation, abandoning recovery lists its resource (§3.4). */
+export async function retireCloud(
+  db: KernelSchemaDb,
+  key: RecoveryKey,
+  outcome: Outcome,
+  reason?: OrphanReason,
+) {
   if (currentScope()?.kind !== "platform" || !currentStore())
     throw new Error("Missing cleanup transaction");
   if (outcome === "abandoned_unresolved") {
-    await sql`INSERT INTO capybara.device_orphan_expiry(allocation_id)
-  SELECT allocation_id FROM capybara.device_cleanup_lookups WHERE key_version=${key.key_version} AND digest=${key.digest}`.execute(
-      db,
-    );
-    await sql`INSERT INTO capybara.device_orphan_records
-  (allocation_id,provider,deployment_id,engine_id,instance_generation,resource_role,created_at)
-  SELECT allocation_id,provider,deployment_id,engine_id,instance_generation,resource_role,created_at
-  FROM capybara.device_cleanup_lookups WHERE key_version=${key.key_version} AND digest=${key.digest}`.execute(
-      db,
-    );
+    const lookup = await db
+      .selectFrom("device_cleanup_lookups")
+      .select([
+        "allocation_id",
+        "provider",
+        "deployment_id",
+        "engine_id",
+        "instance_generation",
+        "resource_role",
+        "created_at",
+      ])
+      .where("key_version", "=", key.key_version)
+      .where("digest", "=", key.digest)
+      .executeTakeFirstOrThrow();
+    await recordOrphan(db, reason ?? "erasure_unresolved", lookup);
+  }
+  if (outcome === "abandoned") {
+    const resource = await db
+      .selectFrom("device_cleanup_resources")
+      .select(["provider", "deployment_id", "engine_id", "engine_resource_id"])
+      .where("key_version", "=", key.key_version)
+      .where("digest", "=", key.digest)
+      .executeTakeFirstOrThrow();
+    await recordOrphan(db, reason ?? "erasure_abandoned", {
+      provider: resource.provider,
+      deployment_id: resource.deployment_id,
+      engine_id: resource.engine_id,
+      cleanup_resource_id: resource.engine_resource_id,
+    });
   }
   const lookup = outcome === "abandoned_unresolved" || outcome === "no_effect";
   await db

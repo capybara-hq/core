@@ -234,6 +234,21 @@ export interface PersonalDeviceView {
    * and `hostServices`. Empty during first start and whenever no rotation is owed.
    */
   restartingHostServices: string[];
+  /**
+   * The latest start outcome of each of this extension's declared host services on the device:
+   * `waiting` once the machine was asked to start it (it may be asking its owner), `denied` when
+   * the owner refused that start on the machine, `running` once the start was confirmed; `at` is
+   * when it was recorded (ISO 8601). The next start replaces it, and a confirmed stop removes it.
+   */
+  hostServiceStarts: HostServiceStart[];
+}
+
+/** One host service's latest start outcome, as {@link PersonalDeviceView.hostServiceStarts} lists it. */
+export interface HostServiceStart {
+  /** The bare service name the extension declares. */
+  service: string;
+  state: "waiting" | "denied" | "running";
+  at: string;
 }
 
 /**

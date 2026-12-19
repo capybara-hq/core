@@ -2783,6 +2783,7 @@ export interface ExtensionNet {
     fetch(url: string, init?: RequestInit, opts?: {
         orgId?: string;
         secretRef?: SecretReference;
+        idleTimeoutMs?: number;
     }): Promise<Response>;
     probeIdentityPolicy?(): Promise<IdentityPolicyProbe>;
     upgrade?(url: string, init: ExtensionUpgradeInit): Promise<ExtensionUpgradeResult>;
@@ -3414,6 +3415,13 @@ export const HOST_PROVIDED_PACKAGES: readonly ["@capybara-hq/plugin-sdk", "zod"]
 
 // @public
 export function hostSdkProblem(sdk: string, hostSdkVersion: string): string | undefined;
+
+// @public
+export interface HostServiceStart {
+    at: string;
+    service: string;
+    state: "waiting" | "denied" | "running";
+}
 
 // @public
 export interface HostServiceStop {
@@ -4589,6 +4597,12 @@ export interface NavStateV1 {
 }
 
 // @public
+export const NET_IDLE_TIMEOUT_DEFAULT_MS = 300000;
+
+// @public
+export const NET_IDLE_TIMEOUT_MAX_MS = 2147483647;
+
+// @public
 export type NetDeniedCode = "net.insecure_url" | "net.private_address" | "net.dns_failed" | "net.redirect" | "egress.proxy_unsupported" | "net.proxy_refused" | "egress.upgrade_limit" | "egress.upgrade_isolated_unsupported";
 
 // @public
@@ -5439,6 +5453,7 @@ export const PERSONAL_CREDENTIALS_KEY = "permissions.credentials.personal";
 export interface PersonalDeviceView {
     deviceId: string;
     hostServices: boolean | null;
+    hostServiceStarts: HostServiceStart[];
     name: string;
     online: boolean;
     restartingHostServices: string[];
@@ -6180,7 +6195,7 @@ export const SCOPED_SECRET_DECLARATIONS_MAX = 64;
 export const SCOPED_SECRET_NAME_RE: RegExp;
 
 // @public
-export const SDK_VERSION = "0.1.0-rc.136";
+export const SDK_VERSION = "0.1.0-rc.137";
 
 // @public
 export function secret<T extends z.ZodTypeAny>(schema: T): T;

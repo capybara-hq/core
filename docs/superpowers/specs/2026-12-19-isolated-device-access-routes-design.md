@@ -124,6 +124,27 @@ await points.
 The production `ListingHost` implements `live`, `resolveKey` (through `loopbackListing`), `history`
 and `readRows` over the backend and the tables above, with one injected wall clock.
 
+- **As built (PR 3a, #2271).**
+  - `DeviceAccessService.loopbackListing(caller, expected, service)` resolves the actual key as
+    `loopbackKey` does and compares org, owner, exact conversation, root, device and qualified
+    service before it returns anything, an unattended empty list included. It never follows a
+    replaced device.
+  - Migration `0290_device_listing_changes.sql` adds `device_listing_changes` with the forced
+    `org_scope` RLS policy, and is not `SECURITY DEFINER`: platform-scope writers pass through
+    `rls_admits`. Immediate triggers advance `seq`, never rewind it, and skip a write that changes
+    no watched column, or an org that no longer exists (org deletion still cascades). An hourly
+    `@LockedCron` under `WorkerModule` sweeps rows whose entity has been gone for over an hour;
+    keys are UUIDs, never reused. Org erasure got a `lateRules` entry and a new fingerprint.
+  - `ListingHistoryReader` reads the binding vector (sha256 of the ordered `[kind,key,seq]`
+    list), the grant-rows seq and `extension_grant_epoch` in one statement. The extension host
+    finds it at use (`LISTING_HISTORY_BACKEND`); without it every history read refuses.
+  - Tool `loopbackPorts`: one `LoopbackListing` per tool invocation, in a `WeakMap` keyed by the
+    host's `Invocation` (one random id stands in for both invocation and lane), sealed when the
+    invocation ends. Refused for watcher calls, the gateway role, a root with no device, a
+    superseded revision and a second service in one invocation.
+  - Per the review ruling, `extension_replica_status`, the registry and extension state stay out
+    of the grant epoch; they are rechecked in process (the synchronous `current()`).
+
 ## Route scope and viewer snapshot (PR 3b)
 
 The host builds the scope when a route invocation starts. The child supplies nothing.
@@ -240,6 +261,12 @@ The new split keeps the worst case under the 30 s budget:
   `refreshLoopbackPorts` no longer builds a synthetic `ToolCallContext`.
 - **Hard backstop:** the 30 s deadline still refuses any call that runs past it. A refresh that does
   not finish in time answers `applied: false`, as today.
+- **As built (PR 3c, plugins#544, Browser on core rc.227).** `refreshLoopbackPorts` passes the
+  panel route's `DeviceAccessScope` to `ctx.deviceAccess.request` (3b′) instead of building a
+  tool call. `LOOPBACK_REFRESH_WAIT_MS` is 12 s; the stream-ticket route awaits its one refresh,
+  and the grant and revoke routes keep theirs inside the 30 s route budget, so an isolated
+  revision's device access ends with the route. Browser requires plugin SDK `^0.1.0-rc.136`. It
+  ships in the plugins release of plugins#542 (Browser 0.1.0-rc.34).
 
 ## PR split and release order
 

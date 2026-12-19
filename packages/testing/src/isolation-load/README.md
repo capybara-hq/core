@@ -352,6 +352,14 @@ issued, a traced fence's grant refresh included: the cold call joins its read) p
 extension's borrow round trips minus the control arm's. Raw samples:
 `calibration-before.json`, `calibration-after.json`, `chain-samples.json`.
 
+Report-only records (#2308) explain a cold burst without changing any verdict input:
+`kernelQueries` entries with `wait` set are no round trip. `acquire` is a pool checkout up to the
+client's hand-over (`newSession` when the pool opened a PostgreSQL session for it), `epoch` an
+admission's wait for the grant epoch read. Both are attributed like round trips (the traced
+fence's refresh included) and are neither counted nor subtracted. The stages `invoke-scope`,
+`invoke-entry` and `lane-bind` (no schedstat) cover the kernel's work from the preflight's end to
+the serving `sendingAt`; no component's `T_c` reads them.
+
 ### Channel cold start
 
 The two short Linux smokes first await a real inbound event, send and both edits on
@@ -490,10 +498,15 @@ The control never supplies the formal denominator. Use the approved ordered
 The reservation supplies the independently pinned `manifestSha256`, clean checkout
 `revision` and `clean: true`. Keep the reviewed `scale400-manifest.json` beside the
 baseline. The read-only bundle binds A provenance, ordered identities, image, revision,
-both report digests and the supporting step and fairness report digests. Budget 55 scheduled
-minutes for the single-host 400 control with both fairness probes. Each separately approved
-size takes 13 scheduled minutes for control then isolated, plus preparation, drain,
-export and cleanup. The two sizes offer 16/24 and 24/36 steady/burst streams respectively.
+both report digests and the supporting step and fairness report digests. Admission derives
+each step report's expected windows and cold bursts from `stepPlan` in `capacity.ts`, the
+plan `runCapacity` runs, so the lengthened windows of the warm-sample floor stay in step.
+Both inputs must be formal reference rounds with passed gates (revocation and fairness).
+At 400 members the plan lengthens the 300 s steady and 60 s burst windows to 688 s and
+459 s. Budget about 85 minutes for the single-host 400 control with both fairness probes
+(82 minutes on the 4.3 reference host). Each separately approved size takes about 40
+minutes for control then isolated (2 × 1177 s), plus preparation, drain, export and
+cleanup. The two sizes offer 16/24 and 24/36 steady/burst streams respectively.
 
 ### Confirming a diagnostic observation
 
@@ -512,7 +525,8 @@ controller failure after a visible rename leaves the observation unconfirmed.
 If reading fails or the result is incomplete, retain the evidence for reconciliation.
 A complete result can still classify the measurements as invalid.
 
-Cancellation and the 45-minute deadline cover asynchronous admission as well as the
+Cancellation and the deadline (`scale400DeadlineMs`: both arms at their planned windows plus
+15 minutes, 54 minutes at 400) cover asynchronous admission as well as the
 measurement. A directory creation already issued may finish late. Treat an interrupted
 reservation as uncertain even if no checkpoint exists. A local transport close or
 measured frame cannot confirm remote cleanup. Require a `closed` acknowledgement
@@ -1047,7 +1061,9 @@ Each run archives unprobed and probed comparisons on the same runner. Set
 `spans=true` to add connector details to the probed comparison only. Local ci
 runs can use `--spans` (implies diagnostics). Inspect samples-isolated.jsonl for
 kernel.policyMs (reader invocation to the end of the bounded wait, including a
-refusal), kernel.methods, and connectorTiming. The latter separates KV reads and
+refusal; a cold call starts the read with its database grant check, so its policyMs
+counts from that early start and is recorded only when the grant passed),
+kernel.methods, and connectorTiming. The latter separates KV reads and
 writes, first connection acquisition, select, upsert and network. The first checkout
 includes any socket and lease work. The upsert acquires separately. SQL and MCP
 still run on KV hits. Callback intervals overlap the child timings. Keep unprobed

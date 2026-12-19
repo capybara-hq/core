@@ -44,14 +44,19 @@ import {
   callbackPressure,
   diagnosticClock,
   type IsolatedChildPauseDiagnostic,
+  type IsolatedLaneStopDiagnostic,
   type IsolatedPgAcquireDiagnostic,
   type IsolatedServingDiagnostic,
   type IsolatedServingReservation,
   isolationChildPauseDiagnostics,
+  isolationLaneStopDiagnostics,
   isolationPgAcquireDiagnostics,
   isolationServingDiagnostics,
+  isolationStageDiagnostics,
   type LaneStartSample,
   publishCallback,
+  publishStage,
+  stageStamp,
   startDiagnostics,
   timeStage,
   traceCallback,
@@ -150,6 +155,8 @@ export interface ModelLaneCall {
   readonly method: string;
   readonly sha512: string;
   readonly stream?: StreamConsumer;
+  /** A chat stream's idle watchdog (ms): the child's `ctx.net.fetch` inherits it (#2295). */
+  readonly idleMs?: number;
   confirm(): Promise<void>;
   read(payload: unknown): unknown;
   settle(reply: unknown, signal: AbortSignal): Promise<void>;
@@ -262,6 +269,8 @@ export interface Invocation {
   /** Scheduling metadata supplied only by the kernel dispatcher. */
   admission?: AdmissionIdentity | undefined;
   diagnosticCallId?: string | undefined;
+  /** When the traced call's preflight ended (`invoke-scope`, #2308); diagnostics only. */
+  diagnosticScopeAt?: number | undefined;
   orgAdmissionPolicy?: OrgAdmissionPolicy | undefined;
   config?: unknown;
   signal?: AbortSignal | undefined;
@@ -1677,6 +1686,9 @@ export class IsolatedLanes {
     args: readonly unknown[] | (() => readonly unknown[]),
     scope: Invocation,
   ): Promise<unknown> {
+    // diagnostics only (#2308): the kernel's own work from the preflight's end to the send
+    const entryAt = stageStamp(scope.diagnosticCallId);
+    publishStage(scope.diagnosticCallId, "invoke-scope", scope.diagnosticScopeAt, entryAt);
     const deviceWork = scope.deviceWork;
     const control = reservedSlot(deviceWork);
     const cutoff = control
@@ -1741,9 +1753,11 @@ export class IsolatedLanes {
     const invocation = scope.codec?.scope.invocation ?? randomUUID();
     const cleanup = new Set<() => Promise<unknown> | undefined>();
     let diagnostic: Omit<IsolatedServingDiagnostic, "sendingAt" | "laneId"> | undefined;
+    let bindAt: number | undefined;
     // The lanes, the codec and the grant outlive the call: a linked signal that the finally below
     // aborts, which also detaches it from them (linked-signal.ts).
     let issuedPin: DeviceExecPin | undefined;
+    let releasing: number | undefined;
     const call = linkSignals([this.lifetime, scope.codec?.signal, scope.signal]);
     if (deviceWork) call.follow(scope.authoritySignal);
     if (parent) call.follow(parent.signal);
@@ -1768,6 +1782,7 @@ export class IsolatedLanes {
           throw new IsolatedRpcError("refused");
         }
         const queuedAt = performance.now();
+        publishStage(scope.diagnosticCallId, "invoke-entry", entryAt);
         const reserved = control
           ? await this.admitDeviceControl(
               this.getGroup(mode, orgId, role),
@@ -1789,6 +1804,7 @@ export class IsolatedLanes {
                 callback.startsWith("device-provider."),
               ),
             );
+        bindAt = stageStamp(scope.diagnosticCallId);
         serving = reserved.slot;
         release = reserved.release;
         if (deviceWork) observer?.deviceCapacity?.(deviceWork, "reserve");
@@ -1814,12 +1830,14 @@ export class IsolatedLanes {
           lane = await timeStage(scope.diagnosticCallId, "lane-start", () =>
             this.waitForColdLane(serving as ServingLane, labels, deadlineAt, callSignal, codec),
           );
+          bindAt = stageStamp(scope.diagnosticCallId);
         } else {
           observer?.coldWait(labels);
           cold = true;
           lane = await timeStage(scope.diagnosticCallId, "lane-start", () =>
             this.waitForServingLane(serving as ServingLane, labels, deadline, callSignal),
           );
+          bindAt = stageStamp(scope.diagnosticCallId);
         }
       }
       if (codec) {
@@ -1846,7 +1864,7 @@ export class IsolatedLanes {
       codec?.bindLane(codecScope(lane.identity, bound));
       lane.invocations.set(invocation, bound);
       const laneId = lane.identity.lane;
-      return await this.sendInvoke(
+      const result = await this.sendInvoke(
         lane,
         callback,
         invocation,
@@ -1856,6 +1874,8 @@ export class IsolatedLanes {
         deadlineAt,
         leased,
         () => {
+          // up to the boundary of the send path's own stages (sendingAt)
+          publishStage(scope.diagnosticCallId, "lane-bind", bindAt);
           if (scope.receivedAt !== undefined) {
             observer?.overhead(labels, (performance.now() - scope.receivedAt) / 1000, cold);
           }
@@ -1875,6 +1895,10 @@ export class IsolatedLanes {
           }
         },
       );
+      // a traced call's return to the end of its release below (#2307)
+      if (scope.diagnosticCallId !== undefined && isolationStageDiagnostics.hasSubscribers)
+        releasing = diagnosticClock();
+      return result;
     } catch (error) {
       // before the finally's cleanup: the broker still holds the call's sensitive values
       if (call.signal.reason instanceof IsolatedRpcError) throw call.signal.reason;
@@ -1915,6 +1939,7 @@ export class IsolatedLanes {
       } else if (lane) {
         await lane.close();
       }
+      publishStage(scope.diagnosticCallId, "invoke-release", releasing);
     }
   }
 
@@ -2172,6 +2197,12 @@ export class IsolatedLanes {
       const timeoutMs = remainingCallMs(deadlineAt);
       const lease = leased ? { hardMs: leaseRemainingMs(deadlineAt) } : undefined;
       onDispatch();
+      // a traced call's way from its serving diagnostic's sendingAt to the RPC call (#2307)
+      const stageId =
+        scope?.diagnosticCallId !== undefined && isolationStageDiagnostics.hasSubscribers
+          ? scope.diagnosticCallId
+          : undefined;
+      const preparing = stageId === undefined ? undefined : diagnosticClock();
       const control = reservedSlot(scope?.deviceWork);
       // A traced plain invocation asks the child for its pauses (diagnostics only, #1519).
       const tracedCall =
@@ -2181,12 +2212,20 @@ export class IsolatedLanes {
         isolationChildPauseDiagnostics.hasSubscribers
           ? scope.diagnosticCallId
           : undefined;
+      // A traced model stream asks the child for its frame coding only (#1519): its terminal frame
+      // is the stream's own, so the child's pauses are not wrapped into it.
+      const codedStream =
+        !!model?.stream &&
+        scope?.diagnosticCallId !== undefined &&
+        isolationChildPauseDiagnostics.hasSubscribers &&
+        isolationStageDiagnostics.hasSubscribers;
       // The first database connection's lease travels with the request (#1519): issued here,
       // after admission and the grant, bound to this call's signal, so it dies with the call.
       const dbLease = !model && scope ? lane.preissueDbLease(scope) : undefined;
       // Its connection checkout waits travel on its terminal frame, never in a callback of their
       // own: an answer, an error, or the error that acknowledges a cancellation within the grace.
       const pgAcquired = !model && scope ? lane.pgAcquireSink(scope) : undefined;
+      publishStage(stageId, "invoke-prepare", preparing);
       const sent = lane.rpc.call(
         model?.stream ? model.method : "invoke",
         {
@@ -2194,7 +2233,7 @@ export class IsolatedLanes {
           invocation,
           args: payload,
           ...(configVersion !== undefined && { configVersion }),
-          ...(tracedCall !== undefined && { diagnostics: true }),
+          ...((tracedCall !== undefined || codedStream) && { diagnostics: true }),
           ...(dbLease !== undefined && { dbLease }),
           ...(pgAcquired !== undefined && { pgAcquire: true }),
         },
@@ -2206,6 +2245,11 @@ export class IsolatedLanes {
           ...(control && { reservedSlot: control }),
           ...(model?.stream && { stream: model.stream }),
           ...(pgAcquired && { pgAcquire: pgAcquired }),
+          // only while a stage subscriber listens, so an untraced call carries nothing (#1519)
+          ...(scope?.diagnosticCallId !== undefined &&
+            isolationStageDiagnostics.hasSubscribers && {
+              diagnosticCallId: scope.diagnosticCallId,
+            }),
         },
       );
       const pending =
@@ -2225,7 +2269,16 @@ export class IsolatedLanes {
       return reply;
     };
     return invocationUsesConfig(callback)
-      ? lane.configs.withVersion(config, signal, dispatch, deadlineAt)
+      ? lane.configs.withVersion(
+          config,
+          signal,
+          dispatch,
+          deadlineAt,
+          // the id is looked up only while a stage subscriber listens (#1519)
+          isolationStageDiagnostics.hasSubscribers
+            ? lane.invocations.get(invocation)?.diagnosticCallId
+            : undefined,
+        )
       : dispatch();
   }
 
@@ -3063,7 +3116,22 @@ export class IsolatedLanes {
   private evict(slot: ServingLane, reason: LaneExitReason = "normal"): void {
     if (slot.closing || this.callsOn(slot) !== 0 || !slot.lane) return;
     this.retire(slot);
-    void slot.lane.close(reason).catch(() => this.options.cleanupFault());
+    // Diagnostics only (#1519): an idle reap's tick and the end of its sandbox's close.
+    const reapedAt =
+      reason === "idle_reap" && isolationLaneStopDiagnostics.hasSubscribers
+        ? diagnosticClock()
+        : undefined;
+    const closed = slot.lane.close(reason);
+    void closed.catch(() => this.options.cleanupFault());
+    if (reapedAt !== undefined)
+      void closed.then(
+        () =>
+          isolationLaneStopDiagnostics.publish({
+            reapedAt,
+            goneAt: diagnosticClock(),
+          } satisfies IsolatedLaneStopDiagnostic),
+        () => {},
+      );
   }
 
   private async openControl(
@@ -3310,6 +3378,18 @@ export class IsolatedLanes {
               return;
             return reservedSlot(invocations.get(payload.invocation)?.deviceWork);
           },
+          // diagnostics only (#1519): frames are stamped only while a stage subscriber listens;
+          // a callback frame belongs to the traced call its invocation was bound for
+          frameCoding: {
+            active: () => isolationStageDiagnostics.hasSubscribers,
+            request: (payload: unknown) =>
+              payload &&
+              typeof payload === "object" &&
+              "invocation" in payload &&
+              typeof payload.invocation === "string"
+                ? invocations.get(payload.invocation)?.diagnosticCallId
+                : undefined,
+          },
           // an HTTP route invocation (a stream slot) waits in at most two calls at a time: one
           // for write credit, one for a socket message; and each call with request bus
           // subscriptions in one for its next event; counted apart from the other requests
@@ -3528,6 +3608,8 @@ export class IsolatedLanes {
             nonce,
             mode,
             receiveBudget,
+            // diagnostics only (#1519): the child stamps its frames from its first traced call on
+            ...(isolationChildPauseDiagnostics.hasSubscribers && { diagnostics: true }),
             ...(orgId && { orgId }),
             ...(mode === "org" && {
               db: { login: this.options.credential.login, url: this.options.credential.url },

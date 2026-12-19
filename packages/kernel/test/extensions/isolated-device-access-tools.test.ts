@@ -1,5 +1,6 @@
 import {
   DEVICE_LOOPBACK_PORTS_KEY,
+  DEVICE_SERVICE_MAX_MESSAGE,
   DeviceAccessError,
   type ToolCallContext,
 } from "@capybara-hq/plugin-sdk";
@@ -12,6 +13,7 @@ import {
   DEVICE_TRANSFER_CHUNK,
 } from "../../src/extensions/isolated/codecs/device-access.js";
 import { CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
+import { DEVICE_ACCESS_LANE_BYTES } from "../../src/extensions/isolated/device-access-broker.js";
 import type { Invocation } from "../../src/extensions/isolated/lanes.js";
 import { IsolationObserver } from "../../src/extensions/isolated/metrics.js";
 import { RpcByteChunk } from "../../src/extensions/isolated/rpc.js";
@@ -496,6 +498,51 @@ describe("the byte methods of an isolated child's device access (5.1e PR 2b)", (
     ).rejects.toMatchObject({ code: "refused" });
     expect(budget.usedBytes).toBe(0);
     expect(request).not.toHaveBeenCalled();
+  });
+
+  it("bounds one lane's uploads to its share of the replica's budget", async () => {
+    // the replica's full budget, so only the lane's share can refuse here
+    const replica = new CodecSinkBudget();
+    const wide = createIsolatedBroker({
+      ctx,
+      modelUploadBudget: replica,
+      observer: new IsolationObserver("isolated-fixture", "test", () => "other"),
+      plugin: "isolated-fixture",
+      current: allow,
+      network: async () => false,
+      effects: () => ({}) as unknown as ExtensionEffects,
+      keys: () => {
+        throw new Error("No keyring in this fixture");
+      },
+    });
+    const MAX = DEVICE_SERVICE_MAX_MESSAGE;
+    const open = (scope: Invocation) =>
+      wide("broker.deviceAccess.openUpload", [{ call: identity, size: MAX }], scope, signal);
+    const call = liveCall();
+    // four invocations at the per-call cap fill org-a's lane (64 MiB)
+    const held: Invocation[] = [];
+    for (let i = 0; i < DEVICE_ACCESS_LANE_BYTES / (2 * MAX); i++) {
+      const scope = withCleanup(call);
+      await open(scope);
+      await open(scope);
+      held.push(scope);
+    }
+    expect(replica.usedBytes).toBe(DEVICE_ACCESS_LANE_BYTES);
+    // a fifth invocation in the same lane is refused, with nothing reserved, while the replica
+    // still has room
+    const fifth = withCleanup(call);
+    await expect(open(fifth)).rejects.toMatchObject({ code: "overloaded" });
+    expect(replica.usedBytes).toBe(DEVICE_ACCESS_LANE_BYTES);
+    // another org's lane still has its own share
+    const otherOrg = withCleanup(liveCall({ orgId: "org-b" }), { orgId: "org-b" });
+    await open(otherOrg);
+    expect(replica.usedBytes).toBe(DEVICE_ACCESS_LANE_BYTES + MAX);
+    // the invocations' ends give the lane's share back
+    for (const scope of [...held, otherOrg]) await end(scope);
+    expect(replica.usedBytes).toBe(0);
+    await open(fifth);
+    await end(fifth);
+    expect(replica.usedBytes).toBe(0);
   });
 
   it("bounds uploads per invocation, by size and by the replica's budget", async () => {

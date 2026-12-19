@@ -7,10 +7,12 @@ import type { Sample } from "./driver.js";
 import { ISOLATION_ENV } from "./environment.js";
 import { keepFailedStep } from "./failed-steps.js";
 import { describeHost } from "./host.js";
+import { mixLoad } from "./load-model.js";
 import { capacityProfile, scaleProfile } from "./profiles/index.js";
 import { type RunResult, runIsolationLoad, WARM_P99_MIN_SAMPLES } from "./run.js";
 import { type Command, checkout, type Init, type Ready } from "./scale.js";
 import type { Peer } from "./scale-agent.js";
+import { SCALE_REFERENCE, summarizePhases } from "./scale-reference.js";
 import { armUsage, sampleStep } from "./scale-resources.js";
 import { ScaleRound } from "./scale-round.js";
 import {
@@ -74,9 +76,21 @@ async function measure(round: ScaleRound, command: Command, index: number) {
   const { heavy, soak, dir } = round;
   const reports: RunResult[] = [];
   const duration = soak ? scaleProfile.durationMs : (capacityProfile.ramp?.steadyMs ?? 300000);
+  // The reference round (scale-reference.ts): `normal` holds N for its window, then the stock
+  // one-minute burst; `overload` holds 2N, then falls back to N on the same stack.
+  const reference = command.task === "normal" || command.task === "overload";
+  const overload = command.task === "overload";
+  const steadyMs =
+    command.task === "normal"
+      ? SCALE_REFERENCE.normalMs
+      : overload
+        ? SCALE_REFERENCE.overloadMs
+        : duration;
   const measured = await runCapacity({
     profile: capacityProfile,
     outDir: dir,
+    // a scale round judges revocation with its own authority check across hosts
+    skipRevocation: true,
     mixes: ["reference"],
     referenceHost: true,
     skipFairness: true,
@@ -85,8 +99,9 @@ async function measure(round: ScaleRound, command: Command, index: number) {
     ramp: {
       startMembers: members,
       maxSteps: 1,
-      steadyMs: duration,
+      steadyMs,
       ...(heavy && { burstMs: duration }),
+      ...(overload && { burstMs: SCALE_REFERENCE.recoveryMs }),
     },
     runner: async (options) => {
       const step = options.step;
@@ -95,6 +110,7 @@ async function measure(round: ScaleRound, command: Command, index: number) {
         step.heavyPrincipals = 2;
         step.schedule.burst.offered = step.schedule.offered;
       }
+      if (overload) step.schedule.burst.offered = mixLoad(members / 2, "reference").steady;
       const result = await runIsolationLoad({
         ...options,
         engineCheck: index === 0 ? "strict" : "running",
@@ -135,6 +151,18 @@ async function measure(round: ScaleRound, command: Command, index: number) {
       control.fairness.rise > scaleProfile.budgets.heavyPrincipalP95Rise)
   )
     misses.push("fairness");
+  const readSamples = async (arm: "control" | "isolated") =>
+    (await readFile(join(dir, step.dir, `samples-${arm}.jsonl`), "utf8"))
+      .trim()
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => JSON.parse(line) as Sample);
+  const phases = reference
+    ? {
+        isolated: summarizePhases(await readSamples("isolated")),
+        control: summarizePhases(await readSamples("control")),
+      }
+    : undefined;
   const transitions = [];
   if (soak) {
     for (const key of ["outageMs", "fenceMs", "revocationMs"]) {
@@ -179,6 +207,7 @@ async function measure(round: ScaleRound, command: Command, index: number) {
         }
       : undefined,
     transitions,
+    ...(phases && { phases }),
     authority: round.results,
     ...(evidence && projection && { evidence: projection }),
   };
@@ -244,7 +273,8 @@ async function run(peer: Peer, stack: Cleanup, serviceHost: boolean) {
     if (command.task === "stop") return;
     if (
       i >= 14 ||
-      !["ramp", "soak", "fairness", "smoke"].includes(command.task) ||
+      !["ramp", "soak", "fairness", "smoke", "normal", "overload"].includes(command.task) ||
+      (command.task === "overload" && command.members % 2 !== 0) ||
       !Number.isSafeInteger(command.members) ||
       command.members < 1 ||
       // A step carries only its task and members (and a first diagnostic its marker): no

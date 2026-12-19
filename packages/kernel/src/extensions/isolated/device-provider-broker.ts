@@ -41,6 +41,7 @@ import { IsolatedRpcError } from "./rpc-frame.js";
 
 type Codec = CodecInvocation<unknown, unknown>;
 type Local = Parameters<typeof prepareLocal>[1];
+export type DeviceEngine = Engine;
 type Engine =
   | CloudEngine
   | ({ kind: "device-local"; budget: CodecSinkBudget } & Omit<Local, "controls" | "secretEnv">);

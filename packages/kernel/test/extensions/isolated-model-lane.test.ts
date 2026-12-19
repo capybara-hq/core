@@ -24,6 +24,12 @@ import {
   stageConfiguredExtensionPackage,
 } from "../../src/extensions/isolated/configured-package.js";
 import {
+  diagnosticCallContext,
+  isolationChildFrameCodingDiagnostics,
+  isolationChildPauseDiagnostics,
+  isolationStageDiagnostics,
+} from "../../src/extensions/isolated/diagnostics.js";
+import {
   type BrokerCall,
   IsolatedExtensionQuota,
   IsolatedLanes,
@@ -336,6 +342,65 @@ it("uses deployment and org lanes and settles all four methods under the issuing
   expect(active).toBe(0);
   expect(budget.usedBytes).toBe(0);
   expect(getEventListeners(signal, "abort")).toHaveLength(0);
+});
+
+it("traces a model stream under the harness's diagnostic call id, with the child's frame coding (#1519)", async () => {
+  const stages: { callId: string; stage: string }[] = [];
+  const coding: { callId: string; frames: number; firstDataMs?: number }[] = [];
+  const onStage = (event: unknown) => stages.push(event as (typeof stages)[number]);
+  const onCoding = (event: unknown) => coding.push(event as (typeof coding)[number]);
+  const onPause = () => {};
+  isolationStageDiagnostics.subscribe(onStage);
+  isolationChildFrameCodingDiagnostics.subscribe(onCoding);
+  isolationChildPauseDiagnostics.subscribe(onPause);
+  try {
+    const chat = await registry.resolve("a", ref("fake-1"));
+    // the first traced stream wakes the child's stamping; a lane already serving the next one
+    // stamps its request decode too, so it reports its frame coding on its terminal frame
+    for (const callId of ["model-trace-1", "model-trace-2"]) {
+      await diagnosticCallContext.run(callId, async () => {
+        for await (const event of chat.provider.stream(request("echo:hello"), { signal }))
+          expect(event).toBeDefined();
+      });
+    }
+  } finally {
+    isolationStageDiagnostics.unsubscribe(onStage);
+    isolationChildFrameCodingDiagnostics.unsubscribe(onCoding);
+    isolationChildPauseDiagnostics.unsubscribe(onPause);
+  }
+  const traced = new Set(
+    stages.filter((s) => s.callId === "model-trace-2").map((stage) => stage.stage),
+  );
+  expect([...traced]).toEqual(
+    expect.arrayContaining([
+      "preflight",
+      "admission",
+      "frame-coding",
+      // its own way on the kernel around the RPC call (#2307)
+      "invoke-prepare",
+      "invoke-release",
+    ]),
+  );
+  const report = coding.find((c) => c.callId === "model-trace-2");
+  expect(report?.frames).toBeGreaterThan(1);
+  expect(report?.firstDataMs).toBeGreaterThanOrEqual(0);
+});
+
+it("reads no diagnostic clock on an untraced stream through the lane (#2307)", async () => {
+  const chat = await registry.resolve("a", ref("fake-1"));
+  // warm the lane first, so only the call's own path is counted
+  for await (const _event of chat.provider.stream(request("echo:warm"), { signal })) {
+  }
+  // every diagnostic stamp reads `performance.timeOrigin`; untraced, nothing on the way should
+  const origin = vi.spyOn(performance, "timeOrigin", "get");
+  try {
+    expect(isolationStageDiagnostics.hasSubscribers).toBe(false);
+    for await (const event of chat.provider.stream(request("echo:hello"), { signal }))
+      expect(event).toBeDefined();
+    expect(origin).not.toHaveBeenCalled();
+  } finally {
+    origin.mockRestore();
+  }
 });
 
 it("reconfirms each broker callback even without a deployment schema", async () => {

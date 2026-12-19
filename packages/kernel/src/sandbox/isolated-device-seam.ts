@@ -1,6 +1,7 @@
 import type { DeviceProvider } from "@capybara-hq/plugin-sdk";
 import type { DeviceCallAuthority } from "./device-call-authority.js";
 import type { SandboxLease } from "./leases.js";
+import type { StreamBinding } from "./stream-binding.js";
 
 /**
  * The kernel authority an isolated provider call binds: the device lease the kernel entry point
@@ -12,6 +13,8 @@ export interface DeviceCallScope {
   readonly lease: SandboxLease;
   /** None: every call is refused (a missing principal is never defaulted). */
   readonly authority: DeviceCallAuthority | undefined;
+  /** A viewer's stream binding: the only way the scope's `openStream` is served. */
+  readonly stream?: StreamBinding;
 }
 
 /** Binds an isolated device point to one lease point's scope (isolated-device-calls.ts). */

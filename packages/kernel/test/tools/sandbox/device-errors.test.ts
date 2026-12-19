@@ -41,6 +41,7 @@ describe("sandbox tool errors", () => {
   const cases: [string, ApiError][] = [
     ["offline", new ApiError("device.offline", "x")],
     ["files lost", new ApiError("device.files_lost", "x")],
+    ["engine key retired", new ApiError("device.engine_unauthorized", "x")],
     ["outdated program", new ApiError("device.program_outdated", "x")],
     ["revoked", new ApiError("device.forbidden", "x", [{ reason: "machine_revoked" }])],
     ["forbidden", new ApiError("device.forbidden", "x")],

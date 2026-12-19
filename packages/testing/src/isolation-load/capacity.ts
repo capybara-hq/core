@@ -28,15 +28,19 @@ import {
   ISOLATED_CHANNEL_BACKLOG,
   ISOLATED_MODEL_FAILURE,
   type IsolationLoadReport,
+  LANE_STOP,
   SATURATED,
   stepMisses,
 } from "./report.js";
+import type { RevocationResult } from "./revocation.js";
 import {
   COLD_P99_MIN_SAMPLES,
   type ExpectationWindowName,
+  type RevocationStepOptions,
   type RunOptions,
   type RunResult,
   runIsolationLoad,
+  runRevocationStep,
   WARM_P99_MIN_SAMPLES,
 } from "./run.js";
 
@@ -81,6 +85,10 @@ export interface CapacityOptions {
   log?: (line: string) => void;
   /** Test seam: the per-step runner. */
   runner?: (options: RunOptions) => Promise<RunResult>;
+  /** Test seam: the revocation step's runner. */
+  revocationRunner?: (options: RevocationStepOptions) => Promise<RevocationResult>;
+  /** Skip the revocation step (self-tests); a formal round then fails its gate. */
+  skipRevocation?: boolean;
   /** Test seam: adjust a step's verdict, e.g. to inject a budget miss. */
   adjustStep?: (verdict: StepVerdict<CapacityStep>) => StepVerdict<CapacityStep>;
 }
@@ -130,6 +138,12 @@ export interface SustainableLoad {
 
 export interface FairnessResult {
   members: number;
+  /**
+   * Whether `members` is the sustainable step's. The fairness phase runs at its fixed demand even
+   * when no step was sustainable (coordinator ruling on the 4.3a gate round), then at the ramp's
+   * first step.
+   */
+  atSustainable: boolean;
   memberRise: number | null;
   controlRise: number | null;
   /** Over the 20% budget: becomes a fix task before phase 3 (maintainer decision 2026-12-08). */
@@ -155,7 +169,8 @@ export interface MixResult {
   durationMs: number;
   steps: (Omit<StepVerdict<CapacityStep>, "detail"> & CapacityStep)[];
   /** `saturated`: a step was `invalid: host saturated`, so the host saturated first (#1519). */
-  stop: "miss" | "max-steps" | "saturated";
+  /** `lane-stop`: a step was invalid by a lane stop twice in a row (ruling on #2287). */
+  stop: "miss" | "max-steps" | "saturated" | "lane-stop";
   sustainable?: SustainableLoad;
   fairness?: FairnessResult;
   observations?: Observations;
@@ -185,6 +200,13 @@ export interface CapacityReport {
   ramp: RampConfig & { steadyMs: number; burstMs: number };
   capacity: CapacityConfig;
   mixes: MixResult[];
+  /** The round's revocation step: an isolated arm with two replicas on the same host. */
+  revocation?: RevocationResult;
+  /**
+   * The functional gates of the round. A formal (reference-host) round with any of them skipped
+   * or failed is a failed round (coordinator ruling on the 4.3a gate round, 2026-12-19).
+   */
+  gates?: { formal: boolean; failed: string[] };
 }
 
 function windowRate(samples: readonly Sample[], phase: Sample["phase"], seconds: number) {
@@ -230,6 +252,35 @@ function streamsInFlight(samples: readonly Sample[], phase: Sample["phase"], sec
 const WARM_MARGIN = 1.1;
 
 /**
+ * A round's functional gates: the revocation step, and each mix's fairness phase (both runs of the
+ * pair). A formal round fails when any is skipped or missed; rejections and the epoch fence are
+ * judged per step window.
+ */
+export function roundGates(
+  report: Pick<CapacityReport, "revocation" | "mixes" | "status">,
+  revocationMs: number,
+  formal: boolean,
+): { formal: boolean; failed: string[] } {
+  const failed: string[] = [];
+  const revocation = report.revocation;
+  if (!revocation) failed.push("revocation: not run");
+  else if (revocation.status === "skipped")
+    failed.push(`revocation: skipped (${revocation.reason})`);
+  else if (revocation.latencyMs === null || revocation.latencyMs > revocationMs)
+    failed.push(
+      `revocation: ${revocation.latencyMs === null ? "no refusal" : `${Math.round(revocation.latencyMs)} ms`} (budget ${revocationMs} ms)`,
+    );
+  for (const mix of report.mixes) {
+    if (!mix.fairness) failed.push(`fairness (${mix.mix}): not run`);
+    else if (mix.fairness.overBudget !== false)
+      failed.push(
+        `fairness (${mix.mix}): ${mix.fairness.overBudget === null ? "no data" : "over budget"}`,
+      );
+  }
+  return { formal, failed };
+}
+
+/**
  * A step's window lengths (#1519, 2026-12-18): each the ramp's, or longer when the step's offered
  * connector rate would leave its isolated warm p99 under `minWarm` samples. Longer windows, not
  * merged repeat bursts: samples come at the offered rate either way, and one window has no extra
@@ -246,6 +297,41 @@ export function stepWindows(
     steadyMs: size(offered.steady.toolInvocationsPerSecond, ramp.steadyMs),
     burstMs: size(offered.burst.toolInvocationsPerSecond, ramp.burstMs),
   };
+}
+
+/**
+ * A ramp step's plan: its window lengths ({@link stepWindows}) and its cold probe bursts. Cold
+ * probes spread over the windows so each still gets the cold p99's minimum, and a lengthened step
+ * keeps the ramp windows' cold probe rate (#2217 review M1): longer windows change the sample
+ * count, never the load the budgets are judged under. `runCapacity` runs each step from it and
+ * the scale400 admission derives its expected step reports from it, so the two cannot drift.
+ */
+export function stepPlan(
+  profile: Pick<IsolationLoadProfile, "load">,
+  ramp: { steadyMs: number; burstMs: number },
+  offered: { steady: OfferedLoad; burst: OfferedLoad },
+  {
+    minWarmSamples = WARM_P99_MIN_SAMPLES,
+    minColdSamples = COLD_P99_MIN_SAMPLES,
+  }: { minWarmSamples?: number; minColdSamples?: number } = {},
+): { steadyMs: number; burstMs: number; coldBursts: number } {
+  const { bursts, burstSize } = profile.load.cold;
+  const floor = (w: { steadyMs: number; burstMs: number }) =>
+    Math.max(
+      bursts,
+      Math.ceil(
+        (Math.ceil(minColdSamples / burstSize) * (w.steadyMs + w.burstMs) * 1.1) /
+          Math.min(w.steadyMs, w.burstMs),
+      ),
+    );
+  const windows = stepWindows(offered, ramp, minWarmSamples);
+  const coldBursts = Math.max(
+    Math.ceil(
+      (floor(ramp) * (windows.steadyMs + windows.burstMs)) / (ramp.steadyMs + ramp.burstMs),
+    ),
+    floor(windows),
+  );
+  return { ...windows, coldBursts };
 }
 
 export function sustainableLoad(
@@ -371,25 +457,6 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
   // Cold probes spread over a step so its shorter window still gets the cold p99's minimum.
   const minColdSamples = options.minColdSamples ?? COLD_P99_MIN_SAMPLES;
   const minWarmSamples = options.minWarmSamples ?? WARM_P99_MIN_SAMPLES;
-  const burstSize = profile.load.cold.burstSize;
-  const coldFloorBursts = (windows: { steadyMs: number; burstMs: number }) =>
-    Math.max(
-      profile.load.cold.bursts,
-      Math.ceil(
-        (Math.ceil(minColdSamples / burstSize) * (windows.steadyMs + windows.burstMs) * 1.1) /
-          Math.min(windows.steadyMs, windows.burstMs),
-      ),
-    );
-  // A lengthened step keeps the ramp windows' cold probe rate (#2217 review M1): longer windows
-  // change the sample count, never the load the budgets are judged under.
-  const rampColdBursts = coldFloorBursts(ramp);
-  const stepColdBursts = (windows: { steadyMs: number; burstMs: number }) =>
-    Math.max(
-      Math.ceil(
-        (rampColdBursts * (windows.steadyMs + windows.burstMs)) / (ramp.steadyMs + ramp.burstMs),
-      ),
-      coldFloorBursts(windows),
-    );
   const stepProfile = (
     members: number,
     durationMs: number,
@@ -455,18 +522,17 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
     const reports = new Map<number, IsolationLoadReport>();
     const ramped = await runRamp(ramp, async (members, index) => {
       const offered = mixLoad(members, mix);
-      const windows = stepWindows(offered, ramp, minWarmSamples);
+      const { coldBursts, ...windows } = stepPlan(profile, ramp, offered, {
+        minWarmSamples,
+        minColdSamples,
+      });
       const dir = join(mix, `step-${String(index + 1).padStart(2, "0")}-${members}`);
       const began = Date.now();
       log(`Step ${index + 1}: ${members} members`);
       let overloaded: string | undefined;
       const report = await execute(
         {
-          profile: stepProfile(
-            members,
-            windows.steadyMs + windows.burstMs,
-            stepColdBursts(windows),
-          ),
+          profile: stepProfile(members, windows.steadyMs + windows.burstMs, coldBursts),
           outDir: join(options.outDir, dir),
           capacity,
           step: {
@@ -499,6 +565,7 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
         pass: misses.length === 0,
         misses,
         ...(misses.some((miss) => miss.endsWith(SATURATED)) && { saturated: true }),
+        ...(misses.some((miss) => miss.endsWith(LANE_STOP)) && { laneStop: true }),
         detail: {
           members,
           dir,
@@ -520,16 +587,19 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
       stop: ramped.stop,
     };
     const sustainable = ramped.sustainable;
-    if (sustainable && !skipped) {
+    // Fixed demand is the point of the fairness test: it runs whether or not a step was
+    // sustainable, at the sustainable step or else at the ramp's first step.
+    const fairnessMembers = sustainable?.members ?? ramped.steps[0]?.members;
+    if (fairnessMembers !== undefined && !skipped) {
       let perCall: number | null = null;
       if (!options.skipFairness) {
         const fairnessMs = options.fairnessMs ?? profile.durationMs;
         const heavyRate = options.heavyRate ?? profile.load.heavy.fairnessRate;
         const fairness = async (name: string, override: CapacityConfig) => {
-          log(`Fairness phase at ${sustainable.members} members (${name})`);
+          log(`Fairness phase at ${fairnessMembers} members (${name})`);
           const outDir = join(options.outDir, mix, `fairness-${name}`);
           const report = await execute({
-            profile: stepProfile(sustainable.members, fairnessMs),
+            profile: stepProfile(fairnessMembers, fairnessMs),
             fairnessMix: mix,
             outDir,
             capacity: { ...capacity, ...override },
@@ -554,7 +624,8 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
         const capOn = heavyCalls(on.samples);
         const capOff = off.samples.length > 0 ? heavyCalls(off.samples) : null;
         mixResult.fairness = {
-          members: sustainable.members,
+          members: fairnessMembers,
+          atSustainable: sustainable !== undefined,
           memberRise: isolated?.fairness.rise ?? null,
           controlRise: on.report.arms.control?.fairness.rise ?? null,
           overBudget:
@@ -581,8 +652,8 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
           preflight: isolated?.preflight,
         };
       }
-      const report = reports.get(sustainable.members);
-      if (report) {
+      const report = sustainable && reports.get(sustainable.members);
+      if (sustainable && report) {
         const dir = join(options.outDir, sustainable.detail.dir);
         mixResult.sustainable = sustainableLoad(
           sustainable.detail,
@@ -602,10 +673,24 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
       await withCounters({ ...result, finishedAt: new Date().toISOString() }),
     );
   }
+  if (!skipped && !options.skipRevocation) {
+    const revoke = options.revocationRunner ?? runRevocationStep;
+    result.revocation = await revoke({
+      profile,
+      outDir: join(options.outDir, "revocation"),
+      capacity,
+      ...(options.referenceHost && { referenceHost: true }),
+      ...(options.prodEnv && { prodEnv: options.prodEnv }),
+      log,
+    });
+  }
   if (skipped) {
     result.status = "skipped";
     result.skipReason = skipped;
   }
+  // a round without its revocation step (self-tests, a scale host's measurement) judges no gates
+  if (!options.skipRevocation)
+    result.gates = roundGates(result, profile.budgets.revocationMs, options.referenceHost === true);
   result.finishedAt = new Date().toISOString();
   const final = await withCounters(result);
   await writeCapacityReport(options.outDir, final);

@@ -5,7 +5,11 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DEVICE_HOST_KEY_PREFIX, type DeviceServiceSpec } from "@capybara-hq/plugin-sdk";
+import {
+  DEVICE_HOST_KEY_PREFIX,
+  type DeviceServiceSpec,
+  type PersonalDeviceView,
+} from "@capybara-hq/plugin-sdk";
 import {
   FakeDialInMachine,
   fakeHostServiceRunning,
@@ -793,14 +797,18 @@ describe("isolated host services on two replicas (5.1e PR 5)", () => {
    *   the person sees no outcome of the start from that action. The person handle's deadline is the
    *   same limit, so the cut shows either as 504 `ui.timeout` (the kernel cuts the action) or as the
    *   child's own answer `ensure refused:refused` (its host call hit the deadline first): both seen.
+   * - While the machine waits, the next page load sees the start `waiting` in `personalDevices`'
+   *   `hostServiceStarts`.
    * - The owner denies: the backend's start ends refused (`host_consent_missing`), nothing runs,
-   *   and the placement row written before the machine was asked is removed.
-   * - A later attempt sends a new start to the machine (a new consent prompt there); the kernel
-   *   keeps no memory of the denial. With the machine still refusing, the action answers at once
-   *   with `host_consent_missing`.
+   *   the placement row written before the machine was asked is removed, and the start shows as
+   *   `denied`.
+   * - A later attempt sends a new start to the machine (a new consent prompt there): the recorded
+   *   denial is shown, never used to refuse. With the machine still refusing, the action answers
+   *   at once with `host_consent_missing`.
    * - The owner allows after the action's limit: that action is cut again, but the backend
    *   finishes the start and the service runs. The next page load sees it: `personalDevices` lists
-   *   the device (online, host services on) and the next action answers `ok running` at once. That
+   *   the device (online, host services on, the start `running`) and the next action answers
+   *   `ok running` at once. That
    *   action sends the machine another start, which it answers from the running service.
    */
   it("(e) cuts an action whose start waits on the owner's consent; the backend may still finish", async () => {
@@ -808,6 +816,12 @@ describe("isolated host services on two replicas (5.1e PR 5)", () => {
     const m = await machineOf(person, EXT, { consent: false });
     const run = () => action(person, "run", { deviceId: m.deviceId });
     const starts = () => m.ops.filter((op) => op === "host.start").length;
+    const startsSeen = async () => {
+      const seen = await action(person, "devices", {});
+      expect(seen.status).toBe(200);
+      return (JSON.parse(seen.text) as PersonalDeviceView[]).find((d) => d.deviceId === m.deviceId)
+        ?.hostServiceStarts;
+    };
     // the two forms of the cut at UI_CALL_TIMEOUT_MS (see above)
     const CUT = { status: 504, text: "ui.timeout" };
     const CHILD_CUT = { status: 200, text: "ensure refused:refused" };
@@ -820,6 +834,10 @@ describe("isolated host services on two replicas (5.1e PR 5)", () => {
     await held.arrived;
     expect([CUT, CHILD_CUT]).toContainEqual(first);
     expect(firstMs).toBeGreaterThanOrEqual(UI_CALL_TIMEOUT_MS - 100);
+    // the next page load sees the start waiting at the machine
+    expect(await startsSeen()).toEqual([
+      { service: SVC, state: "waiting", at: expect.any(String) },
+    ]);
     // the owner then denies: the backend's start ends refused, nothing runs
     held.release();
     await waitFor(
@@ -837,6 +855,7 @@ describe("isolated host services on two replicas (5.1e PR 5)", () => {
       30_000,
       "the denied start's placement removed",
     );
+    expect(await startsSeen()).toEqual([{ service: SVC, state: "denied", at: expect.any(String) }]);
 
     // 2. a later attempt asks the machine again (a new prompt); the machine still refuses
     const asked = starts();
@@ -866,7 +885,12 @@ describe("isolated host services on two replicas (5.1e PR 5)", () => {
     const devices = await action(person, "devices", {});
     expect(devices.status).toBe(200);
     expect(JSON.parse(devices.text)).toEqual([
-      expect.objectContaining({ deviceId: m.deviceId, online: true, hostServices: true }),
+      expect.objectContaining({
+        deviceId: m.deviceId,
+        online: true,
+        hostServices: true,
+        hostServiceStarts: [{ service: SVC, state: "running", at: expect.any(String) }],
+      }),
     ]);
     const asked2 = starts();
     expect(await run()).toEqual({ status: 200, text: 'ok running {"op":"detect"}' });

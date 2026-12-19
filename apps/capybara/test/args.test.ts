@@ -211,11 +211,13 @@ describe("parseCli", () => {
       /only valid for admin create/,
     );
     expect(() => parseCli(["start", "--yes"])).toThrow(
-      /only valid for extensions approve, extensions install and plugins import/,
+      /only valid for extensions approve, extensions install, plugins import and device-engine enroll/,
     );
     expect(() =>
       parseCli(["admin", "create", "--login", "r", "--display-name", "R", "--yes"]),
-    ).toThrow(/only valid for extensions approve, extensions install and plugins import/);
+    ).toThrow(
+      /only valid for extensions approve, extensions install, plugins import and device-engine enroll/,
+    );
   });
 
   it("plugins manages the catalog; the extension subcommands are not plugins subcommands", () => {

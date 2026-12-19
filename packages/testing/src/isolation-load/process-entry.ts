@@ -121,8 +121,21 @@ async function call(request: Request): Promise<unknown> {
       return replica.rpcFrames();
     case "laneStarts":
       return replica.laneStarts();
+    case "laneStops":
+      return replica.laneStops();
+    case "subscriberFaults":
+      return replica.subscriberFaults();
+    case "trace":
+      return replica.trace(request.argument);
     case "kernelResources":
       return replica.kernelResources();
+    case "stop":
+      throw new Error("stop is handled before dispatch");
+    default: {
+      // a protocol method without a case here must fail the typecheck, never answer undefined
+      const missing: never = request;
+      throw new Error(`Unknown method ${(missing as Request).method}`);
+    }
   }
 }
 

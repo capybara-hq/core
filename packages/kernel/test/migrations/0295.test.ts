@@ -66,10 +66,10 @@ async function evidence(tx: Kysely<unknown> = db) {
 
 beforeAll(async () => {
   pg = await startTestPostgres();
-  await migrateThrough(pg.url, "0290");
+  await migrateThrough(pg.url, "0294");
   db = createDb(pg.url, 2);
   migration = await readFile(
-    new URL("../../src/migrations/0291_contract_device_grants.sql", import.meta.url),
+    new URL("../../src/migrations/0295_contract_device_grants.sql", import.meta.url),
     "utf8",
   );
   await sql`
@@ -155,7 +155,7 @@ it.each([
 });
 
 it("drops exactly the obsolete timing and keeps every other column, row and owed stop", async () => {
-  await migrateThrough(pg.url, "0291");
+  await migrateThrough(pg.url, "0295");
   // Rerunning the file is a no-op.
   await db.transaction().execute(async (tx) => {
     await sql`SET LOCAL search_path TO capybara, public`.execute(tx);

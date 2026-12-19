@@ -136,7 +136,9 @@ export type RpcFrame =
   /**
    * `pgAcquire`, `pgAcquireFailed` and `pgAcquireDropped` (reply and error): the connection
    * checkout waits of the request's handler, ok and failed, and how many it left out, from the
-   * child only when the request asked for them (#1519, {@link RpcTerminal}).
+   * child only when the request asked for them (#1519, {@link RpcTerminal}). `frameCoding` (reply
+   * and error): the child's own frame encodes and decodes for a traced request
+   * ({@link RpcFrameCodingReport}), diagnostics only.
    */
   | (Message & {
       t: "reply";
@@ -144,6 +146,7 @@ export type RpcFrame =
       pgAcquire?: number[];
       pgAcquireFailed?: number[];
       pgAcquireDropped?: number;
+      frameCoding?: RpcFrameCodingReport;
     })
   /**
    * `detail`: only from a peer configured to send it (the child), only on `failed`: the sanitized
@@ -156,6 +159,7 @@ export type RpcFrame =
       pgAcquire?: number[];
       pgAcquireFailed?: number[];
       pgAcquireDropped?: number;
+      frameCoding?: RpcFrameCodingReport;
     })
   | (Message & { t: "cancel"; code?: CancelReason })
   /**
@@ -203,6 +207,95 @@ export interface RpcTerminal {
   pgAcquireDropped?: number;
 }
 
+/**
+ * The child's own frame coding for a traced request (#1519, diagnostics only), on its terminal
+ * frame: the time its peer spent encoding and decoding the request's frames (the request, its
+ * callbacks and their answers, its stream records and the terminal frame itself), how many, and
+ * for a stream the time up to and including its first record's encode.
+ */
+export interface RpcFrameCodingReport {
+  ms: number;
+  frames: number;
+  firstDataMs?: number;
+  /** The request's brokered callbacks that got an answer, and where their time went (#2307). */
+  callbacks?: RpcCallbackHops;
+  /** The request's own way through the child up to its handler's end (#2307). */
+  request?: RpcRequestHop;
+}
+
+/**
+ * The child's side of a traced request itself (#2307, diagnostics only): `arrivedAt`, on the host
+ * wall clock, when the chunk that completed the request arrived; `readMs` from there to its
+ * decode, `decodeMs` the decode, `dispatchMs` from the decode to the handler's call and `handleMs`
+ * the handler up to its settling. The terminal frame's encode and write follow it.
+ */
+export interface RpcRequestHop {
+  arrivedAt: number;
+  readMs: number;
+  decodeMs: number;
+  dispatchMs: number;
+  handleMs: number;
+}
+
+export const REQUEST_HOP_FIELDS = ["readMs", "decodeMs", "dispatchMs", "handleMs"] as const;
+
+/**
+ * The child's side of a traced request's brokered callbacks (#2307, diagnostics only), summed over
+ * those that got an answer. Each callback is timed on the child's clock from the call's entry:
+ * `preMs` to its request's encode, `writeMs` from that encode to the write's return, `waitMs` from
+ * there to the arrival of the chunk that completed its answer (the kernel's turnaround and the
+ * transit both ways), `readMs` from that arrival to the answer's decode and `resumeMs` from the
+ * decode to the caller's continuation. The encode and decode themselves are in `ms`.
+ */
+export interface RpcCallbackHops {
+  count: number;
+  preMs: number;
+  writeMs: number;
+  waitMs: number;
+  readMs: number;
+  resumeMs: number;
+}
+
+export const CALLBACK_HOP_FIELDS = ["preMs", "writeMs", "waitMs", "readMs", "resumeMs"] as const;
+
+/** Bounds of a {@link RpcFrameCodingReport} on decode. */
+export const FRAME_CODING_MAX_MS = 600_000;
+export const FRAME_CODING_MAX_FRAMES = 1_000_000;
+
+const isCodingMs = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= FRAME_CODING_MAX_MS;
+
+const isCallbackHops = (value: unknown): value is RpcCallbackHops =>
+  isRecord(value) &&
+  Object.keys(value).length === CALLBACK_HOP_FIELDS.length + 1 &&
+  Number.isSafeInteger(value.count) &&
+  (value.count as number) >= 1 &&
+  (value.count as number) <= FRAME_CODING_MAX_FRAMES &&
+  CALLBACK_HOP_FIELDS.every((field) => isCodingMs(value[field]));
+
+const isRequestHop = (value: unknown): value is RpcRequestHop =>
+  isRecord(value) &&
+  Object.keys(value).length === REQUEST_HOP_FIELDS.length + 1 &&
+  typeof value.arrivedAt === "number" &&
+  Number.isFinite(value.arrivedAt) &&
+  value.arrivedAt >= 0 &&
+  REQUEST_HOP_FIELDS.every((field) => isCodingMs(value[field]));
+
+const isFrameCoding = (value: unknown): value is RpcFrameCodingReport =>
+  isRecord(value) &&
+  Object.keys(value).length ===
+    2 +
+      Number(Object.hasOwn(value, "firstDataMs")) +
+      Number(Object.hasOwn(value, "callbacks")) +
+      Number(Object.hasOwn(value, "request")) &&
+  isCodingMs(value.ms) &&
+  Number.isSafeInteger(value.frames) &&
+  (value.frames as number) >= 1 &&
+  (value.frames as number) <= FRAME_CODING_MAX_FRAMES &&
+  (!Object.hasOwn(value, "firstDataMs") || isCodingMs(value.firstDataMs)) &&
+  (!Object.hasOwn(value, "callbacks") || isCallbackHops(value.callbacks)) &&
+  (!Object.hasOwn(value, "request") || isRequestHop(value.request));
+
 /** A frame's dropped wait count, saturated at {@link PG_ACQUIRE_DROPPED_MAX}. */
 export function pgAcquireDropped(count: number): number {
   return Math.min(PG_ACQUIRE_DROPPED_MAX, count);
@@ -244,7 +337,9 @@ export function decodeFrame(
   const waits = terminal && Object.hasOwn(value, "pgAcquire");
   const failed = terminal && Object.hasOwn(value, "pgAcquireFailed");
   const dropped = terminal && Object.hasOwn(value, "pgAcquireDropped");
+  const coded = terminal && Object.hasOwn(value, "frameCoding");
   if (
+    (coded && !isFrameCoding(value.frameCoding)) ||
     (waits && !isPgAcquire(value.pgAcquire)) ||
     (failed && !isPgAcquire(value.pgAcquireFailed)) ||
     (waits &&
@@ -259,13 +354,19 @@ export function decodeFrame(
       ))
   )
     throw new IsolatedRpcError("invalid");
-  const pgAcquire = {
+  const attached = {
     ...(waits && { pgAcquire: value.pgAcquire as number[] }),
     ...(failed && { pgAcquireFailed: value.pgAcquireFailed as number[] }),
     ...(dropped && { pgAcquireDropped: value.pgAcquireDropped as number }),
+    ...(coded && { frameCoding: value.frameCoding as RpcFrameCodingReport }),
   };
-  // the frame's own fields, apart from the terminal waits
-  const count = Object.keys(value).length - (waits ? 1 : 0) - (failed ? 1 : 0) - (dropped ? 1 : 0);
+  // the frame's own fields, apart from the terminal waits and frame coding
+  const count =
+    Object.keys(value).length -
+    (waits ? 1 : 0) -
+    (failed ? 1 : 0) -
+    (dropped ? 1 : 0) -
+    (coded ? 1 : 0);
   const common = { v: VERSION, id: value.id } as const;
   const payload = binaryPayload ? new RpcByteChunk(value.payload, binaryPayload) : value.payload;
   switch (value.t) {
@@ -323,7 +424,7 @@ export function decodeFrame(
     }
     case "reply":
       if (count === 4 && Object.hasOwn(value, "payload")) {
-        return { ...common, t: "reply", payload, ...pgAcquire };
+        return { ...common, t: "reply", payload, ...attached };
       }
       break;
     case "error":
@@ -342,7 +443,7 @@ export function decodeFrame(
           t: "error",
           code: value.code as IsolatedRpcErrorCode,
           ...(count === 5 && { detail: value.detail as string }),
-          ...pgAcquire,
+          ...attached,
         };
       }
       break;

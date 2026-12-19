@@ -9,6 +9,7 @@ import { AccountDeviceCleanup } from "../../src/erasure/device-cleanup.js";
 import { eraseOrgBatch } from "../../src/erasure/org-batches.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
+import { seedCloudVersion } from "../helpers/cloud-credentials.js";
 import { handlesFor } from "../helpers/identity.js";
 
 const tables = ["device_provider_allocations", "device_provider_stop_evidence"];
@@ -37,25 +38,26 @@ it("installs both forced policies with no inferred allocation or backfilled rece
 
 function allocate(id: string, org: string, device: string, credential: string | null) {
   return sql`INSERT INTO capybara.device_provider_allocations
- (org_id,allocation_id,device_id,provider,deployment_id,engine_id,profile_digest,resource_role,instance_generation,fence,cleanup_credential_ref)
- VALUES (${org},${id},${device},'device-e2b','deployment','engine',repeat('a',64),'instance',gen_random_uuid(),9,${credential})`.execute(
+ (org_id,allocation_id,device_id,provider,deployment_id,engine_id,profile_digest,resource_role,instance_generation,fence,credential_origin,cleanup_credential_ref)
+ VALUES (${org},${id},${device},'device-e2b','deployment','engine',repeat('a',64),'instance',gen_random_uuid(),9,'platform',${credential})`.execute(
     db,
   );
 }
+const pin = async () => (await seedCloudVersion(db)).version;
 
 it("rejects allocation ID reuse after retirement, even across orgs, and missing credential references", async () => {
   const id = randomUUID();
-  await allocate(id, "one", "d1", randomUUID());
+  await allocate(id, "one", "d1", await pin());
   await sql`UPDATE capybara.device_provider_allocations SET state='retired' WHERE allocation_id=${id}`.execute(
     db,
   );
-  await expect(allocate(id, "two", "other", randomUUID())).rejects.toMatchObject({ code: "23505" });
+  await expect(allocate(id, "two", "other", await pin())).rejects.toMatchObject({ code: "23505" });
   await expect(allocate(randomUUID(), "one", "d2", null)).rejects.toMatchObject({ code: "23514" });
 });
 
 it("requires a same-device allocation or a complete enrollment and separates retirement from settlement", async () => {
   const id = randomUUID();
-  await allocate(id, "one", "d3", randomUUID());
+  await allocate(id, "one", "d3", await pin());
   const attach = (org: string, device: string, allocation: string | null) =>
     sql`INSERT INTO capybara.device_provider_stop_evidence
  (org_id,device_id,source_kind,source_id,target_kind,target_id,allocation_id)
@@ -73,7 +75,7 @@ it("requires a same-device allocation or a complete enrollment and separates ret
 });
 
 it("enforces org read and write isolation on both tables", async () => {
-  await allocate(randomUUID(), "one", "d4", randomUUID());
+  await allocate(randomUUID(), "one", "d4", await pin());
   await sql`INSERT INTO capybara.device_provider_stop_evidence
  (org_id,device_id,source_kind,source_id,target_kind,target_id,machine_id,epoch)
  VALUES ('one','d4','binding','binding','tree','tree',gen_random_uuid(),'epoch')`.execute(db);
@@ -101,8 +103,8 @@ it("enforces org read and write isolation on both tables", async () => {
         );
         if (table === "device_provider_allocations") {
           await sql`INSERT INTO capybara.device_provider_allocations
-            (org_id,allocation_id,device_id,provider,deployment_id,engine_id,profile_digest,resource_role,instance_generation,fence,cleanup_credential_ref)
-            VALUES ('two',gen_random_uuid(),'d','device-e2b','deployment','engine',repeat('b',64),'instance',gen_random_uuid(),10,gen_random_uuid())`.execute(
+            (org_id,allocation_id,device_id,provider,deployment_id,engine_id,profile_digest,resource_role,instance_generation,fence,credential_origin,cleanup_credential_ref)
+            VALUES ('two',gen_random_uuid(),'d','device-e2b','deployment','engine',repeat('b',64),'instance',gen_random_uuid(),10,'platform',gen_random_uuid())`.execute(
             tx,
           );
         } else {
@@ -133,7 +135,7 @@ it.each(["account", "org"])(
     await sql`INSERT INTO capybara.devices(id,org_id,owner_kind,owner_account_id,deleted_at,files_destroyed_at)
  VALUES (${device},${org},'personal',${owner},now(),now())`.execute(db);
     const id = randomUUID();
-    await allocate(id, org, device, randomUUID());
+    await allocate(id, org, device, await pin());
     await sql`INSERT INTO capybara.device_provider_stop_evidence(org_id,device_id,source_kind,source_id,target_kind,target_id,allocation_id)
  VALUES (${org},${device},'retirement','retirement','instance','sandbox',${id})`.execute(db);
     const h = handlesFor(db);
@@ -163,7 +165,7 @@ it.each(["account", "org"])(
 
 it("prevents rewriting the first owed time or rebinding a verified resource", async () => {
   const id = randomUUID();
-  await allocate(id, "one", "immutable", randomUUID());
+  await allocate(id, "one", "immutable", await pin());
   await sql`UPDATE capybara.device_provider_allocations SET state='bound',engine_resource_id='first' WHERE allocation_id=${id}`.execute(
     db,
   );
@@ -194,9 +196,11 @@ it("reserves one durable identity across competing transactions and refuses chan
     resource_role: "instance",
     instance_generation: randomUUID(),
     fence: 1,
-    cleanup_credential_ref: randomUUID(),
+    credential_origin: "platform" as const,
+    cleanup_credential_ref: (await seedCloudVersion(db)).version,
     parent_fs_allocation_id: null,
   };
+  const other = (await seedCloudVersion(db)).version;
   const h = handlesFor(db);
   await withOrgScope("one", async () => {
     await expect(reserveDeviceAllocation(h.db, intent)).rejects.toThrow(
@@ -220,7 +224,7 @@ it("reserves one durable identity across competing transactions and refuses chan
   for (const change of [
     { engine_id: "other" },
     { deployment_id: "other" },
-    { cleanup_credential_ref: randomUUID() },
+    { cleanup_credential_ref: other },
     { profile_digest: "b".repeat(64) },
     { fence: 2 },
   ])

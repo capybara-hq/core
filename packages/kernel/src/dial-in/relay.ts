@@ -17,6 +17,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import type { Redis } from "ioredis";
 import { sql } from "kysely";
 import { z } from "zod";
+import type { Keyring } from "../ctx/secrets.js";
 import { deviceNotFound, machineRevoked } from "../devices/errors.js";
 import { ApiError } from "../errors.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
@@ -24,7 +25,7 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { currentScope } from "../infra/database/org-scope.js";
 import { currentStore } from "../infra/database/transaction-host.js";
 import { LockService } from "../infra/lock/lock.service.js";
-import { KERNEL_BUS, KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
+import { KERNEL_BUS, KERNEL_LOGGER, KEYRING, REDIS } from "../infra/tokens.js";
 import { KERNEL_ISOLATION_TEST_SEAMS, type KernelIsolationTestSeams } from "../lifecycle/tokens.js";
 import { linkSignals } from "../linked-signal.js";
 import type { KernelLogger } from "../log.js";
@@ -35,12 +36,20 @@ import {
   isDeviceRequestNotSent,
 } from "../sandbox/request-not-sent.js";
 import {
+  BOUND_STREAM_MARKER_MARGIN_MS,
+  DEVICE_STREAM_BOUND_MAX_LIFETIME_MS,
+  isStreamBinding,
+  type StreamBinding,
+} from "../sandbox/stream-binding.js";
+import { type AdmissionContext, signAdmission } from "./admission-mac.js";
+import {
   type DialInConnectionFence,
   dispatchPair,
   encodeIsolated,
   hostStopOf,
   ISOLATED_EXEC_DEADLINE_MS,
   ISOLATED_UNARY_DEADLINE_MS,
+  type IsolatedItem,
   type IsolatedPin,
   isolatedFrame,
   isolatedKeys,
@@ -219,6 +228,7 @@ export class DialInRelay {
     const host = {
       db,
       redis: this.redis,
+      keyring: this.keyring,
       bus: this.bus,
       cap: () => this.config.get().devices.dialIn.maxFrameBytes,
       margin: () => this.marginMs(),
@@ -229,7 +239,8 @@ export class DialInRelay {
         deviceId: string,
         method: Exclude<Operation, { work: unknown }> | "work",
         timeoutMs: number,
-      ) => captureIsolated(host, deviceId, method, timeoutMs),
+        binding?: StreamBinding,
+      ) => captureIsolated(host, deviceId, method, timeoutMs, binding),
       /** The answer margin a capture's machine work must leave (`fitsBudget`). */
       answerMarginMs: () => host.margin(),
       dispose: () => {
@@ -247,6 +258,7 @@ export class DialInRelay {
     @Inject(KERNEL_LOGGER) private readonly log: Pick<KernelLogger, "warn" | "info">,
     @Inject(DeviceTargets)
     private readonly targets: Pick<DeviceTargets, "state" | "current">,
+    @Inject(KEYRING) private readonly keyring: Keyring,
   ) {}
 
   /** Test seam: the answer margin in ms instead of {@link answerMarginMs} (null: computed). */
@@ -761,7 +773,12 @@ const publication = z.strictObject({
 });
 
 /** `work` carries a host-built ordinary request (5.1b T13); `null` reads the pin facts only. */
-type Operation = "lowerCeiling" | { networkService: string } | { work: unknown };
+type Operation =
+  | "lowerCeiling"
+  | { networkService: string }
+  | { work: unknown }
+  /** A bound isolated stream to one service (`stream-binding.ts`): facts only, no request. */
+  | { stream: string };
 
 /** The instance states each isolated work request may target. */
 function workStatuses(op: Operation): ("creating" | "running" | "suspended")[] {
@@ -904,6 +921,17 @@ export async function isolatedFacts(
     };
     return { pin, generation, body, expected: undefined };
   }
+  if (typeof op === "object" && "stream" in op) {
+    // A stream sends no request through the relay: the pin binds the service it opens.
+    const pin: IsolatedPin = {
+      ...base,
+      targetDigest: createHash("sha256")
+        .update("isolated-stream-v1\0")
+        .update(op.stream)
+        .digest("hex"),
+    };
+    return { pin, generation, body: null, expected: undefined };
+  }
   if (op === "lowerCeiling") {
     const head = row.pending_ceiling_reductions[0];
     if (!head) refused();
@@ -962,7 +990,7 @@ async function sample(redis: Redis, deviceId: string, cap: number) {
 }
 
 // KEYS: lease, transport, list, outstanding, state, answer, ordinary taken.
-// ARGV: holder, original bytes, digest, request id. All changes are one-way.
+// ARGV: holder, original bytes, admission MAC, request id. All changes are one-way.
 export const isolatedOwner = `
 local nowParts=redis.call('TIME')
 local now=nowParts[1]*1000+math.floor(nowParts[2]/1000)
@@ -975,7 +1003,7 @@ local function owner(item)
  and t.connectionId==p.connectionId and t.maxFrameBytes==p.maxFrameBytes
 end
 local function matches()
- return redis.call('HGET',KEYS[5],'raw')==ARGV[2] and redis.call('HGET',KEYS[5],'digest')==ARGV[3]
+ return redis.call('HGET',KEYS[5],'raw')==ARGV[2] and redis.call('HGET',KEYS[5],'mac')==ARGV[3]
 end
 `;
 const ENQUEUE = `-- isolated:enqueue
@@ -983,9 +1011,16 @@ ${isolatedOwner}
 local item=cjson.decode(ARGV[2])
 if not owner(item) or now>=item.expiresAt or item.id~=ARGV[4] then return 0 end
 redis.call('ZREMRANGEBYSCORE',KEYS[4],'-inf',now)
-if redis.call('LLEN',KEYS[3])>=32 or redis.call('ZCARD',KEYS[4])>=32
+-- A stop or other narrowing (a ceiling reduction, a destroy) keeps headroom past the ordinary
+-- limit: abandoned long execs fill only ordinary slots, so the kill that ends them is never
+-- refused for want of one.
+local op=item.request.body.op
+local limit=32
+if op=='kill' or op=='stopTree' or op=='service.stop' or op=='service.stopHost'
+ or op=='lowerCeiling' or op=='destroy' then limit=40 end
+if redis.call('LLEN',KEYS[3])>=limit or redis.call('ZCARD',KEYS[4])>=limit
  or redis.call('EXISTS',KEYS[5],KEYS[6])~=0 then return 0 end
-redis.call('HSET',KEYS[5],'phase','queued','raw',ARGV[2],'digest',ARGV[3])
+redis.call('HSET',KEYS[5],'phase','queued','raw',ARGV[2],'mac',ARGV[3])
 redis.call('PEXPIREAT',KEYS[5],item.expiresAt+ARGV[5])
 redis.call('ZADD',KEYS[4],item.expiresAt,item.id)
 redis.call('RPUSH',KEYS[3],ARGV[2])
@@ -1000,8 +1035,9 @@ ${isolatedOwner}
 if not matches() then return 0 end
 local phase=redis.call('HGET',KEYS[5],'phase')
 if phase=='refused' then return 1 end
--- Cancellation after reservation closes correlation only. Keep the uncertain mark
--- and charge the outstanding slot until its original absolute deadline.
+-- Cancellation after reservation closes correlation only. Keep the uncertain mark and
+-- charge the outstanding slot until the device confirms the end (its own late answer or a
+-- kill naming its tag, see the gateway's ANSWER and RELEASE), or else its original deadline.
 if phase=='may-have-sent' and not ARGV[5] then
  redis.call('HSET',KEYS[5],'closed',1)
  return 0
@@ -1021,10 +1057,29 @@ local item=cjson.decode(ARGV[2])
 if not owner(item) or now>=item.expiresAt then return {'unknown'} end
 return {phase,redis.call('GET',KEYS[6])}`;
 
+/** An admitted item: its canonical bytes and its admission MAC (`admission-mac.ts`). */
+export interface AdmittedIsolated {
+  item: IsolatedItem;
+  raw: string;
+  mac: string;
+}
+
+/** The admission context of an item, as the relay that admits it states it. */
+export function admissionContext(item: IsolatedItem): AdmissionContext {
+  return {
+    orgId: item.pin.orgId,
+    deviceId: item.pin.deviceId,
+    requestId: item.id,
+    connectionId: item.pin.connectionId,
+    dispatchGeneration: item.pin.dispatchGeneration,
+    expiresAt: item.expiresAt,
+  };
+}
+
 export function isolatedCommand(
   redis: Redis,
   holder: string,
-  { raw, digest, item }: ReturnType<typeof encodeIsolated>,
+  { raw, mac, item }: AdmittedIsolated,
 ) {
   const {
     id,
@@ -1044,14 +1099,79 @@ export function isolatedCommand(
       deviceTakenKey(id),
       holder,
       raw,
-      digest,
+      mac,
       id,
       ...extra,
     );
 }
 
+/** KEYS as {@link isolatedOwner}, for the outstanding item. ARGV: the connection's holder, the
+ * item's id, the stop's org, account and the tags it both requested and had confirmed stopped
+ * (JSON). The holder must still own the connection, as for an answer: a revoked or replaced
+ * connection keeps its slots charged. */
+const RELEASE = `-- isolated:release
+${isolatedOwner}
+if redis.call('HEXISTS',KEYS[5],'closed')~=1 or redis.call('HEXISTS',KEYS[5],'ended')==1
+ or redis.call('HGET',KEYS[5],'phase')~='may-have-sent' then return 0 end
+local item=cjson.decode(redis.call('HGET',KEYS[5],'raw'))
+if not owner(item) then return 0 end
+local body=item.request.body
+if body.op~='exec' or item.pin.orgId~=ARGV[3] or item.pin.accountId~=ARGV[4] then return 0 end
+for _,tag in ipairs(cjson.decode(ARGV[5])) do
+ if body.args.tag==tag then
+  redis.call('HSET',KEYS[5],'ended',1)
+  redis.call('ZREM',KEYS[4],ARGV[2])
+  return 1
+ end
+end
+return 0`;
+
+/**
+ * The device confirmed that the commands of `tags` have ended (an authenticated kill reply on
+ * `connectionId`). An abandoned isolated exec of one of them, of the same org and account on that
+ * connection, frees its outstanding slot before its original deadline. A request whose caller is
+ * still waiting keeps its slot until its own answer. `tags` must be ones the kernel requested.
+ */
+export async function releaseStoppedExecs(
+  redis: Pick<Redis, "zrange" | "eval">,
+  stop: {
+    deviceId: string;
+    connectionId: string;
+    /** The lease token of the gateway connection that received the kill's answer. */
+    holder: string;
+    orgId: string;
+    accountId: string;
+    tags: string[];
+  },
+) {
+  if (!stop.tags.length) return;
+  const keys = isolatedKeys(stop.deviceId, stop.connectionId);
+  const tags = JSON.stringify(stop.tags);
+  for (const id of await redis.zrange(keys.pending, "0", "-1")) {
+    if (!z.uuid().safeParse(id).success) continue;
+    await redis.eval(
+      RELEASE,
+      7,
+      deviceLeaseKey(stop.deviceId),
+      deviceTransportKey(stop.deviceId, stop.holder),
+      keys.list,
+      keys.pending,
+      keys.state(id),
+      keys.result(id),
+      deviceTakenKey(id),
+      stop.holder,
+      id,
+      stop.orgId,
+      stop.accountId,
+      tags,
+    );
+  }
+}
+
 type FixtureHost = {
   redis: Redis;
+  /** Signs admitted items (`admission-mac.ts`). */
+  keyring: Keyring;
   bus: ExtensionContext["bus"];
   cap: () => number;
   margin: () => number;
@@ -1067,14 +1187,22 @@ export const ISOLATED_UNARY_CAPTURE_MS = ISOLATED_UNARY_DEADLINE_MS;
  * the kernel before the call; this only refuses a capture no exec could need.
  */
 export const ISOLATED_EXEC_CAPTURE_MS = ISOLATED_EXEC_DEADLINE_MS;
+/**
+ * The longest bound stream capture: the binding's own lifetime and the marker margin (the
+ * viewer's cap closes the stream first). Only a minted stream binding asks for one.
+ */
+export const ISOLATED_STREAM_CAPTURE_MS =
+  DEVICE_STREAM_BOUND_MAX_LIFETIME_MS + BOUND_STREAM_MARKER_MARGIN_MS;
 
 async function captureIsolated(
   host: FixtureHost,
   deviceId: string,
   operation: Exclude<Operation, { work: unknown }> | "work",
   timeoutMs: number,
+  binding?: StreamBinding,
 ) {
-  const { redis, db, bus } = host;
+  const { redis, db, bus, keyring } = host;
+  const stream = typeof operation === "object" && "stream" in operation;
   if (
     currentStore() ||
     currentScope()?.kind !== "org" ||
@@ -1082,7 +1210,21 @@ async function captureIsolated(
     !z.uuid().safeParse(deviceId).success ||
     !Number.isSafeInteger(timeoutMs) ||
     timeoutMs < 1 ||
-    timeoutMs > (operation === "work" ? ISOLATED_EXEC_CAPTURE_MS : ISOLATED_UNARY_CAPTURE_MS)
+    timeoutMs >
+      (operation === "work"
+        ? ISOLATED_EXEC_CAPTURE_MS
+        : stream
+          ? ISOLATED_STREAM_CAPTURE_MS
+          : ISOLATED_UNARY_CAPTURE_MS)
+  )
+    refused();
+  // only a minted binding for this device and service captures a stream (never a plain call)
+  if (
+    stream !== (binding !== undefined) ||
+    (binding &&
+      (!isStreamBinding(binding) ||
+        binding.deviceId !== deviceId ||
+        binding.service !== (operation as { stream: string }).stream))
   )
     refused();
   const work = operation === "work";
@@ -1092,7 +1234,9 @@ async function captureIsolated(
     ? { work: null }
     : typeof operation === "string"
       ? z.literal("lowerCeiling").parse(operation)
-      : z.strictObject({ networkService: z.string().min(1).max(128) }).parse(operation);
+      : stream
+        ? z.strictObject({ stream: z.string().min(1).max(256) }).parse(operation)
+        : z.strictObject({ networkService: z.string().min(1).max(128) }).parse(operation);
   const deadline = performance.now() + timeoutMs;
   const lifetime = linkSignals([host.signal]);
   lifetime.deadline(timeoutMs);
@@ -1119,7 +1263,16 @@ async function captureIsolated(
         expiresAt: queuedAt + timeoutMs,
         request: { deadlineMs: timeoutMs, body },
       });
-    let encoded = work ? undefined : encode();
+    // A stream sends nothing through the relay: its send stays refused (no frame is encoded).
+    let encoded = work || stream ? undefined : encode();
+    // the stream acts for the binding's account, which owns the device, on its own connection
+    if (
+      binding &&
+      (pin.accountId !== binding.accountId ||
+        pin.orgId !== binding.orgId ||
+        pin.connectionId !== binding.connectionId)
+    )
+      refused();
 
     const route = {
       orgId: pin.orgId,
@@ -1215,11 +1368,16 @@ async function captureIsolated(
         if (!isDeepStrictEqual(wrapper, { ...expected, frame: { ...frame, deadlineMs: budget } }))
           refused();
         effectiveDeadline = deadline - timeoutMs + budget;
-        const admittedItem = encodeIsolated({
+        const admittedBytes = encodeIsolated({
           ...encoded.item,
           expiresAt: queuedAt + budget,
           request: { deadlineMs: budget, body },
         });
+        // the MAC from the keyring is what the gateway trusts, never the bytes in Redis alone
+        const admittedItem: AdmittedIsolated = {
+          ...admittedBytes,
+          mac: signAdmission(keyring, admissionContext(admittedBytes.item), admittedBytes.raw),
+        };
         run = isolatedCommand(redis, holder, admittedItem);
         live();
         unsubscribe = await bus.subscribe(deviceResTopic(id), notify);

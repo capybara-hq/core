@@ -1430,6 +1430,8 @@ export interface DevicesTable {
   >;
   /** 0262: when its machine logged out (`capybara-device logout`); null: logged in, or never out. */
   logged_out_at: TsNullable;
+  /** 0293: when the cloud key that created it was retired as dead (`device.engine_unauthorized`). */
+  engine_unauthorized_at: TsNullable;
   created_at: Ts;
   updated_at: Ts;
   deleted_at: TsNullable;
@@ -1792,6 +1794,49 @@ export interface DeviceHostServicesTable {
   started_at: TsNullable;
   stop_owed_at: TsNullable;
   created_at: Ts;
+}
+
+/** The latest start outcome of a host service (migration 0291): replaced by the next start. */
+export interface DeviceHostServiceStartsTable {
+  org_id: string;
+  device_id: string;
+  extension: string;
+  service: string;
+  placement_id: string;
+  state: "waiting" | "denied" | "running";
+  at: Ts;
+}
+
+/** The E2B marker secret's check value (migration 0294): one platform row, written once. */
+export interface DeviceE2bMarkerCheckTable {
+  singleton: ColumnType<boolean, boolean | undefined, never>;
+  check_value: ColumnType<Buffer, Buffer, never>;
+  created_at: ColumnType<Date, never, never>;
+}
+
+/** A listed late-create E2B orphan the inventory sweep saw (migration 0294). */
+export interface DeviceE2bInventorySightingsTable {
+  org_id: ColumnType<string, string, never>;
+  allocation_id: ColumnType<string, string, never>;
+  route_version: ColumnType<string, string, never>;
+  sandbox_id: ColumnType<string, string, never>;
+  phase: Generated<"seen" | "staged" | "deleting" | "outcome_unknown">;
+  first_seen_at: ColumnType<Date, never, never>;
+  last_seen_at: Generated<Date>;
+  attempted_at: Date | null;
+  attempts: Generated<number>;
+}
+
+/** The device Engine pairing record (migration 0292): one platform row, no org, no account. */
+export interface DeviceEnginePairingsTable {
+  singleton: ColumnType<boolean, boolean | undefined, never>;
+  deployment_id: string;
+  engine_id: ColumnType<string, string, never>;
+  engine_tag: string;
+  mode: "paired" | "device-only";
+  generation: ColumnType<number, number | undefined, number>;
+  enrolled_by: "system" | "operator";
+  enrolled_at: Ts;
 }
 
 /**
@@ -2947,6 +2992,7 @@ export interface KernelDatabase {
   device_orphan_tickets: DeviceOrphanTicketsTable;
   device_orphan_expiry: DeviceOrphanExpiryTable;
   device_orphan_records: DeviceOrphanRecordsTable;
+  device_cleanup_retired_fingerprints: DeviceCleanupRetiredFingerprintsTable;
   device_provider_allocations: DeviceProviderAllocationsTable;
   device_provider_stop_evidence: DeviceProviderStopEvidenceTable;
   device_enrollment_debts: DeviceEnrollmentDebtsTable;
@@ -2965,6 +3011,10 @@ export interface KernelDatabase {
   device_service_placements: DeviceServicePlacementsTable;
   device_host_decisions: DeviceHostDecisionsTable;
   device_host_services: DeviceHostServicesTable;
+  device_host_service_starts: DeviceHostServiceStartsTable;
+  device_engine_pairings: DeviceEnginePairingsTable;
+  device_e2b_marker_check: DeviceE2bMarkerCheckTable;
+  device_e2b_inventory_sightings: DeviceE2bInventorySightingsTable;
   device_service_events: DeviceServiceEventsTable;
   device_service_event_cursors: DeviceServiceEventCursorsTable;
   background_tasks: BackgroundTasksTable;
@@ -3851,6 +3901,11 @@ export interface DeviceCleanupDigestKeysTable {
 export interface DeviceCleanupCredentialsTable extends DeviceCleanupDigestKeysTable {
   route_version: string;
   credential_origin: Generated<"platform">;
+  seq: ColumnType<string, never, never>;
+  fingerprint: Buffer | null;
+  fingerprint_key_version: NullableText;
+  retired_at: TsNullable;
+  created_at: Ts;
 }
 
 export interface DeviceOrphanTicketsTable {
@@ -3859,19 +3914,40 @@ export interface DeviceOrphanTicketsTable {
 }
 
 export interface DeviceOrphanExpiryTable {
+  orphan_id: Generated<string>;
   ticket: ColumnType<string, never, never>;
-  allocation_id: string;
   abandoned_at: Ts;
 }
 
-export interface DeviceOrphanRecordsTable extends CleanupEngine {
+type CleanupRole = "instance" | "workspace" | "skills" | "services" | "network";
+
+/** The allocation identity a lookup, an intent and an allocation-keyed orphan record share. */
+export interface CleanupIdentity extends CleanupEngine {
   allocation_id: string;
   instance_generation: string;
-  resource_role: "instance" | "workspace" | "skills" | "services" | "network";
+  resource_role: CleanupRole;
   created_at: Date;
 }
 
-export interface DeviceCreateIntentsTable extends DeviceOrphanRecordsTable {
+export type OrphanReason =
+  | "erasure_unresolved"
+  | "erasure_abandoned"
+  | "key_revoked"
+  | "create_multiple"
+  | "create_unresolved";
+
+/** Exactly one of allocation_id and cleanup_resource_id is set (0293). */
+export interface DeviceOrphanRecordsTable extends CleanupEngine {
+  orphan_id: string;
+  allocation_id: NullableText;
+  cleanup_resource_id: NullableText;
+  reason: OrphanReason;
+  instance_generation: NullableText;
+  resource_role: CleanupRole | null;
+  created_at: Date | null;
+}
+
+export interface DeviceCreateIntentsTable extends CleanupIdentity {
   org_id: string;
   source_id: NullableText;
   parent_fs_allocation_id: NullableText;
@@ -3923,6 +3999,14 @@ interface CleanupAttempt extends DeviceCleanupDigestsTable {
   claim_until: TsNullable;
 }
 
+/** The fingerprint of a retired credential version (0293), kept after release; never changed. */
+export interface DeviceCleanupRetiredFingerprintsTable {
+  route_version: ColumnType<string, never, never>;
+  fingerprint_key_version: ColumnType<string, never, never>;
+  fingerprint: ColumnType<Buffer, never, never>;
+  retired_at: ColumnType<Date, never, never>;
+}
+
 export interface DeviceCleanupRecoveryTable extends CleanupAttempt {
   credential_origin: CleanupOrigin;
   master_key_id: NullableText;
@@ -3930,7 +4014,7 @@ export interface DeviceCleanupRecoveryTable extends CleanupAttempt {
   phase: Generated<"stop" | "stopped_verified" | "deleting">;
 }
 
-export interface DeviceCleanupLookupsTable extends CleanupAttempt, DeviceOrphanRecordsTable {
+export interface DeviceCleanupLookupsTable extends CleanupAttempt, CleanupIdentity {
   credential_origin: "platform" | "keyless";
   phase: Generated<"lookup">;
 }
@@ -3948,6 +4032,9 @@ export interface DeviceProviderAllocationsTable {
   fence: ColumnType<string, number | string, never>;
   parent_fs_allocation_id: NullableText;
   cleanup_credential_ref: NullableText;
+  credential_origin: CleanupOrigin;
+  /** Generated: the pin when credential_origin is platform (FK, ON DELETE RESTRICT). */
+  platform_credential_ref: ColumnType<string | null, never, never>;
   engine_resource_id: NullableText;
   state: Generated<"reserved" | "bound" | "retiring" | "retired">;
   created_at: Ts;

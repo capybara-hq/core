@@ -1,5 +1,165 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.200
+
+### Minor Changes
+
+- d8a5e38: The device-engine guard reports `allowMissingSourceForTests` in every attest answer and warns at
+  startup while `DEVICE_ENGINE_ALLOW_MISSING_SOURCE_FOR_TESTS` is on. The kernel's Docker route
+  refuses such a guard (`test_source_flag`) unless its own test seam accepts it, `capybara
+  device-engine enroll` refuses it, and `capybara doctor isolation` shows it through an attest from a
+  kernel container and checks the host Docker socket the guard holds (a gid-0 socket is refused).
+
+### Patch Changes
+
+- 9bc0c34: Traced isolated calls report more of a cold burst's time (diagnostics only, nothing without a
+  subscriber): a pool checkout (and whether it opened a PostgreSQL session) and an awaited grant
+  epoch read are published as wait records of the kernel query trace, and three cheap stages cover
+  the kernel's own work from the preflight's end to the request's send (`invoke-scope`,
+  `invoke-entry`, `lane-bind`). The isolation load harness neither counts nor subtracts the waits,
+  so no verdict input changes.
+- d2ab517: The isolated grant read reuses a prepared plan on scoped kernel pools (`db.rls` scoped or
+  enforce). It was planned anew on every cold admission: its SQL contains `count(*)` and is longer
+  than 4,096 characters, and the plan reuse refused both. Plan reuse now allows `count(*)`, and each
+  connection may prepare up to 4 reads longer than 4,096 characters (none over 32,768). The grant
+  read tests its required keys with one `?&` instead of one `?` per key, so every plugin shares one
+  statement shape.
+- 2017b23: A cold isolated admission starts its org capacity policy read when its grant check goes to the
+  database, so the two overlap instead of running one after the other. Only the kernel's read runs
+  early, and its 200 ms limit counts from its start. Its outcome, errors, logs and metrics are
+  consumed only after the grant passes; a denied grant discards it, at the cost of a second query. A
+  call that ends early returns at once, but its preflight slot stays held until its read settles (up
+  to 200 ms), so early reads never exceed the org's preflight slots. A warm admission reads after its
+  cached grant, as before, and starts no read when its caller left during the grant check. The
+  preflight's kernel query trace now records when a scoped standalone read ends, whether it
+  succeeded, and the stage a round trip belongs to. The isolation load harness counts overlapping
+  nested stages once, and subtracts from the grant check only its own round trips.
+- 4da87d5: The device-engine guard decides the container create body itself: only the profile's keys and
+  values are admitted, `SecurityOpt` is exactly `no-new-privileges`, `CapDrop: ["ALL"]`, a read-only
+  root and `Init` are required, the runtime follows the mode, a device mounts only its own volumes,
+  and creates and pulls must name a pinned image in both modes. Volume creates use the local driver
+  or the configured `DEVICE_ENGINE_VOLUME_DRIVER` (size only), and exec creates have an allowlist.
+- 1558109: Adds the device-engine guard (`dist/sandbox/device-engine-guard/main.js`), the planned sole holder of
+  the device Engine socket. Callers prove the new `sandbox.engineGuard.callerSecret` (secret,
+  platform-only) on a per-connection challenge before they can attest. Each connection then holds
+  one Engine connection and forwards only allowlisted requests after a fresh measured attest on it.
+  Container and network creates must use networks with the kernel's profile, never one Compose made.
+  Connections, attests and tunnels are bounded. The isolation guard can serve the matching peer probe
+  (`EXTENSION_ENGINE_PROBE_SOCKET`, `EXTENSION_ENGINE_PROBE_KEY`). Neither is wired into Compose yet.
+- be1b181: Adds the device Engine pairing record (`device_engine_pairings`, migration 0292) and the production
+  Docker route on it, not yet wired into device dispatch. New platform-only config:
+  `deployment.id` (`CAPYBARA_DEPLOYMENT_ID`) and `sandbox.dockerEngine.url`. The route attests
+  through sandbox-proxy and the device-engine guard on one connection that it never redials. Every
+  attest checks the guard's answer against `deployment.id` and the pairing record, and refuses a
+  missing required fact. The first attest enrolls the Engine automatically when no Docker device
+  exists. New CLI command `capybara device-engine enroll` for human re-enrollment.
+  `capybara doctor isolation` now prints the pairing state and the AppArmor (SELinux) note, and flags
+  the guard's missing-source test switch.
+- 3f6bbd2: Retained cloud credential versions for the E2B transport (#2312, PR 1). Migration 0293:
+  
+  - Each version carries a per-route `seq`, a keyed fingerprint, a created time and `retired_at`.
+  - An allocation records its `credential_origin`. A platform pin references its version
+    (`ON DELETE RESTRICT`) and is checked live and unretired when reserved.
+  - Orphan records name either an allocation or a cleanup resource, with a reason. Abandoned
+    recovery now lists its resource.
+  
+  `CloudCredentials` snapshots the live key lazily with head-only dedupe and is the read-only
+  credential store. A retired key's fingerprint is kept as a tombstone after release, so the same key
+  is refused for new devices for good. Release clears retired pins before it deletes. Super admins list the versions
+  (`GET /api/v1/admin/devices/cloud-credentials`, Platform operation
+  `devices.list-cloud-credentials`, no web handoff until the page lands) and retire one (human-only). A retire only marks the version, and
+  is refused while anything un-retired pins it unless an E2B 401 proves the key dead. In that case
+  everything that names it ends retired or abandoned with an orphan record, and its devices are
+  marked: every later use or create of one is refused with `device.engine_unauthorized`. The production probe stays closed until the reviewed sender
+  is wired. The audit page's orphan list shows the resource id and the reason.
+- 084d0a9: Isolated device-local execs: the owed kill of a cancelled or revoked command is delivered through the point as the kernel's worker, stops keep headroom past a lane full of ordinary work, and an abandoned exec's slot is freed as soon as the device confirms its end (its late answer or a kill naming its tag).
+- ee45380: Isolated device-local execs: the reconcile job reads an uncertain command's status through a seventh narrow owner entry (`operationReconcile`), pinned to the operation's own tag, device, account and unresolved state; it never reads as the worker.
+- b6dbc84: An isolated model stream is now traced under the load harness's diagnostic call id (#1519). The
+  model lane captures the id at invocation and passes it to the lane call, so a traced stream
+  publishes its preflight, grant-check, policy-read and admission stages. The kernel's frame coding
+  stamps are published too, and the child reports its own frame coding with the first-record time
+  (`firstDataMs`). Before, model streams carried no stages and no child frame coding report, so the
+  first-delta row had no T_c. Diagnostics only: an untraced call reads no clock and the stream
+  behaves exactly as before.
+- fd7b469: Kernel pools with `db.rls: off` (the schema default) now reuse the plans of recurring reads, with
+  the same bounds as scoped pools: a read is prepared on its second sighting, at most 64 per
+  connection, at most 4 of them longer than 4,096 characters, none over 32,768, and no wildcard
+  projections. `off` still sends no session setup. A session whose prepared read was deallocated is
+  discarded, as is a session whose named read fails for any other reason (such as a result type a
+  migration changed under it). Like the scoped modes, `off` now needs session-capable PostgreSQL
+  connections: a transaction-mode pooler (PgBouncer `pool_mode = transaction`) is unsupported in every
+  `db.rls` mode.
+- 152b084: The isolated PostgreSQL multiplexer prepares a backend ahead: a clean release by a connection
+  whose invocation is live, with no borrow waiting, runs the full prelude (`DISCARD ALL` and the
+  lease's org scope) at once, so that connection's next transaction starts without the prelude's
+  round trip on its path. The backend is marked for that one connection and lease; any other
+  borrower, and the connection once it or its lease ended, gets the prelude again. Borrow traces
+  say whether a borrow was prepared ahead or prepared one, and the isolation load harness reports
+  the preludes per call.
+- b84213e: `ctx.net.websocket` no longer drops frames that arrive together with the handshake's answer. The
+  socket stays paused from the handshake until the kernel's wrapper listens, so a server that sends
+  right behind its `101` (a Slack Socket Mode server flushing envelopes it queued for the app) is
+  read in full. Before, a gateway that took over a Slack connection could lose those envelopes,
+  and they stayed unacked on an open socket (plugins#546).
+
+## 0.1.0-rc.199
+
+### Patch Changes
+
+- 4dc3158: An isolated child's device access uploads and answers also reserve in their lane's share of the
+  replica's codec sink budget (64 MiB): one lane's calls can no longer spend the budget every
+  other lane's codec results share.
+- 547b474: A host service start the owner denies removes the placement row it wrote before asking the
+  machine. A device service event dropped because its host service permission was revoked is
+  logged as such, not as an extension with no handler.
+- ffa333d: `PersonalDeviceView.hostServiceStarts` lists the latest start outcome of each of the calling
+  extension's declared host services on the person's device: `waiting` (the machine was asked and
+  may be asking its owner), `denied` (the owner refused that start on the machine) or `running`,
+  each with the time it was recorded. The kernel records it under the device lock in the
+  transaction of each step; the next start replaces it, and a confirmed stop or the device's
+  deletion removes it. Only `personalDevices` shows it: to the person, on their own devices.
+- 683f53e: Let an isolated device-local exec run to its command's own timeout (test seam only): the exec's
+  relay capture covers the command's bound, the answer margin and room for the lane, up to the
+  isolated RPC's leased bound (24 h), instead of one unary request (60 s). Only an exec may outlast
+  a unary request, at capture and in the queued item.
+- 9322371: Isolated revisions with host services activate under their live device grant, and their host
+  service requests may carry a body beside the frame.
+- a85c617: The isolation load harness applies the 4.3a gate-round rulings (#1519). A pin overshoot or a
+  post-run `path` drift voids a run only when a verdict flips under the pinned or post-run values.
+  A lane-count rise of pressure lanes reaped in time is no leak. Every step checks each observed
+  idle reap against its 10 s grace: one at or over it makes the step invalid, which the ramp runs
+  once more and stops at when it is invalid again. Lane start rows use the raw start samples. A
+  negative model first delta passes. Fairness runs at its fixed demand without a sustainable step,
+  and `capacity` runs a two-replica revocation step whose skip fails a formal round. `T_c` and the
+  tail attribution come from one traced sub-window per step, both arms traced alike, while the
+  verdict windows run untraced; the `net` handler's `T_c` is its own work, with the upstream's time
+  it excludes reported as its own external stage. The harness's diagnostics subscribers never
+  throw: they record their errors, which make the run's calibration unusable.
+  
+  For the harness only, the kernel stamps a traced call's frame coding, its multiplexer borrows'
+  own work and its config fingerprint on the stage channel, traces a model stream under a
+  diagnostic call id the harness enters, and publishes each idle reap's tick and container stop.
+  The isolated child (the lane image) stamps its own side of a traced call's frames and reports
+  them on the call's terminal frame (`frameCoding`), which the kernel publishes on a new child frame
+  coding channel. Nothing is stamped or published, and no clock is read, without a subscriber.
+- d0d501b: `ctx.net.fetch` takes `opts.idleTimeoutMs`, the response body's idle bound for that request
+  (undici's per-request `bodyTimeout`; default `NET_IDLE_TIMEOUT_DEFAULT_MS`, 300 s, now stated).
+  A long-lived stream states its own bound, or 0 for none, which is accepted only with an
+  `init.signal`: without one the request is refused before any I/O, in process and through the
+  isolated broker alike. A model provider's fetch inside its stream inherits the model's idle
+  watchdog (`streamIdleTimeoutMs`, else `runtime.streamIdleMs`) plus 5 s, so a long silent stream
+  ends with the watchdog's `timeout`, not a transport error at 300 s.
+- 01c6461: An isolated service event handler's call now ends with its delivery attempt, when the attempt
+  times out or the host service permission is withdrawn. A handler can no longer keep writing after
+  its attempt failed.
+- 988b46e: The Slack Socket Mode heartbeat measures its 5 s pong deadline from the oldest unanswered ping
+  instead of from the last pong. Before, a ping tick that the event loop ran later than the pong's
+  round trip closed a healthy connection with `1008 heartbeat expired` (a regression from #1971;
+  capybara-hq/plugins#546).
+- Updated dependencies [ffa333d]
+- Updated dependencies [d0d501b]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.137
+
 ## 0.1.0-rc.198
 
 ### Patch Changes

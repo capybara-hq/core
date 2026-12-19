@@ -24,21 +24,24 @@ import {
   DEVICE_DIAL_IN_PROTOCOL,
   type DeviceBodies,
   parseDeviceFrame,
+  parseOpResult,
 } from "@capybara-hq/plugin-sdk/device-protocol";
 import type { WebSocket } from "@fastify/websocket";
 import { Inject, Injectable } from "@nestjs/common";
 import type { Redis } from "ioredis";
 import { z } from "zod";
+import type { Keyring } from "../ctx/secrets.js";
 import type { DeviceProviderOffNotice } from "../device-access/host-service-stop.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import type { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform, withOrgScope, withoutOrgScope } from "../infra/database/org-scope.js";
 import { type LeaseHandle, LockService } from "../infra/lock/lock.service.js";
-import { KERNEL_BUS, KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
+import { KERNEL_BUS, KERNEL_LOGGER, KEYRING, REDIS } from "../infra/tokens.js";
 import type { KernelIsolationTestSeams } from "../lifecycle/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { ServiceNetworks } from "../sandbox/service-networks.js";
 import { DialInAccess } from "./access.js";
+import { verifyAdmission } from "./admission-mac.js";
 import { DeviceSettingsPush } from "./device-settings.js";
 import {
   cleanupBody,
@@ -76,12 +79,14 @@ import {
 import { MachineConsents } from "./machine-consent.js";
 import { DialInMachines, type MachineIdentity, type MachineRevokedMessage } from "./machines.js";
 import {
+  type AdmittedIsolated,
   isolatedCommand,
   isolatedFacts,
   isolatedOwner,
   isolatedRefuse,
   LIST_TTL_MARGIN_MS,
   leaseDigest,
+  releaseStoppedExecs,
   requireDeviceFixture,
 } from "./relay.js";
 import { DEVICES_STOP_MS } from "./stop-budget.js";
@@ -1433,6 +1438,28 @@ class DeviceConnection {
     );
   }
 
+  /**
+   * Whether `mac` admits `raw` for this connection: the admission MAC (`admission-mac.ts`) in this
+   * connection's own context (its org, device and connection, the id the MAC was stored under)
+   * with the item's generation and expiry. Redis write access alone cannot pass it.
+   */
+  private admitted(item: IsolatedItem, id: string, raw: string, mac: string, now: number) {
+    return verifyAdmission(
+      this.gw.keyring,
+      {
+        orgId: this.identity.orgId,
+        deviceId: this.deviceId,
+        requestId: id,
+        connectionId: this.connectionId,
+        dispatchGeneration: item.pin.dispatchGeneration,
+        expiresAt: item.expiresAt,
+      },
+      raw,
+      mac,
+      now,
+    );
+  }
+
   /** Check the credential and current drain rules without letting a control finish drain. */
   private async authenticated(item: IsolatedItem) {
     const {
@@ -1488,14 +1515,17 @@ class DeviceConnection {
       );
       if (head === 0) return true;
       if (typeof head !== "string" || this.fixture.signal.aborted) return false;
-      let verified: ReturnType<typeof encodeIsolated>;
+      let verified: AdmittedIsolated;
       try {
-        const encoded = encodeIsolated(JSON.parse(head));
-        const digest = await redis.hget(keys.state(encoded.item.id), "digest");
-        if (!digest) throw Error();
+        const { id } = encodeIsolated(JSON.parse(head)).item;
+        const mac = await redis.hget(keys.state(id), "mac");
+        if (!mac) throw Error();
         const clock = await transitClock(() => redis.time());
-        const item = decodeIsolated(head, digest, keys.list, cap, clock("end"));
-        verified = { item, raw: head, digest };
+        const now = clock("end");
+        const item = decodeIsolated(head, keys.list, cap, now, (i) =>
+          this.admitted(i, id, head, mac, now),
+        );
+        verified = { item, raw: head, mac };
       } catch {
         await redis.eval(DROP, 1, keys.list, head);
         return true;
@@ -1608,23 +1638,47 @@ class DeviceConnection {
       return false;
     const keys = isolatedKeys(this.deviceId, this.connectionId);
     try {
-      const [raw, digest] = await this.gw.redis.hmget(keys.state(frame.id), "raw", "digest");
-      if (!raw || !digest) return false;
+      const [raw, mac] = await this.gw.redis.hmget(keys.state(frame.id), "raw", "mac");
+      if (!raw || !mac) return false;
       const clock = await transitClock(() => this.gw.redis.time());
-      const item = decodeIsolated(raw, digest, keys.list, this.effectiveCap, clock("end"));
+      const now = clock("end");
+      const item = decodeIsolated(raw, keys.list, this.effectiveCap, now, (i) =>
+        this.admitted(i, frame.id, raw, mac, now),
+      );
       if (frame.id !== item.id || !(await this.authenticated(item))) return true;
-      const run = isolatedCommand(this.gw.redis, this.token, { item, raw, digest });
+      const run = isolatedCommand(this.gw.redis, this.token, { item, raw, mac });
       const answer = JSON.stringify({ type: "res", id: frame.id, body: frame.body });
-      if (
-        Buffer.byteLength(answer) <= this.effectiveCap &&
-        this.localPin(item.pin) &&
-        (await run(ANSWER, answer)) === 1
-      )
-        await this.gw.bus.publish(deviceResTopic(frame.id), { id: frame.id });
+      if (Buffer.byteLength(answer) > this.effectiveCap || !this.localPin(item.pin)) return true;
+      const answered = await run(ANSWER, answer);
+      if (answered === 1) await this.gw.bus.publish(deviceResTopic(frame.id), { id: frame.id });
+      if (answered === 1 || answered === 2) await this.releaseKilled(item, frame.body);
       return true;
     } catch {
       return true;
     }
+  }
+
+  /**
+   * An isolated kill this connection sent, answered by the authenticated machine, confirms that
+   * the commands it reports stopped have ended ({@link releaseStoppedExecs}). Only tags the
+   * kernel requested count; a returned tag never selects anything by itself.
+   */
+  private async releaseKilled(item: IsolatedItem, body: unknown) {
+    const request = item.request.body as { op?: unknown; args?: { tags?: unknown } };
+    if (request.op !== "kill" || !Array.isArray(request.args?.tags)) return;
+    const reply = parseDeviceFrame(body, "res");
+    if (!reply.ok) return;
+    const requested = new Set(request.args.tags);
+    const stopped = parseOpResult("kill", reply.result).stopped.filter((t) => requested.has(t));
+    if (!stopped.length) return;
+    await releaseStoppedExecs(this.gw.redis, {
+      deviceId: this.deviceId,
+      connectionId: this.connectionId,
+      holder: this.token,
+      orgId: item.pin.orgId,
+      accountId: item.pin.accountId,
+      tags: stopped,
+    });
   }
 
   private probeKey(id: string): Buffer {
@@ -2004,6 +2058,8 @@ export class DialInGateway {
     @Inject(MachineConsents) readonly consents: Pick<MachineConsents, "record">,
     @Inject(ServiceNetworks) readonly networks: Pick<ServiceNetworks, "access">,
     @Inject(DeviceSettingsPush) readonly settings: Pick<DeviceSettingsPush, "sendCurrent">,
+    /** Verifies isolated items' admission MACs (`admission-mac.ts`). */
+    @Inject(KEYRING) readonly keyring: Keyring,
   ) {
     // ctx.dialIn.openStream on this process reaches the sockets this gateway holds
     access.serveStreams(this);
@@ -2037,6 +2093,14 @@ export class DialInGateway {
   /** Whether this replica holds `deviceId`'s machine socket (past `ready`). */
   holdsLocally(deviceId: string): boolean {
     return this.serving(deviceId) !== undefined;
+  }
+
+  /**
+   * The id of the connection this replica serves `deviceId`'s machine on, or undefined. A bound
+   * isolated stream fixes it at mint and ends once it changes (a reconnect, another holder).
+   */
+  servingConnectionId(deviceId: string): string | undefined {
+    return this.serving(deviceId)?.connectionId;
   }
 
   /**
@@ -2284,7 +2348,15 @@ return 1`;
 const ANSWER = `-- isolated:answer
 ${isolatedOwner}
 local item=cjson.decode(ARGV[2])
-if redis.call('HEXISTS',KEYS[5],'closed')==1 or not matches() or not owner(item) or now>=item.expiresAt or redis.call('HGET',KEYS[5],'phase')~='may-have-sent' then return 0 end
+if not matches() or not owner(item) or redis.call('HGET',KEYS[5],'phase')~='may-have-sent' then return 0 end
+-- The caller has gone, so nothing is answered. The device has confirmed the end: free its slot.
+if redis.call('HEXISTS',KEYS[5],'closed')==1 then
+ if redis.call('HEXISTS',KEYS[5],'ended')==1 then return 0 end
+ redis.call('HSET',KEYS[5],'ended',1)
+ redis.call('ZREM',KEYS[4],ARGV[4])
+ return 2
+end
+if now>=item.expiresAt then return 0 end
 redis.call('HSET',KEYS[5],'phase','answered')
 redis.call('ZREM',KEYS[4],ARGV[4])
 redis.call('SET',KEYS[6],ARGV[5],'PX',redis.call('PTTL',KEYS[5]))

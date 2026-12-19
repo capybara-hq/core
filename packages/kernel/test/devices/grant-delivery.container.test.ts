@@ -648,7 +648,7 @@ it("replays only unacknowledged command stops of the connected enrollment with t
     }
   }));
 
-it.each(["expiry", "reminder", "refresh"])("drops a leftover %s job owed before 0291", (kind) =>
+it.each(["expiry", "reminder", "refresh"])("drops a leftover %s job owed before 0295", (kind) =>
   withOrgScope("o", async () => {
     const a = replica();
     const warn = vi.fn();

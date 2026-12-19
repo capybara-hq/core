@@ -11,7 +11,7 @@ and the device-access method table of the
 [permission model](2026-12-04-extension-permission-model-design.md#device-access-and-dial-in).
 
 Everything here stays behind the isolation test seam (`KERNEL_ISOLATION_TEST_SEAMS`) until 5.3a
-marks the families.
+marks the families (see "The 5.3a marking" below).
 
 ## Decision
 
@@ -96,8 +96,11 @@ Tool and route invocations have no `CodecInvocation`, so each call's deadline is
   answer is read back in order. Each upload or answer reserves its whole size in the replica's
   codec sink budget before anything is allocated, and counts toward a cap of two per invocation
   until it is released. The cap is checked before dispatch. An answer is reserved only after the
-  backend returned it, so `overloaded` from `request` does not mean the request was not sent. A
-  per-lane sub-budget, as `DeviceProviderExchange` has, comes before PR 5.
+  backend returned it, so `overloaded` from `request` does not mean the request was not sent.
+  Each lane (the invocation's mode and org, within its revision's broker) also reserves in its
+  own share, `DEVICE_ACCESS_LANE_BYTES` (64 MiB, a quarter of the replica's budget), as
+  `DeviceProviderExchange` has a lane budget: one lane cannot spend the budget every other lane's
+  codec results share.
 - **`reportBlockedHosts`:** the SDK returns void. The child sends it as an ordered frame that the
   host applies before it accepts that invocation's result. Per invocation: at most 32 frames,
   64 hosts per frame, 256 hosts in total, a host of at most 253 bytes, and a `url` of at most
@@ -247,6 +250,8 @@ acknowledgement is accepted, on these conditions.
     Local Agents' page start, which in process lets `ensureHostService` outlive the action to wait
     for the owner's consent, is cut at the action's limit when isolated. The backend may still
     finish the start, but the plugin does not record its outcome. ⑤ checks this path.
+    Superseded by the Local Agents start UX below: the plugin now settles a cut start from the
+    page's reads and the kernel's start record.
   - **Config-declared archives (L1).** Under the seam's `deviceAccessFixture`, the boot and
     migrate checks leave the device realm of host services to activation (`bootAdmission`).
     Activation reads the live grant (`isolatedGrantFor`) and refuses without one. The deferred
@@ -272,6 +277,285 @@ acknowledgement is accepted, on these conditions.
     full-access disclosure says host services run on the person's own device, as that person.
   - Every acknowledgement path already sends `fullAccessAcknowledgement` with the review's hash.
     A test now pins that a different hash or a missing realm drops it.
+
+## As built: ⑤ and its follow-ups
+
+- **Container evidence (⑤, #2289).** `isolated-device-access-host.dual.test.ts` (container
+  project), Local Agents in a real child on two replicas:
+  - **(a)** a UI action starts the service, and events reach the child; with replica A's worker
+    paused, delivery happens on B.
+  - **(b)** a handler's writes to another owner's conversation, another device's conversation and
+    a deleted conversation get `invalid_args`, and nothing is written (④e's three cases).
+  - **(c)** revoking the host key mid-delivery with the machine connected: the delivery in flight
+    fails and its retry drops it, the stop is delivered at once and the placement row goes, and
+    host calls are refused on both replicas. Revoking the device realm with the machine away: the
+    stop is owed in the revocation's transaction and delivered on reconnect with no new start.
+    This is ④p's revocation path (L3) on a real lane.
+  - **(d)** another member's device is refused `not_personal_device`, stale or forged handles
+    `invalid_request`; while the grant epoch cannot be read, actions answer `502` and nothing
+    reaches the machine.
+  - **(e)** the page start cut at the action limit (about 5 s, `504 ui.timeout` or the child's
+    refusal) while the machine waits for the owner; no call is detached.
+  - Two product bugs it found: activation read the seam-only grant instead of the live reviewed
+    one (`isolatedGrantFor`), so a config-declared archive with host services was always refused;
+    and `broker.deviceAccess.hostRequest` was missing from `BINARY_BROKER_METHODS`, so every host
+    request with a body was refused. Each fix has a case that is red without it.
+- **Harness (#2286).** `@capybara-hq/testing/isolation` maps `deviceAccessFixture` to the kernel's
+  seam entry and grants the reviewed device realm, never the server realm, so `expectIsolated`
+  still holds. Local Agents' boot-deferral evidence is the plugins' isolated boot test
+  (plugins#545), which loads the packed archive as a config-declared extension under
+  `{ conversationTargetFixture, deviceAccessFixture }`; `isolated-plugins.yml` now runs it.
+- **Follow-ups ruled on #2289.**
+  - **A denied start leaves no placement (#2291).** On `host_consent_missing`, `ensure` deletes
+    only this placement's intent row (no digest, no `started_at`, no stop owed) in its own
+    transaction under the device lock (`unplaceUnstarted`). A running service's row and a row
+    with a stop owed stay.
+  - **Revocation drops are logged as such (#2291).** An event with no handler asks the lease:
+    `revoked` logs the revocation drop and advances the cursor, `unconfirmed` throws so the job
+    retries (fail closed), `served` keeps the "registered no handler" warning.
+  - **Lane byte budget (#2297).** Each lane (`${mode}:${orgId}` within a revision's broker)
+    reserves in its own `DEVICE_ACCESS_LANE_BYTES` share as well as the replica's codec sink
+    budget, all or nothing (see "Deadlines and limits").
+- **Start outcomes (#2296).** Migration `0291_device_host_service_starts.sql` keeps each host
+  service's latest start per org, device, extension and service: `waiting` with the intent row,
+  `denied` when the owner refuses, `running` once placed, with `at` (`clock_timestamp()`) and the
+  placement. The row goes with a confirmed stop (unplace, stop settlement, legacy debt, detached
+  enrollment) and cascades with the device and the org; erasure registers it. `personalDevices`
+  returns it as `hostServiceStarts` (`{ service, state, at }`), only the calling extension's
+  declared services, through the isolated codec as well. SDK rc.137.
+- **Local Agents start UX (plugins#547, plugins#553).** A start cut after the action answered
+  keeps its `starting` claim. Each page read settles it: a `denied` entry at or after the claim
+  (`claimed_at` and `at` come from the same PostgreSQL) shows "Denied on this computer"
+  (`start_denied`); a service that answers a `detect` with `ifRunning` (starts nothing, asks
+  nothing) shows running without a reload; past the machine's 90 s dialog it shows "Not started"
+  (`not_started`). A consent refusal without a reason within the action's wait is recorded as
+  `start_denied` when the kernel saw a denial since the claim, and logged with `inferred: true`
+  (an observed one logs `inferred: false`). Neither outcome is asked again by background reads;
+  a new start by the person clears it.
+- **Long-connection heartbeat (#2294).** The m7 lab failures were not lease renewal (measured
+  renewal p99 around 410–510 ms) but a regression from #1971: `ConnectionGuard` measured the pong
+  deadline from the latest ping, so a late timer tick expired a connection whose pong was on time
+  (`1008 heartbeat expired`). The deadline now runs from the oldest unanswered ping
+  (`pingSentAt`); profile values are unchanged.
+- **Hook dispatch test (#2305).** `run-lifecycle-hook.test.ts` waited only for the hook, not the
+  trigger source's grant, so a dispatch under load could be refused "unconfirmed" (fail closed,
+  correct). The test now waits for the grant before dispatching; no retries.
+
+## Stream binding for isolated revisions (5.3a, after #2265)
+
+Added 2026-12-19. #2265 gave isolated device providers host-held streams: the child relays only
+the open step, and the host keeps the codec tickets and serves the SDK `DeviceStream`
+(`device-provider-stream.ts`). Each stream is still capped at its call's unary deadline
+(`DEVICE_STREAM_MAX_LIFETIME_MS`, 60 s), and the bound facade refuses `openStream` outright
+(`sandbox/isolated-device-calls.ts`). The one real caller is the device service viewer
+(`device-access/viewer.ts`, Browser's live panel). So device-local stays in-process until a
+stream gets its own binding. This section is that binding. Device-local is the only shipped
+provider that needs it; device-docker and device-e2b stay fail-closed under isolation (#2312).
+
+- **Who mints.** Only the kernel's viewer path mints a binding. That is
+  `DeviceStreamViewers.openLocal` on the replica that holds the machine's dial-in socket, after
+  three steps: the ticket is taken (`takeTicket`, single use, with its proof) or the hop is
+  claimed (`claimHop`); `ticketCheck` answers `stands`; and `holdForStream` has taken the stream
+  lease.
+  - The binding fixes:
+    - the ticket id's hash;
+    - org, acting account, conversation and root conversation;
+    - device, provider and service id;
+    - the stream lease token;
+    - the dial-in connection (`machineId`, `leaseGeneration`, `connectionId`) that this
+      replica's gateway holds;
+    - mint time and expiry.
+  - The binding is a frozen, process-local object, registered in a module `WeakSet` the way
+    `installIsolatedDeviceCalls` registers installations. It is never serialized, never sent to
+    the child, and nothing can construct it from data.
+  - The acting account must still own the device. A device that is not personal, or whose owner
+    changed, refuses the mint with `not_personal_device`. Owner-only does not change.
+- **Bound form only.** The facade serves `openStream` only when its scope carries a registered
+  binding whose fields equal the call: the provider plugin, the device, the lease token, and
+  `target.service` equal to the binding's service.
+  - Any other `openStream` stays `refused`: unbound, a different service or device, or a
+    binding from another lease.
+  - The relay gets a `stream` capture whose deadline is the binding's expiry, and only a bound
+    scope can ask for it. `revision.ts` keeps its 60 s refusal for every unbound hold.
+  - The bound call's `check` adds the binding's own checks to `holderLive` and the captured route
+    check: the stream lease is still held, and the binding's connection is still the gateway's
+    live connection for the device.
+- **Caps.** Constants, no new config:
+  - lifetime `DEVICE_STREAM_BOUND_MAX_LIFETIME_MS` (15 min);
+  - bytes `DEVICE_STREAM_BOUND_MAX_BYTES` (4 GiB, both directions together), counted in
+    `HostDeviceStream`;
+  - the existing per-lane and per-org stream counts from #2265.
+
+  Reaching either cap closes the stream as `cap`, and the viewer closes the browser socket with
+  `1012` (restart). The panel already reconnects on 1012 with a new ticket, so the next stream is
+  a fresh mint with a fresh access check. A cap bounds how long one authority binding lives. It
+  never silently ends the view.
+- **Stop on revocation or lease end (fail closed within the 5 s epoch).**
+  - The #2265 recheck, every 2.5 s, covers the live grant and its epoch, the lease holder, the
+    connection and the binding. An unreadable check also closes the stream.
+  - Lease loss (`hold.signal`) and the extension's lifecycle signal close the stream at once.
+  - For a bound isolated stream, the viewer rechecks the ticket record every 5 s instead of
+    `VIEWER_RECHECK_MS` (60 s). That covers the extension switched off, the service no longer
+    declared, the conversation deleted or its owner changed, the provider off, and the device's
+    owner changed. Each closes with the existing codes (4401 or 4404).
+  - A `browserScopeId` viewer keeps its per-input `ticketCheck(record, true)`.
+- **One stream per ticket, no replay.**
+  - The ticket is taken once (`takeTicket` deletes it), and a hop is accepted once
+    (`capk:device-stream-hop:<ticketId>`).
+  - A binding is consumed by its first `openStream`; a second call with it is `refused`.
+  - The mint also sets `capk:device-stream-bound:<ticketHash>` with `NX` and a TTL of the
+    binding's lifetime, so neither a direct open nor a hop can open twice for one ticket on any
+    replica.
+- **What the child sees.** Only the open step: the target `{ service }`, plus the connection id
+  that device-local already reads from its admitted handle. It answers with a receipt, and its
+  lane slot is released after that receipt (#2265).
+  - The read, send and close tickets stay on the host.
+  - Frames go from the gateway's `DialInStream` through `DeviceControls` and `HostDeviceStream`
+    to the viewer, never through the child.
+  - The child never receives the dial-in socket, a frame, the binding or the viewer ticket.
+- **Backpressure and abort.** Nothing new is buffered.
+  - Machine to viewer: `HostDeviceStream` reads one message at a time, so the gateway's credit
+    holds the machine back. The browser socket waits while over 1 MiB is queued, and is closed
+    with 1013 after 30 s paused.
+  - Viewer to machine: each message waits for `DeviceStream.send` (one codec credit at a time),
+    with the existing 256 KiB message limit and the 2 MiB pause on the browser socket.
+  - Any side closing settles everything exactly once: the viewer, the hop, the machine stream,
+    the hold, a cap, a failed recheck, or the replica's shutdown (1001). The stream closes, the
+    codec invocation and tickets close, and the slots, the lease and the binding marker are
+    released.
+- **Multi-replica.** The stream lives only on the gateway replica that holds the machine's
+  dial-in socket, the same rule as today.
+  - A viewer that reaches another replica hops once to the holder, over the existing HMAC hop
+    (ticket id and issue time, with the record MACed). The holder claims the hop, mints the
+    binding and opens locally. Bytes cross only the hop socket, never Redis or PG.
+  - If the machine reconnects to another replica, the binding's connection no longer matches. The
+    recheck closes the stream (`device-offline`, 4409), and the panel's new ticket hops to the
+    new holder.
+  - Each replica's timers cover only its own streams and are cleared on close.
+- **Tests (red first).** These go in the kernel unit list and the container project. The facade
+  test that a bound open succeeds fails before the change.
+  - an unbound open is refused, and so is a mismatched service, device or lease;
+  - revocation mid-stream (grant revoked, epoch changed) closes within 5 s;
+  - lease end closes at once;
+  - reusing a ticket is refused, and so is a second open with one binding;
+  - the lifetime and byte caps close with 1012, using small caps through a test seam;
+  - a viewer that lands off the holder hops to it on two replicas with isolated device-local,
+    and the stream closes when the machine moves.
+- **Then the marking.** Only with this binding in place does the per-transport marking retire
+  forcing for dial-in providers (device-local). Docker- and E2B-shaped manifests keep forcing,
+  and the broker keeps refusing their engines outside the seam.
+- **As built (still seam-gated; the production installation is the 5.3a seam removal).**
+  - **Where each check lives.**
+    - `sandbox/stream-binding.ts` mints, registers and takes bindings. The binding is spent
+      before any check, so a refused open spends it too.
+    - `SandboxService.holdForStream` asks the viewer's binder only for an isolated device-local
+      point. It then binds the point to the hold, acting for the binding's account. A refused
+      mint releases the hold.
+    - The facade (`isolated-device-calls.ts`) serves only the bound form. Its call check reads
+      the hold (`SandboxLeases.streamHoldLive`) and the gateway's connection, and an
+      unreadable hold is a refusal. Its one open goes through this replica's gateway on the
+      binding's connection. An expired binding is refused before the capture, and again just
+      before the open.
+    - The relay's `stream` capture (`dial-in/relay.ts`) reads the same PostgreSQL facts as
+      every isolated call: a personal device, its owner's machine, not revoked, the instance
+      running. It sends nothing through the relay, and it refuses a pin whose account, org or
+      connection differs from the binding. That is where "the acting account still owns the
+      device" is enforced. There is no separate `not_personal_device` at mint, and a mismatch
+      closes the view as 4404.
+    - `revision.ts` admits a hold's deadline past 60 s only for a registered binding, and at
+      most to its expiry plus the marker margin. The facade captures with half the margin,
+      because the capture's deadline is taken a moment later.
+    - `HostDeviceStream` counts the byte cap.
+  - **Marker.** The viewer writes `capk:device-stream-bound:<sha256>` with NX through
+    `LockService.lease`, after the hold and before the open, and never clears it. A failed open
+    leaves it in place. A machine that moved after the mint is not hopped to with the same
+    ticket (its marker would refuse it there): the view closes with 4409 and the panel's new
+    ticket reaches the new holder.
+  - **Drain.** A replica shutdown closes bound views with the existing 1001 ("reconnect with a
+    new ticket"), the same as in-process views. It releases the stream, the codec, the hold and
+    the counts once. 1012 is used only for the caps, also when a send is what reached the byte
+    cap.
+  - **Fail closed.** A viewer recheck that cannot be read closes with 1011. A
+    `HostDeviceStream` recheck that cannot be read closes as `revoked`.
+  - **Evidence.**
+    - `viewer-bound-stream.test.ts`: marker order, kept on a failed open, reuse 4401, 4409 off
+      the holder, a move after the mint 4409 without a hop, lifetime and byte caps 1012 (also on
+      a send), 5 s recheck, unreadable recheck, drain, no marker in process.
+    - `isolated-device-calls.test.ts`: bound-form checks, an expired binding, a single open, the
+      binding spent, fail-closed checks.
+    - `isolated-device-provider.test.ts`: the revision's deadline bounds, bound (past expiry
+      plus margin) and unbound (past 60 s), each refused before any lane call.
+    - `isolated-device-stream.test.ts`: byte cap both ways, unreadable recheck.
+    - `isolated-gateway.dual.test.ts`: the real child on the holder, both ways; hold end; the
+      machine moving to the other replica; stream capture refusals (a full copy of a minted
+      binding refused only as not minted); and the whole viewer hop: a real ticket taken on the
+      non-holder, the HMAC hop, the mint and open on the holder, bytes both ways, then the same
+      ticket replayed directly to the holder (4401 by the marker), a forged hop record (4401,
+      nothing held), an unbound hold and a look-alike binding refused on the holder.
+    - Each guard was proven red by putting back its old behaviour.
+
+## The 5.3a marking: per transport, then the seam goes (2026-12-19)
+
+Coordinator rulings of 2026-12-19: forcing keys are per transport, with no compatibility path.
+Only dial-in is marked in 5.3a. Docker and E2B keep forcing until #2312, which also owns G5, G2b
+and G2c. The create/exec relaxation (G2a) stays closed under isolated placement.
+
+- **Transport, from the reviewed keys only.** The decision runs before anything loads, so the
+  transport comes from the revision's canonical keys, never from the provider object.
+  - `dial-in`: the revision declares a `permissions.dialin:<protocol>` key and no
+    `permissions.net.deviceengine:<name>` key.
+  - `engine`: the revision declares at least one device-engine key (Docker today).
+  - `cloud`: neither (E2B, and any other provider of `device-provider@2`).
+
+  A manifest that fits more than one class takes every class's key, so a mixed revision keeps
+  forcing until every class it declares is marked.
+- **Forcing keys.** For `device-provider@2` the provider forcing key becomes
+  `execution.provider.unsupported:device-provider@2:<transport>`. Every other point keeps
+  `execution.provider.unsupported:<point>`. The SDK adds `deviceProviderTransports(keys)` and
+  `ISOLATED_DEVICE_TRANSPORTS_SINCE`. 5.3a marks only `{ "dial-in": 17 }`.
+  - **No compat.** A grant that carries the old unqualified key no longer matches its revision's
+    decision, so it goes back to review and is never served wider. The changeset says so.
+- **What else 5.3a marks, at catalog 17** (the version after 4.4's 16; whichever marking lands
+  second takes the higher number).
+  - `permissions.dialin` and the three server device-access families
+    (`permissions.deviceaccess`, `permissions.deviceaccess.loopbackports`,
+    `permissions.deviceaccess.siteaccess`) move from realm fit `server` to `surface`, and join
+    `ISOLATED_SURFACE_SINCE`. Their server forcing reason goes, the same way the HTTP families'
+    went at catalog 12.
+  - `permissions.deviceaccess.host` keeps forcing the device realm, because a host service runs
+    as the person, outside the sandbox. The "host keys also force the server before 5.3a" rule
+    in `executionDecision` goes.
+  - `ISOLATED_SINCE["conversation-target@1"] = 17`.
+  - `DEVICE_ACCESS_SEAM_ENTRY` and its `DEVICE_ACCESS_SERVER_FAMILIES` exception are removed:
+    the marking replaces them.
+- **Retirement.** `forcingKeyPoint` reads the transport suffix. `retirableForcingKey` retires
+  `…:device-provider@2:dial-in` only when the transport's version is at most the live replicas'
+  floor (unchanged gate: every live replica reports catalog 17, fail closed). `engine` and
+  `cloud` keys never retire in 5.3a.
+- **The seam goes, as production wiring that does nothing until the marking.**
+  - The relay's and gateway's isolated capture, the facade (`installIsolatedDeviceCalls` with
+    the stream opener), `DeviceProviders`' isolated wrap, and the admission and revision device
+    grants are installed at boot on every replica, instead of under `deviceProviderFixture`,
+    `deviceAccessFixture` and the conversation-target fixture.
+  - Each is reached only by a revision the decision placed isolated. Before catalog 17 nothing is
+    (the forcing keys hold), so this PR can land and be reviewed ahead of the marking.
+  - Defense in depth, kept and tested: the isolated broker refuses the `device-docker` and
+    `device-e2b` engine kinds for every revision until #2312 marks them. The admission refuses an
+    isolated `device-provider@2` whose keys are not `dial-in`. G2a refuses the create/exec
+    relaxation under isolated placement.
+  - The test seams stay only where a test still needs a point that is not marked (Docker and E2B
+    under #2312).
+- **PRs.**
+  - **M1, production wiring (high risk, ready on green).** The seam gates become boot wiring
+    behind the decision, with the three refusals above and their tests. Nothing changes for a
+    released revision: they all still carry forcing keys.
+  - **M2, the marking (draft until 4.3b and the load2 runs).** It contains the per-transport
+    keys, catalog 17, the surface and point marks, retirement, the regenerated bootstrap
+    preseed and compose hashes, and the changeset (old grants re-review). It moves to ready only
+    with the X1/E1/E2 run IDs.
+- **Evidence for M2.** On load2 (not this Mac, never production): a real kernel stack with
+  isolated placement, a real `capybara-device` dialing in, and a real Browser run with a site
+  report (E2). The run IDs are recorded here and in the PR.
 
 ## PR split (each PR gets its own security review; all seam-gated until 5.3a)
 

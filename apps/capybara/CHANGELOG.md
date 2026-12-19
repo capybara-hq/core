@@ -1,5 +1,60 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.229
+
+### Minor Changes
+
+- d8a5e38: The device-engine guard reports `allowMissingSourceForTests` in every attest answer and warns at
+  startup while `DEVICE_ENGINE_ALLOW_MISSING_SOURCE_FOR_TESTS` is on. The kernel's Docker route
+  refuses such a guard (`test_source_flag`) unless its own test seam accepts it, `capybara
+  device-engine enroll` refuses it, and `capybara doctor isolation` shows it through an attest from a
+  kernel container and checks the host Docker socket the guard holds (a gid-0 socket is refused).
+
+### Patch Changes
+
+- be1b181: Adds the device Engine pairing record (`device_engine_pairings`, migration 0292) and the production
+  Docker route on it, not yet wired into device dispatch. New platform-only config:
+  `deployment.id` (`CAPYBARA_DEPLOYMENT_ID`) and `sandbox.dockerEngine.url`. The route attests
+  through sandbox-proxy and the device-engine guard on one connection that it never redials. Every
+  attest checks the guard's answer against `deployment.id` and the pairing record, and refuses a
+  missing required fact. The first attest enrolls the Engine automatically when no Docker device
+  exists. New CLI command `capybara device-engine enroll` for human re-enrollment.
+  `capybara doctor isolation` now prints the pairing state and the AppArmor (SELinux) note, and flags
+  the guard's missing-source test switch.
+- Updated dependencies [9bc0c34]
+- Updated dependencies [d2ab517]
+- Updated dependencies [2017b23]
+- Updated dependencies [4da87d5]
+- Updated dependencies [1558109]
+- Updated dependencies [be1b181]
+- Updated dependencies [d8a5e38]
+- Updated dependencies [3f6bbd2]
+- Updated dependencies [084d0a9]
+- Updated dependencies [ee45380]
+- Updated dependencies [b6dbc84]
+- Updated dependencies [fd7b469]
+- Updated dependencies [152b084]
+- Updated dependencies [b84213e]
+  - @capybara-hq/kernel@0.1.0-rc.200
+
+## 0.1.0-rc.228
+
+### Patch Changes
+
+- 2daf15b: The permission review names each device host service as running as the device's owner, outside
+  the sandbox. The extension page and the permission inventory say that the server is isolated,
+  rather than calling the whole plugin isolated.
+- Updated dependencies [4dc3158]
+- Updated dependencies [547b474]
+- Updated dependencies [ffa333d]
+- Updated dependencies [683f53e]
+- Updated dependencies [9322371]
+- Updated dependencies [a85c617]
+- Updated dependencies [d0d501b]
+- Updated dependencies [01c6461]
+- Updated dependencies [988b46e]
+  - @capybara-hq/kernel@0.1.0-rc.199
+
 ## 0.1.0-rc.227
 
 ### Patch Changes

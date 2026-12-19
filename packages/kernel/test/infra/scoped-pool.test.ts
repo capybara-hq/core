@@ -10,6 +10,11 @@ import {
   withOrgScope,
   withUnscopedQueryCheck,
 } from "../../src/infra/database/org-scope.js";
+import {
+  type KernelQueryDiagnostic,
+  kernelQueryDiagnostics,
+  traceKernelQueries,
+} from "../../src/infra/database/query-trace.js";
 import { ScopedPostgresDialect } from "../../src/infra/database/scoped-dialect.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { createLogger } from "../../src/log.js";
@@ -81,6 +86,57 @@ describe("db.rls off", () => {
     expect(s.org ?? "").toBe("");
     expect(s.rls ?? "").toBe("");
   });
+
+  it("reuses the plan of a recurring read, bounded like a scoped pool's (#2316)", async () => {
+    const db = pool("off", 1);
+    const read = (n: number) =>
+      sql<{ n: number }>`select ${n}::int as n where ${n}::int > 0`.execute(db);
+    for (const n of [1, 2, 3]) expect((await read(n)).rows).toEqual([{ n }]);
+    const prepared = await sql<{ name: string; statement: string }>`
+      select name, statement from pg_prepared_statements`.execute(db);
+    // prepared on its second sighting; the session carries no prepared scope statement
+    expect(prepared.rows).toEqual([
+      { name: "capybara_read_0", statement: expect.stringContaining("as n where") },
+    ]);
+    // still nothing in the session settings
+    const s = await settings(db);
+    expect(s.rls ?? "").toBe("");
+  });
+
+  it("discards a session whose prepared read was deallocated (#2316)", async () => {
+    const db = pool("off", 1);
+    const read = () => sql<{ n: number }>`select ${1}::int as n`.execute(db);
+    const pid = async () =>
+      (await sql<{ pid: number }>`select pg_backend_pid() as pid`.execute(db)).rows[0]?.pid;
+    await read();
+    await read();
+    const before = await pid();
+    await sql`deallocate all`.execute(db);
+    await expect(read()).rejects.toMatchObject({ code: "26000" });
+    expect(await pid()).not.toBe(before);
+    // a fresh session prepares the read again on its own sightings
+    await read();
+    expect((await read()).rows).toEqual([{ n: 1 }]);
+  });
+
+  it("discards a session whose prepared read's result type changed under it (#2316)", async () => {
+    const db = pool("off", 1);
+    // an extension's own migration changes a column under a live session
+    await sql`create table capybara.retyped_probe (id int primary key, v int)`.execute(db);
+    await sql`insert into capybara.retyped_probe values (1, 7)`.execute(db);
+    const read = () =>
+      sql<{ v: unknown }>`select v from capybara.retyped_probe where id = ${1}`.execute(db);
+    const pid = async () =>
+      (await sql<{ pid: number }>`select pg_backend_pid() as pid`.execute(db)).rows[0]?.pid;
+    await read();
+    await read();
+    const before = await pid();
+    await sql`alter table capybara.retyped_probe alter column v type text`.execute(db);
+    await expect(read()).rejects.toMatchObject({ code: "0A000" });
+    expect(await pid()).not.toBe(before);
+    expect((await read()).rows).toEqual([{ v: "7" }]);
+    expect((await read()).rows).toEqual([{ v: "7" }]);
+  });
 });
 
 describe("db.rls scoped", () => {
@@ -97,6 +153,41 @@ describe("db.rls scoped", () => {
       scope: "platform",
       rls: "off",
     });
+  });
+
+  it("traces a traced call's pool checkout as a wait, naming the session it opened (#2308)", async () => {
+    const db = pool("enforce", 1);
+    const read = () => sql<{ n: number }>`select ${1}::int as n`.execute(db);
+    const events: KernelQueryDiagnostic[] = [];
+    const sink = (event: unknown) => events.push(event as KernelQueryDiagnostic);
+    kernelQueryDiagnostics.subscribe(sink);
+    try {
+      // untraced: nothing, even with a subscriber
+      await read();
+      expect(events.filter((event) => event.wait !== undefined)).toEqual([]);
+    } finally {
+      kernelQueryDiagnostics.unsubscribe(sink);
+    }
+    const fresh = pool("enforce", 1);
+    const again = () => sql<{ n: number }>`select ${1}::int as n`.execute(fresh);
+    kernelQueryDiagnostics.subscribe(sink);
+    try {
+      await traceKernelQueries("call-acquire", async () => {
+        await again();
+        await again();
+      });
+    } finally {
+      kernelQueryDiagnostics.unsubscribe(sink);
+    }
+    const waits = events.filter((event) => event.wait !== undefined);
+    // the first checkout opened the pool's session; the second reused it
+    expect(waits.map(({ callId, wait, ok, newSession }) => [callId, wait, ok, newSession])).toEqual(
+      [
+        ["call-acquire", "acquire", true, true],
+        ["call-acquire", "acquire", true, false],
+      ],
+    );
+    for (const wait of waits) expect(wait.endedAt).toBeGreaterThanOrEqual(wait.startedAt);
   });
 
   it("enforce sends capybara.rls = enforce", async () => {

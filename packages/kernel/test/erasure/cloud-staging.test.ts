@@ -65,8 +65,8 @@ async function fixture(identified: boolean, owned = false) {
   await sql`INSERT INTO capybara.device_cleanup_routes VALUES (${route},'device-docker',${engine},${deployment},${Buffer.alloc(32)},${origin})`.execute(
     db,
   );
-  await sql`INSERT INTO capybara.device_provider_allocations(org_id,allocation_id,device_id,provider,deployment_id,engine_id,profile_digest,resource_role,instance_generation,fence,cleanup_credential_ref)
- VALUES(${org},${id},${org},'device-docker',${deployment},${engine},repeat('a',64),'instance',gen_random_uuid(),1,${version})`.execute(
+  await sql`INSERT INTO capybara.device_provider_allocations(org_id,allocation_id,device_id,provider,deployment_id,engine_id,profile_digest,resource_role,instance_generation,fence,credential_origin,cleanup_credential_ref)
+ VALUES(${org},${id},${org},'device-docker',${deployment},${engine},repeat('a',64),'instance',gen_random_uuid(),1,${origin},${version})`.execute(
     db,
   );
   await sql`INSERT INTO capybara.device_create_intents(org_id,allocation_id,source_id,provider,deployment_id,engine_id,instance_generation,resource_role,created_at,fence,route_version,credential_origin,org_key_owner,org_version,org_ciphertext,request_digest,dispatch_lease,dispatch_until)

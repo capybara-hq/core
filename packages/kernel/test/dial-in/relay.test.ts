@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import {
   DialInAnswerTimeoutError,
   type ExtensionContext,
@@ -9,6 +9,7 @@ import { startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createBus, createBusSubscriber } from "../../src/ctx/bus.js";
+import { createKeyring } from "../../src/ctx/secrets.js";
 import { storedResult } from "../../src/dial-in/envelope.js";
 import {
   deviceLeaseKey,
@@ -59,6 +60,7 @@ const targets = {
   current: (env: string) => published.current(env),
 } as Pick<DeviceTargets, "state" | "current"> as DeviceTargets;
 const log = createLogger("error", { write: () => {} });
+const keyring = createKeyring(randomBytes(32), []);
 
 const EXEC_RESULT = { exitCode: 0, stdout: "hi\n", stderr: "", truncated: false, timedOut: false };
 const LIMITS = {
@@ -99,6 +101,7 @@ const relayOver = (r: Redis) =>
     } as unknown as KernelConfigService,
     log,
     targets,
+    keyring,
   );
 
 /**
@@ -479,6 +482,7 @@ describe("DialInRelay", () => {
       } as unknown as KernelConfigService,
       log,
       targets,
+      keyring,
     );
     const t0 = Date.now();
     const call = rejection(stalling.request(env, execBody, { timeoutMs: 500, signal: signal() }));

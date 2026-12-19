@@ -16,6 +16,7 @@ import {
 } from "kysely";
 import pg from "pg";
 import { currentScope, type OrgScope, scopeKey, unscopedQueryCheck } from "./org-scope.js";
+import { kernelWaitStart, publishKernelWait } from "./query-trace.js";
 
 /**
  * `db.rls`: how the kernel pool carries the org scope to Postgres (RLS spec §5.2, §7).
@@ -75,30 +76,49 @@ const ROLLBACK = CompiledQuery.raw("rollback");
 
 type StandaloneScope = AsyncLocalStorage<{ scope: OrgScope | undefined }>;
 
+/** Prepared reads per connection. */
+const PREPARED_READS = 64;
+/** Reads longer than this count against {@link LONG_READS} as well. */
+const LONG_READ_CHARS = 4096;
 /**
- * Reuse plans for recurring scoped reads. A connection prepares at most 64 statements and
- * remembers at most 128 first sightings; query shapes seen only once never use a prepared slot.
- * PostgreSQL still chooses between custom and generic plans for the bound parameters.
+ * Long reads prepared per connection. A long read's cached plan can hold about 1 MiB of backend
+ * memory (the isolated grant read: 12.6 KB of SQL, 22 subqueries), so this caps that part at
+ * about 4 MiB per connection.
  */
-class ReadPlans {
+const LONG_READS = 4;
+/** Reads longer than this are never prepared. */
+const MAX_READ_CHARS = 32_768;
+
+/**
+ * Reuse plans for recurring reads, on scoped and `db.rls` off pools alike. A connection prepares at most 64 statements, at most 4
+ * of them long, and remembers at most 128 first sightings; query shapes seen only once never use
+ * a prepared slot. PostgreSQL still chooses between custom and generic plans for the bound
+ * parameters. Exported for its unit test.
+ */
+export class ReadPlans {
   private readonly seen = new Set<string>();
   private readonly prepared = new Map<string, string>();
+  private long = 0;
 
   nameFor(sql: string, parameters: ReadonlyArray<unknown>): string | undefined {
     // Avoid expanding wildcards in persistent prepared result types during rolling migrations.
+    // `count(*)` expands nothing.
     if (
       !parameters.length ||
-      sql.length > 4096 ||
+      sql.length > MAX_READ_CHARS ||
       !sql.startsWith("select ") ||
-      sql.includes("*") ||
+      sql.replaceAll("count(*)", "").includes("*") ||
       sql === SET_SCOPE
     )
       return undefined;
     const name = this.prepared.get(sql);
-    if (name || this.prepared.size >= 64) return name;
+    if (name || this.prepared.size >= PREPARED_READS) return name;
+    const long = sql.length > LONG_READ_CHARS;
+    if (long && this.long >= LONG_READS) return undefined;
     if (this.seen.delete(sql)) {
       const prepared = `capybara_read_${this.prepared.size}`;
       this.prepared.set(sql, prepared);
+      if (long) this.long += 1;
       return prepared;
     }
     if (this.seen.size === 128) {
@@ -158,14 +178,18 @@ function scopedStatement<R>(
   });
 }
 
-/** Initialize each physical session once, before Kysely can reserve it. */
+/**
+ * Initialize each physical session once, before Kysely can reserve it. `rls: off` initializes
+ * nothing (`initialize` false) and only reuses read plans (#2316).
+ */
 function withScopedConnections(
   pool: PostgresPool,
   mode: SessionMode,
   scopeStore: StandaloneScope | undefined,
+  { initialize: setup = true, plans: reuse = !!scopeStore } = {},
 ): PostgresPool {
   const wrapped = new WeakMap<PostgresPoolClient, PostgresPoolClient>();
-  const initialize = initializeScope(mode, !!scopeStore);
+  const initialize = setup ? initializeScope(mode, !!scopeStore) : undefined;
   return {
     ...(pool.Client ? { Client: pool.Client } : {}),
     // read per connection: an extension pool moves to a rotated password's options
@@ -174,17 +198,23 @@ function withScopedConnections(
     },
     end: () => pool.end(),
     async connect() {
-      const client = await pool.connect();
+      // a traced call's checkout wait, and whether the pool opened a session for it (#2308)
+      const acquireAt = kernelWaitStart();
+      const client = await pool.connect().catch((error: unknown) => {
+        publishKernelWait("acquire", acquireAt, false);
+        throw error;
+      });
       const existing = wrapped.get(client);
+      publishKernelWait("acquire", acquireAt, true, existing === undefined);
       if (existing) return existing;
       try {
-        await client.query(initialize, []);
+        if (initialize !== undefined) await client.query(initialize, []);
       } catch (error) {
         // Discard this session so a failed bootstrap cannot leave it checked out or usable.
         (client as pg.PoolClient).release(true);
         throw error;
       }
-      const plans = scopeStore ? new ReadPlans() : undefined;
+      const plans = reuse ? new ReadPlans() : undefined;
       let discard = false;
       const connection = new Proxy(client, {
         get(target, prop) {
@@ -202,7 +232,15 @@ function withScopedConnections(
                   ? pgClient.query({ text: query, values: [...parameters], name })
                   : target.query(query, parameters);
               return result.catch((error: unknown) => {
-                if (error instanceof pg.DatabaseError && error.code === "26000") discard = true;
+                // A failed named execution may leave a stale plan in the session: a deallocated
+                // statement (26000) or a result type changed by a migration under a live session
+                // (0A000 "cached plan must not change result type"). Retire the session rather
+                // than fail the read on it until the pool recycles it.
+                if (
+                  name !== undefined ||
+                  (error instanceof pg.DatabaseError && error.code === "26000")
+                )
+                  discard = true;
                 throw error;
               });
             };
@@ -501,7 +539,10 @@ function scoped(conn: DatabaseConnection): ScopedConnection {
 
 /**
  * The kernel pool's dialect: Kysely's Postgres dialect, with {@link ScopedDriver} unless `rls` is
- * `off` (then nothing changes, not even a round trip).
+ * `off`. With `off` nothing is sent for the scope, not even a round trip; recurring reads still
+ * reuse their plans with the same per-connection bounds (#2316). Like the scoped modes, this
+ * assumes direct PostgreSQL sessions (no transaction-mode pooler), as the kernel's session
+ * advisory locks already do.
  */
 export class ScopedPostgresDialect extends PostgresDialect {
   private readonly standaloneScope: StandaloneScope | undefined;
@@ -509,6 +550,10 @@ export class ScopedPostgresDialect extends PostgresDialect {
   constructor(
     config: PostgresDialectConfig,
     private readonly rls: RlsMode,
+    /**
+     * The pool is node-postgres on direct sessions: standalone scoped statements pipeline their
+     * prelude, and recurring reads may be prepared (in every mode). Off for other pools.
+     */
     extendedProtocol = false,
   ) {
     const start =
@@ -519,7 +564,20 @@ export class ScopedPostgresDialect extends PostgresDialect {
     const mode = rls === "enforce" ? "enforce" : "off";
     super(
       rls === "off"
-        ? config
+        ? {
+            ...config,
+            pool:
+              typeof pool === "function"
+                ? async (options) =>
+                    withScopedConnections(await pool(options), mode, undefined, {
+                      initialize: false,
+                      plans: extendedProtocol,
+                    })
+                : withScopedConnections(pool, mode, undefined, {
+                    initialize: false,
+                    plans: extendedProtocol,
+                  }),
+          }
         : {
             ...config,
             pool:

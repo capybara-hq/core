@@ -60,6 +60,7 @@ const closed = () => new Error("Scale connection closed");
 const limit = 2 ** 20;
 export class Peer {
   readonly disconnected = new AbortController();
+  private readonly outputClosed = new AbortController();
   private readonly iterator: AsyncIterator<Buffer>;
   private buffer = Buffer.alloc(0);
   constructor(
@@ -71,6 +72,7 @@ export class Peer {
     input.once("close", () => this.disconnected.abort());
     input.once("end", () => this.disconnected.abort());
     output.on("error", () => input.destroy());
+    output.once("close", () => this.outputClosed.abort());
   }
   close() {
     this.stop();
@@ -78,7 +80,15 @@ export class Peer {
   async write(value: unknown) {
     const data = `${JSON.stringify(value)}\n`;
     if (Buffer.byteLength(data) > limit) throw new Error("Scale frame too large");
-    if (!this.output.write(data)) await once(this.output, "drain");
+    // A write to an ended session would wait for a drain that never comes, and with nothing left
+    // to run the process would exit without its error: reject as a closed connection instead.
+    // The input may end first (a half-closed session still carries replies): only the output's own
+    // end counts.
+    if (this.output.destroyed || this.output.writableEnded) throw closed();
+    if (!this.output.write(data))
+      await once(this.output, "drain", { signal: this.outputClosed.signal }).catch(() => {
+        throw closed();
+      });
   }
   async read<T = unknown>(timeout = 45 * 60_000): Promise<T> {
     const timer = setTimeout(() => this.close(), timeout);

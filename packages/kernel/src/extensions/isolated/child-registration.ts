@@ -33,7 +33,7 @@ import {
 import { deepFreeze } from "../deep-freeze.js";
 import { runChannel } from "./child-channel.js";
 import type { ChildConnectorSessions } from "./child-connector.js";
-import { childDeviceProvider } from "./child-device-provider.js";
+import { childDeviceProvider, childE2bProvider } from "./child-device-provider.js";
 import { bodyPuller, childRouteSocket, responseWriter } from "./child-http.js";
 import {
   type ChildCallback,
@@ -301,10 +301,11 @@ export class ChildRegistrationLedger {
       provide: (point, impl) => {
         if (point === "device-provider@2") {
           if (!this.invocationBroker) throw new Error("Device broker unavailable");
-          const { descriptor, invoke } = childDeviceProvider(
-            impl as DeviceProvider,
-            this.invocationBroker,
-          );
+          // device-e2b registers the brokered transport; the host binds it to that name.
+          const { descriptor, invoke } =
+            Reflect.get(Object(impl), "transport") === "e2b"
+              ? childE2bProvider(impl, this.invocationBroker)
+              : childDeviceProvider(impl as DeviceProvider, this.invocationBroker);
           this.add(
             { kind: "device-provider", id: "device-provider", descriptor },
             descriptor.methods.map((method) => [

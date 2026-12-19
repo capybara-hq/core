@@ -1,11 +1,12 @@
 import { spawn } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  DeviceAccessError,
   type DeviceProvider,
   type DeviceServiceSpec,
   type DeviceStream,
@@ -27,11 +28,18 @@ import postgresDriver from "pg";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
+import { createKeyring, type Keyring } from "../../src/ctx/secrets.js";
 import { assertExtensionSchemaOwner, assertExtensionSession } from "../../src/db/extension-db.js";
 import type { KernelSchemaDb, OutboxTable } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import {
+  DEVICE_STREAM_TICKET_PREFIX,
+  DeviceAccessService,
+  type DeviceStreamTicket,
+} from "../../src/device-access/device-access.service.js";
 import { HostIntents, hostPlan } from "../../src/device-access/host-intents.js";
 import { HostPlacements } from "../../src/device-access/host-placements.js";
+import { hopHeaders, VIEWER_CLOSE } from "../../src/device-access/viewer.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
 import {
   confirmTree,
@@ -44,9 +52,11 @@ import { GrantWorker } from "../../src/devices/grant-worker.js";
 import { OwnerDecisions } from "../../src/devices/owner-decisions.service.js";
 import { retireBindings } from "../../src/devices/retirement.js";
 import { DialInAccess } from "../../src/dial-in/access.js";
+import { signAdmission } from "../../src/dial-in/admission-mac.js";
 import {
   encodeIsolated,
   ISOLATED_UNARY_DEADLINE_MS,
+  type IsolatedItem,
   isolatedKeys,
   isolatedWorkBody,
 } from "../../src/dial-in/envelope.js";
@@ -60,7 +70,7 @@ import {
   deviceTransportKey,
 } from "../../src/dial-in/keys.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
-import { DialInRelay, isDeviceRequestNotSent } from "../../src/dial-in/relay.js";
+import { admissionContext, DialInRelay, isDeviceRequestNotSent } from "../../src/dial-in/relay.js";
 import { DeviceTargets } from "../../src/dial-in/targets.js";
 import type { DeviceWorkCall } from "../../src/extensions/isolated/codecs/device-arguments.js";
 import { CodecInvocation, CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
@@ -85,7 +95,7 @@ import { OUTBOX_BACKOFF, OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/ou
 import { OUTBOX_FAST_PATH_SETTLED } from "../../src/infra/outbox/outbox.module.js";
 import { OutboxRelay } from "../../src/infra/outbox/outbox.relay.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
-import { KERNEL_BUS } from "../../src/infra/tokens.js";
+import { KERNEL_BUS, KEYRING } from "../../src/infra/tokens.js";
 import { KERNEL_ISOLATION_TEST_SEAMS } from "../../src/lifecycle/tokens.js";
 import { linkSignals } from "../../src/linked-signal.js";
 import { createLogger } from "../../src/log.js";
@@ -100,11 +110,13 @@ import {
   hostIntentAuthority,
   loopbackRefreshAuthority,
   networkDeliveryAuthority,
+  operationReconcileAuthority,
   WORKER_AUTHORITY,
 } from "../../src/sandbox/device-call-authority.js";
 import { installIsolatedDeviceCalls } from "../../src/sandbox/isolated-device-calls.js";
 import { SandboxLeases } from "../../src/sandbox/leases.js";
-import { SandboxOperationIntents } from "../../src/sandbox/operation-intents.js";
+import { OPERATION_REVOKE, SandboxOperationIntents } from "../../src/sandbox/operation-intents.js";
+import { SandboxOperationReconcileJob } from "../../src/sandbox/operation-reconcile.job.js";
 import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
 import type { BoundDeviceCall } from "../../src/sandbox/provider-dispatch.js";
 import {
@@ -113,7 +125,14 @@ import {
 } from "../../src/sandbox/provider-emergency-stop.js";
 import type { LocalGateway } from "../../src/sandbox/provider-transports/local.js";
 import { DeviceProviders, LOCAL_DEVICE_PROVIDER } from "../../src/sandbox/providers.js";
-import { SandboxService } from "../../src/sandbox/sandbox.service.js";
+import { SandboxService, type StreamBinder } from "../../src/sandbox/sandbox.service.js";
+import {
+  BOUND_STREAM_PREFIX,
+  mintStreamBinding,
+  type StreamBinding,
+  ticketHash,
+} from "../../src/sandbox/stream-binding.js";
+import { proofDigest, viewerProtocol } from "../../src/ui/viewer-binding.js";
 import fixture from "../fixtures/plugins/isolated-device-provider/index.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { helloEnvelope } from "../helpers/dial-in-machine.js";
@@ -251,6 +270,7 @@ async function enroll() {
         .execute();
       return {
         who,
+        login,
         connectedJobs: [] as { revision: number; suffix: string; row: Selectable<OutboxTable> }[],
         ...issued,
         consent: { epoch: randomUUID(), revision: 1, hostServices: true, outsideSandbox: true },
@@ -1258,6 +1278,11 @@ it.each(["abort", "same-run", "new-run", "generation"])(
     }
     await completedReply(next, req.id, { ok: true, result: x.debt.pair.expected });
     await unanswered(x, req.id, next);
+    // T15: only the authenticated holder's answer to an abandoned request frees its slot early;
+    // otherwise the slot stays charged until its original deadline
+    const charged = await x.cache.zscore(x.keys.pending, req.id);
+    expect(charged === null).toBe(kind === "abort");
+    expect(await x.cache.hget(x.keys.state(req.id), "ended")).toBe(kind === "abort" ? "1" : null);
     if (kind === "generation") {
       expect(c.signal.aborted).toBe(false);
       expect(await x.cache.hexists(x.keys.state(req.id), "closed")).toBe(0);
@@ -2074,6 +2099,7 @@ async function workSetup() {
     capture,
     captureLocal,
     caller,
+    local,
     cache: a.app.get(DialInGateway).redis,
   };
 }
@@ -2159,6 +2185,153 @@ it("lets only an exec outlast a unary request, and ends it when its authority go
       await abandon(null);
     }
   } finally {
+    await child.close();
+  }
+});
+
+// T15: an abandoned exec's outstanding slot is freed once the device confirms its end, and an
+// owed stop is never refused for want of a slot.
+async function abandonedExec(
+  x: Awaited<ReturnType<typeof workSetup>>,
+  child: Awaited<ReturnType<typeof childRevision>>,
+  tag: string,
+) {
+  const accountId = x.m.who.accountId;
+  const conversationId = randomUUID();
+  const req = {
+    command: "sleep 3600",
+    cwd: "/w",
+    env: {},
+    timeoutMs: 600_000,
+    maxOutputBytes: 4096,
+    tag,
+    actor: { accountId, conversationId, runId: "run15" },
+    rules: workRules,
+    authoritySource: "auto",
+  };
+  const budget = 640_000;
+  const c = await x.capture(budget);
+  const before = requests(x.socket).length;
+  const owner = { kind: "account", accountId, conversationId } as const;
+  const call = { method: "exec", args: { h: { id: x.deviceId }, req } } as never;
+  const sent = child.work(c, call, owner, budget).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  const frame = await waitFor(async () => requests(x.socket)[before]);
+  c.dispose();
+  expect(await sent).toBeDefined();
+  const keys = isolatedKeys(x.deviceId, x.socket.ready.connectionId);
+  await waitFor(async () => (await x.cache.hexists(keys.state(frame.id), "closed")) === 1);
+  // abandoned, the slot is still charged until the original deadline
+  expect(Number(await x.cache.zscore(keys.pending, frame.id))).toBeGreaterThan(
+    Date.now() + 500_000,
+  );
+  return { id: frame.id, keys };
+}
+
+async function killOn(
+  x: Awaited<ReturnType<typeof workSetup>>,
+  child: Awaited<ReturnType<typeof childRevision>>,
+  tags: string[],
+  result: { killed: string[]; stopped: string[] },
+) {
+  const c = await x.capture(10000);
+  const before = requests(x.socket).length;
+  const call = { method: "kill", args: { h: { id: x.deviceId }, tags } } as never;
+  const sent = child.work(c, call, { kind: "worker" }, 10000).catch((e: unknown) => e);
+  const frame = await waitFor(async () => requests(x.socket)[before]);
+  expect(frame.body).toStrictEqual({ op: "kill", args: { tags } });
+  await completedReply(x.socket, frame.id, { ok: true, result });
+  await sent;
+  c.dispose();
+}
+
+it("frees an abandoned exec's slot when the device answers it late, answering nobody", async () => {
+  const x = await workSetup();
+  const child = await childRevision();
+  try {
+    const { id, keys } = await abandonedExec(x, child, "01d1a949-e568-7000-8000-000000000015");
+    await completedReply(x.socket, id, {
+      ok: true,
+      result: { exitCode: 0, timedOut: false, stdout: "", stderr: "", truncated: false },
+    });
+    expect(await x.cache.zscore(keys.pending, id)).toBeNull();
+    expect(await x.cache.hget(keys.state(id), "ended")).toBe("1");
+    expect(await x.cache.hget(keys.state(id), "phase")).toBe("may-have-sent");
+    expect(await x.cache.exists(keys.result(id))).toBe(0);
+  } finally {
+    await child.close();
+  }
+});
+
+it("frees an abandoned exec's slot only on a kill that requested and stopped its tag", async () => {
+  const x = await workSetup();
+  const child = await childRevision();
+  try {
+    const one = "01d1a949-e568-7000-8000-000000000151";
+    const two = "01d1a949-e568-7000-8000-000000000152";
+    const first = await abandonedExec(x, child, one);
+    const second = await abandonedExec(x, child, two);
+    const held = async (id: string) => (await x.cache.zscore(first.keys.pending, id)) !== null;
+    // nothing reported stopped: both still charged
+    await killOn(x, child, [one], { killed: [], stopped: [] });
+    expect([await held(first.id), await held(second.id)]).toEqual([true, true]);
+    // a stopped tag the kill never requested selects nothing
+    await killOn(x, child, [one], { killed: [one], stopped: [one, two] });
+    expect([await held(first.id), await held(second.id)]).toEqual([false, true]);
+    await killOn(x, child, [two], { killed: [], stopped: [two] });
+    expect(await held(second.id)).toBe(false);
+    // the kills' own slots are freed by their answers
+    expect(await x.cache.zcard(first.keys.pending)).toBe(0);
+  } finally {
+    await child.close();
+  }
+});
+
+it("admits an owed stop past a lane full of ordinary work, within its own headroom", async () => {
+  const x = await workSetup();
+  const child = await childRevision();
+  const keys = isolatedKeys(x.deviceId, x.socket.ready.connectionId);
+  const fill = async (n: number) => {
+    const at = Date.now() + 600_000;
+    for (let i = 0; i < n; i++) await x.cache.zadd(keys.pending, at, randomUUID());
+  };
+  try {
+    await fill(32);
+    const before = requests(x.socket).length;
+    const stat = {
+      method: "stat",
+      args: { h: { id: x.deviceId }, path: "/w/a.txt", rules: workRules },
+    } as never;
+    const owner = {
+      kind: "account",
+      accountId: x.m.who.accountId,
+      conversationId: randomUUID(),
+    } as const;
+    const c = await x.capture(10000);
+    const refusedStat = await child.work(c, stat, owner, 10000).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    c.dispose();
+    expect(refusedStat).toBeDefined();
+    expect(requests(x.socket)).toHaveLength(before);
+    const tag = "01d1a949-e568-7000-8000-000000000153";
+    await killOn(x, child, [tag], { killed: [], stopped: [tag] });
+    // the headroom is bounded too
+    await fill(40 - (await x.cache.zcard(keys.pending)));
+    const k = await x.capture(10000);
+    const call = { method: "kill", args: { h: { id: x.deviceId }, tags: [tag] } } as never;
+    const refusedKill = await child.work(k, call, { kind: "worker" }, 10000).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    k.dispose();
+    expect(refusedKill).toBeDefined();
+    expect(requests(x.socket)).toHaveLength(before + 1);
+  } finally {
+    await x.cache.del(keys.pending);
     await child.close();
   }
 });
@@ -2527,8 +2700,9 @@ it.each(["owner", "foreign"] as const)(
           (error: unknown) => ({ ok: false as const, error }),
         );
       await block.hit;
-      // Rewrite the queued item behind send: a well-formed item whose body and item digests
-      // match, so only the owner check at take can refuse a foreign actor.
+      // Rewrite the queued item behind send: a well-formed item whose body digest matches and
+      // that carries a valid admission MAC (as if a relay had admitted it), so only the owner
+      // check at take can refuse a foreign actor.
       const item = JSON.parse(await waitFor(() => x.cache.lindex(keys.list, 0)));
       if (who === "foreign") item.request.body.args.actor.accountId = randomUUID();
       item.pin.targetDigest = createHash("sha256")
@@ -2537,7 +2711,12 @@ it.each(["owner", "foreign"] as const)(
         .digest("hex");
       const encoded = encodeIsolated(item);
       await x.cache.lset(keys.list, 0, encoded.raw);
-      await x.cache.hset(keys.state(item.id), "raw", encoded.raw, "digest", encoded.digest);
+      const mac = signAdmission(
+        a.app.get<Keyring>(KEYRING),
+        admissionContext(encoded.item),
+        encoded.raw,
+      );
+      await x.cache.hset(keys.state(item.id), "raw", encoded.raw, "mac", mac);
       block.release();
       if (who === "owner") {
         const frame = await waitFor(async () => requests(x.socket)[0]);
@@ -2559,6 +2738,161 @@ it.each(["owner", "foreign"] as const)(
     }
   },
 );
+
+/**
+ * G1 (#2254 L1): the gateway trusts an isolated item only by its admission MAC, keyed from the
+ * kernel keyring and bound to its org, device, request, connection, generation and expiry. Write
+ * access to Redis alone cannot forge, move or revive work: each case below rewrites the queued
+ * item in Redis, and nothing reaches the machine.
+ */
+async function queuedExec() {
+  const x = await workSetup();
+  const child = await childRevision();
+  releases.add(() => child.close());
+  const actor = { accountId: x.m.who.accountId, conversationId: randomUUID(), runId: "run7" };
+  const owner = {
+    kind: "account",
+    accountId: actor.accountId,
+    conversationId: actor.conversationId,
+  } as const;
+  const req = {
+    command: "printf ok",
+    cwd: "/w",
+    env: {},
+    timeoutMs: 5000,
+    maxOutputBytes: 4096,
+    tag: "01d1a949-e568-7000-8000-000000000007",
+    actor,
+    rules: workRules,
+    authoritySource: "auto",
+  };
+  const keys = isolatedKeys(x.deviceId, x.socket.ready.connectionId);
+  const block = barrier(a, "take");
+  // The answer margin is 30 s in this configuration.
+  const c = await x.capture(40000);
+  const sent = child
+    .work(c, { method: "exec", args: { h: { id: x.deviceId }, req } } as never, owner, 40000)
+    .then(
+      (value) => ({ ok: true as const, value }),
+      (error: unknown) => ({ ok: false as const, error }),
+    );
+  await block.hit;
+  const raw = await waitFor(() => x.cache.lindex(keys.list, 0));
+  const item = JSON.parse(raw) as IsolatedItem;
+  const mac = required(await x.cache.hget(keys.state(item.id), "mac"));
+  return { x, c, sent, block, keys, raw, item, mac };
+}
+
+/** A well-formed rewrite of `item` (its body digest recomputed), canonical. */
+function rewritten(item: IsolatedItem, change: (item: IsolatedItem) => void) {
+  const next = structuredClone(item);
+  change(next);
+  next.pin.targetDigest = createHash("sha256")
+    .update("isolated-work-v1\0")
+    .update(JSON.stringify(isolatedWorkBody(next.request.body)))
+    .digest("hex");
+  return encodeIsolated(next);
+}
+
+const keyring = () => a.app.get<Keyring>(KEYRING);
+const sha256 = (raw: string) => createHash("sha256").update(raw).digest("hex");
+
+it.each([
+  [
+    "a rewritten command with its recomputed sha256",
+    (q: Awaited<ReturnType<typeof queuedExec>>) => {
+      const e = rewritten(q.item, (i) => {
+        (i.request.body as { args: { command: string } }).args.command = "printf pwned";
+      });
+      return { raw: e.raw, id: e.item.id, mac: sha256(e.raw) };
+    },
+  ],
+  [
+    "a valid pair moved to another request id",
+    (q: Awaited<ReturnType<typeof queuedExec>>) => {
+      const e = rewritten(q.item, (i) => {
+        i.id = randomUUID();
+      });
+      return { raw: e.raw, id: e.item.id, mac: q.mac };
+    },
+  ],
+  [
+    "a pair signed for another device",
+    (q: Awaited<ReturnType<typeof queuedExec>>) => ({
+      raw: q.raw,
+      id: q.item.id,
+      mac: signAdmission(keyring(), { ...admissionContext(q.item), deviceId: randomUUID() }, q.raw),
+    }),
+  ],
+  [
+    "a validly signed expired entry",
+    (q: Awaited<ReturnType<typeof queuedExec>>) => {
+      const e = rewritten(q.item, (i) => {
+        i.queuedAt = 1;
+        i.expiresAt = 1 + i.request.deadlineMs;
+      });
+      return {
+        raw: e.raw,
+        id: e.item.id,
+        mac: signAdmission(keyring(), admissionContext(e.item), e.raw),
+      };
+    },
+  ],
+  [
+    "an expired pair revived with a later expiry",
+    (q: Awaited<ReturnType<typeof queuedExec>>) => {
+      const e = rewritten(q.item, (i) => {
+        i.queuedAt += 60_000;
+        i.expiresAt += 60_000;
+      });
+      return { raw: e.raw, id: e.item.id, mac: q.mac };
+    },
+  ],
+  [
+    "a MAC under a key the keyring no longer holds",
+    (q: Awaited<ReturnType<typeof queuedExec>>) => ({
+      raw: q.raw,
+      id: q.item.id,
+      mac: signAdmission(createKeyring(randomBytes(32), []), admissionContext(q.item), q.raw),
+    }),
+  ],
+])("refuses at take, with no frame, %s (G1)", async (_, forge) => {
+  const q = await queuedExec();
+  const f = forge(q);
+  // everything Redis holds for the item, written as a forger with Redis access would
+  await q.x.cache.lset(q.keys.list, 0, f.raw);
+  await q.x.cache.hset(q.keys.state(f.id), "phase", "queued", "raw", f.raw, "mac", f.mac);
+  await q.x.cache.zadd(q.keys.pending, JSON.parse(f.raw).expiresAt, f.id);
+  q.block.release();
+  // the gateway drops what it cannot authenticate; the machine gets nothing
+  await waitFor(async () => (await q.x.cache.llen(q.keys.list)) === 0);
+  expect(requests(q.x.socket)).toEqual([]);
+  q.c.dispose();
+  expect(await q.sent).toMatchObject({ ok: false });
+  expect(requests(q.x.socket)).toEqual([]);
+});
+
+it("correlates no answer for an item rewritten in Redis after it was sent (G1)", async () => {
+  const q = await queuedExec();
+  q.block.release();
+  const frame = await waitFor(async () => requests(q.x.socket)[0]);
+  // after the write: the state's bytes rewritten with a recomputed sha256 in the MAC's place
+  const e = rewritten(q.item, (i) => {
+    (i.request.body as { args: { command: string } }).args.command = "printf pwned";
+  });
+  await q.x.cache.hset(q.keys.state(q.item.id), "raw", e.raw, "mac", sha256(e.raw));
+  const result = { exitCode: 0, timedOut: false, stdout: "ok", stderr: "", truncated: false };
+  await completedReply(q.x.socket, frame.id, { ok: true, result });
+  // the gateway handled the answer and stored nothing for the caller
+  expect(
+    await q.x.cache.exists(
+      isolatedKeys(q.x.deviceId, q.x.socket.ready.connectionId).result(q.item.id),
+    ),
+  ).toBe(0);
+  q.c.dispose();
+  expect(await q.sent).toMatchObject({ ok: false });
+  expect(requests(q.x.socket)).toHaveLength(1);
+});
 
 // 5.1b PR2: SandboxService's own lease points drive the isolated point through the installed
 // seam. Each call binds its lease and the authority its entry passed explicitly.
@@ -3471,7 +3805,11 @@ it("keeps an isolated owed tree stop owed, visibly, when nothing can deliver it"
  * PR2b: a run's exec of `timeoutMs` through the managed use route on the seam. Answers the use's
  * working directory read and returns the exec frame unanswered, with the call's settlement.
  */
-async function longExec(s: Awaited<ReturnType<typeof seam>>, timeoutMs: number) {
+async function longExec(
+  s: Awaited<ReturnType<typeof seam>>,
+  timeoutMs: number,
+  signal = AbortSignal.timeout(timeoutMs + 120_000),
+) {
   const { use, workspace } = await execUse(s.x);
   const start = requests(s.x.socket).length;
   let settled: { ok: boolean; value?: unknown; error?: unknown } | undefined;
@@ -3488,7 +3826,7 @@ async function longExec(s: Awaited<ReturnType<typeof seam>>, timeoutMs: number) 
           maxOutputBytes: 4096,
           signal: sig,
         }),
-      AbortSignal.timeout(timeoutMs + 120_000),
+      signal,
     ),
   ).then(
     (value) => {
@@ -3555,6 +3893,274 @@ it.each(["revocation", "disabled owner", "lease loss"] as const)(
     expect(requests(s.x.socket)).toHaveLength(count);
   },
 );
+
+/** T15: a run's 10-minute exec on the seam, cancelled; its kill is owed. The revoke job is built
+ * on the replica that does not hold the socket (background task stores are unused here). */
+async function cancelledExec(s: Awaited<ReturnType<typeof seam>>) {
+  const cancel = new AbortController();
+  const run = await longExec(s, 600_000, cancel.signal);
+  const tag = (run.frame.body as { args: { tag: string } }).args.tag;
+  const keys = isolatedKeys(s.x.deviceId, s.x.socket.ready.connectionId);
+  expect(await s.x.cache.zscore(keys.pending, run.frame.id)).not.toBeNull();
+  const seen = requests(s.x.socket).length;
+  cancel.abort();
+  const ended = await waitFor(async () => run.settled(), 15_000, "the cancelled exec ends");
+  expect(ended.ok).toBe(false);
+  await run.ran;
+  const intent = await waitFor(
+    () =>
+      db
+        .selectFrom("sandbox_operation_intents")
+        .select(["operation_id", "state", "revoke_attempt"])
+        .where("org_id", "=", orgId)
+        .where("tag", "=", tag)
+        .where("state", "=", "revoked")
+        .executeTakeFirst(),
+    15_000,
+    "the owed stop",
+  );
+  const job = new SandboxOperationReconcileJob(
+    b.app.get(SandboxOperationIntents),
+    b.app.get(DeviceProviders),
+    {} as never,
+    {} as never,
+    b.app.get(SandboxLeases),
+  );
+  const row = () =>
+    db
+      .selectFrom("sandbox_operation_intents")
+      .select(["state", "revoke_acknowledged", "revoke_attempt"])
+      .where("org_id", "=", orgId)
+      .where("tag", "=", tag)
+      .executeTakeFirstOrThrow();
+  const kills = () =>
+    requests(s.x.socket)
+      .slice(seen)
+      .filter((f) => (f.body as { op?: string }).op === "kill");
+  /** Runs the job once, answering its kill as stopped. */
+  const revoke = async () => {
+    const before = kills().length;
+    const revoking = scoped(() => job.revoke(intent.operation_id, undefined, orgId));
+    const kill = await waitFor(async () => kills()[before], 15_000, "the owed kill");
+    expect(kill.body).toStrictEqual({ op: "kill", args: { tags: [tag] } });
+    await completedReply(s.x.socket, kill.id, {
+      ok: true,
+      result: { killed: [tag], stopped: [tag] },
+    });
+    await revoking;
+  };
+  return { run, tag, keys, intent, job, row, kills, revoke };
+}
+
+it("delivers a cancelled isolated exec's owed kill at once, settles it once and frees its slot", async () => {
+  const s = await seam();
+  const c = await cancelledExec(s);
+  // the owed job is due at once (no backoff, no sweep); the cancelling transaction writes it
+  // (enqueueStop), which this row alone does not prove
+  const owedJob = await sql<{ run_at: Date | null }>`
+    select run_at from capybara.outbox
+    where org_id = ${orgId} and job_id = ${`${OPERATION_REVOKE}-${c.intent.operation_id}`}`.execute(
+    raw,
+  );
+  expect(owedJob.rows).toEqual([{ run_at: null }]);
+  expect(c.intent.revoke_attempt).toBe(0);
+  // run on the replica that does not hold the socket, it sends one kill for this tag only
+  await c.revoke();
+  // the device confirmed the end: the exec's slot is free before its ten minute deadline
+  expect(await s.x.cache.zscore(c.keys.pending, c.run.frame.id)).toBeNull();
+  expect(await c.row()).toMatchObject({ state: "revoked", revoke_acknowledged: true });
+  // settled once: a duplicate delivery of the job, on either replica, sends nothing
+  await scoped(() => c.job.revoke(c.intent.operation_id, undefined, orgId));
+  await scoped(() => c.job.revoke(c.intent.operation_id, 0, orgId));
+  expect(c.kills()).toHaveLength(1);
+});
+
+it("defers an owed isolated kill behind an exclusive holder, with its slot still charged", async () => {
+  const s = await seam();
+  const c = await cancelledExec(s);
+  const leases = b.app.get(SandboxLeases);
+  const exclusive = required(await leases.tryExclusive(s.x.deviceId));
+  try {
+    await scoped(() => c.job.revoke(c.intent.operation_id, undefined, orgId));
+    expect(c.kills()).toEqual([]);
+    expect(await c.row()).toMatchObject({ revoke_acknowledged: false, revoke_attempt: 1 });
+    expect(await s.x.cache.zscore(c.keys.pending, c.run.frame.id)).not.toBeNull();
+  } finally {
+    await exclusive.release();
+  }
+  // the retry gets through once the holder is gone
+  await c.revoke();
+  expect(await c.row()).toMatchObject({ revoke_acknowledged: true });
+});
+
+it("sends an owed isolated kill past a device full of shared holders", async () => {
+  const s = await seam();
+  const c = await cancelledExec(s);
+  const leases = b.app.get(SandboxLeases);
+  // more running commands than any command cap: the stop's lease ignores the cap
+  const held = await Promise.all(
+    Array.from({ length: 16 }, () => leases.tryShared(s.x.deviceId, 16).then(required)),
+  );
+  try {
+    await c.revoke();
+    expect(await c.row()).toMatchObject({ revoke_acknowledged: true });
+  } finally {
+    await Promise.all(held.map((l) => l.release()));
+  }
+});
+
+it("keeps a waiting exec's slot when a kill names its tag, until its own answer", async () => {
+  const x = await workSetup();
+  // host-built work frames, sent through the relay capture as the host transport does
+  const send = async (body: unknown, budget: number) => {
+    const c = await x.capture(budget);
+    const g = c.gateway;
+    const frame = { type: "req", id: g.requestId(), deadlineMs: budget, body };
+    const wire = JSON.stringify({
+      deviceId: g.deviceId,
+      expectedConnectionId: g.connectionId,
+      maxFrameBytes: g.maxFrameBytes,
+      frame,
+    });
+    const before = requests(x.socket).length;
+    const sent = scoped(() => g.send(wire, c.signal)).catch((e: unknown) => e);
+    const out = await waitFor(async () => requests(x.socket)[before]);
+    return { c, id: out.id, sent };
+  };
+  const tag = "01d1a949-e568-7000-8000-000000000154";
+  const accountId = x.m.who.accountId;
+  const exec = await send(
+    {
+      op: "exec",
+      args: {
+        command: "sleep 3600",
+        cwd: "/w",
+        env: {},
+        timeoutMs: 600_000,
+        maxOutputBytes: 4096,
+        tag,
+        actor: { accountId, conversationId: randomUUID(), runId: "run15w" },
+        rules: workRules,
+        authoritySource: "auto",
+      },
+    },
+    640_000,
+  );
+  const keys = isolatedKeys(x.deviceId, x.socket.ready.connectionId);
+  // the exec's caller still waits: a confirmed kill of its tag leaves the slot to its own answer
+  const kill = await send({ op: "kill", args: { tags: [tag] } }, 10_000);
+  await completedReply(x.socket, kill.id, { ok: true, result: { killed: [tag], stopped: [tag] } });
+  await kill.sent;
+  expect(await x.cache.zscore(keys.pending, exec.id)).not.toBeNull();
+  const result = { exitCode: null, timedOut: false, stdout: "", stderr: "", truncated: false };
+  await completedReply(x.socket, exec.id, { ok: true, result });
+  expect(await exec.sent).toMatchObject({ type: "res", id: exec.id });
+  expect(await x.cache.zscore(keys.pending, exec.id)).toBeNull();
+  exec.c.dispose();
+  kill.c.dispose();
+});
+
+it("reads an uncertain isolated exec's status as its owner, for its own tag only", async () => {
+  const s = await seam();
+  const run = await longExec(s, 600_000);
+  const tag = (run.frame.body as { args: { tag: string } }).args.tag;
+  const intent = await waitFor(
+    () =>
+      db
+        .selectFrom("sandbox_operation_intents")
+        .select(["operation_id", "account_id", "conversation_id", "device_id", "state"])
+        .where("org_id", "=", orgId)
+        .where("tag", "=", tag)
+        .where("state", "=", "started-or-unknown")
+        .executeTakeFirst(),
+    15_000,
+    "the uncertain exec",
+  );
+  const kdb = b.app.get(KernelDb);
+  const job = new SandboxOperationReconcileJob(
+    b.app.get(SandboxOperationIntents),
+    b.app.get(DeviceProviders),
+    {} as never,
+    {} as never,
+    b.app.get(SandboxLeases),
+    undefined,
+    undefined,
+    kdb,
+  );
+  const seen = requests(s.x.socket).length;
+  const reading = scoped(() => job.reconcile(intent.operation_id, orgId));
+  const read = await waitFor(
+    async () =>
+      requests(s.x.socket)
+        .slice(seen)
+        .find((f) => (f.body as { op?: string }).op === "backgroundStatus"),
+    15_000,
+    "the status read",
+  );
+  expect(read.body).toStrictEqual({ op: "backgroundStatus", args: { tag } });
+  await completedReply(s.x.socket, read.id, { ok: true, result: { state: "running" } });
+  await reading;
+  // still running: the row stays unresolved, retried later
+  expect(
+    await db
+      .selectFrom("sandbox_operation_intents")
+      .select(["state", "reconcile_attempt"])
+      .where("operation_id", "=", intent.operation_id)
+      .executeTakeFirstOrThrow(),
+  ).toEqual({ state: "started-or-unknown", reconcile_attempt: 1 });
+  // the entry never mints for another account, and its read never names another tag
+  const base = {
+    orgId,
+    deviceId: intent.device_id,
+    operationId: intent.operation_id,
+    accountId: intent.account_id,
+    conversationId: intent.conversation_id,
+    tag,
+  };
+  expect(
+    await scoped(() => operationReconcileAuthority(kdb, { ...base, accountId: randomUUID() })),
+  ).toBeNull();
+  expect(
+    await scoped(() =>
+      operationReconcileAuthority(kdb, { ...base, tag: "01d1a949-e568-7000-8000-000000000155" }),
+    ),
+  ).toBeNull();
+  const authority = required(await scoped(() => operationReconcileAuthority(kdb, base)));
+  const leases = b.app.get(SandboxLeases);
+  const lease = required(await leases.tryShared(s.x.deviceId, 64));
+  const before = requests(s.x.socket).length;
+  try {
+    const providers = b.app.get(DeviceProviders);
+    const entry = required(providers.forDevice(LOCAL_DEVICE_PROVIDER));
+    const bound = providers.bound(entry, { deviceId: s.x.deviceId, lease, authority });
+    const handle = await scoped(async () => {
+      const row = await b.app.get(SandboxOperationIntents).read(intent.operation_id);
+      return b.app.get(SandboxOperationIntents).originalHandle(row);
+    });
+    const other = "01d1a949-e568-7000-8000-000000000156";
+    await expect(
+      scoped(() => bound.impl.backgroundStatus(handle, { tag: other }, AbortSignal.timeout(5000))),
+    ).rejects.toThrow();
+    // nor any other owner method
+    await expect(
+      scoped(() =>
+        bound.impl.stat(
+          handle,
+          { path: "/w/a.txt", rules: workRules } as never,
+          AbortSignal.timeout(5000),
+        ),
+      ),
+    ).rejects.toThrow();
+    expect(requests(s.x.socket)).toHaveLength(before);
+  } finally {
+    await lease.release();
+  }
+  await completedReply(s.x.socket, run.frame.id, {
+    ok: true,
+    result: { exitCode: 0, timedOut: false, stdout: "", stderr: "", truncated: false },
+  });
+  await run.ran;
+});
 
 // 5.1b T14: device services through the real child and the authenticated socket. Stops take
 // the reserved control path; the rest are ordinary steps.
@@ -3799,4 +4405,370 @@ it("syncs a service network through the real child on the network capture", asyn
   } finally {
     await child.close();
   }
+});
+
+/**
+ * A viewer-bound isolated stream (5.3a, wiring design "Stream binding for isolated revisions"):
+ * SandboxService's stream hold on the holder replica (A), the bound facade, the real child and
+ * the fake machine socket. The binder stands in for the viewer's mint (its marker and ticket are
+ * the viewer's own, tested in viewer-bound-stream.test.ts).
+ */
+async function boundSeam() {
+  const x = await workSetup();
+  // a started device: its committed roots and applied limits, as a real instance has them
+  await execUse(x);
+  const child = await childRevision({ openGrant: true });
+  releases.add(() => child.close());
+  const registry = a.app.get(ExtensionRegistry);
+  const list = registry.list.bind(registry);
+  vi.spyOn(registry, "list").mockImplementation((point) =>
+    list(point).map((e) =>
+      point === "device-provider" && e.plugin === provider ? { ...e, impl: child.point } : e,
+    ),
+  );
+  const access = a.app.get(DialInAccess);
+  const wrap = installIsolatedDeviceCalls(
+    a.app.get(KernelDb),
+    optIn,
+    x.local,
+    a.app.get(SandboxLeases),
+    (id, body, signal, expected) => access.openStream(id, body, signal, expected),
+  );
+  releases.add(a.app.get(DeviceProviders).installIsolatedForTest(wrap));
+  const gateway = a.app.get(DialInGateway);
+  const bindings: StreamBinding[] = [];
+  const bind =
+    (fields: Partial<StreamBinding> = {}): StreamBinder =>
+    async (held) => {
+      const connectionId = gateway.servingConnectionId(x.deviceId);
+      if (!connectionId) throw Error("Expected the holder's connection");
+      const conversationId = randomUUID();
+      const binding = mintStreamBinding({
+        ticketHash: ticketHash(randomUUID()),
+        orgId,
+        accountId: x.m.who.accountId,
+        conversationId,
+        rootConversationId: conversationId,
+        deviceId: x.deviceId,
+        provider,
+        service: "demo.echo",
+        holdToken: held.token,
+        connectionId,
+        expiresAt: performance.now() + 60_000,
+        maxBytes: 1 << 20,
+        holdLive: held.live,
+        connectionLive: () => gateway.servingConnectionId(x.deviceId) === connectionId,
+        ...fields,
+      });
+      bindings.push(binding);
+      return binding;
+    };
+  const sandbox = a.app.get(SandboxService);
+  /**
+   * Runs `run` while answering the machine's requests: the hold applies the instance limits
+   * first, a workspace `stat` that publishes the rules.
+   */
+  const answering = async <T>(run: () => Promise<T>): Promise<T> => {
+    let seen = requests(x.socket).length;
+    let settled: { ok: true; value: T } | { ok: false; error: unknown } | undefined;
+    const sent = scoped(run).then(
+      (value) => {
+        settled = { ok: true, value };
+      },
+      (error: unknown) => {
+        settled = { ok: false, error };
+      },
+    );
+    await waitFor(async () => {
+      for (const frame = requests(x.socket)[seen]; frame !== undefined; ) {
+        seen++;
+        if (frame.type !== "req") throw Error("Expected a request");
+        if ((frame.body as { op?: string }).op !== "stat") throw Error("Unexpected request");
+        await completedReply(x.socket, frame.id, { ok: true, result: { size: 0, isDir: true } });
+        return false;
+      }
+      return settled !== undefined;
+    });
+    await sent;
+    const outcome = settled as NonNullable<typeof settled>;
+    if (!outcome.ok) throw outcome.error;
+    return outcome.value;
+  };
+  const holdFor = (binder: StreamBinder, signal: AbortSignal) =>
+    answering(() => sandbox.holdForStream(x.deviceId, orgId, signal, binder));
+  /** Opens the bound stream and answers the machine's stream-open; returns the stream. */
+  const open = async (binder: StreamBinder = bind()) => {
+    const life = new AbortController();
+    const hold = await holdFor(binder, life.signal);
+    const before = streamFrames(x.socket, "stream-open").length;
+    const pending = scoped(() => hold.p.openStream(hold.h, { service: "demo.echo" }, hold.signal));
+    const frame = await Promise.race([
+      waitFor(async () => streamFrames(x.socket, "stream-open")[before]),
+      pending.then(() => {
+        throw Error("Opened without a machine answer");
+      }),
+    ]);
+    expect(frame.body).toStrictEqual({ service: "demo.echo" });
+    x.socket.ws.send(JSON.stringify({ type: "stream-opened", streamId: frame.streamId, ok: true }));
+    const stream = await pending;
+    return { stream, hold, life, streamId: frame.streamId };
+  };
+  return { x, child, bind, bindings, sandbox, open, holdFor };
+}
+
+it("opens a viewer-bound stream through the hold and the real child, both ways (5.3a)", async () => {
+  const s = await boundSeam();
+  const held = await s.open();
+  // the child is not in the data path: its slot is free, the host holds the stream
+  expect(s.child.quota.admission.reserved("stream")).toBe(0);
+  s.x.socket.ws.send(
+    JSON.stringify({ type: "stream-data", streamId: held.streamId, data: "aGk=" }),
+  );
+  const reader = held.stream.messages[Symbol.asyncIterator]();
+  expect(await reader.next()).toEqual({ done: false, value: Uint8Array.from(Buffer.from("hi")) });
+  await held.stream.send(Uint8Array.from(Buffer.from("ok")));
+  const data = await waitFor(async () =>
+    streamFrames(s.x.socket, "stream-data").find((f) => f.streamId === held.streamId),
+  );
+  expect(data.data).toBe("b2s=");
+  // longer than one unary call is admitted for a bound stream: its capture is the binding's
+  expect(s.bindings).toHaveLength(1);
+  held.stream.close("viewer closed");
+  await scoped(() => held.hold.release());
+  await waitFor(async () =>
+    streamFrames(s.x.socket, "stream-close").find((f) => f.streamId === held.streamId),
+  );
+});
+
+it("refuses a bound open for another service and spends the binding (5.3a)", async () => {
+  const s = await boundSeam();
+  const life = new AbortController();
+  const hold = await s.holdFor(s.bind(), life.signal);
+  const before = streamFrames(s.x.socket, "stream-open").length;
+  await expect(
+    scoped(() => hold.p.openStream(hold.h, { service: "demo.other" }, hold.signal)),
+  ).rejects.toThrow();
+  await expect(
+    scoped(() => hold.p.openStream(hold.h, { service: "demo.echo" }, hold.signal)),
+  ).rejects.toThrow();
+  expect(streamFrames(s.x.socket, "stream-open")).toHaveLength(before);
+  await scoped(() => hold.release());
+});
+
+it("ends a bound stream when its hold ends, as for a lifecycle change (5.3a)", async () => {
+  const s = await boundSeam();
+  const held = await s.open();
+  // an exclusive lease (a lifecycle change) ends every stream hold of the device
+  const leases = a.app.get(SandboxLeases);
+  const lease = await leases.acquireExclusive(s.x.deviceId, AbortSignal.timeout(30_000), 30_000);
+  try {
+    expect((await held.stream.closed).reason).toBeTypeOf("string");
+    await waitFor(async () =>
+      streamFrames(s.x.socket, "stream-close").find((f) => f.streamId === held.streamId),
+    );
+  } finally {
+    await lease.release();
+    await scoped(() => held.hold.release());
+  }
+});
+
+it("ends a bound stream when the machine moves and opens the next one on the new holder only (5.3a)", async () => {
+  const s = await boundSeam();
+  const held = await s.open();
+  // the machine reconnects on replica B: A's stream ends, and A can no longer bind or open one
+  await connect(b, s.x.m);
+  await held.stream.closed;
+  await scoped(() => held.hold.release());
+  await waitFor(async () => !a.app.get(DialInGateway).holdsLocally(s.x.deviceId));
+  const life = new AbortController();
+  await expect(s.holdFor(s.bind(), life.signal)).rejects.toThrow();
+  // a binding minted for the old connection is refused on the stream capture before any open
+  const stale = await s.holdFor(
+    async (h) =>
+      mintStreamBinding({
+        ...(s.bindings[0] as StreamBinding),
+        holdToken: h.token,
+        holdLive: h.live,
+        connectionLive: () => true,
+      }),
+    life.signal,
+  );
+  await expect(
+    scoped(() => stale.p.openStream(stale.h, { service: "demo.echo" }, stale.signal)),
+  ).rejects.toThrow();
+  await scoped(() => stale.release());
+});
+
+it("refuses a stream capture without a minted binding (5.3a)", async () => {
+  const x = await workSetup();
+  const connectionId = required(a.app.get(DialInGateway).servingConnectionId(x.deviceId));
+  const conversationId = randomUUID();
+  const fields: StreamBinding = {
+    ticketHash: ticketHash(randomUUID()),
+    orgId,
+    accountId: x.m.who.accountId,
+    conversationId,
+    rootConversationId: conversationId,
+    deviceId: x.deviceId,
+    provider,
+    service: "demo.echo",
+    holdToken: randomUUID(),
+    connectionId,
+    expiresAt: performance.now() + 60_000,
+    maxBytes: 1 << 20,
+    holdLive: async () => true,
+    connectionLive: () => true,
+  };
+  // a minted binding with these fields is captured: every field a copy carries is right
+  const real = mintStreamBinding(fields);
+  const captured = await scoped(() =>
+    x.local.capture(x.deviceId, { stream: "demo.echo" }, 10_000, real),
+  );
+  captured.dispose();
+  // no binding, or a full copy of the minted one (only isStreamBinding tells it apart)
+  await expect(
+    scoped(() => x.local.capture(x.deviceId, { stream: "demo.echo" }, 10_000)),
+  ).rejects.toThrow();
+  await expect(
+    scoped(() => x.local.capture(x.deviceId, { stream: "demo.echo" }, 10_000, { ...real })),
+  ).rejects.toThrow();
+  // only a stream capture asks for a stream's lifetime (and an exec its own command's)
+  await expect(
+    scoped(() => x.local.capture(x.deviceId, "lowerCeiling", 15 * 60_000)),
+  ).rejects.toThrow();
+});
+
+/**
+ * The whole viewer path over a hop (5.3a): the browser reaches the replica that does not hold the
+ * machine (B), which takes the ticket and hops once, HMAC-signed, to the holder (A). Only A mints
+ * the binding, after its own hold, and the real child's open passes the bound facade there; the
+ * stream's bytes flow browser, B, A, machine and back. The record check of an open viewer
+ * (`ticketCheck`, which needs an approved extension declaring the service) stands in this
+ * harness; everything else is the kernel's.
+ */
+it("authorizes a hopped viewer's open only on the holder, by its binding (5.3a)", async () => {
+  const s = await boundSeam();
+  const { x } = s;
+  const access = a.app.get(DeviceAccessService);
+  const checks = vi.spyOn(access, "ticketCheck").mockResolvedValue("stands");
+  vi.spyOn(b.app.get(DeviceAccessService), "ticketCheck").mockResolvedValue("stands");
+  // the machine: answers the hold's rules-bearing stat, opens every stream, echoes its messages
+  const unexpected: unknown[] = [];
+  x.socket.ws.on("message", (data) => {
+    const f = JSON.parse(data.toString()) as {
+      type: string;
+      id?: string;
+      streamId?: string;
+      data?: string;
+      body?: { op?: string };
+    };
+    if (f.type === "req" && f.body?.op === "stat")
+      reply(x.socket, f.id as string, { ok: true, result: { size: 0, isDir: true } });
+    else if (f.type === "req") unexpected.push(f.body);
+    else if (f.type === "stream-open")
+      x.socket.ws.send(JSON.stringify({ type: "stream-opened", streamId: f.streamId, ok: true }));
+    else if (f.type === "stream-data")
+      x.socket.ws.send(JSON.stringify({ type: "stream-data", streamId: f.streamId, data: f.data }));
+  });
+  await session(b, x.m.login);
+  const { id: sessionId } = await db
+    .selectFrom("sessions")
+    .select("id")
+    .where("account_id", "=", x.m.who.accountId)
+    .where("revoked_at", "is", null)
+    .executeTakeFirstOrThrow();
+  const proof = "p".repeat(43);
+  const conversationId = randomUUID();
+  const record: DeviceStreamTicket = {
+    binding: randomUUID(),
+    sessionId,
+    proofExp: Math.floor(Date.now() / 1000) + 300,
+    proofHash: proofDigest(proof),
+    orgId,
+    accountId: x.m.who.accountId,
+    conversationId,
+    rootConversationId: conversationId,
+    deviceId: x.deviceId,
+    providerName: provider,
+    service: "echo",
+    extension: "demo",
+  };
+  const ticket = async (id = randomUUID().replaceAll("-", "")) => {
+    await x.cache.set(`${DEVICE_STREAM_TICKET_PREFIX}${id}`, JSON.stringify(record), "EX", 60);
+    return id;
+  };
+  const viewer = (k: TestKernel, id: string) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${k.port}/device/stream?ticket=${id}`, [
+      viewerProtocol,
+      proof,
+    ]);
+    sockets.add(ws);
+    const got: string[] = [];
+    ws.on("message", (m: Buffer) => got.push(m.toString("utf8")));
+    const closed = new Promise<{ code: number; reason: string }>((resolve) => {
+      ws.on("close", (code, reason) => resolve({ code, reason: reason.toString() }));
+      ws.on("error", () => {});
+    });
+    return { ws, got, closed };
+  };
+  const opens = () => streamFrames(x.socket, "stream-open").length;
+  const marker = (id: string) => x.cache.exists(`${BOUND_STREAM_PREFIX}${ticketHash(id)}`);
+
+  // B does not hold the machine: the viewer hops to A, which binds and opens the stream
+  expect(b.app.get(DialInGateway).holdsLocally(x.deviceId)).toBe(false);
+  const first = await ticket();
+  const v = viewer(b, first);
+  await once(v.ws, "open");
+  // the first message back is the kernel's viewer context, echoed by the machine
+  await waitFor(async () => v.got.length > 0);
+  v.ws.send(Buffer.from("over the hop", "utf8"));
+  await waitFor(async () => v.got.includes("over the hop"));
+  expect(streamFrames(x.socket, "stream-open").map((f) => f.body)).toStrictEqual([
+    { service: "demo.echo" },
+  ]);
+  // A checked the record it received over the hop, and wrote the ticket's marker before the open
+  expect(checks).toHaveBeenCalledWith(expect.objectContaining({ deviceId: x.deviceId }));
+  expect(await marker(first)).toBe(1);
+  expect(await x.cache.exists(`capk:device-stream-hop:${first}`)).toBe(1);
+  expect(unexpected).toStrictEqual([]);
+
+  // the same ticket reaching the holder directly (a replayed record): refused by the marker, no open
+  await ticket(first);
+  const replay = viewer(a, first);
+  expect((await replay.closed).code).toBe(VIEWER_CLOSE.badTicket);
+  expect(opens()).toBe(1);
+
+  // a hop whose record is forged (its MAC is not the kernel's): refused before anything is held
+  const forged = randomUUID().replaceAll("-", "");
+  const at = Date.now();
+  const hop = new WebSocket(`ws://127.0.0.1:${a.port}/internal/device-stream/${forged}`, {
+    headers: hopHeaders(a.app.get<Keyring>(KEYRING), forged, at),
+  });
+  sockets.add(hop);
+  const hopClosed = new Promise<number>((resolve) => hop.on("close", (code) => resolve(code)));
+  await once(hop, "open");
+  hop.send(JSON.stringify({ record: JSON.stringify(record), mac: "00".repeat(32) }));
+  expect(await hopClosed).toBe(VIEWER_CLOSE.badTicket);
+  expect(await marker(forged)).toBe(0);
+  expect(opens()).toBe(1);
+
+  // on the holder, a hold without a binding is refused, and a look-alike binding opens nothing
+  const life = new AbortController();
+  await expect(s.holdFor(undefined as unknown as StreamBinder, life.signal)).rejects.toBeInstanceOf(
+    DeviceAccessError,
+  );
+  const copy = await s.holdFor(
+    async (h) => ({ ...(await s.bind()(h)) }) as StreamBinding,
+    life.signal,
+  );
+  await expect(
+    scoped(() => copy.p.openStream(copy.h, { service: "demo.echo" }, copy.signal)),
+  ).rejects.toThrow();
+  await scoped(() => copy.release());
+  expect(opens()).toBe(1);
+
+  // the browser closing ends the hopped stream on the holder
+  v.ws.close(1000);
+  expect((await v.closed).code).toBe(1000);
+  await waitFor(async () => streamFrames(x.socket, "stream-close").length > 0);
 });

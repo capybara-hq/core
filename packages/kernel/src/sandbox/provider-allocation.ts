@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { KernelDb } from "../infra/database/kernel-db.js";
-import { currentScope } from "../infra/database/org-scope.js";
+import { asPlatform, currentScope } from "../infra/database/org-scope.js";
 import { currentStore } from "../infra/database/transaction-host.js";
 
 interface Reservation {
@@ -13,8 +13,24 @@ interface Reservation {
   resource_role: string;
   instance_generation: string;
   fence: number;
+  credential_origin: "org" | "platform" | "keyless";
   cleanup_credential_ref: string | null;
   parent_fs_allocation_id: string | null;
+}
+
+/** A platform pin names a retained version that exists and is not retired. The share lock holds
+ * until commit, so a concurrent retire waits and then sees this allocation (§3.1, E1). */
+async function requireLiveVersion(db: KernelDb, version: string) {
+  // org-filter: deployment-wide retained versions carry no org; the read names one version id.
+  const row = await asPlatform("device credential pin check", () =>
+    db
+      .selectFrom("device_cleanup_credentials")
+      .select("retired_at")
+      .where("version_id", "=", version)
+      .forShare()
+      .executeTakeFirst(),
+  );
+  if (!row || row.retired_at !== null) throw new Error("Device credential version unavailable");
 }
 
 /** The host owns the lifecycle UUID and stores it with the recovery intent.
@@ -34,9 +50,14 @@ export async function reserveDeviceAllocation(db: KernelDb, input: Reservation) 
     engine_id,
     profile_digest,
     fence,
+    credential_origin,
     cleanup_credential_ref,
     parent_fs_allocation_id,
   } = input;
+  if (credential_origin === "platform") {
+    if (!cleanup_credential_ref) throw new Error("Device credential version unavailable");
+    await requireLiveVersion(db, cleanup_credential_ref);
+  }
   const key = { org_id, device_id, provider, instance_generation, resource_role };
   const inserted = await db
     .insertInto("device_provider_allocations")
@@ -47,6 +68,7 @@ export async function reserveDeviceAllocation(db: KernelDb, input: Reservation) 
       engine_id,
       profile_digest,
       fence,
+      credential_origin,
       cleanup_credential_ref,
       parent_fs_allocation_id,
     })
@@ -75,6 +97,7 @@ export async function reserveDeviceAllocation(db: KernelDb, input: Reservation) 
     row.engine_id !== engine_id ||
     row.profile_digest !== profile_digest ||
     Number(row.fence) !== fence ||
+    row.credential_origin !== credential_origin ||
     row.cleanup_credential_ref !== cleanup_credential_ref ||
     row.parent_fs_allocation_id !== parent_fs_allocation_id
   )

@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import {
   DEVICE_SERVICE_ID_RE,
   type DialInKernelFrame,
@@ -514,7 +513,7 @@ function canonical(value: unknown) {
   const raw = JSON.stringify(item);
   const size = Buffer.byteLength(JSON.stringify(isolatedFrame(item)));
   if (size > pin.maxFrameBytes || Buffer.byteLength(raw) > size + 4096) malformed();
-  return { item, raw, digest: createHash("sha256").update(raw).digest("hex") };
+  return { item, raw };
 }
 
 export function encodeIsolated(value: unknown) {
@@ -525,12 +524,16 @@ export function encodeIsolated(value: unknown) {
   }
 }
 
+/**
+ * Reads an isolated item back from its canonical bytes. `authentic` checks the item's admission
+ * MAC (`admission-mac.ts`) in the reader's own context; the bytes alone prove nothing.
+ */
 export function decodeIsolated(
   raw: string,
-  digest: string,
   list: string,
   cap: number,
   now: number,
+  authentic: (item: IsolatedItem) => boolean,
 ) {
   try {
     if (Buffer.byteLength(raw) > cap + 4096 || !Number.isSafeInteger(now)) malformed();
@@ -538,10 +541,10 @@ export function decodeIsolated(
     const { pin, expiresAt } = checked.item;
     if (
       raw !== checked.raw ||
-      digest !== checked.digest ||
       cap !== pin.maxFrameBytes ||
       expiresAt <= now ||
-      isolatedKeys(pin.deviceId, pin.connectionId).list !== list
+      isolatedKeys(pin.deviceId, pin.connectionId).list !== list ||
+      !authentic(checked.item)
     )
       malformed();
     return checked.item;

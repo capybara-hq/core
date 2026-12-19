@@ -1,5 +1,91 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.107
+
+### Patch Changes
+
+- 9bc0c34: Traced isolated calls report more of a cold burst's time (diagnostics only, nothing without a
+  subscriber): a pool checkout (and whether it opened a PostgreSQL session) and an awaited grant
+  epoch read are published as wait records of the kernel query trace, and three cheap stages cover
+  the kernel's own work from the preflight's end to the request's send (`invoke-scope`,
+  `invoke-entry`, `lane-bind`). The isolation load harness neither counts nor subtracts the waits,
+  so no verdict input changes.
+- 2017b23: A cold isolated admission starts its org capacity policy read when its grant check goes to the
+  database, so the two overlap instead of running one after the other. Only the kernel's read runs
+  early, and its 200 ms limit counts from its start. Its outcome, errors, logs and metrics are
+  consumed only after the grant passes; a denied grant discards it, at the cost of a second query. A
+  call that ends early returns at once, but its preflight slot stays held until its read settles (up
+  to 200 ms), so early reads never exceed the org's preflight slots. A warm admission reads after its
+  cached grant, as before, and starts no read when its caller left during the grant check. The
+  preflight's kernel query trace now records when a scoped standalone read ends, whether it
+  succeeded, and the stage a round trip belongs to. The isolation load harness counts overlapping
+  nested stages once, and subtracts from the grant check only its own round trips.
+- 152b084: The isolated PostgreSQL multiplexer prepares a backend ahead: a clean release by a connection
+  whose invocation is live, with no borrow waiting, runs the full prelude (`DISCARD ALL` and the
+  lease's org scope) at once, so that connection's next transaction starts without the prelude's
+  round trip on its path. The backend is marked for that one connection and lease; any other
+  borrower, and the connection once it or its lease ended, gets the prelude again. Borrow traces
+  say whether a borrow was prepared ahead or prepared one, and the isolation load harness reports
+  the preludes per call.
+- a731c45: The scale400 admission derives each step's expected windows and cold bursts from capacity's
+  `stepPlan`, the plan `runCapacity` runs, so reports with #2217's lengthened windows are admitted.
+  It also checks the fixed-demand heavy stream (#2187) and requires passed round gates. The
+  diagnostic's deadline follows the 400 step's planned windows instead of a fixed 45 minutes.
+- Updated dependencies [9bc0c34]
+- Updated dependencies [d2ab517]
+- Updated dependencies [2017b23]
+- Updated dependencies [4da87d5]
+- Updated dependencies [1558109]
+- Updated dependencies [be1b181]
+- Updated dependencies [d8a5e38]
+- Updated dependencies [3f6bbd2]
+- Updated dependencies [084d0a9]
+- Updated dependencies [ee45380]
+- Updated dependencies [b6dbc84]
+- Updated dependencies [fd7b469]
+- Updated dependencies [152b084]
+- Updated dependencies [b84213e]
+  - @capybara-hq/kernel@0.1.0-rc.200
+  - @capybara-hq/plugin-tools@0.1.0-rc.47
+
+## 0.1.0-rc.106
+
+### Patch Changes
+
+- af9b5bc: The isolation harness accepts the `deviceAccessFixture` admission. It then records a revision's
+  reviewed device realm in its grant, so a plugin with host services (Local Agents) can run on the
+  isolated tier with its server isolated. The server realm is still never granted.
+- a85c617: The isolation load harness applies the 4.3a gate-round rulings (#1519). A pin overshoot or a
+  post-run `path` drift voids a run only when a verdict flips under the pinned or post-run values.
+  A lane-count rise of pressure lanes reaped in time is no leak. Every step checks each observed
+  idle reap against its 10 s grace: one at or over it makes the step invalid, which the ramp runs
+  once more and stops at when it is invalid again. Lane start rows use the raw start samples. A
+  negative model first delta passes. Fairness runs at its fixed demand without a sustainable step,
+  and `capacity` runs a two-replica revocation step whose skip fails a formal round. `T_c` and the
+  tail attribution come from one traced sub-window per step, both arms traced alike, while the
+  verdict windows run untraced; the `net` handler's `T_c` is its own work, with the upstream's time
+  it excludes reported as its own external stage. The harness's diagnostics subscribers never
+  throw: they record their errors, which make the run's calibration unusable.
+  
+  For the harness only, the kernel stamps a traced call's frame coding, its multiplexer borrows'
+  own work and its config fingerprint on the stage channel, traces a model stream under a
+  diagnostic call id the harness enters, and publishes each idle reap's tick and container stop.
+  The isolated child (the lane image) stamps its own side of a traced call's frames and reports
+  them on the call's terminal frame (`frameCoding`), which the kernel publishes on a new child frame
+  coding channel. Nothing is stamped or published, and no clock is read, without a subscriber.
+- Updated dependencies [4dc3158]
+- Updated dependencies [547b474]
+- Updated dependencies [ffa333d]
+- Updated dependencies [683f53e]
+- Updated dependencies [9322371]
+- Updated dependencies [a85c617]
+- Updated dependencies [d0d501b]
+- Updated dependencies [01c6461]
+- Updated dependencies [988b46e]
+  - @capybara-hq/kernel@0.1.0-rc.199
+  - @capybara-hq/plugin-sdk@0.1.0-rc.137
+  - @capybara-hq/plugin-tools@0.1.0-rc.47
+
 ## 0.1.0-rc.105
 
 ### Patch Changes

@@ -76,6 +76,7 @@ export function providerRegistryFor(
     {
       get: () =>
         ({
+          runtime: { streamIdleMs: 60_000 },
           ...opts.modelLimits,
           models: { listTimeoutMs: opts.configListTimeoutMs ?? 10_000 },
         }) as KernelConfig,

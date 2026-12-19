@@ -200,6 +200,24 @@ export const RULES = {
   ownShare: 0.5,
   /** A tail whose stages account for less than this share of its duration is unattributed. */
   stageCoverage: 0.9,
+  /**
+   * `T_c` and the tail attribution come from one traced sub-window per step (coordinator ruling
+   * on #2287, 2026-12-19), at the step's steady load before the untraced verdict windows, both
+   * arms traced alike: it runs until every tail row (warm, cold, first delta) has this many tail
+   * samples...
+   */
+  tracedTails: 50,
+  /** ...or this long at most; past it the attribution is partial. */
+  tracedWindowMaxMs: 300_000,
+  /**
+   * A lane-count rise is no leak when every extra lane is a recorded `pressure` start and the
+   * count is back at the window's start within the idle reap interval after the load stops, plus
+   * this much for the reaper's timer and the container stop. Every step asserts that each
+   * observed idle reap (the reaper's tick to the container gone) is below it.
+   */
+  laneStopGraceMs: 10_000,
+  /** The functional revocation step of a `capacity` round: replicas on the same host. */
+  revocationReplicas: 2,
 } as const;
 
 /** Canonical JSON: object keys sorted, so the hash does not depend on declaration order. */
@@ -436,6 +454,89 @@ export function recalibrationDrift(
   return { ok: rows.every((row) => !row.over), rows };
 }
 
+/** A path component's p50 (the E term) and p99 (`L_c` and the tail's path source). */
+export interface PathStat {
+  p50: number | null;
+  p99: number | null;
+}
+export type PathStats = Partial<Record<PathComponent, PathStat>>;
+
+/** The p50 and p99 of each benchmarked component. */
+export function pathStats(path: Calibration["path"]): PathStats {
+  const out: PathStats = {};
+  for (const c of PATH_COMPONENTS) {
+    const samples = path[c];
+    if (!samples || samples.length === 0) continue;
+    const { p50, p99 } = summarize(samples);
+    out[c] = { p50, p99 };
+  }
+  return out;
+}
+
+/**
+ * The components a calibration's pin gate or its drift check could judge differently (coordinator
+ * ruling on the 4.3a gate round, 2026-12-19): neither voids a run by itself any more; the run is
+ * judged again with the other values, and it is no data only when a verdict flips.
+ */
+export interface PathVariant {
+  /** `pins`: each component above its pin at its pin; `post-run`: the calibration after the run. */
+  name: "pins" | "post-run";
+  stats: PathStats;
+  /** The components whose values differ from the calibration before the run. */
+  components: PathComponent[];
+}
+
+/**
+ * The pinned variant: each component whose ratio is above its pin at the pin's value (pin × the
+ * CPU probe's p50 or p99), the others as measured. Undefined when no component is above its pin.
+ */
+export function pinnedVariant(check: CalibrationCheck, stats: PathStats): PathVariant | undefined {
+  const out: PathStats = { ...stats };
+  const components: PathComponent[] = [];
+  for (const c of check.components) {
+    if (c.status !== "above pin" || c.p50 === null || c.p99 === null) continue;
+    const cap = (value: number, pin: number | null, cpu: number | null) =>
+      pin === null || cpu === null ? value : Math.min(value, pin * cpu);
+    out[c.component] = {
+      p50: cap(c.p50, c.pin.p50, check.cpu.p50),
+      p99: cap(c.p99, c.pin.p99, check.cpu.p99),
+    };
+    components.push(c.component);
+  }
+  return components.length === 0 ? undefined : { name: "pins", stats: out, components };
+}
+
+/**
+ * The post-run variant: every `path` component whose p50 drifted over its pin, at the values of
+ * the calibration after the run. Undefined when none did. A drifted chain or CPU probe enters no
+ * `E` term, so it cannot be judged again: the run stays no data then, as before.
+ */
+export function postRunVariant(
+  drift: { rows: DriftRow[] },
+  before: PathStats,
+  after: Calibration,
+): PathVariant | undefined {
+  const later = pathStats(after.path);
+  const out: PathStats = { ...before };
+  const components: PathComponent[] = [];
+  for (const row of drift.rows) {
+    if (!row.over || !row.name.startsWith("path ")) continue;
+    const c = row.name.slice("path ".length) as PathComponent;
+    const value = later[c];
+    if (!value) continue;
+    out[c] = value;
+    components.push(c);
+  }
+  return components.length === 0 ? undefined : { name: "post-run", stats: out, components };
+}
+
+/** A drift that no variant can judge again: the chain or CPU probe, or an unreadable p50. */
+export function driftBeyondPath(drift: { rows: DriftRow[] }): string[] {
+  return drift.rows
+    .filter((row) => row.over && (!row.name.startsWith("path ") || row.change === null))
+    .map((row) => row.name);
+}
+
 // ---------------------------------------------------------------------------------------------
 // Formula
 // ---------------------------------------------------------------------------------------------
@@ -469,28 +570,49 @@ export function computeExpectation(
   pathSamples: Partial<Record<PathComponent, readonly number[]>>,
 ): Expectation {
   const sorted = chainSamples.filter(Number.isFinite).sort((a, b) => a - b);
+  return withPath(
+    {
+      kind,
+      chain: {
+        count: sorted.length,
+        q95: percentile(sorted, 95),
+        q99: percentile(sorted, 99),
+        samplesSha256: sha256(canonicalJson(sorted)),
+      },
+      path: { terms: [], total: null },
+      e95: null,
+      e99: null,
+    },
+    pathStats(pathSamples as Calibration["path"]),
+  );
+}
+
+/**
+ * The same expectation with other path values (a {@link PathVariant}): the chain quantiles are
+ * the window's, only the path term is computed again.
+ */
+export function withPath(expectation: Expectation, stats: PathStats): Expectation {
+  const { kind, chain } = expectation;
   const floor = kind === "lane-start" ? RULES.laneStartSamples : RULES.loadedChainFloor;
   const terms = componentsOf(kind).map(([component, m]): ExpectationTerm => {
-    const p50 = p50Of(pathSamples[component] as number[] | undefined);
+    const p50 = stats[component]?.p50 ?? null;
     return { component, m, p50, product: p50 === null ? null : m * p50 };
   });
   const missing = terms.filter((t) => t.product === null).map((t) => t.component);
   const total = missing.length > 0 ? null : terms.reduce((sum, t) => sum + (t.product ?? 0), 0);
-  const q95 = percentile(sorted, 95);
-  const q99 = percentile(sorted, 99);
   const noData =
-    sorted.length < floor
-      ? `${sorted.length} ${kind === "lane-start" ? "lane start probe" : "loaded chain"} samples, fewer than ${floor}`
+    chain.count < floor
+      ? `${chain.count} ${kind === "lane-start" ? "lane start probe" : "loaded chain"} samples, fewer than ${floor}`
       : missing.length > 0
         ? `no path p50 for ${missing.join(", ")}`
         : undefined;
   const plus = (q: number | null) => (noData || q === null || total === null ? null : q + total);
   return {
     kind,
-    chain: { count: sorted.length, q95, q99, samplesSha256: sha256(canonicalJson(sorted)) },
+    chain,
     path: { terms, total },
-    e95: plus(q95),
-    e99: plus(q99),
+    e95: plus(chain.q95),
+    e99: plus(chain.q99),
     ...(noData && { noData }),
   };
 }
@@ -520,8 +642,14 @@ export function verifySeal(sealed: SealedExpectations): boolean {
 // Validity
 // ---------------------------------------------------------------------------------------------
 
+/**
+ * A step whose idle reap took the lane stop grace or longer (ruling on #2287): the grace the leak
+ * check relies on did not hold, so the step is invalid, like a saturated host, and is run again.
+ */
+export const LANE_STOP_INVALID = "invalid: lane stop over grace";
+
 export interface WindowValidity {
-  status: "valid" | "invalid: host saturated" | "no data";
+  status: "valid" | "invalid: host saturated" | typeof LANE_STOP_INVALID | "no data";
   controlRise: number | null;
   cpuPressure: number | null;
   reason?: string;
@@ -538,19 +666,32 @@ export function averagePressure(
 
 /**
  * A step or window is `invalid: host saturated` when its control member p95 rose more than 20%
- * over the first step's control, or the CPU pressure of its control arm is above its pin.
- * Unreadable pressure is no data, judged a miss.
+ * over the first step's control, or the CPU pressure of its control arm is above its pin. It is
+ * {@link LANE_STOP_INVALID} when it is not saturated and an idle reap took the lane stop grace or
+ * longer (`laneStopMs`, the longest). Unreadable pressure is no data, judged a miss.
  */
 export function windowValidity(input: {
   controlP95: number | null;
   firstControlP95: number | null;
   cpuPressure: number | null;
+  /** The step's longest idle reap when it reached the grace; absent when every one was below. */
+  laneStopMs?: number;
 }): WindowValidity {
   const { controlP95, firstControlP95, cpuPressure } = input;
   const controlRise =
     controlP95 === null || firstControlP95 === null || firstControlP95 <= 0
       ? null
       : controlP95 / firstControlP95 - 1;
+  const saturated =
+    (controlRise !== null && controlRise > RULES.controlRise) ||
+    (cpuPressure !== null && cpuPressure > RULES.cpuPressure);
+  if (input.laneStopMs !== undefined && !saturated)
+    return {
+      status: LANE_STOP_INVALID,
+      controlRise,
+      cpuPressure,
+      reason: `an idle reap took ${input.laneStopMs.toFixed(0)} ms from the reaper's tick to the container gone, not below the ${RULES.laneStopGraceMs / 1000} s grace`,
+    };
   if (cpuPressure === null)
     return { status: "no data", controlRise, cpuPressure, reason: "CPU pressure unreadable" };
   if (controlRise === null)
@@ -594,16 +735,73 @@ export interface LeakCheck {
     start: number | null;
     after: number | null;
     over: boolean | null;
+    /** Set on a lane-count rise: why it is or is not a leak. */
+    note?: string;
   }>;
 }
 
-/** No leak: every metric 30 s after the burst is at most 10% above the window's start. */
-export function leakCheck(start: LeakMetrics, after: LeakMetrics): LeakCheck {
+/**
+ * What explains a lane-count rise (coordinator ruling on the 4.3a gate round, 2026-12-19): the
+ * `pressure` lane starts recorded from the window's start to the leak reading, and the lane count
+ * the harness waited for after the load stopped, bounded by the idle reap interval.
+ */
+export interface LaneRise {
+  pressureStarts: number;
+  /** The last lane count read while waiting, and when, in ms after the load stopped. */
+  reaped: { lanes: number | null; afterMs: number };
+  /** The run's `idleReapMs`; the bound is this plus {@link RULES.laneStopGraceMs}. */
+  idleReapMs: number;
+}
+
+/**
+ * How long after the load stopped the harness waits for a risen lane count to come back: the idle
+ * reap interval plus the reaper's grace. A harness self-test takes its scale's share, like the leak
+ * wait, so it never waits a full reap interval; its expectations are no data anyway.
+ */
+export function laneReapWaitMs(idleReapMs: number, scale = 1): number {
+  return (idleReapMs + RULES.laneStopGraceMs) * scale;
+}
+
+/**
+ * No leak: every metric 30 s after the burst is at most 10% above the window's start. A lane-count
+ * rise above that is no leak only when every extra lane is a recorded pressure start and the count
+ * was back at the window's start within the idle reap interval after the load stopped (plus the
+ * reaper's grace); heap, handles and PostgreSQL backends have no such exception.
+ */
+export function leakCheck(start: LeakMetrics, after: LeakMetrics, rise?: LaneRise): LeakCheck {
   const rows = (Object.keys(start) as (keyof LeakMetrics)[]).map((metric) => {
     const a = start[metric];
     const b = after[metric];
     const over = a === null || b === null ? null : b > a * (1 + RULES.leakRise);
-    return { metric, start: a, after: b, over };
+    if (metric !== "lanes" || over !== true || a === null || b === null)
+      return { metric, start: a, after: b, over };
+    const extra = b - a;
+    const bound = (rise?.idleReapMs ?? 0) + RULES.laneStopGraceMs;
+    if (!rise) return { metric, start: a, after: b, over, note: "no lane start record" };
+    if (extra > rise.pressureStarts)
+      return {
+        metric,
+        start: a,
+        after: b,
+        over,
+        note: `${extra} extra lanes, ${rise.pressureStarts} pressure starts`,
+      };
+    const { lanes, afterMs } = rise.reaped;
+    if (lanes === null || lanes > a || afterMs > bound)
+      return {
+        metric,
+        start: a,
+        after: b,
+        over,
+        note: `not back at ${a} within ${bound / 1000} s of the load stopping (${lanes ?? "unread"} at ${(afterMs / 1000).toFixed(1)} s)`,
+      };
+    return {
+      metric,
+      start: a,
+      after: b,
+      over: false,
+      note: `${extra} pressure lane(s), back at ${lanes} ${(afterMs / 1000).toFixed(1)} s after the load stopped`,
+    };
   });
   const status = rows.some((r) => r.over === null)
     ? "no data"
@@ -616,8 +814,16 @@ export function leakCheck(start: LeakMetrics, after: LeakMetrics): LeakCheck {
 export interface PathStageRow {
   component: PathComponent;
   m: number;
-  /** Median of T_c over the window's isolated samples of the kind; null when not traced. */
+  /**
+   * Median of T_c over the window's isolated samples of the kind; null when not traced. For the
+   * net handler its own work, the upstream's time excluded.
+   */
   median: number | null;
+  /**
+   * The net handler only (ruling on #2287): the median of the upstream's time its T_c excludes,
+   * reported as its own external stage so the handler's time still sums; null when not measured.
+   */
+  externalMedian?: number | null;
   /** L_c = m_c · p99_c. */
   limit: number | null;
   status: "pass" | "above L_c" | "no data";
@@ -630,17 +836,25 @@ export interface PathStageRow {
 export function pathStageCheck(
   kind: ExpectationKind,
   stageTimes: Partial<Record<PathComponent, readonly number[]>>,
-  pathSamples: Partial<Record<PathComponent, readonly number[]>>,
+  path: PathStats,
+  netExternal?: readonly number[],
 ): { status: "pass" | "miss" | "no data"; rows: PathStageRow[] } {
+  const medianOf = (times: readonly number[] | undefined) =>
+    times && times.length > 0 ? summarize(times).p50 : null;
   const rows = componentsOf(kind).map(([component, m]): PathStageRow => {
-    const samples = pathSamples[component];
-    const p99 = samples && samples.length > 0 ? summarize(samples).p99 : null;
+    const p99 = path[component]?.p99 ?? null;
     const limit = p99 === null ? null : m * p99;
-    const times = stageTimes[component];
-    const median = times && times.length > 0 ? summarize(times).p50 : null;
+    const median = medianOf(stageTimes[component]);
     const status =
       median === null || limit === null ? "no data" : median > limit ? "above L_c" : "pass";
-    return { component, m, median, limit, status };
+    return {
+      component,
+      m,
+      median,
+      limit,
+      status,
+      ...(component === "net-handler" && { externalMedian: medianOf(netExternal) }),
+    };
   });
   const status = rows.some((r) => r.status === "no data")
     ? "no data"
@@ -670,7 +884,11 @@ export interface TailCall {
   start: number;
   end: number;
   sources: Record<OwnSource, SourceTime>;
-  /** The schedstat wait of the call's threads plus the upstream and PostgreSQL server time. */
+  /**
+   * The upstream's own time the net handler's T_c excludes (ruling on #2287: a model stream's
+   * wait for the upstream's headers and its body reads, a connector call's fake MCP server time),
+   * reported beside the own-time sources; null when the call has none measured.
+   */
   externalMs: number | null;
   /** Time of the call covered by its traced stages. */
   stagesMs: number | null;
@@ -775,13 +993,15 @@ export function tailCut(durations: readonly number[]): number | null {
   );
 }
 
-export type LatencyStatus = "PASS" | "MISS" | "invalid: host saturated";
+export type LatencyStatus = "PASS" | "MISS" | "invalid: host saturated" | typeof LANE_STOP_INVALID;
 
 export interface LatencyVerdict {
   status: LatencyStatus;
   /** The judged limit, E_q; null when it could not be computed. */
   expectation: number | null;
   reasons: string[];
+  /** Why a row passed without E (nothing added). */
+  note?: string;
 }
 
 /**
@@ -800,6 +1020,13 @@ export function judgeLatency(input: {
   leak: LeakCheck["status"];
   pathStages: "pass" | "miss" | "no data";
   tails: readonly Pick<TailRow, "verdict">[];
+  /**
+   * The row passes when isolation added nothing: a measured added value at or below zero (the
+   * model first delta, coordinator ruling on the 4.3a gate round). E, the calibration, `T_c` and
+   * the tails explain added time, so none of them is needed; the window's validity, its sample
+   * floors and the leak check still apply.
+   */
+  nothingAddedPasses?: boolean;
 }): LatencyVerdict {
   const e = input.expectation
     ? input.quantile === "p95"
@@ -812,6 +1039,31 @@ export function judgeLatency(input: {
       expectation: e,
       reasons: [input.validity.reason ?? "host saturated"],
     };
+  if (input.validity.status === LANE_STOP_INVALID)
+    return {
+      status: LANE_STOP_INVALID,
+      expectation: e,
+      reasons: [input.validity.reason ?? "lane stop over grace"],
+    };
+  if (input.nothingAddedPasses && input.added !== null && input.added <= 0) {
+    const reasons: string[] = [];
+    if (input.floors) {
+      const { isolated, control, minimum } = input.floors;
+      if (isolated < minimum || control < minimum)
+        reasons.push(
+          `no data: isolated N=${isolated}, control N=${control}, fewer than ${minimum}`,
+        );
+    }
+    if (input.leak !== "pass") reasons.push(input.leak === "leak" ? "leak" : "no data: leak check");
+    return reasons.length === 0
+      ? {
+          status: "PASS",
+          expectation: e,
+          reasons: [],
+          note: "nothing added: isolated at or below the control",
+        }
+      : { status: "MISS", expectation: e, reasons };
+  }
   const reasons: string[] = [];
   if (!input.calibration.usable)
     reasons.push(`no data: calibration (${input.calibration.reasons.join("; ")})`);
@@ -834,4 +1086,25 @@ export function judgeLatency(input: {
   if (own > 0) reasons.push(`${own} tail sample(s) our own`);
   if (unattributed > 0) reasons.push(`${unattributed} tail sample(s) unattributed`);
   return { status: reasons.length === 0 ? "PASS" : "MISS", expectation: e, reasons };
+}
+
+/** The tail samples of each kind (at or above its p99), the traced sub-window's stop condition. */
+export function tailCount(durations: readonly number[]): number {
+  const cut = tailCut(durations);
+  return cut === null ? 0 : durations.filter((ms) => ms >= cut).length;
+}
+
+/**
+ * The lane stop check of a step (coordinator ruling on #2287): the longest observed idle reap,
+ * from the reaper's tick to the container gone, must be below {@link RULES.laneStopGraceMs};
+ * otherwise the step is invalid, never silently leak-free. Null when no lane was reaped.
+ */
+export function laneStopCheck(stops: ReadonlyArray<{ reapedAt: number; goneAt: number }>): {
+  maxMs: number | null;
+  count: number;
+  ok: boolean;
+} {
+  const durations = stops.map((s) => Math.max(0, s.goneAt - s.reapedAt));
+  const maxMs = durations.length === 0 ? null : Math.max(...durations);
+  return { maxMs, count: durations.length, ok: maxMs === null || maxMs < RULES.laneStopGraceMs };
 }

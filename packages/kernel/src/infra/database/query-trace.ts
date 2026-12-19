@@ -24,16 +24,79 @@ export type KernelQueryStatement =
 export interface KernelQueryDiagnostic {
   callId: string;
   statement: KernelQueryStatement;
+  /**
+   * The preflight stage the round trip ran for when it is not the stage that encloses it: a cold
+   * call's policy read runs during its grant check (#2308). Absent otherwise.
+   */
+  stage?: KernelQueryStage;
   startedAt: number;
+  /**
+   * When the reply arrived: a promise's settlement, or the callback of a submitted query object
+   * (the scoped standalone reads). Null only for a submittable without a callback (a cursor).
+   */
   endedAt: number | null;
   ok: boolean | null;
+  /**
+   * Set when the record is a wait, not a statement (#2308; statement `other`): `acquire` is a
+   * pool checkout up to the client being handed over (`newSession` when the pool opened a
+   * physical session for it), `epoch` an admission's wait for the grant epoch read (Redis).
+   * Report only: no round trip count and no stage arithmetic takes it.
+   */
+  wait?: KernelWait;
+  newSession?: boolean;
 }
+
+/** A traced wait that is not a statement ({@link KernelQueryDiagnostic.wait}). */
+export type KernelWait = "acquire" | "epoch";
+
+/** A preflight stage that tags its round trips ({@link withQueryStage}). */
+export type KernelQueryStage = "policy-read";
 
 export const kernelQueryDiagnostics = channel(KERNEL_QUERY_DIAGNOSTICS);
 
 const queryContext = new AsyncLocalStorage<string>();
+const stageContext = new AsyncLocalStorage<KernelQueryStage>();
+
+/**
+ * Runs `run` with its round trips tagged as `stage`. Without a subscriber it only calls `run`, so
+ * an untraced call allocates nothing for it.
+ */
+export function withQueryStage<T>(stage: KernelQueryStage, run: () => T): T {
+  if (!kernelQueryDiagnostics.hasSubscribers) return run();
+  return stageContext.run(stage, run);
+}
 
 const wallClock = () => performance.timeOrigin + performance.now();
+
+/**
+ * The start of a traced wait: the wall clock inside a traced call while a subscriber listens,
+ * undefined otherwise (then the clock is not read and {@link publishKernelWait} does nothing).
+ */
+export function kernelWaitStart(): number | undefined {
+  if (!kernelQueryDiagnostics.hasSubscribers || queryContext.getStore() === undefined)
+    return undefined;
+  return wallClock();
+}
+
+/** Publishes a wait started by {@link kernelWaitStart}, under the call that started it. */
+export function publishKernelWait(
+  wait: KernelWait,
+  startedAt: number | undefined,
+  ok: boolean,
+  newSession?: boolean,
+): void {
+  const callId = startedAt === undefined ? undefined : queryContext.getStore();
+  if (startedAt === undefined || callId === undefined) return;
+  kernelQueryDiagnostics.publish({
+    callId,
+    statement: "other",
+    startedAt,
+    endedAt: wallClock(),
+    ok,
+    wait,
+    ...(newSession !== undefined && { newSession }),
+  } satisfies KernelQueryDiagnostic);
+}
 
 /**
  * Runs `run` with its kernel PostgreSQL round trips traced under `callId`. Without a subscriber
@@ -95,14 +158,31 @@ export function traceCheckout(client: pg.PoolClient): void {
     if (callId === undefined) return original.apply(this, args);
     const startedAt = wallClock();
     const statement = statementOf(args[0]);
+    const stage = stageContext.getStore();
     const publish = (endedAt: number | null, ok: boolean | null) =>
       kernelQueryDiagnostics.publish({
         callId,
         statement,
+        ...(stage !== undefined && { stage }),
         startedAt,
         endedAt,
         ok,
       } satisfies KernelQueryDiagnostic);
+    // A submitted query object (a scoped standalone read, `scoped-dialect.ts`) settles through
+    // its callback, not a promise. Wrapped only here, inside a traced call.
+    const submitted = args[0] as { callback?: unknown } | null;
+    if (submitted && typeof submitted === "object" && typeof submitted.callback === "function") {
+      const callback = submitted.callback as (error: unknown, ...rest: unknown[]) => unknown;
+      submitted.callback = function tracedCallback(
+        this: unknown,
+        error: unknown,
+        ...rest: unknown[]
+      ) {
+        publish(wallClock(), !error);
+        return callback.call(this, error, ...rest);
+      };
+      return original.apply(this, args);
+    }
     const result = original.apply(this, args);
     if (result && typeof (result as Promise<unknown>).then === "function") {
       (result as Promise<unknown>).then(

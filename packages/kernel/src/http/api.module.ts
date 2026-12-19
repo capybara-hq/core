@@ -5,6 +5,7 @@ import { AdminModule } from "../admin/admin.module.js";
 import { AdminAgentsController } from "../admin/admin-agents.controller.js";
 import { AdminConnectorsController } from "../admin/admin-connectors.controller.js";
 import { AdminAuditController, OrgAuditController } from "../admin/audit.controller.js";
+import { AdminCloudCredentialsController } from "../admin/cloud-credentials.controller.js";
 import { AdminExtensionsController } from "../admin/extensions.controller.js";
 import { AdminLoginSourcesController } from "../admin/login-sources.controller.js";
 import { AdminOrgNetworkController } from "../admin/org-network.controller.js";
@@ -71,6 +72,7 @@ import { OwnerDecisionsController } from "../devices/owner-decisions.controller.
 import { DialInAuthController } from "../dial-in/auth.controller.js";
 import { DialInAuthModule } from "../dial-in/auth.module.js";
 import { DialInModule } from "../dial-in/dial-in.module.js";
+import { CloudCredentialsModule } from "../erasure/cloud-credentials.module.js";
 import { EvalsModule } from "../evals/evals.module.js";
 import { EvalRunsController } from "../evals/runs.controller.js";
 import { EvalSetsController } from "../evals/sets.controller.js";
@@ -191,6 +193,7 @@ const CONTROLLERS: Type[] = [
   AdminConnectorsController,
   AdminAuditController,
   OrgAuditController,
+  AdminCloudCredentialsController,
   AdminOverviewController,
   OutboxDeadController,
   AdminOrgNetworkController,
@@ -299,6 +302,7 @@ const CONTROLLERS: Type[] = [
     // the sealed reveals (SealedRevealsController)
     PlatformModule,
     AdminModule,
+    CloudCredentialsModule,
     ExtensionsModule,
     CapabilityAvailabilityModule,
     PushHostModule,

@@ -1,0 +1,296 @@
+import { timingSafeEqual } from "node:crypto";
+import type { Logger } from "@capybara-hq/plugin-sdk";
+import { z } from "zod";
+import {
+  createExtensionNet,
+  type ExtensionNetServices,
+  type KernelExtensionNet,
+  type PrivateEndpointRefusal,
+} from "../../ctx/net.js";
+import { type E2bEndpointConfig, e2bEndpointConfig } from "../../extensions/isolated/e2b-config.js";
+import { e2bEndpointDigest } from "./e2b.js";
+
+/** The plugin whose grant the kernel's E2B requests are made under (spec §3.1, N7). */
+export const E2B_PLUGIN = "device-e2b";
+/** The only `net.privateEndpoints` alias that admits a self-hosted E2B on a private address. */
+export const E2B_PRIVATE_ENDPOINT_ALIAS = "e2b";
+
+/**
+ * Why the endpoint refused, with no URL, key or token in it:
+ * - `endpoint`: the configured `apiUrl` and `domain` are missing, invalid or not the route's pin;
+ * - `wire`: the request is not one the transport may make;
+ * - `redirect`: E2B answered with a redirect, which is never followed;
+ * - `status`: E2B answered with an error status.
+ */
+export type E2bEndpointRefusal = "endpoint" | "wire" | "redirect" | "status";
+
+export class E2bEndpointError extends Error {
+  constructor(
+    readonly reason: E2bEndpointRefusal,
+    readonly status?: number,
+  ) {
+    super(`The E2B endpoint refused the request (${reason})`);
+    this.name = "E2bEndpointError";
+  }
+}
+
+export type E2bReply = { status: number; body: unknown; nextToken?: string };
+
+export interface E2bEndpointSources {
+  /** `device-e2b`'s platform deployment config (stored and startup, unvalidated), if any. */
+  config(): Promise<unknown>;
+  /** The kernel's net under `device-e2b`'s live decisions ({@link e2bEndpointNet}). */
+  net: Pick<KernelExtensionNet, "fetch">;
+}
+
+/** A private-endpoint decision for `device-e2b`, read live (5 s fail-closed epoch). */
+export type E2bPrivateDecision = (
+  alias: string,
+) => Promise<
+  { allowed: true; signal?: AbortSignal } | { allowed: false; reason: PrivateEndpointRefusal }
+>;
+
+/**
+ * The net the kernel sends E2B requests through, keyed to `device-e2b` and outside any org:
+ * public addresses only, unless the `e2b` alias lists `device-e2b` and its decision stands. No
+ * redirects are followed and nothing goes through the isolation Engine API.
+ */
+export function e2bEndpointNet(
+  services: ExtensionNetServices & { log: Pick<Logger, "warn"> },
+  decision: E2bPrivateDecision,
+  signal: AbortSignal,
+): Pick<KernelExtensionNet, "fetch"> {
+  return createExtensionNet({
+    ...services,
+    plugin: E2B_PLUGIN,
+    isolated: true,
+    reuseConnections: true,
+    signal,
+    privateEndpointDeclared: (alias) => alias === E2B_PRIVATE_ENDPOINT_ALIAS,
+    privateEndpointGranted: (alias) =>
+      alias === E2B_PRIVATE_ENDPOINT_ALIAS
+        ? decision(alias)
+        : { allowed: false, reason: "ungranted" },
+  });
+}
+
+const SANDBOX = /^[a-z0-9]{1,56}$/;
+const ENVD_PORT = 49983;
+const MAX_BODY_BYTES = 8 * 1024 * 1024;
+const CONTENT_TYPES = ["application/json", "application/connect+json", "multipart/form-data"];
+const segment = /^(?!\.{1,2}$)[A-Za-z0-9._~-]+$/;
+const wire = z.strictObject({
+  origin: z.string(),
+  method: z.enum(["GET", "POST", "PUT", "DELETE"]),
+  path: z
+    .string()
+    .max(1024)
+    .refine(
+      (p) =>
+        p.startsWith("/") &&
+        p
+          .slice(1)
+          .split("/")
+          .every((s) => segment.test(s)),
+    ),
+  headers: z.partialRecord(
+    z.enum(["X-API-Key", "X-Access-Token", "Authorization", "Content-Type"]),
+    z.string().min(1),
+  ),
+  query: z.record(z.string().regex(/^[a-zA-Z]{1,32}$/), z.string().max(1024)),
+  body: z.unknown().optional(),
+});
+const upload = z
+  .array(
+    z.strictObject({
+      name: z.literal("file"),
+      filename: z.string().min(1).max(255),
+      bytes: z.int().nonnegative(),
+      data: z.string(),
+    }),
+  )
+  .length(1);
+
+/**
+ * The kernel-owned E2B sender (spec N7): every host-side E2B request (the broker's work, the
+ * inventory sweep, the retire probe, erasure) goes through it. Each request re-reads the
+ * configured endpoint and refuses unless it is the route's pinned `endpoint_digest`, so a config
+ * change makes old routes unreachable instead of retargeting them. Requests go only to the API
+ * origin or to a sandbox's envd host under the configured domain.
+ */
+export class E2bEndpoint {
+  constructor(private readonly sources: E2bEndpointSources) {}
+
+  /** The configured endpoint, only while it is the route's pin. */
+  async resolve(endpointDigest: Uint8Array): Promise<E2bEndpointConfig> {
+    const config = e2bEndpointConfig(await this.sources.config());
+    if (!config || endpointDigest.length !== 32) throw new E2bEndpointError("endpoint");
+    const digest = e2bEndpointDigest(config.apiOrigin, config.domain);
+    if (!timingSafeEqual(digest, endpointDigest)) throw new E2bEndpointError("endpoint");
+    return config;
+  }
+
+  /** `E2bHost.route.send` for one route: a non-2xx answer throws. */
+  sender(endpointDigest: Uint8Array) {
+    return async (request: string, signal: AbortSignal) => {
+      const reply = await this.request(endpointDigest, request, signal);
+      if (reply.status < 200 || reply.status > 299)
+        throw new E2bEndpointError("status", reply.status);
+      return { body: reply.body, ...(reply.nextToken && { nextToken: reply.nextToken }) };
+    };
+  }
+
+  /** One request in the transport's wire form; any status comes back, a redirect refuses. */
+  request(endpointDigest: Uint8Array, request: string, signal: AbortSignal): Promise<E2bReply> {
+    return this.requestFor(endpointDigest, () => request, signal);
+  }
+
+  /**
+   * One request built from the endpoint this same read resolved: a config change between building
+   * and sending refuses as `endpoint`, never as a mismatched wire.
+   */
+  async requestFor(
+    endpointDigest: Uint8Array,
+    build: (endpoint: E2bEndpointConfig) => string,
+    signal: AbortSignal,
+  ): Promise<E2bReply> {
+    const resolved = await this.resolve(endpointDigest);
+    const { apiOrigin, domain } = resolved;
+    const request = build(resolved);
+    let parsed: z.infer<typeof wire>;
+    try {
+      parsed = wire.parse(JSON.parse(request));
+    } catch {
+      throw new E2bEndpointError("wire");
+    }
+    const { origin, method, path, headers, query, body } = parsed;
+    const envd = origin !== apiOrigin;
+    if (envd) {
+      const prefix = `https://${ENVD_PORT}-`;
+      const suffix = `.${domain}`;
+      const id =
+        origin.startsWith(prefix) && origin.endsWith(suffix)
+          ? origin.slice(prefix.length, -suffix.length)
+          : "";
+      if (!SANDBOX.test(id) || new URL(origin).origin !== origin)
+        throw new E2bEndpointError("wire");
+    }
+    // The API key goes only to the API origin; envd tokens only to a sandbox's envd host.
+    if (
+      envd
+        ? headers["X-API-Key"] !== undefined || headers["X-Access-Token"] === undefined
+        : headers["X-API-Key"] === undefined ||
+          headers["X-Access-Token"] !== undefined ||
+          headers.Authorization !== undefined
+    )
+      throw new E2bEndpointError("wire");
+    const type = headers["Content-Type"];
+    if ((type === undefined) !== (body === undefined) || (type && !CONTENT_TYPES.includes(type)))
+      throw new E2bEndpointError("wire");
+    const url = new URL(path, origin);
+    for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value);
+    const sent: Record<string, string> = {};
+    for (const [key, value] of Object.entries(headers))
+      if (value !== undefined && key !== "Content-Type") sent[key] = value;
+    let payload: string | Uint8Array | FormData | undefined;
+    if (type === "multipart/form-data") {
+      const files = upload.safeParse(body);
+      const file = files.data?.[0];
+      if (!file || Buffer.byteLength(file.data) !== file.bytes) throw new E2bEndpointError("wire");
+      payload = new FormData();
+      payload.append(file.name, new Blob([file.data]), file.filename);
+    } else if (type) {
+      sent["Content-Type"] = type;
+      const json = Buffer.from(JSON.stringify(body));
+      payload = type === "application/connect+json" ? envelope(json) : json;
+    }
+    const response = await this.sources.net.fetch(url.toString(), {
+      method,
+      headers: sent,
+      ...(payload !== undefined && { body: payload }),
+      redirect: "manual",
+      signal,
+    });
+    if (response.status >= 300 && response.status <= 399) {
+      await response.body?.cancel().catch(() => {});
+      throw new E2bEndpointError("redirect", response.status);
+    }
+    const nextToken = response.headers.get("x-next-token") ?? undefined;
+    const streamed =
+      type === "application/connect+json" &&
+      response.headers.get("content-type")?.startsWith("application/connect+json");
+    const decoded = streamed ? await firstMessage(response) : await json(response);
+    return { status: response.status, body: decoded, ...(nextToken && { nextToken }) };
+  }
+}
+
+/** A Connect streaming envelope: flags, a 32-bit big-endian length, the message. */
+function envelope(message: Uint8Array): Uint8Array {
+  const out = new Uint8Array(5 + message.length);
+  new DataView(out.buffer).setUint32(1, message.length);
+  out.set(message, 5);
+  return out;
+}
+
+async function json(response: Response): Promise<unknown> {
+  const text = new TextDecoder().decode(await bounded(response));
+  if (text === "") return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new E2bEndpointError("wire");
+  }
+}
+
+/** The first message of a Connect stream (the process start event); the rest is dropped. */
+async function firstMessage(response: Response): Promise<unknown> {
+  const reader = response.body?.getReader();
+  if (!reader) throw new E2bEndpointError("wire");
+  let buffered = new Uint8Array(0);
+  try {
+    for (;;) {
+      if (buffered.length >= 5) {
+        const view = new DataView(buffered.buffer, buffered.byteOffset);
+        const flags = view.getUint8(0);
+        const length = view.getUint32(1);
+        if (length > MAX_BODY_BYTES) throw new E2bEndpointError("wire");
+        if (buffered.length >= 5 + length) {
+          const message = new TextDecoder().decode(buffered.subarray(5, 5 + length));
+          // An end-of-stream frame first means the call failed (its error is not echoed).
+          if (flags !== 0) throw new E2bEndpointError("status", response.status);
+          return JSON.parse(message);
+        }
+      }
+      const { done, value } = await reader.read();
+      if (done) throw new E2bEndpointError("wire");
+      if (buffered.length + value.length > MAX_BODY_BYTES + 5) throw new E2bEndpointError("wire");
+      const next = new Uint8Array(buffered.length + value.length);
+      next.set(buffered);
+      next.set(value, buffered.length);
+      buffered = next;
+    }
+  } catch (error) {
+    throw error instanceof E2bEndpointError ? error : new E2bEndpointError("wire");
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}
+
+async function bounded(response: Response): Promise<Uint8Array> {
+  const reader = response.body?.getReader();
+  if (!reader) return new Uint8Array(0);
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > MAX_BODY_BYTES) throw new E2bEndpointError("wire");
+      chunks.push(value);
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  return Buffer.concat(chunks);
+}

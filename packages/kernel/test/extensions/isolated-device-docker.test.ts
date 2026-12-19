@@ -34,6 +34,7 @@ const profile = {
   memory: 536870912,
   nanoCpus: 1_000_000_000,
   diskMb: 1024,
+  runtime: "runc" as const,
   workspace: { name: "fs7", allocationId: id(2) },
   skills: { name: "skills7", allocationId: id(5) },
   services: { name: "services7", allocationId: id(6) },
@@ -44,14 +45,8 @@ const proof = {
   engineId: "engine",
   deploymentId: "deployment",
   origin: "http://engine.invalid",
-  pid: "private",
-  uts: "private",
-  cgroupns: "private",
-  userns: "remapped",
   image,
-  proxyRestricted: true,
-  quota: true,
-  supervisor: true,
+  runtime: "runc" as const,
 } as const;
 const exec = {
   method: "exec",
@@ -175,21 +170,9 @@ it("rejects every field override before serialization, including hidden keys and
   }
   expect(endpoint.requests).toHaveLength(0);
 });
-it("requires authenticated equivalent isolation on the selected daemon before any allocation", async () => {
-  for (const key of [
-    "pid",
-    "uts",
-    "cgroupns",
-    "userns",
-    "proxyRestricted",
-    "supervisor",
-    "quota",
-    "engineId",
-    "deploymentId",
-    "origin",
-    "image",
-  ]) {
-    for (const value of [undefined, "host", "unknown", "unsupported"]) {
+it("requires the attested engine, deployment, image and forced runtime before any allocation", async () => {
+  for (const key of ["engineId", "deploymentId", "origin", "image", "runtime"]) {
+    for (const value of [undefined, "host", "unknown", "runsc"]) {
       const { route, work, endpoint } = harness();
       route.attest = async () => ({ ...proof, [key]: value });
       await expect(work({ method: "create" }).run()).rejects.toThrow();
@@ -205,22 +188,22 @@ function supplemental(route: DockerRoute, ids: string[] = [], volumes: string[] 
   route.send = async (wire, signal) => {
     const r = JSON.parse(wire);
     const next = ids[0];
-    if (next && r.path === `/v1.45/exec/${next}/json`) {
+    if (next && r.path === `/v1.44/exec/${next}/json`) {
       expect(r).toStrictEqual({
         origin: "http://engine.invalid",
         method: "GET",
-        path: `/v1.45/exec/${next}/json`,
+        path: `/v1.44/exec/${next}/json`,
         headers: {},
         query: {},
       });
       if (next === "stop7") ids.shift();
       return { ID: next, ContainerID: "c7", Running: false };
     }
-    if (next && r.path === `/v1.45/exec/${next}/start`) {
+    if (next && r.path === `/v1.44/exec/${next}/start`) {
       expect(r).toStrictEqual({
         origin: "http://engine.invalid",
         method: "POST",
-        path: `/v1.45/exec/${next}/start`,
+        path: `/v1.44/exec/${next}/start`,
         headers: { "Content-Type": "application/json" },
         query: {},
         body: { Detach: false, Tty: false },
@@ -229,11 +212,11 @@ function supplemental(route: DockerRoute, ids: string[] = [], volumes: string[] 
       return null;
     }
     const name = volumes[0];
-    if (name && r.path === `/v1.45/volumes/${name}`) {
+    if (name && r.path === `/v1.44/volumes/${name}`) {
       expect(r).toStrictEqual({
         origin: "http://engine.invalid",
         method: "GET",
-        path: `/v1.45/volumes/${name}`,
+        path: `/v1.44/volumes/${name}`,
         headers: {},
         query: {},
       });
@@ -263,7 +246,7 @@ function running(route: DockerRoute, ...states: boolean[]) {
   const send = route.send;
   route.send = async (wire, signal) => {
     const result = await send(wire, signal);
-    if (JSON.parse(wire).path === "/v1.45/containers/c7/json" && states.length) {
+    if (JSON.parse(wire).path === "/v1.44/containers/c7/json" && states.length) {
       return { ...(result as object), State: { Running: states.shift() } };
     }
     return result;
@@ -500,11 +483,11 @@ it("stops only the named service under its original container supervisor", async
     return messages.length === 1 ? { Id: "serviceStop7" } : { stopped: ["demo.echo"] };
   };
   route.send = ((next) => async (wire, signal) => {
-    if (JSON.parse(wire).path === "/v1.45/exec/serviceStop7/json") {
+    if (JSON.parse(wire).path === "/v1.44/exec/serviceStop7/json") {
       expect(JSON.parse(wire)).toStrictEqual({
         origin: "http://engine.invalid",
         method: "GET",
-        path: "/v1.45/exec/serviceStop7/json",
+        path: "/v1.44/exec/serviceStop7/json",
         headers: {},
         query: {},
       });
@@ -522,7 +505,7 @@ it("stops only the named service under its original container supervisor", async
   expect(messages).toStrictEqual([
     {
       ...base,
-      path: "/v1.45/containers/c7/exec",
+      path: "/v1.44/containers/c7/exec",
       body: {
         Cmd: ["/opt/cap/supervisor", "service.stop", "demo.echo"],
         WorkingDir: "/workspace",
@@ -535,7 +518,7 @@ it("stops only the named service under its original container supervisor", async
         Privileged: false,
       },
     },
-    { ...base, path: "/v1.45/exec/serviceStop7/start", body: { Detach: false, Tty: false } },
+    { ...base, path: "/v1.44/exec/serviceStop7/start", body: { Detach: false, Tty: false } },
   ]);
   endpoint.done();
 });
@@ -563,7 +546,7 @@ it("requires the original allocation and rechecks the daemon before container cr
   Object.assign(stale.call, { generation: id(8) });
   await expect(stale.run()).rejects.toThrow();
   unbound.endpoint.done();
-  for (const rejected of ["bind", "profile", "cgroupns"]) {
+  for (const rejected of ["bind", "image", "runtime"]) {
     const { route, work, endpoint } = harness([
       "pull",
       "image",
@@ -575,7 +558,9 @@ it("requires the original allocation and rechecks the daemon before container cr
     route.bind = async () => rejected !== "bind";
     route.attest = async () =>
       endpoint.requests.length === 5
-        ? { ...proof, [rejected === "cgroupns" ? "cgroupns" : "userns"]: "host" }
+        ? rejected === "image"
+          ? { ...proof, image: "other" }
+          : { ...proof, runtime: "runsc" }
         : proof;
     await expect(work({ method: "create" }).run()).rejects.toThrow();
     done();

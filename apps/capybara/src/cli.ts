@@ -4,15 +4,20 @@ import {
   asPlatform,
   createLogger,
   installProcessGuards,
+  KernelConfigSchema,
   type KernelLogger,
   LOG_FORMATS,
   type LogFormat,
+  loadConfig,
+  openDeviceEngineCli,
+  secretValues,
 } from "@capybara-hq/kernel";
 import { type Command, parseCli, USAGE, UsageError } from "./args.js";
 import { type PasswordInput, runAdminCreate } from "./commands/admin-create.js";
 import { runAdminGrant } from "./commands/admin-grant.js";
 import { runBootstrap, runBootstrapApprove, runBootstrapReview } from "./commands/bootstrap.js";
 import { runConfigCheck } from "./commands/config.js";
+import { runDeviceEngineEnroll } from "./commands/device-engine.js";
 import { runDoctorIsolation } from "./commands/doctor.js";
 import {
   runExtensionsApprove,
@@ -194,6 +199,13 @@ export async function main(
         );
       case "config-check":
         return runConfigCheck(env, io);
+      case "device-engine-enroll":
+        return runDeviceEngineEnroll({ yes: cmd.yes }, io, async () => {
+          const config = await loadConfig(env);
+          log.addSecrets(secretValues(KernelConfigSchema, config));
+          log.setLevel(config.log.level);
+          return openDeviceEngineCli(config, { logger: log });
+        });
       case "doctor-isolation":
         return runDoctorIsolation({ precheckArgs: cmd.precheckArgs }, io);
       case "start":

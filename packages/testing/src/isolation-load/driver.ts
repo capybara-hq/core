@@ -61,6 +61,11 @@ export interface Sample {
   /** Driver round trip, including IPC and both event loops. Diagnostic only. */
   driverRoundTripMs?: number;
   diagnosticId?: string;
+  /**
+   * Issued in the step's traced sub-window (#1519, coordinator ruling on #2287): traced in full,
+   * for `T_c` and the tail attribution only, never for a latency verdict. Its phase is `warmup`.
+   */
+  traced?: true;
   residuals?: CallResiduals;
   handlerMs?: number;
   channelDueAt?: number;
@@ -83,6 +88,8 @@ export interface Sample {
 export interface KernelTiming {
   /** The child's longest event-loop stall and GC pause while the call ran (#1519). */
   childPause?: KernelTrace["childPause"];
+  /** The child's own encodes and decodes of the call's frames (#1519), when traced. */
+  childFrameCoding?: KernelTrace["childFrameCoding"];
   policyMs?: number;
   methods?: KernelTrace["callbacks"];
   callbacks: number;
@@ -122,6 +129,7 @@ export function kernelTiming(trace: KernelTrace): KernelTiming {
     ...(io && { io }),
     ...(net && { net }),
     ...(trace.childPause && { childPause: trace.childPause }),
+    ...(trace.childFrameCoding && { childFrameCoding: trace.childFrameCoding }),
     ...(trace.stages && { stages: trace.stages }),
     ...(trace.kernelQueries && { kernelQueries: trace.kernelQueries }),
     ...(trace.kernelPauses && { pauses: trace.kernelPauses }),
@@ -158,6 +166,26 @@ export interface DriverResult {
   heavyStartedAt?: number;
   runnerCpu?: RunnerCpu;
   pgAcquires?: IsolatedPgAcquireDiagnostic[];
+  /** The traced sub-window, when the step ran one. */
+  tracedWindow?: TracedWindowResult;
+}
+
+/**
+ * The step's traced sub-window (#1519, coordinator ruling on #2287): after the warm-up and before
+ * the untraced verdict windows, at the same steady load, with every call of the arm traced.
+ */
+export interface TracedWindowOptions {
+  /** The longest the sub-window runs (`RULES.tracedWindowMaxMs`, a self-test's share). */
+  maxMs: number;
+  /** Whether the sub-window's samples have enough tails (`RULES.tracedTails` per tail row). */
+  enough(samples: readonly Sample[]): boolean;
+}
+
+export interface TracedWindowResult {
+  start: number;
+  end: number;
+  /** False: the sub-window stopped at its maximum duration, so the attribution is partial. */
+  complete: boolean;
 }
 
 /** A capacity ramp step's phases (plan 2.7a). */
@@ -269,6 +297,8 @@ export async function drive(opts: {
   schedule?: StepSchedule;
   /** Keep member demand at the ramp's steady offer while adding the heavy principal. */
   fairnessMix?: Mix;
+  /** Run the traced sub-window between the warm-up and `steady-a`. */
+  tracedWindow?: TracedWindowOptions;
   onPhase(phase: Phase | null): Promise<void>;
 }): Promise<DriverResult> {
   const { arm, infra, profile } = opts;
@@ -317,7 +347,15 @@ export async function drive(opts: {
     schedule?.burst?.offered.inboundEventsPerSecond ?? offered.inboundEventsPerSecond,
     second,
   );
+  // The traced sub-window's inbound channel events at the steady rate, so it carries the same load
+  // (and the channel's gateway stream never idles through it). Drawn after the verdict windows'
+  // batches, so their schedules and digests do not depend on whether a sub-window runs.
+  const tracedChannel =
+    opts.tracedWindow && prepareChannel(offered.inboundEventsPerSecond, opts.tracedWindow.maxMs);
   let connectorSequence = 0;
+  // the traced sub-window: every call issued while it is open is traced
+  let tracing = false;
+  const tracedOutstanding = new Set<Promise<unknown>>();
   const outstanding = new Set<Promise<unknown>>();
   const nextReplica = () => rotation++ % replicas;
 
@@ -350,8 +388,9 @@ export async function drive(opts: {
     const at = phase;
     const issuedAt = now();
     const started = performance.now();
+    const traced = tracing;
     const diagnosticId =
-      workload === "connector" && infra.diagnostics
+      workload === "connector" && (infra.diagnostics || traced)
         ? `load-${arm.kind}-${++connectorSequence}`
         : undefined;
     const settle = (fields: Partial<Sample> & { ok: boolean }): Sample => {
@@ -369,6 +408,7 @@ export async function drive(opts: {
         latencyMs: 0,
         driverRoundTripMs: performance.now() - started,
         ...(diagnosticId && { diagnosticId }),
+        ...(traced && { traced: true as const }),
         ...fields,
       };
       if (sample.ok && workload === "connector") sample.residuals = callResiduals(sample);
@@ -440,13 +480,20 @@ export async function drive(opts: {
       );
     outstanding.add(call);
     void call.finally(() => outstanding.delete(call));
+    if (traced) {
+      tracedOutstanding.add(call);
+      void call.finally(() => tracedOutstanding.delete(call));
+    }
     return call;
   };
 
   // One stream per run, back to back. A failed stream waits out its nominal length so a refused
   // admission does not turn into a tight retry loop.
-  const streamer = async (target?: number) => {
-    while (running && !signal.aborted) {
+  // Streams at or above this index stop after their current stream: a burst below the steady
+  // offer (the 4.3b recovery, back from 2N to N) lowers the closed loop instead of adding to it.
+  let streamLimit = Number.POSITIVE_INFINITY;
+  const streamer = async (target?: number, index = 0) => {
+    while (running && !signal.aborted && index < streamLimit) {
       const begun = performance.now();
       const sample = await issue("model", "member", zipf(), target ?? nextReplica(), "warm");
       const rest = streamMs - (performance.now() - begun);
@@ -525,7 +572,7 @@ export async function drive(opts: {
     const start = now();
     await arm.fenceGrant(replica);
     if (!running || signal.aborted) return;
-    const burst = Array.from({ length: profile.load.cold.burstSize }, () =>
+    const burst = Array.from({ length: profile.load.cold.burstSize }, (_, i) =>
       issue("connector", "member", zipf(), replica, "cold"),
     );
     await Promise.all(burst);
@@ -533,27 +580,66 @@ export async function drive(opts: {
   };
 
   await opts.onPhase("warmup");
-  const streamers = Array.from({ length: offered.modelStreams }, (_, i) => streamer(targets?.[i]));
-  const stops = [
-    arrivals(offered.toolInvocationsPerSecond),
-    replay(warmup, now(), profile.warmupMs),
-  ];
+  const streamers = Array.from({ length: offered.modelStreams }, (_, i) =>
+    streamer(targets?.[i], i),
+  );
+  const steadyArrivals = arrivals(offered.toolInvocationsPerSecond);
+  const stops = [steadyArrivals, replay(warmup, now(), profile.warmupMs)];
   const heavy: Promise<void>[] = [];
   let probeTimer: NodeJS.Timeout | undefined;
   let stopRunnerCpu: (() => RunnerCpu) | undefined;
+  let tracedWindow: TracedWindowResult | undefined;
+  const probeEvery = (half + second) / (profile.load.cold.bursts + 1);
   try {
-    await pause(profile.warmupMs);
-    await opts.onPhase("steady-a");
-    phase = "steady-a";
-    const start = now();
-    stops.push(replay(first, start, half));
-    const probeEvery = (half + second) / (profile.load.cold.bursts + 1);
     // A timer clamps a non-finite or sub-millisecond period to 1 ms: never probe in a tight loop.
     if (!Number.isFinite(probeEvery) || probeEvery < 1) {
       throw new Error(
         `The cold probes need a period of at least 1 ms (${probeEvery} ms from ${profile.load.cold.bursts} bursts)`,
       );
     }
+    await pause(profile.warmupMs);
+    if (opts.tracedWindow) {
+      // The traced sub-window (coordinator ruling on #2287): the same steady load, every call of
+      // the arm traced, cold bursts at the steady window's period, until every tail row has its
+      // tails or the maximum passes. Then no new call is traced, the traced calls in flight
+      // settle and only then tracing stops, so the verdict windows run untraced.
+      const limit = opts.tracedWindow;
+      await arm.trace(true);
+      const traceStart = now();
+      const begun = performance.now();
+      tracing = true;
+      // ends with the sub-window: the replay stops once the phase moves on to steady-a
+      if (tracedChannel) stops.push(replay(tracedChannel, now(), limit.maxMs));
+      let tracedProbes = 0;
+      const tracedProbeTimer = setInterval(() => {
+        if (!tracing) return;
+        const probe = coldProbe(tracedProbes++ % replicas).catch((error: unknown) =>
+          failure.abort(error),
+        );
+        outstanding.add(probe);
+        tracedOutstanding.add(probe);
+        void probe.then(() => {
+          outstanding.delete(probe);
+          tracedOutstanding.delete(probe);
+        });
+      }, probeEvery);
+      const tracedSamples = () => samples.filter((s) => s.traced);
+      let complete = limit.enough(tracedSamples());
+      while (!complete && performance.now() - begun < limit.maxMs) {
+        await pause(Math.min(1_000, Math.max(1, limit.maxMs - (performance.now() - begun))));
+        complete = limit.enough(tracedSamples());
+      }
+      tracing = false;
+      clearInterval(tracedProbeTimer);
+      while (tracedOutstanding.size > 0) await Promise.allSettled([...tracedOutstanding]);
+      signal.throwIfAborted();
+      await arm.trace(false);
+      tracedWindow = { start: traceStart, end: now(), complete: limit.enough(tracedSamples()) };
+    }
+    await opts.onPhase("steady-a");
+    phase = "steady-a";
+    const start = now();
+    stops.push(replay(first, start, half));
     let probes = 0;
     probeTimer = setInterval(() => {
       if (!running || probes >= profile.load.cold.bursts) return;
@@ -568,11 +654,19 @@ export async function drive(opts: {
     if (second > 0) stops.push(replay(last, heavyStartedAt, second));
     stopRunnerCpu = monitorRunnerCpu();
     heavyOn = true;
-    // The burst adds the difference to the steady load: more streams and faster arrivals.
+    // The burst adds the difference to the steady load: more streams and faster arrivals. A
+    // burst below the steady offer replaces it instead: the extra streams end after their current
+    // stream and the arrivals restart at the burst rate.
     const burst = schedule?.burst?.offered;
-    if (burst) {
+    if (burst && burst.toolInvocationsPerSecond < offered.toolInvocationsPerSecond) {
+      if (burst.modelStreams > offered.modelStreams)
+        throw new Error("A lower burst cannot add model streams");
+      streamLimit = burst.modelStreams;
+      steadyArrivals();
+      stops.push(arrivals(burst.toolInvocationsPerSecond));
+    } else if (burst) {
       for (let index = offered.modelStreams; index < burst.modelStreams; index++) {
-        streamers.push(streamer());
+        streamers.push(streamer(undefined, index));
       }
       stops.push(arrivals(burst.toolInvocationsPerSecond - offered.toolInvocationsPerSecond));
     }
@@ -599,6 +693,7 @@ export async function drive(opts: {
       window: { start, end },
       heavyStartedAt,
       runnerCpu,
+      ...(tracedWindow && { tracedWindow }),
       offered: {
         ...offered,
         heavyConcurrency: profile.load.heavy.concurrency,

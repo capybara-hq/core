@@ -39,6 +39,7 @@ import {
   SUBAGENT_MESSAGES_HOOKS,
   type SubagentMessagesHooks,
 } from "./runtime/subagents/messages.js";
+import { DEVICE_ENGINE_TEST_SOURCE } from "./sandbox/device-engine-pairing/routes.js";
 import { SANDBOX_LEASE_TIMINGS, type SandboxLeaseTimings } from "./sandbox/leases.js";
 import {
   PERMISSION_AUTO_GRANT_HOOKS,
@@ -90,7 +91,9 @@ import { EMBED_TICKET_CLOCK } from "./ui/embed-tickets.js";
  * - `TOOL_WATCH_TIMINGS`: shorter watched-wait poll timings (interval, watcher timeout);
  * - `PERMISSION_AUTO_GRANT_HOOKS`: a barrier after a Full access auto-grant's precheck (two
  *   replicas racing the same crossing);
- * - `RUN_ORPHAN_CHECK_BOUNDS`: smaller run orphan check pages and passes.
+ * - `RUN_ORPHAN_CHECK_BOUNDS`: smaller run orphan check pages and passes;
+ * - `DEVICE_ENGINE_TEST_SOURCE`: returns true to accept a device-engine guard that runs with the
+ *   test-only source opt-out (production refuses it: `test_source_flag`).
  */
 interface KernelSeams {
   [AGENT_LOOP_FACTORY]: AgentLoopFactory;
@@ -125,6 +128,7 @@ interface KernelSeams {
   [PERMISSION_AUTO_GRANT_HOOKS]: PermissionAutoGrantHooks;
   [TOOL_WATCH_TIMINGS]: Partial<ToolWatchTimings>;
   [RUN_ORPHAN_CHECK_BOUNDS]: RunOrphanCheckBounds;
+  [DEVICE_ENGINE_TEST_SOURCE]: () => boolean;
 }
 
 /**
@@ -170,6 +174,7 @@ const SEAM_TOKENS = [
   PERMISSION_AUTO_GRANT_HOOKS,
   TOOL_WATCH_TIMINGS,
   RUN_ORPHAN_CHECK_BOUNDS,
+  DEVICE_ENGINE_TEST_SOURCE,
 ] as const satisfies readonly (keyof KernelSeams)[];
 
 /** Compiles only while {@link SEAM_TOKENS} lists every key of {@link KernelSeams}. */

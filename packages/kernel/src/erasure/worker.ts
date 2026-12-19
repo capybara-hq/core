@@ -2,6 +2,8 @@ import { Inject, Injectable, Module } from "@nestjs/common";
 import { z } from "zod";
 import { ConversationsModule } from "../conversations/conversations.module.js";
 import { DevicesModule } from "../devices/devices.module.js";
+import { ExtensionsModule } from "../extensions/extensions.module.js";
+import { ExtensionHost } from "../extensions/host.js";
 import { DeviceCleanupAllowance } from "../extensions/isolated/lanes.js";
 import { BlobObjectsModule } from "../files/blob-objects.js";
 import { BlobSweepModule } from "../files/blob-sweep.job.js";
@@ -12,15 +14,17 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OrgLockModule } from "../orgs/org-lock.js";
 import { RetentionReportObligationsModule } from "../retention/report-obligations.js";
+import { E2bMarkersModule } from "../sandbox/e2b-markers.module.js";
 import { StorageModule } from "../storage/storage.module.js";
 import { AccountErasure } from "./account-worker.js";
-import { CloudKeys } from "./cloud-keys.js";
+import { CloudKeysModule } from "./cloud-keys.module.js";
 import { CloudAbandonment } from "./cloud-outcomes.js";
 import { CloudErasureHost, CloudRecovery } from "./cloud-recovery.js";
 import { CloudSchedule } from "./cloud-schedule.js";
 import { CloudStaging } from "./cloud-staging.js";
 import { CloudSweep } from "./cloud-sweep.js";
 import { AccountDeviceCleanup } from "./device-cleanup.js";
+import { E2B_ENDPOINT_SOURCE, E2bInventory, E2bInventoryHost } from "./e2b-inventory.js";
 import { ErasureModule } from "./erasure.module.js";
 import { parseErasureGeneration } from "./jobs.js";
 import { OrgErasure } from "./org-worker.js";
@@ -84,15 +88,21 @@ export class ErasureWorker {
     RetentionReportObligationsModule,
     OrgLockModule,
     StorageModule,
+    CloudKeysModule,
+    E2bMarkersModule,
+    // the kernel-owned E2B endpoint (#2312 N7); DevicesModule already reaches it: no new cycle
+    ExtensionsModule,
   ],
   providers: [
     CloudStaging,
     DeviceCleanupAllowance,
-    CloudKeys,
     CloudSchedule,
     CloudRecovery,
     CloudErasureHost,
     CloudSweep,
+    E2bInventory,
+    E2bInventoryHost,
+    { provide: E2B_ENDPOINT_SOURCE, useExisting: ExtensionHost },
     CloudAbandonment,
     ErasureWorker,
     OrgErasure,

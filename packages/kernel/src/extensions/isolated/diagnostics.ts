@@ -6,8 +6,10 @@ import { readFileSync } from "node:fs";
 export {
   KERNEL_QUERY_DIAGNOSTICS,
   type KernelQueryDiagnostic,
+  type KernelQueryStage,
   type KernelQueryStatement,
   traceKernelQueries,
+  withQueryStage,
 } from "../../infra/database/query-trace.js";
 
 // A brokered net.fetch's stages are traced inside the kernel's net client (#1519).
@@ -17,6 +19,8 @@ export {
   isolationNetFetchDiagnostics,
   tracedNetFetch,
 } from "../../net/fetch-trace.js";
+
+import type { RpcCallbackHops, RpcRequestHop } from "./rpc-frame.js";
 
 export const ISOLATED_SERVING_DIAGNOSTICS = "capybara.isolation.serving";
 
@@ -381,6 +385,30 @@ export interface IsolatedChildPauseDiagnostic {
  */
 export const isolationChildPauseDiagnostics = channel(ISOLATED_CHILD_PAUSE_DIAGNOSTICS);
 
+export const ISOLATED_CHILD_FRAME_CODING_DIAGNOSTICS = "capybara.isolation.childFrameCoding";
+
+/**
+ * A traced invocation's frame coding inside its child (#1519): the child peer's own encodes and
+ * decodes of the call's frames, as it measured them on its terminal frame (`RpcFrameCodingReport`,
+ * bounded on decode), with the kernel's side on the stage channel (`frame-coding`). `firstDataMs`:
+ * a stream's coding up to and including its first record's encode. Diagnostics only.
+ */
+export interface IsolatedChildFrameCodingDiagnostic {
+  callId: string;
+  ms: number;
+  frames: number;
+  firstDataMs?: number;
+  /** The child's side of the call's brokered callbacks (#2307, `RpcCallbackHops`). */
+  callbacks?: RpcCallbackHops;
+  /** The request's own way through the child (#2307, `RpcRequestHop`). */
+  request?: RpcRequestHop;
+}
+
+/** Published only for a call the kernel asked the child to trace; see the pause channel. */
+export const isolationChildFrameCodingDiagnostics = channel(
+  ISOLATED_CHILD_FRAME_CODING_DIAGNOSTICS,
+);
+
 export const ISOLATED_PG_CONNECT_DIAGNOSTICS = "capybara.isolation.pgConnect";
 
 /**
@@ -414,9 +442,21 @@ export const ISOLATED_STAGE_DIAGNOSTICS = "capybara.isolation.stage";
  * `preflight` (the whole preflight, its parts below included), `preflight-slot` (the wait for an
  * org preflight slot), `config-resolution`, `grant-check`, `policy-read`, `admission` (the fair
  * queue and lane admission to the request frame's send), `kv-handler` and `net-handler` (the
- * broker handler of one callback), `lane-start` (a lane start the call waited for).
+ * broker handler of one callback), `lane-start` (a lane start the call waited for), and three
+ * cheap stamps without a schedstat read: `frame-coding` (the kernel's encode or decode of one of
+ * the call's RPC frames), `multiplexer-borrow` (a backend borrow's own work: its hand-off up to the
+ * prelude's write, the prelude's answer to the prepared backend, and the release) and
+ * `config-fingerprint` (the call's config JSON and its fingerprint). Three more cheap stamps
+ * cover the kernel's own work between the preflight and the request's send (#2308, report only):
+ * `invoke-scope` (from the preflight's end to the lanes' invoke: the call's invocation scope),
+ * `invoke-entry` (the lanes' invoke up to its admission) and `lane-bind` (from the admission, or
+ * the lane start it waited for, to the dispatch that stamps the serving `sendingAt`: ingress,
+ * binding, the config prepare with its `config-fingerprint` nested, and the request payload).
  */
 export type IsolatedStage =
+  | "frame-coding"
+  | "multiplexer-borrow"
+  | "config-fingerprint"
   | "preflight"
   | "preflight-slot"
   | "config-resolution"
@@ -425,7 +465,26 @@ export type IsolatedStage =
   | "admission"
   | "kv-handler"
   | "net-handler"
-  | "lane-start";
+  | "lane-start"
+  | "invoke-scope"
+  | "invoke-entry"
+  | "lane-bind"
+  // a traced call's brokered callback on the kernel (#2307): its chunk's arrival to its decode,
+  // its decode to its handler, the handler (its broker handler stage inside), and the handler's
+  // end to its answer's write (that encode included)
+  | "callback-read"
+  | "callback-dispatch"
+  | "callback-handle"
+  | "callback-reply"
+  // a traced invocation's own way on the kernel (#2307): from its serving diagnostic's
+  // `sendingAt` to the RPC call (the database lease and the payload), the call to its request's
+  // write (its encode included), its reply's chunk arrival to the decode, the decode to the RPC
+  // caller's continuation, and the invocation's return to the end of its release
+  | "invoke-prepare"
+  | "invoke-write"
+  | "reply-read"
+  | "reply-resume"
+  | "invoke-release";
 
 /**
  * One stage on the host wall clock. `waitMs` is the kernel main thread's run-queue wait over the
@@ -491,6 +550,60 @@ export function stageEnd(mark: StageMark | undefined): void {
     waitMs: wait === null || mark.wait === null ? null : Math.max(0, wait - mark.wait),
   } satisfies IsolatedStageDiagnostic);
 }
+
+/**
+ * A cheap stage stamp (#1519): the host wall clock when `callId` is traced and the stage channel
+ * has a subscriber, undefined otherwise (then the clock is not read). No schedstat read, so a
+ * stage stamped this way carries no run-queue wait.
+ */
+export function stageStamp(callId: string | undefined): number | undefined {
+  if (callId === undefined || !isolationStageDiagnostics.hasSubscribers) return undefined;
+  return wallClock();
+}
+
+/**
+ * Publishes a stage stamped by {@link stageStamp}; nothing without a start stamp. The end defaults
+ * to now, read only after the guard, so an untraced call never reads the clock.
+ */
+export function publishStage(
+  callId: string | undefined,
+  stage: IsolatedStage,
+  startedAt: number | undefined,
+  endedAt?: number,
+): void {
+  if (callId === undefined || startedAt === undefined) return;
+  isolationStageDiagnostics.publish({
+    callId,
+    stage,
+    startedAt,
+    endedAt: endedAt ?? wallClock(),
+    waitMs: null,
+  } satisfies IsolatedStageDiagnostic);
+}
+
+/**
+ * The diagnostic call id of a call that has no tool dispatch (a model stream), entered only by
+ * the isolation load harness (#1519) so that its path stages can be traced like a tool call's.
+ */
+export const diagnosticCallContext = new AsyncLocalStorage<string>();
+
+/** The id {@link diagnosticCallContext} holds, read only while the stage channel has a subscriber. */
+export function diagnosticCall(): string | undefined {
+  return isolationStageDiagnostics.hasSubscribers ? diagnosticCallContext.getStore() : undefined;
+}
+
+export const ISOLATED_LANE_STOP_DIAGNOSTICS = "capybara.isolation.laneStop";
+
+/**
+ * One idle-reaped lane's stop on the host wall clock (#1519): the reaper's tick that evicted it
+ * and the end of its sandbox's close (the container gone). Diagnostics only.
+ */
+export interface IsolatedLaneStopDiagnostic {
+  reapedAt: number;
+  goneAt: number;
+}
+
+export const isolationLaneStopDiagnostics = channel(ISOLATED_LANE_STOP_DIAGNOSTICS);
 
 /**
  * Times `run` as a stage when traced; returns its promise unchanged otherwise (no extra await on

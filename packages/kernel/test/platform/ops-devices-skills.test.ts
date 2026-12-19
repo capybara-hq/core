@@ -201,6 +201,7 @@ describe("devices", () => {
       "devices.delete",
       "devices.get",
       "devices.list",
+      "devices.list-cloud-credentials",
       "devices.list-private-hosts",
       "devices.list-project-files",
       "devices.list-projects",

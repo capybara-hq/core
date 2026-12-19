@@ -1,41 +1,50 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { startTestPostgres } from "@capybara-hq/testing";
+import { sql } from "kysely";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
-import { createKeyring, createSecrets } from "../../src/ctx/secrets.js";
+import { createKeyring } from "../../src/ctx/secrets.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
+import { CloudCredentials } from "../../src/erasure/cloud-credentials.js";
+import { CloudKeys } from "../../src/erasure/cloud-keys.js";
 import { GrantEpoch } from "../../src/extensions/grant-epoch.js";
 import { type BrokerOptions, createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
 import { CodecInvocation } from "../../src/extensions/isolated/codecs/index.js";
 import { runDeviceBroker } from "../../src/extensions/isolated/device-provider-broker.js";
-import { currentScope, withOrgScope } from "../../src/infra/database/org-scope.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { bindDeviceCall, e2bAllocationMarker } from "../../src/sandbox/provider-dispatch.js";
+import {
+  E2B_ENVD_USER_AUTH,
+  e2bEndpointDigest,
+} from "../../src/sandbox/provider-transports/e2b.js";
+import { TEST_E2B_MARKERS } from "../helpers/e2b-markers.js";
 import { handlesFor } from "../helpers/identity.js";
 import { seedDevice } from "../helpers/sandbox.js";
 import { seedConversation } from "../helpers/tool-fixtures.js";
 
 let pg: Awaited<ReturnType<typeof startTestPostgres>>,
   raw: ReturnType<typeof createDb>,
-  h: ReturnType<typeof handlesFor>;
+  h: ReturnType<typeof handlesFor>,
+  credentials: CloudCredentials;
 const provider = "device-e2b";
 const instanceId = "sb7";
 const keyring = createKeyring(randomBytes(32), []);
-function sealed() {
-  return createSecrets(raw, keyring, "kernel");
-}
 async function seed(name: string) {
   const { orgId, accountId } = await seedConversation(raw);
   const deviceId = await seedDevice(raw, orgId, accountId, provider);
   const allocationId = randomUUID(),
     generation = randomUUID(),
-    version = randomUUID();
-  const engineId = `engine-${name}`,
-    deploymentId = `deploy-${name}`,
+    route = randomUUID();
+  const engineId = randomUUID(),
+    deploymentId = randomUUID(),
     domain = `${name}.invalid`,
     origin = `https://api.${domain}`,
     digest = name.repeat(64);
+  const endpointDigest = e2bEndpointDigest(origin, domain);
+  await sql`INSERT INTO capybara.device_cleanup_routes VALUES
+ (${route},'device-e2b',${engineId},${deploymentId},${endpointDigest},'platform')`.execute(raw);
   await kernelDb(raw)
     .insertInto("device_instances")
     .values({
@@ -49,23 +58,11 @@ async function seed(name: string) {
       fs_status: "ready",
     })
     .execute();
-  const record = {
-    orgId,
-    deviceId,
-    allocationId,
-    provider,
-    engineId,
-    deploymentId,
-    version,
-    namespace: "kernel",
-    name: "device-e2b",
-    origin,
-    domain,
-  };
-  const value = { apiKey: `private-api-${name}`, userAuth: `private-user-${name}` };
-  await withOrgScope(orgId, async () => {
-    await h.txHost.run(() =>
-      h.db
+  const value = { apiKey: `private-api-${name}` };
+  const version = await withOrgScope(orgId, () =>
+    h.txHost.run(async () => {
+      const pinned = await credentials.snapshot(route, value.apiKey);
+      await h.db
         .insertInto("device_provider_allocations")
         .values({
           org_id: orgId,
@@ -80,21 +77,31 @@ async function seed(name: string) {
           instance_generation: generation,
           fence: 1,
           profile_digest: digest,
-          cleanup_credential_ref: version,
+          credential_origin: "platform",
+          cleanup_credential_ref: pinned,
           parent_fs_allocation_id: null,
         })
-        .execute(),
-    );
-    await sealed().set(orgId, `route/${allocationId}`, JSON.stringify(record));
-    await sealed().set(orgId, "device-e2b/current", JSON.stringify(value));
-    await sealed().set(orgId, `device-e2b/${version}`, JSON.stringify(value));
-    await sealed().set(
-      orgId,
-      "device-e2b/current",
-      JSON.stringify({ apiKey: "rotated", userAuth: "rotated" }),
-    );
-  });
-  return { ...record, generation, digest, value };
+        .execute();
+      return pinned;
+    }),
+  );
+  // A newer live key is the head now; this device keeps its pin.
+  await withOrgScope(orgId, () =>
+    h.txHost.run(() => credentials.snapshot(route, `rotated-${name}`)),
+  );
+  const record = {
+    orgId,
+    deviceId,
+    allocationId,
+    provider,
+    engineId,
+    deploymentId,
+    version,
+    namespace: "kernel",
+    name: "device-e2b",
+    endpointDigest: endpointDigest.toString("hex"),
+  };
+  return { ...record, origin, domain, route, generation, digest, value };
 }
 type Tenant = Awaited<ReturnType<typeof seed>>;
 let a: Tenant, b: Tenant;
@@ -103,6 +110,7 @@ beforeAll(async () => {
   await migrate(pg.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
   raw = createDb(pg.url, 3);
   h = handlesFor(raw);
+  credentials = new CloudCredentials(h.db, h.txHost, new CloudKeys(h.db, keyring, h.txHost));
   a = await seed("a");
   b = await seed("b");
 });
@@ -191,19 +199,20 @@ async function run(
         ctx: {} as BrokerOptions["ctx"],
       });
       const describe = vi.fn(async (org: string, id: string) => {
-        const stored = await sealed().get(org, `route/${id}`);
+        const stored = await credentials.describe(org, id);
         if (!stored) throw new Error("Missing metadata");
         if (mode === "expiry") now = 3000;
-        return { ...JSON.parse(stored), ...change };
+        return { ...stored, ...change };
       });
-      const open = vi.fn(async (org: string, namespace: string, name: string, version: string) => {
-        const scope = currentScope();
-        if (namespace !== "kernel" || scope?.kind !== "org" || scope.orgId !== org)
-          throw new Error("Scope mismatch");
-        const stored = await sealed().get(org, `${name}/${version}`);
-        if (!stored) throw new Error("Missing version");
-        return JSON.parse(stored);
-      });
+      const open = vi.fn(
+        (
+          org: string,
+          id: string,
+          namespace: "kernel",
+          name: "device-docker" | "device-e2b",
+          version: string,
+        ) => credentials.open(org, id, namespace, name, version),
+      );
       let lastSignal: AbortSignal | undefined;
       let release: () => void = () => {};
       const send = vi.fn(async (wire: string, signal: AbortSignal) => {
@@ -220,7 +229,9 @@ async function run(
             JSON.parse(wire).method === "GET"
               ? {
                   sandboxID: instanceId,
-                  metadata: { "capybara-sandbox-name": e2bAllocationMarker(allocationId) },
+                  metadata: {
+                    "capybara-sandbox-name": e2bAllocationMarker(TEST_E2B_MARKERS, allocationId),
+                  },
                   templateID: "tpl7",
                   domain: route.domain,
                   state: "running",
@@ -237,6 +248,7 @@ async function run(
         },
       });
       const host = {
+        markers: async () => TEST_E2B_MARKERS,
         db,
         recordFailure: vi.fn(),
         route: {
@@ -315,6 +327,7 @@ it("selects each org's retained version on its approved route after rotation", a
     const { reply, open, send } = await run(tenant, tenant);
     expect(open).toHaveBeenCalledExactlyOnceWith(
       tenant.orgId,
+      tenant.allocationId,
       "kernel",
       "device-e2b",
       tenant.version,
@@ -328,7 +341,7 @@ it("selects each org's retained version on its approved route after rotation", a
     });
     expect(wires[2]).toMatchObject({
       origin: `https://49983-sb7.${tenant.domain}`,
-      headers: { Authorization: tenant.value.userAuth },
+      headers: { Authorization: E2B_ENVD_USER_AUTH },
     });
     expect(JSON.stringify(wires)).not.toContain("rotated");
   }
@@ -340,8 +353,7 @@ it.each([
   "namespace",
   "version",
   "name",
-  "origin",
-  "domain",
+  "endpointDigest",
   "engineId",
   "deploymentId",
   "route",
@@ -357,11 +369,19 @@ it.each([
   expect(open).not.toHaveBeenCalled();
   expect(send).not.toHaveBeenCalled();
 });
-it("refuses a missing retained version even when a current key is available", async () => {
+it("refuses a retired retained version even when a current key is available", async () => {
   const t = await seed("c");
-  await withOrgScope(t.orgId, () => sealed().delete(t.orgId, `device-e2b/${t.version}`));
+  await sql`UPDATE capybara.device_cleanup_credentials SET retired_at=now() WHERE version_id=${t.version}`.execute(
+    raw,
+  );
   const { open, send, reply } = await run(t, t);
-  expect(open).toHaveBeenCalledExactlyOnceWith(t.orgId, "kernel", "device-e2b", t.version);
+  expect(open).toHaveBeenCalledExactlyOnceWith(
+    t.orgId,
+    t.allocationId,
+    "kernel",
+    "device-e2b",
+    t.version,
+  );
   expect(send).not.toHaveBeenCalled();
   expect(reply).toMatchObject({ ok: false });
 });

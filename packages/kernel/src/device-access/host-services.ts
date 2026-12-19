@@ -87,6 +87,7 @@ import {
   stopHostTrees,
 } from "./host-service-stop.js";
 import { HOST_STOP_REOWE_AFTER_MS } from "./host-service-stop-sweep.js";
+import { forgetHostStart, recordHostStart } from "./host-starts.js";
 import { LocalAdmissions } from "./local-admissions.js";
 import { issuePersonHandle, personOf, revokePersonHandle } from "./person-handles.js";
 import { HOST_SCOPE_TEXT } from "./scope-text.js";
@@ -825,6 +826,7 @@ export class HostServiceAccess {
         .where("device_id", "=", k.deviceId)
         .where("placement_id", "=", k.placementId)
         .execute();
+      await forgetHostStart(this.db, k);
     }
     if ((ack || unsent) && (mark !== null || p.status === "ready" || p.status === "installing")) {
       // Ordinary stops do not authorize automatic replacement. Keep the generation fence.
@@ -950,6 +952,19 @@ export class HostServiceAccess {
               caller.hostServices?.includes(r.service),
           )
           .map((r) => r.service),
+        // Only this extension's declared host services, on this person's own device
+        hostServiceStarts: (
+          await this.db
+            .selectFrom("device_host_service_starts")
+            .select(["service", "state", "at"])
+            .where("org_id", "=", args.orgId)
+            .where("device_id", "=", d.id)
+            .where("extension", "=", caller.extension)
+            .orderBy("service")
+            .execute()
+        )
+          .filter((r) => caller.hostServices?.includes(r.service))
+          .map((r) => ({ service: r.service, state: r.state, at: r.at.toISOString() })),
         hostServices: deviceHasOwner(
           d.provider === null
             ? undefined
@@ -1197,6 +1212,13 @@ export class HostServiceAccess {
         .onConflict((oc) => oc.columns(["device_id", "extension", "service"]).doNothing())
         .execute();
       await this.requireIntent(a, extension, service, placementId);
+      // The machine is asked next and may ask its owner: this start is waiting
+      await recordHostStart(
+        this.db,
+        { orgId: a.orgId, deviceId: a.deviceId, extension, service },
+        placementId,
+        "waiting",
+      );
       return;
     }
     // Completion may only update an existing live intent. Detachment retains
@@ -1217,6 +1239,12 @@ export class HostServiceAccess {
       .returning("placement_id")
       .executeTakeFirst();
     if (!updated) throw restarting();
+    await recordHostStart(
+      this.db,
+      { orgId: a.orgId, deviceId: a.deviceId, extension, service },
+      placementId,
+      "running",
+    );
     if (p.status === "installing")
       await this.db
         .updateTable("device_service_placements")
@@ -1373,7 +1401,7 @@ export class HostServiceAccess {
     placementId: string,
   ): Promise<void> {
     await lockHostDevice(this.db, this.authority, a);
-    await this.db
+    const deleted = await this.db
       .deleteFrom("device_host_services")
       .where("org_id", "=", a.orgId)
       .where("device_id", "=", a.deviceId)
@@ -1381,7 +1409,9 @@ export class HostServiceAccess {
       .where("service", "=", service)
       .where("placement_id", "=", placementId)
       .where("stop_owed_at", "is", null)
-      .execute();
+      .executeTakeFirst();
+    if (deleted.numDeletedRows > 0n)
+      await forgetHostStart(this.db, { orgId: a.orgId, deviceId: a.deviceId, extension, service });
   }
 
   /**
@@ -1407,6 +1437,12 @@ export class HostServiceAccess {
       .where("started_at", "is", null)
       .where("stop_owed_at", "is", null)
       .execute();
+    await recordHostStart(
+      this.db,
+      { orgId: a.orgId, deviceId: a.deviceId, extension, service },
+      placementId,
+      "denied",
+    );
   }
 
   /**

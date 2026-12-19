@@ -81,6 +81,7 @@ import {
 } from "../../push/isolated-delivery.js";
 import type { BoundDeviceCall } from "../../sandbox/provider-dispatch.js";
 import type { LocalGateway } from "../../sandbox/provider-transports/local.js";
+import { BOUND_STREAM_MARKER_MARGIN_MS, isStreamBinding } from "../../sandbox/stream-binding.js";
 import { toolCallDeadlines } from "../../tools/call-deadline.js";
 import { callScopeOf } from "../../tools/call-scope.js";
 import { canonicalJson } from "../../tools/canonical-json.js";
@@ -213,7 +214,12 @@ import { searchReply, searchRequest, webSearchCodec } from "./codecs/web-search.
 import { isIsolatedPoint, LANE_COLD_START_BUDGET_MS, markIsolatedPoint } from "./cold-start.js";
 import { type ConnectorPin, type ConnectorSend, isolatedConnector } from "./connector-adapter.js";
 import { ConfigCredentialBroker, type CredentialConfig } from "./credential-broker.js";
-import { dispatchDeviceStep, runDeviceBroker } from "./device-provider-broker.js";
+import { type E2bRowDeps, e2bHostRoute } from "./device-e2b-host.js";
+import {
+  type DeviceEngine,
+  dispatchDeviceStep,
+  runDeviceBroker,
+} from "./device-provider-broker.js";
 import {
   DEVICE_STREAM_MAX_LIFETIME_MS,
   DeviceStreamHold,
@@ -221,8 +227,10 @@ import {
   reserveOrgStream,
 } from "./device-provider-stream.js";
 import {
+  diagnosticCall,
   publishPreflight,
   stageEnd,
+  stageStamp,
   stageStart,
   timeGrantCheck,
   timeStage,
@@ -814,6 +822,11 @@ interface RevisionOptions {
   codecSinkBudget?: CodecSinkBudget | undefined;
   /** A separate replica budget for invocation-scoped policy input handles. */
   policyInputBudget?: CodecSinkBudget | undefined;
+  /**
+   * The kernel dependencies of the cloud rows of the device resolver table (#2312 F2), resolved
+   * lazily from the Nest modules. A row is present only under `deviceProviderFixture`.
+   */
+  deviceEngines?: { e2b?: () => E2bRowDeps | undefined } | undefined;
 }
 
 /** The start's database check: each connect and each query. */
@@ -1214,6 +1227,9 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
             webFetchMaxChars: options.webFetchMaxChars,
             codecSinkBudget: options.codecSinkBudget,
             policyInputBudget: options.policyInputBudget,
+            // Cloud device rows exist only under the reviewed device fixture grant (§8 rule 1).
+            deviceEngines:
+              options.grant?.deviceProviderFixture === true ? options.deviceEngines : undefined,
             network: options.broker.network,
             storageGate: options.storageGate,
             deploymentSchema: config?.deployment,
@@ -1260,7 +1276,12 @@ export async function invokeIsolatedDevice(
   io?: FixtureIO,
 ) {
   const link = linkSignals([bound.signal]);
-  const hold = call.method === "openStream" ? new DeviceStreamHold() : undefined;
+  // a bound stream carries its own byte cap; an unbound one keeps the unary life below
+  const boundStream = isStreamBinding(bound.stream) ? bound.stream : undefined;
+  const hold =
+    call.method === "openStream"
+      ? new DeviceStreamHold(undefined, boundStream?.maxBytes)
+      : undefined;
   try {
     const ambient = currentScope();
     const args = call.args as Record<string, unknown>;
@@ -1477,9 +1498,11 @@ async function bind(
     webFetchMaxChars,
     codecSinkBudget,
     policyInputBudget,
+    deviceEngines,
   }: Pick<
     RevisionOptions,
     | "manifest"
+    | "deviceEngines"
     | "revision"
     | "readOrgAdmissionPolicy"
     | "webFetchMaxChars"
@@ -1643,8 +1666,9 @@ async function bind(
       // Diagnostics only: the preflight's hold time or refusal, for the load harness.
       const preflightTrace = setupCheck ? undefined : tracePreflight(dispatchCall?.callId);
       // Diagnostics only (#1519): the preflight's path stages and the kernel's own PostgreSQL
-      // round trips in it, for the load harness; nothing without a subscriber.
-      const stageId = setupCheck ? undefined : dispatchCall?.callId;
+      // round trips in it, for the load harness; nothing without a subscriber. A call without a
+      // tool dispatch (a model stream) is traced under the harness's diagnostic call id.
+      const stageId = setupCheck ? undefined : (dispatchCall?.callId ?? diagnosticCall());
       const preflightStage = stageStart(stageId, "preflight");
       try {
         // A serving call may wait briefly for a slot, never past its own deadline (2.2h).
@@ -1760,6 +1784,8 @@ async function bind(
         if (preflightTrace) publishPreflight(preflightTrace, "admitted");
       }
       if (!grant) throw new IsolatedRpcError("refused");
+      // diagnostics only (#2308): the start of `invoke-scope`, published by the lanes' invoke
+      const scopeAt = stageStamp(stageId);
       // assigned inside the traced preflight closure, so narrowed here for the closures below
       const admitted: IsolatedInvocationGrant = grant;
       // The caller's signal may follow long-lived sources: a linked signal for this invocation,
@@ -1784,7 +1810,8 @@ async function bind(
         const scope: Invocation = {
           admission,
           deadline: codec?.deadline ?? facts?.deadlineAt,
-          diagnosticCallId: dispatchCall?.callId,
+          diagnosticCallId: stageId ?? dispatchCall?.callId,
+          ...(scopeAt !== undefined && { diagnosticScopeAt: scopeAt }),
           orgAdmissionPolicy,
           orgId,
           role,
@@ -1898,19 +1925,38 @@ async function bind(
                       { ...scope, ...invocation },
                     ),
                 },
-                effective: async () => ({
-                  engine: {
-                    kind: "device-local",
-                    protocol: DEVICE_DIAL_IN_PROTOCOL,
-                    budget: codecSinkBudget,
-                    descriptor: device.descriptor,
-                    args: call.args,
-                    maxWriteBytes: Math.floor((io.gateway.maxFrameBytes * 3) / 4),
-                    gateway: io.gateway,
-                    ...(io.ceiling && { ceiling: io.ceiling }),
-                    timeoutMs: io.timeoutMs,
-                  },
-                }),
+                effective: async () => {
+                  // F2 (#2312): one row per provider, keyed by the bound provider that prepare()
+                  // matches against the engine kind. A provider without a row refuses.
+                  const rows: Partial<Record<string, () => Promise<{ engine: DeviceEngine }>>> = {
+                    "device-local": async () => ({
+                      engine: {
+                        kind: "device-local",
+                        protocol: DEVICE_DIAL_IN_PROTOCOL,
+                        budget: codecSinkBudget,
+                        descriptor: device.descriptor,
+                        args: call.args,
+                        maxWriteBytes: Math.floor((io.gateway.maxFrameBytes * 3) / 4),
+                        gateway: io.gateway,
+                        ...(io.ceiling && { ceiling: io.ceiling }),
+                        timeoutMs: io.timeoutMs,
+                      },
+                    }),
+                    ...(deviceEngines?.e2b && {
+                      "device-e2b": async () => {
+                        const deps = deviceEngines.e2b?.();
+                        if (!deps) throw new IsolatedRpcError("refused");
+                        await e2bHostRoute(deps, bound);
+                        // Work and its profile come with create finality and the v2 agent
+                        // (spec §10, PRs 4 and 5); until then the reachable route refuses.
+                        throw new IsolatedRpcError("refused");
+                      },
+                    }),
+                  };
+                  const row = rows[bound.provider];
+                  if (!row) throw new IsolatedRpcError("refused");
+                  return row();
+                },
                 ...(hold && { hold }),
               },
             );
@@ -2038,9 +2084,16 @@ async function bind(
         const call = parsed as Extract<DeviceCall, { method: DeviceHostMethod }>;
         const principal = bound.principal;
         if ((method === "openStream") !== !!hold) throw new IsolatedRpcError("refused");
-        // A held stream pins the grant, the caller's link and the codec for its whole life.
-        // Until streams get their own binding, a longer life is refused before any open.
-        if (hold && bound.parentDeadline - performance.now() > DEVICE_STREAM_MAX_LIFETIME_MS)
+        // A held stream pins the grant, the caller's link and the codec for its whole life. An
+        // unbound one lives at most one unary call; a bound one (a minted viewer binding) at most
+        // its binding's lifetime and the marker margin.
+        const streamBinding = isStreamBinding(bound.stream) ? bound.stream : undefined;
+        if (
+          hold &&
+          (streamBinding
+            ? bound.parentDeadline > streamBinding.expiresAt + BOUND_STREAM_MARKER_MARGIN_MS
+            : bound.parentDeadline - performance.now() > DEVICE_STREAM_MAX_LIFETIME_MS)
+        )
           throw new IsolatedRpcError("refused");
         // Streams that hold no child slot stay within the org's lane capacity (refused first).
         const releaseOrg = hold && reserveOrgStream(quota, quota.limits(), bound.orgId);

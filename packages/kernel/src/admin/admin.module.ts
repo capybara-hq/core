@@ -20,6 +20,7 @@ import { PushModule } from "../push/push.module.js";
 import { ProvidersModule } from "../runtime/providers.js";
 import { RunJobsModule } from "../runtime/run-jobs.js";
 import { UsageReportModule } from "../runtime/usage-report.js";
+import { E2bMarkersModule } from "../sandbox/e2b-markers.module.js";
 import { SandboxProviderRegistryModule } from "../sandbox/providers.module.js";
 import { StorageModule } from "../storage/storage.module.js";
 import { ConnectorToolsQueueModule } from "../tools/connector-tools-jobs.js";
@@ -46,6 +47,7 @@ import { UsageCountersService } from "./usage-counters.service.js";
 @Module({
   imports: [
     ErasureModule,
+    E2bMarkersModule,
     StorageModule,
     SandboxProviderRegistryModule,
     IdentityModule,

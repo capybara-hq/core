@@ -19,6 +19,7 @@ import {
   readCommandStop,
 } from "../../src/sandbox/provider-dispatch.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
+import { TEST_E2B_MARKERS } from "../helpers/e2b-markers.js";
 import { barrier } from "../helpers/managed-background.js";
 import { runConfig, startKernel, type TestKernel } from "../helpers/runs.js";
 import { seedDevice } from "../helpers/sandbox.js";
@@ -407,12 +408,12 @@ it("mints a fresh host UUIDv4 for each allocation and keeps the complete marker"
   const first = newAllocationId();
   expect(first).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   expect(newAllocationId()).not.toBe(first);
-  expect(e2bAllocationMarker(first)).toBe(`cap-alloc-${first}`);
-  expect(() => e2bAllocationMarker("reused-device-name")).toThrow();
+  expect(e2bAllocationMarker(TEST_E2B_MARKERS, first)).toMatch(/^m-[0-9a-f]{32}$/);
+  expect(() => e2bAllocationMarker(TEST_E2B_MARKERS, "reused-device-name")).toThrow();
 });
 
 const allocationId = "c127b72a-7132-4321-af12-64d305671fad";
-const marker = "cap-alloc-c127b72a-7132-4321-af12-64d305671fad";
+const marker = TEST_E2B_MARKERS.sandbox(allocationId);
 const target = {
   orgId: "org-a",
   deviceId: "dev-a",
@@ -428,23 +429,37 @@ const inspection = { ...origin, sandboxID: "sb7", metadata: { "capybara-sandbox-
 
 it("accepts the original scoped E2B identity only after exact authenticated inspection", () => {
   expect(() =>
-    withOrgScope(target.orgId, () => assertE2bStopIdentity({ ...target }, target, inspection)),
+    withOrgScope(target.orgId, () =>
+      assertE2bStopIdentity(TEST_E2B_MARKERS, { ...target }, target, inspection),
+    ),
   ).not.toThrow();
   expect(() =>
-    withOrgScope("other", () => assertE2bStopIdentity({ ...target }, target, inspection)),
+    withOrgScope("other", () =>
+      assertE2bStopIdentity(TEST_E2B_MARKERS, { ...target }, target, inspection),
+    ),
   ).toThrow();
 });
 
 it.each(Object.keys(target))("refuses a different durable %s despite an intact marker", (key) => {
   expect(() =>
     withOrgScope(target.orgId, () =>
-      assertE2bStopIdentity({ ...target, [key]: "different" }, target, inspection),
+      assertE2bStopIdentity(
+        TEST_E2B_MARKERS,
+        { ...target, [key]: "different" },
+        target,
+        inspection,
+      ),
     ),
   ).toThrow();
   // Vary the original debt separately. Valid scope, resource and marker still match the ledger.
   expect(() =>
     withOrgScope(target.orgId, () =>
-      assertE2bStopIdentity(target, { ...target, [key]: "different" }, inspection),
+      assertE2bStopIdentity(
+        TEST_E2B_MARKERS,
+        target,
+        { ...target, [key]: "different" },
+        inspection,
+      ),
     ),
   ).toThrow();
 });
@@ -454,7 +469,7 @@ it.each(["", marker.slice(0, -1), `${marker}0`, `x${marker}`, marker.toUpperCase
   (value) => {
     expect(() =>
       withOrgScope(target.orgId, () =>
-        assertE2bStopIdentity(target, target, {
+        assertE2bStopIdentity(TEST_E2B_MARKERS, target, target, {
           ...origin,
           sandboxID: "sb7",
           metadata: { "capybara-sandbox-name": value },
@@ -467,13 +482,17 @@ it.each(["", marker.slice(0, -1), `${marker}0`, `x${marker}`, marker.toUpperCase
 it("refuses copied metadata on another sandbox or a reservation with no recorded engine id", () => {
   withOrgScope(target.orgId, () => {
     expect(() =>
-      assertE2bStopIdentity(target, target, { ...inspection, sandboxID: "sb8" }),
+      assertE2bStopIdentity(TEST_E2B_MARKERS, target, target, { ...inspection, sandboxID: "sb8" }),
     ).toThrow();
     expect(() =>
-      assertE2bStopIdentity({ ...target, resourceId: null }, target, inspection),
+      assertE2bStopIdentity(TEST_E2B_MARKERS, { ...target, resourceId: null }, target, inspection),
     ).toThrow();
     expect(() =>
-      assertE2bStopIdentity(target, target, { ...origin, sandboxID: "sb7", metadata: {} }),
+      assertE2bStopIdentity(TEST_E2B_MARKERS, target, target, {
+        ...origin,
+        sandboxID: "sb7",
+        metadata: {},
+      }),
     ).toThrow();
   });
 });
@@ -481,7 +500,7 @@ it("refuses copied metadata on another sandbox or a reservation with no recorded
 it.each(["engineId", "deploymentId"])("checks the host inspection %s independently", (key) => {
   withOrgScope(target.orgId, () => {
     expect(() =>
-      assertE2bStopIdentity(target, target, { ...inspection, [key]: "other" }),
+      assertE2bStopIdentity(TEST_E2B_MARKERS, target, target, { ...inspection, [key]: "other" }),
     ).toThrow();
     expect(() =>
       assertDockerStopIdentity(docker, docker, { ...dockerInspection, [key]: "other" }),

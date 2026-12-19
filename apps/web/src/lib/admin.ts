@@ -656,14 +656,26 @@ export const listPlatformAudit = (args: PagedArgs<PlatformAuditFilters>) =>
   apiFetch<AuditPage>(`/api/v1/admin/audit?${auditSearchOf(args, Date.now())}`);
 
 type OrphanCandidate = {
-  allocationId: string;
+  orphanId: string;
+  allocationId: string | null;
+  /** What to search the vendor console for; null when the kernel cannot tell it. */
+  marker: string | null;
+  resourceId: string | null;
+  reason: OrphanReason;
   provider: string;
   deploymentId: string;
   engineId: string;
-  generation: string;
-  role: string;
-  createdAt: string;
+  generation: string | null;
+  role: string | null;
+  createdAt: string | null;
+  abandonedAt: string;
 };
+export type OrphanReason =
+  | "erasure_unresolved"
+  | "erasure_abandoned"
+  | "key_revoked"
+  | "create_multiple"
+  | "create_unresolved";
 export const listOrphanCandidates = (page: number, signal: AbortSignal) =>
   apiFetch<{ items: OrphanCandidate[]; more: boolean }>(
     `/api/v1/admin/audit/orphan-candidates?page=${page}`,

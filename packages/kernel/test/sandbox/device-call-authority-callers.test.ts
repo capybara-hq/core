@@ -36,6 +36,8 @@ const ACCOUNT_ENTRIES: Record<string, Record<string, number>> = {
   "ui/views.ts": { uiHandlerAuthority: 2 },
   // the conversation targets and create routes
   "conversations/external/external-conversations.service.ts": { targetRouteAuthority: 2 },
+  // a viewer's bound isolated stream: the account of the ticket its binding was minted for
+  "sandbox/sandbox.service.ts": { streamViewerAuthority: 1 },
 };
 
 /** Each narrow owner entry and the one module that mints it. */
@@ -46,6 +48,7 @@ const NARROW_ENTRIES: Record<string, string> = {
   grantRotationAuthority: "device-access/host-services.ts",
   hostIntentAuthority: "device-access/host-services.ts",
   conversationTargetAuthority: "conversations/external/external-conversations.service.ts",
+  operationReconcileAuthority: "sandbox/operation-reconcile.job.ts",
 };
 
 const DEFINITION = "sandbox/device-call-authority.ts";

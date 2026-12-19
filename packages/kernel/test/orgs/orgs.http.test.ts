@@ -954,8 +954,8 @@ it("cloud cleanup counts reservations and rejects a changed set even at the same
   expect((await (await memberAs(id, "admin", "adam")).req(preview)).statusCode).toBe(403);
   const reserve = () =>
     sql`INSERT INTO capybara.device_provider_allocations
-    (org_id,allocation_id,device_id,provider,deployment_id,engine_id,profile_digest,resource_role,instance_generation,fence)
-    VALUES (${id},gen_random_uuid(),'device','device-docker',gen_random_uuid(),gen_random_uuid(),repeat('a',64),'instance',gen_random_uuid(),9)`.execute(
+    (org_id,allocation_id,device_id,provider,deployment_id,engine_id,profile_digest,resource_role,instance_generation,fence,credential_origin)
+    VALUES (${id},gen_random_uuid(),'device','device-docker',gen_random_uuid(),gen_random_uuid(),repeat('a',64),'instance',gen_random_uuid(),9,'keyless')`.execute(
       db,
     );
   await reserve();
@@ -985,8 +985,8 @@ it("cloud cleanup counts the same request once before and after account detachme
     db,
   );
   await sql`INSERT INTO capybara.device_provider_allocations
-    (org_id,allocation_id,device_id,provider,deployment_id,engine_id,profile_digest,resource_role,instance_generation,fence)
-    SELECT ${id},gen_random_uuid(),'device',provider,deployment_id,engine_id,repeat('a',64),'instance',gen_random_uuid(),9
+    (org_id,allocation_id,device_id,provider,deployment_id,engine_id,profile_digest,resource_role,instance_generation,fence,credential_origin)
+    SELECT ${id},gen_random_uuid(),'device',provider,deployment_id,engine_id,repeat('a',64),'instance',gen_random_uuid(),9,'keyless'
     FROM capybara.device_cleanup_routes WHERE credential_origin='keyless' LIMIT 1`.execute(db);
   await sql`INSERT INTO capybara.device_create_intents
     (org_id,allocation_id,source_id,provider,deployment_id,engine_id,instance_generation,resource_role,created_at,fence,
@@ -1011,7 +1011,7 @@ it("cloud cleanup counts the same request once before and after account detachme
   expect(await read()).toMatchObject({ count: 0 });
 });
 
-it("orphan candidates expose seven fields only to super admins, excluding expired rows", async () => {
+it("orphan candidates expose their fields only to super admins, excluding expired rows", async () => {
   await accounts.createLocal({
     login: "root",
     password: PW,
@@ -1021,22 +1021,29 @@ it("orphan candidates expose seven fields only to super admins, excluding expire
   const root = await session("root");
   const query = { method: "GET", url: "/api/v1/admin/audit/orphan-candidates" } as const;
   expect((await (await session("owner"))(query)).statusCode).toBe(403);
-  await sql`INSERT INTO capybara.device_orphan_expiry (allocation_id, abandoned_at)
+  await sql`INSERT INTO capybara.device_orphan_expiry (orphan_id, abandoned_at)
     VALUES (gen_random_uuid(),now()),(gen_random_uuid(),now()-interval '31 days')`.execute(db);
   await sql`INSERT INTO capybara.device_orphan_records
-    SELECT allocation_id,'device-e2b',gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),'instance',now()
+    (orphan_id,allocation_id,reason,provider,deployment_id,engine_id,instance_generation,resource_role,created_at)
+    SELECT orphan_id,gen_random_uuid(),'key_revoked','device-e2b',gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),'instance',now()
     FROM capybara.device_orphan_expiry`.execute(db);
   const response = await root(query);
   expect(response.json()).toEqual({
     items: [
       {
+        orphanId: expect.any(String),
         allocationId: expect.any(String),
+        resourceId: null,
+        reason: "key_revoked",
         provider: "device-e2b",
         deploymentId: expect.any(String),
         engineId: expect.any(String),
         generation: expect.any(String),
         role: "instance",
         createdAt: expect.any(String),
+        abandonedAt: expect.any(String),
+        // No marker secret here: E2B markers cannot be told, so none is shown.
+        marker: null,
       },
     ],
     more: false,

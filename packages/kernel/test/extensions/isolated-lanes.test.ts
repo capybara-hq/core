@@ -30,8 +30,10 @@ import {
   ISOLATED_CALLBACK_DIAGNOSTICS,
   ISOLATED_CHILD_PAUSE_DIAGNOSTICS,
   ISOLATED_PG_ACQUIRE_DIAGNOSTICS,
+  ISOLATED_STAGE_DIAGNOSTICS,
   type IsolatedCallbackDiagnostic,
   type IsolatedPgAcquireDiagnostic,
+  type IsolatedStageDiagnostic,
 } from "../../src/extensions/isolated/diagnostics.js";
 import { LaunchScheduler } from "../../src/extensions/isolated/engine-admission.js";
 import {
@@ -745,6 +747,46 @@ it("asks the child for a traced call's pauses only while someone listens (#1519)
   }
   expect(frames.map((frame) => frame.diagnostics)).toEqual([undefined, true, undefined]);
   expect(events).toEqual([{ callId: "call-1", loopMaxMs: 31, gcMs: 4, gcCount: 2 }]);
+});
+
+it("stamps the kernel's own work from the preflight's end to the send, only for a traced call (#2308)", async () => {
+  const lanes = supervisor();
+  await lanes.register();
+  handleInvocation = async () => "answer";
+  // the first call starts the lane; the traced one runs on it warm
+  await lanes.invoke("run", [], org("a"));
+  const events: IsolatedStageDiagnostic[] = [];
+  const sink = (event: unknown) => events.push(event as IsolatedStageDiagnostic);
+  const stages = channel(ISOLATED_STAGE_DIAGNOSTICS);
+  stages.subscribe(sink);
+  const scopeAt = performance.timeOrigin + performance.now();
+  try {
+    await lanes.invoke("run", ["traced"], {
+      ...org("a"),
+      diagnosticCallId: "call-2308",
+      diagnosticScopeAt: scopeAt,
+    });
+    await lanes.invoke("run", ["untraced"], org("a"));
+  } finally {
+    stages.unsubscribe(sink);
+  }
+  const of = (name: string) => events.filter((event) => event.stage === name);
+  expect(events.every((event) => event.callId === "call-2308")).toBe(true);
+  const [scope] = of("invoke-scope");
+  const [entry] = of("invoke-entry");
+  const [admission] = of("admission");
+  const [bind] = of("lane-bind");
+  expect([scope, entry, bind].every((stage) => stage?.waitMs === null)).toBe(true);
+  expect(scope?.startedAt).toBe(scopeAt);
+  // contiguous: scope, then entry up to the admission, then the bind from it to the send
+  expect(entry?.startedAt).toBe(scope?.endedAt);
+  expect(entry?.endedAt).toBeLessThanOrEqual(admission?.startedAt ?? 0);
+  expect(bind?.startedAt).toBeGreaterThanOrEqual(admission?.endedAt ?? Infinity);
+  expect(bind?.endedAt).toBeGreaterThanOrEqual(bind?.startedAt ?? Infinity);
+  for (const fingerprint of of("config-fingerprint")) {
+    expect(fingerprint.startedAt).toBeGreaterThanOrEqual(bind?.startedAt ?? Infinity);
+    expect(fingerprint.endedAt).toBeLessThanOrEqual(bind?.endedAt ?? 0);
+  }
 });
 
 it("binds a database lease to the call's kernel-derived principal (#1519)", async () => {

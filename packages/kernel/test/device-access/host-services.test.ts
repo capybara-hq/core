@@ -1886,6 +1886,65 @@ describe("host device services", () => {
     // someone outside the org has none
     expect(await access.personalDevices(CALLER, { orgId, accountId: randomUUID() })).toEqual([]);
   });
+
+  it("personalDevices shows each host service's latest start outcome to its person only", async () => {
+    const me = await newMember();
+    const other = await newMember();
+    // The machine's real start request (not the ifRunning probe) records what the person sees
+    // while the machine is asked, before it answers
+    let waiting: unknown;
+    const { deviceId } = await machineOf(me, {
+      wrap: (h) => async (body) => {
+        const b = body as { op?: string; host?: boolean; ifRunning?: boolean };
+        if (b.op === "service.ensure" && b.host === true && b.ifRunning !== true)
+          waiting ??= (await startsOf())?.[0];
+        return h(body);
+      },
+    });
+    await machineOf(other);
+    const at = person(me, deviceId);
+    async function startsOf(caller = CALLER, accountId = me.accountId) {
+      return (await access.personalDevices(caller, { orgId, accountId })).find(
+        (d) => d.deviceId === deviceId,
+      )?.hostServiceStarts;
+    }
+    expect(await startsOf()).toEqual([]);
+
+    // The owner denies the start on the machine: waiting while the machine is asked, then denied
+    setFakeHostConsent(deviceId, KEY, false);
+    expect((await refusal(access.ensureHostService(CALLER, at, echoHostServiceSpec()))).code).toBe(
+      "host_consent_missing",
+    );
+    expect(waiting).toMatchObject({ service: "echo-host", state: "waiting" });
+    const [denied] = (await startsOf()) ?? [];
+    expect(denied).toMatchObject({ service: "echo-host", state: "denied" });
+    expect(Date.parse(denied?.at ?? "")).toBeGreaterThanOrEqual(
+      Date.parse((waiting as { at: string }).at),
+    );
+
+    // The next start replaces it
+    setFakeHostConsent(deviceId, KEY, true);
+    await access.ensureHostService(CALLER, at, echoHostServiceSpec());
+    const [running] = (await startsOf()) ?? [];
+    expect(running).toMatchObject({ service: "echo-host", state: "running" });
+    expect(Date.parse(running?.at ?? "")).toBeGreaterThan(Date.parse(denied?.at ?? ""));
+
+    // Only for the calling extension's own declared host services, and only to the person
+    expect(await startsOf({ ...CALLER, hostServices: [] })).toEqual([]);
+    await expect(startsOf({ ...CALLER, extension: "another-extension" })).rejects.toMatchObject({
+      code: "capability_missing",
+    });
+    expect(
+      (await access.personalDevices(CALLER, { orgId, accountId: other.accountId })).flatMap(
+        (d) => d.hostServiceStarts,
+      ),
+    ).toEqual([]);
+
+    // A confirmed stop removes it with the service's row
+    await access.stopHostService(CALLER, at, "echo-host");
+    expect(await placements(deviceId)).toEqual([]);
+    expect(await startsOf()).toEqual([]);
+  });
 });
 
 /** Starts the host service on a connected machine of a new member's; the member and machine. */

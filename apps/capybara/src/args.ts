@@ -59,6 +59,7 @@ export type Command =
   | { command: "secrets-rewrap" }
   | { command: "relogin-residual"; apply: boolean; reason?: string }
   | { command: "config-check" }
+  | { command: "device-engine-enroll"; yes: boolean }
   | {
       command: "doctor-isolation";
       /** Options forwarded verbatim to `docker/isolation-host/setup.sh precheck`. */
@@ -174,6 +175,11 @@ export const USAGE = `Usage:
                                                the environment), without the database or Redis;
                                                exit 1 if it is invalid or a value fell back to
                                                its preset or default (each path is listed)
+  capybara device-engine enroll [--yes]        Measure the device Engine through sandbox-proxy and
+                                               the guard (run inside a kernel container), show
+                                               its facts and the impact, and after confirmation
+                                               (re-)enroll it: only the pairing record's Engine
+                                               tag, mode and generation change, audited
   capybara doctor isolation [--compose-dir <dir>] [--pg-socket <path>] [--pg-container <name>]
                          [--bundled-postgres] [--any-os] [...]
                                                Run the read-only host isolation precheck
@@ -261,9 +267,14 @@ export function parseCli(argv: string[]): Command {
   if (command === undefined || command === "help" || v.help) {
     return { command: "help" };
   }
-  if (command !== "extensions" && command !== "plugins" && v.yes !== undefined) {
+  if (
+    command !== "extensions" &&
+    command !== "plugins" &&
+    command !== "device-engine" &&
+    v.yes !== undefined
+  ) {
     throw new UsageError(
-      "--yes is only valid for extensions approve, extensions install and plugins import",
+      "--yes is only valid for extensions approve, extensions install, plugins import and device-engine enroll",
     );
   }
   if (command !== "relogin") {
@@ -455,6 +466,17 @@ export function parseCli(argv: string[]): Command {
       apply: v.apply === true,
       ...(reason !== undefined && { reason }),
     };
+  }
+  if (command === "device-engine") {
+    const [sub, ...extra] = rest;
+    if (sub === undefined) throw new UsageError("missing device-engine command (expected enroll)");
+    if (sub !== "enroll") throw new UsageError(`unknown device-engine command "${sub}"`);
+    if (extra.length > 0) throw new UsageError(`unexpected argument "${extra[0]}"`);
+    if (v.role !== undefined) throw new UsageError("--role is only valid for start");
+    for (const opt of ADMIN_CREATE_OPTIONS) {
+      if (v[opt] !== undefined) throw new UsageError(`--${opt} is only valid for admin create`);
+    }
+    return { command: "device-engine-enroll", yes: v.yes === true };
   }
   if (command === "config") {
     const [sub, ...extra] = rest;

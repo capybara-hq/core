@@ -263,7 +263,7 @@ uncommitted `package.json` changes, so only reviewed versions ship.
   `accounts` (the old admin flag becomes `is_super_admin`), so a replica of the old version cannot
   run against the migrated schema. Replace all replicas at once (stop, migrate,
   start) for this version; expect a short downtime.
-- **No rolling upgrade across the device grant contract.** Migration 0291 drops the grant,
+- **No rolling upgrade across the device grant contract.** Migration 0295 drops the grant,
   directory and work timing columns, which rc.227 and earlier releases still read (live grants,
   directories, tree authority and the grant repair sweep), so a replica of the old version fails
   against the migrated schema. Stop the api, worker and gateway replicas, run `capybara migrate`
@@ -458,7 +458,7 @@ the maintenance window. Announce protocol 9 downtime before the outage. Stop new
 drain old jobs and commands, withdraw dated decisions and verify stops. Fence old replicas
 and back up the deployment. Preserve audit history and outstanding stop obligations.
 Ask owners to reconfirm projects and Auto mode scopes before use.
-The contract migration `0291` drops the old timing columns: stop every replica before
+The contract migration `0295` drops the old timing columns: stop every replica before
 migrate and recover a refused guard as described under
 [Order across repositories, and downtime](#order-across-repositories-and-downtime).
 

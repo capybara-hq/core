@@ -179,6 +179,22 @@ Never use reported tags to select arbitrary server rows.
   Keep live tags owed until their processes are gone. Settle stops before admitting work or
   streams on resume. Only verified destruction of the entire VM and file system permits E2B
   to acknowledge every requested tag with an empty `killed` on every retry.
+- E2B sandboxes carry keyed markers only: `capybara-sandbox-name` is
+  `E2bMarkerSet.sandbox(allocationId)` and `capybara-deployment` is `deployment(deploymentId)`,
+  both HMACs of `devices.e2b.markerSecret`. Take them from `E2bMarkers.markers()` (refuses without
+  the secret or on a check-value mismatch); only the first create calls `ensureInitialized()`.
+  Never store a marker in PG. One live database per E2B team: a clone needs its own secret.
+- The inventory sweep (`E2bInventory`) deletes only on positive evidence: a dead allocation of the
+  same route, seen twice 10 min apart in PG time, at most 20 per org per run; unknown markers are
+  only counted. A head-key `DELETE` writes its attempt first and never replays an unclear outcome.
+- Every host-side E2B request goes through the kernel `E2bEndpoint` (`ExtensionHost.e2bEndpoint()`).
+  It holds the route's `endpoint_digest` pin and the wire check (API origin or
+  `49983-<sandbox>.<domain>`, key and tokens each on their own host). It follows no redirects, and
+  a private origin needs `device-e2b`'s standing `e2b` alias decision (`e2bPrivateDecision`: fresh
+  epoch, every local lease, else the installed revision's grant).
+  Never build another E2B client. `device-e2b` registers only `{ transport: "e2b", declarations }`,
+  bound to that name both ways; its resolver row lives in `revision.ts`, behind
+  `deviceProviderFixture`.
 
 ### Owner decisions and delegation
 
@@ -298,6 +314,59 @@ treats a dial-in device like any other through its provider, declarations and re
   `ctx.devices.reportChanged(deviceId)`; the kernel reads `report()` again and moves the device's
   authority epoch when the revision changed. Online state is `DialInRelay.online` (a replica holds
   the connection).
+
+## Isolated device-local provider (5.1b, test seam only)
+
+`device-provider@2` can run in an isolated child over the RPC codec
+(`extensions/isolated/codecs/device-provider.ts`, `device-provider-broker.ts`). **No production
+revision is eligible.** The revision needs `deviceProviderFixture`
+(`KernelIsolationTestSeams`), and every work call needs a host ticket that only the installed test
+wrap issues (`DeviceProviders.installIsolatedForTest`, `installIsolatedDeviceCalls`). Production
+enablement waits for P5.1 (Docker, E2B and device-local on the real transports) and the 5.3a
+gates (the `/10` admission last-read race, cloud create finality, fleet-wide CloudErasureHost
+readiness). Docker and E2B refuse before any effect in 5.1b.
+
+- **The child relays, it never sees the work.** The host builds each frame from the kernel's
+  own call (`prepareLocal(call.args)`). The child gets only the method and a one-use
+  `{ step, localIds }` ticket, and its step must deep-equal the prepared one. The host settles
+  only on an exact `{ method, receipt }` echo. File bytes, commands, environment and output never
+  reach the child.
+- **Authority is explicit.** Each call binds one lease point's scope (`deviceId`, `lease`, a
+  kernel-minted `DeviceCallAuthority`). `WORKER_AUTHORITY` covers only `WORKER_METHODS` (stops,
+  cleanup, limits). An account call carries `accountAuthority`, minted only at the human request
+  entries. Each of the seven narrow owner entries (`NARROW_ENTRY_METHODS`) is minted by its named
+  helper in one module (`device-call-authority-callers.test.ts`). A missing authority refuses
+  every call.
+- **Outcomes.** Once a frame may have reached the machine, a lost, withheld or tampered answer is
+  `SandboxOperationOutcomeUnknownError`, never an ordinary failure. Only a definite "not sent"
+  stays a definite failure.
+- **Exec budget.** Only an exec may outlast one unary request (60 s,
+  `ISOLATED_UNARY_DEADLINE_MS`). Its capture is the command's `timeoutMs` (already cut to
+  `sandbox.limits.maxCommandSeconds`, default 7200, and the run's time left) plus the relay
+  answer margin plus 30 s. It is never below 60 s or above the RPC's 24 h lease
+  (`ISOLATED_EXEC_DEADLINE_MS`). The child cannot raise it: the relay admits a frame deadline up
+  to the kernel's capture only.
+- **Cancellation and owed stops.** An exec's cancel takes the reserved `device-provider.cancel`
+  lane and never awaits the child. The exec intent owes the tagged kill. The revoke job binds
+  the point as the worker to a shared lease held for that one call, which ignores the command
+  cap, and sends `kill` through it (`SandboxOperationReconcileJob.asWorker`). Owed tree stops and
+  gone devices take the kernel's own direct paths, never the point (`DeviceProviders.isolatedLocal`).
+- **Lane capacity.** Each connection admits 32 outstanding ordinary items, and stops and other
+  narrowings (`kill`, `stopTree`, `service.stop`, `service.stopHost`, `lowerCeiling`, `destroy`)
+  up to 40, so abandoned execs never block the kill that ends them. A kill is admitted only on a
+  running instance: an owed kill to a suspended one keeps retrying with its slot charged. An abandoned exec frees its slot when the device confirms its end: its own
+  late answer (which answers nobody) or an authenticated kill that both requested and reported
+  its tag stopped (`releaseStoppedExecs`, under the same connection owner check as the
+  answer). Without a confirmation the slot stays charged until
+  its original deadline (fail closed). Pending sets are per connection.
+- **Status reads disclose, so they never run as the worker.** The reconcile job reads an
+  uncertain exec's status through the narrow owner entry `operationReconcile`
+  (`["backgroundStatus"]`), minted only from the operation row. It acts as the row's own account,
+  for the row's own tag only, while the row is still `dispatching` or `started-or-unknown`, and
+  binds the same one-call shared lease. `backgroundStatus` stays out of `WORKER_METHODS`.
+- **Tests.** `test/dial-in/isolated-gateway.dual.test.ts` (container: real child, authenticated
+  socket, two replicas), `test/extensions/isolated-device-*.test.ts` and
+  `test/sandbox/isolated-device-calls.test.ts`.
 
 ## Device services and stream holds
 

@@ -34,11 +34,11 @@ it("enforces order and detects missing and surplus requests", () => {
   const start = {
     origin: "http://engine.invalid",
     method: "POST",
-    path: "/v1.45/containers/c7/start",
+    path: "/v1.44/containers/c7/start",
     headers: {},
     query: {},
   };
-  const pause = { ...start, path: "/v1.45/containers/c7/pause" };
+  const pause = { ...start, path: "/v1.44/containers/c7/pause" };
   expect(() => capture("docker", ["start"]).receive(pause)).toThrow("Request mismatch");
   endpoint.receive(start);
   expect(() => endpoint.done()).toThrow("Missing request");
@@ -94,7 +94,7 @@ it("requires the configured byte length even for multibyte input", () => {
 const create = {
   method: "POST",
   origin: "http://engine.invalid",
-  path: "/v1.45/containers/create",
+  path: "/v1.44/containers/create",
   query: { name: "cap-device-d7-g01941f29-7c00-4000-8000-000000000001" },
   headers: { "Content-Type": "application/json" },
   body: {
@@ -239,7 +239,7 @@ const secrets = {
 const dockerExec = {
   origin: "http://engine.invalid",
   method: "POST",
-  path: "/v1.45/containers/c7/exec",
+  path: "/v1.44/containers/c7/exec",
   headers: { "Content-Type": "application/json" },
   query: {},
   body: {
@@ -396,7 +396,7 @@ it("rejects E2B environment and stdin substitutions independently", () => {
 });
 
 it("binds E2B discovery to the allocation UUID, even when the device name is reused", () => {
-  const marker = "cap-alloc-01941f29-7c00-4000-8000-000000000007";
+  const marker = "m-67f914a5f36401d316c7e71c9851a5b8";
   const lookup = (value: string) =>
     JSON.stringify({
       origin: "https://api.example.invalid",
@@ -409,7 +409,7 @@ it("binds E2B discovery to the allocation UUID, even when the device name is reu
         limit: "2",
       },
     });
-  for (const wrong of ["cap-device-d7-g7", "cap-alloc-01941f29-7c00-7000-8000-000000000008"]) {
+  for (const wrong of ["cap-device-d7-g7", "m-67f914a5f36401d316c7e71c9851a5b9"]) {
     expect(() => capture("e2b", ["lookup"], keys).receiveJson(lookup(wrong))).toThrow(
       "Request mismatch",
     );

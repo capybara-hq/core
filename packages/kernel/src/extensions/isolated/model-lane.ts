@@ -32,6 +32,7 @@ import { bindModelFixture } from "./codecs/model-provider.js";
 import { chatRequest, resultRequest } from "./codecs/model-request.js";
 import { MODEL_TRANSFERS } from "./codecs/model-transfer.js";
 import { LANE_COLD_START_BUDGET_MS } from "./cold-start.js";
+import { diagnosticCall, stageEnd, stageStart, timeStage } from "./diagnostics.js";
 import { fairnessKey, type OrgAdmissionPolicy } from "./fair-queue.js";
 import type { IsolatedExtensionQuota, IsolatedLanes, ServingRole } from "./lanes.js";
 import { type ModelCredentialConfig, projectModelConfig } from "./model-credentials.js";
@@ -243,6 +244,9 @@ function dispatchCall(
     refused("call_shape");
   // Capture at invocation, never on a provider shared by calls or on a catalog refresh.
   const scheduling = method === "listModels" ? undefined : modelSchedulingForRun();
+  // Diagnostics only (#1519): a model call has no tool dispatch, so the load harness traces it
+  // under its own diagnostic call id; undefined (no read) without a stage subscriber.
+  const stageId = diagnosticCall();
   if (
     scheduling &&
     (ambient?.kind !== "org" || scheduling.claim.orgId !== orgId || !scheduling.live())
@@ -297,6 +301,12 @@ function dispatchCall(
     };
     const config = () => (orgId ? withOrgScope(orgId, () => host.config(orgId)) : host.config());
     async function run() {
+      // the preflight's path stages, as a tool call's (revision.ts); nothing when untraced
+      let preflightStage = stageStart(stageId, "preflight");
+      const endPreflight = () => {
+        stageEnd(preflightStage);
+        preflightStage = undefined;
+      };
       try {
         check();
         const slot = await host.quota.admitPreflight(
@@ -311,7 +321,7 @@ function dispatchCall(
         let orgAdmissionPolicy: OrgAdmissionPolicy | undefined;
         try {
           check();
-          const pending = host.authorize(orgId);
+          const pending = timeStage(stageId, "grant-check", () => host.authorize(orgId));
           try {
             grant = await untilAborted(pending, live);
           } catch (error) {
@@ -356,10 +366,15 @@ function dispatchCall(
               throw error;
             }
           };
-          if (orgId && host.policy)
-            orgAdmissionPolicy = await untilAborted(host.policy(orgId, live, codec.deadline), live);
+          if (orgId && host.policy) {
+            const read = host.policy;
+            orgAdmissionPolicy = await timeStage(stageId, "policy-read", () =>
+              untilAborted(read(orgId, live, codec.deadline), live),
+            );
+          }
         } finally {
           slot();
+          endPreflight();
         }
         check();
         if (lanes.frozen) await lanes.beforeAdmission(live, codec.deadline);
@@ -374,6 +389,7 @@ function dispatchCall(
             signal: live,
             codec,
             admission,
+            ...(stageId !== undefined && { diagnosticCallId: stageId }),
             orgAdmissionPolicy,
             receivedAt: started,
             authoritySignal: grant.authoritySignal,
@@ -382,6 +398,10 @@ function dispatchCall(
             model: {
               method: `model.${method}`,
               sha512,
+              ...(method === "stream" &&
+                resolution.idleMs !== undefined && {
+                  idleMs: resolution.info?.streamIdleTimeoutMs ?? resolution.idleMs,
+                }),
               confirm,
               read: (payload) => {
                 check();
@@ -410,6 +430,7 @@ function dispatchCall(
           },
         );
       } catch (error) {
+        endPreflight();
         noteRefusal(host, method, error);
         try {
           checkModelCancellation(live);

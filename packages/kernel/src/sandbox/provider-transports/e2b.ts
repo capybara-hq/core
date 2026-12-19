@@ -1,9 +1,12 @@
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { deviceExecTagTime } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
+import { cleanupFields } from "../../ctx/secrets.js";
 import type { KernelDb } from "../../infra/database/kernel-db.js";
 import { currentScope } from "../../infra/database/org-scope.js";
 import { linkSignals } from "../../linked-signal.js";
+import type { E2bMarkerSet } from "../e2b-markers.js";
 import {
   assertE2bStopIdentity,
   type BoundDeviceCall,
@@ -19,6 +22,14 @@ import type {
 import { type ExecCredentials, pinCredentials, resolveEnv } from "./credentials.js";
 
 type Binding = CloudStopIdentity & { cleanupCredentialRef: string };
+
+/** The route's endpoint digest (§3.1): sha256 over the length-prefixed API origin and domain. */
+export function e2bEndpointDigest(apiOrigin: string, domain: string): Buffer {
+  return createHash("sha256").update(cleanupFields(apiOrigin, domain)).digest();
+}
+
+/** Every /opt/cap dispatcher entry starts as root (§4.3), so envd's user is fixed: no secret. */
+export const E2B_ENVD_USER_AUTH = `Basic ${Buffer.from("root:").toString("base64")}`;
 type FailureStage =
   | "check"
   | "inspect"
@@ -43,6 +54,9 @@ type Response = { body: unknown; nextToken?: string };
  * redirect-free sender together. No production registration until provider review. */
 export interface E2bHost {
   recordFailure: (stage: FailureStage) => void;
+  /** The verified markers ({@link E2bMarkers.markers}), resolved again for every E2B request:
+   * a check value that stops matching refuses the next call of a long-lived host. */
+  markers: () => Promise<E2bMarkerSet>;
   db: Pick<KernelDb, "selectFrom">;
   route: Pick<Binding, "engineId" | "deploymentId" | "cleanupCredentialRef"> & {
     apiOrigin: string;
@@ -123,6 +137,7 @@ const workStarted = z.strictObject({
   event: z.strictObject({ start: z.strictObject(started.shape.event.shape.start.shape) }),
 });
 const name = "capybara-sandbox-name";
+const deployment = "capybara-deployment";
 const policy = () => ({ allowOut: [], denyOut: ["0.0.0.0/0"] });
 function requireMatch(value: unknown): asserts value {
   if (!value) throw new Error("E2B operation unavailable");
@@ -141,7 +156,8 @@ function session(
   const { db, route, profile } = host;
   const { apiOrigin, apiKey, domain, userAuth, send, engineId, deploymentId } = route;
   const { orgId, deviceId, allocationId, generation, provider, resourceId } = binding;
-  const marker = e2bAllocationMarker(allocationId);
+  /** The allocation's marker under the markers verified for this request. */
+  const marker = async () => e2bAllocationMarker(await host.markers(), allocationId);
   const cleanup = "obligation" in authority;
   const snapshot = cleanup
     ? {
@@ -228,6 +244,8 @@ function session(
     token?: string,
   ) {
     await check();
+    // Every request refuses without verified markers, whatever it carries.
+    await host.markers();
     active();
     attempt.stage = method === "GET" ? "inspect" : "send";
     const body = typeof payload === "function" ? payload() : payload;
@@ -254,6 +272,7 @@ function session(
     const row = await check();
     attempt.stage = "marker";
     assertE2bStopIdentity(
+      await host.markers(),
       {
         orgId: row.org_id,
         provider: row.provider,
@@ -318,9 +337,13 @@ function session(
     template.parse((await exchange("GET", `/templates/aliases/${profile.alias}`)).body);
     // A one-use host claim comes only from the committed reservation winner.
     requireMatch((await action.claim()) === true);
+    const markers = await host.markers();
     const response = await exchange("POST", "/v2/sandboxes", {
       templateID: profile.templateID,
-      metadata: { [name]: marker },
+      metadata: {
+        [name]: e2bAllocationMarker(markers, allocationId),
+        [deployment]: markers.deployment(deploymentId),
+      },
       timeout: profile.timeout,
       autoPause: true,
       autoPauseMemory: false,
@@ -340,18 +363,19 @@ function session(
     await check(result.sandboxID);
   }
   async function lookup() {
+    const own = await marker();
     let found = false;
     const seen = new Set<string>();
     let nextToken: string | undefined;
     do {
       const page: Response = await exchange("GET", "/v2/sandboxes", undefined, {
-        metadata: `${name}=${marker}`,
+        metadata: `${name}=${own}`,
         state: "running,paused",
         limit: "2",
         ...(nextToken && { nextToken }),
       });
       for (const item of z.array(listed).max(2).parse(page.body)) {
-        requireMatch(!found && item.sandboxID === resourceId && item.metadata[name] === marker);
+        requireMatch(!found && item.sandboxID === resourceId && item.metadata[name] === own);
         found = true;
       }
       nextToken = page.nextToken;

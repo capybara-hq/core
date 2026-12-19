@@ -386,8 +386,13 @@ export async function admittedApprovalCovers(
   const { plugin, installedSha, revision, orgId } = admission;
   if (installedSha === null || (installedSha === undefined && revision === undefined)) return false;
   const keys = blockingKeys(permissionKeysOf(required));
-  let query = grants(db).select("g.plugin").where("g.plugin", "=", plugin).where(liveGrant);
-  for (const key of keys) query = query.where(sql<boolean>`g.keys ? ${key}::text`);
+  // Every key at once (`?&`, true for none): one SQL shape for any number of keys, so the
+  // kernel pool can reuse its plan instead of planning this read on every cold admission (#2308).
+  let query = grants(db)
+    .select("g.plugin")
+    .where("g.plugin", "=", plugin)
+    .where(liveGrant)
+    .where(sql<boolean>`g.keys ?& ${keys}::text[]`);
   if (installedSha === undefined && revision !== undefined) {
     query = query.where("g.version", "=", revision.version).where("g.sha512", "=", revision.sha512);
   }

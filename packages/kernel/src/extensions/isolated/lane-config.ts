@@ -7,6 +7,7 @@ import {
   ISOLATED_CONFIG_BYTES,
   ISOLATED_CONFIG_VERSIONS,
 } from "./child-protocol.js";
+import { publishStage, stageStamp } from "./diagnostics.js";
 import { ISOLATED_CALL_TIMEOUT_MS } from "./lane-limits.js";
 import { IsolatedRpcError, type IsolatedRpcPeer } from "./rpc.js";
 
@@ -66,10 +67,14 @@ export class IsolatedLaneConfig {
     signal: AbortSignal,
     invoke: (version: string) => Promise<T>,
     deadlineAt = performance.now() + ISOLATED_CALL_TIMEOUT_MS,
+    /** Diagnostics only (#1519): the traced call whose config is fingerprinted. */
+    diagnosticCallId?: string,
   ): Promise<T> {
     if (signal.aborted) throw new IsolatedRpcError("cancelled");
+    const fingerprintStage = stageStamp(diagnosticCallId);
     const json = configJson(config);
     const fingerprint = isolatedConfigFingerprint(this.orgId, json);
+    publishStage(diagnosticCallId, "config-fingerprint", fingerprintStage);
     this.calls.set(fingerprint, (this.calls.get(fingerprint) ?? 0) + 1);
     try {
       const version = await this.acquire(fingerprint, json, signal, deadlineAt);

@@ -77,7 +77,7 @@ export class GrantWorker {
   }
   async process(job: GrantJob | WithdrawalPage) {
     if (job.kind === "withdraw") return this.withdraw(job);
-    // Expiry, reminder and refresh jobs were owed by timed grants before migration 0291. Their
+    // Expiry, reminder and refresh jobs were owed by timed grants before migration 0295. Their
     // rows are withdrawn and the timing is gone, so a leftover job is dropped, never retried.
     const kind: string = job.kind;
     if (kind === "expiry" || kind === "reminder" || kind === "refresh") {

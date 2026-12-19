@@ -679,6 +679,15 @@ complete, then update the Deployments. Kernel replicas also apply pending kernel
 lock, so a replica that starts before the Job finishes is serialized with it rather than racing it.
 Only `capybara migrate` checks the PostgreSQL version, though, so keep the Job.
 
+## Restoring or cloning a database
+
+A restored or cloned database keeps its E2B marker check value. Start it with the kernel config of
+the deployment it came from only when it replaces that deployment, and only after every replica of
+the old one is stopped: there is one live database per E2B team. A staging or test copy gets its own
+`devices.e2b.markerSecret` (or its own E2B team); it then refuses every E2B call and can adopt,
+match or delete none of production's sandboxes. Never reset the check value to make a copy accept a
+new secret. See [The E2B marker secret](README.md#the-e2b-marker-secret).
+
 ## Migration locking
 
 - Kernel migrations take a session-level advisory lock (`capybara-migrate:capybara`) for the whole

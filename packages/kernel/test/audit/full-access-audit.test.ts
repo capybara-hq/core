@@ -117,7 +117,7 @@ beforeAll(async () => {
   app = createDb(runtime.url, 4, undefined, { rls: "enforce" });
   handles = databaseHandles(app, createLogger("error"));
   grants = new ExtensionRevisionGrants(handles.db, handles.txHost, NO_OUTBOX);
-  logs = new AuditLogService(handles.db);
+  logs = new AuditLogService(handles.db, { maybeMarkers: async () => undefined });
   await sql`INSERT INTO capybara.accounts (id, display_name) VALUES ('admin', 'Admin')`.execute(
     raw,
   );

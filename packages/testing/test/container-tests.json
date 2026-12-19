@@ -7,5 +7,6 @@
   "isolation-points.container.test.ts",
   "isolation-storage.container.test.ts",
   "isolation-storage-replicas.container.test.ts",
-  "isolation-expectation.container.test.ts"
+  "isolation-expectation.container.test.ts",
+  "isolation-revocation-step.container.test.ts"
 ]

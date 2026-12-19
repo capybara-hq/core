@@ -96,12 +96,9 @@ export class CloudKeys {
     }
   }
 
-  /** Serialize even the empty-key bootstrap. The caller's insert burns the digest via 0282. */
-  @Transactional({ propagation: "mandatory" })
-  async register(binding: Binding): Promise<Key> {
-    requirePlatform();
-    const input = message(binding);
-    // Exclude concurrent key rotation until the registry insert commits.
+  /** All digest key versions, newest (the write key) first, bootstrapping the first one. Excludes
+   * concurrent key rotation until the caller's transaction commits. */
+  private async versions() {
     await sql`lock table capybara.device_cleanup_digest_keys in share row exclusive mode`.execute(
       this.db.db,
     );
@@ -123,6 +120,15 @@ export class CloudKeys {
         key.fill(0);
       }
     }
+    return versions;
+  }
+
+  /** Serialize even the empty-key bootstrap. The caller's insert burns the digest via 0282. */
+  @Transactional({ propagation: "mandatory" })
+  async register(binding: Binding): Promise<Key> {
+    requirePlatform();
+    const input = message(binding);
+    const versions = await this.versions();
     let current: Key | undefined;
     let replay: Key | undefined;
     for (const version of versions) {
@@ -184,10 +190,46 @@ export class CloudKeys {
     }
   }
 
+  /** The keyed fingerprint of a platform secret for head-only dedupe on one route (§3.2): under
+   * `keyVersion` when comparing with a stored head, else under the newest digest key. */
+  @Transactional({ propagation: "mandatory" })
+  async fingerprint(route: string, secret: string, keyVersion?: string): Promise<Key> {
+    requirePlatform();
+    const input = `device-cleanup/credential/v1\0${cleanupFields(route, secret)}`;
+    if (keyVersion === undefined) {
+      const [newest] = await this.versions();
+      return this.digest(newest ?? refuse(), input);
+    }
+    const version = await this.db
+      .selectFrom("device_cleanup_digest_keys")
+      .selectAll()
+      .where("version_id", "=", keyVersion)
+      .executeTakeFirst();
+    return this.digest(version ?? refuse(), input);
+  }
+
   sealPlatform(route: string, version: string, plain: Buffer) {
     requirePlatform();
     const sealed = this.ring.wrap(plain, cleanupPlatformAad(route, version));
     return { master_key_id: sealed.masterKeyId, ciphertext: sealed.data };
+  }
+
+  /** Opens a retained platform version for creates and work: never a retired one. The caller has
+   * matched the allocation pin first (`CloudCredentials.open`). */
+  async openPlatform(version: string): Promise<Buffer> {
+    requirePlatform();
+    const row = await this.db
+      .selectFrom("device_cleanup_credentials")
+      .selectAll()
+      .where("version_id", "=", version)
+      .where("retired_at", "is", null)
+      .executeTakeFirst();
+    if (!row) refuse();
+    return this.unwrap(
+      row.master_key_id,
+      row.ciphertext,
+      cleanupPlatformAad(row.route_version, row.version_id),
+    );
   }
 
   private async deploymentCredential(pin: Pin) {

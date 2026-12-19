@@ -19,7 +19,16 @@ import { LockService } from "../infra/lock/lock.service.js";
 import { KERNEL_LOGGER, KEYRING } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { DeviceServices } from "../sandbox/device-services.js";
-import { SandboxService, type StreamHold } from "../sandbox/sandbox.service.js";
+import { SandboxService, type StreamBinder, type StreamHold } from "../sandbox/sandbox.service.js";
+import {
+  BOUND_STREAM_MARKER_MARGIN_MS,
+  BOUND_STREAM_PREFIX,
+  DEVICE_STREAM_BOUND_MAX_BYTES,
+  DEVICE_STREAM_BOUND_MAX_LIFETIME_MS,
+  mintStreamBinding,
+  type StreamBinding,
+  ticketHash,
+} from "../sandbox/stream-binding.js";
 import { DeviceAccessService, type DeviceStreamTicket } from "./device-access.service.js";
 import { viewerActivity } from "./viewer-activity.js";
 import { bindViewerStream } from "./viewer-handshake.js";
@@ -110,6 +119,18 @@ export const VIEWER_PAUSED_LIMIT_MS = 30_000;
  * time. A timer of the viewer's own socket, cleared with it.
  */
 export const VIEWER_RECHECK_MS = 60_000;
+/**
+ * {@link VIEWER_RECHECK_MS} for a bound isolated stream (`stream-binding.ts`): within the 5 s
+ * grant epoch, so a lapsed access ends an isolated view as fast as a revoked grant does.
+ */
+export const VIEWER_BOUND_RECHECK_MS = 5_000;
+
+/** A mint refused: the ticket was already bound, or the machine is no longer served here. */
+class StreamBindRefused extends Error {
+  constructor(readonly code: number) {
+    super("device stream binding refused");
+  }
+}
 
 /** A WebSocket close reason is at most 123 UTF-8 bytes. */
 const closeReason = (text: string): string => {
@@ -498,6 +519,12 @@ export class DeviceStreamViewers {
   pausedLimitMs = VIEWER_PAUSED_LIMIT_MS;
   /** {@link VIEWER_RECHECK_MS} (a test seam). */
   recheckMs = VIEWER_RECHECK_MS;
+  /** {@link VIEWER_BOUND_RECHECK_MS} (a test seam). */
+  boundRecheckMs = VIEWER_BOUND_RECHECK_MS;
+  /** {@link DEVICE_STREAM_BOUND_MAX_LIFETIME_MS} (a test seam). */
+  boundLifetimeMs = DEVICE_STREAM_BOUND_MAX_LIFETIME_MS;
+  /** {@link DEVICE_STREAM_BOUND_MAX_BYTES} (a test seam). */
+  boundMaxBytes = DEVICE_STREAM_BOUND_MAX_BYTES;
 
   constructor(
     @Inject(DeviceAccessService)
@@ -505,7 +532,10 @@ export class DeviceStreamViewers {
     @Inject(SandboxService) private readonly sandbox: Pick<SandboxService, "holdForStream">,
     @Inject(DeviceServices) private readonly services: Pick<DeviceServices, "withConfirmedReach">,
     @Inject(DialInGateway)
-    private readonly gateway: Pick<DialInGateway, "holdsLocally" | "holderAddress">,
+    private readonly gateway: Pick<
+      DialInGateway,
+      "holdsLocally" | "holderAddress" | "servingConnectionId"
+    >,
     @Inject(DialInHandlers) private readonly handlers: Pick<DialInHandlers, "forDevice">,
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(LockService) private readonly locks: Pick<LockService, "lease">,
@@ -617,7 +647,7 @@ export class DeviceStreamViewers {
         await this.hop(end, ticketId, record);
         return;
       }
-      await this.openLocal(end, record, ticketId);
+      await this.openLocal(end, record, ticketId, ticketId);
     });
   }
 
@@ -637,7 +667,7 @@ export class DeviceStreamViewers {
       end.close(VIEWER_CLOSE.badTicket, "invalid hop");
       return;
     }
-    await withOrgScope(record.orgId, () => this.openLocal(end, record, null));
+    await withOrgScope(record.orgId, () => this.openLocal(end, record, null, ticketId));
   }
 
   /** The hop's first message `{ record, mac }` as the record, when its MAC is valid. */
@@ -743,6 +773,7 @@ export class DeviceStreamViewers {
     end: WsEnd,
     record: DeviceStreamTicket,
     ticketId: string | null,
+    boundTicketId: string,
   ): Promise<void> {
     const first = await this.access.ticketCheck(record);
     if (first !== "stands") {
@@ -753,10 +784,52 @@ export class DeviceStreamViewers {
     const life = new AbortController();
     void end.closed.then(() => life.abort());
     let hold: StreamHold;
+    // the provider knows the service by its id: the ticket's extension and service name
+    const service = deviceServiceId(record.extension, record.service);
+    let binding: StreamBinding | undefined;
+    // only an isolated device-local point asks for a binding (the in-process path never does)
+    const bind: StreamBinder = async (held) => {
+      const connectionId = this.gateway.servingConnectionId(record.deviceId);
+      if (connectionId === undefined) throw new StreamBindRefused(VIEWER_CLOSE.offline);
+      const hash = ticketHash(boundTicketId);
+      // intent first: the marker is written before the open is sent and never cleared, so one
+      // ticket opens at most one stream on any replica (a failed open needs a new ticket)
+      const marked = await this.locks.lease(
+        `${BOUND_STREAM_PREFIX}${hash}`,
+        "1",
+        this.boundLifetimeMs + BOUND_STREAM_MARKER_MARGIN_MS,
+      );
+      if (!marked) throw new StreamBindRefused(VIEWER_CLOSE.badTicket);
+      const deviceId = record.deviceId;
+      binding = mintStreamBinding({
+        ticketHash: hash,
+        orgId: record.orgId,
+        accountId: record.accountId,
+        conversationId: record.conversationId,
+        rootConversationId: record.rootConversationId,
+        deviceId,
+        provider: record.providerName,
+        service,
+        holdToken: held.token,
+        connectionId,
+        expiresAt: performance.now() + this.boundLifetimeMs,
+        maxBytes: this.boundMaxBytes,
+        holdLive: held.live,
+        connectionLive: () => this.gateway.servingConnectionId(deviceId) === connectionId,
+      });
+      return binding;
+    };
     try {
-      hold = await this.sandbox.holdForStream(record.deviceId, record.orgId, life.signal);
+      hold = await this.sandbox.holdForStream(record.deviceId, record.orgId, life.signal, bind);
     } catch (err) {
       if (life.signal.aborted) return;
+      if (err instanceof StreamBindRefused) {
+        end.close(
+          err.code,
+          err.code === VIEWER_CLOSE.offline ? "device-offline" : "invalid ticket",
+        );
+        return;
+      }
       if (err instanceof DeviceAccessError) {
         end.close(VIEWER_CLOSE.gone, closeReason(err.message));
         return;
@@ -765,8 +838,6 @@ export class DeviceStreamViewers {
     }
     let stream: DeviceStream;
     try {
-      // the provider knows the service by its id: the ticket's extension and service name
-      const service = deviceServiceId(record.extension, record.service);
       stream = await this.services.withConfirmedReach(
         record.orgId,
         record.deviceId,
@@ -779,7 +850,9 @@ export class DeviceStreamViewers {
     } catch (err) {
       await hold.release();
       if (life.signal.aborted) return;
-      if (isElsewhere(err) && ticketId !== null) {
+      // a minted binding wrote its ticket's marker: the ticket cannot open again on any replica,
+      // so a machine that moved meanwhile is a 4409 and the panel reconnects with a new ticket
+      if (isElsewhere(err) && ticketId !== null && binding === undefined) {
         await this.hop(end, ticketId, record);
         return;
       }
@@ -802,35 +875,51 @@ export class DeviceStreamViewers {
     const lapsed = new AbortController();
     const lapse: { why: { code: number; reason: string } | null } = { why: null };
     let checking = false;
-    const recheck = setInterval(() => {
-      if (checking || lapsed.signal.aborted) return;
-      checking = true;
-      void this.access
-        .ticketCheck(record)
-        .then(
-          (r) => {
-            if (r === "stands") return;
-            lapse.why =
-              r === "provider_off"
-                ? { code: VIEWER_CLOSE.gone, reason: "provider unavailable" }
-                : { code: VIEWER_CLOSE.badTicket, reason: "access revoked" };
-            lapsed.abort();
-          },
-          (err: unknown) => {
-            // fail closed: access that cannot be checked is not kept
-            this.log.warn("cannot check a device stream viewer's access again", {
-              deviceId: record.deviceId,
-              error: errMsg(err),
-            });
-            lapse.why = { code: VIEWER_CLOSE.internal, reason: "internal error" };
-            lapsed.abort();
-          },
-        )
-        .finally(() => {
-          checking = false;
-        });
-    }, this.recheckMs);
+    const recheck = setInterval(
+      () => {
+        if (checking || lapsed.signal.aborted) return;
+        checking = true;
+        void this.access
+          .ticketCheck(record)
+          .then(
+            (r) => {
+              if (r === "stands") return;
+              lapse.why =
+                r === "provider_off"
+                  ? { code: VIEWER_CLOSE.gone, reason: "provider unavailable" }
+                  : { code: VIEWER_CLOSE.badTicket, reason: "access revoked" };
+              lapsed.abort();
+            },
+            (err: unknown) => {
+              // fail closed: access that cannot be checked is not kept
+              this.log.warn("cannot check a device stream viewer's access again", {
+                deviceId: record.deviceId,
+                error: errMsg(err),
+              });
+              lapse.why = { code: VIEWER_CLOSE.internal, reason: "internal error" };
+              lapsed.abort();
+            },
+          )
+          .finally(() => {
+            checking = false;
+          });
+      },
+      binding ? this.boundRecheckMs : this.recheckMs,
+    );
     recheck.unref();
+    // a bound stream's lifetime cap: the view ends with 1012 and the panel reconnects with a new
+    // ticket, so the next stream is a fresh binding after a fresh access check
+    const capTimer = binding
+      ? setTimeout(
+          () => {
+            if (lapsed.signal.aborted) return;
+            lapse.why = { code: VIEWER_CLOSE.restart, reason: "stream cap" };
+            lapsed.abort();
+          },
+          Math.max(0, binding.expiresAt - performance.now()),
+        )
+      : undefined;
+    capTimer?.unref();
     try {
       if (!end.isOpen) {
         stream.close("viewer closed");
@@ -892,8 +981,14 @@ export class DeviceStreamViewers {
         } else {
           stream.close("send failed");
           const { reason } = await stream.closed;
-          closeCode = reason === "device-offline" ? VIEWER_CLOSE.offline : VIEWER_CLOSE.gone;
-          end.close(closeCode, reason === "device-offline" ? "device-offline" : "stream closed");
+          if (reason === "cap" && binding) {
+            // the send that reached a bound stream's byte cap: reconnect with a new ticket
+            closeCode = VIEWER_CLOSE.restart;
+            end.close(closeCode, "stream cap");
+          } else {
+            closeCode = reason === "device-offline" ? VIEWER_CLOSE.offline : VIEWER_CLOSE.gone;
+            end.close(closeCode, reason === "device-offline" ? "device-offline" : "stream closed");
+          }
         }
       } else if (settled.side === "viewer" || settled.side === "send" || life.signal.aborted) {
         stream.close("viewer closed");
@@ -903,6 +998,10 @@ export class DeviceStreamViewers {
         stream.close("viewer access revoked");
         closeCode = why.code;
         end.close(closeCode, why.reason);
+      } else if (settled.side === "stream" && settled.reason === "cap" && binding) {
+        // a bound stream past its byte cap: reconnect with a new ticket
+        closeCode = VIEWER_CLOSE.restart;
+        end.close(closeCode, "stream cap");
       } else if (settled.side === "stream") {
         closeCode = settled.reason === "device-offline" ? VIEWER_CLOSE.offline : VIEWER_CLOSE.gone;
         end.close(
@@ -919,6 +1018,7 @@ export class DeviceStreamViewers {
       }
     } finally {
       clearInterval(recheck);
+      clearTimeout(capTimer);
       stream.close("viewer closed");
       await hold.release();
       if (viewed) {

@@ -38,6 +38,10 @@ import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { linkSignals } from "../../src/linked-signal.js";
 import { createLogger } from "../../src/log.js";
 import type { BoundDeviceCall } from "../../src/sandbox/provider-dispatch.js";
+import {
+  BOUND_STREAM_MARKER_MARGIN_MS,
+  mintStreamBinding,
+} from "../../src/sandbox/stream-binding.js";
 import { capture } from "../fixtures/plugins/isolated-device-provider/capture.js";
 import fixture from "../fixtures/plugins/isolated-device-provider/index.js";
 
@@ -603,6 +607,48 @@ it("registers a real device child only through the test grant", async () => {
     released(long);
     expect(invoke).toHaveBeenCalledTimes(lanesBeforeLong);
     expect(streamRoute.openStream).toHaveBeenCalledTimes(opensBeforeLong);
+    // A bound stream (a minted viewer binding) lives to its binding's expiry and the marker
+    // margin: past the unary budget is admitted, past the binding is refused before any lane call.
+    const viewerBinding = (expiresAt: number) =>
+      mintStreamBinding({
+        ticketHash: "t".repeat(64),
+        orgId: "o7",
+        accountId: "a7",
+        conversationId: "c7",
+        rootConversationId: "c7",
+        deviceId: "d7",
+        provider: fixture.name,
+        service: "demo.echo",
+        holdToken: "holder",
+        connectionId: "conn-7",
+        expiresAt,
+        maxBytes: 1 << 20,
+        holdLive: async () => true,
+        connectionLive: () => true,
+      });
+    const within = viewerBinding(performance.now() + 120_000);
+    const boundLong = {
+      ...bound("openStream"),
+      stream: within,
+      parentDeadline: within.expiresAt + BOUND_STREAM_MARKER_MARGIN_MS / 2,
+    };
+    const admitted = await openStream(boundLong);
+    admitted.close("done");
+    await admitted.closed;
+    released(boundLong);
+    expect(held()).toEqual({ lanes: 0, orgs: 0 });
+    const lapsed = viewerBinding(performance.now() + 120_000);
+    const pastBinding = {
+      ...bound("openStream"),
+      stream: lapsed,
+      parentDeadline: lapsed.expiresAt + BOUND_STREAM_MARKER_MARGIN_MS + 1000,
+    };
+    const lanesBeforeBound = invoke.mock.calls.length;
+    const opensBeforeBound = streamRoute.openStream.mock.calls.length;
+    await expect(openStream(pastBinding)).rejects.toThrow();
+    released(pastBinding);
+    expect(invoke).toHaveBeenCalledTimes(lanesBeforeBound);
+    expect(streamRoute.openStream).toHaveBeenCalledTimes(opensBeforeBound);
     // A withheld or tampered open receipt leaves the outcome unknown: the machine stream is
     // closed and nothing is held.
     const relay = lanes.invoke.bind(lanes);

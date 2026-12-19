@@ -1,11 +1,14 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   DEVICE_PROVIDER_EXTENSION_POINT,
   type DeviceProvider,
+  type DeviceStream,
   deviceServiceFilesDigest,
 } from "@capybara-hq/plugin-sdk";
 import {
   type DialInRelay,
   ISOLATED_EXEC_CAPTURE_MS,
+  ISOLATED_STREAM_CAPTURE_MS,
   ISOLATED_UNARY_CAPTURE_MS,
   requireDeviceFixture,
 } from "../dial-in/relay.js";
@@ -29,6 +32,11 @@ import {
 import type { SandboxLeases } from "./leases.js";
 import type { BoundDeviceCall } from "./provider-dispatch.js";
 import { WORKER_METHODS } from "./provider-transports/local.js";
+import {
+  BOUND_STREAM_MARKER_MARGIN_MS,
+  type StreamBinding,
+  takeStreamBinding,
+} from "./stream-binding.js";
 
 function refused(): never {
   throw new IsolatedRpcError("refused");
@@ -36,9 +44,18 @@ function refused(): never {
 
 type Relay = ReturnType<DialInRelay["installIsolatedForTest"]>;
 type Captured = Awaited<ReturnType<Relay["capture"]>>;
+/** Opens a stream on the machine socket this replica's gateway holds (`DialInGateway`). */
+export type LocalStreamOpener = (
+  deviceId: string,
+  body: unknown,
+  signal: AbortSignal,
+  expectedConnectionId: string,
+) => Promise<DeviceStream>;
 interface Installation {
   readonly relay: Relay;
   readonly leases: Pick<SandboxLeases, "holderLive">;
+  /** Bound streams only (`stream-binding.ts`); without it every `openStream` is refused. */
+  readonly streams: LocalStreamOpener | undefined;
 }
 const installations = new WeakSet<Installation>();
 
@@ -70,9 +87,10 @@ export function installIsolatedDeviceCalls(
   options: KernelIsolationTestSeams,
   relay: Relay,
   leases: Pick<SandboxLeases, "holderLive">,
+  streams?: LocalStreamOpener,
 ): IsolatedDeviceWrap {
   requireDeviceFixture(db, options);
-  const installation = Object.freeze({ relay, leases });
+  const installation = Object.freeze({ relay, leases, streams });
   installations.add(installation);
   return recordIsolatedDeviceWrap((plugin, point, scope) =>
     isolatedDeviceFacade(plugin, point, installation, scope),
@@ -105,6 +123,9 @@ function narrowAllows(
       return false;
     }
   }
+  // a reconcile status read names only its operation's own tag
+  if (narrow.entry === "operationReconcile" && (!narrow.tag || named.tag !== narrow.tag))
+    return false;
   // a conversation target reaches only its own plugin's services
   if (narrow.plugin !== undefined) {
     const service = spec ? spec.name : named.name;
@@ -124,6 +145,44 @@ function captureFor(method: DeviceHostMethod, args: Record<string, unknown>) {
 }
 
 /**
+ * The captured gateway of a bound stream with its one open: the binding's device, service and
+ * connection only, checked again just before the gateway opens it. A second open is refused.
+ */
+function boundStreamGateway(
+  g: Captured["gateway"],
+  bound: BoundDeviceCall,
+  stream: StreamBinding,
+  installation: Installation,
+): Captured["gateway"] {
+  const open = installation.streams;
+  if (!open) refused();
+  let opened = false;
+  return Object.freeze({
+    ...g,
+    openStream: async (
+      id: string,
+      target: unknown,
+      opts?: { signal?: AbortSignal; expectedConnectionId?: string },
+    ) => {
+      if (opened) refused();
+      opened = true;
+      const signal = opts?.signal;
+      if (
+        id !== stream.deviceId ||
+        !isDeepStrictEqual(target, { service: stream.service }) ||
+        opts?.expectedConnectionId !== stream.connectionId ||
+        !(signal instanceof AbortSignal)
+      )
+        refused();
+      await bound.check();
+      // the child's open step ran meanwhile: an expired binding opens nothing
+      if (stream.expiresAt <= performance.now()) refused();
+      return open(id, target, signal, stream.connectionId);
+    },
+  });
+}
+
+/**
  * The provider one lease point gets for an isolated device point while the test entry is
  * installed: every call binds that point's lease and authority (passed explicitly, never read
  * from async context) and the relay route captured for it, then enters the point through
@@ -131,7 +190,12 @@ function captureFor(method: DeviceHostMethod, args: Record<string, unknown>) {
  * a method the point lacks is refused. A narrow owner entry acts as the owner for its methods
  * only, while its rows still stand, on its org, device and provider (and, per entry, spec or
  * plugin); a worker method under it runs as the worker and any other method is refused.
- * Streams stay closed here: the captured relay route has no stream open.
+ *
+ * `openStream` is served only in its bound form: the scope carries a minted stream binding
+ * (`stream-binding.ts`, taken once) for this provider, device, hold and service, acting for the
+ * binding's own account. Its relay capture is a `stream` capture checked against the binding,
+ * its call check reads the hold and the gateway's connection again, and the one open goes to this
+ * replica's gateway on the binding's connection. Every other `openStream` is refused.
  */
 export function isolatedDeviceFacade(
   plugin: string,
@@ -149,8 +213,25 @@ export function isolatedDeviceFacade(
   if (point.dialIn !== undefined) facade.dialIn = point.dialIn;
   const call = async (method: DeviceHostMethod, positional: unknown[]) => {
     const { args, signal } = deviceCallArgs(method, positional);
-    if (method === "openStream") refused();
     const named = args as Record<string, unknown>;
+    // taken before any check: a binding opens at most once, even when this call is refused
+    const stream = method === "openStream" ? takeStreamBinding(scope.stream) : undefined;
+    if (
+      method === "openStream" &&
+      (!stream ||
+        // an expired binding opens nothing (the capture's floor and the host's margin would
+        // otherwise still admit it)
+        stream.expiresAt <= performance.now() ||
+        !installation.streams ||
+        grant.narrow ||
+        grant.base.kind !== "account" ||
+        grant.base.accountId !== stream.accountId ||
+        stream.provider !== plugin ||
+        stream.deviceId !== deviceId ||
+        stream.holdToken !== lease.token ||
+        (named.target as { service?: unknown } | undefined)?.service !== stream.service)
+    )
+      refused();
     const narrow = grant.narrow?.methods.includes(method) ? grant.narrow : undefined;
     // under a narrow entry an owner method outside its set is refused, never tried as the worker
     if (grant.narrow && !narrow && !WORKER_METHODS.some((m) => m === method)) refused();
@@ -159,17 +240,22 @@ export function isolatedDeviceFacade(
     // an exec gets its command's own bound; the other methods whose machine work is long get the
     // relay's whole unary lifetime
     const long = method === "serviceRequest" || method === "ensureService";
-    const captureMs =
-      method === "exec"
+    const captureMs = stream
+      ? Math.min(
+          ISOLATED_STREAM_CAPTURE_MS,
+          // half the margin: the capture's deadline is taken a moment later, and the host refuses
+          // one past the binding's expiry and the whole margin
+          Math.max(1, Math.ceil(stream.expiresAt - performance.now())) +
+            BOUND_STREAM_MARKER_MARGIN_MS / 2,
+        )
+      : method === "exec"
         ? execCaptureMs(named, installation.relay.answerMarginMs())
         : long
           ? MAX_CAPTURE_MS
           : DEFAULT_CAPTURE_MS;
-    const c: Captured = await installation.relay.capture(
-      deviceId,
-      captureFor(method, named),
-      captureMs,
-    );
+    const c: Captured = stream
+      ? await installation.relay.capture(deviceId, { stream: stream.service }, captureMs, stream)
+      : await installation.relay.capture(deviceId, captureFor(method, named), captureMs);
     const g = c.gateway;
     if (narrow && narrow.orgId !== g.orgId) {
       c.dispose();
@@ -194,10 +280,16 @@ export function isolatedDeviceFacade(
       parentDeadline: c.deadline,
       signal: lifetime.signal,
       principal,
+      ...(stream && { stream }),
       check: async () => {
         lifetime.signal.throwIfAborted();
         await c.check();
-        if (!(await installation.leases.holderLive(deviceId, lease.token))) refused();
+        // a bound stream lives under its stream hold and on the connection it was minted on
+        if (stream) {
+          // an unreadable hold is a lost one (fail closed)
+          const live = stream.connectionLive() && (await stream.holdLive().catch(() => false));
+          if (!live) refused();
+        } else if (!(await installation.leases.holderLive(deviceId, lease.token))) refused();
         // an owner removed or disabled, or a device whose owner or provider changed, ends it
         if (narrow && !(await narrow.live())) refused();
         lifetime.signal.throwIfAborted();
@@ -214,7 +306,7 @@ export function isolatedDeviceFacade(
       method === "report"
         ? undefined
         : {
-            gateway: g,
+            gateway: stream ? boundStreamGateway(g, bound, stream, installation) : g,
             timeoutMs: captureMs,
             ...(method === "lowerCeiling" && c.ceiling && { ceiling: c.ceiling }),
           },

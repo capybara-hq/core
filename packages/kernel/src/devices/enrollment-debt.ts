@@ -1,6 +1,7 @@
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { closeTreeRequests } from "../device-access/host-decisions.js";
+import { forgetHostStart } from "../device-access/host-starts.js";
 import { audit } from "../identity/audit.js";
 
 // Reserved by 0277 for pre-release work with no verifiable enrollment.
@@ -59,6 +60,7 @@ export async function detachEnrollment(db: KernelSchemaDb, origin: Origin) {
       .where("extension", "=", p.extension)
       .where("service", "=", p.service)
       .execute();
+    await forgetHostStart(db, { orgId, deviceId, extension: p.extension, service: p.service });
     await db
       .updateTable("device_service_placements")
       .set({

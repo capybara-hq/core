@@ -134,14 +134,20 @@ changes such as `RESET ALL` cannot affect the next transaction.
   configured mode. PostgreSQL discards the transaction-local settings at `Sync` and skips the
   application statement if the prelude fails. A missing prepared statement (SQLSTATE `26000`)
   discards the connection when the checkout ends. SQL batches and cursors use explicit transactions.
-- Scoped connections can reuse prepared plans for recurring, parameterized reads with explicit
-  projections. Each connection caps the number of prepared queries at 64. PostgreSQL chooses a
-  custom or generic plan and reads the scope for the current execution in either case.
+- Kernel pool connections (every `db.rls` mode, since #2316; `off` sends no session setup for
+  it) can reuse prepared plans for recurring, parameterized reads with explicit
+  projections (`count(*)` expands nothing and is allowed). Each connection caps the number of
+  prepared queries at 64. At most 4 of them may be longer than 4,096 characters, and nothing
+  longer than 32,768 characters is prepared. A long read's cached plan can hold about 1 MiB of
+  backend memory (the isolated grant read, #2308), so long reads cost at most about 4 MiB per
+  connection. PostgreSQL chooses a custom or generic plan and reads the scope for the current
+  execution in either case.
 - The workspace agent list and conversation detail and events group their database reads in
   read-only transactions. The transactions cover only those reads.
 
-The session defaults and named scope prelude require a session-capable PostgreSQL connection. A transaction-mode pooler (PgBouncer `pool_mode = transaction`) is unsupported with
-RLS on. [PostgreSQL extended-query protocol](https://www.postgresql.org/docs/17/protocol-flow.html#PROTOCOL-FLOW-EXT-QUERY)
+The session defaults, the named scope prelude and the prepared reads (in every mode, `off`
+included, #2316) require a session-capable PostgreSQL connection. A transaction-mode pooler
+(PgBouncer `pool_mode = transaction`) is unsupported in every `db.rls` mode. [PostgreSQL extended-query protocol](https://www.postgresql.org/docs/17/protocol-flow.html#PROTOCOL-FLOW-EXT-QUERY)
 
 ### 5.3 Roles
 
@@ -344,6 +350,8 @@ RTT was 0.190 ms off and 0.181 ms enforced. [Equal-cache benchmark and raw resul
 The equal-cache comparison measures the added cost of scope setup and policy enforcement.
 The turn comparison has 20 observations per mode, as in the preceding five-minute run
 where turn p95 rose 6.1%. The maintainer accepted the equal-cache results for the rollout in §10.
+Since #2316 `off` pools prepare recurring reads with the same ReadPlans, so the benchmark
+(`tools/dev/phase5-benchmark`) compares equal caches without its former patch.
 
 ## 9. Open questions for the maintainer
 
@@ -351,8 +359,9 @@ where turn p95 rose 6.1%. The maintainer accepted the equal-cache results for th
    behaviour change) and decide on 4–5 with the numbers from §8. The check alone leaves the value
    and the markers unverified.
 2. **Transaction-mode poolers**: RLS on means no PgBouncer `pool_mode = transaction` in front of the
-   kernel. Recommendation: accept and document it (the kernel already holds advisory locks and
-   session-sized pools that assume direct connections).
+   kernel. Recommendation: accept and document it (the kernel's session-sized pools assume direct
+   connections). Since #2316 the prepared reads extend this to `off`: no transaction-mode pooler in
+   any mode.
 3. **Bypass by setting or by role**: a `BYPASSRLS` role needs a second pool and URL per deployment.
    Recommendation: the setting (`capybara.scope = platform`) on one role now, the non-owner runtime
    role later (phase 6).
@@ -383,8 +392,9 @@ The maintainer approved the nine recommendations of §9:
 1. **Build phases 2–3 now**, with no behaviour change: the scope plumbing and the policies ship
    dark (the `capybara.rls` setting off, the kernel config default off). Phases 4–5 are decided
    later from the numbers of §8. The 2026-12-03 decision there records the accepted overhead.
-2. **No PgBouncer transaction mode with RLS on**: accepted and documented (the config field's
-   description and `docs/config.md`).
+2. **No PgBouncer transaction mode**: accepted and documented (the config field's description and
+   `docs/config.md`). The 2026-12-19 ruling on #2316 extends it from RLS on to every mode, because
+   `off` pools now prepare recurring reads too.
 3. **Platform scope** uses `capybara.scope = platform`. The later database roles plan brings
    the split runtime login forward as a prerequisite for production enforcement.
 4. **Nullable `org_id` per table** as listed in §9.4: `model_purpose_mappings` and `model_disabled`
