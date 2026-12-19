@@ -25,6 +25,8 @@ export interface NarrowOwner {
   readonly spec?: { readonly service: string; readonly digest: string };
   /** The services reached are this plugin's own (`<plugin>.<name>`, a conversation target's). */
   readonly plugin?: string;
+  /** The one command tag a status read names (`operationReconcile`). */
+  readonly tag?: string;
   readonly live: () => Promise<boolean>;
 }
 
@@ -101,6 +103,11 @@ export const NARROW_ENTRY_METHODS = Object.freeze({
    * the methods are fixed by the call kind ({@link CONVERSATION_TARGET_METHODS}).
    */
   conversationTarget: ["ensureService", "serviceRequest"],
+  /**
+   * The reconcile job's status read of an uncertain command (`SandboxOperationReconcileJob`):
+   * the operation row's own tag only, while the row is still unresolved.
+   */
+  operationReconcile: ["backgroundStatus"],
 } as const satisfies Record<string, readonly DeviceHostMethod[]>);
 export type NarrowEntry = keyof typeof NARROW_ENTRY_METHODS;
 
@@ -176,6 +183,7 @@ async function narrow(
     methods?: readonly DeviceHostMethod[];
     spec?: { service: string; digest: string };
     plugin?: string;
+    tag?: string;
     /** The entry's own rows, read now and again by `live` (the owner they must name). */
     rows: (owner: string) => Promise<boolean>;
   },
@@ -202,6 +210,7 @@ async function narrow(
       provider,
       ...(bind.spec && { spec: Object.freeze({ ...bind.spec }) }),
       ...(bind.plugin !== undefined && { plugin: bind.plugin }),
+      ...(bind.tag !== undefined && { tag: bind.tag }),
       live,
     }),
   });
@@ -393,6 +402,45 @@ export async function conversationTargetAuthority(
         c.device_id === target.deviceId &&
         c.external?.extension === target.plugin &&
         (target.call === "deleted") === (c.deleted_at !== null)
+      );
+    },
+  });
+}
+
+/**
+ * The reconcile job's status read (the coordinator's 7th entry): the owner is the operation row's
+ * own account, which must own the device; the read names only the row's own tag, and only while
+ * the row stays unresolved (`dispatching` or `started-or-unknown`, not legacy) on that device.
+ * A read discloses (exit code, write-merge paths), so it never runs as the worker. Null: no read.
+ */
+export async function operationReconcileAuthority(
+  db: KernelDb,
+  operation: {
+    orgId: string;
+    deviceId: string;
+    operationId: string;
+    accountId: string;
+    conversationId: string | null;
+    tag: string;
+  },
+): Promise<DeviceCallAuthority | null> {
+  return narrow(db, "operationReconcile", operation, {
+    conversationId: operation.conversationId,
+    tag: operation.tag,
+    rows: async (owner) => {
+      if (owner !== operation.accountId) return false;
+      const row = await db
+        .selectFrom("sandbox_operation_intents")
+        .select(["account_id", "device_id", "tag", "state", "legacy"])
+        .where("org_id", "=", operation.orgId)
+        .where("operation_id", "=", operation.operationId)
+        .executeTakeFirst();
+      return (
+        row?.account_id === owner &&
+        row.device_id === operation.deviceId &&
+        row.tag === operation.tag &&
+        !row.legacy &&
+        (row.state === "dispatching" || row.state === "started-or-unknown")
       );
     },
   });

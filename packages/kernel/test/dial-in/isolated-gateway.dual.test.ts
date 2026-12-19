@@ -100,6 +100,7 @@ import {
   hostIntentAuthority,
   loopbackRefreshAuthority,
   networkDeliveryAuthority,
+  operationReconcileAuthority,
   WORKER_AUTHORITY,
 } from "../../src/sandbox/device-call-authority.js";
 import { installIsolatedDeviceCalls } from "../../src/sandbox/isolated-device-calls.js";
@@ -3877,6 +3878,108 @@ it("keeps a waiting exec's slot when a kill names its tag, until its own answer"
   expect(await x.cache.zscore(keys.pending, exec.id)).toBeNull();
   exec.c.dispose();
   kill.c.dispose();
+});
+
+it("reads an uncertain isolated exec's status as its owner, for its own tag only", async () => {
+  const s = await seam();
+  const run = await longExec(s, 600_000);
+  const tag = (run.frame.body as { args: { tag: string } }).args.tag;
+  const intent = await waitFor(
+    () =>
+      db
+        .selectFrom("sandbox_operation_intents")
+        .select(["operation_id", "account_id", "conversation_id", "device_id", "state"])
+        .where("org_id", "=", orgId)
+        .where("tag", "=", tag)
+        .where("state", "=", "started-or-unknown")
+        .executeTakeFirst(),
+    15_000,
+    "the uncertain exec",
+  );
+  const kdb = b.app.get(KernelDb);
+  const job = new SandboxOperationReconcileJob(
+    b.app.get(SandboxOperationIntents),
+    b.app.get(DeviceProviders),
+    {} as never,
+    {} as never,
+    b.app.get(SandboxLeases),
+    undefined,
+    undefined,
+    kdb,
+  );
+  const seen = requests(s.x.socket).length;
+  const reading = scoped(() => job.reconcile(intent.operation_id, orgId));
+  const read = await waitFor(
+    async () =>
+      requests(s.x.socket)
+        .slice(seen)
+        .find((f) => (f.body as { op?: string }).op === "backgroundStatus"),
+    15_000,
+    "the status read",
+  );
+  expect(read.body).toStrictEqual({ op: "backgroundStatus", args: { tag } });
+  await completedReply(s.x.socket, read.id, { ok: true, result: { state: "running" } });
+  await reading;
+  // still running: the row stays unresolved, retried later
+  expect(
+    await db
+      .selectFrom("sandbox_operation_intents")
+      .select(["state", "reconcile_attempt"])
+      .where("operation_id", "=", intent.operation_id)
+      .executeTakeFirstOrThrow(),
+  ).toEqual({ state: "started-or-unknown", reconcile_attempt: 1 });
+  // the entry never mints for another account, and its read never names another tag
+  const base = {
+    orgId,
+    deviceId: intent.device_id,
+    operationId: intent.operation_id,
+    accountId: intent.account_id,
+    conversationId: intent.conversation_id,
+    tag,
+  };
+  expect(
+    await scoped(() => operationReconcileAuthority(kdb, { ...base, accountId: randomUUID() })),
+  ).toBeNull();
+  expect(
+    await scoped(() =>
+      operationReconcileAuthority(kdb, { ...base, tag: "01d1a949-e568-7000-8000-000000000155" }),
+    ),
+  ).toBeNull();
+  const authority = required(await scoped(() => operationReconcileAuthority(kdb, base)));
+  const leases = b.app.get(SandboxLeases);
+  const lease = required(await leases.tryShared(s.x.deviceId, 64));
+  const before = requests(s.x.socket).length;
+  try {
+    const providers = b.app.get(DeviceProviders);
+    const entry = required(providers.forDevice(LOCAL_DEVICE_PROVIDER));
+    const bound = providers.bound(entry, { deviceId: s.x.deviceId, lease, authority });
+    const handle = await scoped(async () => {
+      const row = await b.app.get(SandboxOperationIntents).read(intent.operation_id);
+      return b.app.get(SandboxOperationIntents).originalHandle(row);
+    });
+    const other = "01d1a949-e568-7000-8000-000000000156";
+    await expect(
+      scoped(() => bound.impl.backgroundStatus(handle, { tag: other }, AbortSignal.timeout(5000))),
+    ).rejects.toThrow();
+    // nor any other owner method
+    await expect(
+      scoped(() =>
+        bound.impl.stat(
+          handle,
+          { path: "/w/a.txt", rules: workRules } as never,
+          AbortSignal.timeout(5000),
+        ),
+      ),
+    ).rejects.toThrow();
+    expect(requests(s.x.socket)).toHaveLength(before);
+  } finally {
+    await lease.release();
+  }
+  await completedReply(s.x.socket, run.frame.id, {
+    ok: true,
+    result: { exitCode: 0, timedOut: false, stdout: "", stderr: "", truncated: false },
+  });
+  await run.ran;
 });
 
 // 5.1b T14: device services through the real child and the authenticated socket. Stops take

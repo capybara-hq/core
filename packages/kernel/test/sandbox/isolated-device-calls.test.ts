@@ -202,7 +202,7 @@ describe("exec capture (PR2b)", () => {
 
 describe("narrow owner entries", () => {
   it("export no generic way to act as the owner", () => {
-    // Only the six row-reading entries mint an owner authority; the rest is the worker, an
+    // Only the seven row-reading entries mint an owner authority; the rest is the worker, an
     // acting account (its callers pinned by device-call-authority-callers.test.ts), and the read
     // side the isolated host uses.
     expect(Object.keys(authorityModule).sort()).toEqual(
@@ -219,6 +219,7 @@ describe("narrow owner entries", () => {
         "loopbackRefreshAuthority",
         "narrowEntryOf",
         "networkDeliveryAuthority",
+        "operationReconcileAuthority",
       ].sort(),
     );
     expect(authorityModule.NARROW_ENTRY_METHODS).toEqual({
@@ -228,6 +229,7 @@ describe("narrow owner entries", () => {
       grantRotation: ["ensureService"],
       hostIntent: ["ensureService"],
       conversationTarget: ["ensureService", "serviceRequest"],
+      operationReconcile: ["backgroundStatus"],
     });
     expect(authorityModule.CONVERSATION_TARGET_METHODS).toEqual({
       start: ["ensureService", "serviceRequest"],
