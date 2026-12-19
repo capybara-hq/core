@@ -312,12 +312,39 @@ export function tailTable(
 export const TAIL_KINDS = ["warm", "cold", "first-delta"] as const;
 
 /**
+ * A traced call the child sent no frame coding report for: a lane started before tracing began
+ * misses the decode of its first traced call (coordinator ruling on #2287). Its decomposition would
+ * lack a component, so it is left out of `T_c` and the tails for every component, and counted.
+ */
+export function lacksChildCoding(sample: Sample): boolean {
+  return sample.kernel != null && sample.kernel.childFrameCoding === undefined;
+}
+
+/** The samples `T_c` and the tails are taken from: every traced call with the child's report. */
+export function attributableSamples(samples: readonly Sample[]): Sample[] {
+  return samples.filter((sample) => !lacksChildCoding(sample));
+}
+
+/** Per tail row, the traced calls left out because the child's frame coding report is missing. */
+export function childCodingGaps(
+  samples: readonly Sample[],
+): Record<(typeof TAIL_KINDS)[number], number> {
+  return Object.fromEntries(
+    TAIL_KINDS.map((kind) => [
+      kind,
+      kindSamples(samples, kind).filter(({ sample }) => lacksChildCoding(sample)).length,
+    ]),
+  ) as Record<(typeof TAIL_KINDS)[number], number>;
+}
+
+/**
  * The traced sub-window's stop condition (coordinator ruling on #2287): every tail row has
  * {@link RULES.tracedTails} tail samples among the arm's traced samples.
  */
 export function tracedEnough(samples: readonly Sample[]): boolean {
+  const usable = attributableSamples(samples);
   return TAIL_KINDS.every(
-    (kind) => tailCount(kindSamples(samples, kind).map((c) => c.ms)) >= RULES.tracedTails,
+    (kind) => tailCount(kindSamples(usable, kind).map((c) => c.ms)) >= RULES.tracedTails,
   );
 }
 
@@ -411,6 +438,11 @@ export interface ExpectationReport {
   flips?: string[];
   /** The traced sub-window `T_c` and the tails came from; absent: the windows were traced. */
   tracedWindow?: TracedWindowReport;
+  /**
+   * Per tail row, the traced calls left out of `T_c` and the tails because the child sent no
+   * frame coding report (`lacksChildCoding`).
+   */
+  childCodingGaps?: Record<(typeof TAIL_KINDS)[number], number>;
   /** The step's lane stop check: the longest observed idle reap against the grace. */
   laneStop?: { maxMs: number | null; count: number; ok: boolean };
   /** False: the run is no data (calibration failed or too few samples, a drift, or a flip). */
@@ -434,8 +466,9 @@ function judgeRow(
   base: Expectation | undefined,
 ): { verdict: LatencyVerdict; stages: ReturnType<typeof pathStageCheck>; tails: TailRow[] } {
   const { kind } = spec;
-  // T_c and the tails come from the traced sub-window, never from the untraced verdict window
-  const traced = input.tracedSamples ?? input.isolatedSamples;
+  // T_c and the tails come from the traced sub-window, never from the untraced verdict window,
+  // and only from calls the child reported its frame coding for (counted in `childCodingGaps`)
+  const traced = attributableSamples(input.tracedSamples ?? input.isolatedSamples);
   const stages = pathStageCheck(
     kind,
     stageTimes(traced, kind),
@@ -679,6 +712,12 @@ export function renderExpectations(report: ExpectationReport): string[] {
     "",
     "Tracing runs the kernel's diagnostic channels and a 10 ms event-loop stall timer in every replica of both arms alike, only while the sub-window is open; the verdict windows run untraced.",
   );
+  const gaps = report.childCodingGaps;
+  if (gaps)
+    lines.push(
+      "",
+      `Traced calls left out of T_c and the tails because the child sent no frame coding report (a lane started before tracing misses its first traced call's decode): ${TAIL_KINDS.map((k) => `${k} ${gaps[k]}`).join(", ")}.`,
+    );
   const stop = report.laneStop;
   if (stop)
     lines.push(
