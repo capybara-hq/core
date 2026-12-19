@@ -69,6 +69,7 @@ const MEM_CONNECTOR = fileURLToPath(
 );
 const RUN_PLUGIN = "fake-run-lifecycle";
 const SOURCE = "fake-trigger-source";
+const SOURCE_KEY = "provides:trigger-source@1";
 const ECHO = 'tool:plugin__mem-connector__echo:{"text":"hi"}';
 const ITEM: TriggerSubject = { kind: "item", id: "ITEM-1", title: "First item" };
 
@@ -420,8 +421,24 @@ describe("run.lifecycle: runs", () => {
 });
 
 describe("run.lifecycle: offer_declined", () => {
-  const dispatch = (eventId: string) =>
-    withOrgScope(orgId, () => k.app.get(TriggerDispatcher).dispatch({ orgId, eventId }));
+  /**
+   * The setup's writes (the truncate, the org, the extension switches) each advance the grant
+   * epoch, so the source's permission lease may still be revalidating, and a dispatch that has to
+   * read the grant itself is refused while the read cannot be confirmed (fail closed; the
+   * maintenance job retries it). Wait until the source's grant is confirmed at the current epoch,
+   * so the dispatch decides from the lease without a read of its own (#2302).
+   */
+  const grantConfirmed = () =>
+    waitFor(
+      async () =>
+        (await k.app.get(ExtensionHost)["revisionLeases"].check(SOURCE, SOURCE_KEY)) || null,
+      20_000,
+      "the trigger source's grant confirmed",
+    );
+  const dispatch = async (eventId: string) => {
+    await grantConfirmed();
+    return withOrgScope(orgId, () => k.app.get(TriggerDispatcher).dispatch({ orgId, eventId }));
+  };
 
   type Assigned = { eventId: string; dedupeKey: string };
 
