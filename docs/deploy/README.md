@@ -2004,7 +2004,11 @@ address needs a `net.privateEndpoints` alias named `e2b`, with its origin set to
 `device-e2b` in its `plugins`. The approved `device-e2b` revision must also hold that alias.
 Without the alias, or once its decision is revoked or the plugin is uninstalled, private E2B work
 and cleanup stay owed and retry; they are never dropped. A public `apiUrl` needs no alias, so
-cleanup continues after uninstall.
+cleanup continues after uninstall. When `net.httpsProxy` is set and a public `apiUrl` is not in
+`net.noProxy`, the proxy resolves E2B's hosts and owns DNS and SSRF protection for them; the
+`e2b` alias always bypasses the proxy. Replicas that run no `device-e2b` instance, such as a worker
+without isolation, decide the alias from the installed revision's grant, so the sweep still
+reaches a private E2B there.
 
 ## Rotating the master key
 
