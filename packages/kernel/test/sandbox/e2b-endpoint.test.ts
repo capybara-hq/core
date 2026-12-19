@@ -360,6 +360,17 @@ describe("the inventory host and the retire probe through the endpoint", () => {
     });
   });
 
+  it("builds the wire and sends from one config read", async () => {
+    const net = fakeNet(() => new Response("[]"));
+    const read = vi.fn(async () => config);
+    const s = { e2bEndpoint: () => new E2bEndpoint({ config: read, net }) };
+    const host = new E2bInventoryHost(s);
+    await host.list(route, "head", "d", undefined, signal);
+    expect(read).toHaveBeenCalledTimes(1);
+    await host.deleteSandbox(route, "head", "sb7", signal);
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
   it("throws the endpoint refusal when the route's endpoint changed, and lists nothing closed", async () => {
     const { net, source: s } = source(() => new Response("[]"), { ...config, domain: "x.example" });
     expect(await reason(new E2bInventoryHost(s).list(route, "head", "d", undefined, signal))).toBe(

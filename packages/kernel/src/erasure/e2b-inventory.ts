@@ -61,14 +61,15 @@ export class E2bInventoryHost {
     signal: AbortSignal,
   ): Promise<InventoryPage | undefined> {
     if (!this.source) return;
-    const reply = await this.source.e2bEndpoint().request(
+    const reply = await this.source.e2bEndpoint().requestFor(
       route.endpointDigest,
-      await this.wire(route, "GET", "/v2/sandboxes", apiKey, {
-        metadata: `${DEPLOYMENT}=${deploymentMarker}`,
-        state: "running,paused",
-        limit: "100",
-        ...(nextToken !== undefined && { nextToken }),
-      }),
+      ({ apiOrigin }) =>
+        wire(apiOrigin, "GET", "/v2/sandboxes", apiKey, {
+          metadata: `${DEPLOYMENT}=${deploymentMarker}`,
+          state: "running,paused",
+          limit: "100",
+          ...(nextToken !== undefined && { nextToken }),
+        }),
       signal,
     );
     if (reply.status !== 200) return;
@@ -87,9 +88,9 @@ export class E2bInventoryHost {
     try {
       const reply = await this.source
         .e2bEndpoint()
-        .request(
+        .requestFor(
           route.endpointDigest,
-          await this.wire(route, "DELETE", `/sandboxes/${sandboxId}`, apiKey, {}),
+          ({ apiOrigin }) => wire(apiOrigin, "DELETE", `/sandboxes/${sandboxId}`, apiKey, {}),
           signal,
         );
       return reply.status === 204 || isE2bNotFound(reply) ? "deleted" : "unknown";
@@ -97,24 +98,16 @@ export class E2bInventoryHost {
       return "unknown";
     }
   }
-  private async wire(
-    route: InventoryRoute,
-    method: "GET" | "DELETE",
-    path: string,
-    apiKey: string,
-    query: Record<string, string>,
-  ) {
-    const { apiOrigin } = await (this.source as E2bEndpointSource)
-      .e2bEndpoint()
-      .resolve(route.endpointDigest);
-    return JSON.stringify({
-      origin: apiOrigin,
-      method,
-      path,
-      headers: { "X-API-Key": apiKey },
-      query,
-    });
-  }
+}
+
+function wire(
+  origin: string,
+  method: "GET" | "DELETE",
+  path: string,
+  apiKey: string,
+  query: Record<string, string>,
+) {
+  return JSON.stringify({ origin, method, path, headers: { "X-API-Key": apiKey }, query });
 }
 
 const listedItem = z.object({ sandboxID: z.string(), metadata: z.record(z.string(), z.unknown()) });

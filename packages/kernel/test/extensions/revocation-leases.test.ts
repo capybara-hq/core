@@ -677,3 +677,32 @@ it("decides a kernel-owned send only from a serving lease, failing closed withou
   expect(await owner.standing("device-e2b", key)).toEqual({ allowed: false, reason: "revoked" });
   if (decision.allowed) expect(decision.signal?.aborted).toBe(true);
 });
+
+it("aborts a standing decision when any serving lease loses the key, not only the first", async () => {
+  const key = `${PRIVATE_ENDPOINT_KEY_PREFIX}e2b`;
+  const approved = grant({ keys: [key] });
+  const grants = new Map<string, LeaseState>([
+    ["1".repeat(64), leaseStateOf(approved)],
+    ["2".repeat(64), leaseStateOf(approved)],
+  ]);
+  const owner = new RevisionLeases({
+    epochs: { start: () => {}, fresh: () => "1", ensureFresh: async () => "1" },
+    read: async (sha256s) =>
+      new Map(sha256s.map((sha256) => [sha256, grants.get(sha256) ?? NO_GRANT])),
+    onUnload: () => {},
+    onRestored: () => {},
+    now: () => 0,
+  });
+  owner.open({ plugin: "device-e2b", sha256: "1".repeat(64), inProcess: false });
+  owner.open({ plugin: "device-e2b", sha256: "2".repeat(64), inProcess: false });
+  const decision = await owner.standing("device-e2b", key);
+  if (!decision.allowed) throw new Error("Not allowed");
+  expect(decision.signal.aborted).toBe(false);
+  grants.set(
+    "2".repeat(64),
+    leaseStateOf({ ...approved, state: "partially_revoked", disabledKeys: [key] }),
+  );
+  await owner.fence("device-e2b");
+  expect(decision.signal.aborted).toBe(true);
+  expect(await owner.standing("device-e2b", key)).toEqual({ allowed: false, reason: "revoked" });
+});

@@ -117,11 +117,7 @@ import { OrgNetworkAllowances } from "../orgs/network-allowances.service.js";
 import { packagePath } from "../packages/tgz.js";
 import { PLUGIN_READS_BACKEND } from "../plugin-reads/token.js";
 import { DeviceReports } from "../sandbox/device-reports.js";
-import {
-  E2B_PLUGIN,
-  E2bEndpoint,
-  e2bEndpointNet,
-} from "../sandbox/provider-transports/e2b-endpoint.js";
+import { E2B_PLUGIN, type E2bEndpoint } from "../sandbox/provider-transports/e2b-endpoint.js";
 import { ShareLiveness } from "../shares/liveness.js";
 import { canonicalJson } from "../tools/canonical-json.js";
 import { ConnectorReferences } from "../tools/connector-references.js";
@@ -158,6 +154,7 @@ import {
   readExtensionDbLoginState,
 } from "./db-login-state.js";
 import { ExtensionDbLogins } from "./db-logins.js";
+import { deployedE2bGrant, kernelE2bEndpoint } from "./e2b-endpoint-host.js";
 import { EffectiveConfigs } from "./effective-config.js";
 import type { HostIsolation } from "./execution-realm.js";
 import { GrantEpoch, grantEpochReader, grantEpochReadTimeoutMs } from "./grant-epoch.js";
@@ -2420,23 +2417,16 @@ export class ExtensionHost {
   e2bEndpoint(): E2bEndpoint {
     const services = this.deps.net;
     if (!services) throw new Error("The kernel net is unavailable for the E2B endpoint");
-    this.e2b ??= new E2bEndpoint({
+    const db = this.kernelDbHandle.db;
+    this.e2b ??= kernelE2bEndpoint({
+      services,
+      log: this.log,
       config: () => this.rawConfigOf(E2B_PLUGIN, undefined),
-      net: e2bEndpointNet(
-        { ...services, log: this.log },
-        async (alias) => {
-          const decision = await this.revisionLeases.standing(
-            E2B_PLUGIN,
-            `${PRIVATE_ENDPOINT_KEY_PREFIX}${alias}`,
-          );
-          if (decision.allowed) return decision;
-          return {
-            allowed: false,
-            reason: decision.reason === "undeclared" ? "ungranted" : decision.reason,
-          };
-        },
-        this.kernelOwned.signal,
-      ),
+      epochs: this.grantEpoch,
+      leases: this.revisionLeases,
+      // Deployment-wide install and grant rows carry no org (and no RLS).
+      deployed: () => asPlatform("read device-e2b's deployed grant", () => deployedE2bGrant(db)),
+      signal: this.kernelOwned.signal,
     });
     return this.e2b;
   }

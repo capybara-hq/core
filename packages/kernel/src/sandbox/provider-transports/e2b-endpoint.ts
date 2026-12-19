@@ -141,12 +141,22 @@ export class E2bEndpoint {
   }
 
   /** One request in the transport's wire form; any status comes back, a redirect refuses. */
-  async request(
+  request(endpointDigest: Uint8Array, request: string, signal: AbortSignal): Promise<E2bReply> {
+    return this.requestFor(endpointDigest, () => request, signal);
+  }
+
+  /**
+   * One request built from the endpoint this same read resolved: a config change between building
+   * and sending refuses as `endpoint`, never as a mismatched wire.
+   */
+  async requestFor(
     endpointDigest: Uint8Array,
-    request: string,
+    build: (endpoint: E2bEndpointConfig) => string,
     signal: AbortSignal,
   ): Promise<E2bReply> {
-    const { apiOrigin, domain } = await this.resolve(endpointDigest);
+    const resolved = await this.resolve(endpointDigest);
+    const { apiOrigin, domain } = resolved;
+    const request = build(resolved);
     let parsed: z.infer<typeof wire>;
     try {
       parsed = wire.parse(JSON.parse(request));

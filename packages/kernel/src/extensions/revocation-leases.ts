@@ -875,7 +875,7 @@ export class RevisionLeases {
    * A decision the kernel makes on a plugin's behalf with no instance call in flight (the E2B
    * endpoint's private alias, spec N7). Unlike {@link check} it fails closed with no lease: only
    * a revision serving on this replica, whose every lease allows `key` under the confirmed grant
-   * epoch, has a decision that still stands. The signal aborts when that lease loses the key.
+   * epoch, has a decision that still stands. The signal aborts when any of them loses the key.
    */
   async standing(
     plugin: string,
@@ -885,13 +885,16 @@ export class RevisionLeases {
     | { allowed: false; reason: LeaseRefusal | "unavailable" }
   > {
     const leases = [...this.leases].filter((l) => l.plugin === plugin);
-    const first = leases[0];
-    if (!first) return { allowed: false, reason: "unavailable" };
+    if (leases.length === 0) return { allowed: false, reason: "unavailable" };
     for (const lease of leases) {
       const allowed = await Promise.resolve(lease.check(key)).catch(() => false);
       if (!allowed) return { allowed: false, reason: lease.refusalOf(key) };
     }
-    return { allowed: true, signal: first.signal(key) };
+    // Any serving lease that loses the key aborts the request, not only the first.
+    const signals = leases.map((l) => l.signal(key));
+    if (signals.length === 1) return { allowed: true, signal: signals[0] as AbortSignal };
+    // abort-any(rare): two leases of one plugin overlap only while a revision upgrade cuts over
+    return { allowed: true, signal: AbortSignal.any(signals) };
   }
 
   /** The local fence after a commit, or a fan-out hint: revalidate the plugin's leases now. */
