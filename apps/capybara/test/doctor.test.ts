@@ -306,7 +306,11 @@ describe("doctor isolation: the device Engine", () => {
 
   it("checks the Docker socket the device-engine guard holds: gid 0 (Docker Desktop) fails", async () => {
     for (const [socket, expected, code] of [
-      [ROOT_DOCKER, "Device Engine socket: /var/run/docker.sock is root:999, 0660", 0],
+      [
+        ROOT_DOCKER,
+        "Device Engine socket: /var/run/docker.sock is root:999, 0660; set CAPYBARA_DOCKER_GID=999 in .env",
+        0,
+      ],
       [
         { ...ROOT_DOCKER, gid: 0 },
         "owned by gid 0: the device-engine guard refuses it (Docker Desktop's root:root)",
