@@ -301,27 +301,57 @@ E2B's envd `process.Start`. The E2B owner agreed the rows below, and they bind b
 - **Users.** Each subcommand names its required user: `sandbox`, `capybara-svc` or `root`, never a
   numeric uid. The dispatcher refuses when the effective uid is not that user's. The Docker profile
   uses names.
-- **Durable state** lives on disk under `/var/lib/capybara`: spools, exit records, stop barriers,
-  tombstones and the watermark. Root-only data lives under `/var/lib/capybara/root` (root, 0700).
+- **Durable state** lives on disk under `/var/lib/capybara`. Every piece of state that decides a
+  stop, a kill, a sweep or an eviction is root-owned and written only by root through `O_NOFOLLOW`
+  directory descriptors (`unlinkat` included):
+  - per-tag identity, start markers, exit records and spools in `/var/lib/capybara/cmd` (root
+    0755, files root 0644);
+  - tombstones and the watermark in `/var/lib/capybara/stops` (root 0755);
+  - staging and the hardened-state record in `/var/lib/capybara/root` (root 0700).
+
+  No decision reads sandbox-writable data. (`/var/lib/capybara/bg` belongs to the rc.42 provider
+  until P2 and has no role in the contract.)
+- **The watermark (M2)** advances only from the kernel's `settle` frame `now`, over the root-owned
+  index of root-written records. A tag time later than `now` is ignored, and no tombstone is ever
+  deleted because of sandbox-controlled contents.
+- **Non-root replies are untrusted data.** `status`, `tail`, `file.read`, `file.stat`, `list` and
+  `scan` run as the sandbox user, so a sandbox process could interfere with them. The kernel treats
+  their answers as data for the model and the device page only. It takes stop, kill and liveness
+  evidence only from root verbs. Every sandbox-uid dispatcher first calls
+  `prctl(PR_SET_DUMPABLE, 0)`, so no other sandbox-uid process can attach to it with `ptrace`.
 - **Process identity** is `{bootId, incarnation, pid, startTime}`. Only the root `settle` creates
   `/run/cap/incarnation` (a root-owned file at 0644, in a root-owned directory at 0755). A non-root
   subcommand that finds it missing refuses and never creates it. On E2B `/run` is lost on every
   resume, so a resume gives a new incarnation. On Docker, `unpause` keeps it, and a recreated
   container gets a new one. Docker containers share the host's boot id, which is why the
   incarnation is needed. The kernel profile mounts `/run/cap` as a root-owned tmpfs at 0755.
-- **Subreaper.** The background supervisor sets `PR_SET_CHILD_SUBREAPER` itself, and the in-VM
-  timeout stays as the backstop.
+- **Supervisor (H1).**
+  - `exec` and `background.start` are root verbs. The per-tag supervisor runs as **root** with
+    `PR_SET_CHILD_SUBREAPER`, and drops only the command to the run-as user (`setgroups([])`,
+    `setresgid`, `setresuid`, all verified).
+  - The command therefore cannot signal or stop its supervisor, and every `setsid` and double fork
+    reparents to it, so its descendants are complete.
+  - A cgroup v2 per tag with `cgroup.kill` is an optional extra layer, used where
+    `/sys/fs/cgroup` is writable.
+  - The in-VM timeout stays as the backstop.
+  - A `/opt/cap/supervisor` the sandbox user starts fails every root verb's user check and never
+    gains a subreaper role.
 - **Integrity.** Python always runs with `-I`. The dispatcher sets a fixed `PATH`, and the system
   `PATH` is used only for helpers.
   - `/opt/cap` is root-owned, 0755 for directories and 0644 or 0755 for files, with no group or
     other write. It holds **no symlink at all**.
   - `version` walks the whole tree and checks those modes, and that `/var/lib/capybara/root` is
     root and 0700. It also proves that `sandbox` and `capybara-svc` cannot become root:
-    - no sudoers rule grants them anything;
-    - they belong to none of the `sudo`, `wheel` or `admin` groups;
-    - the root password is locked;
-    - no setuid or setgid file and no file capability exists anywhere in the image outside a
-      pinned allowlist that ships with the contract.
+    - no sudoers rule grants them anything. Sudoers is read with every `@include` resolved
+      relative to the including file, and an include that cannot be resolved refuses;
+    - they have no supplementary groups at all (`disk`, `shadow`, `docker`, gid 0 and the sudo
+      groups included);
+    - every uid-0 account is locked;
+    - the `su` PAM stack has no `pam_permit` and no `pam_rootok`, and no PAM file has `nullok`;
+    - no setuid or setgid file and no file capability exists outside a pinned allowlist that ships
+      with the contract. The walk covers every mount except `proc`, `sys` and `dev`;
+    - `kernel.yama.ptrace_scope` is at least 1 where `/proc/sys` is writable (`harden` sets it on
+      E2B). Where `/proc/sys` is read-only, as on Docker, the host value is only reported.
 
     Only when all of that passes does it return the contract version and the sha256 of the tree.
     On Docker, `no-new-privileges` already makes the escalation part redundant, but the check runs
@@ -330,15 +360,17 @@ E2B's envd `process.Start`. The E2B owner agreed the rows below, and they bind b
   - The kernel compares both with the revision's pin before the first work on each incarnation. A
     refusal counts as a mismatch, and no work runs.
   - **Every root invocation checks again (N3a).** Every root frame carries `agentDigest`, which is
-    the kernel's pin, never a value read back from PG. Before it parses anything else, the root
-    dispatcher re-hashes the tree and checks its ownership chain and modes against that digest,
-    and refuses on any difference (E2B's `ROOT_AGENT_PRECHECK`). The root frames are `version`,
-    `harden`, `settle`, `kill`, `kill.all`, `proc.verify` and `file.commit`.
+    the kernel's pin, never a value read back from PG. The root dispatcher re-hashes the tree and
+    checks its ownership chain and modes **before it reads stdin**. It then reads the frame and
+    refuses unless the frame's digest equals that hash (E2B's `ROOT_AGENT_PRECHECK`). The root
+    frames are `version`, `harden`, `settle`, `exec`, `background.start`, `kill`, `kill.all`,
+    `proc.verify` and `file.commit`.
 - **Runtime hardening (`harden`, coordinator ruling).** E2B's final template stage re-adds an
   account `user` after our build steps: uid 1001, in `sudo`, with an empty password and
   `NOPASSWD ALL`. With `pam_unix nullok`, any unprivileged account then reaches root through
   `su user` and `sudo`. As root, `harden` closes that chain:
-  - it locks every account whose password is empty or `NP`, root included;
+  - it locks every account whose password is empty or `NP`, and every uid-0 account;
+  - it removes every supplementary group from `sandbox` and `capybara-svc`;
   - it empties the `sudo`, `wheel` and `admin` groups: no account stays a member, `sandbox` and
     `capybara-svc` included;
   - it gives a nologin shell to every human-style account (uid ≥ 1000) other than `sandbox` and
@@ -346,8 +378,12 @@ E2B's envd `process.Start`. The E2B owner agreed the rows below, and they bind b
     keep theirs;
   - it strips every `NOPASSWD` rule from `/etc/sudoers` and `/etc/sudoers.d`;
   - it drops `nullok` from every `/etc/pam.d` file;
-  - it writes a hardened-state record under `/var/lib/capybara/root`, bound to `agentDigest` and
-    the incarnation.
+  - it sets `kernel.yama.ptrace_scope` to at least 1 where `/proc/sys` is writable;
+  - only when every `version` check then passes, it writes a hardened-state record under
+    `/var/lib/capybara/root`, bound to `agentDigest` and the incarnation. It also writes a
+    root-owned 0644 copy at `/run/cap/hardened`, because non-root calls cannot read the root
+    directory. Non-root calls check that copy against the current incarnation and their own hash
+    of `/opt/cap`.
 
   On E2B the lockdown survives pause and resume, and the record is renewed with each incarnation.
   `version` verifies all of it on every incarnation, alongside the no-escalation and setuid checks.
@@ -360,35 +396,38 @@ E2B's envd `process.Start`. The E2B owner agreed the rows below, and they bind b
   environment). The agent finds processes by:
   - **uid:** every process whose real or effective uid is `sandbox` or `capybara-svc`, apart from
     the dispatcher's own process;
-  - **subreaper descendants:** every descendant of a supervisor. Each supervisor is a
-    `PR_SET_CHILD_SUBREAPER`, so `setsid` and double forks still reparent to it. A process whose
-    supervisor died reparents to PID 1, and the uid rule still finds it.
+  - **subreaper descendants:** every descendant of a root supervisor, whose identity comes from
+    root-owned state only. Each supervisor is a `PR_SET_CHILD_SUBREAPER` the command cannot
+    signal, so `setsid` and double forks still reparent to it.
 
   How each subcommand uses those rules:
-  - `kill <tag>` kills the subreaper subtree of that tag's supervisor, then any process of the two
-    uids that a rescan attributes to the tag's recorded identity.
+  - `kill <tag>` kills the subreaper subtree of that tag's root supervisor, then the supervisor.
+    The frame's `tags` must equal the argv tags.
+  - `proc.verify` answers `gone` only when that subtree is empty and the supervisor has exited.
   - `kill.all` kills every process of the two uids, then rescans by uid. It answers
     `remaining: 0` only when that rescan finds none.
-  - `settle` kills every process of the two uids that is not a descendant of a supervisor whose
-    record `{pid, startTime, bootId, incarnation}` is live and not tombstoned. On Docker after
-    `unpause` that keeps live work alive. On E2B after a resume everything is already gone, so
-    `settle` sweeps nothing but stale records.
+  - `settle` keeps only the root supervisors whose tags appear in the frame's `live` list, which
+    the kernel supplies, and their subtrees. It kills every other supervisor and every process of
+    the two uids outside those subtrees. On Docker after `unpause` that keeps the kernel's live
+    work alive. On E2B after a resume everything is already gone.
   - `CAPYBARA_EXEC` remains only as a label in diagnostics.
+- **`init`** refuses to run as either sandbox user, since `kill.all` would otherwise end the
+  container.
 
 | Subcommand | User | Frame fields | `result` |
 | --- | --- | --- | --- |
 | `version` | root | `{agentDigest}` | `{contract, treeSha256}` after the mode and no-escalation checks, or refusal |
 | `harden` | root | `{agentDigest}` | `{hardened}`; idempotent, run with `settle` on the first root call of an incarnation, before any non-root exec and before the network opens (see below) |
-| `settle` | root | `{agentDigest, now}` | `{incarnation, swept}`; creates the incarnation, syncs barriers, sweeps processes by the N3b rules; run on every resume before any work or stream |
-| `exec <tag>` | sandbox | `{command, cwd, env, timeoutMs, maxOutputBytes, network?}` | `{accepted, pid, startTime, bootId, incarnation}`; the command runs detached under the supervisor, with output and exit on disk |
-| `background.start <tag>` | sandbox | as `exec`, plus retention | as `exec` |
-| `status <tag>` | sandbox | `{}` | `{state, exitCode?, startedAt, finishedAt?}`, or `too_old` / `unknown` by the watermark rules |
-| `tail <tag>` | sandbox | `{offset, maxBytes}` | `{chunks, next, done}`; UTF-8-boundary truncation |
-| `kill <tag…>` | root | `{agentDigest, tags}` (≤ 1000) | `{killed, stopped}`; kills each subreaper subtree; tombstones unseen tags |
+| `settle` | root | `{agentDigest, now, live}` | `{incarnation, swept}`; creates the incarnation, syncs barriers, advances the watermark from `now`, keeps only the `live` tags' supervisors; run on every resume before any work or stream |
+| `exec <tag>` | root (runs the command as `sandbox`) | `{agentDigest, runAs, command, cwd, env, timeoutMs, maxOutputBytes, network?}` | `{accepted, pid, startTime, startedAt, bootId, incarnation}`; a repeated tag answers `accepted: false` with the first identity; the command runs detached under a root supervisor, with output and exit in root-owned state |
+| `background.start <tag>` | root (runs the command as `sandbox`) | as `exec`, plus retention | as `exec` |
+| `status <tag>` | sandbox (untrusted) | `{}` | `{state, exitCode?, startedAt, finishedAt?}`, or `too_old` / `unknown` by the watermark rules |
+| `tail <tag>` | sandbox (untrusted) | `{offset, maxBytes}` | `{chunks: [{stream, text}], next, done, truncated}`; UTF-8-boundary truncation, chunks in arrival order |
+| `kill <tag…>` | root | `{agentDigest, tags}` (≤ 1000, equal to argv) | `{killed, stopped}`; kills each root supervisor's subtree; tombstones unseen tags |
 | `kill.all` | root | `{agentDigest}` | `{matched, remaining: 0}` only after a rescan by uid finds no `sandbox` or `capybara-svc` process; idempotent |
-| `proc.verify <tag>` | root | `{agentDigest, pid, startTime, bootId, incarnation}` | `{alive}` or `{gone}` with proof |
-| `file.read` | sandbox | `{path, maxBytes}` | `{bytes}` |
-| `file.write` | sandbox | `{path, bytes}` | `{written}` (Docker) |
+| `proc.verify <tag>` | root | `{agentDigest, pid, startTime, bootId, incarnation}` | `{alive}` or `{gone, proof: {reason}}` |
+| `file.read` | sandbox (untrusted) | `{path, maxBytes}` | `{bytes, truncated}` |
+| `file.write` | sandbox | `{path, bytes}` | `{written}` (Docker); the target is walked without following any link |
 | `file.commit <staging-id>` | root | `{agentDigest, target}` | `{written}` (E2B) |
 | `file.stat`, `list`, `scan` | sandbox | `{path, …}` | as the SDK shapes |
 | `service.*`, `service.network` | capybara-svc | per F1 | per F1 (not in the first ship) |
@@ -396,9 +435,11 @@ E2B's envd `process.Start`. The E2B owner agreed the rows below, and they bind b
 For `file.commit`, the staging id is a lowercase UUIDv4 that the kernel mints, matched against an
 exact pattern before the path `/var/lib/capybara/root/staging/<id>` is built. The command:
 1. opens the staging file with `O_NOFOLLOW`;
-2. drops to the sandbox user (`setresgid`, then `setresuid`, then verified);
-3. opens the target by a descriptor-relative walk that follows no link;
-4. deletes the staging file in every case.
+2. deletes the staging file while still root, right after opening it, because the dropped process
+   cannot remove it. It is deleted in every case;
+3. drops to the sandbox user (`setgroups([])`, `setresgid`, then `setresuid`, then verified);
+4. opens the target by a descriptor-relative walk that follows no link, and writes from the open
+   staging descriptor.
 
 `file.write` and `file.commit` share the code that writes and replies.
 
