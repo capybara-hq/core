@@ -11,6 +11,7 @@ import {
   checkCreateFields,
   checkExecCreate,
   checkVolumeCreate,
+  DEFAULT_SANDBOX_MAXIMA,
   SANDBOX_PIDS_LIMIT,
 } from "../../src/sandbox/device-engine-guard/create-body.js";
 import { matchRoute } from "../../src/sandbox/device-engine-guard/routes.js";
@@ -117,6 +118,7 @@ function admittedByGuard(wire: unknown) {
       images: [profile.image, profile.egressImage],
       egressImage: profile.egressImage,
       name: r.query.name ?? "",
+      maxima: DEFAULT_SANDBOX_MAXIMA,
     });
   if (route.kind === "exec-create") checkExecCreate(r.body);
   if (route.kind === "volume-create") checkVolumeCreate(r.body, undefined);

@@ -24,3 +24,10 @@ exact profile: sandbox mounts only at `/workspace`, `/skills` (read-only) and `/
 tmpfs only at `/tmp` and `/run/cap`, user `0`, `PidsLimit` 1024 and no swap; the egress proxy
 mount-free as user `1000` with fixed limits. runsc counts as registered only with `--oci-seccomp`,
 without which gVisor ignores the seccomp profile.
+
+A create whose instance was never recorded owes its destroy: the next create on the same files
+destroys the name first, for every provider. New platform-only settings `sandbox.limits.maxCpu`
+(64) and `sandbox.limits.maxMemoryMb` (262144) bound `sandbox.limits.cpu` / `memoryMb` and every
+organization's override, refused at save time; Compose passes the same values to the
+device-engine guard (`DEVICE_ENGINE_MAX_CPUS`, `DEVICE_ENGINE_MAX_MEMORY_MB`, from
+`CAPYBARA_SANDBOX_MAX_CPUS` and `CAPYBARA_SANDBOX_MAX_MEMORY_MB`), which refuses a larger instance.

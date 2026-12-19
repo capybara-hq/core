@@ -10,7 +10,13 @@ import {
   MIN_CALLER_SECRET_BYTES,
   verifyCaller,
 } from "./caller.js";
-import { checkCreateFields, checkExecCreate, checkVolumeCreate } from "./create-body.js";
+import {
+  checkCreateFields,
+  checkExecCreate,
+  checkVolumeCreate,
+  DEFAULT_SANDBOX_MAXIMA,
+  type SandboxMaxima,
+} from "./create-body.js";
 import {
   deriveEngineKeys,
   engineTag,
@@ -87,6 +93,11 @@ export interface DeviceEngineGuardOptions {
    * the local driver, or exactly this one with only a `size` option; unset means local only.
    */
   volumeDriver?: string;
+  /**
+   * The platform's sandbox size maxima (the kernel's `sandbox.limits.maxMemoryMb` and `maxCpu`):
+   * a sandbox create above either refuses. Unset: the kernel's defaults (256 GiB, 64 cores).
+   */
+  maxima?: SandboxMaxima;
   /** The probe socket: configured means paired mode, absent means device-only. */
   probeSocket?: string;
   limits?: {
@@ -397,7 +408,13 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
       refuse("network_refused");
     // The field allowlist, then the runtime and the pinned image: in paired mode (isolated
     // placement) only runsc, so the guard holds even if a route reads a false fact as ok.
-    checkCreateFields(create, { paired, images: pinned, egressImage: options.images.egress, name });
+    checkCreateFields(create, {
+      paired,
+      images: pinned,
+      egressImage: options.images.egress,
+      name,
+      maxima: options.maxima ?? DEFAULT_SANDBOX_MAXIMA,
+    });
     const names = new Set<string>(mode === "none" ? [] : [mode]);
     const networking = jsonField(create, "NetworkingConfig");
     if (networking !== undefined && networking !== null) {

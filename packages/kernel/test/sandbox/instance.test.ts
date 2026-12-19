@@ -488,11 +488,13 @@ describe("a suspended instance with an earlier uncertain resume", () => {
     const create = vi
       .fn(async (_args: { fileSystem: typeof kept }) => ({ id: "new" }))
       .mockRejectedValueOnce(new DeviceRequestNotSentError("clock fence"));
+    const destroyByName = vi.fn(async () => {});
     const impl = {
       declarations: { owner: false, egressAllowlist: true },
       suspend,
       resume,
       destroy,
+      destroyByName,
       create,
     };
     const provider = () => ({ plugin: "fake", version, impl });
@@ -544,6 +546,7 @@ describe("a suspended instance with an earlier uncertain resume", () => {
       suspend,
       resume,
       destroy,
+      destroyByName,
       create,
       commitHandle,
       recordDestruction,
@@ -620,6 +623,8 @@ describe("a suspended instance with an earlier uncertain resume", () => {
     expect(f.resume).toHaveBeenCalledOnce();
     expect(f.destroy).toHaveBeenCalledOnce();
     expect(f.create.mock.calls.map(([args]) => args.fileSystem)).toEqual([f.kept, f.kept]);
+    // The second create follows the first, whose instance was never recorded: destroyed by name.
+    expect(f.destroyByName).toHaveBeenCalledOnce();
     expect(f.commitHandle).toHaveBeenCalledOnce();
     expect(f.recordDestruction).not.toHaveBeenCalled();
     expect(f.duringResume).toEqual([{ pending: f.target }]);

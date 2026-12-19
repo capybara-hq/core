@@ -21,6 +21,8 @@ export interface CreatePolicy {
   /** The pinned egress proxy image: its create is held to the egress profile, any other to the
    * sandbox profile. */
   egressImage: string;
+  /** The platform's sandbox size maxima: a sandbox create above either refuses. */
+  maxima: SandboxMaxima;
   /** The create's `?name=`: `cap-device-<deviceId>-g<generation>` scopes its volume mounts. */
   name: string;
 }
@@ -124,6 +126,16 @@ const HOST_CONFIG_REQUIRED = [
  * Memory and CPU are the device's configured size, so the guard holds them to "no swap" only.
  */
 export const SANDBOX_PIDS_LIMIT = 1024;
+/** The platform's sandbox size maxima, in Docker's units. */
+export interface SandboxMaxima {
+  memoryBytes: number;
+  nanoCpus: number;
+}
+/** The kernel's defaults for `sandbox.limits.maxMemoryMb` (256 GiB) and `maxCpu` (64 cores). */
+export const DEFAULT_SANDBOX_MAXIMA: SandboxMaxima = {
+  memoryBytes: 262_144 * 1024 * 1024,
+  nanoCpus: 64_000_000_000,
+};
 const SANDBOX_MOUNTS: Readonly<Record<string, { suffix: string; readOnly: boolean }>> = {
   "/workspace": { suffix: "ws", readOnly: false },
   "/skills": { suffix: "skills", readOnly: true },
@@ -202,7 +214,12 @@ export function checkCreateFields(create: unknown, policy: CreatePolicy): void {
       refuse("create_refused");
     return;
   }
-  if (field(create, "user") !== "0" || field(host, "pidslimit") !== SANDBOX_PIDS_LIMIT)
+  if (
+    field(create, "user") !== "0" ||
+    field(host, "pidslimit") !== SANDBOX_PIDS_LIMIT ||
+    (memory as number) > policy.maxima.memoryBytes ||
+    (field(host, "nanocpus") as number) > policy.maxima.nanoCpus
+  )
     refuse("create_refused");
   if (isStrictObject(tmpfs) && Object.keys(tmpfs).some((path) => !SANDBOX_TMPFS.includes(path)))
     refuse("create_refused");

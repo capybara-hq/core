@@ -3822,6 +3822,19 @@ export class SandboxService {
     }
     let handle: SandboxHandle;
     if (!p.impl.declarations.owner) this.assertNetworkProvider(p);
+    // An earlier create on these files ended before its handle was recorded (a crash, or a
+    // provider that refused the started instance and could not remove it): that instance may
+    // exist under the name and is owed a destroy, which runs before the new create. A provider
+    // never replaces by name, so nothing ever works against the unrecorded instance.
+    if (row.status === "creating" && !row.handle && row.fs_status === "ready" && fs !== null) {
+      try {
+        await p.impl.destroyByName(name, signal, tokenOf(fence));
+      } catch (err) {
+        if (isStaleFenceError(err))
+          throw await this.staleHolder(held, id, p.plugin, fence, "destroy", err);
+        throw err;
+      }
+    }
     try {
       handle = bareHandle(
         await p.impl.create({

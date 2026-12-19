@@ -1388,6 +1388,50 @@ describe("leftovers of interrupted creates and of other providers (fix round 1)"
     expect(await fakeFileSystems(root)).toEqual([fs.id]);
   });
 
+  it("the next use destroys an interrupted create's instance by name before it creates, and no work reaches it", async () => {
+    // A create whose instance was built but never recorded (its prepare refused and the removal
+    // could not be sent): the row stays creating with no handle, which owes the destroy.
+    const s = service();
+    const p = provider as DeviceProvider;
+    const fs = await p.createFileSystem({ name: name(), limits: tiny, signal: signal() });
+    const stale = await p.create({
+      name: name(),
+      limits: tiny,
+      rules: { writeRoots: "instance", publicNetwork: { allowlist: [] }, privateHosts: [] },
+      fileSystem: fs,
+      signal: signal(),
+      fence: { token: 0 },
+    });
+    await sql`INSERT INTO capybara.device_instances (device_id, org_id, provider, status,
+        fs_handle, fs_status)
+      VALUES (${envId}, ${orgId}, 'device-fake', 'creating', ${JSON.stringify(fs)}::jsonb,
+        'ready')`.execute(raw);
+    expect(await row()).toMatchObject({ status: "creating", handle: null });
+    const spied = vi.spyOn(p, "destroyByName");
+    const created = vi.spyOn(p, "create");
+    const exec = vi.spyOn(p, "exec");
+    const read = vi.spyOn(p, "readFile");
+    const { h } = await use(s);
+    expect(spied.mock.calls.map(([resource]) => resource)).toEqual([name()]);
+    expect(spied.mock.invocationCallOrder[0]).toBeLessThan(
+      created.mock.invocationCallOrder[0] ?? 0,
+    );
+    expect(await fakeSandboxState(root, stale.id)).toBeNull();
+    expect(h.id).not.toBe(stale.id);
+    await readIn(s, "a.txt");
+    await managedUse(
+      s,
+      at(),
+      (hh, pp, _i, sig) =>
+        pp.exec(hh, { command: "true", timeoutMs: 5000, maxOutputBytes: 100, signal: sig }),
+      signal(),
+    );
+    expect(exec).toHaveBeenCalledOnce();
+    expect(read).toHaveBeenCalledOnce();
+    for (const [handle] of [...exec.mock.calls, ...read.mock.calls])
+      expect((handle as SandboxHandle).id).not.toBe(stale.id);
+  });
+
   it("a file system whose handle was never recorded is destroyed by name when the device is deleted", async () => {
     const s = service();
     const p = provider as DeviceProvider;

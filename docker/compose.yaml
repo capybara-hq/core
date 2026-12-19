@@ -68,6 +68,9 @@ x-kernel-env: &kernel-env
   CAPYBARA_DB__URL: postgres://capybara_runtime:${CAPYBARA_DB_RUNTIME_PASSWORD:-}@postgres:5432/capybara
   CAPYBARA_DB__RLS: enforce
   CAPYBARA_REDIS__URL: redis://valkey:6379
+  # The platform's sandbox size maxima; device-engine-guard gets the same values.
+  CAPYBARA_SANDBOX__LIMITS__MAX_MEMORY_MB: ${CAPYBARA_SANDBOX_MAX_MEMORY_MB:-262144}
+  CAPYBARA_SANDBOX__LIMITS__MAX_CPU: ${CAPYBARA_SANDBOX_MAX_CPUS:-64}
   CAPYBARA_MASTER_KEY: ${CAPYBARA_MASTER_KEY:?set CAPYBARA_MASTER_KEY in .env (openssl rand -base64 32)}
   # api is reachable only from web (the "frontend" network holds just web and api), so the client
   # address is exactly one proxy hop away. worker serves only health checks. gateway overrides
@@ -586,6 +589,10 @@ services:
       CAPYBARA_DEPLOYMENT_ID: ${CAPYBARA_DEPLOYMENT_ID:?set CAPYBARA_DEPLOYMENT_ID in .env (a UUID; docs/deploy/README.md)}
       # The same value as the kernel's caller secret, as a file: an env value shows in docker inspect.
       DEVICE_ENGINE_CALLER_SECRET_FILE: /run/secrets/device_engine_caller_secret
+      # The platform's sandbox size maxima, the same values as the kernel's sandbox.limits.maxMemoryMb
+      # and maxCpu (x-kernel-env): a Docker instance above either is refused.
+      DEVICE_ENGINE_MAX_MEMORY_MB: ${CAPYBARA_SANDBOX_MAX_MEMORY_MB:-262144}
+      DEVICE_ENGINE_MAX_CPUS: ${CAPYBARA_SANDBOX_MAX_CPUS:-64}
     secrets:
       - device_engine_caller_secret
     volumes:

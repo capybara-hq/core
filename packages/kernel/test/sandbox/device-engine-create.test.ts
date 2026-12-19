@@ -714,3 +714,32 @@ describe("the exact egress profile", () => {
     await expectRefused(profileCreate({}, { Image: EGRESS_IMAGE, User: "0" }), "create_refused");
   });
 });
+
+describe("the platform's sandbox size maxima", () => {
+  const maxima = { memoryBytes: 1024 * 1024 * 1024, nanoCpus: 2_000_000_000 };
+  async function createWith(hostConfig: Record<string, unknown>) {
+    const sent = await send("POST", CONTAINER_CREATE, JSON.stringify(profileCreate(hostConfig)), {
+      maxima,
+    });
+    return sent;
+  }
+
+  it("forwards a sandbox at both maxima", async () => {
+    const { answer } = await createWith({
+      Memory: maxima.memoryBytes,
+      MemorySwap: maxima.memoryBytes,
+      NanoCpus: maxima.nanoCpus,
+    });
+    expect(answer.status).toBe(201);
+  });
+
+  it.each([
+    ["more memory", { Memory: 2 * 1024 ** 3, MemorySwap: 2 * 1024 ** 3 }],
+    ["more CPU", { NanoCpus: 2_000_000_001 }],
+  ])("refuses a sandbox with %s than the platform allows", async (_name, hostConfig) => {
+    const { answer, forwarded } = await createWith(hostConfig);
+    expect(answer.status).toBe(403);
+    expect(answer.json().reason).toBe("create_refused");
+    expect(forwarded.filter((r) => r.path.startsWith("/v1.44/containers/create"))).toEqual([]);
+  });
+});

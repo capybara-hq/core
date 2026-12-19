@@ -1294,6 +1294,29 @@ describe("the Docker transport over the guard", () => {
     ).rejects.toBeInstanceOf(SandboxGoneError);
   });
 
+  it("leaves the instance to the kernel's owed destroy when the route dies before its removal", async () => {
+    // The version exec's tunnel is lost after its write: the route is dead, so the removal of the
+    // started instance cannot be sent. The kernel's row stays creating without a handle, and its
+    // next use destroys the name before anything works (sandbox.service.test.ts, "interrupted
+    // create").
+    await seedRow({});
+    const sim = startDockerSim(d, AGENT_DIGEST);
+    const base = dockerProfile(await route());
+    await transportCall(await route(), base, { method: "createFileSystem" });
+    let starts = 0;
+    relay.intercept = (line) =>
+      /^POST \/v1\.44\/exec\/[0-9a-f]{64}\/start /.test(line) && ++starts === 3
+        ? "drop"
+        : undefined;
+    const error = await transportCall(await route(), base, { method: "create" }).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect(isSandboxOperationOutcomeUnknownError(error)).toBe(true);
+    expect(sim.containers.get(SIM_CONTAINER)?.status).toBe("running");
+    expect(d.business().some((r) => r.method === "DELETE")).toBe(false);
+  });
+
   it("writes, reads, stats, lists and scans through attached agent execs", async () => {
     const { sim, call } = await provisioned();
     const bytes = new Uint8Array(Buffer.from("# app\n"));

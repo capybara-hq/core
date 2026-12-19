@@ -1822,6 +1822,12 @@ gVisor kernel is the boundary, and the profile filters what reaches it. The sett
 from the environment, so the admin console shows device-docker's runtime read-only; a value chosen
 there before is overridden.
 
+Every device instance stays within the platform's size maxima: 64 CPU cores and 262144 MiB of
+memory unless `.env` sets `CAPYBARA_SANDBOX_MAX_CPUS` and `CAPYBARA_SANDBOX_MAX_MEMORY_MB`. Compose
+gives both values to the kernel (`sandbox.limits.maxCpu`, `sandbox.limits.maxMemoryMb`), which
+refuses larger sandbox limits at save time, and to the device-engine guard, which refuses a larger
+Docker instance. Keep the two in step: set them only in `.env`.
+
 Set `CAPYBARA_DEVICE_DOCKER_ENDPOINT` in `.env` to override the default endpoint (for devices on
 another machine, see [Docker devices on a separate host](#docker-devices-on-a-separate-host)). To turn off
 Docker sandboxes for this deployment, add these lines to `.env`, then run `docker compose up -d`:

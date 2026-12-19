@@ -92,6 +92,8 @@ export const ERROR_CODES = {
   /** Only an interactive super admin may widen platform public access. */
   "deployment.network_not_allowed": 400,
   "deployment.security_widen_not_allowed": 400,
+  /** An org's sandbox size override above the platform maxima (`sandbox.limits.maxCpu`, `maxMemoryMb`). */
+  "deployment.sandbox_limit_above_maximum": 400,
   /** Allowing external sharing at the platform level through an API token or the Platform tool. */
   "deployment.external_sharing_not_allowed": 400,
   /**
