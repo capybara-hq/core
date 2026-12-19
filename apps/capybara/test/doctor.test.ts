@@ -130,6 +130,9 @@ describe("hostIsolationPrecheckCommand", () => {
   });
 });
 
+/** A Linux host's Docker socket: root:docker, 0660. */
+const ROOT_DOCKER = { isSocket: true, uid: 0, gid: 999, mode: 0o140660 };
+
 describe("runDoctorIsolation", () => {
   it("refuses inside a container without invoking setup.sh and prints the pinned host command", async () => {
     const { io, output } = captureIo();
@@ -162,6 +165,7 @@ describe("runDoctorIsolation", () => {
           fileExists: () => false,
           readFile: () => undefined,
           scriptPath: "/repo/docker/isolation-host/setup.sh",
+          engineSocket: () => ROOT_DOCKER,
           runScript: async (scriptPath, args, scriptIo) => {
             seenScript = scriptPath;
             seenArgs = args;
@@ -261,6 +265,7 @@ describe("doctor isolation: the device Engine", () => {
       fileExists: () => false,
       readFile: (p) => (p === "/sys/fs/selinux/enforce" ? "1\n" : undefined),
       scriptPath: "/repo/docker/isolation-host/setup.sh",
+      engineSocket: () => ROOT_DOCKER,
       runScript: async () => 0,
     });
     const text = output().stdout;
@@ -279,6 +284,7 @@ describe("doctor isolation: the device Engine", () => {
           ? "A=1\nDEVICE_ENGINE_ALLOW_MISSING_SOURCE_FOR_TESTS=true\n"
           : undefined,
       scriptPath: "/repo/docker/isolation-host/setup.sh",
+      engineSocket: () => ROOT_DOCKER,
       runScript: async () => 0,
     });
     expect(code).toBe(1);
@@ -289,11 +295,81 @@ describe("doctor isolation: the device Engine", () => {
         fileExists: () => false,
         readFile: (p) => (p === "/opt/capybara/.env" ? "A=1\n" : undefined),
         scriptPath: "/repo/docker/isolation-host/setup.sh",
+        engineSocket: () => ROOT_DOCKER,
         runScript: async () => 0,
       }),
     ).toBe(0);
     expect(clean.output().stdout).toContain(
       "DEVICE_ENGINE_ALLOW_MISSING_SOURCE_FOR_TESTS: not set in /opt/capybara/.env",
     );
+  });
+
+  it("checks the Docker socket the device-engine guard holds: gid 0 (Docker Desktop) fails", async () => {
+    for (const [socket, expected, code] of [
+      [ROOT_DOCKER, "Device Engine socket: /var/run/docker.sock is root:999, 0660", 0],
+      [
+        { ...ROOT_DOCKER, gid: 0 },
+        "owned by gid 0: the device-engine guard refuses it (Docker Desktop's root:root)",
+        1,
+      ],
+      [{ ...ROOT_DOCKER, uid: 1000 }, "not owned by root", 1],
+      [{ ...ROOT_DOCKER, mode: 0o140666 }, "writable by others", 1],
+      [{ ...ROOT_DOCKER, isSocket: false }, "is not a socket", 1],
+      [undefined, "Device Engine socket: /var/run/docker.sock not found", 0],
+    ] as const) {
+      const { io, output } = captureIo();
+      expect(
+        await runDoctorIsolation({ precheckArgs: [] }, io, {
+          fileExists: () => false,
+          readFile: () => undefined,
+          scriptPath: "/repo/docker/isolation-host/setup.sh",
+          engineSocket: () => socket,
+          runScript: async () => 0,
+        }),
+      ).toBe(code);
+      expect(`${output().stdout}${output().stderr}`).toContain(expected);
+    }
+  });
+
+  it("checks the guard through sandbox-proxy inside a kernel container, with its source flag", async () => {
+    const measured = {
+      mode: "device-only" as const,
+      deploymentMatches: true,
+      sameEngine: true,
+      seccomp: true,
+      apparmor: true,
+      cgroupV2: true,
+      runsc: false,
+      peerDistinct: false,
+      images: { sandbox: true, egress: true },
+      allowMissingSourceForTests: false,
+    };
+    for (const [guard, expected] of [
+      [
+        async () => measured,
+        "Device Engine guard: attested through sandbox-proxy (mode device-only); the source header is required",
+      ],
+      [
+        async () => ({ ...measured, allowMissingSourceForTests: true }),
+        "Device Engine guard: runs with DEVICE_ENGINE_ALLOW_MISSING_SOURCE_FOR_TESTS: every kernel route refuses it (test_source_flag)",
+      ],
+      [
+        async () => {
+          throw Object.assign(new Error("The device Engine could not be verified"), {
+            details: [{ reason: "route_unreachable" }],
+          });
+        },
+        "Device Engine guard: not reachable or refused (route_unreachable)",
+      ],
+    ] as const) {
+      const { io, output } = captureIo();
+      await runDoctorIsolation({ precheckArgs: [] }, io, {
+        fileExists: (p) => p === "/.dockerenv",
+        readFile: () => undefined,
+        pairingState: async () => pairing,
+        guardCheck: guard,
+      });
+      expect(output().stdout).toContain(expected);
+    }
   });
 });

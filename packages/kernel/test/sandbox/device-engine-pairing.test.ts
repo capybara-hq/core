@@ -18,6 +18,7 @@ import { startDeviceEngineGuard } from "../../src/sandbox/device-engine-guard/gu
 import type { AttestAnswer } from "../../src/sandbox/device-engine-pairing/attest-answer.js";
 import { DeviceEnginePairings } from "../../src/sandbox/device-engine-pairing/pairings.js";
 import {
+  DEVICE_ENGINE_TEST_SOURCE,
   DeviceEngineRoutes,
   type EnginePlacement,
 } from "../../src/sandbox/device-engine-pairing/routes.js";
@@ -50,6 +51,12 @@ let k: TestKernel;
 let d: FakeEngine;
 let i: FakeEngine;
 let relay: Awaited<ReturnType<typeof startProxyRelay>>;
+/**
+ * The kernel test seam: whether the route accepts a guard that runs with the test-only source
+ * opt-out. These guards run with it (no HAProxy sets x-capybara-src here); production has no seam
+ * and refuses such a guard.
+ */
+const testSource = { accepted: true };
 const guards: Record<"paired" | "deviceOnly" | "sameDaemon" | "otherDeployment", string> = {
   paired: "",
   deviceOnly: "",
@@ -77,6 +84,9 @@ beforeAll(async () => {
       images: IMAGES,
       ...(extra.probeSocket && { probeSocket: extra.probeSocket }),
       deadlines: { attestMs: 3_000, probeMs: 1_000 },
+      // Every test attests through these guards from one source (no x-capybara-src): the
+      // default burst of 64 would refuse attest_rate partway through the file.
+      limits: { attestBurst: 1_024 },
       allowMissingSourceForTests: true,
     });
     teardown.push(g.close);
@@ -113,6 +123,7 @@ beforeAll(async () => {
         dockerEngine: { url: relay.url },
       },
     }),
+    { overrides: [{ provide: DEVICE_ENGINE_TEST_SOURCE, useValue: () => testSource.accepted }] },
   );
 });
 
@@ -127,6 +138,7 @@ const routes = () => k.app.get(DeviceEngineRoutes);
 const pairings = () => k.app.get(DeviceEnginePairings);
 
 beforeEach(async () => {
+  testSource.accepted = true;
   relay.target(guards.paired);
   d.requests.length = 0;
   d.reply = undefined;
@@ -363,6 +375,23 @@ describe("the route's policy and identity checks", () => {
     await expectRefused(suspendCall(await open(inProcess({ value: true }))), "mode_mismatch");
     expect(d.business()).toEqual([]);
     expect((await row())?.mode).toBe("paired");
+  });
+
+  it("sends zero business bytes to a guard running with the test-only source opt-out, outside test config", async () => {
+    const seeded = await seedRow({});
+    testSource.accepted = false;
+    const opened = await open(isolated);
+    await expectRefused(suspendCall(opened), "test_source_flag");
+    expect(d.business()).toEqual([]);
+    // Nothing about the record changed: the refusal is the guard's configuration, not the Engine.
+    expect(await row()).toEqual(seeded);
+  });
+
+  it("refuses the automatic first enrollment through such a guard, outside test config", async () => {
+    testSource.accepted = false;
+    await expectRefused(open(isolated), "test_source_flag");
+    expect(await row()).toBeUndefined();
+    expect(await audits()).toEqual([]);
   });
 
   it("works end to end and hands the transport the record's engine_id", async () => {
@@ -779,11 +808,15 @@ describe("enrollment", () => {
       return txRun(fn as never, o as never);
     }) as typeof tx.run);
     await open(isolated);
-    expect(order.slice(0, 3)).toEqual([
+    // The spy sees every transaction in the app, background jobs' included: read from the lock on.
+    const at = order.indexOf("lock device-engine-pairing in-tx=false");
+    expect(order.filter((entry) => entry.startsWith("lock device-engine-pairing"))).toEqual([
       "lock device-engine-pairing in-tx=false",
-      "transaction",
-      "lock released",
     ]);
+    const held = order.slice(at, order.indexOf("lock released", at) + 1);
+    expect(held[0]).toBe("lock device-engine-pairing in-tx=false");
+    expect(held.at(-1)).toBe("lock released");
+    expect(held).toContain("transaction");
   });
 
   it("enrolls exactly once under concurrent first enrollments, and the key admits one row", async () => {

@@ -3,6 +3,7 @@ import {
   imagesReady,
   parseAttestAnswer,
   requiredFactsRefusal,
+  testSourceRefusal,
 } from "../../src/sandbox/device-engine-pairing/attest-answer.js";
 
 const answer = {
@@ -16,6 +17,7 @@ const answer = {
   runsc: true,
   userns: false,
   images: { sandbox: true, egress: true },
+  allowMissingSourceForTests: false,
 };
 const parse = (value: unknown) =>
   parseAttestAnswer(Buffer.from(typeof value === "string" ? value : JSON.stringify(value)));
@@ -67,6 +69,27 @@ describe("the strict attest answer parse", () => {
     }
     for (const images of [undefined, {}, { sandbox: "true", egress: 1 }, [true, true]])
       expect(parse({ ...answer, images }).images).toEqual({ sandbox: false, egress: false });
+  });
+});
+
+describe("the guard's test-only source opt-out", () => {
+  it("reads only an explicit false as off: a missing or non-boolean value reads as on", () => {
+    expect(parse(answer).allowMissingSourceForTests).toBe(false);
+    expect(parse({ ...answer, allowMissingSourceForTests: true }).allowMissingSourceForTests).toBe(
+      true,
+    );
+    for (const value of [undefined, "false", 0, null, {}])
+      expect(
+        parse({ ...answer, allowMissingSourceForTests: value }).allowMissingSourceForTests,
+      ).toBe(true);
+  });
+
+  it("is refused unless the kernel's test seam accepts it", () => {
+    const on = parse({ ...answer, allowMissingSourceForTests: true });
+    expect(testSourceRefusal(on, undefined)).toBe("test_source_flag");
+    expect(testSourceRefusal(on, () => false)).toBe("test_source_flag");
+    expect(testSourceRefusal(on, () => true)).toBeUndefined();
+    expect(testSourceRefusal(parse(answer), undefined)).toBeUndefined();
   });
 });
 

@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { guardSettingsFromEnv } from "../../src/sandbox/device-engine-guard/settings.js";
+import {
+  guardSettingsFromEnv,
+  guardStartupWarnings,
+} from "../../src/sandbox/device-engine-guard/settings.js";
 
 const SECRET = "x".repeat(44);
 const base = {
@@ -26,6 +29,19 @@ describe("the guard's environment", () => {
     expect(() =>
       guardSettingsFromEnv({ ...base, DEVICE_ENGINE_ALLOW_MISSING_SOURCE_FOR_TESTS: "1" }, read),
     ).toThrow("DEVICE_ENGINE_ALLOW_MISSING_SOURCE_FOR_TESTS");
+  });
+
+  it("warns at startup while the test-only source opt-out is on, and only then", () => {
+    expect(guardStartupWarnings(guardSettingsFromEnv(base, read).options)).toEqual([]);
+    const warnings = guardStartupWarnings(
+      guardSettingsFromEnv({ ...base, DEVICE_ENGINE_ALLOW_MISSING_SOURCE_FOR_TESTS: "true" }, read)
+        .options,
+    );
+    expect(warnings).toHaveLength(1);
+    expect(JSON.parse(warnings[0] as string)).toMatchObject({
+      level: "warn",
+      msg: expect.stringContaining("DEVICE_ENGINE_ALLOW_MISSING_SOURCE_FOR_TESTS"),
+    });
   });
 
   it("reads the caller secret from its file, or from the env value, never both", () => {

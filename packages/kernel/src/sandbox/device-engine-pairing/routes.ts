@@ -1,4 +1,4 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import { KernelConfigService } from "../../infra/config/kernel-config.service.js";
 import { DEVICE_ENGINE_API } from "../device-engine-guard/engine-wire.js";
 import { GuardRefusal } from "../device-engine-guard/reasons.js";
@@ -10,6 +10,7 @@ import {
   type EngineRuntime,
   imagesReady,
   requiredFactsRefusal,
+  testSourceRefusal,
 } from "./attest-answer.js";
 import {
   ENGINE_CALL_DEADLINE_MS,
@@ -24,6 +25,13 @@ import {
   refuseRoute,
   routeNotSent,
 } from "./refusal.js";
+
+/**
+ * Kernel test seam (`KernelAppOptions.overrides` only, never config): returns true to accept a
+ * guard that runs with DEVICE_ENGINE_ALLOW_MISSING_SOURCE_FOR_TESTS. Absent, as in every
+ * production kernel, such a guard is refused `test_source_flag`.
+ */
+export const DEVICE_ENGINE_TEST_SOURCE = Symbol("DEVICE_ENGINE_TEST_SOURCE");
 
 /**
  * Where the revision runs, which decides the Engine mode the route requires (spec §2.3, N2):
@@ -158,6 +166,7 @@ class Route {
     readonly origin: string,
     readonly deploymentId: string,
     readonly runtime: EngineRuntime,
+    private readonly acceptTestSource: (() => boolean) | undefined,
   ) {
     options.signal.addEventListener("abort", () => this.close(), { once: true });
   }
@@ -209,7 +218,8 @@ class Route {
         routeNotSent();
       throw error;
     }
-    const missing = requiredFactsRefusal(answer, required);
+    const missing =
+      testSourceRefusal(answer, this.acceptTestSource) ?? requiredFactsRefusal(answer, required);
     if (missing) this.fail(missing);
     if (answer.deploymentId !== this.deploymentId) this.fail("deployment_mismatch");
     let row: Awaited<ReturnType<DeviceEnginePairings["forAttest"]>>;
@@ -474,6 +484,9 @@ export class DeviceEngineRoutes {
   constructor(
     @Inject(DeviceEnginePairings) private readonly pairings: DeviceEnginePairings,
     @Inject(KernelConfigService) private readonly config: KernelConfigService,
+    @Optional()
+    @Inject(DEVICE_ENGINE_TEST_SOURCE)
+    private readonly acceptTestSource?: () => boolean,
   ) {}
 
   async open(options: DockerRouteOptions): Promise<OpenedDockerRoute> {
@@ -491,6 +504,7 @@ export class DeviceEngineRoutes {
       settings.origin,
       settings.deploymentId,
       required.runtime,
+      this.acceptTestSource,
     );
     const row = await this.pairings.read();
     if (row) route.engineId = row.engine_id;
