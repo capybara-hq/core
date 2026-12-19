@@ -42,6 +42,7 @@ const API = "https://api.e2b.invalid";
 const DOMAIN = "e2b.invalid";
 const TEMPLATE = "capybara-v2";
 const SECRET = Buffer.alloc(32, 3);
+let configuredSecret = SECRET;
 const MARKERS = new E2bMarkerSet(SECRET);
 const DEPLOYMENT = randomUUID();
 const ring = createKeyring(Buffer.alloc(32, 9), []);
@@ -93,7 +94,7 @@ beforeAll(async () => {
   keys = new CloudKeys(h.db, ring, h.txHost);
   credentials = new CloudCredentials(h.db, h.txHost, keys);
   const settings = {
-    get: () => ({ devices: { e2b: { markerSecret: SECRET.toString("base64") } } }),
+    get: () => ({ devices: { e2b: { markerSecret: configuredSecret.toString("base64") } } }),
   };
   markers = new E2bMarkers(
     settings as unknown as KernelConfigService,
@@ -273,6 +274,29 @@ function sandboxFor(allocation: string, template = templateID()) {
   });
   return id;
 }
+
+it("initializes an empty deployment before snapshot and refuses another marker secret", async () => {
+  await expect(markers.markers()).rejects.toThrow("E2B markers unavailable");
+  const initialize = vi.spyOn(markers, "ensureInitialized");
+  const snapshot = vi.spyOn(credentials, "snapshot");
+  try {
+    await expect(create(bound(await device()))).resolves.toEqual({ state: "accepted" });
+    expect(initialize).toHaveBeenCalledBefore(snapshot);
+    expect((await markers.markers()).check()).toEqual(MARKERS.check());
+
+    configuredSecret = Buffer.alloc(32, 4);
+    await expect(create(bound(await device()))).rejects.toThrow();
+    expect(initialize).toHaveBeenCalledTimes(2);
+    expect(snapshot).toHaveBeenCalledTimes(1);
+    expect(
+      fake.calls.filter((c) => c.method === "POST" && c.path === "/v2/sandboxes"),
+    ).toHaveLength(1);
+  } finally {
+    configuredSecret = SECRET;
+    initialize.mockRestore();
+    snapshot.mockRestore();
+  }
+});
 
 describe("the intent", () => {
   it("writes route, pin, reservation, pending intent and its reconcile job in one transaction", async () => {
