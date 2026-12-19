@@ -441,6 +441,12 @@ export {
 } from "./identity/settings.js";
 export { runDirectoryCutover } from "./infra/cli/cutover-command.js";
 export {
+  type DeviceEngineCli,
+  type DeviceEngineMeasurement,
+  type DeviceEnginePairingState,
+  openDeviceEngineCli,
+} from "./infra/cli/device-engine.js";
+export {
   type KernelCliOptions,
   openKernelCli,
   openKernelCliOverPool,

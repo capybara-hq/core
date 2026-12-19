@@ -266,3 +266,49 @@ export async function connectRaw(path: string, secret = TEST_CALLER_SECRET) {
   };
   return client;
 }
+
+/**
+ * A stand-in for sandbox-proxy in the kernel route's tests: a TCP listener on 127.0.0.1 that pipes
+ * each accepted connection to one new connection to the guard's Unix socket (HAProxy with
+ * `http-reuse never`). It counts the kernel's dials and can cut every live connection.
+ */
+export async function startProxyRelay(guardSocket: string) {
+  const live = new Set<Socket>();
+  let dials = 0;
+  let target = guardSocket;
+  const server = createServer((client) => {
+    dials++;
+    const upstream = createConnection(target);
+    for (const socket of [client, upstream]) {
+      live.add(socket);
+      socket.once("close", () => live.delete(socket));
+      socket.on("error", () => socket.destroy());
+    }
+    client.pipe(upstream);
+    upstream.pipe(client);
+    client.once("close", () => upstream.destroy());
+    upstream.once("close", () => client.destroy());
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("no relay port");
+  return {
+    url: `http://127.0.0.1:${address.port}`,
+    get dials() {
+      return dials;
+    },
+    /** Points later connections at another guard socket. */
+    target(path: string) {
+      target = path;
+    },
+    /** Cuts every connection the relay holds (a proxy restart). */
+    cut() {
+      for (const socket of live) socket.destroy();
+    },
+    close: async () => {
+      for (const socket of live) socket.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}

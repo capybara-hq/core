@@ -1,0 +1,55 @@
+import { ApiError } from "../../errors.js";
+import { DeviceRequestNotSentError } from "../request-not-sent.js";
+
+/**
+ * The fixed reason codes of the kernel's Docker route (spec 2026-12-19 §4). A refusal carries one
+ * of these and nothing else: never a tag, an Engine ID, a nonce or another org's identifier.
+ */
+export const ENGINE_ROUTE_REASONS = [
+  /** deployment.id, the caller secret or sandbox.dockerEngine.url is unset. */
+  "route_unconfigured",
+  /** The placement may not use this route: device-only without a live host.no-isolation grant. */
+  "placement_refused",
+  /** The guard's challenge or attest answer was refused or failed the strict parse. */
+  "attest_refused",
+  "answer_invalid",
+  /** seccomp, AppArmor or cgroup v2 is off or not reported. */
+  "facts_missing",
+  "runsc_missing",
+  "peer_unverified",
+  /** A pinned image is missing and the request is not that image's pull. */
+  "images_missing",
+  "deployment_mismatch",
+  "tag_mismatch",
+  "mode_mismatch",
+  /** No pairing record, and automatic enrollment is not allowed (a Docker device exists). */
+  "not_enrolled",
+  "engine_changed",
+  /** The route's one connection ended; it is never redialled. */
+  "connection_lost",
+  /** The proxy or the guard did not answer (closed, 502, 503, 504). */
+  "route_unreachable",
+  /** A send without a fresh attest on this connection, or off the route's request rules. */
+  "not_attested",
+  "request_refused",
+  "response_invalid",
+] as const;
+
+export type EngineRouteReason = (typeof ENGINE_ROUTE_REASONS)[number];
+
+/** `device.unavailable` with a fixed reason: the tool sees the device as unavailable. */
+export class DeviceEngineRouteRefusal extends ApiError {
+  constructor(readonly reason: EngineRouteReason) {
+    super("device.unavailable", "The device Engine could not be verified", [{ reason }]);
+    this.name = "DeviceEngineRouteRefusal";
+  }
+}
+
+export function refuseRoute(reason: EngineRouteReason): never {
+  throw new DeviceEngineRouteRefusal(reason);
+}
+
+/** The route could not be reached before anything was sent: nothing ran. */
+export function routeNotSent(): never {
+  throw new DeviceRequestNotSentError("The device Engine route is unreachable");
+}
