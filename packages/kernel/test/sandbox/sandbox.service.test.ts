@@ -32,7 +32,14 @@ import {
   DOWNGRADE_SHARED_LEASE,
   RENEW_SHARED_LEASE,
 } from "../../src/infra/lock/shared-lease.js";
+import type { HeldProvider } from "../../src/sandbox/held-operations.js";
 import { SandboxLeases } from "../../src/sandbox/leases.js";
+import {
+  NETWORK_CONSUMED_TEXT,
+  NETWORK_NOT_RESTORED_TEXT,
+  NetworkNotSentError,
+  NetworkRepublishRequiredError,
+} from "../../src/sandbox/network-republish.js";
 import type { OperationIntent } from "../../src/sandbox/operation-intents.js";
 import {
   INTERRUPTED_CREATE_AFTER_MS,
@@ -59,6 +66,7 @@ import {
   sandboxLeasesFor,
   sandboxServiceFor,
   seedDevice,
+  testOperationInvocation,
 } from "../helpers/sandbox.js";
 
 /**
@@ -2105,4 +2113,182 @@ describe("a resume revokes exactly, never killAll (B-1)", () => {
     );
     expect((await row())?.status).toBe("destroyed");
   });
+});
+
+describe("a shared call refused for its device's network (#2312 C4b, amendment A)", () => {
+  /**
+   * A provider whose device network can diverge from its confirmed publication, as the Docker
+   * transport's proxy can (missing, crashed): a call from a use (`fn`) refuses while it diverges,
+   * the kernel's own call outside it (the exclusive republication) publishes it again.
+   */
+  function diverging(o: { failRepublish?: boolean; staysDiverged?: boolean } = {}) {
+    const base = createFakeSandbox(root);
+    const state = { diverged: false, inFn: false, republishes: 0, refusals: 0 };
+    const gate = () => {
+      if (!state.diverged) return;
+      if (state.inFn) {
+        state.refusals++;
+        throw new NetworkRepublishRequiredError({ allowlist: [] }, "1");
+      }
+      state.republishes++;
+      if (o.failRepublish) throw new Error("the engine refused the proxy create");
+      if (!o.staysDiverged) state.diverged = false;
+    };
+    const wrapped: DeviceProvider = {
+      ...base,
+      stat: async (h, input, sig) => {
+        gate();
+        return base.stat(h, input, sig);
+      },
+      readFile: async (h, input, sig) => {
+        gate();
+        return base.readFile(h, input, sig);
+      },
+      writeFile: async (h, input, sig) => {
+        gate();
+        return base.writeFile(h, input, sig);
+      },
+      exec: async (h, input, sig) => {
+        gate();
+        return base.exec(h, input, sig);
+      },
+      startBackground: async (h, input, sig) => {
+        gate();
+        return base.startBackground(h, input, sig);
+      },
+    };
+    return { wrapped, state };
+  }
+  /** One use whose `fn` runs with the state's `inFn` set (its calls are the shared ones). */
+  function inUse<T>(
+    s: SandboxService,
+    state: { inFn: boolean },
+    fn: Parameters<typeof managedUse<T>>[2],
+    invocation = testOperationInvocation(at()),
+  ) {
+    return s.withOperations(
+      at(),
+      invocation,
+      async (h, p, info, sig) => {
+        state.inFn = true;
+        try {
+          return await fn(h, p, info, sig);
+        } finally {
+          state.inFn = false;
+        }
+      },
+      signal(),
+    );
+  }
+  const exec = (h: SandboxHandle, p: HeldProvider, sig: AbortSignal) =>
+    p.exec(h, { command: "echo ok", timeoutMs: 5000, maxOutputBytes: 1000, signal: sig });
+
+  it("a read: one exclusive republication, then the use runs once more and succeeds", async () => {
+    const { wrapped, state } = diverging();
+    const s = service(() => wrapped);
+    await writeIn(s, "a.txt", "hi");
+    state.diverged = true;
+    let calls = 0;
+    const body = await inUse(s, state, async (h, p, _i, sig) => {
+      calls++;
+      const r = await p.readFile(h, "/workspace/a.txt", { maxBytes: 100, signal: sig });
+      return r === null ? null : new TextDecoder().decode(r.data);
+    });
+    expect(body).toBe("hi");
+    expect(calls).toBe(2);
+    expect(state).toMatchObject({ republishes: 1, refusals: 1 });
+  });
+
+  it("a read refused again after the republication: the second refusal is thrown, no loop", async () => {
+    const { wrapped, state } = diverging({ staysDiverged: true });
+    const s = service(() => wrapped);
+    await use(s);
+    state.diverged = true;
+    let calls = 0;
+    const err = await inUse(s, state, async (h, p, _i, sig) => {
+      calls++;
+      return p.stat(h, "/workspace", sig);
+    }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(NetworkRepublishRequiredError);
+    expect(err).toMatchObject({
+      message: expect.stringMatching(/^Nothing ran.*Run the call again\.$/),
+    });
+    expect(calls).toBe(2);
+    expect(state).toMatchObject({ republishes: 1, refusals: 2 });
+  });
+
+  it.each(["exec", "backgroundStart", "writeFile"] as const)(
+    "%s: settled not sent after the republication; the next call runs at once, nothing republished",
+    async (method) => {
+      const { wrapped, state } = diverging();
+      const s = service(() => wrapped);
+      await use(s);
+      state.diverged = true;
+      let task = 0;
+      const run = (h: SandboxHandle, p: HeldProvider, sig: AbortSignal) =>
+        method === "exec"
+          ? exec(h, p, sig)
+          : method === "backgroundStart"
+            ? p.backgroundStart(h, {
+                command: "sleep 1",
+                cwd: "/workspace",
+                timeoutMs: 5000,
+                maxOutputBytes: 1000,
+                signal: sig,
+                taskId: `bt_aaaaa${"bcdefg"[++task]}`,
+                outputPath: `/workspace/.out/task${task}.log`,
+                retainUntilMs: Date.now() + 3_600_000,
+              })
+            : p.writeFile(h, "/workspace/b.txt", text("b"), sig).then(() => "written");
+      let calls = 0;
+      const err = await inUse(s, state, async (h, p, _i, sig) => {
+        calls++;
+        return run(h, p, sig);
+      }).catch((e: unknown) => e);
+      // nothing ran, and the model is told to run the call again; the identity is consumed
+      expect(err).toBeInstanceOf(NetworkNotSentError);
+      expect((err as Error).message).toBe(NETWORK_CONSUMED_TEXT);
+      expect(calls).toBe(1);
+      // the republication finished before the answer
+      expect(state).toMatchObject({ republishes: 1, refusals: 1, diverged: false });
+      // the model's next call runs on its first try
+      const next = await inUse(s, state, async (h, p, _i, sig) => run(h, p, sig));
+      expect(next).toMatchObject(
+        method === "exec"
+          ? { stdout: "ok\n" }
+          : method === "backgroundStart"
+            ? { startedAt: expect.any(String) }
+            : {},
+      );
+      expect(state).toMatchObject({ republishes: 1, refusals: 1 });
+      // (a replay of the consumed identity: the real ledger, managed-device-context.test.ts)
+      expect(state).toMatchObject({ republishes: 1, refusals: 1 });
+    },
+  );
+
+  it.each(["read", "exec"] as const)(
+    "a failed republication (%s): nothing ran, the network is not restored, no second attempt",
+    async (kind) => {
+      const { wrapped, state } = diverging({ failRepublish: true });
+      const s = service(() => wrapped);
+      await use(s);
+      state.diverged = true;
+      let calls = 0;
+      const err = await inUse(s, state, async (h, p, _i, sig) => {
+        calls++;
+        return kind === "read" ? p.stat(h, "/workspace", sig) : exec(h, p, sig);
+      }).catch((e: unknown) => e);
+      // a read has no ledger row: it may say the restore failed; a consumed call keeps the one
+      // neutral text it recorded before the republication
+      expect(err).toBeInstanceOf(DeviceRequestNotSentError);
+      expect((err as Error).message).toBe(
+        kind === "read" ? NETWORK_NOT_RESTORED_TEXT : NETWORK_CONSUMED_TEXT,
+      );
+      expect(calls).toBe(1);
+      expect(state).toMatchObject({ republishes: 1, refusals: 1 });
+      expect(warned).toContain(
+        "cannot republish the device's network; it has no egress until then",
+      );
+    },
+  );
 });

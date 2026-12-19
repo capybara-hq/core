@@ -328,6 +328,30 @@ it.each(["device-docker", "device-e2b"])(
   },
 );
 
+it("binds an exclusive lease's call as exclusive and refuses it once the lease is downgraded", async () => {
+  const { authority, request, orgId, deviceId, lease } = await held();
+  await lease.release();
+  const exclusive = await leases.tryExclusive(deviceId);
+  if (!exclusive) throw new Error("Missing exclusive test lease");
+  let current: { release(): Promise<void> } = exclusive;
+  try {
+    await withOrgScope(orgId, async () => {
+      const call = await bindDeviceCall(authority, { ...request, lease: exclusive });
+      expect(call.exclusive).toBe(true);
+      await expect(call.check()).resolves.toBeUndefined();
+      const shared = await exclusive.downgrade();
+      current = shared;
+      // the call's authority to republish ended with the exclusive lease
+      await expect(call.check()).rejects.toThrow();
+      const again = await bindDeviceCall(authority, { ...request, lease: shared });
+      expect(again.exclusive).toBeUndefined();
+      await expect(again.check()).resolves.toBeUndefined();
+    });
+  } finally {
+    await current.release();
+  }
+});
+
 it("rejects cancelled or expired calls before consulting the provider", async () => {
   const { authority, request, orgId, lease } = await held();
   try {

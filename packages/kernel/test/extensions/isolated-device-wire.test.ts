@@ -189,6 +189,37 @@ function provider() {
   };
 }
 describe("device-provider@2", () => {
+  it("serves device-docker only the transport's methods: services answer capability_missing", () => {
+    const services = [
+      "ensureService",
+      "serviceStatus",
+      "stopService",
+      "stopHostService",
+      "serviceRequest",
+      "openStream",
+      "stopTree",
+    ];
+    const all = {
+      ...provider(),
+      ...Object.fromEntries(
+        [...services, "syncServiceNetwork", "exec", "kill", "backgroundStatus"].map((m) => [
+          m,
+          () => {},
+        ]),
+      ),
+    };
+    const docker = parseDeviceDescriptor(
+      "device-docker",
+      describeDeviceProvider("device-docker", all),
+    );
+    for (const method of services) expect(docker.methods).not.toContain(method);
+    for (const method of ["syncServiceNetwork", "exec", "kill", "backgroundStatus", "readFile"])
+      expect(docker.methods).toContain(method);
+    // Another plugin keeps every method it has.
+    const other = parseDeviceDescriptor("test", describeDeviceProvider("test", all));
+    for (const method of services) expect(other.methods).toContain(method);
+  });
+
   it("replaces device-docker's declarations with the transport's and refuses a wider claim", () => {
     const transport = {
       owner: false,

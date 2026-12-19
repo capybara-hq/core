@@ -10,6 +10,8 @@ import { exchangePeerProbe } from "../../src/sandbox/device-engine-guard/peer.js
 import {
   CONTAINER_CREATE,
   connectRaw,
+  DEVICE_NETWORK,
+  EGRESS_CREATE,
   EGRESS_IMAGE,
   jsonReply,
   profileCreate,
@@ -202,13 +204,20 @@ describe("container creates in paired mode", () => {
   };
   async function create(hostConfig: Record<string, unknown>, image: string) {
     const env = await lab();
-    env.d.networks.set("cap-device-1-net", network);
+    // the device's internal network and the egress network (C4b): each create joins its own
+    env.d.networks.set(DEVICE_NETWORK, network);
+    env.d.networks.set("cap-sandbox", {
+      ...network,
+      Internal: false,
+      Options: { "com.docker.network.bridge.enable_icc": "false" },
+    });
     const { client, answer } = await attest(env);
     expect(answer.status).toBe(200);
-    const created = await client.send("POST", CONTAINER_CREATE, {
+    const egress = image === EGRESS_IMAGE;
+    const created = await client.send("POST", egress ? EGRESS_CREATE : CONTAINER_CREATE, {
       body: JSON.stringify(
         profileCreate(
-          { NetworkMode: "cap-device-1-net", Runtime: undefined, ...hostConfig },
+          { ...(!egress && { NetworkMode: DEVICE_NETWORK }), Runtime: undefined, ...hostConfig },
           { Image: image },
         ),
       ),

@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { EGRESS_HEALTHCHECK } from "../../src/sandbox/device-engine-guard/create-body.js";
 import {
   ByteReader,
   readStrictResponse,
@@ -30,6 +31,9 @@ export const EGRESS_IMAGE = `ghcr.io/capybara-hq/capybara-sandbox-egress@sha256:
 /** The device the profile bodies belong to, and its container create's path and query. */
 export const DEVICE_ID = "0e0e0e0e-1111-4222-8333-444455556666";
 export const CONTAINER_CREATE = `/v1.44/containers/create?name=cap-device-${DEVICE_ID}-g1`;
+/** The device's egress proxy create, and the device's internal network (C4b). */
+export const EGRESS_CREATE = `/v1.44/containers/create?name=cap-device-${DEVICE_ID}-egress`;
+export const DEVICE_NETWORK = `cap-device-${DEVICE_ID}-net`;
 
 /**
  * A container create body the guard admits: the transport's profile with the forbidden keys left
@@ -64,15 +68,18 @@ export function profileCreate(
     return drop({
       Image: EGRESS_IMAGE,
       User: "1000",
-      Env: ["CAP_EGRESS_ALLOW=[]"],
+      Env: ["MODE=allowlist", 'ALLOW_HOSTS=["example.com"]'],
       Labels: { "dev.capybara.owner": "kernel" },
+      Healthcheck: EGRESS_HEALTHCHECK,
       ...top,
       HostConfig: drop({
         ...common,
+        NetworkMode: "cap-sandbox",
         NanoCpus: 500_000_000,
         Memory: 134_217_728,
         MemorySwap: 134_217_728,
         PidsLimit: 128,
+        ShmSize: 67_108_864,
         ...hostConfig,
       }),
     });
@@ -108,6 +115,7 @@ export function profileCreate(
 export function defaultInfo(id: string): Record<string, unknown> {
   return {
     ID: id,
+    ServerVersion: "29.1.2",
     Containers: 3,
     SecurityOptions: ["name=apparmor", "name=seccomp,profile=builtin", "name=cgroupns"],
     CgroupVersion: "2",
@@ -143,6 +151,13 @@ export function jsonReply(
  * (fixed Content-Length bodies only), records every one, and answers from its defaults unless
  * `reply` returns raw bytes. An `Upgrade: tcp` request gets 101 and then an echo tunnel.
  */
+/** The IPAM a network inspect shows when its create chose none (dockerd 29). */
+export const DEFAULT_IPAM = {
+  Driver: "default",
+  Options: {},
+  Config: [{ Subnet: "192.168.32.0/20" }],
+};
+
 export async function startFakeEngine(dir: string, name: string, id: string) {
   const path = join(dir, name);
   const live = new Set<Socket>();
@@ -224,7 +239,7 @@ export async function startFakeEngine(dir: string, name: string, id: string) {
     if (method === "GET" && network) {
       const found = engine.networks.get(network);
       return found
-        ? jsonReply(200, { Name: network, Id: "d".repeat(64), ...found })
+        ? jsonReply(200, { Name: network, Id: "d".repeat(64), IPAM: DEFAULT_IPAM, ...found })
         : jsonReply(404, { message: "network not found" });
     }
     if (method === "POST" && p.startsWith("/v1.44/containers/create"))

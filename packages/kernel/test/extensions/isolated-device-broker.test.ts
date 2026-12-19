@@ -3,7 +3,7 @@ import { getEventListeners } from "node:events";
 import * as sdk from "@capybara-hq/plugin-sdk";
 import { DEVICE_PROVIDER_EXTENSION_POINT } from "@capybara-hq/plugin-sdk";
 import { DEVICE_DIAL_IN_PROTOCOL } from "@capybara-hq/plugin-sdk/device-protocol";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { type BrokerOptions, createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
 import {
   deviceProviderCodec,
@@ -18,6 +18,7 @@ import { decodeFrame, readFrameHeader, VERSION } from "../../src/extensions/isol
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { linkSignals } from "../../src/linked-signal.js";
 import { SANDBOX_SECCOMP_OPT } from "../../src/sandbox/device-engine-guard/seccomp-profile.js";
+import { NetworkRepublishRequiredError } from "../../src/sandbox/network-republish.js";
 import type { BoundDeviceCall } from "../../src/sandbox/provider-dispatch.js";
 import { capture } from "../fixtures/plugins/isolated-device-provider/capture.js";
 
@@ -54,9 +55,12 @@ const profile = {
   nanoCpus: 1_000_000_000,
   diskMb: 1024,
   runtime: "runc" as const,
+  egress: { network: "cap-sandbox", deniedCidrs: [], refuseOpenNetwork: false },
 };
+/** The device's published network rules and their fence (the fixture's serving proxy). */
+const net = { publicNetwork: { allowlist: ["example.com"] }, networkFence: "9" };
 /** The Docker cloud call these tests drive: a file stat through one attached agent exec. */
-const stat = { method: "stat", path: "/workspace/a.txt" } as const;
+const stat = { method: "stat", path: "/workspace/a.txt", ...net } as const;
 const exec = {
   method: "exec",
   tag,
@@ -85,7 +89,17 @@ const fault = new Error("private-message", { cause: new Error("private-cause") }
 fault.stack = "private-stack";
 afterEach(() => vi.restoreAllMocks());
 
-function fixture(local = false, now = () => performance.now()) {
+/** The agent steps of one short attached exec in the Docker fixture. */
+type Steps = Parameters<typeof capture<"docker">>[1];
+const agent = (name: string) =>
+  [`${name}Exec`, `${name}ExecInspect`, `${name}Attach`] as unknown as Steps;
+const statSteps: Steps = ["egressServing", "running", ...agent("stat")];
+function fixture(
+  local = false,
+  now = () => performance.now(),
+  steps: Steps = statSteps,
+  keys: Record<string, string> = {},
+) {
   const parent = new AbortController(),
     holder = new AbortController();
   const link = linkSignals([parent.signal, holder.signal]);
@@ -124,9 +138,7 @@ function fixture(local = false, now = () => performance.now()) {
     keys: vi.fn(),
     effects: vi.fn(),
   });
-  const endpoint = capture("docker", ["running", "statExec", "statExecInspect", "statAttach"], {
-    seccompOpt: SANDBOX_SECCOMP_OPT,
-  });
+  const endpoint = capture("docker", steps, { seccompOpt: SANDBOX_SECCOMP_OPT, ...keys });
   const received: unknown[] = [];
   const route = {
     ...proof,
@@ -759,4 +771,157 @@ it("cancels the in-flight Docker send at codec expiry and refuses a late inspect
   expect(f.route.send).toHaveBeenCalledOnce();
   expect(t.readEnv).not.toHaveBeenCalled();
   closed(f);
+});
+
+describe("Docker commands and the network (C4b)", () => {
+  /** The fixture's command: a foreground exec whose secret env reaches only the agent's frame. */
+  const command = {
+    method: "exec" as const,
+    req: {
+      command: "echo ok",
+      env: { A: "1" },
+      timeoutMs: 5000,
+      maxOutputBytes: 1000,
+      tag,
+      rules: {
+        writeRoots: "instance" as const,
+        privateHosts: [],
+        publicNetwork: net.publicNetwork,
+      },
+    },
+    networkFence: net.networkFence,
+  };
+  const execSteps: Steps = [
+    "egressServing",
+    "running",
+    ...agent("exec"),
+    ...agent("statusExited"),
+    ...agent("tailFirst"),
+    ...agent("tailEnd"),
+  ];
+  function execCall(f: Fixture, child: Child, inputs: "env" | "stdin") {
+    Object.assign(f.call, { method: "exec" });
+    const t = cloud(f, child);
+    t.options.execInputs = () =>
+      inputs === "env" ? { secretEnv: { TOKEN: t.readEnv } } : { secureInput: t.readStdin };
+    t.options.lanes = {
+      invoke: async (_method, issue, scope) => {
+        expect(scope.deviceWork).toBe("exec");
+        const args = typeof issue === "function" ? issue() : issue;
+        scope.onExecBound?.({ invocation: lane.invocation });
+        return child(scope, [...args]);
+      },
+    };
+    t.options.effective = async () => ({
+      engine: { kind: "device-docker", route: f.route, profile, work: command },
+    });
+    return t;
+  }
+
+  it("passes a Docker exec's secret env to the agent's frame alone", async () => {
+    const f = fixture(false, undefined, execSteps, { execToken: secrets.secretEnv });
+    const frames: unknown[] = [];
+    const t = execCall(
+      f,
+      async (scope, args) => {
+        const reply = await f.broker("broker.device.step", args, scope, f.call.signal, lane);
+        frames.push(args, reply);
+        return { method: "exec", ok: true, value: reply };
+      },
+      "env",
+    );
+    // Settlement is the host's (C5): the child's echo of the acceptance settles nothing here.
+    await expect(t.run()).rejects.toThrow(unknown);
+    // The frame carried the value itself (the capture resolved its marker against it).
+    f.endpoint.done();
+    expect(t.readEnv).toHaveBeenCalledOnce();
+    expect(JSON.stringify(f.endpoint.requests)).toContain('"$secret":"execToken"');
+    // The command's result stays host-side: the child learns only the acceptance.
+    expect(frames[1]).toStrictEqual({ ok: true, value: { accepted: true } });
+    clean(f, frames);
+    closed(f);
+  });
+
+  it("projects a failing secret read without its message", async () => {
+    const f = fixture(false, undefined, execSteps, { execToken: secrets.secretEnv });
+    let callback: unknown;
+    const t = execCall(
+      f,
+      async (scope, args) => {
+        callback = await f.broker("broker.device.step", args, scope, f.call.signal, lane);
+        return { method: "exec", ok: true, value: null };
+      },
+      "env",
+    );
+    t.readEnv.mockImplementationOnce(() => {
+      throw fault;
+    });
+    await expect(t.run()).rejects.toThrow();
+    expect(callback).toStrictEqual(denied);
+    // The frame is never sent: the value is read while it is built.
+    expect(f.route.attach).not.toHaveBeenCalled();
+    clean(f, [callback]);
+    closed(f);
+  });
+
+  it("refuses secure input on a Docker exec before anything is sent", async () => {
+    const f = fixture(false, undefined, []);
+    let callback: unknown;
+    const t = execCall(
+      f,
+      async (scope, args) => {
+        callback = await f.broker("broker.device.step", args, scope, f.call.signal, lane);
+        return { method: "exec", ok: true, value: null };
+      },
+      "stdin",
+    );
+    // Admission refuses it first in production (the transport declares no secure input).
+    await expect(t.run()).rejects.toThrow("Device provider failed");
+    expect(callback).toMatchObject({ ok: false });
+    expect(f.route.send).not.toHaveBeenCalled();
+    expect(t.readStdin).not.toHaveBeenCalled();
+    clean(f, [callback]);
+    closed(f);
+  });
+
+  it("passes the host transport's republish refusal on, typed, after inspects alone", async () => {
+    const f = fixture(false, undefined, ["egressServing"]);
+    let callback: unknown;
+    const t = cloud(f, async (scope, args) => {
+      callback = await f.broker("broker.device.step", args, scope, f.call.signal, lane);
+      return { method: "stat", ok: true, value: null };
+    });
+    // A shared call (the bound call is not exclusive) whose rules differ from the published ones.
+    const widened = { allowlist: ["example.com", "widened.example"] };
+    t.options.effective = async () => ({
+      engine: {
+        kind: "device-docker",
+        route: f.route,
+        profile,
+        work: { ...stat, publicNetwork: widened },
+      },
+    });
+    const error = await t.run().catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(NetworkRepublishRequiredError);
+    expect(error).toMatchObject({ publicNetwork: widened, networkFence: "9" });
+    expect(f.route.send).toHaveBeenCalledOnce();
+    expect(f.route.attach).not.toHaveBeenCalled();
+    f.endpoint.done();
+    // The child learns only the public failure.
+    expect(callback).toMatchObject({ ok: false });
+    clean(f, [callback]);
+    closed(f);
+  });
+
+  it("never makes a child's failure a republish refusal, whatever its message", async () => {
+    const f = fixture(false, undefined, []);
+    const t = cloud(f, async () => {
+      throw new NetworkRepublishRequiredError("open", "9");
+    });
+    const error = await t.run().catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(NetworkRepublishRequiredError);
+    expect(error).not.toHaveProperty("networkRepublishRequired");
+    closed(f);
+  });
 });

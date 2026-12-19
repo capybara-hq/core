@@ -1,7 +1,16 @@
+import { createHash } from "node:crypto";
 import {
+  DEVICE_BACKGROUND_TAIL_MAX_BYTES,
+  DEVICE_BACKGROUND_TAIL_MIN_BYTES,
+  DeviceAccessError,
+  type ExecResult,
+  type ExecStatus,
+  type ExecTail,
   FileSystemGoneError,
   MAX_DEVICE_LIST_ENTRIES,
   MAX_DEVICE_SCAN_RESULTS,
+  type OperationRules,
+  parseOperationRules,
   SANDBOX_TAG_RE,
   SandboxGoneError,
   SandboxScopeDeniedError,
@@ -10,9 +19,20 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { currentScope } from "../../infra/database/org-scope.js";
 import { linkSignals } from "../../linked-signal.js";
-import { AGENT_ENTRY } from "../device-engine-guard/create-body.js";
+import {
+  AGENT_ENTRY,
+  EGRESS_HEALTHCHECK,
+  EGRESS_PROFILE,
+} from "../device-engine-guard/create-body.js";
+import {
+  ENABLE_ICC_OPTION,
+  hasKernelProfile,
+  INHIBIT_IPV4_OPTION,
+  KERNEL_NETWORK_LABEL,
+} from "../device-engine-guard/networks.js";
 import { SANDBOX_SECCOMP_OPT } from "../device-engine-guard/seccomp-profile.js";
 import { isStrictObject, parseStrictJson } from "../device-engine-guard/strict-json.js";
+import { NetworkRepublishRequiredError } from "../network-republish.js";
 import { assertDockerStopIdentity, type BoundDeviceCall } from "../provider-dispatch.js";
 import type {
   DeviceTransport,
@@ -21,6 +41,8 @@ import type {
   StopTarget,
   StopTransport,
 } from "./contracts.js";
+import type { ExecCredentials } from "./credentials.js";
+import { resolveEnv } from "./credentials.js";
 
 /**
  * The Docker production transport (spec 2026-12-19-docker-production-transport-design.md, C4a):
@@ -31,6 +53,12 @@ import type {
  *
  * Names are deterministic: the device's file system is `cap-device-<deviceId>` (three volumes,
  * `-ws`, `-skills` and `-state`), its instance the container `cap-device-<deviceId>-g<generation>`.
+ *
+ * Network (C4b): the instance sits only on its device's internal network `cap-device-<id>-net`
+ * (no gateway, no IPv6), whose one other member is the device's egress proxy
+ * `cap-device-<id>-egress`, also on the shared egress network. The proxy is the instance's only
+ * way out, so while it is absent (between a republication's delete and its start) the instance
+ * has no egress path at all.
  */
 export interface DockerProfile {
   /** The instance; `resourceId` is its bound Docker ID, or "" before `create`. */
@@ -39,8 +67,17 @@ export interface DockerProfile {
   fileSystem: { allocationId: string };
   /** The digest-pinned v2 sandbox image of the reviewed revision. */
   image: string;
-  /** The digest-pinned egress image (pulled with the sandbox image; started from C4b). */
+  /** The digest-pinned egress proxy image (pulled with the sandbox image). */
   egressImage: string;
+  /** The egress proxy's deployment settings (C4b). */
+  egress: {
+    /** The shared egress network (the guard's, default `cap-sandbox`). */
+    network: string;
+    /** The deployment's own ranges the proxy refuses on top of its closed classes. */
+    deniedCidrs: readonly string[];
+    /** `extensionConfig."device-docker".refuseOpenNetwork`: no open-public proxy. */
+    refuseOpenNetwork: boolean;
+  };
   /** The kernel's pin of the agent tree: every frame carries it, `version` must answer it. */
   agentDigest: string;
   /** The runtime the route forces: always runsc in isolated placement (spec §2.6, S7 (b)). */
@@ -53,21 +90,53 @@ export interface DockerProfile {
   volumeDriver?: string;
 }
 
+/**
+ * A command's fields (the SDK `ExecRequest` without the kernel's provenance, which the agent never
+ * sees). `background` only for `startBackground`.
+ */
+export interface DockerCommand {
+  command: string;
+  cwd?: string;
+  env?: Record<string, string>;
+  timeoutMs: number;
+  maxOutputBytes: number;
+  tag: string;
+  rules: OperationRules;
+  background?: { outputPath: string; retainUntilMs: number; taskId: string };
+}
+
+/**
+ * What a rules-bearing call publishes (SDK `DeviceProvider`, instance network): its public network
+ * and the network fence the kernel committed for those rules (`SandboxHandle.networkFence`).
+ */
+export interface DockerNetwork {
+  publicNetwork: OperationRules["publicNetwork"];
+  networkFence: string;
+}
+
 export type DockerWork =
-  | { method: "createFileSystem" | "create" | "suspend" | "destroyFileSystem" }
+  | { method: "createFileSystem" | "suspend" | "destroyFileSystem" }
+  /** A create publishes under the instance's own fence (`identity.fence`). */
+  | { method: "create"; publicNetwork: OperationRules["publicNetwork"] }
+  /** A foreground command: started detached, then followed by short `status` and `tail`. */
+  | (ExecCredentials & { method: "exec"; req: DockerCommand; networkFence: string })
+  | (ExecCredentials & { method: "startBackground"; req: DockerCommand; networkFence: string })
+  | { method: "backgroundStatus"; tag: string }
+  | { method: "backgroundTail"; tag: string; fromByte: number; maxBytes: number }
+  | { method: "kill"; tags: readonly string[] }
   /** `live`: the tags whose supervisors `settle` keeps (spec §5: settle on every resume). */
-  | { method: "resume"; live: readonly string[] }
+  | ({ method: "resume"; live: readonly string[] } & DockerNetwork)
   | { method: "destroy"; fence: string | null }
   | { method: "destroyByName"; name: string; fence: string | null }
   | { method: "destroyFileSystemByName"; name: string }
-  | { method: "readFile"; path: string; maxBytes: number }
-  | {
+  | ({ method: "readFile"; path: string; maxBytes: number } & DockerNetwork)
+  | ({
       method: "writeFile";
       path: string;
       bytes: Uint8Array;
       writeRoots: readonly string[] | "instance";
-    }
-  | { method: "stat"; path: string }
+    } & DockerNetwork)
+  | ({ method: "stat"; path: string } & DockerNetwork)
   | { method: "list"; path: string; limit: number }
   | { method: "scan"; path: string };
 
@@ -80,7 +149,12 @@ export type DockerValue =
   | { data: Buffer; truncated: boolean }
   | { size: number; isDir: boolean }
   | { entries: { name: string; isDir: boolean }[]; truncated: boolean }
-  | { path: string; suggestedName: string }[];
+  | { path: string; suggestedName: string }[]
+  | ExecResult
+  | { startedAt: string }
+  | ExecStatus
+  | ExecTail
+  | { killed: string[]; stopped: string[] };
 
 type Method = DockerWork["method"];
 type Step = { step: Method; localIds: readonly string[] };
@@ -106,6 +180,8 @@ interface StopRoute extends Route {
   cleanupCredentialRef: string;
   attest: DockerRoute["attest"];
   send: DockerRoute["send"];
+  /** The agent's `kill` of an owed tag (a short attached exec, as for work). */
+  attach: DockerRoute["attach"];
   /** Independent durable evidence of admission fencing and descendant exit. */
   verifyStop: (target: StopTarget, signal: AbortSignal) => Promise<boolean>;
 }
@@ -123,6 +199,9 @@ const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f
 const DOCKER_ID = /^[0-9a-f]{64}$/;
 const IMAGE_REF = /^[a-z0-9][a-z0-9._/:-]*@sha256:[a-f0-9]{64}$/;
 const FENCE = /^(0|[1-9]\d*)$/;
+/** The shared egress network's name: a `cap-` name the guard admits, lowercase as HAProxy's. */
+const EGRESS_NETWORK = /^cap-[a-z0-9][a-z0-9_.-]{0,62}$/;
+const CIDR = /^(?:[0-9]{1,3}(?:\.[0-9]{1,3}){3}\/[0-9]{1,2}|[0-9a-f:]{2,39}\/[0-9]{1,3})$/;
 /** Image contract v2. */
 const CONTRACT = 2;
 const FRAME_V = 2;
@@ -130,6 +209,8 @@ const FRAME_MAX = 8_454_144;
 /** The agent's largest reply frame: its relay limit. */
 const REPLY_MAX = 2 * FRAME_MAX;
 const MAX_READ = 8 * MIB;
+/** A command tag: a lowercase UUIDv7 (the agent's check_tag). */
+const TAG_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
 /** The deterministic names of a device's file system and of one instance generation. */
@@ -138,6 +219,9 @@ export function dockerNames(deviceId: string, generation: string) {
   return {
     fileSystem,
     container: `${fileSystem}-g${generation}`,
+    /** The device's internal network and its egress proxy (C4b): one each per device. */
+    network: `${fileSystem}-net`,
+    egress: `${fileSystem}-egress`,
     volumes: {
       workspace: `${fileSystem}-ws`,
       skills: `${fileSystem}-skills`,
@@ -254,6 +338,17 @@ function validate(route: Route, p: DockerProfile) {
   requireProof(i.resourceId === "" || DOCKER_ID.test(i.resourceId));
   requireProof(FENCE.test(i.fence) && Number.isSafeInteger(Number(i.fence)));
   requireProof(IMAGE_REF.test(p.image) && IMAGE_REF.test(p.egressImage));
+  const e = p.egress;
+  requireProof(
+    isPlain(e) &&
+      typeof e.network === "string" &&
+      EGRESS_NETWORK.test(e.network) &&
+      !e.network.startsWith("cap-device-") &&
+      Array.isArray(e.deniedCidrs) &&
+      e.deniedCidrs.length <= 64 &&
+      e.deniedCidrs.every((cidr) => typeof cidr === "string" && CIDR.test(cidr)) &&
+      typeof e.refuseOpenNetwork === "boolean",
+  );
   requireProof(/^[0-9a-f]{64}$/.test(p.agentDigest));
   requireProof(p.runtime === "runsc" || p.runtime === "runc");
   positive(p.nanoCpus);
@@ -316,8 +411,8 @@ export function dockerContainerBody(p: DockerProfile) {
     HostConfig: {
       Privileged: false,
       CapDrop: ["ALL"],
-      // Until C4b's egress: no network at all.
-      NetworkMode: "none",
+      // Only the device's internal network: its egress proxy is its one peer and way out.
+      NetworkMode: n.network,
       PidMode: "",
       IpcMode: "private",
       CgroupnsMode: "private",
@@ -407,16 +502,7 @@ function checkContainer(info: Record<string, unknown>, p: DockerProfile): State 
   requireProof(
     Object.keys(labels).every((key) => Object.hasOwn(own, key) || IMAGE_LABEL.test(key)),
   );
-  const profiled = record(dockerContainerBody(p).HostConfig);
-  for (const [key, value] of Object.entries(host)) {
-    if (Object.hasOwn(profiled, key)) continue;
-    const rule = HOST_DEFAULTS[key];
-    requireProof(rule ? rule(value) : off(value));
-  }
-  requireProof(
-    HOST_DEFAULTS.MaskedPaths?.(host.MaskedPaths) &&
-      HOST_DEFAULTS.ReadonlyPaths?.(host.ReadonlyPaths),
-  );
+  checkHost(host, record(dockerContainerBody(p).HostConfig));
   // The daemon's default AppArmor profile; the guard refuses every AppArmor option.
   requireProof(info.AppArmorProfile === "" || info.AppArmorProfile === "docker-default");
   const mounts = host.Mounts;
@@ -436,7 +522,7 @@ function checkContainer(info: Record<string, unknown>, p: DockerProfile): State 
       empty(host.VolumesFrom) &&
       empty(host.PortBindings) &&
       host.PublishAllPorts !== true &&
-      host.NetworkMode === "none" &&
+      host.NetworkMode === n.network &&
       host.PidMode === "" &&
       host.IpcMode === "private" &&
       host.CgroupnsMode === "private" &&
@@ -481,7 +567,11 @@ function checkContainer(info: Record<string, unknown>, p: DockerProfile): State 
     );
   }
   const networks = record(record(info.NetworkSettings).Networks);
-  requireProof(same(Object.keys(networks), ["none"]));
+  requireProof(same(Object.keys(networks), [n.network]));
+  return stateOf(info);
+}
+
+function stateOf(info: Record<string, unknown>): State {
   const state = record(info.State);
   const status = state.Status;
   if (status === "running" && state.Running === true && state.Paused === false) return "running";
@@ -489,6 +579,227 @@ function checkContainer(info: Record<string, unknown>, p: DockerProfile): State 
   if (status === "created" && state.Running === false) return "created";
   if (status === "exited" && state.Running === false) return "exited";
   throw new DockerTransportRefusal();
+}
+
+/** The egress proxy's ports (rc.42's egress-proxy/proxy.mjs): HTTP CONNECT and SOCKS5. */
+const PROXY_PORT = 3128;
+const SOCKS_PORT = 1080;
+/** The guard's request body limit (its MAX_REQUEST_BODY, HAProxy's 32 KiB). */
+export const MAX_CREATE_BODY = 32 * 1024;
+/** How long a started egress proxy may take to answer its probe (it takes ~200 ms). */
+const EGRESS_READY_MS = 15_000;
+
+/** The proxy mode and host list a public network maps to (an empty allowlist refuses all). */
+interface EgressRules {
+  mode: "open-public" | "allowlist";
+  allow: string[];
+}
+function egressRules(
+  p: DockerProfile,
+  publicNetwork: OperationRules["publicNetwork"],
+): EgressRules {
+  // The SDK's own parse: the allowlist's bound and each host's shape.
+  const parsed = parseOperationRules({ writeRoots: "instance", privateHosts: [], publicNetwork });
+  if (parsed.publicNetwork === "open") {
+    if (p.egress.refuseOpenNetwork)
+      throw new SandboxScopeDeniedError(
+        "This Docker device refuses open network access (refuseOpenNetwork); use an allowlist.",
+      );
+    return { mode: "open-public", allow: [] };
+  }
+  return { mode: "allowlist", allow: [...new Set(parsed.publicNetwork.allowlist)].sort() };
+}
+/** The proxy's environment: its mode, ports, the fence it was published under, its lists. */
+function egressEnv(p: DockerProfile, rules: EgressRules, fence: string): string[] {
+  return [
+    `MODE=${rules.mode}`,
+    `PORT=${PROXY_PORT}`,
+    `SOCKS_PORT=${SOCKS_PORT}`,
+    `FENCE=${fence}`,
+    ...(rules.mode === "allowlist" ? [`ALLOW_HOSTS=${JSON.stringify(rules.allow)}`] : []),
+    ...(p.egress.deniedCidrs.length > 0
+      ? [`DENIED_CIDRS=${JSON.stringify(p.egress.deniedCidrs)}`]
+      : []),
+  ];
+}
+const EGRESS_ENV_KEYS = ["MODE", "PORT", "SOCKS_PORT", "FENCE", "ALLOW_HOSTS", "DENIED_CIDRS"];
+/** The digest the proxy's `rules` label carries: its whole environment but the fence. */
+function rulesDigest(p: DockerProfile, rules: EgressRules): string {
+  const env = egressEnv(p, rules, "0").filter((entry) => !entry.startsWith("FENCE="));
+  return createHash("sha256").update(canonicalJson(env)).digest("hex");
+}
+function egressLabels(p: DockerProfile, rules: EgressRules, fence: string) {
+  return {
+    owner: "kernel",
+    device: `cap-device-${p.identity.deviceId}`,
+    role: "egress",
+    fence,
+    rules: rulesDigest(p, rules),
+  };
+}
+
+/** The egress proxy (rc.42's profile, C4b): mount-free, its image's user, fixed small limits. */
+export function dockerEgressBody(p: DockerProfile, rules: EgressRules, fence: string) {
+  const n = dockerNames(p.identity.deviceId, p.identity.generation);
+  return {
+    Image: p.egressImage,
+    User: EGRESS_PROFILE.user,
+    Env: egressEnv(p, rules, fence),
+    Labels: egressLabels(p, rules, fence),
+    Healthcheck: EGRESS_HEALTHCHECK,
+    HostConfig: {
+      Privileged: false,
+      CapDrop: ["ALL"],
+      // Its outbound leg; the device's internal network is its second endpoint.
+      NetworkMode: p.egress.network,
+      PidMode: "",
+      IpcMode: "private",
+      CgroupnsMode: "private",
+      UTSMode: "",
+      UsernsMode: "",
+      SecurityOpt: ["no-new-privileges", SANDBOX_SECCOMP_OPT],
+      ReadonlyRootfs: true,
+      Runtime: p.runtime,
+      Init: true,
+      NanoCpus: EGRESS_PROFILE.nanoCpus,
+      Memory: EGRESS_PROFILE.memory,
+      MemorySwap: EGRESS_PROFILE.memory,
+      PidsLimit: EGRESS_PROFILE.pidsLimit,
+      ShmSize: EGRESS_PROFILE.shmSize,
+    },
+    NetworkingConfig: { EndpointsConfig: { [p.egress.network]: {}, [n.network]: {} } },
+  };
+}
+
+/** The device's internal network: no gateway on the host (inhibit_ipv4), no IPv6, no exit. */
+export function dockerInternalNetworkBody(deviceId: string) {
+  return {
+    Name: dockerNames(deviceId, "").network,
+    Driver: "bridge",
+    Internal: true,
+    EnableIPv6: false,
+    Options: { [INHIBIT_IPV4_OPTION]: "true" },
+    Labels: { [KERNEL_NETWORK_LABEL]: "kernel" },
+  };
+}
+/** The shared egress network: the proxies leave through it and cannot reach each other. */
+export function dockerEgressNetworkBody(name: string) {
+  return {
+    Name: name,
+    Driver: "bridge",
+    EnableIPv6: false,
+    Options: { [ENABLE_ICC_OPTION]: "false" },
+    Labels: { [KERNEL_NETWORK_LABEL]: "kernel" },
+  };
+}
+
+/** The proxy variables of one command (rc.42's taggedProxyEnv): the tag names its refusals. */
+function proxyEnv(deviceId: string, tag: string): Record<string, string> {
+  const proxy = `http://capybara:${tag}@${dockerNames(deviceId, "").egress}:${PROXY_PORT}`;
+  const env: Record<string, string> = {
+    NO_PROXY: "localhost,127.0.0.1,::1",
+    no_proxy: "localhost,127.0.0.1,::1",
+  };
+  for (const key of [
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "GRPC_PROXY",
+    "grpc_proxy",
+  ])
+    env[key] = proxy;
+  return env;
+}
+
+/** The HostConfig of an inspected container against its profile: profiled keys exact, the rest
+ * at Docker's default or off, Docker's masked and read-only paths kept. */
+function checkHost(host: Record<string, unknown>, profiled: Record<string, unknown>) {
+  for (const [key, value] of Object.entries(host)) {
+    if (Object.hasOwn(profiled, key)) continue;
+    const rule = HOST_DEFAULTS[key];
+    requireProof(rule ? rule(value) : off(value));
+  }
+  requireProof(
+    HOST_DEFAULTS.MaskedPaths?.(host.MaskedPaths) &&
+      HOST_DEFAULTS.ReadonlyPaths?.(host.ReadonlyPaths),
+  );
+}
+
+/** The egress proxy as inspected: the fence it was published under and whether it serves. */
+interface EgressState {
+  fence: string;
+  rules: string;
+  env: string[];
+  state: State;
+  health: unknown;
+}
+/**
+ * The device's egress proxy on inspect (before its start too): ours by its labels, its fence
+ * readable, then every profile constant (spec §2.3, #2312) as the instance's are checked. Its
+ * environment is returned for the caller's comparison.
+ */
+function checkEgress(info: Record<string, unknown>, p: DockerProfile): EgressState {
+  const n = dockerNames(p.identity.deviceId, p.identity.generation);
+  const config = record(info.Config);
+  const labels = record(config.Labels);
+  requireProof(
+    info.Name === `/${n.egress}` &&
+      labels.owner === "kernel" &&
+      labels.device === `cap-device-${p.identity.deviceId}` &&
+      labels.role === "egress" &&
+      typeof labels.fence === "string" &&
+      FENCE.test(labels.fence) &&
+      Number.isSafeInteger(Number(labels.fence)) &&
+      typeof labels.rules === "string" &&
+      /^[0-9a-f]{64}$/.test(labels.rules) &&
+      Object.keys(labels).every(
+        (key) =>
+          ["owner", "device", "role", "fence", "rules"].includes(key) || IMAGE_LABEL.test(key),
+      ),
+  );
+  const host = record(info.HostConfig);
+  const profiled = record(dockerEgressBody(p, { mode: "allowlist", allow: [] }, "0").HostConfig);
+  checkHost(host, profiled);
+  requireProof(info.AppArmorProfile === "" || info.AppArmorProfile === "docker-default");
+  for (const [key, value] of Object.entries(profiled)) requireProof(same(host[key], value));
+  requireProof(
+    config.Image === p.egressImage &&
+      config.User === EGRESS_PROFILE.user &&
+      same(config.Healthcheck, EGRESS_HEALTHCHECK) &&
+      empty(host.Mounts) &&
+      empty(info.Mounts) &&
+      Array.isArray(config.Env) &&
+      config.Env.every((entry) => typeof entry === "string"),
+  );
+  const networks = Object.keys(record(record(info.NetworkSettings).Networks)).sort();
+  requireProof(same(networks, [p.egress.network, n.network].sort()));
+  return {
+    fence: labels.fence,
+    rules: labels.rules,
+    // Only the proxy's own variables: the image adds its PATH and the like.
+    env: (config.Env as string[]).filter((entry) =>
+      EGRESS_ENV_KEYS.includes(entry.slice(0, entry.indexOf("="))),
+    ),
+    state: stateOf(info),
+    health: record(info.State).Health,
+  };
+}
+const healthOf = (health: unknown) =>
+  isStrictObject(health) ? (health as Record<string, unknown>).Status : undefined;
+
+/** A network on inspect: its exact name and the kernel profile (the guard's own predicate). */
+function checkNetwork(value: unknown, name: string, p: DockerProfile, internal: boolean) {
+  const v = record(value);
+  requireProof(
+    v.Name === name &&
+      v.Driver === "bridge" &&
+      v.EnableIPv6 === false &&
+      v.Internal === internal &&
+      hasKernelProfile(value, name, p.egress.network, "inspect"),
+  );
 }
 
 /** Canonical JSON as the agent writes and reads it: sorted keys, no whitespace, integers only. */
@@ -558,11 +869,15 @@ function base64(value: unknown, max: number): Buffer {
   return data;
 }
 
+/** Exported for tests only: the transport's per-call Engine session. */
+export { session as dockerSessionForTests };
+
 function session(
   route: Pick<DockerRoute, "origin" | "send"> & Partial<Pick<DockerRoute, "attach">>,
   p: DockerProfile,
   check: Check,
   signal: AbortSignal,
+  attested: Check = check,
 ) {
   const i = p.identity;
   const n = dockerNames(i.deviceId, i.generation);
@@ -591,6 +906,10 @@ function session(
       ...(body && { body }),
     });
   }
+  /**
+   * One Engine request with the call's check (attest and lease) before and after it. Keep both:
+   * publish()'s explicit lease checks are only sound because every step passes through here.
+   */
   async function request(
     method: "GET" | "POST" | "DELETE",
     path: string,
@@ -598,14 +917,59 @@ function session(
     body?: () => object,
     auth?: () => string,
   ) {
-    await guard();
-    const result = await route.send(wire(method, path, query, body?.(), auth?.()), signal);
+    // Sent, and its answer known, before the trailing check: a create this call made is
+    // remembered even when that check then fails (the lease was lost meanwhile).
+    const result = await sendChecked(method, path, query, body, auth);
     await guard();
     return result;
   }
+  async function sendChecked(
+    method: "GET" | "POST" | "DELETE",
+    path: string,
+    query: Record<string, string>,
+    body?: () => object,
+    auth?: () => string,
+  ) {
+    await guard();
+    const result = await route.send(wire(method, path, query, body?.(), auth?.()), signal);
+    // A strictly parsed answer has no prototype: read the own field only.
+    const id =
+      typeof result === "object" && result !== null && Object.hasOwn(result, "Id")
+        ? (result as { Id?: unknown }).Id
+        : undefined;
+    if (
+      method === "POST" &&
+      path === "containers/create" &&
+      query.name === n.egress &&
+      typeof id === "string" &&
+      DOCKER_ID.test(id)
+    )
+      createdEgress.add(id);
+    return result;
+  }
+  /** The Ids of this device's egress proxy that this call's own creates answered (C4b). */
+  const createdEgress = new Set<string>();
+  /**
+   * Removes a container this call created, by its Id, on an attested Engine but without the
+   * lease: a call that lost its lease still takes back what it made (fail closed), and a full Id
+   * can name nothing a newer holder created.
+   */
+  async function removeOwn(id: string) {
+    // Only what this call itself created for its own device's proxy: never an Id an earlier
+    // call, another call or another device's create returned, nor one this call only inspected.
+    requireProof(DOCKER_ID.test(id) && createdEgress.has(id));
+    signal.throwIfAborted();
+    await attested();
+    const removed = await route.send(
+      wire("DELETE", `containers/${id}`, { force: "true", v: "false" }),
+      signal,
+    );
+    createdEgress.delete(id);
+    return removed;
+  }
   /** The container by its deterministic name; undefined when the Engine has none. */
-  async function inspect(): Promise<Record<string, unknown> | undefined> {
-    const value = await request("GET", `containers/${n.container}/json`);
+  async function inspect(name: string = n.container): Promise<Record<string, unknown> | undefined> {
+    const value = await request("GET", `containers/${name}/json`);
     return isGone(value) ? undefined : record(value);
   }
   function verifyVolume(role: VolumeRole, value: unknown) {
@@ -632,14 +996,22 @@ function session(
    * One short attached exec of the agent as root (spec §2.4, §2.7): the exec is created and its
    * inspect checked against the exact command before the start, which carries the one frame.
    */
-  async function agent(sub: string, fields: Record<string, unknown> = {}) {
+  async function agent(
+    sub: string,
+    fields: Record<string, unknown> | (() => Record<string, unknown>) = {},
+    ids: readonly string[] = [],
+  ) {
     // The identity is read live: a create binds its resource ID before the first agent call.
     const resourceId = p.identity.resourceId;
     requireProof(route.attach && DOCKER_ID.test(resourceId));
-    const frame = requestFrame({ ...fields, v: FRAME_V, agentDigest: p.agentDigest });
+    // argv carries only opaque IDs (command tags); everything else travels in the frame
+    requireProof(ids.every((id) => typeof id === "string" && TAG_V7.test(id)));
+    // A frame with credentials is serialized here, right before its exchange, and never kept.
+    const own = typeof fields === "function" ? fields() : fields;
+    const frame = requestFrame({ ...own, v: FRAME_V, agentDigest: p.agentDigest });
     const created = exactKeys(
       await request("POST", `containers/${n.container}/exec`, {}, () => ({
-        Cmd: [AGENT_ENTRY, sub],
+        Cmd: [AGENT_ENTRY, sub, ...ids],
         User: "0",
         WorkingDir: "/",
         Env: [],
@@ -662,7 +1034,7 @@ function session(
         same(inspected.ProcessConfig, {
           tty: false,
           entrypoint: AGENT_ENTRY,
-          arguments: [sub],
+          arguments: [sub, ...ids],
           privileged: false,
           user: "0",
         }),
@@ -712,7 +1084,7 @@ function session(
       "The sandbox agent does not match the pinned version.",
     );
   }
-  return { n, request, inspect, verifyVolume, volumes, agent, prepare, guard };
+  return { n, request, removeOwn, inspect, verifyVolume, volumes, agent, prepare, guard };
 }
 
 // Inspect own data descriptors before any await or JSON serialization can hide an override.
@@ -746,8 +1118,112 @@ const FILE_SYSTEM_METHODS = new Set<Method>([
   "destroyFileSystemByName",
 ]);
 
+/** The most tags one `kill` names (the SDK's and the agent's bound). */
+const MAX_KILL_TAGS = 1000;
+/** An environment variable name the agent accepts (its ENV_KEY). */
+const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+/** A background task's label (`bt_` and six base32 characters): never a path. */
+const TASK_ID = /^bt_[a-z2-7]{6}$/;
+/** Where a command runs when the call names no directory (the image's HOME). */
+const DEFAULT_CWD = "/workspace";
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
+
+/**
+ * A command's own fields (spec §2.4 `exec`): the transport enforces the rules it can, refuses the
+ * rest before anything is sent. Write roots other than the whole instance cannot be held inside
+ * the container, so they refuse (the kernel sends `"instance"` to a provider without an owner);
+ * private hosts and outside-sandbox runs are never declared. `secureInput` has no channel in image
+ * contract v2 (#2312: a P2 item), so it refuses as a missing capability.
+ */
+function checkCommand(
+  op: Extract<DockerWork, { method: "exec" | "startBackground" }>,
+  credentials: ExecCredentials,
+) {
+  const r = op.req;
+  requireProof(
+    isPlain(r) &&
+      typeof r.command === "string" &&
+      r.command !== "" &&
+      typeof r.tag === "string" &&
+      TAG_V7.test(r.tag) &&
+      Number.isSafeInteger(r.timeoutMs) &&
+      r.timeoutMs > 0 &&
+      Number.isSafeInteger(r.maxOutputBytes) &&
+      r.maxOutputBytes > 0,
+  );
+  agentPath(r.cwd ?? DEFAULT_CWD);
+  const env = r.env ?? {};
+  requireProof(isPlain(env));
+  for (const [key, value] of Object.entries(env))
+    requireProof(ENV_KEY.test(key) && typeof value === "string" && !value.includes("\0"));
+  for (const key of Object.keys(credentials.secretEnv ?? {}))
+    requireProof(ENV_KEY.test(key) && !Object.hasOwn(env, key));
+  if (credentials.secureInput !== undefined)
+    throw new DeviceAccessError(
+      "capability_missing",
+      "This Docker device cannot pass secure input to a command yet; run the command without it.",
+    );
+  const rules = r.rules;
+  requireProof(isPlain(rules) && rules.outsideSandbox !== true);
+  requireProof(Array.isArray(rules.privateHosts) && rules.privateHosts.length === 0);
+  if (rules.writeRoots !== "instance")
+    throw new SandboxScopeDeniedError(
+      "This Docker device enforces writes for the whole instance only; the call's write roots cannot be held.",
+    );
+  if (op.method === "exec") return requireProof(r.background === undefined);
+  const b = r.background;
+  requireProof(
+    isPlain(b) &&
+      Object.keys(b).every((key) => ["outputPath", "retainUntilMs", "taskId"].includes(key)) &&
+      Number.isSafeInteger(b.retainUntilMs) &&
+      typeof b.taskId === "string" &&
+      TASK_ID.test(b.taskId),
+  );
+  agentPath(b.outputPath);
+}
+function isPlain(value: unknown): value is Record<string, unknown> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.getPrototypeOf(value) === Object.prototype
+  );
+}
+
+/** The network a rules-bearing work publishes, checked before anything is sent; else undefined. */
+export function networkOf(op: DockerWork, p: DockerProfile): DockerNetwork | undefined {
+  switch (op.method) {
+    case "create":
+      return { publicNetwork: op.publicNetwork, networkFence: p.identity.fence };
+    case "exec":
+    case "startBackground":
+      return { publicNetwork: op.req.rules?.publicNetwork, networkFence: op.networkFence };
+    case "resume":
+    case "readFile":
+    case "writeFile":
+    case "stat":
+      return { publicNetwork: op.publicNetwork, networkFence: op.networkFence };
+    default:
+      return undefined;
+  }
+}
+
 /** The work's own fields, checked before anything is sent. */
-function checkWork(op: DockerWork, p: DockerProfile) {
+function checkWork(op: DockerWork, p: DockerProfile, credentials: ExecCredentials = {}) {
+  const network = networkOf(op, p);
+  if (network) {
+    requireProof(
+      typeof network.networkFence === "string" &&
+        FENCE.test(network.networkFence) &&
+        Number.isSafeInteger(Number(network.networkFence)),
+    );
+    const body = dockerEgressBody(p, egressRules(p, network.publicNetwork), network.networkFence);
+    // The guard's and HAProxy's body limit: a list that cannot be sent refuses here, actionably.
+    if (Buffer.byteLength(JSON.stringify(body)) > MAX_CREATE_BODY)
+      throw new SandboxScopeDeniedError(
+        "The network allowlist is too long for this Docker device's egress proxy; shorten it.",
+      );
+  }
   const n = dockerNames(p.identity.deviceId, p.identity.generation);
   const created = p.identity.resourceId !== "";
   switch (op.method) {
@@ -800,6 +1276,32 @@ function checkWork(op: DockerWork, p: DockerProfile) {
           Number.isSafeInteger(op.limit) &&
           op.limit >= 0 &&
           op.limit <= MAX_DEVICE_LIST_ENTRIES,
+      );
+    case "exec":
+    case "startBackground":
+      requireProof(created);
+      return checkCommand(op, credentials);
+    case "backgroundStatus":
+      return requireProof(created && typeof op.tag === "string" && TAG_V7.test(op.tag));
+    case "backgroundTail":
+      return requireProof(
+        created &&
+          typeof op.tag === "string" &&
+          TAG_V7.test(op.tag) &&
+          Number.isSafeInteger(op.fromByte) &&
+          op.fromByte >= 0 &&
+          Number.isSafeInteger(op.maxBytes) &&
+          op.maxBytes >= DEVICE_BACKGROUND_TAIL_MIN_BYTES &&
+          op.maxBytes <= DEVICE_BACKGROUND_TAIL_MAX_BYTES,
+      );
+    case "kill":
+      return requireProof(
+        created &&
+          Array.isArray(op.tags) &&
+          op.tags.length >= 1 &&
+          op.tags.length <= MAX_KILL_TAGS &&
+          op.tags.every((tag) => typeof tag === "string" && TAG_V7.test(tag)) &&
+          new Set(op.tags).size === op.tags.length,
       );
     default:
       throw new DockerTransportRefusal("Unsupported Docker operation");
@@ -897,6 +1399,141 @@ function fileFrame(op: DockerWork): [string, Record<string, unknown>] {
   }
 }
 
+/** The frame of `exec` and `background.start`: secrets resolved only when it is serialized. */
+function commandFrame(
+  op: Extract<DockerWork, { method: "exec" | "startBackground" }>,
+  credentials: ExecCredentials,
+  network: Record<string, string> | undefined,
+) {
+  const r = op.req;
+  return () => ({
+    runAs: "sandbox",
+    command: r.command,
+    cwd: r.cwd ?? DEFAULT_CWD,
+    env: { ...(r.env ?? {}), ...resolveEnv(credentials.secretEnv) },
+    timeoutMs: r.timeoutMs,
+    maxOutputBytes: r.maxOutputBytes,
+    ...(network && { network: { env: network } }),
+    ...(r.background && {
+      background: {
+        outputPath: r.background.outputPath,
+        retainUntilMs: r.background.retainUntilMs,
+        taskId: r.background.taskId,
+      },
+    }),
+  });
+}
+
+/** `exec` / `background.start`: the command's identity under its root supervisor. */
+function acceptedValue(value: unknown) {
+  const r = exactKeys(value, [
+    "accepted",
+    "pid",
+    "startTime",
+    "bootId",
+    "incarnation",
+    "startedAt",
+  ]);
+  requireProof(
+    typeof r.accepted === "boolean" &&
+      Number.isSafeInteger(r.pid) &&
+      (r.pid as number) > 0 &&
+      Number.isSafeInteger(r.startTime) &&
+      (r.startTime as number) >= 0 &&
+      typeof r.bootId === "string" &&
+      r.bootId.length > 0 &&
+      r.bootId.length <= 64 &&
+      typeof r.incarnation === "string" &&
+      r.incarnation.length > 0 &&
+      typeof r.startedAt === "string" &&
+      ISO_TIME.test(r.startedAt),
+  );
+  return { accepted: r.accepted as boolean, startedAt: r.startedAt as string };
+}
+
+/** `status` (a sandbox verb: untrusted data, for the model and the device page only). */
+function statusValue(value: unknown): ExecStatus {
+  const r = record(value);
+  const keys = Object.keys(r);
+  const allowed = (extra: readonly string[]) =>
+    keys.every((key) => key === "state" || extra.includes(key));
+  const started =
+    r.startedAt === undefined || (typeof r.startedAt === "string" && ISO_TIME.test(r.startedAt));
+  switch (r.state) {
+    case "running":
+      requireProof(allowed(["startedAt"]) && started);
+      return { state: "running" };
+    case "exited": {
+      requireProof(allowed(["exitCode", "startedAt", "timedOut", "finishedAt"]) && started);
+      const code = r.exitCode;
+      requireProof(
+        Object.hasOwn(r, "exitCode") &&
+          (code === null ||
+            (Number.isSafeInteger(code) && (code as number) >= 0 && (code as number) <= 255)),
+      );
+      requireProof(r.timedOut === undefined || (r.timedOut === true && code === null));
+      requireProof(
+        r.finishedAt === undefined ||
+          (typeof r.finishedAt === "string" && ISO_TIME.test(r.finishedAt)),
+      );
+      return {
+        state: "exited",
+        exitCode: code as number | null,
+        ...(r.timedOut === true && { timedOut: true as const }),
+      };
+    }
+    case "too_old":
+    case "unknown":
+      requireProof(keys.length === 1);
+      return { state: r.state };
+    default:
+      throw new DockerTransportRefusal();
+  }
+}
+
+/** `tail`: one window of the combined output, from `offset`, at most `maxBytes` of it. */
+function tailValue(value: unknown, offset: number, maxBytes: number) {
+  const r = exactKeys(value, ["chunks", "next", "done", "truncated"]);
+  requireProof(
+    Array.isArray(r.chunks) &&
+      r.chunks.length <= maxBytes &&
+      Number.isSafeInteger(r.next) &&
+      (r.next as number) >= offset &&
+      (r.next as number) - offset <= maxBytes &&
+      typeof r.done === "boolean" &&
+      typeof r.truncated === "boolean",
+  );
+  const out = { stdout: "", stderr: "" };
+  let bytes = 0;
+  for (const chunk of r.chunks as unknown[]) {
+    const c = exactKeys(chunk, ["stream", "text"]);
+    requireProof((c.stream === "stdout" || c.stream === "stderr") && typeof c.text === "string");
+    out[c.stream] += c.text;
+    bytes += Buffer.byteLength(c.text as string);
+  }
+  // Decoding replaces an invalid byte with U+FFFD (3 bytes): never more than 3 per byte read.
+  requireProof(bytes <= 3 * ((r.next as number) - offset));
+  if (r.next === offset) requireProof(bytes === 0);
+  return {
+    ...out,
+    next: r.next as number,
+    done: r.done as boolean,
+    truncated: r.truncated as boolean,
+  };
+}
+
+/** `kill`: `stopped` and `killed` (a subset of it) name only the requested tags. */
+function killValue(value: unknown, tags: readonly string[]) {
+  const r = exactKeys(value, ["killed", "stopped"]);
+  const subset = (list: unknown, of: readonly string[]) =>
+    Array.isArray(list) &&
+    list.every((tag) => typeof tag === "string" && of.includes(tag)) &&
+    new Set(list).size === list.length;
+  requireProof(subset(r.stopped, tags));
+  requireProof(subset(r.killed, r.stopped as string[]));
+  return { killed: [...(r.killed as string[])], stopped: [...(r.stopped as string[])] };
+}
+
 /** A pull's last progress line names the exact pinned reference. */
 function pulled(value: unknown, image: string) {
   const status = record(value).status;
@@ -904,6 +1541,27 @@ function pulled(value: unknown, image: string) {
     status === `Status: Downloaded newer image for ${image}` ||
       status === `Status: Image is up to date for ${image}`,
   );
+}
+
+/** How long past its own time limit a foreground command may take to be reported ended. */
+const EXEC_SETTLE_MS = 30_000;
+/** The status poll's first and longest pause. */
+const POLL_FIRST_MS = 50;
+const POLL_MAX_MS = 1000;
+
+function pause(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(signal.reason);
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", stop);
+      resolve();
+    }, ms);
+    const stop = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    signal.addEventListener("abort", stop, { once: true });
+  });
 }
 
 /** A single host-authorized transition consumes its reference synchronously.
@@ -917,7 +1575,14 @@ export function dockerTransport(
 ): DeviceTransport<Method, Step, { value: DockerValue }> {
   const route = { ...host };
   const p = structuredClone(profile);
-  const op = structuredClone(work);
+  // The host's credential bindings are functions (pinned, read only by the frame serializer):
+  // kept apart from the cloned work.
+  const { secretEnv, secureInput, ...fields } = work as DockerWork & ExecCredentials;
+  const credentials: ExecCredentials = {
+    ...(secretEnv !== undefined && { secretEnv }),
+    ...(secureInput !== undefined && { secureInput }),
+  };
+  const op = structuredClone(fields) as DockerWork;
   const i = p.identity;
   let used = false;
   return {
@@ -926,7 +1591,7 @@ export function dockerTransport(
       exactStep(step, op.method, localId);
       used = true;
       validate(route, p);
-      checkWork(op, p);
+      checkWork(op, p, credentials);
       const names = dockerNames(i.deviceId, i.generation);
       const fs = FILE_SYSTEM_METHODS.has(op.method);
       requireProof(
@@ -945,7 +1610,7 @@ export function dockerTransport(
       );
       const { signal } = call;
       let ready = false;
-      async function check() {
+      async function attested() {
         const proof = await route.attest(signal);
         requireProof(
           proof &&
@@ -957,10 +1622,13 @@ export function dockerTransport(
             typeof proof.imagesReady === "boolean",
         );
         ready = proof.imagesReady;
+      }
+      async function check() {
+        await attested();
         await call.check();
         requireProof(performance.now() < call.parentDeadline);
       }
-      const s = session(route, p, check, signal);
+      const s = session(route, p, check, signal, attested);
       async function bind(allocation: string, id: string) {
         await s.guard();
         requireProof((await route.bind(allocation, id, signal)) === true);
@@ -1025,11 +1693,187 @@ export function dockerTransport(
         requireProof((await s.request("DELETE", path, { force: "true", v: "false" })) === null);
         requireProof(isGone(await s.request("GET", `${path}/json`)));
       }
+      /** The published proxy, refused when a newer holder published it (before any removal). */
+      async function publishedProxy(fence: string | null) {
+        const found = await s.inspect(names.egress);
+        if (!found) return undefined;
+        const current = checkEgress(found, p);
+        if (fence !== null && Number(current.fence) > Number(fence))
+          throw new StaleFenceError("A newer holder published this device's network.", {
+            current: Number(current.fence),
+          });
+        return current;
+      }
+      /** The device's egress proxy (fenced like the instance) and internal network, if present. */
+      async function removeNetwork(fence: string | null) {
+        if (await publishedProxy(fence)) {
+          const path = `containers/${names.egress}`;
+          requireProof((await s.request("DELETE", path, { force: "true", v: "false" })) === null);
+          requireProof(isGone(await s.request("GET", `${path}/json`)));
+        }
+        const path = `networks/${names.network}`;
+        const value = await s.request("GET", path);
+        if (isGone(value)) return;
+        checkNetwork(value, names.network, p, true);
+        requireProof((await s.request("DELETE", path)) === null);
+        requireProof(isGone(await s.request("GET", path)));
+      }
+
+      /** A network, created when missing (only by a publication), then checked on inspect. */
+      async function ensureNetwork(name: string, internal: boolean) {
+        const path = `networks/${name}`;
+        let value = await s.request("GET", path);
+        if (isGone(value)) {
+          const created = record(
+            await s.request("POST", "networks/create", {}, () =>
+              internal ? dockerInternalNetworkBody(i.deviceId) : dockerEgressNetworkBody(name),
+            ),
+          );
+          requireProof(
+            typeof created.Id === "string" &&
+              Object.keys(created).every((key) => key === "Id" || key === "Warning"),
+          );
+          value = await s.request("GET", path);
+        }
+        checkNetwork(value, name, p, internal);
+      }
+      /** A started egress proxy: running, then healthy within EGRESS_READY_MS. */
+      async function egressReady(id: string) {
+        const until = performance.now() + EGRESS_READY_MS;
+        for (let wait = POLL_FIRST_MS; ; wait = Math.min(2 * wait, POLL_MAX_MS)) {
+          const info = await s.inspect(names.egress);
+          requireProof(info && info.Id === id);
+          const state = checkEgress(info, p);
+          requireProof(state.state === "running", "The device's egress proxy stopped.");
+          const health = healthOf(state.health);
+          if (health === "healthy") return;
+          requireProof(
+            health === "starting" && performance.now() < until,
+            "The device's egress proxy did not become ready.",
+          );
+          await pause(wait, signal);
+        }
+      }
+      /**
+       * The instance network of a rules-bearing call (SDK instance network; #2312 C4b, option B):
+       * the published proxy is compared with the call's rules and fence. A higher published fence
+       * is stale for this call. Equal rules and fence on a serving proxy leave it as it is. Any
+       * other difference is published only by the device's exclusive holder: delete, create and
+       * start with the call's rules and fence, the lease checked right before. A shared call
+       * refuses typed instead, before anything but inspects was sent, and the kernel upgrades
+       * once. A narrowing deletes the proxy, so every open connection ends with it; while it is
+       * absent the instance, on its internal network alone, has no egress path at all.
+       */
+      async function publish({ publicNetwork, networkFence: fence }: DockerNetwork) {
+        const rules = egressRules(p, publicNetwork);
+        const env = egressEnv(p, rules, fence);
+        const digest = rulesDigest(p, rules);
+        const found = await s.inspect(names.egress);
+        const current = found && checkEgress(found, p);
+        if (current && Number(current.fence) > Number(fence))
+          throw new StaleFenceError("A newer holder published this device's network.", {
+            current: Number(current.fence),
+          });
+        if (
+          current &&
+          current.fence === fence &&
+          current.rules === digest &&
+          same(current.env, env) &&
+          current.state === "running" &&
+          healthOf(current.health) === "healthy"
+        )
+          return;
+        if (call.exclusive !== true) throw new NetworkRepublishRequiredError(publicNetwork, fence);
+        await ensureNetwork(p.egress.network, false);
+        await ensureNetwork(names.network, true);
+        const path = `containers/${names.egress}`;
+        // The explicit `call.check()`s below (before the delete, before the create, after the
+        // create, after the healthy wait) repeat what `s.request` already does: it checks the
+        // lease before and after every Engine request. They are acceptable as written only
+        // because that per-request check covers each step; it must never be removed or
+        // "simplified" on the strength of these.
+        const raced = () =>
+          new StaleFenceError("Another holder republished this device's network meanwhile.");
+        if (found) {
+          // The proxy this call inspected, by its Id: a lease lost after the check can remove
+          // only that one, never a newer holder's proxy under the same name.
+          const old = found.Id;
+          requireProof(typeof old === "string" && DOCKER_ID.test(old));
+          await call.check();
+          const removed = await s.request("DELETE", `containers/${old}`, {
+            force: "true",
+            v: "false",
+          });
+          if (isGone(removed)) throw raced();
+          requireProof(removed === null);
+          if (await s.inspect(names.egress)) throw raced();
+        }
+        await call.check();
+        const created = exactKeys(
+          await s.request("POST", "containers/create", { name: names.egress }, () =>
+            dockerEgressBody(p, rules, fence),
+          ),
+          ["Id", "Warnings"],
+        );
+        const id = created.Id;
+        requireProof(typeof id === "string" && DOCKER_ID.test(id));
+        try {
+          requireProof(created.Warnings === null || Array.isArray(created.Warnings));
+          // The profile constants on inspect, before the start (spec §2.3).
+          const made = await s.inspect(names.egress);
+          requireProof(made && made.Id === id);
+          const before = checkEgress(made, p);
+          requireProof(
+            before.state === "created" &&
+              before.fence === fence &&
+              before.rules === digest &&
+              same(before.env, env),
+          );
+          await call.check();
+          requireProof((await s.request("POST", `${path}/start`)) === null);
+          await egressReady(id);
+          await call.check();
+        } catch (error) {
+          // Fail closed: the proxy this call created goes, by its Id; the device then has no
+          // egress until the next publication. Best effort: a dead route leaves it to that one.
+          await s.removeOwn(id).catch(() => undefined);
+          throw error;
+        }
+      }
+
+      /** Whether the instance runs now, without starting it (status, tail and kill never do). */
+      async function live(): Promise<boolean> {
+        const info = await s.inspect();
+        if (!info) throw new SandboxGoneError("The device's instance is gone.");
+        return checkContainer(info, p) === "running";
+      }
+      /** The whole retained output of a command that ended, window by window. */
+      async function output(tag: string, maxOutputBytes: number) {
+        const out = { stdout: "", stderr: "", truncated: false };
+        let offset = 0;
+        for (;;) {
+          const w = tailValue(
+            await s.agent("tail", { offset, maxBytes: DEVICE_BACKGROUND_TAIL_MAX_BYTES }, [tag]),
+            offset,
+            DEVICE_BACKGROUND_TAIL_MAX_BYTES,
+          );
+          out.stdout += w.stdout;
+          out.stderr += w.stderr;
+          out.truncated ||= w.truncated;
+          if (w.next === offset) {
+            requireProof(w.done, "The command's output is still being written.");
+            return out;
+          }
+          offset = w.next;
+          // The agent holds the output to maxOutputBytes; more is never read.
+          if (offset >= maxOutputBytes) return { ...out, truncated: out.truncated || !w.done };
+        }
+      }
 
       // The route sends only the pinned images' pulls while either is missing (C3): they come
-      // first, whatever the method.
+      // first, whatever the method, except a kill: an owed stop never waits on a registry.
       await s.guard();
-      if (!ready) {
+      if (!ready && op.method !== "kill") {
         for (const image of [p.image, p.egressImage])
           pulled(
             await s.request("POST", "images/create", { fromImage: image }, undefined, () =>
@@ -1078,6 +1922,9 @@ export function dockerTransport(
           );
           await s.volumes();
           requireProof(!(await s.inspect()), "An instance already exists under this name.");
+          // The network first: the instance's first process finds only the call's rules.
+          await publish(networkOf(op, p) as DockerNetwork);
+          await ensureNetwork(names.network, true);
           const created = exactKeys(
             await s.request("POST", "containers/create", { name: names.container }, () =>
               dockerContainerBody(p),
@@ -1105,6 +1952,8 @@ export function dockerTransport(
           const state = checkContainer(info, p);
           // A stopped container is only started by the route that created it (C3): replaced.
           if (state === "created" || state === "exited") return { value: "gone" };
+          // Before an unpause: a resumed process finds only the call's rules.
+          await publish(op);
           if (state === "paused") {
             requireProof(
               (await s.request("POST", `containers/${names.container}/unpause`)) === null,
@@ -1124,13 +1973,88 @@ export function dockerTransport(
           requireProof(after && checkContainer(after, p) === "paused");
           return { value: null };
         }
+        // The network goes with the instance (its fence's high-water mark too: the kernel's
+        // generation fences across a replacement).
         case "destroy":
+          await publishedProxy(op.fence);
           await removeContainer(op.fence, i.resourceId);
+          await removeNetwork(op.fence);
           return { value: null };
         case "destroyByName":
+          await publishedProxy(op.fence);
           await removeContainer(op.fence);
+          await removeNetwork(op.fence);
           return { value: null };
+        case "exec": {
+          await publish(networkOf(op, p) as DockerNetwork);
+          await running();
+          const tag = op.req.tag;
+          // A repeated tag (a retry after a lost reply) answers the first start: followed alike.
+          acceptedValue(
+            await s.agent("exec", commandFrame(op, credentials, proxyEnv(i.deviceId, tag)), [tag]),
+          );
+          const limit = performance.now() + op.req.timeoutMs + EXEC_SETTLE_MS;
+          let status: ExecStatus;
+          for (let wait = POLL_FIRST_MS; ; wait = Math.min(2 * wait, POLL_MAX_MS)) {
+            status = statusValue(await s.agent("status", {}, [tag]));
+            if (status.state === "exited") break;
+            requireProof(status.state === "running", "The command's record is missing.");
+            requireProof(
+              performance.now() < limit,
+              "The command did not end within its time limit.",
+            );
+            await pause(wait, signal);
+          }
+          const out = await output(tag, op.req.maxOutputBytes);
+          return {
+            value: {
+              exitCode: status.exitCode ?? null,
+              timedOut: status.timedOut === true,
+              stdout: out.stdout,
+              stderr: out.stderr,
+              truncated: out.truncated,
+            },
+          };
+        }
+        case "startBackground": {
+          await publish(networkOf(op, p) as DockerNetwork);
+          await running();
+          const tag = op.req.tag;
+          const started = acceptedValue(
+            await s.agent(
+              "background.start",
+              commandFrame(op, credentials, proxyEnv(i.deviceId, tag)),
+              [tag],
+            ),
+          );
+          return { value: { startedAt: started.startedAt } };
+        }
+        case "backgroundStatus":
+          // Not running: nothing runs in it; the outcome is unknown and never rerun (SDK).
+          if (!(await live())) return { value: { state: "exited", exitCode: null } };
+          return { value: statusValue(await s.agent("status", {}, [op.tag])) };
+        case "backgroundTail": {
+          if (!(await live()))
+            return { value: { stdout: "", stderr: "", nextByte: op.fromByte, truncated: false } };
+          const w = tailValue(
+            await s.agent("tail", { offset: op.fromByte, maxBytes: op.maxBytes }, [op.tag]),
+            op.fromByte,
+            op.maxBytes,
+          );
+          return {
+            value: { stdout: w.stdout, stderr: w.stderr, nextByte: w.next, truncated: w.truncated },
+          };
+        }
+        case "kill":
+          // A paused or stopped instance runs nothing now: no tag is acknowledged, the kill stays
+          // owed (a resume's settle keeps only the live tags).
+          if (!(await live())) return { value: { killed: [], stopped: [] } };
+          return {
+            value: killValue(await s.agent("kill", { tags: [...op.tags] }, op.tags), op.tags),
+          };
         default: {
+          const network = networkOf(op, p);
+          if (network) await publish(network);
           await running();
           const [sub, fields] = fileFrame(op);
           return { value: fileValue(op, await s.agent(sub, fields)) };
@@ -1184,8 +2108,17 @@ function stopAttempt(
           engineId: t.engineId,
           deploymentId: t.deploymentId,
         };
-        // Owed kills reach the agent from C4b; services are capability_missing until F1.
-        requireProof(target.obligation.kind === "shutdown");
+        // Services are capability_missing until F1: only shutdowns and owed kills are stopped.
+        const obligation = target.obligation;
+        // A retirement removes the instance: only a shutdown precedes it.
+        requireProof(!retirement || obligation.kind === "shutdown");
+        requireProof(
+          obligation.kind === "shutdown" ||
+            (obligation.kind === "kill" &&
+              TAG_V7.test(obligation.tag) &&
+              !!obligation.operationId &&
+              !!obligation.executionId),
+        );
         const s = session(
           route,
           p,
@@ -1224,6 +2157,23 @@ function stopAttempt(
           requireProof((await s.request("POST", `${path}/unpause`)) === null);
           now = await state();
         }
+        if (obligation.kind === "kill") {
+          // The tag's root supervisor stops its whole tree and tombstones the tag; a stopped or
+          // gone instance runs nothing. The host's stop proof settles it either way.
+          if (now === "running") {
+            const killed = killValue(
+              await s.agent("kill", { tags: [obligation.tag] }, [obligation.tag]),
+              [obligation.tag],
+            );
+            requireProof(
+              killed.stopped.includes(obligation.tag),
+              "The sandbox agent did not stop the command.",
+            );
+          }
+          requireProof((await route.verifyStop(target, signal)) === true);
+          await s.guard();
+          return { target, descendantsExited: true, admissionFenced: true } as const;
+        }
         if (now === "running") {
           requireProof(
             (await s.request("POST", `${path}/stop`, { t: String(STOP_SECONDS) })) === null,
@@ -1240,6 +2190,26 @@ function stopAttempt(
         if (retirement && now === "stopped") {
           requireProof((await s.request("DELETE", path, { v: "false" })) === null);
           requireProof(isGone(await s.request("GET", `${path}/json`)));
+        }
+        // The device's egress proxy goes with a retirement, before it settles (#2312 C4b):
+        // idempotent (a missing one is done), so a retried retirement or a later destroy finds
+        // it gone. A newer instance of the device then has no egress until its next publication
+        // (fail closed).
+        if (retirement) {
+          const egress = `containers/${names.egress}`;
+          const found = await s.inspect(names.egress);
+          if (found) {
+            const labels = record(record(found.Config).Labels);
+            requireProof(
+              found.Name === `/${names.egress}` &&
+                labels.owner === "kernel" &&
+                labels.device === `cap-device-${i.deviceId}` &&
+                labels.role === "egress",
+            );
+            const removed = await s.request("DELETE", egress, { force: "true", v: "false" });
+            requireProof(removed === null || isGone(removed));
+            requireProof(isGone(await s.request("GET", `${egress}/json`)));
+          }
         }
         return { target, descendantsExited: true, admissionFenced: true } as const;
       }
@@ -1286,3 +2256,33 @@ export const DOCKER_TRANSPORT_DECLARATIONS = {
   egressAllowlist: true,
   hostServices: false,
 } as const;
+
+/**
+ * The provider methods the transport serves (spec §2.7). A revision's other methods are dropped
+ * from its descriptor, so services (`ensureService`, `stopService`, `serviceRequest`, `openStream`
+ * and the rest) answer `capability_missing` until F1; `syncServiceNetwork` stays the child's
+ * deny-all snapshot.
+ */
+export const DOCKER_TRANSPORT_METHODS: ReadonlySet<string> = new Set([
+  "report",
+  "lowerCeiling",
+  "createFileSystem",
+  "destroyFileSystem",
+  "destroyFileSystemByName",
+  "create",
+  "resume",
+  "suspend",
+  "destroy",
+  "destroyByName",
+  "exec",
+  "startBackground",
+  "backgroundStatus",
+  "backgroundTail",
+  "kill",
+  "readFile",
+  "writeFile",
+  "stat",
+  "list",
+  "scan",
+  "syncServiceNetwork",
+]);
