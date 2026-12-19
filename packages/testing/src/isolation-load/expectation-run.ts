@@ -62,14 +62,54 @@ type Stage = NonNullable<NonNullable<Sample["kernel"]>["stages"]>[number];
 const ownTime = (stage: Stage) =>
   Math.max(0, stage.endedAt - stage.startedAt - (stage.waitMs ?? 0));
 
-/** The kernel's own PostgreSQL round trips inside a stage: external, the chain probe's. */
-function queriesIn(sample: Sample, stage: Stage): number {
-  let sum = 0;
-  for (const q of sample.kernel?.kernelQueries ?? []) {
-    if (q.endedAt === null || q.startedAt < stage.startedAt || q.endedAt > stage.endedAt) continue;
-    sum += q.endedAt - q.startedAt;
+/** Spans merged where they overlap, in start order. */
+function mergeSpans<T extends { startedAt: number; endedAt: number }>(
+  spans: readonly T[],
+): Array<{ startedAt: number; endedAt: number; members: T[] }> {
+  const merged: Array<{ startedAt: number; endedAt: number; members: T[] }> = [];
+  for (const span of [...spans].sort((a, b) => a.startedAt - b.startedAt)) {
+    const last = merged.at(-1);
+    if (last && span.startedAt < last.endedAt) {
+      last.endedAt = Math.max(last.endedAt, span.endedAt);
+      last.members.push(span);
+    } else merged.push({ startedAt: span.startedAt, endedAt: span.endedAt, members: [span] });
   }
-  return sum;
+  return merged;
+}
+
+/**
+ * The stage's own PostgreSQL round trips inside it: external, the chain probe's. A round trip
+ * tagged with another stage (a cold call's policy read, which runs during its grant check, #2308)
+ * is that stage's and never subtracted here, so the enclosing stage is not understated. Own round
+ * trips that overlap count once.
+ */
+function queriesIn(sample: Sample, stage: Stage): number {
+  const inside = (sample.kernel?.kernelQueries ?? []).flatMap((q) =>
+    q.endedAt === null ||
+    q.stage !== undefined ||
+    q.startedAt < stage.startedAt ||
+    q.endedAt > stage.endedAt
+      ? []
+      : [{ startedAt: q.startedAt, endedAt: q.endedAt }],
+  );
+  return mergeSpans(inside).reduce((sum, span) => sum + span.endedAt - span.startedAt, 0);
+}
+
+/**
+ * The time of nested stages, overlapping ones counted once: each merged span less its members'
+ * run-queue waits. A lone stage is its {@link ownTime}. Subtracting every member's wait keeps the
+ * span no longer than the stages' own time, so the parent's own time is never understated.
+ */
+function nestedTime(stages: readonly Stage[]): number {
+  return mergeSpans(stages).reduce(
+    (sum, span) =>
+      sum +
+      Math.max(
+        0,
+        span.endedAt - span.startedAt - span.members.reduce((w, m) => w + (m.waitMs ?? 0), 0),
+      ),
+    0,
+  );
 }
 
 /** The preflight's nested stages that are a wait, external or another component's time. */
@@ -111,7 +151,8 @@ export function stageTime(sample: Sample, component: PathComponent): number | un
       // the slot's queue wait, the config resolution, the policy read and (cold) the grant check
       // are another component's, a wait or external
       const nested = [...PREFLIGHT_NESTED, ...(cold ? (["grant-check"] as const) : [])];
-      const inner = nested.reduce((t, name) => t + (sum(of(name)) ?? 0), 0);
+      // a cold policy read overlaps its grant check (#2308): their span counts once
+      const inner = nestedTime(nested.flatMap((name) => of(name)));
       return Math.max(0, total - inner);
     }
     case "grant-check":

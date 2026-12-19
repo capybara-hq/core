@@ -200,6 +200,47 @@ describe("isolated I/O diagnostics", () => {
     expect(issued).toHaveLength(6);
   });
 
+  it("times a submitted query object by its callback, as scoped standalone reads are sent (#2308)", async () => {
+    const pool = new EventEmitter();
+    pool.on("acquire", traceCheckout);
+    // node-postgres returns a submitted query object, not a promise, and calls its callback
+    const client = {
+      query: (query: { callback: (error: Error | null) => void }) => {
+        setImmediate(() => query.callback(query === failing ? new Error("boom") : null));
+        return query;
+      },
+    } as unknown as pg.PoolClient;
+    const seen: (Error | null)[] = [];
+    const submitted = (text: string) => ({
+      text,
+      callback: (error: Error | null) => {
+        seen.push(error);
+      },
+    });
+    const ok = submitted("select org_id from capybara.extension_capacity_overrides");
+    const failing = submitted("select 1");
+    const untraced = submitted("select 2");
+    const untracedCallback = untraced.callback;
+    const events = listen<KernelQueryDiagnostic>(kernelQueryDiagnostics);
+    pool.emit("acquire", client);
+    const settled = () => new Promise((resolve) => setImmediate(resolve));
+    await traceKernelQueries("call-4", async () => {
+      client.query(ok as never);
+      client.query(failing as never);
+      await settled();
+    });
+    client.query(untraced as never);
+    await settled();
+    expect(seen).toEqual([null, expect.any(Error), null]);
+    // the untraced call's query object is passed on untouched
+    expect(untraced.callback).toBe(untracedCallback);
+    expect(events.map((event) => [event.callId, event.statement, event.ok])).toEqual([
+      ["call-4", "select", true],
+      ["call-4", "select", false],
+    ]);
+    for (const event of events) expect(event.endedAt).toBeGreaterThanOrEqual(event.startedAt);
+  });
+
   it("reads the call when a query is issued, never at checkout", async () => {
     const pool = new EventEmitter();
     pool.on("acquire", traceCheckout);

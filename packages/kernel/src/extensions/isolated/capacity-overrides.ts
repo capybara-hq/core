@@ -41,6 +41,29 @@ const storedDeployment = DeploymentCapacityOverride.extend({
   mode: DeploymentCapacityOverride.shape.mode.catch("dedicated"),
 });
 
+/**
+ * A stored org override that does not decode: refuses admission. Its log line and metric are
+ * {@link report}ed once by whoever consumes the refusal; `readFor` reports before throwing unless
+ * its caller defers it (a cold isolated admission reports only after its grant passed, #2308).
+ * Neither carries the stored JSON or validation details.
+ */
+export class InvalidOrgCapacityOverride extends ApiError {
+  private reported = false;
+
+  constructor(private readonly onReport: () => void) {
+    super(
+      "extension.admission_refused",
+      "Invalid organization capacity override. Ask a super admin to PATCH the organization capacity with weight, maxShare, maxUpgrades and mode set to dedicated.",
+    );
+  }
+
+  report(): void {
+    if (this.reported) return;
+    this.reported = true;
+    this.onReport();
+  }
+}
+
 function effectiveMode(override: Override | null, inherited: Mode): Mode {
   return override?.mode === undefined || override.mode === "inherit" ? inherited : override.mode;
 }
@@ -55,10 +78,14 @@ export class CapacityOverrides {
     @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
   ) {}
 
-  /** Returns saved preferences. Serving groups always include the org in their key. */
+  /**
+   * Returns saved preferences. Serving groups always include the org in their key. An invalid
+   * org override throws {@link InvalidOrgCapacityOverride}, reported first unless `deferReport`.
+   */
   async readFor(
     plugin: string,
     orgId?: string,
+    { deferReport = false }: { deferReport?: boolean } = {},
   ): Promise<{
     extension: DeploymentOverride | null;
     org: OrgOverride | null;
@@ -66,7 +93,10 @@ export class CapacityOverrides {
     // A stale maxUpgrades can admit a connection after an admin lowered the ceiling.
     // Reading both small rows costs one indexed lookup, as would validating their versions.
     const { extension, org } = await this.readRows(plugin, orgId ?? null);
-    if (org instanceof ApiError) throw org;
+    if (org instanceof InvalidOrgCapacityOverride) {
+      if (!deferReport) org.report();
+      throw org;
+    }
     return { extension, org };
   }
 
@@ -91,7 +121,9 @@ export class CapacityOverrides {
       const { extension, org } = await this.readRows(plugin, orgId);
       // Never merge against a corrupt row or infer that it allowed shared lanes. A full
       // replacement keeps dedicated mode until the normal browser step-up can relax it.
-      const invalid = org instanceof ApiError;
+      const invalid = org instanceof InvalidOrgCapacityOverride;
+      // the admin path reports the corrupt row as every read did before #2308
+      if (invalid) org.report();
       if (
         invalid &&
         (changes.mode !== "dedicated" || !OrgCapacityOverride.required().safeParse(changes).success)
@@ -177,16 +209,18 @@ export class CapacityOverrides {
     };
   }
 
-  private decodeOrg(plugin: string, orgId: string, overrides: unknown): OrgOverride | ApiError {
+  private decodeOrg(
+    plugin: string,
+    orgId: string,
+    overrides: unknown,
+  ): OrgOverride | InvalidOrgCapacityOverride {
     const parsed = OrgCapacityOverride.safeParse(overrides);
     if (parsed.success) return parsed.data;
-    const error = new ApiError(
-      "extension.admission_refused",
-      "Invalid organization capacity override. Ask a super admin to PATCH the organization capacity with weight, maxShare, maxUpgrades and mode set to dedicated.",
-    );
-    // Neither the stored JSON nor validation details belong in logs or API responses.
-    this.log.error(error.message, { plugin, orgId });
-    recordInvalidOrgOverride(plugin);
+    const error: InvalidOrgCapacityOverride = new InvalidOrgCapacityOverride(() => {
+      // Neither the stored JSON nor validation details belong in logs or API responses.
+      this.log.error(error.message, { plugin, orgId });
+      recordInvalidOrgOverride(plugin);
+    });
     return error;
   }
 
