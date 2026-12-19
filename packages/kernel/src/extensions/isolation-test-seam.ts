@@ -47,13 +47,29 @@ export function admitsModelFixture(grant: ModelFixtureGrant, section: PluginExte
   return grant[MODEL_FIXTURE_SECTION] === section;
 }
 
+/**
+ * The seam's admission flags of a plugin (TESTS ONLY), never `deviceFullAccess`: only a live
+ * revision grant acknowledges the device realm (wiring design, "Realm placement"), so a flag cast
+ * into the seam is dropped here, at its one source (#2278 M2).
+ */
+export function testAdmissionFor(
+  options: KernelIsolationTestSeams | undefined,
+  plugin: string,
+): IsolatedSectionGrant | undefined {
+  const grant = options?.[KERNEL_ISOLATION_TEST_SEAMS]?.admission?.[plugin];
+  if (grant === undefined) return undefined;
+  // the seam's type has no such flag: a cast one is dropped all the same
+  const { deviceFullAccess: _forged, ...flags } = grant as IsolatedSectionGrant;
+  return flags;
+}
+
 /** Preserve other test grants. Only a verified config archive receives a section-bound exception. */
 export function testSectionGrantFor(
   options: KernelIsolationTestSeams | undefined,
   plugin: string,
   source: { section: PluginExtensionSection; sha512?: string | undefined },
 ): IsolatedSectionGrant | undefined {
-  const grant = options?.[KERNEL_ISOLATION_TEST_SEAMS]?.admission?.[plugin];
+  const grant = testAdmissionFor(options, plugin);
   const { section, sha512 } = source;
   const { name, version } = section.manifest;
   if (name !== plugin || !sha512 || !modelFixtureFor(options, { plugin, version, sha512 }))

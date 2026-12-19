@@ -224,11 +224,13 @@ import {
   publisherProofRefusal,
   type RevisionPlacement,
   revisionPlacementOf,
+  withTestAdmission,
 } from "./isolated/tier.js";
 import { ExtensionUsageCounters, ExtensionUsageFlusher } from "./isolated/usage.js";
 import {
   channelFixtureFor,
   modelFixtureFor,
+  testAdmissionFor,
   testIsolatedPointsFor,
   testSectionGrantFor,
 } from "./isolation-test-seam.js";
@@ -2456,7 +2458,7 @@ export class ExtensionHost {
 
   /** Installed revisions retain only the named test grants. The model pin is config-only. */
   private testAdmission(name: string): IsolatedSectionGrant | undefined {
-    return this.options[KERNEL_ISOLATION_TEST_SEAMS]?.admission?.[name];
+    return testAdmissionFor(this.options, name);
   }
 
   /**
@@ -2495,8 +2497,10 @@ export class ExtensionHost {
       { name: spec.manifest.name, version: spec.manifest.version, section: isolated.section },
       grant,
     );
-    const test = testSectionGrantFor(this.options, spec.manifest.name, isolated);
-    return test === undefined ? granted : { ...granted, ...test };
+    return withTestAdmission(
+      granted,
+      testSectionGrantFor(this.options, spec.manifest.name, isolated),
+    );
   }
 
   /** The tier this replica serves the exact revision in, or undefined when it does not serve it. */
@@ -2532,10 +2536,13 @@ export class ExtensionHost {
     if (tier !== "trusted" || !leaseStateOf(grant).realmsRevoked.includes("server")) return tier;
     if (realmAfterRevocation(grant, "server") === "isolated") {
       try {
-        assertIsolatedSection(revision.section, {
-          ...isolatedSectionGrant(revision, grant),
-          ...this.testAdmission(revision.name),
-        });
+        assertIsolatedSection(
+          revision.section,
+          withTestAdmission(
+            isolatedSectionGrant(revision, grant),
+            this.testAdmission(revision.name),
+          ),
+        );
         return "isolated";
       } catch {
         throw new RevocationPendingError(
@@ -3011,10 +3018,10 @@ export class ExtensionHost {
           isolated: {
             root: c.root,
             section: c.d.section,
-            grant: {
-              ...isolatedSectionGrant(c.d, grantsBySha?.get(c.d.sha256)),
-              ...this.testAdmission(c.d.name),
-            },
+            grant: withTestAdmission(
+              isolatedSectionGrant(c.d, grantsBySha?.get(c.d.sha256)),
+              this.testAdmission(c.d.name),
+            ),
           },
         }),
         source: "install",
@@ -3992,7 +3999,7 @@ export class ExtensionHost {
           isolated: {
             root,
             section,
-            grant: { ...isolatedSectionGrant(d, surface), ...this.testAdmission(d.name) },
+            grant: withTestAdmission(isolatedSectionGrant(d, surface), this.testAdmission(d.name)),
           },
         };
         this.assertReloadDependencies(spec);
@@ -5521,7 +5528,13 @@ export class ExtensionHost {
               version: manifest.version,
               sha512: spec.isolated.sha512,
             }) && { modelFixture: { seams: this.options, sha512: spec.isolated.sha512 } }),
-          grant: stage ? spec.isolated.grant : await this.isolatedGrantFor(spec),
+          // a staged start reuses the convergence's admission, except the device realm of host
+          // services, read again from the live grant (#2278 L5; the lease refuses per call too)
+          grant:
+            stage &&
+            !(spec.isolated.section.manifest.permissions?.deviceAccess?.hostServices?.length ?? 0)
+              ? spec.isolated.grant
+              : await this.isolatedGrantFor(spec),
           // the kernel's permission set (tables parsed from the migration SQL), never the author's
           // annotation: what the grant was reviewed for
           declaresTables: spec.permissions.tables.length > 0,
