@@ -17,6 +17,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import type { Redis } from "ioredis";
 import { sql } from "kysely";
 import { z } from "zod";
+import type { Keyring } from "../ctx/secrets.js";
 import { deviceNotFound, machineRevoked } from "../devices/errors.js";
 import { ApiError } from "../errors.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
@@ -24,7 +25,7 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { currentScope } from "../infra/database/org-scope.js";
 import { currentStore } from "../infra/database/transaction-host.js";
 import { LockService } from "../infra/lock/lock.service.js";
-import { KERNEL_BUS, KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
+import { KERNEL_BUS, KERNEL_LOGGER, KEYRING, REDIS } from "../infra/tokens.js";
 import { KERNEL_ISOLATION_TEST_SEAMS, type KernelIsolationTestSeams } from "../lifecycle/tokens.js";
 import { linkSignals } from "../linked-signal.js";
 import type { KernelLogger } from "../log.js";
@@ -40,6 +41,7 @@ import {
   isStreamBinding,
   type StreamBinding,
 } from "../sandbox/stream-binding.js";
+import { type AdmissionContext, signAdmission } from "./admission-mac.js";
 import {
   type DialInConnectionFence,
   dispatchPair,
@@ -47,6 +49,7 @@ import {
   hostStopOf,
   ISOLATED_EXEC_DEADLINE_MS,
   ISOLATED_UNARY_DEADLINE_MS,
+  type IsolatedItem,
   type IsolatedPin,
   isolatedFrame,
   isolatedKeys,
@@ -225,6 +228,7 @@ export class DialInRelay {
     const host = {
       db,
       redis: this.redis,
+      keyring: this.keyring,
       bus: this.bus,
       cap: () => this.config.get().devices.dialIn.maxFrameBytes,
       margin: () => this.marginMs(),
@@ -254,6 +258,7 @@ export class DialInRelay {
     @Inject(KERNEL_LOGGER) private readonly log: Pick<KernelLogger, "warn" | "info">,
     @Inject(DeviceTargets)
     private readonly targets: Pick<DeviceTargets, "state" | "current">,
+    @Inject(KEYRING) private readonly keyring: Keyring,
   ) {}
 
   /** Test seam: the answer margin in ms instead of {@link answerMarginMs} (null: computed). */
@@ -985,7 +990,7 @@ async function sample(redis: Redis, deviceId: string, cap: number) {
 }
 
 // KEYS: lease, transport, list, outstanding, state, answer, ordinary taken.
-// ARGV: holder, original bytes, digest, request id. All changes are one-way.
+// ARGV: holder, original bytes, admission MAC, request id. All changes are one-way.
 export const isolatedOwner = `
 local nowParts=redis.call('TIME')
 local now=nowParts[1]*1000+math.floor(nowParts[2]/1000)
@@ -998,7 +1003,7 @@ local function owner(item)
  and t.connectionId==p.connectionId and t.maxFrameBytes==p.maxFrameBytes
 end
 local function matches()
- return redis.call('HGET',KEYS[5],'raw')==ARGV[2] and redis.call('HGET',KEYS[5],'digest')==ARGV[3]
+ return redis.call('HGET',KEYS[5],'raw')==ARGV[2] and redis.call('HGET',KEYS[5],'mac')==ARGV[3]
 end
 `;
 const ENQUEUE = `-- isolated:enqueue
@@ -1015,7 +1020,7 @@ if op=='kill' or op=='stopTree' or op=='service.stop' or op=='service.stopHost'
  or op=='lowerCeiling' or op=='destroy' then limit=40 end
 if redis.call('LLEN',KEYS[3])>=limit or redis.call('ZCARD',KEYS[4])>=limit
  or redis.call('EXISTS',KEYS[5],KEYS[6])~=0 then return 0 end
-redis.call('HSET',KEYS[5],'phase','queued','raw',ARGV[2],'digest',ARGV[3])
+redis.call('HSET',KEYS[5],'phase','queued','raw',ARGV[2],'mac',ARGV[3])
 redis.call('PEXPIREAT',KEYS[5],item.expiresAt+ARGV[5])
 redis.call('ZADD',KEYS[4],item.expiresAt,item.id)
 redis.call('RPUSH',KEYS[3],ARGV[2])
@@ -1052,10 +1057,29 @@ local item=cjson.decode(ARGV[2])
 if not owner(item) or now>=item.expiresAt then return {'unknown'} end
 return {phase,redis.call('GET',KEYS[6])}`;
 
+/** An admitted item: its canonical bytes and its admission MAC (`admission-mac.ts`). */
+export interface AdmittedIsolated {
+  item: IsolatedItem;
+  raw: string;
+  mac: string;
+}
+
+/** The admission context of an item, as the relay that admits it states it. */
+export function admissionContext(item: IsolatedItem): AdmissionContext {
+  return {
+    orgId: item.pin.orgId,
+    deviceId: item.pin.deviceId,
+    requestId: item.id,
+    connectionId: item.pin.connectionId,
+    dispatchGeneration: item.pin.dispatchGeneration,
+    expiresAt: item.expiresAt,
+  };
+}
+
 export function isolatedCommand(
   redis: Redis,
   holder: string,
-  { raw, digest, item }: ReturnType<typeof encodeIsolated>,
+  { raw, mac, item }: AdmittedIsolated,
 ) {
   const {
     id,
@@ -1075,7 +1099,7 @@ export function isolatedCommand(
       deviceTakenKey(id),
       holder,
       raw,
-      digest,
+      mac,
       id,
       ...extra,
     );
@@ -1146,6 +1170,8 @@ export async function releaseStoppedExecs(
 
 type FixtureHost = {
   redis: Redis;
+  /** Signs admitted items (`admission-mac.ts`). */
+  keyring: Keyring;
   bus: ExtensionContext["bus"];
   cap: () => number;
   margin: () => number;
@@ -1175,7 +1201,7 @@ async function captureIsolated(
   timeoutMs: number,
   binding?: StreamBinding,
 ) {
-  const { redis, db, bus } = host;
+  const { redis, db, bus, keyring } = host;
   const stream = typeof operation === "object" && "stream" in operation;
   if (
     currentStore() ||
@@ -1342,11 +1368,16 @@ async function captureIsolated(
         if (!isDeepStrictEqual(wrapper, { ...expected, frame: { ...frame, deadlineMs: budget } }))
           refused();
         effectiveDeadline = deadline - timeoutMs + budget;
-        const admittedItem = encodeIsolated({
+        const admittedBytes = encodeIsolated({
           ...encoded.item,
           expiresAt: queuedAt + budget,
           request: { deadlineMs: budget, body },
         });
+        // the MAC from the keyring is what the gateway trusts, never the bytes in Redis alone
+        const admittedItem: AdmittedIsolated = {
+          ...admittedBytes,
+          mac: signAdmission(keyring, admissionContext(admittedBytes.item), admittedBytes.raw),
+        };
         run = isolatedCommand(redis, holder, admittedItem);
         live();
         unsubscribe = await bus.subscribe(deviceResTopic(id), notify);

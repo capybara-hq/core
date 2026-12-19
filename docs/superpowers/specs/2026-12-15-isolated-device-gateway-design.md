@@ -62,9 +62,38 @@ The original head remains structurally identical, but its pinned generation is s
 
 Use a dedicated, versioned Redis list scoped to device and original connection. Use independent short-lived per-id state and result keys. Derive keys inside the approved files from trusted values with an unambiguous namespace. The existing device wake-up topic is a hint only and carries no snapshot. Keep ordinary TAKE, PUT_BACK, ACCEPT, GIVE_UP, unpinned cancels and reconnect behavior unchanged. Poll or nudge within the existing drain lifecycle. Keep control drain priority and bound isolated work between ordinary queue checks.
 
-The closed item has top-level type isolated.req.v1, request id, expiry and conservative queue time, mandatory pin, and a nested request payload containing only deadlineMs and the admitted body. Do not put a standalone ordinary req at the top level. Do not duplicate the original connection fields in ordinary positions. Use a closed schema at each level, finite bounded integers, exact ids, the SDK body parser, exact role and method allowlist, and size limits before decoding. Bind the serialized item to a host-created per-id digest at enqueue. An isolated list reader accepts only this version and never calls the ordinary parser as fallback. An ordinary reader at the old revision drops the unknown type even if misrouted. A missing pin, swapped body, changed discriminator, ordinary req in the isolated list, unknown version or missing state never sends. No queue metadata goes through the /10 parser. Build a fresh outbound frame from type req, id, deadlineMs and the validated body, applying existing timing rules. Preserve the M1 comparison at the LocalGateway boundary.
+The closed item has top-level type isolated.req.v1, request id, expiry and conservative queue time, mandatory pin, and a nested request payload containing only deadlineMs and the admitted body. Do not put a standalone ordinary req at the top level. Do not duplicate the original connection fields in ordinary positions. Use a closed schema at each level, finite bounded integers, exact ids, the SDK body parser, exact role and method allowlist, and size limits before decoding. Bind the serialized item to a host-created per-id admission MAC at enqueue (see "Admission MAC (G1)" below). An isolated list reader accepts only this version and never calls the ordinary parser as fallback. An ordinary reader at the old revision drops the unknown type even if misrouted. A missing pin, swapped body, changed discriminator, ordinary req in the isolated list, unknown version or missing state never sends. No queue metadata goes through the /10 parser. Build a fresh outbound frame from type req, id, deadlineMs and the validated body, applying existing timing rules. Preserve the M1 comparison at the LocalGateway boundary.
 
 Only an opted-in upgraded holder publishes support, inside its token-scoped capacity record. A legacy holder cannot take isolated work. Mixed fleets keep production off. New callers refuse absent support before enqueue. A downgrade or reconnect after enqueue creates another holder and cannot consume the old list. Let the old items expire and classify based on recorded evidence. Enable any later production producer only after all consumers are upgraded and validated. Rollback disables producers first and waits out bounded in-flight work. Never translate outstanding items to a legacy req.
+
+### Admission MAC (G1, as built 2026-12-19)
+
+The 5.3a gate's G1 (#2254 L1). Before it, the state record held a plain sha256 of the queued
+bytes, next to those bytes in Redis. Anyone who could write Redis could replace both together.
+
+- **Trust root: the kernel keyring.** The relay that admits an item signs it with HMAC-SHA256
+  under a key derived from the master key (HKDF, info `capybara:dial-in-isolated-admission`,
+  `dial-in/admission-mac.ts`). Write access to Redis alone cannot forge, move or revive work.
+- **What it binds,** each part length-prefixed: a domain tag and version, the org, the device,
+  the request id, the target connection and its dispatch generation, the expiry, and the
+  canonical bytes. The gateway verifies in its own context (its org, device and connection, and
+  the id under which the MAC was stored), at take and again when it correlates an answer.
+  Expiry is checked from the bound value.
+- **Verification** is constant-time. A missing, malformed or unverifiable MAC, an expired
+  context, or keys that cannot be read refuse with no frame written. Rotation: the current key
+  signs, previous keys only verify, and a key that has left the keyring verifies nothing.
+- **Evidence.** `admission-mac.test.ts` covers the context binding, length prefixing, expiry,
+  rotation, a retired key and fail-closed key reads. `isolated-gateway.dual.test.ts` writes
+  every Redis structure of a queued item the way a forger with Redis access would:
+  - a rewritten command with its recomputed sha256;
+  - a valid pair moved to another request id;
+  - a pair signed for another device;
+  - an expired pair revived with a later expiry;
+  - a MAC under a retired key.
+
+  Each is refused at take with no frame. An item rewritten after it was sent gets no answer
+  correlated. Each of these goes red without the gateway's MAC check. A validly signed expired
+  entry is refused too, by the item's own expiry checks.
 
 ## Request state and bounded work
 
@@ -72,7 +101,7 @@ Use a maximum of 32 outstanding isolated attempts per device and connection, inc
 
 The relay allocates one UUID in the host route before T08 forms the frame. Verify the exact four-field T08 wrapper (deviceId, expectedConnectionId, maxFrameBytes, frame) against that closure. Never assign another id in the queue. For lowerCeiling compare the parsed operation with the host's immutable reduction, including epoch, revision and the exact set of requested switches. Compare both resulting maxima against the head's expected consent. Require equality with the original pending head at all authority reads. A cleared or replaced target cannot newly authorize dispatch. No request body can choose an arbitrary operation. The separate network test uses host-admitted, untimed service.network input directly, before any T08 timing transformation. All ordinary-path tests keep their original producer.
 
-Keep an opaque digest of the exact original queue bytes in the TTL state record along with the original pin and the bounded target facts needed for revalidation. Do not store credentials there. For results read by id alone, use the stored trusted target facts and pin. A missing or expired isolated record must not enter ordinary settlement. Use disjoint result and taken namespaces, unique host ids and an atomic check that no ordinary mark exists for an isolated id. Isolated results require an isolated record regardless of any untrusted body fields. Do not infer an isolated id from a machine-supplied label. Notification only prompts a scoped read. Refuse a result whose original request or expiry proof is missing. Only fixed categories and counters may be logged.
+Keep the admission MAC of the exact original queue bytes in the TTL state record along with the original pin and the bounded target facts needed for revalidation. Do not store credentials there. For results read by id alone, use the stored trusted target facts and pin. A missing or expired isolated record must not enter ordinary settlement. Use disjoint result and taken namespaces, unique host ids and an atomic check that no ordinary mark exists for an isolated id. Isolated results require an isolated record regardless of any untrusted body fields. Do not infer an isolated id from a machine-supplied label. Notification only prompts a scoped read. Refuse a result whose original request or expiry proof is missing. Only fixed categories and counters may be logged.
 
 ## Taking, writing and settling
 

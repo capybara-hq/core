@@ -277,8 +277,11 @@ describe("isolated queue v1", () => {
       expect(() => encodeIsolated(at(ISOLATED_UNARY_DEADLINE_MS + 1, other))).toThrow();
   });
   it("projects exactly the SDK frame and authenticates the original bytes and list", () => {
-    const { raw, digest } = encodeIsolated(item);
-    const read = (s = raw, d = digest, l = list, now = 1200) => decodeIsolated(s, d, l, 4096, now);
+    const { raw } = encodeIsolated(item);
+    // stands in for the admission MAC (admission-mac.test.ts): only the admitted item verifies
+    const admitted = (i: unknown) => JSON.stringify(i) === raw;
+    const read = (s = raw, authentic = admitted, l = list, now = 1200) =>
+      decodeIsolated(s, l, 4096, now, authentic);
     const verified = read();
     expect(parseDialInKernelFrame(JSON.stringify(isolatedFrame(verified)), 4096)).toStrictEqual({
       type: "req",
@@ -293,10 +296,11 @@ describe("isolated queue v1", () => {
       " ".repeat(8193),
     ])
       expect(() => read(s)).toThrow();
-    for (const d of ["", "0".repeat(64)]) expect(() => read(raw, d)).toThrow();
-    expect(() => read(raw, digest, `${list}x`)).toThrow();
-    expect(() => read(raw, digest, list, 3000)).toThrow();
-    expect(() => decodeIsolated(raw, digest, list, 4095, 1200)).toThrow();
+    // the bytes alone prove nothing: an item whose admission MAC does not verify is refused
+    expect(() => read(raw, () => false)).toThrow();
+    expect(() => read(raw, admitted, `${list}x`)).toThrow();
+    expect(() => read(raw, admitted, list, 3000)).toThrow();
+    expect(() => decodeIsolated(raw, list, 4095, 1200, () => true)).toThrow();
   });
   it("requires all fields and refuses extras or noncanonical values at every level", () => {
     for (const path of ["", "pin", "request", "request.body", "request.body.args"]) {
