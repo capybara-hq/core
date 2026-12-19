@@ -39,6 +39,7 @@ import {
   expectationRulesHash,
   type LaneRise,
   type LeakMetrics,
+  laneReapWaitMs,
   laneStopCheck,
   leakCheck,
   type PathVariant,
@@ -1000,7 +1001,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
               // count to come back, bounded by the idle reap interval after the load stopped.
               const idleReapMs = resolveCapacity(capacity).idleReapMs;
               const baseline = Math.min(...risen.map((window) => leakStart[window]?.lanes ?? 0));
-              const deadline = loadStoppedAt + idleReapMs + RULES.laneStopGraceMs;
+              const deadline = loadStoppedAt + laneReapWaitMs(idleReapMs, selfTest);
               log(
                 `Lanes rose: waiting up to ${Math.round((deadline - performance.now()) / 1000)} s for the idle reap`,
               );

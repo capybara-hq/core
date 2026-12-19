@@ -25,6 +25,7 @@ import {
   inventoryComponents,
   judgeLatency,
   LANE_STOP_INVALID,
+  laneReapWaitMs,
   laneStopCheck,
   leakCheck,
   PINS,
@@ -370,6 +371,11 @@ describe("the verdict", () => {
     expect(leakCheck(start, { ...start, lanes: 11 }).status).toBe("pass");
     expect(leakCheck(start, { ...start, pgBackends: 12 }).status).toBe("leak");
     expect(leakCheck(start, { ...start, kernelHandles: null }).status).toBe("no data");
+  });
+
+  it("waits the idle reap interval plus the grace for risen lanes, a self-test only its share", () => {
+    expect(laneReapWaitMs(120_000)).toBe(120_000 + RULES.laneStopGraceMs);
+    expect(laneReapWaitMs(120_000, 0.01)).toBeCloseTo((120_000 + RULES.laneStopGraceMs) * 0.01);
   });
 
   it("compares the median T_c with L_c = m_c · p99_c", () => {

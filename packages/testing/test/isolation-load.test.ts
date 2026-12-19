@@ -1594,6 +1594,73 @@ describe("channel window evidence", () => {
     },
   );
 
+  it("offers inbound channel events through the traced sub-window, the verdict windows' unchanged", async () => {
+    vi.useFakeTimers();
+    try {
+      const run = async (tracedWindow: boolean) => {
+        const events: string[] = [];
+        const arm = {
+          kind: "control",
+          replicas: [{}],
+          async trace(on: boolean) {
+            events.push(`trace ${on}`);
+          },
+          async fenceGrant() {},
+          async call(_replica: number, workload: string) {
+            if (workload === "channel") events.push("channel");
+            return { ok: true, answer: {}, latencyMs: 1 };
+          },
+        } as unknown as Arm;
+        const fake = { url: "fake" };
+        const infra = {
+          processes: new AbortController(),
+          upstream: { ready: {} },
+          mcp: fake,
+          channel: fake,
+          model: fake,
+        } as unknown as Parameters<typeof drive>[0]["infra"];
+        const offered = {
+          modelStreams: 0,
+          toolInvocationsPerSecond: 0,
+          inboundEventsPerSecond: 20,
+        };
+        const pending = drive({
+          arm,
+          infra,
+          members: 100,
+          heavyPrincipals: 0,
+          seed: 1,
+          profile: {
+            ...ciProfile,
+            warmupMs: 100,
+            load: { ...ciProfile.load, cold: { bursts: 1, burstSize: 1 } },
+          },
+          schedule: { offered, steadyMs: 1000, burst: { offered, durationMs: 1000 } },
+          ...(tracedWindow && { tracedWindow: { maxMs: 2_000, enough: () => false } }),
+          onPhase: async () => {},
+        });
+        await vi.advanceTimersByTimeAsync(8_000);
+        return { events, result: await pending };
+      };
+      const traced = await run(true);
+      // the gateway stream is never idle through the sub-window: it carries the steady channel load
+      const open = traced.events.indexOf("trace true");
+      const close = traced.events.indexOf("trace false");
+      expect(open).toBeGreaterThanOrEqual(0);
+      expect(
+        traced.events.slice(open, close).filter((e) => e === "channel").length,
+      ).toBeGreaterThan(10);
+      // the verdict windows' channel schedules do not depend on the sub-window
+      const digests = (r: Awaited<ReturnType<typeof run>>) =>
+        r.result.channelPlans
+          ?.filter((p) => p.phase !== "warmup")
+          .map((p) => [p.phase, p.digest, p.scheduled]);
+      expect(digests(traced)).toEqual(digests(await run(false)));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("replays identical channel offers despite different model completion rates", async () => {
     vi.useFakeTimers();
     try {

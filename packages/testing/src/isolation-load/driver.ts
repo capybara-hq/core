@@ -347,6 +347,11 @@ export async function drive(opts: {
     schedule?.burst?.offered.inboundEventsPerSecond ?? offered.inboundEventsPerSecond,
     second,
   );
+  // The traced sub-window's inbound channel events at the steady rate, so it carries the same load
+  // (and the channel's gateway stream never idles through it). Drawn after the verdict windows'
+  // batches, so their schedules and digests do not depend on whether a sub-window runs.
+  const tracedChannel =
+    opts.tracedWindow && prepareChannel(offered.inboundEventsPerSecond, opts.tracedWindow.maxMs);
   let connectorSequence = 0;
   // the traced sub-window: every call issued while it is open is traced
   let tracing = false;
@@ -600,6 +605,8 @@ export async function drive(opts: {
       const traceStart = now();
       const begun = performance.now();
       tracing = true;
+      // ends with the sub-window: the replay stops once the phase moves on to steady-a
+      if (tracedChannel) stops.push(replay(tracedChannel, now(), limit.maxMs));
       let tracedProbes = 0;
       const tracedProbeTimer = setInterval(() => {
         if (!tracing) return;

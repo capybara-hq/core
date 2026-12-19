@@ -754,6 +754,15 @@ export interface LaneRise {
 }
 
 /**
+ * How long after the load stopped the harness waits for a risen lane count to come back: the idle
+ * reap interval plus the reaper's grace. A harness self-test takes its scale's share, like the leak
+ * wait, so it never waits a full reap interval; its expectations are no data anyway.
+ */
+export function laneReapWaitMs(idleReapMs: number, scale = 1): number {
+  return (idleReapMs + RULES.laneStopGraceMs) * scale;
+}
+
+/**
  * No leak: every metric 30 s after the burst is at most 10% above the window's start. A lane-count
  * rise above that is no leak only when every extra lane is a recorded pressure start and the count
  * was back at the window's start within the idle reap interval after the load stopped (plus the
