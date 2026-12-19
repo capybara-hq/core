@@ -650,6 +650,20 @@ through the real HAProxy in the container tier (T8).
     network, so it fails closed by construction. A narrowing cuts every connection.
   - The per-device high-water mark lives in that label and dies with the instance. Across instance
     replacement, the kernel's PG generation is the fence.
+  - **When a shared call finds a diverged proxy** (missing, crashed, half-replaced or a stale
+    fence), the transport refuses with a typed error after inspects only, so nothing was sent.
+    Ordinary rule changes never reach this: `applyLimits` republishes first, under the exclusive
+    lease. The kernel then takes exactly one exclusive upgrade and republishes, **before** it
+    returns:
+    - reads (`stat`, `readFile`, `list`, `scan`) retry in place once, and a second refusal
+      surfaces as an actionable error;
+    - `exec`, `startBackground` and `writeFile` already hold an operation-ledger row, so they
+      settle `not_sent` with the English text "nothing ran; run the call again". It goes through
+      the normal tool-result path, is logged, replays as recorded, and needs no `DriftReason`. The
+      model's next call is the retry, and it runs on its first try. This keeps the ledger's
+      identity and replay invariants (the #643 gone-before-sent precedent);
+    - if the republish itself fails, the call still settles `not_sent`, and the error says the
+      device's network could not be restored. There is no egress meanwhile and no further attempt.
   - F1 replaces the republish with the in-place list swap (spec 2026-11-23).
 - **Disk.** `DriverOpts.size` only with a configured `volumeDriver` (§2.3).
 - **Agent placement (accepted for C4 from P1a).**
