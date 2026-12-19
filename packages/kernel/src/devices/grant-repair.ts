@@ -13,7 +13,6 @@ import type { KernelLogger } from "../log.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
 import { detachRevokedWork, stranded } from "./enrollment-debt.js";
 import { abandonedLaunch, owe, withdrawnTree } from "./grant-lifecycle.js";
-import { withdrawDatedPage } from "./withdraw-authority.js";
 
 // Task 4 owns journal stop retries. Rotate through at most 100 eligible bindings
 // per org per sweep, leaving time for BullMQ backoff before re-owing tree work.
@@ -67,8 +66,6 @@ export class GrantRepair {
     const orgs = await asPlatform("find pending device grant deliveries", () =>
       sql<{ org_id: string }>`
  SELECT org_id FROM capybara.device_withdrawals WHERE state='complete' AND created_at<now()-interval '7 days'
- UNION SELECT org_id FROM capybara.device_delegations WHERE revoked_at IS NULL AND expires_at IS NOT NULL
- UNION SELECT org_id FROM capybara.conversation_device_directories WHERE revoked_at IS NULL AND expires_at IS NOT NULL
  UNION SELECT org_id FROM capybara.device_work_bindings WHERE ${dueBinding} OR ${prunable}
  UNION SELECT org_id FROM capybara.device_service_placements WHERE ${duePlacement}
  UNION SELECT m.org_id FROM capybara.device_machines m WHERE ${stranded}
@@ -79,56 +76,18 @@ export class GrantRepair {
     for (const { org_id } of orgs.rows) {
       if (signal?.aborted) return;
       try {
-        await withOrgScope(org_id, () => this.repair(org_id, signal));
+        await withOrgScope(org_id, () => this.repair(org_id));
       } catch {
         this.log.warn("Device grant sweep failed for organization", { orgId: org_id });
       }
     }
   }
-  async repair(orgId: string, signal?: AbortSignal) {
-    try {
-      await this.repairDated(orgId, signal);
-    } catch {
-      this.log.warn("Dated device enumeration failed", { orgId });
-    }
-    if (signal?.aborted) return;
+  async repair(orgId: string) {
     try {
       await this.repairWork(orgId);
     } catch {
       this.log.warn("Device work repair failed", { orgId });
     }
-  }
-  private async repairDated(orgId: string, signal?: AbortSignal) {
-    // Advance past failures for this sweep only. Each page rechecks live rows under the
-    // device lock, so a rollback leaves the device eligible on the next sweep.
-    let after: string | undefined;
-    while (!signal?.aborted) {
-      const page = await sql<{ device_id: string }>`
-        SELECT device_id FROM (
-          SELECT device_id FROM capybara.device_delegations
-            WHERE org_id=${orgId} AND revoked_at IS NULL AND expires_at IS NOT NULL
-          UNION SELECT device_id FROM capybara.conversation_device_directories
-            WHERE org_id=${orgId} AND revoked_at IS NULL AND expires_at IS NOT NULL
-        ) AS dated
-        ${after === undefined ? sql`` : sql`WHERE device_id > ${after}`}
-        ORDER BY device_id LIMIT 32`.execute(this.db.db);
-      for (const { device_id: deviceId } of page.rows) {
-        if (signal?.aborted) return;
-        after = deviceId;
-        try {
-          while (!signal?.aborted && (await this.withdrawDated(orgId, deviceId))) {
-            // Commit and release the device lock between pages.
-          }
-        } catch {
-          this.log.warn("Dated device withdrawal failed", { orgId, deviceId });
-        }
-      }
-      if (page.rows.length < 32) return;
-    }
-  }
-  @Transactional()
-  private async withdrawDated(orgId: string, deviceId: string) {
-    return withdrawDatedPage(this.db.db, this.outbox, this.ceilings, { orgId, deviceId });
   }
   @Transactional()
   private async repairWork(orgId: string) {

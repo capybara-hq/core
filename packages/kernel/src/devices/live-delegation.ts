@@ -102,8 +102,6 @@ export async function liveDelegation(
     .where("account_id", "=", accountId)
     .where(taskId ? "task_id" : "conversation_id", "=", taskId ?? conversationId ?? "")
     .where("revoked_at", "is", null)
-    // Dated rows from before cutover never authorize work, even before their old deadline.
-    .where(sql<boolean>`expires_at IS NULL`)
     .where("starts_at", "<=", sql<Date>`clock_timestamp()`)
     .executeTakeFirst();
   if (!row) return;

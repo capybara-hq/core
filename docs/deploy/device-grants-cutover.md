@@ -1,5 +1,14 @@
 # Device grants and protocol 10 cutover
 
+> **Historical.** The cutover is complete (production on core rc.227 since 2026-12-19).
+> Migration `0295_contract_device_grants.sql` drops the grant, directory and work timing
+> columns, and the release that carries it no longer has the
+> `capybara devices withdraw-dated-directories` command. Older releases still read those
+> columns: stop the api, worker and gateway replicas, run migrate, then start the new image.
+> If the migration refuses because a timed grant or directory is still live, start the previous
+> image so its repair sweep withdraws the rows, then stop every replica and retry
+> ([release guide](release.md#order-across-repositories-and-downtime)).
+
 For the **2026-12-16 pre-release single-host outage**, follow the
 [single-host exception](#pre-release-single-host-exception) and the shared steps below.
 Record the route before A. Keep the original registration and continuous observation

@@ -197,7 +197,6 @@ function useGrantForm({
           latest?.id,
           latest?.revision,
           latest?.revokedAt,
-          latest?.requiresConfirmation,
         ])
       : undefined;
   const [reviewed, setReviewed] = useState(snapshot);

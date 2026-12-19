@@ -231,7 +231,7 @@ it.each(["root", "task"] as const)(
   },
 );
 
-it.each(["malformed", "dated", "other enrollment", "no outside"] as const)(
+it.each(["malformed", "other enrollment", "no outside"] as const)(
   "settings check stored scope: %s",
   async (variant) => {
     const { taskId } = await task(accountId);
@@ -245,9 +245,10 @@ it.each(["malformed", "dated", "other enrollment", "no outside"] as const)(
             kinds: variant === "no outside" ? [] : ["outside-sandbox"],
           };
     const id = randomUUID();
-    await sql`INSERT INTO capybara.device_delegations(id,org_id,account_id,device_id,task_id,scope,decision,expires_at)
-    VALUES(${id},${orgId},${accountId},${deviceId},${taskId},${JSON.stringify(scope)}::jsonb,'{}',
-      CASE WHEN ${variant === "dated"} THEN now()+interval '1 hour' END)`.execute(raw);
+    await sql`INSERT INTO capybara.device_delegations(id,org_id,account_id,device_id,task_id,scope,decision)
+    VALUES(${id},${orgId},${accountId},${deviceId},${taskId},${JSON.stringify(scope)}::jsonb,'{}')`.execute(
+      raw,
+    );
     try {
       const response = await owner({
         method: "POST",
@@ -369,41 +370,6 @@ it.each(["own", "foreign"])(
       revokedAt: expect.any(String),
     });
     expect(await liveDelegation(db, { orgId, deviceId, accountId, taskId })).toBeUndefined();
-  },
-);
-
-it.each(["-1 hour", "1 hour"])(
-  "requires a new identity after a dated task grant (%s)",
-  async (age) => {
-    const payload = await task(accountId);
-    const post = (expectedRevision: number) =>
-      owner({ method: "POST", url: url("delegations"), payload: { ...payload, expectedRevision } });
-    const first = await post(0);
-    expect(first.statusCode, first.body).toBe(201);
-    const id = first.json().delegation.id;
-    await sql`UPDATE capybara.device_delegations SET starts_at=now()-interval '2 hours',expires_at=now()+${age}::interval WHERE org_id=${orgId} AND id=${id}`.execute(
-      raw,
-    );
-    const list = await owner({ method: "GET", url: url("delegations") });
-    expect(list.json().delegations).toContainEqual(
-      expect.objectContaining({ id, revision: 1, requiresConfirmation: true }),
-    );
-    expect((await post(0)).statusCode).toBe(409);
-    const replacement = await post(1);
-    expect(replacement.statusCode, replacement.body).toBe(201);
-    const next = replacement.json().delegation;
-    expect(next.id).not.toBe(id);
-    expect(
-      await liveDelegation(db, { orgId, deviceId, accountId, taskId: payload.taskId }),
-    ).toMatchObject({ id: next.id, revision: 2 });
-    expect(
-      await db
-        .selectFrom("device_delegations")
-        .select("revoked_reason")
-        .where("org_id", "=", orgId)
-        .where("id", "=", id)
-        .executeTakeFirstOrThrow(),
-    ).toEqual({ revoked_reason: "authority_changed" });
   },
 );
 

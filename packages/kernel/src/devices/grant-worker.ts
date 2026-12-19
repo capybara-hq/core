@@ -29,7 +29,7 @@ import {
 } from "./grant-lifecycle.js";
 import { serverAllows } from "./owner-consent.js";
 import { readStopClock, settleStop, treeStopTarget } from "./stop-evidence.js";
-import { type DatedJob, withdrawDatedPage, withdrawPage } from "./withdraw-authority.js";
+import { withdrawPage } from "./withdraw-authority.js";
 import type { WithdrawalPage } from "./withdrawal-fence.js";
 
 type Device = { orgId: string; deviceId: string };
@@ -75,17 +75,20 @@ export class GrantWorker {
   private async withdraw(job: WithdrawalPage) {
     return withdrawPage(this.db.db, this.outbox, this.ceilings, job);
   }
-  @Transactional()
-  private async withdrawDated(job: DatedJob) {
-    await withdrawDatedPage(this.db.db, this.outbox, this.ceilings, job);
-  }
-  async process(job: GrantJob | WithdrawalPage | DatedJob) {
+  async process(job: GrantJob | WithdrawalPage) {
     if (job.kind === "withdraw") return this.withdraw(job);
+    // Expiry, reminder and refresh jobs were owed by timed grants before migration 0295. Their
+    // rows are withdrawn and the timing is gone, so a leftover job is dropped, never retried.
+    const kind: string = job.kind;
+    if (kind === "expiry" || kind === "reminder" || kind === "refresh") {
+      this.log?.warn("Dropped an obsolete device grant timing job", {
+        orgId: job.orgId,
+        deviceId: job.deviceId,
+        kind,
+      });
+      return;
+    }
     switch (job.kind) {
-      case "expiry":
-      case "reminder":
-      case "refresh":
-        return this.withdrawDated(job);
       case "abandoned":
         return this.abandoned(job);
       case "rotate": {
