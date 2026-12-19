@@ -112,12 +112,25 @@ export class ChildPauseMonitor {
     const now = this.sources.now();
     this.active++;
     this.lastUse = now;
-    if (!this.stopTimer) {
-      this.lastTick = now;
-      this.gcSource = this.sources.observeGc((start, duration) => this.gc.push(start, duration));
-      this.stopTimer = this.sources.every(() => this.tick(), LOOP_SAMPLE_MS);
-    }
+    this.start(now);
     return now;
+  }
+
+  /**
+   * The kernel traces calls (a lane started while it does): sampling starts as for a traced
+   * invocation and stops the same way, so the lane's first traced invocation is covered too.
+   */
+  wake(): void {
+    const now = this.sources.now();
+    this.lastUse = now;
+    this.start(now);
+  }
+
+  private start(now: number): void {
+    if (this.stopTimer) return;
+    this.lastTick = now;
+    this.gcSource = this.sources.observeGc((start, duration) => this.gc.push(start, duration));
+    this.stopTimer = this.sources.every(() => this.tick(), LOOP_SAMPLE_MS);
   }
 
   /** The traced invocation that began at `start` ends: its pauses. */

@@ -3336,6 +3336,7 @@ describe("model pool", () => {
         pgAcquires: () => [],
         laneStarts: async () => [],
         laneStops: async () => [],
+        subscriberFaults: async () => [],
         trace: async () => {},
         call: blockConnection,
         dropHints: blockConnection,
@@ -3868,6 +3869,7 @@ describe("model pool", () => {
       ISOLATED_REDIS_DIAGNOSTICS: "fixture.redis",
       ISOLATED_RPC_FRAME_DIAGNOSTICS: "fixture.rpcFrame",
       ISOLATED_CHILD_PAUSE_DIAGNOSTICS: "fixture.childPause",
+      ISOLATED_CHILD_FRAME_CODING_DIAGNOSTICS: "fixture.childFrameCoding",
       ISOLATED_PG_CONNECT_DIAGNOSTICS: "fixture.pgConnect",
       ISOLATED_NET_FETCH_DIAGNOSTICS: "fixture.netFetch",
       ISOLATED_STAGE_DIAGNOSTICS: "fixture.stage",
@@ -3919,6 +3921,24 @@ describe("model pool", () => {
           collect.mockRejectedValueOnce(new Error("explicit read"));
           await expect(worker.metrics()).rejects.toThrow("explicit read");
           expect(await plain.collect()).toEqual([isolation]);
+          // a diagnostics subscriber never throws (#2287 review): Node would rethrow it on the
+          // next tick as an uncaught exception, which the kernel's process guard counts as fatal
+          const { channel } = await import("node:diagnostics_channel");
+          const uncaught = vi.fn();
+          process.on("uncaughtException", uncaught);
+          worker.trace({ on: true });
+          try {
+            channel("fixture.stage").publish(null);
+            channel("fixture.stage").publish(null);
+            await new Promise((resolve) => setImmediate(resolve));
+          } finally {
+            worker.trace({ on: false });
+            process.off("uncaughtException", uncaught);
+          }
+          expect(uncaught).not.toHaveBeenCalled();
+          expect(worker.subscriberFaults()).toEqual([
+            { subscriber: "observeStage", count: 2, message: expect.any(String) },
+          ]);
         } finally {
           await worker.stop();
         }

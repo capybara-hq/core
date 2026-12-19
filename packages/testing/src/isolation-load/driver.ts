@@ -88,6 +88,8 @@ export interface Sample {
 export interface KernelTiming {
   /** The child's longest event-loop stall and GC pause while the call ran (#1519). */
   childPause?: KernelTrace["childPause"];
+  /** The child's own encodes and decodes of the call's frames (#1519), when traced. */
+  childFrameCoding?: KernelTrace["childFrameCoding"];
   policyMs?: number;
   methods?: KernelTrace["callbacks"];
   callbacks: number;
@@ -127,6 +129,7 @@ export function kernelTiming(trace: KernelTrace): KernelTiming {
     ...(io && { io }),
     ...(net && { net }),
     ...(trace.childPause && { childPause: trace.childPause }),
+    ...(trace.childFrameCoding && { childFrameCoding: trace.childFrameCoding }),
     ...(trace.stages && { stages: trace.stages }),
     ...(trace.kernelQueries && { kernelQueries: trace.kernelQueries }),
     ...(trace.kernelPauses && { pauses: trace.kernelPauses }),

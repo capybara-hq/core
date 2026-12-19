@@ -78,6 +78,11 @@ export const childInitSchema = z.strictObject({
     })
     .optional(),
   rls: z.enum(["off", "scoped", "enforce"]).optional(),
+  /**
+   * Diagnostics only (#1519): the kernel traces calls, so the child stamps its frames from the
+   * start (`RpcFrameCoding`), and a new lane's first traced call is stamped whole.
+   */
+  diagnostics: z.literal(true).optional(),
 });
 
 export type ChildInit = z.infer<typeof childInitSchema>;
@@ -144,7 +149,9 @@ export const childInvokeSchema = z
     configVersion: configVersion.optional(),
     /**
      * A traced invocation (diagnostics only, #1519): the child answers
-     * `{ value, childPause }` ({@link childPausedReplySchema}) instead of the bare value.
+     * `{ value, childPause }` ({@link childPausedReplySchema}) instead of the bare value (a
+     * stream's terminal frame stays the stream's own), and its peer reports its frame coding on
+     * the terminal frame (`RpcFrameCodingReport`).
      */
     diagnostics: z.literal(true).optional(),
     /**

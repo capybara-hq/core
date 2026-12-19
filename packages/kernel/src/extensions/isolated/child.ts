@@ -35,6 +35,8 @@ async function run() {
     // a failed call's own error message, sanitized, for the kernel's warn log (never a refusal)
     errorDetail: childFailureDetail,
     handle: session.handle,
+    // diagnostics only (#1519): the child's side of a traced call's frame coding
+    frameCoding: session.frameCoding,
     onClose: () => {
       void session.close().catch(() => {});
     },

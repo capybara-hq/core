@@ -67,7 +67,12 @@ import { storageNamingConfig } from "./codecs/object-store.js";
 import { ChildTarget, targetCodec } from "./codecs/target-wire.js";
 import { MODEL_FIXTURE_PLUGINS } from "./model-fixture-names.js";
 import { PgAcquireReservoir } from "./pg-acquire-metrics.js";
-import { IsolatedRpcError, RpcByteChunk, sanitizeChildErrorDetail } from "./rpc.js";
+import {
+  IsolatedRpcError,
+  RpcByteChunk,
+  type RpcFrameCoding,
+  sanitizeChildErrorDetail,
+} from "./rpc.js";
 import type { RpcTerminal } from "./rpc-frame.js";
 import type { StreamHandler, StreamWriter } from "./rpc-stream.js";
 
@@ -168,6 +173,24 @@ export function childFailureDetail(error: unknown): string | undefined {
   }
 }
 
+/** The invocation a frame's payload names, if any (diagnostics only, #1519). */
+function invocationOf(payload: unknown): string | undefined {
+  return payload !== null &&
+    typeof payload === "object" &&
+    "invocation" in payload &&
+    typeof payload.invocation === "string"
+    ? payload.invocation
+    : undefined;
+}
+
+/** An invoke request the kernel traced (`diagnostics`, #1519). */
+function tracedInvocation(payload: unknown): boolean {
+  return (
+    invocationOf(payload) !== undefined &&
+    (payload as { diagnostics?: unknown }).diagnostics === true
+  );
+}
+
 /** Dispatches only parent-issued calls and retains no live broker authority once a call settles. */
 export function createChildSession(
   root: string,
@@ -186,6 +209,16 @@ export function createChildSession(
   const lifecycle = new AbortController();
   // a traced invocation's event-loop stalls and GC pauses (diagnostics only, #1519)
   const pauses = new ChildPauseMonitor();
+  // ... and its frame coding (#1519): the peer stamps frames only while the pause monitor runs,
+  // which only the kernel's tracing starts, and keeps a request's stamps only when the kernel
+  // traced it; a callback belongs to its invocation
+  const frameCoding: RpcFrameCoding = {
+    active: () => pauses.running,
+    request: (payload) =>
+      tracedInvocation(payload) ? (payload as { invocation: string }).invocation : undefined,
+    outgoing: invocationOf,
+    report: true,
+  };
   // The connector sessions of this lane (plan task 3.2d): bound to the lane nonce and org the
   // kernel initialized it with; their callbacks are broker calls of the current invocation.
   const connectors = new ChildConnectorSessions(
@@ -587,6 +620,7 @@ export function createChildSession(
     const signal = AbortSignal.any([lifecycle.signal, remoteSignal]);
     signal.throwIfAborted();
     const init = childInitSchema.parse(value);
+    if (init.diagnostics) pauses.wake();
     if (init.receiveBudget) options.raiseReceiveBudget?.(init.receiveBudget);
     mode = init.mode;
     orgId = init.orgId;
@@ -868,5 +902,5 @@ export function createChildSession(
     }
   }
 
-  return { handle, close };
+  return { handle, close, frameCoding };
 }

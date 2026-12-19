@@ -7,15 +7,23 @@ import {
   laneIngressFactor,
 } from "../../src/extensions/isolated/child-ingress.js";
 import {
+  diagnosticCall,
+  diagnosticCallContext,
+  isolationStageDiagnostics,
+  publishStage,
+  stageStamp,
+} from "../../src/extensions/isolated/diagnostics.js";
+import {
   createRpcBudget,
   ISOLATED_REQUEST_SUBSCRIPTIONS_PER_LANE,
+  IsolatedRpcError,
   IsolatedRpcPeer,
   MAX_ISOLATED_RPC_WAITS,
   RpcByteChunk,
   type RpcHandler,
 } from "../../src/extensions/isolated/rpc.js";
-
 import * as framing from "../../src/extensions/isolated/rpc-frame.js";
+import type { StreamWriter } from "../../src/extensions/isolated/rpc-stream.js";
 
 const peers: IsolatedRpcPeer[] = [];
 afterEach(() => {
@@ -642,6 +650,12 @@ describe("call leases (plan task 3.2b; a general capability)", () => {
   });
 });
 
+// the kernel's frame coding: stamps while a stage subscriber listens, a request by its call
+const kernelCoding = {
+  active: () => isolationStageDiagnostics.hasSubscribers,
+  request: (payload: unknown) => (payload as { call?: string } | null)?.call,
+};
+
 describe("traced frame coding (#1519)", () => {
   it("stamps a traced call's frame encodes and decodes on the stage channel, nothing otherwise", async () => {
     const { channel } = await import("node:diagnostics_channel");
@@ -654,7 +668,7 @@ describe("traced frame coding (#1519)", () => {
     const two = new PassThrough();
     // the kernel side: its outgoing call carries the id, an incoming request is resolved by payload
     const kernel = new IsolatedRpcPeer(one, two, {
-      diagnosticCall: (payload) => (payload as { call?: string } | null)?.call,
+      frameCoding: kernelCoding,
       handle: async () => "callback reply",
     });
     // the child's callback names its invocation, as a real callback frame does
@@ -683,5 +697,125 @@ describe("traced frame coding (#1519)", () => {
     expect(stages).toHaveLength(4);
     expect(stages.every((s) => s.callId === "traced" && s.stage === "frame-coding")).toBe(true);
     expect(stages.every((s) => s.waitMs === null)).toBe(true);
+  });
+
+  it("does not read the clock or the ALS on the untraced path", () => {
+    const now = vi.spyOn(performance, "now");
+    const store = vi.spyOn(diagnosticCallContext, "getStore");
+    expect(isolationStageDiagnostics.hasSubscribers).toBe(false);
+    expect(stageStamp("call")).toBeUndefined();
+    publishStage("call", "frame-coding", stageStamp("call"));
+    publishStage(undefined, "frame-coding", undefined);
+    expect(diagnosticCall()).toBeUndefined();
+    expect(now).not.toHaveBeenCalled();
+    expect(store).not.toHaveBeenCalled();
+  });
+
+  it("reports the child's own frame coding of a traced call on its terminal frame", async () => {
+    const { channel } = await import("node:diagnostics_channel");
+    const { ISOLATED_CHILD_FRAME_CODING_DIAGNOSTICS, ISOLATED_STAGE_DIAGNOSTICS } = await import(
+      "../../src/extensions/isolated/diagnostics.js"
+    );
+    const { recordEncoder } = await import("../../src/extensions/isolated/rpc-stream.js");
+    const reports: Array<{ callId: string; ms: number; frames: number; firstDataMs?: number }> = [];
+    const observe = (event: unknown) => reports.push(event as (typeof reports)[number]);
+    const stages: unknown[] = [];
+    const observeStage = (event: unknown) => stages.push(event);
+    const one = new PassThrough();
+    const two = new PassThrough();
+    const kernel = new IsolatedRpcPeer(one, two, {
+      frameCoding: kernelCoding,
+      handle: async () => "callback reply",
+    });
+    // the child stamps only while it traces, and keeps a request's stamps only when it is traced
+    let tracing = false;
+    const limits = { maxBytes: 1_000_000, maxRecordBytes: 200_000, maxEvents: 1000 };
+    const child = new IsolatedRpcPeer(two, one, {
+      frameCoding: {
+        active: () => tracing,
+        request: (payload) =>
+          (payload as { diagnostics?: boolean }).diagnostics
+            ? (payload as { call: string }).call
+            : undefined,
+        outgoing: (payload) => (payload as { call?: string } | null)?.call,
+        report: true,
+      },
+      handle: async (_method, payload) => {
+        await child.call("broker.kv.get", { call: (payload as { call?: string }).call });
+        return "answer";
+      },
+      streams: new Map([
+        [
+          "test.stream",
+          async (_payload: unknown, _signal: AbortSignal, writer: StreamWriter) => {
+            const encode = recordEncoder(limits);
+            await writer.append(encode(1));
+            await writer.append(encode("end"));
+          },
+        ],
+      ]),
+    });
+    peers.push(kernel, child);
+    const stream = {
+      ...limits,
+      decode: (value: unknown) => ({ terminal: typeof value === "string", value }),
+      consume() {},
+    };
+    channel(ISOLATED_CHILD_FRAME_CODING_DIAGNOSTICS).subscribe(observe);
+    channel(ISOLATED_STAGE_DIAGNOSTICS).subscribe(observeStage);
+    try {
+      // not tracing: the child reads no clock and reports nothing
+      await kernel.call("invoke", { call: "a", diagnostics: true }, { diagnosticCallId: "a" });
+      expect(reports).toEqual([]);
+      tracing = true;
+      // an untraced request reports nothing even while the child traces
+      await kernel.call("invoke", { call: "b" }, { diagnosticCallId: "b" });
+      expect(reports).toEqual([]);
+      await kernel.call("invoke", { call: "c", diagnostics: true }, { diagnosticCallId: "c" });
+      await kernel.call(
+        "test.stream",
+        { call: "d", diagnostics: true },
+        { diagnosticCallId: "d", stream },
+      );
+      // a report the kernel did not trace is dropped
+      await kernel.call("invoke", { call: "e", diagnostics: true });
+    } finally {
+      channel(ISOLATED_CHILD_FRAME_CODING_DIAGNOSTICS).unsubscribe(observe);
+      channel(ISOLATED_STAGE_DIAGNOSTICS).unsubscribe(observeStage);
+    }
+    // the invoke's decode, the callback's encode, its answer's decode and the terminal's encode
+    expect(reports[0]).toMatchObject({ callId: "c", frames: 4 });
+    expect(reports[0]?.firstDataMs).toBeUndefined();
+    // the stream's request decode, the data frame its two records share and the terminal's
+    // encode; the first data frame closes its first-record coding
+    expect(reports[1]).toMatchObject({ callId: "d", frames: 3 });
+    expect(reports[1]?.firstDataMs).toBeGreaterThanOrEqual(0);
+    expect(reports[1]?.firstDataMs).toBeLessThanOrEqual(reports[1]?.ms ?? -1);
+    expect(reports).toHaveLength(2);
+    expect(reports.every((r) => r.ms >= 0)).toBe(true);
+  });
+
+  it("bounds a terminal frame's frame coding on decode", () => {
+    const decode = (frameCoding: unknown) =>
+      framing.decodeFrame(
+        Buffer.from(JSON.stringify({ v: 1, t: "reply", id: 1, payload: null, frameCoding })),
+        false,
+        60_000,
+      );
+    expect(decode({ ms: 1.5, frames: 3, firstDataMs: 0.5 })).toMatchObject({
+      t: "reply",
+      payload: null,
+      frameCoding: { ms: 1.5, frames: 3, firstDataMs: 0.5 },
+    });
+    for (const bad of [
+      { ms: -1, frames: 1 },
+      { ms: 1, frames: 0 },
+      { ms: 1, frames: 1.5 },
+      { ms: framing.FRAME_CODING_MAX_MS + 1, frames: 1 },
+      { ms: 1, frames: 1, extra: 1 },
+      { ms: 1 },
+      null,
+    ])
+      expect(() => decode(bad)).toThrow(IsolatedRpcError);
   });
 });

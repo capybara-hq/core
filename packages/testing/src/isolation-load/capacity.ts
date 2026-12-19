@@ -28,6 +28,7 @@ import {
   ISOLATED_CHANNEL_BACKLOG,
   ISOLATED_MODEL_FAILURE,
   type IsolationLoadReport,
+  LANE_STOP,
   SATURATED,
   stepMisses,
 } from "./report.js";
@@ -168,7 +169,8 @@ export interface MixResult {
   durationMs: number;
   steps: (Omit<StepVerdict<CapacityStep>, "detail"> & CapacityStep)[];
   /** `saturated`: a step was `invalid: host saturated`, so the host saturated first (#1519). */
-  stop: "miss" | "max-steps" | "saturated";
+  /** `lane-stop`: a step was invalid by a lane stop twice in a row (ruling on #2287). */
+  stop: "miss" | "max-steps" | "saturated" | "lane-stop";
   sustainable?: SustainableLoad;
   fairness?: FairnessResult;
   observations?: Observations;
@@ -548,6 +550,7 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
         pass: misses.length === 0,
         misses,
         ...(misses.some((miss) => miss.endsWith(SATURATED)) && { saturated: true }),
+        ...(misses.some((miss) => miss.endsWith(LANE_STOP)) && { laneStop: true }),
         detail: {
           members,
           dir,

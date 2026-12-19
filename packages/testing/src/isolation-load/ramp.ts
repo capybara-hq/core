@@ -33,6 +33,11 @@ export interface StepVerdict<T> {
    * bisection, and the sustainable load is the last valid passing step.
    */
   saturated?: boolean;
+  /**
+   * The step was invalid by a lane stop at or over the grace (ruling on #2287): it is measured
+   * once more at the same members, and ends the ramp when that is invalid again.
+   */
+  laneStop?: boolean;
   /** The step's measurements (report, durations), carried through to the result. */
   detail: T;
 }
@@ -41,7 +46,8 @@ export interface RampResult<T> {
   steps: StepVerdict<T>[];
   /** The last passing step, or undefined when the first step already missed. */
   sustainable: StepVerdict<T> | undefined;
-  stop: "miss" | "max-steps" | "saturated";
+  /** `lane-stop`: a step was invalid by a lane stop twice in a row (ruling on #2287). */
+  stop: "miss" | "max-steps" | "saturated" | "lane-stop";
 }
 
 /** The members of step `index` (0-based) of the geometric ladder. */
@@ -51,7 +57,8 @@ export function stepMembers(config: RampConfig, index: number): number {
 
 /**
  * Runs the ladder: measures steps of growing members until one misses or `maxSteps` is reached,
- * then (with `bisect`) measures once halfway between the last pass and the miss.
+ * then (with `bisect`) measures once halfway between the last pass and the miss. A step invalid by
+ * a lane stop is measured once more at the same members; invalid again, the ramp stops there.
  */
 export async function runRamp<T>(
   config: RampConfig,
@@ -67,8 +74,15 @@ export async function runRamp<T>(
   for (let index = 0; steps.length < config.maxSteps; index++) {
     const members = stepMembers(config, index);
     if (lastPass && members <= lastPass.members) continue;
-    const verdict = await measure(members, steps.length);
+    let verdict = await measure(members, steps.length);
     steps.push(verdict);
+    if (verdict.laneStop && !verdict.saturated) {
+      if (steps.length >= config.maxSteps) break;
+      verdict = await measure(members, steps.length);
+      steps.push(verdict);
+      if (verdict.laneStop && !verdict.saturated)
+        return { steps, sustainable: lastPass, stop: "lane-stop" };
+    }
     if (!verdict.pass) {
       miss = verdict;
       break;

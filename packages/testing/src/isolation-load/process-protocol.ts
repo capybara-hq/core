@@ -1,5 +1,6 @@
 import type {
   IsolatedCallbackDiagnostic,
+  IsolatedChildFrameCodingDiagnostic,
   IsolatedChildPauseDiagnostic,
   IsolatedNetFetchDiagnostic,
   IsolatedPgAcquireDiagnostic,
@@ -78,6 +79,8 @@ export interface KernelTrace {
   redis?: Omit<IsolatedRedisDiagnostic, "callId">[];
   /** The child's longest event-loop stall and GC pause while the call ran (#1519). */
   childPause?: Omit<IsolatedChildPauseDiagnostic, "callId">;
+  /** The child's own encodes and decodes of the call's frames (#1519). */
+  childFrameCoding?: Omit<IsolatedChildFrameCodingDiagnostic, "callId">;
   /** The stages of the call's brokered upstream fetches (#1519). */
   netFetches?: Omit<IsolatedNetFetchDiagnostic, "callId">[];
   /** The call's path stages with their schedstat wait (#1519 hardware-derived expectations). */
@@ -142,6 +145,16 @@ export class ChannelClosed extends Error {
 export interface LaneStop {
   reapedAt: number;
   goneAt: number;
+}
+
+/**
+ * A replica's diagnostics subscriber that threw (#2287 review): how often and its first error.
+ * The subscriber records it instead of throwing, so the traces it feeds are incomplete.
+ */
+export interface SubscriberFault {
+  subscriber: string;
+  count: number;
+  message: string;
 }
 
 export interface RemoteError {
@@ -209,6 +222,7 @@ interface Methods {
   laneStarts: [undefined, LaneStartTrace[]];
   /** Every idle reap the replica observed, its tick to the container gone (#1519). */
   laneStops: [undefined, LaneStop[]];
+  subscriberFaults: [undefined, SubscriberFault[]];
   /**
    * Opens or closes the traced sub-window (#1519, coordinator ruling on #2287): the kernel's
    * diagnostic channels and the pause timer, the same in both arms, and every call traced.

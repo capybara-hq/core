@@ -642,8 +642,14 @@ export function verifySeal(sealed: SealedExpectations): boolean {
 // Validity
 // ---------------------------------------------------------------------------------------------
 
+/**
+ * A step whose idle reap took the lane stop grace or longer (ruling on #2287): the grace the leak
+ * check relies on did not hold, so the step is invalid, like a saturated host, and is run again.
+ */
+export const LANE_STOP_INVALID = "invalid: lane stop over grace";
+
 export interface WindowValidity {
-  status: "valid" | "invalid: host saturated" | "no data";
+  status: "valid" | "invalid: host saturated" | typeof LANE_STOP_INVALID | "no data";
   controlRise: number | null;
   cpuPressure: number | null;
   reason?: string;
@@ -660,19 +666,32 @@ export function averagePressure(
 
 /**
  * A step or window is `invalid: host saturated` when its control member p95 rose more than 20%
- * over the first step's control, or the CPU pressure of its control arm is above its pin.
- * Unreadable pressure is no data, judged a miss.
+ * over the first step's control, or the CPU pressure of its control arm is above its pin. It is
+ * {@link LANE_STOP_INVALID} when it is not saturated and an idle reap took the lane stop grace or
+ * longer (`laneStopMs`, the longest). Unreadable pressure is no data, judged a miss.
  */
 export function windowValidity(input: {
   controlP95: number | null;
   firstControlP95: number | null;
   cpuPressure: number | null;
+  /** The step's longest idle reap when it reached the grace; absent when every one was below. */
+  laneStopMs?: number;
 }): WindowValidity {
   const { controlP95, firstControlP95, cpuPressure } = input;
   const controlRise =
     controlP95 === null || firstControlP95 === null || firstControlP95 <= 0
       ? null
       : controlP95 / firstControlP95 - 1;
+  const saturated =
+    (controlRise !== null && controlRise > RULES.controlRise) ||
+    (cpuPressure !== null && cpuPressure > RULES.cpuPressure);
+  if (input.laneStopMs !== undefined && !saturated)
+    return {
+      status: LANE_STOP_INVALID,
+      controlRise,
+      cpuPressure,
+      reason: `an idle reap took ${input.laneStopMs.toFixed(0)} ms from the reaper's tick to the container gone, not below the ${RULES.laneStopGraceMs / 1000} s grace`,
+    };
   if (cpuPressure === null)
     return { status: "no data", controlRise, cpuPressure, reason: "CPU pressure unreadable" };
   if (controlRise === null)
@@ -786,8 +805,16 @@ export function leakCheck(start: LeakMetrics, after: LeakMetrics, rise?: LaneRis
 export interface PathStageRow {
   component: PathComponent;
   m: number;
-  /** Median of T_c over the window's isolated samples of the kind; null when not traced. */
+  /**
+   * Median of T_c over the window's isolated samples of the kind; null when not traced. For the
+   * net handler its own work, the upstream's time excluded.
+   */
   median: number | null;
+  /**
+   * The net handler only (ruling on #2287): the median of the upstream's time its T_c excludes,
+   * reported as its own external stage so the handler's time still sums; null when not measured.
+   */
+  externalMedian?: number | null;
   /** L_c = m_c · p99_c. */
   limit: number | null;
   status: "pass" | "above L_c" | "no data";
@@ -801,15 +828,24 @@ export function pathStageCheck(
   kind: ExpectationKind,
   stageTimes: Partial<Record<PathComponent, readonly number[]>>,
   path: PathStats,
+  netExternal?: readonly number[],
 ): { status: "pass" | "miss" | "no data"; rows: PathStageRow[] } {
+  const medianOf = (times: readonly number[] | undefined) =>
+    times && times.length > 0 ? summarize(times).p50 : null;
   const rows = componentsOf(kind).map(([component, m]): PathStageRow => {
     const p99 = path[component]?.p99 ?? null;
     const limit = p99 === null ? null : m * p99;
-    const times = stageTimes[component];
-    const median = times && times.length > 0 ? summarize(times).p50 : null;
+    const median = medianOf(stageTimes[component]);
     const status =
       median === null || limit === null ? "no data" : median > limit ? "above L_c" : "pass";
-    return { component, m, median, limit, status };
+    return {
+      component,
+      m,
+      median,
+      limit,
+      status,
+      ...(component === "net-handler" && { externalMedian: medianOf(netExternal) }),
+    };
   });
   const status = rows.some((r) => r.status === "no data")
     ? "no data"
@@ -839,7 +875,11 @@ export interface TailCall {
   start: number;
   end: number;
   sources: Record<OwnSource, SourceTime>;
-  /** The schedstat wait of the call's threads plus the upstream and PostgreSQL server time. */
+  /**
+   * The upstream's own time the net handler's T_c excludes (ruling on #2287: a model stream's
+   * wait for the upstream's headers and its body reads, a connector call's fake MCP server time),
+   * reported beside the own-time sources; null when the call has none measured.
+   */
   externalMs: number | null;
   /** Time of the call covered by its traced stages. */
   stagesMs: number | null;
@@ -944,7 +984,7 @@ export function tailCut(durations: readonly number[]): number | null {
   );
 }
 
-export type LatencyStatus = "PASS" | "MISS" | "invalid: host saturated";
+export type LatencyStatus = "PASS" | "MISS" | "invalid: host saturated" | typeof LANE_STOP_INVALID;
 
 export interface LatencyVerdict {
   status: LatencyStatus;
@@ -989,6 +1029,12 @@ export function judgeLatency(input: {
       status: "invalid: host saturated",
       expectation: e,
       reasons: [input.validity.reason ?? "host saturated"],
+    };
+  if (input.validity.status === LANE_STOP_INVALID)
+    return {
+      status: LANE_STOP_INVALID,
+      expectation: e,
+      reasons: [input.validity.reason ?? "lane stop over grace"],
     };
   if (input.nothingAddedPasses && input.added !== null && input.added <= 0) {
     const reasons: string[] = [];

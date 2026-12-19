@@ -98,6 +98,19 @@ describe("child pause monitor (#1519)", () => {
     expect(h.counts).toMatchObject({ timers: 0, observers: 0 });
   });
 
+  it("wakes for a lane the kernel traces, and stops after it stays idle like an invocation", () => {
+    const h = harness();
+    h.monitor.wake();
+    expect(h.monitor.running).toBe(true);
+    // the traced invocation that follows reuses the woken timer and observer
+    h.monitor.end(h.monitor.begin());
+    h.monitor.wake();
+    expect(h.counts).toMatchObject({ timers: 1, observers: 1 });
+    h.run(PAUSE_IDLE_MS + LOOP_SAMPLE_MS);
+    expect(h.monitor.running).toBe(false);
+    expect(h.counts).toMatchObject({ timers: 0, observers: 0 });
+  });
+
   it("keeps sampling while a traced invocation runs longer than the idle time", () => {
     const h = harness();
     const start = h.monitor.begin();

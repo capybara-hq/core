@@ -81,7 +81,8 @@ const PREFLIGHT_NESTED = ["preflight-slot", "config-resolution", "policy-read"] 
  * the external time the chain probe carries (the kernel's own PostgreSQL round trips, the Redis
  * commands, the upstream's time). Off Linux the wait is unavailable and not subtracted (an upper
  * bound). The cheap stamps (frame coding, the multiplexer borrow's own work around its prelude's
- * PostgreSQL round trip, the config fingerprint) carry no wait. A model stream's stages count up
+ * PostgreSQL round trip, the config fingerprint) carry no wait. Frame coding adds the child's own
+ * encodes and decodes of the call's frames, as its peer reported them. A model stream's stages count up
  * to its first delta. Undefined when the call carries no such stage, and for the supervisor's
  * lane start (a lane start sample, not a call).
  */
@@ -123,21 +124,22 @@ export function stageTime(sample: Sample, component: PathComponent): number | un
       return total === undefined || !kernel.io ? undefined : Math.max(0, total - kernel.io.redisMs);
     }
     case "net-handler": {
+      // its own work: the upstream's own time is its own external stage (netExternalMs)
       const total = sum(of("net-handler"));
-      if (total === undefined) return undefined;
-      // the upstream's own time is external: the fake MCP server's recorded time for a connector
-      // call; for a model stream the wait for the upstream's headers and its body reads (the
-      // read handler's own work is in neither, so this is a lower bound)
-      if (sample.workload === "model")
-        return kernel.net
-          ? Math.max(0, total - kernel.net.headersMs - kernel.net.bodyReadMs)
-          : undefined;
-      return sample.mcp?.serverMs === undefined
+      const external = netExternalMs(sample);
+      return total === undefined || external === undefined
         ? undefined
-        : Math.max(0, total - sample.mcp.serverMs);
+        : Math.max(0, total - external);
     }
-    case "frame-coding":
-      return sum(of("frame-coding"));
+    case "frame-coding": {
+      // both sides of the pipe, with no halving factor (ruling on #2287): the kernel's stamps and
+      // the child's own report (to its first record for a model stream); without the child's
+      // report the call has no frame coding time
+      const own = sum(of("frame-coding"));
+      const child = kernel.childFrameCoding;
+      const childMs = firstDeltaAt === undefined ? child?.ms : child?.firstDataMs;
+      return own === undefined || childMs === undefined ? undefined : own + childMs;
+    }
     case "multiplexer-borrow":
       return sum(of("multiplexer-borrow"));
     case "config-fingerprint":
@@ -145,6 +147,30 @@ export function stageTime(sample: Sample, component: PathComponent): number | un
     default:
       return undefined;
   }
+}
+
+/**
+ * The upstream's own time a call's net handler stage excludes (ruling on #2287), its own external
+ * stage: for a model stream the wait for the upstream's headers and its body reads (the read
+ * handler's own work is in neither, so the handler's own work is a lower bound), for a connector
+ * call the fake MCP server's recorded time. Undefined when not measured.
+ */
+export function netExternalMs(sample: Sample): number | undefined {
+  if (sample.workload === "model") {
+    const net = sample.kernel?.net;
+    return net ? net.headersMs + net.bodyReadMs : undefined;
+  }
+  return sample.mcp?.serverMs;
+}
+
+/** The net external time of the kind's calls whose net handler has a T_c. */
+export function netExternalTimes(samples: readonly Sample[], kind: ExpectationKind): number[] {
+  return kindSamples(samples, kind).flatMap(({ sample }) => {
+    const external = netExternalMs(sample);
+    return external === undefined || stageTime(sample, "net-handler") === undefined
+      ? []
+      : [external];
+  });
 }
 
 export function stageTimes(
@@ -274,7 +300,7 @@ export function tailTable(
             waits,
             path: pathKnown ? { ms: pathOver } : null,
           },
-          externalMs: null,
+          externalMs: netExternalMs(sample) ?? null,
           stagesMs,
         },
         median,
@@ -410,7 +436,12 @@ function judgeRow(
   const { kind } = spec;
   // T_c and the tails come from the traced sub-window, never from the untraced verdict window
   const traced = input.tracedSamples ?? input.isolatedSamples;
-  const stages = pathStageCheck(kind, stageTimes(traced, kind), path);
+  const stages = pathStageCheck(
+    kind,
+    stageTimes(traced, kind),
+    path,
+    netExternalTimes(traced, kind),
+  );
   const tails = tailTable(traced, kind, path);
   const count = (samples: readonly Sample[]) => kindSamples(samples, kind).length;
   const verdict = judgeLatency({
@@ -609,13 +640,15 @@ export function renderExpectations(report: ExpectationReport): string[] {
       "",
       "Each replica's heap is read after a forced full GC, before the window's measurement starts. The lanes' heap after GC is report-only, not a verdict input, and not measured yet.",
       "",
-      "| Kind | Component | m | Median T_c | L_c | Status |",
-      "| --- | --- | ---: | ---: | ---: | --- |",
+      "The net handler's T_c is its own work; the upstream's time it excludes is its own external stage (External).",
+      "",
+      "| Kind | Component | m | Median T_c | L_c | External | Status |",
+      "| --- | --- | ---: | ---: | ---: | ---: | --- |",
     );
     for (const [kind, check] of Object.entries(w.pathStages)) {
       for (const r of check?.rows ?? [])
         lines.push(
-          `| ${kind} | ${r.component} | ${r.m} | ${ms(r.median)} | ${ms(r.limit)} | ${r.status} |`,
+          `| ${kind} | ${r.component === "net-handler" ? "net-handler (own work)" : r.component} | ${r.m} | ${ms(r.median)} | ${ms(r.limit)} | ${r.externalMedian === undefined ? "" : ms(r.externalMedian)} | ${r.status} |`,
         );
     }
     lines.push(

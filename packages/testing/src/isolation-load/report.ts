@@ -51,6 +51,7 @@ export type BudgetStatus =
   | "SKIPPED"
   | "invalid: host/harness saturated"
   | "invalid: host saturated"
+  | "invalid: lane stop over grace"
   | "invalid: boundary sensitive"
   | "invalid: lane start count mismatch";
 const FAIRNESS_RISE_LIMIT = 0.2;
@@ -297,10 +298,16 @@ function appliesToStep(id: string, phase: "steady" | "burst", load: IsolationLoa
 
 /** Marks a step miss that is a saturated host, not a budget: it ends the ramp (#1519). */
 export const SATURATED = "invalid: host saturated";
+/**
+ * Marks a step miss that is a lane stop at or over the grace, not a budget (ruling on #2287): the
+ * step runs again once, and ends the ramp when it is invalid again.
+ */
+export const LANE_STOP = "invalid: lane stop over grace";
 
 /**
  * The step budgets that missed in either window, as `id (window)`, and those whose window the
- * expectation found saturated, as `id (window): invalid: host saturated`.
+ * expectation found invalid, as `id (window): invalid: host saturated` or
+ * `id (window): invalid: lane stop over grace`.
  */
 export function stepMisses(
   windows: NonNullable<IsolationLoadReport["windows"]>,
@@ -311,11 +318,11 @@ export function stepMisses(
       .filter(
         (budget) =>
           appliesToStep(budget.id, window, load) &&
-          (budget.status === "MISS" || budget.status === SATURATED),
+          (budget.status === "MISS" || budget.status === SATURATED || budget.status === LANE_STOP),
       )
       .map((budget) =>
-        budget.status === SATURATED
-          ? `${budget.id} (${window}): ${SATURATED}`
+        budget.status === SATURATED || budget.status === LANE_STOP
+          ? `${budget.id} (${window}): ${budget.status}`
           : `${budget.id} (${window})`,
       ),
   );
@@ -972,8 +979,13 @@ function unusableWindow({ load, windows, isolation }: IsolationLoadReport): stri
       const rows = windows[phase]?.filter((b) => b.id === id);
       const row = rows?.[0];
       const reason = `${phase} comparison unusable for ${id}`;
-      // A window the expectation found saturated is a result, not missing data (#1519).
-      if (row?.status === "invalid: host saturated" && rows?.length === 1) continue;
+      // A window the expectation found saturated, or invalid by a lane stop, is a result, not
+      // missing data (#1519, ruling on #2287).
+      if (
+        (row?.status === "invalid: host saturated" || row?.status === LANE_STOP) &&
+        rows?.length === 1
+      )
+        continue;
       if (row && row.status !== "PASS" && row.status !== "MISS")
         return `${reason} (${row.status})${row.note ? `: ${row.note}` : ""}`;
       if (!row || rows?.length !== 1) return `${reason} (expected one result)`;

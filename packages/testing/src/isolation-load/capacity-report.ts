@@ -19,7 +19,7 @@ function renderMix(lines: string[], mix: MixResult): void {
     "",
     `## Mix: ${mix.mix}`,
     "",
-    `Run time: ${minutes(mix.durationMs)}. Ramp stopped at: ${mix.stop}.${mix.stop === "saturated" ? " **The host saturated first:** a step was `invalid: host saturated`, so the sustainable load is the last valid passing step." : ""}`,
+    `Run time: ${minutes(mix.durationMs)}. Ramp stopped at: ${mix.stop}.${mix.stop === "saturated" ? " **The host saturated first:** a step was `invalid: host saturated`, so the sustainable load is the last valid passing step." : mix.stop === "lane-stop" ? " **A lane stop held the ramp:** a step was `invalid: lane stop over grace` twice in a row (an idle reap took the grace or longer), so the sustainable load is the last valid passing step." : ""}`,
   );
   lines.push(
     "",

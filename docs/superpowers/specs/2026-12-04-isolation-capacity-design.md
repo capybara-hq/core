@@ -298,7 +298,10 @@ calibration with too few samples and a failed self-test still make the run no da
   PostgreSQL backends have no exception. The grace is tied to evidence (coordinator ruling on
   #2287, 2026-12-19): every step records each idle reap the kernel performs, from the reaper's
   tick to the container gone, and the report states the longest. One at or above the grace makes
-  the step invalid (its latency rows no data, judged a miss), never silently leak-free.
+  the step **invalid** (`invalid: lane stop over grace`), like a saturated host: not no data and
+  not a miss, never silently leak-free (coordinator ruling on #2287). The ramp runs that step once
+  more at the same members; invalid again, the ramp stops there and the report says so (ramp
+  stopped at `lane-stop`), and the sustainable load is the last valid passing step.
 - **The path work is not much slower than its microbenchmark.** `T_c` is component `c`'s stage
   time in one isolated call and `L_c = m_c(x) · p99_c`. The row misses when the median of `T_c`
   over the isolated samples of the kind in the step's traced sub-window (below) is above `L_c`.
@@ -307,7 +310,9 @@ calibration with too few samples and a failed self-test still make the run no da
   2026-12-19). Each step runs it after the warm-up and before the verdict windows, on the same
   commit at the same steady load, cold bursts at the steady window's period. Both arms trace every
   call in it at the same cost: the kernel's diagnostic channels and the 10 ms pause timer are on
-  in every replica of both arms, only while it is open. It runs until every tail row (warm, cold,
+  in every replica of both arms, only while it is open. One exception, accepted (coordinator
+  ruling on #2287): the lane throttling reads (item 3 below, two Engine reads per traced call)
+  run on the isolated arm only, since the control arm has no lane to read. It runs until every tail row (warm, cold,
   first delta) has at least 50 tail samples, or for at most 300 s (`RULES.tracedWindowMaxMs`);
   past the maximum the report says the attribution is partial. It feeds only `T_c` and the tail
   attribution, never a latency verdict: the verdict windows run untraced, and the traced calls in
@@ -320,13 +325,18 @@ calibration with too few samples and a failed self-test still make the run no da
      #2186 child report);
   2. event-loop stalls overlapping the call, the run part only, split from the wait part by
      schedstat as `stall-analysis.ts` does;
-  3. the lane's `cpu.stat` `throttled_usec` delta over the call;
+  3. the lane's `cpu.stat` `throttled_usec` delta over the call (isolated arm only: the control
+     arm has no lane);
   4. the timed wait stages above their window median: fair queue, lane admission, the
      multiplexer's backend pool and kernel locks;
   5. any path stage with `T_c > L_c`, by its time above `L_c`.
 
   A tail whose own time is at least 50% of its excess is our own and misses the row. External
   time is the schedstat wait of the call's threads and the upstream and PostgreSQL server time.
+  The `net` handler's `T_c` is its own work: the upstream's time it excludes (a model stream's
+  wait for the upstream's headers and its body reads, a connector call's fake MCP server time)
+  is reported as its own external stage, in the `T_c` table next to the handler and as each tail's
+  external time, so the handler's time still sums (coordinator ruling on #2287).
   A tail whose stages account for less than 90% of its duration is unattributed and misses the
   row.
 
@@ -355,10 +365,22 @@ outside is not counted as our own. Frame coding, the multiplexer borrow (its han
 prelude's write, the prelude's answer to the prepared backend, and the release; the prelude's
 PostgreSQL round trip is external) and the config fingerprint are cheap wall-clock stamps at their
 existing boundaries, on the stage channel only for a traced call, with no schedstat read
-(coordinator ruling on #2287). The kernel stamps only its own side of each frame (the child's
-encode or decode is not traced). A model stream is traced under a diagnostic call id the harness
-enters (it has no tool dispatch), and its stages count up to the first delta; its `net` handler
-time excludes the upstream's headers and body reads, a lower bound.
+(coordinator ruling on #2287). Frame coding covers both sides of every frame, with no halving
+factor (ruling on #2287): the kernel stamps its own encodes and decodes, and the child's peer
+stamps its own and reports them for a traced call on the call's terminal frame (`frameCoding`:
+time, frame count and, for a stream, the time to its first record), which the kernel publishes on
+its child frame coding channel. This changes the lane image's code. The child stamps only while
+the kernel traces (its pause monitor runs: started by the first traced call, or at lane start
+when the kernel traces then, and stopped 30 s after the last one); a call without the child's
+report has no frame coding time. A lane started before the kernel traced misses its first traced
+call's request decode, so that call has no report. The child times its terminal frame's encode
+by encoding it once more without the report. A model stream is traced under a diagnostic call id
+the harness enters (it has no tool dispatch), and its stages count up to the first delta; its
+`net` handler's own work excludes the upstream's headers and body reads (its external stage), a
+lower bound, since the read handler's own work is in neither. Every harness diagnostics subscriber catches its own
+errors (a subscriber's exception would reach the kernel's process guard as an uncaught
+exception, a fatal event) and records them; a run with any makes its calibration unusable, with
+the subscriber and its error as the reason, since the traces it fed are incomplete.
 
 By the planning estimate, the reference large deployment needs about 8 worker replicas for
 streams (3,600 / 500, with 10% headroom), 3 API replicas and 2 gateway replicas. Actual sizing

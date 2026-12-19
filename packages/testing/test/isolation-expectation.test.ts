@@ -24,6 +24,7 @@ import {
   INVENTORY,
   inventoryComponents,
   judgeLatency,
+  LANE_STOP_INVALID,
   laneStopCheck,
   leakCheck,
   PINS,
@@ -44,6 +45,7 @@ import {
 } from "../src/isolation-load/expectation.js";
 import {
   judgeExpectationWindow,
+  netExternalMs,
   pauseSources,
   stageTime,
   throttledSource,
@@ -56,7 +58,7 @@ import { RECORDED_WARM_FRAMES, WARM_CALL_FRAMES } from "../src/isolation-load/pa
 import { D3_BUDGETS } from "../src/isolation-load/profile.js";
 import { ciProfile } from "../src/isolation-load/profiles/index.js";
 import { runRamp, type StepVerdict } from "../src/isolation-load/ramp.js";
-import type { BudgetResult } from "../src/isolation-load/report.js";
+import { type BudgetResult, LANE_STOP, stepMisses } from "../src/isolation-load/report.js";
 import { runIsolationLoad, withRawLaneStarts } from "../src/isolation-load/run.js";
 import type { ScaleRound } from "../src/isolation-load/scale-round.js";
 import { selfTestScale, selfTestScaleOf } from "../src/isolation-load/self-test.js";
@@ -678,6 +680,42 @@ describe("the ramp", () => {
     expect(result.steps.map((s) => s.members)).toEqual([500, 1_000]);
     expect(result.sustainable?.members).toBe(500);
   });
+
+  it("runs a step invalid by a lane stop once more, and stops when it is invalid again", async () => {
+    const laneStop = (members: number): StepVerdict<null> => ({
+      members,
+      pass: false,
+      misses: ["warm-p95 (steady): invalid: lane stop over grace"],
+      laneStop: true,
+      detail: null,
+    });
+    const pass = (members: number): StepVerdict<null> => ({
+      members,
+      pass: true,
+      misses: [],
+      detail: null,
+    });
+    const config = { startMembers: 500, growth: 2, maxSteps: 6, bisect: true };
+    // invalid twice in a row at 1000 members: the ramp stops there, no bisection
+    const twice = await runRamp(config, async (members) =>
+      members <= 500 ? pass(members) : laneStop(members),
+    );
+    expect(twice.stop).toBe("lane-stop");
+    expect(twice.steps.map((s) => s.members)).toEqual([500, 1_000, 1_000]);
+    expect(twice.sustainable?.members).toBe(500);
+    // invalid once, then valid: the rerun is the step's result and the ladder goes on
+    let runs = 0;
+    const once = await runRamp(config, async (members) =>
+      members === 1_000 && runs++ === 0
+        ? laneStop(members)
+        : members <= 2_000
+          ? pass(members)
+          : { members, pass: false, misses: ["warm-p95 (steady)"], detail: null },
+    );
+    expect(once.stop).toBe("miss");
+    expect(once.steps.map((s) => s.members)).toEqual([500, 1_000, 1_000, 2_000, 4_000, 3_000]);
+    expect(once.sustainable?.members).toBe(2_000);
+  });
 });
 
 describe("calibration placement and traced crossings", () => {
@@ -960,6 +998,59 @@ describe("the 4.3a gate round rulings (coordinator, 2026-12-19)", () => {
     expect(laneStopCheck([{ reapedAt: 0, goneAt: RULES.laneStopGraceMs }]).ok).toBe(false);
   });
 
+  it("makes a step with a lane stop over the grace invalid, not no data or a miss", () => {
+    const over = windowValidity({
+      controlP95: 10,
+      firstControlP95: 10,
+      cpuPressure: 0,
+      laneStopMs: RULES.laneStopGraceMs,
+    });
+    expect(over.status).toBe(LANE_STOP_INVALID);
+    expect(over.reason).toContain(`${RULES.laneStopGraceMs} ms`);
+    // even without the pressure reading, which alone would be no data
+    expect(
+      windowValidity({ controlP95: 10, firstControlP95: 10, cpuPressure: null, laneStopMs: 12_000 })
+        .status,
+    ).toBe(LANE_STOP_INVALID);
+    // a saturated host stays saturated: that ends the ramp, a rerun would not help
+    expect(
+      windowValidity({ controlP95: 13, firstControlP95: 10, cpuPressure: 0, laneStopMs: 12_000 })
+        .status,
+    ).toBe("invalid: host saturated");
+    const verdict = judgeLatency({
+      quantile: "p95",
+      added: 1,
+      expectation: undefined,
+      calibration: { usable: true, reasons: [] },
+      validity: over,
+      leak: { status: "pass", rows: [] },
+    } as unknown as Parameters<typeof judgeLatency>[0]);
+    expect(verdict.status).toBe(LANE_STOP_INVALID);
+    expect(
+      stepMisses(
+        {
+          steady: [
+            { id: "warm-p95", label: "", target: "", value: 1, unit: "ms", status: LANE_STOP },
+          ],
+          burst: [],
+        } as unknown as Parameters<typeof stepMisses>[0],
+        undefined,
+      ),
+    ).toEqual([`warm-p95 (steady): ${LANE_STOP}`]);
+  });
+
+  it("reports the net handler's excluded upstream time as its own external stage", () => {
+    const check = pathStageCheck(
+      "first-delta",
+      { "net-handler": [1, 2, 3] },
+      { "net-handler": { p50: 1, p99: 2 } } as unknown as Parameters<typeof pathStageCheck>[2],
+      [5, 6, 7],
+    );
+    const row = check.rows.find((r) => r.component === "net-handler");
+    expect(row).toMatchObject({ median: 2, externalMedian: 6 });
+    expect(check.rows.filter((r) => r.externalMedian !== undefined)).toHaveLength(1);
+  });
+
   it("takes T_c and the tails from the traced sub-window, the verdict from the window", () => {
     const cal = calibration();
     const sample = (ms: number, id: string, traced: boolean) =>
@@ -1028,11 +1119,20 @@ describe("the 4.3a gate round rulings (coordinator, 2026-12-19)", () => {
           stage("multiplexer-borrow", 2, 2.05),
           stage("config-fingerprint", 3, 3.004),
         ],
+        // the child's own encodes and decodes of the call's frames (ruling on #2287)
+        childFrameCoding: { ms: 0.02, frames: 4 },
       },
     } as unknown as Sample;
-    expect(stageTime(connector, "frame-coding")).toBeCloseTo(0.03, 9);
+    // both sides of the pipe, no halving factor
+    expect(stageTime(connector, "frame-coding")).toBeCloseTo(0.05, 9);
     expect(stageTime(connector, "multiplexer-borrow")).toBeCloseTo(0.05, 9);
     expect(stageTime(connector, "config-fingerprint")).toBeCloseTo(0.004, 9);
+    // without the child's report the call has no frame coding time, never the kernel's half
+    const kernelOnly = {
+      ...connector,
+      kernel: { ...connector.kernel, childFrameCoding: undefined },
+    } as unknown as Sample;
+    expect(stageTime(kernelOnly, "frame-coding")).toBeUndefined();
     const model = {
       ok: true,
       workload: "model",
@@ -1050,11 +1150,17 @@ describe("the 4.3a gate round rulings (coordinator, 2026-12-19)", () => {
           // after the first delta: a later delta's frame is not the first delta's path
           stage("frame-coding", 1_011, 1_011.5),
         ],
+        // the child's coding to its first record counts, its later records do not
+        childFrameCoding: { ms: 0.5, frames: 9, firstDataMs: 0.03 },
       },
     } as unknown as Sample;
-    expect(stageTime(model, "frame-coding")).toBeCloseTo(0.01, 9);
-    // the upstream's headers and body reads are external
+    expect(stageTime(model, "frame-coding")).toBeCloseTo(0.04, 9);
+    // the upstream's headers and body reads are external: the handler's own work, and the
+    // excluded part its own external stage (ruling on #2287)
     expect(stageTime(model, "net-handler")).toBeCloseTo(1, 9);
+    expect(netExternalMs(model)).toBe(5);
+    expect(netExternalMs({ ...connector, mcp: { serverMs: 4 } } as unknown as Sample)).toBe(4);
+    expect(netExternalMs(connector)).toBeUndefined();
   });
 
   it("judges a ramp window's lane start rows from the raw samples, never a bucket bound", () => {

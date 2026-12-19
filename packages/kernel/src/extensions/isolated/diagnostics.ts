@@ -381,6 +381,26 @@ export interface IsolatedChildPauseDiagnostic {
  */
 export const isolationChildPauseDiagnostics = channel(ISOLATED_CHILD_PAUSE_DIAGNOSTICS);
 
+export const ISOLATED_CHILD_FRAME_CODING_DIAGNOSTICS = "capybara.isolation.childFrameCoding";
+
+/**
+ * A traced invocation's frame coding inside its child (#1519): the child peer's own encodes and
+ * decodes of the call's frames, as it measured them on its terminal frame (`RpcFrameCodingReport`,
+ * bounded on decode), with the kernel's side on the stage channel (`frame-coding`). `firstDataMs`:
+ * a stream's coding up to and including its first record's encode. Diagnostics only.
+ */
+export interface IsolatedChildFrameCodingDiagnostic {
+  callId: string;
+  ms: number;
+  frames: number;
+  firstDataMs?: number;
+}
+
+/** Published only for a call the kernel asked the child to trace; see the pause channel. */
+export const isolationChildFrameCodingDiagnostics = channel(
+  ISOLATED_CHILD_FRAME_CODING_DIAGNOSTICS,
+);
+
 export const ISOLATED_PG_CONNECT_DIAGNOSTICS = "capybara.isolation.pgConnect";
 
 /**
@@ -509,19 +529,22 @@ export function stageStamp(callId: string | undefined): number | undefined {
   return wallClock();
 }
 
-/** Publishes a stage stamped by {@link stageStamp}; nothing without a start stamp. */
+/**
+ * Publishes a stage stamped by {@link stageStamp}; nothing without a start stamp. The end defaults
+ * to now, read only after the guard, so an untraced call never reads the clock.
+ */
 export function publishStage(
   callId: string | undefined,
   stage: IsolatedStage,
   startedAt: number | undefined,
-  endedAt: number = wallClock(),
+  endedAt?: number,
 ): void {
   if (callId === undefined || startedAt === undefined) return;
   isolationStageDiagnostics.publish({
     callId,
     stage,
     startedAt,
-    endedAt,
+    endedAt: endedAt ?? wallClock(),
     waitMs: null,
   } satisfies IsolatedStageDiagnostic);
 }

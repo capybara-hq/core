@@ -769,6 +769,8 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
   const tracedWindows: Partial<Record<ArmKind, TracedWindowResult>> = {};
   // every observed idle reap of the isolated arm: the lane stop check
   let laneStops: LaneStop[] = [];
+  // every replica's diagnostics subscriber that threw, both arms (#2287 review)
+  const subscriberFaults: string[] = [];
   const sealed: Partial<Record<ExpectationWindowName, SealedExpectations>> = {};
   let calibrationFailure: string | undefined;
   try {
@@ -1021,6 +1023,11 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
           // every idle reap the replicas observed, for the step's lane stop check (ruling on #2287)
           laneStops = (await arm.laneStops()).map(({ reapedAt, goneAt }) => ({ reapedAt, goneAt }));
         }
+        // a subscriber records its error instead of throwing: its traces are incomplete
+        for (const fault of await arm.subscriberFaults())
+          subscriberFaults.push(
+            `${kind} replica ${fault.replica} ${fault.subscriber} threw ${fault.count}x: ${fault.message}`,
+          );
         // The persisted offer describes control. Validate the other arm independently too.
         if (options.fairnessMix) {
           const expected = mixLoad(org.members, options.fairnessMix).steady;
@@ -1322,12 +1329,9 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
         ...(beyond.length > 0
           ? [`the recalibration after the run moved more than its pin (${beyond.join(", ")})`]
           : []),
-        // a lane stop at or above the grace makes the step invalid, never silently leak-free
-        ...(laneStop.ok
-          ? []
-          : [
-              `invalid: an idle reap took ${laneStop.maxMs?.toFixed(0)} ms from the reaper's tick to the container gone, not below the ${RULES.laneStopGraceMs / 1000} s grace`,
-            ]),
+        ...(subscriberFaults.length > 0
+          ? [`a diagnostics subscriber threw: ${subscriberFaults.join("; ")}`]
+          : []),
       ];
       softReasons = [
         ...beforeCheck.reasons.filter(aboveOnly),
@@ -1386,6 +1390,9 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
             controlP95: controlP95[window] ?? null,
             firstControlP95: options.firstControlP95?.[window] ?? controlP95[window] ?? null,
             cpuPressure,
+            // a lane stop at or over the grace makes the step invalid, never silently leak-free:
+            // it runs again (ruling on #2287)
+            ...(!laneStop.ok && laneStop.maxMs !== null && { laneStopMs: laneStop.maxMs }),
           }),
           leak: leakCheck(
             leakStart[window] ?? NOT_MEASURED,
