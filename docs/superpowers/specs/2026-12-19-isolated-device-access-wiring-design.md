@@ -250,6 +250,8 @@ acknowledgement is accepted, on these conditions.
     Local Agents' page start, which in process lets `ensureHostService` outlive the action to wait
     for the owner's consent, is cut at the action's limit when isolated. The backend may still
     finish the start, but the plugin does not record its outcome. ⑤ checks this path.
+    Superseded by the Local Agents start UX below: the plugin now settles a cut start from the
+    page's reads and the kernel's start record.
   - **Config-declared archives (L1).** Under the seam's `deviceAccessFixture`, the boot and
     migrate checks leave the device realm of host services to activation (`bootAdmission`).
     Activation reads the live grant (`isolatedGrantFor`) and refuses without one. The deferred
@@ -275,6 +277,69 @@ acknowledgement is accepted, on these conditions.
     full-access disclosure says host services run on the person's own device, as that person.
   - Every acknowledgement path already sends `fullAccessAcknowledgement` with the review's hash.
     A test now pins that a different hash or a missing realm drops it.
+
+## As built: ⑤ and its follow-ups
+
+- **Container evidence (⑤, #2289).** `isolated-device-access-host.dual.test.ts` (container
+  project), Local Agents in a real child on two replicas:
+  - **(a)** a UI action starts the service, and events reach the child; with replica A's worker
+    paused, delivery happens on B.
+  - **(b)** a handler's writes to another owner's conversation, another device's conversation and
+    a deleted conversation get `invalid_args`, and nothing is written (④e's three cases).
+  - **(c)** revoking the host key mid-delivery with the machine connected: the delivery in flight
+    fails and its retry drops it, the stop is delivered at once and the placement row goes, and
+    host calls are refused on both replicas. Revoking the device realm with the machine away: the
+    stop is owed in the revocation's transaction and delivered on reconnect with no new start.
+    This is ④p's revocation path (L3) on a real lane.
+  - **(d)** another member's device is refused `not_personal_device`, stale or forged handles
+    `invalid_request`; while the grant epoch cannot be read, actions answer `502` and nothing
+    reaches the machine.
+  - **(e)** the page start cut at the action limit (about 5 s, `504 ui.timeout` or the child's
+    refusal) while the machine waits for the owner; no call is detached.
+  - Two product bugs it found: activation read the seam-only grant instead of the live reviewed
+    one (`isolatedGrantFor`), so a config-declared archive with host services was always refused;
+    and `broker.deviceAccess.hostRequest` was missing from `BINARY_BROKER_METHODS`, so every host
+    request with a body was refused. Each fix has a case that is red without it.
+- **Harness (#2286).** `@capybara-hq/testing/isolation` maps `deviceAccessFixture` to the kernel's
+  seam entry and grants the reviewed device realm, never the server realm, so `expectIsolated`
+  still holds. Local Agents' boot-deferral evidence is the plugins' isolated boot test
+  (plugins#545), which loads the packed archive as a config-declared extension under
+  `{ conversationTargetFixture, deviceAccessFixture }`; `isolated-plugins.yml` now runs it.
+- **Follow-ups ruled on #2289.**
+  - **A denied start leaves no placement (#2291).** On `host_consent_missing`, `ensure` deletes
+    only this placement's intent row (no digest, no `started_at`, no stop owed) in its own
+    transaction under the device lock (`unplaceUnstarted`). A running service's row and a row
+    with a stop owed stay.
+  - **Revocation drops are logged as such (#2291).** An event with no handler asks the lease:
+    `revoked` logs the revocation drop and advances the cursor, `unconfirmed` throws so the job
+    retries (fail closed), `served` keeps the "registered no handler" warning.
+  - **Lane byte budget (#2297).** Each lane (`${mode}:${orgId}` within a revision's broker)
+    reserves in its own `DEVICE_ACCESS_LANE_BYTES` share as well as the replica's codec sink
+    budget, all or nothing (see "Deadlines and limits").
+- **Start outcomes (#2296).** Migration `0291_device_host_service_starts.sql` keeps each host
+  service's latest start per org, device, extension and service: `waiting` with the intent row,
+  `denied` when the owner refuses, `running` once placed, with `at` (`clock_timestamp()`) and the
+  placement. The row goes with a confirmed stop (unplace, stop settlement, legacy debt, detached
+  enrollment) and cascades with the device and the org; erasure registers it. `personalDevices`
+  returns it as `hostServiceStarts` (`{ service, state, at }`), only the calling extension's
+  declared services, through the isolated codec as well. SDK rc.137.
+- **Local Agents start UX (plugins#547, plugins#553).** A start cut after the action answered
+  keeps its `starting` claim. Each page read settles it: a `denied` entry at or after the claim
+  (`claimed_at` and `at` come from the same PostgreSQL) shows "Denied on this computer"
+  (`start_denied`); a service that answers a `detect` with `ifRunning` (starts nothing, asks
+  nothing) shows running without a reload; past the machine's 90 s dialog it shows "Not started"
+  (`not_started`). A consent refusal without a reason within the action's wait is recorded as
+  `start_denied` when the kernel saw a denial since the claim, and logged with `inferred: true`
+  (an observed one logs `inferred: false`). Neither outcome is asked again by background reads;
+  a new start by the person clears it.
+- **Long-connection heartbeat (#2294).** The m7 lab failures were not lease renewal (measured
+  renewal p99 around 410–510 ms) but a regression from #1971: `ConnectionGuard` measured the pong
+  deadline from the latest ping, so a late timer tick expired a connection whose pong was on time
+  (`1008 heartbeat expired`). The deadline now runs from the oldest unanswered ping
+  (`pingSentAt`); profile values are unchanged.
+- **Hook dispatch test (#2305).** `run-lifecycle-hook.test.ts` waited only for the hook, not the
+  trigger source's grant, so a dispatch under load could be refused "unconfirmed" (fail closed,
+  correct). The test now waits for the grant before dispatching; no retries.
 
 ## PR split (each PR gets its own security review; all seam-gated until 5.3a)
 
