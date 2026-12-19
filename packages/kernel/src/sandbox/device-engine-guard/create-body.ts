@@ -27,9 +27,37 @@ export interface CreatePolicy {
   name: string;
 }
 
+const DEVICE_ID = "([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})";
 /** A sandbox container's name (spec §2.5); the device ID is a UUID, so no prefix is ambiguous. */
-const DEVICE_CONTAINER =
-  /^cap-device-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})-g[A-Za-z0-9_.-]+$/;
+const DEVICE_CONTAINER = new RegExp(`^cap-device-${DEVICE_ID}-g[A-Za-z0-9_.-]+$`);
+/** A device's egress proxy container and its internal network (C4b): one each per device. */
+const DEVICE_EGRESS = new RegExp(`^cap-device-${DEVICE_ID}-egress$`);
+export const DEVICE_NETWORK = new RegExp(`^cap-device-${DEVICE_ID}-net$`);
+
+/** The device a container name belongs to, and as what; undefined for any other name. */
+export function deviceOfContainer(
+  name: string,
+): { device: string; kind: "instance" | "egress" } | undefined {
+  const instance = DEVICE_CONTAINER.exec(name)?.[1];
+  if (instance !== undefined) return { device: instance, kind: "instance" };
+  const egress = DEVICE_EGRESS.exec(name)?.[1];
+  return egress === undefined ? undefined : { device: egress, kind: "egress" };
+}
+
+/**
+ * The egress proxy's readiness probe (C4b): its own `/healthz`, probed every 100 ms while it
+ * starts. The transport waits for `healthy` before a command can use the proxy; the guard admits
+ * exactly this value, and only on the egress image.
+ */
+export const EGRESS_HEALTHCHECK = {
+  Test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3128/healthz"],
+  Interval: 30_000_000_000,
+  Timeout: 2_000_000_000,
+  Retries: 3,
+  StartPeriod: 30_000_000_000,
+  StartInterval: 100_000_000,
+} as const;
+const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 type Rule = (value: unknown) => boolean;
 
@@ -148,6 +176,7 @@ export const EGRESS_PROFILE = {
   pidsLimit: 128,
   memory: 128 * 1024 * 1024,
   nanoCpus: 500_000_000,
+  shmSize: 64 * 1024 * 1024,
 } as const;
 
 const TOP_KEYS: Readonly<Record<string, Rule>> = {
@@ -158,6 +187,8 @@ const TOP_KEYS: Readonly<Record<string, Rule>> = {
   env: stringArray,
   cmd: stringArray,
   labels: stringMap,
+  // Only the egress proxy's own probe, held to the image by checkCreateFields.
+  healthcheck: (v) => sameJson(v, EGRESS_HEALTHCHECK),
   hostconfig: (v) => fieldsAllowed(v, HOST_CONFIG_KEYS, HOST_CONFIG_REQUIRED),
   networkingconfig: (v) => fieldsAllowed(v, NETWORKING_KEYS, []),
 };
@@ -201,9 +232,13 @@ export function checkCreateFields(create: unknown, policy: CreatePolicy): void {
   const tmpfs = field(host, "tmpfs");
   const memory = field(host, "memory");
   if (field(host, "memoryswap") !== memory) refuse("create_refused");
+  const healthcheck = field(create, "healthcheck");
   if (image === policy.egressImage) {
-    // The egress proxy mounts nothing and runs with fixed, small limits.
+    // The egress proxy mounts nothing and runs with fixed, small limits, under its device's name.
     if (
+      deviceOfContainer(policy.name)?.kind !== "egress" ||
+      healthcheck === undefined ||
+      field(host, "shmsize") !== EGRESS_PROFILE.shmSize ||
       field(create, "user") !== EGRESS_PROFILE.user ||
       (Array.isArray(mounts) && mounts.length > 0) ||
       (isStrictObject(tmpfs) && Object.keys(tmpfs).length > 0) ||
@@ -215,6 +250,7 @@ export function checkCreateFields(create: unknown, policy: CreatePolicy): void {
     return;
   }
   if (
+    healthcheck !== undefined ||
     field(create, "user") !== "0" ||
     field(host, "pidslimit") !== SANDBOX_PIDS_LIMIT ||
     (memory as number) > policy.maxima.memoryBytes ||

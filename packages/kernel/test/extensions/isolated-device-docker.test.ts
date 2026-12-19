@@ -2,6 +2,7 @@ import {
   DEVICE_PROVIDER_EXTENSION_POINT,
   DeviceAccessError,
   FileSystemGoneError,
+  isDeviceRequestNotSent,
   SandboxGoneError,
   SandboxScopeDeniedError,
   StaleFenceError,
@@ -15,9 +16,14 @@ import {
   DEFAULT_SANDBOX_MAXIMA,
   SANDBOX_PIDS_LIMIT,
 } from "../../src/sandbox/device-engine-guard/create-body.js";
+import { MAX_REQUEST_BODY } from "../../src/sandbox/device-engine-guard/guard.js";
 import { matchRoute } from "../../src/sandbox/device-engine-guard/routes.js";
 import { SANDBOX_SECCOMP_OPT } from "../../src/sandbox/device-engine-guard/seccomp-profile.js";
 import { parseStrictJson } from "../../src/sandbox/device-engine-guard/strict-json.js";
+import {
+  isNetworkRepublishRequired,
+  NetworkRepublishRequiredError,
+} from "../../src/sandbox/network-republish.js";
 import type { BoundDeviceCall } from "../../src/sandbox/provider-dispatch.js";
 import type { StopTarget } from "../../src/sandbox/provider-transports/contracts.js";
 import {
@@ -28,6 +34,7 @@ import {
   dockerContainerBody,
   dockerStopTransport,
   dockerTransport,
+  MAX_CREATE_BODY,
   PIDS_LIMIT,
   retireDockerInstance,
 } from "../../src/sandbox/provider-transports/docker.js";
@@ -68,7 +75,13 @@ const profile: DockerProfile = {
   memory: 536870912,
   nanoCpus: 1_000_000_000,
   diskMb: 1024,
+  egress: { network: "cap-sandbox", deniedCidrs: [], refuseOpenNetwork: false },
 };
+const EGRESS = `${FS}-egress`;
+const NETWORK = `${FS}-net`;
+/** The rules every rules-bearing test call carries unless it changes them, and their fence. */
+const allowed = { allowlist: ["example.com"] };
+const net = { publicNetwork: allowed, networkFence: "9" };
 const secrets = {
   registryAuth: "synthetic-registry",
   seccompOpt: SANDBOX_SECCOMP_OPT,
@@ -170,7 +183,8 @@ function harness(steps: StepName[] = [], hostile?: Hostile) {
     authorizeRetirement: async () => true,
     secret: (key) => secrets[key as "registryAuth"],
   };
-  function work(op: DockerWork, p: DockerProfile = profile) {
+  /** Create and resume run under the exclusive lease (as the kernel's lifecycle does). */
+  function work(op: DockerWork, p: DockerProfile = profile, exclusive?: boolean) {
     const fs = ["createFileSystem", "destroyFileSystem", "destroyFileSystemByName"].includes(
       op.method,
     );
@@ -189,8 +203,11 @@ function harness(steps: StepName[] = [], hostile?: Hostile) {
       signal: new AbortController().signal,
       parentDeadline: performance.now() + 30000,
       point: DEVICE_PROVIDER_EXTENSION_POINT,
-      check: async () => {},
+      check: vi.fn(async () => {}),
       dispose: () => {},
+      ...((exclusive ?? (op.method === "create" || op.method === "resume")) && {
+        exclusive: true as const,
+      }),
     };
     const transport = dockerTransport(route, p, call, op, "opaque");
     const creation = op.method === "create" || op.method === "createFileSystem";
@@ -214,6 +231,8 @@ const createSteps: StepName[] = [
   "image",
   ...volumes,
   "containerMissing",
+  "egressServing",
+  "netDevice",
   "create",
   "created",
   ...volumes,
@@ -222,14 +241,15 @@ const createSteps: StepName[] = [
   ...prepare,
 ];
 const file = {
-  readFile: { method: "readFile", path: "/workspace/a.txt", maxBytes: 3 },
+  readFile: { method: "readFile", path: "/workspace/a.txt", maxBytes: 3, ...net },
   writeFile: {
     method: "writeFile",
     path: "/workspace/a.txt",
     bytes: new Uint8Array(Buffer.from("ok\n")),
     writeRoots: ["/workspace"],
+    ...net,
   },
-  stat: { method: "stat", path: "/workspace/a.txt" },
+  stat: { method: "stat", path: "/workspace/a.txt", ...net },
   list: { method: "list", path: "/workspace", limit: 10 },
   scan: { method: "scan", path: "/workspace" },
 } as const;
@@ -295,7 +315,7 @@ describe("create", () => {
     const steps: StepName[] = ["pullSandbox", "pullEgress", ...createSteps];
     const { endpoint, route, work, sent } = harness(steps);
     route.attest = vi.fn(async () => ({ ...proof, imagesReady: sent.length >= 2 }));
-    await expect(work({ method: "create" }, fresh).run()).resolves.toEqual({
+    await expect(work({ method: "create", publicNetwork: allowed }, fresh).run()).resolves.toEqual({
       value: { resourceId: RESOURCE },
     });
     expect(route.bind).toHaveBeenCalledExactlyOnceWith(uid(4), RESOURCE, expect.any(AbortSignal));
@@ -316,15 +336,17 @@ describe("create", () => {
 
   it("throws FileSystemGoneError before creating anything when a volume is missing", async () => {
     const { endpoint, work } = harness(["image", "volumeWorkspace", "volumeMissingSkills"]);
-    await expect(work({ method: "create" }, fresh).run()).rejects.toBeInstanceOf(
-      FileSystemGoneError,
-    );
+    await expect(
+      work({ method: "create", publicNetwork: allowed }, fresh).run(),
+    ).rejects.toBeInstanceOf(FileSystemGoneError);
     endpoint.done();
   });
 
   it("refuses when an instance already exists under the name", async () => {
     const { endpoint, work } = harness(["image", ...volumes, "running"]);
-    await expect(work({ method: "create" }, fresh).run()).rejects.toThrow("already exists");
+    await expect(work({ method: "create", publicNetwork: allowed }, fresh).run()).rejects.toThrow(
+      "already exists",
+    );
     endpoint.done();
   });
 
@@ -334,7 +356,7 @@ describe("create", () => {
     ["image volumes", { Config: { Entrypoint: null, Volumes: { "/data": {} } } }],
   ])("refuses %s before touching the volumes", async (_, change) => {
     const { endpoint, work } = harness(["image"], (_s, v) => ({ ...(v as object), ...change }));
-    await expect(work({ method: "create" }, fresh).run()).rejects.toThrow();
+    await expect(work({ method: "create", publicNetwork: allowed }, fresh).run()).rejects.toThrow();
     endpoint.done();
   });
 
@@ -398,7 +420,7 @@ describe("create", () => {
       edit(info);
       return info;
     });
-    await expect(work({ method: "create" }, fresh).run()).rejects.toThrow();
+    await expect(work({ method: "create", publicNetwork: allowed }, fresh).run()).rejects.toThrow();
     endpoint.done();
   });
 
@@ -414,7 +436,7 @@ describe("create", () => {
         ? { ...(value as object), value: { ...(value as { value: object }).value, ...change } }
         : value,
     );
-    await expect(work({ method: "create" }, fresh).run()).rejects.toThrow(
+    await expect(work({ method: "create", publicNetwork: allowed }, fresh).run()).rejects.toThrow(
       "does not match the pinned version",
     );
     endpoint.done();
@@ -427,7 +449,7 @@ describe("create", () => {
         ? { ...(value as object), value: { ...(value as { value: object }).value, extra: true } }
         : value,
     );
-    await expect(work({ method: "create" }, fresh).run()).rejects.toThrow();
+    await expect(work({ method: "create", publicNetwork: allowed }, fresh).run()).rejects.toThrow();
     endpoint.done();
   });
 
@@ -440,10 +462,12 @@ describe("create", () => {
         (step, value) =>
           step === failing ? { t: "result", ok: false, error: { code: "internal" } } : value,
       );
-      await expect(work({ method: "create" }, fresh).run()).rejects.toThrow();
+      await expect(
+        work({ method: "create", publicNetwork: allowed }, fresh).run(),
+      ).rejects.toThrow();
       endpoint.done();
     }
-    const later = harness(["removed"]);
+    const later = harness(["egressServing", "removed"]);
     await expect(later.work(file.stat).run()).rejects.toBeInstanceOf(SandboxGoneError);
     later.endpoint.done();
   });
@@ -456,7 +480,7 @@ describe("create", () => {
         ? { ...(value as object), value: { ...(value as { value: object }).value, contract: 1 } }
         : value;
     });
-    await expect(work({ method: "create" }, fresh).run()).rejects.toThrow(
+    await expect(work({ method: "create", publicNetwork: allowed }, fresh).run()).rejects.toThrow(
       "does not match the pinned version",
     );
     endpoint.done();
@@ -478,7 +502,7 @@ type Inspect = {
 };
 
 describe("the agent exchange", () => {
-  const steps = ["running", ...agent("stat")] as StepName[];
+  const steps = ["egressServing", "running", ...agent("stat")] as StepName[];
   it.each([
     [
       "another exec target",
@@ -558,18 +582,32 @@ function raw(text: string) {
   return Buffer.concat([head, Buffer.from(text)]);
 }
 
+/** A destroy's network steps: the device's proxy, then its internal network. */
+const dropNetwork: StepName[] = [
+  "egressServing",
+  "egressRemove",
+  "egressMissing",
+  "netDevice",
+  "netDeviceDelete",
+  "netDeviceMissing",
+];
+/** A rules-bearing file call checks the published network first. */
+const networked = (name: string): StepName[] =>
+  name === "list" || name === "scan" ? [] : ["egressServing"];
+
 describe("lifecycle", () => {
   it("resumes a paused instance: unpause, then settle with the live tags, harden and version", async () => {
     vi.spyOn(Date, "now").mockReturnValue(NOW);
     const { endpoint, work } = harness([
       "paused",
+      "egressServing",
       "unpause",
       "running",
       ...agent("settleLive"),
       ...agent("hardenLive"),
       ...agent("version"),
     ]);
-    await expect(work({ method: "resume", live: [TAG] }).run()).resolves.toEqual({
+    await expect(work({ method: "resume", live: [TAG], ...net }).run()).resolves.toEqual({
       value: "resumed",
     });
     endpoint.done();
@@ -577,14 +615,16 @@ describe("lifecycle", () => {
 
   it("prepares a running instance on resume, and answers gone for a missing or stopped one", async () => {
     vi.spyOn(Date, "now").mockReturnValue(NOW);
-    const running = harness(["running", ...prepare]);
-    await expect(running.work({ method: "resume", live: [] }).run()).resolves.toEqual({
+    const running = harness(["running", "egressServing", ...prepare]);
+    await expect(running.work({ method: "resume", live: [], ...net }).run()).resolves.toEqual({
       value: "resumed",
     });
     running.endpoint.done();
     for (const step of ["removed", "exited", "created"] as const) {
       const { endpoint, work } = harness([step]);
-      await expect(work({ method: "resume", live: [] }).run()).resolves.toEqual({ value: "gone" });
+      await expect(work({ method: "resume", live: [], ...net }).run()).resolves.toEqual({
+        value: "gone",
+      });
       endpoint.done();
     }
   });
@@ -592,13 +632,13 @@ describe("lifecycle", () => {
   it("removes the instance when its prepare refuses on resume", async () => {
     vi.spyOn(Date, "now").mockReturnValue(NOW);
     const { endpoint, work } = harness(
-      ["running", ...prepare, "remove", "removed"],
+      ["running", "egressServing", ...prepare, "remove", "removed"],
       (step, value) =>
         step === "versionAttach"
           ? { ...(value as object), value: { ...(value as { value: object }).value, contract: 1 } }
           : value,
     );
-    await expect(work({ method: "resume", live: [] }).run()).rejects.toThrow(
+    await expect(work({ method: "resume", live: [], ...net }).run()).rejects.toThrow(
       "does not match the pinned version",
     );
     endpoint.done();
@@ -607,7 +647,7 @@ describe("lifecycle", () => {
   it("refuses resume tags that are not tags before sending", async () => {
     const { endpoint, work } = harness();
     for (const live of [["Bad Tag"], [""], ["a".repeat(65)]])
-      await expect(work({ method: "resume", live }).run()).rejects.toThrow();
+      await expect(work({ method: "resume", live, ...net }).run()).rejects.toThrow();
     endpoint.done();
   });
 
@@ -628,11 +668,17 @@ describe("lifecycle", () => {
       { method: "destroy", fence: null },
       { method: "destroyByName", name: FS, fence: "10" },
     ] as const) {
-      const { endpoint, work } = harness(["running", "remove", "removed"]);
+      const { endpoint, work } = harness([
+        "egressServing",
+        "running",
+        "remove",
+        "removed",
+        ...dropNetwork,
+      ]);
       await expect(work(op).run()).resolves.toEqual({ value: null });
       endpoint.done();
     }
-    const missing = harness(["removed"]);
+    const missing = harness(["egressMissing", "removed", "egressMissing", "netDeviceMissing"]);
     await expect(missing.work({ method: "destroy", fence: "9" }).run()).resolves.toEqual({
       value: null,
     });
@@ -640,15 +686,24 @@ describe("lifecycle", () => {
   });
 
   it("refuses a stale fence, a replacement and a foreign name without removing anything", async () => {
-    const stale = harness(["running"]);
+    const stale = harness(["egressMissing", "running"]);
     await expect(stale.work({ method: "destroy", fence: "8" }).run()).rejects.toBeInstanceOf(
       StaleFenceError,
     );
     stale.endpoint.done();
-    const replaced = harness(["running"], (_s, v) => ({ ...(v as object), Id: "e".repeat(64) }));
+    // A proxy a newer holder published refuses before the instance is touched.
+    const published = harness(["egressServingNewer"]);
+    await expect(published.work({ method: "destroy", fence: "9" }).run()).rejects.toBeInstanceOf(
+      StaleFenceError,
+    );
+    published.endpoint.done();
+    const replaced = harness(["egressMissing", "running"], (step, v) =>
+      step === "running" ? { ...(v as object), Id: "e".repeat(64) } : v,
+    );
     await expect(replaced.work({ method: "destroy", fence: "9" }).run()).rejects.toThrow();
     replaced.endpoint.done();
-    const foreign = harness(["running"], (_s, v) => {
+    const foreign = harness(["egressMissing", "running"], (step, v) => {
+      if (step !== "running") return v;
       const info = structuredClone(v) as Inspect;
       info.Config.Labels.owner = "someone";
       return info;
@@ -680,7 +735,7 @@ describe("files", () => {
     scan: [{ path: "/workspace/app", suggestedName: "app" }],
   };
   it.each(Object.entries(file))("%s runs as one attached agent call", async (name, op) => {
-    const { endpoint, work } = harness(["running", ...agent(name)]);
+    const { endpoint, work } = harness([...networked(name), "running", ...agent(name)]);
     await expect(work(op).run()).resolves.toEqual({
       value: values[name as keyof typeof values],
     });
@@ -731,13 +786,13 @@ describe("files", () => {
   });
 
   it("starts a paused instance first, and throws SandboxGoneError for a missing or stopped one", async () => {
-    const paused = harness(["paused", "unpause", "running", ...agent("stat")]);
+    const paused = harness(["egressServing", "paused", "unpause", "running", ...agent("stat")]);
     await expect(paused.work(file.stat).run()).resolves.toEqual({
       value: { size: 3, isDir: false },
     });
     paused.endpoint.done();
     for (const step of ["removed", "exited"] as const) {
-      const { endpoint, work } = harness([step]);
+      const { endpoint, work } = harness(["egressServing", step]);
       await expect(work(file.readFile).run()).rejects.toBeInstanceOf(SandboxGoneError);
       endpoint.done();
     }
@@ -763,7 +818,7 @@ describe("files", () => {
   });
 
   it("writes anywhere in the instance under instance rules", async () => {
-    const { endpoint, work } = harness(["running", ...agent("writeFile")]);
+    const { endpoint, work } = harness(["egressServing", "running", ...agent("writeFile")]);
     await expect(work({ ...file.writeFile, writeRoots: "instance" }).run()).resolves.toEqual({
       value: null,
     });
@@ -783,8 +838,9 @@ describe("files", () => {
     ["scan", [{ path: "/etc", suggestedName: "etc" }]],
     ["scan", [{ path: "/workspace/../x", suggestedName: "x" }]],
   ] as const)("refuses a %s answer %j", async (name, value) => {
-    const { endpoint, work } = harness(["running", ...agent(name)], (step, reply) =>
-      step === `${name}Attach` ? { ...(reply as object), value } : reply,
+    const { endpoint, work } = harness(
+      [...networked(name), "running", ...agent(name)],
+      (step, reply) => (step === `${name}Attach` ? { ...(reply as object), value } : reply),
     );
     await expect(work(file[name]).run()).rejects.toThrow();
     endpoint.done();
@@ -794,7 +850,7 @@ describe("files", () => {
 const TAG2 = "01d1a949-e568-7000-8000-000000000008";
 const rules = {
   writeRoots: "instance" as const,
-  publicNetwork: { allowlist: [] },
+  publicNetwork: allowed,
   privateHosts: [],
 };
 const command = {
@@ -807,7 +863,13 @@ const command = {
 };
 const secretEnv = { TOKEN: () => secrets.execToken };
 const exec = (req: object = {}, extra: object = {}) =>
-  ({ method: "exec", req: { ...command, ...req }, secretEnv, ...extra }) as DockerWork;
+  ({
+    method: "exec",
+    req: { ...command, ...req },
+    secretEnv,
+    networkFence: "9",
+    ...extra,
+  }) as DockerWork;
 const background = {
   outputPath: "/workspace/.out/task.log",
   retainUntilMs: NOW + 3_600_000,
@@ -817,6 +879,7 @@ const background = {
 describe("commands", () => {
   it("starts a foreground command detached, follows its status and reads its output", async () => {
     const { endpoint, work } = harness([
+      "egressServing",
       "running",
       ...agent("exec"),
       ...agent("statusRunning"),
@@ -835,6 +898,7 @@ describe("commands", () => {
 
   it("starts a paused instance first, and reports a command its time limit ended", async () => {
     const { endpoint, work } = harness([
+      "egressServing",
       "paused",
       "unpause",
       "running",
@@ -851,6 +915,7 @@ describe("commands", () => {
 
   it("follows a repeated tag's first start (a retry after a lost reply)", async () => {
     const { endpoint, work } = harness([
+      "egressServing",
       "running",
       ...agent("execAgain"),
       ...agent("statusExited"),
@@ -891,7 +956,12 @@ describe("commands", () => {
   });
 
   it("refuses a command whose record is gone while it is followed", async () => {
-    const { endpoint, work } = harness(["running", ...agent("exec"), ...agent("statusTooOld")]);
+    const { endpoint, work } = harness([
+      "egressServing",
+      "running",
+      ...agent("exec"),
+      ...agent("statusTooOld"),
+    ]);
     await expect(work(exec()).run()).rejects.toThrow("record is missing");
     endpoint.done();
   });
@@ -904,7 +974,7 @@ describe("commands", () => {
     ["another state", { state: "lost" }],
   ])("refuses a status answer with %s", async (_, value) => {
     const { endpoint, work } = harness(
-      ["running", ...agent("exec"), ...agent("statusExited")],
+      ["egressServing", "running", ...agent("exec"), ...agent("statusExited")],
       (step, v) => (step === "statusExitedAttach" ? { t: "result", ok: true, value } : v),
     );
     await expect(work(exec()).run()).rejects.toThrow();
@@ -912,12 +982,13 @@ describe("commands", () => {
   });
 
   it("starts a background command with its retention and answers when it started", async () => {
-    const { endpoint, work } = harness(["running", ...agent("backgroundStart")]);
+    const { endpoint, work } = harness(["egressServing", "running", ...agent("backgroundStart")]);
     await expect(
       work({
         method: "startBackground",
         req: { ...command, background },
         secretEnv,
+        networkFence: "9",
       } as DockerWork).run(),
     ).resolves.toEqual({ value: { startedAt: "2026-12-19T00:00:00.000Z" } });
     endpoint.done();
@@ -1025,10 +1096,251 @@ describe("commands", () => {
   });
 });
 
+/** A publication's steps up to the proxy's start, after its inspect (`found` on a replacement). */
+const republish = (key: "" | "Wide" | "Narrow", found: boolean): StepName[] => [
+  "netEgress",
+  "netDevice",
+  ...(found ? (["egressRemove", "egressMissing"] as const) : []),
+  `egressCreate${key}`,
+  `egressCreated${key}`,
+  "egressStart",
+];
+const statOp = (publicNetwork: object, networkFence = "9") =>
+  ({ ...file.stat, publicNetwork, networkFence }) as DockerWork;
+const sentPaths = (endpoint: { requests: unknown[] }) =>
+  (endpoint.requests as { method?: string; path?: string }[]).map((r) => `${r.method} ${r.path}`);
+
+describe("egress (C4b)", () => {
+  it("publishes a missing network under the exclusive lease: networks, proxy checked, probe", async () => {
+    const { endpoint, work } = harness([
+      "egressMissing",
+      "netEgressMissing",
+      "netEgressCreate",
+      "netEgress",
+      "netDeviceMissing",
+      "netDeviceCreate",
+      "netDevice",
+      "egressCreate",
+      "egressCreated",
+      "egressStart",
+      "egressStarting",
+      "egressServing",
+      "running",
+      ...agent("stat"),
+    ]);
+    const { call, run } = work(file.stat, profile, true);
+    await expect(run()).resolves.toEqual({ value: { size: 3, isDir: false } });
+    endpoint.done();
+    expect(call.check).toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a missing proxy", "egressMissing", net],
+    ["other rules", "egressServing", { publicNetwork: { allowlist: ["other.example"] } }],
+    ["a lower published fence", "egressServingOld", net],
+    ["a proxy still starting", "egressStarting", net],
+  ] as const)(
+    "refuses a shared call on %s, typed, after the proxy's inspect alone",
+    async (_, at, change) => {
+      const { endpoint, work } = harness([at]);
+      const error = await work({ ...file.stat, ...change } as DockerWork)
+        .run()
+        .catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(NetworkRepublishRequiredError);
+      expect(isNetworkRepublishRequired(error)).toBe(true);
+      // Nothing ran: a not-sent refusal the kernel answers with one upgrade.
+      expect(isDeviceRequestNotSent(error)).toBe(true);
+      expect(error).toMatchObject({ networkFence: "9" });
+      expect(sentPaths(endpoint)).toEqual([`GET /v1.44/containers/${EGRESS}/json`]);
+      endpoint.done();
+    },
+  );
+
+  it("throws StaleFenceError for a proxy a newer holder published, shared or exclusive", async () => {
+    for (const exclusive of [false, true]) {
+      const { endpoint, work } = harness(["egressServingNewer"]);
+      const error = await work(file.stat, profile, exclusive)
+        .run()
+        .catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(StaleFenceError);
+      expect(error).toMatchObject({ current: 10 });
+      endpoint.done();
+    }
+  });
+
+  it("a widening republishes exactly once; the next ordinary exec runs on its first use", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(NOW);
+    const wide = { allowlist: ["widened.example", "example.com"] };
+    const { endpoint, work } = harness([
+      "egressServing",
+      ...republish("Wide", true),
+      "egressServingWide",
+      "running",
+      ...agent("stat"),
+      "egressServingWide",
+      "running",
+      ...agent("exec"),
+      ...agent("statusExited"),
+      ...agent("tailFirst"),
+      ...agent("tailEnd"),
+    ]);
+    await work(statOp(wide, "10"), profile, true).run();
+    await expect(
+      work(exec({ rules: { ...rules, publicNetwork: wide } }, { networkFence: "10" })).run(),
+    ).resolves.toMatchObject({ value: { exitCode: 0 } });
+    endpoint.done();
+    const creates = sentPaths(endpoint).filter((p) => p === "POST /v1.44/containers/create");
+    expect(creates).toHaveLength(1);
+  });
+
+  it("a narrowing deletes the proxy, cutting its connections; the exec then runs under the new list", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(NOW);
+    const none = { allowlist: [] };
+    const { endpoint, work } = harness([
+      "egressServing",
+      ...republish("Narrow", true),
+      "egressServingNarrow",
+      "running",
+      ...agent("stat"),
+      "egressServingNarrow",
+      "running",
+      ...agent("exec"),
+      ...agent("statusExited"),
+      ...agent("tailFirst"),
+      ...agent("tailEnd"),
+    ]);
+    await work(statOp(none, "10"), profile, true).run();
+    await work(exec({ rules: { ...rules, publicNetwork: none } }, { networkFence: "10" })).run();
+    endpoint.done();
+    const paths = sentPaths(endpoint);
+    const removed = paths.indexOf(`DELETE /v1.44/containers/${EGRESS}`);
+    expect(removed).toBeGreaterThan(0);
+    expect(removed).toBeLessThan(paths.indexOf("POST /v1.44/containers/create"));
+    const created = (endpoint.requests as { body?: { Env?: string[] } }[]).find((r) => r.body?.Env);
+    expect(created?.body?.Env).toContain("ALLOW_HOSTS=[]");
+  });
+
+  it.each([
+    ["a network with an exit", (v: Record<string, unknown>) => ({ ...v, Internal: false })],
+    [
+      "a host gateway",
+      (v: Record<string, unknown>) => ({
+        ...v,
+        Options: { "com.docker.network.enable_ipv4": "true" },
+      }),
+    ],
+    ["IPv6", (v: Record<string, unknown>) => ({ ...v, EnableIPv6: true })],
+    ["another owner", (v: Record<string, unknown>) => ({ ...v, Labels: {} })],
+  ])(
+    "refuses to republish onto a device network with %s, before the proxy is deleted",
+    async (_, edit) => {
+      const { endpoint, work } = harness(["egressServing", "netEgress", "netDevice"], (step, v) =>
+        step === "netDevice" ? edit(v as Record<string, unknown>) : v,
+      );
+      await expect(work(statOp({ allowlist: [] }, "10"), profile, true).run()).rejects.toThrow();
+      endpoint.done();
+      expect(sentPaths(endpoint).some((p) => p.startsWith("DELETE"))).toBe(false);
+    },
+  );
+
+  type Egress = Inspect & { Config: { Env: string[]; Healthcheck: Record<string, unknown> } };
+  const edits: [string, (info: Egress) => void][] = [
+    ["privileged", (i) => (i.HostConfig.Privileged = true)],
+    ["an added capability", (i) => (i.HostConfig.CapAdd = ["NET_ADMIN"])],
+    ["the builtin seccomp", (i) => (i.HostConfig.SecurityOpt = ["no-new-privileges"])],
+    ["a host network", (i) => (i.HostConfig.NetworkMode = "host")],
+    ["a third network", (i) => (i.NetworkSettings.Networks.bridge = {})],
+    ["no internal network", (i) => delete i.NetworkSettings.Networks[NETWORK]],
+    ["a mount", (i) => (i.HostConfig.Mounts = [{ Type: "volume", Source: `${FS}-ws` }])],
+    ["a bind", (i) => (i.HostConfig.Binds = ["/:/host"])],
+    ["a writable root", (i) => (i.HostConfig.ReadonlyRootfs = false)],
+    ["more memory", (i) => (i.HostConfig.Memory = 2 * 134217728)],
+    ["an unknown HostConfig field", (i) => (i.HostConfig.FutureField = { on: true })],
+    ["another user", (i) => (i.Config.User = "0")],
+    ["another image", (i) => (i.Config.Image = image)],
+    ["another probe", (i) => (i.Config.Healthcheck = { Test: ["NONE"] })],
+    ["an extra label", (i) => (i.Config.Labels.extra = "x")],
+    ["another fence label", (i) => (i.Config.Labels.fence = "8")],
+    ["another list", (i) => (i.Config.Env[4] = 'ALLOW_HOSTS=["evil.example"]')],
+    ["another device", (i) => (i.Config.Labels.device = "cap-device-other")],
+    ["another name", (i) => (i.Name = "/cap-device-other-egress")],
+  ];
+  it.each(edits)("refuses %s on the created proxy and never starts it", async (_, edit) => {
+    const { endpoint, work } = harness(
+      ["egressMissing", "netEgress", "netDevice", "egressCreate", "egressCreated"],
+      (step, value) => {
+        if (step !== "egressCreated") return value;
+        const info = structuredClone(value) as Egress;
+        edit(info);
+        return info;
+      },
+    );
+    await expect(work(file.stat, profile, true).run()).rejects.toThrow();
+    endpoint.done();
+  });
+
+  it("refuses a proxy whose probe fails, and one that stops", async () => {
+    for (const health of ["unhealthy", "stopped"]) {
+      const { endpoint, work } = harness(
+        ["egressMissing", ...republish("", false), "egressStarting"],
+        (step, value) => {
+          if (step !== "egressStarting") return value;
+          const info = structuredClone(value) as Egress;
+          if (health === "stopped")
+            info.State = { Status: "exited", Running: false, Paused: false };
+          else info.State.Health = { Status: "unhealthy", FailingStreak: 3, Log: [] };
+          return info;
+        },
+      );
+      await expect(work(file.stat, profile, true).run()).rejects.toThrow("egress proxy");
+      endpoint.done();
+    }
+  });
+
+  it("creates the network before the instance on a fresh device", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(NOW);
+    const at = createSteps.indexOf("egressServing");
+    const { endpoint, work } = harness([
+      ...createSteps.slice(0, at),
+      "egressMissing",
+      ...republish("", false),
+      ...createSteps.slice(at),
+    ]);
+    await expect(work({ method: "create", publicNetwork: allowed }, fresh).run()).resolves.toEqual({
+      value: { resourceId: RESOURCE },
+    });
+    endpoint.done();
+    const paths = sentPaths(endpoint);
+    expect(paths.indexOf("POST /v1.44/containers/create")).toBeLessThan(
+      paths.lastIndexOf("POST /v1.44/containers/create"),
+    );
+  });
+
+  it("refuses open network on a device that refuses it, and an unsendable list, before any request", async () => {
+    const { endpoint, work } = harness();
+    const refusing = { ...profile, egress: { ...profile.egress, refuseOpenNetwork: true } };
+    await expect(work(statOp("open" as never), refusing).run()).rejects.toBeInstanceOf(
+      SandboxScopeDeniedError,
+    );
+    const label = (c: string) => c.repeat(60);
+    const long = Array.from(
+      { length: 100 },
+      (_, n) => `h${n}.${label("a")}.${label("b")}.${label("c")}.${"d".repeat(50)}.example`,
+    );
+    await expect(work(statOp({ allowlist: long })).run()).rejects.toThrow("too long");
+    await expect(work({ ...file.stat, networkFence: "-1" } as DockerWork).run()).rejects.toThrow();
+    await expect(
+      work({ ...file.stat, publicNetwork: { allowlist: ["not a host"] } } as DockerWork).run(),
+    ).rejects.toThrow();
+    expect(endpoint.requests).toEqual([]);
+    expect(MAX_CREATE_BODY).toBe(MAX_REQUEST_BODY);
+  });
+});
+
 describe("dispatch admission", () => {
   it("rejects step overrides, hidden keys and other ids before any request", async () => {
     const { endpoint, work } = harness();
-    for (const op of [{ method: "create" }, file.readFile] as const) {
+    for (const op of [{ method: "create", publicNetwork: allowed }, file.readFile] as const) {
       const { step, run } = work(op, op.method === "create" ? fresh : profile);
       for (const extra of [
         { localIds: ["c7"] },
@@ -1049,7 +1361,9 @@ describe("dispatch admission", () => {
     for (const key of ["engineId", "deploymentId", "origin", "image", "runtime", "imagesReady"]) {
       const { route, work, endpoint } = harness();
       route.attest = async () => ({ ...proof, [key]: undefined });
-      await expect(work({ method: "create" }, fresh).run()).rejects.toThrow();
+      await expect(
+        work({ method: "create", publicNetwork: allowed }, fresh).run(),
+      ).rejects.toThrow();
       expect(endpoint.requests).toEqual([]);
     }
   });
@@ -1072,13 +1386,13 @@ describe("dispatch admission", () => {
 
   it("refuses a create for a bound instance and work for an unbound one", async () => {
     const { endpoint, work } = harness();
-    await expect(work({ method: "create" }).run()).rejects.toThrow();
+    await expect(work({ method: "create", publicNetwork: allowed }).run()).rejects.toThrow();
     await expect(work(file.stat, fresh).run()).rejects.toThrow();
     expect(endpoint.requests).toEqual([]);
   });
 
   it("rechecks authority after each Engine answer", async () => {
-    const { endpoint, work } = harness(["running"]);
+    const { endpoint, work } = harness(["egressServing"]);
     const { call, run } = work(file.stat);
     Object.assign(call, {
       check: async () => {

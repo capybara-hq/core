@@ -15,6 +15,8 @@ import {
   checkExecCreate,
   checkVolumeCreate,
   DEFAULT_SANDBOX_MAXIMA,
+  DEVICE_NETWORK,
+  deviceOfContainer,
   type SandboxMaxima,
 } from "./create-body.js";
 import {
@@ -425,9 +427,22 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
         for (const name of Object.keys(endpoints)) names.add(name);
       }
     }
+    // Networks are scoped by the create's name, as its mounts are (C4b): a device's instance
+    // joins only its device's internal network, the device's egress proxy that network and the
+    // egress network, and any other name no network at all.
+    const owner = deviceOfContainer(name);
+    const internal = owner && `cap-device-${owner.device}-net`;
+    for (const network of names)
+      if (
+        owner === undefined ||
+        (network !== internal && !(owner.kind === "egress" && network === egressNetwork))
+      )
+        refuse("network_refused");
+    if (owner?.kind === "egress" && (mode !== egressNetwork || image !== options.images.egress))
+      refuse("network_refused");
     // Only the egress proxy joins the egress network; anything else there skips the proxy.
     if (names.has(egressNetwork) && image !== options.images.egress) refuse("image_refused");
-    for (const name of names) await checkNetwork(engine, name);
+    for (const network of names) await checkNetwork(engine, network);
   }
 
   /** The bodies the guard decides on itself: strict JSON, then the per-route rule. */
@@ -448,7 +463,12 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
     if (!isStrictObject(parsed)) refuse("body_invalid");
     if (kind === "network-create") {
       const name = jsonField(parsed, "Name");
-      if (typeof name !== "string" || !hasKernelProfile(parsed, name, egressNetwork, "create"))
+      // Only a device's internal network or the one egress network (C4b).
+      if (
+        typeof name !== "string" ||
+        (!DEVICE_NETWORK.test(name) && name !== egressNetwork) ||
+        !hasKernelProfile(parsed, name, egressNetwork, "create")
+      )
         refuse("network_refused");
     }
     if (kind === "volume-create") checkVolumeCreate(parsed, options.volumeDriver);

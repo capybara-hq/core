@@ -25,6 +25,7 @@ import {
   DeviceEngineRoutes,
   type EnginePlacement,
 } from "../../src/sandbox/device-engine-pairing/routes.js";
+import { NetworkRepublishRequiredError } from "../../src/sandbox/network-republish.js";
 import type { BoundDeviceCall } from "../../src/sandbox/provider-dispatch.js";
 import type { StopTarget } from "../../src/sandbox/provider-transports/contracts.js";
 import {
@@ -102,7 +103,7 @@ beforeAll(async () => {
       deadlines: { attestMs: 3_000, probeMs: 1_000 },
       // Every test attests through these guards from one source (no x-capybara-src): the
       // default burst of 64 would refuse attest_rate partway through the file.
-      limits: { attestBurst: 1_024 },
+      limits: { attestBurst: 1_000_000 },
       allowMissingSourceForTests: true,
     });
     teardown.push(g.close);
@@ -313,8 +314,12 @@ function dockerProfile(opened: Awaited<ReturnType<typeof open>>, resourceId = ""
     memory: 536870912,
     nanoCpus: 1_000_000_000,
     diskMb: 1024,
+    egress: { network: "cap-sandbox", deniedCidrs: ["10.0.0.0/8"], refuseOpenNetwork: false },
   };
 }
+/** The rules the integration calls carry unless they change them, and their network fence. */
+const SIM_ALLOWED = { allowlist: ["example.com"] };
+const SIM_NET = { publicNetwork: SIM_ALLOWED, networkFence: "9" };
 const SIM_FS = `cap-device-${DEVICE_ID}`;
 const SIM_CONTAINER = `${SIM_FS}-g${allocation(1)}`;
 
@@ -324,6 +329,7 @@ function transportCall(
   profile: DockerProfile,
   work: DockerWork,
   check: () => Promise<void> = async () => {},
+  exclusive = work.method === "create" || work.method === "resume",
 ) {
   const fs = ["createFileSystem", "destroyFileSystem", "destroyFileSystemByName"].includes(
     work.method,
@@ -345,6 +351,7 @@ function transportCall(
     point: DEVICE_PROVIDER_EXTENSION_POINT,
     check,
     dispose: () => {},
+    ...(exclusive && { exclusive: true as const }),
   };
   const creation = work.method === "create" || work.method === "createFileSystem";
   const transport = dockerTransport(opened.route, profile, call, work, "opaque");
@@ -1287,7 +1294,10 @@ describe("the Docker transport over the guard", () => {
     const sim = startDockerSim(d, AGENT_DIGEST);
     const base = dockerProfile(await route());
     await transportCall(await route(), base, { method: "createFileSystem" });
-    const created = await transportCall(await route(), base, { method: "create" });
+    const created = await transportCall(await route(), base, {
+      method: "create",
+      publicNetwork: SIM_ALLOWED,
+    });
     const resourceId = (created.value as { resourceId: string }).resourceId;
     const profile = { ...base, identity: { ...base.identity, resourceId } };
     return {
@@ -1334,9 +1344,9 @@ describe("the Docker transport over the guard", () => {
             value: { ...(value as { value: object }).value, treeSha256: "e".repeat(64) },
           }
         : value;
-    await expect(transportCall(await route(), base, { method: "create" })).rejects.toThrow(
-      "does not match the pinned version",
-    );
+    await expect(
+      transportCall(await route(), base, { method: "create", publicNetwork: SIM_ALLOWED }),
+    ).rejects.toThrow("does not match the pinned version");
     expect(sim.containers.has(SIM_CONTAINER)).toBe(false);
     expect(d.business().map((r) => `${r.method} ${r.path}`)).toContain(
       `DELETE /v1.44/containers/${SIM_CONTAINER}?force=true&v=false`,
@@ -1344,7 +1354,7 @@ describe("the Docker transport over the guard", () => {
     const resourceId = "e".repeat(64);
     const profile = { ...base, identity: { ...base.identity, resourceId } };
     await expect(
-      transportCall(await route(), profile, { method: "stat", path: "/workspace" }),
+      transportCall(await route(), profile, { method: "stat", path: "/workspace", ...SIM_NET }),
     ).rejects.toBeInstanceOf(SandboxGoneError);
   });
 
@@ -1362,7 +1372,10 @@ describe("the Docker transport over the guard", () => {
       /^POST \/v1\.44\/exec\/[0-9a-f]{64}\/start /.test(line) && ++starts === 3
         ? "drop"
         : undefined;
-    const error = await transportCall(await route(), base, { method: "create" }).then(
+    const error = await transportCall(await route(), base, {
+      method: "create",
+      publicNetwork: SIM_ALLOWED,
+    }).then(
       () => undefined,
       (e: unknown) => e,
     );
@@ -1380,16 +1393,19 @@ describe("the Docker transport over the guard", () => {
         path: "/workspace/app/AGENTS.md",
         bytes,
         writeRoots: ["/workspace"],
+        ...SIM_NET,
       }),
     ).resolves.toEqual({ value: null });
     expect(sim.files.get("/workspace/app/AGENTS.md")?.toString()).toBe("# app\n");
     await expect(
-      call({ method: "readFile", path: "/workspace/app/AGENTS.md", maxBytes: 3 }),
+      call({ method: "readFile", path: "/workspace/app/AGENTS.md", maxBytes: 3, ...SIM_NET }),
     ).resolves.toEqual({ value: { data: Buffer.from("# a"), truncated: true } });
     await expect(
-      call({ method: "readFile", path: "/workspace/none", maxBytes: 3 }),
+      call({ method: "readFile", path: "/workspace/none", maxBytes: 3, ...SIM_NET }),
     ).resolves.toEqual({ value: null });
-    await expect(call({ method: "stat", path: "/workspace/app/AGENTS.md" })).resolves.toEqual({
+    await expect(
+      call({ method: "stat", path: "/workspace/app/AGENTS.md", ...SIM_NET }),
+    ).resolves.toEqual({
       value: { size: 6, isDir: false },
     });
     await expect(call({ method: "list", path: "/workspace", limit: 10 })).resolves.toEqual({
@@ -1409,13 +1425,17 @@ describe("the Docker transport over the guard", () => {
     await call({ method: "suspend" });
     expect(sim.containers.get(SIM_CONTAINER)?.status).toBe("paused");
     sim.frames.length = 0;
-    await expect(call({ method: "resume", live: [] })).resolves.toEqual({ value: "resumed" });
+    await expect(call({ method: "resume", live: [], ...SIM_NET })).resolves.toEqual({
+      value: "resumed",
+    });
     expect(sim.containers.get(SIM_CONTAINER)?.status).toBe("running");
     expect(sim.frames.map((f) => f.sub)).toEqual(["settle", "harden", "version"]);
     await expect(call({ method: "destroy", fence: "9" })).resolves.toEqual({ value: null });
     expect(sim.containers.size).toBe(0);
     expect(sim.volumes.size).toBe(3);
-    await expect(call({ method: "resume", live: [] })).resolves.toEqual({ value: "gone" });
+    await expect(call({ method: "resume", live: [], ...SIM_NET })).resolves.toEqual({
+      value: "gone",
+    });
     await expect(call({ method: "destroyByName", name: SIM_FS, fence: null })).resolves.toEqual({
       value: null,
     });
@@ -1446,7 +1466,8 @@ describe("the Docker transport over the guard", () => {
     await withOrgScope("org", () =>
       retireDockerInstance(stopRoute, profile, target, new AbortController().signal),
     );
-    expect(sim.containers.size).toBe(0);
+    // The stop path touches the instance alone; the device's proxy goes with its destroy.
+    expect([...sim.containers.keys()]).toEqual([`${SIM_FS}-egress`]);
     expect(sim.volumes.size).toBe(3);
     expect(d.business().map((r) => `${r.method} ${r.path}`)).toContain(
       `POST /v1.44/containers/${SIM_CONTAINER}/stop?t=5`,
@@ -1459,11 +1480,139 @@ describe("the Docker transport over the guard", () => {
     const profile = dockerProfile(await route());
     await transportCall(await route(), profile, { method: "createFileSystem" });
     sim.inspectHook = (info) => {
-      (info.HostConfig as Record<string, unknown>).PidMode = "host";
+      if (info.Name === `/${SIM_CONTAINER}`)
+        (info.HostConfig as Record<string, unknown>).PidMode = "host";
     };
-    await expect(transportCall(await route(), profile, { method: "create" })).rejects.toThrow();
+    await expect(
+      transportCall(await route(), profile, { method: "create", publicNetwork: SIM_ALLOWED }),
+    ).rejects.toThrow();
     expect(sim.containers.get(SIM_CONTAINER)?.status).toBe("created");
-    expect(d.business().some((r) => r.path.endsWith("/start"))).toBe(false);
+    expect(d.business().some((r) => r.path.endsWith(`${SIM_CONTAINER}/start`))).toBe(false);
+  });
+
+  // C4b: commands and the device's egress over the real guard.
+  const SIM_EGRESS = `${SIM_FS}-egress`;
+  const SIM_NETWORK = `${SIM_FS}-net`;
+  const CMD_TAG = "01d1a949-e568-7000-8000-000000000007";
+  const command = {
+    command: "echo ok",
+    timeoutMs: 5000,
+    maxOutputBytes: 1000,
+    tag: CMD_TAG,
+    rules: { writeRoots: "instance" as const, privateHosts: [], publicNetwork: SIM_ALLOWED },
+  };
+
+  it("puts the instance on its internal network alone, behind a serving proxy on both networks", async () => {
+    const { sim } = await provisioned();
+    expect(d.networks.get(SIM_NETWORK)).toMatchObject({ Internal: true, EnableIPv6: false });
+    expect(d.networks.get("cap-sandbox")).toMatchObject({
+      Internal: false,
+      Options: expect.objectContaining({ "com.docker.network.bridge.enable_icc": "false" }),
+    });
+    const instance = sim.containers.get(SIM_CONTAINER);
+    const proxy = sim.containers.get(SIM_EGRESS);
+    expect(instance && sim.networksOf(instance)).toEqual([SIM_NETWORK]);
+    expect(proxy && sim.networksOf(proxy).sort()).toEqual(["cap-sandbox", SIM_NETWORK].sort());
+    expect(proxy?.body.User).toBe("1000");
+    expect(proxy?.body.Env).toContain('ALLOW_HOSTS=["example.com"]');
+    expect(proxy?.body.Env).toContain('DENIED_CIDRS=["10.0.0.0/8"]');
+    expect(sim.egressPath(SIM_CONTAINER, EGRESS_IMAGE)).toBe(true);
+    // The proxy was created before the instance, so the instance never ran without its rules.
+    const creates = d.business().filter((r) => r.path.startsWith("/v1.44/containers/create"));
+    expect(creates.map((r) => r.path)).toEqual([
+      `/v1.44/containers/create?name=${SIM_EGRESS}`,
+      `/v1.44/containers/create?name=${SIM_CONTAINER}`,
+    ]);
+  });
+
+  it("runs, follows and kills commands under the supervisor with the proxy's tagged variables", async () => {
+    const { sim, call } = await provisioned();
+    await expect(call({ method: "exec", req: command, networkFence: "9" })).resolves.toEqual({
+      value: { exitCode: 0, timedOut: false, stdout: "ok\n", stderr: "", truncated: false },
+    });
+    const frame = sim.commands[0]?.frame as { network: { env: Record<string, string> } };
+    expect(frame.network.env.HTTPS_PROXY).toBe(`http://capybara:${CMD_TAG}@${SIM_EGRESS}:3128`);
+    const background = {
+      outputPath: "/workspace/.out/task.log",
+      retainUntilMs: Date.now() + 3_600_000,
+      taskId: "bt_abcdef",
+    };
+    const TAG = "01d1a949-e568-7000-8000-000000000008";
+    await expect(
+      call({
+        method: "startBackground",
+        req: { ...command, tag: TAG, background },
+        networkFence: "9",
+      }),
+    ).resolves.toEqual({ value: { startedAt: "2026-12-19T00:00:00.000Z" } });
+    await expect(call({ method: "backgroundStatus", tag: TAG })).resolves.toMatchObject({
+      value: { state: "exited", exitCode: 0 },
+    });
+    await expect(
+      call({ method: "backgroundTail", tag: TAG, fromByte: 0, maxBytes: 16 }),
+    ).resolves.toEqual({ value: { stdout: "ok\n", stderr: "", nextByte: 3, truncated: false } });
+    await expect(call({ method: "kill", tags: [TAG] })).resolves.toEqual({
+      value: { killed: [TAG], stopped: [TAG] },
+    });
+    expect(sim.commands.map((c) => c.sub)).toEqual(["exec", "background.start"]);
+  });
+
+  it("refuses a shared call whose rules changed with nothing sent but the proxy's inspect", async () => {
+    const { profile } = await provisioned();
+    const before = d.business().length;
+    const changed = { method: "stat", path: "/workspace", ...SIM_NET } as DockerWork;
+    Object.assign(changed, { publicNetwork: { allowlist: ["other.example"] } });
+    await expect(transportCall(await route(), profile, changed)).rejects.toBeInstanceOf(
+      NetworkRepublishRequiredError,
+    );
+    expect(
+      d
+        .business()
+        .slice(before)
+        .map((r) => `${r.method} ${r.path}`),
+    ).toEqual([`GET /v1.44/containers/${SIM_EGRESS}/json`]);
+    // The exclusive holder republishes once; the same shared call then runs.
+    await transportCall(await route(), profile, changed, async () => {}, true);
+    await expect(transportCall(await route(), profile, changed)).resolves.toBeDefined();
+  });
+
+  it("leaves the instance no egress path at all while its proxy is republished", async () => {
+    const { sim, profile } = await provisioned();
+    const seen: [string, boolean, string[]][] = [];
+    sim.onRequest = (method, path) => {
+      const instance = sim.containers.get(SIM_CONTAINER);
+      if (path.includes(SIM_EGRESS) || path === "/containers/create")
+        seen.push([
+          `${method} ${path}`,
+          sim.egressPath(SIM_CONTAINER, EGRESS_IMAGE),
+          instance ? sim.networksOf(instance) : [],
+        ]);
+    };
+    const narrowed = {
+      method: "stat",
+      path: "/workspace",
+      publicNetwork: { allowlist: [] },
+      networkFence: "10",
+    } as DockerWork;
+    await transportCall(await route(), profile, narrowed, async () => {}, true);
+    sim.onRequest = undefined;
+    const at = (request: string) => seen.find(([r]) => r === request);
+    // Served until the delete, none from it until the new proxy serves; the instance never
+    // left its internal network.
+    expect(at(`DELETE /containers/${SIM_EGRESS}`)?.[1]).toBe(true);
+    expect(at("POST /containers/create")?.[1]).toBe(false);
+    expect(at(`POST /containers/${SIM_EGRESS}/start`)?.[1]).toBe(false);
+    expect(seen.every(([, , networks]) => networks.join() === SIM_NETWORK)).toBe(true);
+    expect(sim.egressPath(SIM_CONTAINER, EGRESS_IMAGE)).toBe(true);
+    expect(sim.containers.get(SIM_EGRESS)?.body.Env).toContain("ALLOW_HOSTS=[]");
+  });
+
+  it("destroys the device's proxy and internal network with its instance", async () => {
+    const { sim, call } = await provisioned();
+    await expect(call({ method: "destroy", fence: "9" })).resolves.toEqual({ value: null });
+    expect(sim.containers.size).toBe(0);
+    expect(d.networks.has(SIM_NETWORK)).toBe(false);
+    expect(d.networks.has("cap-sandbox")).toBe(true);
   });
 
   it("does no work when the agent tree does not match the pin", async () => {
@@ -1471,11 +1620,11 @@ describe("the Docker transport over the guard", () => {
     const sim = startDockerSim(d, "e".repeat(64));
     const profile = dockerProfile(await route());
     await transportCall(await route(), profile, { method: "createFileSystem" });
-    await expect(transportCall(await route(), profile, { method: "create" })).rejects.toMatchObject(
-      {
-        code: "agent_digest_mismatch",
-      },
-    );
+    await expect(
+      transportCall(await route(), profile, { method: "create", publicNetwork: SIM_ALLOWED }),
+    ).rejects.toMatchObject({
+      code: "agent_digest_mismatch",
+    });
     expect(sim.frames.map((f) => f.sub)).toEqual(["settle"]);
   });
 });

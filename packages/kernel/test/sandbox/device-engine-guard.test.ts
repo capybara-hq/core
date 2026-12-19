@@ -16,6 +16,8 @@ import {
   callerProof,
   connectRaw,
   DEVICE_ID,
+  DEVICE_NETWORK,
+  EGRESS_CREATE,
   EGRESS_IMAGE,
   type FakeEngine,
   jsonReply,
@@ -577,11 +579,15 @@ describe("the Engine socket checks", () => {
 });
 
 describe("container create networks", () => {
-  async function create(body: string, networks: Record<string, Record<string, unknown>> = {}) {
+  async function create(
+    body: string,
+    networks: Record<string, Record<string, unknown>> = {},
+    target = CONTAINER_CREATE,
+  ) {
     const env = await setup();
     for (const [name, value] of Object.entries(networks)) env.engine.networks.set(name, value);
     const client = await attested(env);
-    const answer = await client.send("POST", CONTAINER_CREATE, {
+    const answer = await client.send("POST", target, {
       body,
     });
     const creates = env.engine.requests.filter((r) =>
@@ -591,38 +597,94 @@ describe("container create networks", () => {
   }
 
   it("forwards a sandbox on its instance network", async () => {
-    const { answer, creates } = await create(createBody({ NetworkMode: "cap-device-1-net" }), {
-      "cap-device-1-net": INSTANCE_NETWORK,
+    const { answer, creates } = await create(createBody({ NetworkMode: DEVICE_NETWORK }), {
+      [DEVICE_NETWORK]: INSTANCE_NETWORK,
     });
     expect(answer.status).toBe(201);
     expect(creates).toHaveLength(1);
-    expect(creates[0]?.body.toString()).toContain("cap-device-1-net");
+    expect(creates[0]?.body.toString()).toContain(DEVICE_NETWORK);
   });
 
-  const onEgress = (image: string) =>
-    createBody(
-      { NetworkMode: "cap-device-1-net" },
-      {
-        Image: image,
-        NetworkingConfig: { EndpointsConfig: { "cap-device-1-net": {}, "cap-sandbox": {} } },
-      },
-    );
-  const egressNetworks = { "cap-device-1-net": INSTANCE_NETWORK, "cap-sandbox": EGRESS_NETWORK };
+  const onEgress = (image: string, hostConfig: Record<string, unknown> = {}) =>
+    createBody(hostConfig, {
+      Image: image,
+      NetworkingConfig: { EndpointsConfig: { [DEVICE_NETWORK]: {}, "cap-sandbox": {} } },
+    });
+  const egressNetworks = { [DEVICE_NETWORK]: INSTANCE_NETWORK, "cap-sandbox": EGRESS_NETWORK };
 
-  it("forwards the pinned egress image onto the egress network", async () => {
-    const { answer, creates } = await create(onEgress(EGRESS_IMAGE), egressNetworks);
+  it("forwards the pinned egress image onto the egress network and its device's network", async () => {
+    const { answer, creates } = await create(onEgress(EGRESS_IMAGE), egressNetworks, EGRESS_CREATE);
     expect(answer.status).toBe(201);
     expect(creates).toHaveLength(1);
   });
 
   it.each([
-    ["the sandbox image", SANDBOX_IMAGE],
-    ["a tag of the egress image", "ghcr.io/capybara-hq/capybara-sandbox-egress:latest"],
-    ["another digest", `ghcr.io/capybara-hq/capybara-sandbox-egress@sha256:${"f".repeat(64)}`],
-  ])("refuses %s on the egress network: it would skip the egress proxy", async (_name, image) => {
-    const { answer, creates } = await create(onEgress(image), egressNetworks);
+    ["the sandbox image", SANDBOX_IMAGE, "network_refused"],
+    [
+      "a tag of the egress image",
+      "ghcr.io/capybara-hq/capybara-sandbox-egress:latest",
+      "image_refused",
+    ],
+    [
+      "another digest",
+      `ghcr.io/capybara-hq/capybara-sandbox-egress@sha256:${"f".repeat(64)}`,
+      "image_refused",
+    ],
+  ])(
+    "refuses %s on the egress network: it would skip the egress proxy",
+    async (_name, image, reason) => {
+      const { answer, creates } = await create(
+        onEgress(image, { NetworkMode: DEVICE_NETWORK }),
+        egressNetworks,
+      );
+      expect(answer.status).toBe(403);
+      expect(answer.json().reason).toBe(reason);
+      expect(creates).toEqual([]);
+    },
+  );
+
+  // C4b: networks are scoped by the create's name, as mounts are.
+  const OTHER_NETWORK = "cap-device-0f0f0f0f-1111-4222-8333-444455556666-net";
+  const scoped = { ...egressNetworks, [OTHER_NETWORK]: INSTANCE_NETWORK };
+  it.each([
+    [
+      "an instance on another device's network",
+      createBody({ NetworkMode: OTHER_NETWORK }),
+      CONTAINER_CREATE,
+    ],
+    [
+      "an instance with another device's endpoint",
+      createBody(
+        { NetworkMode: DEVICE_NETWORK },
+        { NetworkingConfig: { EndpointsConfig: { [OTHER_NETWORK]: {} } } },
+      ),
+      CONTAINER_CREATE,
+    ],
+    [
+      "the egress proxy on another device's network",
+      createBody(
+        {},
+        {
+          Image: EGRESS_IMAGE,
+          NetworkingConfig: { EndpointsConfig: { [OTHER_NETWORK]: {}, "cap-sandbox": {} } },
+        },
+      ),
+      EGRESS_CREATE,
+    ],
+    [
+      "the egress proxy with its device's network as its mode",
+      onEgress(EGRESS_IMAGE, { NetworkMode: DEVICE_NETWORK }),
+      EGRESS_CREATE,
+    ],
+    [
+      "a create of no device on a network",
+      createBody({ NetworkMode: DEVICE_NETWORK, Mounts: undefined }),
+      "/v1.44/containers/create?name=cap-other-1",
+    ],
+  ])("refuses %s", async (_name, body, target) => {
+    const { answer, creates } = await create(body, scoped, target);
     expect(answer.status).toBe(403);
-    expect(answer.json().reason).toBe("image_refused");
+    expect(answer.json().reason).toBe("network_refused");
     expect(creates).toEqual([]);
   });
 
@@ -689,10 +751,14 @@ describe("container create networks", () => {
     // The egress image, so the network profile (not the image rule) is what refuses.
     const { answer, creates } = await create(
       createBody(
-        { NetworkMode: "none" },
+        {},
         { Image: EGRESS_IMAGE, NetworkingConfig: { EndpointsConfig: { [network]: {} } } },
       ),
-      networks,
+      {
+        ...networks,
+        "cap-sandbox": network === "cap-sandbox" ? networks["cap-sandbox"] : EGRESS_NETWORK,
+      },
+      EGRESS_CREATE,
     );
     expect(answer.status).toBe(403);
     expect(answer.json().reason).toBe("network_refused");
@@ -728,7 +794,7 @@ describe("container create networks", () => {
 
 describe("network creates", () => {
   const internal = {
-    Name: "cap-device-1-net",
+    Name: DEVICE_NETWORK,
     Driver: "bridge",
     Internal: true,
     EnableIPv6: false,
@@ -773,6 +839,9 @@ describe("network creates", () => {
     ["another driver", { ...internal, Driver: "macvlan" }],
     ["a name outside cap-", { ...internal, Name: "capybara_default" }],
     ["egress properties under another name", { ...egress, Name: "cap-other" }],
+    // C4b: only a device's internal network or the egress network.
+    ["an internal network under no device's name", { ...internal, Name: "cap-other-net" }],
+    ["a near miss of a device's network name", { ...internal, Name: `${DEVICE_NETWORK}x` }],
     ["the egress network with inter-container traffic on", { ...egress, Options: {} }],
     ["a config-only network", { ...internal, ConfigOnly: true }],
     ["a network built from another's config", { ...internal, ConfigFrom: { Network: "x" } }],

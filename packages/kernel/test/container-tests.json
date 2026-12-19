@@ -120,5 +120,6 @@
   "tools/sandbox/read-before-write.dual.test.ts",
   "ui/embed.dual.test.ts",
   "ui/m4-segment3.dual.test.ts",
-  "ui/ui-stream.dual.test.ts"
+  "ui/ui-stream.dual.test.ts",
+  "sandbox/device-docker-egress.container.test.ts"
 ]

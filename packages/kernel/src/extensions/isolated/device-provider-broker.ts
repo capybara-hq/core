@@ -8,6 +8,10 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { currentScope, withOrgScope } from "../../infra/database/org-scope.js";
 import { linkSignals } from "../../linked-signal.js";
+import {
+  isNetworkRepublishRequired,
+  type NetworkRepublishRequiredError,
+} from "../../sandbox/network-republish.js";
 import type { BoundDeviceCall } from "../../sandbox/provider-dispatch.js";
 import {
   type ExecCredentials,
@@ -318,6 +322,17 @@ export async function dispatchDeviceStep(
   }
 }
 
+/** The republish refusals {@link invokeBound} raised itself: the only ones passed on as they are. */
+const refusals = new WeakSet<object>();
+/** A host transport's refusal; a hostile value (a throwing prototype) is none. */
+function republishRefusal(e: unknown): e is NetworkRepublishRequiredError {
+  try {
+    return isNetworkRepublishRequired(e);
+  } catch {
+    return false;
+  }
+}
+
 /** The host owns the codec and the binding through the final callback. Fixture-only. */
 export async function runDeviceBroker(
   bound: BoundDeviceCall,
@@ -331,6 +346,7 @@ export async function runDeviceBroker(
       else bound.dispose();
     }
   } catch (error) {
+    if (typeof error === "object" && error !== null && refusals.has(error)) throw error;
     throw decodeDeviceError(publicFailure(error), { deviceId: bound.deviceId, timeoutMs: 0 });
   }
 }
@@ -345,6 +361,7 @@ async function invokeBound(
   let attempted = false;
   let notSent = false;
   let sends = 0;
+  let refused: NetworkRepublishRequiredError | undefined;
   try {
     const { role, revision, orgId, mode } = codec.scope;
     const org = currentScope();
@@ -452,7 +469,14 @@ async function invokeBound(
       };
 
       await active.check();
-      const outcome = await prepared.dispatch(active);
+      let outcome: unknown;
+      try {
+        outcome = await prepared.dispatch(active);
+      } catch (error) {
+        // Kept host-side: the child sees only a public failure, and its reply cannot make one.
+        if (republishRefusal(error)) refused = error;
+        throw error;
+      }
       await active.check();
       const secret = Object.keys(credentials).length > 0;
       if (secret) {
@@ -540,6 +564,12 @@ async function invokeBound(
     }
     return outcome;
   } catch (error) {
+    // The transport refused a shared call whose network must be republished: it sent inspects
+    // alone, so nothing ran. The kernel upgrades the lease once and retries.
+    if (refused) {
+      refusals.add(refused);
+      throw refused;
+    }
     // Once a frame may have reached the machine, a lost, withheld or tampered answer leaves
     // the effect unknown. Only an observed definite "not sent" stays a definite failure.
     const seen = observed?.outcome as { ok?: unknown; error?: { kind?: unknown } } | undefined;

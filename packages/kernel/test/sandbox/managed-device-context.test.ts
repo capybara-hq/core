@@ -40,6 +40,10 @@ import {
   ManagedDeviceContextRecorder,
 } from "../../src/sandbox/managed-device-context.js";
 import { NetworkGrants } from "../../src/sandbox/network-grants.js";
+import {
+  NETWORK_RESTORING_TEXT,
+  NetworkRepublishRequiredError,
+} from "../../src/sandbox/network-republish.js";
 import { SandboxOperationAuthority } from "../../src/sandbox/operation-authority.js";
 import { PermissionAuthorityLock } from "../../src/sandbox/permission-authority-lock.js";
 import { PermissionConfigPublication } from "../../src/sandbox/permission-config-publication.js";
@@ -885,6 +889,9 @@ describe("cloud installed evidence in the real lifecycle", () => {
   });
 
   async function startRead(f: Fixture) {
+    return startCall(f, "Read");
+  }
+  async function startCall(f: Fixture, toolKey: string) {
     const callCtx = ctxOf(f);
     const conv = await f.db
       .selectFrom("conversations")
@@ -900,7 +907,7 @@ describe("cloud installed evidence in the real lifecycle", () => {
         run_id: f.runId,
         seq,
         type: "tool_call_started",
-        payload: JSON.stringify({ callId: callCtx.callId, toolKey: "Read" }),
+        payload: JSON.stringify({ callId: callCtx.callId, toolKey }),
       })
       .execute();
     await f.db
@@ -1078,5 +1085,79 @@ describe("cloud installed evidence in the real lifecycle", () => {
     // and the retry (a new call) runs on it
     await statCall();
     expect(refusals).toBe(2);
+  });
+
+  it("a network refusal (#2312 C4b): a read retries in place, a write answers its text, replayed the same", async () => {
+    register("v1");
+    const base = k.app.get(DeviceProviders).forDevice(CLOUD);
+    if (!base) throw new Error("expected the cloud provider");
+    const f = await seedCloud();
+    await call(f);
+    // the device's network diverges from its confirmed publication: a call inside a use refuses,
+    // the kernel's own republication (outside it) publishes it again
+    const state = { diverged: true, inFn: false, republishes: 0, refusals: 0, writes: 0 };
+    const gate = () => {
+      if (!state.diverged) return;
+      if (state.inFn) {
+        state.refusals++;
+        throw new NetworkRepublishRequiredError({ allowlist: [] }, "1");
+      }
+      state.republishes++;
+      state.diverged = false;
+    };
+    k.app.get(DeviceProviders).register({
+      ...base,
+      impl: {
+        ...base.impl,
+        async stat(...args) {
+          gate();
+          return base.impl.stat(...args);
+        },
+        async writeFile(...args) {
+          gate();
+          state.writes++;
+          return base.impl.writeFile(...args);
+        },
+      },
+    });
+    const run = (callCtx: BuiltinCallContext, method: "stat" | "writeFile") =>
+      withOrgScope(f.orgId, () =>
+        k.app.get(RunExecution).withClaim(
+          f.claim,
+          () => true,
+          () =>
+            inSandboxOperations(depsOf(), callCtx, async (s) => {
+              state.inFn = true;
+              try {
+                const path = `${s.roots.workspace}/net.txt`;
+                return method === "stat"
+                  ? await s.p.stat(s.h, path, s.signal)
+                  : await s.p.writeFile(s.h, path, new Uint8Array([1]), s.signal);
+              } finally {
+                state.inFn = false;
+              }
+            }),
+        ),
+      );
+    // a write consumed its identity: nothing ran, the network is restored before the answer
+    const write = await startCall(f, "Write");
+    const err = await failure(run(write, "writeFile"));
+    expect(err).toBeInstanceOf(ToolError);
+    expect((err as ToolError).message).toBe(NETWORK_RESTORING_TEXT);
+    expect(state).toMatchObject({ republishes: 1, refusals: 1, writes: 0, diverged: false });
+    // the same call again (its identity's replay) answers the recorded text and sends nothing
+    for (let n = 0; n < 2; n++) {
+      const again = await failure(run(write, "writeFile"));
+      expect(again).toBeInstanceOf(ToolError);
+      expect((again as ToolError).message).toBe(NETWORK_RESTORING_TEXT);
+    }
+    expect(state).toMatchObject({ republishes: 1, refusals: 1, writes: 0 });
+    // the model's next call runs at once
+    await run(await startCall(f, "Write"), "writeFile");
+    expect(state).toMatchObject({ republishes: 1, refusals: 1, writes: 1 });
+    // a read refused the same way: one republication, then the use runs once more and succeeds
+    state.diverged = true;
+    await run(await startCall(f, "Read"), "stat");
+    expect(state).toMatchObject({ republishes: 2, refusals: 2, diverged: false });
   });
 });

@@ -18,6 +18,11 @@ import {
 import { orgDeviceSandboxOf, readDeviceSandboxSettingsView } from "./device-sandbox-settings.js";
 import type { PreparationPurpose, SandboxPreparation } from "./held-operations.js";
 import { createHeldOperations, type HeldProvider, type SandboxBrowse } from "./held-operations.js";
+import {
+  isNetworkRepublishRequired,
+  type NetworkRepublishRequiredError,
+  networkNotRestored,
+} from "./network-republish.js";
 import { SandboxOperationAuthority } from "./operation-authority.js";
 import {
   type OperationFailureKind,
@@ -286,6 +291,12 @@ type Patch = UpdateObject<KernelDatabase, "device_instances">;
 function bareHandle({ networkFence: _ignored, ...handle }: SandboxHandle): SandboxHandle {
   return handle;
 }
+
+/**
+ * Republish refusals a consumed operation settled as `not_sent` ({@link SandboxService.runAs}):
+ * the use republishes and answers that nothing ran, never retrying the identity in place.
+ */
+const consumedRefusals = new WeakSet<NetworkRepublishRequiredError>();
 
 function forDispatch(handle: SandboxHandle, generation: number): SandboxHandle {
   return { ...handle, networkFence: { token: generation } };
@@ -2060,6 +2071,21 @@ export class SandboxService {
         return await this.runAs(e, ctx, p, route, signal);
       } catch (err) {
         if (isFileSystemGoneError(err)) throw await this.filesGone(env, p, e);
+        if (isNetworkRepublishRequired(err)) {
+          // A shared call found the device's network not as published (#2312 C4b): one exclusive
+          // upgrade republishes it, then a read retries once (a second refusal is thrown on) and
+          // a consumed call answers that nothing ran, the network already restored for its next
+          // try. Never a loop.
+          const held: Instance = { handle: e.handle, createdAt: e.createdAt };
+          await this.leave(env, e);
+          left = true;
+          const restored = await this.republishNetwork(ctx, p, held, signal);
+          if (consumedRefusals.has(err)) throw restored ? err : networkNotRestored();
+          if (!restored) throw networkNotRestored();
+          e = await seen(await this.enter(ctx, p, signal, null, want));
+          left = false;
+          return await this.runAs(e, ctx, p, route, signal);
+        }
         const notSentGone = goneBeforeSent(err);
         if (
           notSentGone ||
@@ -2112,6 +2138,66 @@ export class SandboxService {
       }
     } finally {
       if (!left) await this.leave(env, e);
+    }
+  }
+
+  /**
+   * The one republication answering a {@link NetworkRepublishRequiredError} (#2312 C4b; amendment
+   * A): under the device's exclusive lease, the held instance's confirmed publication is
+   * published again through a rules-bearing stat at its own fence, as {@link applyLimits}
+   * publishes (the transport republishes only for an exclusive call). Nothing in the row
+   * changes: the publication stays the one the kernel confirmed. False when it could not be
+   * restored (the instance changed, its publication is not confirmed, the lease wait or the
+   * provider failed); the device then has no egress path until a later publication. Logged,
+   * never retried.
+   */
+  private async republishNetwork(
+    ctx: SandboxUseContext,
+    found: DeviceProviderEntry,
+    held: Instance,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    const env = ctx.deviceId;
+    try {
+      const lease = await this.leases.acquireExclusive(
+        env,
+        signal,
+        this.config.get().sandbox.lockWaitSeconds * 1000,
+        { intent: true },
+      );
+      try {
+        const row = await this.readRow(ctx);
+        const publication = row && confirmedPublication(row);
+        if (!this.usable(row, found, null) || !isInstance(row, held) || publication === undefined)
+          return false;
+        // the kernel's own network work, under this exclusive lease
+        const p = this.bindProvider(found, { deviceId: env, lease, authority: WORKER_AUTHORITY });
+        const handle = forDispatch(row.handle, publication);
+        const network = await this.verifiedNetwork(ctx.orgId, env, handle);
+        // abort-any(rare): once per refused network publication
+        const sig = AbortSignal.any([signal, lease.signal]);
+        await p.impl.stat(
+          handle,
+          {
+            path: rootsOf(handle).workspace,
+            rules: baselineRules(p.impl.declarations, network),
+          },
+          sig,
+        );
+        if (!(await lease.renew())) throw new SandboxLockLostError(env);
+        this.log.info("republished the device's network after a refused shared call", {
+          deviceId: env,
+        });
+        return true;
+      } finally {
+        await lease.release();
+      }
+    } catch (err) {
+      this.log.warn("cannot republish the device's network; it has no egress until then", {
+        deviceId: env,
+        err,
+      });
+      return false;
     }
   }
 
@@ -2348,6 +2434,8 @@ export class SandboxService {
             await runOutsideTransaction(() =>
               this.operationIntents.settle(row, { $failure: failure }),
             );
+            // the refusal consumed this identity (settled not_sent): never retried in place
+            if (isNetworkRepublishRequired(error)) consumedRefusals.add(error);
             throw error;
           }
           await runOutsideTransaction(() =>

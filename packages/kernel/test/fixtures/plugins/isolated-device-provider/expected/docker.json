@@ -340,7 +340,7 @@
         "HostConfig": {
           "Privileged": false,
           "CapDrop": ["ALL"],
-          "NetworkMode": "none",
+          "NetworkMode": "cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-net",
           "PidMode": "",
           "IpcMode": "private",
           "CgroupnsMode": "private",
@@ -434,7 +434,7 @@
           "Type": "local",
           "Config": {}
         },
-        "NetworkMode": "none",
+        "NetworkMode": "cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-net",
         "PortBindings": {},
         "RestartPolicy": {
           "Name": "no",
@@ -573,7 +573,7 @@
       ],
       "NetworkSettings": {
         "Networks": {
-          "none": {
+          "cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-net": {
             "NetworkID": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
           }
         }
@@ -622,7 +622,7 @@
           "Type": "local",
           "Config": {}
         },
-        "NetworkMode": "none",
+        "NetworkMode": "cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-net",
         "PortBindings": {},
         "RestartPolicy": {
           "Name": "no",
@@ -761,7 +761,7 @@
       ],
       "NetworkSettings": {
         "Networks": {
-          "none": {
+          "cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-net": {
             "NetworkID": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
           }
         }
@@ -810,7 +810,7 @@
           "Type": "local",
           "Config": {}
         },
-        "NetworkMode": "none",
+        "NetworkMode": "cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-net",
         "PortBindings": {},
         "RestartPolicy": {
           "Name": "no",
@@ -949,7 +949,7 @@
       ],
       "NetworkSettings": {
         "Networks": {
-          "none": {
+          "cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-net": {
             "NetworkID": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
           }
         }
@@ -998,7 +998,7 @@
           "Type": "local",
           "Config": {}
         },
-        "NetworkMode": "none",
+        "NetworkMode": "cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-net",
         "PortBindings": {},
         "RestartPolicy": {
           "Name": "no",
@@ -1137,7 +1137,7 @@
       ],
       "NetworkSettings": {
         "Networks": {
-          "none": {
+          "cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-net": {
             "NetworkID": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
           }
         }
@@ -2177,6 +2177,20 @@
         },
         "timeoutMs": 5000,
         "maxOutputBytes": 1000,
+        "network": {
+          "env": {
+            "NO_PROXY": "localhost,127.0.0.1,::1",
+            "no_proxy": "localhost,127.0.0.1,::1",
+            "HTTP_PROXY": "http://capybara:01d1a949-e568-7000-8000-000000000007@cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress:3128",
+            "HTTPS_PROXY": "http://capybara:01d1a949-e568-7000-8000-000000000007@cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress:3128",
+            "http_proxy": "http://capybara:01d1a949-e568-7000-8000-000000000007@cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress:3128",
+            "https_proxy": "http://capybara:01d1a949-e568-7000-8000-000000000007@cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress:3128",
+            "ALL_PROXY": "http://capybara:01d1a949-e568-7000-8000-000000000007@cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress:3128",
+            "all_proxy": "http://capybara:01d1a949-e568-7000-8000-000000000007@cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress:3128",
+            "GRPC_PROXY": "http://capybara:01d1a949-e568-7000-8000-000000000007@cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress:3128",
+            "grpc_proxy": "http://capybara:01d1a949-e568-7000-8000-000000000007@cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress:3128"
+          }
+        },
         "v": 2,
         "agentDigest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
       }
@@ -2276,6 +2290,20 @@
         },
         "timeoutMs": 5000,
         "maxOutputBytes": 1000,
+        "network": {
+          "env": {
+            "NO_PROXY": "localhost,127.0.0.1,::1",
+            "no_proxy": "localhost,127.0.0.1,::1",
+            "HTTP_PROXY": "http://capybara:01d1a949-e568-7000-8000-000000000007@cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress:3128",
+            "HTTPS_PROXY": "http://capybara:01d1a949-e568-7000-8000-000000000007@cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress:3128",
+            "http_proxy": "http://capybara:01d1a949-e568-7000-8000-000000000007@cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress:3128",
+            "https_proxy": "http://capybara:01d1a949-e568-7000-8000-000000000007@cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress:3128",
+            "ALL_PROXY": "http://capybara:01d1a949-e568-7000-8000-000000000007@cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress:3128",
+            "all_proxy": "http://capybara:01d1a949-e568-7000-8000-000000000007@cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress:3128",
+            "GRPC_PROXY": "http://capybara:01d1a949-e568-7000-8000-000000000007@cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress:3128",
+            "grpc_proxy": "http://capybara:01d1a949-e568-7000-8000-000000000007@cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress:3128"
+          }
+        },
         "v": 2,
         "agentDigest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
       }
@@ -2375,6 +2403,20 @@
         },
         "timeoutMs": 5000,
         "maxOutputBytes": 1000,
+        "network": {
+          "env": {
+            "NO_PROXY": "localhost,127.0.0.1,::1",
+            "no_proxy": "localhost,127.0.0.1,::1",
+            "HTTP_PROXY": "http://capybara:01d1a949-e568-7000-8000-000000000007@cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress:3128",
+            "HTTPS_PROXY": "http://capybara:01d1a949-e568-7000-8000-000000000007@cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress:3128",
+            "http_proxy": "http://capybara:01d1a949-e568-7000-8000-000000000007@cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress:3128",
+            "https_proxy": "http://capybara:01d1a949-e568-7000-8000-000000000007@cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress:3128",
+            "ALL_PROXY": "http://capybara:01d1a949-e568-7000-8000-000000000007@cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress:3128",
+            "all_proxy": "http://capybara:01d1a949-e568-7000-8000-000000000007@cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress:3128",
+            "GRPC_PROXY": "http://capybara:01d1a949-e568-7000-8000-000000000007@cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress:3128",
+            "grpc_proxy": "http://capybara:01d1a949-e568-7000-8000-000000000007@cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress:3128"
+          }
+        },
         "background": {
           "outputPath": "/workspace/.out/task.log",
           "retainUntilMs": 1766106000000,
@@ -3197,5 +3239,1914 @@
         }
       }
     }
+  },
+  "egressMissing": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "GET",
+      "path": "/v1.44/containers/cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress/json",
+      "query": {},
+      "headers": {}
+    },
+    "response": {
+      "status": 404
+    }
+  },
+  "egressServing": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "GET",
+      "path": "/v1.44/containers/cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress/json",
+      "query": {},
+      "headers": {}
+    },
+    "response": {
+      "Id": "e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9",
+      "Name": "/cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress",
+      "Image": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+      "AppArmorProfile": "docker-default",
+      "State": {
+        "Status": "running",
+        "Running": true,
+        "Paused": false,
+        "Restarting": false,
+        "OOMKilled": false,
+        "Dead": false,
+        "Pid": 0,
+        "ExitCode": 0,
+        "Health": {
+          "Status": "healthy",
+          "FailingStreak": 0,
+          "Log": []
+        }
+      },
+      "Config": {
+        "User": "1000",
+        "Image": "registry.invalid/egress@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "Cmd": ["node", "/app/proxy.mjs"],
+        "Entrypoint": ["docker-entrypoint.sh"],
+        "Env": [
+          "MODE=allowlist",
+          "PORT=3128",
+          "SOCKS_PORT=1080",
+          "FENCE=9",
+          "ALLOW_HOSTS=[\"example.com\"]",
+          "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+          "NODE_VERSION=24.22.0"
+        ],
+        "Healthcheck": {
+          "Test": ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3128/healthz"],
+          "Interval": 30000000000,
+          "Timeout": 2000000000,
+          "Retries": 3,
+          "StartPeriod": 30000000000,
+          "StartInterval": 100000000
+        },
+        "WorkingDir": "/",
+        "Labels": {
+          "owner": "kernel",
+          "device": "cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f",
+          "role": "egress",
+          "fence": "9",
+          "rules": "05f783303e0fcc9d97d0eea09125d0f536f7e689105a80eebea1980600c81890"
+        },
+        "ExposedPorts": {
+          "1080/tcp": {},
+          "3128/tcp": {}
+        }
+      },
+      "HostConfig": {
+        "Binds": null,
+        "ContainerIDFile": "",
+        "LogConfig": {
+          "Type": "local",
+          "Config": {}
+        },
+        "NetworkMode": "cap-sandbox",
+        "PortBindings": {},
+        "RestartPolicy": {
+          "Name": "no",
+          "MaximumRetryCount": 0
+        },
+        "AutoRemove": false,
+        "VolumeDriver": "",
+        "VolumesFrom": null,
+        "ConsoleSize": [0, 0],
+        "CapAdd": null,
+        "CapDrop": ["ALL"],
+        "CgroupnsMode": "private",
+        "Dns": null,
+        "DnsOptions": null,
+        "DnsSearch": null,
+        "ExtraHosts": null,
+        "GroupAdd": null,
+        "IpcMode": "private",
+        "Cgroup": "",
+        "Links": null,
+        "OomScoreAdj": 0,
+        "PidMode": "",
+        "Privileged": false,
+        "PublishAllPorts": false,
+        "ReadonlyRootfs": true,
+        "SecurityOpt": [
+          "no-new-privileges",
+          {
+            "$secret": "seccompOpt"
+          }
+        ],
+        "UTSMode": "",
+        "UsernsMode": "",
+        "ShmSize": 67108864,
+        "Runtime": "runc",
+        "Isolation": "",
+        "CpuShares": 0,
+        "Memory": 134217728,
+        "NanoCpus": 500000000,
+        "CgroupParent": "",
+        "BlkioWeight": 0,
+        "BlkioWeightDevice": null,
+        "BlkioDeviceReadBps": null,
+        "BlkioDeviceWriteBps": null,
+        "BlkioDeviceReadIOps": null,
+        "BlkioDeviceWriteIOps": null,
+        "CpuPeriod": 0,
+        "CpuQuota": 0,
+        "CpuRealtimePeriod": 0,
+        "CpuRealtimeRuntime": 0,
+        "CpusetCpus": "",
+        "CpusetMems": "",
+        "Devices": null,
+        "DeviceCgroupRules": null,
+        "DeviceRequests": null,
+        "MemoryReservation": 0,
+        "MemorySwap": 134217728,
+        "MemorySwappiness": null,
+        "OomKillDisable": null,
+        "PidsLimit": 128,
+        "Ulimits": null,
+        "CpuCount": 0,
+        "CpuPercent": 0,
+        "IOMaximumIOps": 0,
+        "IOMaximumBandwidth": 0,
+        "MaskedPaths": [
+          "/proc/acpi",
+          "/proc/asound",
+          "/proc/interrupts",
+          "/proc/kcore",
+          "/proc/keys",
+          "/proc/latency_stats",
+          "/proc/sched_debug",
+          "/proc/scsi",
+          "/proc/timer_list",
+          "/proc/timer_stats",
+          "/sys/devices/virtual/powercap",
+          "/sys/firmware"
+        ],
+        "ReadonlyPaths": ["/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"],
+        "Init": true
+      },
+      "Mounts": [],
+      "NetworkSettings": {
+        "Networks": {
+          "cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-net": {
+            "NetworkID": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+          },
+          "cap-sandbox": {
+            "NetworkID": "0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        }
+      }
+    }
+  },
+  "egressServingOld": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "GET",
+      "path": "/v1.44/containers/cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress/json",
+      "query": {},
+      "headers": {}
+    },
+    "response": {
+      "Id": "e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9",
+      "Name": "/cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress",
+      "Image": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+      "AppArmorProfile": "docker-default",
+      "State": {
+        "Status": "running",
+        "Running": true,
+        "Paused": false,
+        "Restarting": false,
+        "OOMKilled": false,
+        "Dead": false,
+        "Pid": 0,
+        "ExitCode": 0,
+        "Health": {
+          "Status": "healthy",
+          "FailingStreak": 0,
+          "Log": []
+        }
+      },
+      "Config": {
+        "User": "1000",
+        "Image": "registry.invalid/egress@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "Cmd": ["node", "/app/proxy.mjs"],
+        "Entrypoint": ["docker-entrypoint.sh"],
+        "Env": [
+          "MODE=allowlist",
+          "PORT=3128",
+          "SOCKS_PORT=1080",
+          "FENCE=8",
+          "ALLOW_HOSTS=[\"example.com\"]",
+          "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+          "NODE_VERSION=24.22.0"
+        ],
+        "Healthcheck": {
+          "Test": ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3128/healthz"],
+          "Interval": 30000000000,
+          "Timeout": 2000000000,
+          "Retries": 3,
+          "StartPeriod": 30000000000,
+          "StartInterval": 100000000
+        },
+        "WorkingDir": "/",
+        "Labels": {
+          "owner": "kernel",
+          "device": "cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f",
+          "role": "egress",
+          "fence": "8",
+          "rules": "05f783303e0fcc9d97d0eea09125d0f536f7e689105a80eebea1980600c81890"
+        },
+        "ExposedPorts": {
+          "1080/tcp": {},
+          "3128/tcp": {}
+        }
+      },
+      "HostConfig": {
+        "Binds": null,
+        "ContainerIDFile": "",
+        "LogConfig": {
+          "Type": "local",
+          "Config": {}
+        },
+        "NetworkMode": "cap-sandbox",
+        "PortBindings": {},
+        "RestartPolicy": {
+          "Name": "no",
+          "MaximumRetryCount": 0
+        },
+        "AutoRemove": false,
+        "VolumeDriver": "",
+        "VolumesFrom": null,
+        "ConsoleSize": [0, 0],
+        "CapAdd": null,
+        "CapDrop": ["ALL"],
+        "CgroupnsMode": "private",
+        "Dns": null,
+        "DnsOptions": null,
+        "DnsSearch": null,
+        "ExtraHosts": null,
+        "GroupAdd": null,
+        "IpcMode": "private",
+        "Cgroup": "",
+        "Links": null,
+        "OomScoreAdj": 0,
+        "PidMode": "",
+        "Privileged": false,
+        "PublishAllPorts": false,
+        "ReadonlyRootfs": true,
+        "SecurityOpt": [
+          "no-new-privileges",
+          {
+            "$secret": "seccompOpt"
+          }
+        ],
+        "UTSMode": "",
+        "UsernsMode": "",
+        "ShmSize": 67108864,
+        "Runtime": "runc",
+        "Isolation": "",
+        "CpuShares": 0,
+        "Memory": 134217728,
+        "NanoCpus": 500000000,
+        "CgroupParent": "",
+        "BlkioWeight": 0,
+        "BlkioWeightDevice": null,
+        "BlkioDeviceReadBps": null,
+        "BlkioDeviceWriteBps": null,
+        "BlkioDeviceReadIOps": null,
+        "BlkioDeviceWriteIOps": null,
+        "CpuPeriod": 0,
+        "CpuQuota": 0,
+        "CpuRealtimePeriod": 0,
+        "CpuRealtimeRuntime": 0,
+        "CpusetCpus": "",
+        "CpusetMems": "",
+        "Devices": null,
+        "DeviceCgroupRules": null,
+        "DeviceRequests": null,
+        "MemoryReservation": 0,
+        "MemorySwap": 134217728,
+        "MemorySwappiness": null,
+        "OomKillDisable": null,
+        "PidsLimit": 128,
+        "Ulimits": null,
+        "CpuCount": 0,
+        "CpuPercent": 0,
+        "IOMaximumIOps": 0,
+        "IOMaximumBandwidth": 0,
+        "MaskedPaths": [
+          "/proc/acpi",
+          "/proc/asound",
+          "/proc/interrupts",
+          "/proc/kcore",
+          "/proc/keys",
+          "/proc/latency_stats",
+          "/proc/sched_debug",
+          "/proc/scsi",
+          "/proc/timer_list",
+          "/proc/timer_stats",
+          "/sys/devices/virtual/powercap",
+          "/sys/firmware"
+        ],
+        "ReadonlyPaths": ["/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"],
+        "Init": true
+      },
+      "Mounts": [],
+      "NetworkSettings": {
+        "Networks": {
+          "cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-net": {
+            "NetworkID": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+          },
+          "cap-sandbox": {
+            "NetworkID": "0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        }
+      }
+    }
+  },
+  "egressServingNewer": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "GET",
+      "path": "/v1.44/containers/cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress/json",
+      "query": {},
+      "headers": {}
+    },
+    "response": {
+      "Id": "e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9",
+      "Name": "/cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress",
+      "Image": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+      "AppArmorProfile": "docker-default",
+      "State": {
+        "Status": "running",
+        "Running": true,
+        "Paused": false,
+        "Restarting": false,
+        "OOMKilled": false,
+        "Dead": false,
+        "Pid": 0,
+        "ExitCode": 0,
+        "Health": {
+          "Status": "healthy",
+          "FailingStreak": 0,
+          "Log": []
+        }
+      },
+      "Config": {
+        "User": "1000",
+        "Image": "registry.invalid/egress@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "Cmd": ["node", "/app/proxy.mjs"],
+        "Entrypoint": ["docker-entrypoint.sh"],
+        "Env": [
+          "MODE=allowlist",
+          "PORT=3128",
+          "SOCKS_PORT=1080",
+          "FENCE=10",
+          "ALLOW_HOSTS=[\"example.com\"]",
+          "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+          "NODE_VERSION=24.22.0"
+        ],
+        "Healthcheck": {
+          "Test": ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3128/healthz"],
+          "Interval": 30000000000,
+          "Timeout": 2000000000,
+          "Retries": 3,
+          "StartPeriod": 30000000000,
+          "StartInterval": 100000000
+        },
+        "WorkingDir": "/",
+        "Labels": {
+          "owner": "kernel",
+          "device": "cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f",
+          "role": "egress",
+          "fence": "10",
+          "rules": "05f783303e0fcc9d97d0eea09125d0f536f7e689105a80eebea1980600c81890"
+        },
+        "ExposedPorts": {
+          "1080/tcp": {},
+          "3128/tcp": {}
+        }
+      },
+      "HostConfig": {
+        "Binds": null,
+        "ContainerIDFile": "",
+        "LogConfig": {
+          "Type": "local",
+          "Config": {}
+        },
+        "NetworkMode": "cap-sandbox",
+        "PortBindings": {},
+        "RestartPolicy": {
+          "Name": "no",
+          "MaximumRetryCount": 0
+        },
+        "AutoRemove": false,
+        "VolumeDriver": "",
+        "VolumesFrom": null,
+        "ConsoleSize": [0, 0],
+        "CapAdd": null,
+        "CapDrop": ["ALL"],
+        "CgroupnsMode": "private",
+        "Dns": null,
+        "DnsOptions": null,
+        "DnsSearch": null,
+        "ExtraHosts": null,
+        "GroupAdd": null,
+        "IpcMode": "private",
+        "Cgroup": "",
+        "Links": null,
+        "OomScoreAdj": 0,
+        "PidMode": "",
+        "Privileged": false,
+        "PublishAllPorts": false,
+        "ReadonlyRootfs": true,
+        "SecurityOpt": [
+          "no-new-privileges",
+          {
+            "$secret": "seccompOpt"
+          }
+        ],
+        "UTSMode": "",
+        "UsernsMode": "",
+        "ShmSize": 67108864,
+        "Runtime": "runc",
+        "Isolation": "",
+        "CpuShares": 0,
+        "Memory": 134217728,
+        "NanoCpus": 500000000,
+        "CgroupParent": "",
+        "BlkioWeight": 0,
+        "BlkioWeightDevice": null,
+        "BlkioDeviceReadBps": null,
+        "BlkioDeviceWriteBps": null,
+        "BlkioDeviceReadIOps": null,
+        "BlkioDeviceWriteIOps": null,
+        "CpuPeriod": 0,
+        "CpuQuota": 0,
+        "CpuRealtimePeriod": 0,
+        "CpuRealtimeRuntime": 0,
+        "CpusetCpus": "",
+        "CpusetMems": "",
+        "Devices": null,
+        "DeviceCgroupRules": null,
+        "DeviceRequests": null,
+        "MemoryReservation": 0,
+        "MemorySwap": 134217728,
+        "MemorySwappiness": null,
+        "OomKillDisable": null,
+        "PidsLimit": 128,
+        "Ulimits": null,
+        "CpuCount": 0,
+        "CpuPercent": 0,
+        "IOMaximumIOps": 0,
+        "IOMaximumBandwidth": 0,
+        "MaskedPaths": [
+          "/proc/acpi",
+          "/proc/asound",
+          "/proc/interrupts",
+          "/proc/kcore",
+          "/proc/keys",
+          "/proc/latency_stats",
+          "/proc/sched_debug",
+          "/proc/scsi",
+          "/proc/timer_list",
+          "/proc/timer_stats",
+          "/sys/devices/virtual/powercap",
+          "/sys/firmware"
+        ],
+        "ReadonlyPaths": ["/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"],
+        "Init": true
+      },
+      "Mounts": [],
+      "NetworkSettings": {
+        "Networks": {
+          "cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-net": {
+            "NetworkID": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+          },
+          "cap-sandbox": {
+            "NetworkID": "0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        }
+      }
+    }
+  },
+  "egressStarting": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "GET",
+      "path": "/v1.44/containers/cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress/json",
+      "query": {},
+      "headers": {}
+    },
+    "response": {
+      "Id": "e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9",
+      "Name": "/cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress",
+      "Image": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+      "AppArmorProfile": "docker-default",
+      "State": {
+        "Status": "running",
+        "Running": true,
+        "Paused": false,
+        "Restarting": false,
+        "OOMKilled": false,
+        "Dead": false,
+        "Pid": 0,
+        "ExitCode": 0,
+        "Health": {
+          "Status": "starting",
+          "FailingStreak": 0,
+          "Log": []
+        }
+      },
+      "Config": {
+        "User": "1000",
+        "Image": "registry.invalid/egress@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "Cmd": ["node", "/app/proxy.mjs"],
+        "Entrypoint": ["docker-entrypoint.sh"],
+        "Env": [
+          "MODE=allowlist",
+          "PORT=3128",
+          "SOCKS_PORT=1080",
+          "FENCE=9",
+          "ALLOW_HOSTS=[\"example.com\"]",
+          "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+          "NODE_VERSION=24.22.0"
+        ],
+        "Healthcheck": {
+          "Test": ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3128/healthz"],
+          "Interval": 30000000000,
+          "Timeout": 2000000000,
+          "Retries": 3,
+          "StartPeriod": 30000000000,
+          "StartInterval": 100000000
+        },
+        "WorkingDir": "/",
+        "Labels": {
+          "owner": "kernel",
+          "device": "cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f",
+          "role": "egress",
+          "fence": "9",
+          "rules": "05f783303e0fcc9d97d0eea09125d0f536f7e689105a80eebea1980600c81890"
+        },
+        "ExposedPorts": {
+          "1080/tcp": {},
+          "3128/tcp": {}
+        }
+      },
+      "HostConfig": {
+        "Binds": null,
+        "ContainerIDFile": "",
+        "LogConfig": {
+          "Type": "local",
+          "Config": {}
+        },
+        "NetworkMode": "cap-sandbox",
+        "PortBindings": {},
+        "RestartPolicy": {
+          "Name": "no",
+          "MaximumRetryCount": 0
+        },
+        "AutoRemove": false,
+        "VolumeDriver": "",
+        "VolumesFrom": null,
+        "ConsoleSize": [0, 0],
+        "CapAdd": null,
+        "CapDrop": ["ALL"],
+        "CgroupnsMode": "private",
+        "Dns": null,
+        "DnsOptions": null,
+        "DnsSearch": null,
+        "ExtraHosts": null,
+        "GroupAdd": null,
+        "IpcMode": "private",
+        "Cgroup": "",
+        "Links": null,
+        "OomScoreAdj": 0,
+        "PidMode": "",
+        "Privileged": false,
+        "PublishAllPorts": false,
+        "ReadonlyRootfs": true,
+        "SecurityOpt": [
+          "no-new-privileges",
+          {
+            "$secret": "seccompOpt"
+          }
+        ],
+        "UTSMode": "",
+        "UsernsMode": "",
+        "ShmSize": 67108864,
+        "Runtime": "runc",
+        "Isolation": "",
+        "CpuShares": 0,
+        "Memory": 134217728,
+        "NanoCpus": 500000000,
+        "CgroupParent": "",
+        "BlkioWeight": 0,
+        "BlkioWeightDevice": null,
+        "BlkioDeviceReadBps": null,
+        "BlkioDeviceWriteBps": null,
+        "BlkioDeviceReadIOps": null,
+        "BlkioDeviceWriteIOps": null,
+        "CpuPeriod": 0,
+        "CpuQuota": 0,
+        "CpuRealtimePeriod": 0,
+        "CpuRealtimeRuntime": 0,
+        "CpusetCpus": "",
+        "CpusetMems": "",
+        "Devices": null,
+        "DeviceCgroupRules": null,
+        "DeviceRequests": null,
+        "MemoryReservation": 0,
+        "MemorySwap": 134217728,
+        "MemorySwappiness": null,
+        "OomKillDisable": null,
+        "PidsLimit": 128,
+        "Ulimits": null,
+        "CpuCount": 0,
+        "CpuPercent": 0,
+        "IOMaximumIOps": 0,
+        "IOMaximumBandwidth": 0,
+        "MaskedPaths": [
+          "/proc/acpi",
+          "/proc/asound",
+          "/proc/interrupts",
+          "/proc/kcore",
+          "/proc/keys",
+          "/proc/latency_stats",
+          "/proc/sched_debug",
+          "/proc/scsi",
+          "/proc/timer_list",
+          "/proc/timer_stats",
+          "/sys/devices/virtual/powercap",
+          "/sys/firmware"
+        ],
+        "ReadonlyPaths": ["/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"],
+        "Init": true
+      },
+      "Mounts": [],
+      "NetworkSettings": {
+        "Networks": {
+          "cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-net": {
+            "NetworkID": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+          },
+          "cap-sandbox": {
+            "NetworkID": "0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        }
+      }
+    }
+  },
+  "egressCreate": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "POST",
+      "path": "/v1.44/containers/create",
+      "query": {
+        "name": "cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress"
+      },
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "Image": "registry.invalid/egress@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "User": "1000",
+        "Env": [
+          "MODE=allowlist",
+          "PORT=3128",
+          "SOCKS_PORT=1080",
+          "FENCE=9",
+          "ALLOW_HOSTS=[\"example.com\"]"
+        ],
+        "Labels": {
+          "owner": "kernel",
+          "device": "cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f",
+          "role": "egress",
+          "fence": "9",
+          "rules": "05f783303e0fcc9d97d0eea09125d0f536f7e689105a80eebea1980600c81890"
+        },
+        "Healthcheck": {
+          "Test": ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3128/healthz"],
+          "Interval": 30000000000,
+          "Timeout": 2000000000,
+          "Retries": 3,
+          "StartPeriod": 30000000000,
+          "StartInterval": 100000000
+        },
+        "HostConfig": {
+          "Privileged": false,
+          "CapDrop": ["ALL"],
+          "NetworkMode": "cap-sandbox",
+          "PidMode": "",
+          "IpcMode": "private",
+          "CgroupnsMode": "private",
+          "UTSMode": "",
+          "UsernsMode": "",
+          "SecurityOpt": [
+            "no-new-privileges",
+            {
+              "$secret": "seccompOpt"
+            }
+          ],
+          "ReadonlyRootfs": true,
+          "Runtime": "runc",
+          "Init": true,
+          "NanoCpus": 500000000,
+          "Memory": 134217728,
+          "MemorySwap": 134217728,
+          "PidsLimit": 128,
+          "ShmSize": 67108864
+        },
+        "NetworkingConfig": {
+          "EndpointsConfig": {
+            "cap-sandbox": {},
+            "cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-net": {}
+          }
+        }
+      }
+    },
+    "response": {
+      "Id": "e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9",
+      "Warnings": []
+    }
+  },
+  "egressCreated": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "GET",
+      "path": "/v1.44/containers/cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress/json",
+      "query": {},
+      "headers": {}
+    },
+    "response": {
+      "Id": "e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9",
+      "Name": "/cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress",
+      "Image": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+      "AppArmorProfile": "docker-default",
+      "State": {
+        "Status": "created",
+        "Running": false,
+        "Paused": false,
+        "Restarting": false,
+        "OOMKilled": false,
+        "Dead": false,
+        "Pid": 0,
+        "ExitCode": 0
+      },
+      "Config": {
+        "User": "1000",
+        "Image": "registry.invalid/egress@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "Cmd": ["node", "/app/proxy.mjs"],
+        "Entrypoint": ["docker-entrypoint.sh"],
+        "Env": [
+          "MODE=allowlist",
+          "PORT=3128",
+          "SOCKS_PORT=1080",
+          "FENCE=9",
+          "ALLOW_HOSTS=[\"example.com\"]",
+          "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+          "NODE_VERSION=24.22.0"
+        ],
+        "Healthcheck": {
+          "Test": ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3128/healthz"],
+          "Interval": 30000000000,
+          "Timeout": 2000000000,
+          "Retries": 3,
+          "StartPeriod": 30000000000,
+          "StartInterval": 100000000
+        },
+        "WorkingDir": "/",
+        "Labels": {
+          "owner": "kernel",
+          "device": "cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f",
+          "role": "egress",
+          "fence": "9",
+          "rules": "05f783303e0fcc9d97d0eea09125d0f536f7e689105a80eebea1980600c81890"
+        },
+        "ExposedPorts": {
+          "1080/tcp": {},
+          "3128/tcp": {}
+        }
+      },
+      "HostConfig": {
+        "Binds": null,
+        "ContainerIDFile": "",
+        "LogConfig": {
+          "Type": "local",
+          "Config": {}
+        },
+        "NetworkMode": "cap-sandbox",
+        "PortBindings": {},
+        "RestartPolicy": {
+          "Name": "no",
+          "MaximumRetryCount": 0
+        },
+        "AutoRemove": false,
+        "VolumeDriver": "",
+        "VolumesFrom": null,
+        "ConsoleSize": [0, 0],
+        "CapAdd": null,
+        "CapDrop": ["ALL"],
+        "CgroupnsMode": "private",
+        "Dns": null,
+        "DnsOptions": null,
+        "DnsSearch": null,
+        "ExtraHosts": null,
+        "GroupAdd": null,
+        "IpcMode": "private",
+        "Cgroup": "",
+        "Links": null,
+        "OomScoreAdj": 0,
+        "PidMode": "",
+        "Privileged": false,
+        "PublishAllPorts": false,
+        "ReadonlyRootfs": true,
+        "SecurityOpt": [
+          "no-new-privileges",
+          {
+            "$secret": "seccompOpt"
+          }
+        ],
+        "UTSMode": "",
+        "UsernsMode": "",
+        "ShmSize": 67108864,
+        "Runtime": "runc",
+        "Isolation": "",
+        "CpuShares": 0,
+        "Memory": 134217728,
+        "NanoCpus": 500000000,
+        "CgroupParent": "",
+        "BlkioWeight": 0,
+        "BlkioWeightDevice": null,
+        "BlkioDeviceReadBps": null,
+        "BlkioDeviceWriteBps": null,
+        "BlkioDeviceReadIOps": null,
+        "BlkioDeviceWriteIOps": null,
+        "CpuPeriod": 0,
+        "CpuQuota": 0,
+        "CpuRealtimePeriod": 0,
+        "CpuRealtimeRuntime": 0,
+        "CpusetCpus": "",
+        "CpusetMems": "",
+        "Devices": null,
+        "DeviceCgroupRules": null,
+        "DeviceRequests": null,
+        "MemoryReservation": 0,
+        "MemorySwap": 134217728,
+        "MemorySwappiness": null,
+        "OomKillDisable": false,
+        "PidsLimit": 128,
+        "Ulimits": null,
+        "CpuCount": 0,
+        "CpuPercent": 0,
+        "IOMaximumIOps": 0,
+        "IOMaximumBandwidth": 0,
+        "MaskedPaths": [
+          "/proc/acpi",
+          "/proc/asound",
+          "/proc/interrupts",
+          "/proc/kcore",
+          "/proc/keys",
+          "/proc/latency_stats",
+          "/proc/sched_debug",
+          "/proc/scsi",
+          "/proc/timer_list",
+          "/proc/timer_stats",
+          "/sys/devices/virtual/powercap",
+          "/sys/firmware"
+        ],
+        "ReadonlyPaths": ["/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"],
+        "Init": true
+      },
+      "Mounts": [],
+      "NetworkSettings": {
+        "Networks": {
+          "cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-net": {
+            "NetworkID": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+          },
+          "cap-sandbox": {
+            "NetworkID": "0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        }
+      }
+    }
+  },
+  "egressCreateWide": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "POST",
+      "path": "/v1.44/containers/create",
+      "query": {
+        "name": "cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress"
+      },
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "Image": "registry.invalid/egress@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "User": "1000",
+        "Env": [
+          "MODE=allowlist",
+          "PORT=3128",
+          "SOCKS_PORT=1080",
+          "FENCE=10",
+          "ALLOW_HOSTS=[\"example.com\",\"widened.example\"]"
+        ],
+        "Labels": {
+          "owner": "kernel",
+          "device": "cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f",
+          "role": "egress",
+          "fence": "10",
+          "rules": "7ea835b2e673a47ebb34094b73aa1903cbf54624a164df604f007a4e050456e3"
+        },
+        "Healthcheck": {
+          "Test": ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3128/healthz"],
+          "Interval": 30000000000,
+          "Timeout": 2000000000,
+          "Retries": 3,
+          "StartPeriod": 30000000000,
+          "StartInterval": 100000000
+        },
+        "HostConfig": {
+          "Privileged": false,
+          "CapDrop": ["ALL"],
+          "NetworkMode": "cap-sandbox",
+          "PidMode": "",
+          "IpcMode": "private",
+          "CgroupnsMode": "private",
+          "UTSMode": "",
+          "UsernsMode": "",
+          "SecurityOpt": [
+            "no-new-privileges",
+            {
+              "$secret": "seccompOpt"
+            }
+          ],
+          "ReadonlyRootfs": true,
+          "Runtime": "runc",
+          "Init": true,
+          "NanoCpus": 500000000,
+          "Memory": 134217728,
+          "MemorySwap": 134217728,
+          "PidsLimit": 128,
+          "ShmSize": 67108864
+        },
+        "NetworkingConfig": {
+          "EndpointsConfig": {
+            "cap-sandbox": {},
+            "cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-net": {}
+          }
+        }
+      }
+    },
+    "response": {
+      "Id": "e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9",
+      "Warnings": []
+    }
+  },
+  "egressCreatedWide": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "GET",
+      "path": "/v1.44/containers/cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress/json",
+      "query": {},
+      "headers": {}
+    },
+    "response": {
+      "Id": "e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9",
+      "Name": "/cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress",
+      "Image": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+      "AppArmorProfile": "docker-default",
+      "State": {
+        "Status": "created",
+        "Running": false,
+        "Paused": false,
+        "Restarting": false,
+        "OOMKilled": false,
+        "Dead": false,
+        "Pid": 0,
+        "ExitCode": 0
+      },
+      "Config": {
+        "User": "1000",
+        "Image": "registry.invalid/egress@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "Cmd": ["node", "/app/proxy.mjs"],
+        "Entrypoint": ["docker-entrypoint.sh"],
+        "Env": [
+          "MODE=allowlist",
+          "PORT=3128",
+          "SOCKS_PORT=1080",
+          "FENCE=10",
+          "ALLOW_HOSTS=[\"example.com\",\"widened.example\"]",
+          "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+          "NODE_VERSION=24.22.0"
+        ],
+        "Healthcheck": {
+          "Test": ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3128/healthz"],
+          "Interval": 30000000000,
+          "Timeout": 2000000000,
+          "Retries": 3,
+          "StartPeriod": 30000000000,
+          "StartInterval": 100000000
+        },
+        "WorkingDir": "/",
+        "Labels": {
+          "owner": "kernel",
+          "device": "cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f",
+          "role": "egress",
+          "fence": "10",
+          "rules": "7ea835b2e673a47ebb34094b73aa1903cbf54624a164df604f007a4e050456e3"
+        },
+        "ExposedPorts": {
+          "1080/tcp": {},
+          "3128/tcp": {}
+        }
+      },
+      "HostConfig": {
+        "Binds": null,
+        "ContainerIDFile": "",
+        "LogConfig": {
+          "Type": "local",
+          "Config": {}
+        },
+        "NetworkMode": "cap-sandbox",
+        "PortBindings": {},
+        "RestartPolicy": {
+          "Name": "no",
+          "MaximumRetryCount": 0
+        },
+        "AutoRemove": false,
+        "VolumeDriver": "",
+        "VolumesFrom": null,
+        "ConsoleSize": [0, 0],
+        "CapAdd": null,
+        "CapDrop": ["ALL"],
+        "CgroupnsMode": "private",
+        "Dns": null,
+        "DnsOptions": null,
+        "DnsSearch": null,
+        "ExtraHosts": null,
+        "GroupAdd": null,
+        "IpcMode": "private",
+        "Cgroup": "",
+        "Links": null,
+        "OomScoreAdj": 0,
+        "PidMode": "",
+        "Privileged": false,
+        "PublishAllPorts": false,
+        "ReadonlyRootfs": true,
+        "SecurityOpt": [
+          "no-new-privileges",
+          {
+            "$secret": "seccompOpt"
+          }
+        ],
+        "UTSMode": "",
+        "UsernsMode": "",
+        "ShmSize": 67108864,
+        "Runtime": "runc",
+        "Isolation": "",
+        "CpuShares": 0,
+        "Memory": 134217728,
+        "NanoCpus": 500000000,
+        "CgroupParent": "",
+        "BlkioWeight": 0,
+        "BlkioWeightDevice": null,
+        "BlkioDeviceReadBps": null,
+        "BlkioDeviceWriteBps": null,
+        "BlkioDeviceReadIOps": null,
+        "BlkioDeviceWriteIOps": null,
+        "CpuPeriod": 0,
+        "CpuQuota": 0,
+        "CpuRealtimePeriod": 0,
+        "CpuRealtimeRuntime": 0,
+        "CpusetCpus": "",
+        "CpusetMems": "",
+        "Devices": null,
+        "DeviceCgroupRules": null,
+        "DeviceRequests": null,
+        "MemoryReservation": 0,
+        "MemorySwap": 134217728,
+        "MemorySwappiness": null,
+        "OomKillDisable": false,
+        "PidsLimit": 128,
+        "Ulimits": null,
+        "CpuCount": 0,
+        "CpuPercent": 0,
+        "IOMaximumIOps": 0,
+        "IOMaximumBandwidth": 0,
+        "MaskedPaths": [
+          "/proc/acpi",
+          "/proc/asound",
+          "/proc/interrupts",
+          "/proc/kcore",
+          "/proc/keys",
+          "/proc/latency_stats",
+          "/proc/sched_debug",
+          "/proc/scsi",
+          "/proc/timer_list",
+          "/proc/timer_stats",
+          "/sys/devices/virtual/powercap",
+          "/sys/firmware"
+        ],
+        "ReadonlyPaths": ["/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"],
+        "Init": true
+      },
+      "Mounts": [],
+      "NetworkSettings": {
+        "Networks": {
+          "cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-net": {
+            "NetworkID": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+          },
+          "cap-sandbox": {
+            "NetworkID": "0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        }
+      }
+    }
+  },
+  "egressServingWide": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "GET",
+      "path": "/v1.44/containers/cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress/json",
+      "query": {},
+      "headers": {}
+    },
+    "response": {
+      "Id": "e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9",
+      "Name": "/cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress",
+      "Image": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+      "AppArmorProfile": "docker-default",
+      "State": {
+        "Status": "running",
+        "Running": true,
+        "Paused": false,
+        "Restarting": false,
+        "OOMKilled": false,
+        "Dead": false,
+        "Pid": 0,
+        "ExitCode": 0,
+        "Health": {
+          "Status": "healthy",
+          "FailingStreak": 0,
+          "Log": []
+        }
+      },
+      "Config": {
+        "User": "1000",
+        "Image": "registry.invalid/egress@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "Cmd": ["node", "/app/proxy.mjs"],
+        "Entrypoint": ["docker-entrypoint.sh"],
+        "Env": [
+          "MODE=allowlist",
+          "PORT=3128",
+          "SOCKS_PORT=1080",
+          "FENCE=10",
+          "ALLOW_HOSTS=[\"example.com\",\"widened.example\"]",
+          "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+          "NODE_VERSION=24.22.0"
+        ],
+        "Healthcheck": {
+          "Test": ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3128/healthz"],
+          "Interval": 30000000000,
+          "Timeout": 2000000000,
+          "Retries": 3,
+          "StartPeriod": 30000000000,
+          "StartInterval": 100000000
+        },
+        "WorkingDir": "/",
+        "Labels": {
+          "owner": "kernel",
+          "device": "cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f",
+          "role": "egress",
+          "fence": "10",
+          "rules": "7ea835b2e673a47ebb34094b73aa1903cbf54624a164df604f007a4e050456e3"
+        },
+        "ExposedPorts": {
+          "1080/tcp": {},
+          "3128/tcp": {}
+        }
+      },
+      "HostConfig": {
+        "Binds": null,
+        "ContainerIDFile": "",
+        "LogConfig": {
+          "Type": "local",
+          "Config": {}
+        },
+        "NetworkMode": "cap-sandbox",
+        "PortBindings": {},
+        "RestartPolicy": {
+          "Name": "no",
+          "MaximumRetryCount": 0
+        },
+        "AutoRemove": false,
+        "VolumeDriver": "",
+        "VolumesFrom": null,
+        "ConsoleSize": [0, 0],
+        "CapAdd": null,
+        "CapDrop": ["ALL"],
+        "CgroupnsMode": "private",
+        "Dns": null,
+        "DnsOptions": null,
+        "DnsSearch": null,
+        "ExtraHosts": null,
+        "GroupAdd": null,
+        "IpcMode": "private",
+        "Cgroup": "",
+        "Links": null,
+        "OomScoreAdj": 0,
+        "PidMode": "",
+        "Privileged": false,
+        "PublishAllPorts": false,
+        "ReadonlyRootfs": true,
+        "SecurityOpt": [
+          "no-new-privileges",
+          {
+            "$secret": "seccompOpt"
+          }
+        ],
+        "UTSMode": "",
+        "UsernsMode": "",
+        "ShmSize": 67108864,
+        "Runtime": "runc",
+        "Isolation": "",
+        "CpuShares": 0,
+        "Memory": 134217728,
+        "NanoCpus": 500000000,
+        "CgroupParent": "",
+        "BlkioWeight": 0,
+        "BlkioWeightDevice": null,
+        "BlkioDeviceReadBps": null,
+        "BlkioDeviceWriteBps": null,
+        "BlkioDeviceReadIOps": null,
+        "BlkioDeviceWriteIOps": null,
+        "CpuPeriod": 0,
+        "CpuQuota": 0,
+        "CpuRealtimePeriod": 0,
+        "CpuRealtimeRuntime": 0,
+        "CpusetCpus": "",
+        "CpusetMems": "",
+        "Devices": null,
+        "DeviceCgroupRules": null,
+        "DeviceRequests": null,
+        "MemoryReservation": 0,
+        "MemorySwap": 134217728,
+        "MemorySwappiness": null,
+        "OomKillDisable": null,
+        "PidsLimit": 128,
+        "Ulimits": null,
+        "CpuCount": 0,
+        "CpuPercent": 0,
+        "IOMaximumIOps": 0,
+        "IOMaximumBandwidth": 0,
+        "MaskedPaths": [
+          "/proc/acpi",
+          "/proc/asound",
+          "/proc/interrupts",
+          "/proc/kcore",
+          "/proc/keys",
+          "/proc/latency_stats",
+          "/proc/sched_debug",
+          "/proc/scsi",
+          "/proc/timer_list",
+          "/proc/timer_stats",
+          "/sys/devices/virtual/powercap",
+          "/sys/firmware"
+        ],
+        "ReadonlyPaths": ["/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"],
+        "Init": true
+      },
+      "Mounts": [],
+      "NetworkSettings": {
+        "Networks": {
+          "cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-net": {
+            "NetworkID": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+          },
+          "cap-sandbox": {
+            "NetworkID": "0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        }
+      }
+    }
+  },
+  "egressCreateNarrow": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "POST",
+      "path": "/v1.44/containers/create",
+      "query": {
+        "name": "cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress"
+      },
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "Image": "registry.invalid/egress@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "User": "1000",
+        "Env": ["MODE=allowlist", "PORT=3128", "SOCKS_PORT=1080", "FENCE=10", "ALLOW_HOSTS=[]"],
+        "Labels": {
+          "owner": "kernel",
+          "device": "cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f",
+          "role": "egress",
+          "fence": "10",
+          "rules": "2ad31ae7546ae998a694d0534f57c825cf8e742f7fd9873c093bf853a293496a"
+        },
+        "Healthcheck": {
+          "Test": ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3128/healthz"],
+          "Interval": 30000000000,
+          "Timeout": 2000000000,
+          "Retries": 3,
+          "StartPeriod": 30000000000,
+          "StartInterval": 100000000
+        },
+        "HostConfig": {
+          "Privileged": false,
+          "CapDrop": ["ALL"],
+          "NetworkMode": "cap-sandbox",
+          "PidMode": "",
+          "IpcMode": "private",
+          "CgroupnsMode": "private",
+          "UTSMode": "",
+          "UsernsMode": "",
+          "SecurityOpt": [
+            "no-new-privileges",
+            {
+              "$secret": "seccompOpt"
+            }
+          ],
+          "ReadonlyRootfs": true,
+          "Runtime": "runc",
+          "Init": true,
+          "NanoCpus": 500000000,
+          "Memory": 134217728,
+          "MemorySwap": 134217728,
+          "PidsLimit": 128,
+          "ShmSize": 67108864
+        },
+        "NetworkingConfig": {
+          "EndpointsConfig": {
+            "cap-sandbox": {},
+            "cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-net": {}
+          }
+        }
+      }
+    },
+    "response": {
+      "Id": "e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9",
+      "Warnings": []
+    }
+  },
+  "egressCreatedNarrow": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "GET",
+      "path": "/v1.44/containers/cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress/json",
+      "query": {},
+      "headers": {}
+    },
+    "response": {
+      "Id": "e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9",
+      "Name": "/cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress",
+      "Image": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+      "AppArmorProfile": "docker-default",
+      "State": {
+        "Status": "created",
+        "Running": false,
+        "Paused": false,
+        "Restarting": false,
+        "OOMKilled": false,
+        "Dead": false,
+        "Pid": 0,
+        "ExitCode": 0
+      },
+      "Config": {
+        "User": "1000",
+        "Image": "registry.invalid/egress@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "Cmd": ["node", "/app/proxy.mjs"],
+        "Entrypoint": ["docker-entrypoint.sh"],
+        "Env": [
+          "MODE=allowlist",
+          "PORT=3128",
+          "SOCKS_PORT=1080",
+          "FENCE=10",
+          "ALLOW_HOSTS=[]",
+          "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+          "NODE_VERSION=24.22.0"
+        ],
+        "Healthcheck": {
+          "Test": ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3128/healthz"],
+          "Interval": 30000000000,
+          "Timeout": 2000000000,
+          "Retries": 3,
+          "StartPeriod": 30000000000,
+          "StartInterval": 100000000
+        },
+        "WorkingDir": "/",
+        "Labels": {
+          "owner": "kernel",
+          "device": "cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f",
+          "role": "egress",
+          "fence": "10",
+          "rules": "2ad31ae7546ae998a694d0534f57c825cf8e742f7fd9873c093bf853a293496a"
+        },
+        "ExposedPorts": {
+          "1080/tcp": {},
+          "3128/tcp": {}
+        }
+      },
+      "HostConfig": {
+        "Binds": null,
+        "ContainerIDFile": "",
+        "LogConfig": {
+          "Type": "local",
+          "Config": {}
+        },
+        "NetworkMode": "cap-sandbox",
+        "PortBindings": {},
+        "RestartPolicy": {
+          "Name": "no",
+          "MaximumRetryCount": 0
+        },
+        "AutoRemove": false,
+        "VolumeDriver": "",
+        "VolumesFrom": null,
+        "ConsoleSize": [0, 0],
+        "CapAdd": null,
+        "CapDrop": ["ALL"],
+        "CgroupnsMode": "private",
+        "Dns": null,
+        "DnsOptions": null,
+        "DnsSearch": null,
+        "ExtraHosts": null,
+        "GroupAdd": null,
+        "IpcMode": "private",
+        "Cgroup": "",
+        "Links": null,
+        "OomScoreAdj": 0,
+        "PidMode": "",
+        "Privileged": false,
+        "PublishAllPorts": false,
+        "ReadonlyRootfs": true,
+        "SecurityOpt": [
+          "no-new-privileges",
+          {
+            "$secret": "seccompOpt"
+          }
+        ],
+        "UTSMode": "",
+        "UsernsMode": "",
+        "ShmSize": 67108864,
+        "Runtime": "runc",
+        "Isolation": "",
+        "CpuShares": 0,
+        "Memory": 134217728,
+        "NanoCpus": 500000000,
+        "CgroupParent": "",
+        "BlkioWeight": 0,
+        "BlkioWeightDevice": null,
+        "BlkioDeviceReadBps": null,
+        "BlkioDeviceWriteBps": null,
+        "BlkioDeviceReadIOps": null,
+        "BlkioDeviceWriteIOps": null,
+        "CpuPeriod": 0,
+        "CpuQuota": 0,
+        "CpuRealtimePeriod": 0,
+        "CpuRealtimeRuntime": 0,
+        "CpusetCpus": "",
+        "CpusetMems": "",
+        "Devices": null,
+        "DeviceCgroupRules": null,
+        "DeviceRequests": null,
+        "MemoryReservation": 0,
+        "MemorySwap": 134217728,
+        "MemorySwappiness": null,
+        "OomKillDisable": false,
+        "PidsLimit": 128,
+        "Ulimits": null,
+        "CpuCount": 0,
+        "CpuPercent": 0,
+        "IOMaximumIOps": 0,
+        "IOMaximumBandwidth": 0,
+        "MaskedPaths": [
+          "/proc/acpi",
+          "/proc/asound",
+          "/proc/interrupts",
+          "/proc/kcore",
+          "/proc/keys",
+          "/proc/latency_stats",
+          "/proc/sched_debug",
+          "/proc/scsi",
+          "/proc/timer_list",
+          "/proc/timer_stats",
+          "/sys/devices/virtual/powercap",
+          "/sys/firmware"
+        ],
+        "ReadonlyPaths": ["/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"],
+        "Init": true
+      },
+      "Mounts": [],
+      "NetworkSettings": {
+        "Networks": {
+          "cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-net": {
+            "NetworkID": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+          },
+          "cap-sandbox": {
+            "NetworkID": "0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        }
+      }
+    }
+  },
+  "egressServingNarrow": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "GET",
+      "path": "/v1.44/containers/cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress/json",
+      "query": {},
+      "headers": {}
+    },
+    "response": {
+      "Id": "e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9",
+      "Name": "/cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress",
+      "Image": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+      "AppArmorProfile": "docker-default",
+      "State": {
+        "Status": "running",
+        "Running": true,
+        "Paused": false,
+        "Restarting": false,
+        "OOMKilled": false,
+        "Dead": false,
+        "Pid": 0,
+        "ExitCode": 0,
+        "Health": {
+          "Status": "healthy",
+          "FailingStreak": 0,
+          "Log": []
+        }
+      },
+      "Config": {
+        "User": "1000",
+        "Image": "registry.invalid/egress@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "Cmd": ["node", "/app/proxy.mjs"],
+        "Entrypoint": ["docker-entrypoint.sh"],
+        "Env": [
+          "MODE=allowlist",
+          "PORT=3128",
+          "SOCKS_PORT=1080",
+          "FENCE=10",
+          "ALLOW_HOSTS=[]",
+          "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+          "NODE_VERSION=24.22.0"
+        ],
+        "Healthcheck": {
+          "Test": ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3128/healthz"],
+          "Interval": 30000000000,
+          "Timeout": 2000000000,
+          "Retries": 3,
+          "StartPeriod": 30000000000,
+          "StartInterval": 100000000
+        },
+        "WorkingDir": "/",
+        "Labels": {
+          "owner": "kernel",
+          "device": "cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f",
+          "role": "egress",
+          "fence": "10",
+          "rules": "2ad31ae7546ae998a694d0534f57c825cf8e742f7fd9873c093bf853a293496a"
+        },
+        "ExposedPorts": {
+          "1080/tcp": {},
+          "3128/tcp": {}
+        }
+      },
+      "HostConfig": {
+        "Binds": null,
+        "ContainerIDFile": "",
+        "LogConfig": {
+          "Type": "local",
+          "Config": {}
+        },
+        "NetworkMode": "cap-sandbox",
+        "PortBindings": {},
+        "RestartPolicy": {
+          "Name": "no",
+          "MaximumRetryCount": 0
+        },
+        "AutoRemove": false,
+        "VolumeDriver": "",
+        "VolumesFrom": null,
+        "ConsoleSize": [0, 0],
+        "CapAdd": null,
+        "CapDrop": ["ALL"],
+        "CgroupnsMode": "private",
+        "Dns": null,
+        "DnsOptions": null,
+        "DnsSearch": null,
+        "ExtraHosts": null,
+        "GroupAdd": null,
+        "IpcMode": "private",
+        "Cgroup": "",
+        "Links": null,
+        "OomScoreAdj": 0,
+        "PidMode": "",
+        "Privileged": false,
+        "PublishAllPorts": false,
+        "ReadonlyRootfs": true,
+        "SecurityOpt": [
+          "no-new-privileges",
+          {
+            "$secret": "seccompOpt"
+          }
+        ],
+        "UTSMode": "",
+        "UsernsMode": "",
+        "ShmSize": 67108864,
+        "Runtime": "runc",
+        "Isolation": "",
+        "CpuShares": 0,
+        "Memory": 134217728,
+        "NanoCpus": 500000000,
+        "CgroupParent": "",
+        "BlkioWeight": 0,
+        "BlkioWeightDevice": null,
+        "BlkioDeviceReadBps": null,
+        "BlkioDeviceWriteBps": null,
+        "BlkioDeviceReadIOps": null,
+        "BlkioDeviceWriteIOps": null,
+        "CpuPeriod": 0,
+        "CpuQuota": 0,
+        "CpuRealtimePeriod": 0,
+        "CpuRealtimeRuntime": 0,
+        "CpusetCpus": "",
+        "CpusetMems": "",
+        "Devices": null,
+        "DeviceCgroupRules": null,
+        "DeviceRequests": null,
+        "MemoryReservation": 0,
+        "MemorySwap": 134217728,
+        "MemorySwappiness": null,
+        "OomKillDisable": null,
+        "PidsLimit": 128,
+        "Ulimits": null,
+        "CpuCount": 0,
+        "CpuPercent": 0,
+        "IOMaximumIOps": 0,
+        "IOMaximumBandwidth": 0,
+        "MaskedPaths": [
+          "/proc/acpi",
+          "/proc/asound",
+          "/proc/interrupts",
+          "/proc/kcore",
+          "/proc/keys",
+          "/proc/latency_stats",
+          "/proc/sched_debug",
+          "/proc/scsi",
+          "/proc/timer_list",
+          "/proc/timer_stats",
+          "/sys/devices/virtual/powercap",
+          "/sys/firmware"
+        ],
+        "ReadonlyPaths": ["/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"],
+        "Init": true
+      },
+      "Mounts": [],
+      "NetworkSettings": {
+        "Networks": {
+          "cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-net": {
+            "NetworkID": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+          },
+          "cap-sandbox": {
+            "NetworkID": "0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        }
+      }
+    }
+  },
+  "egressStart": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "POST",
+      "path": "/v1.44/containers/cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress/start",
+      "query": {},
+      "headers": {}
+    },
+    "response": null
+  },
+  "egressRemove": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "DELETE",
+      "path": "/v1.44/containers/cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-egress",
+      "query": {
+        "force": "true",
+        "v": "false"
+      },
+      "headers": {}
+    },
+    "response": null
+  },
+  "netDevice": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "GET",
+      "path": "/v1.44/networks/cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-net",
+      "query": {},
+      "headers": {}
+    },
+    "response": {
+      "Name": "cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-net",
+      "Id": "1111111111111111111111111111111111111111111111111111111111111111",
+      "Created": "2026-12-19T13:13:03.88801775Z",
+      "Scope": "local",
+      "Driver": "bridge",
+      "EnableIPv4": true,
+      "EnableIPv6": false,
+      "IPAM": {
+        "Driver": "default",
+        "Options": null,
+        "Config": [
+          {
+            "Subnet": "192.168.32.0/20"
+          }
+        ]
+      },
+      "Internal": true,
+      "Attachable": false,
+      "Ingress": false,
+      "ConfigFrom": {
+        "Network": ""
+      },
+      "ConfigOnly": false,
+      "Options": {
+        "com.docker.network.bridge.inhibit_ipv4": "true",
+        "com.docker.network.enable_ipv4": "true"
+      },
+      "Labels": {
+        "dev.capybara.owner": "kernel"
+      },
+      "Containers": {}
+    }
+  },
+  "netDeviceMissing": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "GET",
+      "path": "/v1.44/networks/cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-net",
+      "query": {},
+      "headers": {}
+    },
+    "response": {
+      "status": 404
+    }
+  },
+  "netDeviceCreate": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "POST",
+      "path": "/v1.44/networks/create",
+      "query": {},
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "Name": "cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-net",
+        "Driver": "bridge",
+        "Internal": true,
+        "EnableIPv6": false,
+        "Options": {
+          "com.docker.network.bridge.inhibit_ipv4": "true"
+        },
+        "Labels": {
+          "dev.capybara.owner": "kernel"
+        }
+      }
+    },
+    "response": {
+      "Id": "1111111111111111111111111111111111111111111111111111111111111111",
+      "Warning": ""
+    }
+  },
+  "netDeviceDelete": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "DELETE",
+      "path": "/v1.44/networks/cap-device-0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f-net",
+      "query": {},
+      "headers": {}
+    },
+    "response": null
+  },
+  "netEgress": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "GET",
+      "path": "/v1.44/networks/cap-sandbox",
+      "query": {},
+      "headers": {}
+    },
+    "response": {
+      "Name": "cap-sandbox",
+      "Id": "2222222222222222222222222222222222222222222222222222222222222222",
+      "Created": "2026-12-19T13:13:03.90222825Z",
+      "Scope": "local",
+      "Driver": "bridge",
+      "EnableIPv4": true,
+      "EnableIPv6": false,
+      "IPAM": {
+        "Driver": "default",
+        "Options": null,
+        "Config": [
+          {
+            "Subnet": "192.168.48.0/20",
+            "Gateway": "192.168.48.1"
+          }
+        ]
+      },
+      "Internal": false,
+      "Attachable": false,
+      "Ingress": false,
+      "ConfigFrom": {
+        "Network": ""
+      },
+      "ConfigOnly": false,
+      "Options": {
+        "com.docker.network.bridge.enable_icc": "false",
+        "com.docker.network.enable_ipv4": "true"
+      },
+      "Labels": {
+        "dev.capybara.owner": "kernel"
+      },
+      "Containers": {}
+    }
+  },
+  "netEgressMissing": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "GET",
+      "path": "/v1.44/networks/cap-sandbox",
+      "query": {},
+      "headers": {}
+    },
+    "response": {
+      "status": 404
+    }
+  },
+  "netEgressCreate": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "POST",
+      "path": "/v1.44/networks/create",
+      "query": {},
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "Name": "cap-sandbox",
+        "Driver": "bridge",
+        "EnableIPv6": false,
+        "Options": {
+          "com.docker.network.bridge.enable_icc": "false"
+        },
+        "Labels": {
+          "dev.capybara.owner": "kernel"
+        }
+      }
+    },
+    "response": {
+      "Id": "2222222222222222222222222222222222222222222222222222222222222222",
+      "Warning": ""
+    }
+  },
+  "netEgressDelete": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "DELETE",
+      "path": "/v1.44/networks/cap-sandbox",
+      "query": {},
+      "headers": {}
+    },
+    "response": null
   }
 }
