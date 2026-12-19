@@ -185,6 +185,8 @@ async function fixture(
     section: PluginExtensionSection;
     context: Pick<KernelExtensionContext, "net" | "identityExchangeGrant">;
     network: (url: URL) => Promise<boolean>;
+    /** Further test-only admission flags (a conversation target, 5.1e PR 4e). */
+    grant?: { conversationTargetFixture: true };
   },
 ) {
   const reviewedSection = identity?.section ?? section;
@@ -253,7 +255,9 @@ async function fixture(
     },
     revision: "reviewed-digest",
     section: reviewedSection,
-    ...(identity && { grant: { identitySourceFixture: true, channelFixture: true } }),
+    ...(identity && {
+      grant: { identitySourceFixture: true, channelFixture: true, ...identity.grant },
+    }),
     identity: {
       login: "extension_login",
       url: "postgresql://extension_login:dedicated-password@localhost/db",
@@ -2764,4 +2768,126 @@ it("checks the compiled field level at isolated admission even for fixed origins
   };
   schema.properties.token["x-platform-only"] = true;
   expect(() => assertIsolatedSection(changed)).toThrow(/override-level/);
+});
+
+describe("an isolated onServiceEvent registration (5.1e PR 4e)", () => {
+  const descriptor = { kind: "service.event", id: "service.event:agents", service: "agents" };
+  function serviceFixture(provides: string[], confirmed = true, granted = () => true) {
+    let delivered: ((event: unknown) => Promise<void>) | undefined;
+    const onServiceEvent = vi.fn((_service: string, run: (event: unknown) => Promise<void>) => {
+      delivered = run;
+    });
+    const targetSection = {
+      ...section,
+      manifest: { ...section.manifest, provides },
+    } as PluginExtensionSection;
+    return {
+      onServiceEvent,
+      deliver: (event: unknown) => delivered?.(event),
+      adapter: () =>
+        fixture(
+          ["api", "worker"],
+          undefined,
+          // a target call's result counts only once its grant is confirmed after the call
+          async () =>
+            granted()
+              ? {
+                  signal: new AbortController().signal,
+                  release() {},
+                  confirm: async () => confirmed,
+                }
+              : undefined,
+          undefined,
+          {
+            section: targetSection,
+            context: { deviceAccess: { onServiceEvent } } as never,
+            network: async () => false,
+            grant: { conversationTargetFixture: true },
+          },
+        ),
+    };
+  }
+
+  it("registers through the revision's own ctx.deviceAccess and dispatches on the worker role", async () => {
+    transport.register.mockResolvedValue([descriptor]);
+    const service = serviceFixture(["web-search@1", "conversation-target@1"]);
+    const adapter = await service.adapter();
+    await adapter.setup();
+    expect(service.onServiceEvent).toHaveBeenCalledExactlyOnceWith("agents", expect.any(Function));
+    transport.invoke.mockResolvedValueOnce(null as never);
+    await service.deliver({
+      orgId: "org-a",
+      accountId: "owner",
+      deviceId: "dev-1",
+      seq: 1,
+      body: new Uint8Array([1]),
+    });
+    expect(transport.invoke).toHaveBeenCalledWith(
+      "service.event:agents",
+      expect.anything(),
+      expect.objectContaining({ role: "worker", orgId: "org-a", config: { region: "eu" } }),
+    );
+    expect(adapter.effective).toHaveBeenCalledWith("org-a");
+  });
+
+  it("fails a delivery whose grant is not confirmed after the call, so the job retries it", async () => {
+    transport.register.mockResolvedValue([descriptor]);
+    const service = serviceFixture(["web-search@1", "conversation-target@1"], false);
+    await (await service.adapter()).setup();
+    transport.invoke.mockResolvedValueOnce(null as never);
+    await expect(
+      service.deliver({
+        orgId: "org-a",
+        accountId: "owner",
+        deviceId: "dev-1",
+        seq: 1,
+        body: new Uint8Array([1]),
+      }),
+    ).rejects.toMatchObject({ code: "refused" });
+  });
+
+  it("refuses a delivery once the revision's grant is revoked, before the child runs (L3)", async () => {
+    transport.register.mockResolvedValue([descriptor]);
+    let live = true;
+    const service = serviceFixture(["web-search@1", "conversation-target@1"], true, () => live);
+    await (await service.adapter()).setup();
+    live = false;
+    await expect(
+      service.deliver({
+        orgId: "org-a",
+        accountId: "owner",
+        deviceId: "dev-1",
+        seq: 1,
+        body: new Uint8Array([1]),
+      }),
+    ).rejects.toMatchObject({ code: "refused" });
+    expect(transport.invoke).not.toHaveBeenCalled();
+  });
+
+  it("fails a delivery whose child answers anything but null", async () => {
+    transport.register.mockResolvedValue([descriptor]);
+    const service = serviceFixture(["web-search@1", "conversation-target@1"]);
+    await (await service.adapter()).setup();
+    transport.invoke.mockResolvedValueOnce({ content: [] });
+    await expect(
+      service.deliver({
+        orgId: "org-a",
+        accountId: "owner",
+        deviceId: "dev-1",
+        seq: 1,
+        body: new Uint8Array([1]),
+      }),
+    ).rejects.toMatchObject({ code: "invalid" });
+  });
+
+  it("refuses it for a revision that provides no conversation target, or a mismatched id", async () => {
+    transport.register.mockResolvedValue([descriptor]);
+    const none = serviceFixture(["web-search@1"]);
+    await expect((await none.adapter()).setup()).rejects.toMatchObject({ code: "refused" });
+    expect(none.onServiceEvent).not.toHaveBeenCalled();
+    transport.register.mockResolvedValue([{ ...descriptor, id: "service.event:other" }]);
+    const mismatched = serviceFixture(["web-search@1", "conversation-target@1"]);
+    await expect((await mismatched.adapter()).setup()).rejects.toMatchObject({ code: "refused" });
+    expect(mismatched.onServiceEvent).not.toHaveBeenCalled();
+  });
 });

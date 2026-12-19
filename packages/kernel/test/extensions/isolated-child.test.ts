@@ -1217,6 +1217,21 @@ it("refuses every device access method in the child without a broker frame (5.1e
   expect(broker).not.toHaveBeenCalled();
 });
 
+it("registers a conversation target provider's onServiceEvent during setup only (5.1e PR 4e)", async () => {
+  const { handle } = await fixture(`
+    export default {
+      name: "test-plugin", version: "1.0.0", sdk: "*", provides: ["conversation-target@1"],
+      permissions: {},
+      setup(ctx) {
+        ctx.deviceAccess.onServiceEvent("agents", async () => {});
+      }
+    };
+  `);
+  expect(await handle("initialize", initialize, signal)).toMatchObject({
+    callbacks: [{ kind: "service.event", id: "service.event:agents", service: "agents" }],
+  });
+});
+
 it("brokers the tool-scoped device access methods and settles reports before the result (5.1e PR 2)", async () => {
   const report = deferred<unknown>();
   const { handle, broker } = await fixture(

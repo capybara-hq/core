@@ -3,6 +3,7 @@ import { type ConversationsCtx, CtxReadError } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
 import { personOf } from "../../device-access/person-handles.js";
 import {
+  issueServiceMirror,
   issueTargetHandles,
   resolveTargetPerson,
   runTargetMirror,
@@ -33,13 +34,29 @@ function refuse(): never {
   throw new IsolatedRpcError("refused");
 }
 
+/**
+ * A host service event delivered to a conversation target provider (5.1e PR 4e): the kernel's
+ * stored event, its device's org and owner. Its mirror writes reach only that owner's
+ * conversations on that device.
+ */
+export interface ServiceEventDispatch {
+  method: "service";
+  args: {
+    orgId: string;
+    accountId: string;
+    deviceId: string;
+    seq: number;
+    body: Uint8Array;
+  };
+}
+
 /** One broker endpoint per dispatch. Only the kernel selects the method and the dispatch owner. */
 export class TargetExchange {
   private cachedRequest?: ReturnType<TargetExchange["buildRequest"]>;
   private upload?: { key: string; offset: number; sink: CodecSink } | undefined;
   constructor(
     private readonly codec: CodecInvocation<unknown, unknown>,
-    private readonly dispatch: TargetDispatch,
+    private readonly dispatch: TargetDispatch | ServiceEventDispatch,
     private readonly extension: string,
     private readonly signal: AbortSignal,
     private readonly budget: CodecSinkBudget | undefined,
@@ -62,19 +79,32 @@ export class TargetExchange {
 
   private buildRequest() {
     const { codec, dispatch, signal, extension } = this;
-    const handles = issueTargetHandles(
-      codec,
-      { extension, signal, check: () => signal.throwIfAborted() },
-      dispatch,
-    );
+    const authority = { extension, signal, check: () => signal.throwIfAborted() };
+    if (dispatch.method === "service") {
+      const { orgId, accountId, deviceId, seq, body } = dispatch.args;
+      const mirror = issueServiceMirror(codec, authority, { orgId, accountId, deviceId });
+      const fields = {
+        orgId,
+        accountId,
+        deviceId,
+        seq,
+        body: Buffer.from(body).toString("base64"),
+      };
+      return { mirror, input: this.input(fields) };
+    }
+    const handles = issueTargetHandles(codec, authority, dispatch);
     const fields = targetFields(dispatch.method, dispatch.args);
+    return { ...handles, input: this.input(fields) };
+  }
+
+  /** The request's fields inline, or behind a pull handle above the inline budget. */
+  private input(fields: Record<string, unknown>) {
+    const { codec } = this;
     const bytes = Buffer.from(JSON.stringify(fields));
     if (bytes.length > transferLimit) refuse();
-    const input =
-      bytes.length > inlineLimit
-        ? { pull: codec.issueHandle(new Input(bytes)), size: bytes.length }
-        : { fields };
-    return { ...handles, input };
+    return bytes.length > inlineLimit
+      ? { pull: codec.issueHandle(new Input(bytes)), size: bytes.length }
+      : { fields };
   }
 
   /**
@@ -84,6 +114,8 @@ export class TargetExchange {
    */
   person(requester: CodecScope, id: string, deviceId: string): DevicePersonHandle {
     this.signal.throwIfAborted();
+    // a service event carries no person: its handler makes no host service calls
+    if (this.dispatch.method === "service") refuse();
     return resolveTargetPerson(
       this.codec,
       requester,
@@ -98,7 +130,7 @@ export class TargetExchange {
   owner(requester: CodecScope): { orgId: string; accountId: string } {
     this.codec.remainingMs();
     this.signal.throwIfAborted();
-    if (!this.codec.accepts(requester)) refuse();
+    if (!this.codec.accepts(requester) || this.dispatch.method === "service") refuse();
     const owner = personOf(this.dispatch.args.person);
     if (!owner) refuse();
     return { orgId: owner.orgId, accountId: owner.accountId };
@@ -141,7 +173,7 @@ export class TargetExchange {
     }
     if (dispatch.method === "targets" || dispatch.method === "deleted") refuse();
     const method = codecValue(writeMethod, operation);
-    return runTargetMirror(codec, requester, extension, dispatch.method, id, async () => {
+    return runTargetMirror(codec, requester, extension, dispatch.method, id, async (scoped) => {
       let body = value;
       if (name === "target.chunk" && args.length === 4 && chunk instanceof Uint8Array) {
         const { transfer, offset, total } = codecValue(chunkHeader, value);
@@ -172,7 +204,9 @@ export class TargetExchange {
       try {
         // These are the instance's gated ctx methods. They recheck the live row and the
         // provides lease after queueing and inside the durable transactions.
-        await ctx[method](body as never);
+        await scoped((body as { conversationId?: unknown } | null)?.conversationId, () =>
+          ctx[method](body as never),
+        );
         return null;
       } catch (error) {
         if (

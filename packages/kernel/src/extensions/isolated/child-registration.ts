@@ -1,5 +1,6 @@
 import type {
   BrokeredObjectStore,
+  DeviceAccessCtx,
   DeviceProvider,
   IdentityExchangeReference,
   IdentitySource,
@@ -734,6 +735,21 @@ export class ChildRegistrationLedger {
         id,
         ([arg], signal, config) => handler(ChildRegistrationLedger.withCall(arg, signal, config)),
       ],
+    ]);
+  }
+
+  /**
+   * `ctx.deviceAccess.onServiceEvent` (5.1e PR 4e): during setup only, one handler per service.
+   * The host registers it with the revision's own `ctx.deviceAccess`, which keeps the declaration
+   * check and the host key's gate; each event arrives with its mirror reference.
+   */
+  serviceEvent(service: string, handler: Parameters<DeviceAccessCtx["onServiceEvent"]>[1]) {
+    const target = this.target;
+    if (typeof service !== "string" || typeof handler !== "function" || !target)
+      throw new Error("onServiceEvent needs a host service name and a handler function");
+    const id = `service.event:${service}`;
+    this.add({ kind: "service.event", id, service }, [
+      [id, ([value], signal) => target.service(handler, value, signal)],
     ]);
   }
 

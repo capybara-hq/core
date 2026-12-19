@@ -2,6 +2,8 @@ import {
   type CodecHandleId,
   type ConversationTarget,
   CtxReadError,
+  DEVICE_SERVICE_EVENT_MAX_BODY,
+  type DeviceAccessCtx,
   EXTERNAL_EVENT_LIMITS,
   parseConversationTargetResult,
 } from "@capybara-hq/plugin-sdk";
@@ -15,11 +17,21 @@ import { CODEC_SINK_MAX_BYTES, codecValue, type ExtensionCodec } from "./index.j
 export const targetMethods = ["targets", "start", "send", "answer", "stop", "deleted"] as const;
 export type TargetMethod = (typeof targetMethods)[number];
 // The service's linked deadline (including the consent window) bounds every leased call.
+/**
+ * A host service event's handler (5.1e PR 4e): `SERVICE_EVENT_HANDLER_TIMEOUT_MS`, the delivery
+ * job's own limit (kept equal by a test; this file is the child's too, so it names no kernel
+ * module).
+ */
+export const SERVICE_EVENT_CODEC_MS = 30_000;
 export const targetCodec = {
   point: "conversation-target@1",
-  methods: Object.fromEntries(
-    targetMethods.map((method) => [method, { maxTimeoutMs: 86_400_000, lease: true as const }]),
-  ),
+  methods: {
+    ...Object.fromEntries(
+      targetMethods.map((method) => [method, { maxTimeoutMs: 86_400_000, lease: true as const }]),
+    ),
+    // a unary call: a delivery's handler is awaited within the job's limit
+    service: { maxTimeoutMs: SERVICE_EVENT_CODEC_MS },
+  },
 } as const satisfies ExtensionCodec;
 
 export const inlineLimit = CODEC_CONTROL_BYTES / 2;
@@ -48,14 +60,20 @@ export function targetFields(method: TargetMethod, args: unknown) {
   return codecValue(schemas[method] as z.ZodType<Record<string, unknown>>, args);
 }
 const handle = z.string().regex(/^[a-f0-9]{32}$/);
-const request = z.strictObject({
-  person: handle,
-  mirror: handle.optional(),
-  input: z.union([
-    z.strictObject({ fields: z.record(z.string(), z.unknown()) }),
-    z.strictObject({ pull: handle, size: z.number().int().positive().max(transferLimit) }),
-  ]),
+const input = z.union([
+  z.strictObject({ fields: z.record(z.string(), z.unknown()) }),
+  z.strictObject({ pull: handle, size: z.number().int().positive().max(transferLimit) }),
+]);
+/** A service event's request: its mirror reference and the event, never a person. */
+const serviceRequest = z.strictObject({ mirror: handle, input });
+const serviceEvent = z.strictObject({
+  orgId: id,
+  accountId: id,
+  deviceId: id,
+  seq: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  body: z.base64().max(Math.ceil(DEVICE_SERVICE_EVENT_MAX_BODY / 3) * 4),
 });
+const request = z.strictObject({ person: handle, mirror: handle.optional(), input });
 export function parseBytes(bytes: Uint8Array): unknown {
   return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
 }
@@ -66,10 +84,49 @@ export type MirrorMethod = "appendExternal" | "setExternalState" | "streamExtern
 export class ChildTarget {
   private readonly calls = new WeakMap<
     AbortSignal,
-    { mirror?: string | undefined; person: ReturnType<typeof targetPersonFacade> }
+    { mirror?: string | undefined; person?: ReturnType<typeof targetPersonFacade> }
   >();
   private readonly queues = new Map<string, { tail: Promise<void>; count: number }>();
   constructor(private readonly broker: InvokeBroker) {}
+
+  /** Reads a request's input: inline fields, or pulled from the host in order. */
+  private async read(value: z.infer<typeof input>, signal: AbortSignal): Promise<unknown> {
+    if (!("pull" in value)) return value.fields;
+    const bytes = Buffer.alloc(value.size);
+    for (let offset = 0; offset < bytes.length; ) {
+      const part = await this.broker("target", "read", [value.pull, offset], signal);
+      if (
+        !(part instanceof RpcByteChunk) ||
+        part.bytes.length !== Math.min(CODEC_CREDIT_BYTES, bytes.length - offset)
+      )
+        throw new IsolatedRpcError("invalid");
+      bytes.set(part.bytes, offset);
+      offset += part.bytes.length;
+    }
+    return parseBytes(bytes);
+  }
+
+  /**
+   * One host service event for the extension's `onServiceEvent` handler (5.1e PR 4e). Its
+   * `ctx.conversations` writes go through the event's mirror reference while the handler runs.
+   */
+  async service(
+    handler: Parameters<DeviceAccessCtx["onServiceEvent"]>[1],
+    value: unknown,
+    signal: AbortSignal,
+  ): Promise<null> {
+    const { mirror, input: sent } = codecValue(serviceRequest, value);
+    const event = codecValue(serviceEvent, await this.read(sent, signal));
+    const body = Uint8Array.from(Buffer.from(event.body, "base64"));
+    if (body.byteLength > DEVICE_SERVICE_EVENT_MAX_BODY) throw new IsolatedRpcError("invalid");
+    this.calls.set(signal, { mirror });
+    try {
+      await handler({ ...event, body });
+      return null;
+    } finally {
+      this.calls.delete(signal);
+    }
+  }
 
   async invoke(
     provider: ConversationTarget,
@@ -78,23 +135,8 @@ export class ChildTarget {
     signal: AbortSignal,
     config: unknown,
   ) {
-    const { input, person, mirror } = codecValue(request, value);
-    let raw: unknown;
-    if ("pull" in input) {
-      const bytes = Buffer.alloc(input.size);
-      for (let offset = 0; offset < bytes.length; ) {
-        const part = await this.broker("target", "read", [input.pull, offset], signal);
-        if (
-          !(part instanceof RpcByteChunk) ||
-          part.bytes.length !== Math.min(CODEC_CREDIT_BYTES, bytes.length - offset)
-        )
-          throw new IsolatedRpcError("invalid");
-        bytes.set(part.bytes, offset);
-        offset += part.bytes.length;
-      }
-      raw = parseBytes(bytes);
-    } else raw = input.fields;
-    const fields = targetFields(method, raw);
+    const { input: sent, person, mirror } = codecValue(request, value);
+    const fields = targetFields(method, await this.read(sent, signal));
     const facade = targetPersonFacade(person as CodecHandleId, signal);
     this.calls.set(signal, { person: facade, mirror });
     try {

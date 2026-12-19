@@ -4,7 +4,9 @@ import { expect, it, vi } from "vitest";
 import { mirrorScope } from "../../src/conversations/external/mirror-scope.js";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
 import { issuePersonHandle, revokePersonHandle } from "../../src/device-access/person-handles.js";
+import { SERVICE_EVENT_HANDLER_TIMEOUT_MS } from "../../src/device-access/service-events.js";
 import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
+import { ChildRegistrationLedger } from "../../src/extensions/isolated/child-registration.js";
 import {
   issueServiceMirror,
   issueTargetHandles,
@@ -17,6 +19,11 @@ import {
   type CodecScope,
   CodecSinkBudget,
 } from "../../src/extensions/isolated/codecs/index.js";
+import {
+  ChildTarget,
+  SERVICE_EVENT_CODEC_MS,
+  targetCodec,
+} from "../../src/extensions/isolated/codecs/target-wire.js";
 import { RpcByteChunk } from "../../src/extensions/isolated/rpc-frame.js";
 import { TargetExchange } from "../../src/extensions/isolated/target-exchange.js";
 import { accountAuthority } from "../../src/sandbox/device-call-authority.js";
@@ -135,19 +142,51 @@ it("distinguishes account scope from a null device and never mirrors deleted cal
   codec.close();
 });
 
-it("scopes a later service callback independently and refuses it after cancellation", () => {
-  const { codec, lane, authority } = setup("gateway");
+it("binds a service event's writes to its owner and device, each naming its conversation", () => {
+  const { codec, lane, authority } = setup("worker");
+  const binding = { orgId: "org", accountId: "owner", deviceId: "d" };
+  // only a worker lane of the event's own org, with an owner and a device
+  for (const wrong of [{ orgId: "else" }, { accountId: "" }, { deviceId: "" }])
+    expect(() => issueServiceMirror(codec, authority, { ...binding, ...wrong })).toThrow();
+  const gateway = setup("gateway");
+  expect(() => issueServiceMirror(gateway.codec, gateway.authority, binding)).toThrow();
+  gateway.codec.close();
+  const id = issueServiceMirror(codec, authority, binding);
+  const write = (conversationId: unknown, named = conversationId) =>
+    runTargetMirror(codec, lane, "ext", "service", id, (scoped) =>
+      scoped(conversationId, () => mirrorScope("ext", "org", String(named))),
+    );
+  expect(write("c1")).toMatchObject({ accountId: "owner", deviceId: "d", conversationId: "c1" });
+  expect(write("c2")?.conversationId).toBe("c2");
+  // a write must name a conversation, and the backend sees only the one it named
+  for (const missing of [undefined, "", 7]) expect(() => write(missing)).toThrow();
+  expect(() => write("c1", "c2")).toThrow();
+  // outside `scoped`, nothing is bound
+  expect(
+    runTargetMirror(codec, lane, "ext", "service", id, () => mirrorScope("ext", "org", "c1")),
+  ).toBeUndefined();
+  // another extension, a delivery method or another lane scope does not reach it
+  expect(() => runTargetMirror(codec, lane, "other", "service", id, () => {})).toThrow();
+  expect(() => runTargetMirror(codec, lane, "ext", "send", id, () => {})).toThrow();
+  expect(() =>
+    runTargetMirror(codec, { ...lane, invocation: "previous" }, "ext", "service", id, () => {}),
+  ).toThrow();
+  codec.close();
+  expect(() => write("c1")).toThrow();
+});
+
+it("refuses a service event's writes once the revision's authority is revoked", () => {
+  const { codec, lane, authority, revoked } = setup("worker");
   const id = issueServiceMirror(codec, authority, {
     orgId: "org",
     accountId: "owner",
     deviceId: "d",
-    conversationId: "c",
   });
-  const run = () =>
-    runTargetMirror(codec, lane, "ext", "service", id, () => mirrorScope("ext", "org", "c"));
-  expect(run()?.accountId).toBe("owner");
+  revoked.abort();
+  expect(() =>
+    runTargetMirror(codec, lane, "ext", "service", id, (scoped) => scoped("c", () => 1)),
+  ).toThrow();
   codec.close();
-  expect(run).toThrow();
 });
 
 it("restricts input pulls to the issuing scope and exact offset and releases partial uploads", async () => {
@@ -276,4 +315,113 @@ it("rejects unknown target broker methods and wrong arities before reaching ctx"
   await expect(call("write", valid)).resolves.toBeNull();
   expect(setExternalState).toHaveBeenCalledOnce();
   codec.close();
+});
+
+it("delivers a service event to the child's handler and binds its writes (5.1e PR 4e)", async () => {
+  const { lane, codec, authority } = setup("worker");
+  const body = new Uint8Array(200 * 1024).fill(7);
+  const exchange = new TargetExchange(
+    codec,
+    { method: "service", args: { orgId: "org", accountId: "owner", deviceId: "d", seq: 3, body } },
+    "ext",
+    authority.signal,
+    new CodecSinkBudget(),
+  );
+  // a service event carries no person: no host service call reaches a device from it
+  expect(() => exchange.person(lane, "x".repeat(32), "d")).toThrow();
+  expect(() => exchange.owner(lane)).toThrow();
+  const request = exchange.request();
+  expect(request).not.toHaveProperty("person");
+  // a body above the inline budget is pulled
+  expect(request.input.pull).toBeTruthy();
+  const seen: unknown[] = [];
+  const ctx = {
+    appendExternal: vi.fn(async (args: { conversationId: string }) => {
+      seen.push(mirrorScope("ext", "org", args.conversationId));
+    }),
+    setExternalState: vi.fn(),
+    streamExternalText: vi.fn(),
+    bySubject: vi.fn(),
+  };
+  const calls = new AbortController();
+  const child = new ChildTarget(((
+    ns: string,
+    op: string,
+    args: unknown[],
+    s: AbortSignal,
+    bytes?: Uint8Array,
+  ) =>
+    exchange.callback(
+      `${ns}.${op}`,
+      bytes ? [...args, bytes] : args,
+      lane,
+      ctx as never,
+      s,
+    )) as never);
+  let received: { seq: number; body: Uint8Array } | undefined;
+  await expect(
+    child.service(
+      async (event) => {
+        received = event;
+        await child.write(calls.signal, "appendExternal", {
+          orgId: "org",
+          conversationId: "c1",
+          events: [],
+        });
+        await child.write(calls.signal, "appendExternal", {
+          orgId: "org",
+          conversationId: "c2",
+          events: [],
+        });
+      },
+      request,
+      calls.signal,
+    ),
+  ).resolves.toBeNull();
+  expect(received?.seq).toBe(3);
+  expect(received?.body).toEqual(body);
+  expect(seen).toMatchObject([
+    { accountId: "owner", deviceId: "d", conversationId: "c1" },
+    { accountId: "owner", deviceId: "d", conversationId: "c2" },
+  ]);
+  // once the handler returned, the child holds no mirror for the call
+  await expect(
+    child.write(calls.signal, "appendExternal", { orgId: "org", conversationId: "c1", events: [] }),
+  ).rejects.toMatchObject({ code: "refused" });
+  // nor does the host once the codec ended
+  codec.close();
+  await expect(
+    exchange.callback(
+      "target.write",
+      [request.mirror, "appendExternal", { orgId: "org", conversationId: "c1", events: [] }],
+      lane,
+      ctx as never,
+      codec.signal,
+    ),
+  ).rejects.toThrow();
+  expect(ctx.appendExternal).toHaveBeenCalledTimes(2);
+});
+
+it("registers a child's onServiceEvent during setup only, and only with a target (5.1e PR 4e)", async () => {
+  const handler = vi.fn(async () => {});
+  expect(() => new ChildRegistrationLedger().serviceEvent("agents", handler)).toThrow();
+  const target = new ChildTarget((async () => null) as never);
+  const service = vi.spyOn(target, "service").mockResolvedValue(null);
+  const ledger = new ChildRegistrationLedger(undefined, undefined, undefined, undefined, target);
+  ledger.serviceEvent("agents", handler);
+  expect(ledger.declarations).toEqual([
+    { kind: "service.event", id: "service.event:agents", service: "agents" },
+  ]);
+  // one handler per service
+  expect(() => ledger.serviceEvent("agents", handler)).toThrow();
+  const signal = new AbortController().signal;
+  await ledger.handler("service.event:agents")(["request"], signal, undefined);
+  expect(service).toHaveBeenCalledWith(handler, "request", signal);
+  ledger.seal();
+  expect(() => ledger.serviceEvent("other", handler)).toThrow();
+});
+
+it("bounds an isolated service event by the delivery job's handler limit", () => {
+  expect(SERVICE_EVENT_CODEC_MS).toBe(SERVICE_EVENT_HANDLER_TIMEOUT_MS);
+  expect(targetCodec.methods.service?.maxTimeoutMs).toBe(SERVICE_EVENT_HANDLER_TIMEOUT_MS);
 });
