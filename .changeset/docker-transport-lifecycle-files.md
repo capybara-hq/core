@@ -26,7 +26,8 @@ mount-free as user `1000` with fixed limits. runsc counts as registered only wit
 without which gVisor ignores the seccomp profile.
 
 A create whose instance was never recorded owes its destroy: the next create on the same files
-destroys the name first, for every provider. New platform-only settings `sandbox.limits.maxCpu`
+destroys the name first, for every provider, and the every-minute sandbox sweep destroys it by
+name once its `creating` row on a ready file system is two minutes old (twice the create deadline, in database time). New platform-only settings `sandbox.limits.maxCpu`
 (64) and `sandbox.limits.maxMemoryMb` (262144) bound `sandbox.limits.cpu` / `memoryMb` and every
 organization's override, refused at save time; Compose passes the same values to the
 device-engine guard (`DEVICE_ENGINE_MAX_CPUS`, `DEVICE_ENGINE_MAX_MEMORY_MB`, from

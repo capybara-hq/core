@@ -25,6 +25,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { ApiError } from "../../src/errors.js";
+import { deviceProviderCodec } from "../../src/extensions/isolated/codecs/device-provider.js";
 import {
   ACQUIRE_EXCLUSIVE,
   ACQUIRE_SHARED,
@@ -33,7 +34,12 @@ import {
 } from "../../src/infra/lock/shared-lease.js";
 import { SandboxLeases } from "../../src/sandbox/leases.js";
 import type { OperationIntent } from "../../src/sandbox/operation-intents.js";
-import { SandboxLockLostError, type SandboxService } from "../../src/sandbox/sandbox.service.js";
+import {
+  INTERRUPTED_CREATE_AFTER_MS,
+  SandboxLockLostError,
+  type SandboxService,
+  SWEEP_BATCH,
+} from "../../src/sandbox/sandbox.service.js";
 import {
   createFakeSandbox,
   fakeFileSystems,
@@ -1430,6 +1436,149 @@ describe("leftovers of interrupted creates and of other providers (fix round 1)"
     expect(read).toHaveBeenCalledOnce();
     for (const [handle] of [...exec.mock.calls, ...read.mock.calls])
       expect((handle as SandboxHandle).id).not.toBe(stale.id);
+  });
+
+  describe("the every-minute pass over interrupted creates", () => {
+    const rules = {
+      writeRoots: "instance" as const,
+      publicNetwork: { allowlist: [] },
+      privateHosts: [],
+    };
+    /** An instance built under the name and a `creating` row without a handle, `age` old. */
+    async function interrupted(age: string, device = envId) {
+      const p = provider as DeviceProvider;
+      const n = `cap-device-${device}`;
+      const fs = await p.createFileSystem({ name: n, limits: tiny, signal: signal() });
+      const h = await p.create({
+        name: n,
+        limits: tiny,
+        rules,
+        fileSystem: fs,
+        signal: signal(),
+        fence: { token: 0 },
+      });
+      await sql`INSERT INTO capybara.device_instances (device_id, org_id, provider, status,
+          fs_handle, fs_status, last_used_at)
+        VALUES (${device}, ${orgId}, 'device-fake', 'creating', ${JSON.stringify(fs)}::jsonb,
+          'ready', now() - ${age}::interval)`.execute(raw);
+      return h;
+    }
+
+    it("waits twice an isolated provider's create deadline", () => {
+      expect(INTERRUPTED_CREATE_AFTER_MS).toBe(2 * deviceProviderCodec.methods.create.maxTimeoutMs);
+    });
+
+    it("destroys by name a creating row without a handle older than the threshold on the next tick", async () => {
+      const s = service();
+      const destroy = vi.spyOn(provider as DeviceProvider, "destroyByName");
+      const h = await interrupted(`${(INTERRUPTED_CREATE_AFTER_MS + MIN) / 1000} seconds`);
+      expect(await s.destroyInterruptedCreates()).toBe(1);
+      expect(destroy.mock.calls.map(([resource]) => resource)).toEqual([name()]);
+      expect(await fakeSandboxState(root, h.id)).toBeNull();
+      expect(await row()).toMatchObject({ status: "destroyed", handle: null });
+      // the file system stays for the next use
+      expect((await row())?.fs_status).toBe("ready");
+    });
+
+    it("leaves a younger one (a create that may still run) alone", async () => {
+      const s = service();
+      const destroy = vi.spyOn(provider as DeviceProvider, "destroyByName");
+      const h = await interrupted(`${(INTERRUPTED_CREATE_AFTER_MS - MIN) / 1000} seconds`);
+      expect(await s.destroyInterruptedCreates()).toBe(0);
+      expect(destroy).not.toHaveBeenCalled();
+      expect(await fakeSandboxState(root, h.id)).not.toBeNull();
+      expect(await row()).toMatchObject({ status: "creating", handle: null });
+    });
+
+    it("leaves a stale row whose file system is not ready to the file-system path", async () => {
+      const s = service();
+      const destroy = vi.spyOn(provider as DeviceProvider, "destroyByName");
+      await sql`INSERT INTO capybara.device_instances (device_id, org_id, provider, status,
+          last_used_at)
+        VALUES (${envId}, ${orgId}, 'device-fake', 'creating', now() - interval '1 hour')`.execute(
+        raw,
+      );
+      expect(await s.destroyInterruptedCreates()).toBe(0);
+      expect(destroy).not.toHaveBeenCalled();
+      expect(await row()).toMatchObject({ status: "creating", handle: null });
+    });
+
+    it("measures the age in database time, not the replica's clock", async () => {
+      const s = service();
+      await interrupted(`${(INTERRUPTED_CREATE_AFTER_MS - MIN) / 1000} seconds`);
+      // a replica clock running far ahead changes nothing: the pass takes no clock
+      const ahead = vi.spyOn(Date, "now").mockReturnValue(Date.now() + DAY);
+      try {
+        expect(await s.destroyInterruptedCreates()).toBe(0);
+      } finally {
+        ahead.mockRestore();
+      }
+      expect(await row()).toMatchObject({ status: "creating" });
+    });
+
+    it("retries a destroy whose outcome is unknown on the next tick", async () => {
+      const s = service();
+      const p = provider as DeviceProvider;
+      const h = await interrupted("1 hour");
+      const destroy = vi
+        .spyOn(p, "destroyByName")
+        .mockRejectedValueOnce(new Error("connection lost after the send"));
+      expect(await s.destroyInterruptedCreates()).toBe(0);
+      expect(await row()).toMatchObject({ status: "creating", handle: null });
+      expect(await fakeSandboxState(root, h.id)).not.toBeNull();
+      expect(await s.destroyInterruptedCreates()).toBe(1);
+      expect(destroy).toHaveBeenCalledTimes(2);
+      expect(await fakeSandboxState(root, h.id)).toBeNull();
+      expect(await row()).toMatchObject({ status: "destroyed" });
+    });
+
+    it("counts an instance already gone at the provider (404) as destroyed", async () => {
+      const s = service();
+      const p = provider as DeviceProvider;
+      const h = await interrupted("1 hour");
+      await p.destroyByName(name(), signal(), { token: 0 });
+      expect(await fakeSandboxState(root, h.id)).toBeNull();
+      expect(await s.destroyInterruptedCreates()).toBe(1);
+      expect(await row()).toMatchObject({ status: "destroyed", handle: null });
+    });
+
+    it("skips a device whose create holds the lease", async () => {
+      const s = service();
+      await interrupted("1 hour");
+      // the lease a running create holds (the service's own leases, as another replica's would be)
+      const leases = (s as unknown as { leases: SandboxLeases }).leases;
+      const held = await leases.tryExclusive(envId);
+      expect(held).not.toBeNull();
+      try {
+        expect(await s.destroyInterruptedCreates()).toBe(0);
+      } finally {
+        await held?.release();
+      }
+      expect(await row()).toMatchObject({ status: "creating" });
+    });
+
+    it("handles at most one sweep batch per tick", async () => {
+      const s = service();
+      const p = provider as DeviceProvider;
+      const destroy = vi.spyOn(p, "destroyByName").mockResolvedValue(undefined);
+      await sql`
+        WITH d AS (
+          INSERT INTO capybara.devices (id, org_id, owner_kind, owner_account_id, provider)
+          SELECT gen_random_uuid(), ${orgId}, 'personal', ${accountId}, 'device-fake'
+          FROM generate_series(1, ${SWEEP_BATCH + 1}) RETURNING id
+        )
+        INSERT INTO capybara.device_instances (device_id, org_id, provider, status, fs_handle,
+          fs_status, last_used_at)
+        SELECT d.id, ${orgId}, 'device-fake', 'creating', jsonb_build_object('id', d.id::text),
+          'ready', now() - interval '1 hour' FROM d
+      `.execute(raw);
+      expect(await s.destroyInterruptedCreates()).toBe(SWEEP_BATCH);
+      expect(destroy).toHaveBeenCalledTimes(SWEEP_BATCH);
+      expect(await s.destroyInterruptedCreates()).toBe(1);
+      const left = await sql<{ n: number }>`SELECT count(*)::int AS n
+        FROM capybara.device_instances WHERE status = 'creating'`.execute(raw);
+      expect(left.rows[0]?.n).toBe(0);
+    });
   });
 
   it("a file system whose handle was never recorded is destroyed by name when the device is deleted", async () => {
