@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import * as sdk from "@capybara-hq/plugin-sdk";
 import { parseDeviceServiceRules, parseOpResult } from "@capybara-hq/plugin-sdk/device-protocol";
 import { z } from "zod";
-import { checkDeviceProvider } from "../../../ctx/device-provider-check.js";
+import { checkDeviceProvider, E2B_DEVICE_METHODS } from "../../../ctx/device-provider-check.js";
 import { IsolatedRpcError } from "../rpc-frame.js";
 import { deviceJson } from "./device-controls.js";
 import {
@@ -93,7 +93,11 @@ const validated = Symbol("validated device provider");
 const descriptor = z.strictObject({
   declarations: z.unknown(),
   methods: z.array(method).max(methodNames.length),
+  transport: z.literal("e2b").optional(),
 });
+// The kernel owns device-e2b's tables and identity (spec §2): its isolated revision registers
+// only the brokered transport, and only device-e2b may.
+const E2B_PLUGIN = "device-e2b";
 export function parseDeviceDescriptor(
   plugin: string,
   value: unknown,
@@ -103,6 +107,14 @@ export function parseDeviceDescriptor(
   const declarations = sdk.assertDeviceProviderDeclarations(raw.declarations);
   const supported = new Set(raw.methods);
   if (supported.size !== raw.methods.length) invalid();
+  const e2b = raw.transport === "e2b";
+  if (e2b !== (plugin === E2B_PLUGIN)) invalid();
+  if (
+    e2b &&
+    (supported.size !== E2B_DEVICE_METHODS.length ||
+      !E2B_DEVICE_METHODS.every((key) => supported.has(key)))
+  )
+    invalid();
   const impl: Record<string, unknown> = { declarations };
   const callbacks: Record<string, unknown> = {};
   for (const key of supported) {
@@ -115,6 +127,7 @@ export function parseDeviceDescriptor(
     [validated]: true as const,
     declarations,
     methods: Object.freeze(methodNames.filter((key) => supported.has(key))),
+    ...(e2b && { transport: "e2b" as const }),
   };
   Object.defineProperty(snapshot, validated, { enumerable: false });
   return Object.freeze(snapshot);

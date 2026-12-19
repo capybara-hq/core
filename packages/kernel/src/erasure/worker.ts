@@ -2,6 +2,8 @@ import { Inject, Injectable, Module } from "@nestjs/common";
 import { z } from "zod";
 import { ConversationsModule } from "../conversations/conversations.module.js";
 import { DevicesModule } from "../devices/devices.module.js";
+import { ExtensionsModule } from "../extensions/extensions.module.js";
+import { ExtensionHost } from "../extensions/host.js";
 import { DeviceCleanupAllowance } from "../extensions/isolated/lanes.js";
 import { BlobObjectsModule } from "../files/blob-objects.js";
 import { BlobSweepModule } from "../files/blob-sweep.job.js";
@@ -22,7 +24,7 @@ import { CloudSchedule } from "./cloud-schedule.js";
 import { CloudStaging } from "./cloud-staging.js";
 import { CloudSweep } from "./cloud-sweep.js";
 import { AccountDeviceCleanup } from "./device-cleanup.js";
-import { E2bInventory, E2bInventoryHost } from "./e2b-inventory.js";
+import { E2B_ENDPOINT_SOURCE, E2bInventory, E2bInventoryHost } from "./e2b-inventory.js";
 import { ErasureModule } from "./erasure.module.js";
 import { parseErasureGeneration } from "./jobs.js";
 import { OrgErasure } from "./org-worker.js";
@@ -88,6 +90,8 @@ export class ErasureWorker {
     StorageModule,
     CloudKeysModule,
     E2bMarkersModule,
+    // the kernel-owned E2B endpoint (#2312 N7); DevicesModule already reaches it: no new cycle
+    ExtensionsModule,
   ],
   providers: [
     CloudStaging,
@@ -98,6 +102,7 @@ export class ErasureWorker {
     CloudSweep,
     E2bInventory,
     E2bInventoryHost,
+    { provide: E2B_ENDPOINT_SOURCE, useExisting: ExtensionHost },
     CloudAbandonment,
     ErasureWorker,
     OrgErasure,

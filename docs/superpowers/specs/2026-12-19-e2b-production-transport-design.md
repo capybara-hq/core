@@ -130,6 +130,60 @@ nothing beyond its declarations and its schema.
      The alias must list `device-e2b`, and the kernel transport sends under that plugin's grant
      (N7).
 
+**The kernel-owned endpoint (N7, amended on PR 3).** One kernel `E2bEndpoint` sends every
+host-side E2B request: the broker's work, the inventory sweep, the retire probe and, from PR 7,
+erasure. The plugin and its child never send to E2B.
+
+- **Who sends, and where.** The extension host owns the endpoint. On each request it re-reads
+  `device-e2b`'s platform config for `apiUrl` and `domain`, without the revision's schema, so no
+  secret is decrypted and it works after uninstall. It refuses unless `sha256(apiOrigin ‖ domain)`
+  equals the route's retained `endpoint_digest`. After a config change, old routes are
+  unreachable instead of retargeted: the sweep records
+  `e2b_inventory_unavailable{reason="endpoint"}` and skips the route.
+  - Requests go only to `apiOrigin`, or to `https://49983-<sandbox>.<domain>`.
+  - The API key goes only to `apiOrigin`; envd tokens go only to an envd host.
+  - Redirects are never followed.
+  - The key comes only from `CloudCredentials`, by the allocation's pinned version, and is never
+    logged.
+- **Under which decision.** Requests use the kernel net, keyed to `device-e2b` and outside any org.
+  - A public `apiOrigin` takes the ordinary public-address checks, with no decision needed. When
+    `net.httpsProxy` is set and the origin is not in `net.noProxy`, the proxy resolves the host
+    and owns DNS and SSRF protection for that origin, as for every other kernel egress.
+  - A private one is reached only through the `e2b` alias, while that alias lists `device-e2b` and
+    the decision still stands. The decision is read on every request
+    (`extensions/e2b-endpoint-host.ts`), and every step fails closed:
+    1. The grant epoch must be fresh (the 5 s bound).
+    2. Every `device-e2b` lease serving on this replica must allow
+       `permissions.net.privateendpoints:e2b`. Their signals are linked, so an in-flight request
+       aborts when any of them loses the key.
+    3. On a replica that serves no `device-e2b` instance, the deployment-wide grant of the
+       enabled `device-e2b` install decides. A worker without isolation, for example, still
+       sweeps a private E2B while the plugin is installed and its decision stands (#2343 review
+       item 4). Such a replica has no lease signal, so a revocation stops its next request, not
+       one in flight. Each request is bounded by its call timeout (15 s in the sweep).
+    4. With no enabled install (uninstalled, disabled, or a config-declared revision that serves
+       nowhere here), the request refuses.
+  - A revoked decision, or an alias that no longer lists `device-e2b`, refuses with no fallback.
+    The job records the refusal and retries it.
+- **Private envd hosts (proposed, awaiting the coordinator's ruling; implemented with PR 5).**
+  Work methods also reach `https://49983-<sandbox>.<domain>`, and on a private E2B those hosts
+  are private too. Today they stay refused, because the alias admits only its exact origin.
+  - The proposal: no general wildcard alias. The `e2b` alias that admits `apiOrigin` also admits
+    exactly `https://49983-<[a-z0-9]{1,56}>.<domain>`, where `<domain>` is the pinned
+    route's domain.
+  - It applies under the same decision as `apiOrigin`, with the same methods and path prefix, and
+    only to the kernel's own E2B endpoint, never to an extension's `ctx.net`.
+  - Each envd host is resolved and pinned separately, and is refused when it resolves outside the
+    addresses the alias may reach.
+- **After uninstall.** No version is dropped (§3.4). Stops, the sweep and erasure still reach a
+  public `apiOrigin`. A private one has no decision that stands, so that work stays owed and
+  visible (metrics, orphan records) and is never skipped. It resumes once `device-e2b` is
+  installed and its alias decision is granted again.
+- **Production stays closed.** No production path writes a `device-e2b` route yet. The sweep and
+  the retire probe act only on routes, so they act on nothing in production.
+  `test/sandbox/e2b-production-closed.test.ts` pins the route writers; each new writer must be
+  reachable only through the fixture-gated `device-e2b` row.
+
 A new migration:
 
 - adds these columns to `device_cleanup_credentials`:

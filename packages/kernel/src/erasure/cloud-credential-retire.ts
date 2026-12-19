@@ -1,4 +1,4 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import { type Selectable, sql } from "kysely";
 import type { DeviceProviderAllocationsTable } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
@@ -11,6 +11,7 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { e2bEndpointDigest } from "../sandbox/provider-transports/e2b.js";
 import { CloudKeys } from "./cloud-keys.js";
 import { recordOrphan, retireCloud } from "./cloud-outcomes.js";
+import { E2B_ENDPOINT_SOURCE, type E2bEndpointSource } from "./e2b-inventory.js";
 
 export type KeyProbeResult = "unauthorized" | "inconclusive";
 export type KeyEndpoint = { apiOrigin: string; domain: string };
@@ -31,29 +32,40 @@ export function isE2bUnauthorized(reply: Reply | undefined): boolean {
 }
 
 /**
- * Proves a retained E2B key dead with one authenticated `GET /v2/sandboxes?limit=1` (§3.4). The
- * sender stays closed until the reviewed host sender (N7, the brokered registration) is wired, so
- * production never proves a key dead yet and a pinned version cannot be retired.
+ * Proves a retained E2B key dead with one authenticated `GET /v2/sandboxes?limit=1` (§3.4),
+ * through the kernel-owned E2B endpoint (N7) and only while the configured endpoint is the
+ * version's route. Without an endpoint source the probe is closed: it never proves a key dead,
+ * so a pinned version cannot be retired.
  */
 @Injectable()
 export class CloudKeyProbe {
+  constructor(
+    @Optional() @Inject(E2B_ENDPOINT_SOURCE) private readonly source?: E2bEndpointSource,
+  ) {}
   async probe(endpoint: KeyEndpoint, apiKey: string, signal: AbortSignal): Promise<KeyProbeResult> {
-    const url = new URL("/v2/sandboxes", endpoint.apiOrigin);
-    url.searchParams.set("limit", "1");
     let reply: Reply | undefined;
     try {
-      reply = await this.send(url.toString(), { "X-API-Key": apiKey }, signal);
+      reply = await this.send(endpoint, apiKey, signal);
     } catch {
       return "inconclusive";
     }
     return isE2bUnauthorized(reply) ? "unauthorized" : "inconclusive";
   }
   protected async send(
-    _url: string,
-    _headers: Record<string, string>,
-    _signal: AbortSignal,
+    endpoint: KeyEndpoint,
+    apiKey: string,
+    signal: AbortSignal,
   ): Promise<Reply | undefined> {
-    return;
+    if (!this.source) return;
+    const wire = JSON.stringify({
+      origin: endpoint.apiOrigin,
+      method: "GET",
+      path: "/v2/sandboxes",
+      headers: { "X-API-Key": apiKey },
+      query: { limit: "1" },
+    });
+    const digest = e2bEndpointDigest(endpoint.apiOrigin, endpoint.domain);
+    return this.source.e2bEndpoint().request(digest, wire, signal);
   }
 }
 

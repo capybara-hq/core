@@ -214,7 +214,12 @@ import { searchReply, searchRequest, webSearchCodec } from "./codecs/web-search.
 import { isIsolatedPoint, LANE_COLD_START_BUDGET_MS, markIsolatedPoint } from "./cold-start.js";
 import { type ConnectorPin, type ConnectorSend, isolatedConnector } from "./connector-adapter.js";
 import { ConfigCredentialBroker, type CredentialConfig } from "./credential-broker.js";
-import { dispatchDeviceStep, runDeviceBroker } from "./device-provider-broker.js";
+import { type E2bRowDeps, e2bHostRoute } from "./device-e2b-host.js";
+import {
+  type DeviceEngine,
+  dispatchDeviceStep,
+  runDeviceBroker,
+} from "./device-provider-broker.js";
 import {
   DEVICE_STREAM_MAX_LIFETIME_MS,
   DeviceStreamHold,
@@ -817,6 +822,11 @@ interface RevisionOptions {
   codecSinkBudget?: CodecSinkBudget | undefined;
   /** A separate replica budget for invocation-scoped policy input handles. */
   policyInputBudget?: CodecSinkBudget | undefined;
+  /**
+   * The kernel dependencies of the cloud rows of the device resolver table (#2312 F2), resolved
+   * lazily from the Nest modules. A row is present only under `deviceProviderFixture`.
+   */
+  deviceEngines?: { e2b?: () => E2bRowDeps | undefined } | undefined;
 }
 
 /** The start's database check: each connect and each query. */
@@ -1217,6 +1227,9 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
             webFetchMaxChars: options.webFetchMaxChars,
             codecSinkBudget: options.codecSinkBudget,
             policyInputBudget: options.policyInputBudget,
+            // Cloud device rows exist only under the reviewed device fixture grant (§8 rule 1).
+            deviceEngines:
+              options.grant?.deviceProviderFixture === true ? options.deviceEngines : undefined,
             network: options.broker.network,
             storageGate: options.storageGate,
             deploymentSchema: config?.deployment,
@@ -1485,9 +1498,11 @@ async function bind(
     webFetchMaxChars,
     codecSinkBudget,
     policyInputBudget,
+    deviceEngines,
   }: Pick<
     RevisionOptions,
     | "manifest"
+    | "deviceEngines"
     | "revision"
     | "readOrgAdmissionPolicy"
     | "webFetchMaxChars"
@@ -1910,19 +1925,38 @@ async function bind(
                       { ...scope, ...invocation },
                     ),
                 },
-                effective: async () => ({
-                  engine: {
-                    kind: "device-local",
-                    protocol: DEVICE_DIAL_IN_PROTOCOL,
-                    budget: codecSinkBudget,
-                    descriptor: device.descriptor,
-                    args: call.args,
-                    maxWriteBytes: Math.floor((io.gateway.maxFrameBytes * 3) / 4),
-                    gateway: io.gateway,
-                    ...(io.ceiling && { ceiling: io.ceiling }),
-                    timeoutMs: io.timeoutMs,
-                  },
-                }),
+                effective: async () => {
+                  // F2 (#2312): one row per provider, keyed by the bound provider that prepare()
+                  // matches against the engine kind. A provider without a row refuses.
+                  const rows: Partial<Record<string, () => Promise<{ engine: DeviceEngine }>>> = {
+                    "device-local": async () => ({
+                      engine: {
+                        kind: "device-local",
+                        protocol: DEVICE_DIAL_IN_PROTOCOL,
+                        budget: codecSinkBudget,
+                        descriptor: device.descriptor,
+                        args: call.args,
+                        maxWriteBytes: Math.floor((io.gateway.maxFrameBytes * 3) / 4),
+                        gateway: io.gateway,
+                        ...(io.ceiling && { ceiling: io.ceiling }),
+                        timeoutMs: io.timeoutMs,
+                      },
+                    }),
+                    ...(deviceEngines?.e2b && {
+                      "device-e2b": async () => {
+                        const deps = deviceEngines.e2b?.();
+                        if (!deps) throw new IsolatedRpcError("refused");
+                        await e2bHostRoute(deps, bound);
+                        // Work and its profile come with create finality and the v2 agent
+                        // (spec §10, PRs 4 and 5); until then the reachable route refuses.
+                        throw new IsolatedRpcError("refused");
+                      },
+                    }),
+                  };
+                  const row = rows[bound.provider];
+                  if (!row) throw new IsolatedRpcError("refused");
+                  return row();
+                },
                 ...(hold && { hold }),
               },
             );

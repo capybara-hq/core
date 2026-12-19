@@ -187,6 +187,14 @@ Never use reported tags to select arbitrary server rows.
 - The inventory sweep (`E2bInventory`) deletes only on positive evidence: a dead allocation of the
   same route, seen twice 10 min apart in PG time, at most 20 per org per run; unknown markers are
   only counted. A head-key `DELETE` writes its attempt first and never replays an unclear outcome.
+- Every host-side E2B request goes through the kernel `E2bEndpoint` (`ExtensionHost.e2bEndpoint()`).
+  It holds the route's `endpoint_digest` pin and the wire check (API origin or
+  `49983-<sandbox>.<domain>`, key and tokens each on their own host). It follows no redirects, and
+  a private origin needs `device-e2b`'s standing `e2b` alias decision (`e2bPrivateDecision`: fresh
+  epoch, every local lease, else the installed revision's grant).
+  Never build another E2B client. `device-e2b` registers only `{ transport: "e2b", declarations }`,
+  bound to that name both ways; its resolver row lives in `revision.ts`, behind
+  `deviceProviderFixture`.
 
 ### Owner decisions and delegation
 

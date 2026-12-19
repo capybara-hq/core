@@ -34,6 +34,7 @@ import { createLogger } from "../../src/log.js";
 import { E2bMarkerSet } from "../../src/sandbox/e2b-markers.js";
 import { reserveDeviceAllocation } from "../../src/sandbox/provider-allocation.js";
 import { e2bEndpointDigest } from "../../src/sandbox/provider-transports/e2b.js";
+import { E2bEndpointError } from "../../src/sandbox/provider-transports/e2b-endpoint.js";
 import { type DatabaseHandles, databaseHandles } from "../helpers/database.js";
 
 const ring = createKeyring(Buffer.alloc(32, 9), []);
@@ -848,6 +849,38 @@ describe("E2B inventory sweep", () => {
       .map((m) => m.attrs as { reason: string; placement: string });
     expect(placements.every((a) => a.reason === "no_head")).toBe(true);
     expect(new Set(placements.map((a) => a.placement))).toEqual(new Set(["configured", "none"]));
+    expect(await sightings()).toEqual([]);
+  });
+
+  it("skips a route whose endpoint changed (reason endpoint) and closes on any other refusal", async () => {
+    const route = await newRoute();
+    const version = await snapshot(route, fake.apiKey);
+    const dead = await reserve(route, version);
+    await setState(dead, "retired");
+    sandbox(route, dead);
+    class Moved extends FakeHost {
+      reason: "endpoint" | "wire" = "endpoint";
+      override async list(): Promise<InventoryPage | undefined> {
+        throw new E2bEndpointError(this.reason);
+      }
+    }
+    const moved = new Moved();
+    const del = vi.spyOn(moved, "deleteSandbox");
+    const metrics = counters();
+    try {
+      const report = await inventory({ host: moved }).run();
+      expect(report.unreachable).toBeGreaterThanOrEqual(1);
+      expect(report.unavailable).toBeUndefined();
+      moved.reason = "wire";
+      expect((await inventory({ host: moved }).run()).unavailable).toBe("closed");
+    } finally {
+      metrics.restore();
+    }
+    const reasons = metrics.added
+      .filter((m) => m.name === "capybara.device.e2b_inventory_unavailable")
+      .map((m) => (m.attrs as { reason: string }).reason);
+    expect(reasons).toContain("endpoint");
+    expect(del).not.toHaveBeenCalled();
     expect(await sightings()).toEqual([]);
   });
 });

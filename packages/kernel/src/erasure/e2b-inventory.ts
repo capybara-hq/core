@@ -1,5 +1,6 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import { sql } from "kysely";
+import { z } from "zod";
 import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
@@ -12,6 +13,7 @@ import { KERNEL_LOGGER } from "../infra/tokens.js";
 import { linkSignals } from "../linked-signal.js";
 import type { KernelLogger } from "../log.js";
 import { type E2bMarkerSet, E2bMarkers } from "../sandbox/e2b-markers.js";
+import { type E2bEndpoint, E2bEndpointError } from "../sandbox/provider-transports/e2b-endpoint.js";
 import { CloudKeys } from "./cloud-keys.js";
 import { CloudSchedule } from "./cloud-schedule.js";
 
@@ -27,36 +29,98 @@ export type InventoryPage = { items: InventoryItem[]; nextToken?: string };
 /** A DELETE either proved the sandbox gone (204, or E2B's own 404) or proved nothing. */
 export type DeleteOutcome = "deleted" | "unknown";
 
+/** The kernel's E2B sender, as the extension host owns it (`ExtensionHost.e2bEndpoint`). */
+export const E2B_ENDPOINT_SOURCE = Symbol("E2B_ENDPOINT_SOURCE");
+export type E2bEndpointSource = { e2bEndpoint(): E2bEndpoint };
+
 /**
- * The E2B calls of the inventory sweep, made with the route's head key at the route's endpoint.
- * Closed until the reviewed host route (PR 3: endpoint from the reviewed config, the guarded
- * sender) is wired: a closed host lists nothing, so the sweep deletes nothing.
+ * The E2B calls of the inventory sweep, made with the route's head key through the kernel-owned
+ * {@link E2bEndpoint} (spec N7): only while the configured endpoint is the route's pin, under
+ * `device-e2b`'s standing decisions. Without a source the host is closed: it lists nothing, so
+ * the sweep deletes nothing.
  */
 @Injectable()
 export class E2bInventoryHost {
+  constructor(
+    @Optional() @Inject(E2B_ENDPOINT_SOURCE) private readonly source?: E2bEndpointSource,
+  ) {}
   /** Whether isolated E2B placement is configured here: only then does a closed run page anyone. */
   placementConfigured(): boolean {
     return false;
   }
-  /** One page of this deployment's sandboxes, running and paused; undefined when unavailable. */
+  /**
+   * One page of this deployment's sandboxes, running and paused; undefined when unavailable.
+   * Throws an `endpoint` {@link E2bEndpointError} when the route's endpoint is no longer the
+   * configured one.
+   */
   async list(
-    _route: InventoryRoute,
-    _apiKey: string,
-    _deploymentMarker: string,
-    _nextToken: string | undefined,
-    _signal: AbortSignal,
+    route: InventoryRoute,
+    apiKey: string,
+    deploymentMarker: string,
+    nextToken: string | undefined,
+    signal: AbortSignal,
   ): Promise<InventoryPage | undefined> {
-    return;
+    if (!this.source) return;
+    const reply = await this.source.e2bEndpoint().requestFor(
+      route.endpointDigest,
+      ({ apiOrigin }) =>
+        wire(apiOrigin, "GET", "/v2/sandboxes", apiKey, {
+          metadata: `${DEPLOYMENT}=${deploymentMarker}`,
+          state: "running,paused",
+          limit: "100",
+          ...(nextToken !== undefined && { nextToken }),
+        }),
+      signal,
+    );
+    if (reply.status !== 200) return;
+    const items = z.array(listedItem).max(100).safeParse(reply.body);
+    if (!items.success) return;
+    return { items: items.data, ...(reply.nextToken && { nextToken: reply.nextToken }) };
   }
   /** The single confined `DELETE /sandboxes/{id}`: no other request, no envd use. */
   async deleteSandbox(
-    _route: InventoryRoute,
-    _apiKey: string,
-    _sandboxId: string,
-    _signal: AbortSignal,
+    route: InventoryRoute,
+    apiKey: string,
+    sandboxId: string,
+    signal: AbortSignal,
   ): Promise<DeleteOutcome> {
-    return "unknown";
+    if (!this.source || !SANDBOX.test(sandboxId)) return "unknown";
+    try {
+      const reply = await this.source
+        .e2bEndpoint()
+        .requestFor(
+          route.endpointDigest,
+          ({ apiOrigin }) => wire(apiOrigin, "DELETE", `/sandboxes/${sandboxId}`, apiKey, {}),
+          signal,
+        );
+      return reply.status === 204 || isE2bNotFound(reply) ? "deleted" : "unknown";
+    } catch {
+      return "unknown";
+    }
   }
+}
+
+function wire(
+  origin: string,
+  method: "GET" | "DELETE",
+  path: string,
+  apiKey: string,
+  query: Record<string, string>,
+) {
+  return JSON.stringify({ origin, method, path, headers: { "X-API-Key": apiKey }, query });
+}
+
+const listedItem = z.object({ sandboxID: z.string(), metadata: z.record(z.string(), z.unknown()) });
+/** E2B's own 404 (`{ code: 404, message }`): a bare 404 from a proxy proves nothing. */
+function isE2bNotFound(reply: { status: number; body: unknown }): boolean {
+  const body = reply.body as { code?: unknown; message?: unknown } | null;
+  return (
+    reply.status === 404 &&
+    typeof body === "object" &&
+    body !== null &&
+    body.code === 404 &&
+    typeof body.message === "string"
+  );
 }
 
 const NAME = "capybara-sandbox-name";
@@ -103,6 +167,8 @@ export type InventoryReport = {
   unavailable?: "markers" | "closed";
   /** Routes skipped because no unretired head key opens. */
   noHead: number;
+  /** Routes skipped because the configured endpoint is no longer theirs (reason `endpoint`). */
+  unreachable: number;
   truncated: number;
   unknown: number;
   staged: number;
@@ -159,6 +225,7 @@ export class E2bInventory {
   async run(signal: AbortSignal = AbortSignal.timeout(RUN_MS)): Promise<InventoryReport> {
     const report: InventoryReport = {
       noHead: 0,
+      unreachable: 0,
       truncated: 0,
       unknown: 0,
       staged: 0,
@@ -180,6 +247,11 @@ export class E2bInventory {
         continue;
       }
       const listed = await this.list(route, key, markers, signal);
+      if (listed === "endpoint") {
+        report.unreachable++;
+        this.recordUnavailable("endpoint");
+        continue;
+      }
       if (!listed) return this.unavailable(report, "closed");
       if (listed.truncated) {
         report.truncated++;
@@ -223,7 +295,7 @@ export class E2bInventory {
     return report;
   }
 
-  private recordUnavailable(reason: "markers" | "closed" | "no_head") {
+  private recordUnavailable(reason: "markers" | "closed" | "no_head" | "endpoint") {
     meter()
       .createCounter("capybara.device.e2b_inventory_unavailable")
       .add(1, { reason, placement: this.host.placementConfigured() ? "configured" : "none" });
@@ -307,7 +379,10 @@ export class E2bInventory {
         reply = await bounded(signal, (call) =>
           this.host.list(route, key.apiKey, deployment, nextToken, call),
         );
-      } catch {
+      } catch (error) {
+        // A route whose endpoint changed is unreachable, not unavailable: the others still run.
+        if (page === 0 && error instanceof E2bEndpointError && error.reason === "endpoint")
+          return "endpoint" as const;
         reply = undefined;
       }
       if (!reply) return;

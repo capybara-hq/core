@@ -1992,8 +1992,23 @@ run, of which at most 5 are such retries. Monitor:
   Cleanup is only delayed.
 - `capybara.device.e2b_inventory_unavailable{reason,placement}`: the sweep could not list (`reason`
   `markers`: the secret is missing or fails its check; `closed`: no reachable E2B route; `no_head`: a
-  route has no unretired key, so its sandboxes wait for a new one). Alert only on
+  route has no unretired key, so its sandboxes wait for a new one; `endpoint`: `device-e2b`'s
+  configured `apiUrl` or `domain` is no longer the route's, see below). Alert only on
   `placement="configured"`, where isolated E2B placement is configured.
+
+**The E2B endpoint.** The kernel makes every E2B request itself, to the `apiUrl` and `domain` in
+`device-e2b`'s platform config, and only while they still match the endpoint each route
+recorded. Changing either one starts new routes for new devices. Existing devices keep their old
+route, which stays unreachable until you restore the old values. A self-hosted E2B on a private
+address needs a `net.privateEndpoints` alias named `e2b`, with its origin set to `apiUrl` and
+`device-e2b` in its `plugins`. The approved `device-e2b` revision must also hold that alias.
+Without the alias, or once its decision is revoked or the plugin is uninstalled, private E2B work
+and cleanup stay owed and retry; they are never dropped. A public `apiUrl` needs no alias, so
+cleanup continues after uninstall. When `net.httpsProxy` is set and a public `apiUrl` is not in
+`net.noProxy`, the proxy resolves E2B's hosts and owns DNS and SSRF protection for them; the
+`e2b` alias always bypasses the proxy. Replicas that run no `device-e2b` instance, such as a worker
+without isolation, decide the alias from the installed revision's grant, so the sweep still
+reaches a private E2B there.
 
 ## Rotating the master key
 
