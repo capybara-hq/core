@@ -21,9 +21,10 @@ transports belong to #1519. This spec covers E2B only.
 - **Docker** has its own spec (#2298). Docker owns the shared agent contract (§4.3); this
   transport consumes it.
 
-Everything here stays behind the isolation test seam (`deviceProviderFixture`) until 5.3a marks
-`device-provider@2` isolatable. This spec makes E2B *eligible* for that marking. It does not
-mark it.
+Everything here stays behind the isolation test seam (`deviceProviderFixture`) until #2312 marks
+the `cloud` transport of `device-provider@2` isolatable. 5.3a marks only the `dial-in` transport
+(coordinator ruling 2026-12-19, wiring design "The 5.3a marking"), so E2B keeps forcing after it.
+This spec makes E2B *eligible* for its marking. It does not mark it.
 
 ## 1. Where we are (verified on origin/main `4dc31588e`, plugins `fc18dc52`)
 
@@ -88,11 +89,11 @@ It also matches the permission model's "brokered engine endpoint".
 
   The plugin's `DeploymentConfig` changes to match: `apiUrl` https only, no defaults. The setup
   guide shows `https://api.e2b.app` and `e2b.app` as suggestions.
-- **In-process `device-e2b` is refused, gated on 5.3a (D1, M1).**
-  - Until the 5.3a marking, the refusal exists only under the test seam, and the released
-    in-process plugin keeps working in production.
-  - The 5.3a change turns the refusal on for production, and the thin plugin (P1) is published
-    with it.
+- **In-process `device-e2b` is refused, gated on the E2B marking in #2312 (D1, M1).**
+  - Until that marking, the refusal exists only under the test seam, and the released
+    in-process plugin keeps working in production. 5.3a does not change this.
+  - The #2312 marking turns the refusal on for production, and the thin plugin (P1) is
+    published with it.
   - The refusal is by plugin name, because the kernel owns `device-e2b`'s tables and identity.
     It is not a security boundary: a renamed fork with reviewed server full access stays under
     the normal full-access review.
@@ -702,7 +703,8 @@ A stream never migrates to another replica.
 
 ## 8. Fail-closed rules
 
-1. Without `deviceProviderFixture`, an isolated `device-e2b` registers nothing until 5.3a.
+1. Without `deviceProviderFixture`, an isolated `device-e2b` registers nothing until its #2312
+   marking (5.3a marks only dial-in).
 2. The transport refuses before any send in each of these cases:
    - the production `CloudCredentials`, the route or the marker secret is missing, or the check
      value differs;
@@ -724,7 +726,7 @@ A stream never migrates to another replica.
 
 ## 9. Plugins side and the upgrade
 
-- **The thin plugin (P1, published with 5.3a).** `device-e2b` becomes declarations, the config
+- **The thin plugin (P1, published with the #2312 marking).** `device-e2b` becomes declarations, the config
   schema (`apiUrl` https only, no defaults, `template` required), report text, guide and icon.
   Its provider is `{ transport: "e2b", declarations }`.
   - Its migrations drop `instances`, `commands` and `stop_receipts`, with the
@@ -799,7 +801,7 @@ This runs in PRs 1, 3 and 8.
 | 7 | Stops and erasure: cloud `recordStop`, production `DeviceStopHost` resolver, tree and host-service owners, `E2bCloudErasure` (paused as stopped), bind report | Owed kill within 5 s with the plugin uninstalled; erasure from pending, identified and bound, through to absent; revoked key → abandonment with orphan records |
 | 8 | Container evidence: two replicas, a real isolated child, the full flow, revocation mid-call | `isolated-device-e2b.dual.test.ts` in the `container` project; canaries |
 | 6 | **Later, before P1:** services and host-held service streams through the v2 agent | Stream closes on generation change; relay killed; viewer caps |
-| P1 | plugins: thin `device-e2b`, drop the tables, README; core: upgrade note and `cleanup-legacy` command; both published with 5.3a | Plugins CI on the isolation harness; live suite |
+| P1 | plugins: thin `device-e2b`, drop the tables, README; core: upgrade note and `cleanup-legacy` command; both published with the #2312 marking | Plugins CI on the isolation harness; live suite |
 
 **Live tests** run only with `CAPYBARA_TEST_E2B_API_KEY`, plus optionally
 `CAPYBARA_TEST_E2B_TEMPLATE`, `_API_URL`, `_DOMAIN` and `_HELD_URL` / `_HELD_PORT`. These names
@@ -831,7 +833,7 @@ PRs 1, 2, 3, 4, 7 and 8 are security-relevant and get the coordinator's review.
 
 ## 11. Open points and holds
 
-- **H1.** The 5.3a marking stays with the coordinator. This spec supplies evidence and enables
+- **H1.** The E2B marking (#2312; 5.3a marks only dial-in) stays with the coordinator. This spec supplies evidence and enables
   nothing.
 - **H2.** Four vendor assumptions stay **assumed** until the live suite runs:
   - the 180 s create-commit bound;
@@ -849,7 +851,7 @@ PRs 1, 2, 3, 4, 7 and 8 are security-relevant and get the coordinator's review.
 ## AGENTS.md rules touched
 
 - **Extensions:** the revision runs isolated under its own grant with no in-process fallback.
-  In-process `device-e2b` is refused by name at 5.3a. It is not a security boundary: forks stay
+  In-process `device-e2b` is refused by name at its #2312 marking. It is not a security boundary: forks stay
   under the full-access review. Both tiers fail closed. Org calls carry effective config: the
   host reads the platform config, and E2B has no org fields.
 - **Config:** `devices.e2b.markerSecret` is a new kernel field: secret, not hot, platform-only,
