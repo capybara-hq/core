@@ -6,6 +6,8 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { resolveCapacity } from "@capybara-hq/kernel";
 import type { CapacityReport } from "./capacity.js";
+import { stepPlan } from "./capacity.js";
+import type { HeavyRateStats } from "./driver.js";
 import { referenceClass } from "./host.js";
 import { mixLoad } from "./load-model.js";
 import { D3_BUDGETS as limits } from "./profile.js";
@@ -74,6 +76,17 @@ if (!stock) throw new Error("Missing capacity ramp");
 const { steadyMs, burstMs, startMembers, growth, bisect, maxSteps } = stock;
 const formal = { steadyMs, burstMs, startMembers, growth, bisect, maxSteps };
 const controlRamp = { ...formal, startMembers: 400, maxSteps: 1 };
+/** Setup, drain, export and cleanup around the two measured arms. */
+export const SCALE400_MARGIN_MS = 15 * 60_000;
+/**
+ * The diagnostic's deadline: control then isolated at the 400 step's planned windows, which the
+ * capacity plan lengthens to the warm-sample floor (#2217), plus the margin. Derived from the same
+ * plan the worker runs, so a change to the windows moves the deadline with it.
+ */
+export function scale400DeadlineMs() {
+  const plan = stepPlan(profile, controlRamp, mixLoad(400, "reference"));
+  return 2 * (profile.warmupMs + plan.steadyMs + plan.burstMs) + SCALE400_MARGIN_MS;
+}
 const thresholds: Record<string, [number, BudgetResult["unit"]]> = {
   "warm-p95": [limits.warmP95Ms, "ms"],
   "warm-p99": [limits.warmP99Ms, "ms"],
@@ -232,6 +245,7 @@ function checkReport(
   approval: Approval,
   members: number,
   mode: "step" | "on" | "off",
+  ramp: { steadyMs: number; burstMs: number },
 ) {
   requireEvidence(
     !("kind" in report) && report.version === 1 && report.isolation.available === true,
@@ -244,8 +258,26 @@ function checkReport(
   const config = mode === "off" ? { ...standard, adaptiveCapLoopTargetPercent: 100 } : standard;
   same(report.capacity, { config, resolved: resolveCapacity(config) }, "capacity");
   same(report.diagnosticsEnabled, fair, "diagnostics");
-  const { steady, burst } = mixLoad(members, "reference");
+  const offered = mixLoad(members, "reference");
+  const { steady, burst } = offered;
   const { model, channel, cold, heavy } = profile.load;
+  // The step's lengthened windows and cold bursts, from the plan runCapacity itself runs.
+  const plan = stepPlan(profile, ramp, offered);
+  // A fairness run drives its heavy principal at the profile's fixed demand (#2187).
+  // run.ts copies the driver's stats into the report's offered load; its type omits them.
+  const heavyRate = (report.load?.offered as { heavyRate?: HeavyRateStats } | undefined)?.heavyRate;
+  if (fair)
+    requireEvidence(
+      heavyRate &&
+        heavyRate.perSecond === heavy.fairnessRate &&
+        [heavyRate.offered, heavyRate.sent, heavyRate.capDrops, heavyRate.failed].every(
+          (n) => Number.isSafeInteger(n) && n >= 0,
+        ) &&
+        heavyRate.sent > 0 &&
+        heavyRate.offered === heavyRate.sent + heavyRate.capDrops &&
+        heavyRate.failed === 0,
+      "heavy rate",
+    );
   same(
     report.load,
     {
@@ -253,13 +285,17 @@ function checkReport(
       members,
       replicas: 1,
       heavyPrincipals: fair ? 1 : 0,
-      durationMs: fair ? profile.durationMs : steadyMs + burstMs,
+      durationMs: fair ? profile.durationMs : plan.steadyMs + plan.burstMs,
       warmupMs: profile.warmupMs,
-      offered: { ...steady, heavyConcurrency: heavy.concurrency },
+      offered: {
+        ...steady,
+        heavyConcurrency: heavy.concurrency,
+        ...(fair && { heavyRate }),
+      },
       ...(!fair && { burstOffered: burst }),
       model,
       channel,
-      cold: fair ? cold : { ...cold, bursts: 86 },
+      cold: fair ? cold : { ...cold, bursts: plan.coldBursts },
       seed: 1,
     },
     "load",
@@ -305,7 +341,7 @@ function checkReport(
       );
       same(
         w.end - w.start,
-        fair ? profile.durationMs / 2 : i === 0 ? steadyMs : burstMs,
+        fair ? profile.durationMs / 2 : i === 0 ? plan.steadyMs : plan.burstMs,
         "phase length",
       );
     }
@@ -384,13 +420,15 @@ async function replay(read: Read, path: string, approval: Approval, role: "basel
       join(dirname(path), dir, "report.json"),
       binding.reports[dir] ?? "",
     );
-    return { report, ...checkReport(report, summary.host, approval, members, mode) };
+    return { report, ...checkReport(report, summary.host, approval, members, mode, ramp) };
   };
   const result = await runRamp(ramp, async (members, index) => {
     const step = mix.steps[index];
     const dir = `reference/step-${String(index + 1).padStart(2, "0")}-${members}`;
     requireEvidence(step && step.members === members && step.dir === dir, "step");
     same(step.offered, mixLoad(members, "reference"), "offer");
+    const { coldBursts: _, ...planned } = stepPlan(profile, ramp, step.offered);
+    same(step.windows, planned, "step windows");
     const { report, broken, elapsedMs } = await support(dir, members, "step");
     const windows = report.windows;
     requireEvidence(windows, "windows");
@@ -421,12 +459,16 @@ async function replay(read: Read, path: string, approval: Approval, role: "basel
     mix.fairness,
     {
       members,
+      atSustainable: true,
       memberRise: on.report.arms.isolated?.fairness.rise,
       controlRise: on.report.arms.control?.fairness.rise,
       overBudget: false,
+      heavyRate: profile.load.heavy.fairnessRate,
     },
     "cap-on summary",
   );
+  // A formal reference round with a functional gate skipped or failed is a failed round.
+  same(summary.gates, { formal: true, failed: [] }, "round gates");
   return {
     machine: {
       node: summary.host.node,
@@ -1181,7 +1223,7 @@ export async function measureScale400(
   for (const name of signals) process.on(name, cancel);
   signal?.addEventListener("abort", cancel);
   if (signal?.aborted) cancel();
-  const timer = setTimeout(() => interruptRun("measurement timeout"), 45 * 60_000);
+  const timer = setTimeout(() => interruptRun("measurement timeout"), scale400DeadlineMs());
   try {
     const plan = await prepareScale400(argv, reservation, options, admission.signal);
     phase = "bootstrap";
