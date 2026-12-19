@@ -50,6 +50,7 @@ import { GatewayModule } from "./roles/gateway.module.js";
 import { WorkerModule } from "./roles/worker.module.js";
 import { UsageReportModule } from "./runtime/usage-report.js";
 import { DeviceEnginePairingModule } from "./sandbox/device-engine-pairing/device-engine-pairing.module.js";
+import { E2bCreateModule } from "./sandbox/e2b-create.module.js";
 import { PermissionAuthorityModule } from "./sandbox/permission-authority.module.js";
 
 /**
@@ -155,6 +156,9 @@ export class KernelModule {
         // the device Engine pairing record and the production Docker route on it (every role
         // dispatches device work; #1519 C3, wired into the dispatch by C5)
         DeviceEnginePairingModule,
+        // the E2B create intent: the isolated device-e2b row writes it before any send (#2312
+        // PR 4; the host finds it at the time of use)
+        E2bCreateModule,
         // the Platform tool's operation registry and actor facts
         PlatformModule,
         // its operations (skills, agents, ...), registered at start on every role

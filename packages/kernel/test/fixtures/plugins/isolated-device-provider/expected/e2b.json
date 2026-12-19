@@ -114,13 +114,7 @@
       "headers": { "X-API-Key": { "$secret": "apiKey" } },
       "query": {}
     },
-    "response": {
-      "templateID": "tpl7",
-      "status": "ready",
-      "cpuCount": 1,
-      "memoryMB": 512,
-      "diskSizeMB": 1024
-    }
+    "response": { "templateID": "tpl7", "public": false }
   },
   "create": {
     "request": {

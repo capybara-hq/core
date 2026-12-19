@@ -305,6 +305,12 @@ describe("MaintenanceProcessor (the one consumer)", () => {
       { run: async (workId, jobId) => void calls.push(["retention", workId, jobId]) },
       {
         cloud: { run: async () => void calls.push(["cloud-recovery"]) },
+        createReconcile: {
+          run: async (data) => {
+            calls.push(["create-reconcile", data, currentScope()]);
+            return "settled";
+          },
+        },
         run: async (requestId, jobId) => void calls.push(["data-erasure", requestId, jobId]),
       },
       {
@@ -335,6 +341,10 @@ describe("MaintenanceProcessor (the one consumer)", () => {
     const job = (name: string, data: unknown) => ({ name, data, id: `${name}-1` }) as never;
     await processor.process(job("retention-batch", { workId: "row" }));
     await processor.process(job("device-erasure-due", {}));
+    const reconcile = { orgId: seed.orgId, allocationId: "01941f29-7c00-4000-8000-000000000007" };
+    await processor.process(job("device-create-reconcile", reconcile));
+    // a malformed reconcile job does nothing
+    await processor.process(job("device-create-reconcile", { orgId: seed.orgId }));
     await processor.process(job("data-erasure", { requestId: "erasure" }));
     await processor.process(job("wait-timeout", wait), "tok");
     await processor.process(job("sandbox-destroy-for", { deviceIds: ["c1"] }));
@@ -413,6 +423,7 @@ describe("MaintenanceProcessor (the one consumer)", () => {
     expect(calls).toEqual([
       ["retention", "row", "retention-batch-1"],
       ["cloud-recovery"],
+      ["create-reconcile", reconcile, { kind: "org", orgId: seed.orgId }],
       ["data-erasure", "erasure", "data-erasure-1"],
       ["wait", wait, "tok"],
       ["sandbox", "c1"],

@@ -133,9 +133,6 @@ function fixture(steps: Parameters<typeof capture<"e2b">>[1]) {
     profile: {
       alias: "demo",
       templateID: "tpl7",
-      cpuCount: 1,
-      memoryMB: 512,
-      diskSizeMB: 1024,
       timeout: 300,
       digest: reservation.profile_digest,
     },
@@ -165,7 +162,7 @@ function fixture(steps: Parameters<typeof capture<"e2b">>[1]) {
   return { work, host, endpoint, send, stop: (t = target) => e2bCleanup(host).stop(t, signal) };
 }
 
-it("checks the template limits, claims once and records the authenticated sandbox before use", () =>
+it("checks the template, claims once and records the authenticated sandbox before use", () =>
   scoped(async () => {
     await h.txHost.run(() =>
       h.db
@@ -175,7 +172,8 @@ it("checks the template limits, claims once and records the authenticated sandbo
     );
     try {
       const { work, host, endpoint } = fixture(["template", "template", "create"]);
-      const claim = vi.fn(async () => true);
+      const claim = vi.fn(async () => 30_000);
+      const refused = vi.fn(async () => {});
       const record = vi.fn(async (id: string) => {
         await h.txHost.run(() =>
           h.db
@@ -187,16 +185,18 @@ it("checks the template limits, claims once and records the authenticated sandbo
             .execute(),
         );
       });
-      const action = { method: "create", claim, record } as const;
-      host.profile.memoryMB = 256;
+      const action = { method: "create", claim, record, refused } as const;
+      // The alias now names another template: refused before the claim.
+      host.profile = { ...host.profile, templateID: "tpl8" };
       await expect(work(action).dispatch()).rejects.toThrow();
       expect(claim).not.toHaveBeenCalled();
-      host.profile.memoryMB = 512;
+      host.profile = { ...host.profile, templateID: "tpl7" };
       const { dispatch } = work(action);
       await expect(dispatch()).resolves.toEqual({ state: "accepted" });
       await expect(dispatch()).rejects.toThrow();
       expect(claim).toHaveBeenCalledTimes(1);
       expect(record).toHaveBeenCalledExactlyOnceWith("sb7");
+      expect(refused).not.toHaveBeenCalled();
       endpoint.done();
     } finally {
       await h.txHost.run(() =>

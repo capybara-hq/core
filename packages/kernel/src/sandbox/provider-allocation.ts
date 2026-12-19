@@ -16,6 +16,8 @@ interface Reservation {
   credential_origin: "org" | "platform" | "keyless";
   cleanup_credential_ref: string | null;
   parent_fs_allocation_id: string | null;
+  /** The allocation id when the caller already holds it (an E2B create binds its call to it). */
+  allocation_id?: string;
 }
 
 /** A platform pin names a retained version that exists and is not retired. The share lock holds
@@ -63,7 +65,7 @@ export async function reserveDeviceAllocation(db: KernelDb, input: Reservation) 
     .insertInto("device_provider_allocations")
     .values({
       ...key,
-      allocation_id: randomUUID(),
+      allocation_id: input.allocation_id ?? randomUUID(),
       deployment_id,
       engine_id,
       profile_digest,
@@ -99,7 +101,8 @@ export async function reserveDeviceAllocation(db: KernelDb, input: Reservation) 
     Number(row.fence) !== fence ||
     row.credential_origin !== credential_origin ||
     row.cleanup_credential_ref !== cleanup_credential_ref ||
-    row.parent_fs_allocation_id !== parent_fs_allocation_id
+    row.parent_fs_allocation_id !== parent_fs_allocation_id ||
+    (input.allocation_id !== undefined && row.allocation_id !== input.allocation_id)
   )
     throw new Error("Device allocation mismatch");
   return { created: false, row };

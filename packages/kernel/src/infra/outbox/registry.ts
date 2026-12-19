@@ -57,6 +57,18 @@ export const OUTBOX_JOBS = {
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
     opts: { attempts: 1, removeOnComplete: true, removeOnFail: true },
   },
+  "device-create-reconcile": {
+    queue: "cap-kernel-maintenance",
+    idempotent:
+      "Acts only past the PG time gate under the intent's claim generation; a settled intent is skipped.",
+    processedIn: "packages/kernel/src/runtime/maintenance.ts",
+    opts: {
+      attempts: 5,
+      backoff: { type: "exponential", delay: 30_000 },
+      removeOnComplete: true,
+      removeOnFail: true,
+    },
+  },
   "data-erasure": {
     queue: "cap-kernel-maintenance",
     idempotent:
