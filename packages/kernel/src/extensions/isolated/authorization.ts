@@ -155,16 +155,12 @@ export class IsolatedInvocationGrants {
   /**
    * Admits one call: undefined when refused (revoked, denied, no capacity, instance gone); throws
    * {@link IsolatedGrantUncertain} when the grant could not be confirmed (no decision was made).
-   * `onCheck` runs once, synchronously, when this admission is about to wait on a database check
-   * (its own or one it joins): a cold admission. Never for a cached grant or a refusal decided
-   * without the database.
    */
   async issue(
     { plugin, orgId }: IsolatedRevocation,
     check: CachedGrant["check"],
     onRevoked: CachedGrant["onRevoked"] | undefined,
     instance: AbortSignal,
-    onCheck?: () => void,
   ): Promise<IsolatedInvocationGrant | undefined> {
     if (instance.aborted) return undefined;
     this.epochs.start();
@@ -222,7 +218,6 @@ export class IsolatedInvocationGrants {
         if (entry.abort.signal.aborted) return refusal(entry.abort.signal);
         if (epoch === undefined) throw this.unconfirmed(plugin, orgId);
         if (this.valid(entry, epoch)) break;
-        if (!checked) onCheck?.();
         checked = true;
         const decision = await this.decide(orgs, orgId, entry);
         if (decision === "allowed") continue;
@@ -506,33 +501,4 @@ export class IsolatedInvocationGrants {
     entry.pending = pending;
     return pending;
   }
-}
-
-/** What the host knows about a revision when one of its calls asks for a grant. */
-export interface AdmissionGateState {
-  /** The replica is stopping, or this instance is draining. */
-  draining: boolean;
-  /** This instance is a predecessor kept only for a cutover. */
-  predecessor: boolean;
-  current: () => boolean;
-  /** Serving is open (workers started), or this storage call's store is ready. */
-  open: () => boolean;
-  /** A private storage probe of the instance being prepared. */
-  preparing: () => boolean;
-}
-
-/**
- * The host's refusals before the grant cache (#2308): a draining, stopping or predecessor
- * instance rejects with `draining()`, one that is not current or not yet serving is refused
- * (undefined). Only an admissible call reaches `admit` ({@link IsolatedInvocationGrants.issue}),
- * so a refused call never runs a database grant check or its `onCheck`.
- */
-export function gateAdmission(
-  state: AdmissionGateState,
-  draining: () => Error,
-  admit: () => Promise<IsolatedInvocationGrant | undefined>,
-): Promise<IsolatedInvocationGrant | undefined> {
-  if (state.draining || state.predecessor) return Promise.reject(draining());
-  if ((!state.current() || !state.open()) && !state.preparing()) return Promise.resolve(undefined);
-  return admit();
 }
