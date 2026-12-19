@@ -1,4 +1,9 @@
-import { Inject, Injectable, type OnApplicationBootstrap } from "@nestjs/common";
+import {
+  Inject,
+  Injectable,
+  type OnApplicationBootstrap,
+  type OnApplicationShutdown,
+} from "@nestjs/common";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { installBootDeviceCalls } from "../sandbox/isolated-device-calls.js";
 import { SandboxLeases } from "../sandbox/leases.js";
@@ -19,7 +24,9 @@ import { DialInRelay } from "./relay.js";
  * admission refuses an isolated `device-provider@2` whose transports are not all marked.
  */
 @Injectable()
-export class IsolatedDeviceWiring implements OnApplicationBootstrap {
+export class IsolatedDeviceWiring implements OnApplicationBootstrap, OnApplicationShutdown {
+  private relayInstallation: ReturnType<DialInRelay["installIsolated"]> | undefined;
+
   constructor(
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(DialInRelay) private readonly relay: DialInRelay,
@@ -31,6 +38,7 @@ export class IsolatedDeviceWiring implements OnApplicationBootstrap {
 
   onApplicationBootstrap(): void {
     const relay = this.relay.installIsolated(this.kdb);
+    this.relayInstallation = relay;
     this.providers.installIsolated(
       installBootDeviceCalls(
         this.kdb,
@@ -40,5 +48,11 @@ export class IsolatedDeviceWiring implements OnApplicationBootstrap {
         (device) => this.sandbox.deviceLimits(device),
       ),
     );
+  }
+
+  /** The relay's boot installation ends with the process: its controller aborts every capture. */
+  onApplicationShutdown(): void {
+    this.relayInstallation?.dispose();
+    this.relayInstallation = undefined;
   }
 }

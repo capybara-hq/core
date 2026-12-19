@@ -476,7 +476,7 @@ export function deviceProviderTransports(keys: readonly string[]): DeviceTranspo
  * `dial-in`); Docker and E2B stay unmarked until #2312. Isolated test fixtures reach a device
  * provider only through `deviceProviderFixture`.
  */
-export const ISOLATED_DEVICE_TRANSPORTS: readonly DeviceTransport[] = [];
+export const ISOLATED_DEVICE_TRANSPORTS: readonly DeviceTransport[] = Object.freeze([]);
 
 /**
  * Whether a section's `device-provider@2` registration is served isolated: it provides only that

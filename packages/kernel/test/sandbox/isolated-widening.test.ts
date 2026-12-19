@@ -71,6 +71,9 @@ function point(owner: boolean): DeviceProvider {
         hostServices: false,
       },
       create: vi.fn(),
+      createFileSystem: vi.fn(),
+      resume: vi.fn(),
+      ensureService: vi.fn(),
       destroy: vi.fn(),
       exec: vi.fn(),
       startBackground: vi.fn(),
@@ -134,9 +137,36 @@ describe("exec and background start (G2a a, b)", () => {
     const req = execReq({ rules: { ...ownerRules, outsideSandbox: true } });
     await refusedWithoutFrame(() => facade()[m]?.(h, req as never, signal()) as Promise<unknown>);
   });
-  it.each(["exec", "startBackground"] as const)("refuses a one-time approval on %s", async (m) => {
-    const req = execReq({ authoritySource: "once" });
-    await refusedWithoutFrame(() => facade()[m]?.(h, req as never, signal()) as Promise<unknown>);
+  const tag = "01d1a949-e568-7000-8000-000000000008";
+  const once = { authoritySource: "once", tag, actor: { accountId: "a7", conversationId: "c7" } };
+  it.each(["exec", "startBackground"] as const)(
+    "sends %s under a one-time approval bound to its command",
+    async (m) => {
+      await admitted(() => facade()[m]?.(h, execReq(once) as never, signal()) as Promise<unknown>);
+      // the relay gets the approval's command and owner, which it binds and consumes once
+      expect((relay.capture.mock.calls[0] as unknown[] | undefined)?.[4]).toStrictEqual({
+        tag,
+        accountId: "a7",
+      });
+    },
+  );
+  it.each(["exec", "startBackground"] as const)(
+    "refuses %s outside the sandbox even with a one-time approval",
+    async (m) => {
+      const req = execReq({ ...once, rules: { ...ownerRules, outsideSandbox: true } });
+      await refusedWithoutFrame(() => facade()[m]?.(h, req as never, signal()) as Promise<unknown>);
+    },
+  );
+  it.each([
+    ["no command tag", { authoritySource: "once", actor: once.actor }],
+    ["no owner", { authoritySource: "once", tag }],
+    ["another source", { ...once, authoritySource: "always" }],
+  ])("refuses a one-time approval with %s", async (_why, over) => {
+    await refusedWithoutFrame(() => facade().exec(h, execReq(over) as never, signal()));
+  });
+  it("sends a standing-grant exec without an approval to bind", async () => {
+    await admitted(() => facade().exec(h, execReq({ authoritySource: "auto" }) as never, signal()));
+    expect((relay.capture.mock.calls[0] as unknown[] | undefined)?.[4]).toBeUndefined();
   });
   it("refuses an exec without rules", async () => {
     const { rules: _, ...req } = execReq();
@@ -212,6 +242,36 @@ describe("create within the device's current authority (G2a c')", () => {
   ])("refuses an unknown field in %s", async (_where, over) => {
     await refusedWithoutFrame(() => create(createArgs(over)));
   });
+  it("refuses a zero limit, which some engines read as unlimited", async () => {
+    await refusedWithoutFrame(() => create(createArgs({ limits: { ...limits, diskMb: 0 } })));
+  });
+  it("refuses a one-time approval on a create, and a wider create whatever approved it", async () => {
+    // a create carries no approval: the field is unknown, and no approval widens a create
+    await refusedWithoutFrame(() => create(createArgs({ authoritySource: "once" })));
+    await refusedWithoutFrame(() =>
+      create(createArgs({ authoritySource: "once", limits: { ...limits, cpu: 4 } })),
+    );
+  });
+  it("refuses a capture for another org than the authority was read under", async () => {
+    const dispose = vi.fn();
+    relay.capture.mockImplementationOnce(async () => ({
+      gateway: {
+        orgId: "o8",
+        instanceId: "d7",
+        generation: "1",
+        machineId: "m7",
+        leaseGeneration: "lg",
+        connectionId: "c7",
+      },
+      deadline: performance.now() + 60_000,
+      signal: new AbortController().signal,
+      check: async () => {},
+      dispose,
+    }));
+    await expect(create(createArgs())).rejects.toThrow();
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(invoke).not.toHaveBeenCalled();
+  });
   it("refuses a missing limit", async () => {
     const { cpu: _, ...partial } = limits;
     await refusedWithoutFrame(() => create(createArgs({ limits: partial })));
@@ -219,5 +279,69 @@ describe("create within the device's current authority (G2a c')", () => {
   it("refuses when the authority cannot be read", async () => {
     read.mockRejectedValueOnce(new Error("connection reset"));
     await refusedWithoutFrame(() => create(createArgs()));
+  });
+});
+
+// The other calls that carry limits or rules to the machine: each within the authority
+// recomputed just before its capture, so a stale wider call after an admin narrowing refuses.
+describe("resume, service ensure and file-system create within the authority (G2a c')", () => {
+  const spec = { name: "demo.echo", runtime: "node", entry: "main.js", args: [], files: [] };
+  const resume = (rules: unknown, extra: Record<string, unknown> = {}) =>
+    withOrgScope("o7", () => facade(false).resume(h, { rules, ...extra } as never, signal()));
+  const ensure = (rules: unknown, extra: Record<string, unknown> = {}) =>
+    withOrgScope("o7", () =>
+      facade(false).ensureService?.(h, spec as never, { rules, ...extra } as never, signal()),
+    ) as Promise<unknown>;
+  const createFs = (l: unknown, extra: Record<string, unknown> = {}) =>
+    withOrgScope("o7", () =>
+      facade(false).createFileSystem({
+        name: "d7",
+        limits: l,
+        signal: signal(),
+        ...extra,
+      } as never),
+    );
+  const listed = (...hosts: string[]) => ({
+    writeRoots: "instance",
+    privateHosts: [],
+    publicNetwork: { allowlist: hosts },
+  });
+  const narrowed = () => {
+    // the admin narrows the network and the limits after the call was computed
+    authority = {
+      ...authority,
+      cpu: 1,
+      network: { kind: "allowlist", hosts: ["api.example.com"] },
+    };
+  };
+  it("sends each at the current authority", async () => {
+    narrowed();
+    await admitted(() => resume(listed("api.example.com")));
+    vi.clearAllMocks();
+    await admitted(() => ensure(listed("api.example.com"), { ifRunning: true }));
+    vi.clearAllMocks();
+    await admitted(() => createFs({ ...limits, cpu: 1 }));
+  });
+  it("refuses a stale wider resume after an admin narrowing", async () => {
+    narrowed();
+    await refusedWithoutFrame(() => resume({ ...listed(), publicNetwork: "open" }));
+    await refusedWithoutFrame(() => resume(listed("api.example.com", "other.example.com")));
+  });
+  it("refuses a stale wider service ensure after an admin narrowing", async () => {
+    narrowed();
+    await refusedWithoutFrame(() => ensure({ ...listed(), publicNetwork: "open" }));
+    await refusedWithoutFrame(() => ensure({ ...listed("api.example.com"), outsideSandbox: true }));
+  });
+  it("refuses a stale wider file-system create after an admin narrowing", async () => {
+    narrowed();
+    await refusedWithoutFrame(() => createFs(limits));
+    await refusedWithoutFrame(() => createFs({ ...limits, cpu: 1, diskMb: 0 }));
+  });
+  it("refuses an unknown field and an unreadable authority on each", async () => {
+    await refusedWithoutFrame(() => resume(listed(), { extra: true }));
+    await refusedWithoutFrame(() => ensure(listed(), { extra: true }));
+    await refusedWithoutFrame(() => createFs(limits, { extra: true }));
+    read.mockRejectedValueOnce(new Error("connection reset"));
+    await refusedWithoutFrame(() => resume(listed()));
   });
 });

@@ -5,6 +5,7 @@ import {
   type DeviceStream,
   deviceServiceFilesDigest,
 } from "@capybara-hq/plugin-sdk";
+import { type OnceApproval, onceApprovalOf } from "../dial-in/once-approval.js";
 import {
   type DialInRelay,
   ISOLATED_EXEC_CAPTURE_MS,
@@ -31,9 +32,11 @@ import {
   recordIsolatedDeviceWrap,
 } from "./isolated-device-seam.js";
 import {
-  assertCreateNotWidening,
   assertExecNotWidening,
+  assertWithinAuthority,
+  authorityOptions,
   type DeviceLimitsReader,
+  isAuthorityChecked,
 } from "./isolated-widening.js";
 import type { SandboxLeases } from "./leases.js";
 import type { BoundDeviceCall } from "./provider-dispatch.js";
@@ -262,12 +265,26 @@ export function isolatedDeviceFacade(
     )
       refused();
     // D2 (G2a): work that widens device access is refused before any capture, with no frame
-    if (method === "exec" || method === "startBackground") assertExecNotWidening(named.req);
-    if (method === "create") {
+    let once: OnceApproval | undefined;
+    if (method === "exec" || method === "startBackground") {
+      assertExecNotWidening(named.req);
+      // a one-time approval names its one command: the relay binds and consumes it
+      const approval = onceApprovalOf({
+        op: method === "exec" ? "exec" : "backgroundStart",
+        args: named.req,
+      });
+      if (approval === null) refused();
+      once = approval;
+    }
+    // the org the authority was read under; the capture must be for the same org
+    let readOrg: string | undefined;
+    if (isAuthorityChecked(method)) {
       const org = currentScope();
       if (org?.kind !== "org") refused();
-      await assertCreateNotWidening(
-        positional[0],
+      readOrg = org.orgId;
+      await assertWithinAuthority(
+        method,
+        authorityOptions(method, positional),
         { orgId: org.orgId, deviceId },
         point.declarations,
         installation.limits,
@@ -296,9 +313,15 @@ export function isolatedDeviceFacade(
           : DEFAULT_CAPTURE_MS;
     const c: Captured = stream
       ? await installation.relay.capture(deviceId, { stream: stream.service }, captureMs, stream)
-      : await installation.relay.capture(deviceId, captureFor(method, named), captureMs);
+      : await installation.relay.capture(
+          deviceId,
+          captureFor(method, named),
+          captureMs,
+          undefined,
+          once,
+        );
     const g = c.gateway;
-    if (narrow && narrow.orgId !== g.orgId) {
+    if ((narrow && narrow.orgId !== g.orgId) || (readOrg !== undefined && readOrg !== g.orgId)) {
       c.dispose();
       refused();
     }

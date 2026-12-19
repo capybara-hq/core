@@ -78,6 +78,7 @@ import {
 } from "./keys.js";
 import { MachineConsents } from "./machine-consent.js";
 import { DialInMachines, type MachineIdentity, type MachineRevokedMessage } from "./machines.js";
+import { onceApprovalOf, onceContext, onceMarkerKey, onceMarkerValue } from "./once-approval.js";
 import {
   type AdmittedIsolated,
   isolatedCommand,
@@ -1444,6 +1445,8 @@ class DeviceConnection {
    * with the item's generation and expiry. Redis write access alone cannot pass it.
    */
   private admitted(item: IsolatedItem, id: string, raw: string, mac: string, now: number) {
+    const once = onceApprovalOf(item.request.body);
+    if (once === null) return false;
     return verifyAdmission(
       this.gw.keyring,
       {
@@ -1453,6 +1456,7 @@ class DeviceConnection {
         connectionId: this.connectionId,
         dispatchGeneration: item.pin.dispatchGeneration,
         expiresAt: item.expiresAt,
+        once: onceContext(once),
       },
       raw,
       mac,
@@ -1525,6 +1529,13 @@ class DeviceConnection {
         const item = decodeIsolated(head, keys.list, cap, now, (i) =>
           this.admitted(i, id, head, mac, now),
         );
+        // a one-time approval was consumed by exactly this request and these bytes
+        const once = onceApprovalOf(item.request.body);
+        if (
+          once &&
+          (await redis.get(onceMarkerKey(this.deviceId, once.tag))) !== onceMarkerValue(id, head)
+        )
+          throw Error();
         verified = { item, raw: head, mac };
       } catch {
         await redis.eval(DROP, 1, keys.list, head);
@@ -2009,6 +2020,13 @@ export class DialInGateway {
   onApplicationBootstrap() {
     if (this.installation || !(this.kdb instanceof KernelDb)) return;
     this.boot = this.install(this.kdb);
+  }
+
+  /** The boot installation ends with the process: its controller aborts, its connections withdraw. */
+  async onApplicationShutdown() {
+    const boot = this.boot;
+    this.boot = undefined;
+    await boot?.dispose();
   }
 
   /**

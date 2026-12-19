@@ -20,6 +20,7 @@ const context: AdmissionContext = {
   connectionId: randomUUID(),
   dispatchGeneration: "[1,2]",
   expiresAt: 2_000_000,
+  once: "",
 };
 const raw = '{"type":"isolated.req.v1"}';
 const now = 1_000_000;
@@ -44,6 +45,8 @@ it("binds every part of the context", () => {
     { connectionId: randomUUID() },
     { dispatchGeneration: "[1,3]" },
     { expiresAt: context.expiresAt + 1 },
+    // a one-time approval added, or moved to another command or owner
+    { once: `once\u0000${randomUUID()}\u0000${randomUUID()}` },
   ])
     expect(verifyAdmission(keyring, { ...context, ...change }, raw, mac, now)).toBe(false);
   // length-prefixed: moving bytes between adjacent parts changes the MAC

@@ -14,9 +14,11 @@ import { baselineRules } from "./operation-rules.js";
  * the machine. An isolated revision therefore never sends work that widens device access:
  *
  * - (a) an exec or background start that would run outside the sandbox (`rules.outsideSandbox`);
- * - (b) a one-time approval (`authoritySource: "once"`), which grants past the standing grant;
- * - (c') a create wider, on any axis, than the device's authority recomputed for this call by
- *   {@link SandboxService.deviceLimits} (the same reads the lease path uses for `want`).
+ * - (b) any approval but the standing grant (`"auto"`) or a one-time approval bound to its one
+ *   command (`"once"`, `dial-in/once-approval.ts`);
+ * - (c') a create, resume, service ensure or file-system create wider, on any axis, than the
+ *   device's authority recomputed just before the capture by {@link SandboxService.deviceLimits}
+ *   (the same reads the lease path uses for `want`).
  *
  * Each is refused before any capture, with no frame. Ordinary in-sandbox work under the applied
  * limits keeps the same last-read race as in process. Widening stays in process until the device
@@ -35,15 +37,17 @@ function widening(): never {
   throw new SandboxScopeDeniedError(ISOLATED_WIDENING_MESSAGE);
 }
 
-const CREATE_FIELDS = new Set([
-  "name",
-  "image",
-  "limits",
-  "rules",
-  "fileSystem",
-  "fence",
-  "signal",
-]);
+/** The fields each checked method's options object may carry; any other field refuses. */
+const OPTION_FIELDS = {
+  create: new Set(["name", "image", "limits", "rules", "fileSystem", "fence", "signal"]),
+  createFileSystem: new Set(["name", "limits", "signal"]),
+  resume: new Set(["rules"]),
+  ensureService: new Set(["rules", "ifRunning", "placement"]),
+} as const;
+/** The methods whose limits or rules are checked against the device's current authority. */
+export type AuthorityCheckedMethod = keyof typeof OPTION_FIELDS;
+export const isAuthorityChecked = (method: string): method is AuthorityCheckedMethod =>
+  Object.hasOwn(OPTION_FIELDS, method);
 const LIMIT_FIELDS = ["cpu", "memoryMb", "diskMb", "maxCommandSeconds"] as const;
 const RULE_FIELDS = new Set(["writeRoots", "privateHosts", "publicNetwork", "outsideSandbox"]);
 
@@ -54,14 +58,29 @@ const strings = (v: unknown): v is string[] =>
 const within = (got: readonly string[], allowed: readonly string[]) =>
   got.every((s) => allowed.includes(s));
 
-/** (a) and (b): an exec or background start's own rules and approval. */
+/**
+ * (a) and (b): an exec or background start's own rules and approval. Outside the sandbox is
+ * refused, with or without an approval. A one-time approval (`"once"`) passes only naming its
+ * command tag and owner: the relay binds it to that one command and consumes it once
+ * (`dial-in/once-approval.ts`). Any other source is refused.
+ */
 export function assertExecNotWidening(req: unknown): void {
   if (!isRecord(req) || !isRecord(req.rules)) widening();
   if (req.rules.outsideSandbox !== undefined) widening();
-  if (req.authoritySource !== undefined && req.authoritySource !== "auto") widening();
+  if (req.authoritySource === undefined || req.authoritySource === "auto") return;
+  if (
+    req.authoritySource !== "once" ||
+    typeof req.tag !== "string" ||
+    !isRecord(req.actor) ||
+    typeof req.actor.accountId !== "string"
+  )
+    widening();
 }
 
-/** Whether `limits` is a structural subset of `reference` (exactly its four numbers, none more). */
+/**
+ * Whether `limits` is a structural subset of `reference`: exactly its four numbers, each positive
+ * (a zero means unlimited on some engines) and at most the reference's.
+ */
 function limitsWithin(limits: unknown, reference: SandboxLimits): boolean {
   if (!isRecord(limits)) return false;
   const keys = Object.keys(limits);
@@ -72,7 +91,7 @@ function limitsWithin(limits: unknown, reference: SandboxLimits): boolean {
     return false;
   return LIMIT_FIELDS.every((k) => {
     const v = limits[k];
-    return typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= reference[k];
+    return typeof v === "number" && Number.isFinite(v) && v > 0 && v <= reference[k];
   });
 }
 
@@ -95,16 +114,28 @@ function rulesWithin(rules: unknown, reference: OperationRules): boolean {
 }
 
 /**
- * (c'): a create's limits and rules within the device's current authority. `read` is the shared
- * {@link DeviceLimitsReader}; a read failure refuses.
+ * (c'): a create, resume, service ensure or file-system create within the device's current
+ * authority, recomputed just before the capture by the shared {@link DeviceLimitsReader}. `options`
+ * is the SDK call's options object (`create` and `createFileSystem`: the first argument; `resume`:
+ * the second; `ensureService`: the third). Any field the method does not carry, a read failure or a
+ * missing reader refuses.
+ *
+ * The read happens before the capture: a change between it and the effect is the same accepted
+ * last-read race as in process. The caller refuses a capture whose org is not `device.orgId`.
  */
-export async function assertCreateNotWidening(
-  args: unknown,
+export async function assertWithinAuthority(
+  method: AuthorityCheckedMethod,
+  options: unknown,
   device: { orgId: string; deviceId: string },
   declarations: DeviceProviderDeclarations,
   read: DeviceLimitsReader | undefined,
 ): Promise<void> {
-  if (!isRecord(args) || !Object.keys(args).every((k) => CREATE_FIELDS.has(k)) || !read) widening();
+  if (
+    !isRecord(options) ||
+    !Object.keys(options).every((k) => OPTION_FIELDS[method].has(k)) ||
+    !read
+  )
+    widening();
   let reference: { limits: SandboxLimits; rules: OperationRules };
   try {
     const want = await read(device);
@@ -112,6 +143,20 @@ export async function assertCreateNotWidening(
   } catch {
     return widening();
   }
-  if (!limitsWithin(args.limits, reference.limits) || !rulesWithin(args.rules, reference.rules))
+  const limitsOk = method === "create" || method === "createFileSystem";
+  const rulesOk = method !== "createFileSystem";
+  if (
+    (limitsOk && !limitsWithin(options.limits, reference.limits)) ||
+    (rulesOk && !rulesWithin(options.rules, reference.rules))
+  )
     widening();
+}
+
+/** The options object of a checked call, by the SDK's positional arguments. */
+export function authorityOptions(method: AuthorityCheckedMethod, positional: readonly unknown[]) {
+  return method === "resume"
+    ? positional[1]
+    : method === "ensureService"
+      ? positional[2]
+      : positional[0];
 }

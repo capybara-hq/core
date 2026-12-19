@@ -72,6 +72,13 @@ import {
   deviceTakenKey,
   deviceTransportKey,
 } from "./keys.js";
+import {
+  type OnceApproval,
+  onceApprovalOf,
+  onceContext,
+  onceMarkerKey,
+  onceMarkerValue,
+} from "./once-approval.js";
 import { type DeviceConnectionInfo, type DeviceTargetState, DeviceTargets } from "./targets.js";
 
 /** The device's machine is not connected (no replica holds its lease): the kernel's own error. */
@@ -263,7 +270,9 @@ export class DialInRelay {
         method: Exclude<Operation, { work: unknown }> | "work",
         timeoutMs: number,
         binding?: StreamBinding,
-      ) => captureIsolated(host, deviceId, method, timeoutMs, binding),
+        /** The one-time approval of the exec this work capture sends (`once-approval.ts`). */
+        once?: OnceApproval,
+      ) => captureIsolated(host, deviceId, method, timeoutMs, binding, once),
       /** The answer margin a capture's machine work must leave (`fitsBudget`). */
       answerMarginMs: () => host.margin(),
       dispose: () => {
@@ -1080,6 +1089,9 @@ local item=cjson.decode(ARGV[2])
 if not owner(item) or now>=item.expiresAt then return {'unknown'} end
 return {phase,redis.call('GET',KEYS[6])}`;
 
+/** How long a consumed one-time approval's marker is kept: far past any capture of its command. */
+export const ONCE_MARKER_TTL_MS = 24 * 60 * 60 * 1000;
+
 /** An admitted item: its canonical bytes and its admission MAC (`admission-mac.ts`). */
 export interface AdmittedIsolated {
   item: IsolatedItem;
@@ -1089,7 +1101,10 @@ export interface AdmittedIsolated {
 
 /** The admission context of an item, as the relay that admits it states it. */
 export function admissionContext(item: IsolatedItem): AdmissionContext {
+  const once = onceApprovalOf(item.request.body);
+  if (once === null) throw new Error("Invalid isolated request");
   return {
+    once: onceContext(once),
     orgId: item.pin.orgId,
     deviceId: item.pin.deviceId,
     requestId: item.id,
@@ -1223,8 +1238,11 @@ async function captureIsolated(
   operation: Exclude<Operation, { work: unknown }> | "work",
   timeoutMs: number,
   binding?: StreamBinding,
+  once?: OnceApproval,
 ) {
   const { redis, db, bus, keyring } = host;
+  // only work carries an approval
+  if (once !== undefined && operation !== "work") refused();
   const stream = typeof operation === "object" && "stream" in operation;
   if (
     currentStore() ||
@@ -1396,6 +1414,14 @@ async function captureIsolated(
           expiresAt: queuedAt + budget,
           request: { deadlineMs: budget, body },
         });
+        // a one-time approval runs exactly the command the facade stated, for the device owner
+        const approval = onceApprovalOf(body);
+        if (
+          approval === null ||
+          !isDeepStrictEqual(approval, once) ||
+          (approval && approval.accountId !== pin.accountId)
+        )
+          refused();
         // the MAC from the keyring is what the gateway trusts, never the bytes in Redis alone
         const admittedItem: AdmittedIsolated = {
           ...admittedBytes,
@@ -1406,6 +1432,19 @@ async function captureIsolated(
         unsubscribe = await bus.subscribe(deviceResTopic(id), notify);
         await check();
         live();
+        // consume the approval once, for this request and these bytes (a lost race refuses);
+        // the marker outlives every capture of its command
+        if (
+          approval &&
+          (await redis.set(
+            onceMarkerKey(deviceId, approval.tag),
+            onceMarkerValue(id, admittedItem.raw),
+            "PX",
+            ONCE_MARKER_TTL_MS,
+            "NX",
+          )) !== "OK"
+        )
+          refused();
         attempted = true;
         const admitted = await run(ENQUEUE, String(host.margin()), String(LIST_TTL_MARGIN_MS));
         if (admitted !== 1) {

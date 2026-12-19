@@ -70,6 +70,7 @@ import {
   deviceTransportKey,
 } from "../../src/dial-in/keys.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
+import { onceMarkerKey, onceMarkerValue } from "../../src/dial-in/once-approval.js";
 import { admissionContext, DialInRelay, isDeviceRequestNotSent } from "../../src/dial-in/relay.js";
 import { DeviceTargets } from "../../src/dial-in/targets.js";
 import type { DeviceWorkCall } from "../../src/extensions/isolated/codecs/device-arguments.js";
@@ -2872,6 +2873,117 @@ it.each([
   expect(requests(q.x.socket)).toEqual([]);
 });
 
+/**
+ * G2a (b), maintainer decision 2026-12-19: an owner's one-time approval runs isolated, bound to its
+ * one command. The facade states the approval; the relay admits only the exec that carries it,
+ * binds it into the admission MAC and consumes it with an NX marker naming the request and its
+ * bytes; the gateway takes the item only when the marker names exactly it.
+ */
+async function approvedExec(tag: string, bodyTag = tag) {
+  const x = await workSetup();
+  const child = await childRevision();
+  releases.add(() => child.close());
+  const actor = { accountId: x.m.who.accountId, conversationId: randomUUID(), runId: "run9" };
+  const owner = { kind: "account", ...actor } as const;
+  const approval = { tag, accountId: actor.accountId };
+  const send = async (t = bodyTag) => {
+    const req = {
+      command: "printf ok",
+      cwd: "/w",
+      env: {},
+      timeoutMs: 5000,
+      maxOutputBytes: 4096,
+      tag: t,
+      actor,
+      rules: workRules,
+      authoritySource: "once",
+    };
+    // The answer margin is 30 s in this configuration.
+    const c = await scoped(() => x.caller.capture(x.deviceId, "work", 40000, undefined, approval));
+    const sent = child
+      .work(c, { method: "exec", args: { h: { id: x.deviceId }, req } } as never, owner, 40000)
+      .then(
+        (value) => ({ ok: true as const, value }),
+        (error: unknown) => ({ ok: false as const, error }),
+      );
+    return { c, sent };
+  };
+  const keys = isolatedKeys(x.deviceId, x.socket.ready.connectionId);
+  const marker = () => x.cache.get(onceMarkerKey(x.deviceId, tag));
+  return { x, send, keys, marker };
+}
+const execResult = { exitCode: 0, timedOut: false, stdout: "ok", stderr: "", truncated: false };
+
+it("runs a one-time approved exec once, and refuses a replay of its approval (G2a b)", async () => {
+  const tag = "01d1a949-e568-7000-8000-00000000000a";
+  const t = await approvedExec(tag);
+  const first = await t.send();
+  const frame = await waitFor(async () => requests(t.x.socket)[0]);
+  if (frame.type !== "req") throw Error("Expected a request");
+  expect(frame.body).toMatchObject({ op: "exec", args: { tag, authoritySource: "once" } });
+  // consumed by this request
+  expect(await t.marker()).toMatch(new RegExp(`^${frame.id}:[0-9a-f]{64}$`));
+  await completedReply(t.x.socket, frame.id, { ok: true, result: execResult });
+  expect(await first.sent).toStrictEqual({ ok: true, value: execResult });
+  // the same approval again, for the same command: refused before anything is queued
+  const replay = await t.send();
+  expect(await replay.sent).toMatchObject({ ok: false });
+  expect(requests(t.x.socket)).toHaveLength(1);
+});
+
+it("refuses an approval moved to another command, before anything is queued (G2a b)", async () => {
+  const tag = "01d1a949-e568-7000-8000-00000000000b";
+  const t = await approvedExec(tag, "01d1a949-e568-7000-8000-00000000000c");
+  const moved = await t.send();
+  expect(await moved.sent).toMatchObject({ ok: false });
+  expect(await t.marker()).toBeNull();
+  expect(await t.x.cache.llen(t.keys.list)).toBe(0);
+  expect(requests(t.x.socket)).toEqual([]);
+});
+
+it.each([
+  [
+    "moved to another request, though validly signed",
+    (item: IsolatedItem) => {
+      const e = rewritten(item, (i) => {
+        i.id = randomUUID();
+      });
+      // the marker still names the request that consumed the approval
+      return { e, marker: undefined };
+    },
+  ],
+  [
+    "kept past its expiry, though validly signed and consumed",
+    (item: IsolatedItem) => {
+      const e = rewritten(item, (i) => {
+        i.queuedAt = 1;
+        i.expiresAt = 1 + i.request.deadlineMs;
+      });
+      return { e, marker: onceMarkerValue(e.item.id, e.raw) };
+    },
+  ],
+])("refuses at take, with no frame, an approval %s (G2a b)", async (_, forge) => {
+  const tag = "01d1a949-e568-7000-8000-00000000000d";
+  const t = await approvedExec(tag);
+  const block = barrier(a, "take");
+  const sent = await t.send();
+  await block.hit;
+  const raw = await waitFor(() => t.x.cache.lindex(t.keys.list, 0));
+  const { e, marker } = forge(JSON.parse(raw) as IsolatedItem);
+  // a forger holding the keyring: only the approval's binding can refuse it
+  const mac = signAdmission(keyring(), admissionContext(e.item), e.raw);
+  await t.x.cache.lset(t.keys.list, 0, e.raw);
+  await t.x.cache.hset(t.keys.state(e.item.id), "phase", "queued", "raw", e.raw, "mac", mac);
+  await t.x.cache.zadd(t.keys.pending, e.item.expiresAt, e.item.id);
+  if (marker) await t.x.cache.set(onceMarkerKey(t.x.deviceId, tag), marker);
+  block.release();
+  await waitFor(async () => (await t.x.cache.llen(t.keys.list)) === 0);
+  expect(requests(t.x.socket)).toEqual([]);
+  sent.c.dispose();
+  expect(await sent.sent).toMatchObject({ ok: false });
+  expect(requests(t.x.socket)).toEqual([]);
+});
+
 it("correlates no answer for an item rewritten in Redis after it was sent (G1)", async () => {
   const q = await queuedExec();
   q.block.release();
@@ -2908,7 +3020,14 @@ it("drives the isolated point from SandboxService's lease points and narrow entr
       ),
     );
     const kdb = b.app.get(KernelDb);
-    const wrap = installIsolatedDeviceCalls(kdb, optIn, x.caller, b.app.get(SandboxLeases));
+    const wrap = installIsolatedDeviceCalls(
+      kdb,
+      optIn,
+      x.caller,
+      b.app.get(SandboxLeases),
+      undefined,
+      (device) => b.app.get(SandboxService).deviceLimits(device),
+    );
     releases.add(b.app.get(DeviceProviders).installIsolatedForTest(wrap));
     const sandbox = b.app.get(SandboxService);
     const name = "demo.echo";
@@ -3000,84 +3119,96 @@ it("drives the isolated point from SandboxService's lease points and narrow entr
 
     // A lease-point exec: a use's held operations act for the use's actor. The use may read the
     // working directory first; each frame gets the answer of its op.
-    const { use, workspace, actor } = await execUse(x);
-    const results: Record<string, unknown> = {
-      stat: { size: 0, isDir: true },
-      exec: { exitCode: 0, timedOut: false, stdout: "ok", stderr: "", truncated: false },
-    };
-    const start = requests(x.socket).length;
-    const ran = scoped(() =>
-      managedUseOn(
-        b,
-        raw,
-        use,
-        (h, p, _info, sig) =>
-          p.exec(h, {
-            command: "printf ok",
-            cwd: workspace,
-            timeoutMs: 5000,
-            maxOutputBytes: 4096,
-            signal: sig,
+    for (const [profile, source] of [
+      ["request-approval", "once"],
+      ["approve-for-me", "auto"],
+    ] as const) {
+      const { use, workspace, actor } = await execUse(x, profile);
+      const results: Record<string, unknown> = {
+        stat: { size: 0, isDir: true },
+        exec: { exitCode: 0, timedOut: false, stdout: "ok", stderr: "", truncated: false },
+      };
+      const start = requests(x.socket).length;
+      const ran = scoped(() =>
+        managedUseOn(
+          b,
+          raw,
+          use,
+          (h, p, _info, sig) =>
+            p.exec(h, {
+              command: "printf ok",
+              cwd: workspace,
+              timeoutMs: 5000,
+              maxOutputBytes: 4096,
+              signal: sig,
+            }),
+          AbortSignal.timeout(30000),
+        ),
+      ).then(
+        (value) => ({ ok: true as const, value }),
+        (error: unknown) => ({ ok: false as const, error }),
+      );
+      let execBody: unknown;
+      for (let seen = start; execBody === undefined; seen++) {
+        const frame = await Promise.race([
+          waitFor(async () => requests(x.socket)[seen]),
+          ran.then((r) => {
+            throw Error(`No exec frame: ${r.ok ? "resolved" : String(r.error)}`);
           }),
-        AbortSignal.timeout(30000),
-      ),
-    ).then(
-      (value) => ({ ok: true as const, value }),
-      (error: unknown) => ({ ok: false as const, error }),
-    );
-    let execBody: unknown;
-    for (let seen = start; execBody === undefined; seen++) {
-      const frame = await Promise.race([
-        waitFor(async () => requests(x.socket)[seen]),
-        ran.then((r) => {
-          throw Error(`No exec frame: ${r.ok ? "resolved" : String(r.error)}`);
-        }),
-      ]);
-      if (frame.type !== "req") throw Error("Expected a request");
-      const op = (frame.body as { op: string }).op;
-      if (!(op in results)) throw Error(`Unexpected ${op}`);
-      if (op === "exec") execBody = frame.body;
-      await completedReply(x.socket, frame.id, { ok: true, result: results[op] });
+        ]);
+        if (frame.type !== "req") throw Error("Expected a request");
+        const op = (frame.body as { op: string }).op;
+        if (!(op in results)) throw Error(`Unexpected ${op}`);
+        if (op === "exec") execBody = frame.body;
+        await completedReply(x.socket, frame.id, { ok: true, result: results[op] });
+      }
+      expect(execBody).toMatchObject({
+        op: "exec",
+        args: { actor: { accountId: actor.accountId }, authoritySource: source },
+      });
+      expect(await ran).toMatchObject({ ok: true, value: { exitCode: 0, stdout: "ok" } });
     }
-    expect(execBody).toMatchObject({ op: "exec", args: { actor: { accountId: actor.accountId } } });
-    expect(await ran).toMatchObject({ ok: true, value: { exitCode: 0, stdout: "ok" } });
   } finally {
     await child.close();
   }
 });
 
 /**
- * A run's use of the isolated device for an exec (#2272): an approve-for-me conversation of the
- * device owner, its recorded paths, and the instance's committed roots and applied limits naming
+ * A run's use of the isolated device for an exec (#2272): a request-approval (or approve-for-me,
+ * with its live delegation) conversation of the device owner, its recorded paths, and the instance's committed roots and applied limits naming
  * the owner's device workspace (what a started device has verified).
  */
-async function execUse(x: Awaited<ReturnType<typeof workSetup>>) {
+async function execUse(
+  x: Awaited<ReturnType<typeof workSetup>>,
+  profile: "request-approval" | "approve-for-me" = "request-approval",
+) {
   const actor = { accountId: x.m.who.accountId, conversationId: randomUUID() };
   const agentId = randomUUID();
   await sql`INSERT INTO capybara.agents (id, org_id, owner_account_id, visibility, current_version)
     VALUES (${agentId}, ${orgId}, ${actor.accountId}, 'org', 1)`.execute(raw);
-  // an approve-for-me conversation with its live delegation: its owner's command runs under the
-  // standing grant ("auto"); an isolated device refuses a one-time ("once") approval (G2a)
+  // request-approval: its owner's command runs once, bound to that command (G2a b);
+  // approve-for-me with its live delegation: under the standing grant ("auto")
   await sql`INSERT INTO capybara.conversations
       (id, org_id, agent_id, account_id, device_id, permission_profile)
     VALUES (${actor.conversationId}, ${orgId}, ${agentId}, ${actor.accountId}, ${x.deviceId},
-      'approve-for-me')`.execute(raw);
+      ${profile})`.execute(raw);
   const { consent } = await machine(x.m);
-  await db
-    .insertInto("device_delegations")
-    .values({
-      id: randomUUID(),
-      org_id: orgId,
-      device_id: x.deviceId,
-      account_id: actor.accountId,
-      conversation_id: actor.conversationId,
-      scope: JSON.stringify({
-        machineId: x.m.machineId,
-        epoch: (consent as { epoch: string }).epoch,
-      }),
-      decision: JSON.stringify({}),
-    })
-    .execute();
+  if (profile === "approve-for-me")
+    await db
+      .insertInto("device_delegations")
+      .values({
+        id: randomUUID(),
+        org_id: orgId,
+        device_id: x.deviceId,
+        account_id: actor.accountId,
+        conversation_id: actor.conversationId,
+        scope: JSON.stringify({
+          machineId: x.m.machineId,
+          epoch: (consent as { epoch: string }).epoch,
+        }),
+        decision: JSON.stringify({}),
+      })
+      .execute();
   // The conversation's recorded paths and the instance's committed roots and applied limits
   // name the owner's device workspace (what a started device has verified).
   const workspace = `/home/u/.capybara/workspace/${x.deviceId}`;
@@ -3128,7 +3259,14 @@ async function seam() {
     ),
   );
   const kdb = b.app.get(KernelDb);
-  const wrap = installIsolatedDeviceCalls(kdb, optIn, x.caller, b.app.get(SandboxLeases));
+  const wrap = installIsolatedDeviceCalls(
+    kdb,
+    optIn,
+    x.caller,
+    b.app.get(SandboxLeases),
+    undefined,
+    (device) => b.app.get(SandboxService).deviceLimits(device),
+  );
   releases.add(b.app.get(DeviceProviders).installIsolatedForTest(wrap));
   // a network capture probes the machine first: the machine answers every probe
   x.socket.ws.on("ping", (data) => {
@@ -4450,6 +4588,7 @@ async function boundSeam() {
     x.local,
     a.app.get(SandboxLeases),
     (id, body, signal, expected) => access.openStream(id, body, signal, expected),
+    (device) => a.app.get(SandboxService).deviceLimits(device),
   );
   releases.add(a.app.get(DeviceProviders).installIsolatedForTest(wrap));
   const gateway = a.app.get(DialInGateway);
