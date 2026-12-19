@@ -14,3 +14,13 @@ The kernel publishes each callback's `callback-read`, `callback-dispatch`, `call
 `callback-reply` stages. Transit is then the child's wait minus the kernel's turnaround, with no
 clock shared across processes. Diagnostics only: nothing is stamped and no clock is read for an
 untraced call, and the harness verdicts ignore the new stages.
+
+The traced invocation itself is split too. The kernel publishes:
+- `invoke-prepare`: from the serving diagnostic's `sendingAt` to the RPC call;
+- `invoke-write`: the call to the request's write;
+- `reply-read`: the reply's arrival to its decode;
+- `reply-resume`: the decode to the RPC caller's continuation;
+- `invoke-release`: the invocation's return to the end of its release.
+
+The child's report carries the request's `arrivedAt` with its `readMs`, `decodeMs`, `dispatchMs`
+and `handleMs`.

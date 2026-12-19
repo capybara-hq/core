@@ -697,6 +697,10 @@ describe("traced frame coding (#1519)", () => {
     const coding = stages.filter((s) => s.stage === "frame-coding");
     expect(coding).toHaveLength(4);
     expect(stages.filter((s) => s.stage.startsWith("callback-"))).toHaveLength(4);
+    // and the invocation's own write, its reply's read and the resume (#2307)
+    expect(
+      stages.filter((s) => ["invoke-write", "reply-read", "reply-resume"].includes(s.stage)),
+    ).toHaveLength(3);
     expect(stages.every((s) => s.callId === "traced")).toBe(true);
     expect(stages.every((s) => s.waitMs === null)).toBe(true);
   });
@@ -832,6 +836,26 @@ describe("traced frame coding (#1519)", () => {
       null,
     ])
       expect(() => decode({ ms: 1, frames: 3, callbacks })).toThrow(IsolatedRpcError);
+    const request = {
+      arrivedAt: 1.8e12,
+      readMs: 0.01,
+      decodeMs: 0.02,
+      dispatchMs: 0.03,
+      handleMs: 1,
+    };
+    expect(decode({ ms: 1, frames: 3, request })).toMatchObject({
+      frameCoding: { ms: 1, frames: 3, request },
+    });
+    for (const bad of [
+      { ...request, arrivedAt: -1 },
+      { ...request, arrivedAt: "1" },
+      { ...request, dispatchMs: -1 },
+      { ...request, handleMs: framing.FRAME_CODING_MAX_MS + 1 },
+      { ...request, extra: 1 },
+      { arrivedAt: 1, readMs: 0 },
+      null,
+    ])
+      expect(() => decode({ ms: 1, frames: 3, request: bad })).toThrow(IsolatedRpcError);
   });
 
   it("splits a traced call's brokered callbacks on both sides, nothing for an untraced one (#2307)", async () => {
@@ -839,7 +863,11 @@ describe("traced frame coding (#1519)", () => {
     const { ISOLATED_CHILD_FRAME_CODING_DIAGNOSTICS, ISOLATED_STAGE_DIAGNOSTICS } = await import(
       "../../src/extensions/isolated/diagnostics.js"
     );
-    const reports: Array<{ callId: string; callbacks?: Record<string, number> }> = [];
+    const reports: Array<{
+      callId: string;
+      callbacks?: Record<string, number>;
+      request?: Record<string, number>;
+    }> = [];
     const observe = (event: unknown) => reports.push(event as (typeof reports)[number]);
     const stages: Array<{ callId: string; stage: string; startedAt: number; endedAt: number }> = [];
     const observeStage = (event: unknown) => stages.push(event as (typeof stages)[number]);
@@ -889,6 +917,22 @@ describe("traced frame coding (#1519)", () => {
       expect(hops?.[field]).toBeGreaterThanOrEqual(0);
     // the wait holds the kernel's turnaround, whose handler waits a turn of the loop
     expect(hops?.waitMs).toBeGreaterThan(hops?.preMs ?? Infinity);
+    // the request's own way through the child: its handler holds both callbacks' waits
+    const request = reports[0]?.request;
+    expect(request?.arrivedAt).toBeGreaterThan(0);
+    for (const field of framing.REQUEST_HOP_FIELDS)
+      expect(request?.[field]).toBeGreaterThanOrEqual(0);
+    expect(request?.handleMs).toBeGreaterThanOrEqual(hops?.waitMs ?? Infinity);
+    // the kernel's side of the invocation itself, in order: write, then its reply's read and resume
+    const own = ["invoke-write", "reply-read", "reply-resume"].map((kind) =>
+      stages.filter((stage) => stage.stage === kind),
+    );
+    for (const kind of own) expect(kind).toEqual([expect.objectContaining({ callId: "c" })]);
+    const [write, read, resume] = own.map((kind) => kind[0]);
+    // a PassThrough delivers inside the write, so the child's arrival precedes the write's return
+    expect(write?.startedAt).toBeLessThanOrEqual(request?.arrivedAt ?? -1);
+    expect(request?.arrivedAt).toBeLessThanOrEqual(read?.startedAt ?? -1);
+    expect(read?.endedAt).toBeLessThanOrEqual(resume?.startedAt ?? -1);
     // the kernel's side: each callback's four stages, in order, for the traced call only
     const kinds = ["callback-read", "callback-dispatch", "callback-handle", "callback-reply"];
     const callbackStages = stages.filter((stage) => stage.stage.startsWith("callback-"));

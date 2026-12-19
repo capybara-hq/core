@@ -371,7 +371,16 @@ it("traces a model stream under the harness's diagnostic call id, with the child
   const traced = new Set(
     stages.filter((s) => s.callId === "model-trace-2").map((stage) => stage.stage),
   );
-  expect([...traced]).toEqual(expect.arrayContaining(["preflight", "admission", "frame-coding"]));
+  expect([...traced]).toEqual(
+    expect.arrayContaining([
+      "preflight",
+      "admission",
+      "frame-coding",
+      // its own way on the kernel around the RPC call (#2307)
+      "invoke-prepare",
+      "invoke-release",
+    ]),
+  );
   const report = coding.find((c) => c.callId === "model-trace-2");
   expect(report?.frames).toBeGreaterThan(1);
   expect(report?.firstDataMs).toBeGreaterThanOrEqual(0);
