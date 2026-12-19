@@ -1,0 +1,330 @@
+import { Agent } from "undici";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import type { LookupFn } from "../../src/net/public-address.js";
+import { e2bEndpointDigest } from "../../src/sandbox/provider-transports/e2b.js";
+import {
+  E2bEndpoint,
+  E2bEndpointError,
+  type E2bPrivateDecision,
+  e2bEndpointNet,
+} from "../../src/sandbox/provider-transports/e2b-endpoint.js";
+
+// The kernel-owned E2B sender (spec N7, F1 rulings): the endpoint pin, the wire check, no
+// redirects, and device-e2b's live private-endpoint decision. No database and no E2B: the net is
+// a fake (wire tests) or the real kernel net with fake DNS that never connects (grant tests).
+
+const config = { apiUrl: "https://api.e2b.app", domain: "e2b.app", apiKey: "never-read" };
+const pin = e2bEndpointDigest("https://api.e2b.app", "e2b.app");
+const signal = new AbortController().signal;
+const api = (over: object = {}) =>
+  JSON.stringify({
+    origin: "https://api.e2b.app",
+    method: "GET",
+    path: "/v2/sandboxes",
+    headers: { "X-API-Key": "e2b_key" },
+    query: { limit: "1" },
+    ...over,
+  });
+const envd = (over: object = {}) =>
+  JSON.stringify({
+    origin: "https://49983-sb7.e2b.app",
+    method: "POST",
+    path: "/process.Process/Start",
+    headers: {
+      "X-Access-Token": "envd",
+      Authorization: "Basic cm9vdDo=",
+      "Content-Type": "application/connect+json",
+    },
+    query: {},
+    body: { process: { cmd: "/opt/cap/supervisor" } },
+    ...over,
+  });
+
+function fakeNet(response = () => new Response(JSON.stringify({ ok: 1 }), { status: 200 })) {
+  return { fetch: vi.fn(async (_url: string, _init?: RequestInit) => response()) };
+}
+
+async function reason(p: Promise<unknown>) {
+  const e = await p.then(
+    () => undefined,
+    (err: unknown) => err,
+  );
+  expect(e).toBeInstanceOf(E2bEndpointError);
+  return (e as E2bEndpointError).reason;
+}
+
+describe("E2bEndpoint: the endpoint pin", () => {
+  it("sends to the configured endpoint while it is the route's pin", async () => {
+    const net = fakeNet(
+      () =>
+        new Response(JSON.stringify([{ sandboxID: "sb7" }]), {
+          status: 200,
+          headers: { "x-next-token": "page2" },
+        }),
+    );
+    const endpoint = new E2bEndpoint({ config: async () => config, net });
+    await expect(endpoint.sender(pin)(api(), signal)).resolves.toEqual({
+      body: [{ sandboxID: "sb7" }],
+      nextToken: "page2",
+    });
+    const [url, init] = net.fetch.mock.calls[0] ?? [];
+    expect(url).toBe("https://api.e2b.app/v2/sandboxes?limit=1");
+    expect(init).toMatchObject({
+      method: "GET",
+      redirect: "manual",
+      headers: { "X-API-Key": "e2b_key" },
+    });
+  });
+
+  it("refuses a changed apiUrl or domain, an invalid config and a malformed pin", async () => {
+    for (const value of [
+      { ...config, apiUrl: "https://api.other.example" },
+      { ...config, domain: "other.example" },
+      { ...config, apiUrl: "http://api.e2b.app" },
+      { ...config, apiUrl: "https://api.e2b.app/v2" },
+      undefined,
+      {},
+    ]) {
+      const net = fakeNet();
+      const endpoint = new E2bEndpoint({ config: async () => value, net });
+      expect(await reason(endpoint.request(pin, api(), signal)), JSON.stringify(value)).toBe(
+        "endpoint",
+      );
+      expect(net.fetch).not.toHaveBeenCalled();
+    }
+    const net = fakeNet();
+    const endpoint = new E2bEndpoint({ config: async () => config, net });
+    expect(await reason(endpoint.request(pin.subarray(1), api(), signal))).toBe("endpoint");
+    expect(net.fetch).not.toHaveBeenCalled();
+  });
+
+  it("re-reads the config for every request, so a change makes the old route unreachable", async () => {
+    let value: object = config;
+    const net = fakeNet();
+    const endpoint = new E2bEndpoint({ config: async () => value, net });
+    const send = endpoint.sender(pin);
+    await send(api(), signal);
+    value = { ...config, apiUrl: "https://api.moved.example" };
+    expect(await reason(send(api(), signal))).toBe("endpoint");
+    expect(net.fetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("E2bEndpoint: the wire check", () => {
+  const endpoint = (net = fakeNet()) => ({
+    net,
+    e: new E2bEndpoint({ config: async () => config, net }),
+  });
+
+  it("refuses an off-pattern host and the key or a token sent to the wrong host", async () => {
+    for (const request of [
+      api({ origin: "https://evil.example" }),
+      api({ origin: "https://api.e2b.app.evil.example" }),
+      envd({ origin: "https://49983-sb7.e2b.app.evil.example" }),
+      envd({ origin: "https://49983-SB7.e2b.app" }),
+      envd({ origin: "https://49984-sb7.e2b.app" }),
+      envd({ origin: "https://49983-sb7.e2b.app:8443" }),
+      envd({ origin: "https://49983-a.b.e2b.app" }),
+      envd({ origin: "http://49983-sb7.e2b.app" }),
+      api({ headers: { "X-API-Key": "k", "X-Access-Token": "t" } }),
+      api({ headers: { "X-API-Key": "k", Authorization: "Basic x" } }),
+      api({ headers: {} }),
+      envd({ headers: { "X-API-Key": "k", "Content-Type": "application/connect+json" } }),
+      envd({
+        headers: { "X-Access-Token": "t", "X-API-Key": "k", "Content-Type": "application/json" },
+      }),
+    ]) {
+      const { net, e } = endpoint();
+      expect(await reason(e.request(pin, request, signal)), request).toBe("wire");
+      expect(net.fetch).not.toHaveBeenCalled();
+    }
+  });
+
+  it("refuses a path that leaves its segments, an unknown header, method or content type", async () => {
+    for (const request of [
+      api({ path: "/v2/../admin" }),
+      api({ path: "//evil.example/x" }),
+      api({ path: "/v2/sandboxes?x=1" }),
+      api({ path: "v2/sandboxes" }),
+      api({ method: "PATCH" }),
+      api({ headers: { "X-API-Key": "k", Cookie: "c" } }),
+      api({ method: "POST", headers: { "X-API-Key": "k", "Content-Type": "text/plain" }, body: 1 }),
+      api({ method: "POST", body: { a: 1 } }),
+      api({ extra: 1 }),
+      "not json",
+    ]) {
+      const { net, e } = endpoint();
+      expect(await reason(e.request(pin, request, signal)), request).toBe("wire");
+      expect(net.fetch).not.toHaveBeenCalled();
+    }
+  });
+
+  it("never follows a redirect", async () => {
+    const { e } = endpoint(
+      fakeNet(
+        () => new Response(null, { status: 307, headers: { location: "https://x.example" } }),
+      ),
+    );
+    expect(await reason(e.request(pin, api(), signal))).toBe("redirect");
+  });
+
+  it("frames a Connect request and reads only the first message", async () => {
+    const frame = (flags: number, message: object) => {
+      const bytes = Buffer.from(JSON.stringify(message));
+      const out = Buffer.alloc(5 + bytes.length);
+      out.writeUInt8(flags, 0);
+      out.writeUInt32BE(bytes.length, 1);
+      bytes.copy(out, 5);
+      return out;
+    };
+    const net = fakeNet(
+      () =>
+        new Response(
+          Buffer.concat([frame(0, { event: { start: { pid: 7 } } }), frame(0, { more: 1 })]),
+          { status: 200, headers: { "content-type": "application/connect+json" } },
+        ),
+    );
+    const e = new E2bEndpoint({ config: async () => config, net });
+    await expect(e.sender(pin)(envd(), signal)).resolves.toEqual({
+      body: { event: { start: { pid: 7 } } },
+    });
+    const sent = (net.fetch.mock.calls[0]?.[1] as RequestInit | undefined)?.body as Uint8Array;
+    expect(Buffer.from(sent).subarray(5).toString()).toBe(
+      JSON.stringify({ process: { cmd: "/opt/cap/supervisor" } }),
+    );
+    expect(Buffer.from(sent).readUInt32BE(1)).toBe(sent.length - 5);
+  });
+
+  it("uploads one multipart file whose declared size matches", async () => {
+    const file = { name: "file", filename: "a.txt", bytes: 3, data: "ok\n" };
+    const upload = (body: unknown) =>
+      envd({
+        path: "/files",
+        headers: { "X-Access-Token": "t", "Content-Type": "multipart/form-data" },
+        query: { path: "/workspace/a.txt", username: "user" },
+        body,
+      });
+    const net = fakeNet(() => new Response(JSON.stringify([{ path: "/workspace/a.txt" }])));
+    const e = new E2bEndpoint({ config: async () => config, net });
+    await e.sender(pin)(upload([file]), signal);
+    const init = net.fetch.mock.calls[0]?.[1] as RequestInit;
+    expect(init.body).toBeInstanceOf(FormData);
+    expect(init.headers).toEqual({ "X-Access-Token": "t" });
+    for (const body of [[{ ...file, bytes: 4 }], [file, file], []])
+      expect(await reason(e.request(pin, upload(body), signal))).toBe("wire");
+  });
+
+  it("returns error statuses from request and throws them from the sender", async () => {
+    const net = fakeNet(
+      () =>
+        new Response(JSON.stringify({ code: 401, message: "Invalid API key" }), { status: 401 }),
+    );
+    const e = new E2bEndpoint({ config: async () => config, net });
+    await expect(e.request(pin, api(), signal)).resolves.toEqual({
+      status: 401,
+      body: { code: 401, message: "Invalid API key" },
+    });
+    expect(await reason(e.sender(pin)(api(), signal))).toBe("status");
+  });
+});
+
+describe("E2bEndpoint: device-e2b's private-endpoint decision", () => {
+  const DNS: Record<string, string> = {
+    "e2b.internal": "10.9.0.5",
+    "49983-sb7.e2b.internal": "10.9.0.6",
+    "api.e2b.app": "93.184.216.34",
+  };
+  const lookup: LookupFn = async (host) => {
+    const address = DNS[host];
+    if (address === undefined) throw new Error(`no such host ${host}`);
+    return [{ address, family: 4 }];
+  };
+  const pinned: string[][] = [];
+  let cfg: { net: Record<string, unknown> };
+  const services = () => ({
+    config: { get: () => cfg } as unknown as KernelConfigService,
+    allowances: { policyFor: async () => ({ allowPrivateHosts: [], trustedOrigins: [] }) },
+    log: { warn: () => {} },
+    seams: {
+      lookup,
+      // A checked request is pinned here and then fails to connect: it never leaves the host.
+      dispatcherFor: (ips: string[]) => {
+        pinned.push(ips);
+        return new Agent({ connect: { timeout: 1 }, connections: 1 });
+      },
+    },
+  });
+  const privateConfig = { apiUrl: "https://e2b.internal", domain: "e2b.internal" };
+  const privatePin = e2bEndpointDigest("https://e2b.internal", "e2b.internal");
+  const alias = (plugins = ["device-e2b"]) => ({
+    origin: "https://e2b.internal",
+    pathPrefix: "/",
+    plugins,
+    allowLoopback: false,
+  });
+  const granted: E2bPrivateDecision = async () => ({ allowed: true });
+  const revoked: E2bPrivateDecision = async () => ({ allowed: false, reason: "revoked" });
+  const endpointWith = (decision: E2bPrivateDecision) =>
+    new E2bEndpoint({
+      config: async () => privateConfig,
+      net: e2bEndpointNet(services(), decision, signal),
+    });
+  const denied = async (p: Promise<unknown>) => {
+    const e = await p.then(
+      () => undefined,
+      (err: unknown) => err,
+    );
+    expect((e as Error)?.name).toBe("NetDeniedError");
+    return (e as { code?: string }).code;
+  };
+  const privateApi = api({ origin: "https://e2b.internal" });
+
+  beforeEach(() => {
+    pinned.length = 0;
+    cfg = {
+      net: {
+        allowInsecureLoopback: false,
+        noProxy: [],
+        maxConnectionsPerOrigin: 4,
+        privateEndpoints: { e2b: alias() },
+      },
+    };
+  });
+
+  it("reaches a private E2B only through the e2b alias under a standing decision", async () => {
+    // The positive control: the request is checked and pinned to the alias address.
+    await endpointWith(granted)
+      .request(privatePin, privateApi, signal)
+      .catch(() => {});
+    expect(pinned).toEqual([["10.9.0.5"]]);
+  });
+
+  it("fails closed when device-e2b's private-endpoint decision is revoked", async () => {
+    expect(
+      await denied(endpointWith(revoked).request(privatePin, privateApi, signal)),
+    ).toBeTruthy();
+    expect(pinned).toEqual([]);
+  });
+
+  it("fails closed when the alias no longer lists device-e2b, or is gone", async () => {
+    cfg.net.privateEndpoints = { e2b: alias(["object-store-s3"]) };
+    expect(await denied(endpointWith(granted).request(privatePin, privateApi, signal))).toBe(
+      "net.private_address",
+    );
+    cfg.net.privateEndpoints = {};
+    expect(await denied(endpointWith(granted).request(privatePin, privateApi, signal))).toBe(
+      "net.private_address",
+    );
+    expect(pinned).toEqual([]);
+  });
+
+  it("reaches a public apiOrigin without any private decision (erasure after uninstall)", async () => {
+    const endpoint = new E2bEndpoint({
+      config: async () => config,
+      net: e2bEndpointNet(services(), revoked, signal),
+    });
+    await endpoint.request(pin, api(), signal).catch(() => {});
+    expect(pinned).toEqual([["93.184.216.34"]]);
+  });
+});

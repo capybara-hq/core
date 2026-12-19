@@ -26,6 +26,21 @@ const schema = z.strictObject({
 /** Where the kernel sends `device-e2b`'s key: chosen by the super admin, never by the plugin. */
 const REQUIRED = new Set(["apiUrl", "domain", "template"]);
 
+/** The two fields that choose where the kernel sends: the route's endpoint digest covers both. */
+const endpoint = z.object({ apiUrl: httpsOrigin, domain: schema.shape.domain });
+export type E2bEndpointConfig = { apiOrigin: string; domain: string };
+
+/**
+ * The configured E2B endpoint of a stored deployment config value, or undefined when it is not
+ * an `https:` origin and a lowercase hostname. Read without the revision's schema, so stops and
+ * erasure find it after `device-e2b` is uninstalled.
+ */
+export function e2bEndpointConfig(value: unknown): E2bEndpointConfig | undefined {
+  const parsed = endpoint.safeParse(value);
+  if (!parsed.success) return undefined;
+  return { apiOrigin: new URL(parsed.data.apiUrl).origin, domain: parsed.data.domain };
+}
+
 export type ReviewedE2bConfig = z.infer<typeof schema> & { apiOrigin: string };
 
 function refuse(): never {

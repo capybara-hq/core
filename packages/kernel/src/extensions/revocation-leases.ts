@@ -871,6 +871,29 @@ export class RevisionLeases {
     return Promise.all(answers).then((all) => all.every((a) => a === true));
   }
 
+  /**
+   * A decision the kernel makes on a plugin's behalf with no instance call in flight (the E2B
+   * endpoint's private alias, spec N7). Unlike {@link check} it fails closed with no lease: only
+   * a revision serving on this replica, whose every lease allows `key` under the confirmed grant
+   * epoch, has a decision that still stands. The signal aborts when that lease loses the key.
+   */
+  async standing(
+    plugin: string,
+    key: string,
+  ): Promise<
+    | { allowed: true; signal: AbortSignal }
+    | { allowed: false; reason: LeaseRefusal | "unavailable" }
+  > {
+    const leases = [...this.leases].filter((l) => l.plugin === plugin);
+    const first = leases[0];
+    if (!first) return { allowed: false, reason: "unavailable" };
+    for (const lease of leases) {
+      const allowed = await Promise.resolve(lease.check(key)).catch(() => false);
+      if (!allowed) return { allowed: false, reason: lease.refusalOf(key) };
+    }
+    return { allowed: true, signal: first.signal(key) };
+  }
+
   /** The local fence after a commit, or a fan-out hint: revalidate the plugin's leases now. */
   async fence(plugin?: string): Promise<void> {
     await this.revalidateAll(

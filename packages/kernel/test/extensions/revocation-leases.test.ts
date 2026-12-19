@@ -656,3 +656,24 @@ it("keeps a staging context unconfirmed until publication", async () => {
   expect(lease?.confirmedAllows("permissions.kv")).toBe(true);
   lease?.close();
 });
+
+it("decides a kernel-owned send only from a serving lease, failing closed without one", async () => {
+  // The E2B endpoint (spec N7) sends under device-e2b's private-endpoint decision: no revision
+  // serving here (uninstalled, not loaded) means no decision that still stands.
+  const key = `${PRIVATE_ENDPOINT_KEY_PREFIX}e2b`;
+  const approved = grant({ keys: [key] });
+  const { owner, state } = leases(leaseStateOf(approved));
+  expect(await owner.standing("device-e2b", key)).toEqual({
+    allowed: false,
+    reason: "unavailable",
+  });
+  const lease = owner.open({ plugin: "device-e2b", sha256: "e".repeat(64), inProcess: false });
+  if (!lease) throw new Error("No lease");
+  const decision = await owner.standing("device-e2b", key);
+  expect(decision.allowed).toBe(true);
+  expect(await owner.standing("other", key)).toEqual({ allowed: false, reason: "unavailable" });
+  state.grant = leaseStateOf({ ...approved, state: "partially_revoked", disabledKeys: [key] });
+  await owner.fence("device-e2b");
+  expect(await owner.standing("device-e2b", key)).toEqual({ allowed: false, reason: "revoked" });
+  if (decision.allowed) expect(decision.signal?.aborted).toBe(true);
+});
