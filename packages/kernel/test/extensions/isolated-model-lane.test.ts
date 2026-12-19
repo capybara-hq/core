@@ -16,12 +16,6 @@ import { IsolatedInvocationGrants } from "../../src/extensions/isolated/authoriz
 import { CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
 import { ModelInputs } from "../../src/extensions/isolated/codecs/model-input.js";
 import {
-  diagnosticCallContext,
-  isolationChildFrameCodingDiagnostics,
-  isolationChildPauseDiagnostics,
-  isolationStageDiagnostics,
-} from "../../src/extensions/isolated/diagnostics.js";
-import {
   LANE_COLD_START_BUDGET_MS,
   markIsolatedPoint,
 } from "../../src/extensions/isolated/cold-start.js";
@@ -29,6 +23,12 @@ import {
   readConfiguredExtensionPackage,
   stageConfiguredExtensionPackage,
 } from "../../src/extensions/isolated/configured-package.js";
+import {
+  diagnosticCallContext,
+  isolationChildFrameCodingDiagnostics,
+  isolationChildPauseDiagnostics,
+  isolationStageDiagnostics,
+} from "../../src/extensions/isolated/diagnostics.js";
 import {
   type BrokerCall,
   IsolatedExtensionQuota,
