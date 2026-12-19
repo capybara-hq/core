@@ -1,5 +1,165 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.198
+
+### Patch Changes
+
+- aedeafe: An isolated child's `ctx.deviceAccess.request` and `ensureService` are brokered to the host with
+  the invocation's own live tool call. A body or service files above one 64 KiB chunk travel as an
+  upload bound to the invocation, and a large answer is read back in chunks. Each upload and answer
+  holds at most `DEVICE_SERVICE_MAX_MESSAGE` bytes and is reserved whole in the replica's codec sink
+  budget. At most two count per invocation, a taken upload until its call settles, and a request
+  without room for its answer is refused before dispatch. Past dispatch, `overloaded` does not mean
+  the request was not sent. Chunks must arrive in order. Service files cross as an ordered manifest
+  (paths checked, the entry among them, env names as the device provider codec allows). The
+  timeout never passes the invocation's deadline. A watcher run sends only `ifRunning` requests,
+  with the watcher's own call, and drops its reports.
+- 1ed5858: An isolated child's tool `ctx.deviceAccess.loopbackPorts` is brokered through one loopback listing
+  per invocation. The listing is bound to the live tool call, the owner's conversation, its root and
+  the root's bound device. The backend lookup compares that expected key before it reads a row and
+  never follows a replacement. Each read rechecks the live scope, the revision and its permission
+  lease. It also compares a PG change history: table `device_listing_changes`, advanced by triggers
+  under the standard org RLS policy and swept an hour after its entity is gone. That history is the
+  last read before delivery; a synchronous check in the same job then confirms the revision is
+  still live and the bound provider still loaded at the version it had at bind. A provider's
+  deployment config now advances the grant epoch, and the root's automation advances its history. Watchers, gateway roles and superseded revisions are refused.
+- b5f3638: An isolated child's conversation target calls and org UI actions and queries can now run
+  `ctx.deviceAccess.personalDevices`, `ensureHostService` and `hostRequest`. The child names the
+  person by a reference that is valid for that invocation only, and the host runs the revision's own
+  `ctx.deviceAccess` with the kernel's original person handle. `personalDevices` reads only the
+  invocation's own person. `stopHostService`, tool-scope host calls and these methods outside such an
+  invocation stay refused. Under the isolation test seam, the boot check of a config-declared archive
+  leaves its host services' device realm to activation, which reads the live grant.
+- ff63b67: A viewer's panel request stops as soon as its route's client leaves or the invocation ends, not
+  only at its timeout, in process and for an isolated child. An isolated child passing a viewer
+  scope outside its route is refused `not_owner`, as in process, with the same text.
+- d2cf04a: An isolated child's viewer device access methods are brokered for a unary route invocation:
+  `streamTicket`, `addNetworkHosts`, `answerHandoff`, `grantLoopbackPort`, `revokeLoopbackPort`,
+  `loopbackPorts`, `siteGrants`, `revokeSiteGrant`, and a panel `request`. They are admitted only
+  for an org embed caller with a conversation, with no tool or watcher call. Each runs on the host's
+  scope from the route guard with the viewer read once from the request and a 30 s deadline. The
+  backend reads the viewer from `DeviceAccessCaller.viewer`, never from AsyncLocalStorage, and under
+  a route deadline clamps the loopback refresh to 8 s. Only allowlisted `ApiError` codes cross, per
+  method, as an `ApiError` with a fixed message and the code's status; everything else refuses.
+- 2745ca4: An isolated conversation target provider can now register `ctx.deviceAccess.onServiceEvent`
+  during setup. The existing delivery job runs each event on a worker lane and waits for the
+  child's handler. The handler's conversation writes reach only the device owner's conversations
+  on that device, and each write names its conversation. Only a resolved handler advances the
+  delivered sequence, and a revoked grant refuses the event before the child runs.
+- 31475dd: The isolation test seam gains `deviceAccessFixture` (5.1e): a named test plugin that declares
+  device access is admitted to the isolated tier, and the execution decision drops only the server
+  forcing keys of `permissions.deviceaccess`, `.loopbackports` and `.siteaccess` for it (host services
+  stay refused). Every isolated child's `ctx.deviceAccess` is now a frozen object whose methods refuse
+  with `DeviceAccessError` `capability_missing` and no broker frame, instead of a getter that throws
+  when the group is read. Production placement is unchanged.
+- 35afa1c: An isolated child's `ctx.deviceAccess.reportBlockedHosts`, `requestSiteAccess` and tool-scoped
+  `siteGrants` are brokered to the host, which runs them with the invocation's own live tool call
+  (a call identity the invocation does not hold is refused). `siteGrants` reads the acting account
+  and the live conversation only. Errors cross as `DeviceAccessError` with the fixed broker message.
+  Report frames follow the per-invocation limits (32 frames, 64 hosts per frame, 256 hosts), past
+  which they are dropped, and they settle before the invocation's result. Watcher runs drop reports
+  and refuse site calls. The other methods still refuse without a frame. Placement still isolates
+  such a revision only under the isolation test seam.
+- d2cf04a: `ctx.deviceAccess.request` takes a viewer's `DeviceAccessScope` instead of a tool call inside a
+  unary route handler serving that verified viewer: the kernel checks the scope against the route's
+  viewer field by field, always runs it `ifRunning`, cuts its timeout to the route's remaining
+  budget, and refuses `not_owner` anywhere else. A Browser request made with a tool call context
+  that is not a live tool call is refused (the panel uses the scope form). An `ifRunning` request no
+  longer binds a device to a conversation without one. A unary route's device access budget counts
+  from the request's receipt, in process too, and a clamped loopback refresh leaves the answer a
+  second. The route device access seam is host-only, and an expired embed caller is refused at use.
+- 5ea2851: Bind isolated device-local provider calls to their kernel callers (test seam only): each lease point
+  hands its lease and authority to the provider explicitly, the conversation-deleted notice, the owed
+  loopback refresh and the service network renewal act as the device owner read from the kernel's
+  rows for their one method (dropped when the owner is removed or disabled), a service request or
+  start that cannot fit its budget is refused before any frame, and the relay checks a service
+  admission's owner and a service spec's file and env keys.
+- ca233c0: Harden the isolated device-local work pipe (test seam only): a sent request with a lost, withheld
+  or forged answer is reported as an unknown outcome, an exec whose answer cannot fit its budget is
+  refused before any frame, and only the device owner acts on the machine (a worker only stops work).
+- 3286121: Isolated device providers (test seam only): service calls (ensure, status, stop, request, host
+  stop, tree stop and service network sync) run through the broker step, stops on the reserved
+  control path, and the dial-in relay carries the service bodies to the authenticated socket.
+  openStream relays only the open step: the host then holds the stream over its own tickets,
+  closes it on caller abort, revocation, lease loss or connection replacement, and caps held
+  streams per lane and org.
+- 064d2d2: Isolated device streams (test seam only): the per-lane stream slot is reserved before the open
+  step, so an open over the cap never reaches the machine; a stream the machine closes is released
+  at once (its last delivered messages stay readable); openStream is refused when the caller's
+  deadline is more than 60 s away; a failed idle recheck closes the stream as revoked.
+- 961b9cc: Isolated device providers (test seam only): lifecycle, file and command calls run through the
+  broker step on a host-built request, and the dial-in relay carries these ordinary requests to the
+  authenticated socket with the body bound into the pin. The child relays a one-use receipt and
+  never sees file bytes, command input or output.
+- 7e0e369: Under the isolation test seam's device access entry only, a host service no longer forces the
+  server in process: the server stays isolated and the host key forces the device realm, which the
+  isolated admission takes from the live grant (never a harness flag). A device-only grant keeps
+  host services for that seamed server until its device realm is revoked. Production placement and
+  grants are unchanged.
+- ca0cebd: The isolation load harness judges its latency rows (warm and cold p95 / p99, model first delta,
+  lane start) against an expectation computed on the run host instead of fixed milliseconds
+  (#1519): it calibrates the host (chain, lane start, CPU and `path` probes), writes the
+  expectation and its SHA-256 before the isolated arm, marks a saturated window invalid (which ends
+  a capacity ramp), and reports a "Hardware-derived expectations" section. The fixed figures stay
+  as 4 vCPU reference values. For the harness only, the kernel exports the RPC frame coding, the
+  sandbox start and RPC peer (the lane start probe goes through the guard), the path benchmarks
+  of each platform component (`openPathBenches`), `EffectiveConfigs` (the harness resolves a
+  call's config as the tool pipeline does), and diagnostics channels for a traced call's path
+  stages (with the thread's schedstat wait) and its own kernel PostgreSQL round trips; they
+  publish nothing without a subscriber and a call id; a kernel round trip is attributed to the
+  call that issued it whatever context checked its client out, and a traced borrow counts its round
+  trips. The isolation stack's readiness waits fail at once when a container exits, with its exit
+  code and last log lines, and the files it hands to containers are made readable whatever the
+  umask. A failed isolated `initialize` carries the child's reason as the error's detail (never in
+  the error itself), so a lane that cannot start says why.
+- 67fa838: Isolation diagnostics: a traced isolated call's brokered `net.fetch` now publishes its stages on
+  `capybara.isolation.netFetch` (policy, egress check and DNS lookups, dispatch, new or reused
+  upstream socket with its connect time, response headers). The isolation load harness reports them
+  per call as `kernelTiming.net`, with the `net.read` callbacks that deliver the body (#1519).
+  Diagnostics only: untraced calls allocate nothing and no behaviour changes.
+- b24c099: Isolated extensions: the child now sends an invocation's `ctx.db` connection checkout waits (the
+  `capybara.isolation.pg_acquire_seconds` histogram and the `capybara.isolation.pgAcquire`
+  diagnostics channel) on the call's terminal RPC frame instead of in a separate
+  `broker.metrics.pgAcquire` callback, so a call costs no extra frame, hop or serving callback
+  permit for its metric, traced or not (#1519). The terminal frame is the answer or the error
+  alike: a call that fails (a refused lease at the lane's limit, an exhausted backend pool) or is
+  cancelled or runs out of time still reports its waits. Failed checkouts now count too, with how
+  long they waited: the histogram gets an `outcome` label (`ok` or `failed`), so `outcome="ok"` is
+  the checkout latency the histogram showed before. The kernel asks for the waits only on an org
+  lane of a revision that declares tables. At most 64 samples per frame, rounded to the
+  microsecond; only a lane that closes before the child answers sends none. The diagnostics event
+  carries the call id of a traced call and its failed waits apart.
+  
+  New counter `capybara.isolation.pg_acquire_samples_dropped`, labelled like the histogram without
+  `outcome`: the samples a call could not send, those beyond its 64-sample reservoir and those left
+  off a terminal frame that would not fit with them, at the 256 KiB frame limit or under
+  write-buffer pressure (a lost metric never fails the call: the frame goes without its waits and
+  carries their count instead). The count is child-reported, so the kernel accepts only an integer
+  from 0 to 1,024 (16 reservoirs) per call and closes the lane on a fraction, a negative count,
+  more than that, or a count on a call that did not ask for waits.
+- 33783dc: The dial-in `settled` receipt no longer has a `sameBoot` proof: protocol 8 work recorded no process containment, so only a reboot of the original machine settles it. The kernel now challenges a machine that owes legacy work on its original boot even when only host debt is owed, so the device can stop what it can and ask its user to restart, and it accepts only a reboot receipt. The fake dial-in machine's `settle` option returns `false` or a reboot proof.
+- 30ce6de: Object storage runs only in the isolated extension tier. A replica without
+  `extensionHost.isolation` refuses its object store and does not start. Any other `object-store@1`
+  provider beside the required bootstrap store is refused, not elected. The CLI no longer sets up
+  object storage: `capybara bootstrap` leaves entries whose files need it to the next kernel start,
+  and `capybara plugins import` refuses them (import from `/admin/plugins`). The isolation harness's
+  `storage` option accepts only `{ isolated: true, s3 }` and installs the brokered store.
+  Isolated dual replicas also offer `replica.createOrg(owner, plugins)` (an org created through the
+  kernel's route with `plugins` switched on) and `replica.callTool(call)` (a tool of an isolated
+  plugin called through its isolated lane, as the runtime would).
+- 9365e1b: Isolated extensions: a request carries a PostgreSQL lease token only when the revision's
+  kernel-derived permission set has tables. Pre-issued tokens have their own cap of 16 per lane,
+  and tokens the child asks for keep all 32 of theirs. The child asks for a new token only when
+  the lane refused the pre-issued one (`28000`).
+- c123294: The isolated extensions' PostgreSQL multiplexer turns Nagle off on its TCP upstream socket. With
+  Nagle on, every statement from an isolated extension to a remote PostgreSQL waited for a delayed
+  ACK, about 40 ms each.
+- 89d6d6c: The execution realm decision and forcing key retirement look up a surface permission by its whole
+  key when the key has no `:`, instead of cutting off its last character.
+- Updated dependencies [d2cf04a]
+- Updated dependencies [33783dc]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.136
+
 ## 0.1.0-rc.197
 
 ### Patch Changes
