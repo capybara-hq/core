@@ -3416,6 +3416,13 @@ export const HOST_PROVIDED_PACKAGES: readonly ["@capybara-hq/plugin-sdk", "zod"]
 export function hostSdkProblem(sdk: string, hostSdkVersion: string): string | undefined;
 
 // @public
+export interface HostServiceStart {
+    at: string;
+    service: string;
+    state: "waiting" | "denied" | "running";
+}
+
+// @public
 export interface HostServiceStop {
     machineId: string;
     placementId: string;
@@ -5439,6 +5446,7 @@ export const PERSONAL_CREDENTIALS_KEY = "permissions.credentials.personal";
 export interface PersonalDeviceView {
     deviceId: string;
     hostServices: boolean | null;
+    hostServiceStarts: HostServiceStart[];
     name: string;
     online: boolean;
     restartingHostServices: string[];

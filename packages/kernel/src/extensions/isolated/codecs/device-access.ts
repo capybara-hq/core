@@ -504,6 +504,15 @@ const personalDevice = z.strictObject({
   online: z.boolean(),
   hostServices: z.boolean().nullable(),
   restartingHostServices: z.array(service).max(DEVICE_SERVICE_FILES_MAX),
+  hostServiceStarts: z
+    .array(
+      z.strictObject({
+        service,
+        state: z.enum(["waiting", "denied", "running"]),
+        at: z.iso.datetime({ offset: true }),
+      }),
+    )
+    .max(DEVICE_SERVICE_FILES_MAX),
 });
 const personalDevices = z.array(personalDevice).max(PERSONAL_DEVICES_MAX);
 

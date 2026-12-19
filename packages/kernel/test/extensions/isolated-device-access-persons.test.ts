@@ -50,6 +50,7 @@ const device = {
   online: true,
   hostServices: true,
   restartingHostServices: [],
+  hostServiceStarts: [{ service: "agents", state: "denied", at: "2026-12-19T00:00:00.000Z" }],
 };
 const status = {
   name: "agents",
@@ -190,7 +191,19 @@ describe("an org UI action's or query's host service calls (5.1e PR 4p)", () => 
         signal,
       ),
     ).rejects.toThrow();
-    expect(personalDevices).toHaveBeenCalledTimes(2);
+    // nor a start outcome the SDK does not declare
+    personalDevices.mockResolvedValueOnce([
+      { ...device, hostServiceStarts: [{ service: "agents", state: "stopped", at: "x" }] },
+    ]);
+    await expect(
+      broker(
+        "broker.deviceAccess.personalDevices",
+        [{ orgId: "org-a", accountId: "owner" }],
+        uiInvocation(handle),
+        signal,
+      ),
+    ).rejects.toThrow();
+    expect(personalDevices).toHaveBeenCalledTimes(3);
   });
 
   it("carries a backend refusal's code with the fixed message", async () => {
