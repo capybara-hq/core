@@ -34,6 +34,17 @@ export {
   type TestS3,
 } from "./containers.js";
 export {
+  type DeviceEngineGuardHarness,
+  type DeviceEngineGuardHarnessOptions,
+  GUARD_TEST_IMAGES,
+  type GuardClient,
+  type GuardResponse,
+  type GuardTarget,
+  type GuardUpgrade,
+  guardCallerProof,
+  startDeviceEngineGuardHarness,
+} from "./device-engine-guard.js";
+export {
   type ConformanceOutcome,
   CUT_ALLOWANCE_MS,
   collectFailures,

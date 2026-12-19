@@ -1,0 +1,481 @@
+{
+  "source": "capybara-hq/plugins plugins/device-docker at 8c7b31b215cb03f1bfdab550c6edd4a5bdcfcd5a (plugins#554)",
+  "how": "The real createDockerSandbox (src/provider.ts, its src/docker-api.ts client on the wire) driven through createFileSystem, create, suspend, destroy and destroyFileSystemByName against a recording Engine; each distinct request kept once, in order. Placeholders: {fs} the file system name, {name} the instance name, {exec} an exec ID, {sandboxImage} and {egressImage} the pinned references. The egress proxy env DENIED_CIDRS (the recording host addresses) is replaced by a documentation range. Host and the per-request Connection: close of the client (agent: false) are the transport's own headers, and content-length is the recorded body's: the replay sends the recorded method, target, content type and body (and the upgrade headers of an exec start) on its own connection.",
+  "requests": [
+    {
+      "op": "createFileSystem",
+      "method": "GET",
+      "target": "/v1.44/volumes/{fs}-workspace",
+      "headers": {
+        "Connection": "close"
+      }
+    },
+    {
+      "op": "createFileSystem",
+      "method": "POST",
+      "target": "/v1.44/volumes/create",
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "150",
+        "Connection": "close"
+      },
+      "body": {
+        "Name": "{fs}-workspace",
+        "Labels": {
+          "dev.capybara.sandbox": "1",
+          "dev.capybara.sandbox.name": "{fs}",
+          "dev.capybara.sandbox.role": "workspace"
+        }
+      }
+    },
+    {
+      "op": "createFileSystem",
+      "method": "POST",
+      "target": "/v1.44/volumes/create",
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "144",
+        "Connection": "close"
+      },
+      "body": {
+        "Name": "{fs}-skills",
+        "Labels": {
+          "dev.capybara.sandbox": "1",
+          "dev.capybara.sandbox.name": "{fs}",
+          "dev.capybara.sandbox.role": "skills"
+        }
+      }
+    },
+    {
+      "op": "createFileSystem",
+      "method": "DELETE",
+      "target": "/v1.44/volumes/{fs}-services",
+      "headers": {
+        "Connection": "close"
+      }
+    },
+    {
+      "op": "createFileSystem",
+      "method": "POST",
+      "target": "/v1.44/volumes/create",
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "143",
+        "Connection": "close"
+      },
+      "body": {
+        "Name": "{fs}-services",
+        "Labels": {
+          "dev.capybara.sandbox": "1",
+          "dev.capybara.sandbox.name": "{fs}",
+          "dev.capybara.sandbox.role": "svc"
+        }
+      }
+    },
+    {
+      "op": "createFileSystem",
+      "method": "POST",
+      "target": "/v1.44/volumes/create",
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "136",
+        "Connection": "close"
+      },
+      "body": {
+        "Name": "{fs}-bg",
+        "Labels": {
+          "dev.capybara.sandbox": "1",
+          "dev.capybara.sandbox.name": "{fs}",
+          "dev.capybara.sandbox.role": "bg"
+        }
+      }
+    },
+    {
+      "op": "create",
+      "method": "GET",
+      "target": "/v1.44/containers/{name}/json",
+      "headers": {
+        "Connection": "close"
+      }
+    },
+    {
+      "op": "create",
+      "method": "GET",
+      "target": "/v1.44/containers/{name}-egress/json",
+      "headers": {
+        "Connection": "close"
+      }
+    },
+    {
+      "op": "create",
+      "method": "DELETE",
+      "target": "/v1.44/containers/{name}?force=true",
+      "headers": {
+        "Connection": "close"
+      }
+    },
+    {
+      "op": "create",
+      "method": "DELETE",
+      "target": "/v1.44/containers/{name}-egress?force=true",
+      "headers": {
+        "Connection": "close"
+      }
+    },
+    {
+      "op": "create",
+      "method": "DELETE",
+      "target": "/v1.44/networks/{name}-net",
+      "headers": {
+        "Connection": "close"
+      }
+    },
+    {
+      "op": "create",
+      "method": "GET",
+      "target": "/v1.44/networks/cap-sandbox",
+      "headers": {
+        "Connection": "close"
+      }
+    },
+    {
+      "op": "create",
+      "method": "POST",
+      "target": "/v1.44/networks/create",
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "182",
+        "Connection": "close"
+      },
+      "body": {
+        "Name": "cap-sandbox",
+        "Driver": "bridge",
+        "Options": {
+          "com.docker.network.bridge.enable_icc": "false"
+        },
+        "Labels": {
+          "dev.capybara.sandbox": "1",
+          "dev.capybara.sandbox.role": "shared-network"
+        }
+      }
+    },
+    {
+      "op": "create",
+      "method": "GET",
+      "target": "/v1.44/version",
+      "headers": {
+        "Connection": "close"
+      }
+    },
+    {
+      "op": "create",
+      "method": "POST",
+      "target": "/v1.44/networks/create",
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "249",
+        "Connection": "close"
+      },
+      "body": {
+        "Name": "{name}-net",
+        "Driver": "bridge",
+        "Internal": true,
+        "EnableIPv6": false,
+        "Options": {
+          "com.docker.network.bridge.inhibit_ipv4": "true"
+        },
+        "Labels": {
+          "dev.capybara.sandbox": "1",
+          "dev.capybara.sandbox.name": "{name}",
+          "dev.capybara.sandbox.role": "network"
+        }
+      }
+    },
+    {
+      "op": "create",
+      "method": "POST",
+      "target": "/v1.44/volumes/create",
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "148",
+        "Connection": "close"
+      },
+      "body": {
+        "Name": "{name}-egress-conf",
+        "Labels": {
+          "dev.capybara.sandbox": "1",
+          "dev.capybara.sandbox.name": "{name}",
+          "dev.capybara.sandbox.role": "egress-conf"
+        }
+      }
+    },
+    {
+      "op": "create",
+      "method": "POST",
+      "target": "/v1.44/containers/create?name={name}-egress",
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "1337",
+        "Connection": "close"
+      },
+      "body": {
+        "Image": "{egressImage}",
+        "Env": [
+          "MODE=allowlist",
+          "ALLOW_HOSTS=[]",
+          "PORT=3128",
+          "SOCKS_PORT=1080",
+          "FENCE=1",
+          "DENIED_CIDRS=[\"192.0.2.1/32\"]"
+        ],
+        "Labels": {
+          "dev.capybara.sandbox": "1",
+          "dev.capybara.sandbox.name": "{name}",
+          "dev.capybara.sandbox.role": "egress",
+          "dev.capybara.sandbox.fence": "1"
+        },
+        "HostConfig": {
+          "NetworkMode": "cap-sandbox",
+          "Init": true,
+          "ReadonlyRootfs": true,
+          "CapDrop": ["ALL"],
+          "SecurityOpt": ["no-new-privileges:true"],
+          "Memory": 134217728,
+          "MemorySwap": 134217728,
+          "NanoCpus": 500000000,
+          "PidsLimit": 128,
+          "Tmpfs": {
+            "/run/egress": "rw,noexec,nosuid,nodev,size=64k,uid=1000,gid=1000,mode=0700"
+          },
+          "Mounts": [
+            {
+              "Type": "volume",
+              "Source": "{name}-egress-conf",
+              "Target": "/config"
+            },
+            {
+              "Type": "volume",
+              "Source": "{name}-bg",
+              "Target": "/bg",
+              "ReadOnly": true
+            }
+          ]
+        },
+        "NetworkingConfig": {
+          "EndpointsConfig": {
+            "cap-sandbox": {},
+            "{name}-net": {}
+          }
+        }
+      }
+    },
+    {
+      "op": "create",
+      "method": "POST",
+      "target": "/v1.44/containers/{name}-egress/start",
+      "headers": {
+        "Connection": "close",
+        "Content-Length": "0"
+      }
+    },
+    {
+      "op": "create",
+      "method": "POST",
+      "target": "/v1.44/containers/{name}-egress/exec",
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "134",
+        "Connection": "close"
+      },
+      "body": {
+        "AttachStdin": false,
+        "AttachStdout": true,
+        "AttachStderr": true,
+        "Tty": false,
+        "Cmd": ["wget", "-q", "-O", "-", "http://127.0.0.1:3128/healthz"]
+      }
+    },
+    {
+      "op": "create",
+      "method": "POST",
+      "target": "/v1.44/exec/{exec}/start",
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "28",
+        "connection": "Upgrade",
+        "upgrade": "tcp"
+      },
+      "body": {
+        "Detach": false,
+        "Tty": false
+      }
+    },
+    {
+      "op": "create",
+      "method": "GET",
+      "target": "/v1.44/exec/{exec}/json",
+      "headers": {
+        "Connection": "close"
+      }
+    },
+    {
+      "op": "create",
+      "method": "POST",
+      "target": "/v1.44/containers/create?name={name}",
+      "headers": {
+        "content-type": "application/json",
+        "content-length": "1784",
+        "Connection": "close"
+      },
+      "body": {
+        "Image": "{sandboxImage}",
+        "User": "0:0",
+        "WorkingDir": "/workspace",
+        "Cmd": ["sleep", "infinity"],
+        "Env": [
+          "HOME=/workspace",
+          "LANG=C.UTF-8",
+          "HTTP_PROXY=http://{name}-egress:3128",
+          "HTTPS_PROXY=http://{name}-egress:3128",
+          "http_proxy=http://{name}-egress:3128",
+          "https_proxy=http://{name}-egress:3128",
+          "NO_PROXY=localhost,127.0.0.1,::1",
+          "no_proxy=localhost,127.0.0.1,::1",
+          "ALL_PROXY=http://{name}-egress:3128",
+          "all_proxy=http://{name}-egress:3128",
+          "GRPC_PROXY=http://{name}-egress:3128",
+          "grpc_proxy=http://{name}-egress:3128",
+          "GIT_SSH_COMMAND=ssh -o ProxyCommand='nc -X 5 -x {name}-egress:1080 %h %p'"
+        ],
+        "Labels": {
+          "dev.capybara.sandbox": "1",
+          "dev.capybara.sandbox.name": "{name}",
+          "dev.capybara.sandbox.role": "sandbox",
+          "dev.capybara.sandbox.services": "3",
+          "dev.capybara.sandbox.fence": "1"
+        },
+        "HostConfig": {
+          "Runtime": "runc",
+          "Init": true,
+          "NanoCpus": 1000000000,
+          "Memory": 536870912,
+          "MemorySwap": 536870912,
+          "PidsLimit": 1024,
+          "ReadonlyRootfs": true,
+          "CapDrop": ["ALL"],
+          "SecurityOpt": ["no-new-privileges:true"],
+          "IpcMode": "private",
+          "NetworkMode": "{name}-net",
+          "ShmSize": 134217728,
+          "Tmpfs": {
+            "/tmp": "rw,nosuid,nodev,size=256m,mode=1777",
+            "/run/capybara-svc": "rw,nosuid,nodev,size=64m,uid=1100,gid=1100,mode=0700"
+          },
+          "Mounts": [
+            {
+              "Type": "volume",
+              "Source": "{fs}-workspace",
+              "Target": "/workspace"
+            },
+            {
+              "Type": "volume",
+              "Source": "{fs}-skills",
+              "Target": "/skills",
+              "ReadOnly": true
+            },
+            {
+              "Type": "volume",
+              "Source": "{fs}-skills",
+              "Target": "/opt/capybara/skills"
+            },
+            {
+              "Type": "volume",
+              "Source": "{fs}-services",
+              "Target": "/var/lib/capybara/svc"
+            },
+            {
+              "Type": "volume",
+              "Source": "{fs}-bg",
+              "Target": "/var/lib/capybara/bg"
+            },
+            {
+              "Type": "volume",
+              "Source": "{name}-egress-conf",
+              "Target": "/var/lib/capybara/history",
+              "ReadOnly": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "op": "create",
+      "method": "POST",
+      "target": "/v1.44/images/create?fromImage={sandboxImage}",
+      "headers": {
+        "Connection": "close",
+        "Content-Length": "0"
+      }
+    },
+    {
+      "op": "create",
+      "method": "POST",
+      "target": "/v1.44/containers/{name}/start",
+      "headers": {
+        "Connection": "close",
+        "Content-Length": "0"
+      }
+    },
+    {
+      "op": "suspend",
+      "method": "POST",
+      "target": "/v1.44/containers/{name}/stop?t=5",
+      "headers": {
+        "Connection": "close",
+        "Content-Length": "0"
+      }
+    },
+    {
+      "op": "suspend",
+      "method": "POST",
+      "target": "/v1.44/containers/{name}-egress/stop?t=5",
+      "headers": {
+        "Connection": "close",
+        "Content-Length": "0"
+      }
+    },
+    {
+      "op": "destroy",
+      "method": "GET",
+      "target": "/v1.44/images/{egressImage}/json",
+      "headers": {
+        "Connection": "close"
+      }
+    },
+    {
+      "op": "destroy",
+      "method": "POST",
+      "target": "/v1.44/containers/{name}-egress/unpause",
+      "headers": {
+        "Connection": "close",
+        "Content-Length": "0"
+      }
+    },
+    {
+      "op": "destroyFileSystem",
+      "method": "DELETE",
+      "target": "/v1.44/containers/{fs}?force=true",
+      "headers": {
+        "Connection": "close"
+      }
+    },
+    {
+      "op": "destroyFileSystem",
+      "method": "DELETE",
+      "target": "/v1.44/containers/{fs}-egress?force=true",
+      "headers": {
+        "Connection": "close"
+      }
+    }
+  ]
+}
