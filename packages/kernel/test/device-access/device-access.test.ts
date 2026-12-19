@@ -1937,8 +1937,9 @@ describe("ctx.deviceAccess loopback port grants", () => {
       conversationId: s.conversationId,
     });
     expect(await loopbackPortsInOrg(LOOPBACK, scopeOf())).toEqual([view]);
-    // Ordinary service refreshes carry the baseline without private host grants.
-    expect((await sentSince(from)).at(-1)?.privateHosts).toEqual([]);
+    // Ordinary service refreshes carry the baseline without private host grants; the refresh the
+    // grant owes may still be on its way.
+    await expect.poll(async () => (await sentSince(from)).at(-1)?.privateHosts).toEqual([]);
     // granting it again answers the live grant
     const again = await grantLoopbackPortInOrg(LOOPBACK, { ...scopeOf(), port: 3999 });
     expect(again).toEqual(view);
@@ -2284,7 +2285,7 @@ describe("ctx.deviceAccess loopback port grants", () => {
     await revokeLoopbackPortInOrg(LOOPBACK, { ...scopeOf(), port: 3999 });
     expect(direct.mock.calls.map((c) => c[1])).toEqual([ID]);
     expect(await loopbackPortsInOrg(LOOPBACK, scopeOf())).toEqual([]);
-    expect((await sentSince(from)).at(-1)?.privateHosts).toEqual([]);
+    await expect.poll(async () => (await sentSince(from)).at(-1)?.privateHosts).toEqual([]);
     const audits = await auditsOf("device.loopback_revoked");
     expect(audits).toHaveLength(1);
     expect(audits[0]?.actor_account_id).toBe(s.accountId);
