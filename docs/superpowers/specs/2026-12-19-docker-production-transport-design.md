@@ -189,7 +189,13 @@ device Engine D           isolation guard ◄── probe socket (§2.3), paired
   them); any other key refuses, even when empty. `SecurityOpt` is exactly `no-new-privileges`
   until C4 adds the seccomp profile. `Runtime` is `runsc` in paired mode and `runc` or `runsc` in
   device-only mode. In both modes the create's `Image` and an `images/create` `fromImage` must be
-  exactly one of the pinned references. An exec create with `Privileged` other than false refuses.
+  exactly one of the pinned references. `CapDrop` (`["ALL"]`), `ReadonlyRootfs: true` and
+  `Init: true` are required. A container named `cap-device-<deviceId>-g<generation>` mounts only
+  volumes named `cap-device-<deviceId>-…`; a create under any other name (the egress proxy's name
+  is C4's) mounts nothing. tmpfs options are only `noexec`, `nosuid`, `nodev`, `size=N[kmg]` and
+  an octal `mode=NNNN`. A volume create uses the local driver with no options, or exactly the
+  configured `volumeDriver` (`DEVICE_ENGINE_VOLUME_DRIVER`) with only `size`. An exec create sends
+  only `Cmd`, `User`, `WorkingDir`, `Env`, the attach flags, `Tty` and `Privileged: false`.
 - **Source and floods.** HAProxy deletes any client copy of `x-capybara-src` and sets its own (C2b).
   The guard requires the header, rate-limits attests per source, and bounds concurrent probes to
   the probe cap.
