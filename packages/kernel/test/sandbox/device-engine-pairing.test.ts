@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { DEVICE_PROVIDER_EXTENSION_POINT, isDeviceRequestNotSent } from "@capybara-hq/plugin-sdk";
+import {
+  DEVICE_PROVIDER_EXTENSION_POINT,
+  isDeviceRequestNotSent,
+  isSandboxOperationOutcomeUnknownError,
+} from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import pg from "pg";
@@ -127,6 +131,7 @@ beforeEach(async () => {
   d.reply = undefined;
   d.info = defaultInfoD();
   d.images = new Set([SANDBOX_IMAGE, EGRESS_IMAGE]);
+  relay.intercept = undefined;
   await asPlatform("test reset", async () => {
     await db().deleteFrom("device_engine_pairings").execute();
     await db().deleteFrom("audit_events").where("action", "like", "device_engine.%").execute();
@@ -451,6 +456,68 @@ describe("the connection", () => {
   });
 });
 
+/** A send whose bytes left the kernel and whose outcome it cannot know: never device.unavailable. */
+async function expectOutcomeUnknown(promise: Promise<unknown>) {
+  const error = await promise.then(
+    () => undefined,
+    (e: unknown) => e,
+  );
+  expect(isSandboxOperationOutcomeUnknownError(error)).toBe(true);
+  expect((error as { reason?: string }).reason).toBe("outcome_unknown");
+  expect((error as { code?: string }).code).not.toBe("device.unavailable");
+  expect(isDeviceRequestNotSent(error)).toBe(false);
+}
+
+describe("after a business send", () => {
+  const inspectPath = `/v1.44/containers/${CONTAINER}/json`;
+  const onInspect = (action: string) => (line: string) =>
+    line.startsWith(`GET ${inspectPath} `) ? action : undefined;
+  async function attested() {
+    await seedRow({});
+    const opened = await open(isolated);
+    await opened.route.attest(new AbortController().signal);
+    return opened;
+  }
+
+  it("is outcome_unknown, never device.unavailable, when the connection drops after the write", async () => {
+    const { route } = await attested();
+    relay.intercept = onInspect("drop");
+    await expectOutcomeUnknown(route.send(wire("GET", inspectPath), new AbortController().signal));
+    // The request did reach the Engine: that is why its outcome is unknown.
+    await d.waitForRequest(inspectPath);
+  });
+
+  it("is outcome_unknown on a proxy 502 after the write", async () => {
+    const { route } = await attested();
+    relay.intercept = onInspect(
+      "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    );
+    await expectOutcomeUnknown(route.send(wire("GET", inspectPath), new AbortController().signal));
+    await d.waitForRequest(inspectPath);
+  });
+
+  it("keeps an attest refusal device.unavailable with zero business bytes", async () => {
+    await seedRow({ tag: "b".repeat(64) });
+    await expectRefused(suspendCall(await open(isolated)), "tag_mismatch");
+    expect(d.business()).toEqual([]);
+  });
+
+  it("reports a request after a Connection: close answer as not sent", async () => {
+    const { route } = await attested();
+    relay.intercept = onInspect(
+      "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+    );
+    const signal = new AbortController().signal;
+    await expect(route.send(wire("GET", inspectPath), signal)).resolves.toEqual({});
+    const next = await route.send(wire("GET", inspectPath), signal).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect(isDeviceRequestNotSent(next)).toBe(true);
+    await d.waitForRequest(inspectPath);
+  });
+});
+
 describe("required facts", () => {
   it("refuses isolated placement without runsc, before any business byte", async () => {
     await seedRow({});
@@ -539,6 +606,98 @@ describe("required facts", () => {
     expect(d.business().map((r) => r.path)).toEqual([
       "/v1.44/containers/create?name=cap-device-d7-g1",
     ]);
+  });
+});
+
+describe("container lifecycle gates", () => {
+  const create = () =>
+    wire(
+      "POST",
+      "/v1.44/containers/create",
+      { name: CONTAINER },
+      { Image: SANDBOX_IMAGE, HostConfig: { Runtime: "runsc", NetworkMode: "none" } },
+    );
+  const restart = () => wire("POST", `/v1.44/containers/${CONTAINER}/restart`);
+  const unpause = () => wire("POST", `/v1.44/containers/${CONTAINER}/unpause`);
+  const inspect = () => wire("GET", `/v1.44/containers/${CONTAINER}/json`);
+
+  it("gates restart like start: only after a create and an inspect on this route", async () => {
+    await seedRow({});
+    const signal = new AbortController().signal;
+    const first = await open(isolated);
+    await first.route.attest(signal);
+    await first.route.send(create(), signal);
+    await first.route.attest(signal);
+    await expectRefused(first.route.send(restart(), signal), "request_refused");
+    const second = await open(isolated);
+    await second.route.attest(signal);
+    await second.route.send(create(), signal);
+    await second.route.attest(signal);
+    await second.route.send(inspect(), signal);
+    await second.route.attest(signal);
+    await second.route.send(restart(), signal);
+    expect(d.business().map((r) => r.path)).toEqual([
+      `/v1.44/containers/create?name=${CONTAINER}`,
+      `/v1.44/containers/create?name=${CONTAINER}`,
+      `/v1.44/containers/${CONTAINER}/json`,
+      `/v1.44/containers/${CONTAINER}/restart`,
+    ]);
+  });
+
+  it("admits unpause only for a container this route has inspected", async () => {
+    await seedRow({});
+    const signal = new AbortController().signal;
+    const first = await open(isolated);
+    await first.route.attest(signal);
+    await expectRefused(first.route.send(unpause(), signal), "request_refused");
+    const second = await open(isolated);
+    await second.route.attest(signal);
+    await second.route.send(inspect(), signal);
+    await second.route.attest(signal);
+    await second.route.send(unpause(), signal);
+    expect(d.business().map((r) => r.path)).toEqual([
+      `/v1.44/containers/${CONTAINER}/json`,
+      `/v1.44/containers/${CONTAINER}/unpause`,
+    ]);
+  });
+});
+
+describe("image pulls", () => {
+  const pull = () => wire("POST", "/v1.44/images/create", { fromImage: EGRESS_IMAGE });
+  const streamed = (body: string) => (r: { path: string }) =>
+    r.path.startsWith("/v1.44/images/create") ? jsonReply(200, body, "chunked") : undefined;
+
+  it("reads a progress stream longer than 4 MiB line by line and answers its last status", async () => {
+    await seedRow({});
+    const line = `{"status":"Downloading","progressDetail":{"current":1,"total":2},"id":"${"f".repeat(12)}"}\n`;
+    const body =
+      line.repeat(Math.ceil((5 * 1024 * 1024) / line.length)) + '{"status":"Downloaded"}\n';
+    expect(body.length).toBeGreaterThan(4 * 1024 * 1024);
+    d.reply = streamed(body);
+    const { route } = await open(isolated);
+    const signal = new AbortController().signal;
+    await route.attest(signal);
+    await expect(route.send(pull(), signal)).resolves.toEqual({ status: "Downloaded" });
+  });
+
+  it("refuses a progress line over 64 KiB as an unknown outcome", async () => {
+    await seedRow({});
+    d.reply = streamed(`{"status":"${"x".repeat(65 * 1024)}"}\n{"status":"Downloaded"}\n`);
+    const { route } = await open(isolated);
+    const signal = new AbortController().signal;
+    await route.attest(signal);
+    await expectOutcomeUnknown(route.send(pull(), signal));
+  });
+
+  it("treats an error line in the stream as a failed pull", async () => {
+    await seedRow({});
+    d.reply = streamed(
+      '{"status":"Pulling"}\n{"errorDetail":{"message":"manifest unknown"},"error":"manifest unknown"}\n',
+    );
+    const { route } = await open(isolated);
+    const signal = new AbortController().signal;
+    await route.attest(signal);
+    await expectRefused(route.send(pull(), signal), "pull_failed");
   });
 });
 

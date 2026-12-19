@@ -18,7 +18,12 @@ import {
   MAX_ENGINE_RESPONSE,
 } from "./connection.js";
 import { DeviceEnginePairings } from "./pairings.js";
-import { DeviceEngineRouteRefusal, refuseRoute, routeNotSent } from "./refusal.js";
+import {
+  DeviceEngineOutcomeUnknown,
+  DeviceEngineRouteRefusal,
+  refuseRoute,
+  routeNotSent,
+} from "./refusal.js";
 
 /**
  * Where the revision runs, which decides the Engine mode the route requires (spec §2.3, N2):
@@ -65,6 +70,8 @@ const QUERY_KEY = /^[A-Za-z0-9_]+$/;
 const QUERY_VALUE = /^[A-Za-z0-9_.:/@-]*$/;
 const PATH = /^\/v1\.44\/[A-Za-z0-9._:@/-]+$/;
 const HEADERS = new Set(["Content-Type", "X-Registry-Auth"]);
+/** One line of an image pull's progress stream; a longer line refuses the answer. */
+export const MAX_PULL_LINE = 64 * 1024;
 
 interface Wire {
   method: "GET" | "POST" | "DELETE";
@@ -121,7 +128,14 @@ function strictWire(text: string, origin: string): Wire {
  * Request rules the route enforces on top of the guard (the coordinator's C3 rules):
  * - while a pinned image is missing, only `images/create?fromImage=<that exact digest>` is sent;
  * - a container create names a pinned image by digest and the placement's forced runtime;
- * - a container start follows a create on this route and an inspect of that container after it.
+ * - a container start or restart (Docker starts a created container on restart) follows a create
+ *   on this route and an inspect of that container after it;
+ * - an unpause names a container this route has inspected.
+ *
+ * Outcomes: a refusal before a business byte is written is `device.unavailable` (or not sent when
+ * the route is unreachable). Once a business request is written, a lost connection, a non-2xx
+ * answer other than 404 (such as the proxy's 502) or an answer that fails validation is
+ * {@link DeviceEngineOutcomeUnknown}: the Engine may have acted, so it is never replayed (spec §4).
  */
 class Route {
   private connection: GuardConnection | undefined;
@@ -133,6 +147,8 @@ class Route {
   private sent = false;
   /** Containers created on this route (by name and by ID) and whether inspected since. */
   private readonly created = new Map<string, { inspected: boolean; peer: string }>();
+  /** Containers (by the path segment used) that a 2xx inspect on this route answered. */
+  private readonly inspected = new Set<string>();
   engineId = "";
 
   constructor(
@@ -233,6 +249,7 @@ class Route {
       .join("&");
     const body = wire.body === undefined ? undefined : Buffer.from(JSON.stringify(wire.body));
     let written = false;
+    const progress = kind === "pull" ? new PullProgress() : undefined;
     let response: Awaited<ReturnType<GuardConnection["request"]>>;
     try {
       response = await connection.request(
@@ -247,14 +264,20 @@ class Route {
             written = true;
             this.sent = true;
           },
+          ...(progress && { onBody: (chunk: Buffer) => progress.push(chunk) }),
         },
       );
     } catch (error) {
       this.close();
-      if (!written && error instanceof DeviceEngineRouteRefusal) routeNotSent();
-      throw error;
+      if (signal.aborted) throw error;
+      if (!written) {
+        if (error instanceof DeviceEngineRouteRefusal) routeNotSent();
+        throw error;
+      }
+      // Written and no valid answer: the Engine may have acted. Never replayed (spec §4).
+      throw new DeviceEngineOutcomeUnknown();
     }
-    return this.answer(wire, kind, response);
+    return this.answer(wire, kind, response, progress);
   }
 
   /** The route's request rules; refused requests send nothing. */
@@ -290,12 +313,15 @@ class Route {
     }
     const inspect = /^\/containers\/([^/]+)\/json$/.exec(rest);
     if (wire.method === "GET" && inspect) return "inspect";
-    const start = /^\/containers\/([^/]+)\/start$/.exec(rest);
+    const start = /^\/containers\/([^/]+)\/(?:start|restart)$/.exec(rest);
     if (start) {
       const created = this.created.get(start[1] as string);
       if (wire.method !== "POST" || !created?.inspected) this.fail("request_refused");
       return "start";
     }
+    const unpause = /^\/containers\/([^/]+)\/unpause$/.exec(rest);
+    if (unpause && (wire.method !== "POST" || !this.inspected.has(unpause[1] as string)))
+      this.fail("request_refused");
     return "plain";
   }
 
@@ -303,15 +329,30 @@ class Route {
     wire: Wire,
     kind: ReturnType<Route["admit"]>,
     response: { status: number; body: Buffer },
+    progress: PullProgress | undefined,
   ) {
     if (response.status === 404) return { status: 404 };
-    if (response.status < 200 || response.status > 299) this.fail("request_refused");
+    if (response.status < 200 || response.status > 299) {
+      // Written and answered with a failure the kernel cannot attribute (the proxy's 502 included).
+      this.close();
+      throw new DeviceEngineOutcomeUnknown();
+    }
+    if (progress) {
+      const outcome = progress.end();
+      if (outcome === "failed") this.fail("pull_failed");
+      if (outcome === "invalid") {
+        this.close();
+        throw new DeviceEngineOutcomeUnknown();
+      }
+      return outcome.last;
+    }
     if (response.body.length === 0) return null;
     let value: unknown;
     try {
-      value = kind === "pull" ? lastPullStatus(response.body) : parse(response.body);
+      value = parse(response.body);
     } catch (error) {
-      if (error instanceof DeviceEngineRouteRefusal) this.close();
+      this.close();
+      if (error instanceof DeviceEngineRouteRefusal) throw new DeviceEngineOutcomeUnknown();
       throw error;
     }
     const rest = wire.path.slice(DEVICE_ENGINE_API.length);
@@ -323,6 +364,7 @@ class Route {
     }
     if (kind === "inspect") {
       const target = /^\/containers\/([^/]+)\/json$/.exec(rest)?.[1] as string;
+      this.inspected.add(target);
       const entry = this.created.get(target);
       if (entry) {
         entry.inspected = true;
@@ -331,7 +373,7 @@ class Route {
       }
     }
     if (kind === "start") {
-      const target = /^\/containers\/([^/]+)\/start$/.exec(rest)?.[1] as string;
+      const target = /^\/containers\/([^/]+)\/(?:start|restart)$/.exec(rest)?.[1] as string;
       const entry = this.created.get(target);
       if (entry) this.created.delete(entry.peer);
       this.created.delete(target);
@@ -349,18 +391,59 @@ function parse(body: Buffer): unknown {
   }
 }
 
-/** A pull answers a stream of JSON lines; any error line refuses, and the last line is returned. */
-function lastPullStatus(body: Buffer): unknown {
-  let last: unknown;
-  for (const line of body.toString("utf8").split("\n")) {
-    if (!line.trim()) continue;
-    const value = parse(Buffer.from(line));
-    if (!isStrictObject(value) || "error" in value || "errorDetail" in value)
-      refuseRoute("request_refused");
-    last = value;
+/**
+ * An image pull's answer: a stream of JSON lines of any total length, read line by line with each
+ * line at most {@link MAX_PULL_LINE}. A longer line refuses as it arrives; an error line marks the
+ * pull failed (the rest is still read so the framing stays checked); the last line is the answer.
+ */
+class PullProgress {
+  private partial: Buffer[] = [];
+  private size = 0;
+  private last: unknown;
+  private failed = false;
+  private invalid = false;
+
+  push(chunk: Buffer) {
+    let start = 0;
+    for (;;) {
+      const newline = chunk.indexOf(0x0a, start);
+      this.append(chunk.subarray(start, newline < 0 ? chunk.length : newline));
+      if (newline < 0) return;
+      this.line();
+      start = newline + 1;
+    }
   }
-  if (last === undefined) refuseRoute("response_invalid");
-  return last;
+
+  end(): "failed" | "invalid" | { last: unknown } {
+    if (this.size > 0) this.line();
+    if (this.failed) return "failed";
+    if (this.invalid || this.last === undefined) return "invalid";
+    return { last: this.last };
+  }
+
+  private append(part: Buffer) {
+    if (!part.length) return;
+    this.size += part.length;
+    if (this.size > MAX_PULL_LINE) refuseRoute("response_invalid");
+    this.partial.push(part);
+  }
+
+  private line() {
+    const text = Buffer.concat(this.partial);
+    this.partial = [];
+    this.size = 0;
+    if (!text.toString("utf8").trim()) return;
+    let value: unknown;
+    try {
+      value = parseStrictJson(text, MAX_PULL_LINE);
+    } catch {
+      this.invalid = true;
+      return;
+    }
+    if (!isStrictObject(value)) this.invalid = true;
+    else if ("error" in value || "errorDetail" in value) this.failed = true;
+    else this.last = value;
+  }
 }
 
 /** The mode and runtime a placement requires; undefined when the placement may not use it. */

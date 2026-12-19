@@ -276,6 +276,7 @@ export async function startProxyRelay(guardSocket: string) {
   const live = new Set<Socket>();
   let dials = 0;
   let target = guardSocket;
+  let intercept: ((line: string) => "drop" | string | undefined) | undefined;
   const server = createServer((client) => {
     dials++;
     const upstream = createConnection(target);
@@ -284,7 +285,19 @@ export async function startProxyRelay(guardSocket: string) {
       socket.once("close", () => live.delete(socket));
       socket.on("error", () => socket.destroy());
     }
-    client.pipe(upstream);
+    let replaced = false;
+    client.on("data", (chunk: Buffer) => {
+      const action = replaced
+        ? undefined
+        : intercept?.(chunk.toString("latin1").split("\r\n", 1)[0] ?? "");
+      upstream.write(chunk);
+      if (action === undefined) return;
+      replaced = true;
+      upstream.unpipe(client);
+      if (action === "drop") client.destroy();
+      else client.write(action);
+    });
+    client.on("end", () => upstream.end());
     upstream.pipe(client);
     client.once("close", () => upstream.destroy());
     upstream.once("close", () => client.destroy());
@@ -295,6 +308,17 @@ export async function startProxyRelay(guardSocket: string) {
   if (!address || typeof address === "string") throw new Error("no relay port");
   return {
     url: `http://127.0.0.1:${address.port}`,
+    /**
+     * Sees the first line of each chunk the kernel writes. `"drop"` forwards the chunk and then
+     * destroys the kernel's connection; a string forwards it and answers that string in place of
+     * the guard (the proxy's own answer); undefined passes it through.
+     */
+    get intercept() {
+      return intercept;
+    },
+    set intercept(fn) {
+      intercept = fn;
+    },
     get dials() {
       return dials;
     },

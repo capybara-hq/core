@@ -1,3 +1,4 @@
+import { SandboxOperationOutcomeUnknownError } from "@capybara-hq/plugin-sdk";
 import { ApiError } from "../../errors.js";
 import { DeviceRequestNotSentError } from "../request-not-sent.js";
 
@@ -33,6 +34,8 @@ export const ENGINE_ROUTE_REASONS = [
   "not_attested",
   "request_refused",
   "response_invalid",
+  /** The Engine answered an image pull with an error line: the pull failed, nothing changed. */
+  "pull_failed",
 ] as const;
 
 export type EngineRouteReason = (typeof ENGINE_ROUTE_REASONS)[number];
@@ -47,6 +50,19 @@ export class DeviceEngineRouteRefusal extends ApiError {
 
 export function refuseRoute(reason: EngineRouteReason): never {
   throw new DeviceEngineRouteRefusal(reason);
+}
+
+/**
+ * A business request left the kernel and no valid answer came back (the connection ended after the
+ * write, a non-2xx answer such as the proxy's 502, or an answer that failed validation). The Engine
+ * may have acted, so this is never `device.unavailable` and never replayed (spec §4): tags it may
+ * have created stay owed and the stop transport settles them. C5 must keep that rule.
+ */
+export class DeviceEngineOutcomeUnknown extends SandboxOperationOutcomeUnknownError {
+  readonly reason = "outcome_unknown" as const;
+  constructor() {
+    super("The device Engine request was sent and its outcome is unknown");
+  }
 }
 
 /** The route could not be reached before anything was sent: nothing ran. */

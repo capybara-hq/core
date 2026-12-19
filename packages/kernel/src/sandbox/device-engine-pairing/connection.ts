@@ -1,6 +1,12 @@
 import { createConnection, type Socket } from "node:net";
 import { CALLER_HEADER, CHALLENGE_PATH, callerProof } from "../device-engine-guard/caller.js";
-import { ByteReader, readStrictResponse, requestHead } from "../device-engine-guard/engine-wire.js";
+import {
+  ByteReader,
+  bodyChunks,
+  readResponseHead,
+  readStrictResponse,
+  requestHead,
+} from "../device-engine-guard/engine-wire.js";
 import { ATTEST_DEADLINE_MS, ATTEST_PATH } from "../device-engine-guard/guard.js";
 import { GuardRefusal } from "../device-engine-guard/reasons.js";
 import { isStrictObject, parseStrictJson } from "../device-engine-guard/strict-json.js";
@@ -13,7 +19,7 @@ export const ATTEST_REQUEST_LINE = `GET ${ATTEST_PATH} HTTP/1.1`;
 export const ENGINE_CALL_DEADLINE_MS = 60_000;
 /** Spec §6: an image pull. */
 export const IMAGE_PULL_DEADLINE_MS = 15 * 60_000;
-/** Spec §6: a JSON response. */
+/** Spec §6: a JSON response. A streamed body (an image pull) is bounded per line instead. */
 export const MAX_ENGINE_RESPONSE = 4 * 1024 * 1024;
 const CONNECT_DEADLINE_MS = 10_000;
 
@@ -89,7 +95,10 @@ export class GuardConnection {
 
   /**
    * One request and its whole response, bounded in size and time. `onWritten` runs once the bytes
-   * were handed to the socket. Throws `connection_lost` (nothing written) or `response_invalid`.
+   * were handed to the socket. With `onBody` the body is handed over chunk by chunk as it arrives
+   * (bounded by the deadline and by what `onBody` accepts) and the returned body is empty. Throws
+   * `connection_lost` (nothing written), `route_unreachable` (nothing came back) or
+   * `response_invalid`.
    */
   async request(
     method: string,
@@ -101,6 +110,7 @@ export class GuardConnection {
       maxBytes?: number;
       signal: AbortSignal;
       onWritten?: () => void;
+      onBody?: (chunk: Buffer) => void;
     },
   ): Promise<EngineResponse> {
     if (this.closed || this.busy || this.reader.buffered > 0) refuseRoute("connection_lost");
@@ -123,11 +133,15 @@ export class GuardConnection {
       this.socket.write(requestHead(method, target, headers));
       if (body) this.socket.write(body);
       options.onWritten?.();
-      const response = await readStrictResponse(
-        this.reader,
-        options.maxBytes ?? MAX_ENGINE_RESPONSE,
-      );
-      if (response.headers.get("connection")?.toLowerCase() === "close") this.socket.end();
+      const response = options.onBody
+        ? await readStreamedResponse(this.reader, options.onBody)
+        : await readStrictResponse(this.reader, options.maxBytes ?? MAX_ENGINE_RESPONSE);
+      // The peer closes after this answer: nothing more may be sent on this connection, so a
+      // later request is reported as not sent rather than written into a closing socket.
+      if (response.headers.get("connection")?.toLowerCase() === "close") {
+        this.ended = true;
+        this.socket.end();
+      }
       return { status: response.status, body: response.body };
     } catch (error) {
       this.socket.destroy();
@@ -170,6 +184,26 @@ export class GuardConnection {
     if (answer.status !== 200) refuseRoute("attest_refused");
     return parseAttestAnswer(answer.body);
   }
+}
+
+/**
+ * A response whose body is streamed to `onBody`: the strict head and framing rules of
+ * `readStrictResponse` (no upgrade, no close-delimited body, no bytes after the message), without
+ * buffering the body.
+ */
+async function readStreamedResponse(reader: ByteReader, onBody: (chunk: Buffer) => void) {
+  let head: Awaited<ReturnType<typeof readResponseHead>>;
+  try {
+    head = await readResponseHead(reader);
+    if (head.framing.kind === "upgrade" || head.framing.kind === "close")
+      throw new GuardRefusal("engine_response_invalid");
+  } catch (error) {
+    if (error instanceof GuardRefusal) throw new GuardRefusal("engine_response_invalid");
+    throw error;
+  }
+  for await (const chunk of bodyChunks(reader, head.framing)) onBody(chunk);
+  if (reader.buffered > 0) throw new GuardRefusal("engine_response_invalid");
+  return { status: head.status, headers: head.headers, body: Buffer.alloc(0) };
 }
 
 /** A gateway status: the proxy answered for a guard it could not reach. */
