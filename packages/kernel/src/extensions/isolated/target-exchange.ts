@@ -1,7 +1,10 @@
+import type { DevicePersonHandle } from "@capybara-hq/plugin-sdk";
 import { type ConversationsCtx, CtxReadError } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
+import { personOf } from "../../device-access/person-handles.js";
 import {
   issueTargetHandles,
+  resolveTargetPerson,
   runTargetMirror,
   type TargetDispatch,
 } from "./codecs/conversation-target.js";
@@ -72,6 +75,33 @@ export class TargetExchange {
         ? { pull: codec.issueHandle(new Input(bytes)), size: bytes.length }
         : { fields };
     return { ...handles, input };
+  }
+
+  /**
+   * The kernel's own person handle behind a reference this dispatch issued, for a host service
+   * call to `deviceId` (5.1e PR 4p): only from the dispatch's own lane scope, while it is live, and
+   * only to the device the dispatch was restricted to, if any.
+   */
+  person(requester: CodecScope, id: string, deviceId: string): DevicePersonHandle {
+    this.signal.throwIfAborted();
+    return resolveTargetPerson(
+      this.codec,
+      requester,
+      this.extension,
+      this.dispatch.method,
+      id,
+      deviceId,
+    );
+  }
+
+  /** The org and account this dispatch runs for, while its person handle is live. */
+  owner(requester: CodecScope): { orgId: string; accountId: string } {
+    this.codec.remainingMs();
+    this.signal.throwIfAborted();
+    if (!this.codec.accepts(requester)) refuse();
+    const owner = personOf(this.dispatch.args.person);
+    if (!owner) refuse();
+    return { orgId: owner.orgId, accountId: owner.accountId };
   }
 
   async callback(

@@ -124,6 +124,16 @@ export class ChildTarget {
     }
   }
 
+  /**
+   * The reference of the person handle a target call passed its provider, for that call's device
+   * access (5.1e PR 4p); undefined for any other value, or once the call ended.
+   */
+  personReference(signal: AbortSignal, candidate: unknown): string | undefined {
+    const facade = this.calls.get(signal)?.person;
+    if (!facade || signal.aborted || candidate !== facade.person) return undefined;
+    return facade.reference(candidate as never);
+  }
+
   async write(signal: AbortSignal, method: MirrorMethod, args: unknown) {
     const ref = this.calls.get(signal)?.mirror;
     if (!ref) throw new IsolatedRpcError("refused");

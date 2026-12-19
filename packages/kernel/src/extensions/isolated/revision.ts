@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type {
   Channel,
+  DevicePersonHandle,
   DeviceProvider,
   DeviceRef,
   DeviceReport,
@@ -61,6 +62,7 @@ import {
 } from "../../db/extension-db.js";
 import type { ExtensionDbCredentials } from "../../db/extension-db-pool.js";
 import { assertSameMigrationDatabase } from "../../db/migrator.js";
+import { personOf } from "../../device-access/person-handles.js";
 import { ApiError } from "../../errors.js";
 import { asPlatform, currentScope, withOrgScope } from "../../infra/database/org-scope.js";
 import type { RlsMode } from "../../infra/database/scoped-dialect.js";
@@ -81,6 +83,7 @@ import type { LocalGateway } from "../../sandbox/provider-transports/local.js";
 import { toolCallDeadlines } from "../../tools/call-deadline.js";
 import { callScopeOf } from "../../tools/call-scope.js";
 import { canonicalJson } from "../../tools/canonical-json.js";
+import { UI_CALL_TIMEOUT_MS, UI_QUERY_TIMEOUT_MS } from "../../ui/time-limits.js";
 import { currentRouteDeadline, currentViewer } from "../../ui/viewer-binding.js";
 import { untilAborted } from "../../until-aborted.js";
 import { admitsModelFixture, modelFixtureFor } from "../isolation-test-seam.js";
@@ -1351,6 +1354,31 @@ function serializable(value: Meta): Record<string, unknown> {
   return publicArgs;
 }
 
+/** A UI action's or query's public args: the person handle crosses as a bare placeholder. */
+function uiArgs(meta: UiActionArgs | UiQueryArgs): Record<string, unknown> {
+  const { person, ...rest } = serializable(meta as Meta) as Record<string, unknown> & {
+    person?: unknown;
+  };
+  return person === undefined ? rest : { ...rest, person: { kind: "device-person" } };
+}
+
+/**
+ * The invocation's own person handle (org scope only), for its host service calls, bounded by the
+ * kernel's limit for the UI call (`UI_CALL_TIMEOUT_MS`, `UI_QUERY_TIMEOUT_MS`).
+ */
+function uiPerson(
+  meta: UiActionArgs | UiQueryArgs,
+  limitMs: number,
+): { exchange?: Pick<Invocation, "person"> } {
+  const handle = (meta as { person?: unknown }).person;
+  if (!personOf(handle)) return {};
+  return {
+    exchange: {
+      person: { handle: handle as DevicePersonHandle, deadline: performance.now() + limitMs },
+    },
+  };
+}
+
 const ORG_ADMISSION_POLICY_TIMEOUT_MS = 200;
 
 async function readBoundedAdmissionPolicy(
@@ -1489,7 +1517,10 @@ async function bind(
        */
       failed?: (error: unknown, codec: CodecInvocation<unknown, unknown>) => unknown;
       /** An HTTP route invocation's exchange, and a lease for a stream or socket (3.2b). */
-      exchange?: Pick<Invocation, "http" | "lease" | "work" | "channel" | "channelProbe" | "route">;
+      exchange?: Pick<
+        Invocation,
+        "http" | "lease" | "work" | "channel" | "channelProbe" | "route" | "person"
+      >;
       /** A connector session call: on its lease, or on a new one (plan task 3.2d). */
       pin?: ConnectorPin;
       connectorCall?: IsolatedConnectorCallScope;
@@ -2157,13 +2188,17 @@ async function bind(
         send<UiView>(id, [serializable(meta)], meta),
       );
       break;
+    // An org action or query runs for its person: the kernel's handle stays on the host, bound to
+    // this invocation; the child gets only a placeholder it maps to that invocation (5.1e PR 4p).
     case "ui.action":
       ctx.ui.action(descriptor.target, (meta: UiActionArgs) =>
-        send<UiActionResult>(id, [serializable(meta)], meta),
+        send<UiActionResult>(id, [uiArgs(meta)], meta, uiPerson(meta, UI_CALL_TIMEOUT_MS)),
       );
       break;
     case "ui.query":
-      ctx.ui.query(descriptor.target, (meta: UiQueryArgs) => send(id, [serializable(meta)], meta));
+      ctx.ui.query(descriptor.target, (meta: UiQueryArgs) =>
+        send(id, [uiArgs(meta)], meta, uiPerson(meta, UI_QUERY_TIMEOUT_MS)),
+      );
       break;
     case "setup.check":
       ctx.setup.check(descriptor.target, {

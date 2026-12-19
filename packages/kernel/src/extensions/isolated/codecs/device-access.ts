@@ -163,6 +163,23 @@ const callIdentity = z.strictObject({
 });
 export type DeviceCallIdentity = z.infer<typeof callIdentity>;
 
+/**
+ * A person scope as the child sends it (5.1e PR 4p): the reference the child mapped the handle it
+ * was passed to, and the device it chose. The host resolves the reference to its own handle for
+ * this invocation only and refuses anything else.
+ */
+const personAt = z.strictObject({
+  person: z.string().min(1).max(256),
+  deviceId: z.string().min(1).max(256),
+});
+export type DevicePersonAt = z.infer<typeof personAt>;
+
+/**
+ * The reference an org UI action's or query's person crosses as: that invocation has one person,
+ * held by the host, so the child names it by this fixed text and nothing else.
+ */
+export const INVOCATION_PERSON = "invocation";
+
 const service = z.string().regex(DEVICE_SERVICE_NAME_RE);
 const ADDRESS_CLASSES = [
   "public",
@@ -320,10 +337,12 @@ export const DEVICE_SERVICE_FILES_MAX = 1024;
 const transferHandle = z.uuid();
 const messageSize = z.int().min(0).max(DEVICE_SERVICE_MAX_MESSAGE);
 
-const uploadOpen = z.strictObject({
-  call: callIdentity,
-  size: z.int().min(1).max(DEVICE_SERVICE_MAX_MESSAGE),
-});
+const uploadSize = z.int().min(1).max(DEVICE_SERVICE_MAX_MESSAGE);
+const uploadOpen = z.union([
+  z.strictObject({ call: callIdentity, size: uploadSize }),
+  // a host service call's body or files, in a person invocation (5.1e PR 4p)
+  z.strictObject({ at: personAt, size: uploadSize }),
+]);
 export function parseUploadOpen(value: unknown): z.infer<typeof uploadOpen> {
   checkFields(value, 0, CALL_BOUNDS);
   deviceJson(value, CODEC_CONTROL_BYTES);
@@ -362,20 +381,21 @@ export function parseServiceRequest(value: unknown): {
   };
 }
 
+const specFields = {
+  name: service,
+  runtime: z.literal("node"),
+  entry: plain,
+  args: z.array(plain).max(DEVICE_SERVICE_FILES_MAX),
+  env: z.record(envName, plain).optional(),
+  // [path, size] in strictly ascending path order; the bytes follow in that order
+  files: z
+    .array(z.tuple([relative, messageSize]))
+    .min(1)
+    .max(DEVICE_SERVICE_FILES_MAX),
+};
 const ensureFrame = z.strictObject({
   call: callIdentity,
-  spec: z.strictObject({
-    name: service,
-    runtime: z.literal("node"),
-    entry: plain,
-    args: z.array(plain).max(DEVICE_SERVICE_FILES_MAX),
-    env: z.record(envName, plain).optional(),
-    // [path, size] in strictly ascending path order; the bytes follow in that order
-    files: z
-      .array(z.tuple([relative, messageSize]))
-      .min(1)
-      .max(DEVICE_SERVICE_FILES_MAX),
-  }),
+  spec: z.strictObject(specFields),
   upload: transferHandle.optional(),
 });
 export interface EnsureServiceFrame {
@@ -394,6 +414,14 @@ export function parseEnsureService(value: unknown): EnsureServiceFrame {
   checkFields(value, 0, { depth: 4, keys: 256, items: DEVICE_SERVICE_FILES_MAX });
   deviceJson(value, CODEC_CONTROL_BYTES);
   const { upload, spec, call } = codecValue(ensureFrame, value);
+  return { call, ...checkedSpec(spec, upload) };
+}
+
+/** Path order, the size cap and the entry among the files; `env` only when present. */
+function checkedSpec(
+  spec: z.infer<z.ZodObject<typeof specFields>>,
+  upload: string | undefined,
+): Pick<EnsureServiceFrame, "spec" | "upload"> {
   let previous: string | undefined;
   let total = 0;
   for (const [path, size] of spec.files) {
@@ -405,10 +433,84 @@ export function parseEnsureService(value: unknown): EnsureServiceFrame {
     throw new IsolatedRpcError("invalid");
   const { env, ...fields } = spec;
   return {
-    call,
     spec: { ...fields, ...(env !== undefined && { env }) },
     ...(upload !== undefined && { upload }),
   };
+}
+
+// Host service methods of a person invocation (5.1e PR 4p): a conversation target call or an org
+// UI action or query. The child names the person by the reference its handle maps to; the host
+// substitutes its own original handle and runs the revision's ctx.deviceAccess with it.
+
+const hostEnsureFrame = z.strictObject({
+  at: personAt,
+  spec: z.strictObject({ ...specFields, host: z.literal(true) }),
+  upload: transferHandle.optional(),
+});
+export interface HostEnsureFrame {
+  at: DevicePersonAt;
+  spec: EnsureServiceFrame["spec"] & { host: true };
+  upload?: string;
+}
+export function parseHostEnsure(value: unknown): HostEnsureFrame {
+  checkFields(value, 0, { depth: 4, keys: 256, items: DEVICE_SERVICE_FILES_MAX });
+  deviceJson(value, CODEC_CONTROL_BYTES);
+  const { at, upload, spec } = codecValue(hostEnsureFrame, value);
+  const { host: _host, ...rest } = spec;
+  const checked = checkedSpec(rest, upload);
+  return { at, ...checked, spec: { ...checked.spec, host: true } };
+}
+
+const hostRequestFrame = z.strictObject({
+  at: personAt,
+  service,
+  timeoutMs: z.int().min(1).max(2_147_483_647),
+  ifRunning: z.boolean().optional(),
+  upload: transferHandle.optional(),
+});
+export function parseHostRequest(value: unknown): {
+  at: DevicePersonAt;
+  service: string;
+  timeoutMs: number;
+  ifRunning?: boolean;
+  upload?: string;
+} {
+  checkFields(value, 0, { depth: 2, keys: 5, items: 0 });
+  deviceJson(value, CODEC_CONTROL_BYTES);
+  const { ifRunning, upload, ...rest } = codecValue(hostRequestFrame, value);
+  return {
+    ...rest,
+    ...(ifRunning !== undefined && { ifRunning }),
+    ...(upload !== undefined && { upload }),
+  };
+}
+
+const personalDevicesFrame = z.strictObject({
+  orgId: z.string().min(1).max(256),
+  accountId: z.string().min(1).max(256),
+});
+export function parsePersonalDevicesRequest(value: unknown): z.infer<typeof personalDevicesFrame> {
+  checkFields(value, 0, CALL_BOUNDS);
+  deviceJson(value, CODEC_CONTROL_BYTES);
+  return codecValue(personalDevicesFrame, value);
+}
+
+/** The most personal devices one answer carries; a person has a handful. */
+export const PERSONAL_DEVICES_MAX = 256;
+const personalDevice = z.strictObject({
+  deviceId: z.string().min(1).max(256),
+  name: z.string().max(1024),
+  online: z.boolean(),
+  hostServices: z.boolean().nullable(),
+  restartingHostServices: z.array(service).max(DEVICE_SERVICE_FILES_MAX),
+});
+const personalDevices = z.array(personalDevice).max(PERSONAL_DEVICES_MAX);
+
+/** The host's `personalDevices` answer as it crosses: known fields only, bounded. */
+export function parsePersonalDevices(
+  value: unknown,
+): Awaited<ReturnType<DeviceAccessCtx["personalDevices"]>> {
+  return codecValue(personalDevices, value);
 }
 
 const absolute = z
@@ -462,6 +564,10 @@ export const DEVICE_ACCESS_ROUTE_BUDGET_MS = 30_000;
  * What every `ctx.deviceAccess` call refuses a run another member triggered with, or a viewer
  * scope outside its route: the same text in process and in an isolated child.
  */
+/** A host service call's scope that is not one the kernel issued (in process and isolated). */
+export const HOST_SCOPE_TEXT =
+  "A host service call takes { call, deviceId } with the tool call the kernel passed to the running tool handler, or { person, deviceId } with the person handle the kernel passed to the running page action or query; neither is valid after its handler settles.";
+
 export const DEVICE_ACCESS_NOT_OWNER_TEXT =
   "Browser tools only run for the conversation's owner on their own device.";
 

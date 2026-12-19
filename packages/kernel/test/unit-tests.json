@@ -109,6 +109,7 @@
   "extensions/isolated-connector-destinations.test.ts",
   "extensions/isolated-conversation-target.test.ts",
   "extensions/isolated-demand.test.ts",
+  "extensions/isolated-device-access-persons.test.ts",
   "extensions/isolated-device-access-routes.test.ts",
   "extensions/isolated-device-access-tools.test.ts",
   "extensions/isolated-device-access.test.ts",

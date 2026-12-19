@@ -24,6 +24,7 @@ import { DevicesService } from "../devices/devices.service.js";
 import { readEnrollment, serverAllows } from "../devices/owner-consent.js";
 import { ApiError } from "../errors.js";
 import { isExtensionEnabled } from "../extensions/enabled.js";
+import { HOST_SCOPE_TEXT } from "../extensions/isolated/codecs/device-access.js";
 import {
   grantCoversHostServiceLocked,
   instanceRevision,
@@ -104,8 +105,8 @@ export function hostConsentText(
 }
 
 /** What a scope the kernel did not issue is refused with. */
-export const HOST_SCOPE_TEXT =
-  "A host service call takes { call, deviceId } with the tool call the kernel passed to the running tool handler, or { person, deviceId } with the person handle the kernel passed to the running page action or query; neither is valid after its handler settles.";
+// the isolated child refuses a scope it cannot map with the same text (5.1e PR 4p)
+export { HOST_SCOPE_TEXT };
 
 /**
  * The holder of a person-scoped use of the device (a page action before any conversation): no

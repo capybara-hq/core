@@ -1275,6 +1275,92 @@ it("brokers the tool-scoped device access methods and settles reports before the
   ]);
 });
 
+it("maps an org UI action's person to its invocation, never a handle kept from another (5.1e PR 4p)", async () => {
+  const { handle, broker } = await fixture(
+    `
+    let kept;
+    export default {
+      name: "test-plugin", version: "1.0.0", sdk: "*", provides: [],
+      permissions: {},
+      setup(ctx) {
+        const describe = (e) => ({ name: e.name, code: e.code, message: e.message });
+        ctx.ui.action("probe", async (a) => {
+          const fresh = a.person !== kept && Object.isFrozen(a.person);
+          const devices = await ctx.deviceAccess.personalDevices({
+            orgId: a.orgId, accountId: a.accountId });
+          let stale;
+          if (kept) {
+            try {
+              await ctx.deviceAccess.hostRequest({ person: kept, deviceId: "dev-1" },
+                { service: "agents", body: new Uint8Array(0), timeoutMs: 1000 });
+            } catch (e) {
+              stale = describe(e);
+            }
+          }
+          await ctx.deviceAccess.hostRequest({ person: a.person, deviceId: "dev-1" },
+            { service: "agents", body: new Uint8Array([1]), timeoutMs: 1000 });
+          kept = a.person;
+          return { fresh, devices: devices.length, stale };
+        });
+      }
+    };
+  `,
+    async (method) =>
+      method === "broker.deviceAccess.personalDevices" ? { ok: true, value: [] } : { ok: true },
+  );
+  await handle("initialize", initialize, signal);
+  await prepareFixtureConfig(handle);
+  const run = (invocation: string) =>
+    handle(
+      "invoke",
+      {
+        callback: "ui.action:probe",
+        invocation,
+        configVersion: fixtureConfigVersion,
+        args: [
+          {
+            scope: "org",
+            orgId: "org-a",
+            accountId: "owner",
+            action: "go",
+            person: { kind: "device-person" },
+          },
+        ],
+      },
+      signal,
+    );
+  expect(await run("first")).toEqual({ fresh: true, devices: 0 });
+  expect(await run("second")).toEqual({
+    fresh: true,
+    devices: 0,
+    // the first invocation's handle maps to nothing in the second: no frame is sent for it
+    stale: {
+      name: "DeviceAccessError",
+      code: "invalid_request",
+      message: expect.stringContaining("A host service call takes"),
+    },
+  });
+  // only the invocation's fixed reference and data cross, never the child's handle
+  expect(
+    broker.mock.calls.map(([method, payload]) => [
+      method,
+      (payload as { args?: unknown[]; metadata?: { args: unknown[] } }).args ??
+        (payload as { metadata: { args: unknown[] } }).metadata.args,
+    ]),
+  ).toEqual([
+    ["broker.deviceAccess.personalDevices", [{ orgId: "org-a", accountId: "owner" }]],
+    [
+      "broker.deviceAccess.hostRequest",
+      [{ at: { person: "invocation", deviceId: "dev-1" }, service: "agents", timeoutMs: 1000 }],
+    ],
+    ["broker.deviceAccess.personalDevices", [{ orgId: "org-a", accountId: "owner" }]],
+    [
+      "broker.deviceAccess.hostRequest",
+      [{ at: { person: "invocation", deviceId: "dev-1" }, service: "agents", timeoutMs: 1000 }],
+    ],
+  ]);
+});
+
 it("uploads large device access bodies and files and reads a large answer back (5.1e PR 2b)", async () => {
   const CHUNK = 64 * 1024;
   const answer = Uint8Array.from({ length: 2 * CHUNK + 7 }, (_, i) => i % 253);

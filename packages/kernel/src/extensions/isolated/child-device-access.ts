@@ -8,6 +8,7 @@ import {
   deviceAccessInventory,
   deviceAccessReplyValue,
   deviceRouteReplyValue,
+  HOST_SCOPE_TEXT,
   isToolCallShape,
   parseAnswerRef,
 } from "./codecs/device-access.js";
@@ -16,6 +17,7 @@ import { IsolatedRpcError, RpcByteChunk } from "./rpc.js";
 const DEVICE_ACCESS_UNAVAILABLE = "Device access is unavailable to isolated extensions";
 
 type CallIdentity = { callId: string; conversationId: string };
+type PersonAt = { person: string; deviceId: string };
 
 /** What the child knows of the invocation a device access method runs in. */
 export interface DeviceAccessInvocation {
@@ -28,6 +30,12 @@ export interface DeviceAccessInvocation {
   reports: Promise<unknown>[];
   /** An HTTP route invocation (5.1e PR 3b): the viewer methods cross for the host to admit. */
   route?: boolean;
+  /**
+   * A person invocation's mapping (5.1e PR 4p): the reference of the person handle the extension
+   * passed, when it is the one this invocation handed it (a conversation target call's, or an org
+   * UI action's or query's); undefined for anything else.
+   */
+  person?: (candidate: unknown) => string | undefined;
 }
 
 /** The identity fields of a tool call the extension passed, or nothing when they are not strings. */
@@ -56,7 +64,10 @@ const invalid = (message: string) => new DeviceAccessError("invalid_request", me
  * identity of the call the extension passed; the host runs them with the invocation's own live
  * call and refuses a mismatch. A body or service files above one chunk travel as an upload bound
  * to the invocation, and a large answer is read back in chunks. In a watcher run only `request`
- * crosses (the host runs it `ifRunning`) and reports are dropped. Every other method refuses with
+ * crosses (the host runs it `ifRunning`) and reports are dropped. In a person invocation (a
+ * conversation target call, an org UI action or query) `personalDevices`, `ensureHostService` and
+ * `hostRequest` cross with the reference of the invocation's own person handle (5.1e PR 4p). Every
+ * other method refuses with
  * `DeviceAccessError` `capability_missing` and no broker frame, completing as the SDK method does
  * (the third column of {@link deviceAccessInventory}).
  */
@@ -85,9 +96,12 @@ export function childDeviceAccess(
   };
 
   /** Sends `bytes` (more than one chunk) as an upload of the invocation; its handle. */
-  const upload = async (call: CallIdentity, bytes: Uint8Array): Promise<string> => {
+  const upload = async (
+    owner: { call: CallIdentity } | { at: PersonAt },
+    bytes: Uint8Array,
+  ): Promise<string> => {
     const id = await broker<unknown>("deviceAccess", "openUpload", [
-      { call, size: bytes.byteLength },
+      { ...owner, size: bytes.byteLength },
     ]);
     if (typeof id !== "string") throw new IsolatedRpcError("invalid");
     try {
@@ -180,7 +194,7 @@ export function childDeviceAccess(
       ...(req.ifRunning !== undefined && { ifRunning: req.ifRunning }),
     };
     const large = body.byteLength > DEVICE_TRANSFER_CHUNK;
-    if (large) frame.upload = await upload(identity, body);
+    if (large) frame.upload = await upload({ call: identity }, body);
     const reply = await broker<unknown>(
       "deviceAccess",
       "request",
@@ -232,12 +246,115 @@ export function childDeviceAccess(
         all.set(files[path] as Uint8Array, offset);
         offset += (files[path] as Uint8Array).byteLength;
       }
-      frame.upload = await upload(identity, all);
+      frame.upload = await upload({ call: identity }, all);
     }
     return (await ask("ensureService", frame)) as Awaited<
       ReturnType<DeviceAccessCtx["ensureService"]>
     >;
   }) satisfies DeviceAccessCtx["ensureService"];
+
+  /**
+   * A person scope the extension passed (5.1e PR 4p): the reference of this invocation's own person
+   * handle and the device it chose. A tool scope's host calls do not cross; any other value is not
+   * a scope the kernel issued.
+   */
+  const personAt = (at: unknown): PersonAt => {
+    // outside a person invocation, and for a tool scope, the method does not cross at all
+    const map = current()?.person;
+    if (!map || (at !== null && typeof at === "object" && "call" in at)) throw refusal();
+    const { person, deviceId } = (at ?? {}) as { person?: unknown; deviceId?: unknown };
+    const ref = map(person);
+    if (ref === undefined || typeof deviceId !== "string" || deviceId === "")
+      throw invalid(HOST_SCOPE_TEXT);
+    return { person: ref, deviceId };
+  };
+
+  /** A host service's files in path order, concatenated: the frame's spec and the bytes. */
+  const specFiles = (spec: { files?: unknown }) => {
+    const files = spec.files;
+    if (files === null || typeof files !== "object") throw invalid("The service files are invalid");
+    const paths = Object.keys(files).sort();
+    let total = 0;
+    for (const path of paths) {
+      const bytes = (files as Record<string, unknown>)[path];
+      if (!(bytes instanceof Uint8Array)) throw invalid("Every service file must be a Uint8Array");
+      total += bytes.byteLength;
+    }
+    if (total > DEVICE_SERVICE_MAX_MESSAGE)
+      throw invalid(`The service files exceed ${DEVICE_SERVICE_MAX_MESSAGE} bytes`);
+    const all = new Uint8Array(total);
+    let offset = 0;
+    const sizes: [string, number][] = [];
+    for (const path of paths) {
+      const bytes = (files as Record<string, Uint8Array>)[path] as Uint8Array;
+      all.set(bytes, offset);
+      offset += bytes.byteLength;
+      sizes.push([path, bytes.byteLength]);
+    }
+    return { sizes, all };
+  };
+
+  methods.ensureHostService = (async (at, spec) => {
+    const scope = personAt(at);
+    if (spec === null || typeof spec !== "object") throw invalid("The service spec is invalid");
+    const { sizes, all } = specFiles(spec);
+    const frame: Record<string, unknown> = {
+      at: scope,
+      spec: {
+        name: spec.name,
+        runtime: spec.runtime,
+        entry: spec.entry,
+        args: spec.args,
+        ...(spec.env !== undefined && { env: spec.env }),
+        host: spec.host,
+        files: sizes,
+      },
+    };
+    if (all.byteLength > 0) frame.upload = await upload({ at: scope }, all);
+    return (await ask("ensureHostService", frame)) as Awaited<
+      ReturnType<DeviceAccessCtx["ensureHostService"]>
+    >;
+  }) satisfies DeviceAccessCtx["ensureHostService"];
+
+  methods.hostRequest = (async (at, req) => {
+    const scope = personAt(at);
+    const body = req?.body;
+    if (!(body instanceof Uint8Array)) throw invalid("The request body must be a Uint8Array");
+    if (body.byteLength > DEVICE_SERVICE_MAX_MESSAGE)
+      throw invalid(`The request body exceeds ${DEVICE_SERVICE_MAX_MESSAGE} bytes`);
+    const frame: Record<string, unknown> = {
+      at: scope,
+      service: req.service,
+      timeoutMs: req.timeoutMs,
+      ...(req.ifRunning !== undefined && { ifRunning: req.ifRunning }),
+    };
+    const large = body.byteLength > DEVICE_TRANSFER_CHUNK;
+    if (large) frame.upload = await upload({ at: scope }, body);
+    const reply = await broker<unknown>(
+      "deviceAccess",
+      "hostRequest",
+      [frame],
+      undefined,
+      large || body.byteLength === 0 ? undefined : body,
+    );
+    if (reply instanceof RpcByteChunk) {
+      const { ok } = (reply.metadata ?? {}) as { ok?: unknown };
+      if (ok !== true || Object.keys(reply.metadata as object).length !== 1)
+        throw new IsolatedRpcError("invalid");
+      return Uint8Array.from(reply.bytes);
+    }
+    const value = deviceAccessReplyValue(reply);
+    return value === undefined ? new Uint8Array(0) : readAnswer(value);
+  }) satisfies DeviceAccessCtx["hostRequest"];
+
+  methods.personalDevices = (async (args) => {
+    // only in a person invocation, for its own person (the host checks the org and account)
+    if (current()?.person === undefined) throw refusal();
+    return (await ask("personalDevices", {
+      orgId: args?.orgId,
+      accountId: args?.accountId,
+    })) as Awaited<ReturnType<DeviceAccessCtx["personalDevices"]>>;
+  }) satisfies DeviceAccessCtx["personalDevices"];
 
   methods.reportBlockedHosts = ((call, hosts, opts) => {
     const state = current();

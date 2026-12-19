@@ -189,6 +189,36 @@ acknowledgement is accepted, on these conditions.
   - **Isolated host calls after revocation (L3, ④p/④e).** The revocation tests prove the owed stop
     and the lease withdrawal. Refusing the isolated broker's `ensureHostService` and `hostRequest`
     after revocation is proven in ④p, and `onServiceEvent` delivery in ④e.
+- **As built (PR 4p).**
+  - **Target calls.** The child maps the frozen handle its provider got to the call's
+    `PersonReference` id (`ChildTarget.personReference`, keyed by the call's signal).
+    `TargetExchange.person` resolves it through `resolveTargetPerson`. That checks the dispatch's
+    own lane scope, method, extension and device, and `personOf` again.
+  - **UI actions and queries.** The kernel's handle stays on the host as `Invocation.person`, with
+    the UI call's limit as its deadline (`UI_CALL_TIMEOUT_MS`, `UI_QUERY_TIMEOUT_MS`). The child
+    gets a placeholder and swaps in a fresh frozen handle for each invocation. It names it by the
+    fixed reference `INVOCATION_PERSON`. A handle kept from another invocation maps to nothing:
+    `invalid_request` with `HOST_SCOPE_TEXT`, as in process.
+  - **`personalDevices`.** Crosses only for the invocation's own org and account: the target's
+    dispatch person, or the UI call's handle.
+  - **What crosses.** `ensureHostService` and `hostRequest` carry `{ at: { person, deviceId } }`,
+    with bodies and files over one chunk sent as uploads bound to the person invocation. The host
+    runs the revision's own `ctx.deviceAccess` with its handle, so the backend's full host
+    admission still applies. That admission covers the declared service, enablement, the live
+    personal device, consent and the grant, and the lease withdraws host methods on revocation.
+    The refusal codes cross.
+  - **Still refused.** `stopHostService`, tool-scope host calls and every person method outside a
+    person invocation, all without a frame.
+  - **Nothing is detached.** A host call ends with its invocation's deadline and signal.
+    Local Agents' page start, which in process lets `ensureHostService` outlive the action to wait
+    for the owner's consent, is cut at the action's limit when isolated. The backend may still
+    finish the start, but the plugin does not record its outcome. ⑤ checks this path.
+  - **Config-declared archives (L1).** Under the seam's `deviceAccessFixture`, the boot and
+    migrate checks leave the device realm of host services to activation (`bootAdmission`).
+    Activation reads the live grant (`isolatedGrantFor`) and refuses without one. The deferred
+    value is never stored as a grant.
+  - **Revocation (L3).** On the isolated side, the revocation tests cover the lease, the start
+    check and the codes crossing. The real lane end to end is ⑤'s container evidence.
 - **Consent UI (④b).** The review and consent screens:
   - show "server: isolated" and "device: full access" as separate lines;
   - name each host service as running as the person, outside the sandbox;

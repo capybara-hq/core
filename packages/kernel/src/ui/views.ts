@@ -52,15 +52,13 @@ import {
 } from "./arrangement.js";
 import { callExtension } from "./call-extension.js";
 import { canUseSlot, UUID_RE } from "./registry.js";
+import { UI_CALL_TIMEOUT_MS, UI_QUERY_TIMEOUT_MS } from "./time-limits.js";
 import { jsonBytes } from "./ui.schemas.js";
 
 export { callExtension } from "./call-extension.js";
 
-/** 插件 render / action 的时限（spec §4.2：慢的插件只让那个标签失败）。 */
-export const UI_CALL_TIMEOUT_MS = 5_000;
-
-/** The time limit of a component query (plugin full pages spec §4.1). */
-export const UI_QUERY_TIMEOUT_MS = 10_000;
+// a leaf module: the isolated tier reads them too, without importing the UI service
+export { UI_CALL_TIMEOUT_MS, UI_QUERY_TIMEOUT_MS };
 
 /** 列出贡献接口的一项。 */
 export interface UiContributionItem {
