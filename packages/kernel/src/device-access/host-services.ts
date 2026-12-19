@@ -24,7 +24,6 @@ import { DevicesService } from "../devices/devices.service.js";
 import { readEnrollment, serverAllows } from "../devices/owner-consent.js";
 import { ApiError } from "../errors.js";
 import { isExtensionEnabled } from "../extensions/enabled.js";
-import { HOST_SCOPE_TEXT } from "../extensions/isolated/codecs/device-access.js";
 import {
   grantCoversHostServiceLocked,
   instanceRevision,
@@ -81,6 +80,7 @@ import {
 import { HOST_STOP_REOWE_AFTER_MS } from "./host-service-stop-sweep.js";
 import { LocalAdmissions } from "./local-admissions.js";
 import { issuePersonHandle, personOf, revokePersonHandle } from "./person-handles.js";
+import { HOST_SCOPE_TEXT } from "./scope-text.js";
 
 /** The audit action of a host service start (local agents spec, call 4). */
 export const HOST_SERVICE_STARTED_ACTION = "device.host_service.started";
@@ -104,8 +104,7 @@ export function hostConsentText(
   return details?.reason === "disabled" ? HOST_CONSENT_DISABLED_TEXT : HOST_CONSENT_GENERIC_TEXT;
 }
 
-/** What a scope the kernel did not issue is refused with. */
-// the isolated child refuses a scope it cannot map with the same text (5.1e PR 4p)
+/** What a scope the kernel did not issue is refused with (also the isolated child's text). */
 export { HOST_SCOPE_TEXT };
 
 /**

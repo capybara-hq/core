@@ -2,6 +2,7 @@ import {
   DeviceAccessError,
   type DevicePersonHandle,
   type DeviceServiceSpec,
+  ExtensionPermissionError,
 } from "@capybara-hq/plugin-sdk";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
@@ -66,21 +67,28 @@ const spec = {
 };
 const signal = new AbortController().signal;
 let broker: ReturnType<typeof createIsolatedBroker>;
+/** Whether the revision's grant is current (the broker's per-frame epoch gate). */
+let live = true;
 
-beforeEach(() => {
-  vi.clearAllMocks();
-  broker = createIsolatedBroker({
-    ctx,
+function brokerFor(context: KernelExtensionContext) {
+  return createIsolatedBroker({
+    ctx: context,
     modelUploadBudget: new CodecSinkBudget(16 * 1024 * 1024),
     observer: new IsolationObserver("isolated-fixture", "test", () => "other"),
     plugin: "isolated-fixture",
-    current: () => true,
+    current: () => live,
     network: async () => false,
     effects: () => ({}) as unknown as ExtensionEffects,
     keys: () => {
       throw new Error("No keyring in this fixture");
     },
   });
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  live = true;
+  broker = brokerFor(ctx);
 });
 
 /** An org UI action's or query's invocation, holding the kernel's handle. */
@@ -241,6 +249,121 @@ describe("an org UI action's or query's host service calls (5.1e PR 4p)", () => 
     await expect(
       broker("broker.deviceAccess.openUpload", [{ at: at("x"), size }], scope, signal),
     ).rejects.toMatchObject({ code: "refused" });
+  });
+});
+
+describe("the person frames after the revision's grant is revoked (5.1e PR 4p, wiring design L3)", () => {
+  const size = DEVICE_TRANSFER_CHUNK + 10;
+  /** Each of the four person frames, run under `scope` through `call`. */
+  const frames = (scope: Invocation, upload?: string) => ({
+    personalDevices: [{ orgId: "org-a", accountId: "owner" }],
+    ensureHostService: [{ at: at(), spec }],
+    hostRequest: [{ at: at(), service: "agents", timeoutMs: 1_000, ...(upload && { upload }) }],
+    openUpload: [{ at: at(), size }],
+    scope,
+  });
+  /** An upload opened and filled while the grant was current, for hostRequest to take. */
+  async function filledUpload(call: typeof broker, scope: Invocation) {
+    const id = (await call(
+      "broker.deviceAccess.openUpload",
+      [{ at: at(), size }],
+      scope,
+      signal,
+    )) as string;
+    await call(
+      "broker.deviceAccess.write",
+      [id, 0, new Uint8Array(DEVICE_TRANSFER_CHUNK)],
+      scope,
+      signal,
+    );
+    await call(
+      "broker.deviceAccess.write",
+      [id, DEVICE_TRANSFER_CHUNK, new Uint8Array(10)],
+      scope,
+      signal,
+    );
+    return id;
+  }
+  const methods = ["personalDevices", "ensureHostService", "hostRequest", "openUpload"] as const;
+
+  it("refuses every person frame once the grant is no longer current, with no backend call", async () => {
+    const scope = uiInvocation(issuePersonHandle("org-a", "owner"));
+    const upload = await filledUpload(broker, scope);
+    live = false;
+    const sent = frames(scope, upload);
+    for (const method of methods)
+      await expect(
+        broker(`broker.deviceAccess.${method}`, sent[method], scope, signal),
+      ).rejects.toMatchObject({ code: "refused" });
+    expect(personalDevices).not.toHaveBeenCalled();
+    expect(ensureHostService).not.toHaveBeenCalled();
+    expect(hostRequest).not.toHaveBeenCalled();
+  });
+
+  it("refuses every person frame once the invocation's authority signal aborted", async () => {
+    const authority = new AbortController();
+    const scope = uiInvocation(issuePersonHandle("org-a", "owner"), {
+      authoritySignal: authority.signal,
+    });
+    const upload = await filledUpload(broker, scope);
+    authority.abort();
+    const sent = frames(scope, upload);
+    for (const method of methods)
+      await expect(
+        broker(`broker.deviceAccess.${method}`, sent[method], scope, signal),
+      ).rejects.toMatchObject({ code: "refused" });
+    expect(personalDevices).not.toHaveBeenCalled();
+    expect(ensureHostService).not.toHaveBeenCalled();
+    expect(hostRequest).not.toHaveBeenCalled();
+  });
+
+  it("refuses the host calls when the revision's own ctx.deviceAccess withdrew them", async () => {
+    // The revision's lease-backed ctx.deviceAccess refuses a revoked host key before any backend
+    // work; the broker must run exactly that ctx and pass on no more than a refusal.
+    const withdrawn = async (..._args: unknown[]): Promise<never> => {
+      throw new ExtensionPermissionError(
+        "isolated-fixture",
+        "device.host:agents",
+        "extension isolated-fixture: the platform revoked device.host:agents for this revision",
+      );
+    };
+    const revokedCtx = {
+      ...ctx,
+      deviceAccess: {
+        personalDevices: withdrawn,
+        ensureHostService: withdrawn,
+        hostRequest: withdrawn,
+      },
+    } as unknown as KernelExtensionContext;
+    const revokedBroker = brokerFor(revokedCtx);
+    const scope = uiInvocation(issuePersonHandle("org-a", "owner"));
+    const upload = await filledUpload(revokedBroker, scope);
+    const sent = frames(scope, upload);
+    for (const method of ["personalDevices", "ensureHostService", "hostRequest"] as const) {
+      const outcome = await revokedBroker(
+        `broker.deviceAccess.${method}`,
+        sent[method],
+        scope,
+        signal,
+      ).then(
+        (value) => ({ value }),
+        (error: unknown) => ({ error }),
+      );
+      expect(outcome).toMatchObject({ error: { code: "refused" } });
+      expect(JSON.stringify(outcome)).not.toContain("revoked");
+    }
+    // a revision whose ctx carries no deviceAccess at all reaches nothing either
+    const bare = brokerFor({
+      ...ctx,
+      deviceAccess: undefined,
+    } as unknown as KernelExtensionContext);
+    for (const method of ["personalDevices", "ensureHostService", "hostRequest"] as const)
+      await expect(
+        bare(`broker.deviceAccess.${method}`, frames(scope)[method], scope, signal),
+      ).rejects.toMatchObject({ code: "refused" });
+    expect(personalDevices).not.toHaveBeenCalled();
+    expect(ensureHostService).not.toHaveBeenCalled();
+    expect(hostRequest).not.toHaveBeenCalled();
   });
 });
 

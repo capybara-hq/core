@@ -202,7 +202,9 @@ acknowledgement is accepted, on these conditions.
   - **`personalDevices`.** Crosses only for the invocation's own org and account: the target's
     dispatch person, or the UI call's handle.
   - **What crosses.** `ensureHostService` and `hostRequest` carry `{ at: { person, deviceId } }`,
-    with bodies and files over one chunk sent as uploads bound to the person invocation. The host
+    with bodies and files over one chunk sent as uploads bound to the person invocation (not to
+    one call: any host call of that invocation may take it, and each re-checks the person and the
+    device). The host
     runs the revision's own `ctx.deviceAccess` with its handle, so the backend's full host
     admission still applies. That admission covers the declared service, enablement, the live
     personal device, consent and the grant, and the lease withdraws host methods on revocation.
@@ -216,9 +218,14 @@ acknowledgement is accepted, on these conditions.
   - **Config-declared archives (L1).** Under the seam's `deviceAccessFixture`, the boot and
     migrate checks leave the device realm of host services to activation (`bootAdmission`).
     Activation reads the live grant (`isolatedGrantFor`) and refuses without one. The deferred
-    value is never stored as a grant.
-  - **Revocation (L3).** On the isolated side, the revocation tests cover the lease, the start
-    check and the codes crossing. The real lane end to end is ⑤'s container evidence.
+    value is never stored as a grant. #543 adds no isolated Local Agents test, so the boot
+    deferral's Local Agents evidence comes in ⑤.
+  - **Revocation (L3).** The isolated broker refuses all four person frames (`personalDevices`,
+    `ensureHostService`, `hostRequest`, `openUpload`) once the revision's grant is not current
+    or the invocation's authority signal aborted, and the three host calls when the revision's
+    own `ctx.deviceAccess` withdrew them. No backend call is made, and only `refused` crosses
+    (`isolated-device-access-persons.test.ts`; bypassing the broker's gate or swallowing the
+    ctx refusal turns it red). The real lane end to end is ⑤'s container evidence.
 - **Consent UI (④b).** The review and consent screens:
   - show "server: isolated" and "device: full access" as separate lines;
   - name each host service as running as the person, outside the sandbox;

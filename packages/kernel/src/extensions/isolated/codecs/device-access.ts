@@ -11,6 +11,7 @@ import {
   SITE_ACCESS_ACTIONS,
 } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
+import { HOST_SCOPE_TEXT } from "../../../device-access/scope-text.js";
 import { IsolatedRpcError } from "../rpc-frame.js";
 import { deviceJson } from "./device-controls.js";
 import { type DeviceFailure, parseDeviceError } from "./device-provider-errors.js";
@@ -560,14 +561,12 @@ export function parseAnswerRef(value: unknown): z.infer<typeof answerRef> {
 /** The route budget a device access call in a unary route works within (`performance.now()`). */
 export const DEVICE_ACCESS_ROUTE_BUDGET_MS = 30_000;
 
+export { HOST_SCOPE_TEXT };
+
 /**
  * What every `ctx.deviceAccess` call refuses a run another member triggered with, or a viewer
  * scope outside its route: the same text in process and in an isolated child.
  */
-/** A host service call's scope that is not one the kernel issued (in process and isolated). */
-export const HOST_SCOPE_TEXT =
-  "A host service call takes { call, deviceId } with the tool call the kernel passed to the running tool handler, or { person, deviceId } with the person handle the kernel passed to the running page action or query; neither is valid after its handler settles.";
-
 export const DEVICE_ACCESS_NOT_OWNER_TEXT =
   "Browser tools only run for the conversation's owner on their own device.";
 

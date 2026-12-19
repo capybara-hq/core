@@ -604,6 +604,8 @@ export function deviceAccessDispatch(
           }),
         );
         // the backend settled: its body is no longer held
+        // frees the transfer's sink budget before the answer reserves its own (idempotent; the
+        // finally below covers the throwing paths)
         upload?.release();
         if (!reply.ok) return reply;
         return bytesReply(scope, reply.value, budget);
