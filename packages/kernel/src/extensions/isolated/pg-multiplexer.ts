@@ -61,6 +61,11 @@ import {
  *   `capybara.rls`) and the plugin's search path at session level, from the lease, in one round
  *   trip; if that fails, the backend is destroyed, never returned. So the scope of every
  *   transaction is the kernel's, and nothing a previous borrower left survives the borrow.
+ * - **Prepare-ahead (#1519).** A clean release by a connection whose lease is live, with no
+ *   borrow waiting, runs that full prelude at once, for that connection's lease: its next
+ *   transaction takes the backend without the round trip on its path. The mark binds the backend
+ *   to that one connection and lease; any other borrower, and that connection once it or its lease
+ *   ended, gets the prelude again. Nothing is skipped, only moved off the borrow's path.
  * - **Refusals.** Named statements and portals, the function call protocol, COPY, and the session
  *   state `pg-sql-guard.ts` names are refused with an SQLSTATE and an actionable message.
  * - **Watchdogs.** A transaction held beyond the login's statement timeout, or idle in a
@@ -171,8 +176,15 @@ export interface PgLaneSocket {
 export interface PgMultiplexerStats {
   backends: number;
   idle: number;
+  /** Backends a borrower holds or one is being prepared in (a prepare-ahead's prelude too). */
   borrowed: number;
   waiting: number;
+  /** Prepare-ahead preludes in flight (#1519), counted in `borrowed` too. */
+  preparing: number;
+  /** Borrows waiting for a prepare-ahead prelude in flight to answer. */
+  claims: number;
+  /** Idle backends prepared ahead for a connection. */
+  prepared: number;
   clients: number;
   /** Client bytes held in the kernel: partial messages, unhandled messages and open batches. */
   bufferedBytes: number;
@@ -320,6 +332,17 @@ function messageRefusal(type: number, body: Buffer): PgRefusal | undefined {
 
 type BackendMode = "idle" | "prelude" | "borrowed" | "abandoned" | "closed";
 
+/** The one client connection, and the lease it is bound to, a backend was prepared ahead for. */
+interface PreparedFor {
+  client: ClientConnection;
+  record: LeaseRecord;
+}
+
+/** A prepare-ahead prelude in flight, and the connection's borrow waiting for it, if any. */
+interface AheadPrelude extends PreparedFor {
+  claim: ((backend: Backend | undefined) => void) | undefined;
+}
+
 /** One upstream session of the login. */
 class Backend {
   mode: BackendMode = "idle";
@@ -337,6 +360,16 @@ class Backend {
    */
   cancelling: Promise<void> | undefined;
   client: ClientConnection | undefined;
+  /**
+   * Idle, its prelude already run for this connection and lease (prepare-ahead, #1519): only that
+   * connection's next borrow takes it without a prelude of its own. Cleared when the backend
+   * leaves idle, when another borrower takes it and when the connection closes.
+   */
+  preparedFor: PreparedFor | undefined;
+  /** Logged in and not handed to a borrow yet: the next borrow's trace counts the login. */
+  fresh = true;
+  /** In the prelude mode for a prepare-ahead. */
+  ahead: AheadPrelude | undefined;
   idleTimer: NodeJS.Timeout | undefined;
   /** Receives backend messages in the prelude and abandoned modes. */
   onMessage: ((type: number, body: Buffer, raw: Buffer) => void) | undefined;
@@ -694,12 +727,21 @@ class BackendPool {
 
   stats() {
     let borrowed = 0;
-    for (const b of this.backends) if (b.mode === "borrowed" || b.mode === "prelude") borrowed++;
+    let preparing = 0;
+    let claims = 0;
+    for (const b of this.backends) {
+      if (b.mode === "borrowed" || b.mode === "prelude") borrowed++;
+      if (b.ahead) preparing++;
+      if (b.ahead?.claim) claims++;
+    }
     return {
       backends: this.backends.size,
       idle: this.idle.length,
       borrowed,
       waiting: this.waiters.size,
+      preparing,
+      claims,
+      prepared: this.idle.filter((b) => b.preparedFor).length,
     };
   }
 
@@ -707,6 +749,8 @@ class BackendPool {
   async serverParameters(signal: AbortSignal): Promise<Buffer> {
     if (this.parameters) return this.parameters;
     const backend = await this.borrowRaw("", "service", signal);
+    // the connection's handshake logged it in, not a borrow
+    backend.fresh = false;
     this.release(backend);
     return this.parameters ?? Buffer.alloc(0);
   }
@@ -722,9 +766,31 @@ class BackendPool {
     trace?: BorrowTrace,
     /** Diagnostics only (#1519): the traced call whose borrow's own work is stamped. */
     diagnosticCallId?: string,
+    /** The borrowing connection and its lease: a backend prepared ahead for exactly them. */
+    owner?: PreparedFor,
   ): Promise<Backend> {
+    if (owner && owner.record.lease.orgId === orgId) {
+      // a prepare-ahead still in flight: its remaining time is this borrow's prelude
+      if (trace) trace.assignedAt = diagnosticClock();
+      const prepared = await this.takePrepared(owner, signal);
+      if (prepared) {
+        if (prepared.mode !== "closed" && this.preparable(owner) && !signal.aborted) {
+          if (trace) {
+            trace.preparedAt = diagnosticClock();
+            trace.prepared = true;
+          }
+          return prepared;
+        }
+        // the lease or the connection ended while the prelude answered: never handed over
+        if (prepared.mode !== "closed") this.release(prepared);
+      }
+    }
     for (let attempt = 0; ; attempt++) {
       const backend = await this.borrowRaw(orgId, principal, signal);
+      if (backend.fresh) {
+        backend.fresh = false;
+        if (trace) trace.logins += 1;
+      }
       // the borrow's own work: the hand-off to the prelude's write, then its answer to here
       const handOff = stageStamp(diagnosticCallId);
       if (trace) {
@@ -747,12 +813,71 @@ class BackendPool {
     }
   }
 
+  /**
+   * Prepare-ahead (#1519): the backend the connection's previous borrow released, its full prelude
+   * (`DISCARD ALL` and the lease's org scope) already run for this connection and lease, or
+   * running. The checks of every borrow still hold (the pool open, the borrow not cancelled, the
+   * lease live); only the prelude's round trip on the borrow's path is saved. Undefined when there
+   * is none, so the borrow takes the usual path.
+   */
+  private async takePrepared(
+    owner: PreparedFor,
+    signal: AbortSignal,
+  ): Promise<Backend | undefined> {
+    if (this.closed || signal.aborted || !this.preparable(owner)) return undefined;
+    for (let i = this.idle.length - 1; i >= 0; i--) {
+      const backend = this.idle[i] as Backend;
+      const mark = backend.preparedFor;
+      if (mark?.client !== owner.client || mark.record !== owner.record) continue;
+      this.idle.splice(i, 1);
+      clearTimeout(backend.idleTimer);
+      backend.preparedFor = undefined;
+      backend.mode = "prelude";
+      return backend;
+    }
+    for (const backend of this.backends) {
+      const ahead = backend.ahead;
+      if (ahead?.client !== owner.client || ahead.record !== owner.record || ahead.claim) continue;
+      return new Promise<Backend | undefined>((resolve) => {
+        const abort = () => {
+          if (ahead.claim === claim) ahead.claim = undefined;
+          resolve(undefined);
+        };
+        const claim = (prepared: Backend | undefined) => {
+          signal.removeEventListener("abort", abort);
+          resolve(prepared);
+        };
+        ahead.claim = claim;
+        signal.addEventListener("abort", abort, { once: true });
+      });
+    }
+    return undefined;
+  }
+
+  /** The connection is open, still bound to the lease, and the lease (its invocation) is live. */
+  private preparable({ client, record }: PreparedFor): boolean {
+    return (
+      !this.closed && !client.closed && client.lease === record && !record.lease.signal.aborted
+    );
+  }
+
+  /** Clears the prepare-ahead marks of a connection that closed: its backends are plain idle. */
+  forgetPrepared(client: ClientConnection): void {
+    for (const backend of this.idle) {
+      if (backend.preparedFor?.client === client) backend.preparedFor = undefined;
+    }
+  }
+
   private borrowRaw(orgId: string, principal: string, signal: AbortSignal): Promise<Backend> {
     if (this.closed) return Promise.reject(new Error("The isolated PostgreSQL pool is closed"));
     signal.throwIfAborted();
-    const ready = this.idle.pop();
+    // a backend prepared ahead for another connection is taken last: it runs its prelude again
+    let at = this.idle.length - 1;
+    while (at > 0 && this.idle[at]?.preparedFor) at--;
+    const ready = at >= 0 ? this.idle.splice(at, 1)[0] : undefined;
     if (ready) {
       clearTimeout(ready.idleTimer);
+      ready.preparedFor = undefined;
       ready.mode = "prelude";
       return Promise.resolve(ready);
     }
@@ -911,7 +1036,8 @@ class BackendPool {
   private prelude(
     backend: Backend,
     orgId: string,
-    signal: AbortSignal,
+    /** The borrow's; none for a prepare-ahead, which only its time limit ends. */
+    signal: AbortSignal | undefined,
     stamps?: { writtenAt: number; answeredAt: number },
   ): Promise<void> {
     if (orgId.includes("\0")) return Promise.reject(new Error("An org scope cannot contain NUL"));
@@ -930,7 +1056,7 @@ class BackendPool {
       let ready = 0;
       const done = (error?: Error) => {
         clearTimeout(timer);
-        signal.removeEventListener("abort", abort);
+        signal?.removeEventListener("abort", abort);
         backend.onMessage = undefined;
         if (error) reject(error);
         else resolve();
@@ -941,7 +1067,7 @@ class BackendPool {
       );
       timer.unref();
       const abort = () => done(new Error("Borrow cancelled"));
-      signal.addEventListener("abort", abort, { once: true });
+      signal?.addEventListener("abort", abort, { once: true });
       backend.onMessage = (type, body) => {
         if (type === E) failed = true;
         if (type !== Z) return;
@@ -962,10 +1088,16 @@ class BackendPool {
     });
   }
 
-  /** A backend whose borrower is done with it: to the next waiter (prepared by it), or idle. */
-  release(backend: Backend): void {
+  /**
+   * A backend whose borrower is done with it: to the next waiter (prepared by it), or idle. A
+   * clean release by a connection still bound to a live lease, with no one waiting, prepares the
+   * backend ahead for that connection: the full prelude runs now, and the connection's next borrow
+   * takes it without one (#1519). True when it did.
+   */
+  release(backend: Backend, releasedBy?: ClientConnection): boolean {
     backend.client = undefined;
     backend.onMessage = undefined;
+    backend.preparedFor = undefined;
     if (
       this.closed ||
       backend.mode === "closed" ||
@@ -974,30 +1106,88 @@ class BackendPool {
       backend.outstanding > 0
     ) {
       this.destroy(backend);
-      return;
+      return false;
     }
     if (backend.cancelling) {
       // handed over only once PostgreSQL took the cancel (or destroyed when it did not confirm)
       backend.mode = "abandoned";
       void backend.cancelling.then(() => this.release(backend));
-      return;
+      return false;
     }
+    if (this.handOver(backend)) return false;
+    const record = releasedBy?.lease;
+    if (releasedBy && record && this.preparable({ client: releasedBy, record })) {
+      this.prepareAhead(backend, { client: releasedBy, record });
+      return true;
+    }
+    this.toIdle(backend);
+    return false;
+  }
+
+  /** To a newer revision's pool of the login, or to the next waiter; false when neither waits. */
+  private handOver(backend: Backend): boolean {
     if (this.budget.newerWaiting(this)) {
       // a newer revision's multiplexer of the login waits: the slot goes to it
       this.destroy(backend, true);
-      return;
+      return true;
     }
     for (let waiter = this.waiters.shift(); waiter; waiter = this.waiters.shift()) {
       backend.mode = "prelude";
-      if (waiter.resolve(backend)) return;
+      if (waiter.resolve(backend)) return true;
     }
+    return false;
+  }
+
+  private toIdle(backend: Backend, preparedFor?: PreparedFor): void {
     backend.mode = "idle";
+    backend.preparedFor = preparedFor;
     this.idle.push(backend);
     backend.idleTimer = setTimeout(
       () => this.destroy(backend, true),
       this.options.limits().backendIdleMs,
     );
     backend.idleTimer.unref();
+  }
+
+  /**
+   * Runs the full prelude for the connection's lease right after its borrow released the backend
+   * (status `I`, nothing outstanding, no cancel), off the connection's path. Its next borrow
+   * claims the backend; when the prelude answers, a claim of the same connection and lease, both
+   * still live, gets it, otherwise it goes to a waiter or to idle, marked for the connection only
+   * while that connection and its lease live. A failed prelude destroys the backend.
+   */
+  private prepareAhead(backend: Backend, owner: PreparedFor): void {
+    backend.mode = "prelude";
+    const ahead: AheadPrelude = { ...owner, claim: undefined };
+    backend.ahead = ahead;
+    const settle = (ok: boolean) => {
+      if (backend.ahead !== ahead) {
+        // destroyed meanwhile: the claim was answered then
+        return;
+      }
+      backend.ahead = undefined;
+      const claim = ahead.claim;
+      ahead.claim = undefined;
+      if (!ok || backend.mode === "closed" || this.closed) {
+        this.destroy(backend);
+        claim?.(undefined);
+        return;
+      }
+      const live = this.preparable(owner);
+      if (claim && live) {
+        claim(backend);
+        return;
+      }
+      claim?.(undefined);
+      if (this.handOver(backend)) return;
+      this.toIdle(backend, live ? owner : undefined);
+    };
+    // the prelude is the kernel's own, bounded by its time limit; the connection closing does not
+    // cut it short (the backend would be lost), it only keeps the backend from being handed over
+    this.prelude(backend, owner.record.lease.orgId, undefined).then(
+      () => settle(true),
+      () => settle(false),
+    );
   }
 
   /**
@@ -1085,6 +1275,10 @@ class BackendPool {
     backend.mode = "closed";
     backend.client = undefined;
     backend.onMessage = undefined;
+    backend.preparedFor = undefined;
+    const ahead = backend.ahead;
+    backend.ahead = undefined;
+    ahead?.claim?.(undefined);
     clearTimeout(backend.idleTimer);
     this.backends.delete(backend);
     const at = this.idle.indexOf(backend);
@@ -1642,6 +1836,10 @@ class ClientConnection {
           assignedAt: null,
           preparedAt: null,
           roundTrips: 0,
+          prepared: false,
+          preparedAhead: false,
+          logins: 0,
+          busy: false,
         }
       : undefined;
     try {
@@ -1651,6 +1849,7 @@ class ClientConnection {
         record.lease.principal,
         trace,
         record.lease.diagnosticCallId,
+        { client: this, record },
       );
       if (this.closed) {
         this.pool.release(backend);
@@ -1666,7 +1865,10 @@ class ClientConnection {
       this.transactionTimer.unref();
       return true;
     } catch (error) {
-      if (trace) publishBorrow(trace, this.closed ? "closed" : "refused");
+      if (trace) {
+        trace.busy = error instanceof PgPoolBusyError;
+        publishBorrow(trace, this.closed ? "closed" : "refused");
+      }
       if (this.closed) return false;
       // the batch that needed it is dropped; the client may retry
       this.socket.write(
@@ -1720,18 +1922,22 @@ class ClientConnection {
       // Diagnostics only (#1519): the release is the borrow's own work too.
       const callId = this.record?.lease.diagnosticCallId;
       const releasing = stageStamp(callId);
-      this.endBorrow("released");
-      this.pool.release(backend);
+      const trace = this.borrowTrace;
+      this.endBorrow("released", () => {
+        if (this.pool.release(backend, this) && trace) trace.preparedAhead = true;
+      });
       publishStage(callId, "multiplexer-borrow", releasing);
       return;
     }
     this.idleTimer.start(this.options.limits().idleInTransactionMs, this.pauses.size > 0);
   }
 
-  private endBorrow(outcome: "released" | "lost" | "closed"): void {
+  /** Ends the borrow; `release` returns the backend before its trace is published. */
+  private endBorrow(outcome: "released" | "lost" | "closed", release?: () => void): void {
     clearTimeout(this.transactionTimer);
     this.idleTimer.clear();
     this.backend = undefined;
+    release?.();
     const trace = this.borrowTrace;
     if (trace) {
       this.borrowTrace = undefined;
@@ -1786,6 +1992,7 @@ class ClientConnection {
     this.endBatch();
     this.assemblyTimer.clear();
     this.record?.clients.delete(this);
+    this.pool.forgetPrepared(this);
     this.lane.clients.delete(this);
     this.budget.forget(this);
     this.account();

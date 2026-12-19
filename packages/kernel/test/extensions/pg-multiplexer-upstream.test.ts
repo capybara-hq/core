@@ -708,6 +708,300 @@ it("traces a borrow's backend wait, prelude and execution for diagnostics (#1519
   }
 });
 
+/** A child whose lease the test ends itself. */
+function leasedChild(orgId = "org-a", principal = "service") {
+  const controller = new AbortController();
+  leases.push(controller);
+  const client = new pg.Client({
+    host: childDir,
+    port: 5432,
+    user: LOGIN,
+    database: DB,
+    password: async () =>
+      lane.lease({ orgId, principal, signal: controller.signal, diagnosticCallId: randomUUID() }),
+  });
+  client.on("error", () => {});
+  clients.push(client);
+  return { client, lease: controller };
+}
+
+/** The borrow traces published while `run` runs, in order. */
+async function borrowTraces(run: () => Promise<void>): Promise<IsolatedPgBorrowDiagnostic[]> {
+  const events: IsolatedPgBorrowDiagnostic[] = [];
+  const sink = (event: unknown) => events.push(event as IsolatedPgBorrowDiagnostic);
+  isolationPgBorrowDiagnostics.subscribe(sink);
+  try {
+    await run();
+    return events;
+  } finally {
+    isolationPgBorrowDiagnostics.unsubscribe(sink);
+  }
+}
+
+const discards = () => fake.queries.filter((sql) => sql === "DISCARD ALL").length;
+/** No prepare-ahead prelude in flight (it counts as borrowed). */
+const settled = () => until(() => mux.stats().borrowed === 0);
+
+it("prepares the backend ahead for the connection's next transaction: no prelude round trip on its path (#1519)", async () => {
+  const traces = await borrowTraces(async () => {
+    const client = child("org-a");
+    await client.connect();
+    await client.query("select 1");
+    await settled();
+    await client.query("select 2");
+  });
+  // the full prelude still runs before the second transaction, just before it was asked for
+  expect(fake.queries).toEqual([
+    "DISCARD ALL",
+    expect.stringMatching(/set_config\('capybara\.org_id', 'org-a', false\)/),
+    "select 1",
+    "DISCARD ALL",
+    expect.stringMatching(/set_config\('capybara\.org_id', 'org-a', false\)/),
+    "select 2",
+  ]);
+  const [first, second] = traces;
+  expect(first).toMatchObject({ prepared: false, preparedAhead: true, roundTrips: 2 });
+  // only its own statement's round trip
+  expect(second).toMatchObject({ prepared: true, roundTrips: 1 });
+});
+
+it("a borrow that arrives while its prepare-ahead runs waits for that prelude, running no second one (#1519)", async () => {
+  let seen = 0;
+  fake.answer = (sql) => (sql === "DISCARD ALL" && ++seen === 2 ? undefined : ok());
+  const traces = await borrowTraces(async () => {
+    const client = child("org-a");
+    await client.connect();
+    await client.query("select 1");
+    await until(() => fake.held.length === 1);
+    const next = client.query("select 2");
+    // its borrow claimed the backend whose prelude is still in flight
+    await until(() => mux.stats().claims === 1);
+    expect(mux.stats()).toMatchObject({ preparing: 1, prepared: 0, waiting: 0 });
+    expect(fake.queries).not.toContain("select 2");
+    fake.held[0]?.reply(ok());
+    await next;
+  });
+  expect(discards()).toBe(2);
+  expect(fake.queries.at(-1)).toBe("select 2");
+  expect(traces[1]).toMatchObject({ prepared: true, roundTrips: 1 });
+});
+
+it.each([
+  ["another invocation of the same principal", "service"],
+  ["another principal of the org", "account:2"],
+])(
+  "never hands a backend prepared for one connection's lease to %s: it runs its own prelude (#1519)",
+  async (_, principal) => {
+    limits.backendsPerLogin = 1;
+    const traces = await borrowTraces(async () => {
+      const first = leasedChild("org-a", "service");
+      await first.client.connect();
+      await first.client.query("select 1");
+      await settled();
+      const other = leasedChild("org-a", principal);
+      await other.client.connect();
+      await other.client.query("select 2");
+    });
+    // one backend: prepared ahead for the first connection, then prepared again for the other
+    expect(fake.logins.ok).toBe(1);
+    expect(discards()).toBe(3);
+    expect(fake.queries.slice(-3)).toEqual([
+      "DISCARD ALL",
+      expect.stringMatching(/set_config\('capybara\.org_id', 'org-a', false\)/),
+      "select 2",
+    ]);
+    expect(traces[1]).toMatchObject({ prepared: false, roundTrips: 2 });
+  },
+);
+
+it("a lease that ends while its prepare-ahead prelude runs never gets the backend handed out as prepared (#1519)", async () => {
+  let seen = 0;
+  fake.answer = (sql) => (sql === "DISCARD ALL" && ++seen === 2 ? undefined : ok());
+  limits.backendsPerLogin = 1;
+  const traces = await borrowTraces(async () => {
+    const first = leasedChild("org-a");
+    await first.client.connect();
+    await first.client.query("select 1");
+    await until(() => fake.held.length === 1);
+    // its next borrow waits for the prelude in flight; then the invocation ends
+    const refused = first.client.query("select 'after the lease'").catch((e: unknown) => e);
+    await until(() => mux.stats().claims === 1);
+    first.lease.abort();
+    await refused;
+    fake.held[0]?.reply(ok());
+    await settled();
+    const next = leasedChild("org-a");
+    await next.client.connect();
+    await next.client.query("select 2");
+  });
+  expect(fake.queries).not.toContain("select 'after the lease'");
+  // the backend prepared for the ended lease is prepared again for the next connection
+  expect(fake.logins.ok).toBe(1);
+  expect(discards()).toBe(3);
+  expect(fake.queries.at(-1)).toBe("select 2");
+  expect(traces.filter((t) => t.prepared)).toEqual([]);
+});
+
+it("a borrow waiting for a prepare-ahead whose backend dies logs in a fresh one and runs its own prelude (#1519)", async () => {
+  let seen = 0;
+  fake.answer = (sql) => (sql === "DISCARD ALL" && ++seen === 2 ? undefined : ok());
+  const traces = await borrowTraces(async () => {
+    const client = child("org-a");
+    await client.connect();
+    await client.query("select 1");
+    await until(() => fake.held.length === 1);
+    const next = client.query("select 2");
+    await until(() => mux.stats().claims === 1);
+    for (const socket of fake.sockets) socket.destroy();
+    await next;
+  });
+  expect(fake.logins.ok).toBe(2);
+  expect(fake.queries.slice(-3)).toEqual([
+    "DISCARD ALL",
+    expect.stringMatching(/set_config\('capybara\.org_id', 'org-a', false\)/),
+    "select 2",
+  ]);
+  expect(traces[1]).toMatchObject({ prepared: false, logins: 1, roundTrips: 2 });
+});
+
+it("a borrow waiting for a prepare-ahead when the pool closes is refused, its statement never sent (#1519)", async () => {
+  let seen = 0;
+  fake.answer = (sql) => (sql === "DISCARD ALL" && ++seen === 2 ? undefined : ok());
+  const client = child("org-a");
+  await client.connect();
+  await client.query("select 1");
+  await until(() => fake.held.length === 1);
+  const next = client.query("select 2").catch((e: unknown) => e);
+  await until(() => mux.stats().claims === 1);
+  await mux.close();
+  expect(await next).toBeInstanceOf(Error);
+  expect(fake.queries).not.toContain("select 2");
+});
+
+it("the connection's claim beats an earlier waiter when its prepare-ahead answers; the waiter is next (#1519)", async () => {
+  limits.backendsPerLogin = 1;
+  let seen = 0;
+  fake.answer = (sql) => (sql === "DISCARD ALL" && ++seen === 2 ? undefined : ok());
+  const traces = await borrowTraces(async () => {
+    const owner = child("org-a");
+    await owner.connect();
+    await owner.query("select 1");
+    await until(() => fake.held.length === 1);
+    const other = child("org-b");
+    await other.connect();
+    const waiting = other.query("select b");
+    await until(() => mux.stats().waiting === 1);
+    const next = owner.query("select a2");
+    await until(() => mux.stats().claims === 1);
+    fake.held[0]?.reply(ok());
+    await Promise.all([next, waiting]);
+  });
+  // the owner's statement ran on the backend prepared for it, then the waiter got its own prelude
+  expect(fake.queries.indexOf("select a2")).toBeLessThan(fake.queries.indexOf("select b"));
+  expect(preparedOrgs()).toEqual(["org-a", "org-a", "org-b"]);
+  expect(traces.find((t) => t.prepared)).toMatchObject({ roundTrips: 1 });
+});
+
+it("a connection that closes while its lease lives leaves no mark: the next borrower runs its prelude (#1519)", async () => {
+  limits.backendsPerLogin = 1;
+  const first = leasedChild("org-a");
+  await first.client.connect();
+  await first.client.query("select 1");
+  await settled();
+  expect(mux.stats().prepared).toBe(1);
+  await first.client.end();
+  await until(() => mux.stats().clients === 0);
+  expect(first.lease.signal.aborted).toBe(false);
+  expect(mux.stats()).toMatchObject({ prepared: 0, idle: 1 });
+  const next = leasedChild("org-a");
+  await next.client.connect();
+  await next.client.query("select 2");
+  expect(fake.logins.ok).toBe(1);
+  expect(discards()).toBe(3);
+  expect(fake.queries.at(-1)).toBe("select 2");
+});
+
+it("counts a borrow refused for a full queue as busy in its trace (#1519)", async () => {
+  limits.backendsPerLogin = 1;
+  fake.answer = (sql) => (sql === "begin" ? begun() : ok());
+  const holder = child("org-a");
+  await holder.connect();
+  await holder.query("begin");
+  const waiting: Promise<unknown>[] = [];
+  for (let i = 0; i < 16; i++) {
+    const client = child("org-b", "account:1");
+    await client.connect();
+    waiting.push(client.query("select 1"));
+  }
+  await until(() => mux.stats().waiting === 16);
+  const traces = await borrowTraces(async () => {
+    const refused = child("org-b", "account:1");
+    await refused.connect();
+    await refused.query("select 1").catch(() => undefined);
+  });
+  expect(traces).toEqual([expect.objectContaining({ outcome: "refused", busy: true, logins: 0 })]);
+  await holder.query("commit");
+  await Promise.all(waiting);
+});
+
+it("hands a released backend to a waiting borrow instead of preparing it ahead (#1519)", async () => {
+  limits.backendsPerLogin = 1;
+  fake.answer = (sql) => (sql === "begin" ? begun() : ok());
+  const traces = await borrowTraces(async () => {
+    const holder = child("org-a");
+    await holder.connect();
+    await holder.query("begin");
+    const waiter = child("org-b");
+    await waiter.connect();
+    const waiting = waiter.query("select 1");
+    await until(() => mux.stats().waiting === 1);
+    await holder.query("commit");
+    await waiting;
+    await settled();
+  });
+  // the waiter's own prelude follows the holder's: none ran ahead for the holder
+  expect(preparedOrgs()).toEqual(["org-a", "org-b", "org-b"]);
+  const holderTrace = traces.find((t) => t.roundTrips === 3);
+  expect(holderTrace).toMatchObject({ preparedAhead: false });
+});
+
+it("prepares nothing ahead on a backend released with its cancel in flight (#1519)", async () => {
+  fake.answer = (sql) => (sql === "select slow" ? undefined : ok());
+  fake.holdCancels = true;
+  const traces = await borrowTraces(async () => {
+    const a = child("org-a");
+    await a.connect();
+    const slow = a.query("select slow");
+    await until(() => fake.held.length === 1);
+    await cancelRequest(a);
+    await until(() => fake.cancelled.length === 1);
+    fake.held[0]?.reply(ok());
+    await slow;
+    fake.releaseCancels();
+    await settled();
+    await a.query("select 2");
+  });
+  expect(discards()).toBe(2);
+  expect(traces[0]).toMatchObject({ preparedAhead: false });
+  expect(traces[1]).toMatchObject({ prepared: false, roundTrips: 2 });
+});
+
+it("destroys a backend whose prepare-ahead prelude fails; the next borrow gets a fresh one (#1519)", async () => {
+  let seen = 0;
+  fake.answer = (sql) => (sql === "DISCARD ALL" && ++seen === 2 ? failure() : ok());
+  const traces = await borrowTraces(async () => {
+    const client = child("org-a");
+    await client.connect();
+    await client.query("select 1");
+    await until(() => mux.stats().backends === 0);
+    await client.query("select 2");
+  });
+  expect(fake.logins.ok).toBe(2);
+  expect(discards()).toBe(3);
+  expect(fake.queries.at(-1)).toBe("select 2");
+  expect(traces[1]).toMatchObject({ prepared: false, roundTrips: 2 });
+});
+
 it("traces a connection's handshake from its lease to ReadyForQuery (#1519)", async () => {
   const events: IsolatedPgConnectDiagnostic[] = [];
   const sink = (event: unknown) => events.push(event as IsolatedPgConnectDiagnostic);
