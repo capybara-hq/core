@@ -983,7 +983,12 @@ ${isolatedOwner}
 local item=cjson.decode(ARGV[2])
 if not owner(item) or now>=item.expiresAt or item.id~=ARGV[4] then return 0 end
 redis.call('ZREMRANGEBYSCORE',KEYS[4],'-inf',now)
-if redis.call('LLEN',KEYS[3])>=32 or redis.call('ZCARD',KEYS[4])>=32
+-- A stop keeps headroom past the ordinary limit: abandoned long execs fill only ordinary
+-- slots, so the kill that ends them is never refused for want of one.
+local op=item.request.body.op
+local limit=32
+if op=='kill' or op=='stopTree' or op=='service.stop' or op=='service.stopHost' then limit=40 end
+if redis.call('LLEN',KEYS[3])>=limit or redis.call('ZCARD',KEYS[4])>=limit
  or redis.call('EXISTS',KEYS[5],KEYS[6])~=0 then return 0 end
 redis.call('HSET',KEYS[5],'phase','queued','raw',ARGV[2],'digest',ARGV[3])
 redis.call('PEXPIREAT',KEYS[5],item.expiresAt+ARGV[5])
@@ -1000,8 +1005,9 @@ ${isolatedOwner}
 if not matches() then return 0 end
 local phase=redis.call('HGET',KEYS[5],'phase')
 if phase=='refused' then return 1 end
--- Cancellation after reservation closes correlation only. Keep the uncertain mark
--- and charge the outstanding slot until its original absolute deadline.
+-- Cancellation after reservation closes correlation only. Keep the uncertain mark and
+-- charge the outstanding slot until the device confirms the end (its own late answer or a
+-- kill naming its tag, see the gateway's ANSWER and RELEASE), or else its original deadline.
 if phase=='may-have-sent' and not ARGV[5] then
  redis.call('HSET',KEYS[5],'closed',1)
  return 0
@@ -1048,6 +1054,56 @@ export function isolatedCommand(
       id,
       ...extra,
     );
+}
+
+/** KEYS: an outstanding item's state, the pending set. ARGV: its id, the stop's org, account
+ * and the tags it both requested and had confirmed stopped (JSON). */
+const RELEASE = `-- isolated:release
+if redis.call('HEXISTS',KEYS[1],'closed')~=1 or redis.call('HGET',KEYS[1],'phase')~='may-have-sent' then return 0 end
+local item=cjson.decode(redis.call('HGET',KEYS[1],'raw'))
+local body=item.request.body
+if body.op~='exec' or item.pin.orgId~=ARGV[2] or item.pin.accountId~=ARGV[3] then return 0 end
+for _,tag in ipairs(cjson.decode(ARGV[4])) do
+ if body.args.tag==tag then
+  redis.call('HSET',KEYS[1],'ended',1)
+  redis.call('ZREM',KEYS[2],ARGV[1])
+  return 1
+ end
+end
+return 0`;
+
+/**
+ * The device confirmed that the commands of `tags` have ended (an authenticated kill reply on
+ * `connectionId`). An abandoned isolated exec of one of them, of the same org and account on that
+ * connection, frees its outstanding slot before its original deadline. A request whose caller is
+ * still waiting keeps its slot until its own answer. `tags` must be ones the kernel requested.
+ */
+export async function releaseStoppedExecs(
+  redis: Pick<Redis, "zrange" | "eval">,
+  stop: {
+    deviceId: string;
+    connectionId: string;
+    orgId: string;
+    accountId: string;
+    tags: string[];
+  },
+) {
+  if (!stop.tags.length) return;
+  const keys = isolatedKeys(stop.deviceId, stop.connectionId);
+  const tags = JSON.stringify(stop.tags);
+  for (const id of await redis.zrange(keys.pending, "0", "-1")) {
+    if (!z.uuid().safeParse(id).success) continue;
+    await redis.eval(
+      RELEASE,
+      2,
+      keys.state(id),
+      keys.pending,
+      id,
+      stop.orgId,
+      stop.accountId,
+      tags,
+    );
+  }
 }
 
 type FixtureHost = {
