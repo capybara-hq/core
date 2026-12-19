@@ -63,16 +63,34 @@ export class CloudSweep {
     }
   }
 
+  /** The only deletion of a retained version (§3.3): nothing un-retired pins it and no intent,
+   * recovery or lookup row names it. Retired allocations drop their pin first, so the RESTRICT
+   * reference never fires. A concurrent reservation holds the version FOR SHARE and either commits
+   * first (and is seen here) or finds the row gone. */
   @Transactional()
-  private async release() {
+  async release() {
     // org-filter: deployment-wide retained versions are released only after the last reference.
-    await asPlatform("release unreferenced cleanup versions", () =>
-      sql`DELETE FROM capybara.device_cleanup_credentials WHERE version_id IN (
+    await asPlatform("release unreferenced cleanup versions", async () => {
+      const { rows } = await sql<{ version_id: string }>`
    SELECT c.version_id FROM capybara.device_cleanup_credentials c
    WHERE NOT EXISTS (SELECT FROM capybara.device_create_intents i WHERE i.platform_version=c.version_id)
    AND NOT EXISTS (SELECT FROM capybara.device_cleanup_recovery r WHERE r.platform_version=c.version_id)
    AND NOT EXISTS (SELECT FROM capybara.device_cleanup_lookups l WHERE l.platform_version=c.version_id)
-   ORDER BY c.version_id LIMIT 32 FOR UPDATE SKIP LOCKED)`.execute(this.db.db),
-    );
+   AND NOT EXISTS (SELECT FROM capybara.device_provider_allocations a
+     WHERE a.platform_credential_ref=c.version_id AND a.state<>'retired')
+   ORDER BY c.version_id LIMIT 32 FOR UPDATE OF c SKIP LOCKED`.execute(this.db.db);
+      const ids = rows.map((r) => r.version_id);
+      if (!ids.length) return;
+      await this.db
+        .updateTable("device_provider_allocations")
+        .set({ cleanup_credential_ref: null })
+        .where("platform_credential_ref", "in", ids)
+        .where("state", "=", "retired")
+        .execute();
+      await this.db
+        .deleteFrom("device_cleanup_credentials")
+        .where("version_id", "in", ids)
+        .execute();
+    });
   }
 }

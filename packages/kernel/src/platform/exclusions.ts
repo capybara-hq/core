@@ -835,6 +835,11 @@ export const PLATFORM_EXCLUSIONS: readonly {
   },
   { route: "DELETE /api/v1/orgs/:orgId", category: "human-only", reason: "Deletes the whole org" },
   {
+    route: "POST /api/v1/admin/devices/cloud-credentials/:versionId/retire",
+    category: "human-only",
+    reason: "Retires a cloud engine key and may strand cloud resources: super admin decision only",
+  },
+  {
     route: "POST /api/v1/orgs/:orgId/transfer",
     category: "human-only",
     reason: "Transfers org ownership",

@@ -2,6 +2,7 @@ import type { z } from "zod";
 import { ADMIN_ROUTES } from "../admin/admin.schemas.js";
 import { ADMIN_ITEM_ROUTES } from "../admin/admin-items.schemas.js";
 import { AUDIT_ROUTES } from "../admin/audit.schemas.js";
+import { CLOUD_CREDENTIAL_ROUTES } from "../admin/cloud-credentials.schemas.js";
 import { ADMIN_EXTENSION_ROUTES } from "../admin/extensions.schemas.js";
 import { LOGIN_SOURCE_ROUTES } from "../admin/login-sources.schemas.js";
 import { ORG_NETWORK_ROUTES } from "../admin/org-network.schemas.js";
@@ -98,6 +99,8 @@ export const ROUTE_SCHEMAS: readonly RouteSchemas[] = [
   ...FILE_PREVIEWER_ROUTES,
   // Task 11b: devices
   ...DEVICE_ROUTES,
+  // retained cloud credential versions (E2B transport spec §3.4)
+  ...CLOUD_CREDENTIAL_ROUTES,
   // personal preferences (run context spec §3.4)
   ...ME_ROUTES,
   // push preferences (mobile app spec §9.4)

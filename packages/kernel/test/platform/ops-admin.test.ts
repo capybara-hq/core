@@ -262,6 +262,54 @@ describe("registration and who may call", () => {
   });
 });
 
+describe("cloud credentials", () => {
+  it("lists retained versions for a super admin only, as the HTTP route does, and hands off retire to the web", async () => {
+    const operation = op("devices.list-cloud-credentials");
+    expect(operation.confirm).toBe("read");
+    expect(availability(operation, facts("owner", { isSuperAdmin: true }))).toEqual({ ok: true });
+    expect(availability(operation, facts("owner")).ok).toBe(false);
+    const empty = await inPlatform(() => run(operation.id, {}));
+    expect(operation.handoff?.({}, empty, ctxOf(rootId))).toBeNull();
+    const route = randomUUID(),
+      version = randomUUID();
+    await sql`INSERT INTO capybara.device_cleanup_routes VALUES
+ (${route},'device-e2b',gen_random_uuid(),gen_random_uuid(),${Buffer.alloc(32, 3)},'platform')`.execute(
+      db,
+    );
+    await sql`INSERT INTO capybara.device_cleanup_credentials(version_id,route_version,master_key_id,ciphertext)
+ VALUES (${version},${route},'m',${Buffer.from([1])})`.execute(db);
+    const [result, res] = await Promise.all([
+      inPlatform(() => run(operation.id, {})),
+      root({ method: "GET", url: "/api/v1/admin/devices/cloud-credentials" }),
+    ]);
+    expect(res.statusCode, res.body).toBe(200);
+    expect(result).toEqual(res.json());
+    expect(result).toMatchObject({
+      items: [{ id: version, route, provider: "device-e2b", head: true, retiredAt: null }],
+      more: false,
+    });
+    expect(JSON.stringify(result)).not.toContain("fingerprint");
+    expect(operation.handoff?.({}, result, ctxOf(rootId))).toMatchObject({
+      kind: "handoff",
+      target: { type: "link", url: "/admin/devices/cloud-credentials" },
+    });
+    const retire = await root({
+      method: "POST",
+      url: `/api/v1/admin/devices/cloud-credentials/${version}/retire`,
+      payload: {},
+    });
+    expect(retire.statusCode, retire.body).toBe(200);
+    expect(retire.json()).toEqual({ retired: true, proven: false });
+    const missing = await root({
+      method: "POST",
+      url: `/api/v1/admin/devices/cloud-credentials/${randomUUID()}/retire`,
+      payload: {},
+    });
+    expect(missing.statusCode).toBe(404);
+    expect(missing.json()).toMatchObject({ error: { code: "device.credential_not_found" } });
+  });
+});
+
 describe("accounts", () => {
   it("lists compact rows with the login and reads one account with its orgs", async () => {
     const list = (await run("accounts.list", {})) as {

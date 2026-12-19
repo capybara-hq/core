@@ -14,7 +14,7 @@ import { OrgLockModule } from "../orgs/org-lock.js";
 import { RetentionReportObligationsModule } from "../retention/report-obligations.js";
 import { StorageModule } from "../storage/storage.module.js";
 import { AccountErasure } from "./account-worker.js";
-import { CloudKeys } from "./cloud-keys.js";
+import { CloudKeysModule } from "./cloud-keys.module.js";
 import { CloudAbandonment } from "./cloud-outcomes.js";
 import { CloudErasureHost, CloudRecovery } from "./cloud-recovery.js";
 import { CloudSchedule } from "./cloud-schedule.js";
@@ -84,11 +84,11 @@ export class ErasureWorker {
     RetentionReportObligationsModule,
     OrgLockModule,
     StorageModule,
+    CloudKeysModule,
   ],
   providers: [
     CloudStaging,
     DeviceCleanupAllowance,
-    CloudKeys,
     CloudSchedule,
     CloudRecovery,
     CloudErasureHost,

@@ -11,6 +11,7 @@ import {
   DeviceStopHost,
 } from "../../src/sandbox/provider-emergency-stop.js";
 import type { StopTarget } from "../../src/sandbox/provider-transports/contracts.js";
+import { seedCloudVersion } from "../helpers/cloud-credentials.js";
 import type { TestKernel } from "../helpers/runs.js";
 import { seedDevice } from "../helpers/sandbox.js";
 import { seedConversation } from "../helpers/tool-fixtures.js";
@@ -137,7 +138,10 @@ export async function debt(
           profile_digest: "a".repeat(64),
           fence: 7,
           engine_resource_id: instanceId,
-          cleanup_credential_ref: randomUUID(),
+          credential_origin: "platform",
+          cleanup_credential_ref: (
+            await seedCloudVersion(raw, { provider: provider as "device-docker" })
+          ).version,
           state: "bound",
         })
         .returningAll()

@@ -1,6 +1,8 @@
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { deviceExecTagTime } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
+import { cleanupFields } from "../../ctx/secrets.js";
 import type { KernelDb } from "../../infra/database/kernel-db.js";
 import { currentScope } from "../../infra/database/org-scope.js";
 import { linkSignals } from "../../linked-signal.js";
@@ -19,6 +21,14 @@ import type {
 import { type ExecCredentials, pinCredentials, resolveEnv } from "./credentials.js";
 
 type Binding = CloudStopIdentity & { cleanupCredentialRef: string };
+
+/** The route's endpoint digest (§3.1): sha256 over the length-prefixed API origin and domain. */
+export function e2bEndpointDigest(apiOrigin: string, domain: string): Buffer {
+  return createHash("sha256").update(cleanupFields(apiOrigin, domain)).digest();
+}
+
+/** Every /opt/cap dispatcher entry starts as root (§4.3), so envd's user is fixed: no secret. */
+export const E2B_ENVD_USER_AUTH = `Basic ${Buffer.from("root:").toString("base64")}`;
 type FailureStage =
   | "check"
   | "inspect"

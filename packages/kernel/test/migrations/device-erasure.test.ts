@@ -58,20 +58,24 @@ it("isolates both org relations and preserves the reviewed erasure map", async (
   expect(await orgCatalogDrift(kernelDb(db))).toBeUndefined();
 });
 
-it("limits candidate reads to the approved seven fields", async () => {
+it("limits candidate reads to the approved fields: one key, the reason and the engine identity", async () => {
   const fields = await sql<{
     column_name: string;
   }>`SELECT column_name FROM information_schema.columns WHERE table_schema='capybara' AND table_name='device_orphan_candidates' ORDER BY ordinal_position`.execute(
     db,
   );
   expect(fields.rows.map((x) => x.column_name)).toEqual([
+    "orphan_id",
     "allocation_id",
+    "cleanup_resource_id",
+    "reason",
     "provider",
     "deployment_id",
     "engine_id",
     "instance_generation",
     "resource_role",
     "created_at",
+    "abandoned_at",
   ]);
 });
 
@@ -92,8 +96,8 @@ async function route(origin: "org" | "keyless" | "platform") {
 async function reserve(org: string, device: string, version: string | null = null) {
   const id = randomUUID();
   await sql`INSERT INTO capybara.device_provider_allocations
- (org_id,allocation_id,device_id,provider,deployment_id,engine_id,profile_digest,resource_role,instance_generation,fence,cleanup_credential_ref)
- VALUES (${org},${id},${device},'device-docker',${deployment},${engine},repeat('a',64),'instance',gen_random_uuid(),9,${version})`.execute(
+ (org_id,allocation_id,device_id,provider,deployment_id,engine_id,profile_digest,resource_role,instance_generation,fence,credential_origin,cleanup_credential_ref)
+ VALUES (${org},${id},${device},'device-docker',${deployment},${engine},repeat('a',64),'instance',gen_random_uuid(),9,${version ? "org" : "keyless"},${version})`.execute(
     db,
   );
   return id;
@@ -496,7 +500,7 @@ it("hides expired candidates before the bounded locked sweep, even with erasure 
   await sql`INSERT INTO capybara.device_orphan_expiry SELECT gen_random_uuid(),clock_timestamp()-interval '721 hours' FROM generate_series(1,34)`.execute(
     db,
   );
-  await sql`INSERT INTO capybara.device_orphan_expiry(allocation_id) VALUES (${live}) ON CONFLICT DO NOTHING`.execute(
+  await sql`INSERT INTO capybara.device_orphan_expiry(orphan_id) VALUES (${live}) ON CONFLICT DO NOTHING`.execute(
     db,
   );
   expect(
@@ -509,41 +513,42 @@ it("hides expired candidates before the bounded locked sweep, even with erasure 
   expect(
     (
       await sql`SELECT FROM capybara.device_orphan_tickets t JOIN capybara.device_orphan_expiry e USING(ticket)
- WHERE t.ticket = e.allocation_id OR t.bucket < e.abandoned_at + interval '720 hours'
+ WHERE t.ticket = e.orphan_id OR t.bucket < e.abandoned_at + interval '720 hours'
  OR t.bucket >= e.abandoned_at + interval '721 hours' OR t.bucket <> date_trunc('hour', t.bucket, 'UTC')`.execute(
         db,
       )
     ).rows,
   ).toEqual([]);
   await expect(
-    sql`DELETE FROM capybara.device_orphan_tickets WHERE ticket=(SELECT ticket FROM capybara.device_orphan_expiry WHERE allocation_id=${live})`.execute(
+    sql`DELETE FROM capybara.device_orphan_tickets WHERE ticket=(SELECT ticket FROM capybara.device_orphan_expiry WHERE orphan_id=${live})`.execute(
       db,
     ),
   ).rejects.toMatchObject(check);
   const record = (provider: string, role: string) =>
     sql`INSERT INTO capybara.device_orphan_records
- SELECT allocation_id,${provider},${deployment},${engine},gen_random_uuid(),${role},now()-interval '1 year' FROM capybara.device_orphan_expiry`.execute(
+ (orphan_id,allocation_id,reason,provider,deployment_id,engine_id,instance_generation,resource_role,created_at)
+ SELECT orphan_id,orphan_id,'erasure_unresolved',${provider},${deployment},${engine},gen_random_uuid(),${role},now()-interval '1 year' FROM capybara.device_orphan_expiry`.execute(
       db,
     );
   await expect(record("arbitrary", "instance")).rejects.toMatchObject(check);
   await expect(record("device-docker", "arbitrary")).rejects.toMatchObject(check);
   await record("device-docker", "workspace");
   await expect(
-    sql`DELETE FROM capybara.device_orphan_expiry WHERE allocation_id=${live}`.execute(db),
+    sql`DELETE FROM capybara.device_orphan_expiry WHERE orphan_id=${live}`.execute(db),
   ).rejects.toMatchObject(check);
   await expect(
     db.transaction().execute(async (tx) => {
-      await sql`DELETE FROM capybara.device_orphan_expiry WHERE allocation_id<>${live}`.execute(tx);
+      await sql`DELETE FROM capybara.device_orphan_expiry WHERE orphan_id<>${live}`.execute(tx);
       throw new Error("rollback");
     }),
   ).rejects.toThrow("rollback");
   await expect(
-    sql`UPDATE capybara.device_orphan_expiry SET abandoned_at=now() WHERE allocation_id=${live}`.execute(
+    sql`UPDATE capybara.device_orphan_expiry SET abandoned_at=now() WHERE orphan_id=${live}`.execute(
       db,
     ),
   ).rejects.toMatchObject(check);
   await expect(
-    sql`UPDATE capybara.device_orphan_records SET engine_id=gen_random_uuid() WHERE allocation_id=${live}`.execute(
+    sql`UPDATE capybara.device_orphan_records SET engine_id=gen_random_uuid() WHERE orphan_id=${live}`.execute(
       db,
     ),
   ).rejects.toMatchObject(check);
@@ -557,7 +562,7 @@ it("hides expired candidates before the bounded locked sweep, even with erasure 
       ).toHaveLength(scope === "platform" ? 35 : 0);
       expect(
         (
-          await sql`SELECT allocation_id, abandoned_at FROM capybara.device_orphan_expiry WHERE allocation_id <> ${live}`.execute(
+          await sql`SELECT orphan_id, abandoned_at FROM capybara.device_orphan_expiry WHERE orphan_id <> ${live}`.execute(
             tx,
           )
         ).rows,
@@ -568,8 +573,8 @@ it("hides expired candidates before the bounded locked sweep, even with erasure 
         "device_orphan_expiry",
       ]) {
         expect(
-          (await sql`SELECT allocation_id FROM ${sql.id("capybara", table)}`.execute(tx)).rows,
-        ).toEqual(scope === "platform" ? [{ allocation_id: live }] : []);
+          (await sql`SELECT orphan_id FROM ${sql.id("capybara", table)}`.execute(tx)).rows,
+        ).toEqual(scope === "platform" ? [{ orphan_id: live }] : []);
       }
     }
   });
@@ -645,10 +650,10 @@ it("enforces candidate_read age independently of expiry metadata and the public 
     db.transaction().execute(async (tx) => {
       const good = randomUUID(),
         expired = randomUUID();
-      await sql`INSERT INTO capybara.device_orphan_expiry(allocation_id,abandoned_at) VALUES (${good},now()),(${expired},now()-interval '720 hours')`.execute(
+      await sql`INSERT INTO capybara.device_orphan_expiry(orphan_id,abandoned_at) VALUES (${good},now()),(${expired},now()-interval '720 hours')`.execute(
         tx,
       );
-      await sql`INSERT INTO capybara.device_orphan_records SELECT allocation_id,'device-e2b',gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),'instance',abandoned_at FROM capybara.device_orphan_expiry WHERE allocation_id IN (${good},${expired})`.execute(
+      await sql`INSERT INTO capybara.device_orphan_records(orphan_id,allocation_id,reason,provider,deployment_id,engine_id,instance_generation,resource_role,created_at) SELECT orphan_id,orphan_id,'erasure_unresolved','device-e2b',gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),'instance',abandoned_at FROM capybara.device_orphan_expiry WHERE orphan_id IN (${good},${expired})`.execute(
         tx,
       );
       // Isolate the raw record policy. This transaction never commits the relaxed metadata policy.
@@ -661,7 +666,7 @@ it("enforces candidate_read age independently of expiry metadata and the public 
       );
       expect(
         (
-          await sql`SELECT FROM capybara.device_orphan_expiry WHERE allocation_id IN (${good},${expired})`.execute(
+          await sql`SELECT FROM capybara.device_orphan_expiry WHERE orphan_id IN (${good},${expired})`.execute(
             tx,
           )
         ).rows,

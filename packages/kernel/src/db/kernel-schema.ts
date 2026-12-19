@@ -1430,6 +1430,8 @@ export interface DevicesTable {
   >;
   /** 0262: when its machine logged out (`capybara-device logout`); null: logged in, or never out. */
   logged_out_at: TsNullable;
+  /** 0293: when the cloud key that created it was retired as dead (`device.engine_unauthorized`). */
+  engine_unauthorized_at: TsNullable;
   created_at: Ts;
   updated_at: Ts;
   deleted_at: TsNullable;
@@ -3876,6 +3878,11 @@ export interface DeviceCleanupDigestKeysTable {
 export interface DeviceCleanupCredentialsTable extends DeviceCleanupDigestKeysTable {
   route_version: string;
   credential_origin: Generated<"platform">;
+  seq: ColumnType<string, never, never>;
+  fingerprint: Buffer | null;
+  fingerprint_key_version: NullableText;
+  retired_at: TsNullable;
+  created_at: Ts;
 }
 
 export interface DeviceOrphanTicketsTable {
@@ -3884,19 +3891,40 @@ export interface DeviceOrphanTicketsTable {
 }
 
 export interface DeviceOrphanExpiryTable {
+  orphan_id: Generated<string>;
   ticket: ColumnType<string, never, never>;
-  allocation_id: string;
   abandoned_at: Ts;
 }
 
-export interface DeviceOrphanRecordsTable extends CleanupEngine {
+type CleanupRole = "instance" | "workspace" | "skills" | "services" | "network";
+
+/** The allocation identity a lookup, an intent and an allocation-keyed orphan record share. */
+export interface CleanupIdentity extends CleanupEngine {
   allocation_id: string;
   instance_generation: string;
-  resource_role: "instance" | "workspace" | "skills" | "services" | "network";
+  resource_role: CleanupRole;
   created_at: Date;
 }
 
-export interface DeviceCreateIntentsTable extends DeviceOrphanRecordsTable {
+export type OrphanReason =
+  | "erasure_unresolved"
+  | "erasure_abandoned"
+  | "key_revoked"
+  | "create_multiple"
+  | "create_unresolved";
+
+/** Exactly one of allocation_id and cleanup_resource_id is set (0293). */
+export interface DeviceOrphanRecordsTable extends CleanupEngine {
+  orphan_id: string;
+  allocation_id: NullableText;
+  cleanup_resource_id: NullableText;
+  reason: OrphanReason;
+  instance_generation: NullableText;
+  resource_role: CleanupRole | null;
+  created_at: Date | null;
+}
+
+export interface DeviceCreateIntentsTable extends CleanupIdentity {
   org_id: string;
   source_id: NullableText;
   parent_fs_allocation_id: NullableText;
@@ -3955,7 +3983,7 @@ export interface DeviceCleanupRecoveryTable extends CleanupAttempt {
   phase: Generated<"stop" | "stopped_verified" | "deleting">;
 }
 
-export interface DeviceCleanupLookupsTable extends CleanupAttempt, DeviceOrphanRecordsTable {
+export interface DeviceCleanupLookupsTable extends CleanupAttempt, CleanupIdentity {
   credential_origin: "platform" | "keyless";
   phase: Generated<"lookup">;
 }
@@ -3973,6 +4001,9 @@ export interface DeviceProviderAllocationsTable {
   fence: ColumnType<string, number | string, never>;
   parent_fs_allocation_id: NullableText;
   cleanup_credential_ref: NullableText;
+  credential_origin: CleanupOrigin;
+  /** Generated: the pin when credential_origin is platform (FK, ON DELETE RESTRICT). */
+  platform_credential_ref: ColumnType<string | null, never, never>;
   engine_resource_id: NullableText;
   state: Generated<"reserved" | "bound" | "retiring" | "retired">;
   created_at: Ts;

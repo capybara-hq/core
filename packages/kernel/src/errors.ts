@@ -647,6 +647,19 @@ export const ERROR_CODES = {
   outside_grant_conflict: 409,
   /** The cloud device's file system is gone at the provider; reset its files to start empty. */
   "device.files_lost": 409,
+  /**
+   * The cloud engine key that created the device no longer works (an E2B-format 401, or a super
+   * admin retired it as dead): delete the device. Its work and creates are refused.
+   */
+  "device.engine_unauthorized": 409,
+  /** No retained cloud credential version has this id. */
+  "device.credential_not_found": 404,
+  /**
+   * The retained cloud credential version is still pinned by live devices, create requests or
+   * erasure work, and its key was not proven dead: delete those devices first, or revoke the key
+   * at the vendor and retire again with its endpoint.
+   */
+  "device.credential_in_use": 409,
   /** The caller may see the device but not use it (shared devices, later phases). */
   "device.forbidden": 403,
   /** The device's provider is off in its org or not loaded, or it has none. */
