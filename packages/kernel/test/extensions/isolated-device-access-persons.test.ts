@@ -406,7 +406,8 @@ describe("a conversation target call's host service calls (5.1e PR 4p)", () => {
       codec.signal,
       undefined,
     );
-    const ref = exchange.request().person;
+    const request = exchange.request();
+    const ref = "person" in request ? request.person : "";
     const scope = {
       mode: "org",
       orgId: "org-a",

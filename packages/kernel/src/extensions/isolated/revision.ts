@@ -252,7 +252,7 @@ import { IsolatedRpcError, MAX_RPC_LEASE_MS } from "./rpc.js";
 import { reviewedStorageConfig, StorageClients } from "./s3-transport.js";
 import { SANDBOX_POSTGRES_DIR } from "./sandbox.js";
 import type { StorageReadiness } from "./storage-readiness.js";
-import { TargetExchange } from "./target-exchange.js";
+import { type ServiceEventDispatch, TargetExchange } from "./target-exchange.js";
 
 const codecRegistry = new CodecRegistry();
 for (const codec of [
@@ -313,6 +313,7 @@ const endpoints = z.discriminatedUnion("kind", [
     target: key,
     place: setupPlace,
   }),
+  z.strictObject({ kind: z.literal("service.event"), id: key, service: key }),
   z.strictObject({
     kind: z.literal("queue"),
     id: key,
@@ -427,6 +428,7 @@ const KINDS = new Set([
   "identity-source",
   "connector",
   "bus",
+  "service.event",
 ]);
 
 /**
@@ -622,6 +624,8 @@ export function registeredCallbacks(
       if (boundRoutes.has(endpoint.route)) throw refuse(label, "route bound twice");
       boundRoutes.add(endpoint.route);
     }
+    if (endpoint.kind === "service.event" && endpoint.id !== `service.event:${endpoint.service}`)
+      throw refuse(label, "service event id does not name its service");
     if (endpoint.kind === "tool") {
       if (!tools.includes(endpoint.spec.name)) throw refuse(label, "tool not in permissions.tools");
       try {
@@ -1332,7 +1336,7 @@ export function invokeDeviceFixture(
 
 type CodecCall = {
   device?: DeviceDispatch;
-  target?: TargetDispatch;
+  target?: TargetDispatch | ServiceEventDispatch;
   point: ExtensionPointRef;
   method: string;
   deadline?: number | undefined;
@@ -1483,7 +1487,7 @@ async function bind(
   },
 ) {
   const requested =
-    descriptor.kind === "queue"
+    descriptor.kind === "queue" || descriptor.kind === "service.event"
       ? "worker"
       : descriptor.kind.startsWith("ui.") || descriptor.kind === "setup.check"
         ? "api"
@@ -2275,6 +2279,46 @@ async function bind(
         },
       });
       break;
+    case "service.event": {
+      // 5.1e PR 4e: the revision's own ctx.deviceAccess keeps host_not_declared, the host key's
+      // gate and the revocation withdrawal; the delivery job (ServiceEvents) awaits this call.
+      // Only a conversation target provider: its handler's mirror writes cross through the
+      // event's service mirror, and nothing else reaches it from the child.
+      const deviceAccess = ctx.deviceAccess;
+      if (!deviceAccess || !manifest.provides.includes(targetCodec.point))
+        throw new IsolatedRpcError("refused");
+      deviceAccess.onServiceEvent(descriptor.service, (event) =>
+        send<void>(
+          id,
+          () => [],
+          { orgId: event.orgId },
+          {
+            // the delivery job carries no config: the org's effective config is read here
+            orgIngress: true,
+            codecCall: {
+              point: targetCodec.point,
+              method: "service",
+              target: {
+                method: "service",
+                args: {
+                  orgId: event.orgId,
+                  accountId: event.accountId,
+                  deviceId: event.deviceId,
+                  seq: event.seq,
+                  body: event.body,
+                },
+              },
+              roles: ["worker"],
+              admission: { accountId: event.accountId },
+            },
+            finish: (value) => {
+              if (value !== null) throw new IsolatedRpcError("invalid");
+            },
+          },
+        ),
+      );
+      break;
+    }
     case "queue":
       ctx.queue.define(
         descriptor.name,

@@ -74,6 +74,11 @@ const invalid = (message: string) => new DeviceAccessError("invalid_request", me
 export function childDeviceAccess(
   broker: InvokeBroker,
   current: () => DeviceAccessInvocation | undefined,
+  /**
+   * Registers a setup `onServiceEvent` handler in the child's ledger (5.1e PR 4e); false when the
+   * revision cannot take service events (it provides no conversation target).
+   */
+  onServiceEvent?: (...args: Parameters<DeviceAccessCtx["onServiceEvent"]>) => boolean,
 ): DeviceAccessCtx {
   const refusal = () => new DeviceAccessError("capability_missing", DEVICE_ACCESS_UNAVAILABLE);
   const methods: Record<string, (...args: never[]) => unknown> = {};
@@ -471,5 +476,9 @@ export function childDeviceAccess(
     >;
   }) satisfies DeviceAccessCtx["loopbackPorts"];
 
+  if (onServiceEvent)
+    methods.onServiceEvent = ((service, handler) => {
+      if (!onServiceEvent(service, handler)) throw refusal();
+    }) satisfies DeviceAccessCtx["onServiceEvent"];
   return Object.freeze(methods) as unknown as DeviceAccessCtx;
 }

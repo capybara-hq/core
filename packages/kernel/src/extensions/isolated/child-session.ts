@@ -64,7 +64,7 @@ import { INVOCATION_PERSON } from "./codecs/device-access.js";
 import { readPreview } from "./codecs/file-preview.js";
 import { MODEL_TRANSFERS } from "./codecs/model-transfer.js";
 import { storageNamingConfig } from "./codecs/object-store.js";
-import { ChildTarget } from "./codecs/target-wire.js";
+import { ChildTarget, targetCodec } from "./codecs/target-wire.js";
 import { MODEL_FIXTURE_PLUGINS } from "./model-fixture-names.js";
 import { PgAcquireReservoir } from "./pg-acquire-metrics.js";
 import { IsolatedRpcError, RpcByteChunk, sanitizeChildErrorDetail } from "./rpc.js";
@@ -429,10 +429,19 @@ export function createChildSession(
       get devices() {
         return noGroup();
       },
-      deviceAccess: childDeviceAccess(broker, () => {
-        const state = scope.getStore();
-        return state?.active ? state : undefined;
-      }),
+      deviceAccess: childDeviceAccess(
+        broker,
+        () => {
+          const state = scope.getStore();
+          return state?.active ? state : undefined;
+        },
+        (service, handler) => {
+          // only a conversation target provider's events cross (the host refuses the others)
+          if (!manifest?.provides?.includes(targetCodec.point)) return false;
+          ledger.serviceEvent(service, handler);
+          return true;
+        },
+      ),
       secrets: {
         configReference: (id) => broker("secrets", "configReference", [id]),
         reference: (name, use) => broker("secrets", "reference", [name, use]),

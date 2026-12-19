@@ -222,7 +222,9 @@ export type ChildCallback =
       endpointSchema: JsonSchema;
       inspect: boolean;
     }
-  | { kind: "bus"; id: string; topic: string };
+  | { kind: "bus"; id: string; topic: string }
+  /** A host service's events (`ctx.deviceAccess.onServiceEvent`; 5.1e PR 4e), setup only. */
+  | { kind: "service.event"; id: string; service: string };
 
 export interface ChildRegistration {
   nonce: string;

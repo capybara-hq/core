@@ -143,6 +143,26 @@ The host-side registration keeps `host_not_declared`, the
 `permissions.deviceaccess.host:<service>` gate and the revocation withdrawal
 (`create-ctx.ts` 2102).
 
+- **As built (PR 4e).**
+  - **Only a conversation target provider.** The host registers the child's handler only for a
+    revision that provides `conversation-target@1`, with an id that names its service, through
+    the revision's own `ctx.deviceAccess.onServiceEvent`. Any other revision's registration
+    refuses setup. A handler's only kernel effect is its `ctx.conversations` mirror writes, and
+    those reach the kernel only through a target mirror reference.
+  - **The dispatch.** Each event is a unary `service` method of `conversation-target@1` on a
+    worker lane. The host resolves the org's effective config, as for a queue job. Its limit is
+    the delivery job's handler limit (`SERVICE_EVENT_CODEC_MS` equals
+    `SERVICE_EVENT_HANDLER_TIMEOUT_MS`), and the job keeps its own deadline. A body above the
+    inline budget is pulled. The answer must be `null`, and the grant must be confirmed after
+    the call. Otherwise the job fails and retries in `seq` order. A revoked grant refuses the
+    event before the child runs.
+  - **The mirror.** `issueServiceMirror` binds the event's org, owner and device, with no
+    conversation. Each write names its conversation, and the backend checks the live row
+    against that owner and device. The reference ends with the call.
+  - **No person.** A service event carries no person handle, so its handler makes no host
+    service calls (`TargetExchange.person` and `owner` refuse). The same holds in process.
+  - **Evidence owed to ⑤.** A real child with a delivered event on the container tier.
+
 ## Realm placement (④)
 
 Coordinator ruling on review finding M5: an isolated server with a device-realm full-access
@@ -188,7 +208,8 @@ acknowledgement is accepted, on these conditions.
     archives, so ④p's Local Agents test and ⑤ need this.
   - **Isolated host calls after revocation (L3, ④p/④e).** The revocation tests prove the owed stop
     and the lease withdrawal. Refusing the isolated broker's `ensureHostService` and `hostRequest`
-    after revocation is proven in ④p, and `onServiceEvent` delivery in ④e.
+    after revocation is proven in ④p, and `onServiceEvent` delivery in ④e (a revoked grant
+    refuses the event before the child runs).
 - **As built (PR 4p).**
   - **Target calls.** The child maps the frozen handle its provider got to the call's
     `PersonReference` id (`ChildTarget.personReference`, keyed by the call's signal).

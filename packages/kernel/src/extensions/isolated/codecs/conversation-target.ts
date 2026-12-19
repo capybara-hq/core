@@ -37,10 +37,13 @@ class PersonReference {
   ) {}
 }
 
+/** A service event's mirror binds the org, owner and device; each write names its conversation. */
+type ServiceMirrorScope = Omit<MirrorScope, "conversationId">;
+
 class MirrorReference {
   constructor(
     readonly method: Delivery | "service",
-    readonly scope: MirrorScope,
+    readonly scope: MirrorScope | ServiceMirrorScope,
   ) {}
 }
 
@@ -122,21 +125,24 @@ export function resolveTargetPerson(
   return ref.person;
 }
 
-/** A service event has its own authenticated dispatch, independent of any earlier target call.
- * The mirror backend checks the live conversation row against this owner and device on every use.
+/**
+ * A service event has its own authenticated dispatch, independent of any earlier target call
+ * (5.1e PR 4e): the device's org, owner and device, from the kernel's stored event. Each write
+ * names its conversation; the mirror backend checks the live conversation row against this owner
+ * and device on every use, so only the owner's conversations on that device are reachable.
  */
 export function issueServiceMirror(
   codec: Invocation,
   authority: Authority,
-  binding: { orgId: string; accountId: string; deviceId: string; conversationId: string },
+  binding: { orgId: string; accountId: string; deviceId: string },
 ): CodecHandleId {
   const lane = codec.laneScope();
   if (
     lane.mode !== "org" ||
+    lane.role !== "worker" ||
     lane.orgId !== binding.orgId ||
     !binding.deviceId ||
-    !binding.accountId ||
-    !binding.conversationId
+    !binding.accountId
   )
     refuse();
   const check = () => checkLive(codec, authority);
@@ -151,13 +157,18 @@ export function issueServiceMirror(
   );
 }
 
+/**
+ * Runs one mirror write under its reference. `run` gets `scoped`, which runs the backend call in
+ * the reference's mirror scope: a delivery's own conversation, or for a service event the
+ * conversation the write names, checked live and bound to the event's owner and device.
+ */
 export function runTargetMirror<T>(
   codec: Invocation,
   requester: CodecScope,
   extension: string,
   method: Delivery | "service",
   id: string,
-  run: () => T,
+  run: (scoped: <U>(conversationId: unknown, call: () => U) => U) => T,
 ): T {
   const ref = codec.resolveHandle(id, requester);
   if (
@@ -167,7 +178,13 @@ export function runTargetMirror<T>(
   )
     refuse();
   ref.scope.check();
-  return withMirrorScope(ref.scope, run);
+  const scope = ref.scope;
+  if ("conversationId" in scope) return withMirrorScope(scope, () => run((_id, call) => call()));
+  return run((conversationId, call) => {
+    if (typeof conversationId !== "string" || conversationId === "") refuse();
+    scope.check();
+    return withMirrorScope({ ...scope, conversationId }, call);
+  });
 }
 
 /** Child-side mapping belongs to one invocation. A copied or retained facade has no authority. */
