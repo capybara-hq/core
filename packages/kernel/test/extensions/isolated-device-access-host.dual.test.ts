@@ -605,7 +605,8 @@ const bareDevice = (member: Member) =>
 const deliveryLines = (deviceId: string, what: string) =>
   logLines.filter((l) => l.includes(what) && l.includes(deviceId));
 const FAILED = "device service event delivery failed; retrying";
-const DROPPED = "device service event dropped: the extension registered no handler";
+const DROPPED = "device service event dropped: the host service permission was revoked";
+const NO_HANDLER = "device service event dropped: the extension registered no handler";
 
 /**
  * Runs `during` while the handler of `report`'s event is held inside its write to
@@ -793,7 +794,7 @@ describe("isolated host services on two replicas (5.1e PR 5)", () => {
    *   same limit, so the cut shows either as 504 `ui.timeout` (the kernel cuts the action) or as the
    *   child's own answer `ensure refused:refused` (its host call hit the deadline first): both seen.
    * - The owner denies: the backend's start ends refused (`host_consent_missing`), nothing runs,
-   *   and the placement row written before the machine was asked stays (`stop_owed_at` null).
+   *   and the placement row written before the machine was asked is removed.
    * - A later attempt sends a new start to the machine (a new consent prompt there); the kernel
    *   keeps no memory of the denial. With the machine still refusing, the action answers at once
    *   with `host_consent_missing`.
@@ -830,14 +831,18 @@ describe("isolated host services on two replicas (5.1e PR 5)", () => {
       "the denied start ended",
     );
     expect(fakeHostServiceRunning(m.deviceId, keyOf(EXT))).toBe(false);
-    expect(await placements(m.deviceId)).toEqual([
-      expect.objectContaining({ extension: EXT, service: SVC, stop_owed_at: null }),
-    ]);
+    // the intent row of the denied start goes with the refusal
+    await waitFor(
+      async () => (await placements(m.deviceId)).length === 0,
+      30_000,
+      "the denied start's placement removed",
+    );
 
     // 2. a later attempt asks the machine again (a new prompt); the machine still refuses
     const asked = starts();
     expect(await run()).toEqual({ status: 200, text: "ensure refused:host_consent_missing" });
     expect(starts()).toBe(asked + 1);
+    expect(await placements(m.deviceId)).toEqual([]);
 
     // 3. asked again and allowed only after the action's limit: the action is cut, the backend's
     // start completes and the service runs
@@ -873,7 +878,7 @@ describe("isolated host services on two replicas (5.1e PR 5)", () => {
    * commits fails and is retried (its cursor does not move on that attempt); its handler's write,
    * admitted before the revocation and waiting in PostgreSQL, commits in some runs and is rolled
    * back in others; the retry finds
-   * the handler registration withdrawn and drops the event ("the extension registered no handler"),
+   * the handler registration withdrawn and drops the event, logged as dropped for the revocation,
    * marking it delivered without calling the child. Later events are dropped the same way. The
    * owed host stop is delivered to the machine (at once when connected, on reconnect otherwise).
    */
@@ -901,6 +906,7 @@ describe("isolated host services on two replicas (5.1e PR 5)", () => {
     await waitFor(async () => deliveryLines(m.deviceId, FAILED).length > 0, 60_000, "b2 failed");
     expect(deliveryLines(m.deviceId, FAILED)[0]).toContain('"attempt":1');
     await waitFor(async () => deliveryLines(m.deviceId, DROPPED).length > 0, 60_000, "b2 dropped");
+    expect(deliveryLines(m.deviceId, NO_HANDLER)).toEqual([]);
     // the drop is logged before its cursor move commits
     await waitFor(async () => (await cursorOf(m.deviceId)) === 2, 30_000, "b2 marked delivered");
     // the write admitted before the revocation and waiting in PostgreSQL either commits or is
@@ -969,6 +975,7 @@ describe("isolated host services on two replicas (5.1e PR 5)", () => {
       "the retry dropped it",
     );
     expect(deliveryLines(device.deviceId, DROPPED).length).toBeGreaterThan(0);
+    expect(deliveryLines(device.deviceId, NO_HANDLER)).toEqual([]);
     expect(fakeHostServiceRunning(device.deviceId, keyOf(EXT))).toBe(true);
     // the child's host calls are refused on both replicas
     for (const app of apps) {

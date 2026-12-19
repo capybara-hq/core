@@ -436,7 +436,15 @@ export class HostServiceAccess {
             },
             sig,
           ),
-        );
+        ).catch(async (e: unknown) => {
+          // The owner denied this start on the machine: nothing runs for this placement, so the
+          // row written as its intent goes (a row of a service already running stays)
+          if (e instanceof DeviceAccessError && e.code === "host_consent_missing")
+            await this.orderedHostWrite(a, () =>
+              this.unplaceUnstarted(a, caller.extension, name, placement.placementId),
+            );
+          throw e;
+        });
         if (started.state === "running" && started.filesDigest === digest) {
           await this.orderedHostWrite(a, () =>
             this.place(a, caller.extension, name, placement.placementId, {
@@ -1372,6 +1380,31 @@ export class HostServiceAccess {
       .where("extension", "=", extension)
       .where("service", "=", service)
       .where("placement_id", "=", placementId)
+      .where("stop_owed_at", "is", null)
+      .execute();
+  }
+
+  /**
+   * Removes the intent row of a start the owner denied: only this placement's row with no start
+   * recorded and no stop owed (a running service's row, or one whose stop is owed, stays).
+   */
+  @Transactional()
+  private async unplaceUnstarted(
+    a: Admitted,
+    extension: string,
+    service: string,
+    placementId: string,
+  ): Promise<void> {
+    await lockHostDevice(this.db, this.authority, a);
+    await this.db
+      .deleteFrom("device_host_services")
+      .where("org_id", "=", a.orgId)
+      .where("device_id", "=", a.deviceId)
+      .where("extension", "=", extension)
+      .where("service", "=", service)
+      .where("placement_id", "=", placementId)
+      .where("digest", "is", null)
+      .where("started_at", "is", null)
       .where("stop_owed_at", "is", null)
       .execute();
   }
