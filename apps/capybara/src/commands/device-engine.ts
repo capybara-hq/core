@@ -1,7 +1,8 @@
-import type {
-  DeviceEngineCli,
-  DeviceEngineMeasurement,
-  DeviceEnginePairingState,
+import {
+  type DeviceEngineCli,
+  type DeviceEngineMeasurement,
+  type DeviceEnginePairingState,
+  deviceEngineEnrollRefusalMessage,
 } from "@capybara-hq/kernel";
 import { readLine } from "./admin-create.js";
 
@@ -19,13 +20,12 @@ function describe(m: DeviceEngineMeasurement, state: DeviceEnginePairingState): 
   const enrolled = state.enrolled
     ? `enrolled: ${state.mode}, generation ${state.generation}`
     : "not enrolled yet";
-  const devices = `${state.devices} Docker device(s) in ${state.orgs} org(s)`;
   const impact =
     m.sameEngine === undefined
-      ? `No record exists: this enrolls the measured Engine as the first one (${devices}).`
+      ? "No record exists: this enrolls the measured Engine as the first one."
       : m.sameEngine
-        ? `The measured Engine is the enrolled one: ${devices} stay reachable under the same engine identity.`
-        : `The measured Engine is a different Engine than the enrolled one. If the daemon really is the same (its guard key was lost), ${devices} become reachable again; if it changed, their containers read as gone and owed stops settle only on a positive not-found inspect.`;
+        ? "The measured Engine is the enrolled one: the record keeps its engine identity."
+        : "The measured Engine is a different Engine than the enrolled one: the record keeps its engine identity and takes the measured Engine's tag.";
   return [
     "Measured device Engine:",
     `  mode: ${m.mode} (${enrolled})`,
@@ -66,6 +66,10 @@ export async function runDeviceEngineEnroll(
       io.stderr.write(
         "capybara: the guard reports another deployment than CAPYBARA_DEPLOYMENT_ID; give the guard and the kernel the same CAPYBARA_DEPLOYMENT_ID first\n",
       );
+      return 1;
+    }
+    if (state.devices > 0) {
+      io.stderr.write(`capybara: ${deviceEngineEnrollRefusalMessage(state)}\n`);
       return 1;
     }
     let confirmed = opts.yes;

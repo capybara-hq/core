@@ -53,3 +53,18 @@ export function refuseRoute(reason: EngineRouteReason): never {
 export function routeNotSent(): never {
   throw new DeviceRequestNotSentError("The device Engine route is unreachable");
 }
+
+/**
+ * The human enrollment is refused while any Docker device exists, deleted ones included (they may
+ * still owe stops): writing a record under them would bind existing devices to another Engine.
+ */
+export function deviceEngineEnrollRefusalMessage(count: { devices: number; orgs: number }): string {
+  return `${count.devices} Docker device(s) in ${count.orgs} org(s) exist, deleted ones included: delete every Docker device first, wait until the device cleanup has removed the deleted ones, then run capybara device-engine enroll again. Enrolling now would bind existing devices to another Engine.`;
+}
+
+export class DeviceEngineEnrollRefusal extends Error {
+  constructor(count: { devices: number; orgs: number }) {
+    super(deviceEngineEnrollRefusalMessage(count));
+    this.name = "DeviceEngineEnrollRefusal";
+  }
+}

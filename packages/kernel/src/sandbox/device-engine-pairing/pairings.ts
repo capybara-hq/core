@@ -9,7 +9,7 @@ import { TransactionHost } from "../../infra/database/transaction-host.js";
 import { Transactional } from "../../infra/database/transactional.decorator.js";
 import { LockService } from "../../infra/lock/lock.service.js";
 import type { AttestAnswer, EngineMode } from "./attest-answer.js";
-import { refuseRoute } from "./refusal.js";
+import { DeviceEngineEnrollRefusal, refuseRoute } from "./refusal.js";
 
 export type EnginePairing = Selectable<DeviceEnginePairingsTable>;
 
@@ -122,7 +122,8 @@ export class DeviceEnginePairings {
   /**
    * The human re-enrollment (`capybara device-engine enroll`): writes the measured Engine's tag and
    * mode and raises the generation, and nothing else (no allocation, stop or device row). With no
-   * record it is the first enrollment, by the operator. Audited either way.
+   * record it is the first enrollment, by the operator. Audited either way. Refused, like the
+   * automatic enrollment, while any Docker device exists (deleted ones included).
    */
   async reenroll(answer: AttestAnswer, deploymentId: string): Promise<EnginePairing> {
     if (answer.deploymentId !== deploymentId) refuseRoute("deployment_mismatch");
@@ -132,6 +133,8 @@ export class DeviceEnginePairings {
   @Transactional()
   private async writeEnrollment(answer: AttestAnswer): Promise<EnginePairing> {
     const row = await this.locked();
+    const count = await this.dockerDeviceCount();
+    if (count.devices > 0) throw new DeviceEngineEnrollRefusal(count);
     if (!row) {
       const inserted = await this.database.db
         .insertInto("device_engine_pairings")

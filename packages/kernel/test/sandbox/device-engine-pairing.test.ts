@@ -200,7 +200,7 @@ async function seedRow(values: {
   return seeded;
 }
 
-async function seedDockerDevice() {
+async function seedDockerDevice(opts: { deleted?: boolean } = {}) {
   const accountId = randomUUID();
   const orgId = randomUUID();
   await db()
@@ -223,6 +223,7 @@ async function seedDockerDevice() {
         owner_account_id: accountId,
         provider: "device-docker",
         name: "Docker",
+        ...(opts.deleted && { deleted_at: new Date() }),
       })
       .execute(),
   );
@@ -569,6 +570,36 @@ describe("enrollment", () => {
     await expectRefused(open(isolated), "not_enrolled");
     expect(await row()).toBeUndefined();
     expect(await audits()).toEqual([]);
+  });
+
+  it("refuses the human enrollment while a Docker device exists, deleted ones included, and changes nothing", async () => {
+    relay.target(guards.deviceOnly);
+    const answer: AttestAnswer = await routes().measure(new AbortController().signal);
+    const removeDevices = () =>
+      asPlatform("test removes the Docker devices", () =>
+        db().deleteFrom("devices").where("provider", "=", "device-docker").execute(),
+      );
+    const refusal =
+      /delete every Docker device first.*then run capybara device-engine enroll again/s;
+    // No record yet: the operator's first enrollment is refused like the automatic one.
+    await seedDockerDevice();
+    await expect(pairings().reenroll(answer, DEPLOYMENT)).rejects.toThrow(refusal);
+    expect(await row()).toBeUndefined();
+    // A record and only a deleted device (it may still owe stops): refused, nothing written.
+    await removeDevices();
+    const seeded = await seedRow({ tag: "b".repeat(64), mode: "paired" });
+    await seedDockerDevice({ deleted: true });
+    await expect(pairings().reenroll(answer, DEPLOYMENT)).rejects.toThrow(refusal);
+    expect(await row()).toEqual(seeded);
+    expect(await audits()).toEqual([]);
+    // No Docker device: the same enrollment succeeds.
+    await removeDevices();
+    await expect(pairings().reenroll(answer, DEPLOYMENT)).resolves.toMatchObject({
+      engine_id: seeded.engine_id,
+      engine_tag: answer.engineTag,
+      mode: "device-only",
+      generation: 2,
+    });
   });
 
   it("takes the deployment lock outside the transaction that writes the record", async () => {

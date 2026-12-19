@@ -1,5 +1,9 @@
 import { Readable, Writable } from "node:stream";
-import type { DeviceEngineCli, DeviceEngineMeasurement } from "@capybara-hq/kernel";
+import type {
+  DeviceEngineCli,
+  DeviceEngineMeasurement,
+  DeviceEnginePairingState,
+} from "@capybara-hq/kernel";
 import { describe, expect, it } from "vitest";
 import { parseCli } from "../src/args.js";
 import { runDeviceEngineEnroll } from "../src/commands/device-engine.js";
@@ -16,7 +20,10 @@ const measurement: DeviceEngineMeasurement = {
   images: { sandbox: true, egress: false },
 };
 
-function fakeCli(overrides: Partial<DeviceEngineMeasurement> = {}) {
+function fakeCli(
+  overrides: Partial<DeviceEngineMeasurement> = {},
+  devices: Pick<DeviceEnginePairingState, "devices" | "orgs"> = { devices: 0, orgs: 0 },
+) {
   const calls: string[] = [];
   const cli: DeviceEngineCli = {
     state: async () => ({
@@ -26,8 +33,7 @@ function fakeCli(overrides: Partial<DeviceEngineMeasurement> = {}) {
       enrolledBy: "system",
       enrolledAt: "2026-12-19T00:00:00.000Z",
       deploymentMatches: true,
-      devices: 4,
-      orgs: 2,
+      ...devices,
     }),
     measure: async () => {
       calls.push("measure");
@@ -42,8 +48,8 @@ function fakeCli(overrides: Partial<DeviceEngineMeasurement> = {}) {
         enrolledBy: "operator",
         enrolledAt: "2026-12-19T01:00:00.000Z",
         deploymentMatches: true,
-        devices: 4,
-        orgs: 2,
+        devices: 0,
+        orgs: 0,
       };
     },
     close: async () => {
@@ -103,7 +109,6 @@ describe("capybara device-engine enroll", () => {
     expect(text).toContain("runsc: registered");
     expect(text).toContain("egress image: missing");
     expect(text).toContain("a different Engine than the enrolled one");
-    expect(text).toContain("4 Docker device(s) in 2 org(s)");
     expect(text).not.toMatch(/[0-9a-f]{32}/);
     expect(out().stderr).toContain("Not enrolled");
   });
@@ -125,5 +130,19 @@ describe("capybara device-engine enroll", () => {
     expect(await runDeviceEngineEnroll({ yes: true }, streams, async () => cli)).toBe(1);
     expect(calls).toEqual(["measure", "close"]);
     expect(out().stderr).toContain("another deployment");
+  });
+
+  it("refuses while a Docker device exists, deleted ones included, says what to do and writes nothing", async () => {
+    for (const yes of [true, false]) {
+      const { cli, calls } = fakeCli({}, { devices: 2, orgs: 1 });
+      const { io: streams, out } = io("yes");
+      expect(await runDeviceEngineEnroll({ yes }, streams, async () => cli)).toBe(1);
+      expect(calls).toEqual(["measure", "close"]);
+      expect(out().stdout).not.toContain("Enroll this Engine?");
+      expect(out().stderr).toContain(
+        "2 Docker device(s) in 1 org(s) exist, deleted ones included: delete every Docker device first",
+      );
+      expect(out().stderr).toContain("then run capybara device-engine enroll again");
+    }
   });
 });
