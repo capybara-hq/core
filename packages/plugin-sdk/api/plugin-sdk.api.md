@@ -1308,6 +1308,9 @@ export interface CounterProvider extends Partial<UsageCounterProvider>, Partial<
 }
 
 // @public
+export function coversHost(pattern: string, host: string): boolean;
+
+// @public
 export const CREDENTIAL_OPERATIONS: readonly ["directory.listMembers", "web-search.search", "web-fetch.fetch", "model-provider.listModels", "model-provider.stream", "model-provider.embed", "model-provider.generateImage"];
 
 // @public
@@ -3411,6 +3414,13 @@ export type HookVerdict = void | {
 };
 
 // @public
+export const HOST_COVERAGE_VECTORS: readonly (readonly [
+pattern: string,
+host: string,
+expected: boolean
+])[];
+
+// @public
 export const HOST_PROVIDED_PACKAGES: readonly ["@capybara-hq/plugin-sdk", "zod"];
 
 // @public
@@ -4536,6 +4546,9 @@ export interface ModelUsage {
     outputImages?: number;
     outputTokens: number;
 }
+
+// @public
+export const MULTI_LABEL_SUFFIXES: readonly string[];
 
 // @public
 export const NATIVE_FAILURE_GENERIC = "Native operation failed; check the path, scope and filesystem access";
@@ -5698,6 +5711,9 @@ export interface ProviderOpaque {
     model: string;
     provider: string;
 }
+
+// @public
+export function publicSuffixWildcard(pattern: string): string | null;
 
 // @public
 export const PUSH_DELIVERY_KEY_PREFIXES: readonly ["permissions.net.bearer:push-delivery:", "permissions.net.basic:push-delivery:", "permissions.net.apns-provider-token:push-delivery:", "permissions.net.google-service-account:push-delivery:", "permissions.net.google-service-account:push-exchange:"];

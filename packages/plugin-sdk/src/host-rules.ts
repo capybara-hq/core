@@ -1,10 +1,31 @@
 /**
- * Public suffixes of more than one label that a device-page wildcard may not cover (a small
- * built-in list, not the public suffix list; the kernel keeps the same list in
- * packages/kernel/src/devices/public-suffix.ts). Includes the shared hosting suffixes where each
- * subdomain belongs to someone else.
+ * Compare normalized, validated hosts or patterns. A wildcard covers subdomains at
+ * any depth and narrower wildcards. Grant validation is separate from matching.
  */
-const MULTI_LABEL_SUFFIXES: ReadonlySet<string> = new Set([
+export function coversHost(pattern: string, host: string): boolean {
+  return pattern === host || (pattern.startsWith("*.") && host.endsWith(pattern.slice(1)));
+}
+
+/** Shared conformance cases for SDK consumers and standalone proxies. */
+export const HOST_COVERAGE_VECTORS: readonly (readonly [
+  pattern: string,
+  host: string,
+  expected: boolean,
+])[] = [
+  ["example.org", "example.org", true],
+  ["example.org", "api.example.org", false],
+  ["*.example.org", "example.org", false],
+  ["*.example.org", "notexample.org", false],
+  ["*.example.org", "api.example.org.evil", false],
+  ["*.example.org", "api.example.org", true],
+  ["*.example.org", "a.b.example.org", true],
+  ["*.example.org", "*.example.org", true],
+  ["*.example.org", "*.team.example.org", true],
+  ["*.team.example.org", "*.example.org", false],
+];
+
+/** Known multi-label suffixes, including shared hosting where tenants control subdomains. */
+export const MULTI_LABEL_SUFFIXES: readonly string[] = Object.freeze([
   "ac.uk",
   "co.uk",
   "gov.uk",
@@ -72,7 +93,7 @@ const MULTI_LABEL_SUFFIXES: ReadonlySet<string> = new Set([
 export function publicSuffixWildcard(pattern: string): string | null {
   if (!pattern.startsWith("*.")) return null;
   const rest = pattern.slice(2).toLowerCase();
-  if (!rest.includes(".") || MULTI_LABEL_SUFFIXES.has(rest)) {
+  if (!rest.includes(".") || MULTI_LABEL_SUFFIXES.includes(rest)) {
     return `Use a narrower domain; ${pattern.toLowerCase()} covers a whole public suffix.`;
   }
   return null;

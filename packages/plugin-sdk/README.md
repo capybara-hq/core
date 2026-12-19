@@ -28,3 +28,24 @@ notes describe how to migrate.
 ## License
 
 [Apache-2.0](https://github.com/capybara-hq/core/blob/main/LICENSE). See `NOTICE`.
+
+## Standalone proxy host rules
+
+Use `coversHost(pattern, host)` on normalized, validated names. It also compares
+patterns for allowlist intersection. A wildcard excludes the apex. Apply
+`publicSuffixWildcard` separately when validating user grants.
+
+For a standalone ESM proxy, generate a copy from the installed SDK in the
+consumer package. The compiled module has no dependencies.
+
+```sh
+node --input-type=module <<'JS'
+import { copyFileSync } from "node:fs";
+const source = new URL("./host-rules.js", import.meta.resolve("@capybara-hq/plugin-sdk"));
+copyFileSync(source, "host-rules.mjs");
+JS
+```
+
+Regenerate on SDK updates and compare the bytes in CI. Run each
+`[pattern, host, expected]` in the SDK's `HOST_COVERAGE_VECTORS` against the
+copy's `coversHost` and assert the result equals `expected`.

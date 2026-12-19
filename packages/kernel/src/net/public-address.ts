@@ -1,5 +1,6 @@
 import { lookup as dnsLookup } from "node:dns/promises";
 import { BlockList, isIP } from "node:net";
+import { coversHost } from "@capybara-hq/plugin-sdk";
 
 /**
  * Public-address checks for downloads whose URL comes from a marketplace or an admin (spec §5.1).
@@ -326,7 +327,7 @@ function exemptions(host: string, policy: NetPolicy, origin: string | undefined)
     // a `*.domain` wildcard (extension requests): a name under the domain, never the apex
     if (entry.startsWith("*.")) {
       const base = normalizeHost(entry.slice(2));
-      if (policy.extension && !literal && HOSTNAME.test(base) && host.endsWith(`.${base}`)) {
+      if (policy.extension && !literal && HOSTNAME.test(base) && coversHost(`*.${base}`, host)) {
         all = true;
       }
       continue;
