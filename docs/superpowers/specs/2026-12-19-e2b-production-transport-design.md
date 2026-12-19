@@ -130,6 +130,34 @@ nothing beyond its declarations and its schema.
      The alias must list `device-e2b`, and the kernel transport sends under that plugin's grant
      (N7).
 
+**The kernel-owned endpoint (N7, amended on PR 3).** One kernel `E2bEndpoint` sends every
+host-side E2B request: the broker's work, the inventory sweep, the retire probe and, from PR 7,
+erasure. The plugin and its child never send to E2B.
+
+- **Who sends, and where.** The extension host owns the endpoint. On each request it re-reads
+  `device-e2b`'s platform config for `apiUrl` and `domain`, without the revision's schema, so no
+  secret is decrypted and it works after uninstall. It refuses unless `sha256(apiOrigin ‖ domain)`
+  equals the route's retained `endpoint_digest`. After a config change, old routes are
+  unreachable instead of retargeted: the sweep records
+  `e2b_inventory_unavailable{reason="endpoint"}` and skips the route.
+  - Requests go only to `apiOrigin`, or to `https://49983-<sandbox>.<domain>`.
+  - The API key goes only to `apiOrigin`; envd tokens go only to an envd host.
+  - Redirects are never followed.
+  - The key comes only from `CloudCredentials`, by the allocation's pinned version, and is never
+    logged.
+- **Under which decision.** Requests use the kernel net, keyed to `device-e2b` and outside any org.
+  - A public `apiOrigin` takes the ordinary public-address checks, with no decision needed.
+  - A private one is reached only through the `e2b` alias, while that alias lists `device-e2b` and
+    the decision still stands. The alias decision is `RevisionLeases.standing`: every
+    `device-e2b` lease on the replica must allow `permissions.net.privateendpoints:e2b` under the
+    5 s fail-closed grant epoch. With no serving lease it fails closed.
+  - A revoked decision, or an alias that no longer lists `device-e2b`, refuses with no fallback.
+    The job records the refusal and retries it.
+- **After uninstall.** No version is dropped (§3.4). Stops, the sweep and erasure still reach a
+  public `apiOrigin`. A private one has no decision that stands, so that work stays owed and
+  visible (metrics, orphan records) and is never skipped. It resumes once a `device-e2b` revision
+  with the alias decision serves again.
+
 A new migration:
 
 - adds these columns to `device_cleanup_credentials`:
