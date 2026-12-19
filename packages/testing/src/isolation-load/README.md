@@ -490,10 +490,15 @@ The control never supplies the formal denominator. Use the approved ordered
 The reservation supplies the independently pinned `manifestSha256`, clean checkout
 `revision` and `clean: true`. Keep the reviewed `scale400-manifest.json` beside the
 baseline. The read-only bundle binds A provenance, ordered identities, image, revision,
-both report digests and the supporting step and fairness report digests. Budget 55 scheduled
-minutes for the single-host 400 control with both fairness probes. Each separately approved
-size takes 13 scheduled minutes for control then isolated, plus preparation, drain,
-export and cleanup. The two sizes offer 16/24 and 24/36 steady/burst streams respectively.
+both report digests and the supporting step and fairness report digests. Admission derives
+each step report's expected windows and cold bursts from `stepPlan` in `capacity.ts`, the
+plan `runCapacity` runs, so the lengthened windows of the warm-sample floor stay in step.
+Both inputs must be formal reference rounds with passed gates (revocation and fairness).
+At 400 members the plan lengthens the 300 s steady and 60 s burst windows to 688 s and
+459 s. Budget about 85 minutes for the single-host 400 control with both fairness probes
+(82 minutes on the 4.3 reference host). Each separately approved size takes about 40
+minutes for control then isolated (2 × 1177 s), plus preparation, drain, export and
+cleanup. The two sizes offer 16/24 and 24/36 steady/burst streams respectively.
 
 ### Confirming a diagnostic observation
 
@@ -512,7 +517,8 @@ controller failure after a visible rename leaves the observation unconfirmed.
 If reading fails or the result is incomplete, retain the evidence for reconciliation.
 A complete result can still classify the measurements as invalid.
 
-Cancellation and the 45-minute deadline cover asynchronous admission as well as the
+Cancellation and the deadline (`scale400DeadlineMs`: both arms at their planned windows plus
+15 minutes, 54 minutes at 400) cover asynchronous admission as well as the
 measurement. A directory creation already issued may finish late. Treat an interrupted
 reservation as uncertain even if no checkpoint exists. A local transport close or
 measured frame cannot confirm remote cleanup. Require a `closed` acknowledgement

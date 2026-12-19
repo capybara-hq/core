@@ -15,7 +15,7 @@ import pg from "pg";
 import { describe, expect, it, vi } from "vitest";
 import * as capacity from "../src/isolation-load/capacity.js";
 import { parseCli } from "../src/isolation-load/cli.js";
-import type { Sample } from "../src/isolation-load/driver.js";
+import type { HeavyRateStats, Sample } from "../src/isolation-load/driver.js";
 import {
   closeAfter,
   FAILED_STEPS,
@@ -82,7 +82,9 @@ import {
   measureScale400,
   prepareScale400,
   readScale400,
+  SCALE400_MARGIN_MS,
   type Scale400Snapshot,
+  scale400DeadlineMs,
 } from "../src/isolation-load/scale400.js";
 
 // The worker normally reads a Linux host identity. Keep its serialization test portable.
@@ -621,8 +623,62 @@ const revision = "a".repeat(40);
 const machine = { cpus: 4, memoryBytes: 16 * 1024 ** 3, node: "v24" };
 const standard = { laneClass: "standard" } as const;
 const ramp = { ...DEFAULT_RAMP, steadyMs: 300000, burstMs: 60000 };
+type StepRun = { steadyMs: number; burstMs: number; durationMs: number; coldBursts: number };
+/**
+ * The step runs runCapacity itself issues (through its runner seam) for each member count: the
+ * fixtures below are built from them, so admission must follow capacity's window formula (#2217
+ * lengthens windows to the warm-sample floor and spreads more cold bursts over them).
+ */
+async function capturedStepRuns(counts: number[]): Promise<Map<number, StepRun>> {
+  const runs = new Map<number, StepRun>();
+  const outDir = await mkdtemp(join(tmpdir(), "scale400-plan-"));
+  try {
+    for (const members of new Set(counts)) {
+      await capacity.runCapacity({
+        profile: capacityProfile,
+        outDir,
+        mixes: ["reference"],
+        skipFairness: true,
+        skipRevocation: true,
+        ramp: { startMembers: members, maxSteps: 1 },
+        runner: async (options) => {
+          const step = present(options.step);
+          runs.set(members, {
+            steadyMs: step.schedule.steadyMs,
+            burstMs: present(step.schedule.burst).durationMs,
+            durationMs: options.profile.durationMs,
+            coldBursts: options.profile.load.cold.bursts,
+          });
+          return {
+            report: {
+              status: "completed",
+              isolation: { available: true, image: "image" },
+              arms: {},
+              budgets: [],
+              windows: { steady: [], burst: [] },
+            } as unknown as IsolationLoadReport,
+          };
+        },
+      });
+    }
+  } finally {
+    await rm(outDir, { recursive: true, force: true });
+  }
+  return runs;
+}
+const stepRuns = await capturedStepRuns([
+  100,
+  400,
+  500,
+  625,
+  563,
+  ...Array.from({ length: 12 }, (_, i) => stepMembers(ramp, i)),
+]);
 function referenceReport(members: number, mode: "step" | "on" | "off", miss = false) {
   const fair = mode !== "step";
+  const run = present(stepRuns.get(members));
+  const steadyMs = fair ? 300000 : run.steadyMs;
+  const lengthMs = fair ? 600000 : run.steadyMs + run.burstMs;
   const { steady, burst } = mixLoad(members, "reference");
   const config =
     mode === "off" ? { ...standard, adaptiveCapLoopTargetPercent: 100 } : { ...standard };
@@ -634,7 +690,7 @@ function referenceReport(members: number, mode: "step" | "on" | "off", miss = fa
     replicas: 1,
     window: {
       start: new Date(0).toISOString(),
-      end: new Date(fair ? 600003 : 360002).toISOString(),
+      end: new Date(lengthMs + (fair ? 3 : 2)).toISOString(),
     },
     samples: { ok: total, failed: 0, total, cold, fenced: 0 },
     rejections: { total: 0, byReason: {}, byWorkload: {}, byClass: [] },
@@ -663,8 +719,8 @@ function referenceReport(members: number, mode: "step" | "on" | "off", miss = fa
       updates: 4,
       windows: ["steady-a", "steady-b"].map((phase, i) => ({
         phase,
-        start: 300000 * i,
-        end: i ? (fair ? 600000 : 360000) : 300000,
+        start: i ? steadyMs : 0,
+        end: i ? lengthMs : steadyMs,
         rate: steady.inboundEventsPerSecond,
         scheduled: 1,
         issued: 1,
@@ -707,13 +763,19 @@ function referenceReport(members: number, mode: "step" | "on" | "off", miss = fa
       members,
       replicas: 1,
       heavyPrincipals: fair ? 1 : 0,
-      durationMs: fair ? 600000 : 360000,
+      durationMs: fair ? 600000 : run.durationMs,
       warmupMs: 30000,
-      offered: { ...steady, heavyConcurrency: 12 },
+      offered: {
+        ...steady,
+        heavyConcurrency: 12,
+        ...(fair && {
+          heavyRate: { perSecond: 50, offered: 30000, sent: 29990, capDrops: 10, failed: 0 },
+        }),
+      },
       ...(!fair && { burstOffered: burst }),
       model: { tokensPerSecond: 20, streamLength: 40 },
       channel: { updatesPerInbound: 2 },
-      cold: { bursts: fair ? 40 : 86, burstSize: 8 },
+      cold: { bursts: fair ? 40 : run.coldBursts, burstSize: 8 },
       seed: 1,
     },
     arms: { isolated: arm("isolated"), control: arm("control") },
@@ -746,6 +808,9 @@ function series(mode: "baseline" | "control" | "midpoint" | "capped" = "baseline
       dir: `reference/step-${String(i + 1).padStart(2, "0")}-${load.members}`,
       members: load.members,
       offered: mixLoad(load.members, "reference"),
+      windows: (({ steadyMs, burstMs }) => ({ steadyMs, burstMs }))(
+        present(stepRuns.get(load.members)),
+      ),
       budgets: present(windows),
       misses,
       pass: !misses.length,
@@ -758,7 +823,14 @@ function series(mode: "baseline" | "control" | "midpoint" | "capped" = "baseline
     steps,
     stop: lowerBound ? "max-steps" : "miss",
     sustainable: { members, lowerBound },
-    fairness: { members, memberRise: 0.2, controlRise: 0.2, overBudget: false },
+    fairness: {
+      members,
+      atSustainable: true,
+      memberRise: 0.2,
+      controlRise: 0.2,
+      overBudget: false,
+      heavyRate: 50,
+    },
   };
   const summary = {
     kind: "capacity",
@@ -770,6 +842,7 @@ function series(mode: "baseline" | "control" | "midpoint" | "capped" = "baseline
     host: { ...machine, referenceClass: true, source: { checkout: revision }, image: "image" },
     mixes: [mix],
     ramp: control ? { ...ramp, startMembers: 400, maxSteps: 1 } : { ...ramp },
+    gates: { formal: true, failed: [] as string[] },
   };
   return {
     summary,
@@ -865,7 +938,7 @@ describe("scale400 admission", () => {
       expect(await f.run()).toMatchObject({
         baseline: {
           ...f.baseline.mix.sustainable,
-          elapsedMs: expect.arrayContaining([{ control: 360002, isolated: 360002 }]),
+          elapsedMs: expect.arrayContaining([{ control: 917002, isolated: 917002 }]),
           capOffRise: 0.45,
         },
         control: { members: 400, lowerBound: true },
@@ -873,6 +946,65 @@ describe("scale400 admission", () => {
       expect(f.create).toHaveBeenCalledWith("fresh");
     },
   );
+  it("follows the lengthened windows and cold bursts runCapacity runs (#2217)", async () => {
+    // The 4.3b reference evidence at 87d334e26: capacity steps lengthened to the warm-sample floor.
+    const run = (n: number) => present(stepRuns.get(n));
+    expect([500, 625, 563, 400].map((n) => [run(n).durationMs, run(n).coldBursts])).toEqual([
+      [917000, 220],
+      [714000, 171],
+      [824000, 197],
+      [1147000, 275],
+    ]);
+    for (const n of [500, 625, 563, 400]) {
+      const { coldBursts, ...windows } = capacity.stepPlan(
+        capacityProfile,
+        ramp,
+        mixLoad(n, "reference"),
+      );
+      expect({ ...windows, durationMs: windows.steadyMs + windows.burstMs, coldBursts }).toEqual(
+        run(n),
+      );
+    }
+    // A step report in the format before #2217 (stock 300 + 60 s windows, 86 bursts) is refused.
+    const stale = fixture();
+    const first = present(stale.baseline.reports[0]);
+    first.load.durationMs = 360000;
+    first.load.cold.bursts = 86;
+    await rejected(stale);
+    const summary = fixture();
+    present(summary.baseline.mix.steps[0]).windows = { steadyMs: 300000, burstMs: 60000 };
+    await rejected(summary);
+  });
+  it("derives the measurement deadline from the 400 step's planned windows", () => {
+    const run = present(stepRuns.get(400));
+    expect(scale400DeadlineMs()).toBe(
+      2 * (capacityProfile.warmupMs + run.steadyMs + run.burstMs) + SCALE400_MARGIN_MS,
+    );
+    // Both arms at 1177 s each leave the fixed 45 minutes no margin; the derived bound does.
+    expect(scale400DeadlineMs()).toBe(3254000);
+  });
+  it("requires the fixed-demand heavy stream and passed round gates", async () => {
+    const heavy = (change: (h: HeavyRateStats) => void) => {
+      const f = fixture();
+      change(present(f.baseline.on.load.offered.heavyRate));
+      return f;
+    };
+    await rejected(heavy((h) => (h.perSecond = 40)));
+    await rejected(heavy((h) => (h.failed = 1)));
+    await rejected(heavy((h) => (h.capDrops += 1)));
+    const missing = fixture();
+    delete (missing.control.off.load.offered as { heavyRate?: unknown }).heavyRate;
+    await rejected(missing);
+    const gates = fixture();
+    gates.baseline.summary.gates.failed.push("revocation: not run");
+    await rejected(gates);
+    const control = fixture();
+    (control.control.summary as { gates?: unknown }).gates = undefined;
+    await rejected(control);
+    const fairness = fixture();
+    fairness.baseline.mix.fairness.atSustainable = false;
+    await rejected(fairness);
+  });
   it("keeps the formal CLI and default ladder fixed", () => {
     for (const option of ["--start-members", "--max-steps", "--steady", "--burst", "--growth"]) {
       expect(() => parseCli(["--profile", "scale", "--baseline", "one", option, "400"])).toThrow();
@@ -2807,7 +2939,7 @@ describe("scale400 review recovery", () => {
       );
       try {
         await entered.wait;
-        if (mode === "deadline") await vi.advanceTimersByTimeAsync(45 * 60000 + 1);
+        if (mode === "deadline") await vi.advanceTimersByTimeAsync(scale400DeadlineMs() + 1);
         else p.cancel.abort();
         // Check controller settlement before waiting for asynchronous fixture directory removal.
         const finished = await Promise.race([
@@ -2883,7 +3015,7 @@ describe("scale400 review recovery", () => {
     const run = p.run();
     try {
       await arrived.wait;
-      await vi.advanceTimersByTimeAsync(45 * 60000 + 1);
+      await vi.advanceTimersByTimeAsync(scale400DeadlineMs() + 1);
       expect(await run).toMatchObject({
         status: "incomplete",
         failure: {
