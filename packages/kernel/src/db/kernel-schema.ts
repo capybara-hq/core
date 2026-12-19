@@ -1794,6 +1794,17 @@ export interface DeviceHostServicesTable {
   created_at: Ts;
 }
 
+/** The latest start outcome of a host service (migration 0291): replaced by the next start. */
+export interface DeviceHostServiceStartsTable {
+  org_id: string;
+  device_id: string;
+  extension: string;
+  service: string;
+  placement_id: string;
+  state: "waiting" | "denied" | "running";
+  at: Ts;
+}
+
 /**
  * 0223: an event a host device service emitted (`ctx.devices.serviceEvent`), delivered in `seq`
  * order per (device, extension, service) to the extension's `onServiceEvent` handler;
@@ -2965,6 +2976,7 @@ export interface KernelDatabase {
   device_service_placements: DeviceServicePlacementsTable;
   device_host_decisions: DeviceHostDecisionsTable;
   device_host_services: DeviceHostServicesTable;
+  device_host_service_starts: DeviceHostServiceStartsTable;
   device_service_events: DeviceServiceEventsTable;
   device_service_event_cursors: DeviceServiceEventCursorsTable;
   background_tasks: BackgroundTasksTable;

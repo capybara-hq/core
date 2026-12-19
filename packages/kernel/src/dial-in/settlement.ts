@@ -1,5 +1,6 @@
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
+import { forgetHostStart } from "../device-access/host-starts.js";
 import { ApiError } from "../errors.js";
 
 /** Call while holding the device authority lock. Revoking a credential never releases its debt. */
@@ -70,6 +71,7 @@ export async function finishLegacyHostDebt(
       .where("stop_owed_at", "is not", null)
       .returning("service")
       .executeTakeFirstOrThrow();
+    await forgetHostStart(db, { orgId, deviceId, extension: row.extension, service: row.service });
   }
   for (const row of debt.privateHosts) {
     if (mode === "reboot") {
