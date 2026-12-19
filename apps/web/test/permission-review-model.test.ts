@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  fullAccessAcknowledgement,
   type PermissionReviewRow,
   permissionReviewModel,
   permissionUpgradeDiff,
+  type ReviewRealm,
   type RevisionPermissionReview,
   shortKey,
 } from "../src/lib/permission-review";
@@ -118,6 +120,35 @@ describe("permissionReviewModel", () => {
       review([], { device: ["permissions.deviceaccess.host:svc"] }),
     ).realms;
     expect(device.map((r) => r.realm)).toEqual(["server", "browser", "device"]);
+  });
+
+  it("names each device host service instead of counting its family (5.1e PR 4b)", () => {
+    const device = permissionReviewModel(
+      review([], {
+        device: ["permissions.deviceaccess.host:agents", "permissions.deviceaccess.host:indexer"],
+      }),
+    ).realms.find((r) => r.realm === "device");
+    expect(device?.reasons).toEqual([
+      { kind: "hostService", service: "agents" },
+      { kind: "hostService", service: "indexer" },
+    ]);
+    // a server forcing key with the same prefix is not a device host service
+    const server = permissionReviewModel(
+      review([], { server: ["permissions.deviceaccess.host:agents"] }),
+    ).realms.find((r) => r.realm === "server");
+    expect(server?.reasons).toEqual([
+      { kind: "family", family: "permissions.deviceaccess.host", count: 1 },
+    ]);
+  });
+
+  it("binds the full-access acknowledgement to the review's hash and every realm", () => {
+    const r = review([], { server: [], device: [] });
+    const ack = { reviewHash: r.hash, realms: ["server", "device"] as ReviewRealm[] };
+    expect(fullAccessAcknowledgement(r, ack)).toEqual(ack);
+    expect(
+      fullAccessAcknowledgement(r, { ...ack, reviewHash: `review:v1:${"2".repeat(64)}` }),
+    ).toBe(undefined);
+    expect(fullAccessAcknowledgement(r, { ...ack, realms: ["server"] })).toBe(undefined);
   });
 
   it("displays withdrawn permissions in the changes and excludes them from the serving tiers", () => {
