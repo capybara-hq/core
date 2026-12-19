@@ -81,6 +81,19 @@ function networkLine(s: NonNullable<PermissionContextV2["scope"]>): string {
   }
 }
 
+// The recorded sandbox drives device_sandbox_changed. It declares reach, not a proxy protocol.
+function bashNetworkHint(box: PermissionContextSandbox): string {
+  if (box.owner) return "Bash: use localhost directly for local services.";
+  switch (box.network.kind) {
+    case "none":
+      return "Bash: no network destinations are currently authorized. Use local files and tools.";
+    case "allowlist":
+      return "Bash: use only authorized hosts. If the device sets proxy variables, use a client that honors them.";
+    case "open-public":
+      return "Bash: for public destinations, honor any proxy variables the device sets.";
+  }
+}
+
 function outerLine(outer: NonNullable<PermissionContextV2["scope"]>["outerNetwork"]): string {
   switch (outer.kind) {
     case "host-environment":
@@ -178,6 +191,7 @@ function ownerLines(
     `Writable directories: ${arrayText(writable)}.`,
     "Readable files: the whole machine except secrets and credentials.",
     "Network: the internet and localhost are open; a private address (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, fc00::/7) is asked for when a command first reaches it; cloud metadata addresses are always closed.",
+    bashNetworkHint(box),
   ];
   if (p.execution === "scheduled")
     return [
@@ -263,7 +277,7 @@ export function permissionContextText(payload: PermissionContextV2): string {
           : "Filesystem: the provisioned device environment as its existing OS user; no additional OS privileges.",
       );
     lines.push(networkLine(s), outerLine(s.outerNetwork));
-    if (box !== null) lines.push(...approverLines(p, box));
+    if (box !== null) lines.push(bashNetworkHint(box), ...approverLines(p, box));
     else lines.push(unsandboxedPolicyLine(p));
   } else if (p.availability.state !== "supported") {
     lines.push(

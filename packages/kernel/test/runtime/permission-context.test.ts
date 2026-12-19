@@ -1364,12 +1364,28 @@ describe("permission context v2: the device sandbox and the approver per crossin
   const head = (label: string) => [`Permission context for new operations: ${label}.`, supersedes];
   const operationSandbox =
     "Sandbox: the same under every profile; new commands run in the device's OS sandbox, limited to the directories and network below.";
+  it("distinguishes the owner's localhost access from public-only networking", () => {
+    const p = sandboxed("request-approval", false);
+    scopeOf(p).network = { kind: "open-public" };
+    p.sandbox = {
+      ...localSandbox(false),
+      network: { kind: "open-public", hostsCount: 0 },
+      owner: true,
+      perCallHosts: false,
+    };
+    expect(permissionContextText(p)).toContain("Bash: use localhost");
+    expect(permissionContextText(p)).not.toContain("proxy variables");
+  });
+
+  const allowedBash =
+    "Bash: use only authorized hosts. If the device sets proxy variables, use a client that honors them.";
   const allowlisted = [
     'Working directory: "/project".',
     "Readable files: set by this device's provider, not by the permission profile.",
     'Writable directories: ["/project"].',
     'Network: new commands may reach only these authorized hosts: ["api.example.com"].',
     localOuter,
+    allowedBash,
   ];
   const escalate = 'set `sandbox: "escalated"` with a justification';
   const person = "the person approves";
@@ -1483,6 +1499,7 @@ describe("permission context v2: the device sandbox and the approver per crossin
         'Writable directories: ["/","/project"].',
         "Network: the open public internet; private, LAN, loopback, link-local and metadata addresses are closed inside the sandbox.",
         "Outer network boundary: public addresses only.",
+        "Bash: for public destinations, honor any proxy variables the device sets.",
         `Sensitive commands: ${reviewer}.`,
       ],
     ],
@@ -1531,6 +1548,7 @@ describe("permission context v2: the device sandbox and the approver per crossin
         'Writable directories: ["/","/project"].',
         'Network: new commands may reach only these authorized hosts: ["api.example.com"].',
         'Outer network boundary: allowed hosts ["api.example.com"].',
+        allowedBash,
         "Hosts outside the network allowlist: not approvable per call on this device; the device's host list must include them.",
         `Sensitive commands: ${person}.`,
       ],
@@ -1579,6 +1597,7 @@ describe("permission context v2: the device sandbox and the approver per crossin
             'Writable directories: ["/","/project"].',
             'Network: new commands may reach only these authorized hosts: ["api.example.com"].',
             'Outer network boundary: allowed hosts ["api.example.com"].',
+            allowedBash,
             "Full access: commands run in the sandbox; crossings this device allows are approved automatically.",
             ...extra,
           ],

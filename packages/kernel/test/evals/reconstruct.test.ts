@@ -4284,9 +4284,22 @@ describe("reconstructRequest：漂移原因", () => {
     expect(reconstructRequest(s, call.seq, { model: info }).drift).toEqual([]);
     const candidate = { model: info, params: {} };
     expect(reconstructRequest(s, call.seq, candidate).drift).toEqual([]);
+    const secondContext = s.events.find(
+      (e) => e.seq === first + 1,
+    ) as CaseSnapshot["events"][number];
+    const original = reconstructRequest(s, call.seq, candidate);
+    expect(JSON.stringify(original.request.messages)).toContain("Bash: no network destinations");
+    const offline = context(false);
+    secondContext.payload = {
+      ...offline,
+      scope: { ...offline.scope, network: { kind: "open-public" } },
+      sandbox: { ...offline.sandbox, network: { kind: "open-public", hostsCount: 0 } },
+    };
+    const changed = reconstructRequest(s, call.seq, candidate);
+    expect(JSON.stringify(changed.request.messages)).toContain("Bash: for public destinations");
+    expect(changed.drift).toContain("device_sandbox_changed");
     // the snapshot now rebuilds another block than the recorded one
-    const second = s.events.find((e) => e.seq === first + 1) as CaseSnapshot["events"][number];
-    second.payload = context(true);
+    secondContext.payload = context(true);
     expect(reconstructRequest(s, call.seq, candidate).drift).toEqual([
       "permission_profile_changed",
       "device_sandbox_changed",
