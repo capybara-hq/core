@@ -42,6 +42,8 @@ const session = createChildSession(
 const peer: IsolatedRpcPeer = new IsolatedRpcPeer(socket, socket, {
   lease: "accept",
   handle: session.handle,
+  // as the real child (child.ts): its side of a traced call's frame coding (#1519)
+  frameCoding: session.frameCoding,
   onClose: () => void session.close(),
 });
 process.stdout.write("ready");
