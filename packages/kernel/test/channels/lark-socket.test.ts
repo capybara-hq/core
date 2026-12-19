@@ -25,7 +25,7 @@ it.each([
   ["missing service", url.replace("service_id", "other")],
   ["overflow", url.replace("id=1", "id=2147483648")],
   ["fraction", url.replace("id=1", "id=1.2")],
-])("refuses %s with a fixed code", (_, URL, reason) => {
+])("refuses %s with a fixed code", (...[_, URL, reason]) => {
   expect(() => discover(root, { ...response, data: { URL, ClientConfig } })).toThrow(
     new RegExp("^" + (reason ?? "socket_destination_invalid") + "$"),
   );
