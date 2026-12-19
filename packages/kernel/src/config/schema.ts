@@ -2973,6 +2973,23 @@ export const KernelConfigSchema = z.strictObject({
             ),
         })
         .prefault({} as never),
+      engineGuard: z
+        .strictObject({
+          callerSecret: platformOnly(
+            z
+              .string()
+              .min(32)
+              .optional()
+              .meta(
+                meta({
+                  secret: true,
+                  description:
+                    "Per-deployment secret (at least 32 characters) the kernel replicas prove to the device-engine guard before every attest; the guard holds the same value. Lanes and sandboxes never see it. Unset means no Docker device route is available",
+                }),
+              ),
+          ),
+        })
+        .prefault({} as never),
     })
     .prefault({} as never),
   devices: z

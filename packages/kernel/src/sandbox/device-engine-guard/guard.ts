@@ -3,6 +3,14 @@ import { lstat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse, STATUS_CODES } from "node:http";
 import { createConnection, type Socket } from "node:net";
 import {
+  CALLER_HEADER,
+  CHALLENGE_PATH,
+  type Challenge,
+  issueChallenge,
+  MIN_CALLER_SECRET_BYTES,
+  verifyCaller,
+} from "./caller.js";
+import {
   deriveEngineKeys,
   engineTag,
   ensureEngineKey,
@@ -52,6 +60,8 @@ export interface DeviceEngineGuardOptions {
   engineOwnerUid?: number;
   /** K on the guard's own volume; created once if missing. */
   keyPath: string;
+  /** The per-deployment caller secret (`sandbox.engineGuard.callerSecret`), at least 32 bytes. */
+  callerSecret: string;
   /** `CAPYBARA_DEPLOYMENT_ID`, reported in every attest. */
   deploymentId: string;
   /** The pinned image references, `repository@sha256:<hex>`. */
@@ -71,7 +81,10 @@ type State = "new" | "attested" | "refused" | "tunnel";
 
 interface Connection {
   client: Socket;
-  engine: Promise<EngineConnection>;
+  /** Opened only once a caller is authenticated, then held for the connection's life. */
+  engine: Promise<EngineConnection> | undefined;
+  /** The pending caller nonce; consumed by the next attest, whatever its outcome. */
+  challenge: Challenge | undefined;
   state: State;
   attestedAt: number;
   /** The x-capybara-src value bound by the first request; null when it carried none. */
@@ -110,6 +123,7 @@ const HOP_BY_HOP = new Set([
   "content-length",
   "expect",
   SOURCE_HEADER,
+  CALLER_HEADER,
 ]);
 
 function refusalBody(reason: GuardReason) {
@@ -156,6 +170,8 @@ function forwardedHeaders(req: IncomingMessage): [string, string][] {
  */
 export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) {
   if (!UUID.test(options.deploymentId)) throw new Error("The deployment ID must be a UUID");
+  if (Buffer.byteLength(options.callerSecret ?? "") < MIN_CALLER_SECRET_BYTES)
+    throw new Error("The caller secret must be at least 32 bytes");
   if (!IMAGE_REF.test(options.images.sandbox) || !IMAGE_REF.test(options.images.egress))
     throw new Error("The pinned images must be repository@sha256 references");
   await ensureEngineKey(options.keyPath);
@@ -166,6 +182,7 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
   const probeMs = options.deadlines?.probeMs ?? PROBE_DEADLINE_MS;
   const perSource = options.limits?.perSource ?? MAX_CONNECTIONS_PER_SOURCE;
   const now = options.now ?? Date.now;
+  const callerSecret = options.callerSecret;
   const report = (reason: GuardReason) => options.onRefusal?.(reason);
   const connections = new Map<Socket, Connection>();
   const sources = new Map<string, number>();
@@ -328,9 +345,30 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
     return Buffer.concat(parts);
   }
 
+  /** The held Engine connection, opened on first use and never redialled. */
+  function engineFor(conn: Connection): Promise<EngineConnection> {
+    if (!conn.engine) {
+      const opened = openEngine();
+      conn.engine = opened;
+      opened.then(
+        (held) => {
+          held.socket.once("close", () => {
+            conn.engineGone = true;
+            // Never redial: the guard connection ends with its Engine connection.
+            if (conn.state === "tunnel") return;
+            if (!conn.busy) conn.client.end();
+          });
+          if (conn.client.destroyed) held.socket.destroy();
+        },
+        () => undefined,
+      );
+    }
+    return conn.engine;
+  }
+
   function terminate(conn: Connection) {
     conn.state = conn.state === "tunnel" ? "tunnel" : "refused";
-    void conn.engine.then(
+    void conn.engine?.then(
       (engine) => engine.socket.destroy(),
       () => undefined,
     );
@@ -409,16 +447,39 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
     conn.busy = true;
     let bodyRead = false;
     try {
-      bindSource(conn, req);
       if (conn.state === "refused") refuse("connection_refused");
+      const url = req.url ?? "";
+      if (req.method === "GET" && url === ATTEST_PATH) {
+        // The caller proof comes before anything else: no header parsing, body or Engine.
+        const challenge = conn.challenge;
+        conn.challenge = undefined;
+        const line = `${req.method} ${url} HTTP/${req.httpVersion}`;
+        if (
+          !verifyCaller(callerSecret, challenge, req.headersDistinct[CALLER_HEADER], line, now())
+        ) {
+          conn.state = "refused";
+          refuse("caller_unauthenticated");
+        }
+      }
+      bindSource(conn, req);
       const body = await requestBody(req);
       bodyRead = true;
-      const engine = await conn.engine;
-      if ((req.url ?? "").startsWith("/_capybara/")) {
-        if (req.method !== "GET" || req.url !== ATTEST_PATH || body.length > 0) {
+      if (url.startsWith("/_capybara/")) {
+        if (req.method === "GET" && url === CHALLENGE_PATH && body.length === 0) {
+          conn.challenge = issueChallenge(now());
+          const answer = JSON.stringify({ nonce: conn.challenge.nonce.toString("hex") });
+          res.writeHead(200, {
+            "Content-Type": "application/json",
+            "Content-Length": Buffer.byteLength(answer),
+          });
+          res.end(answer);
+          return;
+        }
+        if (req.method !== "GET" || url !== ATTEST_PATH || body.length > 0) {
           conn.state = "refused";
           refuse("attest_request_invalid");
         }
+        const engine = await engineFor(conn);
         const answer = JSON.stringify(await attest(conn, engine));
         res.writeHead(200, {
           "Content-Type": "application/json",
@@ -428,7 +489,7 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
         return;
       }
       gate(conn);
-      await forward(conn, engine, req, res, body);
+      await forward(conn, await engineFor(conn), req, res, body);
     } catch (error) {
       const reason = reasonOf(error, "engine_closed");
       answerRefusal(conn, res, reason, !bodyRead || !SOFT.has(reason) || conn.state === "refused");
@@ -459,7 +520,7 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
     try {
       bindSource(conn, req);
       gate(conn);
-      const engine = await conn.engine;
+      const engine = await engineFor(conn);
       const url = req.url ?? "";
       const { path, query } = businessTarget(url);
       const length = req.headers["content-length"] ?? "0";
@@ -531,10 +592,10 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
   server.on("drop", () => report("connection_refused"));
   server.on("connection", (client: Socket) => {
     client.on("error", () => client.destroy());
-    const engine = openEngine();
     const conn: Connection = {
       client,
-      engine,
+      engine: undefined,
+      challenge: undefined,
       state: "new",
       attestedAt: Number.NEGATIVE_INFINITY,
       source: undefined,
@@ -544,18 +605,6 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
     };
     connections.set(client, conn);
     changes.emit("change");
-    engine.then(
-      (held) => {
-        held.socket.once("close", () => {
-          conn.engineGone = true;
-          // Never redial: the guard connection ends with its Engine connection.
-          if (conn.state === "tunnel") return;
-          if (!conn.busy) client.end();
-        });
-        if (client.destroyed) held.socket.destroy();
-      },
-      () => undefined,
-    );
     client.once("close", () => {
       connections.delete(client);
       if (typeof conn.source === "string") {
@@ -563,7 +612,7 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
         if (left > 0) sources.set(conn.source, left);
         else sources.delete(conn.source);
       }
-      void engine.then(
+      void conn.engine?.then(
         (held) => held.socket.destroy(),
         () => undefined,
       );

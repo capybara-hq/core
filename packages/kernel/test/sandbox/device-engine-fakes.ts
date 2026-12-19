@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
@@ -182,14 +183,31 @@ export async function startFakeEngine(dir: string, name: string, id: string) {
 
 export type FakeEngine = Awaited<ReturnType<typeof startFakeEngine>>;
 
+/** The caller secret the tests give the guard (the kernel's `sandbox.engineGuard.callerSecret`). */
+export const TEST_CALLER_SECRET = "test-caller-secret-0123456789abcdef";
+
+/**
+ * The caller proof, computed here independently of the guard: HMAC-SHA256(secret,
+ * "cap engine caller v1" ‖ nonce ‖ request line), hex.
+ */
+export function callerProof(secret: string, nonce: Buffer, requestLine: string) {
+  return createHmac("sha256", secret)
+    .update("cap engine caller v1")
+    .update(nonce)
+    .update(requestLine)
+    .digest("hex");
+}
+
+export const ATTEST_LINE = "GET /_capybara/attest HTTP/1.1";
+
 /** A raw keep-alive client connection to the guard. */
-export async function connectRaw(path: string) {
+export async function connectRaw(path: string, secret = TEST_CALLER_SECRET) {
   const socket = createConnection(path);
   socket.on("error", () => socket.destroy());
   await once(socket, "connect");
   const reader = new ByteReader(socket);
   const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
-  return {
+  const client = {
     socket,
     closed,
     async send(
@@ -214,10 +232,25 @@ export async function connectRaw(path: string) {
         json: () => JSON.parse(response.body.toString("utf8")) as Record<string, unknown>,
       };
     },
+    /** Asks the guard for this connection's nonce. */
+    async challenge(headers: Record<string, string> = {}) {
+      const answer = await client.send("GET", "/_capybara/challenge", { headers });
+      if (answer.status !== 200) return { answer, nonce: undefined };
+      return { answer, nonce: Buffer.from(String(answer.json().nonce), "hex") };
+    },
+    /** The challenge and then the attest with a proof over the nonce it got. */
+    async attest(headers: Record<string, string> = {}) {
+      const { answer, nonce } = await client.challenge(headers);
+      if (!nonce) return answer;
+      return client.send("GET", "/_capybara/attest", {
+        headers: { ...headers, "x-capybara-caller": callerProof(secret, nonce, ATTEST_LINE) },
+      });
+    },
     /** Reads raw bytes from the connection (after a 101). */
     async readRaw(size: number) {
       return reader.readExact(size);
     },
     destroy: () => socket.destroy(),
   };
+  return client;
 }

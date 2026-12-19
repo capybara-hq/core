@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { startDeviceEngineGuard } from "./guard.js";
 
@@ -16,6 +17,10 @@ const {
   // Set: paired mode (every attest compares D with the isolation Engine). Unset: device-only.
   DEVICE_ENGINE_PROBE_SOCKET: probeSocket,
   CAPYBARA_DEPLOYMENT_ID: deploymentId,
+  // The kernel's sandbox.engineGuard.callerSecret: a file (preferred, e.g. a Compose secret) or
+  // the value itself; exactly one of the two.
+  DEVICE_ENGINE_CALLER_SECRET_FILE: callerSecretFile,
+  DEVICE_ENGINE_CALLER_SECRET: callerSecretValue,
 } = process.env;
 
 const gid = Number(socketGroup);
@@ -34,6 +39,18 @@ if (paths.some((path) => !path || !isAbsolute(path)) || !sandboxImage || !egress
   );
 }
 if (!deploymentId) throw new Error("The device Engine guard requires CAPYBARA_DEPLOYMENT_ID");
+if ((callerSecretFile === undefined) === (callerSecretValue === undefined)) {
+  throw new Error(
+    "Set exactly one of DEVICE_ENGINE_CALLER_SECRET_FILE and DEVICE_ENGINE_CALLER_SECRET",
+  );
+}
+if (callerSecretFile !== undefined && !isAbsolute(callerSecretFile)) {
+  throw new Error("DEVICE_ENGINE_CALLER_SECRET_FILE must be an absolute path");
+}
+const callerSecret =
+  callerSecretFile === undefined
+    ? (callerSecretValue as string)
+    : readFileSync(callerSecretFile, "utf8").replace(/\r?\n$/, "");
 
 // Node's default SIGTERM exit is the shutdown, as for the isolation guard: in-flight dispatches
 // become unknown outcomes for the kernel (spec §4).
@@ -43,6 +60,7 @@ await startDeviceEngineGuard({
   engineGid: gid,
   keyPath: keyPath as string,
   deploymentId,
+  callerSecret,
   images: { sandbox: sandboxImage, egress: egressImage },
   ...(probeSocket !== undefined && { probeSocket }),
   // Only the fixed reason code is logged: never an Engine ID, K, a tag or a request body.

@@ -19,6 +19,7 @@ export const GUARD_REASONS = [
   "peer_same_engine",
   "attest_timeout",
   "attest_request_invalid",
+  "caller_unauthenticated",
   "not_attested",
   "attest_stale",
   "connection_refused",

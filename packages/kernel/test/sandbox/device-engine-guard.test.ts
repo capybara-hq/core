@@ -11,6 +11,8 @@ import {
   startDeviceEngineGuard,
 } from "../../src/sandbox/device-engine-guard/guard.js";
 import {
+  ATTEST_LINE,
+  callerProof,
   connectRaw,
   EGRESS_IMAGE,
   type FakeEngine,
@@ -18,6 +20,7 @@ import {
   SANDBOX_IMAGE,
   shortTmp,
   startFakeEngine,
+  TEST_CALLER_SECRET,
 } from "./device-engine-fakes.js";
 
 const ID_D = "0d0d0d0d-1111-4222-8333-444455556666";
@@ -43,6 +46,7 @@ async function setup(overrides: Partial<DeviceEngineGuardOptions> = {}) {
     engineOwnerUid: process.getuid?.() ?? 0,
     keyPath: join(tmp.dir, "k"),
     deploymentId: DEPLOYMENT,
+    callerSecret: TEST_CALLER_SECRET,
     images: { sandbox: SANDBOX_IMAGE, egress: EGRESS_IMAGE },
     now: () => clock.now,
     onRefusal: (reason) => refusals.push(reason),
@@ -64,7 +68,7 @@ async function setup(overrides: Partial<DeviceEngineGuardOptions> = {}) {
 async function attested(env: Awaited<ReturnType<typeof setup>>) {
   const client = await env.connect();
   cleanups.push(async () => client.destroy());
-  const answer = await client.send("GET", "/_capybara/attest");
+  const answer = await client.attest();
   expect(answer.status).toBe(200);
   return client;
 }
@@ -78,7 +82,7 @@ describe("the attest", () => {
     const env = await setup();
     const client = await env.connect();
     cleanups.push(async () => client.destroy());
-    const answer = await client.send("GET", "/_capybara/attest");
+    const answer = await client.attest();
     expect(answer.status).toBe(200);
     const keys = deriveEngineKeys(await readFile(env.options.keyPath));
     expect(answer.json()).toEqual({
@@ -113,7 +117,7 @@ describe("the attest", () => {
     env.engine.images.delete(EGRESS_IMAGE);
     const client = await env.connect();
     cleanups.push(async () => client.destroy());
-    const answer = await client.send("GET", "/_capybara/attest");
+    const answer = await client.attest();
     expect(answer.status).toBe(200);
     expect(answer.json().images).toEqual({ sandbox: true, egress: false });
   });
@@ -143,6 +147,7 @@ describe("the attest", () => {
         engineOwnerUid: process.getuid?.() ?? 0,
         keyPath: join(tmp.dir, "k"),
         deploymentId: DEPLOYMENT,
+        callerSecret: TEST_CALLER_SECRET,
         images: { sandbox: SANDBOX_IMAGE, egress: EGRESS_IMAGE },
       }),
     ).rejects.toThrow("key_missing");
@@ -153,7 +158,7 @@ describe("the attest", () => {
     const env = await setup();
     await rm(env.options.keyPath);
     const client = await env.connect();
-    const answer = await client.send("GET", "/_capybara/attest");
+    const answer = await client.attest();
     expect(answer.status).toBe(403);
     expect(answer.json().reason).toBe("key_missing");
     await client.closed;
@@ -167,7 +172,7 @@ describe("the attest", () => {
     const env = await setup();
     env.engine.reply = (r) => (r.path === "/v1.44/info" ? reply() : undefined);
     const client = await env.connect();
-    const answer = await client.send("GET", "/_capybara/attest");
+    const answer = await client.attest();
     expect(answer.status).toBe(403);
     expect(answer.headers.get("connection")).toBe("close");
     await client.closed;
@@ -178,13 +183,134 @@ describe("the attest", () => {
     const env = await setup();
     env.engine.info = '{"Id":"no canonical ID"}';
     const client = await env.connect();
+    const { nonce } = await client.challenge();
+    const proof = callerProof(TEST_CALLER_SECRET, nonce as Buffer, ATTEST_LINE);
     client.socket.write(
-      "GET /_capybara/attest HTTP/1.1\r\nHost: g\r\n\r\nGET /v1.44/version HTTP/1.1\r\nHost: g\r\n\r\n",
+      `GET /_capybara/attest HTTP/1.1\r\nHost: g\r\nx-capybara-caller: ${proof}\r\n\r\nGET /v1.44/version HTTP/1.1\r\nHost: g\r\n\r\n`,
     );
     const head = await readResponseHead(new ByteReader(client.socket));
     expect(head.status).toBe(403);
     await client.closed;
     expect(env.engine.business()).toEqual([]);
+  });
+});
+
+describe("caller authentication", () => {
+  /** A refusal that leaks nothing: a fixed reason, no attest fact, no Engine contact, closed. */
+  async function refusedCaller(
+    env: Awaited<ReturnType<typeof setup>>,
+    client: Awaited<ReturnType<typeof connectRaw>>,
+    proof: string | undefined,
+  ) {
+    const answer = await client.send("GET", "/_capybara/attest", {
+      headers: proof === undefined ? {} : { "x-capybara-caller": proof },
+    });
+    expect(answer.status).toBe(403);
+    expect(answer.json()).toEqual({
+      code: "device_engine_guard",
+      reason: "caller_unauthenticated",
+    });
+    expect(answer.text).not.toContain(DEPLOYMENT);
+    await client.closed;
+    expect(env.engine.connections).toBe(0);
+    expect(env.engine.requests).toEqual([]);
+  }
+
+  it("answers the challenge with a fresh 32-byte nonce and nothing else", async () => {
+    const env = await setup();
+    const client = await env.connect();
+    cleanups.push(async () => client.destroy());
+    const first = await client.challenge();
+    expect(Object.keys(first.answer.json())).toEqual(["nonce"]);
+    expect(first.nonce).toHaveLength(32);
+    const second = await client.challenge();
+    expect(second.nonce?.equals(first.nonce as Buffer)).toBe(false);
+    expect(env.engine.connections).toBe(0);
+  });
+
+  it("refuses an attest with no proof", async () => {
+    const env = await setup();
+    const client = await env.connect();
+    await client.challenge();
+    await refusedCaller(env, client, undefined);
+  });
+
+  it("refuses an attest with no challenge on the connection", async () => {
+    const env = await setup();
+    const client = await env.connect();
+    await refusedCaller(
+      env,
+      client,
+      callerProof(TEST_CALLER_SECRET, Buffer.alloc(32), ATTEST_LINE),
+    );
+  });
+
+  it("refuses a proof made with another secret", async () => {
+    const env = await setup();
+    const client = await env.connect();
+    const { nonce } = await client.challenge();
+    await refusedCaller(
+      env,
+      client,
+      callerProof("another-secret-0123456789abcdef-xyz", nonce as Buffer, ATTEST_LINE),
+    );
+  });
+
+  it("refuses a proof over another request line", async () => {
+    const env = await setup();
+    const client = await env.connect();
+    const { nonce } = await client.challenge();
+    await refusedCaller(
+      env,
+      client,
+      callerProof(TEST_CALLER_SECRET, nonce as Buffer, "GET /v1.44/version HTTP/1.1"),
+    );
+  });
+
+  it("refuses a replayed nonce: each one serves a single attest", async () => {
+    const env = await setup();
+    const client = await env.connect();
+    const { nonce } = await client.challenge();
+    const proof = callerProof(TEST_CALLER_SECRET, nonce as Buffer, ATTEST_LINE);
+    const first = await client.send("GET", "/_capybara/attest", {
+      headers: { "x-capybara-caller": proof },
+    });
+    expect(first.status).toBe(200);
+    const replay = await client.send("GET", "/_capybara/attest", {
+      headers: { "x-capybara-caller": proof },
+    });
+    expect(replay.status).toBe(403);
+    expect(replay.json()).toEqual({
+      code: "device_engine_guard",
+      reason: "caller_unauthenticated",
+    });
+    await client.closed;
+  });
+
+  it("refuses an expired nonce", async () => {
+    const env = await setup();
+    const client = await env.connect();
+    const { nonce } = await client.challenge();
+    env.clock.now += 10_001;
+    await refusedCaller(env, client, callerProof(TEST_CALLER_SECRET, nonce as Buffer, ATTEST_LINE));
+  });
+
+  it("refuses a nonce issued to another connection", async () => {
+    const env = await setup();
+    const other = await env.connect();
+    cleanups.push(async () => other.destroy());
+    const { nonce } = await other.challenge();
+    const client = await env.connect();
+    await client.challenge();
+    await refusedCaller(env, client, callerProof(TEST_CALLER_SECRET, nonce as Buffer, ATTEST_LINE));
+  });
+
+  it("refuses to start without a caller secret of at least 32 bytes", async () => {
+    const env = await setup();
+    await env.guard.close();
+    await expect(startDeviceEngineGuard({ ...env.options, callerSecret: "short" })).rejects.toThrow(
+      "caller secret",
+    );
   });
 });
 
@@ -198,7 +324,7 @@ describe("per-connection gating", () => {
     expect(early.json().reason).toBe("not_attested");
     expect(env.engine.requests).toEqual([]);
     // The connection stays usable: it attests and then forwards.
-    expect((await client.send("GET", "/_capybara/attest")).status).toBe(200);
+    expect((await client.attest()).status).toBe(200);
     const later = await client.send("GET", "/v1.44/version");
     expect(later.status).toBe(200);
     expect(env.engine.business().map((r) => r.path)).toEqual(["/v1.44/version"]);
@@ -214,7 +340,7 @@ describe("per-connection gating", () => {
     expect(stale.status).toBe(403);
     expect(stale.json().reason).toBe("attest_stale");
     expect(env.engine.business()).toHaveLength(1);
-    expect((await client.send("GET", "/_capybara/attest")).status).toBe(200);
+    expect((await client.attest()).status).toBe(200);
     expect((await client.send("GET", "/v1.44/version")).status).toBe(200);
     expect(env.engine.business()).toHaveLength(2);
   });
@@ -223,7 +349,7 @@ describe("per-connection gating", () => {
     const env = await setup();
     const client = await attested(env);
     await client.send("GET", "/v1.44/version");
-    await client.send("GET", "/_capybara/attest");
+    await client.attest();
     await client.send("GET", "/v1.44/version");
     expect(env.engine.connections).toBe(1);
     expect(new Set(env.engine.requests.map((r) => r.connection))).toEqual(new Set([1]));
@@ -348,13 +474,14 @@ describe("the Engine socket checks", () => {
       engineOwnerUid: process.getuid?.() ?? 0,
       keyPath: join(tmp.dir, "k"),
       deploymentId: DEPLOYMENT,
+      callerSecret: TEST_CALLER_SECRET,
       images: { sandbox: SANDBOX_IMAGE, egress: EGRESS_IMAGE },
       onRefusal: (reason) => refusals.push(reason),
       ...overrides,
     });
     cleanups.push(guard.close);
     const client = await connectRaw(join(tmp.dir, "g"));
-    const answer = await client.send("GET", "/_capybara/attest");
+    const answer = await client.attest();
     expect(answer.status).toBe(403);
     expect(answer.json().reason).toBe("engine_socket_unsafe");
     await client.closed;
@@ -500,21 +627,19 @@ describe("connection limits", () => {
     const headers = { "x-capybara-src": "replica-1" };
     const first = await env.connect();
     cleanups.push(async () => first.destroy());
-    expect((await first.send("GET", "/_capybara/attest", { headers })).status).toBe(200);
+    expect((await first.attest(headers)).status).toBe(200);
     expect((await first.send("GET", "/v1.44/version", { headers })).status).toBe(200);
     expect(env.engine.business()[0]?.head.toLowerCase()).not.toContain("x-capybara-src");
 
     const second = await env.connect();
-    const over = await second.send("GET", "/_capybara/attest", { headers });
+    const over = await second.attest(headers);
     expect(over.status).toBe(403);
     expect(over.json().reason).toBe("source_cap");
     await second.closed;
 
     const other = await env.connect();
     cleanups.push(async () => other.destroy());
-    const ok = await other.send("GET", "/_capybara/attest", {
-      headers: { "x-capybara-src": "replica-2" },
-    });
+    const ok = await other.attest({ "x-capybara-src": "replica-2" });
     expect(ok.status).toBe(200);
     // A connection cannot change its source.
     const switched = await other.send("GET", "/v1.44/version", { headers });

@@ -14,6 +14,7 @@ import {
   SANDBOX_IMAGE,
   shortTmp,
   startFakeEngine,
+  TEST_CALLER_SECRET,
 } from "./device-engine-fakes.js";
 
 const ID_D = "0d0d0d0d-1111-4222-8333-444455556666";
@@ -68,6 +69,7 @@ async function lab(
     engineOwnerUid: process.getuid?.() ?? 0,
     keyPath,
     deploymentId: DEPLOYMENT,
+    callerSecret: TEST_CALLER_SECRET,
     images: { sandbox: SANDBOX_IMAGE, egress: EGRESS_IMAGE },
     probeSocket,
     deadlines: { attestMs: 2_000, probeMs: 300 },
@@ -87,7 +89,7 @@ async function lab(
 async function attest(env: Awaited<ReturnType<typeof lab>>) {
   const client = await env.connect();
   cleanups.push(async () => client.destroy());
-  const answer = await client.send("GET", "/_capybara/attest");
+  const answer = await client.attest();
   return { client, answer };
 }
 
