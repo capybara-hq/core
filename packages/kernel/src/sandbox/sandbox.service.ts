@@ -494,7 +494,7 @@ export const deviceFilesLost = (): ApiError =>
 export const deviceEngineUnauthorized = (): ApiError =>
   new ApiError(
     "device.engine_unauthorized",
-    "The cloud key that created this device no longer works. Delete the device and create a new one.",
+    "The provider key that created this device no longer works. Delete the device and create a new one.",
   );
 
 /**

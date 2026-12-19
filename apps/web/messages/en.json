@@ -814,9 +814,9 @@
       "provider_dial_in": "Devices of this type are created when the computer signs in: follow the guide in New device.",
       "setting_not_allowed": "Keep awake is a setting of a computer connected with capybara-device; this device has no owner machine.",
       "private_host_not_found": "This private host is no longer remembered on the device. Reload the page.",
-      "engine_unauthorized": "The cloud key that created this device no longer works. Delete the device and create a new one.",
-      "credential_not_found": "This cloud credential version does not exist.",
-      "credential_in_use": "This cloud credential is still used by live devices or pending work. Delete those devices first, or revoke the key at the provider and retire it again."
+      "engine_unauthorized": "The provider key that created this device no longer works. Delete the device and create a new one.",
+      "credential_not_found": "This provider key version does not exist.",
+      "credential_in_use": "This provider key version is still used by live devices or pending work. Delete those devices first, or revoke the key at the provider and retire it again."
     },
     "app_auth": {
       "code_invalid": "This sign-in link is invalid or has expired. Start signing in again from the {product} app.",
@@ -5620,6 +5620,7 @@
         "connectorUpdated": "Updated a connector",
         "deviceCloudErasure": "Recorded the result of device resource cleanup",
         "deviceCloudErasureAbandonment": "Abandoned device resource cleanup",
+        "deviceCredentialRetired": "Retired a device provider key version",
         "deviceEngineEnrolled": "Enrolled the device Engine",
         "deviceEngineModeRaised": "Raised the device Engine pairing to paired",
         "deviceEngineReenrolled": "Re-enrolled the device Engine",

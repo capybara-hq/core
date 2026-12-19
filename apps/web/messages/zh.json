@@ -814,9 +814,9 @@
       "provider_dial_in": "这种设备由那台电脑登录时创建：请按 新建设备 里的指南操作。",
       "setting_not_allowed": "保持唤醒是用 capybara-device 连接的电脑的设置；这台设备没有所有者的电脑。",
       "private_host_not_found": "这台设备已不再记住这个私有主机，请刷新页面。",
-      "engine_unauthorized": "创建该设备的云密钥已失效。请删除该设备后重新创建。",
-      "credential_not_found": "该云凭据版本不存在。",
-      "credential_in_use": "该云凭据仍被在用的设备或待处理的工作使用。请先删除这些设备，或在服务商处吊销该密钥后再次停用。"
+      "engine_unauthorized": "创建该设备的服务商密钥已失效。请删除该设备后重新创建。",
+      "credential_not_found": "该服务商密钥版本不存在。",
+      "credential_in_use": "该服务商密钥版本仍被在用的设备或待处理的工作使用。请先删除这些设备，或在服务商处吊销该密钥后再次停用。"
     },
     "app_auth": {
       "code_invalid": "登录链接已失效，请在 {product} 应用中重新登录。",
@@ -5608,6 +5608,7 @@
         "connectorUpdated": "修改了连接器",
         "deviceCloudErasure": "记录了设备资源清理结果",
         "deviceCloudErasureAbandonment": "放弃了设备资源清理",
+        "deviceCredentialRetired": "停用了一个设备服务商密钥版本",
         "deviceEngineEnrolled": "登记了设备 Engine",
         "deviceEngineModeRaised": "将设备 Engine 配对提升为双引擎校验",
         "deviceEngineReenrolled": "重新登记了设备 Engine",
