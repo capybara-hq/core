@@ -150,6 +150,7 @@ async function workload(kernel: IsolatedTestKernel, load: DeviceLoad) {
     statReply = gate();
   let started = gate();
   let aborted = gate();
+  let execSignal: AbortSignal | undefined;
   let captureSignal: AbortSignal | undefined;
   let expectedTag = "";
   let held = false;
@@ -188,6 +189,7 @@ async function workload(kernel: IsolatedTestKernel, load: DeviceLoad) {
         }
         if (op === "exec") {
           assert.equal(args.tag, expectedTag);
+          execSignal = active;
           captureSignal = lifetime;
           started.resolve();
           return new Promise((_, reject) =>
@@ -405,16 +407,13 @@ async function workload(kernel: IsolatedTestKernel, load: DeviceLoad) {
           expect(snapshot()).toEqual({ unary: 1, stream: 2, callbacks: 32 });
           const startAt = performance.now();
           caller.abort();
-          await Promise.race([
-            aborted.promise,
-            new Promise<never>((_, reject) =>
-              AbortSignal.timeout(1000).addEventListener(
-                "abort",
-                () => reject(Error("Exec abort did not reach LocalGateway")),
-                { once: true },
-              ),
-            ),
-          ]);
+          await aborted.promise;
+          // A later kernel deadline can also abort the transport. Only the caller's abort counts.
+          assert.equal(
+            execSignal?.reason,
+            caller.signal.reason,
+            "Exec abort did not reach LocalGateway",
+          );
           expect(await pending).toBe(true);
           load.released(performance.now() - startAt);
           assert(captureSignal.aborted);

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { summarize } from "./stats.js";
@@ -64,14 +65,21 @@ export class DeviceLoad {
 }
 
 export function writeDeviceReport(out: string, replicas: ReturnType<DeviceLoad["report"]>[]) {
+  const revision =
+    process.env.GITHUB_SHA?.trim() ||
+    execFileSync("git", ["rev-parse", "--verify", "HEAD"], { encoding: "utf8" }).trim();
+  assert.match(revision, /^[0-9a-f]{40}$/, "Expected a full device load revision");
   const samples = readFileSync(join(out, "pin.jsonl"), "utf8")
     .trim()
     .split("\n")
     .map((line) => JSON.parse(line));
   assert.deepEqual(samples.map((s) => s.sample).sort(), [0, 1, 2, 3, 4, 5, 6, 7]);
   const pinned = summarize(samples.map((s) => s.elapsed));
+  const releaseLimitMs = samples[0].graceMs + samples[0].releaseMarginMs;
   const lines = [
     "# T16 device controls",
+    "",
+    `Revision ${revision}`,
     "",
     "The Linux fixture uses real isolated device-provider RPC with a simulated LocalGateway and device. Each replica runs separately.",
     "The kernel disposes the capture and owes a tagged kill because the device performs the work. revision.ts passes no cancel to runDeviceBroker and child-registration has no device-provider cancel callback.",
@@ -100,13 +108,14 @@ export function writeDeviceReport(out: string, replicas: ReturnType<DeviceLoad["
   for (const r of replicas)
     lines.push(
       "",
-      `Replica ${r.replica} peaks ${JSON.stringify(r.peaks)}. Control slots released ${r.controlsReleased}. Slot reused after refusal ${r.slotReusedAfterFailure}. Real abort to release (ms), p99 ${r.abortToReleaseMs.p99}, maximum ${r.abortToReleaseMs.max}.`,
+      `Replica ${r.replica} peaks ${JSON.stringify(r.peaks)}. Control slots released ${r.controlsReleased}. Slot reused after refusal ${r.slotReusedAfterFailure}. Real abort to release (ms), p99 ${r.abortToReleaseMs.p99}, maximum ${r.abortToReleaseMs.max}. Advisory limit ${releaseLimitMs} ms, within limit ${r.abortToReleaseMs.max === null ? "unmeasured" : r.abortToReleaseMs.max <= releaseLimitMs}.`,
     );
   writeFileSync(
     join(out, "device.json"),
     JSON.stringify(
       {
-        revision: process.env.GITHUB_SHA,
+        revision,
+        releaseLimitMs,
         replicas,
         simulatedPeer: { clock: "virtual", samples, pinned },
       },

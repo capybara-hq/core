@@ -621,6 +621,7 @@ it("forbids config on E2B tickets while other device execs still require it", ()
   expect(childInvokeSchema.safeParse(configured).success).toBe(true);
 });
 
+const releaseMarginMs = 10;
 it.each(Array.from({ length: 8 }, (_, i) => i))(
   "T16: pinned cancel under saturation retires a stuck peer before any reply (%i)",
   async (sample) => {
@@ -685,7 +686,7 @@ it.each(Array.from({ length: 8 }, (_, i) => i))(
       expect(elapsed).toBeUndefined();
       await vi.advanceTimersByTimeAsync(1);
       expect(elapsed).toBeGreaterThanOrEqual(CANCELLATION_GRACE_MS);
-      expect(elapsed).toBeLessThanOrEqual(CANCELLATION_GRACE_MS + 10);
+      expect(elapsed).toBeLessThanOrEqual(CANCELLATION_GRACE_MS + releaseMarginMs);
       for (const permit of held) permit.release();
       expect(collateral).toBe("closed");
       expect(shared.hasCall("unary", "standard")).toBe(true);
@@ -715,6 +716,7 @@ it.each(Array.from({ length: 8 }, (_, i) => i))(
             backoff,
             elapsed,
             graceMs: CANCELLATION_GRACE_MS,
+            releaseMarginMs,
             sameLane: collateral,
             termination: "grace",
             recovery: "new lane on demand without crash backoff",
