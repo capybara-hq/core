@@ -48,7 +48,7 @@ export type SidebarGroup = {
   moreCount?: number;
   onMore(): void;
   /** The group's ＋: a new conversation with this agent. */
-  onNew(): void;
+  onNew?(): void;
 };
 
 /** The conversation filter: a title substring (case-insensitive) and a state. */
@@ -260,7 +260,7 @@ export function Conversations({
   if (c.state === "ready") {
     for (const g of groups) {
       keys.push(`t:${g.agentId}`);
-      if (!archivedList) keys.push(`n:${g.agentId}`);
+      if (!archivedList && g.onNew) keys.push(`n:${g.agentId}`);
       if (!collapsed.has(g.agentId)) {
         keys.push(...g.conversations.map((x) => `c:${x.id}`));
         if (g.more && !filtering) keys.push(`m:${g.agentId}`);
@@ -511,7 +511,7 @@ function Group({
           <span className="cb-sidebar-label">{g.agentName}</span>
           <Icon name={collapsed ? "chevron-right" : "chevron-down"} size={12} />
         </button>
-        {archived ? null : (
+        {archived || !g.onNew ? null : (
           <IconButton
             density="dense"
             label={t("sidebar.newWith").replace("{agent}", g.agentName)}

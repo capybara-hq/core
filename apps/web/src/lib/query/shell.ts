@@ -71,7 +71,12 @@ export const conversationGroupsQuery = (orgId: string, search: ConversationSearc
 /** A group's next rows (the sidebar's More), after its last shown row. */
 export const moreConversationsQuery = (
   orgId: string,
-  opts: { agentId?: string; target?: string; after?: string } & ConversationSearch,
+  opts: {
+    agentId?: string;
+    target?: string;
+    deviceId?: string;
+    after?: string;
+  } & ConversationSearch,
 ) =>
   defineQuery({
     key: keys.org(orgId).conversationGroupsMore("rows", JSON.stringify(opts)),

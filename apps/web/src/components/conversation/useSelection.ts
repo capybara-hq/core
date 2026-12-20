@@ -310,6 +310,7 @@ export function useDeviceChoice(
    * shown disabled with the readiness hint, and the single device left is locked.
    */
   target?: readonly TargetDeviceOptions[],
+  preferredDevice: string | null = null,
 ): DeviceChoice {
   const t = useTranslations("chat");
   const te = useTranslations("devices");
@@ -329,7 +330,11 @@ export function useDeviceChoice(
   const notReady = new Set(
     target?.filter((d) => d.ready === false || d.restarting).map((d) => d.deviceId),
   );
-  const id = list === undefined ? undefined : chosenDeviceId(list, picked, notReady);
+  // A group starts on its own device. Never send its draft to a fallback device.
+  const wanted = picked ?? preferredDevice;
+  const candidate = list === undefined ? undefined : chosenDeviceId(list, wanted, notReady);
+  const missing = preferredDevice !== null && candidate !== wanted;
+  const id = missing ? undefined : candidate;
   // prefetched with the page for the device it starts on (the route's `then`)
   const projectsQ = deviceProjectsQuery(orgId, id ?? "");
   const projectsRead = useQuery({
@@ -407,7 +412,11 @@ export function useDeviceChoice(
     deviceId: id,
     project,
     projectPath: offered.find((p) => p.name === project)?.path,
-    ...(id === undefined && list.providers.length === 0 ? { unavailable: t("deviceOffline") } : {}),
+    ...(missing
+      ? { unavailable: t("targetNotReady") }
+      : id === undefined && list.providers.length === 0
+        ? { unavailable: t("deviceOffline") }
+        : {}),
     picker: locked ?? {
       label: t("pickDevice"),
       value: name,

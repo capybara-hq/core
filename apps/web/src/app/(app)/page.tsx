@@ -12,16 +12,18 @@ export default async function NewChatPage({
   searchParams,
 }: {
   searchParams: Promise<{
+    deviceId?: string | string[];
     agent?: string | string[];
     draft?: string | string[];
     files?: string | string[];
   }>;
 }) {
-  const { agent, draft, files } = await searchParams;
+  const { agent, deviceId, draft, files } = await searchParams;
   const text = first(draft)?.slice(0, MAX_DRAFT_PARAM);
   const seed = text?.trim() ? text : null;
   return (
     <NewChatView
+      preferredDevice={first(deviceId) ?? null}
       preferredAgent={first(agent) ?? null}
       draft={seed}
       fileIds={libraryDraftFileIds(files)}
