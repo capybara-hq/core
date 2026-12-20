@@ -345,6 +345,17 @@ export const OUTBOX_JOBS = {
       removeOnFail: { age: 7 * 86_400, count: 1_000 },
     },
   },
+  "sandbox-reset-files": {
+    queue: "cap-kernel-maintenance",
+    idempotent: "under the exclusive device lease a completed reset advances fs_resets",
+    processedIn: "packages/kernel/src/runtime/maintenance.ts",
+    opts: {
+      attempts: 5,
+      backoff: { type: "exponential", delay: 30_000 },
+      removeOnComplete: true,
+      removeOnFail: true,
+    },
+  },
   // `sandbox/jobs.ts` SANDBOX_DESTROY_FOR_JOB: owed by the transaction that soft-deletes a device
   // (its deletion, offboarding), under `deviceDestroyJobId` (spec §8.1)
   "sandbox-destroy-for": {

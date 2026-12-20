@@ -4,12 +4,12 @@ import { outboxJobOptions } from "../../src/infra/outbox/registry.js";
 import {
   deviceDestroyJobId,
   oweDeviceDestroy,
+  oweFileReset,
   resetFilesJobId,
   runSandboxDestroyFor,
   runSandboxResetFiles,
   SANDBOX_DESTROY_FOR_JOB,
   SANDBOX_RESET_FILES_JOB,
-  SandboxJobs,
 } from "../../src/sandbox/jobs.js";
 import type { SandboxService } from "../../src/sandbox/sandbox.service.js";
 
@@ -17,16 +17,6 @@ import type { SandboxService } from "../../src/sandbox/sandbox.service.js";
  * The one-off sandbox maintenance jobs: the destruction of devices (deleted devices,
  * offboarding) and the reset of a device's files; enqueue and worker side.
  */
-
-/** A stand-in for the maintenance queue's producer side (`SandboxJobs`). */
-function stubQueue() {
-  const added: { name: string; data: unknown; opts: unknown }[] = [];
-  const queue = {
-    add: async (name: string, data: unknown, opts: unknown) =>
-      void added.push({ name, data, opts }),
-  };
-  return { jobs: new SandboxJobs(queue as never), added };
-}
 
 const job = (data: unknown) => ({ data }) as Job;
 
@@ -68,21 +58,24 @@ describe("sandbox-destroy-for", () => {
 });
 
 describe("sandbox-reset-files", () => {
-  it("enqueue: one deterministic job id per device, retried, removed when it ends", async () => {
-    const { jobs, added } = stubQueue();
-    await jobs.resetFiles("env-1");
-    expect(added).toEqual([
+  it("owes a reset per device for the admitted reset count with the existing retry policy", async () => {
+    const owed: unknown[] = [];
+    await oweFileReset({ add: async (j) => owed.push(j) > 0 }, "env-1", "o1", 2);
+    expect(owed).toEqual([
       {
+        queue: "cap-kernel-maintenance",
         name: SANDBOX_RESET_FILES_JOB,
-        data: { deviceId: "env-1" },
-        opts: expect.objectContaining({
-          jobId: "sandbox-reset-files-env-1",
-          attempts: expect.any(Number),
-          removeOnComplete: true,
-          removeOnFail: true,
-        }),
+        data: { deviceId: "env-1", expectedResets: 2 },
+        jobId: "sandbox-reset-files-env-1",
+        orgId: "o1",
       },
     ]);
+    expect(outboxJobOptions(SANDBOX_RESET_FILES_JOB)).toMatchObject({
+      attempts: 5,
+      backoff: { type: "exponential", delay: 30_000 },
+      removeOnComplete: true,
+      removeOnFail: true,
+    });
     expect(resetFilesJobId("env-1")).not.toContain(":");
   });
 
@@ -94,8 +87,10 @@ describe("sandbox-reset-files", () => {
         if (id === "bad") throw new Error("lease not obtained");
       },
     } as unknown as SandboxService;
-    await runSandboxResetFiles(sandbox, job({ deviceId: "env-1" }));
+    await runSandboxResetFiles(sandbox, job({ deviceId: "env-1", expectedResets: 2 }));
     expect(called).toEqual(["env-1"]);
-    await expect(runSandboxResetFiles(sandbox, job({ deviceId: "bad" }))).rejects.toThrow(/lease/);
+    await expect(
+      runSandboxResetFiles(sandbox, job({ deviceId: "bad", expectedResets: 0 })),
+    ).rejects.toThrow(/lease/);
   });
 });

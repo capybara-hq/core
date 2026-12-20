@@ -348,7 +348,7 @@ describe("MaintenanceProcessor (the one consumer)", () => {
     await processor.process(job("data-erasure", { requestId: "erasure" }));
     await processor.process(job("wait-timeout", wait), "tok");
     await processor.process(job("sandbox-destroy-for", { deviceIds: ["c1"] }));
-    await processor.process(job("sandbox-reset-files", { deviceId: "e1" }));
+    await processor.process(job("sandbox-reset-files", { deviceId: "e1", expectedResets: 0 }));
     await processor.process(
       job("sandbox-holder-revoke", { deviceId: "e1", token: "t1", orgId: seed.orgId }),
     );
