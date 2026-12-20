@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { Redis } from "ioredis";
 import { uuid } from "zod";
 
 /**
@@ -56,4 +57,28 @@ export function onceMarkerKey(deviceId: string, tag: string): string {
 /** The marker's value: the request that consumed the approval and its canonical bytes. */
 export function onceMarkerValue(requestId: string, raw: string): string {
   return `${requestId}:${createHash("sha256").update(raw, "utf8").digest("hex")}`;
+}
+
+/** How long a consumed approval's marker is kept: far past any capture of its command. */
+export const ONCE_MARKER_TTL_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Consumes an approval for one request and its canonical bytes: a marker written only when none
+ * is stored (SET NX), never released. False when the approval was already consumed.
+ */
+export async function consumeOnceApproval(
+  redis: Pick<Redis, "set">,
+  deviceId: string,
+  approval: OnceApproval,
+  requestId: string,
+  raw: string,
+): Promise<boolean> {
+  const set = await redis.set(
+    onceMarkerKey(deviceId, approval.tag),
+    onceMarkerValue(requestId, raw),
+    "PX",
+    ONCE_MARKER_TTL_MS,
+    "NX",
+  );
+  return set === "OK";
 }

@@ -73,11 +73,10 @@ import {
   deviceTransportKey,
 } from "./keys.js";
 import {
+  consumeOnceApproval,
   type OnceApproval,
   onceApprovalOf,
   onceContext,
-  onceMarkerKey,
-  onceMarkerValue,
 } from "./once-approval.js";
 import { type DeviceConnectionInfo, type DeviceTargetState, DeviceTargets } from "./targets.js";
 
@@ -1089,9 +1088,6 @@ local item=cjson.decode(ARGV[2])
 if not owner(item) or now>=item.expiresAt then return {'unknown'} end
 return {phase,redis.call('GET',KEYS[6])}`;
 
-/** How long a consumed one-time approval's marker is kept: far past any capture of its command. */
-export const ONCE_MARKER_TTL_MS = 24 * 60 * 60 * 1000;
-
 /** An admitted item: its canonical bytes and its admission MAC (`admission-mac.ts`). */
 export interface AdmittedIsolated {
   item: IsolatedItem;
@@ -1436,13 +1432,7 @@ async function captureIsolated(
         // the marker outlives every capture of its command
         if (
           approval &&
-          (await redis.set(
-            onceMarkerKey(deviceId, approval.tag),
-            onceMarkerValue(id, admittedItem.raw),
-            "PX",
-            ONCE_MARKER_TTL_MS,
-            "NX",
-          )) !== "OK"
+          !(await consumeOnceApproval(redis, deviceId, approval, id, admittedItem.raw))
         )
           refused();
         attempted = true;
