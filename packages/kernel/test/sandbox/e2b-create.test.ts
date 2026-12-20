@@ -1463,7 +1463,7 @@ describe("isolated lifecycle", () => {
       spy.mockRestore();
     }
   });
-  it("rejects services without sending, and rejects a lost writer before applying a policy", async () => {
+  it("rejects an invalid service id without sending, and rejects a lost writer before applying a policy", async () => {
     const c = bound(await device());
     await create(c);
     const id = (await row(c.generation))?.engine_resource_id as string;
@@ -2071,35 +2071,59 @@ describe("E2B worker without a plugin", () => {
       spy.mockRestore();
     }
   });
+  it("admits only the original allocation owner under a live service tree and fences that tree at stop", async () => {
+    const c = await seed();
+    const reservation = await scope(() => intents.reserveNetwork(c, null));
+    const tag = () => deviceExecTag(Date.now(), randomUUID());
+    const launch = (key: typeof c, account = admin) =>
+      scope(() => intents.admitService(key, reservation.writer, account, "test.cmd", tag()));
+    await expect(launch({ ...c, generation: randomUUID() })).rejects.toThrow();
+    await expect(launch(c, randomUUID())).rejects.toThrow();
+    const id = await launch(c);
+    expect(await launch(c)).toBe(id);
+    const b = await scope(() =>
+      h.db
+        .selectFrom("device_work_bindings")
+        .selectAll()
+        .where("org_id", "=", org)
+        .where("id", "=", id)
+        .executeTakeFirstOrThrow(),
+    );
+    expect(b).toMatchObject({
+      e2b_allocation_id: c.generation,
+      instance_id: c.instanceId,
+      account_id: admin,
+    });
+    const tags =
+      await sql`SELECT tag FROM capybara.device_e2b_tags WHERE tree_binding_id=${id}`.execute(pool);
+    expect(tags.rows).toHaveLength(2);
+    await scope(() => h.txHost.run(() => stopBinding(h.db.db, outbox as never, b, "test")));
+    await expect(launch(c)).rejects.toThrow();
+    await scope(() => intents.publishNetwork(c, reservation.writer, reservation.previous));
+  });
   it.each([0, 3, 4098])(
     "settles a tree with %i ledger tags without affecting another owner",
     async (count) => {
       const c = await seed();
-      const tree = async () =>
-        scope(() =>
+      const reservation = await scope(() => intents.reserveNetwork(c, null));
+      const tags = [1, 2, 3].map(() => deviceExecTag(Date.now(), randomUUID()));
+      const tree = async (service: string, tag: string) => {
+        const id = await scope(() =>
+          intents.admitService(c, reservation.writer, admin, service, tag),
+        );
+        return scope(() =>
           h.db
-            .insertInto("device_work_bindings")
-            .values({
-              id: randomUUID(),
-              org_id: org,
-              device_id: c.deviceId,
-              account_id: admin,
-              instance_id: c.instanceId,
-              e2b_allocation_id: c.generation,
-              service: "test.cmd",
-              placement_id: randomUUID(),
-              tree_id: randomUUID(),
-              status: "running",
-              required_scope: "{}",
-            })
-            .returningAll()
+            .selectFrom("device_work_bindings")
+            .selectAll()
+            .where("org_id", "=", org)
+            .where("id", "=", id)
             .executeTakeFirstOrThrow(),
         );
-      const a = await tree(),
-        b = await tree();
-      const tags = [1, 2, 3].map(() => deviceExecTag(Date.now(), randomUUID()));
-      for (const [i, tag] of tags.entries())
-        await scope(() => intents.admitTag(c, tag, i === 2 ? b.id : a.id));
+      };
+      const a = await tree("test.cmd", tags[0] as string);
+      expect((await tree("test.cmd", tags[1] as string)).id).toBe(a.id);
+      const b = await tree("test.other", tags[2] as string);
+      await scope(() => intents.publishNetwork(c, reservation.writer, reservation.previous));
       if (count !== 3) {
         await sql`DELETE FROM capybara.device_e2b_tags WHERE tree_binding_id=${a.id}`.execute(pool);
         if (count)
