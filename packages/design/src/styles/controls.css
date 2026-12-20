@@ -136,6 +136,47 @@
 .cb-card[data-tone="accent"] {
   border-color: var(--cb-accent);
 }
+/* The action is a sibling, never an ancestor of a secondary control. */
+.cb-card:has(> .cb-card-action) {
+  position: relative;
+  isolation: isolate;
+}
+.cb-card > .cb-card-action {
+  position: absolute;
+  inset: 0;
+  border: 0;
+  border-radius: inherit;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.cb-card > .cb-card-action:hover {
+  background: var(--cb-hover);
+}
+.cb-card > .cb-card-action:focus-visible {
+  outline: 2px solid var(--cb-accent);
+  outline-offset: 2px;
+}
+.cb-card:has(> .cb-card-action)
+  :is(
+    button:not(.cb-card-action),
+    a,
+    input,
+    select,
+    textarea,
+    label,
+    summary,
+    [tabindex],
+    [role="button"]
+  ) {
+  position: relative;
+  z-index: 1;
+}
+.cb-card:has(> .cb-card-action) pre {
+  position: relative;
+  z-index: 1;
+  font-family: var(--cb-font-code);
+}
 .cb-card-head {
   display: flex;
   align-items: center;

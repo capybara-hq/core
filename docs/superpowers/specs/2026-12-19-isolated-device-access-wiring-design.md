@@ -627,6 +627,30 @@ device access. Every refusal happens before any capture, with no frame, and rais
   generation at the effect boundary, so that the machine itself refuses work issued under a
   withdrawn authority. That condition lifts (a) and (c'), and closes (b)'s accepted residual.
 
+### T16 device workload as built (2026-12-20)
+
+The Linux profile runs a synthetic dial-in provider on the isolated tier. A simulated
+`LocalGateway` receives real broker frames. The kernel owns cancellation because the effects
+occur on the device. `revision.ts` passes no cancel callback to `runDeviceBroker`, and
+`child-registration.ts` implements no device-provider cancel handler. The caller's abort reaches
+the transport, the capture is disposed, a late step is refused, and a tagged kill remains owed.
+The reserved cancellation pin is tested separately with paired RPC pipes and a simulated peer.
+
+On cancellation grace expiry the RPC peer closes the entire lane. Other in-flight requests
+on that lane of the same org receive `closed`. The caller decides whether it is safe to retry
+according to the operation's idempotency. A device request that may already have reached the
+machine has an unknown outcome. A lost reply cannot establish that the request was never sent.
+The device broker records the attempt before sending. Only proof of non-delivery permits
+`not_sent`. The runtime retains the uncertain operation identity instead of relaunching it.
+
+Serving groups include the revision, mode and org. A different org keeps its own peer. Grace
+expiry tears down the lane intentionally, without crash backoff. The next call can start a fresh
+lane as soon as the process and start budgets allow. `IsolatedExtensionQuota.process` charges
+the extension's serving start bucket on this replica. At a fixed rate R (`startsPerSecond`),
+the bucket holds R tokens and replenishes R per second. A process release returns no token.
+At most floor(R + R × t) starts fit in t seconds under a fixed configuration. Changing the rate
+resets the bucket. Preflight limits bound simultaneous work, not the rate of replacement.
+
 ### M1 as built (2026-12-19)
 
 - **Boot wiring, no seam.**

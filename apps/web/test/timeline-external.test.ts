@@ -147,6 +147,16 @@ describe("buildExternalTimeline", () => {
     });
   });
 
+  it("retains typed failure detail without interpreting it as the legacy stopped marker", () => {
+    const diagnostic = "The agent process stopped. Please resend the message.";
+    expect(
+      buildExternalTimeline([
+        ev(1, "external_turn", { state: "failed", code: "process_exited", diagnostic }),
+      ]),
+    ).toMatchObject([
+      { kind: "run", status: "failed", failureCode: "process_exited", message: diagnostic },
+    ]);
+  });
   it("maps every terminal turn to a shared run row", () => {
     const entries = buildExternalTimeline([
       ev(1, "external_turn", { state: "failed", error: "agent crashed" }),

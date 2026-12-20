@@ -722,7 +722,7 @@ describe("later calls", () => {
     const turns = (await eventsOf(id)).filter((e) => e.type === "external_turn");
     expect(turns.at(-1)?.payload).toEqual({
       state: "failed",
-      error: "The local agent is unavailable",
+      code: "target_unavailable",
     });
     // the cursor moved past the dropped message and the next one is owed again
     expect(await deliveredSeq(id)).toBe("2");
@@ -1012,7 +1012,7 @@ describe("delivery reliability", () => {
     const turn = (await eventsOf(id)).filter((e) => e.type === "external_turn").at(-1);
     expect(turn?.payload).toEqual({
       state: "failed",
-      error: "The local agent could not start this conversation.",
+      code: "start_failed",
     });
     expect(await stateOf(id)).toBe("ended");
     expect(await deliveredSeq(id)).toBe("-1");
@@ -1413,6 +1413,55 @@ describe("the mirror", () => {
     expect(await echoes(id)).toEqual(["echo: mine", "sneaky"]);
   });
 
+  it("stores redacted failure details and warns only with code and size when dropping an oversized diagnostic", async () => {
+    const id = await startConversation("failure");
+    const ctx = fakeTargetConversations();
+    const logger = k.app.get(ExternalConversationsService)["log"];
+    const secret = "fixture-only-secret";
+    logger.addOrgSecrets([secret]);
+    logger.addSecrets(["zz99"]);
+    const warn = vi.spyOn(logger, "warn");
+    const payload = { state: "failed", code: "network" } as const;
+    const details = [
+      "Vendor " + secret + " Bearer hidden-value",
+      "private-body" + "界".repeat(342),
+      "x".repeat(1018) + " zz99",
+      "x".repeat(1018) + " sk-a",
+    ];
+    try {
+      await withOrgScope(orgId, () =>
+        ctx.appendExternal({
+          orgId,
+          conversationId: id,
+          events: details.map((diagnostic) => ({
+            type: "external_turn",
+            payload: { ...payload, diagnostic },
+          })),
+        }),
+      );
+      const turns = (await eventsOf(id)).filter(
+        (e) => e.type === "external_turn" && (e.payload as { code?: string }).code === "network",
+      );
+      expect(turns.map((e) => e.payload)).toEqual([
+        { ...payload, diagnostic: "Vendor [REDACTED] Bearer [REDACTED]" },
+        payload,
+        payload,
+        payload,
+      ]);
+      expect(warn.mock.calls.filter(([msg]) => msg === "external turn diagnostic omitted")).toEqual(
+        details
+          .slice(1)
+          .map((d) => [
+            "external turn diagnostic omitted",
+            { code: "network", bytes: Buffer.byteLength(d) },
+          ]),
+      );
+      for (const text of [secret, "private-body", "hidden-value", "zz99", "sk-a"])
+        expect(JSON.stringify(warn.mock.calls)).not.toContain(text);
+    } finally {
+      warn.mockRestore();
+    }
+  });
   it("stores a retried external notice once without opening a request", async () => {
     const id = await startConversation("notice");
     const ctx = fakeTargetConversations();
