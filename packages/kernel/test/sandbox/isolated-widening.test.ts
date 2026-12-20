@@ -1,5 +1,10 @@
-import { type DeviceProvider, SandboxScopeDeniedError } from "@capybara-hq/plugin-sdk";
+import {
+  type DeviceProvider,
+  DeviceRequestNotSentError,
+  SandboxScopeDeniedError,
+} from "@capybara-hq/plugin-sdk";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { expectedWork, ONCE_SPENT_MESSAGE } from "../../src/dial-in/once-approval.js";
 import { markIsolatedPoint } from "../../src/extensions/isolated/cold-start.js";
 import { invokeIsolatedDevice } from "../../src/extensions/isolated/revision.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
@@ -101,14 +106,30 @@ const createArgs = (over: Record<string, unknown> = {}) => ({
 });
 const create = (args: Record<string, unknown>, owner = true) =>
   withOrgScope("o7", () => facade(owner).create(args as never));
-const execReq = (over: Record<string, unknown> = {}) => ({
+const tag = "01d1a949-e568-7000-8000-000000000008";
+const actor = { accountId: "a7", conversationId: "c7" };
+/** A complete owner request, as the kernel builds it (a background start has its fields). */
+const execReq = (over: Record<string, unknown> = {}, m: "exec" | "startBackground" = "exec") => ({
   command: "true",
   cwd: "/w",
+  env: {},
   timeoutMs: 5000,
   maxOutputBytes: 4096,
+  tag,
+  actor,
+  authoritySource: "auto",
   rules: ownerRules,
+  ...(m === "startBackground" && {
+    background: {
+      outputPath: "/w/.out",
+      retainUntilMs: Date.now() + 3_600_000,
+      taskId: "bt_abcdef",
+    },
+  }),
   ...over,
 });
+const opOf = (m: "exec" | "startBackground") => (m === "exec" ? "exec" : "backgroundStart");
+const stated = () => (relay.capture.mock.calls[0] as unknown[] | undefined)?.[4];
 
 /** Refused for widening, with no capture and nothing sent. */
 async function refusedWithoutFrame(run: () => Promise<unknown>) {
@@ -134,39 +155,61 @@ beforeEach(() => {
 
 describe("exec and background start (G2a a, b)", () => {
   it.each(["exec", "startBackground"] as const)("refuses %s outside the sandbox", async (m) => {
-    const req = execReq({ rules: { ...ownerRules, outsideSandbox: true } });
+    const req = execReq({ rules: { ...ownerRules, outsideSandbox: true } }, m);
     await refusedWithoutFrame(() => facade()[m]?.(h, req as never, signal()) as Promise<unknown>);
   });
-  const tag = "01d1a949-e568-7000-8000-000000000008";
-  const once = { authoritySource: "once", tag, actor: { accountId: "a7", conversationId: "c7" } };
+  const once = { authoritySource: "once" };
   it.each(["exec", "startBackground"] as const)(
     "sends %s under a one-time approval bound to its command",
     async (m) => {
-      await admitted(() => facade()[m]?.(h, execReq(once) as never, signal()) as Promise<unknown>);
-      // the relay gets the approval's command and owner, which it binds and consumes once
-      expect((relay.capture.mock.calls[0] as unknown[] | undefined)?.[4]).toStrictEqual({
-        tag,
-        accountId: "a7",
-      });
+      const req = execReq(once, m);
+      await admitted(() => facade()[m]?.(h, req as never, signal()) as Promise<unknown>);
+      // the relay gets the machine body of this very request, which it requires the sent body
+      // to equal and whose approval it binds and consumes once
+      expect(stated()).toStrictEqual(expectedWork(opOf(m), req));
     },
   );
   it.each(["exec", "startBackground"] as const)(
     "refuses %s outside the sandbox even with a one-time approval",
     async (m) => {
-      const req = execReq({ ...once, rules: { ...ownerRules, outsideSandbox: true } });
+      const req = execReq({ ...once, rules: { ...ownerRules, outsideSandbox: true } }, m);
       await refusedWithoutFrame(() => facade()[m]?.(h, req as never, signal()) as Promise<unknown>);
     },
   );
   it.each([
-    ["no command tag", { authoritySource: "once", actor: once.actor }],
-    ["no owner", { authoritySource: "once", tag }],
-    ["another source", { ...once, authoritySource: "always" }],
+    ["no command tag", { tag: undefined }],
+    ["no owner", { actor: undefined }],
   ])("refuses a one-time approval with %s", async (_why, over) => {
-    await refusedWithoutFrame(() => facade().exec(h, execReq(over) as never, signal()));
+    await refusedWithoutFrame(() =>
+      facade().exec(h, execReq({ ...once, ...over }) as never, signal()),
+    );
   });
-  it("sends a standing-grant exec without an approval to bind", async () => {
-    await admitted(() => facade().exec(h, execReq({ authoritySource: "auto" }) as never, signal()));
-    expect((relay.capture.mock.calls[0] as unknown[] | undefined)?.[4]).toBeUndefined();
+  it("refuses another approval source", async () => {
+    const req = execReq({ authoritySource: "always" });
+    await refusedWithoutFrame(() => facade().exec(h, req as never, signal()));
+  });
+  it("states a standing-grant exec's body too", async () => {
+    const req = execReq();
+    await admitted(() => facade().exec(h, req as never, signal()));
+    expect(stated()).toStrictEqual(expectedWork("exec", req));
+  });
+  it("tells the caller to ask again when the approval was spent without the command running", async () => {
+    for (const spent of [true, false]) {
+      vi.clearAllMocks();
+      const capture = relay.capture.getMockImplementation();
+      relay.capture.mockImplementationOnce((async (...args: unknown[]) => ({
+        ...(await (capture as (...a: unknown[]) => Promise<object>)(...args)),
+        onceSpent: () => spent,
+      })) as never);
+      invoke.mockRejectedValueOnce(new DeviceRequestNotSentError("Isolated request refused"));
+      const error = await facade()
+        .exec(h, execReq(once) as never, signal())
+        .catch((e: unknown) => e);
+      if (spent) {
+        expect(error).toBeInstanceOf(SandboxScopeDeniedError);
+        expect((error as Error).message).toBe(ONCE_SPENT_MESSAGE);
+      } else expect(error).toBeInstanceOf(DeviceRequestNotSentError);
+    }
   });
   it("refuses an exec without rules", async () => {
     const { rules: _, ...req } = execReq();

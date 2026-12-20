@@ -372,9 +372,13 @@ describe("exec capture (PR2b)", () => {
       {
         command: "sleep 3600",
         cwd: "/w",
+        env: {},
         timeoutMs,
         maxOutputBytes: 4096,
-        rules: { writeRoots: "instance", privateHosts: [], publicNetwork: "open" },
+        tag: "01d1a949-e568-7000-8000-000000000008",
+        actor: { accountId: "a7", conversationId: "c7" },
+        authoritySource: "auto",
+        rules: ownerRules,
       } as never,
       signal(),
     );

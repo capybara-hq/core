@@ -572,18 +572,28 @@ device access. Every refusal happens before any capture, with no frame, and rais
   grant (`"auto"`) or under a one-time approval (`"once"`). Any other `authoritySource` is
   refused. A request-approval conversation's owner commands keep working on an isolated
   device-local. The binding (`dial-in/once-approval.ts`):
-  - The facade states the approval's command tag and owner when it captures the route. The relay
-    admits only the exec or background start whose canonical body carries exactly that tag,
-    `authoritySource: "once"` and the device owner on the pin.
-  - The approval is part of the item's admission MAC context (G1): a valid MAC does not verify
-    for a body without it, or with another tag or owner.
+  - **The body is the kernel's request** (#2350 delta review, high). For every exec or background
+    start, under `"auto"` and `"once"` alike, the facade states the canonical machine body its own
+    `named.req` maps to (`expectedWork`: the local transport's `parseDeviceFrame` mapping, keys
+    sorted). The relay sends a work body only when it is canonically equal to that statement and
+    carries no `outsideSandbox`. The child therefore cannot swap the command, cwd, env, rules, tag,
+    actor, source, timeouts or background fields, or send one op for the other. The gateway also
+    refuses an `outsideSandbox` work body at take.
+  - An approval names its op, command tag, owner (the pin's account) and the sha256 of the
+    canonical body. All four are in the item's admission MAC context (G1): a valid MAC does not
+    verify for a body without the approval, or with another op, tag, owner or command.
   - It is single-use. Before it enqueues, the relay consumes it with an NX write of
-    `dial:isolated:v1:once:<device>:<tag>`, whose value names the request id and the sha256 of
-    its canonical bytes. A second request under the same approval is refused there. At take, the
-    gateway requires the marker to name exactly this request and these bytes, so the approval
-    cannot be moved to another request or command, or replayed.
+    `dial:isolated:v1:once:<device>:<tag>`, whose value names the request id, the body digest and
+    the sha256 of the item's bytes. A second request under the same approval is refused there. At
+    take, the gateway requires the marker to name exactly this request and these bytes, so the
+    approval cannot be moved to another request, op or command, or replayed.
   - It expires no later than the capture's deadline: the item's MAC-bound expiry is within the
-    capture, and the marker (kept 24 h) outlives every capture of its command.
+    capture, and the marker is kept for the longest exec capture plus 10 minutes
+    (`ONCE_MARKER_TTL_MS`, with a module-level assertion that it outlives the capture and the list
+    margin).
+  - **A failure after consumption spends the approval.** The marker is never released. The caller
+    gets a `SandboxScopeDeniedError` with a fixed message (`ONCE_SPENT_MESSAGE`) asking the
+    device's owner to approve the command again.
   - **Accepted residual (maintainer, 2026-12-19).** A revocation between the approval's last
     check and the machine's effect still lets the approved command run, as it does in process
     today.
@@ -655,12 +665,17 @@ device access. Every refusal happens before any capture, with no frame, and rais
   any step reaches the child or the engine.
 - **Tests (each refusal shown red by mutation):**
   - `test/sandbox/isolated-widening.test.ts` covers G2a on `installBootDeviceCalls`: (a); (b)'s
-    one-time approval passed to the relay, and refused with outside-sandbox rules, without a tag
-    or owner, or under another source; (c') on each axis and method, with stale wider calls
+    exec body stated to the relay for both sources, refused with outside-sandbox rules, without
+    a tag or owner, or under another source, and the spent-approval message; (c') on each axis and method, with stale wider calls
     after an admin narrowing, zero limits and a capture for another org.
+  - `test/dial-in/once-approval.test.ts` covers the body comparison on every field, the op
+    binding in the MAC context and marker, and the marker's TTL.
   - `test/dial-in/isolated-gateway.dual.test.ts` covers (b)'s binding on the real relay and
-    gateway: an approved command runs once, a replay refuses, an approval moved to another
-    command or request refuses, and an expired one refuses. Its lease-point exec runs under both
+    gateway: an approved command runs once, a replay refuses, and an approval moved to another
+    request or kept past its expiry refuses at take. Under both sources, a child that changes the
+    tag, command, cwd, env or rules, adds `outsideSandbox` or sends a background start for a stated
+    exec is refused before anything is queued, and a standing-grant body rewritten outside the
+    sandbox in Redis is refused at take. Its lease-point exec runs under both
     a request-approval and a delegated conversation.
   - `test/extensions/full-access-realms.test.ts` covers the transport rule, and checks that a
     released dial-in revision with its forcing keys is never placed isolated;

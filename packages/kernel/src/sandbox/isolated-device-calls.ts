@@ -4,8 +4,10 @@ import {
   type DeviceProvider,
   type DeviceStream,
   deviceServiceFilesDigest,
+  isDeviceRequestNotSent,
+  SandboxScopeDeniedError,
 } from "@capybara-hq/plugin-sdk";
-import { type OnceApproval, onceApprovalOf } from "../dial-in/once-approval.js";
+import { type ExpectedWork, expectedWork, ONCE_SPENT_MESSAGE } from "../dial-in/once-approval.js";
 import {
   type DialInRelay,
   ISOLATED_EXEC_CAPTURE_MS,
@@ -265,16 +267,16 @@ export function isolatedDeviceFacade(
     )
       refused();
     // D2 (G2a): work that widens device access is refused before any capture, with no frame
-    let once: OnceApproval | undefined;
+    // an exec or background start: the relay sends exactly the machine body of this request
+    // (and binds and consumes its one-time approval, if it carries one)
+    let work: ExpectedWork | undefined;
     if (method === "exec" || method === "startBackground") {
       assertExecNotWidening(named.req);
-      // a one-time approval names its one command: the relay binds and consumes it
-      const approval = onceApprovalOf({
-        op: method === "exec" ? "exec" : "backgroundStart",
-        args: named.req,
-      });
-      if (approval === null) refused();
-      once = approval;
+      try {
+        work = expectedWork(method === "exec" ? "exec" : "backgroundStart", named.req);
+      } catch {
+        refused();
+      }
     }
     // the org the authority was read under; the capture must be for the same org
     let readOrg: string | undefined;
@@ -318,7 +320,7 @@ export function isolatedDeviceFacade(
           captureFor(method, named),
           captureMs,
           undefined,
-          once,
+          work,
         );
     const g = c.gateway;
     if ((narrow && narrow.orgId !== g.orgId) || (readOrg !== undefined && readOrg !== g.orgId)) {
@@ -363,7 +365,7 @@ export function isolatedDeviceFacade(
         c.dispose();
       },
     };
-    return invokeIsolatedDevice(
+    const invoked = invokeIsolatedDevice(
       point,
       bound,
       { method, args } as Parameters<typeof invokeIsolatedDevice>[2],
@@ -375,6 +377,13 @@ export function isolatedDeviceFacade(
             ...(method === "lowerCeiling" && c.ceiling && { ceiling: c.ceiling }),
           },
     );
+    if (!work) return invoked;
+    // a one-time approval spent without the command running: the owner approves it again
+    return invoked.catch((error: unknown) => {
+      if ((c as { onceSpent?: () => boolean }).onceSpent?.() && isDeviceRequestNotSent(error))
+        throw new SandboxScopeDeniedError(ONCE_SPENT_MESSAGE);
+      throw error;
+    });
   };
   if (typeof raw.report === "function")
     facade.report = (...args: unknown[]) => call("report", args);

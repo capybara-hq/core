@@ -12,5 +12,7 @@ marking. Defense in depth kept for that marking:
 - the isolated broker refuses the Docker and E2B engines;
 - an isolated device refuses work that widens device access before anything is sent: work
   outside the sandbox; a create, resume, service ensure or file-system create wider than the
-  device's current authority; and any approval but a standing grant or a one-time approval,
-  which runs bound to its one command (admission MAC context, single-use marker).
+  device's current authority; an exec or background start whose body is not exactly the
+  kernel's own request; and any approval but a standing grant or a one-time approval, which runs
+  bound to its op and command (admission MAC context, single-use marker). A spent approval tells
+  the caller to ask the owner to approve the command again.

@@ -78,7 +78,13 @@ import {
 } from "./keys.js";
 import { MachineConsents } from "./machine-consent.js";
 import { DialInMachines, type MachineIdentity, type MachineRevokedMessage } from "./machines.js";
-import { onceApprovalOf, onceContext, onceMarkerKey, onceMarkerValue } from "./once-approval.js";
+import {
+  isWorkOp,
+  onceApprovalOf,
+  onceContext,
+  onceMarkerKey,
+  onceMarkerValue,
+} from "./once-approval.js";
 import {
   type AdmittedIsolated,
   isolatedCommand,
@@ -1529,11 +1535,17 @@ class DeviceConnection {
         const item = decodeIsolated(head, keys.list, cap, now, (i) =>
           this.admitted(i, id, head, mac, now),
         );
-        // a one-time approval was consumed by exactly this request and these bytes
-        const once = onceApprovalOf(item.request.body);
+        // an isolated exec never runs outside the sandbox, and a one-time approval was consumed
+        // by exactly this request, this command and these bytes
+        const body = item.request.body;
+        const rules = isWorkOp(body) ? body.args.rules : undefined;
+        if (rules && typeof rules === "object" && "outsideSandbox" in rules) throw Error();
+        const once = onceApprovalOf(body);
         if (
-          once &&
-          (await redis.get(onceMarkerKey(this.deviceId, once.tag))) !== onceMarkerValue(id, head)
+          once === null ||
+          (once &&
+            (await redis.get(onceMarkerKey(this.deviceId, once.tag))) !==
+              onceMarkerValue(id, once, head))
         )
           throw Error();
         verified = { item, raw: head, mac };
@@ -2033,14 +2045,15 @@ export class DialInGateway {
    * Test seam: isolated serving under the named test admission. It supersedes the boot
    * installation; a second test installation is refused.
    */
-  installIsolatedForTest(db: KernelDb, options: KernelIsolationTestSeams) {
+  async installIsolatedForTest(db: KernelDb, options: KernelIsolationTestSeams) {
     requireDeviceFixture(db, options);
     if (this.installation && !this.boot) throw new Error("Fixture already installed");
     const boot = this.boot;
     this.boot = undefined;
-    // the boot installation's connections withdraw before the test one serves
-    void boot?.dispose();
     this.installation = undefined;
+    // the boot installation's connections withdraw before the test one serves
+    await boot?.dispose();
+    if (this.installation) throw new Error("Fixture already installed");
     return this.install(db);
   }
 
