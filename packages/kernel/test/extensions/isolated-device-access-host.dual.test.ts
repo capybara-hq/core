@@ -841,7 +841,7 @@ describe("isolated host services on two replicas (5.1e PR 5)", () => {
     expect(firstMs).toBeGreaterThanOrEqual(UI_CALL_TIMEOUT_MS - 100);
     // the next page load sees the start waiting at the machine
     expect(await startsSeen()).toEqual([
-      { service: SVC, state: "waiting", at: expect.any(String) },
+      { service: SVC, state: "waiting", version: null, at: expect.any(String) },
     ]);
     // the owner then denies: the backend's start ends refused, nothing runs
     held.release();
@@ -860,7 +860,9 @@ describe("isolated host services on two replicas (5.1e PR 5)", () => {
       30_000,
       "the denied start's placement removed",
     );
-    expect(await startsSeen()).toEqual([{ service: SVC, state: "denied", at: expect.any(String) }]);
+    expect(await startsSeen()).toEqual([
+      { service: SVC, state: "denied", version: null, at: expect.any(String) },
+    ]);
 
     // 2. a later attempt asks the machine again (a new prompt); the machine still refuses
     const asked = starts();
@@ -894,7 +896,15 @@ describe("isolated host services on two replicas (5.1e PR 5)", () => {
         deviceId: m.deviceId,
         online: true,
         hostServices: true,
-        hostServiceStarts: [{ service: SVC, state: "running", at: expect.any(String) }],
+        lastSeenAt: expect.any(String),
+        hostServiceStarts: [
+          {
+            service: SVC,
+            state: "running",
+            version: "1.0.0",
+            at: expect.any(String),
+          },
+        ],
       }),
     ]);
     const asked2 = starts();

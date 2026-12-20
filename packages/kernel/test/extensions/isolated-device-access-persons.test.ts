@@ -48,9 +48,12 @@ const device = {
   deviceId: "dev-1",
   name: "Laptop",
   online: true,
+  lastSeenAt: "2026-12-19T00:00:00.000Z",
   hostServices: true,
   restartingHostServices: [],
-  hostServiceStarts: [{ service: "agents", state: "denied", at: "2026-12-19T00:00:00.000Z" }],
+  hostServiceStarts: [
+    { service: "agents", state: "denied", version: null, at: "2026-12-19T00:00:00.000Z" },
+  ],
 };
 const status = {
   name: "agents",

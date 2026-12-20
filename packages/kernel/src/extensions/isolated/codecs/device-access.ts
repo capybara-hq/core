@@ -502,6 +502,7 @@ const personalDevice = z.strictObject({
   deviceId: z.string().min(1).max(256),
   name: z.string().max(1024),
   online: z.boolean(),
+  lastSeenAt: z.iso.datetime().nullable(),
   hostServices: z.boolean().nullable(),
   restartingHostServices: z.array(service).max(DEVICE_SERVICE_FILES_MAX),
   hostServiceStarts: z
@@ -509,6 +510,7 @@ const personalDevice = z.strictObject({
       z.strictObject({
         service,
         state: z.enum(["waiting", "denied", "running"]),
+        version: z.string().min(1).max(256).nullable(),
         at: z.iso.datetime({ offset: true }),
       }),
     )
