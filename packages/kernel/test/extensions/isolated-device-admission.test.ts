@@ -489,6 +489,26 @@ it("admits separate bounded stop and cancellation preflights with the unary budg
   ordinary();
 });
 
+it("bounds stop and cancel independently per revision without spending ordinary slots", () => {
+  const shared = new IsolatedExtensionQuota(() => ({
+    ...STANDARD_CAPACITY,
+    servingLanes: 1,
+    callsPerLane: 1,
+  }));
+  for (const method of ["kill", "cancel"] as const) {
+    const reserve = (revision: string) =>
+      shared.admitDevicePreflight(`device-provider.${method}`, method, revision);
+    const release = reserve("a");
+    expect(() => reserve("a")).toThrow(expect.objectContaining({ reason: "preflight_limit" }));
+    const other = reserve("b");
+    const ordinary = shared.call("unary", "standard");
+    ordinary();
+    other();
+    release();
+    reserve("a")();
+  }
+});
+
 it("counts cutover wait against the original control delivery budget", async () => {
   vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
   const lanes = await start();

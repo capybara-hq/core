@@ -455,6 +455,61 @@ it("registers a real device child only through the test grant", async () => {
       value: null,
       brokered: ["broker.device.control"],
     });
+    // Only the kernel method can select a control slot. A service named demo.kill is still ordinary.
+    const releases: (() => void)[] = [];
+    try {
+      while (options.quota.hasCall("unary", "standard"))
+        releases.push(options.quota.call("unary", "standard"));
+      const ordinary = vi.spyOn(options.quota, "call");
+      const disguised = bound("serviceStatus");
+      const fakeSend = vi.fn();
+      await expect(
+        withOrgScope("o7", () =>
+          invokeIsolatedDevice(
+            point,
+            disguised,
+            { method: "serviceStatus", args: { ...service, name: "demo.kill" } },
+            { gateway: { ...gateway, send: fakeSend }, timeoutMs: 10000 },
+          ),
+        ),
+      ).rejects.toThrow("Device provider failed");
+      expect(ordinary.mock.results).toMatchObject([
+        { type: "throw", value: { reason: "call_limit" } },
+      ]);
+      ordinary.mockRestore();
+      expect(fakeSend).not.toHaveBeenCalled();
+      released(disguised);
+
+      const tag = "01d1a949-e568-7000-8000-000000000008";
+      const target = capture("local", ["kill"]);
+      const kill = bound("kill");
+      const results = await Promise.allSettled([
+        withOrgScope("o7", () =>
+          invokeIsolatedDevice(
+            point,
+            kill,
+            { method: "kill", args: { h: device.handle, tags: [tag] } },
+            {
+              gateway: {
+                ...gateway,
+                requestId: () => "r9",
+                send: async (wire) => target.receiveJson(wire),
+              },
+              timeoutMs: 10000,
+            },
+          ),
+        ),
+        serviceCall("stopService", "stopService", "r21"),
+      ]);
+      expect(results).toMatchObject([
+        { status: "fulfilled", value: { killed: [], stopped: [tag] } },
+        { status: "fulfilled", value: { value: null, brokered: ["broker.device.control"] } },
+      ]);
+      target.done();
+      released(kill);
+    } finally {
+      for (const release of releases) release();
+    }
     // Refused before any lane call: no bound call, a call for another method, another handle.
     const serviceLanes = invoke.mock.calls.length;
     const unbound = withOrgScope("o7", () =>
