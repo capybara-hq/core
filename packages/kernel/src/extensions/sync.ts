@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { constants, existsSync, realpathSync } from "node:fs";
 import {
+  chmod,
   lstat,
   mkdir,
   open,
@@ -177,6 +178,22 @@ async function readRegular(path: string, encoding?: "utf8"): Promise<Buffer | st
   }
 }
 
+/**
+ * Makes every regular file of an unpacked root read-only (0444) before it is renamed in, so a
+ * stray write by this account fails instead of changing a reviewed file. Directories stay
+ * writable by the owner: a broken root is still moved aside and deleted ({@link clearBrokenRoot}),
+ * and an operator or a test can remove the cache with a plain recursive delete.
+ *
+ * Limit: this is no boundary against code running as the kernel's own account, which can chmod
+ * the files back. An in-process extension's import still reads the files after they were hashed
+ * (the race is inherent to loading a module from disk); what reaches an isolated child or the
+ * migrator is checked again against the reviewed digests at that point (`stagePackage`,
+ * `readMigrationFiles`).
+ */
+async function freezeFiles(root: string): Promise<void> {
+  for (const file of (await walkRoot(root)).files) await chmod(join(root, file), 0o444);
+}
+
 /** Every regular file under a directory (relative, `/`-separated; links are not followed). */
 async function listFiles(root: string): Promise<string[]> {
   return [...(await walkRoot(root)).files];
@@ -227,6 +244,7 @@ export async function syncPackage(
     }
     const marker: Marker = { sha256: sha, entry, files };
     await writeFile(join(tmp, MARKER), JSON.stringify(marker), { flag: "wx", mode: 0o644 });
+    await freezeFiles(tmp);
     // Swap in: rename first. A root already in place (another process on this volume swapped in
     // the same sha, maybe while we unpacked) is used as is when complete and never leaves its
     // place: that process may be reading it right now (listing migrations, importing). Only a

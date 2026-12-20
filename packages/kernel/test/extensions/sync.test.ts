@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  chmod,
   lstat,
   mkdir,
   mkdtemp,
@@ -87,8 +88,15 @@ describe("syncPackage", () => {
     expect(fileURLToPath(url)).toBe(join(dir, "sync-demo", digest.slice(0, 16), "dist/index.mjs"));
   });
 
-  it("本地目录不完整（文件被改或丢了）时重新解包", async () => {
+  it("unpacks the files read-only, and unpacks again when one was changed anyway", async () => {
     const root = join(dir, "sync-demo", digest.slice(0, 16));
+    expect((await stat(join(root, "dist/index.mjs"))).mode & 0o777).toBe(0o444);
+    expect((await stat(join(root, MARKER))).mode & 0o777).toBe(0o444);
+    await expect(writeFile(join(root, "dist/index.mjs"), "tampered")).rejects.toMatchObject({
+      code: "EACCES",
+    });
+    // the same account can still chmod it back: the digests are what catches the change
+    await chmod(join(root, "dist/index.mjs"), 0o644);
     await writeFile(join(root, "dist/index.mjs"), "tampered");
     const before = gets;
     await syncPackage(dir, "sync-demo", digest, blobs);
@@ -110,6 +118,7 @@ describe("syncPackage", () => {
     const root = join(own, "sync-demo", digest.slice(0, 16));
     await rename(join(own, "sync-demo", sha(other).slice(0, 16)), root);
     const marker = JSON.parse(await readFile(join(root, MARKER), "utf8")) as { sha256: string };
+    await chmod(join(root, MARKER), 0o644);
     await writeFile(join(root, MARKER), JSON.stringify({ ...marker, sha256: digest }));
     const url = await syncPackage(own, "sync-demo", digest, blobs);
     expect(fileURLToPath(url)).toBe(join(root, "dist/index.mjs"));
