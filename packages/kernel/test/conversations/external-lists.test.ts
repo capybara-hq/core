@@ -72,6 +72,7 @@ let k: TestKernel;
 let owner: Req;
 let other: Req;
 let ownerCookie: () => string;
+let device: string;
 let ownerId: string;
 let otherId: string;
 let orgId: string;
@@ -115,7 +116,7 @@ beforeAll(async () => {
   other = await session(k, "other");
   await enableExtensions(raw, orgId, EXT);
   agentId = await createAgent(owner, orgId);
-  const device = await withOrgScope(orgId, () =>
+  device = await withOrgScope(orgId, () =>
     k.app.get(ConversationDevices).forNew(orgId, ownerId, {}),
   ).then((id) => id as string);
   setFakeTargetDevices([
@@ -162,11 +163,12 @@ interface GroupOut {
 }
 
 /** A new external conversation of the owner with the echo target, titled by its first prompt. */
-async function external(text: string): Promise<string> {
+async function external(text: string, deviceId = device): Promise<string> {
   const r = await owner({
     method: "POST",
     url: `/api/v1/orgs/${orgId}/conversations/first-message`,
     payload: {
+      deviceId,
       target: { extension: EXT, targetKey: "echo" },
       message: { text, clientMessageId: randomUUID(), locale: "en" },
     },
@@ -270,7 +272,7 @@ describe("lists, reads and search", () => {
     const g = await groups(owner);
     const targetGroup = g.groups.find((x) => x.target !== null);
     expect(targetGroup).toMatchObject({
-      key: `target/${EXT}/echo`,
+      key: `target/${EXT}/echo/${device}`,
       agent: null,
       target: { extension: EXT, targetKey: "echo", label: "Echo" },
     });
@@ -279,7 +281,7 @@ describe("lists, reads and search", () => {
     expect(agentGroup).toMatchObject({ key: agentId, target: null });
     expect(agentGroup?.conversations.map((c) => c.id)).toContain(plain);
     const searched = await groups(owner, "?q=docs%20site");
-    expect(searched.groups.map((x) => x.key)).toEqual([`target/${EXT}/echo`]);
+    expect(searched.groups.map((x) => x.key)).toEqual([`target/${EXT}/echo/${device}`]);
     // the groups cursor pages past a target group
     const first = await groups(owner, "?limit=1");
     expect(first.groups).toHaveLength(1);
@@ -287,7 +289,7 @@ describe("lists, reads and search", () => {
     const second = await groups(owner, `?limit=1&after=${encodeURIComponent(first.next ?? "")}`);
     expect(second.groups.map((x) => x.key)).not.toContain(first.groups[0]?.key);
     expect([...first.groups, ...second.groups].map((x) => x.key).sort()).toEqual(
-      [agentId, `target/${EXT}/echo`].sort(),
+      [agentId, `target/${EXT}/echo/${device}`].sort(),
     );
 
     // the owner reads it, its log and its stream
@@ -727,4 +729,54 @@ describe("the inbox", () => {
     expect(r.statusCode, r.body).toBe(204);
     expect(await mine()).toEqual([]);
   });
+});
+
+it("keeps target devices separate through search, both cursors and loss of a target", async () => {
+  const made = await owner({
+    method: "POST",
+    url: `/api/v1/orgs/${orgId}/devices`,
+    payload: { name: "Studio" },
+  });
+  expect(made.statusCode, made.body).toBe(201);
+  const second = (made.json() as { device: { id: string } }).device.id;
+  const option = (deviceId: string) => ({
+    deviceId,
+    ready: true,
+    models: [],
+    efforts: [],
+    modes: [],
+    defaults: {},
+  });
+  setFakeTargetDevices([option(device), option(second)]);
+  try {
+    const firstId = await external("split-device old", second);
+    const otherId = await external("split-device other", device);
+    const lastId = await external("split-device new", second);
+    const filter = "?q=split-device&perGroup=1&limit=1";
+    const first = await groups(owner, filter);
+    expect(first.groups).toMatchObject([
+      {
+        key: `target/${EXT}/echo/${second}`,
+        target: { deviceId: second, deviceName: "Studio", canNew: true, icon: null },
+        more: true,
+        conversations: [{ id: lastId }],
+      },
+    ]);
+    expect(
+      (await groups(owner, `${filter}&after=${encodeURIComponent(first.next ?? "")}`)).groups,
+    ).toMatchObject([{ target: { deviceId: device }, conversations: [{ id: otherId }] }]);
+    expect(
+      (await list(owner, `?target=${EXT}/echo&deviceId=${second}&after=${lastId}`)).map(
+        (r) => r.id,
+      ),
+    ).toEqual([firstId]);
+    expect((await groups(other, filter)).groups).toEqual([]);
+    setFakeTargetDevices([option(device)]);
+    expect((await groups(owner, filter)).groups[0]?.target).toMatchObject({
+      deviceName: "Studio",
+      canNew: false,
+    });
+  } finally {
+    setFakeTargetDevices([option(device)]);
+  }
 });

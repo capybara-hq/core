@@ -10,6 +10,33 @@ afterEach(cleanup);
 const host = (el: ReactElement) => renderWithFakeHost(el, { slot: "org.page" });
 
 describe("forwarded design components", () => {
+  it("forwards selections, descriptions and measured usage through the test host", () => {
+    const change = vi.fn();
+    host(
+      <>
+        <api.Checkbox label="Available" checked={false} onChange={change} />
+        <api.RadioGroup
+          label="Mode"
+          value="plan"
+          onChange={change}
+          options={[
+            { value: "plan", label: "Plan" },
+            { value: "ask", label: "Ask", description: "Review changes" },
+          ]}
+        />
+        <api.UsageMeter label="Five hours" pct={75} />
+      </>,
+    );
+    fireEvent.click(screen.getByRole("checkbox", { name: "Available" }));
+    expect(change).toHaveBeenCalledWith(true);
+    fireEvent.click(screen.getByRole("radio", { name: /Ask/ }));
+    expect(change).toHaveBeenCalledWith("ask");
+    expect(screen.getByText("Review changes")).toBeTruthy();
+    expect(screen.getByRole("meter", { name: "Five hours" }).getAttribute("aria-valuenow")).toBe(
+      "75",
+    );
+  });
+
   it("every design name is an export", () => {
     for (const name of DESIGN_NAMES) expect(api).toHaveProperty(name);
   });
@@ -213,4 +240,20 @@ describe("forwarded design components", () => {
     expect(a).toHaveBeenCalledWith("x2");
     expect(b).toHaveBeenCalledWith("y2");
   });
+});
+
+it("forwards card actions and copyable values", () => {
+  const open = vi.fn();
+  host(
+    <api.Card action={{ label: "Details", onSelect: open }}>
+      <api.LinkButton href="/new">Open</api.LinkButton>
+      <api.CopyCode label="Install" value="example" />
+      <api.CopyField label="Path" value="/example" />
+    </api.Card>,
+  );
+  expect(screen.getByRole("link", { name: "Open" }).getAttribute("href")).toBe("/new");
+  expect(screen.getByText("example")).toBeTruthy();
+  expect(screen.getByText("/example")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Details" }));
+  expect(open).toHaveBeenCalledOnce();
 });

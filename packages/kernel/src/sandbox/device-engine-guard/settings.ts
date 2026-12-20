@@ -31,6 +31,9 @@ export function guardSettingsFromEnv(
     DEVICE_ENGINE_PROBE_SOCKET: probeSocket,
     // The plugin's configured volumeDriver (spec §2.3); empty or unset means the local driver only.
     DEVICE_ENGINE_VOLUME_DRIVER: volumeDriver = "",
+    // The kernel's sandbox.limits.maxMemoryMb and maxCpu (Compose sets both from one .env value).
+    DEVICE_ENGINE_MAX_MEMORY_MB: maxMemoryMb = "262144",
+    DEVICE_ENGINE_MAX_CPUS: maxCpus = "64",
     CAPYBARA_DEPLOYMENT_ID: deploymentId,
     DEVICE_ENGINE_CALLER_SECRET_FILE: callerSecretFile,
     DEVICE_ENGINE_CALLER_SECRET: callerSecretValue,
@@ -58,6 +61,10 @@ export function guardSettingsFromEnv(
   // A plugin driver name; `local` is always allowed and is not a setting.
   if (volumeDriver !== "" && (volumeDriver === "local" || !VOLUME_DRIVER.test(volumeDriver)))
     throw new Error("DEVICE_ENGINE_VOLUME_DRIVER must be a volume plugin name other than local");
+  if (!/^[1-9][0-9]{0,8}$/.test(maxMemoryMb))
+    throw new Error("DEVICE_ENGINE_MAX_MEMORY_MB must be a positive whole number of MiB");
+  if (!/^(?:0|[1-9][0-9]{0,5})(?:\.[0-9]{1,9})?$/.test(maxCpus) || Number(maxCpus) <= 0)
+    throw new Error("DEVICE_ENGINE_MAX_CPUS must be a positive number of cores");
   if (!deploymentId) throw new Error("The device Engine guard requires CAPYBARA_DEPLOYMENT_ID");
   if ((callerSecretFile === undefined) === (callerSecretValue === undefined))
     throw new Error(
@@ -83,6 +90,10 @@ export function guardSettingsFromEnv(
       ...(probeSocket !== undefined && { probeSocket }),
       ...(egressNetwork !== undefined && { egressNetwork }),
       ...(volumeDriver !== "" && { volumeDriver }),
+      maxima: {
+        memoryBytes: Number(maxMemoryMb) * 1024 * 1024,
+        nanoCpus: Math.round(Number(maxCpus) * 1e9),
+      },
       allowMissingSourceForTests: allowMissingSource === "true",
     },
   };

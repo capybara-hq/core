@@ -394,6 +394,7 @@ describe("external conversation events", () => {
       type: "external_message",
       payload: { messageId: "a1", role: "assistant", text: "Looking at the build." },
     },
+    { type: "external_notice", payload: { noticeId: "n1", code: "mode_change_required" } },
     {
       type: "external_activity",
       payload: { activityId: "t1", title: "Run pnpm build", detail: "exit 1", status: "failed" },
@@ -422,6 +423,29 @@ describe("external conversation events", () => {
     },
   ];
 
+  it.each(["restarted", "stopped", "turn_ended"])("records request closure on %s", (reason) => {
+    const event = { type: "external_request_closed", payload: { requestId: "r1", reason } };
+    expect(ConversationEventSchema.parse(event)).toEqual(event);
+  });
+
+  it("reads typed failures and legacy errors without accepting mixed or unknown codes", () => {
+    const turn = (fields: Record<string, unknown>) => ({
+      type: "external_turn",
+      payload: { state: "failed", ...fields },
+    });
+    const typed = turn({ code: "process_exited", diagnostic: "connection closed" });
+    expect(ConversationEventSchema.parse(typed)).toEqual(typed);
+    for (const fields of [
+      { code: "impossible" },
+      { code: "other", error: "legacy" },
+      { state: "ended", code: "network" },
+      { diagnostic: "orphan" },
+    ])
+      expect(ConversationEventSchema.safeParse(turn(fields)).success).toBe(false);
+    expect(
+      ConversationEventSchema.parse(turn({ code: "network", diagnostic: "界".repeat(342) })),
+    ).toEqual(turn({ code: "network" }));
+  });
   it("each event parses as written", () => {
     for (const e of EXTERNAL) expect(ConversationEventSchema.parse(e)).toEqual(e);
     expect(

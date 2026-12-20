@@ -229,6 +229,15 @@ export const CHECKS: readonly CheckEntry[] = [
     inAll: true,
   },
   {
+    name: "compose-sandbox",
+    cli: "compose-sandbox",
+    ciMode: "full",
+    reason: "cheap and reads only docker/",
+    description:
+      "The rendered Compose models keep sandbox-proxy and the device-engine guard unpublished and unreachable from lanes and sandboxes, and only the guard mounts the Docker socket.",
+    inAll: true,
+  },
+  {
     name: "compose-haproxy",
     cli: "compose-haproxy",
     ciMode: "full",

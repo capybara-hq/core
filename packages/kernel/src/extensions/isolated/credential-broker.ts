@@ -1,4 +1,5 @@
 import {
+  BAILIAN_REGION_PROFILE,
   type ChannelCredentialDeclaration,
   type CredentialOperationName,
   type CredentialPlacementDeclaration,
@@ -178,6 +179,14 @@ async function responseJson(response: Response, signal: AbortSignal): Promise<un
   }
 }
 
+export type WorkspaceRefusal = (
+  code: "workspace_origin" | "workspace_redirect" | "workspace_config" | "workspace_epoch",
+) => void;
+export interface WorkspaceBinding {
+  epoch: "sameEpoch";
+  refused: WorkspaceRefusal;
+}
+
 export class ConfigCredentialBroker {
   private readonly declarations = new Map<string, CredentialPlacementDeclaration>();
   private readonly fields: ReadonlyMap<string, boolean>;
@@ -223,6 +232,7 @@ export class ConfigCredentialBroker {
     target: Target,
     config: CallConfig,
     fields: readonly string[],
+    workspaceRefused?: WorkspaceRefusal,
   ): { url: URL; endpoint?: string } {
     if (target.kind === "origin") {
       if (!isCanonicalSecretOrigin(target.origin)) return refuse();
@@ -249,7 +259,10 @@ export class ConfigCredentialBroker {
     if (target.kind === "vendor-region") {
       // The profile derives the origin; no URL from config, the plugin or the child.
       const base = "scope" in config ? vendorRegionBase(target.profile, config.config) : undefined;
-      if (!base) return refuse();
+      if (!base) {
+        if (target.profile === "bailian-v1") workspaceRefused?.("workspace_origin");
+        return refuse();
+      }
       return { url: new URL(base.prefix, base.origin) };
     }
     let endpoint: ReturnType<typeof modelEndpoint> | undefined;
@@ -293,6 +306,7 @@ export class ConfigCredentialBroker {
     invocation: CodecInvocation<unknown, unknown>,
     org: string | undefined,
     signal: AbortSignal,
+    workspaceRefused?: WorkspaceRefusal,
   ) {
     const lane = invocation.laneScope();
     const modelCall = "scope" in config;
@@ -333,7 +347,12 @@ export class ConfigCredentialBroker {
         : [declaration.field];
     if (fields.length === 0 || fields.some((field) => this.fields.get(field) !== true))
       return refuse();
-    const { url: base, endpoint } = this.destination(declaration.destination, config, fields);
+    const { url: base, endpoint } = this.destination(
+      declaration.destination,
+      config,
+      fields,
+      workspaceRefused,
+    );
     if (
       endpoint &&
       (declaration.scheme !== "bearer" ||
@@ -382,8 +401,9 @@ export class ConfigCredentialBroker {
     protect: (value: string) => void,
     rewritten: () => void,
     redirect: "follow" | "error" | "manual" = "error",
-    confirmSnapshot?: () => Promise<void>,
+    confirmSnapshot?: (binding?: WorkspaceBinding) => Promise<void>,
     headers?: RequestInit["headers"],
+    workspaceRefused?: WorkspaceRefusal,
   ): KernelNetCredential | undefined {
     const ref = invocation.resolveHandle(id, requester);
     if (!(ref instanceof ConfigReference)) return;
@@ -391,10 +411,23 @@ export class ConfigCredentialBroker {
     this.validate(ref.declaration);
     if (credentialPlacementKey(ref.declaration) !== ref.key) return refuse();
     checkedPath(url);
+    if (requester.revision !== this.options.revision || requester.orgId !== ref.org)
+      return refuse();
+    const d = ref.declaration;
+    // The issued origin came from the profile. Fixed origins still need network permission.
+    const workspaceOrigin =
+      d.destination.kind === "vendor-region" &&
+      d.destination.profile === "bailian-v1" &&
+      !Object.values(BAILIAN_REGION_PROFILE.shared).some((origin) => origin === ref.origin);
+    if (ref.origin !== url.origin) {
+      if (workspaceOrigin) workspaceRefused?.("workspace_origin");
+      return refuse();
+    }
+    if (workspaceOrigin && redirect !== "error") {
+      workspaceRefused?.("workspace_redirect");
+      return refuse();
+    }
     if (
-      requester.revision !== this.options.revision ||
-      requester.orgId !== ref.org ||
-      ref.origin !== url.origin ||
       method !== ref.declaration.method ||
       (ref.declaration.platformCredential
         ? redirect !== "error" || url.href !== ref.origin + ref.prefix
@@ -419,7 +452,6 @@ export class ConfigCredentialBroker {
       !dashScopeHeadersAllowed(new Headers(headers))
     )
       return refuse();
-    const d = ref.declaration;
     const route = declaredModelRoute(d);
     if ("scope" in ref.config && route) {
       const path = url.pathname.slice(ref.prefix.length - d.pathPrefix.length);
@@ -454,6 +486,7 @@ export class ConfigCredentialBroker {
     };
     return {
       origin: ref.origin,
+      ...(workspaceOrigin && { workspaceOrigin: true as const }),
       ...(ref.org === undefined && { platformListing: true as const }),
       authorityKey: ref.key,
       placement: ref.declaration.placement,
@@ -483,7 +516,10 @@ export class ConfigCredentialBroker {
             ? (selectedModelKey(ref.config.config, ref.declaration.field, ref.endpoint) ?? refuse())
             : this.read(ref.config.config, ref.declaration.field);
         }
-        if (inheritedOrgModel(ref.config)) {
+        if (workspaceOrigin) {
+          if (!confirmSnapshot || !workspaceRefused) return refuse();
+          await confirmSnapshot({ epoch: "sameEpoch", refused: workspaceRefused });
+        } else if (inheritedOrgModel(ref.config)) {
           if (!confirmSnapshot) return refuse();
           await confirmSnapshot();
         }

@@ -21,7 +21,15 @@ export interface TargetDeviceOptions {
   models: TargetOption[];
   efforts: string[];
   restarting?: boolean;
-  modes: (TargetOption & { launch?: { agent: string; mode: string } })[];
+  modes: (TargetOption & {
+    launch?: { agent: string; mode: string };
+    policy?: {
+      tier: "read-only" | "ask" | "edits" | "auto" | "full";
+      requiresOwnerReview: boolean;
+      canSwitch: boolean;
+      restarts: boolean;
+    };
+  })[];
   defaults: { model?: string; effort?: string; mode?: string };
 }
 

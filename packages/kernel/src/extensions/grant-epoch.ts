@@ -6,8 +6,8 @@ import { KERNEL_APPLICATION_NAME } from "../db/pool.js";
  * The deployment grant epoch as one replica sees it (isolation capacity spec 2026-12-04,
  * "Required change: grant epoch").
  *
- * PostgreSQL advances `extension_grant_epoch.epoch` in the transaction of every committed change to
- * a table the isolated grant check reads (migration 0234). Each replica polls it once per second.
+ * PostgreSQL advances `extension_grant_epoch.epoch` on each committed authority change (0234).
+ * Equivalent replica arrivals can share an epoch (0301). Each replica polls once per second.
  * A changed epoch makes every cached grant stale; a replica that cannot read the epoch stops
  * trusting its cache after `maxAgeMs` and fences in-flight isolated work at the fence deadline.
  *

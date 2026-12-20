@@ -9,6 +9,12 @@ const roles = ["api", "worker", "gateway"];
 const proxy = "extension-engine-proxy";
 const guard = "extension-engine-guard";
 const device = "sandbox-proxy";
+/** The only holder of the Docker socket; sandbox-proxy reaches it through its Unix socket. */
+const deviceGuard = "device-engine-guard";
+const deviceVolumes = "device-engine-guard-volumes";
+const guardSocket = "device-engine-guard-socket:/run/capybara-device-engine-guard";
+const deviceKey = "device-engine-key:/var/lib/capybara-device-engine-key";
+const probe = "device-engine-probe:/run/capybara-engine-probe";
 
 const endpoint = "CAPYBARA_EXTENSION_CONFIG__DEVICE_DOCKER__ENDPOINT";
 const engineUrl = "CAPYBARA_EXTENSION_HOST__ISOLATION__ENGINE_URL";
@@ -56,7 +62,9 @@ it("limits each private network to its intended clients and listener", () => {
   ]);
   const otherMounts = Object.entries(layout.services)
     .filter(
-      ([name, service]) => ![device, guard, ...roles].includes(name) && service.volumes?.length,
+      ([name, service]) =>
+        ![device, guard, deviceGuard, deviceVolumes, ...roles].includes(name) &&
+        service.volumes?.length,
     )
     .map(([name, service]) => [name, service.volumes]);
   expect(Object.fromEntries(otherMounts)).toEqual({
@@ -67,17 +75,28 @@ it("limits each private network to its intended clients and listener", () => {
   });
   expect(base.services[proxy]).toBeUndefined();
   expect(base.services[guard]).toBeUndefined();
-  for (const name of [device, proxy, guard]) {
+  for (const name of [device, deviceGuard, proxy, guard]) {
     expect(layout.services[name]?.ports).toBeUndefined();
-    if (name !== device) expect(layout.services[name]?.profiles).toEqual(["extension-isolation"]);
+    if (name === proxy || name === guard)
+      expect(layout.services[name]?.profiles).toEqual(["extension-isolation"]);
   }
+  // The device guard is on no network (network_mode: none in compose.yaml).
+  expect(layout.services[deviceGuard]?.networks).toEqual([]);
 });
 
 it("traces both ACLs to their current exits without inferring socket affinity", () => {
   const sandbox = layout.services[device];
   expect(sandbox?.deploy?.replicas).toBe(1);
-  expect(sandbox?.volumes).toEqual(["/var/run/docker.sock:/var/run/docker.sock"]);
+  expect(sandbox?.volumes).toEqual([guardSocket]);
   expect(sandbox?.networks).toEqual(["sandbox"]);
+  // Paired mode: the device guard holds the Docker socket and serves the probe's peer check.
+  expect(layout.services[deviceGuard]?.volumes).toEqual([
+    "/var/run/docker.sock:/var/run/docker.sock",
+    guardSocket,
+    deviceKey,
+    probe,
+  ]);
+  expect(layout.services[deviceVolumes]?.volumes).toEqual([guardSocket, deviceKey, probe]);
   expect(layout.services[proxy]?.environment?.EXTENSION_ENGINE_GUARD).toBe(
     "extension-engine-guard:2376",
   );
@@ -87,6 +106,13 @@ it("traces both ACLs to their current exits without inferring socket affinity", 
     "/run/extension-engine/engine.sock",
   );
   expect(layout.services[guard]?.volumes).toEqual([
+    probe,
+    {
+      type: "volume",
+      source: "device-engine-key",
+      target: "/var/lib/capybara-device-engine-key",
+      read_only: true,
+    },
     {
       source: "/fake/isolation.sock",
       target: "/run/extension-engine/engine.sock",
@@ -117,7 +143,7 @@ it("adds a different mount target but replaces an existing one", () => {
     {
       worker: { volumes: ["/fake/extra:/alternate"] },
       api: { volumes: ["/fake/replacement:/fake/state/stage"] },
-      [device]: { volumes: ["/fake/relay:/var/run/docker.sock"] },
+      [deviceGuard]: { volumes: ["/fake/relay:/var/run/docker.sock"] },
     },
     env,
   );
@@ -126,7 +152,12 @@ it("adds a different mount target but replaces an existing one", () => {
     ...(layout.services.worker?.volumes ?? []),
     "/fake/extra:/alternate",
   ]);
-  expect(services[device]?.volumes).toEqual(["/fake/relay:/var/run/docker.sock"]);
+  expect(services[deviceGuard]?.volumes).toEqual([
+    "/fake/relay:/var/run/docker.sock",
+    guardSocket,
+    deviceKey,
+    probe,
+  ]);
 });
 
 // Compare with the reviewed fixture, allowing only kernel replica count changes.
@@ -177,7 +208,8 @@ it("allows multiple kernels but detects overrides on any one role", () => {
   for (const patch of [
     { web: { networks: ["extension-engine-backend"] } },
     { worker: { ...configured.worker, volumes: ["/fake/extra:/alternate"] } },
-    { [device]: { volumes: ["/fake/relay:/var/run/docker.sock"] } },
+    { [deviceGuard]: { volumes: ["/fake/relay:/var/run/docker.sock"] } },
+    { [device]: { volumes: ["/var/run/docker.sock:/var/run/docker.sock"] } },
     { [proxy]: { ports: ["2375:2375"] } },
     { [guard]: { scale: 2 } },
     { standby: { networks: ["sandbox"] } },
@@ -215,12 +247,10 @@ function acl(name: string) {
   expect(configs).toEqual([
     { source: `${name}-haproxy`, target: "/usr/local/etc/haproxy/haproxy.cfg" },
   ]);
-  const config = layout.configs[`${name}-haproxy`];
-  if (name === proxy) expect(config?.file).toBe("./extension-engine-proxy/haproxy.cfg");
-  const contents =
-    name === proxy
-      ? dockerFile("extension-engine-proxy/haproxy.cfg")
-      : config?.content?.replaceAll("$$", "$");
+  // Both proxies are read-only and mount their shipped config as a file.
+  const file = name === proxy ? "extension-engine-proxy/haproxy.cfg" : "sandbox-proxy/haproxy.cfg";
+  expect(layout.configs[`${name}-haproxy`]?.file).toBe(`./${file}`);
+  const contents = dockerFile(file);
   if (!contents) throw new Error("Missing ACL");
   return contents
     .split("\n")
@@ -232,12 +262,13 @@ it("keeps info outside every sandbox allow path while the isolation ACL routes v
   const sandbox = acl(device);
   const isolation = acl(proxy);
   expect(sandbox.filter((line) => line.startsWith("server "))).toEqual([
-    "server dockerd /var/run/docker.sock",
+    "server guard /run/capybara-device-engine-guard/guard.sock maxconn 256",
   ]);
   expect(isolation.filter((line) => line.startsWith("server "))).toEqual([
     'server guard "$EXTENSION_ENGINE_GUARD"',
   ]);
-  // Evaluate only the path part of each allow rule. Any unknown form needs review.
+  // Evaluate only the path part of each allow rule (the whole URL for the guard's own routes,
+  // which take no query). Any unknown form needs review.
   function paths(lines: string[]) {
     const rules = lines.filter((line) => line.startsWith("http-request "));
     expect(rules.at(-1)).toBe("http-request deny deny_status 403");
@@ -247,13 +278,13 @@ it("keeps info outside every sandbox allow path while the isolation ACL routes v
         const name = /^http-request allow if \w+ (\w+)$/.exec(rule)?.[1];
         const definitions = lines.filter((line) => line.startsWith(`acl ${name} `));
         expect(definitions).toHaveLength(1);
-        const pattern = / path_reg '?([^' ]+)'?$/.exec(definitions[0] ?? "")?.[1];
+        const pattern = / (?:path|url)_reg '?([^' ]+)'?$/.exec(definitions[0] ?? "")?.[1];
         if (!pattern) throw new Error(`Unsupported path rule ${rule}`);
         return new RegExp(pattern);
       });
   }
   const allowed = paths(sandbox);
-  expect(allowed.some((re) => re.test("/v1.44/_ping"))).toBe(true);
+  expect(allowed.some((re) => re.test("/v1.44/version"))).toBe(true);
   for (const path of ["/info", "/v1.44/info", "/v1.44/%69nfo", "/%69nfo", "/v1.44%2Finfo"]) {
     expect(
       allowed.some((re) => re.test(path)),

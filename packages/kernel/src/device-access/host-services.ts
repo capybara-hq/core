@@ -937,6 +937,7 @@ export class HostServiceAccess {
         deviceId: d.id,
         name: d.name ?? "Personal",
         online: d.online === true,
+        lastSeenAt: d.machine?.lastSeenAt ?? null,
         restartingHostServices: (
           await this.db
             .selectFrom("device_service_placements")
@@ -956,16 +957,44 @@ export class HostServiceAccess {
         // Only this extension's declared host services, on this person's own device
         hostServiceStarts: (
           await this.db
-            .selectFrom("device_host_service_starts")
-            .select(["service", "state", "at"])
-            .where("org_id", "=", args.orgId)
-            .where("device_id", "=", d.id)
-            .where("extension", "=", caller.extension)
-            .orderBy("service")
+            .selectFrom("device_host_service_starts as s")
+            // Bind to the recorded start, never the current caller or a pending replacement.
+            // Read only the revision metadata, not the service files in the placement spec.
+            .leftJoin("device_service_placements as p", (j) =>
+              j
+                .onRef("p.placement_id", "=", "s.placement_id")
+                .onRef("p.org_id", "=", "s.org_id")
+                .onRef("p.device_id", "=", "s.device_id")
+                .onRef("p.extension", "=", "s.extension")
+                .onRef("p.service", "=", "s.service")
+                .on("s.state", "=", "running"),
+            )
+            .leftJoin("extension_packages as pkg", (j) =>
+              j
+                .onRef("pkg.name", "=", "s.extension")
+                .on("pkg.sha256", "=", sql<string>`p.spec #>> '{caller,sha256}'`),
+            )
+            .select([
+              "s.service",
+              "s.state",
+              "s.at",
+              sql<string | null>`coalesce(p.spec #>> '{caller,revision,version}',pkg.version)`.as(
+                "version",
+              ),
+            ])
+            .where("s.org_id", "=", args.orgId)
+            .where("s.device_id", "=", d.id)
+            .where("s.extension", "=", caller.extension)
+            .orderBy("s.service")
             .execute()
         )
           .filter((r) => caller.hostServices?.includes(r.service))
-          .map((r) => ({ service: r.service, state: r.state, at: r.at.toISOString() })),
+          .map((r) => ({
+            service: r.service,
+            state: r.state,
+            at: r.at.toISOString(),
+            version: r.version,
+          })),
         hostServices: deviceHasOwner(
           d.provider === null
             ? undefined

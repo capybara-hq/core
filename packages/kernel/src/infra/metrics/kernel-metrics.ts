@@ -10,6 +10,10 @@ function instruments(meter: Meter) {
       unit: "{failure}",
       description: "Gateway connection and inbound event faults by fixed reason",
     }),
+    networkRepublishes: meter.createCounter("capybara.device.network_republishes", {
+      description: "Device network republications after a refused shared call",
+      unit: "{republication}",
+    }),
     orphanExpiryFailures: meter.createCounter("capybara.device.orphan_expiry_failures", {
       description: "Failed batches of expired device orphan candidates",
       unit: "{batch}",
@@ -104,6 +108,11 @@ type TokenUsage = {
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
 };
+
+/** One republication of a device's network after a refused shared call (#2312 C4b). */
+export function recordNetworkRepublish(outcome: "restored" | "failed"): void {
+  counters().networkRepublishes.add(1, { outcome });
+}
 
 export function recordOrphanExpiryFailure(): void {
   counters().orphanExpiryFailures.add(1);

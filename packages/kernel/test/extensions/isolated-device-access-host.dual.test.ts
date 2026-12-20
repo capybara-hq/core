@@ -32,6 +32,7 @@ import { DevicesService } from "../../src/devices/devices.service.js";
 import { deviceLeaseKey } from "../../src/dial-in/keys.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { openExtensionCli } from "../../src/extensions/cli.js";
+import { ExtensionHost } from "../../src/extensions/host.js";
 import { NodeBudgetReader } from "../../src/extensions/isolated/node-budget.js";
 import { resolveUpstreamTarget } from "../../src/extensions/isolated/pg-upstream-target.js";
 import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js";
@@ -118,7 +119,7 @@ const spec = (): DeviceServiceSpec => ({
 /**
  * The isolated fixture (no imports: the child loads it from its own package root).
  * - The `page` action runs for `args.person`: `run` starts the host service and asks it
- *   (`text`), `devices` lists the person's personal devices, `kept` and `forged` use a person
+ *   (`text`), `request` only asks a running service, `devices` lists the person's personal devices, `kept` and `forged` use a person
  *   handle this invocation did not get. Every refusal is answered as `refused:<code>`.
  * - The service handler parses the event body `{ write, log, id }`, appends one message to
  *   conversation `write` naming the child's pid and the seq, and, when that write is refused,
@@ -174,11 +175,11 @@ export default defineExtension({
           return say(JSON.stringify(await ctx.deviceAccess.personalDevices({
             orgId: a.orgId, accountId: a.accountId })));
         step = "ensure";
-        const status = await ctx.deviceAccess.ensureHostService(at, spec());
+        const status = a.actionId === "request" ? undefined : await ctx.deviceAccess.ensureHostService(at, spec());
         step = "request";
         const answer = await ctx.deviceAccess.hostRequest(at, {
           service: SVC, body: enc(JSON.stringify({ op: "detect" })), timeoutMs: 4000 });
-        return say("ok " + status.state + " " + dec(answer));
+        return say("ok " + (status ? status.state + " " : "") + dec(answer));
       } catch (err) {
         return say(step + " refused:" + (err && err.code ? err.code : "none"));
       }
@@ -305,12 +306,7 @@ beforeAll(async () => {
   bootstrap = await bootstrapFixture([{ bytes: dialIn, required: false }]);
   const seams = {
     [KERNEL_ISOLATION_TEST_SEAMS]: {
-      admission: Object.fromEntries(
-        [EXT, EXT_B].map((n) => [
-          n,
-          { conversationTargetFixture: true, deviceAccessFixture: true },
-        ]),
-      ),
+      admission: Object.fromEntries([EXT, EXT_B].map((n) => [n, { deviceAccessFixture: true }])),
     },
   } as const;
   const config = runConfig(
@@ -755,38 +751,47 @@ describe("isolated host services on two replicas (5.1e PR 5)", () => {
     // nothing reached the machine
     expect(device.ops.length).toBe(ops);
 
-    // An unconfirmed grant: the grant epoch is unreadable (an exclusive lock on its table). The
-    // cached authority fails closed past the 5 s epoch: the action never reaches the machine.
-    const refusedUnder: { status: number; text: string }[] = [];
+    // A full run can legitimately reach the machine during ensure and lose authority
+    // before request. Start first so each probe has exactly one device operation.
+    const run = () => action(owner, "run", { deviceId: device.deviceId });
+    const probe = () => action(owner, "request", { deviceId: device.deviceId });
+    const running = { status: 200, text: 'ok running {"op":"detect"}' };
+    const answered = { status: 200, text: 'ok {"op":"detect"}' };
+    expect(await run()).toEqual(running);
+    expect(await probe()).toEqual(answered);
+    const before = device.ops.length;
+    const denied = { status: 502, text: "ui.action_failed" };
+    // biome-ignore lint/complexity/useLiteralKeys: observe the caller's actual grant cache.
+    const epochs = appA().get(ExtensionHost)["grantEpoch"];
     await raw.connection().execute(async (conn) => {
       await sql`BEGIN`.execute(conn);
       await sql`LOCK TABLE capybara.extension_grant_epoch IN ACCESS EXCLUSIVE MODE`.execute(conn);
       try {
         await waitFor(
           async () => {
-            const r = await action(owner, "run", { deviceId: device.deviceId });
-            if (r.text.startsWith("ok")) return false;
-            refusedUnder.push(r);
+            // While the cached epoch is fresh a request can still succeed legitimately.
+            if (epochs.fresh() !== undefined) return false;
+            const result = await probe();
+            expect(device.ops.length).toBe(before);
+            if (result.status === 200) {
+              expect(result.text).toBe("request refused:refused");
+              return false;
+            }
+            expect(result).toEqual(denied);
             return true;
           },
           30_000,
-          "the action refused while the grant epoch is unreadable",
+          "the action refused before the handler while the grant epoch is unreadable",
         );
-        const ops = device.ops.length;
-        refusedUnder.push(await action(owner, "run", { deviceId: device.deviceId }));
-        expect(device.ops.length).toBe(ops);
+        expect(await probe()).toEqual(denied);
+        expect(device.ops.length).toBe(before);
       } finally {
         await sql`ROLLBACK`.execute(conn);
       }
     });
-    // the action itself is refused before the handler runs
-    for (const r of refusedUnder) expect(r).toEqual({ status: 502, text: "ui.action_failed" });
-    // readable again: the same action serves
-    await waitFor(
-      async () => (await action(owner, "run", { deviceId: device.deviceId })).text.startsWith("ok"),
-      30_000,
-      "served again",
-    );
+    await waitFor(async () => epochs.fresh() !== undefined, 30_000, "grant epoch readable again");
+    expect(await probe()).toEqual(answered);
+    expect(await run()).toEqual(running);
   });
 
   /*
@@ -836,7 +841,7 @@ describe("isolated host services on two replicas (5.1e PR 5)", () => {
     expect(firstMs).toBeGreaterThanOrEqual(UI_CALL_TIMEOUT_MS - 100);
     // the next page load sees the start waiting at the machine
     expect(await startsSeen()).toEqual([
-      { service: SVC, state: "waiting", at: expect.any(String) },
+      { service: SVC, state: "waiting", version: null, at: expect.any(String) },
     ]);
     // the owner then denies: the backend's start ends refused, nothing runs
     held.release();
@@ -855,7 +860,9 @@ describe("isolated host services on two replicas (5.1e PR 5)", () => {
       30_000,
       "the denied start's placement removed",
     );
-    expect(await startsSeen()).toEqual([{ service: SVC, state: "denied", at: expect.any(String) }]);
+    expect(await startsSeen()).toEqual([
+      { service: SVC, state: "denied", version: null, at: expect.any(String) },
+    ]);
 
     // 2. a later attempt asks the machine again (a new prompt); the machine still refuses
     const asked = starts();
@@ -889,7 +896,15 @@ describe("isolated host services on two replicas (5.1e PR 5)", () => {
         deviceId: m.deviceId,
         online: true,
         hostServices: true,
-        hostServiceStarts: [{ service: SVC, state: "running", at: expect.any(String) }],
+        lastSeenAt: expect.any(String),
+        hostServiceStarts: [
+          {
+            service: SVC,
+            state: "running",
+            version: "1.0.0",
+            at: expect.any(String),
+          },
+        ],
       }),
     ]);
     const asked2 = starts();

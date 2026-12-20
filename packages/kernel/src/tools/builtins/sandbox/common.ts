@@ -55,6 +55,7 @@ import {
   ManagedDeviceContextStale,
   ManagedDeviceContextUnavailable,
 } from "../../../sandbox/managed-device-context.js";
+import { networkNotSentText } from "../../../sandbox/network-republish.js";
 import { isEscalationGrantMissing } from "../../../sandbox/operation-authority-types.js";
 import { outsideSandboxConsentText } from "../../../sandbox/outside-consent-text.js";
 import {
@@ -596,6 +597,9 @@ export function mapSandboxError(e: unknown, log: Pick<Logger, "warn"> | undefine
   }
   // a dial-in provider's machine is not connected (the SDK's error, from any provider)
   if (isDeviceOfflineError(e)) return new ToolError(DEVICE_OFFLINE_TEXT);
+  // the device's network had to be published again (#2312 C4b): nothing ran, its own text
+  const network = networkNotSentText(e);
+  if (network !== undefined) return new ToolError(network, { kind: "unavailable" });
   // kernel-typed, before the scope refusal it extends: nothing was sent, a retry is safe
   if (isDeviceRequestNotSent(e))
     return new ToolError(DEVICE_REQUEST_NOT_SENT_TOOL_TEXT, { kind: "unavailable" });

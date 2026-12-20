@@ -4,7 +4,12 @@ import { ConversationList, ListPage, useToast } from "@capybara-hq/design";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
 import { useEffect, useState } from "react";
-import { conversationRow, useConversationRowActions } from "../../../components/conversation-rows";
+import {
+  type RowAgent,
+  useConversationRowActions,
+  useConversationRows,
+  useTargetIdentity,
+} from "../../../components/conversation-rows";
 import { useCursorPages } from "../../../components/cursor-pages";
 import { ErrorFrame } from "../../../components/ErrorFrame";
 import { NoAccess } from "../../../components/NoAccess";
@@ -52,7 +57,11 @@ function Conversations({ orgId }: { orgId: string }) {
   const errorMessage = useErrorMessage();
   const [q, setQ] = useState("");
   const [settledQ, setSettledQ] = useState("");
-  const [agent, setAgent] = useState(ALL);
+  const [filter, setFilter] = useState<{ id: string; search: ConversationListSearch }>({
+    id: ALL,
+    search: {},
+  });
+  const agent = filter.id;
   useEffect(() => {
     if (q === settledQ) return;
     const timer = setTimeout(() => setSettledQ(q), QUERY_SETTLE_MS);
@@ -60,7 +69,7 @@ function Conversations({ orgId }: { orgId: string }) {
   }, [q, settledQ]);
   const search: ConversationListSearch = {
     ...(settledQ.trim() !== "" ? { q: settledQ } : {}),
-    ...(agent !== ALL ? { agentId: agent } : {}),
+    ...filter.search,
   };
   const query = conversationListQuery(orgId, search);
   // A new search keeps the previous rows until its answer arrives (no skeleton flash).
@@ -75,13 +84,31 @@ function Conversations({ orgId }: { orgId: string }) {
     (page) => ({ rows: page.conversations, next: page.next }),
   );
   const rows = dedupe(pages.rows);
-  // Rows carry their agent; only the chips need the agents of my conversations (the groups').
   const groupsQ = conversationGroupsQuery(orgId);
   const groups = useQuery({ ...groupsQ, retryOnMount: retryOnMountOf(groupsQ.queryKey) }).data;
-  const agents = (groups?.groups ?? []).flatMap((g) =>
-    g.agent === null
-      ? []
-      : [{ id: g.agent.id, name: g.agent.name, avatar: avatarValue(g.agent, orgId) }],
+  const items = useConversationRows(rows, orgId, groups?.groups);
+  const identity = useTargetIdentity();
+  const agents = (groups?.groups ?? []).flatMap(
+    (g): (RowAgent & { id: string; search: ConversationListSearch })[] => {
+      if (g.agent)
+        return [
+          {
+            id: g.agent.id,
+            name: g.agent.name,
+            avatar: avatarValue(g.agent, orgId),
+            search: { agentId: g.agent.id },
+          },
+        ];
+      const target = g.target;
+      if (!target?.deviceId) return [];
+      return [
+        {
+          id: g.key,
+          ...identity(target),
+          search: { target: `${target.extension}/${target.targetKey}`, deviceId: target.deviceId },
+        },
+      ];
+    },
   );
   const actions = useConversationRowActions(orgId, pathname, (e) => toast.error(errorMessage(e)));
   if (read.error?.status === 404) return <NotFound />;
@@ -108,7 +135,8 @@ function Conversations({ orgId }: { orgId: string }) {
             { value: ALL, label: t("all") },
             ...agents.map((a) => ({ value: a.id, label: a.name, avatar: a.avatar })),
           ],
-          onChange: setAgent,
+          onChange: (id: string) =>
+            setFilter({ id, search: agents.find((a) => a.id === id)?.search ?? {} }),
         }
       : undefined;
   const filtered = settledQ.trim() !== "" || agent !== ALL;
@@ -130,7 +158,7 @@ function Conversations({ orgId }: { orgId: string }) {
     >
       <ConversationList
         label={t("list")}
-        items={rows.map((c) => conversationRow(c, orgId))}
+        items={items}
         sections
         state={loading ? "loading" : "ready"}
         actions={actions}

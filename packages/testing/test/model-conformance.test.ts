@@ -16,6 +16,7 @@ import {
   checkCacheWriteTiers,
   checkDeclaredParameters,
   checkToolStream,
+  compareModelProviderTiers,
   describeModelProviderConformance,
   isPngBase64,
   MEDIA_SAMPLES,
@@ -25,6 +26,22 @@ import {
   thinkingReplayParams,
 } from "../src/index.js";
 import { observeModelCase } from "../src/model-comparison.js";
+
+import { openPackedModel } from "../src/packed-model.js";
+
+it.each([
+  "https://compatible.example.com/path",
+  "http://compatible.example.com",
+  "https://*.example.com",
+  "https://user@example.com",
+  "https://example.com?x",
+  "https://example.com/",
+  "https://example.com#x",
+])("rejects %s before starting packed model kernels", async (origin) => {
+  await expect(
+    openPackedModel({ plugin: "example", dir: ".", config: {}, trustedOrigins: [origin] }),
+  ).rejects.toThrow("Expected an exact HTTPS origin");
+});
 
 const usage = (cacheRead: number) => ({
   inputTokens: 10,
@@ -606,4 +623,13 @@ it("returns usage and error kinds but never echoed credentials or provider diagn
     extra: { [secret]: true },
   });
   expect(await run()).toEqual({ errorKind: "redacted" });
+});
+
+it("rejects live credential mappings before starting a comparison with a fake upstream", async () => {
+  await expect(
+    compareModelProviderTiers(
+      { plugin: "example", dir: ".", config: {}, cases: [], credentialEnv: { apiKey: "UNUSED" } },
+      { hosts: ["example.test"], routes: () => ({ status: 404, json: {} }) },
+    ),
+  ).rejects.toThrow("A fake upstream takes no live credentials");
 });

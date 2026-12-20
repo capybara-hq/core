@@ -515,19 +515,12 @@ and G2c. The create/exec relaxation (G2a) stays closed under isolated placement.
   `ISOLATED_DEVICE_TRANSPORTS_SINCE`. 5.3a marks only `{ "dial-in": 17 }`.
   - **No compat.** A grant that carries the old unqualified key no longer matches its revision's
     decision, so it goes back to review and is never served wider. The changeset says so.
-- **What else 5.3a marks, at catalog 17** (the version after 4.4's 16; whichever marking lands
-  second takes the higher number).
-  - `permissions.dialin` and the three server device-access families
-    (`permissions.deviceaccess`, `permissions.deviceaccess.loopbackports`,
-    `permissions.deviceaccess.siteaccess`) move from realm fit `server` to `surface`, and join
-    `ISOLATED_SURFACE_SINCE`. Their server forcing reason goes, the same way the HTTP families'
-    went at catalog 12.
-  - `permissions.deviceaccess.host` keeps forcing the device realm, because a host service runs
-    as the person, outside the sandbox. The "host keys also force the server before 5.3a" rule
-    in `executionDecision` goes.
+- **Catalog 17 marks dial-in device providers and `conversation-target@1`.** Catalog 16
+  is intentionally unused. Admission compares version floors, so the gap is safe.
+  - `permissions.dialin` moves from `server` to `surface` and joins `ISOLATED_SURFACE_SINCE`.
   - `ISOLATED_SINCE["conversation-target@1"] = 17`.
-  - `DEVICE_ACCESS_SEAM_ENTRY` and its `DEVICE_ACCESS_SERVER_FAMILIES` exception are removed:
-    the marking replaces them.
+  - Device access stays behind its test seam until Browser is compatible. The three
+    device-access server families and the host-only server forcing rule stay in place.
 - **Retirement.** `forcingKeyPoint` reads the transport suffix. `retirableForcingKey` retires
   `…:device-provider@2:dial-in` only when the transport's version is at most the live replicas'
   floor (unchanged gate: every live replica reports catalog 17, fail closed). `engine` and
@@ -543,8 +536,7 @@ and G2c. The create/exec relaxation (G2a) stays closed under isolated placement.
     `device-e2b` engine kinds for every revision until #2312 marks them. The admission refuses an
     isolated `device-provider@2` whose keys are not `dial-in`. G2a refuses the create/exec
     relaxation under isolated placement.
-  - The test seams stay only where a test still needs a point that is not marked (Docker and E2B
-    under #2312).
+  - Tests keep the seams for device access and the unmarked Docker and E2B transports.
 - **PRs.**
   - **M1, production wiring (high risk, ready on green).** The seam gates become boot wiring
     behind the decision, with the three refusals above and their tests. Nothing changes for a
@@ -552,10 +544,10 @@ and G2c. The create/exec relaxation (G2a) stays closed under isolated placement.
   - **M2, the marking (draft until 4.3b and the load2 runs).** It contains the per-transport
     keys, catalog 17, the surface and point marks, retirement, the regenerated bootstrap
     preseed and compose hashes, and the changeset (old grants re-review). It moves to ready only
-    with the X1/E1/E2 run IDs.
+    with the X1 and E1 run IDs.
 - **Evidence for M2.** On load2 (not this Mac, never production): a real kernel stack with
-  isolated placement, a real `capybara-device` dialing in, and a real Browser run with a site
-  report (E2). The run IDs are recorded here and in the PR.
+  isolated placement and a real `capybara-device` dialing in. The Browser site report (E2)
+  belongs to the later device access marking.
 
 ### D2's resolution: no widening under isolated placement (G2a, coordinator rulings and maintainer decision 2026-12-19)
 
@@ -635,6 +627,30 @@ device access. Every refusal happens before any capture, with no frame, and rais
   generation at the effect boundary, so that the machine itself refuses work issued under a
   withdrawn authority. That condition lifts (a) and (c'), and closes (b)'s accepted residual.
 
+### T16 device workload as built (2026-12-20)
+
+The Linux profile runs a synthetic dial-in provider on the isolated tier. A simulated
+`LocalGateway` receives real broker frames. The kernel owns cancellation because the effects
+occur on the device. `revision.ts` passes no cancel callback to `runDeviceBroker`, and
+`child-registration.ts` implements no device-provider cancel handler. The caller's abort reaches
+the transport, the capture is disposed, a late step is refused, and a tagged kill remains owed.
+The reserved cancellation pin is tested separately with paired RPC pipes and a simulated peer.
+
+On cancellation grace expiry the RPC peer closes the entire lane. Other in-flight requests
+on that lane of the same org receive `closed`. The caller decides whether it is safe to retry
+according to the operation's idempotency. A device request that may already have reached the
+machine has an unknown outcome. A lost reply cannot establish that the request was never sent.
+The device broker records the attempt before sending. Only proof of non-delivery permits
+`not_sent`. The runtime retains the uncertain operation identity instead of relaunching it.
+
+Serving groups include the revision, mode and org. A different org keeps its own peer. Grace
+expiry tears down the lane intentionally, without crash backoff. The next call can start a fresh
+lane as soon as the process and start budgets allow. `IsolatedExtensionQuota.process` charges
+the extension's serving start bucket on this replica. At a fixed rate R (`startsPerSecond`),
+the bucket holds R tokens and replenishes R per second. A process release returns no token.
+At most floor(R + R × t) starts fit in t seconds under a fixed configuration. Changing the rate
+resets the bucket. Preflight limits bound simultaneous work, not the rate of replacement.
+
 ### M1 as built (2026-12-19)
 
 - **Boot wiring, no seam.**
@@ -683,6 +699,67 @@ device access. Every refusal happens before any capture, with no frame, and rais
   - `test/dial-in/device-tools.test.ts` checks that a seamless kernel has the boot wiring and
     keeps its fixture dial-in provider in process under the provider forcing key.
 
+### Device control admission as built (2026-12-20)
+
+Only the kernel-bound methods `kill`, `stopTree`, `stopHostService` and `stopService` take the
+stop reserve. The separate `cancel` class is for an execution pin held by the kernel. The broker
+passes only the pinned invocation ID if cancellation is wired. The isolated dial-in path has no
+provider cancel callback. The kernel owns the relay capture and owes the tagged kill because the
+device performs the work. A child RPC cannot confirm that the device stopped.
+
+On each replica, `IsolatedExtensionQuota.admitDevicePreflight` and `boundedPreflight` in
+`lanes.ts` allow up to C = `max(2, servingLanes)` simultaneous kernel preflights per class per revision.
+The two classes have separate counters. Pinned cancellation goes straight to the lane. A full
+counter fails immediately with `preflight_limit`. Each org holds at most `ceil(C / 2)` slots in that class and revision. Even at
+`servingLanes = 1`, one org can hold one preflight while another admits a kill. This adds one
+kernel permit per class at that setting, with no extra RPC slot or sandbox. Hot changes apply to
+new admissions as existing holders drain. A flood cannot consume another revision's control
+permits. Across R live revisions with the same limit C, the upper bound is 2 × R × C preflights,
+including overlapping revisions during upgrades.
+Administrators choose the installed revisions and node sizing (4.3) limits the active sandbox
+population. Preflights cost kernel work and memory even before a lane is available.
+
+The preflight ends before lane admission. `IsolatedLanes.admitDeviceControl` reserves one slot per
+class on an existing serving lane or opens one through `startServing`. Every start takes the
+shared serving process quota and goes through the sandbox guard. Scale-up also checks the node
+budget reading. First starts and crash replacements go directly to the guard. In `rpc.ts`,
+`IsolatedRpcPeer` tracks reserved incoming and outgoing work on the same peer. These slots add
+bounded concurrency within existing processes and allocate no extra sandbox beyond node sizing.
+
+### M2 as built (2026-12-20)
+
+The 2026-12-20 ruling narrows the original marking above. Catalog 17 marks only
+`permissions.dialin`, the dial-in transport of `device-provider@2`, and
+`conversation-target@1`. The conversation-target fixture is removed. The SDK classifies
+canonical keys. Mixed providers keep the engine forcing key. Docker and E2B remain behind
+the provider fixture until #2312. The production broker rejects both. G2a is unchanged.
+
+Placement and admission share `dialInShapeFits`. Dial-in needs a standalone provider,
+no required or optional points and the broker's device protocol. Other shapes require
+server review under `execution.dialin.unsupported`. The bootstrap preseed check also
+compares the transport marks, even if the catalog version stays the same.
+
+The fourteenth tool in Browser rc.33 has a schema outside the isolated subset. Marking
+device access now would prevent activation on every deployment with that release.
+`permissions.deviceaccess`, `.loopbackports` and `.siteaccess` still force server access.
+A host-only extension would otherwise land on an isolated server unable to register its
+services. Host services still force device access and, if otherwise unforced, server access.
+`deviceAccessFixture` and `DEVICE_ACCESS_SEAM_ENTRY` keep the isolated tests reachable.
+The Browser schema fix and release precede a separate device access marking and E2 run.
+The split-role and control lane changes precede this marking. X1 and E1 remain load2 gates.
+
+The old unqualified provider key never retires. Bootstrap and revision placement return
+it to review. `missingGrantRealms` blocks promotion, `continuityProblem` blocks reuse even
+for an isolated successor, and `grantHostServices` refuses it even with both realms.
+
+During initial and periodic convergence, the host's pending placement branch also calls
+`owePendingProviderStops` for that key. The install row lock serializes replicas with
+promotion. The transaction rechecks the approved pointer and locks the live grant. It
+owes nothing for a superseded generation or a fresh review. For a still-pending provider,
+`oweLostHostServices` marks only previously unmarked placements and writes the existing
+deterministic delivery job to the outbox in the same transaction. The worker delivers
+the stop. Repeated convergence leaves the mark and job unchanged.
+
 ## PR split (each PR gets its own security review; all seam-gated until 5.3a)
 
 0. **Slice fix (L8).** `surfacePrefix` keeps a key without a colon whole, in `execution-realm.ts`
@@ -707,6 +784,10 @@ device access. Every refusal happens before any capture, with no frame, and rais
    cut at the action limit (no detached call), and Local Agents' boot-deferral evidence.
 
 ## AGENTS.md rules touched
+
+- Public API reports: regenerate the SDK report and include the SDK and kernel changeset.
+- Plugins and the catalog: regenerate the bootstrap review hashes for both host profiles.
+- Sandboxes: isolated calls cannot widen device authority. Engine transports remain restricted.
 
 - Device access: only the acting owner on their own device. Host stops are owed transactionally,
   and they are also owed on revocation of the device realm.

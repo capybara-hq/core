@@ -51,7 +51,7 @@ import {
 
 /**
  * The grant epoch (isolation capacity spec 2026-12-04, plan task 1.1a) advances in the transaction
- * of every committed change to a table the isolated grant check reads. Migration 0234 does that
+ * of every committed change to the authority the isolated grant check reads. Migration 0234 does that
  * with deferred triggers, so the existing revoking writers bump the epoch without code of their
  * own; these tests pin that for each of them, plus the guard that keeps the trigger set equal to
  * the tables the check reads.
@@ -184,13 +184,13 @@ describe("trigger coverage", () => {
     // Common table expressions and keywords are not relations: keep the tables the schema has.
     const read = [...named].filter((name) => ["r", "p"].includes(kindOf.get(name) ?? "")).sort();
     const triggers = (
-      await sql<{ name: string; type: number; args: string; columns: string[] }>`
-        SELECT c.relname AS name, t.tgtype AS type,
+      await sql<{ name: string; type: number; fn: string; args: string; columns: string[] }>`
+        SELECT c.relname AS name, t.tgtype AS type, p.proname AS fn,
           coalesce((SELECT array_agg(a.attname::text) FROM pg_attribute a
             WHERE a.attrelid = t.tgrelid AND a.attnum = ANY(t.tgattr)), '{}'::text[]) AS columns,
           encode(t.tgargs, 'escape') AS args
         FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
-        WHERE t.tgname = 'grant_epoch'`.execute(raw)
+        JOIN pg_proc p ON p.oid = t.tgfoid WHERE t.tgname = 'grant_epoch'`.execute(raw)
     ).rows.map((row) => ({
       ...row,
       // pg's escape encoding writes each argument followed by a NUL as the four characters \000.
@@ -243,14 +243,15 @@ describe("trigger coverage", () => {
       "source",
       "state",
     ]);
-    // Read but never a bump: a heartbeat ages with time, not with a write (a replica that stops
-    // writing goes stale on its own), and bumping on every heartbeat would revalidate every lease
-    // each reconcile period. Caches re-read within the full revalidation bound anyway.
-    const timeColumns = new Set(["extension_replica_status.heartbeat_at"]);
     expect([...packageColumns].sort()).toEqual(["name", "section", "sha256", "sha512", "version"]);
     for (const table of read) {
       const trigger = byTable.get(table);
       if (!trigger) continue;
+      expect(trigger.fn, table).toBe(
+        table === "extension_replica_status"
+          ? "bump_replica_grant_epoch"
+          : "bump_extension_grant_epoch",
+      );
       // tgtype bits: 4 INSERT, 8 DELETE, 16 UPDATE (row-level AFTER triggers).
       expect({
         table,
@@ -263,15 +264,25 @@ describe("trigger coverage", () => {
       });
       if (table !== "orgs")
         expect({ table, insert: (trigger.type & 4) !== 0 }).toEqual({ table, insert: true });
-      // A column ignored by the trigger function is never read by the grant check.
+      // Heartbeat is checked separately for freshness transitions before the JSON comparison.
       for (const column of trigger.args) {
         const isRead =
-          !timeColumns.has(`${table}.${column}`) &&
+          !(table === "extension_replica_status" && column === "heartbeat_at") &&
           (aliased.get(table)?.has(column) ?? new RegExp(`"?${column}"?\\b`).test(text));
         expect({ table, column, read: isRead }).toEqual({ table, column, read: false });
       }
     }
-    // every column of these tables is classified: watched by the trigger, or ignored as never read
+    // Only heartbeat is both watched and stripped from the JSON comparison.
+    expect(byTable.get("extension_replica_status")?.args).toEqual([
+      "replica_id",
+      "version",
+      "sha256",
+      "reason",
+      "detail",
+      "serving_version",
+      "http_replica_id",
+      "heartbeat_at",
+    ]);
     for (const [table, columns] of aliased) {
       const trigger = byTable.get(table);
       expect(trigger, table).toBeDefined();
@@ -280,15 +291,18 @@ describe("trigger coverage", () => {
           SELECT column_name FROM information_schema.columns
           WHERE table_schema = 'capybara' AND table_name = ${table}`.execute(raw)
       ).rows.map((row) => row.column_name);
-      expect([...(trigger?.columns ?? []), ...(trigger?.args ?? [])].sort(), table).toEqual(
-        schema.sort(),
-      );
+      expect(
+        [
+          ...(trigger?.columns ?? []),
+          ...(trigger?.args ?? []).filter(
+            (c) => table !== "extension_replica_status" || c !== "heartbeat_at",
+          ),
+        ].sort(),
+        table,
+      ).toEqual(schema.sort());
       // and every column the check reads is watched
       expect(
-        [...columns].filter(
-          (column) =>
-            !(trigger?.columns ?? []).includes(column) && !timeColumns.has(`${table}.${column}`),
-        ),
+        [...columns].filter((column) => !(trigger?.columns ?? []).includes(column)),
         table,
       ).toEqual([]);
     }
@@ -307,7 +321,14 @@ describe("trigger coverage", () => {
       ),
     ).toEqual({
       extension_packages: [...packageColumns].sort(),
-      extension_replica_status: ["plugin", "serving_sha256", "serving_sha512", "source", "state"],
+      extension_replica_status: [
+        "heartbeat_at",
+        "plugin",
+        "serving_sha256",
+        "serving_sha512",
+        "source",
+        "state",
+      ],
       orgs: ["deleted_at"],
     });
   });
@@ -530,6 +551,150 @@ describe("existing revoking writers", () => {
     // Last: the fixture org goes away.
     expect(
       await moved(() => withOrgScope(orgId, () => k.app.get(OrgsService).softDelete(orgId, owner))),
+    ).toBe(1n);
+  });
+});
+
+describe("replica status grant epoch", () => {
+  const plugin = () => `epoch-${randomUUID()}`;
+  const arrival = (
+    name: string,
+    replica: string,
+    age = 1,
+    state = "loaded",
+    digest: string | null = "a".repeat(128),
+  ) =>
+    sql`INSERT INTO capybara.extension_replica_status
+      (plugin, replica_id, source, state, version, serving_sha512, heartbeat_at)
+      VALUES (${name}, ${replica}, 'config', ${state}, '1', ${digest}, now() - make_interval(secs => ${age}::int))`;
+  const beat = (name: string, age = 0) =>
+    sql`UPDATE capybara.extension_replica_status SET heartbeat_at = now() - make_interval(secs => ${age}::int)
+      WHERE plugin = ${name} AND replica_id = 'a'`;
+
+  it("counts first arrival, departure, revival and deletion but skips equivalent live arrivals", async () => {
+    const name = plugin();
+    expect(await moved(() => arrival(name, "a").execute(raw))).toBe(1n);
+    expect(await moved(() => beat(name).execute(raw))).toBe(0n);
+    expect(await moved(() => beat(name, 3600).execute(raw))).toBe(1n);
+    expect(await moved(() => beat(name).execute(raw))).toBe(1n);
+    expect(await moved(() => arrival(name, "b").execute(raw))).toBe(0n);
+    expect(await moved(() => beat(name, 3600).execute(raw))).toBe(1n);
+    expect(await moved(() => beat(name).execute(raw))).toBe(0n);
+    expect(
+      await moved(() =>
+        sql`DELETE FROM capybara.extension_replica_status WHERE plugin=${name} AND replica_id='a'`.execute(
+          raw,
+        ),
+      ),
+    ).toBe(1n);
+    expect(
+      await moved(() =>
+        sql`DELETE FROM capybara.extension_replica_status WHERE plugin=${name}`.execute(raw),
+      ),
+    ).toBe(1n);
+  });
+
+  it("counts a lone revival even if the previous heartbeat was stale on insert", async () => {
+    const name = plugin();
+    await arrival(name, "a", 3600).execute(raw);
+    expect(await moved(() => beat(name).execute(raw))).toBe(1n);
+  });
+
+  it("ignores unloaded heartbeats but invalidates non-equivalent reports and changes", async () => {
+    const name = plugin();
+    await arrival(name, "a", 1, "unloaded").execute(raw);
+    expect(await moved(() => beat(name).execute(raw))).toBe(0n);
+    await arrival(name, "b").execute(raw);
+    for (const state of ["pending", "failed"])
+      expect(await moved(() => arrival(name, state, 1, state).execute(raw))).toBe(1n);
+    expect(await moved(() => arrival(name, "unknown", 1, "loaded", null).execute(raw))).toBe(1n);
+    expect(
+      await moved(() => arrival(name, "other", 1, "loaded", "b".repeat(128)).execute(raw)),
+    ).toBe(1n);
+    expect(
+      await moved(() =>
+        sql`UPDATE capybara.extension_replica_status SET state='failed' WHERE plugin=${name} AND replica_id='b'`.execute(
+          raw,
+        ),
+      ),
+    ).toBe(1n);
+  });
+
+  it("requires matching source and serving SHA-256 even for the same serving SHA-512", async () => {
+    const name = plugin();
+    await arrival(name, "a").execute(raw);
+    for (const [id, source, sha] of [
+      ["install", "install", null],
+      ["different", "config", "f".repeat(64)],
+    ] as const) {
+      expect(
+        await moved(() =>
+          sql`INSERT INTO capybara.extension_replica_status
+        (plugin, replica_id, source, state, version, serving_sha512, serving_sha256)
+        VALUES (${name}, ${id}, ${source}, 'loaded', '1', repeat('a',128), ${sha})`.execute(raw),
+        ),
+      ).toBe(1n);
+    }
+  });
+
+  it("does not rely on a sibling in the last third of its freshness window", async () => {
+    const name = plugin();
+    await arrival(name, "a", 150).execute(raw);
+    expect(await moved(() => arrival(name, "b").execute(raw))).toBe(1n);
+  });
+
+  it.each([false, true])(
+    "excludes backdated first arrivals in this transaction (savepoint %s)",
+    async (savepoint) => {
+      const name = plugin();
+      expect(
+        await moved(() =>
+          raw.transaction().execute(async (tx) => {
+            if (savepoint) await sql`SAVEPOINT first_pair`.execute(tx);
+            await arrival(name, "a").execute(tx);
+            await arrival(name, "b").execute(tx);
+            if (savepoint) await sql`RELEASE SAVEPOINT first_pair`.execute(tx);
+          }),
+        ),
+      ).toBe(1n);
+    },
+  );
+
+  it("always bumps at repeatable read, even on a heartbeat", async () => {
+    const name = plugin();
+    await arrival(name, "a").execute(raw);
+    for (const write of [beat(name), arrival(name, "b")]) {
+      expect(
+        await moved(() =>
+          raw
+            .transaction()
+            .setIsolationLevel("repeatable read")
+            .execute((tx) => write.execute(tx)),
+        ),
+      ).toBe(1n);
+    }
+  });
+
+  it("leaves the transaction marker available for a later grant change", async () => {
+    const name = plugin();
+    await arrival(name, "a").execute(raw);
+    expect(
+      await moved(() =>
+        raw.transaction().execute(async (tx) => {
+          await arrival(name, "b").execute(tx);
+          await sql`SET CONSTRAINTS ALL IMMEDIATE`.execute(tx);
+          const marker = await sql<{
+            bumped: boolean;
+          }>`SELECT current_setting('capybara.grant_epoch_bumped',true)
+        IS NOT DISTINCT FROM txid_current()::text AS bumped`.execute(tx);
+          expect(marker.rows[0]?.bumped).toBe(false);
+          await sql`INSERT INTO capybara.extension_revision_grants
+        (plugin,version,sha512,generation,keys,purposes,purposes_digest,review_hash,approval_scope,source,authority,publisher_evidence)
+        VALUES (${name},'1',repeat('a',128),1,'[]','[]',repeat('a',64),'review','all','auto','auto','none')`.execute(
+            tx,
+          );
+        }),
+      ),
     ).toBe(1n);
   });
 });

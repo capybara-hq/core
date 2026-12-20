@@ -1,5 +1,36 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.141
+
+### Patch Changes
+
+- d8668eb: Add viewer-localized external notices and failure codes with optional redacted details. Deprecate the legacy turn error field.
+- fb55c93: Report deliberately stopped, unhandled messages with the external turn failure code `stopped`. Remove the unused `agent_stopped` notice before release.
+- e77ac2e: Expose last contact and the started host service revision in personal device views.
+
+## 0.1.0-rc.140
+
+### Minor Changes
+
+- 8dc1ae9: Catalog 17 isolates supported dial-in device providers and `conversation-target@1`.
+  Engine and cloud providers and device access still require server full access.
+  Grants with the old unqualified device-provider@2 forcing key require a new review.
+  Bootstrap review hashes changed. Deployments that approved the previous batch must
+  approve the new batch as described in docs/deploy/upgrade.md.
+  
+  On upgrade, revisions with that old grant enter pending review. Their running device
+  host services are stopped and cannot start again until the revision is reapproved.
+
+### Patch Changes
+
+- 749bf35: Allow conversation targets to publish viewer-localized external notices when a permission mode change is required.
+
+## 0.1.0-rc.139
+
+### Patch Changes
+
+- 96dd387: Allow conversation targets to distinguish a service restart, a stopped session and the end of a turn when closing a pending request.
+
 ## 0.1.0-rc.138
 
 ### Minor Changes

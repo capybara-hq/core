@@ -125,6 +125,7 @@ export function apiTokensFor(db: Kysely<any>): ApiTokenService {
 export function settingsFor(
   db: Kysely<any>,
   log: Pick<KernelLogger, "warn"> = quiet,
+  sandboxMaxima: { maxCpu: number; maxMemoryMb: number } = { maxCpu: 64, maxMemoryMb: 262_144 },
 ): SettingsService {
   const h = handlesFor(db);
   // no startup config sets the auto-mode switch, the attribution or the sharing switches: the
@@ -136,6 +137,7 @@ export function settingsFor(
         attribution: {},
         platform: {},
         sharing: {},
+        sandbox: { limits: sandboxMaxima },
       }) as unknown as KernelConfig,
     fieldSource: () => undefined,
   };

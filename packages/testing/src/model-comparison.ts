@@ -9,7 +9,7 @@ import {
   type ModelRequest,
   type ModelStreamEvent,
 } from "@capybara-hq/plugin-sdk";
-import { openPackedModel, type PackedModel } from "./packed-model.js";
+import { type ModelUpstream, openPackedModel, type PackedModel } from "./packed-model.js";
 
 export type ModelCase =
   | { kind: "chat"; request: ModelRequest }
@@ -68,7 +68,11 @@ export async function compareModelProviderTiers(
     credentialEnv: Record<string, string | Record<string, string>>;
     cases: readonly ModelCase[];
   },
+  upstream?: ModelUpstream,
 ): Promise<{ inProcess: ModelObservation; isolated: ModelObservation }[]> {
+  if (upstream && Object.keys(target.credentialEnv).length > 0) {
+    throw new Error("A fake upstream takes no live credentials");
+  }
   const secrets: string[] = [];
   const read = (name: string) => {
     const value = process.env[name];
@@ -87,7 +91,7 @@ export async function compareModelProviderTiers(
     ]),
   );
   try {
-    const packed = await openPackedModel(target, undefined, credentials);
+    const packed = await openPackedModel(target, upstream, upstream ? undefined : credentials);
     try {
       const control = await packed.inProcess();
       const rows = [];

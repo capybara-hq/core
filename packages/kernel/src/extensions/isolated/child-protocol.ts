@@ -102,15 +102,13 @@ export const childConfigPrepareSchema = childConfigRetireSchema.extend({
 
 export type ChildConfigPrepare = z.infer<typeof childConfigPrepareSchema>;
 
-const DEVICE_CONTROLS = [
+export const DEVICE_CONTROLS = Object.freeze([
   "cancel",
   "kill",
   "stopTree",
   "stopHostService",
   "stopService",
-  "shutdown",
-  "settlement",
-] as const;
+] as const);
 export type DeviceControl = (typeof DEVICE_CONTROLS)[number];
 
 export function deviceControlFor(callback: string): DeviceControl | undefined {

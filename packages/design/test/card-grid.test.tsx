@@ -852,3 +852,32 @@ describe("ListPage variant=cards", () => {
     expect(screen.getByText("还没有智能体")).toBeTruthy();
   });
 });
+
+it("keeps the content card's keyboard action and its own controls independent", async () => {
+  const user = userEvent.setup();
+  const open = vi.fn(),
+    start = vi.fn();
+  render(
+    <DesignProvider locale="en">
+      <CardGrid variant="content" label="Tools">
+        <Card action={{ label: "Open details", onSelect: open }}>
+          <button type="button" onClick={start}>
+            Start
+          </button>
+        </Card>
+      </CardGrid>
+    </DesignProvider>,
+  );
+  const item = screen.getByRole("listitem");
+  const action = within(item).getByRole("button", { name: "Open details" });
+  await user.tab();
+  expect(document.activeElement).toBe(action);
+  await user.keyboard("{Enter} ");
+  expect(open).toHaveBeenCalledTimes(2);
+  await user.tab();
+  const secondary = within(item).getByRole("button", { name: "Start" });
+  expect(document.activeElement).toBe(secondary);
+  await user.click(secondary);
+  expect(start).toHaveBeenCalledTimes(1);
+  expect(open).toHaveBeenCalledTimes(2);
+});

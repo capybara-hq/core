@@ -17,8 +17,17 @@ import {
   withTransactionFencePrelude,
 } from "../infra/database/transaction-host.js";
 import { orgDeviceSandboxOf, readDeviceSandboxSettingsView } from "./device-sandbox-settings.js";
+import { skillsPreparation } from "./docker-dispatch.js";
+import { dockerResources, retainDockerResources } from "./docker-resources.js";
 import type { PreparationPurpose, SandboxPreparation } from "./held-operations.js";
 import { createHeldOperations, type HeldProvider, type SandboxBrowse } from "./held-operations.js";
+import {
+  isNetworkRepublishRequired,
+  type NetworkNotSentError,
+  type NetworkRepublishRequiredError,
+  networkConsumed,
+  networkNotRestored,
+} from "./network-republish.js";
 import { SandboxOperationAuthority } from "./operation-authority.js";
 import {
   type OperationFailureKind,
@@ -99,6 +108,7 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import type { LeaseHandle } from "../infra/lock/lock.service.js";
+import { recordNetworkRepublish } from "../infra/metrics/kernel-metrics.js";
 import { KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { effectiveSandboxLimits } from "../orgs/settings.service.js";
@@ -176,7 +186,14 @@ const SWEEP_OP_TIMEOUT_MS = 120_000;
 /** How long the suspension sweep holds the intent on a sandbox past `maxRunningMinutes` (ms). */
 const SWEEP_INTENT_WAIT_MS = 1000;
 /** Rows one sweep handles at most, and the provider calls it runs at once. */
-const SWEEP_BATCH = 200;
+export const SWEEP_BATCH = 200;
+/**
+ * The age (database time, from the `creating` write's `last_used_at`) past which a `creating` row
+ * without a handle is an interrupted create whose instance the every-minute pass destroys by
+ * name: twice an isolated provider's create deadline (its codec limit, 60 s). A create still
+ * running holds the device's exclusive lease, so the pass never reaches it whatever its age.
+ */
+export const INTERRUPTED_CREATE_AFTER_MS = 2 * 60_000;
 const SWEEP_CONCURRENCY = 4;
 /** How long `destroyDevice` / `resetFileSystem` wait for the exclusive lease (running commands). */
 const EXCLUSIVE_WAIT_MS = 10 * 60_000;
@@ -302,6 +319,12 @@ type Patch = UpdateObject<KernelDatabase, "device_instances">;
 function bareHandle({ networkFence: _ignored, ...handle }: SandboxHandle): SandboxHandle {
   return handle;
 }
+
+/**
+ * Republish refusals a consumed operation settled as `not_sent` ({@link SandboxService.runAs}):
+ * the use republishes and answers that nothing ran, never retrying the identity in place.
+ */
+const consumedRefusals = new WeakSet<NetworkNotSentError>();
 
 function forDispatch(handle: SandboxHandle, generation: number): SandboxHandle {
   return { ...handle, networkFence: { token: generation } };
@@ -1506,9 +1529,10 @@ export class SandboxService {
         writeFile: async (path, bytes, request) => {
           // abort-any(short): one file under a preparation lease
           const signal = AbortSignal.any([sig, request]);
+          const input = { path, bytes, rules: await operation(path, signal) };
           return provider.writeFile(
             h,
-            { path, bytes, rules: await operation(path, signal) },
+            purpose === "skills" ? skillsPreparation(input) : input,
             signal,
           );
         },
@@ -1831,9 +1855,26 @@ export class SandboxService {
         const { lease, fence } = complete;
         if (revision !== complete.revision || lease.signal.aborted)
           throw new SandboxLockLostError(job.deviceId, "generation");
+        const prior =
+          p.plugin === "device-docker"
+            ? await this.db
+                .selectFrom("device_instances")
+                .select("instance_limits")
+                .where("org_id", "=", job.orgId)
+                .where("device_id", "=", job.deviceId)
+                .where("generation", "=", fence.gen)
+                .executeTakeFirstOrThrow()
+            : undefined;
         const result = await this.db
           .updateTable("device_instances")
-          .set({ generation: fence.gen + 1, instance_limits: publishedLimits(want, fence) })
+          .set({
+            generation: fence.gen + 1,
+            instance_limits: retainDockerResources(
+              p.plugin,
+              prior?.instance_limits,
+              publishedLimits(want, fence),
+            ),
+          })
           .where("org_id", "=", job.orgId)
           .where("device_id", "=", job.deviceId)
           .where("status", "=", "running")
@@ -2145,6 +2186,22 @@ export class SandboxService {
         return await this.runAs(e, ctx, p, route, signal);
       } catch (err) {
         if (isFileSystemGoneError(err)) throw await this.filesGone(env, p, e);
+        if (isNetworkRepublishRequired(err) || consumedRefusals.has(err as NetworkNotSentError)) {
+          // A shared call found the device's network not as published (#2312 C4b): one exclusive
+          // upgrade republishes it, then a read retries once (a second refusal is thrown on) and
+          // a consumed call answers that nothing ran, the network already restored for its next
+          // try. Never a loop.
+          const held: Instance = { handle: e.handle, createdAt: e.createdAt };
+          await this.leave(env, e);
+          left = true;
+          const restored = await this.republishNetwork(ctx, p, held, signal);
+          // the consumed call's recorded text, whatever the outcome (logged and counted above)
+          if (consumedRefusals.has(err as NetworkNotSentError)) throw err;
+          if (!restored) throw networkNotRestored();
+          e = await seen(await this.enter(ctx, p, signal, null, want));
+          left = false;
+          return await this.runAs(e, ctx, p, route, signal);
+        }
         const notSentGone = goneBeforeSent(err);
         if (
           notSentGone ||
@@ -2197,6 +2254,68 @@ export class SandboxService {
       }
     } finally {
       if (!left) await this.leave(env, e);
+    }
+  }
+
+  /**
+   * The one republication answering a {@link NetworkRepublishRequiredError} (#2312 C4b; amendment
+   * A): under the device's exclusive lease, the held instance's confirmed publication is
+   * published again through a rules-bearing stat at its own fence, as {@link applyLimits}
+   * publishes (the transport republishes only for an exclusive call). Nothing in the row
+   * changes: the publication stays the one the kernel confirmed. False when it could not be
+   * restored (the instance changed, its publication is not confirmed, the lease wait or the
+   * provider failed); the device then has no egress path until a later publication. Logged,
+   * never retried.
+   */
+  private async republishNetwork(
+    ctx: SandboxUseContext,
+    found: DeviceProviderEntry,
+    held: Instance,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    const env = ctx.deviceId;
+    try {
+      const lease = await this.leases.acquireExclusive(
+        env,
+        signal,
+        this.config.get().sandbox.lockWaitSeconds * 1000,
+        { intent: true },
+      );
+      try {
+        const row = await this.readRow(ctx);
+        const publication = row && confirmedPublication(row);
+        if (!this.usable(row, found, null) || !isInstance(row, held) || publication === undefined)
+          return false;
+        // the kernel's own network work, under this exclusive lease
+        const p = this.bindProvider(found, { deviceId: env, lease, authority: WORKER_AUTHORITY });
+        const handle = forDispatch(row.handle, publication);
+        const network = await this.verifiedNetwork(ctx.orgId, env, handle);
+        // abort-any(rare): once per refused network publication
+        const sig = AbortSignal.any([signal, lease.signal]);
+        await p.impl.stat(
+          handle,
+          {
+            path: rootsOf(handle).workspace,
+            rules: baselineRules(p.impl.declarations, network),
+          },
+          sig,
+        );
+        if (!(await lease.renew())) throw new SandboxLockLostError(env);
+        this.log.info("republished the device's network after a refused shared call", {
+          deviceId: env,
+        });
+        recordNetworkRepublish("restored");
+        return true;
+      } finally {
+        await lease.release();
+      }
+    } catch (err) {
+      this.log.warn("cannot republish the device's network; it has no egress until then", {
+        deviceId: env,
+        err,
+      });
+      recordNetworkRepublish("failed");
+      return false;
     }
   }
 
@@ -2423,6 +2542,18 @@ export class SandboxService {
           );
           sig.throwIfAborted();
         } catch (error) {
+          // A network refusal consumed this identity: it records and answers one neutral text,
+          // whatever the republication that follows does (#2312 C4b, amendment A).
+          if (isNetworkRepublishRequired(error)) {
+            const consumed = networkConsumed();
+            await runOutsideTransaction(() =>
+              this.operationIntents.settle(row, {
+                $failure: { kind: "not_sent", message: consumed.message },
+              }),
+            );
+            consumedRefusals.add(consumed);
+            throw consumed;
+          }
           if (
             isSandboxScopeDeniedError(error) ||
             (error instanceof ToolError && error.kind !== "unavailable")
@@ -3228,6 +3359,38 @@ export class SandboxService {
     return n;
   }
 
+  /**
+   * The every-minute pass over interrupted creates (with {@link suspendIdle}, under its cron lock):
+   * a `creating` row without a handle on a ready file system, older than
+   * {@link INTERRUPTED_CREATE_AFTER_MS} in database time, may name an instance its create built but never recorded; it is destroyed by name and the
+   * row marked `destroyed` (files kept), as {@link destroyRow} does. One try per row per tick, at
+   * most {@link SWEEP_BATCH} rows; a device with any holder (a create still running) is skipped, a
+   * failed or outcome-unknown destroy is retried by the next tick, and a name the provider no
+   * longer has counts as destroyed. Returns how many it destroyed.
+   */
+  async destroyInterruptedCreates(): Promise<number> {
+    let n = 0;
+    for (const p of this.providers.all()) {
+      const due = (eb: ExpressionBuilder<KernelDatabase, "device_instances">) =>
+        eb.and([
+          eb("provider", "=", p.plugin),
+          eb("status", "=", "creating"),
+          eb("handle", "is", null),
+          // as the next create's destroy by name: a file system still being created is the
+          // file-system path's
+          eb("fs_status", "=", "ready"),
+          eb("fs_handle", "is not", null),
+          eb(
+            "last_used_at",
+            "<",
+            sql<Date>`now() - make_interval(secs => ${INTERRUPTED_CREATE_AFTER_MS / 1000})`,
+          ),
+        ]);
+      n += await this.sweepRows(p, due, "instance");
+    }
+    return n;
+  }
+
   /** Whether the device has a live stream hold; a Redis error counts as none (the sweep goes on). */
   private async streamHeld(deviceId: string): Promise<boolean> {
     try {
@@ -3744,7 +3907,12 @@ export class SandboxService {
       else {
         // Only the committed suspension CAS retires the earlier attempt. Resume must start
         // from that exact generation, without copying its old publication into markPending.
-        row = { ...row, generation: settled.generation, instance_limits: null };
+        row = {
+          ...row,
+          generation: settled.generation,
+          instance_limits:
+            p.plugin === "device-docker" ? { docker: dockerResources(row.instance_limits) } : null,
+        };
       }
     }
     if (handle && row.status === "running" && unsupportedNetwork(p, want)) {
@@ -3819,7 +3987,11 @@ export class SandboxService {
           signal.throwIfAborted();
           await this.networkWrite(row, held, fence, {
             status: "running",
-            instance_limits: publishedLimits(want, fence),
+            instance_limits: retainDockerResources(
+              p.plugin,
+              row.instance_limits,
+              publishedLimits(want, fence),
+            ),
             running_since: sql<Date>`now()`,
             suspended_at: null,
             sweep_failed_at: null,
@@ -4062,6 +4234,19 @@ export class SandboxService {
     }
     let handle: SandboxHandle;
     if (!p.impl.declarations.owner) this.assertNetworkProvider(p);
+    // An earlier create on these files ended before its handle was recorded (a crash, or a
+    // provider that refused the started instance and could not remove it): that instance may
+    // exist under the name and is owed a destroy, which runs before the new create. A provider
+    // never replaces by name, so nothing ever works against the unrecorded instance.
+    if (row.status === "creating" && !row.handle && row.fs_status === "ready" && fs !== null) {
+      try {
+        await p.impl.destroyByName(name, signal, tokenOf(fence));
+      } catch (err) {
+        if (isStaleFenceError(err))
+          throw await this.staleHolder(held, id, p.plugin, fence, "destroy", err);
+        throw err;
+      }
+    }
     try {
       handle = bareHandle(
         await p.impl.create({
@@ -4123,7 +4308,11 @@ export class SandboxService {
             // created_at is the generation commitHandle allocates (never a reused millisecond)
             running_since: sql<Date>`now()`,
             last_used_at: sql<Date>`now()`,
-            instance_limits: publishedLimits(wanted, fence),
+            instance_limits: retainDockerResources(
+              p.plugin,
+              { docker: limits },
+              publishedLimits(wanted, fence),
+            ),
           },
           held.signal,
           fence.verifyNetworkLocked,
@@ -4160,11 +4349,15 @@ export class SandboxService {
   private async markPending(row: Row, lease: SandboxLease, fence: Fence, want: DeviceLimits) {
     const rec = readInstanceLimits(row.instance_limits);
     await this.networkWrite(row, lease, fence, {
-      instance_limits: instanceLimitsJson(
-        rec.applied,
-        rec.unapplied ?? undefined,
-        appliedOf(want),
-        networkGeneration(row),
+      instance_limits: retainDockerResources(
+        row.provider,
+        row.instance_limits,
+        instanceLimitsJson(
+          rec.applied,
+          rec.unapplied ?? undefined,
+          appliedOf(want),
+          networkGeneration(row),
+        ),
       ),
     });
   }
@@ -4236,7 +4429,7 @@ export class SandboxService {
       await this.fenced(lease, id, fence, {
         status: "suspended",
         // A confirmed stop resolves the uncertain request and invalidates its publication.
-        instance_limits: null,
+        instance_limits: retainDockerResources(plugin, row.instance_limits, null),
         suspended_at: sql<Date>`now()`,
         running_since: null,
       });
@@ -4280,7 +4473,13 @@ export class SandboxService {
     }
     if (confirm) await confirm();
     else
-      await this.networkWrite(row, held, fence, { instance_limits: publishedLimits(want, fence) });
+      await this.networkWrite(row, held, fence, {
+        instance_limits: retainDockerResources(
+          p.plugin,
+          row.instance_limits,
+          publishedLimits(want, fence),
+        ),
+      });
     return null;
   }
 

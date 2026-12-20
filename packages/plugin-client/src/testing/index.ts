@@ -21,14 +21,19 @@ import {
   type BoardCard,
   type BoardProps,
   type CardGridProps,
+  type CardProps,
+  type CheckboxProps,
+  type CopyFieldProps,
   clientHost,
   type DataTableProps,
   DESIGN_NAMES,
   type DialogProps,
   type DisclosureProps,
   type InputProps,
+  type LinkButtonProps,
   type ObjectCardProps,
   type PrincipalPickerProps,
+  type RadioGroupProps,
   type SelectProps,
   type StatusMarkProps,
   type SwitchProps,
@@ -36,6 +41,7 @@ import {
   type TabsProps,
   type TextareaProps,
   type TextLinkProps,
+  type UsageMeterProps,
 } from "../design.js";
 import type { ComponentSlotId } from "../slots.generated.js";
 import type {
@@ -150,6 +156,66 @@ function fakeDesign(): Record<string, ComponentType<never>> {
       ),
     );
   out.Select = FakeSelect as ComponentType<never>;
+  const FakeCard = (p: CardProps) =>
+    createElement(
+      "section",
+      { "data-fake-design": "Card" },
+      p.action &&
+        createElement("button", { type: "button", onClick: p.action.onSelect }, p.action.label),
+      p.title,
+      p.actions,
+      p.children,
+    );
+  out.Card = FakeCard as ComponentType<never>;
+  const FakeCopy = (p: CopyFieldProps) => createElement("code", { "aria-label": p.label }, p.value);
+  out.CopyCode = FakeCopy as ComponentType<never>;
+  out.CopyField = FakeCopy as ComponentType<never>;
+  const FakeCheckbox = (p: CheckboxProps) =>
+    createElement(
+      "label",
+      null,
+      createElement("input", {
+        type: "checkbox",
+        checked: p.checked === true,
+        disabled: p.disabled,
+        "aria-checked": p.checked === "indeterminate" ? "mixed" : p.checked,
+        onChange: () => p.onChange(p.checked !== true),
+      }),
+      p.label,
+    );
+  out.Checkbox = FakeCheckbox as ComponentType<never>;
+  const FakeRadioGroup = (p: RadioGroupProps) =>
+    createElement(
+      "div",
+      { role: "radiogroup", "aria-label": p.label },
+      ...p.options.map((o) =>
+        createElement(
+          "label",
+          { key: o.value },
+          createElement("input", {
+            type: "radio",
+            checked: o.value === p.value,
+            disabled: p.disabled || o.disabled,
+            value: o.value,
+            onChange: () => p.onChange(o.value),
+          }),
+          o.label,
+          o.description && createElement("span", null, o.description),
+        ),
+      ),
+    );
+  out.RadioGroup = FakeRadioGroup as ComponentType<never>;
+  const FakeUsageMeter = (p: UsageMeterProps) =>
+    Number.isFinite(p.pct)
+      ? createElement("meter", {
+          "aria-label": p.label,
+          "aria-valuenow": Math.min(100, Math.max(0, Math.round(p.pct))),
+          min: 0,
+          max: 100,
+          value: p.pct,
+        })
+      : null;
+  out.UsageMeter = FakeUsageMeter as ComponentType<never>;
   const FakeSwitch = (props: SwitchProps) =>
     createElement("button", {
       type: "button",
@@ -406,8 +472,11 @@ function fakeDesign(): Record<string, ComponentType<never>> {
       ),
     );
   out.ObjectCard = FakeObjectCard as ComponentType<never>;
+  const FakeLinkButton = (props: LinkButtonProps) =>
+    createElement("a", { href: props.href, "data-fake-design": "LinkButton" }, props.children);
   const FakeTextLink = (props: TextLinkProps) =>
     createElement("a", { href: props.href, "data-fake-design": "TextLink" }, props.children);
+  out.LinkButton = FakeLinkButton as ComponentType<never>;
   out.TextLink = FakeTextLink as ComponentType<never>;
   const FakeDisclosure = (props: DisclosureProps) => {
     const [own, setOwn] = useState(props.defaultOpen ?? false);

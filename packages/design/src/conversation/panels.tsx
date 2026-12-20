@@ -13,6 +13,7 @@ import { Badge } from "../display/basic";
 import { EmptyState } from "../display/empty-state";
 import { useSkeletonAnnounces } from "../display/skeleton";
 import { Tooltip } from "../display/tooltip";
+import { UsageMeter } from "../display/usage-meter";
 import { Icon } from "../icons/icon";
 import type { IconName } from "../icons/paths";
 import { BoxScope, useInBox } from "../layout/box";
@@ -369,18 +370,7 @@ export function ContextSection({
   const pct = Math.max(0, Math.min(100, Math.round(ratio)));
   return (
     <PropertySection title={t("props.context")} value={`${pct}%`} valueTone="ink">
-      {/* biome-ignore lint/a11y/useSemanticElements: a <meter> can't take the token track and fill */}
-      <div
-        className="cb-meter"
-        data-part="meter"
-        role="meter"
-        aria-label={t("props.context")}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={pct}
-      >
-        <span style={{ width: `${pct}%` }} />
-      </div>
+      <UsageMeter label={t("props.context")} pct={pct} />
       <dl className="cb-context-facts" data-part="context-facts">
         <ContextRow label={t("props.model")}>{model}</ContextRow>
         {device || deviceBadge ? (

@@ -14,6 +14,9 @@ import { QueueModule } from "../../src/infra/queue/queue.module.js";
 import { KERNEL_BUS, KERNEL_POOL, REDIS } from "../../src/infra/tokens.js";
 import { createLogger } from "../../src/log.js";
 
+import { DockerDispatch } from "../../src/sandbox/docker-dispatch.js";
+import { DeviceProviders } from "../../src/sandbox/providers.js";
+
 const quiet = createLogger("error", { write: () => {} });
 
 let pgc: TestContainer;
@@ -44,7 +47,8 @@ describe("openKernelCli", () => {
       redis: false,
     });
     try {
-      for (const token of [REDIS, KERNEL_BUS, LockService]) {
+      expect(app.get(DeviceProviders)).toBeDefined();
+      for (const token of [REDIS, KERNEL_BUS, LockService, DockerDispatch]) {
         expect(() => app.get(token), String(token)).toThrow();
       }
       expect(await app.get(AccountsService).countSuperAdmins()).toBe(0);

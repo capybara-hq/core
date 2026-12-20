@@ -9,6 +9,7 @@ import { IsolatedRpcError } from "./rpc-frame.js";
 export async function readIsolatedGrant(
   db: KernelSchemaDb,
   grant: {
+    sameGrant?: ((identity: string) => boolean) | undefined;
     plugin: string;
     installedSha: string | null | undefined;
     /** A config-declared extension's revision (see `admittedApprovalCovers`). */
@@ -24,7 +25,8 @@ export interface IsolatedInvocationGrant {
   signal: AbortSignal;
   /** The org grant outlives any individual invocation of this revision. */
   authoritySignal?: AbortSignal;
-  confirm?(): Promise<boolean>;
+  /** Workspace destinations require the admission epoch even after a successful recheck. */
+  confirm?(binding?: "sameEpoch"): Promise<boolean>;
   release(): void;
   /** Whether this admission checked the grant against PostgreSQL (a cold grant, for metrics). */
   checked?: boolean;
@@ -232,14 +234,16 @@ export class IsolatedInvocationGrants {
     // The grant entry outlives the call: a linked signal, released with the call (linked-signal.ts).
     const call = linkSignals([entry.abort.signal]);
     let released = false;
+    const issuedEpoch = entry.epoch;
     entry.calls += 1;
     return {
       checked,
-      confirm: async () => {
+      confirm: async (binding) => {
         if (released || call.signal.aborted || orgs.get(orgId) !== entry) return false;
         const epoch = this.epochs.fresh() ?? (await this.epochs.ensureFresh());
         return (
           epoch !== undefined &&
+          (binding !== "sameEpoch" || epoch === issuedEpoch) &&
           !released &&
           !call.signal.aborted &&
           orgs.get(orgId) === entry &&

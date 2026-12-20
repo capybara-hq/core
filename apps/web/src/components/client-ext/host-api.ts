@@ -15,6 +15,9 @@ import {
   Card,
   CardGrid,
   CellTitle,
+  Checkbox,
+  CopyCode,
+  CopyField,
   DangerConfirm,
   DataTable,
   DetailPage,
@@ -31,6 +34,7 @@ import {
   ItemListItem,
   Kbd,
   KeyValue,
+  LinkButton,
   ListPage,
   Logo,
   Markdown,
@@ -41,6 +45,7 @@ import {
   Popover,
   PrincipalPicker,
   PropertySection,
+  RadioGroup,
   Segmented,
   Select,
   SettingsPage,
@@ -54,6 +59,7 @@ import {
   Textarea,
   TextLink,
   Tooltip,
+  UsageMeter,
   useSizeClass,
   useViewportSegments,
   type ViewportSegment,
@@ -528,15 +534,20 @@ function hostTemplate(Template: ComponentType<never>, name: string): ComponentTy
  * A plugin's TextLink with its link checked: a link the host refuses (not a same-origin path or
  * an http(s) URL) is dropped, and the words stay as plain text.
  */
-function HostTextLink(props: { href?: unknown; children?: ReactNode }) {
-  const checked = linkOf(props, "TextLink");
-  return typeof checked.href === "string"
-    ? createElement(
-        TextLink as ComponentType<{ href: string; children?: ReactNode }>,
-        { href: checked.href },
-        props.children,
-      )
-    : createElement("span", null, props.children);
+function hostLink(name: "TextLink" | "LinkButton") {
+  return function HostLink(props: { href?: unknown; children?: ReactNode }) {
+    const checked = linkOf(props, name);
+    return typeof checked.href === "string"
+      ? createElement(
+          (name === "LinkButton" ? LinkButton : TextLink) as ComponentType<{
+            href: string;
+            children?: ReactNode;
+          }>,
+          { href: checked.href },
+          props.children,
+        )
+      : createElement("span", null, props.children);
+  };
 }
 
 /** The design components a client bundle may use (`DESIGN_SUBSET`; their props are frozen per API). */
@@ -621,12 +632,18 @@ export const HOST_DESIGN: Record<string, ComponentType<never>> = {
   Spinner,
   Stack,
   StatusMark,
+  Checkbox,
+  CopyCode,
+  CopyField,
+  RadioGroup,
+  UsageMeter,
   Switch,
   Tabs: withLinks<{ items?: unknown[] }>(Tabs as unknown as ComponentType<never>, "Tabs", (p) =>
     Array.isArray(p.items) ? { ...p, items: p.items.map((i) => linkOf(i, "Tabs")) } : p,
   ),
   Text,
-  TextLink: HostTextLink,
+  LinkButton: hostLink("LinkButton"),
+  TextLink: hostLink("TextLink"),
   Textarea,
   Tooltip,
   ViewBlocks,

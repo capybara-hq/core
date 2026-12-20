@@ -980,10 +980,10 @@ describe("an invocation's first database lease, sent with its request (#1519)", 
       lease: { hardMs: 60_000 },
       deviceWork: "exec",
     });
-    await lanes.invoke("device-provider.settlement", [], { ...org("a"), deviceWork: "settlement" });
+    await lanes.invoke("device-provider.stopTree", [], { ...org("a"), deviceWork: "stopTree" });
     expect(frames.map((frame) => [frame.callback, frame.dbLease, frame.pgAcquire])).toEqual([
       ["device-provider.exec", "preissued-token-1", true],
-      ["device-provider.settlement", undefined, undefined],
+      ["device-provider.stopTree", undefined, undefined],
     ]);
   });
 
@@ -1879,6 +1879,37 @@ it("does not double the callback burst when two revisions serve simultaneously",
   expect(results.flat().sort()).toEqual(["accepted", "accepted", "overloaded", "overloaded"]);
   vi.advanceTimersByTime(500);
   await expect(next.invoke("run", ["b"], org("b"))).resolves.toEqual(["accepted"]);
+});
+
+it.each([
+  ["dialIn", "setup_dial_in_unavailable"],
+  ["devices", "setup_devices_unavailable"],
+] as const)("treats a child-claimed ctx.%s setup code as diagnostic only", async (group, code) => {
+  const lines: string[] = [];
+  const logger = createLogger("warn", { write: (line) => lines.push(line) });
+  const onStartFailure = vi.fn<NonNullable<IsolatedLaneOptions["onStartFailure"]>>((report) => {
+    logger.warn("Isolated extension lane failed to start", { ...report });
+  });
+  const onCrash = vi.fn();
+  const lanes = supervisor(undefined, "revision-a", onCrash, undefined, undefined, {
+    onStartFailure,
+  });
+  beforeInitialize = async () => {
+    const claimed = new IsolatedRpcError(code);
+    claimed.message = "fixture-setup-secret";
+    throw claimed;
+  };
+  const reason = `Isolated extension setup failed. ctx.${group} is unavailable in isolation. Do not read it during setup. Read it only when needed inside in-process provider methods.`;
+  await expect(lanes.register()).rejects.toMatchObject({ code, message: reason });
+  expect(onStartFailure).toHaveBeenCalledExactlyOnceWith({
+    mode: "registration",
+    failure: "error",
+    category: "setup_failed",
+    reason,
+  });
+  expect(lines.join("")).toContain(reason);
+  expect(lines.join("")).not.toContain("fixture-setup-secret");
+  expect(onCrash).toHaveBeenCalledExactlyOnceWith(1_000, "start_failed");
 });
 
 it("does not log worker text even if it claims to be a PID 1 observation", async () => {

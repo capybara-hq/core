@@ -1,5 +1,18 @@
 # @capybara-hq/plugin-tools
 
+## 0.1.0-rc.48
+
+### Patch Changes
+
+- 7a1008a: Read an optional exact `capybara.minKernel` version from a plugin's package.json when generating its marketplace entry. Validate new entries and keep the minimum of each published version unchanged.
+- Updated dependencies [2c994fd]
+- Updated dependencies [d8668eb]
+- Updated dependencies [fb55c93]
+- Updated dependencies [6dd73c7]
+- Updated dependencies [e77ac2e]
+  - @capybara-hq/kernel@0.1.0-rc.205
+  - @capybara-hq/plugin-sdk@0.1.0-rc.141
+
 ## 0.1.0-rc.47
 
 ### Patch Changes
