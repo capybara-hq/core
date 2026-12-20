@@ -202,7 +202,10 @@ export async function main(
         return runConfigCheck(env, io);
       case "e2b-cleanup-legacy":
         try {
-          const config = await loadConfig(env);
+          const config = await loadConfig(env).catch(() => {
+            log.error("E2B legacy cleanup failed", { stage: "configuration" });
+            throw new Error("E2B legacy cleanup incomplete");
+          });
           log.addSecrets(secretValues(KernelConfigSchema, config));
           await cleanupLegacyE2b(config, {
             logger: log,

@@ -8,9 +8,10 @@ migrate.
 
 Upgrade the kernel and the thin `device-e2b` plugin together at the #2312 cutover.
 Back up any files you need from old devices. Drain **every** replica running the
-in-process provider and stop new device creation before applying the plugin migration.
-It drops the old `commands`, `stop_receipts` and `instances` tables. It does not delete
-the sandboxes. Old devices become unavailable and must be recreated.
+in-process provider and stop new device creation before switching providers.
+The thin plugin leaves `commands`, `stop_receipts` and `instances` unused for one release.
+A separate migration can remove them after the drain is documented. The upgrade leaves
+the sandboxes in place. Old devices become unavailable and must be recreated.
 
 Use the new CLI with the original team's API key. Explicitly configure the platform's
 `apiUrl` (HTTPS origin), `domain` (lowercase sandbox hostname) and `apiKey`. For a private
@@ -28,15 +29,17 @@ capybara devices e2b cleanup-legacy
 
 Review the sandbox id, state and name on every line. The scan covers running and paused VMs
 with a `capybara-sandbox-name` like `cap-device-<id>` and **no** `capybara-deployment` marker.
-The automatic inventory cannot attribute these VMs to a deployment.
+The CLI labels a VM `deletable` only if this deployment has a `device-e2b` device row
+with that id. Other matches are `unattributed` and never deleted. Old `sandbox@1`
+VMs named `cap-<conversationId>` are out of scope and require manual removal.
 
-**Another deployment in the same team may own matching sandboxes.** Confirmation repeats
-the scan and deletes all matches, including any new matches. If any might belong to another
-deployment, stop and coordinate with its operator. Keep legacy creation stopped. Only when
-all matches can be permanently deleted, run
+Keep legacy creation stopped. After reviewing the deletable VMs, substitute the printed
+SHA-256 digest of their sorted sandbox ids below. Confirmation repeats the scan and
+refuses any change to that set before deleting anything. The CLI rechecks each VM and
+its device row before deletion.
 
 ```sh
-capybara devices e2b cleanup-legacy --confirm
+capybara devices e2b cleanup-legacy --confirm <digest>
 ```
 
 The command records `device.cloud_legacy_delete_requested` before each deletion and

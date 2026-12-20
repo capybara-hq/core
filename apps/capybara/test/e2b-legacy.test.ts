@@ -3,13 +3,18 @@ import { parseCli, UsageError } from "../src/args.js";
 
 const command = ["devices", "e2b", "cleanup-legacy"];
 it("requires a single explicit confirmation only for E2B legacy cleanup", () => {
-  expect(parseCli(command)).toEqual({ command: "e2b-cleanup-legacy", confirm: false });
-  expect(parseCli([...command, "--confirm"])).toEqual({
+  expect(parseCli(command)).toEqual({ command: "e2b-cleanup-legacy", confirm: undefined });
+  const digest = "ab".repeat(32);
+  expect(parseCli([...command, "--confirm", digest])).toEqual({
     command: "e2b-cleanup-legacy",
-    confirm: true,
+    confirm: digest,
   });
   for (const extra of [
     ["--yes"],
+    ["--confirm"],
+    ["--confirm", digest, "--confirm", digest],
+    ["--confirm", "g".repeat(64)],
+    ["--confirm", digest.slice(1)],
     ["--confirm", "--confirm"],
     ["--confirm", "false"],
     ["--role", "api"],
