@@ -29,11 +29,9 @@ import {
  *   addresses: an undici `Agent` whose `connect.lookup` answers only those addresses,
  *   so there is no second DNS lookup (no rebinding), while the Host header and TLS SNI keep the
  *   original hostname. Standalone callers use one agent per request;
- * - with `policy.proxy` (`net.httpsProxy`), an https URL whose host is not loopback and not in
- *   `noProxy` tunnels through the proxy (`proxy.ts`) instead: the host is not resolved locally
- *   (the proxy resolves it and owns SSRF protection for the resolved address), but an IP-literal
- *   host is still checked against the private ranges and `allowPrivateHosts`; an origin a
- *   `net.privateEndpoints` alias admitted (`policy.privateEndpoint`) never uses the proxy;
+ * - proxied HTTPS targets pass local address checks before hostname CONNECT unless the platform
+ *   delegates DNS to the proxy. The proxy must also check its own answers. Loopback, noProxy,
+ *   private host grants and reviewed private endpoint aliases stay direct and pinned;
  * - redirects are never followed: a 3xx (other than 304) is {@link NetDeniedError} `net.redirect`,
  *   or, with `redirects: "return"`, returned to the caller as is (its body unread);
  * - with `maxBytes`, a declared or streamed body over the limit is {@link NetBodyTooLargeError}.
@@ -476,7 +474,7 @@ export type CheckedEgress = {
  * The checks every guarded egress runs before any I/O to the destination, shared by
  * {@link safeFetch} and the upgrade connector (`upgrade.ts`): the URL and its scheme (https; plain
  * http only for an alias origin, an allowed loopback host or an exact trusted origin), the egress
- * proxy decision, then (unless proxied) one resolution of the host by {@link resolvePublic} with
+ * proxy decision, then (unless delegated) one resolution of the host by {@link resolvePublic} with
  * every address checked. The caller connects only to `route.ips` (or through `route.proxyUrl`).
  * `signal` stops the wait for DNS.
  */
@@ -490,8 +488,8 @@ export async function checkEgress(
 }
 
 /**
- * {@link checkEgress}, answered at once when no DNS lookup is needed (an IP literal, a mapped or a
- * proxied host): egress checks every request, and each await costs it event-loop ticks.
+ * {@link checkEgress}, answered at once when no DNS lookup is needed (an IP literal, a mapped host or
+ * delegated DNS): egress checks every request, and each await costs it event-loop ticks.
  */
 function checkEgressNow(
   url: string,
@@ -535,7 +533,8 @@ function checkEgressNow(
     target.protocol === "https:" &&
     !aliased &&
     !isLoopbackHost(host) &&
-    !bypassesProxy(host, proxy.noProxy);
+    !bypassesProxy(host, proxy.noProxy) &&
+    !hostEntryExempts(host, policy);
   signal.throwIfAborted();
   const checked = (ips: string[]): CheckedEgress => ({
     target,
@@ -547,13 +546,15 @@ function checkEgressNow(
     mapped: mapped !== undefined,
   });
   if (mapped !== undefined) return checked(mapped);
-  // an IP literal needs no lookup: checked at once, nothing to wait for
-  if (isIP(host) !== 0) return checked(checkPublicAddresses(host, [host], policy, target.origin));
-  // behind the proxy a name is not resolved here: the proxy resolves it
-  if (proxied) return checked([]);
+  // Origin trust (e.g. an internal registry) applies only to direct connections. A proxy
+  // resolves the hostname independently, so it must also enforce its own address checks.
+  const origin = proxied ? undefined : target.origin;
+  // An IP literal always gets checked, even with delegated DNS.
+  if (isIP(host) !== 0) return checked(checkPublicAddresses(host, [host], policy, origin));
+  if (proxied && proxy.resolvesNames === true) return checked([]);
   const trace = netFetchTrace();
   if (trace) trace.lookups++;
-  return resolveUnlessAborted(host, policy, opts.lookup, target.origin, signal).then(checked);
+  return resolveUnlessAborted(host, policy, opts.lookup, origin, signal).then(checked);
 }
 
 /** {@link resolvePublic}; getaddrinfo cannot be cancelled: stop waiting for it when the caller gives up. */
@@ -561,7 +562,7 @@ async function resolveUnlessAborted(
   host: string,
   policy: NetPolicy,
   lookup: LookupFn | undefined,
-  origin: string,
+  origin: string | undefined,
   signal: AbortSignal,
 ): Promise<string[]> {
   let onAbort = () => {};

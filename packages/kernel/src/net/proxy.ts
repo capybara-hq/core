@@ -1,16 +1,13 @@
 import { isIP, connect as netConnect, type Socket } from "node:net";
 import { connect as tlsConnect } from "node:tls";
 import { Agent, buildConnector } from "undici";
-import { NetDeniedError, normalizeHost } from "./public-address.js";
+import { NetDeniedError, type NetPolicy, normalizeHost } from "./public-address.js";
 
 /**
  * Tunneling untrusted downloads through an HTTP(S) egress proxy with `CONNECT` (`net.httpsProxy`).
  *
- * Behind a proxy the kernel does not resolve the target: the proxy does, and the kernel's own DNS
- * may answer fake or internal addresses (e.g. a fake-IP resolver answering 198.18.0.0/15) that say
- * nothing about where the proxy connects. `safeFetch` therefore checks only the hostname rules
- * (IP-literal targets against the private ranges and `allowPrivateHosts`; `allowedHosts` is checked
- * by the callers on the hostname) and leaves SSRF protection for resolved addresses to the proxy.
+ * The kernel checks local DNS before CONNECT unless the platform delegates resolution.
+ * CONNECT still carries the hostname, so the proxy must enforce policy on its own answers.
  *
  * The proxy URL may carry credentials (`http://user:pass@proxy:3128`, sent as Basic
  * `Proxy-Authorization`); they never appear in errors or logs: messages name the proxy by host and
@@ -18,12 +15,19 @@ import { NetDeniedError, normalizeHost } from "./public-address.js";
  */
 
 /** The egress proxy part of a `NetPolicy`. */
-export type NetProxy = {
-  /** `http://` or `https://` proxy URL, optionally with `user:password@`. */
-  url: string;
-  /** Hostnames that bypass the proxy (an entry also matches its subdomains). */
+export type NetProxy = NonNullable<NetPolicy["proxy"]>;
+
+export function proxyPolicy(net: {
+  httpsProxy?: string | undefined;
   noProxy: string[];
-};
+  proxyResolvesNames: boolean;
+}): { proxy?: NetProxy } {
+  return net.httpsProxy === undefined
+    ? {}
+    : {
+        proxy: { url: net.httpsProxy, noProxy: net.noProxy, resolvesNames: net.proxyResolvesNames },
+      };
+}
 
 /**
  * How long opening the tunnel may take in total: connecting to the proxy plus its whole `CONNECT`
@@ -160,7 +164,7 @@ function connectRefusal(status: number, target: string, label: string, authority
 /**
  * A raw `CONNECT` tunnel to `host:port` through `proxyUrl` (the upgrade connector's, `upgrade.ts`;
  * `proxyAgent` is fetch's): resolves with the proxy socket once the proxy answered 2xx, the
- * target never resolved locally. One deadline covers connecting to the proxy and its whole answer
+ * target hostname preserved. One deadline covers connecting to the proxy and its whole answer
  * (`timeoutMs`); `signal` destroys the socket. A non-2xx answer rejects with the same
  * {@link NetDeniedError} as fetch's tunnel; messages name the proxy by host and port only.
  */

@@ -400,12 +400,12 @@ describe("ctx.net.websocket: checks before and at connect time", () => {
     expect(ws.readyState).toBe(1);
   });
 
-  it("tunnels through the egress proxy with CONNECT and never resolves the target", async () => {
+  it("checks local DNS before opening a CONNECT tunnel", async () => {
     cfg.net.httpsProxy = `http://127.0.0.1:${proxyPort}`;
     const ws = track(await makeNet().websocket("wss://ws.example/ws"));
     expect(connects).toEqual(["ws.example:443"]);
     expect(dialed).toEqual([]);
-    expect(lookups).toEqual([]);
+    expect(lookups).toEqual(["ws.example"]);
     const reply = nextMessage(ws);
     ws.send("through the tunnel");
     expect(await reply).toBe("through the tunnel");

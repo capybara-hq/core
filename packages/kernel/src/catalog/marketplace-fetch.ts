@@ -3,6 +3,7 @@ import { type MarketplaceManifest, parseMarketplaceManifest } from "@capybara-hq
 import type { KernelConfig } from "../config/schema.js";
 import { ApiError } from "../errors.js";
 import type { KernelFetch } from "../net/kernel-fetch-owner.js";
+import { proxyPolicy } from "../net/proxy.js";
 import { type LookupFn, NetDeniedError, type NetPolicy } from "../net/public-address.js";
 import { describeFetchError, safeFetch } from "../net/safe-fetch.js";
 import { isLoopback, readCapped } from "../packages/npm.js";
@@ -91,9 +92,7 @@ export function marketplaceNetPolicy(
     allowInsecureLoopback: config.marketplaces.allowInsecureLoopback,
     allowPrivateHosts: config.net.allowPrivateHosts,
     trustedOrigins: [new URL(config.packages.npmRegistry).origin],
-    ...(config.net.httpsProxy !== undefined && {
-      proxy: { url: config.net.httpsProxy, noProxy: config.net.noProxy },
-    }),
+    ...proxyPolicy(config.net),
   };
 }
 

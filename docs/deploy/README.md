@@ -1133,11 +1133,11 @@ other plugins) go through the catalog:
   TLS to the target itself (the certificate is still checked for the target's hostname); credentials
   in the URL go out as Basic `Proxy-Authorization` and never appear in logs or errors. The standard
   `HTTPS_PROXY` / `NODE_USE_ENV_PROXY` variables are not read. With a proxy:
-  - the kernel does **not** resolve the target's hostname: the proxy does. Blocking private,
-    internal and metadata addresses for DNS names is then **the proxy's job**: configure it to refuse
-    them (most corporate proxies do). The kernel still refuses IP-literal URLs in private ranges
-    (unless `net.allowPrivateHosts` lists them) and link-local IP literals, and still applies
-    `marketplaces.allowedHosts`, https-only and no redirects.
+  - By default the kernel resolves the target locally before each CONNECT and refuses any
+    private, reserved, loopback or link-local answer. CONNECT still carries the hostname, so
+    configure the proxy to deny private and metadata addresses on its own DNS answers as well.
+    Hosts granted by `net.allowPrivateHosts` (or an organization's equivalent host grants for
+    `ctx.net`) and reviewed private endpoint aliases go direct with local checks and pinning.
   - `net.noProxy` (default `[]`; e.g. `CAPYBARA_NET__NO_PROXY='["gitlab.corp.example"]'`) lists
     hostnames or IPs that go direct (an entry also matches its subdomains). Those are resolved locally
     and pinned as above, so an internal host listed there also needs `net.allowPrivateHosts`.
@@ -1146,10 +1146,11 @@ other plugins) go through the catalog:
     goes in `net.noProxy` (its origin is trusted, so it needs no `net.allowPrivateHosts`
     entry). An `http://` registry is fetched directly.
 
-  This is also the fix for a fake-IP DNS resolver (one that answers every name with an address in
-  `198.18.0.0/15`, as some proxy and VPN clients do): without a proxy every host looks private and
-  downloads are refused, so either set `net.httpsProxy`, give the kernel real DNS, or list each host
-  by name in `net.allowPrivateHosts`.
+  A fake-IP resolver returning `198.18.0.0/15` causes local checks to fail. Give the kernel
+  real DNS or, **only when the proxy enforces private-address denial**, set
+  `net.proxyResolvesNames: true` (`CAPYBARA_NET__PROXY_RESOLVES_NAMES=true`) and restart.
+  This platform-only option defaults to false. Enabling it skips local DNS and delegates SSRF
+  protection for proxied hostnames to the proxy. IP literals and direct routes remain checked.
 - **CLI**, inside a running kernel container:
 
   ```bash
@@ -2005,7 +2006,7 @@ address needs a `net.privateEndpoints` alias named `e2b`, with its origin set to
 Without the alias, or once its decision is revoked or the plugin is uninstalled, private E2B work
 and cleanup stay owed and retry; they are never dropped. A public `apiUrl` needs no alias, so
 cleanup continues after uninstall. When `net.httpsProxy` is set and a public `apiUrl` is not in
-`net.noProxy`, the proxy resolves E2B's hosts and owns DNS and SSRF protection for them; the
+`net.noProxy`, the kernel checks E2B's hosts locally before CONNECT unless DNS is delegated. The
 `e2b` alias always bypasses the proxy. Replicas that run no `device-e2b` instance, such as a worker
 without isolation, decide the alias from the installed revision's grant, so the sweep still
 reaches a private E2B there.

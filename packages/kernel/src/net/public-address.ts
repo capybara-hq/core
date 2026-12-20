@@ -210,9 +210,9 @@ export type NetPolicy = {
   trustedOrigins: string[];
   /**
    * `net.httpsProxy` / `net.noProxy`: https downloads tunnel through this proxy (see `proxy.ts`);
-   * the target is then resolved by the proxy, not checked here, except IP-literal hosts.
+   * names are checked locally first unless the platform explicitly delegates DNS.
    */
-  proxy?: { url: string; noProxy: string[] };
+  proxy?: { url: string; noProxy: string[]; resolvesNames?: boolean };
   /**
    * Set for an extension's request (`ctx.net.fetch`): loopback and unspecified addresses are
    * refused whatever the exemptions (unless `allowInsecureLoopback`), `*.domain` entries in
