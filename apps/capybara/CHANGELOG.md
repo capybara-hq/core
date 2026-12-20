@@ -1,5 +1,28 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.235
+
+### Minor Changes
+
+- cfa242f: Add the operator command `capybara devices e2b cleanup-legacy` to list legacy E2B sandboxes
+  and audit confirmed deletions. Review the team-wide dry run and pass its digest with `--confirm <digest>`. Only devices attributed to this deployment qualify.
+
+### Patch Changes
+
+- cc46c4f: Update the Docker sandbox agent digest to match the device-docker rc.45 source pinned by bootstrap.
+  Docker deployments need a sandbox image built with the matching agent tree.
+- Updated dependencies [ad40b31]
+- Updated dependencies [ad40b31]
+- Updated dependencies [cc46c4f]
+- Updated dependencies [cfa242f]
+- Updated dependencies [2ecb89d]
+- Updated dependencies [e27b346]
+- Updated dependencies [ad40b31]
+- Updated dependencies [ad40b31]
+- Updated dependencies [758ea12]
+- Updated dependencies [f5f478b]
+  - @capybara-hq/kernel@0.1.0-rc.206
+
 ## 0.1.0-rc.234
 
 ### Patch Changes
