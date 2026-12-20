@@ -305,9 +305,10 @@ export async function e2bDispatch(
       }
       const next = desired ? ready + JSON.stringify(desired) : boot ? ready + "closed" : previous;
       if (desired && (boot || previous !== next)) {
-        if (!boot || uncertain) await killAll(vm);
+        const changing = uncertain || (previous?.startsWith(ready) && previous !== next);
+        if (changing) await killAll(vm);
         await vm.network(desired);
-        if (!boot || uncertain) await killAll(vm);
+        if (changing) await killAll(vm);
       }
       // A work error after verification does not invalidate the confirmed network.
       confirmed = next;

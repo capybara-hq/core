@@ -1041,6 +1041,28 @@ describe("isolated lifecycle", () => {
     await run(active, "destroyFileSystem", { fileSystem: fs });
     expect(fake.sandboxes.has(h.id)).toBe(false);
   });
+  it("keeps both kill barriers when a running resume narrows policy", async () => {
+    const c = bound(await device());
+    await create(c);
+    const id = (await row(c.generation))?.engine_resource_id as string;
+    const call = { ...c, instanceId: id };
+    const h = { id, networkFence: { token: 4 } };
+    const spy = agent();
+    try {
+      await run(call, "resume", { h, rules });
+      spy.mockClear();
+      await run(call, "resume", { h, rules: { ...rules, publicNetwork: { allowlist: [] } } });
+      expect(spy.mock.calls.map((c) => c[2][0])).toEqual([
+        "settle",
+        "harden",
+        "version",
+        "kill.all",
+        "kill.all",
+      ]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
   it("refuses non-root exec before the first hardening without starting any process", async () => {
     const c = bound(await device());
     await create(c);
