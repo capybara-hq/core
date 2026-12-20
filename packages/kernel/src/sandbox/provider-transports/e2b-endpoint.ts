@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import type { Logger } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
@@ -90,23 +91,27 @@ export function e2bEndpointNet(
           ? decision(alias)
           : { allowed: false, reason: "ungranted" },
     });
-  const api = make(services.config);
+  // One bounded pool per net. The pool keys by origin and authorization and reaps
+  // idle clients. Scope only the validated alias substitution to this fetch.
+  const envd = new AsyncLocalStorage<{ apiOrigin: string; origin: string }>();
+  const shared = make({
+    get: () => {
+      const cfg = services.config.get();
+      const target = envd.getStore();
+      if (!target) return cfg;
+      const alias = cfg.net.privateEndpoints?.e2b;
+      const privateEndpoints =
+        alias && new URL(alias.origin).origin === target.apiOrigin
+          ? { e2b: { ...alias, origin: target.origin } }
+          : {};
+      return { ...cfg, net: { ...cfg.net, privateEndpoints } };
+    },
+  });
   return {
-    fetch: api.fetch,
-    // Only requestFor can supply a validated envd origin. Keep the alias restrictions and
-    // resolve this host independently, without changing the config seen by ctx.net.
-    [forEnvd]: (apiOrigin, origin) =>
-      make({
-        get: () => {
-          const cfg = services.config.get();
-          const alias = cfg.net.privateEndpoints?.e2b;
-          const privateEndpoints =
-            alias && new URL(alias.origin).origin === apiOrigin
-              ? { e2b: { ...alias, origin } }
-              : {};
-          return { ...cfg, net: { ...cfg.net, privateEndpoints } };
-        },
-      }),
+    fetch: shared.fetch,
+    [forEnvd]: (apiOrigin, origin) => ({
+      fetch: (...args) => envd.run({ apiOrigin, origin }, () => shared.fetch(...args)),
+    }),
   };
 }
 
@@ -366,6 +371,10 @@ export class E2bEndpoint {
       if (response.status >= 300 && response.status <= 399) {
         await response.body?.cancel().catch(() => {});
         throw new E2bEndpointError("redirect", response.status);
+      }
+      if (envd && !response.ok) {
+        await response.body?.cancel().catch(() => {});
+        throw new E2bEndpointError("wire", undefined, false, true);
       }
       const nextToken = response.headers.get("x-next-token") ?? undefined;
       const streamed =

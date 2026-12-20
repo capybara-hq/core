@@ -1,3 +1,4 @@
+import { getEventListeners } from "node:events";
 import { Agent } from "undici";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CloudKeyProbe } from "../../src/erasure/cloud-credential-retire.js";
@@ -343,6 +344,47 @@ describe("E2bEndpoint: device-e2b's private-endpoint decision", () => {
 
   const privateEnvd = (id: string) => envd({ origin: `https://49983-${id}.e2b.internal` });
 
+  it("shares one bounded pool and shutdown listener across repeated envd requests", async () => {
+    const life = new AbortController();
+    const endpoint = new E2bEndpoint({
+      config: async () => privateConfig,
+      net: e2bEndpointNet(services(), granted, life.signal),
+    });
+    const listeners = () => getEventListeners(life.signal, "abort").length;
+    const initial = listeners();
+    try {
+      for (const id of ["sb7", "sb7", "sb8", "sb7"])
+        await endpoint.request(privatePin, privateEnvd(id), life.signal).catch(() => {});
+      expect(listeners()).toBe(initial);
+      expect(pinned).toEqual([["10.9.0.6"], ["10.9.0.7"]]);
+    } finally {
+      life.abort();
+    }
+    expect(listeners()).toBe(0);
+  });
+  it("validates the raw private envd origin before reading the alias grant", async () => {
+    const grant = vi.fn(granted);
+    const ep = endpointWith(grant);
+    for (const origin of [
+      "https://49983-SB7.e2b.internal",
+      "https://49983-sb7.e2b.internal.",
+      "https://49983-sb7.e2b.internal:443",
+      "https://user@49983-sb7.e2b.internal",
+      "https://49983-sb7.other.internal",
+    ]) {
+      expect(await reason(ep.request(privatePin, envd({ origin }), signal))).toBe("wire");
+    }
+    expect(grant).not.toHaveBeenCalled();
+    expect(pinned).toEqual([]);
+  });
+  it("refuses a forbidden address even when the derived alias is granted", async () => {
+    const grant = vi.fn(granted);
+    expect(await denied(endpointWith(grant).request(privatePin, privateEnvd("sb9"), signal))).toBe(
+      "net.private_address",
+    );
+    expect(grant).toHaveBeenCalledWith("e2b");
+    expect(pinned).toEqual([]);
+  });
   it("pins each envd host separately under the API alias and checks each decision", async () => {
     const decision = vi.fn(granted);
     const endpoint = endpointWith(decision);
