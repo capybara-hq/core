@@ -1,6 +1,12 @@
 "use client";
 
-import { QuestionBlock, type QuestionState, useToast } from "@capybara-hq/design";
+import {
+  ApprovalBlock,
+  type ApprovalState,
+  QuestionBlock,
+  type QuestionState,
+  useToast,
+} from "@capybara-hq/design";
 import { useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import { useState } from "react";
@@ -13,7 +19,7 @@ import { useErrorMessage } from "../lib/use-error-message";
 
 /**
  * A local agent's request to the person (an `external_request` event of an external conversation):
- * one button per option, in the page's language, the first the primary. Pressing one answers at
+ * explicit permissions use the shared approval card. Other choices use the question card. Pressing one answers at
  * once through the conversation's `external-requests` route; the answer reaches the log as
  * `external_request_answered`, and the card then reads which option was chosen. A request someone
  * else answered first (409 `conversation.request_answered`) reads as answered too, naming the
@@ -97,6 +103,58 @@ export function ExternalRequestCard({
     }
   }
 
+  // The decision selects the presentation only. The target owns every opaque answer ID.
+  if (item.options.some((o) => o.answer && o.answer.decision !== "choice")) {
+    const decision = item.options.find((o) => o.id === item.answered?.optionId)?.answer?.decision;
+    const result = item.answered
+      ? labelOf(item.answered.optionId)
+      : lateAnswer && state.kind === "answered"
+        ? t("answered")
+        : undefined;
+    const approval: ApprovalState =
+      state.kind === "pending"
+        ? state
+        : {
+            kind: "decided",
+            who: "",
+            when: "",
+            decision:
+              state.kind === "expired"
+                ? "expired"
+                : decision === "allow" || decision === "allow-session"
+                  ? "approved"
+                  : decision === "deny"
+                    ? "denied"
+                    : "cancelled",
+            ...(state.kind === "cancelled" && state.label ? { reason: state.label } : {}),
+          };
+    return (
+      <ApprovalBlock
+        tool={item.title}
+        toolKey=""
+        input={{}}
+        scopes={[]}
+        state={approval}
+        {...(item.detail ? { summary: item.detail } : {})}
+        {...(result
+          ? { resultLabel: result, awaitingResult: !decision || decision === "choice" }
+          : {})}
+        actions={item.options.map((o) => ({
+          id: o.id,
+          label: labelOf(o.id),
+          kind:
+            o.answer?.decision === "allow"
+              ? "once"
+              : o.answer?.decision === "allow-session"
+                ? "session"
+                : o.answer?.decision === "deny" || o.answer?.decision === "cancel"
+                  ? "reject"
+                  : "other",
+          onSelect: () => void answer(o.id),
+        }))}
+      />
+    );
+  }
   return (
     <div data-role="external-request" data-request-id={item.requestId}>
       <QuestionBlock

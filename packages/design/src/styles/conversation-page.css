@@ -2838,8 +2838,7 @@ button.cb-property-row {
     max-width: 85%;
     margin-inline-start: auto;
   }
-  /* one row: 拒绝, the wider grants, 批准. The buttons' flex-basis is 0, so they never wrap to a
-     second row (a label too long wraps inside its button); the policy note takes the row under. */
+  /* Two decisions share a row. Larger action sets stack below. */
   .cb-hcard-actions {
     align-items: stretch;
   }

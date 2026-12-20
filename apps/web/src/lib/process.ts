@@ -169,7 +169,6 @@ export function classOf(e: TimelineEntry): EntryClass {
     case "skill-report":
     case "external-request":
     case "external-notice":
-    case "external-turn":
       return "message";
     default: {
       const never: never = e;
@@ -256,7 +255,6 @@ const ENDS_TAIL: ReadonlySet<ThreadEntry["kind"]> = new Set([
   "pending",
   "external-request",
   "external-notice",
-  "external-turn",
 ]);
 
 const isLive = (status: TimelineTool["row"]["status"]) =>
@@ -509,7 +507,6 @@ export function groupProcess(
       case "skill-report":
       case "external-request":
       case "external-notice":
-      case "external-turn":
         close("ended");
         out.push(e);
         break;

@@ -13,8 +13,7 @@ import type { ExternalRequestItem, TimelineEntry, TimelineTool } from "./timelin
  *   messages become one process block.
  * - `external_request` is an `external-request` entry; `external_request_answered` fills its
  *   answer, `external_request_closed` the reason the target closed it without one (the first of
- *   the two stands, as in the kernel). `external_turn` with `state: "failed"` is an `external-turn` entry (the error
- *   divider); an ended turn draws nothing.
+ *   the two stands, as in the kernel). `external_turn` settles the same run and process rows as chat.
  *
  * Nothing here is model-visible and no event has a run: the entries carry no step.
  */
@@ -122,12 +121,28 @@ export function buildExternalTimeline(events: readonly ConversationEvent[]): Tim
         // the turn is over: an activity still running never ended
         for (const t of activities.values())
           if (t.row.status === "running") t.row.status = "cancelled";
-        if (e.payload.state === "failed")
-          out.push({
-            kind: "external-turn",
-            key: `ext-turn:${e.seq}`,
-            error: e.payload.error ?? "",
-          });
+        out.push({
+          kind: "run",
+          key: `ext-turn:${e.seq}`,
+          origin: "target",
+          runId: null,
+          at: e.createdAt,
+          model: null,
+          tokens: null,
+          durationMs: null,
+          ...(e.payload.state === "ended"
+            ? { status: "ok" as const }
+            : e.payload.error === "The agent process stopped. Please resend the message."
+              ? { status: "stopped" as const, byAccountId: null }
+              : {
+                  status: "failed" as const,
+                  code: "conversation.target_failed",
+                  message: e.payload.error ?? "",
+                  hook: null,
+                  retry: null,
+                  retried: false,
+                }),
+        });
         break;
       default:
         break;
