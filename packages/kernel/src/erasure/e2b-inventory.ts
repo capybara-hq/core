@@ -216,8 +216,9 @@ export class E2bInventory {
 
   @LockedCron("*/10 * * * *", { name: "device-e2b-inventory" })
   async sweep(signal?: AbortSignal) {
-    const deadline = AbortSignal.timeout(RUN_MS);
-    const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
+    const linked = linkSignals([signal]);
+    linked.deadline(RUN_MS);
+    const active = linked.signal;
     try {
       let cursor: string | undefined;
       do {
@@ -225,7 +226,11 @@ export class E2bInventory {
         cursor = await this.recoverCreates(cursor);
       } while (cursor);
     } finally {
-      if (!active.aborted) await this.run(active);
+      try {
+        if (!active.aborted) await this.run(active);
+      } finally {
+        linked.dispose();
+      }
     }
   }
 
