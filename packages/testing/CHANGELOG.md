@@ -1,5 +1,20 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.112
+
+### Patch Changes
+
+- 2c994fd: Support exact HTTPS trusted origins for configured model endpoints on both tiers of packed model conformance tests.
+- Updated dependencies [2c994fd]
+- Updated dependencies [d8668eb]
+- Updated dependencies [fb55c93]
+- Updated dependencies [6dd73c7]
+- Updated dependencies [7a1008a]
+- Updated dependencies [e77ac2e]
+  - @capybara-hq/kernel@0.1.0-rc.205
+  - @capybara-hq/plugin-sdk@0.1.0-rc.141
+  - @capybara-hq/plugin-tools@0.1.0-rc.48
+
 ## 0.1.0-rc.111
 
 ### Patch Changes
