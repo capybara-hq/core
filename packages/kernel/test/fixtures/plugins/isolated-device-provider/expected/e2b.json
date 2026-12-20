@@ -140,7 +140,6 @@
     "response": {
       "sandboxID": "sb7",
       "templateID": "tpl7",
-      "domain": "example.invalid",
       "envdAccessToken": { "$secret": "envdToken" }
     }
   },
@@ -175,7 +174,6 @@
       "sandboxID": "sb7",
       "metadata": { "capybara-sandbox-name": "m-67f914a5f36401d316c7e71c9851a5b8" },
       "templateID": "tpl7",
-      "domain": "example.invalid",
       "state": "running",
       "envdAccessToken": { "$secret": "envdToken" }
     }
@@ -192,7 +190,6 @@
       "sandboxID": "sb7",
       "metadata": { "capybara-sandbox-name": "m-67f914a5f36401d316c7e71c9851a5b8" },
       "templateID": "tpl7",
-      "domain": "example.invalid",
       "state": "paused"
     }
   },

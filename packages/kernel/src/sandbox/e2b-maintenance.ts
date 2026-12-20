@@ -14,6 +14,7 @@ import {
 import { E2bCreateIntents } from "./e2b-create.js";
 import type { CommandStopBinding } from "./provider-emergency-stop.js";
 import { AGENT_DIGEST, agentFrame } from "./provider-transports/e2b-agent.js";
+import { e2bResponseDomain } from "./provider-transports/e2b-profile.js";
 
 type Key = { orgId: string; deviceId: string; instanceId: string; allocationId: string };
 function refuse(): never {
@@ -138,7 +139,7 @@ export class E2bMaintenance {
       return z
         .object({
           sandboxID: z.literal(key.instanceId),
-          domain: z.literal(domain),
+          domain: e2bResponseDomain(domain),
           metadata: z.object({
             "capybara-sandbox-name": z.literal(markers.sandbox(key.allocationId)),
             "capybara-deployment": z.literal(markers.deployment(route.deploymentId)),

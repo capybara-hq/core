@@ -7,7 +7,7 @@ import { CREATE_FENCE_MS } from "../sandbox/e2b-create.js";
 import { E2bMarkers } from "../sandbox/e2b-markers.js";
 import { confirmsE2bNetwork } from "../sandbox/provider-transports/e2b-egress.js";
 import { isE2bError } from "../sandbox/provider-transports/e2b-endpoint.js";
-import { e2bRequestDigest } from "../sandbox/provider-transports/e2b-profile.js";
+import { e2bRequestDigest, e2bResponseDomain } from "../sandbox/provider-transports/e2b-profile.js";
 import {
   type Access,
   CloudErasureHost,
@@ -123,7 +123,7 @@ export class E2bCloudErasure extends CloudErasureHost {
       const vm = identity
         .extend({
           sandboxID: z.literal(resource),
-          domain: z.literal(domain),
+          domain: e2bResponseDomain(domain),
           templateID: z.string().min(1),
           state: z.enum(["running", "paused"]),
         })

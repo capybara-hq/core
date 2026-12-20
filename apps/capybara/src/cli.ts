@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { parseEnv } from "node:util";
 import {
   asPlatform,
+  cleanupLegacyE2b,
   createLogger,
   installProcessGuards,
   KernelConfigSchema,
@@ -199,6 +200,25 @@ export async function main(
         );
       case "config-check":
         return runConfigCheck(env, io);
+      case "e2b-cleanup-legacy":
+        try {
+          const config = await loadConfig(env).catch(() => {
+            log.error("E2B legacy cleanup failed", { stage: "configuration" });
+            throw new Error("E2B legacy cleanup incomplete");
+          });
+          log.addSecrets(secretValues(KernelConfigSchema, config));
+          await cleanupLegacyE2b(config, {
+            logger: log,
+            confirm: cmd.confirm,
+            print: (line) => io.stdout.write(line + "\n"),
+          });
+          return 0;
+        } catch {
+          io.stderr.write(
+            "capybara: E2B legacy cleanup incomplete. Check the deployment config, team access and audit trail, then rerun without --confirm.\n",
+          );
+          return 1;
+        }
       case "device-engine-enroll":
         return runDeviceEngineEnroll({ yes: cmd.yes }, io, async () => {
           const config = await loadConfig(env);

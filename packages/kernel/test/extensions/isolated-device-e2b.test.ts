@@ -532,6 +532,17 @@ describe("bound allocation", () => {
       await expect(stop()).rejects.toThrow();
       endpoint.done();
     }));
+  it.each(["foreign.invalid", null])("refuses resume on conflicting domain %j", (domain) =>
+    scoped(async () => {
+      const { host, work, endpoint } = fixture(["paused", "connect", "inspect", "network"]);
+      host.route.send = async (wire) => {
+        const reply = endpoint.receiveJson(wire);
+        return { body: endpoint.requests.length === 2 ? { ...(reply as object), domain } : reply };
+      };
+      await expect(work({ method: "resume" }).dispatch()).rejects.toThrow();
+      expect(endpoint.requests).toHaveLength(2);
+    }),
+  );
   it("rejects a different sandbox in a connect response before any policy change", () =>
     scoped(async () => {
       const { host, work, endpoint } = fixture(["paused", "connect"]);

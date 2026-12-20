@@ -89,10 +89,7 @@ function replica(pool: ReturnType<typeof createDb>): Replica {
 }
 
 beforeAll(async () => {
-  [pg, fake] = await Promise.all([
-    startTestPostgres(),
-    startFakeE2B({ domain: DOMAIN, templates: [TEMPLATE] }),
-  ]);
+  [pg, fake] = await Promise.all([startTestPostgres(), startFakeE2B({ templates: [TEMPLATE] })]);
   await migrate(pg.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
   pools = [createDb(pg.url, 4), createDb(pg.url, 4)];
   replicas = [replica(pools[0] as never), replica(pools[1] as never)];

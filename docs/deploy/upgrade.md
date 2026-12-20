@@ -4,6 +4,50 @@ Read the release notes of every version between yours and the target first. Whil
 0.x, the plugin SDK and the HTTP API may change in breaking ways, and the release notes say how to
 migrate.
 
+## Move E2B devices to the isolated kernel transport
+
+Upgrade the kernel and the thin `device-e2b` plugin together at the #2312 cutover.
+Back up any files you need from old devices. Drain **every** replica running the
+in-process provider and stop new device creation before switching providers.
+The thin plugin leaves `commands`, `stop_receipts` and `instances` unused for one release.
+A separate migration can remove them after the drain is documented. The upgrade leaves
+the sandboxes in place. Old devices become unavailable and must be recreated.
+
+Use the new CLI with the original team's API key. Explicitly configure the platform's
+`apiUrl` (HTTPS origin), `domain` (lowercase sandbox hostname) and `apiKey`. For a private
+endpoint, keep the `e2b` alias and an enabled install with the approved grant during cleanup.
+The CLI reads the effective deployment settings and needs database access. It never reads
+the retired plugin tables. Before creating new devices, also set `template` to the reviewed
+v2 template alias, `timeoutSeconds` and `domainAllowlist`. Configure the
+[E2B marker secret](README.md#the-e2b-marker-secret).
+
+Run the dry run first.
+
+```sh
+capybara devices e2b cleanup-legacy
+```
+
+Review the sandbox id, state and name on every line. The scan covers running and paused VMs
+with a `capybara-sandbox-name` like `cap-device-<id>` and **no** `capybara-deployment` marker.
+The CLI labels a VM `deletable` only if this deployment has a `device-e2b` device row
+with that id. Other matches are `unattributed` and never deleted. Old `sandbox@1`
+VMs named `cap-<conversationId>` are out of scope and require manual removal.
+
+Keep legacy creation stopped. After reviewing the deletable VMs, substitute the printed
+SHA-256 digest of their sorted sandbox ids below. Confirmation repeats the scan and
+refuses any change to that set before deleting anything. The CLI rechecks each VM and
+its device row before deletion.
+
+```sh
+capybara devices e2b cleanup-legacy --confirm <digest>
+```
+
+The command records `device.cloud_legacy_delete_requested` before each deletion and
+`device.cloud_legacy_deleted` after E2B confirms it. A request without a success event
+can mean a lost response or an already absent VM. Check the team inventory and audit trail
+after an interruption. Repeat the dry run to review what remains. Repeating cleanup leaves
+absent sandboxes alone.
+
 ## Breaking: object storage runs only isolated
 
 The release that pins the isolated `object-store-s3` 0.1.0-rc.18 (permission catalog 15) runs the

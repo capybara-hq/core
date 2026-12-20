@@ -159,17 +159,27 @@ describe("fake E2B create and inspect", () => {
     expect(f.sandboxes.size).toBe(2);
   });
 
-  it("inspects one sandbox by id with its template, domain and metadata", async () => {
-    const f = await fake({ templates: ["base"], domain: "e2b.invalid" });
+  it("omits domain and includes the envd token for create, inspect and connect", async () => {
+    const f = await fake({ templates: ["base"] });
     const templateID = f.templates.get("base")?.templateID as string;
     const res = await api(f, "POST", "/v2/sandboxes", { templateID, metadata: { k: "v" } });
-    const { sandboxID } = (await res.json()) as { sandboxID: string };
+    const created = (await res.json()) as { sandboxID: string };
+    const { sandboxID } = created;
     const got = await api(f, "GET", `/sandboxes/${sandboxID}`);
     expect(got.status).toBe(200);
-    expect(await got.json()).toMatchObject({
+    const inspected = await got.json();
+    const connected = await api(f, "POST", `/v2/sandboxes/${sandboxID}/connect`, { timeout: 120 });
+    for (const body of [created, inspected, await connected.json()]) {
+      if (!body || typeof body !== "object" || !("envdAccessToken" in body))
+        throw Error("Missing envd access token");
+      expect(Object.hasOwn(body, "domain")).toBe(false);
+      expect(typeof body.envdAccessToken === "string" && body.envdAccessToken.length > 0).toBe(
+        true,
+      );
+    }
+    expect(inspected).toMatchObject({
       sandboxID,
       templateID,
-      domain: "e2b.invalid",
       metadata: { k: "v" },
       state: "running",
     });
