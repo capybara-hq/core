@@ -1454,6 +1454,9 @@ export class ExtensionHost {
             this.log.warn("extension permission lease revalidation failed", { err });
           });
       },
+      onUnchanged: (epoch, readAt) => {
+        this.revisionLeases.epochUnchanged(epoch, readAt);
+      },
       onSettleDeadline: () => {
         this.isolatedGrants.fenceStale();
         this.revisionLeases.fenceStale();

@@ -1,6 +1,10 @@
 import { PRIVATE_ENDPOINT_KEY_PREFIX } from "@capybara-hq/plugin-sdk";
-import { expect, it, vi } from "vitest";
-import type { GrantEpochView } from "../../src/extensions/isolated/authorization.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { GrantEpoch, REVOCATION_BOUND_MS } from "../../src/extensions/grant-epoch.js";
+import {
+  GRANT_FULL_REVALIDATION_MS,
+  type GrantEpochView,
+} from "../../src/extensions/isolated/authorization.js";
 import {
   classifyKey,
   type GrantSurface,
@@ -8,10 +12,12 @@ import {
   leaseAllows,
   leaseStateOf,
   NO_GRANT,
+  type PermissionLease,
   RevisionLeases,
   realmAfterRevocation,
   revisionLeaseKey,
   revocationView,
+  SYNC_CONFIRMATION_MS,
   unrevocableKeys,
 } from "../../src/extensions/revocation-leases.js";
 
@@ -705,4 +711,245 @@ it("aborts a standing decision when any serving lease loses the key, not only th
   await owner.fence("device-e2b");
   expect(decision.signal.aborted).toBe(true);
   expect(await owner.standing("device-e2b", key)).toEqual({ allowed: false, reason: "revoked" });
+});
+
+describe("unchanged grant-epoch polls and synchronous dispatch confirmation", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** Same synchronous check `create-ctx.ts` runs for `SYNC_PROVIDER_METHODS`. */
+  const syncAllows = (lease: PermissionLease, key: string): boolean => {
+    const answer = lease.check(key);
+    return typeof answer === "boolean"
+      ? answer
+      : lease.recentlyConfirmed() && lease.wouldAllow(key);
+  };
+
+  /** Wires `GrantEpoch` and `RevisionLeases` on a shared fake clock, as `ExtensionHost` does. */
+  function polledHarness() {
+    vi.useFakeTimers();
+    const key = "provides:trigger-source@1";
+    const approved = grant({ keys: [key] });
+    const world: {
+      epoch: string;
+      failEpoch: boolean;
+      hangEpoch: boolean;
+      grant: LeaseState;
+      holdRead: boolean;
+      releaseRead?: () => void;
+    } = {
+      epoch: "1",
+      failEpoch: false,
+      hangEpoch: false,
+      grant: leaseStateOf(approved),
+      holdRead: false,
+    };
+    let owner!: RevisionLeases;
+    const epoch = new GrantEpoch({
+      read: () => {
+        if (world.hangEpoch) return new Promise<string>(() => {});
+        if (world.failEpoch) return Promise.reject(new Error("PostgreSQL unavailable"));
+        return Promise.resolve(world.epoch);
+      },
+      maxAgeMs: 3_000,
+      onChange: () => {
+        void owner.epochChanged();
+      },
+      onUnchanged: (e, readAt) => {
+        owner.epochUnchanged(e, readAt);
+      },
+      onSettleDeadline: () => {
+        owner.fenceStale();
+      },
+      onExpired: () => {
+        owner.fenceAll();
+      },
+      now: () => Date.now(),
+    });
+    const read = vi.fn(async (sha256s: readonly string[]) => {
+      if (world.holdRead) {
+        await new Promise<void>((resolve) => {
+          world.releaseRead = resolve;
+        });
+      }
+      return new Map(sha256s.map((sha256) => [sha256, world.grant]));
+    });
+    owner = new RevisionLeases({
+      epochs: epoch,
+      read,
+      onUnload: () => {},
+      onRestored: () => {},
+      now: () => Date.now(),
+    });
+    const lease = owner.open({ plugin: "source", sha256: "a".repeat(64), inProcess: true });
+    if (!lease) throw new Error("A packaged instance opens a lease");
+    return { key, approved, world, epoch, owner, lease, read };
+  }
+
+  it("keeps a synchronous call allowed during an unrelated epoch bump after a quiet period > 5 s", async () => {
+    const { key, world, epoch, lease } = polledHarness();
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(syncAllows(lease, key)).toBe(true);
+      // Quiet for 8 s (> SYNC_CONFIRMATION_MS) while unchanged epoch polls succeed every 1 s.
+      await vi.advanceTimersByTimeAsync(8_000);
+      // An unrelated write advances the epoch and the revalidation DB read is still in flight.
+      world.epoch = "2";
+      world.holdRead = true;
+      await vi.advanceTimersByTimeAsync(1_000);
+      // Lease was invalidated by epochChanged() and readStates is pending, yet the unchanged
+      // poll 1 s ago proved the state current, so the sync dispatch stays allowed.
+      expect(lease.confirmedAllows(key)).toBe(false);
+      expect(syncAllows(lease, key)).toBe(true);
+      world.holdRead = false;
+      world.releaseRead?.();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(lease.confirmedAllows(key)).toBe(true);
+    } finally {
+      epoch.stop();
+    }
+  });
+
+  it("refuses a synchronous call after epoch reads fail or hang for more than 5 s", async () => {
+    for (const mode of ["fail", "hang"] as const) {
+      const { key, world, epoch, lease } = polledHarness();
+      try {
+        await vi.advanceTimersByTimeAsync(0);
+        await vi.advanceTimersByTimeAsync(6_000);
+        if (mode === "fail") world.failEpoch = true;
+        else world.hangEpoch = true;
+        // At +5 s past the last successful unchanged poll (t = 6 s), no confirmation is recent.
+        await vi.advanceTimersByTimeAsync(SYNC_CONFIRMATION_MS);
+        expect(syncAllows(lease, key)).toBe(false);
+      } finally {
+        epoch.stop();
+      }
+    }
+  });
+
+  it("refuses a real revocation within 5 s even when revalidation hangs", async () => {
+    const { key, approved, world, epoch, lease } = polledHarness();
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      // Quiet for 8 s; the last unchanged poll starts at t = 8 s.
+      await vi.advanceTimersByTimeAsync(8_000);
+      // Revocation commits just after t = 8 s; DB revalidation hangs.
+      world.epoch = "2";
+      world.grant = leaseStateOf({
+        ...approved,
+        state: "partially_revoked",
+        disabledKeys: [key],
+      });
+      world.holdRead = true;
+      // Poll at t = 9 s observes the changed epoch "2" (must NOT advance confirmation).
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(syncAllows(lease, key)).toBe(true);
+      // At t = 8 s + 5 s = 13 s (REVOCATION_BOUND_MS after the last old-epoch read), refused.
+      await vi.advanceTimersByTimeAsync(REVOCATION_BOUND_MS - 1_000);
+      expect(syncAllows(lease, key)).toBe(false);
+    } finally {
+      epoch.stop();
+    }
+  });
+
+  it("does not refresh confirmation for closed, readFailed, stale-epoch, pending, held or full-revalidation-expired leases", async () => {
+    vi.useFakeTimers();
+    const key = "provides:trigger-source@1";
+    const approved = grant({ keys: [key] });
+    const state = { epoch: "1" as string | undefined, failRead: false, holdRead: false };
+    let releaseRead: (() => void) | undefined;
+    const owner = new RevisionLeases({
+      epochs: {
+        start: () => {},
+        fresh: () => state.epoch,
+        ensureFresh: async () => state.epoch,
+      },
+      read: async (sha256s) => {
+        if (state.holdRead) {
+          await new Promise<void>((resolve) => {
+            releaseRead = resolve;
+          });
+        }
+        if (state.failRead) throw new Error("db down");
+        return new Map(sha256s.map((s) => [s, leaseStateOf(approved)]));
+      },
+      onUnload: () => {},
+      onRestored: () => {},
+      now: () => Date.now(),
+    });
+
+    // 1. Valid lease at epoch "1": unchanged poll at t = 4 s refreshes confirmation,
+    //    but a poll for a different epoch "99" or a closed lease does not.
+    const valid = owner.open({ plugin: "valid", sha256: "1".repeat(64), inProcess: true });
+    if (!valid) throw new Error("No lease");
+    await valid.revalidate();
+    const t0 = Date.now();
+    vi.advanceTimersByTime(4_000);
+    // Stale/wrong epoch does not advance confirmation.
+    owner.epochUnchanged("99", t0 + 4_000);
+    vi.advanceTimersByTime(1_000); // t = 5 s
+    expect(valid.recentlyConfirmed()).toBe(false);
+    // Valid epoch advances confirmation to the poll's read time (t = 4 s -> still < 5 s at t = 8 s).
+    owner.epochUnchanged("1", t0 + 4_000);
+    expect(valid.recentlyConfirmed()).toBe(true);
+    vi.advanceTimersByTime(4_000); // t = 9 s (>= 4 s + 5 s)
+    expect(valid.recentlyConfirmed()).toBe(false);
+
+    // 2. Closed lease never refreshes.
+    valid.close();
+    owner.epochUnchanged("1", Date.now());
+    expect(valid.recentlyConfirmed()).toBe(false);
+
+    // 3. readFailed lease never refreshes.
+    const failed = owner.open({ plugin: "failed", sha256: "2".repeat(64), inProcess: true });
+    if (!failed) throw new Error("No lease");
+    await failed.revalidate();
+    state.failRead = true;
+    await owner.fence("failed");
+    owner.epochUnchanged("1", Date.now());
+    expect(failed.recentlyConfirmed()).toBe(false);
+    state.failRead = false;
+
+    // 4. Held (staged) lease never refreshes.
+    const held = owner.open({
+      plugin: "held",
+      sha256: "3".repeat(64),
+      inProcess: true,
+      defer: () => {},
+    });
+    if (!held) throw new Error("No lease");
+    owner.epochUnchanged("1", Date.now());
+    expect(held.recentlyConfirmed()).toBe(false);
+
+    // 5. Pending (revalidating) lease never refreshes.
+    const pending = owner.open({ plugin: "pending", sha256: "4".repeat(64), inProcess: true });
+    if (!pending) throw new Error("No lease");
+    await pending.revalidate();
+    vi.advanceTimersByTime(SYNC_CONFIRMATION_MS);
+    state.holdRead = true;
+    const inflight = owner.fence("pending");
+    owner.epochUnchanged("1", Date.now());
+    expect(pending.recentlyConfirmed()).toBe(false);
+    state.holdRead = false;
+    releaseRead?.();
+    await inflight;
+
+    // 6. Full-revalidation backstop (GRANT_FULL_REVALIDATION_MS) still expires checkedAt
+    //    even after unchanged polls kept confirmedAt fresh.
+    const aged = owner.open({ plugin: "aged", sha256: "5".repeat(64), inProcess: true });
+    if (!aged) throw new Error("No lease");
+    await aged.revalidate();
+    vi.advanceTimersByTime(GRANT_FULL_REVALIDATION_MS - 1_000);
+    owner.epochUnchanged("1", Date.now());
+    expect(aged.confirmedAllows(key)).toBe(true);
+    vi.advanceTimersByTime(1_000);
+    // Past GRANT_FULL_REVALIDATION_MS since the last full grant read: no longer valid, so
+    // unchanged polls stop extending confirmation until a real revalidation runs.
+    expect(aged.confirmedAllows(key)).toBe(false);
+    const expiredAt = Date.now();
+    owner.epochUnchanged("1", expiredAt);
+    vi.advanceTimersByTime(SYNC_CONFIRMATION_MS - 1_000);
+    expect(aged.recentlyConfirmed()).toBe(false);
+  });
 });
