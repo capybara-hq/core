@@ -3,7 +3,7 @@ import { DEFAULT_SANDBOX_ROOTS, type ExecRequest } from "@capybara-hq/plugin-sdk
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AgentDefinition } from "../../src/agents/definition.js";
 import { AutomationsService } from "../../src/automations/automations.service.js";
 import { networkGrantRefusal } from "../../src/automations/grant-rules.js";
@@ -24,6 +24,7 @@ import { assistantIdemKey } from "../../src/runtime/model-call.js";
 import { RunExecution } from "../../src/runtime/run-execution.js";
 import { NetworkGrants, type NetworkRunState } from "../../src/sandbox/network-grants.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
+import { CommandReviewService } from "../../src/sandbox/review/review.service.js";
 import {
   planNetworkAsk,
   taskGrantIgnoredNote,
@@ -372,9 +373,10 @@ async function curlStep(
   hosts: string[],
   trial: boolean,
   unattendedAsk: "fail" | "wait" = "fail",
+  command = `curl ${hosts.join(" ")}`,
 ) {
   return withOrgScope(orgId, async () => {
-    const input = { command: `curl ${hosts.join(" ")}`, description: "Fetch" };
+    const input = { command, description: "Fetch" };
     await k.app.get(EventLog).append(s.conversationId, [
       {
         type: "assistant_message",
@@ -643,6 +645,33 @@ describe("unattended runs", () => {
       expect(result?.content).toContain("The reported workspace does not match this device");
     },
   );
+
+  it("records a command hold when task approval still requires review", async () => {
+    const s = await setup();
+    const taskId = await createTask(s);
+    await delegateTask(s, taskId, [DB]);
+    const run = await taskRun(s, taskId, false);
+    const review = vi.spyOn(k.app.get(CommandReviewService), "review").mockResolvedValueOnce({
+      decision: "ask",
+      by: "rule",
+      rule: "ask.shell-config",
+      reason: "Editing shell configuration needs approval.",
+      approver: "task",
+    });
+    try {
+      await curlStep(s, run, taskId, [DB], false, "fail", `curl ${DB} && cd /home/me/reports`);
+      expect(review).toHaveBeenCalledWith(expect.objectContaining({ taskApproval: true }));
+      expect(curlExecs(s.machine)).toEqual([]);
+      const row = await db
+        .selectFrom("automation_runs")
+        .select("missing_grants")
+        .where("id", "=", run.taskRunId)
+        .executeTakeFirstOrThrow();
+      expect(row.missing_grants).toEqual(["review:command"]);
+    } finally {
+      review.mockRestore();
+    }
+  });
 
   it("the first command commits the owner's workspace and uses the explicit task host grant without asking", async () => {
     const s = await setup(undefined, true);
