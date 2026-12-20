@@ -983,6 +983,7 @@ export interface SelectProps {
     }) => void;
     options: SelectOption[];
     placeholder?: string;
+    searchable?: boolean;
     value?: string;
 }
 

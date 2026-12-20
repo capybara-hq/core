@@ -4010,6 +4010,8 @@ States: `providers`, `providers-loading`, `compact-providers`
 
 ### 6.34 CardGrid and ObjectCard
 
+For a model selector, `Select searchable` keeps the filter on short lists too, in the menu or compact sheet. Filtering never submits typed text.
+
 A content grid (`CardGrid variant="content"`) lays out independent `Card` children with the same minimum width and gap. On compact it keeps the gap and stacks one per row. Each `Card action` is a named, full-surface button, with the focus ring around the card. Tab reaches each action and secondary control in document order. Enter and Space activate only the focused button. Interactive descendants and copyable commands stay above the surface. Content cards do not participate in ObjectCard roving focus.
 
 A `UsageMeter` indicates the labeled percentage. For remaining quota, `remaining` opts into inclusive low-water marks (default warning 20%, danger 5%, configurable independently). Use the ok, warn and fail tokens and show the remaining percentage in text as well. Consumption meters keep the neutral color. No measurement draws no bar.

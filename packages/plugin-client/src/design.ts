@@ -31,6 +31,7 @@ export const DESIGN_NAMES = [
   "ItemListItem",
   "Kbd",
   "KeyValue",
+  "LinkButton",
   "ListPage",
   "Logo",
   "Markdown",
@@ -51,7 +52,6 @@ export const DESIGN_NAMES = [
   "Switch",
   "Tabs",
   "Text",
-  "LinkButton",
   "TextLink",
   "Textarea",
   "Tooltip",
@@ -191,6 +191,8 @@ export interface SelectOption {
   disabled?: boolean;
 }
 export interface SelectProps {
+  /** Keep the option filter available even on short lists. */
+  searchable?: boolean;
   options: SelectOption[];
   value?: string;
   /** The chosen value, as a native select's change event carries it (`.target.value`). */
