@@ -27,6 +27,7 @@ import { isolatedDeploymentSchema } from "../../src/extensions/isolated/admissio
 import { projectProviderConfig } from "../../src/extensions/isolated/codecs/provider-config.js";
 import { channelFixtureFor } from "../../src/extensions/isolation-test-seam.js";
 import { KERNEL_CHANNEL_FIXTURE, KERNEL_FIXTURE_TRUST } from "../../src/lifecycle/tokens.js";
+import * as proxy from "../../src/net/proxy.js";
 import { receiveMultipart } from "./multipart-receiver.js";
 
 const purpose = { zh: "测试", en: "Test" };
@@ -1354,34 +1355,47 @@ describe("kernel Lark discovery", () => {
     expect(fetch).toHaveBeenCalledOnce();
     authority.close();
   });
-  it("fails closed before an unpinned proxy dial and preserves that reason", async () => {
-    const dial = vi.fn();
-    const config = KernelConfigSchema.parse({
-      db: { url: "postgres://localhost/test" },
-      redis: { url: "redis://localhost" },
-      masterKey: Buffer.alloc(32, 7).toString("base64"),
-      net: { httpsProxy: "http://127.0.0.1:8123" },
-    });
-    const net = createExtensionNet({
-      plugin: "lark",
-      config: { get: () => config },
-      allowances: { policyFor: async () => ({ allowPrivateHosts: [], trustedOrigins: [] }) },
-      signal: new AbortController().signal,
-      privateEndpointDeclared: () => false,
-      privateEndpointGranted: () => ({ allowed: false, reason: "ungranted" }),
-      log: { warn: vi.fn() },
-      seams: { upgrade: { dial } },
-    });
-    const { authority, websocket } = setup("proxy");
-    websocket.mockImplementation(() =>
-      net.websocket(endpoint, { publicOnly: true, orgId: "org", redirect: "error" }),
-    );
-    await expect(authority.longConnection(async () => {})).rejects.toThrow(
-      /^socket_address_unpinned$/,
-    );
-    expect(dial).not.toHaveBeenCalled();
-    authority.close();
-  });
+  it.each([false, true])(
+    "fails closed before an unpinned proxy dial and preserves that reason (proxyResolvesNames=%s)",
+    async (proxyResolvesNames) => {
+      const tunnel = vi
+        .spyOn(proxy, "connectTunnel")
+        .mockRejectedValue(new Error("unexpected CONNECT"));
+      const lookup = vi.fn(async () => [{ address: "93.184.216.34", family: 4 as const }]);
+      const dial = vi.fn();
+      const config = KernelConfigSchema.parse({
+        db: { url: "postgres://localhost/test" },
+        redis: { url: "redis://localhost" },
+        masterKey: Buffer.alloc(32, 7).toString("base64"),
+        net: { httpsProxy: "http://proxy.invalid:8123", proxyResolvesNames },
+      });
+      const net = createExtensionNet({
+        plugin: "lark",
+        config: { get: () => config },
+        allowances: { policyFor: async () => ({ allowPrivateHosts: [], trustedOrigins: [] }) },
+        signal: new AbortController().signal,
+        privateEndpointDeclared: () => false,
+        privateEndpointGranted: () => ({ allowed: false, reason: "ungranted" }),
+        log: { warn: vi.fn() },
+        seams: { lookup, upgrade: { dial } },
+      });
+      const { authority, websocket } = setup("proxy");
+      websocket.mockImplementation(() =>
+        net.websocket(endpoint, { publicOnly: true, orgId: "org", redirect: "error" }),
+      );
+      try {
+        await expect(authority.longConnection(async () => {})).rejects.toThrow(
+          /^socket_address_unpinned$/,
+        );
+        expect(lookup).toHaveBeenCalledTimes(proxyResolvesNames ? 0 : 1);
+        expect(tunnel).not.toHaveBeenCalled();
+        expect(dial).not.toHaveBeenCalled();
+      } finally {
+        tunnel.mockRestore();
+        authority.close();
+      }
+    },
+  );
   it.each(["revoked", "narrowed"])(
     "closes without ack when a grant is %s during delivery",
     async (mode) => {

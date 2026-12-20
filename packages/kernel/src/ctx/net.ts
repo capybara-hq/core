@@ -1527,9 +1527,9 @@ export function createExtensionNet(
             },
             link.signal,
           );
-          // A proxy resolves the destination itself. This profile requires the host
-          // to pin a public address and must never bypass a configured proxy.
-          if (req.publicOnly && !checked.route.ips.length)
+          // CONNECT sends the hostname even after a local DNS check. The proxy
+          // can resolve it independently, so only a direct dial can pin the IP.
+          if (req.publicOnly && (checked.route.proxyUrl !== undefined || !checked.route.ips.length))
             throw new Error("socket_address_unpinned");
           const socket = await dialChecked(
             checked,
