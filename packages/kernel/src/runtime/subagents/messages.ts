@@ -38,7 +38,7 @@ import {
   type DispatchCommit,
   type DispatchDeps,
   type DispatchPlan,
-  orgAgentGates,
+  OrgAgentPreflight,
   sentMessageIdemKey,
   taskMessage,
 } from "./dispatch.js";
@@ -104,6 +104,7 @@ export class SubagentMessages {
   private readonly deps: Pick<DispatchDeps, "commitDispatch" | "log" | "eventLog">;
 
   constructor(
+    @Inject(OrgAgentPreflight) private readonly preflight: OrgAgentPreflight,
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(EventLog) private readonly eventLog: EventLog,
     @Inject(KernelConfigService) private readonly config: KernelConfigService,
@@ -189,13 +190,7 @@ export class SubagentMessages {
     // agent passes its gates, any other type is still in the sender's roster
     let current = ctx.agent;
     if (template.source === "agent") {
-      const gates = await orgAgentGates(
-        this.db,
-        { ctx, callId },
-        template.id ?? "",
-        agentType,
-        true,
-      );
+      const gates = await this.preflight.check({ ctx, callId }, template.id ?? "", agentType, true);
       if ("refused" in gates)
         return refused(SEND_MESSAGE_REFUSALS.notAvailable(child.id, agentType));
       current = gates.checked.definition;

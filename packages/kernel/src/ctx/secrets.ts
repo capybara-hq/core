@@ -179,6 +179,8 @@ export async function orgCleanupCipher(
 
 /** 内核视角的 secrets：在 `ctx.secrets` 之上多一个 `delete`（插件契约不暴露）。 */
 export type KernelSecrets = Pick<ExtensionContext["secrets"], "get" | "set"> & {
+  /** Atomically seed an absent value without replacing a concurrent writer. */
+  insertIfAbsent(orgId: string, key: string, value: string): Promise<boolean>;
   /** 删除一个值；不存在时无操作。 */
   delete(orgId: string, key: string): Promise<void>;
 };
@@ -189,6 +191,11 @@ export type KernelSecrets = Pick<ExtensionContext["secrets"], "get" | "set"> & {
  */
 export function createSecrets(db: AnyDb, keyring: Keyring, namespace: string): KernelSecrets {
   assertNamespace(namespace);
+  const encrypted = async (orgId: string, key: string, value: string) => {
+    const dek = await loadDek(db, keyring, orgId, true);
+    if (!dek) throw new Error(`secrets: data key unavailable for org ${orgId}`);
+    return seal(dek, Buffer.from(value, "utf8"), valueAad(namespace, orgId, key));
+  };
   return {
     async get(orgId, key) {
       const row = await db
@@ -207,9 +214,7 @@ export function createSecrets(db: AnyDb, keyring: Keyring, namespace: string): K
       );
     },
     async set(orgId, key, value) {
-      const dek = await loadDek(db, keyring, orgId, true);
-      if (!dek) throw new Error(`secrets: data key unavailable for org ${orgId}`);
-      const ciphertext = seal(dek, Buffer.from(value, "utf8"), valueAad(namespace, orgId, key));
+      const ciphertext = await encrypted(orgId, key, value);
       await db
         .withSchema("capybara")
         .insertInto("secrets")
@@ -221,6 +226,17 @@ export function createSecrets(db: AnyDb, keyring: Keyring, namespace: string): K
           }),
         )
         .execute();
+    },
+    async insertIfAbsent(orgId, key, value) {
+      const ciphertext = await encrypted(orgId, key, value);
+      const row = await db
+        .withSchema("capybara")
+        .insertInto("secrets")
+        .values({ namespace, org_id: orgId, key, ciphertext })
+        .onConflict((oc) => oc.columns(["namespace", "org_id", "key"]).doNothing())
+        .returning("key")
+        .executeTakeFirst();
+      return row !== undefined;
     },
     async delete(orgId, key) {
       await db

@@ -10,14 +10,24 @@ import {
   SandboxScopeDeniedError,
   ToolError,
 } from "@capybara-hq/plugin-sdk";
+import { audit } from "../identity/audit.js";
 import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import {
   runOutsideTransaction,
   withTransactionFencePrelude,
 } from "../infra/database/transaction-host.js";
 import { orgDeviceSandboxOf, readDeviceSandboxSettingsView } from "./device-sandbox-settings.js";
+import { skillsPreparation } from "./docker-dispatch.js";
+import { dockerResources, retainDockerResources } from "./docker-resources.js";
 import type { PreparationPurpose, SandboxPreparation } from "./held-operations.js";
 import { createHeldOperations, type HeldProvider, type SandboxBrowse } from "./held-operations.js";
+import {
+  isNetworkRepublishRequired,
+  type NetworkNotSentError,
+  type NetworkRepublishRequiredError,
+  networkConsumed,
+  networkNotRestored,
+} from "./network-republish.js";
 import { SandboxOperationAuthority } from "./operation-authority.js";
 import {
   type OperationFailureKind,
@@ -95,7 +105,10 @@ import { ApiError } from "../errors.js";
 import { readSandboxLimitOverride } from "../identity/settings.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { TransactionHost } from "../infra/database/transaction-host.js";
+import { Transactional } from "../infra/database/transactional.decorator.js";
 import type { LeaseHandle } from "../infra/lock/lock.service.js";
+import { recordNetworkRepublish } from "../infra/metrics/kernel-metrics.js";
 import { KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { effectiveSandboxLimits } from "../orgs/settings.service.js";
@@ -173,7 +186,14 @@ const SWEEP_OP_TIMEOUT_MS = 120_000;
 /** How long the suspension sweep holds the intent on a sandbox past `maxRunningMinutes` (ms). */
 const SWEEP_INTENT_WAIT_MS = 1000;
 /** Rows one sweep handles at most, and the provider calls it runs at once. */
-const SWEEP_BATCH = 200;
+export const SWEEP_BATCH = 200;
+/**
+ * The age (database time, from the `creating` write's `last_used_at`) past which a `creating` row
+ * without a handle is an interrupted create whose instance the every-minute pass destroys by
+ * name: twice an isolated provider's create deadline (its codec limit, 60 s). A create still
+ * running holds the device's exclusive lease, so the pass never reaches it whatever its age.
+ */
+export const INTERRUPTED_CREATE_AFTER_MS = 2 * 60_000;
 const SWEEP_CONCURRENCY = 4;
 /** How long `destroyDevice` / `resetFileSystem` wait for the exclusive lease (running commands). */
 const EXCLUSIVE_WAIT_MS = 10 * 60_000;
@@ -240,6 +260,20 @@ export interface SandboxUseInfo {
   contextEvidence?: HeldDeviceContextEvidence;
 }
 
+interface ServiceStart {
+  intentId: string;
+  serviceId: string;
+  startedAt: string;
+  filesDigest: string;
+}
+
+type ServiceUse<T> = (
+  h: SandboxHandle,
+  p: DeviceServiceMethods,
+  signal: AbortSignal,
+  receipt: (start: ServiceStart) => Promise<void>,
+) => Promise<T>;
+
 /** {@link SandboxUseInfo} before the roots are read from the handle. */
 type EnteredInfo = Omit<SandboxUseInfo, "roots" | "contextEvidence">;
 
@@ -275,7 +309,7 @@ type UseRoute<T> =
   | { kind: "kernelRead"; read: KernelReadInvocation; fn: SandboxUseCallback<T> }
   | {
       kind: "services";
-      fn: (h: SandboxHandle, p: DeviceServiceMethods, signal: AbortSignal) => Promise<T>;
+      fn: ServiceUse<T>;
     };
 
 type Row = Selectable<DeviceInstancesTable>;
@@ -285,6 +319,12 @@ type Patch = UpdateObject<KernelDatabase, "device_instances">;
 function bareHandle({ networkFence: _ignored, ...handle }: SandboxHandle): SandboxHandle {
   return handle;
 }
+
+/**
+ * Republish refusals a consumed operation settled as `not_sent` ({@link SandboxService.runAs}):
+ * the use republishes and answers that nothing ran, never retrying the identity in place.
+ */
+const consumedRefusals = new WeakSet<NetworkNotSentError>();
 
 function forDispatch(handle: SandboxHandle, generation: number): SandboxHandle {
   return { ...handle, networkFence: { token: generation } };
@@ -509,6 +549,7 @@ export function instanceLimitsState(
 
 /** A holder ready to run `fn`: a shared lease, the running instance, the use info. */
 interface Entered {
+  generation: number;
   lease: SandboxLease;
   handle: SandboxHandle;
   createdAt: number;
@@ -802,6 +843,7 @@ function assertOwnRow(row: Row, p: DeviceProviderEntry): void {
 export class SandboxService {
   constructor(
     @Inject(KernelDb) private readonly db: KernelDb,
+    @Inject(TransactionHost) readonly txHost: TransactionHost,
     /** The record of the instance each holder last used (`capk:sandbox-seen:…`). */
     @Inject(REDIS) private readonly redis: Pick<Redis, "get" | "set" | "getdel">,
     @Inject(SandboxLeases) private readonly leases: SandboxLeases,
@@ -1327,17 +1369,10 @@ export class SandboxService {
     }
     // an open viewer is device use: its last use moves when the hold is taken and when it ends
     const touch = () =>
-      this.db
-        .updateTable("device_instances")
-        .set({ last_used_at: sql<Date>`GREATEST(last_used_at, now())` })
-        .where("device_id", "=", deviceId)
-        .where("org_id", "=", orgId)
-        .where("status", "=", "running")
-        .execute()
-        .then(
-          () => undefined,
-          (err: unknown) => this.log.warn("cannot update sandbox last_used_at", { deviceId, err }),
-        );
+      this.touchStream(deviceId, orgId).then(
+        () => undefined,
+        (err: unknown) => this.log.warn("cannot update sandbox last_used_at", { deviceId, err }),
+      );
     await touch();
     // abort-any(short): roots are the caller's signal and a per-hold lease signal
     const sig = AbortSignal.any([signal, lease.lost]);
@@ -1405,7 +1440,7 @@ export class SandboxService {
   async withDeviceServices<T>(
     ctx: SandboxUseContext,
     admit: (p: DeviceServiceMethods) => void,
-    fn: (h: SandboxHandle, p: DeviceServiceMethods, signal: AbortSignal) => Promise<T>,
+    fn: ServiceUse<T>,
     signal: AbortSignal,
   ): Promise<T> {
     admit(serviceMethodsOf((await this.require(ctx.deviceId, ctx.orgId)).impl));
@@ -1450,6 +1485,7 @@ export class SandboxService {
     sig: AbortSignal,
   ): Promise<T> {
     const operation = async (path: string, signal: AbortSignal) => {
+      // Lease-fenced preparation reads the enrolled device and publication without dispatch.
       const authority = await runOutsideTransaction(() =>
         this.operationIntents.preparation(ctx, signal, this.verifyPublication(ctx, h, provider)),
       );
@@ -1493,9 +1529,10 @@ export class SandboxService {
         writeFile: async (path, bytes, request) => {
           // abort-any(short): one file under a preparation lease
           const signal = AbortSignal.any([sig, request]);
+          const input = { path, bytes, rules: await operation(path, signal) };
           return provider.writeFile(
             h,
-            { path, bytes, rules: await operation(path, signal) },
+            purpose === "skills" ? skillsPreparation(input) : input,
             signal,
           );
         },
@@ -1541,6 +1578,7 @@ export class SandboxService {
         const check = async (path: string, signal: AbortSignal) => {
           // abort-any(short): one browse request under this hold
           const combined = AbortSignal.any([sig, signal]);
+          // Lease-fenced browsing checks the enrolled device and its publication.
           const { rules, readRoots } = await runOutsideTransaction(() =>
             this.operationIntents.browse(
               ctx,
@@ -1817,9 +1855,26 @@ export class SandboxService {
         const { lease, fence } = complete;
         if (revision !== complete.revision || lease.signal.aborted)
           throw new SandboxLockLostError(job.deviceId, "generation");
+        const prior =
+          p.plugin === "device-docker"
+            ? await this.db
+                .selectFrom("device_instances")
+                .select("instance_limits")
+                .where("org_id", "=", job.orgId)
+                .where("device_id", "=", job.deviceId)
+                .where("generation", "=", fence.gen)
+                .executeTakeFirstOrThrow()
+            : undefined;
         const result = await this.db
           .updateTable("device_instances")
-          .set({ generation: fence.gen + 1, instance_limits: publishedLimits(want, fence) })
+          .set({
+            generation: fence.gen + 1,
+            instance_limits: retainDockerResources(
+              p.plugin,
+              prior?.instance_limits,
+              publishedLimits(want, fence),
+            ),
+          })
           .where("org_id", "=", job.orgId)
           .where("device_id", "=", job.deviceId)
           .where("status", "=", "running")
@@ -2131,6 +2186,22 @@ export class SandboxService {
         return await this.runAs(e, ctx, p, route, signal);
       } catch (err) {
         if (isFileSystemGoneError(err)) throw await this.filesGone(env, p, e);
+        if (isNetworkRepublishRequired(err) || consumedRefusals.has(err as NetworkNotSentError)) {
+          // A shared call found the device's network not as published (#2312 C4b): one exclusive
+          // upgrade republishes it, then a read retries once (a second refusal is thrown on) and
+          // a consumed call answers that nothing ran, the network already restored for its next
+          // try. Never a loop.
+          const held: Instance = { handle: e.handle, createdAt: e.createdAt };
+          await this.leave(env, e);
+          left = true;
+          const restored = await this.republishNetwork(ctx, p, held, signal);
+          // the consumed call's recorded text, whatever the outcome (logged and counted above)
+          if (consumedRefusals.has(err as NetworkNotSentError)) throw err;
+          if (!restored) throw networkNotRestored();
+          e = await seen(await this.enter(ctx, p, signal, null, want));
+          left = false;
+          return await this.runAs(e, ctx, p, route, signal);
+        }
         const notSentGone = goneBeforeSent(err);
         if (
           notSentGone ||
@@ -2187,6 +2258,68 @@ export class SandboxService {
   }
 
   /**
+   * The one republication answering a {@link NetworkRepublishRequiredError} (#2312 C4b; amendment
+   * A): under the device's exclusive lease, the held instance's confirmed publication is
+   * published again through a rules-bearing stat at its own fence, as {@link applyLimits}
+   * publishes (the transport republishes only for an exclusive call). Nothing in the row
+   * changes: the publication stays the one the kernel confirmed. False when it could not be
+   * restored (the instance changed, its publication is not confirmed, the lease wait or the
+   * provider failed); the device then has no egress path until a later publication. Logged,
+   * never retried.
+   */
+  private async republishNetwork(
+    ctx: SandboxUseContext,
+    found: DeviceProviderEntry,
+    held: Instance,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    const env = ctx.deviceId;
+    try {
+      const lease = await this.leases.acquireExclusive(
+        env,
+        signal,
+        this.config.get().sandbox.lockWaitSeconds * 1000,
+        { intent: true },
+      );
+      try {
+        const row = await this.readRow(ctx);
+        const publication = row && confirmedPublication(row);
+        if (!this.usable(row, found, null) || !isInstance(row, held) || publication === undefined)
+          return false;
+        // the kernel's own network work, under this exclusive lease
+        const p = this.bindProvider(found, { deviceId: env, lease, authority: WORKER_AUTHORITY });
+        const handle = forDispatch(row.handle, publication);
+        const network = await this.verifiedNetwork(ctx.orgId, env, handle);
+        // abort-any(rare): once per refused network publication
+        const sig = AbortSignal.any([signal, lease.signal]);
+        await p.impl.stat(
+          handle,
+          {
+            path: rootsOf(handle).workspace,
+            rules: baselineRules(p.impl.declarations, network),
+          },
+          sig,
+        );
+        if (!(await lease.renew())) throw new SandboxLockLostError(env);
+        this.log.info("republished the device's network after a refused shared call", {
+          deviceId: env,
+        });
+        recordNetworkRepublish("restored");
+        return true;
+      } finally {
+        await lease.release();
+      }
+    } catch (err) {
+      this.log.warn("cannot republish the device's network; it has no egress until then", {
+        deviceId: env,
+        err,
+      });
+      recordNetworkRepublish("failed");
+      return false;
+    }
+  }
+
+  /**
    * The limits a device's instance must run with for this use (auto mode spec §4.2), read fresh,
    * the same for every provider. A scheduled run has no separate mode grant: the effective policy
    * applies to it as to any use.
@@ -2208,15 +2341,7 @@ export class SandboxService {
       provider: p.plugin,
     });
     try {
-      // org-filter: the device this holder entered under its lease after readRow's org check
-      await this.db
-        .updateTable("device_instances")
-        .set((eb) => ({ fs_status: "lost", generation: eb("generation", "+", 1) }))
-        .where("device_id", "=", env)
-        .where("fs_status", "=", "ready")
-        // `createdAt` is the row's value read back in milliseconds
-        .where(sql<Date>`date_trunc('milliseconds', created_at)`, "=", new Date(e.createdAt))
-        .execute();
+      await this.markFilesLost(env, e.createdAt);
     } catch (err) {
       this.log.warn("cannot record lost device files", { deviceId: env, err });
     }
@@ -2331,7 +2456,12 @@ export class SandboxService {
     const sig = AbortSignal.any([signal, e.lease.signal]);
     if (route.kind === "preparation")
       return route.run(e.handle, p.impl, { ...e.info, roots: rootsOf(e.handle) }, sig);
-    if (route.kind === "services") return route.fn(e.handle, serviceMethodsOf(p.impl), sig);
+    if (route.kind === "services")
+      return route.fn(e.handle, serviceMethodsOf(p.impl), sig, async (start) => {
+        if (!(await e.lease.renew())) throw new SandboxLockLostError(ctx.deviceId);
+        // Lease-fenced start receipt survives run takeover. Only a matching reviewed launch can settle.
+        await runOutsideTransaction(() => this.recordServiceStarted(ctx, e, start));
+      });
     const env = ctx.deviceId;
     if (route.kind === "kernelRead")
       return route.fn(
@@ -2354,6 +2484,7 @@ export class SandboxService {
         sig.throwIfAborted();
         await this.register(env, e.lease.token);
         if (method !== "exec" && method !== "backgroundStart" && method !== "writeFile") {
+          // Claim-fenced by the locked invocation and execution check in readRules.
           const rules = await runOutsideTransaction(() =>
             this.operationIntents.readRules(
               ctx,
@@ -2366,6 +2497,7 @@ export class SandboxService {
           return invoke({ actor: ctx.actor, rules, tag: "" }, sig);
         }
         if (this.relay && servesDialIn(p)) await this.relay.connection(env);
+        // Claim-fenced by begin's execution check before admitting the intent.
         const { row, fresh, authoritySource } = await runOutsideTransaction(() =>
           this.operationIntents.begin(
             ctx,
@@ -2391,6 +2523,7 @@ export class SandboxService {
         let result: Awaited<ReturnType<typeof invoke>>;
         try {
           if (authoritySource)
+            // Claim-fenced by the locked execution check immediately before dispatch.
             await runOutsideTransaction(() =>
               this.operationIntents.checkCommandDispatch(ctx, identity, row, authoritySource, sig),
             );
@@ -2409,6 +2542,18 @@ export class SandboxService {
           );
           sig.throwIfAborted();
         } catch (error) {
+          // A network refusal consumed this identity: it records and answers one neutral text,
+          // whatever the republication that follows does (#2312 C4b, amendment A).
+          if (isNetworkRepublishRequired(error)) {
+            const consumed = networkConsumed();
+            await runOutsideTransaction(() =>
+              this.operationIntents.settle(row, {
+                $failure: { kind: "not_sent", message: consumed.message },
+              }),
+            );
+            consumedRefusals.add(consumed);
+            throw consumed;
+          }
           if (
             isSandboxScopeDeniedError(error) ||
             (error instanceof ToolError && error.kind !== "unavailable")
@@ -2416,11 +2561,13 @@ export class SandboxService {
             const failure = isSandboxScopeDeniedError(error)
               ? { kind: failureKindOf(error), message: error.message }
               : { kind: "failed", message: error.message, toolKind: error.kind };
+            // Lease-fenced receipt preserves the exact admitted operation's failure after takeover.
             await runOutsideTransaction(() =>
               this.operationIntents.settle(row, { $failure: failure }),
             );
             throw error;
           }
+          // Lease-fenced receipt marks only the exact outstanding operation uncertain.
           await runOutsideTransaction(() =>
             sig.aborted ? this.operationIntents.abandon(row) : this.operationIntents.unknown(row),
           );
@@ -2433,16 +2580,19 @@ export class SandboxService {
         try {
           if (method === "backgroundStart") {
             const start = result as { startedAt: string };
+            // Lease-fenced receipt records the admitted background start even after takeover.
             await runOutsideTransaction(() =>
               this.operationIntents.acknowledgeBackground(row, start.startedAt),
             );
           } else {
             const presentation = present ? await present(result as ExecResult) : undefined;
+            // Lease-fenced receipt settles only the exact admitted operation after takeover.
             await runOutsideTransaction(() =>
               this.operationIntents.settle(row, result, presentation),
             );
           }
         } catch (error) {
+          // Lease-fenced recovery marks only the exact unresolved intent unknown.
           await runOutsideTransaction(() => this.operationIntents.unknown(row));
           throw new SandboxOperationOutcomeUnknownError(
             "The operation returned but its result could not be recorded.",
@@ -2494,6 +2644,7 @@ export class SandboxService {
       await this.register(env, e.lease.token);
       let rules: OperationRules;
       try {
+        // Claim-fenced by assertKernelReadRun in the read transaction.
         rules = await runOutsideTransaction(() =>
           this.operationIntents.kernelRead(
             ctx,
@@ -2719,15 +2870,9 @@ export class SandboxService {
       // expired unnoticed (a stalled sweep) then fails its next write instead of suspending or
       // destroying the instance under this holder. Retry on a race instead of attaching
       // the winning generation to an old snapshot.
+      // Lease-fenced admission compares the generation read under this shared lease.
       const committed = await runOutsideTransaction(() =>
-        this.db
-          .updateTable("device_instances")
-          .set((eb) => ({ generation: eb("generation", "+", 1) }))
-          .where("device_id", "=", env)
-          .where("org_id", "=", ctx.orgId)
-          .where("generation", "=", row.generation)
-          .returning("generation")
-          .executeTakeFirst(),
+        this.claimSharedGeneration(env, ctx.orgId, row.generation),
       );
       if (!committed) {
         await lease.release();
@@ -2742,6 +2887,7 @@ export class SandboxService {
       await this.takeOver(env, this.incarnationOf(row), handle, p, signal, lease);
       return {
         lease,
+        generation: committed.generation,
         handle,
         createdAt: row.created_at.getTime(),
         fsResets: row.fs_resets,
@@ -2790,14 +2936,19 @@ export class SandboxService {
       // a resumed instance: the provider's report is stored again (a new one stored it at its
       // create), still under the exclusive lease and outside any transaction, before the support
       // whose identity names its revision; a failure keeps the stored one and never fails the use
+      // Lease-fenced report refresh checks the live device and provider under lock.
       if (s.resumed === true && p.plugin !== "device-e2b")
         await runOutsideTransaction(() =>
-          this.reports.refresh(p, { deviceId: env, orgId: ctx.orgId, handle: s.handle }, sig),
+          this.reports.refresh(
+            p,
+            { deviceId: env, orgId: ctx.orgId, handle: s.handle },
+            sig,
+            lease,
+          ),
         );
       const shared = await lease.downgrade();
       await this.register(env, shared.token);
-      // A worker report takes its own shared lease only after the exclusive
-      // lifecycle lease has been downgraded.
+      // Lease-fenced E2B reports check the live device under a shared lease after downgrade.
       if (p.plugin === "device-e2b" && (s.info.fresh || s.resumed))
         await runOutsideTransaction(() =>
           this.reports.refresh(
@@ -2808,6 +2959,7 @@ export class SandboxService {
         );
       return {
         lease: shared,
+        generation: s.fence.gen,
         handle: s.handle,
         createdAt: s.createdAt,
         fsResets: s.fsResets,
@@ -2821,20 +2973,173 @@ export class SandboxService {
     }
   }
 
-  /** Ends a holder: unregisters it before releasing its lease, then moves `last_used_at` forward. */
-  private async leave(env: string, e: Entered): Promise<void> {
-    await this.unregister(env, e.lease.token);
-    await e.lease.release();
-    // org-filter: the device this holder entered under its lease after readRow's org check
-    await this.db
+  @Transactional()
+  private async recordServiceStarted(
+    { orgId, deviceId, actor }: SandboxUseContext,
+    e: Entered,
+    start: ServiceStart,
+  ): Promise<void> {
+    // Lock the generation through commit, serializing duplicate receipts for this device.
+    const current = await this.db
+      .selectFrom("device_instances")
+      .select("device_id")
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("status", "=", "running")
+      .where("generation", "=", e.generation)
+      .where(sql<Date>`date_trunc('milliseconds', created_at)`, "=", new Date(e.createdAt))
+      .forUpdate()
+      .executeTakeFirst();
+    if (!current || e.lease.signal.aborted) throw new SandboxLockLostError(deviceId, "generation");
+    const intent = await this.db
+      .selectFrom("audit_events")
+      .select(["actor_account_id", "detail"])
+      .where("org_id", "=", orgId)
+      .where("target", "=", deviceId)
+      .where("action", "=", "device.service_launch_authorized")
+      .where("id", "=", start.intentId)
+      .where("actor_account_id", "=", actor.accountId)
+      .where(sql<string>`detail->>'decision'`, "=", "allow")
+      .where(sql<string>`detail->>'serviceId'`, "=", start.serviceId)
+      .where(sql<string>`detail->>'filesDigest'`, "=", start.filesDigest)
+      .forShare()
+      .executeTakeFirstOrThrow();
+    const seen = await this.db
+      .selectFrom("audit_events")
+      .select("id")
+      .where("org_id", "=", orgId)
+      .where("target", "=", deviceId)
+      .where("action", "=", "device.service_started")
+      .where(sql<string>`detail->>'serviceId'`, "=", start.serviceId)
+      .where((eb) =>
+        eb.or([
+          eb(sql<string>`detail->>'intentId'`, "=", start.intentId),
+          eb(sql<string>`detail->>'startedAt'`, "=", start.startedAt),
+        ]),
+      )
+      .executeTakeFirst();
+    if (seen) return;
+    await audit(this.db.db, {
+      orgId,
+      actorAccountId: intent.actor_account_id,
+      action: "device.service_started",
+      target: deviceId,
+      detail: { ...(intent.detail as Record<string, unknown>), ...start },
+    });
+    if (e.lease.signal.aborted) throw new SandboxLockLostError(deviceId);
+  }
+
+  @Transactional()
+  private async touchStream(deviceId: string, orgId: string) {
+    return this.db
+      .updateTable("device_instances")
+      .set({ last_used_at: sql<Date>`GREATEST(last_used_at, now())` })
+      .where("device_id", "=", deviceId)
+      .where("org_id", "=", orgId)
+      .where("status", "=", "running")
+      .execute();
+  }
+
+  @Transactional()
+  private async markFilesLost(env: string, createdAt: number) {
+    // org-filter: instance selected by the holder under its device lease or the maintenance sweep
+    return (
+      this.db
+        .updateTable("device_instances")
+        .set((eb) => ({ fs_status: "lost", generation: eb("generation", "+", 1) }))
+        .where("device_id", "=", env)
+        .where("fs_status", "=", "ready")
+        // `createdAt` is the row's value read back in milliseconds
+        .where(sql<Date>`date_trunc('milliseconds', created_at)`, "=", new Date(createdAt))
+        .execute()
+    );
+  }
+
+  @Transactional()
+  private async claimSharedGeneration(env: string, orgId: string, generation: number) {
+    return this.db
+      .updateTable("device_instances")
+      .set((eb) => ({ generation: eb("generation", "+", 1) }))
+      .where("device_id", "=", env)
+      .where("org_id", "=", orgId)
+      .where("generation", "=", generation)
+      .returning("generation")
+      .executeTakeFirst();
+  }
+
+  @Transactional()
+  private async touchInstance(env: string) {
+    // org-filter: instance selected by the holder under its device lease or the maintenance sweep
+    return this.db
       .updateTable("device_instances")
       .set({ last_used_at: sql<Date>`GREATEST(last_used_at, now())` })
       .where("device_id", "=", env)
       .where("status", "=", "running")
-      .execute()
-      .catch((err: unknown) =>
-        this.log.warn("cannot update sandbox last_used_at", { deviceId: env, err }),
-      );
+      .execute();
+  }
+
+  @Transactional()
+  private async markSweepFailure(deviceId: string) {
+    // org-filter: instance selected by the holder under its device lease or the maintenance sweep
+    return this.db
+      .updateTable("device_instances")
+      .set({ sweep_failed_at: sql<Date>`now()` })
+      .where("device_id", "=", deviceId)
+      .execute();
+  }
+
+  @Transactional()
+  private async applyGeneration(id: string, generation: number, set: Patch) {
+    // org-filter: instance selected by the holder under its device lease or the maintenance sweep
+    return this.db
+      .updateTable("device_instances")
+      .set({ ...set, generation: generation + 1 })
+      .where("device_id", "=", id)
+      .where("generation", "=", generation)
+      .returning("created_at")
+      .executeTakeFirst();
+  }
+
+  @Transactional()
+  private async reserveInstance(id: string, orgId: string, provider: string) {
+    return this.db
+      .insertInto("device_instances")
+      .columns(["device_id", "org_id", "provider", "status"])
+      .expression((eb) =>
+        eb
+          .selectFrom("devices")
+          .select((e) => [
+            "devices.id",
+            "devices.org_id",
+            e.val(provider).as("provider"),
+            e.val("creating").as("status"),
+          ])
+          .where("devices.id", "=", id)
+          .where("devices.org_id", "=", orgId)
+          .where("devices.deleted_at", "is", null),
+      )
+      .onConflict((oc) => oc.column("device_id").doNothing())
+      .execute();
+  }
+
+  @Transactional()
+  private async raiseGeneration(id: string, generation: number, current: number) {
+    // org-filter: instance selected by the holder under its device lease or the maintenance sweep
+    return this.db
+      .updateTable("device_instances")
+      .set({ generation: current + 1 })
+      .where("device_id", "=", id)
+      .where("generation", "=", generation)
+      .executeTakeFirst();
+  }
+
+  /** Ends a holder: unregisters it before releasing its lease, then moves `last_used_at` forward. */
+  private async leave(env: string, e: Entered): Promise<void> {
+    await this.unregister(env, e.lease.token);
+    await e.lease.release();
+    await this.touchInstance(env).catch((err: unknown) =>
+      this.log.warn("cannot update sandbox last_used_at", { deviceId: env, err }),
+    );
   }
 
   private async register(env: string, token: string): Promise<void> {
@@ -2877,6 +3182,7 @@ export class SandboxService {
     const sig = AbortSignal.any([signal, lease.signal]);
     if (dead.length > 0) {
       try {
+        // Lease-fenced cleanup targets only outstanding operations of dead holder tokens.
         await runOutsideTransaction(() => this.operationIntents.revokeHolders(env, dead));
         this.log.info(
           "sandbox taken over from a holder that did not finish; its operations revoked",
@@ -2911,6 +3217,7 @@ export class SandboxService {
     }
     if (dead.length === 0) return [];
     try {
+      // Lease-fenced recovery owes revocation by device and dead token before forgetting it.
       await runOutsideTransaction(() => this.operationIntents.oweHolderRevocations(env, dead));
     } catch (err) {
       this.log.warn("cannot owe a crashed sandbox holder's revocation; the next acquirer will", {
@@ -2943,6 +3250,7 @@ export class SandboxService {
     strict: boolean,
   ): Promise<void> {
     try {
+      // Lease-fenced retirement matches the exact provider incarnation under exclusive use.
       await runOutsideTransaction(() => this.operationIntents.revokeIncarnation(env, instance));
     } catch (err) {
       if (strict || signal.aborted) throw err;
@@ -2977,6 +3285,7 @@ export class SandboxService {
         );
         await this.operationIntents.verifyReply(row);
         if (row.method === "exec")
+          // Lease-fenced stop proof acknowledges only the matching pending revocation.
           await runOutsideTransaction(() =>
             this.operationIntents.acknowledgeRevocation(row, "stopped"),
           );
@@ -3015,6 +3324,7 @@ export class SandboxService {
         await killTag(entry.impl, await this.operationIntents.originalHandle(row), row.tag, signal);
         await this.operationIntents.verifyReply(row);
         if (row.method === "exec")
+          // Lease-fenced stop proof survives takeover for the exact revoked operation.
           await runOutsideTransaction(() =>
             this.operationIntents.acknowledgeRevocation(row, "stopped"),
           );
@@ -3046,6 +3356,38 @@ export class SandboxService {
     // each provider over its own rows only; rows of a provider that is not loaded are left as
     // they are
     for (const p of this.providers.all()) n += await this.suspendIdleOf(p, now);
+    return n;
+  }
+
+  /**
+   * The every-minute pass over interrupted creates (with {@link suspendIdle}, under its cron lock):
+   * a `creating` row without a handle on a ready file system, older than
+   * {@link INTERRUPTED_CREATE_AFTER_MS} in database time, may name an instance its create built but never recorded; it is destroyed by name and the
+   * row marked `destroyed` (files kept), as {@link destroyRow} does. One try per row per tick, at
+   * most {@link SWEEP_BATCH} rows; a device with any holder (a create still running) is skipped, a
+   * failed or outcome-unknown destroy is retried by the next tick, and a name the provider no
+   * longer has counts as destroyed. Returns how many it destroyed.
+   */
+  async destroyInterruptedCreates(): Promise<number> {
+    let n = 0;
+    for (const p of this.providers.all()) {
+      const due = (eb: ExpressionBuilder<KernelDatabase, "device_instances">) =>
+        eb.and([
+          eb("provider", "=", p.plugin),
+          eb("status", "=", "creating"),
+          eb("handle", "is", null),
+          // as the next create's destroy by name: a file system still being created is the
+          // file-system path's
+          eb("fs_status", "=", "ready"),
+          eb("fs_handle", "is not", null),
+          eb(
+            "last_used_at",
+            "<",
+            sql<Date>`now() - make_interval(secs => ${INTERRUPTED_CREATE_AFTER_MS / 1000})`,
+          ),
+        ]);
+      n += await this.sweepRows(p, due, "instance");
+    }
     return n;
   }
 
@@ -3193,11 +3535,7 @@ export class SandboxService {
       return;
     }
     if (!p) {
-      await this.db
-        .updateTable("device_instances")
-        .set({ sweep_failed_at: sql<Date>`now()` })
-        .where("device_id", "=", deviceId)
-        .execute();
+      await this.markSweepFailure(deviceId);
       throw new Error(
         `cannot destroy device ${deviceId}: its provider ${row.provider ?? "(none)"} is not ` +
           "loaded; the destruction sweep retries it",
@@ -3388,14 +3726,7 @@ export class SandboxService {
         guard.confirmedDestroy();
       }
       if (lease.signal.aborted) throw new SandboxLockLostError(id);
-      // org-filter: fenced write on the device this holder leases after the org check or sweep
-      return this.db
-        .updateTable("device_instances")
-        .set({ ...set, generation: fence.gen + 1 })
-        .where("device_id", "=", id)
-        .where("generation", "=", fence.gen)
-        .returning("created_at")
-        .executeTakeFirst();
+      return this.applyGeneration(id, fence.gen, set);
     };
     // Commit independently of the caller. The next provider call carries the committed token.
     const verify = fence.verifyNetworkLocked;
@@ -3406,10 +3737,10 @@ export class SandboxService {
         return write();
       });
     };
-    const result =
-      typeof guard === "string" && verify
-        ? await guarded(guard, verify)
-        : await runOutsideTransaction(write);
+    // Lease-fenced lifecycle writes compare generation even when verifying network policy.
+    const result = await runOutsideTransaction(() =>
+      typeof guard === "string" && verify ? guarded(guard, verify) : write(),
+    );
     if (!result) throw new SandboxLockLostError(id, "generation");
     fence.gen++;
     return result.created_at;
@@ -3488,11 +3819,7 @@ export class SandboxService {
       // the sweep's own platform scope ended with its body: the bookkeeping takes it again
       // org-filter: deployment-wide sweep bookkeeping on the device the sweep holds under its lease
       await asPlatform("deployment-wide sweep bookkeeping", () =>
-        this.db
-          .updateTable("device_instances")
-          .set({ sweep_failed_at: sql<Date>`now()` })
-          .where("device_id", "=", deviceId)
-          .execute(),
+        this.markSweepFailure(deviceId),
       ).catch(() => {});
       return false;
     } finally {
@@ -3523,24 +3850,7 @@ export class SandboxService {
     const id = ctx.deviceId;
     // Only a live device of the caller's org gets a row, with the device's own org; a
     // row made earlier (another use) keeps its file system handle.
-    await this.db
-      .insertInto("device_instances")
-      .columns(["device_id", "org_id", "provider", "status"])
-      .expression((eb) =>
-        eb
-          .selectFrom("devices")
-          .select((e) => [
-            "devices.id",
-            "devices.org_id",
-            e.val(p.plugin).as("provider"),
-            e.val("creating").as("status"),
-          ])
-          .where("devices.id", "=", id)
-          .where("devices.org_id", "=", ctx.orgId)
-          .where("devices.deleted_at", "is", null),
-      )
-      .onConflict((oc) => oc.column("device_id").doNothing())
-      .execute();
+    await this.reserveInstance(id, ctx.orgId, p.plugin);
     // Under the lease: a use that waited behind destroyDevice (or raced a deletion) must not
     // bring the device's provider resources back.
     const live = await this.db
@@ -3597,7 +3907,12 @@ export class SandboxService {
       else {
         // Only the committed suspension CAS retires the earlier attempt. Resume must start
         // from that exact generation, without copying its old publication into markPending.
-        row = { ...row, generation: settled.generation, instance_limits: null };
+        row = {
+          ...row,
+          generation: settled.generation,
+          instance_limits:
+            p.plugin === "device-docker" ? { docker: dockerResources(row.instance_limits) } : null,
+        };
       }
     }
     if (handle && row.status === "running" && unsupportedNetwork(p, want)) {
@@ -3637,6 +3952,7 @@ export class SandboxService {
       let goneResumeGeneration: number | undefined;
       const r = await this.lifecycleStep("resume", id, p, signal, async () => {
         try {
+          // Lease-fenced cleanup cancels only operations of the incarnation being resumed.
           const next = await runOutsideTransaction(() =>
             this.cancelBeforeResume(row, handle, p, signal),
           );
@@ -3664,13 +3980,18 @@ export class SandboxService {
         // The remote instance is live until the running commit succeeds or an
         // independently budgeted stop confirms that the pause has been restored.
         try {
+          // Lease-fenced cleanup revokes the exact resumed incarnation before reuse.
           await runOutsideTransaction(() =>
             this.operationIntents.revokeIncarnation(id, incarnation),
           );
           signal.throwIfAborted();
           await this.networkWrite(row, held, fence, {
             status: "running",
-            instance_limits: publishedLimits(want, fence),
+            instance_limits: retainDockerResources(
+              p.plugin,
+              row.instance_limits,
+              publishedLimits(want, fence),
+            ),
             running_since: sql<Date>`now()`,
             suspended_at: null,
             sweep_failed_at: null,
@@ -3913,6 +4234,19 @@ export class SandboxService {
     }
     let handle: SandboxHandle;
     if (!p.impl.declarations.owner) this.assertNetworkProvider(p);
+    // An earlier create on these files ended before its handle was recorded (a crash, or a
+    // provider that refused the started instance and could not remove it): that instance may
+    // exist under the name and is owed a destroy, which runs before the new create. A provider
+    // never replaces by name, so nothing ever works against the unrecorded instance.
+    if (row.status === "creating" && !row.handle && row.fs_status === "ready" && fs !== null) {
+      try {
+        await p.impl.destroyByName(name, signal, tokenOf(fence));
+      } catch (err) {
+        if (isStaleFenceError(err))
+          throw await this.staleHolder(held, id, p.plugin, fence, "destroy", err);
+        throw err;
+      }
+    }
     try {
       handle = bareHandle(
         await p.impl.create({
@@ -3949,15 +4283,18 @@ export class SandboxService {
       // the new instance's device report first, still under the lease and outside any
       // transaction: its revision is part of the identity the support below is recorded with (a
       // failure keeps the stored report and never fails the create)
+      // Lease-fenced report refresh checks the live device and provider under lock.
       if (p.plugin !== "device-e2b")
         await runOutsideTransaction(() =>
           this.reports.refresh(
             p,
             { deviceId: id, orgId: ctx.orgId, handle: forDispatch(handle, fence.gen) },
             signal,
+            held,
           ),
         );
       if (fence.verifyNetworkLocked && !(await held.renew())) throw new SandboxLockLostError(id);
+      // Lease-fenced publication checks the lease signal and locked generation.
       createdAt = await runOutsideTransaction(() =>
         this.instanceWrites.commitHandle(
           ctx.orgId,
@@ -3971,7 +4308,11 @@ export class SandboxService {
             // created_at is the generation commitHandle allocates (never a reused millisecond)
             running_since: sql<Date>`now()`,
             last_used_at: sql<Date>`now()`,
-            instance_limits: publishedLimits(wanted, fence),
+            instance_limits: retainDockerResources(
+              p.plugin,
+              { docker: limits },
+              publishedLimits(wanted, fence),
+            ),
           },
           held.signal,
           fence.verifyNetworkLocked,
@@ -4008,11 +4349,15 @@ export class SandboxService {
   private async markPending(row: Row, lease: SandboxLease, fence: Fence, want: DeviceLimits) {
     const rec = readInstanceLimits(row.instance_limits);
     await this.networkWrite(row, lease, fence, {
-      instance_limits: instanceLimitsJson(
-        rec.applied,
-        rec.unapplied ?? undefined,
-        appliedOf(want),
-        networkGeneration(row),
+      instance_limits: retainDockerResources(
+        row.provider,
+        row.instance_limits,
+        instanceLimitsJson(
+          rec.applied,
+          rec.unapplied ?? undefined,
+          appliedOf(want),
+          networkGeneration(row),
+        ),
       ),
     });
   }
@@ -4084,7 +4429,7 @@ export class SandboxService {
       await this.fenced(lease, id, fence, {
         status: "suspended",
         // A confirmed stop resolves the uncertain request and invalidates its publication.
-        instance_limits: null,
+        instance_limits: retainDockerResources(plugin, row.instance_limits, null),
         suspended_at: sql<Date>`now()`,
         running_since: null,
       });
@@ -4128,7 +4473,13 @@ export class SandboxService {
     }
     if (confirm) await confirm();
     else
-      await this.networkWrite(row, held, fence, { instance_limits: publishedLimits(want, fence) });
+      await this.networkWrite(row, held, fence, {
+        instance_limits: retainDockerResources(
+          p.plugin,
+          row.instance_limits,
+          publishedLimits(want, fence),
+        ),
+      });
     return null;
   }
 
@@ -4191,15 +4542,9 @@ export class SandboxService {
       return new SandboxLockLostError(id, "generation");
     }
     if (current !== undefined && Number.isSafeInteger(current) && current >= fence.gen) {
-      // org-filter: fenced write on the device this holder leases (entered after the org check, or
-      // a sweep's device); the fence generation guards it
+      // Lease-fenced repair compares the generation just committed by this holder.
       const raised = await runOutsideTransaction(() =>
-        this.db
-          .updateTable("device_instances")
-          .set({ generation: current + 1 })
-          .where("device_id", "=", id)
-          .where("generation", "=", fence.gen)
-          .executeTakeFirst(),
+        this.raiseGeneration(id, fence.gen, current),
       );
       if (Number(raised.numUpdatedRows) === 1) fence.gen = current + 1;
     }
@@ -4307,6 +4652,7 @@ export class SandboxService {
   /** A dial-in destroy can return while the machine is offline or already on another generation. */
   private async recordDestruction(row: Row, p: DeviceProviderEntry): Promise<void> {
     if (row.provider !== p.plugin || servesDialIn(p) || p.impl.declarations.owner) return;
+    // Lease-fenced destruction proof requeues only revocations of this incarnation.
     await runOutsideTransaction(() =>
       this.operationIntents.recordDestruction(row.org_id, row.device_id, {
         provider: p.plugin,

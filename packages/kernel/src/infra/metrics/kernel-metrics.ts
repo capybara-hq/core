@@ -6,6 +6,14 @@ export const kernelMeter = (): Meter => metrics.getMeter(KERNEL_METER);
 
 function instruments(meter: Meter) {
   return {
+    channelFailures: meter.createCounter("capybara.channel.connection_failures", {
+      unit: "{failure}",
+      description: "Gateway connection and inbound event faults by fixed reason",
+    }),
+    networkRepublishes: meter.createCounter("capybara.device.network_republishes", {
+      description: "Device network republications after a refused shared call",
+      unit: "{republication}",
+    }),
     orphanExpiryFailures: meter.createCounter("capybara.device.orphan_expiry_failures", {
       description: "Failed batches of expired device orphan candidates",
       unit: "{batch}",
@@ -100,6 +108,11 @@ type TokenUsage = {
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
 };
+
+/** One republication of a device's network after a refused shared call (#2312 C4b). */
+export function recordNetworkRepublish(outcome: "restored" | "failed"): void {
+  counters().networkRepublishes.add(1, { outcome });
+}
 
 export function recordOrphanExpiryFailure(): void {
   counters().orphanExpiryFailures.add(1);
@@ -206,4 +219,14 @@ export function recordExtensionNetBytes(
 
 export function recordExtensionPoolWait(plugin: string, queued: boolean, seconds: number): void {
   counters().poolWait.record(seconds, { plugin, queued });
+}
+
+export function recordChannelFailure(message: string) {
+  const reason =
+    /^(?:event_refused_(?:secret_echo|decrypt|shape)|socket_(?:host_unrecognized|destination_invalid|grant_refused|discovery_failed|response_invalid|vendor_error_(?:[1-5]xx|other)|dial_failed|frame_invalid|closed|unknown_frame|address_unpinned))$/.test(
+      message,
+    )
+      ? message
+      : "other";
+  counters().channelFailures.add(1, { reason });
 }

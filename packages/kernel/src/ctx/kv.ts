@@ -17,7 +17,11 @@ function assertTtl(name: string, value: unknown): asserts value is number {
 }
 
 /** 创建带命名空间的 ctx.kv：实际键为 `cap:<namespace>:kv:<key>`（与锁键 `cap:<namespace>:lock:<key>` 不重叠），写入必须带 TTL。 */
-export function createKv(redis: Redis, namespace: string): ExtensionContext["kv"] {
+export function createKv(
+  redis: Redis,
+  namespace: string,
+  beforeWrite?: (plugin: string, key: string) => Promise<void> | undefined,
+): ExtensionContext["kv"] {
   assertNamespace(namespace);
   const k = (key: string) => `cap:${namespace}:kv:${key}`;
   return {
@@ -28,6 +32,7 @@ export function createKv(redis: Redis, namespace: string): ExtensionContext["kv"
         ? tracedRedis(redis, "kv.get", () => redis.get(k(key)))
         : redis.get(k(key)),
     async set(key, value, opts) {
+      if (beforeWrite) await beforeWrite(namespace, key);
       assertTtl("ttlSeconds", opts?.ttlSeconds);
       if (!isolationRedisDiagnostics.hasSubscribers)
         await redis.set(k(key), value, "EX", opts.ttlSeconds);
@@ -35,10 +40,12 @@ export function createKv(redis: Redis, namespace: string): ExtensionContext["kv"
         await tracedRedis(redis, "kv.set", () => redis.set(k(key), value, "EX", opts.ttlSeconds));
     },
     async del(key) {
+      if (beforeWrite) await beforeWrite(namespace, key);
       if (!isolationRedisDiagnostics.hasSubscribers) await redis.del(k(key));
       else await tracedRedis(redis, "kv.del", () => redis.del(k(key)));
     },
     async incr(key, opts) {
+      if (beforeWrite) await beforeWrite(namespace, key);
       assertTtl("ttlSeconds", opts?.ttlSeconds);
       if (!isolationRedisDiagnostics.hasSubscribers)
         return Number(await redis.eval(INCR_WITH_TTL, 1, k(key), opts.ttlSeconds));

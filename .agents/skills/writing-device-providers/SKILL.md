@@ -529,6 +529,18 @@ Keep the Docker socket proxy on an internal network accessible only to the kerne
 Never attach sandbox containers to that network or publish the proxy on a host address.
 The proxy's request filter is only a backstop.
 
+- **The socket moves to the guard** (spec `2026-12-19-docker-production-transport-design.md` §2.2, §2.3):
+  `device-engine-guard` is the only Compose service that mounts `/var/run/docker.sock`, on no
+  network, non-root in the socket's group; `sandbox-proxy` reaches no Engine, only the guard's
+  Unix socket (`/run/capybara-device-engine-guard/guard.sock`, 0660, group 10005 which HAProxy's
+  uid 99 joins). The guard answers the measured attest (caller secret HMAC, `/info`, the pinned
+  images, the peer probe in paired mode), forwards only on an attested connection, admits only
+  `cap-` names and kernel-profile networks, and refuses a gid-0 Docker socket (Docker Desktop's
+  `root:root`). Its key K lives on the `device-engine-key` volume, which is excluded from backups:
+  a restore then fails every Docker device closed until a human re-enrolls. `pnpm
+  check:compose-sandbox` holds the Compose models to this, and a guard running with
+  `DEVICE_ENGINE_ALLOW_MISSING_SOURCE_FOR_TESTS` is refused by the kernel outside its test seam.
+
 - **The device program's control socket is local and owner-only** (`<machineDir>/run/<hash>.sock`, mode 0600, made only in 0700 directories owned by the user; see `packages/device/README.md`): it never listens on a network address and carries no credential, so it is not a remote surface of the kernel.
 - **The proxy config has a copy in capybara-hq/plugins**: the `device-docker` tests start a real HAProxy from `plugins/device-docker/test/sandbox-proxy/haproxy.cfg` in that repository.
   `pnpm check:bootstrap --network` (rule `bootstrap-haproxy`) requires that copy, at the bootstrap manifest's `marketplace.commit`, to equal core's `docker/sandbox-proxy/haproxy.cfg` byte for byte.

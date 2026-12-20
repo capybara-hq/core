@@ -270,6 +270,26 @@ export class ExtensionInstance {
       : "unconfirmed";
   }
 
+  /** Requires a live provider key and, outside isolation, the explicit host grant. */
+  async confirmDockerProvider() {
+    const lease = this.permissionLease;
+    const key = "provides:device-provider@2";
+    if (
+      this.name !== "device-docker" ||
+      this.signal.aborted ||
+      !lease ||
+      !(await lease.confirm(key))
+    )
+      return false;
+    const state = lease.current();
+    return (
+      !!state &&
+      (state.status === "approved" || state.status === "partially_revoked") &&
+      state.serving.has(key) &&
+      (this.isolated || state.hostNoIsolation === true)
+    );
+  }
+
   /** Refreshes the exact revision's lease before deciding one call. */
   async confirmSilentTool(name: string): Promise<boolean> {
     const lease = this.permissionLease;

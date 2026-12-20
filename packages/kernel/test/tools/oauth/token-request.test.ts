@@ -174,11 +174,10 @@ function memoryTokens(client: OAuthClientRecord, rec: OAuthTokenRecord) {
   const store: OAuthStore = {
     readClient: async () => client,
     readTokens: async () => tokens,
-    writeTokens: async (_o, _c, _w: OAuthOwner, r) => {
-      tokens = r;
-    },
-    deleteTokens: async () => {
-      tokens = null;
+    compareAndSet: async (_o, _c, _w, expected, next) => {
+      if (tokens !== expected) return false;
+      tokens = next;
+      return true;
     },
   };
   const held = new Set<string>();
@@ -249,6 +248,24 @@ describe("refresh against a Slack-like token endpoint (G2)", () => {
     expect((e as Error).message).toContain("invalid_arguments");
     expect(current()).not.toBeNull();
   });
+
+  it.each(["token_expired", "invalid_refresh_token", "token_revoked", "invalid_grant"])(
+    "keeps cached client credentials on %s outside a refresh-token request",
+    async (error) => {
+      const as = await server({ dialect: "slack" });
+      const { oauth, current } = memoryTokens(clientOf(as), {
+        access_token: "fixture",
+        expires_at: 0,
+        token_type: "Bearer",
+      });
+      const before = current();
+      as.failTokenRequests(1, 200, { ok: false, error });
+      await expect(
+        oauth.accessToken("org", "conn", { type: "oauth_client" }, { kind: "org" }),
+      ).rejects.toBeInstanceOf(OAuthUnavailable);
+      expect(current()).toEqual(before);
+    },
+  );
 
   it("a refresh answered ok:false with an access_token stores nothing", async () => {
     const as = await server({ dialect: "slack" });

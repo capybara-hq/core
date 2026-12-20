@@ -1,5 +1,220 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.203
+
+### Patch Changes
+
+- c66120c: Recheck the required object store's grant when a sibling starts concurrently. Refuse changed or revoked grants and identify the failed readiness check in startup errors and logs.
+- 35667f4: Docker Compose routes Docker devices through the device-engine guard: `device-engine-guard` (the
+  kernel image, non-root, on no network) is the only service that mounts `/var/run/docker.sock`, and
+  `sandbox-proxy` (HAProxy uid 99, the device-docker ACL v2) reaches only the guard's Unix socket. New
+  required `.env` values: `CAPYBARA_DEPLOYMENT_ID`, `CAPYBARA_DEVICE_ENGINE_CALLER_SECRET` and `CAPYBARA_DOCKER_GID`, plus the
+  guard's copy of the caller secret in `secrets/device_engine_caller_secret` beside `compose.yaml`
+  (0400, owned by uid 10003; `CAPYBARA_DEVICE_ENGINE_CALLER_SECRET_FILE` names another file).
+  `sandbox-proxy` and the guard run read-only, and `sandbox-proxy` mounts
+  `sandbox-proxy/haproxy.cfg` from beside `compose.yaml` instead of an inline config, so copy that
+  file with it. The guard's key volume
+  `device-engine-key` must be excluded from backups. The isolation overlay wires the peer probe
+  (paired mode). `pnpm check:compose-sandbox` checks the rendered Compose models (now also `read_only`).
+  
+  The kernel's bootstrap marketplace pin moves to the plugins commit that ships the guard-route
+  `haproxy.cfg` (2a65171, the merge of capybara-hq/plugins#569), and device-docker to 0.1.0-rc.44,
+  the version that commit lists.
+- f1ff885: `@capybara-hq/testing` gains `startDeviceEngineGuardHarness`: the real device-engine guard started
+  in-process with a fresh test caller secret, deployment ID, K and pinned images in temp
+  directories, and a one-connection client that drives the challenge, the attest (its proof computed
+  independently), business requests and the exec upgrade, directly or through sandbox-proxy, with extra headers on the challenge and attest. `socketDir`
+  listens in a caller-prepared setgid directory, so the socket is in a group the test user need not
+  join (production's 10005). The
+  kernel exports `startDeviceEngineGuard`, `DeviceEngineGuardOptions` and `GuardReason` for it.
+- 03db394: Route Docker device work through the kernel transport under the device lease. The kernel checks the
+  deployment configuration, requires runsc for isolated work and checks the live host.no-isolation
+  grant for device-only work. Each replica verifies the instance against its recorded CPU, memory and
+  disk limits. Migration 0300 retains the separate workspace quota across instance replacement.
+- 9be3c4a: The Docker production transport runs commands and owns each device's network (core#2312 C4b).
+  `exec`, `startBackground`, `backgroundStatus`, `backgroundTail` and `kill` go through the agent
+  supervisor, every agent exec as user `0`. Secure input travels in the v2 stdin frame.
+  The command uses the proxy IPv4 address from the current inspect.
+  Service methods answer `capability_missing`. `syncServiceNetwork` stays deny-all. The
+  stop and kill path still needs no image.
+  
+  Each instance joins only `cap-device-<device>-net`, an internal bridge without IPv6. Its only way
+  out is the device's egress proxy `cap-device-<device>-egress`: mount-free, user `1000` and fixed
+  limits, on the shared egress network and the device network. Its labels carry the network fence
+  and a digest of its rules, and it is checked by inspect and its health probe before use. Only a
+  call under the device's exclusive lease republishes the proxy: it refuses a higher published
+  fence, then deletes the inspected proxy by its Id, creates and starts the new one, checking the
+  lease before each step and removing what it created if anything fails. While the proxy is missing,
+  the instance has no egress path. Retiring a device removes its proxy too.
+  
+  A shared call that finds the proxy different is refused, typed, after inspects alone. The kernel
+  then makes one exclusive upgrade and republishes the confirmed publication. A read retries once.
+  `exec`, `startBackground` and `writeFile` record and answer one neutral text, live and on replay:
+  nothing ran, run the call again. A failed republication is logged and counted
+  (`capybara.device.network_republishes`). Nothing loops.
+  
+  The device-engine guard scopes networks the way it scopes mounts. An instance may join only its
+  own device's network, and the egress proxy only that network and the egress network. Network
+  creates are limited to those names, with the profile's one driver option and no IPAM choice. It
+  refuses an Engine older than 26.0.0, which forwards an internal-only container's DNS to external
+  servers (moby/moby#47589, CVE-2024-29018). It removes a container by Id only for a device's egress
+  proxy. The kernel route binds container and network names to the dispatch's device.
+- f4d2391: The Docker production transport serves profile v2 and its lifecycle and file methods
+  (core#2312 C4a). Names are deterministic (`cap-device-<device>` volumes `-ws`, `-skills` and
+  `-state`, the container `cap-device-<device>-g<generation>`). The container runs `/opt/cap/init` as
+  root with `Init`, a read-only root, every capability dropped, private namespaces, a root `/run/cap`
+  tmpfs, the state volume at `/var/lib/capybara`, and a seccomp profile sent inline: the Docker
+  default without `ptrace`, `process_vm_readv` and `process_vm_writev`, pinned by its SHA-256. Every
+  profile constant is checked by inspect before the start. The agent is reached only by short
+  attached execs of `/opt/cap/supervisor` as root, one v2 frame each; create and resume run `settle`,
+  `harden` and `version` against the pinned agent digest before any work. The guard and the
+  sandbox-proxy ACL admit exactly that `SecurityOpt` and that exec, and device-docker's declarations
+  are the transport's.
+  
+  While a pinned image is missing the route still sends the stop path (inspect, unpause, stop, kill
+  and remove) of the dispatch's own device. A started instance whose `settle`, `harden` or `version`
+  refuses is removed in the same dispatch. The inspect also fails closed on any HostConfig field
+  outside the profile that is not at Docker's default, on missing masked or read-only paths, on an
+  AppArmor profile other than the default and on foreign labels. The guard holds each image to its
+  exact profile: sandbox mounts only at `/workspace`, `/skills` (read-only) and `/var/lib/capybara`,
+  tmpfs only at `/tmp` and `/run/cap`, user `0`, `PidsLimit` 1024 and no swap; the egress proxy
+  mount-free as user `1000` with fixed limits. runsc counts as registered only with `--oci-seccomp`,
+  without which gVisor ignores the seccomp profile.
+  
+  A create whose instance was never recorded owes its destroy: the next create on the same files
+  destroys the name first, for every provider, and the every-minute sandbox sweep destroys it by
+  name once its `creating` row on a ready file system is two minutes old (twice the create deadline, in database time). New platform-only settings `sandbox.limits.maxCpu`
+  (64) and `sandbox.limits.maxMemoryMb` (262144) bound `sandbox.limits.cpu` / `memoryMb` and every
+  organization's override, refused at save time; Compose passes the same values to the
+  device-engine guard (`DEVICE_ENGINE_MAX_CPUS`, `DEVICE_ENGINE_MAX_MEMORY_MB`, from
+  `CAPYBARA_SANDBOX_MAX_CPUS` and `CAPYBARA_SANDBOX_MAX_MEMORY_MB`), which refuses a larger instance.
+- Updated dependencies [96dd387]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.139
+
+## 0.1.0-rc.202
+
+### Minor Changes
+
+- a63abca: E2B create finality (#2312), behind the device provider fixture. An E2B create writes its intent
+  first: the reservation, a pending intent with its request digest and a reconcile job, capped at
+  one pending create per device and four per org. The send has a database-time budget; a definite
+  reply binds and a definite E2B refusal retires, and anything else stays pending. The
+  `device-create-reconcile` worker job waits for the database fence, claims the intent, looks the
+  allocation up by its marker with its own key version and adopts only this request's sandbox,
+  settles no effect when there is none, and hands several (or a foreign echo) to cloud erasure
+  recovery with a `create_multiple` orphan record. Failed lookups back off; 20 failures or 7 days
+  end the create unresolved. New metrics: `capybara.device.e2b_create_intents`,
+  `e2b_create_refused`, `e2b_create_settled{outcome,by}` and `e2b_create_reconcile_failures`.
+  
+  `startFakeE2B` gains `dropReplyNext(match)` (the effect happens, the reply is lost) and
+  `GET /sandboxes/{id}`.
+- c3b12b0: Add E2B lifecycle and v2 agent work behind the isolated device provider fixture. The kernel
+  pins each private envd destination, records network writers and stop requests, and resolves
+  name-based cleanup through the allocation ledger. The E2B fake supports streamed input,
+  network readback and an injectable supervisor for transport tests.
+- 5437ca5: Add sandbox service calls and generation-bound viewer streams to the isolated E2B
+  transport. Keep activation gated until the shared agent image implements the service
+  contract. Record service launch tags against their original allocation for scoped stops.
+- 68a5b0b: Recover E2B stops with the original allocation and pinned credential after plugin removal.
+  Refresh bound device reports and erase running or paused sandboxes through the cloud
+  recovery worker.
+- 15cf01b: Enforce PostgreSQL row-level security by default. Use a restricted serving role and a separate migration owner. Serving roles cannot own kernel tables or belong to a role that owns them.
+- 102a954: Run Lark event discovery and the long connection in the gateway under a reviewed channel grant.
+
+### Patch Changes
+
+- bae5b73: The platform model gateway admits Anthropic's `GET /v1/models/{id}` (the SDK's `models.retrieve`)
+  for isolated revisions: one path segment in the model id grammar, no query, the same origin,
+  prefix and `x-api-key` placement. In `model-provider.stream` the id must be the call's own
+  model. In `model-provider.listModels` it must be one of the configured `models`. Without a
+  catalog only the list GET is available. A placement declares it with the path prefix `/v1/models`.
+- 66d4803: Allow Ark providers to discover endpoints through a reviewed ListEndpoints operation during
+  model listing and deployment checks. The kernel owns signing and returns only discovery fields
+  or a fixed failure reason.
+- 2d2586d: Tailor Bash network guidance to the recorded device sandbox without assuming every provider sets up an HTTP or SOCKS proxy.
+- 30cec88: Command review: a `cd` outside the write roots now moves the reviewed working directory, so a line
+  that only reads there (`cd ~/Desktop && find . | head; du -sh .`) runs without an approval or a
+  write-directory request; a line that may write after such a `cd` is reviewed as before.
+- b56acbc: Check local DNS answers before proxy CONNECT and route granted private hosts directly. Platforms with a proxy that enforces private-address denial can explicitly delegate DNS checks with net.proxyResolvesNames.
+- f59a447: Keep E2B deployment configuration in the kernel during isolated device calls and
+  remove network error details that could contain credentials.
+- 837da49: `ctx.models.embed` now refuses an input whose kernel token estimate (ASCII characters ÷ 4, one
+  per other UTF-16 code unit) is over the model's `maxInputTokens`, with `ModelError("invalid_request")`
+  before any `model.request` hook or provider call, on in-process and isolated providers alike. The
+  estimate undercounts dense ASCII; the provider's own error remains the backstop for those inputs.
+- 7b9d452: The isolated device wiring is installed at boot on every replica, with no test seam: the relay's
+  isolated capture, the gateway's isolated serving, the device call facade and the device providers'
+  isolated entry (#1519, 5.3a M1). They are disposed at shutdown. Nothing is placed isolated yet:
+  every released device provider still carries its forcing key and runs in process until the 5.3a
+  marking. Defense in depth kept for that marking:
+  
+  - the admission isolates a device provider only when every transport its keys declare is marked;
+  - the isolated broker refuses the Docker and E2B engines;
+  - an isolated device refuses work that widens device access before anything is sent: work
+    outside the sandbox; a create, resume, service ensure or file-system create wider than the
+    device's current authority; an exec or background start whose body is not exactly the
+    kernel's own request; and any approval but a standing grant or a one-time approval, which runs
+    bound to its op and command (admission MAC context, single-use marker). A spent approval tells
+    the caller to ask the owner to approve the command again.
+- e42bfa0: Clarify sandbox command review and verify model request observation for inline and streamed isolated embeddings.
+- 837da49: Bind the model registration of any isolated revision that provides `model-provider@2`, keyed by
+  the reviewed archive sha512 its grant is bound to, with embedding inputs counted by the kernel's
+  token estimator against the host-resolved listing. The point stays unmarked: until 4.4a a model
+  provider runs isolated only under the isolation test seam, whose `modelProviderFixture` is now an
+  admission flag per plugin instead of an archive pin.
+- 837da49: An isolated model provider may register setup checks beside its provider. They bind and run like
+  every other isolated setup check (the setup-check lane, typed `ctx.net` HEAD probes the kernel
+  sends under the revision's grant, the setup-check timeout, no config or secret projection); a tool,
+  hook or any other registration still refuses the revision.
+- 837da49: An isolated lane start checks the package tree it stages for the child against the file digests
+  of the reviewed archive (a configured archive's snapshot, an install's verified package bytes),
+  held outside the cache, and refuses a tampered, planted or missing file before the guard sees it.
+- ed61534: Bind isolated device reports to a live device lease so revised reports invalidate pending approvals.
+- 0938544: Refresh valid permission leases' synchronous confirmation timestamp when a grant-epoch poll observes the epoch unchanged, so synchronous provider calls (`TriggerSource.events`, `PushProvider.apps`, `WebFetch.configured`) are not refused during an unrelated grant-epoch bump's revalidation read after >5 s of quiet operation while keeping the 5 s revocation bound intact.
+- 837da49: A reused unpacked package root is bound to the verified package: every sync reads the package
+  bytes (checked against the recorded sha256) and reuses the root only when its files equal the
+  digests derived from them. A root swapped in from another archive with a self-consistent marker
+  is unpacked again instead of loaded.
+  
+  Every sync reads the package and derives per-file digests, a reused root included, so starting an
+  installed extension now needs its package store: while the object store is unreachable, extensions
+  whose packages it holds no longer start from the local cache (fail closed; running ones keep
+  serving). A reused root is walked with `lstat`: only the host package links may be links, and a
+  planted link, FIFO, socket or device makes it unpack again. Unpacked files are read-only (0444).
+  Extension migrations, and the permission set computed from them, read each SQL file once, check it
+  against the reviewed digests and use exactly those bytes; a migration file the review does not list
+  refuses.
+- 173c26b: Run provider conformance against packed isolated plugins and compare model calls across tiers. Add a test-only dual-replica gate for holding a named plugin's KV writes.
+- 1a0b01c: Allow API and worker replicas to relay isolated dial-in device operations to the gateway
+  holding the device connection. Stream opening and socket control still require a gateway.
+- 9e15968: Commit device file resets with their audit record so a crash before queue delivery cannot lose the wipe. Replaying a completed reset leaves replacement files intact.
+- defe546: Require review for direct and recursive reads of sensitive files, ambiguous operands, code-loading
+  options, recursive tree output and sort temporary directories. Track explicit sort, tree and xxd
+  outputs under the existing write policy.
+- a89ea0e: Recheck the active execution claim at tool and model dispatch and require transactional writes under a run fence. A replaced worker cannot archive tool results. Sandbox cleanup stays under its lease, and OAuth refresh results are committed only if the original credential is still current.
+  
+  Record reviewed sandbox service launches before dispatch and retain confirmed starts across run takeover while the sandbox lease and generation remain current.
+  
+  Keep member credentials when the OAuth client is misconfigured and prevent a late client grant from restoring a disconnected connector.
+- 6ccf683: Share host pattern matching and public suffix validation across the kernel and device. Export conformance vectors for standalone proxies.
+- 88620c1: Show review holds on unattended task runs when a delegated operation still requires approval.
+- 86e9025: Export the kernel's `assertIsolatedToolSchema` check from `@capybara-hq/kernel` and re-export it
+  from `@capybara-hq/testing`, so plugin test suites can validate their tool input schemas against
+  the exact isolated tool-schema subset without copying it.
+- bae5b73: Isolated model providers can place their key on a reviewed request under the `ark-v1` and
+  `bailian-v1` region profiles. The kernel derives the origin from the same effective config as
+  the key. Review lists every possible origin. Each operation limits the method, path, query and
+  DashScope headers. Bailian model lookup is bound to the current stream's model.
+  
+  Public Anthropic model retrieval now checks the same exact path and model as the private gateway.
+  The isolated model broker rejects child-supplied Authorization, Cookie and X-Api-Key headers
+  even on keyless requests. Image downloads without credentials use public-only network checks.
+- Updated dependencies [66d4803]
+- Updated dependencies [102a954]
+- Updated dependencies [6ccf683]
+- Updated dependencies [bae5b73]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.138
+
 ## 0.1.0-rc.201
 
 ### Minor Changes

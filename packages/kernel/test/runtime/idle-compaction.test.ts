@@ -103,10 +103,10 @@ beforeAll(async () => {
           "model-fake": {
             models: [
               { id: "fake-1", contextWindow: 400_000 },
-              { id: "fake-nc", contextWindow: 400_000, cache: "none" },
+              { id: "fake-nc", contextWindow: 400_000, noCache: true },
               // another conversation model (a different window), and the compaction model
-              { id: "fake-2", contextWindow: 300_000, cache: "none" },
-              { id: "fake-c", contextWindow: 200_000, cache: "none" },
+              { id: "fake-2", contextWindow: 300_000, noCache: true },
+              { id: "fake-c", contextWindow: 200_000, noCache: true },
             ],
           },
         },
@@ -326,6 +326,19 @@ const idleRuns = (conv: string) =>
     .where("compact_origin", "=", "idle")
     .execute();
 
+async function deliverIdleJob(): Promise<void> {
+  // Keep delivery blocked until the update commits. Otherwise the relay can claim the row
+  // with its original delay and delete it before the test makes it due.
+  const due = await db
+    .updateTable("outbox")
+    .set({ run_at: sql<Date>`now()`, next_attempt_at: sql<Date>`now()` })
+    .where("job_name", "=", IDLE_COMPACTION_JOB)
+    .executeTakeFirstOrThrow();
+  expect(due.numUpdatedRows).toBe(1n);
+  holdMaintenance = false;
+  await drainOutbox(k.app, { jobName: IDLE_COMPACTION_JOB });
+}
+
 /** Waits until the conversation's idle compact run completed; returns its id. */
 async function idleRunCompleted(conv: string): Promise<string> {
   const runs = await waitFor(
@@ -455,13 +468,7 @@ describe("the idle compaction job", () => {
 
   it("fires through the outbox and the maintenance processor: an idle compact run summarizes in context from the cache, as the owner", async () => {
     const { orgId, conv, data } = await arm({});
-    holdMaintenance = false;
-    await db
-      .updateTable("outbox")
-      .set({ run_at: sql<Date>`now()` })
-      .where("job_name", "=", IDLE_COMPACTION_JOB)
-      .execute();
-    await drainOutbox(k.app, { jobName: IDLE_COMPACTION_JOB });
+    await deliverIdleJob();
     const idleRunId = await idleRunCompleted(conv);
 
     const events = ofRun(await eventsOf(db, conv), idleRunId);
@@ -823,13 +830,7 @@ describe("the idle compaction job on the compaction model", () => {
 
   it("fires through the outbox and the maintenance processor: the idle run summarizes the transcript on the compaction model, as the owner", async () => {
     const { orgId, conv } = await armC({});
-    holdMaintenance = false;
-    await db
-      .updateTable("outbox")
-      .set({ run_at: sql<Date>`now()` })
-      .where("job_name", "=", IDLE_COMPACTION_JOB)
-      .execute();
-    await drainOutbox(k.app, { jobName: IDLE_COMPACTION_JOB });
+    await deliverIdleJob();
     const idleRunId = await idleRunCompleted(conv);
     expect(await idleModeOf(idleRunId)).toBe("compaction_model");
 

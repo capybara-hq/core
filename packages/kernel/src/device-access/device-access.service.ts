@@ -27,6 +27,7 @@ import {
 import { Inject, Injectable } from "@nestjs/common";
 import type { Redis } from "ioredis";
 import { sql } from "kysely";
+import { writeAuditEvent } from "../audit/full-access.js";
 import { unattendedRunOf } from "../automations/unattended.js";
 import type { ReviewRecord } from "../conversations/events.js";
 import { DeviceAccess } from "../devices/access.js";
@@ -38,7 +39,6 @@ import {
   isToolCallShape,
 } from "../extensions/isolated/codecs/device-access.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
-import { audit } from "../identity/audit.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
@@ -312,14 +312,14 @@ export class DeviceAccessService {
   private async recordAuthorizedServiceLaunch(
     call: Pick<ToolCallContext, "orgId" | "accountId">,
     deviceId: string,
-    serviceId: string,
-  ): Promise<void> {
-    await audit(this.db, {
+    detail: Record<string, unknown> & { serviceId: string },
+  ): Promise<string> {
+    return writeAuditEvent(this.db, {
       actorAccountId: call.accountId,
       orgId: call.orgId,
       action: "device.service_launch_authorized",
       target: deviceId,
-      detail: { serviceId },
+      detail,
     });
   }
 
@@ -375,11 +375,15 @@ export class DeviceAccessService {
     )
       throw new DeviceAccessError("not_owner", DEVICE_ACCESS_NOT_OWNER_TEXT);
     const use = await this.callUse(call, facts.rootConversationId, scope);
-    const ensure = async (ifRunning: boolean): Promise<DeviceServiceStatus> => {
+    const ensure = async (
+      ifRunning: boolean,
+      launch?: { intentId: string; previousStart: string | null },
+    ): Promise<DeviceServiceStatus> => {
       try {
         return asNamed(
           await this.services.ensure(use, providerSpec, call.signal, {
             ifRunning,
+            ...(launch && { launch }),
             ...(identity && {
               browser: {
                 orgId: use.orgId,
@@ -482,10 +486,26 @@ export class DeviceAccessService {
       (await this.holdRoll(caller, use, providerSpec.name, name, digest, call.signal))
     )
       return raced;
-    // Record the reviewed launch before asking the provider. A ceiling writer can then refresh
-    // this service even if the caller stops after the device starts it and before recording success.
-    await this.recordAuthorizedServiceLaunch(call, use.deviceId, providerSpec.name);
-    const started = await ensure(false);
+    // Commit the reviewed intent under the run claim before dispatch. Reach cleanup
+    // must treat even an unconfirmed launch as potentially running.
+    const rolled = raced.state === "running";
+    const intentId = await this.recordAuthorizedServiceLaunch(call, use.deviceId, {
+      extension: caller.extension,
+      service: name,
+      serviceId: providerSpec.name,
+      deviceId: use.deviceId,
+      argv,
+      decision: record.decision,
+      rule: record.rule,
+      // a roll replaces a process running other files; a start follows a stopped service
+      reason: rolled ? "files_changed" : "start",
+      filesDigest: digest,
+      ...(rolled && {
+        replacedStartedAt: raced.startedAt,
+        ...(raced.filesDigest !== undefined && { replacedFilesDigest: raced.filesDigest }),
+      }),
+    });
+    const started = await ensure(false, { intentId, previousStart: raced.startedAt });
     // a provider that reports the digest but kept the old files would have every later call
     // reviewed again for nothing: a broken provider, said as such
     if (started.state === "running" && !runsSpec(started)) {
@@ -500,48 +520,6 @@ export class DeviceAccessService {
         `The device service ${name} still runs its earlier files after a restart was asked for; the device's provider did not restart it. Ask the user to update the device's provider plugin, then retry.`,
       );
     }
-    // audited only when this ensure started it: the service was stopped (no startedAt) or ran
-    // other files just before, and runs with a new startedAt now; one row per start, also when
-    // two replicas' calls both got here (the second finds the first one's process)
-    if (started.state !== "running" || started.startedAt === raced.startedAt) return started;
-    // the start's own row, written by whichever call saw it first (a check, then the insert: two
-    // replicas reaching it in the same milliseconds may still both write)
-    const seen = await this.db
-      .selectFrom("audit_events")
-      .select("id")
-      .where("org_id", "=", call.orgId)
-      .where("action", "=", "device.service_started")
-      .where("target", "=", use.deviceId)
-      .where(sql<string>`detail->>'serviceId'`, "=", providerSpec.name)
-      .where(sql<string>`detail->>'startedAt'`, "=", started.startedAt)
-      // the start just happened: the (org_id, at) index keeps the range tiny
-      .where("at", ">=", sql<Date>`now() - interval '10 minutes'`)
-      .executeTakeFirst();
-    if (seen !== undefined) return started;
-    const rolled = raced.state === "running";
-    await audit(this.db, {
-      actorAccountId: call.accountId,
-      orgId: call.orgId,
-      action: "device.service_started",
-      target: use.deviceId,
-      detail: {
-        extension: caller.extension,
-        service: name,
-        serviceId: providerSpec.name,
-        deviceId: use.deviceId,
-        argv,
-        decision: record.decision,
-        rule: record.rule,
-        // a roll replaces a process running other files; a start follows a stopped service
-        reason: rolled ? "files_changed" : "start",
-        startedAt: started.startedAt,
-        filesDigest: started.filesDigest ?? digest,
-        ...(rolled && {
-          replacedStartedAt: raced.startedAt,
-          ...(raced.filesDigest !== undefined && { replacedFilesDigest: raced.filesDigest }),
-        }),
-      },
-    });
     return started;
   }
 

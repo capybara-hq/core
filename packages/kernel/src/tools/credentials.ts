@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { Inject, Injectable } from "@nestjs/common";
 import type { Redis } from "ioredis";
 import { type Expression, type SqlBool, sql } from "kysely";
@@ -8,6 +9,8 @@ import { ApiError } from "../errors.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { runOutsideTransaction, TransactionHost } from "../infra/database/transaction-host.js";
+import { Transactional } from "../infra/database/transactional.decorator.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import { KERNEL_LOGGER, KEYRING, REDIS } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
@@ -220,6 +223,7 @@ export class Credentials {
     @Inject(REDIS) redis: Pick<Redis, "exists">,
     @Inject(ConnectorEgress)
     private readonly egress: Pick<ConnectorEgress, "run" | "fenceAfterCommit">,
+    @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(ExtensionRegistry) private readonly extensions?: ExtensionRegistry,
   ) {
     const store: OAuthStore = {
@@ -235,9 +239,14 @@ export class Credentials {
         return connector ? this.oauthClient(orgId, connectorId) : null;
       },
       readTokens: (orgId, connectorId, owner) => this.oauthTokens(orgId, connectorId, owner),
-      writeTokens: (orgId, connectorId, owner, rec) =>
-        this.setOAuthTokens(orgId, connectorId, owner, rec),
-      deleteTokens: (orgId, connectorId, owner) => this.clear(orgId, connectorId, owner),
+      // A rotation or definitive rejection belongs to the credential even after run takeover.
+      // Only the refresh result detaches. The caller still needs its claim for further work.
+      // This opens a separate connection. No caller holds a lock on the secret row
+      // across provider I/O, so the receipt cannot wait on its own caller.
+      compareAndSet: (orgId, connectorId, owner, expected, next, client) =>
+        runOutsideTransaction(() =>
+          this.commitRefresh(orgId, connectorId, owner, expected, next, client),
+        ),
     };
     this.tokens = new OAuthTokens(
       store,
@@ -303,6 +312,70 @@ export class Credentials {
     if (v === null || typeof v !== "object" || typeof v.access_token !== "string") return null;
     this.registerSecrets([v.access_token, v.refresh_token]);
     return v;
+  }
+
+  /** The refresh lease is renewed before entry. Compare and persist in one short transaction. */
+  @Transactional()
+  private async commitRefresh(
+    orgId: string,
+    connectorId: string,
+    owner: CredentialOwner,
+    expected: OAuthTokenRecord | null,
+    next: OAuthTokenRecord | null,
+    client: OAuthClientRecord,
+  ): Promise<boolean> {
+    const key = keyOf(connectorId, owner);
+    if (!expected) {
+      if (!next || owner.kind !== "org") return false;
+      // With no cached token to lock, serialize with connector edits and disconnects
+      // in their order: connector first, then its configured client, through insertion.
+      const connector = await this.db
+        .selectFrom("connectors")
+        .select("id")
+        .where("org_id", "=", orgId)
+        .where("id", "=", connectorId)
+        .where("deleted_at", "is", null)
+        .where("status", "=", "active")
+        .where(sql<string>`auth->>'type'`, "=", "oauth_client")
+        .forUpdate()
+        .executeTakeFirst();
+      if (!connector) return false;
+      const configured = await this.db
+        .selectFrom("secrets")
+        .select("key")
+        .where("org_id", "=", orgId)
+        .where("namespace", "=", NAMESPACE)
+        .where("key", "=", clientKey(connectorId))
+        .forUpdate()
+        .executeTakeFirst();
+      if (!configured || !isDeepStrictEqual(await this.oauthClient(orgId, connectorId), client))
+        return false;
+      this.registerSecrets([next.access_token, next.refresh_token]);
+      return this.secrets().insertIfAbsent(orgId, key, JSON.stringify(next));
+    }
+    // Serialize the comparison with replacement, disconnect and other rotations. A missing
+    // row means the owner disconnected while the provider request was in flight.
+    const row = await this.db
+      .selectFrom("secrets")
+      .select("key")
+      .where("org_id", "=", orgId)
+      .where("namespace", "=", NAMESPACE)
+      .where("key", "=", key)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!row) return false;
+    const current = await this.oauthTokens(orgId, connectorId, owner);
+    if (
+      !current ||
+      current.refresh_token !== expected.refresh_token ||
+      current.access_token !== expected.access_token ||
+      current.audience !== expected.audience ||
+      current.refreshed_at !== expected.refreshed_at
+    )
+      return false;
+    if (next) await this.setOAuthTokens(orgId, connectorId, owner, next);
+    else await this.clear(orgId, connectorId, owner);
+    return true;
   }
 
   async setOAuthTokens(
@@ -691,16 +764,20 @@ export class Credentials {
         if (use.operation !== "git") {
           await confirmConnectorDelegate(this.db.db, this.extensions, orgId, use.connector);
         }
-        await auditPersonalUse(
-          this.db.db,
-          orgId,
-          owner.accountId,
-          connectorId,
-          use.operation,
-          delegate,
-        );
+        await this.recordPersonalUse(orgId, owner.accountId, connectorId, use.operation, delegate);
       },
     };
+  }
+
+  @Transactional()
+  private async recordPersonalUse(
+    orgId: string,
+    accountId: string,
+    connectorId: string | undefined,
+    operation: PersonalCredentialUse["operation"],
+    delegate?: { plugin: string; revision: string },
+  ): Promise<void> {
+    await auditPersonalUse(this.db.db, orgId, accountId, connectorId, operation, delegate);
   }
 
   /** A credential submitted by the acting person for this single setup request. */
@@ -720,7 +797,7 @@ export class Credentials {
         orgId,
         connector,
       );
-      await auditPersonalUse(this.db.db, orgId, accountId, connectorId, "setup", delegate);
+      await this.recordPersonalUse(orgId, accountId, connectorId, "setup", delegate);
     }
     return this.injectionFor(connectorId ?? "preview", auth, secret);
   }

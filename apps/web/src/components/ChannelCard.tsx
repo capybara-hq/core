@@ -4,6 +4,7 @@ import { ObjectCard } from "@capybara-hq/design";
 import { useLocale, useTranslations } from "next-intl";
 import { type ChannelConnection, channelFailing, channelPluginLabel } from "../lib/channels";
 import { labelLocale } from "../lib/extension-label";
+import { useChannelLastError } from "./ChannelFields";
 
 /**
  * One channel connection as a card (design spec §6.34, maintainer decision 2026-11-08), shared by
@@ -30,6 +31,7 @@ export function ChannelCard({
   const platform = channelPluginLabel(c, lang);
   const rest = [...(agent !== undefined ? [agent] : []), t(`policy.${c.unboundPolicy}`)];
   const failing = channelFailing(c);
+  const lastError = useChannelLastError(c.lastError);
   return (
     <ObjectCard
       avatar={{ image: c.pluginIcon ?? null }}
@@ -37,7 +39,7 @@ export function ChannelCard({
       {...(link ? { href: `/channels/${c.id}` } : {})}
       {...(failing
         ? {
-            description: c.lastError ?? platform,
+            description: lastError ?? platform,
             meta: c.lastError === null ? rest : [platform, ...rest],
           }
         : { description: platform, meta: rest })}
@@ -45,7 +47,10 @@ export function ChannelCard({
         c.status === "disabled"
           ? { label: t("status.disabled"), tone: "muted" }
           : failing
-            ? { label: t("status.error"), tone: "fail" }
+            ? {
+                label: t(c.consumedEvents?.degraded ? "status.degraded" : "status.error"),
+                tone: "fail",
+              }
             : { label: t("status.active"), tone: "ok" }
       }
     />

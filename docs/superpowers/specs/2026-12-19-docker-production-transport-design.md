@@ -728,6 +728,18 @@ through the real HAProxy in the container tier (T8).
   - isolated placement forces `runsc`, and the attest requires it registered;
   - device-only placement keeps the `runtime` config, with `runsc` by default and `runc` as the
     explicit opt-out, as rc.42 has it.
+- **Sandbox agent capabilities.** Drop `ALL`, then add exactly `CHOWN`, `KILL`, `SETGID` and
+  `SETUID` for the root agent. Create and inspect require all four once each. The egress
+  proxy still drops all capabilities and receives no additions. Keep the read-only root,
+  inline seccomp profile and `no-new-privileges`.
+  - The [maintainer ruling and runc evidence](https://github.com/capybara-hq/core/issues/2312#issuecomment-7882582036)
+    record independent omissions. Without either ID capability the hardening probe cannot
+    start. Without `KILL` hardening fails with EPERM. Without `CHOWN` the first exec fails
+    because the agent cannot change the spool group.
+  - A sandbox command runs as 1000:1000 without supplementary groups. Its effective,
+    permitted, inheritable and ambient sets are empty. The bounding mask stays `0xe1`.
+    Clearing it would require `SETPCAP`, which is excluded. With `NoNewPrivs=1` the runc
+    setuid probe kept all IDs at 1000 and all four sets empty. T13 still needs runsc.
 - **Networks (Must fix 5).**
   - The per-instance network is created with rc.42's `internalNetworkCreateBody`: `Internal: true`,
     `EnableIPv6: false` and `com.docker.network.bridge.inhibit_ipv4: "true"`. The sandbox therefore

@@ -1328,7 +1328,7 @@ export type QuestionState =
   /** The run's starter sent a message instead of answering. */
   | { kind: "skipped"; who?: string | PersonLike }
   /** The run ended (stopped, failed) before an answer. */
-  | { kind: "cancelled" }
+  | { kind: "cancelled"; label?: string }
   /** `wait`: a watched wait (the agent waited for a condition) that reached its deadline. */
   | { kind: "expired"; wait?: boolean }
   /** A watched wait its watcher ended (the condition held, or it could no longer be watched). */
@@ -1675,17 +1675,19 @@ export function QuestionBlock(p: QuestionBlockProps): JSX.Element {
         <div className="cb-tool-line" data-part="tool-line">
           <Icon name="corner-down-right" size={12} />
           <span className="cb-tool-label">
-            {t(
-              s.kind === "skipped"
-                ? "hitl.skipped"
-                : s.kind === "cancelled"
-                  ? "hitl.cancelledQuestion"
-                  : s.kind === "woken"
-                    ? "hitl.waitEnded"
-                    : s.wait === true
-                      ? "hitl.waitTimedOut"
-                      : "hitl.expiredQuestion",
-            )}
+            {s.kind === "cancelled" && s.label !== undefined
+              ? s.label
+              : t(
+                  s.kind === "skipped"
+                    ? "hitl.skipped"
+                    : s.kind === "cancelled"
+                      ? "hitl.cancelledQuestion"
+                      : s.kind === "woken"
+                        ? "hitl.waitEnded"
+                        : s.wait === true
+                          ? "hitl.waitTimedOut"
+                          : "hitl.expiredQuestion",
+                )}
             {who}
           </span>
         </div>

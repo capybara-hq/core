@@ -118,7 +118,8 @@ export async function runSandboxDestroyFor(
 
 /**
  * The sandbox sweeps (exactly once per tick across replicas): every minute the idle and overdue
- * running instances are suspended, every hour the inactive instances are destroyed (files kept)
+ * running instances are suspended and the instances of interrupted creates destroyed by name
+ * (`SandboxService.destroyInterruptedCreates`), every hour the inactive instances are destroyed (files kept)
  * and deleted devices, or those of deleted orgs, are destroyed with their files. They replace the
  * maintenance schedulers `sandbox-suspend-idle-every-minute` and `sandbox-destroy-inactive-hourly`
  * (retired at worker start).
@@ -127,7 +128,10 @@ export async function runSandboxDestroyFor(
 export class SandboxSweepJobs {
   constructor(
     @Inject(SandboxService)
-    private readonly sandbox: Pick<SandboxService, "suspendIdle" | "destroyInactive">,
+    private readonly sandbox: Pick<
+      SandboxService,
+      "suspendIdle" | "destroyInterruptedCreates" | "destroyInactive"
+    >,
     @Inject(LockService) readonly lockService: LockService,
     @Inject(KERNEL_LOGGER) readonly log: KernelLogger,
   ) {}
@@ -136,6 +140,8 @@ export class SandboxSweepJobs {
   async suspendIdle(): Promise<void> {
     const n = await this.sandbox.suspendIdle(new Date());
     if (n > 0) this.log.info("idle sandboxes suspended", { count: n });
+    const d = await this.sandbox.destroyInterruptedCreates();
+    if (d > 0) this.log.info("interrupted sandbox creates destroyed", { count: d });
   }
 
   @LockedCron("0 * * * *", { name: SANDBOX_DESTROY_JOB })

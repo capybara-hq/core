@@ -254,18 +254,18 @@ describe("instance network authority order", () => {
   ];
   const ordered = ["org", ...locks, "conversation", "publication"];
 
-  it("orders the snapshot and each leased publication in separate run admissions", async () => {
+  it("admits the snapshot under the run and rechecks publication under the lease alone", async () => {
     const f = fixture();
     await f.run(async () => {
       const fence = await f.snapshot();
       expect(f.order).toEqual(ordered);
       f.vector.org++;
       await expect(f.write(fence)).rejects.toMatchObject({ reason: "generation" });
-      expect(f.order).toEqual([...ordered, ...ordered]);
+      expect(f.order).toEqual([...ordered, ...locks, "publication"]);
       expect(fence.gen).toBe(1);
       f.renew.mockResolvedValueOnce(false);
       await expect(f.write(fence)).rejects.toMatchObject({ reason: "lock" });
-      expect(f.order).toEqual([...ordered, ...ordered]);
+      expect(f.order).toEqual([...ordered, ...locks, "publication"]);
     });
   });
 
@@ -488,11 +488,13 @@ describe("a suspended instance with an earlier uncertain resume", () => {
     const create = vi
       .fn(async (_args: { fileSystem: typeof kept }) => ({ id: "new" }))
       .mockRejectedValueOnce(new DeviceRequestNotSentError("clock fence"));
+    const destroyByName = vi.fn(async () => {});
     const impl = {
       declarations: { owner: false, egressAllowlist: true },
       suspend,
       resume,
       destroy,
+      destroyByName,
       create,
     };
     const provider = () => ({ plugin: "fake", version, impl });
@@ -500,6 +502,10 @@ describe("a suspended instance with an earlier uncertain resume", () => {
     const commitHandle = vi.fn(async () => new Date(2));
     const service: SandboxService = Object.assign(Object.create(SandboxService.prototype), {
       providers: { forDevice: provider },
+      txHost: new TransactionHost(
+        { transaction: () => ({ execute: (fn: (trx: object) => unknown) => fn({}) }) } as never,
+        {} as never,
+      ),
       db: { insertInto: () => insert, selectFrom: select, updateTable: update },
       config: { get: () => ({ sandbox: {} }) },
       log: { warn: vi.fn(), info: vi.fn() },
@@ -544,6 +550,7 @@ describe("a suspended instance with an earlier uncertain resume", () => {
       suspend,
       resume,
       destroy,
+      destroyByName,
       create,
       commitHandle,
       recordDestruction,
@@ -620,6 +627,8 @@ describe("a suspended instance with an earlier uncertain resume", () => {
     expect(f.resume).toHaveBeenCalledOnce();
     expect(f.destroy).toHaveBeenCalledOnce();
     expect(f.create.mock.calls.map(([args]) => args.fileSystem)).toEqual([f.kept, f.kept]);
+    // The second create follows the first, whose instance was never recorded: destroyed by name.
+    expect(f.destroyByName).toHaveBeenCalledOnce();
     expect(f.commitHandle).toHaveBeenCalledOnce();
     expect(f.recordDestruction).not.toHaveBeenCalled();
     expect(f.duringResume).toEqual([{ pending: f.target }]);

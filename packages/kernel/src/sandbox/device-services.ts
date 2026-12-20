@@ -161,7 +161,11 @@ export class DeviceServices {
     use: SandboxUseContext,
     spec: DeviceServiceSpec,
     signal: AbortSignal,
-    opts: { ifRunning?: boolean; browser?: BrowserCall } = {},
+    opts: {
+      ifRunning?: boolean;
+      browser?: BrowserCall;
+      launch?: { intentId: string; previousStart: string | null };
+    } = {},
   ): Promise<DeviceServiceStatus> {
     assertServiceSpec(spec);
     // a host service starts only through its own admission (`HostServiceAccess`), never here
@@ -173,7 +177,7 @@ export class DeviceServices {
     return this.sandbox.withDeviceServices(
       use,
       requireServices,
-      (h, p, sig) => {
+      (h, p, sig, receipt) => {
         const ensure = p.ensureService as NonNullable<typeof p.ensureService>;
         return this.withBaseline(
           use.orgId,
@@ -186,6 +190,23 @@ export class DeviceServices {
             const status = await (opts.ifRunning === true
               ? ensure(h, nameOnlySpec(spec.name), { ifRunning: true, rules }, s)
               : ensure(h, spec, { rules }, s));
+            // Record a new start before any follow-up or release of the sandbox lease.
+            if (
+              opts.launch &&
+              !opts.ifRunning &&
+              status.state === "running" &&
+              status.startedAt &&
+              status.startedAt !== opts.launch.previousStart
+            ) {
+              const digest = deviceServiceFilesDigest(spec.files);
+              if (status.filesDigest === undefined || status.filesDigest === digest)
+                await receipt({
+                  intentId: opts.launch.intentId,
+                  serviceId: spec.name,
+                  startedAt: status.startedAt,
+                  filesDigest: digest,
+                });
+            }
             if (spec.name === BROWSER_SERVICE && opts.browser)
               await this.browserNetwork.ensured(
                 opts.browser,

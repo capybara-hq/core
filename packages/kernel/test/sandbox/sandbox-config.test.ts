@@ -20,6 +20,8 @@ describe("配置 sandbox", () => {
     expect(c.sandbox.limits).toEqual({
       cpu: 1,
       memoryMb: 2048,
+      maxCpu: 64,
+      maxMemoryMb: 262144,
       diskMb: 5120,
       maxCommandSeconds: 7200,
       suspendAfterIdleMinutes: 10,

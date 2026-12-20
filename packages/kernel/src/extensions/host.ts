@@ -105,6 +105,7 @@ import {
   type KERNEL_CHANNEL_FIXTURE,
   KERNEL_FIXTURE_TRUST,
   KERNEL_ISOLATION_TEST_SEAMS,
+  KERNEL_KV_WRITE_FIXTURE,
   KERNEL_SOURCE_FIXTURE_GRANT,
   type KernelFixtureTrust,
   type KernelIsolationTestSeams,
@@ -145,6 +146,7 @@ import {
   revisionsLiveReplicasServe,
   servingKeysOf,
 } from "./approved-permissions.js";
+import { arkDeploymentSchema } from "./ark-discovery.js";
 import { autoGrantRefusal } from "./auto-grant.js";
 import { ExtensionBlobIntegrityError } from "./blobs.js";
 import { deploymentConfigHash } from "./config-hash.js";
@@ -192,6 +194,7 @@ import {
   stageConfiguredExtensionPackage,
 } from "./isolated/configured-package.js";
 import { type LaneDemandSample, LaneDemandStore, MINUTE_MS } from "./isolated/demand.js";
+import { takeDockerRow } from "./isolated/device-docker-host.js";
 import {
   IsolatedExtensionQuota,
   type IsolatedLanes,
@@ -216,7 +219,12 @@ import {
   sweepExtensionSandboxOrphans,
 } from "./isolated/sandbox.js";
 import type { ReplicaIsolationRecord } from "./isolated/status.js";
-import { loadStorageFirst, StorageReadiness } from "./isolated/storage-readiness.js";
+import {
+  loadStorageFirst,
+  StorageGrantEpochMoved,
+  StorageReadiness,
+  StorageReadinessError,
+} from "./isolated/storage-readiness.js";
 import {
   assertPlacementFits,
   BOOTSTRAP_PIN_MOVED,
@@ -345,6 +353,12 @@ const CUTOVER_LANE_WARMUP_MS = 120_000;
 /** 部署已知插件名（配置声明 / 安装记录）缓存的有效期：路由闸门 503 / 404 用，跨副本靠它收敛。 */
 const KNOWN_NAMES_TTL_MS = 5_000;
 const ISOLATION_DIAGNOSTIC_TTL_MS = 2_000;
+
+type StorageStartup = {
+  signal: AbortSignal;
+  preparing: boolean;
+  sameGrant: (identity: string) => boolean;
+};
 
 type HostAdmission = AdmissionGrant & {
   unavailable?: true;
@@ -1022,7 +1036,13 @@ function isolatedManifestOf(section: PluginExtensionSection): ExtensionManifest 
   const schema = section.configSchemas?.deployment;
   const checked = {
     ...manifest,
-    ...(schema && { config: { deployment: isolatedDeploymentSchema(schema) } }),
+    ...(schema && {
+      config: {
+        deployment: manifest.permissions?.arkDiscovery
+          ? arkDeploymentSchema(manifest, schema)
+          : isolatedDeploymentSchema(schema),
+      },
+    }),
     ...(section.migrations && { migrations: packagePath(section.migrations) }),
   };
   assertSecretsReachable(checked);
@@ -1259,7 +1279,7 @@ export class ExtensionHost {
   private readonly isolatedLanes = new WeakMap<ExtensionInstance, IsolatedLanes>();
   private readonly isolatedWarmChecks = new WeakMap<
     ExtensionInstance,
-    (orgId?: string, startup?: AbortSignal) => Promise<boolean>
+    (orgId?: string, startup?: StorageStartup) => Promise<boolean>
   >();
   private readonly isolatedCutovers = new Map<string, IsolatedCutover>();
   private readonly withdrawnCutovers = new Map<string, ExtensionInstance>();
@@ -1419,6 +1439,7 @@ export class ExtensionHost {
       KernelAppOptions,
       | "resolveFrom"
       | typeof KERNEL_SOURCE_FIXTURE_GRANT
+      | typeof KERNEL_KV_WRITE_FIXTURE
       | typeof KERNEL_CHANNEL_FIXTURE
       | typeof KERNEL_FIXTURE_TRUST
       | typeof KERNEL_ISOLATION_TEST_SEAMS
@@ -1427,7 +1448,9 @@ export class ExtensionHost {
      * Each hook call's effective config for its organization, and the providers excluded from an
      * org's point resolution (layering spec A §6).
      */
-    @Inject(EffectiveConfigs) private readonly effective: Pick<EffectiveConfigs, "get">,
+    @Inject(EffectiveConfigs)
+    private readonly effective: Pick<EffectiveConfigs, "get"> &
+      Partial<Pick<EffectiveConfigs, "forArkDiscovery">>,
     /** `ctx.models`: the embeddings broker (spec B §5.4). */
     @Inject(ModelEmbeddings) embeddings: Pick<ModelEmbeddings, "embed" | "describe">,
     /** `ctx.models.generateImage`: the image generation calls (image generation spec §5.5). */
@@ -1653,10 +1676,17 @@ export class ExtensionHost {
             testResolution: testResolutionOf(testNet.hosts, testNet.ca),
           };
     this.deps = {
+      ...(this.effective.forArkDiscovery && {
+        arkConfig: this.effective.forArkDiscovery.bind(this.effective),
+      }),
       db: kdb.pool,
       dbUrl: c.db.url,
       connectTimeoutMs: c.db.connectTimeoutMs,
       redis,
+      ...(this.options[KERNEL_FIXTURE_TRUST] === true &&
+        this.options[KERNEL_KV_WRITE_FIXTURE] && {
+          beforeKvWrite: this.options[KERNEL_KV_WRITE_FIXTURE],
+        }),
       busSubscriber,
       redisUrl: c.redis.url,
       keyring,
@@ -3324,8 +3354,18 @@ export class ExtensionHost {
     if (!matchesSection(manifest, c.d.name, c.d.section.manifest)) {
       throw new ManifestMismatchError(c.d.name, manifest.name);
     }
-    this.importedManifests.set(c.d.name, { sha256: c.d.sha256, manifest });
-    return manifest;
+    // Never pass raw management credentials to an imported refinement or transform.
+    const reviewed = c.d.section.manifest.permissions?.arkDiscovery
+      ? {
+          ...manifest,
+          config: {
+            ...manifest.config,
+            deployment: arkDeploymentSchema(manifest, c.d.section.configSchemas?.deployment),
+          },
+        }
+      : manifest;
+    this.importedManifests.set(c.d.name, { sha256: c.d.sha256, manifest: reviewed });
+    return reviewed;
   }
 
   /**
@@ -3625,6 +3665,8 @@ export class ExtensionHost {
         this.logFailure(name, a.sha256, reason, e, { version: manifest.version });
       }
       await this.writeStatus({ ...base, state: "failed", reason, detail, ...dbLoginFailureOf(e) });
+      if (e instanceof StorageReadinessError && this.requiredStorage?.name === name)
+        this.storageReason = `${reason}: ${detail}`;
       if (a.fatal && a.isolated && admission?.refuseDeclaration) {
         throw new Error(`Configured extension ${name} was refused: ${errMsg(e)}`, { cause: e });
       }
@@ -4538,11 +4580,20 @@ export class ExtensionHost {
       const check = this.isolatedWarmChecks.get(inst);
       if (!lanes || !check) throw new Error("Object storage registration is missing");
       this.grantEpoch.start();
+      const preparing = !recover && !this.workersOpen && !this.registry.current(inst.name);
+      let identity: string | undefined;
+      const sameGrant = (observed: string) => {
+        identity ??= observed;
+        return identity === observed;
+      };
       await gate.verify(
         lanes,
         async (signal) => {
           await this.grantEpoch.ensureFresh();
-          return check(undefined, startup ? signal : undefined);
+          return check(
+            undefined,
+            startup || preparing ? { signal, preparing, sameGrant } : undefined,
+          );
         },
         this.reloadSetupTimeoutMs(),
         // abort-any(rare): one per local storage verification
@@ -5463,7 +5514,7 @@ export class ExtensionHost {
     let active: ExtensionInstance | undefined;
     let startLease: (() => Promise<void>) | undefined;
     let lanes: IsolatedLanes | undefined;
-    let warmCheck: ((orgId?: string, startup?: AbortSignal) => Promise<boolean>) | undefined;
+    let warmCheck: ((orgId?: string, startup?: StorageStartup) => Promise<boolean>) | undefined;
     const authority = spec.isolated ? new AbortController() : undefined;
     const storageGate =
       authority && spec.manifest.provides.includes(OBJECT_STORE_EXTENSION_POINT)
@@ -5534,9 +5585,13 @@ export class ExtensionHost {
           declaredSha512 === null
             ? undefined
             : { version: declaredVersion, sha512: declaredSha512 };
-        const checkGrant = (orgId?: string): Promise<boolean> => {
+        const checkGrant = (
+          orgId?: string,
+          sameGrant?: StorageStartup["sameGrant"],
+        ): Promise<boolean> => {
           const read = () =>
             readIsolatedGrant(db, {
+              sameGrant,
               plugin: name,
               installedSha: spec.source === "install" ? spec.sha256 : undefined,
               ...(spec.source !== "install" && { revision: declaredRevision }),
@@ -5545,19 +5600,31 @@ export class ExtensionHost {
             });
           return orgId === undefined ? read() : withOrgScope(orgId, read);
         };
-        const checkWarmGrant = async (orgId?: string, startup?: AbortSignal): Promise<boolean> => {
+        const checkWarmGrant = async (
+          orgId?: string,
+          startup?: StorageStartup,
+        ): Promise<boolean> => {
           const epoch = this.grantEpoch.fresh();
           if (authority.signal.aborted || this.closed || epoch === undefined) return false;
           if (startup && storageGate && orgId === undefined) {
-            // A sibling publishing its status can advance the deployment epoch while
-            // the already published store is being checked before serving. Only a
-            // fresh, stable read of the same live store can confirm the new epoch.
-            const live = () => current() && !this.stopping && !startup.aborted;
-            if (!live() || !(await checkGrant()) || !live()) return false;
+            // Before publication only the candidate with an empty registry slot can
+            // recheck. After publication the same instance must still own the slot.
+            const live = () =>
+              active !== undefined &&
+              !authority.signal.aborted &&
+              !this.closed &&
+              !this.stopping &&
+              !startup.signal.aborted &&
+              (startup.preparing ? !this.workersOpen && !this.registry.current(name) : current());
+            const verify = () => checkGrant(undefined, startup.sameGrant);
+            if (!live() || !(await verify()) || !live()) return false;
             const observed = this.grantEpoch.fresh();
             if (observed === undefined) return false;
             if (observed === epoch) return true;
-            return (await checkGrant()) && live() && this.grantEpoch.fresh() === observed;
+            // Allow one sibling publication within the original readiness deadline.
+            if (!(await verify()) || !live()) return false;
+            if (this.grantEpoch.fresh() !== observed) throw new StorageGrantEpochMoved();
+            return true;
           }
           return (
             (await (stage && !active
@@ -5805,6 +5872,7 @@ export class ExtensionHost {
           webFetchMaxChars: () => this.config.get().web.fetch.maxPageChars,
           codecSinkBudget: this.codecSinkBudget,
           deviceEngines: {
+            ...(name === "device-docker" && { docker: takeDockerRow }),
             e2b: () => ({
               db: this.kernelDbHandle,
               endpoint: this.e2bEndpoint(),

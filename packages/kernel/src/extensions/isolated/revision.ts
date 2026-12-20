@@ -79,8 +79,10 @@ import {
   type KernelPushProvider,
   PushProxyUnsupportedError,
 } from "../../push/isolated-delivery.js";
+import { isNetworkRepublishRequired } from "../../sandbox/network-republish.js";
 import type { BoundDeviceCall } from "../../sandbox/provider-dispatch.js";
 import type { ExecCredentials } from "../../sandbox/provider-transports/credentials.js";
+import { isDockerFrameRefusal } from "../../sandbox/provider-transports/docker.js";
 import type { LocalGateway } from "../../sandbox/provider-transports/local.js";
 import { servesDialIn } from "../../sandbox/providers.js";
 import { BOUND_STREAM_MARKER_MARGIN_MS, isStreamBinding } from "../../sandbox/stream-binding.js";
@@ -217,6 +219,7 @@ import { searchReply, searchRequest, webSearchCodec } from "./codecs/web-search.
 import { isIsolatedPoint, LANE_COLD_START_BUDGET_MS, markIsolatedPoint } from "./cold-start.js";
 import { type ConnectorPin, type ConnectorSend, isolatedConnector } from "./connector-adapter.js";
 import { ConfigCredentialBroker, type CredentialConfig } from "./credential-broker.js";
+import { type DockerRowDeps, deviceEngineRows, hasDockerRow } from "./device-docker-host.js";
 import type { E2bRowDeps } from "./device-e2b-host.js";
 import {
   type DeviceEngine,
@@ -844,7 +847,12 @@ interface RevisionOptions {
    * The kernel dependencies of the cloud rows of the device resolver table (#2312 F2), resolved
    * lazily from the Nest modules. A row is present only under `deviceProviderFixture`.
    */
-  deviceEngines?: { e2b?: () => E2bRowDeps | undefined } | undefined;
+  deviceEngines?:
+    | {
+        docker?: (bound: BoundDeviceCall) => DockerRowDeps | undefined;
+        e2b?: () => E2bRowDeps | undefined;
+      }
+    | undefined;
 }
 
 /** The start's database check: each connect and each query. */
@@ -1292,6 +1300,7 @@ const SIGN_IN_ADMISSION: AdmissionIdentity = Object.freeze({ signIn: true });
 
 type FixtureIO = { gateway: LocalGateway; ceiling?: MachineConsent; timeoutMs: number };
 export function deviceWriteLimit(provider: string, io?: FixtureIO) {
+  if (provider === "device-docker") return 6 * 1024 * 1024;
   if (provider === "device-e2b") return 8 * 1024 * 1024;
   return io ? Math.floor((io.gateway.maxFrameBytes * 3) / 4) : 0;
 }
@@ -1304,6 +1313,7 @@ export function deviceProviderRoles(
   dialIn: boolean,
 ): readonly ServingRole[] {
   return bound.method === "report" ||
+    hasDockerRow(bound) ||
     (dialIn && bound.connection && io && bound.method !== "openStream")
     ? ["worker", "api", "gateway"]
     : ["gateway"];
@@ -1325,7 +1335,7 @@ const fixtureCalls = new WeakMap<
 >();
 
 /** The one host entry for an isolated device provider call. The caller supplies the bound
- * kernel authority and, for any broker step, the gateway route it captured. Test seam only. */
+ * kernel authority. Device-local also requires the captured gateway route for broker work. */
 export async function invokeIsolatedDevice(
   point: DeviceProvider,
   bound: BoundDeviceCall,
@@ -1357,7 +1367,7 @@ export async function invokeIsolatedDevice(
       (device && (bound.deviceId !== device.deviceId || bound.orgId !== device.orgId)) ||
       (handle && bound.instanceId !== handle.id) ||
       (name !== undefined && name !== `cap-device-${bound.deviceId}`) ||
-      (call.method !== "report" && !io && bound.provider !== "device-e2b") ||
+      (call.method !== "report" && !io && bound.provider === "device-local") ||
       (call.method === "lowerCeiling" && !io?.ceiling) ||
       ambient?.kind !== "org" ||
       ambient.orgId !== bound.orgId ||
@@ -1560,11 +1570,11 @@ async function bind(
   }: Pick<
     RevisionOptions,
     | "manifest"
-    | "deviceEngines"
     | "revision"
     | "readOrgAdmissionPolicy"
     | "webFetchMaxChars"
     | "codecSinkBudget"
+    | "deviceEngines"
     | "policyInputBudget"
     | "storageGate"
   > & {
@@ -1618,7 +1628,7 @@ async function bind(
       /** An HTTP route invocation's exchange, and a lease for a stream or socket (3.2b). */
       exchange?: Pick<
         Invocation,
-        "http" | "lease" | "work" | "channel" | "channelProbe" | "route" | "person"
+        "http" | "lease" | "work" | "channel" | "channelProbe" | "arkDiscovery" | "route" | "person"
       >;
       /** A connector session call: on its lease, or on a new one (plan task 3.2d). */
       pin?: ConnectorPin;
@@ -1960,6 +1970,10 @@ async function bind(
           // A local device needs its gateway; a cloud engine is reached only from the host.
           if (!io && bound.provider === "device-local") throw new IsolatedRpcError("refused");
           const e2b = bound.provider === "device-e2b" ? deviceEngines?.e2b?.() : undefined;
+          const docker =
+            bound.provider === "device-docker" ? deviceEngines?.docker?.(bound) : undefined;
+          if (bound.provider === "device-docker" && !docker) throw new IsolatedRpcError("refused");
+          let closeDocker: (() => void) | undefined;
           const hold = device.hold;
           // A held stream counts against the lane that opens it. The slot is reserved once the
           // lane is bound, before the child gets the open step, so an over-cap open never
@@ -1992,18 +2006,20 @@ async function bind(
                       { ...scope, ...invocation },
                     ),
                 },
-                cloudEngines: e2b !== undefined,
+                cloudEngines: !!(docker || e2b),
                 ...(e2b?.create && { store: e2b.create.store }),
                 execInputs: () => device.credentials ?? {},
-                effective: async () => {
-                  // F2 (#2312): one row per provider, keyed by the bound provider that prepare()
-                  // matches against the engine kind. A provider without a row refuses.
-                  const rows: Partial<Record<string, () => Promise<{ engine: DeviceEngine }>>> = {
-                    "device-local": async () => {
+                ...(docker && { store: docker.store }),
+                effective: async (active) => {
+                  const resolved = await deviceEngineRows<{ engine: DeviceEngine }>(
+                    active,
+                    call,
+                    docker,
+                    async () => {
                       if (!io) throw new IsolatedRpcError("refused");
                       return {
                         engine: {
-                          kind: "device-local",
+                          kind: "device-local" as const,
                           protocol: DEVICE_DIAL_IN_PROTOCOL,
                           budget: codecSinkBudget,
                           descriptor: device.descriptor,
@@ -2015,31 +2031,29 @@ async function bind(
                         },
                       };
                     },
-                    ...(deviceEngines?.e2b && {
-                      "device-e2b": async () => {
-                        if (!e2b) throw new IsolatedRpcError("refused");
-                        const reviewed = reviewedE2bConfig(deploymentSchema, config);
-                        return {
-                          engine: {
-                            kind: "device-e2b",
-                            call,
-                            budget: codecSinkBudget,
-                            dispatch: (active, attempt, credentials) =>
-                              e2bDispatch(e2b, active, call, reviewed, attempt, credentials),
-                          },
-                        };
-                      },
-                    }),
-                  };
-                  const row = rows[bound.provider];
-                  if (!row) throw new IsolatedRpcError("refused");
-                  return row();
+                    async () => {
+                      if (!e2b) throw new IsolatedRpcError("refused");
+                      const reviewed = reviewedE2bConfig(deploymentSchema, config);
+                      return {
+                        engine: {
+                          kind: "device-e2b",
+                          call,
+                          budget: codecSinkBudget,
+                          dispatch: (active, attempt, credentials) =>
+                            e2bDispatch(e2b, active, call, reviewed, attempt, credentials),
+                        },
+                      };
+                    },
+                  );
+                  if ("close" in resolved) closeDocker = resolved.close;
+                  return resolved;
                 },
                 ...(hold && { hold }),
               },
             );
             return outcome as T;
           } finally {
+            closeDocker?.();
             if (hold && releaseLane) hold.release(releaseLane);
           }
         }
@@ -2215,6 +2229,7 @@ async function bind(
           });
         } catch (error) {
           hold?.close("failed");
+          if (isDockerFrameRefusal(error) || isNetworkRepublishRequired(error)) throw error;
           throw decodeDeviceError(encodeDeviceBrokerError(error), {
             deviceId: bound.deviceId,
             timeoutMs: io?.timeoutMs ?? 0,
@@ -2414,6 +2429,13 @@ async function bind(
               config?: unknown;
             };
             args.target = target;
+          }
+          if (meta.target.kind === "extension-deployment" && meta.arkDiscovery) {
+            args.arkDiscovery = { present: meta.arkDiscovery.present };
+            return send<SetupCheckResult>(id, [args], scoped, {
+              setupCheck: true,
+              exchange: { arkDiscovery: meta.arkDiscovery },
+            });
           }
           return send<SetupCheckResult>(id, [args], scoped, { setupCheck: true });
         },

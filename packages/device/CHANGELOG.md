@@ -1,5 +1,11 @@
 # @capybara-hq/device
 
+## 0.1.0-rc.75
+
+### Patch Changes
+
+- 6ccf683: Share host pattern matching and public suffix validation across the kernel and device. Export conformance vectors for standalone proxies.
+
 ## 0.1.0-rc.74
 
 ### Patch Changes

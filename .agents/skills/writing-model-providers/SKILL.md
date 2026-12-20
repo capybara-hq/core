@@ -9,6 +9,8 @@ This skill covers what core owns: the contract as the kernel calls it, capabilit
 
 **Writing a provider extension** (native SDKs, request / stream / error mapping, dialect presets, fixtures, live-API keys, model patches, the new-provider checklist) is in [writing-model-providers in capybara-hq/plugins](https://github.com/capybara-hq/plugins/tree/main/.agents/skills/writing-model-providers). The official providers are [`anthropic`](https://github.com/capybara-hq/plugins/tree/main/plugins/anthropic) (Messages API), [`openai`](https://github.com/capybara-hq/plugins/tree/main/plugins/openai) (Responses API) and [`openai-compatible`](https://github.com/capybara-hq/plugins/tree/main/plugins/openai-compatible) (Chat Completions + dialect presets; a bootstrap plugin every deployment installs). A change to the contract or to what the kernel sends them must keep them working: run their tests in capybara-hq/plugins against the changed SDK / testing packages.
 
+The kernel signs Ark ListEndpoints requests and never exposes the AK/SK through plugin APIs or injects them into the environment. In-process code is trusted at the process level and shares kernel memory.
+
 ## Rules from AGENTS.md
 
 AGENTS.md keeps one line per rule below and points here; this is the full text a change in this area must keep and a reviewer applies.

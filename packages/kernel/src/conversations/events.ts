@@ -2454,7 +2454,7 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
     "external_request_closed",
     z.object({
       requestId: externalId,
-      reason: z.enum(["cancelled", "expired", "superseded"]),
+      reason: z.enum(["cancelled", "expired", "superseded", "restarted", "stopped", "turn_ended"]),
     }),
   ),
   /**

@@ -15,7 +15,11 @@ import { KernelConfigService } from "../../../src/infra/config/kernel-config.ser
 import { withOrgScope } from "../../../src/infra/database/org-scope.js";
 import { ModelPurposesService } from "../../../src/models/purposes.js";
 import { ProviderRegistry } from "../../../src/runtime/providers.js";
-import { type DispatchDeps, dispatchSubagent } from "../../../src/runtime/subagents/dispatch.js";
+import {
+  type DispatchDeps,
+  dispatchSubagent,
+  OrgAgentPreflight,
+} from "../../../src/runtime/subagents/dispatch.js";
 import { SkillInvoker } from "../../../src/skills/invoke.js";
 import { AGENT_REFUSALS } from "../../../src/tools/builtins/agent.js";
 import { type ScriptRule, scriptRules } from "../../fixtures/plugins/model-script/index.js";
@@ -444,6 +448,7 @@ describe("the depth limit and gates on a forged call", () => {
     // the children are finished by hand (or not at all) here: no run job is owed, none runs
     owe: async () => true,
     log: { error: () => {}, warn: () => {} },
+    preflight: k.app.get(OrgAgentPreflight),
     commitDispatch: commitDispatchOwing(k.app, k.app.get(EventLog), async () => true),
   });
 

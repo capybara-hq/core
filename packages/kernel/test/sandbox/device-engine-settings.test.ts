@@ -86,3 +86,29 @@ describe("the guard's environment", () => {
       ).toThrow("DEVICE_ENGINE_VOLUME_DRIVER");
   });
 });
+
+describe("the guard's sandbox size maxima", () => {
+  it("defaults to the kernel's per-device maxima and reads them in MiB and cores", () => {
+    expect(guardSettingsFromEnv(base, read).options.maxima).toEqual({
+      memoryBytes: 262_144 * 1024 * 1024,
+      nanoCpus: 64_000_000_000,
+    });
+    expect(
+      guardSettingsFromEnv(
+        { ...base, DEVICE_ENGINE_MAX_MEMORY_MB: "8192", DEVICE_ENGINE_MAX_CPUS: "2.5" },
+        read,
+      ).options.maxima,
+    ).toEqual({ memoryBytes: 8192 * 1024 * 1024, nanoCpus: 2_500_000_000 });
+  });
+
+  it.each([
+    ["DEVICE_ENGINE_MAX_MEMORY_MB", "0"],
+    ["DEVICE_ENGINE_MAX_MEMORY_MB", "1.5"],
+    ["DEVICE_ENGINE_MAX_MEMORY_MB", "lots"],
+    ["DEVICE_ENGINE_MAX_CPUS", "0"],
+    ["DEVICE_ENGINE_MAX_CPUS", "-1"],
+    ["DEVICE_ENGINE_MAX_CPUS", "1e3"],
+  ])("refuses %s=%s", (key, value) => {
+    expect(() => guardSettingsFromEnv({ ...base, [key]: value }, read)).toThrow(key);
+  });
+});

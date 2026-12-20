@@ -87,6 +87,7 @@ export class DatabaseModule {
               db.poolMax,
               (err) => log.error("pg idle client error", { err }),
               {
+                kernelPool: true,
                 connectTimeoutMs: db.connectTimeoutMs,
                 idleTimeoutMs: db.idleTimeoutMs,
                 onClientError: (err) => log.warn("pg client error", { err }),

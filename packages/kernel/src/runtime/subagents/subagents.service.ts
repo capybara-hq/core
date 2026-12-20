@@ -23,6 +23,7 @@ import {
   type DispatchOutcome,
   type DispatchPlan,
   dispatchSubagent,
+  OrgAgentPreflight,
 } from "./dispatch.js";
 import { SubagentMessages } from "./messages.js";
 import { publishSubagentProgress, type SubagentStep } from "./progress.js";
@@ -44,6 +45,7 @@ export class SubagentsService {
   readonly skillForks: SkillForks;
 
   constructor(
+    @Inject(OrgAgentPreflight) preflight: OrgAgentPreflight,
     @Inject(KernelDb) kdb: KernelDb,
     @Inject(EventLog) eventLog: EventLog,
     @Inject(ModelPurposesService) purposes: ModelPurposesService,
@@ -56,6 +58,7 @@ export class SubagentsService {
     @Inject(TransactionHost) readonly txHost: TransactionHost,
   ) {
     this.deps = {
+      preflight,
       get db(): KernelSchemaDb {
         return kdb.db;
       },
@@ -98,7 +101,7 @@ export class SubagentsService {
  */
 @Module({
   imports: [EventLogModule, ModelsModule, ProvidersModule, RunJobsModule, SkillsModule],
-  providers: [SubagentsService, SubagentDeliveries, SubagentMessages],
+  providers: [OrgAgentPreflight, SubagentsService, SubagentDeliveries, SubagentMessages],
   exports: [SubagentsService, SubagentDeliveries, SubagentMessages],
 })
 export class SubagentsModule {}

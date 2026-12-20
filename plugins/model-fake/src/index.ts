@@ -19,94 +19,112 @@ const label = (zh: string, en: string): { ui: ConfigUiHints } => ({ ui: { label:
 const DeploymentConfig = z.object({
   models: z
     .array(
-      z.object({
-        id: z.string().min(1).meta(label("模型 ID", "Model ID")),
-        contextWindow: z
-          .number()
-          .int()
-          .positive()
-          .optional()
-          .meta(label("上下文窗口", "Context window")),
-        streamIdleTimeoutMs: z
-          .number()
-          .int()
-          .positive()
-          .optional()
-          .meta(label("流空闲超时（毫秒）", "Stream idle timeout (ms)")),
-        /** Declares image / document input support (default false). */
-        vision: z.boolean().optional().meta(label("图片输入", "Image input")),
-        documents: z.boolean().optional().meta(label("文档输入", "Document input")),
-        kind: z
-          .enum([
-            "chat",
-            "embedding",
-            "rerank",
-            "image_generation",
-            "video_generation",
-            "speech_to_text",
-            "text_to_speech",
-          ])
-          .optional()
-          .meta(label("类型", "Kind")),
-        publisher: z.string().optional().meta(label("发布者", "Publisher")),
-        dimensions: z
-          .array(z.number().int().positive())
-          .optional()
-          .meta(label("向量维度", "Embedding dimensions")),
-        maxBatch: z
-          .number()
-          .int()
-          .positive()
-          .optional()
-          .meta(label("单次最大输入数", "Max inputs per call")),
-        maxImages: z
-          .number()
-          .int()
-          .positive()
-          .optional()
-          .meta(label("单次最大出图数", "Max images per call")),
-        maxReferenceImages: z
-          .number()
-          .int()
-          .min(0)
-          .optional()
-          .meta(label("最大参考图数", "Max reference images")),
-        cache: z
-          .union([
-            z.literal("none"),
-            z.object({
-              mechanism: z.enum(["explicit", "implicit", "none"]),
-              ttlOptions: z.array(z.number().int().positive()),
-              defaultTtl: z.number().int().positive().optional(),
-              ttlIsMinimum: z.boolean(),
-              refreshOnHit: z.boolean(),
-              ttlClock: z.enum(["request_start", "unknown"]),
-              minTokens: z.number().int().positive().optional(),
-              guaranteed: z.boolean(),
-            }),
-          ])
-          .superRefine((cache, ctx) => {
-            if (cache === "none") return;
-            // an older host SDK has no validateModelCache: skip the check there
-            const validate: unknown =
-              "validateModelCache" in sdk ? sdk.validateModelCache : undefined;
-            if (typeof validate !== "function") return;
-            const message = (validate as typeof sdk.validateModelCache)(cache as ModelCacheInfo);
-            if (message !== null) ctx.addIssue({ code: "custom", message });
-          })
-          .optional()
-          .meta(label("提示缓存", "Prompt cache")),
-        imageSizes: z
-          .array(
-            z.object({
-              width: z.number().int().positive().meta(label("宽（像素）", "Width (px)")),
-              height: z.number().int().positive().meta(label("高（像素）", "Height (px)")),
-            }),
-          )
-          .min(1)
-          .optional()
-          .meta(label("出图尺寸", "Image sizes")),
-      }),
+      z
+        .object({
+          id: z.string().min(1).meta(label("模型 ID", "Model ID")),
+          contextWindow: z
+            .number()
+            .int()
+            .positive()
+            .optional()
+            .meta(label("上下文窗口", "Context window")),
+          streamIdleTimeoutMs: z
+            .number()
+            .int()
+            .positive()
+            .optional()
+            .meta(label("流空闲超时（毫秒）", "Stream idle timeout (ms)")),
+          /** Declares image / document input support (default false). */
+          vision: z.boolean().optional().meta(label("图片输入", "Image input")),
+          documents: z.boolean().optional().meta(label("文档输入", "Document input")),
+          kind: z
+            .enum([
+              "chat",
+              "embedding",
+              "rerank",
+              "image_generation",
+              "video_generation",
+              "speech_to_text",
+              "text_to_speech",
+            ])
+            .optional()
+            .meta(label("类型", "Kind")),
+          publisher: z.string().optional().meta(label("发布者", "Publisher")),
+          dimensions: z
+            .array(z.number().int().positive())
+            .optional()
+            .meta(label("向量维度", "Embedding dimensions")),
+          maxBatch: z
+            .number()
+            .int()
+            .positive()
+            .optional()
+            .meta(label("单次最大输入数", "Max inputs per call")),
+          maxImages: z
+            .number()
+            .int()
+            .positive()
+            .optional()
+            .meta(label("单次最大出图数", "Max images per call")),
+          maxReferenceImages: z
+            .number()
+            .int()
+            .min(0)
+            .optional()
+            .meta(label("最大参考图数", "Max reference images")),
+          noCache: z.boolean().optional().meta(label("禁用提示缓存", "Disable prompt cache")),
+          cache: z
+            .object({
+              mechanism: z
+                .enum(["explicit", "implicit", "none"])
+                .meta(label("缓存机制", "Cache mechanism")),
+              ttlOptions: z
+                .array(z.number().int().positive())
+                .meta(label("可选有效期（秒）", "TTL options (seconds)")),
+              defaultTtl: z
+                .number()
+                .int()
+                .positive()
+                .optional()
+                .meta(label("默认有效期（秒）", "Default TTL (seconds)")),
+              ttlIsMinimum: z.boolean().meta(label("有效期为最短时长", "TTL is a minimum")),
+              refreshOnHit: z.boolean().meta(label("命中时刷新有效期", "Refresh TTL on hit")),
+              ttlClock: z
+                .enum(["request_start", "unknown"])
+                .meta(label("有效期起算时间", "TTL start time")),
+              minTokens: z
+                .number()
+                .int()
+                .positive()
+                .optional()
+                .meta(label("最少词元数", "Minimum tokens")),
+              guaranteed: z.boolean().meta(label("保证缓存命中", "Guaranteed cache hit")),
+            })
+            .superRefine((cache, ctx) => {
+              // an older host SDK has no validateModelCache: skip the check there
+              const validate: unknown =
+                "validateModelCache" in sdk ? sdk.validateModelCache : undefined;
+              if (typeof validate !== "function") return;
+              const message = (validate as typeof sdk.validateModelCache)(cache as ModelCacheInfo);
+              if (message !== null) ctx.addIssue({ code: "custom", message });
+            })
+            .optional()
+            .meta(label("提示缓存", "Prompt cache")),
+          imageSizes: z
+            .array(
+              z.object({
+                width: z.number().int().positive().meta(label("宽（像素）", "Width (px)")),
+                height: z.number().int().positive().meta(label("高（像素）", "Height (px)")),
+              }),
+            )
+            .min(1)
+            .optional()
+            .meta(label("出图尺寸", "Image sizes")),
+        })
+        .refine((model) => !model.noCache || model.cache === undefined, {
+          path: ["cache"],
+          message: "Omit cache when noCache is true",
+        }),
     )
     .optional()
     .meta(label("模型", "Models"))
@@ -132,7 +150,7 @@ const DeploymentConfig = z.object({
  */
 export default defineExtension({
   name: "model-fake",
-  version: "0.1.0-rc.139",
+  version: "0.1.0-rc.141",
   sdk: "^0.1.0-rc.0",
   provides: [
     {

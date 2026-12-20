@@ -3,18 +3,25 @@ import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { KernelConfigSchema } from "../../src/config/schema.js";
+import { AttachmentsService } from "../../src/conversations/attachments.service.js";
 import { PermissionProfilesService } from "../../src/conversations/permission-profiles.service.js";
 import { createDb } from "../../src/db/pool.js";
+import { DeviceAccessService } from "../../src/device-access/device-access.service.js";
 import { DeviceGrant } from "../../src/devices/owner-decisions.dto.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { createLogger } from "../../src/log.js";
+import { ModelEmbeddings } from "../../src/models/embeddings.js";
+import { ModelImages } from "../../src/models/images.js";
 import { ExecutionRevoked, RunExecution } from "../../src/runtime/run-execution.js";
+import { OrgAgentPreflight } from "../../src/runtime/subagents/dispatch.js";
 import { ManagedDeviceContextRecorder } from "../../src/sandbox/managed-device-context.js";
 import { SandboxOperationAuthority } from "../../src/sandbox/operation-authority.js";
 import { PermissionFacts } from "../../src/sandbox/permission-facts.js";
 import { PermissionTransitions } from "../../src/sandbox/permission-transitions.js";
+import { Credentials } from "../../src/tools/credentials.js";
+import type { ToolStepContext } from "../../src/tools/pipeline.js";
 import { truncateTables } from "../helpers/db.js";
 import { seedOutsideConsent } from "../helpers/installed-evidence.js";
 import { MODEL_PLUGINS_CONFIG } from "../helpers/model-plugins.js";
@@ -300,5 +307,116 @@ describe("permission context across replicas", () => {
     expect(rows.rows[0]?.payload.permissionContextVersion).toBe(1);
     expect(rows.rows[0]?.idem_key.endsWith(":0")).toBe(true);
     for (const p of providers) expect(p.calls).toEqual([]);
+  });
+});
+
+describe("short transactions under a replaced claim", () => {
+  async function takeover(
+    f: ContextFixture,
+    write: (k: TestKernel) => Promise<unknown>,
+    committed: () => Promise<boolean>,
+  ) {
+    const next = await withOrgScope(f.orgId, () =>
+      b.app.get(RunExecution).claim(f.rootId, f.runId, randomUUID()),
+    );
+    if (!next) throw new Error("claim takeover failed");
+    await expect(
+      a.app.get(RunExecution).withClaim(
+        f.claim,
+        () => true,
+        () => write(a),
+      ),
+    ).rejects.toBeInstanceOf(ExecutionRevoked);
+    expect(await committed()).toBe(false);
+    await b.app.get(RunExecution).withClaim(
+      next,
+      () => true,
+      () => write(b),
+    );
+    expect(await committed()).toBe(true);
+  }
+
+  it.each(["agent-avatar", "skill-package"] as const)(
+    "only the current claim extends %s expiry",
+    async (purpose) => {
+      const f = await seedContext(a, raw);
+      const id = randomUUID();
+      await f.db
+        .insertInto("attachments")
+        .values({
+          id,
+          org_id: f.orgId,
+          account_id: f.accountId,
+          name: "test",
+          content_type: "image/png",
+          size: 1,
+          object_key: id,
+          status: "ready",
+          purpose,
+          expires_at: new Date(0),
+        })
+        .execute();
+      const method = purpose === "agent-avatar" ? "extendAgentAvatar" : "extendSkillPackage";
+      await takeover(
+        f,
+        (k) => k.app.get(AttachmentsService)[method](f.orgId, id),
+        async () =>
+          !!(await f.db
+            .selectFrom("attachments")
+            .select("id")
+            .where("id", "=", id)
+            .where("expires_at", ">", new Date())
+            .executeTakeFirst()),
+      );
+    },
+  );
+
+  it.each([
+    ["embedding denial", "hook.denied"],
+    ["image denial", "hook.denied"],
+    ["delegated use", "connector.credential.delegated"],
+    ["Agent", "subagent.refused"],
+    ["SendMessage", "subagent.refused"],
+    ["launch intent", "device.service_launch_authorized"],
+  ] as const)("only the current claim commits the %s audit", async (site, action) => {
+    const f = await seedContext(a, raw);
+    const entry = { orgId: f.orgId, action, target: f.deviceId };
+    await takeover(
+      f,
+      async (k) => {
+        switch (site) {
+          case "embedding denial":
+            return k.app.get(ModelEmbeddings)["recordDenial"](entry);
+          case "image denial":
+            return k.app.get(ModelImages)["recordDenial"](entry);
+          case "delegated use":
+            return k.app
+              .get(Credentials)
+              ["recordPersonalUse"](f.orgId, f.accountId, f.deviceId, "setup");
+          case "launch intent":
+            return k.app
+              .get(DeviceAccessService)
+              ["recordAuthorizedServiceLaunch"](f, f.deviceId, { serviceId: "test.echo" });
+          default:
+            return k.app.get(OrgAgentPreflight).check(
+              {
+                ctx: { ...inputOf(f), agentId: f.agentId } as ToolStepContext,
+                callId: randomUUID(),
+              },
+              f.deviceId,
+              "missing",
+              site === "SendMessage",
+            );
+        }
+      },
+      async () =>
+        !!(await f.db
+          .selectFrom("audit_events")
+          .select("id")
+          .where("org_id", "=", f.orgId)
+          .where("action", "=", action)
+          .where("target", "=", f.deviceId)
+          .executeTakeFirst()),
+    );
   });
 });

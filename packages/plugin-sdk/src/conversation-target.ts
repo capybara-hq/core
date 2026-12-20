@@ -483,7 +483,13 @@ export type ExternalEvent =
     };
 
 /** Why a target closed an `external_request` without an answer. */
-export type ExternalRequestCloseReason = "cancelled" | "expired" | "superseded";
+export type ExternalRequestCloseReason =
+  | "cancelled"
+  | "expired"
+  | "superseded"
+  | "restarted"
+  | "stopped"
+  | "turn_ended";
 
 /** The state of an external conversation a target reports with `setExternalState`. */
 export type ExternalConversationState = "running" | "waiting" | "idle" | "ended";
@@ -678,7 +684,14 @@ function parseOne(raw: unknown, at: string): ExternalEvent {
         type: "external_request_closed",
         payload: {
           requestId: id(p, "requestId", pa, EXTERNAL_EVENT_ID_RE, idChars),
-          reason: oneOf(p, "reason", pa, ["cancelled", "expired", "superseded"] as const),
+          reason: oneOf(p, "reason", pa, [
+            "cancelled",
+            "expired",
+            "superseded",
+            "restarted",
+            "stopped",
+            "turn_ended",
+          ] as const),
         },
       };
     case "tree_ended": {

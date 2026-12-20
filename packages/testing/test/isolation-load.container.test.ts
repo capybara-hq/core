@@ -315,7 +315,12 @@ async function startCutoverFixture(
 // the real cold paths on both arms, outside the scheduled sample cohorts.
 async function runSmoke(options: RunOptions) {
   try {
-    return await driveSmoke(options);
+    const result = await driveSmoke(options);
+    // Calibration errors are recorded in completed reports. Surface them inside
+    // the log retention boundary, before a missing expectation obscures the cause.
+    if (result.report.calibrationFailure !== undefined)
+      throw new Error(`Smoke calibration failed: ${result.report.calibrationFailure}`);
+    return result;
   } catch (error) {
     await keepFailedSmokeLogs(options.outDir);
     throw error;
@@ -354,19 +359,24 @@ async function driveSmoke(options: RunOptions) {
     ...options,
     async beforeDrive(arm, infra) {
       const { model, channel } = upstreamUrls(infra, arm.kind);
-      if (options.profile.name === "capacity") {
-        const ready = await arm.call(
-          0,
-          "model",
-          { url: `${model}/stream`, deltas: 8, intervalMs: 50 },
-          randomUUID(),
-        );
-        if (!ready.ok)
-          throw new Error(
-            `${arm.kind} model startup failed (${ready.error.code ?? ready.error.name}: ${ready.error.message})`,
+      // The 1.5 s smoke warmup can be shorter than one isolated lane start.
+      // Require a complete stream on every replica before offering concurrent
+      // model calls. Keep the sample floor and the failure budget unchanged.
+      await Promise.all(
+        arm.replicas.map(async ({ index }) => {
+          const ready = await arm.call(
+            index,
+            "model",
+            { url: `${model}/stream`, deltas: 8, intervalMs: 50 },
+            randomUUID(),
           );
-        expect(ready.answer.deltas).toBe(8);
-      }
+          if (!ready.ok)
+            throw new Error(
+              `${arm.kind} replica ${index} model startup failed (${ready.error.code ?? ready.error.name}: ${ready.error.message})`,
+            );
+          expect(ready.answer.deltas).toBe(8);
+        }),
+      );
       const updates = options.profile.load.channel.updatesPerInbound;
       return Promise.all(
         arm.replicas.map(async ({ index }) => {

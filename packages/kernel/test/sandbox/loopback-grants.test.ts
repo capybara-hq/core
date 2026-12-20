@@ -374,49 +374,48 @@ describe("loopback port grants", () => {
     await waitForRefresh([], 2);
   });
 
-  it("queues the existing refresh job for reviewed starts without loopback grants", async () => {
-    await withOrgScope(orgId, () =>
-      k.app.get(DeviceServices).ensure(use(), spec(), AbortSignal.timeout(30_000)),
-    );
-    await db
-      .insertInto("audit_events")
-      .values([
-        {
-          org_id: orgId,
-          action: "device.service_started",
-          target: s.deviceId,
-          detail: JSON.stringify({ serviceId: SERVICE }),
-        },
-        {
-          org_id: orgId,
-          action: "device.service_launch_authorized",
-          target: s.deviceId,
-          detail: JSON.stringify({ serviceId: SERVICE }),
-        },
-        {
-          org_id: orgId,
-          action: "device.service_started",
-          target: s.deviceId,
-          detail: JSON.stringify({ serviceId: "invalid name" }),
-        },
-      ])
-      .execute();
-    failing = true;
-    const deviceScope = { level: "org" as const, orgId };
-    const outbox = k.app.get(OutboxService);
-    await withOrgScope(orgId, () =>
-      kernelTransaction(k, () => oweLoopbackRefreshes(db, outbox, deviceScope, "reach-test", true)),
-    );
-    const jobs = await owed(loopbackRefreshJobId(s.deviceId, SERVICE, "reach-test"));
-    expect(jobs).toHaveLength(1);
-    const [record] = jobs;
-    expect(record?.data).toEqual({
-      orgId,
-      deviceId: s.deviceId,
-      serviceId: SERVICE,
-      change: "reach-test",
-    });
-  });
+  it.each(["device.service_launch_authorized", "device.service_started"])(
+    "owes refresh with only %s and no loopback grants",
+    async (action) => {
+      await withOrgScope(orgId, () =>
+        k.app.get(DeviceServices).ensure(use(), spec(), AbortSignal.timeout(30_000)),
+      );
+      await db
+        .insertInto("audit_events")
+        .values([
+          {
+            org_id: orgId,
+            action,
+            target: s.deviceId,
+            detail: JSON.stringify({ serviceId: SERVICE }),
+          },
+          {
+            org_id: orgId,
+            action: "device.service_started",
+            target: s.deviceId,
+            detail: JSON.stringify({ serviceId: "invalid name" }),
+          },
+        ])
+        .execute();
+      failing = true;
+      const deviceScope = { level: "org" as const, orgId };
+      const outbox = k.app.get(OutboxService);
+      await withOrgScope(orgId, () =>
+        kernelTransaction(k, () =>
+          oweLoopbackRefreshes(db, outbox, deviceScope, "reach-test", true),
+        ),
+      );
+      const jobs = await owed(loopbackRefreshJobId(s.deviceId, SERVICE, "reach-test"));
+      expect(jobs).toHaveLength(1);
+      const [record] = jobs;
+      expect(record?.data).toEqual({
+        orgId,
+        deviceId: s.deviceId,
+        serviceId: SERVICE,
+        change: "reach-test",
+      });
+    },
+  );
 
   it.each(["owner withdrawal", "lower ceiling", "machine reduction"] as const)(
     "ends loopback grants immediately on %s even when refreshes cannot run",

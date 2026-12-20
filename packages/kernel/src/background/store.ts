@@ -239,6 +239,7 @@ export class BackgroundTaskStore {
    */
   // org-filter: by task id: callers check ownership first (ownedTask: the calling conversation;
   // TasksService.owned: org and conversation scope) or pass the id of a row they already read
+  @Transactional()
   async failManagedPreEffect(id: string, reason: string, executionId: string): Promise<boolean> {
     const r = await this.db
       .updateTable("background_tasks")
@@ -271,6 +272,7 @@ export class BackgroundTaskStore {
    */
   // org-filter: by task id: callers check ownership first (ownedTask: the calling conversation;
   // TasksService.owned: org and conversation scope) or pass the id of a row they already read
+  @Transactional()
   async claimStop(id: string): Promise<boolean> {
     const r = await this.db
       .updateTable("background_tasks")
@@ -285,6 +287,7 @@ export class BackgroundTaskStore {
   /** Gives up a stop's claim (the stop failed while the sandbox runs: the task keeps running). */
   // org-filter: by task id: callers check ownership first (ownedTask: the calling conversation;
   // TasksService.owned: org and conversation scope) or pass the id of a row they already read
+  @Transactional()
   async releaseStop(id: string): Promise<void> {
     await this.db
       .updateTable("background_tasks")
@@ -354,6 +357,7 @@ export class BackgroundTaskStore {
    */
   // org-filter: by task id: callers check ownership first (ownedTask: the calling conversation;
   // TasksService.owned: org and conversation scope) or pass the id of a row they already read
+  @Transactional()
   async settleOwedCancel(id: string): Promise<void> {
     await this.db
       .updateTable("background_tasks")
@@ -458,6 +462,7 @@ export class BackgroundTaskStore {
   /** Records that an exact stop of the task is being attempted now (its owed-stop turn moves back). */
   // org-filter: by task id: callers check ownership first (ownedTask: the calling conversation;
   // TasksService.owned: org and conversation scope) or pass the id of a row they already read
+  @Transactional()
   async noteCancelAttempt(id: string): Promise<void> {
     await this.db
       .updateTable("background_tasks")
@@ -476,6 +481,7 @@ export class BackgroundTaskStore {
    */
   // org-filter: by task id: callers check ownership first (ownedTask: the calling conversation;
   // TasksService.owned: org and conversation scope) or pass the id of a row they already read
+  @Transactional()
   async requestCancel(
     id: string,
     by: CancelRequester | null,
@@ -697,6 +703,7 @@ export class BackgroundTaskStore {
   /** Moves the read offset forward only (a concurrent reader never moves it back). */
   // org-filter: by task id: callers check ownership first (ownedTask: the calling conversation;
   // TasksService.owned: org and conversation scope) or pass the id of a row they already read
+  @Transactional()
   async advanceOffset(id: string, to: number): Promise<void> {
     await this.db
       .updateTable("background_tasks")

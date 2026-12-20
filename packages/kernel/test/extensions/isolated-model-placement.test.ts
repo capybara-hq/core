@@ -16,7 +16,7 @@ import { executionDecision } from "../../src/extensions/execution-realm.js";
 import { isolatedModelStart, reviewedIsolatedRevisionOf } from "../../src/extensions/host.js";
 import {
   assertIsolatedSection,
-  deploymentConfigIsolatable,
+  isolatedDeploymentSchema,
 } from "../../src/extensions/isolated/admission.js";
 import { ChildRegistrationLedger } from "../../src/extensions/isolated/child-registration.js";
 import { CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
@@ -343,16 +343,36 @@ describe("isolatedModelLanes", () => {
   });
 });
 
-it("does not relax the original fake's unsupported deployment schema", () => {
+it("admits the stock model-fake deployment schema and preserves its cache settings", () => {
   const deployment = fake.config?.deployment;
   if (!deployment) throw new Error("Missing deployment schema");
   const original = {
-    ...archive.review.section,
+    entry: "./dist/index.mjs",
     manifest: staticManifestOf(fake),
     configSchemas: { deployment: configJsonSchema(deployment) },
   };
-  expect(deploymentConfigIsolatable(original)).toBe(false);
-  expect(() => assertIsolatedSection(original, grant())).toThrow();
+  const schema = isolatedDeploymentSchema(original.configSchemas.deployment);
+  const config = {
+    models: [
+      { id: "default" },
+      { id: "disabled", noCache: true },
+      {
+        id: "custom",
+        cache: {
+          mechanism: "explicit",
+          ttlOptions: [300],
+          defaultTtl: 300,
+          ttlIsMinimum: false,
+          refreshOnHit: true,
+          ttlClock: "request_start",
+          guaranteed: true,
+        },
+      },
+    ],
+  };
+  expect(schema.parse(config)).toEqual(config);
+  expect(deployment.parse(config)).toEqual(config);
+  assertIsolatedSection(original, grant());
 });
 it.each([
   ["provides", "conversation-target@1"],

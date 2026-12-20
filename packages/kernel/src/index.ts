@@ -6,6 +6,7 @@ export {
   KERNEL_CHANNEL_FIXTURE,
   KERNEL_FIXTURE_TRUST,
   KERNEL_ISOLATION_TEST_SEAMS,
+  KERNEL_KV_WRITE_FIXTURE,
   KERNEL_SOURCE_FIXTURE_GRANT,
   type KernelAppOptions,
   kernelAppHttp,
@@ -532,6 +533,12 @@ export { MAINTENANCE_QUEUE_NAME } from "./runtime/maintenance-queue.js";
 export { ProviderRegistry, prepareModelStream } from "./runtime/providers.js";
 export { type OrphanCandidate, queuedRunsWithoutJob } from "./runtime/run-orphan-check.job.js";
 export { runJobId } from "./runtime/run-queue.js";
+export {
+  type DeviceEngineGuardOptions,
+  startDeviceEngineGuard,
+} from "./sandbox/device-engine-guard/guard.js";
+export type { GuardReason } from "./sandbox/device-engine-guard/reasons.js";
+export { SANDBOX_SECCOMP_OPT } from "./sandbox/device-engine-guard/seccomp-profile.js";
 export { deviceEngineEnrollRefusalMessage } from "./sandbox/device-engine-pairing/refusal.js";
 export {
   SANDBOX_DESTROY_JOB,

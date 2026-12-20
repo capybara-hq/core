@@ -25,15 +25,28 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { ApiError } from "../../src/errors.js";
+import { deviceProviderCodec } from "../../src/extensions/isolated/codecs/device-provider.js";
 import {
   ACQUIRE_EXCLUSIVE,
   ACQUIRE_SHARED,
   DOWNGRADE_SHARED_LEASE,
   RENEW_SHARED_LEASE,
 } from "../../src/infra/lock/shared-lease.js";
+import type { HeldProvider } from "../../src/sandbox/held-operations.js";
 import { SandboxLeases } from "../../src/sandbox/leases.js";
+import {
+  NETWORK_CONSUMED_TEXT,
+  NETWORK_NOT_RESTORED_TEXT,
+  NetworkNotSentError,
+  NetworkRepublishRequiredError,
+} from "../../src/sandbox/network-republish.js";
 import type { OperationIntent } from "../../src/sandbox/operation-intents.js";
-import { SandboxLockLostError, type SandboxService } from "../../src/sandbox/sandbox.service.js";
+import {
+  INTERRUPTED_CREATE_AFTER_MS,
+  SandboxLockLostError,
+  type SandboxService,
+  SWEEP_BATCH,
+} from "../../src/sandbox/sandbox.service.js";
 import {
   createFakeSandbox,
   fakeFileSystems,
@@ -53,6 +66,7 @@ import {
   sandboxLeasesFor,
   sandboxServiceFor,
   seedDevice,
+  testOperationInvocation,
 } from "../helpers/sandbox.js";
 
 /**
@@ -1388,6 +1402,193 @@ describe("leftovers of interrupted creates and of other providers (fix round 1)"
     expect(await fakeFileSystems(root)).toEqual([fs.id]);
   });
 
+  it("the next use destroys an interrupted create's instance by name before it creates, and no work reaches it", async () => {
+    // A create whose instance was built but never recorded (its prepare refused and the removal
+    // could not be sent): the row stays creating with no handle, which owes the destroy.
+    const s = service();
+    const p = provider as DeviceProvider;
+    const fs = await p.createFileSystem({ name: name(), limits: tiny, signal: signal() });
+    const stale = await p.create({
+      name: name(),
+      limits: tiny,
+      rules: { writeRoots: "instance", publicNetwork: { allowlist: [] }, privateHosts: [] },
+      fileSystem: fs,
+      signal: signal(),
+      fence: { token: 0 },
+    });
+    await sql`INSERT INTO capybara.device_instances (device_id, org_id, provider, status,
+        fs_handle, fs_status)
+      VALUES (${envId}, ${orgId}, 'device-fake', 'creating', ${JSON.stringify(fs)}::jsonb,
+        'ready')`.execute(raw);
+    expect(await row()).toMatchObject({ status: "creating", handle: null });
+    const spied = vi.spyOn(p, "destroyByName");
+    const created = vi.spyOn(p, "create");
+    const exec = vi.spyOn(p, "exec");
+    const read = vi.spyOn(p, "readFile");
+    const { h } = await use(s);
+    expect(spied.mock.calls.map(([resource]) => resource)).toEqual([name()]);
+    expect(spied.mock.invocationCallOrder[0]).toBeLessThan(
+      created.mock.invocationCallOrder[0] ?? 0,
+    );
+    expect(await fakeSandboxState(root, stale.id)).toBeNull();
+    expect(h.id).not.toBe(stale.id);
+    await readIn(s, "a.txt");
+    await managedUse(
+      s,
+      at(),
+      (hh, pp, _i, sig) =>
+        pp.exec(hh, { command: "true", timeoutMs: 5000, maxOutputBytes: 100, signal: sig }),
+      signal(),
+    );
+    expect(exec).toHaveBeenCalledOnce();
+    expect(read).toHaveBeenCalledOnce();
+    for (const [handle] of [...exec.mock.calls, ...read.mock.calls])
+      expect((handle as SandboxHandle).id).not.toBe(stale.id);
+  });
+
+  describe("the every-minute pass over interrupted creates", () => {
+    const rules = {
+      writeRoots: "instance" as const,
+      publicNetwork: { allowlist: [] },
+      privateHosts: [],
+    };
+    /** An instance built under the name and a `creating` row without a handle, `age` old. */
+    async function interrupted(age: string, device = envId) {
+      const p = provider as DeviceProvider;
+      const n = `cap-device-${device}`;
+      const fs = await p.createFileSystem({ name: n, limits: tiny, signal: signal() });
+      const h = await p.create({
+        name: n,
+        limits: tiny,
+        rules,
+        fileSystem: fs,
+        signal: signal(),
+        fence: { token: 0 },
+      });
+      await sql`INSERT INTO capybara.device_instances (device_id, org_id, provider, status,
+          fs_handle, fs_status, last_used_at)
+        VALUES (${device}, ${orgId}, 'device-fake', 'creating', ${JSON.stringify(fs)}::jsonb,
+          'ready', now() - ${age}::interval)`.execute(raw);
+      return h;
+    }
+
+    it("waits twice an isolated provider's create deadline", () => {
+      expect(INTERRUPTED_CREATE_AFTER_MS).toBe(2 * deviceProviderCodec.methods.create.maxTimeoutMs);
+    });
+
+    it("destroys by name a creating row without a handle older than the threshold on the next tick", async () => {
+      const s = service();
+      const destroy = vi.spyOn(provider as DeviceProvider, "destroyByName");
+      const h = await interrupted(`${(INTERRUPTED_CREATE_AFTER_MS + MIN) / 1000} seconds`);
+      expect(await s.destroyInterruptedCreates()).toBe(1);
+      expect(destroy.mock.calls.map(([resource]) => resource)).toEqual([name()]);
+      expect(await fakeSandboxState(root, h.id)).toBeNull();
+      expect(await row()).toMatchObject({ status: "destroyed", handle: null });
+      // the file system stays for the next use
+      expect((await row())?.fs_status).toBe("ready");
+    });
+
+    it("leaves a younger one (a create that may still run) alone", async () => {
+      const s = service();
+      const destroy = vi.spyOn(provider as DeviceProvider, "destroyByName");
+      const h = await interrupted(`${(INTERRUPTED_CREATE_AFTER_MS - MIN) / 1000} seconds`);
+      expect(await s.destroyInterruptedCreates()).toBe(0);
+      expect(destroy).not.toHaveBeenCalled();
+      expect(await fakeSandboxState(root, h.id)).not.toBeNull();
+      expect(await row()).toMatchObject({ status: "creating", handle: null });
+    });
+
+    it("leaves a stale row whose file system is not ready to the file-system path", async () => {
+      const s = service();
+      const destroy = vi.spyOn(provider as DeviceProvider, "destroyByName");
+      await sql`INSERT INTO capybara.device_instances (device_id, org_id, provider, status,
+          last_used_at)
+        VALUES (${envId}, ${orgId}, 'device-fake', 'creating', now() - interval '1 hour')`.execute(
+        raw,
+      );
+      expect(await s.destroyInterruptedCreates()).toBe(0);
+      expect(destroy).not.toHaveBeenCalled();
+      expect(await row()).toMatchObject({ status: "creating", handle: null });
+    });
+
+    it("measures the age in database time, not the replica's clock", async () => {
+      const s = service();
+      await interrupted(`${(INTERRUPTED_CREATE_AFTER_MS - MIN) / 1000} seconds`);
+      // a replica clock running far ahead changes nothing: the pass takes no clock
+      const ahead = vi.spyOn(Date, "now").mockReturnValue(Date.now() + DAY);
+      try {
+        expect(await s.destroyInterruptedCreates()).toBe(0);
+      } finally {
+        ahead.mockRestore();
+      }
+      expect(await row()).toMatchObject({ status: "creating" });
+    });
+
+    it("retries a destroy whose outcome is unknown on the next tick", async () => {
+      const s = service();
+      const p = provider as DeviceProvider;
+      const h = await interrupted("1 hour");
+      const destroy = vi
+        .spyOn(p, "destroyByName")
+        .mockRejectedValueOnce(new Error("connection lost after the send"));
+      expect(await s.destroyInterruptedCreates()).toBe(0);
+      expect(await row()).toMatchObject({ status: "creating", handle: null });
+      expect(await fakeSandboxState(root, h.id)).not.toBeNull();
+      expect(await s.destroyInterruptedCreates()).toBe(1);
+      expect(destroy).toHaveBeenCalledTimes(2);
+      expect(await fakeSandboxState(root, h.id)).toBeNull();
+      expect(await row()).toMatchObject({ status: "destroyed" });
+    });
+
+    it("counts an instance already gone at the provider (404) as destroyed", async () => {
+      const s = service();
+      const p = provider as DeviceProvider;
+      const h = await interrupted("1 hour");
+      await p.destroyByName(name(), signal(), { token: 0 });
+      expect(await fakeSandboxState(root, h.id)).toBeNull();
+      expect(await s.destroyInterruptedCreates()).toBe(1);
+      expect(await row()).toMatchObject({ status: "destroyed", handle: null });
+    });
+
+    it("skips a device whose create holds the lease", async () => {
+      const s = service();
+      await interrupted("1 hour");
+      // the lease a running create holds (the service's own leases, as another replica's would be)
+      const leases = (s as unknown as { leases: SandboxLeases }).leases;
+      const held = await leases.tryExclusive(envId);
+      expect(held).not.toBeNull();
+      try {
+        expect(await s.destroyInterruptedCreates()).toBe(0);
+      } finally {
+        await held?.release();
+      }
+      expect(await row()).toMatchObject({ status: "creating" });
+    });
+
+    it("handles at most one sweep batch per tick", async () => {
+      const s = service();
+      const p = provider as DeviceProvider;
+      const destroy = vi.spyOn(p, "destroyByName").mockResolvedValue(undefined);
+      await sql`
+        WITH d AS (
+          INSERT INTO capybara.devices (id, org_id, owner_kind, owner_account_id, provider)
+          SELECT gen_random_uuid(), ${orgId}, 'personal', ${accountId}, 'device-fake'
+          FROM generate_series(1, ${SWEEP_BATCH + 1}) RETURNING id
+        )
+        INSERT INTO capybara.device_instances (device_id, org_id, provider, status, fs_handle,
+          fs_status, last_used_at)
+        SELECT d.id, ${orgId}, 'device-fake', 'creating', jsonb_build_object('id', d.id::text),
+          'ready', now() - interval '1 hour' FROM d
+      `.execute(raw);
+      expect(await s.destroyInterruptedCreates()).toBe(SWEEP_BATCH);
+      expect(destroy).toHaveBeenCalledTimes(SWEEP_BATCH);
+      expect(await s.destroyInterruptedCreates()).toBe(1);
+      const left = await sql<{ n: number }>`SELECT count(*)::int AS n
+        FROM capybara.device_instances WHERE status = 'creating'`.execute(raw);
+      expect(left.rows[0]?.n).toBe(0);
+    });
+  });
+
   it("a file system whose handle was never recorded is destroyed by name when the device is deleted", async () => {
     const s = service();
     const p = provider as DeviceProvider;
@@ -1912,4 +2113,182 @@ describe("a resume revokes exactly, never killAll (B-1)", () => {
     );
     expect((await row())?.status).toBe("destroyed");
   });
+});
+
+describe("a shared call refused for its device's network (#2312 C4b, amendment A)", () => {
+  /**
+   * A provider whose device network can diverge from its confirmed publication, as the Docker
+   * transport's proxy can (missing, crashed): a call from a use (`fn`) refuses while it diverges,
+   * the kernel's own call outside it (the exclusive republication) publishes it again.
+   */
+  function diverging(o: { failRepublish?: boolean; staysDiverged?: boolean } = {}) {
+    const base = createFakeSandbox(root);
+    const state = { diverged: false, inFn: false, republishes: 0, refusals: 0 };
+    const gate = () => {
+      if (!state.diverged) return;
+      if (state.inFn) {
+        state.refusals++;
+        throw new NetworkRepublishRequiredError({ allowlist: [] }, "1");
+      }
+      state.republishes++;
+      if (o.failRepublish) throw new Error("the engine refused the proxy create");
+      if (!o.staysDiverged) state.diverged = false;
+    };
+    const wrapped: DeviceProvider = {
+      ...base,
+      stat: async (h, input, sig) => {
+        gate();
+        return base.stat(h, input, sig);
+      },
+      readFile: async (h, input, sig) => {
+        gate();
+        return base.readFile(h, input, sig);
+      },
+      writeFile: async (h, input, sig) => {
+        gate();
+        return base.writeFile(h, input, sig);
+      },
+      exec: async (h, input, sig) => {
+        gate();
+        return base.exec(h, input, sig);
+      },
+      startBackground: async (h, input, sig) => {
+        gate();
+        return base.startBackground(h, input, sig);
+      },
+    };
+    return { wrapped, state };
+  }
+  /** One use whose `fn` runs with the state's `inFn` set (its calls are the shared ones). */
+  function inUse<T>(
+    s: SandboxService,
+    state: { inFn: boolean },
+    fn: Parameters<typeof managedUse<T>>[2],
+    invocation = testOperationInvocation(at()),
+  ) {
+    return s.withOperations(
+      at(),
+      invocation,
+      async (h, p, info, sig) => {
+        state.inFn = true;
+        try {
+          return await fn(h, p, info, sig);
+        } finally {
+          state.inFn = false;
+        }
+      },
+      signal(),
+    );
+  }
+  const exec = (h: SandboxHandle, p: HeldProvider, sig: AbortSignal) =>
+    p.exec(h, { command: "echo ok", timeoutMs: 5000, maxOutputBytes: 1000, signal: sig });
+
+  it("a read: one exclusive republication, then the use runs once more and succeeds", async () => {
+    const { wrapped, state } = diverging();
+    const s = service(() => wrapped);
+    await writeIn(s, "a.txt", "hi");
+    state.diverged = true;
+    let calls = 0;
+    const body = await inUse(s, state, async (h, p, _i, sig) => {
+      calls++;
+      const r = await p.readFile(h, "/workspace/a.txt", { maxBytes: 100, signal: sig });
+      return r === null ? null : new TextDecoder().decode(r.data);
+    });
+    expect(body).toBe("hi");
+    expect(calls).toBe(2);
+    expect(state).toMatchObject({ republishes: 1, refusals: 1 });
+  });
+
+  it("a read refused again after the republication: the second refusal is thrown, no loop", async () => {
+    const { wrapped, state } = diverging({ staysDiverged: true });
+    const s = service(() => wrapped);
+    await use(s);
+    state.diverged = true;
+    let calls = 0;
+    const err = await inUse(s, state, async (h, p, _i, sig) => {
+      calls++;
+      return p.stat(h, "/workspace", sig);
+    }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(NetworkRepublishRequiredError);
+    expect(err).toMatchObject({
+      message: expect.stringMatching(/^Nothing ran.*Run the call again\.$/),
+    });
+    expect(calls).toBe(2);
+    expect(state).toMatchObject({ republishes: 1, refusals: 2 });
+  });
+
+  it.each(["exec", "backgroundStart", "writeFile"] as const)(
+    "%s: settled not sent after the republication; the next call runs at once, nothing republished",
+    async (method) => {
+      const { wrapped, state } = diverging();
+      const s = service(() => wrapped);
+      await use(s);
+      state.diverged = true;
+      let task = 0;
+      const run = (h: SandboxHandle, p: HeldProvider, sig: AbortSignal) =>
+        method === "exec"
+          ? exec(h, p, sig)
+          : method === "backgroundStart"
+            ? p.backgroundStart(h, {
+                command: "sleep 1",
+                cwd: "/workspace",
+                timeoutMs: 5000,
+                maxOutputBytes: 1000,
+                signal: sig,
+                taskId: `bt_aaaaa${"bcdefg"[++task]}`,
+                outputPath: `/workspace/.out/task${task}.log`,
+                retainUntilMs: Date.now() + 3_600_000,
+              })
+            : p.writeFile(h, "/workspace/b.txt", text("b"), sig).then(() => "written");
+      let calls = 0;
+      const err = await inUse(s, state, async (h, p, _i, sig) => {
+        calls++;
+        return run(h, p, sig);
+      }).catch((e: unknown) => e);
+      // nothing ran, and the model is told to run the call again; the identity is consumed
+      expect(err).toBeInstanceOf(NetworkNotSentError);
+      expect((err as Error).message).toBe(NETWORK_CONSUMED_TEXT);
+      expect(calls).toBe(1);
+      // the republication finished before the answer
+      expect(state).toMatchObject({ republishes: 1, refusals: 1, diverged: false });
+      // the model's next call runs on its first try
+      const next = await inUse(s, state, async (h, p, _i, sig) => run(h, p, sig));
+      expect(next).toMatchObject(
+        method === "exec"
+          ? { stdout: "ok\n" }
+          : method === "backgroundStart"
+            ? { startedAt: expect.any(String) }
+            : {},
+      );
+      expect(state).toMatchObject({ republishes: 1, refusals: 1 });
+      // (a replay of the consumed identity: the real ledger, managed-device-context.test.ts)
+      expect(state).toMatchObject({ republishes: 1, refusals: 1 });
+    },
+  );
+
+  it.each(["read", "exec"] as const)(
+    "a failed republication (%s): nothing ran, the network is not restored, no second attempt",
+    async (kind) => {
+      const { wrapped, state } = diverging({ failRepublish: true });
+      const s = service(() => wrapped);
+      await use(s);
+      state.diverged = true;
+      let calls = 0;
+      const err = await inUse(s, state, async (h, p, _i, sig) => {
+        calls++;
+        return kind === "read" ? p.stat(h, "/workspace", sig) : exec(h, p, sig);
+      }).catch((e: unknown) => e);
+      // a read has no ledger row: it may say the restore failed; a consumed call keeps the one
+      // neutral text it recorded before the republication
+      expect(err).toBeInstanceOf(DeviceRequestNotSentError);
+      expect((err as Error).message).toBe(
+        kind === "read" ? NETWORK_NOT_RESTORED_TEXT : NETWORK_CONSUMED_TEXT,
+      );
+      expect(calls).toBe(1);
+      expect(state).toMatchObject({ republishes: 1, refusals: 1 });
+      expect(warned).toContain(
+        "cannot republish the device's network; it has no egress until then",
+      );
+    },
+  );
 });

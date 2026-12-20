@@ -12,6 +12,7 @@ export type RouteKind =
   | "container-create"
   | "network-create"
   | "volume-create"
+  | "egress-remove"
   | "exec-create"
   | "exec-start"
   | "image-pull";
@@ -29,6 +30,8 @@ interface Row {
 const CAP = "cap-[A-Za-z0-9_.-]+";
 const EXEC_ID = "[A-Za-z0-9]+";
 const IMAGE = "[A-Za-z0-9][A-Za-z0-9_./:@-]*";
+/** A full container Id: never a prefix, so it names exactly one container for its lifetime. */
+export const CONTAINER_ID = /^[0-9a-f]{64}$/;
 export const CAP_NAME = new RegExp(`^${CAP}$`);
 
 const ROWS: readonly Row[] = [
@@ -61,6 +64,14 @@ const ROWS: readonly Row[] = [
     method: "DELETE",
     path: new RegExp(`^/containers/${CAP}$`),
     kind: "plain",
+    keys: ["force", "v"],
+  },
+  {
+    // An egress proxy removed by its inspected Id (C4b, review M1): a stale holder can never
+    // remove a newer holder's proxy under the same name. The guard inspects the Id first.
+    method: "DELETE",
+    path: /^\/containers\/[0-9a-f]{64}$/,
+    kind: "egress-remove",
     keys: ["force", "v"],
   },
   { method: "POST", path: new RegExp(`^/containers/${CAP}/exec$`), kind: "exec-create" },

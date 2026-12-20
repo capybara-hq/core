@@ -57,6 +57,7 @@
     "check:model-provider-calls": "tsx --tsconfig tsconfig.base.json --conditions=@capybara-hq/source tools/checks/src/cli/model-provider-calls.ts",
     "check:compose-haproxy": "tsx --tsconfig tsconfig.base.json --conditions=@capybara-hq/source tools/checks/src/cli/compose-haproxy.ts",
     "check:compose-env": "tsx --tsconfig tsconfig.base.json --conditions=@capybara-hq/source tools/checks/src/cli/compose-env.ts",
+    "check:compose-sandbox": "tsx --tsconfig tsconfig.base.json --conditions=@capybara-hq/source tools/checks/src/cli/compose-sandbox.ts",
     "check:release-metadata": "tsx --tsconfig tsconfig.base.json --conditions=@capybara-hq/source tools/checks/src/cli/release-metadata.ts",
     "check:agent-docs": "tsx --tsconfig tsconfig.base.json --conditions=@capybara-hq/source tools/checks/src/cli/agent-docs.ts",
     "check:agent-docs-budget": "tsx --tsconfig tsconfig.base.json --conditions=@capybara-hq/source tools/checks/src/cli/agent-docs-budget.ts",

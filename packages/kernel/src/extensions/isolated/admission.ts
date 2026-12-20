@@ -430,6 +430,10 @@ export function unbrokeredSecretFields(section: SecretSection): string[] {
     named.add("accessKeyId");
     named.add("secretAccessKey");
   }
+  if (permissions.arkDiscovery) {
+    named.add(permissions.arkDiscovery.accessKeyId);
+    named.add(permissions.arkDiscovery.secretAccessKey);
+  }
   if (e2bKeyBrokered(section)) named.add("apiKey");
   for (const placement of permissions.credentialPlacements ?? []) {
     if (placement.scheme === "bearer") named.add(placement.field);

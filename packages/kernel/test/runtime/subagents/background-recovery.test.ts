@@ -23,7 +23,11 @@ import { RUN_QUOTA_PREFIX } from "../../../src/runtime/quota.js";
 import { RUN_ORPHAN_CHECK_JOB, RunOrphanCheck } from "../../../src/runtime/run-orphan-check.job.js";
 import { RUN_QUEUE_NAME, SUBAGENT_RUN_QUEUE_NAME } from "../../../src/runtime/run-queue.js";
 import { SubagentDeliveries } from "../../../src/runtime/subagents/deliveries.js";
-import { type DispatchDeps, dispatchSubagent } from "../../../src/runtime/subagents/dispatch.js";
+import {
+  type DispatchDeps,
+  dispatchSubagent,
+  OrgAgentPreflight,
+} from "../../../src/runtime/subagents/dispatch.js";
 import { resumeJobId } from "../../../src/runtime/waits.js";
 import { SkillInvoker } from "../../../src/skills/invoke.js";
 import { agentStartedText } from "../../../src/tools/builtins/agent.js";
@@ -421,6 +425,7 @@ describe("finish deliveries", () => {
     // the children are finished by hand (or not at all) here: no run job is owed, none runs
     owe: async () => true,
     log: { error: () => {}, warn: () => {} },
+    preflight: k.app.get(OrgAgentPreflight),
     commitDispatch: commitDispatchOwing(k.app, k.app.get(EventLog), async () => true),
   });
 

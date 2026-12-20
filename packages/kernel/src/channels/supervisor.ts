@@ -18,6 +18,7 @@ import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import { type LeaseHandle, LockService } from "../infra/lock/lock.service.js";
+import { recordChannelFailure } from "../infra/metrics/kernel-metrics.js";
 import { LockedCron } from "../infra/schedule/locked-cron.decorator.js";
 import { KERNEL_BUS, KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
 import { createRedactor, type KernelLogger } from "../log.js";
@@ -617,6 +618,7 @@ export class ChannelSupervisor {
     if (err instanceof ApiError && err.code === "channel.provider_paused") return;
     const raw = errMsg(err);
     const message = (redact ? redact(raw) : raw).slice(0, MAX_ERROR_CHARS);
+    recordChannelFailure(message);
     this.log.warn("channel connection failed", { connectionId: id, error: message });
     try {
       const fails = await this.redis.incr(channelFailsKey(id));

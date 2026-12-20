@@ -243,7 +243,7 @@ export class ModelEmbeddings {
         async (err: unknown) => {
           if (!(err instanceof ModelRequestDenied)) throw err;
           const { verdict } = err;
-          await audit(this.kdb.db, embeddingDeniedAudit(payload, verdict));
+          await this.recordDenial(embeddingDeniedAudit(payload, verdict));
           this.log.warn("embed call blocked by a policy hook", {
             plugin,
             orgId: req.orgId,
@@ -316,6 +316,11 @@ export class ModelEmbeddings {
       if (e instanceof ApiError && e.code === "model.unconfigured") return null;
       throw e;
     }
+  }
+
+  @Transactional()
+  private async recordDenial(entry: ReturnType<typeof embeddingDeniedAudit>): Promise<void> {
+    await audit(this.kdb.db, entry);
   }
 
   /** One `model_usage` row with its owed `usage.report` delivery. */

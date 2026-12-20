@@ -422,6 +422,11 @@ describe("external conversation events", () => {
     },
   ];
 
+  it.each(["restarted", "stopped", "turn_ended"])("records request closure on %s", (reason) => {
+    const event = { type: "external_request_closed", payload: { requestId: "r1", reason } };
+    expect(ConversationEventSchema.parse(event)).toEqual(event);
+  });
+
   it("each event parses as written", () => {
     for (const e of EXTERNAL) expect(ConversationEventSchema.parse(e)).toEqual(e);
     expect(

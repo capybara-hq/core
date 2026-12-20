@@ -2,6 +2,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import type { Kysely, Transaction } from "kysely";
 import { type KernelDatabase, type KernelSchemaDb, kernelDb } from "../../db/kernel-schema.js";
 import { KERNEL_POOL } from "../tokens.js";
+import { runWriteFence } from "./run-write-fence.js";
 import { TransactionHost } from "./transaction-host.js";
 
 type View = Kysely<KernelDatabase>;
@@ -41,7 +42,9 @@ export class KernelDb {
 
   /** The kernel-schema handle of the current context (transaction or pool). */
   get db(): View | Transaction<KernelDatabase> {
-    return kernelDb(this.txHost.current() ?? this.pool);
+    const transaction = this.txHost.current();
+    const view = kernelDb(transaction ?? this.pool);
+    return transaction ? view : view.withPlugin(runWriteFence);
   }
 }
 

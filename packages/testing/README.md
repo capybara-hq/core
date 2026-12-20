@@ -69,3 +69,45 @@ Both symbol checks, the local module identity, and the entire sensitive key list
 The grant uses a distinct test revision and the automatic test authority. Configured archives,
 bootstrap and catalog installs, and isolated revisions cannot use it. Production entry points
 do not forward the test symbol.
+
+## Model provider conformance
+
+`describeModelProviderConformance(name, setup)` accepts an async factory for an in-process
+provider or an isolated target object. In a plugin's `test/isolated/*.isolated.test.ts`,
+`runModelProviderConformance(target)` registers the isolated suite using the plugin name.
+
+```ts
+runModelProviderConformance({
+  plugin: "example",
+  dir: fileURLToPath(new URL("../../", import.meta.url)),
+  config: { baseUrl: "https://api.example.org/v1", models: [{ id: "chat" }] },
+  model: "chat",
+  expect: { thinking: false, caching: true },
+  upstream: { hosts: ["api.example.org"], routes: exampleRoutes() },
+});
+```
+
+The harness packs the directory and grants only the named model fixture admission. It reads
+`credentialPlacements` from the archive. Leave secret fields out of `config`. The kernel supplies
+synthetic credentials at the reviewed destinations. OpenSSL creates a short-lived TLS certificate
+for the fake model server. Omit `upstream` for a self-contained provider. The suite skips without
+the Linux isolation profile described in [isolation/README.md](isolation/README.md).
+Set `CAPYBARA_TEST_REQUIRE_ISOLATION=1` to fail instead.
+
+For live comparisons use only a trusted plugin. The control has full process access.
+`compareModelProviderTiers({ plugin, dir, config, credentialEnv, cases })` packs once and runs
+the same ordered cases on both tiers. Pass environment variable names, e.g.
+`credentialEnv: { apiKey: "CAPYBARA_TEST_EXAMPLE_API_KEY" }` or
+`{ apiKeys: { primary: "CAPYBARA_TEST_PRIMARY_KEY" } }` for an endpoint map.
+Each case is `{ kind, request }` with the SDK request for `chat`, `embedding` or
+`image_generation`. Each output row has `inProcess` and `isolated`, each containing the terminal
+result with usage or `{ errorKind }`. A result containing a supplied credential is withheld
+as `redacted`. No command-line key arguments are supported.
+
+## Holding a replica's KV writes
+
+Set `kvWriteFixture` to a plugin name in `createDualReplicaHarness`. Call
+`const gate = await harness.holdKvWrites(index, key)` before triggering the write.
+Omit the key to hold every write by that plugin on that replica. `await gate.wait()` observes
+the first matching write before Redis receives it. `await gate.release()` resumes all held
+writes. Killing the replica discards them. The gate requires fixture trust and uses parent IPC.

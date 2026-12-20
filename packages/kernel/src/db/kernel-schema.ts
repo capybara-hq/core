@@ -1040,7 +1040,16 @@ export interface GuideAckJson {
   mode: string | null;
 }
 
+export interface ConsumedEvents {
+  count: number;
+  lastSeen: string;
+  reason: string;
+  degraded: boolean;
+  history: { messageId: string; reason: string; time: string }[];
+}
+
 export interface ChannelConnectionsTable {
+  consumed_events: ColumnType<ConsumedEvents | null, string | null | undefined, string | null>;
   id: string;
   org_id: string;
   plugin: string;
@@ -4049,6 +4058,7 @@ export interface DeviceCleanupLookupsTable extends CleanupAttempt, CleanupIdenti
 }
 
 export interface DeviceProviderAllocationsTable {
+  docker_disk_mb: ColumnType<number | null, number | null | undefined, never>;
   org_id: string;
   allocation_id: string;
   device_id: string;

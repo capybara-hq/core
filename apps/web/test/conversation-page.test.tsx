@@ -2534,6 +2534,29 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     expect(document.querySelector('[data-part="question-done"]')?.textContent).toContain("Expired");
   });
 
+  it.each([
+    ["restarted", "Agent service restarted", "智能体服务已重启"],
+    ["stopped", "Session stopped", "会话已停止"],
+    ["turn_ended", "Turn ended", "本轮已结束"],
+    ["superseded", "Request superseded", "请求已被替代"],
+  ] as const)(
+    "shows why the request closed (%s) in both languages",
+    async (reason, english, chinese) => {
+      for (const [locale, label] of [
+        ["en", english],
+        ["zh", chinese],
+      ] as const) {
+        apiExternal("idle", [...log, x(7, "external_request_closed", { requestId: "q1", reason })]);
+        await renderChat(locale);
+        await screen.findByText("Run rm -rf build?");
+        const done = document.querySelector('[data-part="question-done"]');
+        expect(done?.textContent).toContain(label);
+        expect(done?.querySelector("button")).toBeNull();
+        cleanup();
+      }
+    },
+  );
+
   it("a 409 conversation.request_closed shows the request closed", async () => {
     apiExternal("waiting", log, {
       [`POST ${BASE}/external-requests/q1`]: () =>

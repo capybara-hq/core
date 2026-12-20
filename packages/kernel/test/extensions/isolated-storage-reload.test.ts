@@ -161,7 +161,9 @@ it.each([
         expect(decisions).toEqual([true, true, true]);
         expect(host.current(name)?.storageReady?.()).toBe(true);
       } else {
-        await expect(warm).rejects.toThrow("during grant");
+        await expect(warm).rejects.toThrow(
+          scenario === "second crossing" ? "grant_epoch_moved" : "during grant",
+        );
         if (scenario === "second crossing") expect(decisions).toEqual([true, true]);
         else if (scenario === "denied on recheck") expect(decisions).toEqual([true, false]);
         else expect(decisions).toEqual([true]);
@@ -236,7 +238,7 @@ it.each([
     if (scenario === "denied during probe" || scenario === "unknown initial epoch") {
       // Report only the generation if a failed probe unexpectedly publishes an instance.
       await expect(host.reload(name).then((instance) => instance.generation)).rejects.toThrow(
-        "generation or grant changed",
+        "gate_epoch_moved",
       );
       expect(host.current(name)?.generation).toBe(before?.generation);
       expect(revoke).toHaveBeenCalledOnce();
