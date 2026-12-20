@@ -1,5 +1,11 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.139
+
+### Patch Changes
+
+- 96dd387: Allow conversation targets to distinguish a service restart, a stopped session and the end of a turn when closing a pending request.
+
 ## 0.1.0-rc.138
 
 ### Minor Changes
