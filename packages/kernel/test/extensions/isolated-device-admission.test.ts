@@ -1,3 +1,4 @@
+import { appendFileSync } from "node:fs";
 import { PassThrough } from "node:stream";
 import type { StaticExtensionManifest } from "@capybara-hq/plugin-sdk";
 import { afterEach, expect, it, vi } from "vitest";
@@ -10,6 +11,7 @@ import {
 } from "../../src/extensions/isolated/child-protocol.js";
 import { DEVICE_WORK_METHODS } from "../../src/extensions/isolated/codecs/device-arguments.js";
 import {
+  CANCELLATION_GRACE_MS,
   DeviceCleanupAllowance,
   type DeviceExecPin,
   type Invocation,
@@ -617,4 +619,202 @@ it("forbids config on E2B tickets while other device execs still require it", ()
   expect(e2bChildInvokeSchema.safeParse(configured).success).toBe(false);
   expect(childInvokeSchema.safeParse(ticket).success).toBe(false);
   expect(childInvokeSchema.safeParse(configured).success).toBe(true);
+});
+
+it.each(Array.from({ length: 8 }, (_, i) => i))(
+  "T16: pinned cancel under saturation retires a stuck peer before any reply (%i)",
+  async (sample) => {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const shared = new IsolatedExtensionQuota(() => ({
+      ...STANDARD_CAPACITY,
+      servingLanes: 1,
+      callsPerLane: 1,
+      standardStreamsPerLane: 1,
+    }));
+    const lanes = await start(shared);
+    const caller = new AbortController();
+    const stuck = gate();
+    const settle = vi.fn(async () => {});
+    let pin: DeviceExecPin | undefined;
+    let child: IsolatedRpcPeer | undefined;
+    let elapsed: number | undefined;
+    handle = async (call, peer) => {
+      if (call.callback === "device-provider.cancel") return child === peer;
+      child = peer;
+      await stuck.promise;
+      return "late";
+    };
+    const pending = observe(
+      lanes.invoke("device-provider.exec", [], {
+        ...exec,
+        signal: caller.signal,
+        settleExec: settle,
+        onExecBound: (value) => {
+          pin = value;
+        },
+      }),
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      if (!pin || !child) throw Error("The child did not receive the exec");
+      expect(shared.hasCall("stream", "standard")).toBe(false);
+      let collateral: string | undefined;
+      const other = observe(
+        lanes.invoke("same-org", [], { ...base, admission: { accountId: "other" } }),
+      );
+      void other.then((result) => {
+        collateral = result;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(seen.at(-1)?.callback).toBe("same-org");
+      expect(peers.at(-1)).toBe(child);
+      const held = await Promise.all(
+        Array.from({ length: 32 }, (_, i) => shared.servingCallback("T16-" + i)),
+      );
+      expect(shared.hasCall("unary", "standard")).toBe(false);
+      const cancel = observe(control(lanes, "cancel", { execPin: pin }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(capacity).toContain("cancel.release");
+      expect(await cancel).toBe(true);
+      const startAt = performance.now();
+      void pending.then(() => {
+        elapsed = performance.now() - startAt;
+      });
+      caller.abort();
+      await vi.advanceTimersByTimeAsync(CANCELLATION_GRACE_MS - 1);
+      expect(elapsed).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(elapsed).toBeGreaterThanOrEqual(CANCELLATION_GRACE_MS);
+      expect(elapsed).toBeLessThanOrEqual(CANCELLATION_GRACE_MS + 10);
+      for (const permit of held) permit.release();
+      expect(collateral).toBe("closed");
+      expect(shared.hasCall("unary", "standard")).toBe(true);
+      expect(child.closed).toBe(true);
+      expect(shared.hasCall("stream", "standard")).toBe(true);
+      expect(capacity.filter((e) => e === "exec.release")).toHaveLength(1);
+      expect(await pending).toBe("cancelled");
+      stuck.open();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settle).not.toHaveBeenCalled();
+      expect(await other).toBe("closed");
+      expect(seen.filter((c) => c.callback === "same-org")).toHaveLength(1);
+      handle = async () => "recovered";
+      const backoff = Math.ceil(shared.backoffRemaining("one"));
+      expect(backoff).toBe(0);
+      await vi.advanceTimersByTimeAsync(backoff);
+      const recovery = observe(lanes.invoke("run", [], base));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await recovery).toBe("recovered");
+      expect(peers.at(-1)).not.toBe(child);
+      const out = process.env.CAPYBARA_TEST_DEVICE_REPORT;
+      if (out)
+        appendFileSync(
+          `${out}/pin.jsonl`,
+          JSON.stringify({
+            sample,
+            backoff,
+            elapsed,
+            graceMs: CANCELLATION_GRACE_MS,
+            sameLane: collateral,
+            termination: "grace",
+            recovery: "new lane on demand without crash backoff",
+          }) + "\n",
+        );
+    } finally {
+      stuck.open();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+  },
+);
+
+it("T16: retiring a stuck lane leaves an in-flight call of another org on its original peer", async () => {
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  const shared = new IsolatedExtensionQuota(() => ({
+    ...STANDARD_CAPACITY,
+    servingLanes: 2,
+    maxLanesPerGroup: 1,
+  }));
+  const lanes = await start(shared);
+  const controller = new AbortController();
+  const blocked = gate(),
+    respond = gate();
+  const targets = new Map<string, IsolatedRpcPeer>();
+  handle = async (call, peer) => {
+    targets.set(call.callback, peer);
+    if (call.callback === "other-org") {
+      await respond.promise;
+      return "preserved";
+    }
+    await blocked.promise;
+    return "late";
+  };
+  const a = observe(
+    lanes.invoke("device-provider.exec", [], { ...exec, signal: controller.signal }),
+  );
+  const b = observe(lanes.invoke("other-org", [], { ...base, orgId: "b" }));
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    const first = targets.get("device-provider.exec"),
+      second = targets.get("other-org");
+    if (!first || !second) throw Error("Both org calls must be running");
+    expect(first).not.toBe(second);
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(CANCELLATION_GRACE_MS);
+    expect(first.closed).toBe(true);
+    expect(second.closed).toBe(false);
+    expect(await a).toBe("cancelled");
+    respond.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await b).toBe("preserved");
+    expect(seen.filter((call) => call.callback === "other-org")).toHaveLength(1);
+  } finally {
+    blocked.open();
+    respond.open();
+    await vi.advanceTimersByTimeAsync(0);
+  }
+});
+
+it("T16: releasing a sandbox does not replenish the serving start budget", () => {
+  vi.useFakeTimers({ toFake: ["performance"] });
+  const shared = new IsolatedExtensionQuota(() => ({
+    ...STANDARD_CAPACITY,
+    servingLanes: 1,
+    startsPerSecond: 2,
+  }));
+  for (let i = 0; i < 2; i++) {
+    const lease = shared.process("serving");
+    if (!lease) throw Error("Missing burst token");
+    lease.release();
+  }
+  expect(shared.process("serving")).toBeUndefined();
+  vi.advanceTimersByTime(499);
+  expect(shared.process("serving")).toBeUndefined();
+  vi.advanceTimersByTime(1);
+  const next = shared.process("serving");
+  expect(next).toBeDefined();
+  next?.release();
+});
+
+it("T16: discards a successful reply already on the wire when cancellation wins", async () => {
+  const request = new PassThrough();
+  const response = new PassThrough();
+  const peer = new IsolatedRpcPeer(request, response, { handle: async () => "late success" });
+  const delivered = new PassThrough();
+  const host = new IsolatedRpcPeer(delivered, request);
+  const controller = new AbortController();
+  try {
+    response.pause();
+    const readable = new Promise<void>((resolve) => response.once("readable", resolve));
+    const result = observe(
+      host.call("held", {}, { signal: controller.signal, cancelGraceMs: CANCELLATION_GRACE_MS }),
+    );
+    await readable;
+    controller.abort();
+    response.pipe(delivered);
+    expect(await result).toBe("cancelled");
+    expect(await host.call("next", {})).toBe("late success");
+  } finally {
+    host.close();
+    peer.close();
+  }
 });

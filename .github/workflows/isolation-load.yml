@@ -195,6 +195,18 @@ jobs:
 
       # CAPYBARA_TEST_REQUIRE_ISOLATION_LOAD turns the self-test's skip into a failure with the
       # probe's reason, so a broken setup here cannot pass as skipped.
+      - name: Measure isolated device control delivery and pinned RPC cancellation
+        if: matrix.part == 'harness-self-test'
+        env:
+          CAPYBARA_TEST_REQUIRE_ISOLATION_LOAD: '1'
+          CAPYBARA_TEST_DEVICE_REPORT: /tmp/isolation-load/device
+          CAPYBARA_TEST_WORKERS: '2'
+        run: |
+          mkdir -p "$CAPYBARA_TEST_DEVICE_REPORT"
+          pnpm exec vitest run --maxWorkers=1 packages/kernel/test/extensions/isolated-device-admission.test.ts packages/kernel/test/extensions/isolated-device-broker.test.ts -t 'T16:'
+          pnpm exec vitest run --maxWorkers=1 packages/kernel/test/extensions/isolated-device-capacity.container.test.ts
+          cat "$CAPYBARA_TEST_DEVICE_REPORT/device.md" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Isolated host self-tests (harness)
         if: matrix.part == 'harness-self-test'
         env:
