@@ -13,13 +13,18 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { currentScope, withOrgScope } from "../../infra/database/org-scope.js";
 import { linkSignals } from "../../linked-signal.js";
+import { isNetworkRepublishRequired } from "../../sandbox/network-republish.js";
 import type { BoundDeviceCall } from "../../sandbox/provider-dispatch.js";
 import {
   type ExecCredentials,
   pinCredentials,
   resolveEnv,
 } from "../../sandbox/provider-transports/credentials.js";
-import { dockerTransport } from "../../sandbox/provider-transports/docker.js";
+import {
+  checkedDockerInput,
+  dockerTransport,
+  isDockerFrameRefusal,
+} from "../../sandbox/provider-transports/docker.js";
 import { e2bTransport } from "../../sandbox/provider-transports/e2b.js";
 import { prepareLocal } from "../../sandbox/provider-transports/local.js";
 import { untilAborted } from "../../until-aborted.js";
@@ -255,7 +260,8 @@ function prepare(
       !bound.connection &&
       engine.work.method === bound.method &&
       !("secretEnv" in engine.work) &&
-      !("secureInput" in engine.work),
+      !("secureInput" in engine.work) &&
+      !("skillsSync" in engine.work),
   );
   const id = randomUUID();
   const localIds = bound.method === "create" || bound.method === "createFileSystem" ? [] : [id];
@@ -278,10 +284,14 @@ function prepare(
           store,
         );
         requireBound(auth.kind === "device-docker");
-        await dockerTransport({ ...route, secret: auth.secret }, profile, owner, work, id).dispatch(
+        await dockerTransport(
+          { ...route, secret: auth.secret },
+          profile,
           owner,
-          step,
-        );
+          work,
+          id,
+          engine.skillsSync,
+        ).dispatch(owner, step);
         // The transport's value (file bytes included) stays host-side: the child learns only that
         // the step was accepted, and settlement is the host's (C5).
         return { accepted: true } as const;
@@ -399,6 +409,17 @@ export async function dispatchDeviceStep(
   }
 }
 
+/** The transport refusals {@link invokeBound} raised itself: the only ones passed on as they are. */
+const refusals = new WeakSet<object>();
+/** A host transport's refusal; a hostile value (a throwing prototype) is none. */
+function republishRefusal(e: unknown): e is Error {
+  try {
+    return isNetworkRepublishRequired(e);
+  } catch {
+    return false;
+  }
+}
+
 /** The host owns the codec and the binding through the final callback. Fixture-only. */
 export async function runDeviceBroker(
   bound: BoundDeviceCall,
@@ -412,6 +433,7 @@ export async function runDeviceBroker(
       else bound.dispose();
     }
   } catch (error) {
+    if (typeof error === "object" && error !== null && refusals.has(error)) throw error;
     throw decodeDeviceError(publicFailure(error), { deviceId: bound.deviceId, timeoutMs: 0 });
   }
 }
@@ -426,6 +448,7 @@ async function invokeBound(
   let attempted = false;
   let notSent = false;
   let sends = 0;
+  let refused: Error | undefined;
   try {
     const { role, revision, orgId, mode } = codec.scope;
     const org = currentScope();
@@ -464,8 +487,13 @@ async function invokeBound(
     // defense in depth (5.3a): Docker and E2B stay unmarked until #2312
     requireBound(effectiveConfig.engine.kind === "device-local" || cloudEngines === true);
     const protectedValues = new Set<string>();
+    const inputs = execInputs?.(bound) ?? {};
+    const stdin = inputs.secureInput;
+    // Give malformed Docker stdin its fixed host diagnostic before generic pin validation.
     const credentials = pinCredentials(
-      execInputs?.(bound) ?? {},
+      effectiveConfig.engine.kind === "device-docker" && stdin
+        ? { ...inputs, secureInput: () => checkedDockerInput(stdin()) }
+        : inputs,
       (v) => protectedValues.add(v),
       bound.provider === "device-e2b",
     );
@@ -553,7 +581,19 @@ async function invokeBound(
       };
 
       await active.check();
-      const outcome = await prepared.dispatch(active);
+      let outcome: unknown;
+      try {
+        outcome = await prepared.dispatch(active);
+      } catch (error) {
+        // Kept host-side: the child sees only a public failure, and its reply cannot make one.
+        if (
+          republishRefusal(error) ||
+          ((bound.method === "exec" || bound.method === "startBackground") &&
+            isDockerFrameRefusal(error))
+        )
+          refused = error;
+        throw error;
+      }
       await active.check();
       const secret = Object.keys(credentials).length > 0;
       if (secret) {
@@ -641,6 +681,12 @@ async function invokeBound(
     }
     return outcome;
   } catch (error) {
+    // A republish refusal triggers a lease upgrade. An oversized command failed serialization
+    // before exec creation. Both are host diagnostics, even if an inspect has already run.
+    if (refused) {
+      refusals.add(refused);
+      throw refused;
+    }
     // Once a frame may have reached the machine, a lost, withheld or tampered answer leaves
     // the effect unknown. Only an observed definite "not sent" stays a definite failure.
     const seen = observed?.outcome as { ok?: unknown; error?: { kind?: unknown } } | undefined;

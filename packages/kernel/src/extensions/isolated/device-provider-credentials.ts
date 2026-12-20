@@ -22,6 +22,8 @@ export type CloudEngine =
       route: Omit<DockerRoute, "secret">;
       profile: Parameters<typeof dockerTransport>[1];
       work: DockerWork;
+      /** Issued only by kernel skills preparation, outside the work payload. */
+      skillsSync?: true;
     }
   | {
       kind: "device-e2b";

@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { EGRESS_HEALTHCHECK } from "../../src/sandbox/device-engine-guard/create-body.js";
 import {
   type DeviceEngineGuardOptions,
   startDeviceEngineGuard,
@@ -9,6 +10,8 @@ import {
   CONTAINER_CREATE,
   connectRaw,
   DEVICE_ID,
+  DEVICE_NETWORK,
+  EGRESS_CREATE,
   EGRESS_IMAGE,
   profileCreate,
   SANDBOX_IMAGE,
@@ -31,6 +34,13 @@ const INSTANCE_NETWORK = {
   Options: { "com.docker.network.bridge.inhibit_ipv4": "true" },
   Labels: { "dev.capybara.owner": "kernel" },
 };
+const EGRESS_NETWORK = {
+  Driver: "bridge",
+  Internal: false,
+  EnableIPv6: false,
+  Options: { "com.docker.network.bridge.enable_icc": "false" },
+  Labels: { "dev.capybara.owner": "kernel" },
+};
 
 const cleanups: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
@@ -42,7 +52,8 @@ async function attested(overrides: Partial<DeviceEngineGuardOptions> = {}) {
   cleanups.push(tmp.remove);
   const engine = await startFakeEngine(tmp.dir, "d", ID_D);
   cleanups.push(engine.close);
-  engine.networks.set("cap-device-1-net", INSTANCE_NETWORK);
+  engine.networks.set(DEVICE_NETWORK, INSTANCE_NETWORK);
+  engine.networks.set("cap-sandbox", EGRESS_NETWORK);
   const listen = join(tmp.dir, "g");
   const guard = await startDeviceEngineGuard({
     listen,
@@ -77,10 +88,12 @@ async function send(
 }
 
 /** A container create; `forwarded` keeps only creates (the guard also inspects networks). */
+/** A container create under the name its image takes: the device's instance or egress proxy. */
 async function create(body: unknown) {
+  const egress = (body as { Image?: unknown } | null)?.Image === EGRESS_IMAGE;
   const sent = await send(
     "POST",
-    CONTAINER_CREATE,
+    egress ? EGRESS_CREATE : CONTAINER_CREATE,
     typeof body === "string" ? body : JSON.stringify(body),
   );
   const forwarded = sent.forwarded.filter((r) => r.path.startsWith("/v1.44/containers/create"));
@@ -98,12 +111,12 @@ describe("the container create profile", () => {
   it.each([
     ["the profile under runc", profileCreate()],
     ["the profile under runsc", profileCreate({ Runtime: "runsc" })],
-    ["the profile on its instance network", profileCreate({ NetworkMode: "cap-device-1-net" })],
+    ["the profile on its instance network", profileCreate({ NetworkMode: DEVICE_NETWORK })],
     [
       "an empty endpoint on the instance network",
       profileCreate(
-        { NetworkMode: "cap-device-1-net" },
-        { NetworkingConfig: { EndpointsConfig: { "cap-device-1-net": {} } } },
+        { NetworkMode: DEVICE_NETWORK },
+        { NetworkingConfig: { EndpointsConfig: { [DEVICE_NETWORK]: {} } } },
       ),
     ],
     ["the egress image", profileCreate({}, { Image: EGRESS_IMAGE })],
@@ -286,8 +299,8 @@ describe("the container create profile", () => {
   ])("refuses an endpoint with %s", async (_name, endpoint) => {
     await expectRefused(
       profileCreate(
-        { NetworkMode: "cap-device-1-net" },
-        { NetworkingConfig: { EndpointsConfig: { "cap-device-1-net": endpoint } } },
+        { NetworkMode: DEVICE_NETWORK },
+        { NetworkingConfig: { EndpointsConfig: { [DEVICE_NETWORK]: endpoint } } },
       ),
       "create_refused",
     );
@@ -455,11 +468,11 @@ describe("volume mounts belong to the creating device", () => {
     expect(forwarded).toEqual([]);
   });
 
-  it("forwards a create without mounts whatever its cap- name", async () => {
+  it("forwards a create without mounts or networks whatever its cap- name", async () => {
     const { answer } = await send(
       "POST",
-      "/v1.44/containers/create?name=cap-egress-1",
-      JSON.stringify(profileCreate({ Mounts: undefined }, { Image: EGRESS_IMAGE })),
+      "/v1.44/containers/create?name=cap-other-1",
+      JSON.stringify(profileCreate({ Mounts: undefined })),
     );
     expect(answer.status).toBe(201);
   });
@@ -723,6 +736,43 @@ describe("the exact egress profile", () => {
 
   it("refuses an egress proxy running as root", async () => {
     await expectRefused(profileCreate({}, { Image: EGRESS_IMAGE, User: "0" }), "create_refused");
+  });
+
+  // C4b: the probe and the shared memory size are the egress profile's own keys.
+  it.each([
+    ["no readiness probe", { Healthcheck: undefined }],
+    ["another probe", { Healthcheck: { ...EGRESS_HEALTHCHECK, Test: ["CMD-SHELL", "true"] } }],
+    ["a probe with another interval", { Healthcheck: { ...EGRESS_HEALTHCHECK, Interval: 1 } }],
+    ["a probe with its keys in another case", { Healthcheck: { test: EGRESS_HEALTHCHECK.Test } }],
+  ])("refuses an egress proxy with %s", async (_name, top) => {
+    await expectRefused(profileCreate({}, { Image: EGRESS_IMAGE, ...top }), "create_refused");
+  });
+
+  it("refuses an egress proxy without its fixed shared memory size", async () => {
+    await expectRefused(
+      profileCreate({ ShmSize: 1_073_741_824 }, { Image: EGRESS_IMAGE }),
+      "create_refused",
+    );
+    await expectRefused(
+      profileCreate({ ShmSize: undefined }, { Image: EGRESS_IMAGE }),
+      "create_refused",
+    );
+  });
+
+  it("refuses a readiness probe on the sandbox image", async () => {
+    await expectRefused(profileCreate({}, { Healthcheck: EGRESS_HEALTHCHECK }), "create_refused");
+  });
+
+  it.each([
+    ["the instance's name", CONTAINER_CREATE],
+    ["no device's name", "/v1.44/containers/create?name=cap-egress-1"],
+    ["a near miss of its name", `/v1.44/containers/create?name=cap-device-${DEVICE_ID}-egres`],
+  ])("refuses the egress image under %s", async (_name, target) => {
+    const body = JSON.stringify(profileCreate({}, { Image: EGRESS_IMAGE }));
+    const { answer, forwarded } = await send("POST", target, body);
+    expect(answer.status).toBe(403);
+    expect(answer.json().reason).toBe("create_refused");
+    expect(forwarded.filter((r) => r.path.startsWith("/v1.44/containers/create"))).toEqual([]);
   });
 });
 

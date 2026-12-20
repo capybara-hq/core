@@ -53,6 +53,28 @@ async function expectAllKeysExpire(): Promise<void> {
 }
 
 describe("SandboxLeases", () => {
+  it("answers exclusiveLive only for the exclusive holder, until it downgrades or releases", async () => {
+    const a = leasesA();
+    const b = leasesB();
+    const lease = await a.tryExclusive("c1");
+    if (!lease) throw new Error("Expected an exclusive lease");
+    expect(await b.exclusiveLive("c1", lease.token)).toBe(true);
+    expect(await b.exclusiveLive("c1", "other")).toBe(false);
+    const shared = await lease.downgrade();
+    try {
+      // still a holder, no longer the exclusive one
+      expect(await b.holderLive("c1", shared.token)).toBe(true);
+      expect(await b.exclusiveLive("c1", shared.token)).toBe(false);
+      const other = await b.tryShared("c1", 2);
+      if (!other) throw new Error("Expected a second shared lease");
+      expect(await a.exclusiveLive("c1", other.token)).toBe(false);
+      await other.release();
+    } finally {
+      await shared.release();
+    }
+    expect(await b.exclusiveLive("c1", lease.token)).toBe(false);
+  });
+
   it.each([false, true])(
     "idle stream count failure releases only the original grant (replacement=%s)",
     async (replace) => {

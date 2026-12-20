@@ -49,7 +49,64 @@ export function hasKernelProfile(
   )
     return false;
   const options = jsonField(network, "Options") ?? {};
-  if (!isStrictObject(options)) return false;
+  if (!isStrictObject(options) || !hasOnlyProfileOptions(options, name === egressNetwork, from))
+    return false;
+  if (!hasDefaultIpam(jsonField(network, "IPAM"), from)) return false;
   if (name === egressNetwork) return own(options, ENABLE_ICC_OPTION) === "false";
   return jsonField(network, "Internal") === true && own(options, INHIBIT_IPV4_OPTION) === "true";
+}
+
+/** Options the Engine reports on every bridge since 28.0, with the only values allowed. */
+const ENGINE_OPTIONS: Readonly<Record<string, string>> = {
+  "com.docker.network.enable_ipv4": "true",
+  "com.docker.network.enable_ipv6": "false",
+};
+
+/**
+ * The driver options are the profile's one option and nothing else (C4b review): no
+ * `gateway_mode_ipv4`, `enable_ip_masquerade`, host binding or MTU change can ride along. An
+ * inspect may add the Engine's own address-family options, at their profile values only.
+ */
+function hasOnlyProfileOptions(
+  options: Record<string, unknown>,
+  egress: boolean,
+  from: "inspect" | "create",
+) {
+  const profile = egress ? ENABLE_ICC_OPTION : INHIBIT_IPV4_OPTION;
+  return Object.entries(options).every(
+    ([key, value]) =>
+      key === profile ||
+      (from === "inspect" && Object.hasOwn(ENGINE_OPTIONS, key) && ENGINE_OPTIONS[key] === value),
+  );
+}
+
+/**
+ * The default IPAM with nothing chosen (C4b review): a create names none, an inspect shows the
+ * default driver, no options and pools of only a subnet and its gateway. Docker 29.1.3
+ * also reports IPRange as the empty string when no sub-range was configured.
+ */
+function hasDefaultIpam(ipam: unknown, from: "inspect" | "create") {
+  if (from === "create") return ipam === undefined;
+  if (!isStrictObject(ipam)) return false;
+  const options = jsonField(ipam, "Options");
+  const config = jsonField(ipam, "Config");
+  return (
+    Object.keys(ipam).every((key) => ["Driver", "Options", "Config"].includes(key)) &&
+    jsonField(ipam, "Driver") === "default" &&
+    (options === null ||
+      options === undefined ||
+      (isStrictObject(options) && Object.keys(options).length === 0)) &&
+    (config === null ||
+      config === undefined ||
+      (Array.isArray(config) &&
+        config.every(
+          (pool) =>
+            isStrictObject(pool) &&
+            Object.entries(pool).every(
+              ([key, value]) =>
+                (key === "IPRange" && value === "") ||
+                ((key === "Subnet" || key === "Gateway") && typeof value === "string"),
+            ),
+        )))
+  );
 }
