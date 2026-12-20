@@ -8,7 +8,6 @@ import {
   useSizeClass,
 } from "@capybara-hq/design";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useTranslations } from "next-intl";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "../../i18n/navigation";
 import { avatarValue } from "../../lib/agents";
@@ -34,8 +33,11 @@ import {
 } from "../../lib/query/shell";
 import { useWarm } from "../../lib/query/warm";
 import { HOME_PATH, newConversationPath } from "../../lib/routes";
-import { conversationRow, useConversationRowActions } from "../conversation-rows";
-import { useDeviceName } from "../use-device-name";
+import {
+  useConversationRowActions,
+  useConversationRows,
+  useTargetIdentity,
+} from "../conversation-rows";
 
 /** The conversation id of a `/chat/<id>` route. */
 export function activeIdFrom(pathname: string): string | undefined {
@@ -193,8 +195,7 @@ export function useConversationGroups(
   options: ConversationGroupsOptions = {},
 ): SidebarConversations {
   const router = useRouter();
-  const nameOf = useDeviceName();
-  const chat = useTranslations("chat");
+  const identity = useTargetIdentity();
   const qc = useQueryClient();
   const warm = useWarm(router);
   const warmOnTouch = (href: string) => {
@@ -420,11 +421,12 @@ export function useConversationGroups(
     }
     const target = g.target;
     if (target === null) return [];
+    const { name, avatar } = identity(target);
     return [
       {
         agentId: g.key,
-        agentName: `${target.label} · ${target.deviceAvailable ? nameOf({ name: target.deviceName }) : chat("deviceDeleted")}`,
-        agentAvatar: target.icon ? { kind: "image", src: target.icon } : null,
+        agentName: name,
+        agentAvatar: avatar,
         conversations: g.conversations.map(toRow),
         more: g.more,
         onMore: () => void onMore(g),
@@ -488,11 +490,14 @@ export function useDrawerRecent(
     refetchInterval: compact ? GROUPS_POLL_MS : false,
   });
   const rows = q.data?.conversations ?? [];
+  const groupsQ = conversationGroupsQuery(orgId);
+  const groups = useQuery({ ...groupsQ, enabled: false }).data;
+  const items = useConversationRows(compact ? rows : [], orgId, groups?.groups);
   const actions = useConversationRowActions(orgId, pathname, options.onError);
   const activeId = activeIdFrom(pathname);
   return {
     state: q.data !== undefined ? "ready" : q.error !== null ? "error" : "loading",
-    items: rows.map((c) => conversationRow(c, orgId)),
+    items,
     onRetry: () => void q.refetch(),
     onRefresh: () => q.refetch(),
     actions,
