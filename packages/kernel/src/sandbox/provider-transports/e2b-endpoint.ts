@@ -48,8 +48,12 @@ export class E2bEndpointError extends Error {
 
 export type E2bReply = { status: number; body: unknown; nextToken?: string };
 
+const snapshot = Symbol("E2bEndpoint.snapshot");
+const forCleanup = Symbol("E2bEndpoint.forCleanup");
 const forEnvd = Symbol("E2bEndpoint.forEnvd");
 type EndpointNet = Pick<KernelExtensionNet, "fetch"> & {
+  [snapshot]?: (apiOrigin: string, pin: Uint8Array) => Promise<string | null>;
+  [forCleanup]?: (pin: Uint8Array, policy: string | null) => EndpointNet;
   [forEnvd]?: (apiOrigin: string, origin: string) => Pick<KernelExtensionNet, "fetch">;
 };
 
@@ -77,6 +81,15 @@ export function e2bEndpointNet(
   decision: E2bPrivateDecision,
   signal: AbortSignal,
 ): EndpointNet {
+  // Scope the saved decision to a cleanup fetch. Never substitute it for the
+  // live decision on a work request, even when the two share a connection pool.
+  const cleanup = new AsyncLocalStorage<{ pin: Uint8Array; policy: string | null }>();
+  function policy(apiOrigin: string, pin: Uint8Array) {
+    const alias = services.config.get().net.privateEndpoints?.e2b;
+    if (!alias || new URL(alias.origin).origin !== apiOrigin || !alias.plugins.includes(E2B_PLUGIN))
+      return null;
+    return createHash("sha256").update(pin).update(JSON.stringify(alias)).digest("hex");
+  }
   const make = (config: ExtensionNetServices["config"]) =>
     createExtensionNet({
       ...services,
@@ -86,10 +99,15 @@ export function e2bEndpointNet(
       reuseConnections: true,
       signal,
       privateEndpointDeclared: (alias) => alias === E2B_PRIVATE_ENDPOINT_ALIAS,
-      privateEndpointGranted: (alias) =>
-        alias === E2B_PRIVATE_ENDPOINT_ALIAS
-          ? decision(alias)
-          : { allowed: false, reason: "ungranted" },
+      privateEndpointGranted: async (alias) => {
+        if (alias !== E2B_PRIVATE_ENDPOINT_ALIAS) return { allowed: false, reason: "ungranted" };
+        const saved = cleanup.getStore();
+        if (!saved) return decision(alias);
+        const origin = services.config.get().net.privateEndpoints?.e2b?.origin;
+        if (!origin || !saved.policy || saved.policy !== policy(new URL(origin).origin, saved.pin))
+          return { allowed: false, reason: "ungranted" };
+        return { allowed: true };
+      },
     });
   // One bounded pool per net. The pool keys by origin and authorization and reaps
   // idle clients. Scope only the validated alias substitution to this fetch.
@@ -109,6 +127,23 @@ export function e2bEndpointNet(
   });
   return {
     fetch: shared.fetch,
+    [snapshot]: async (apiOrigin, pin) => {
+      const captured = policy(apiOrigin, pin);
+      if (!captured) return null;
+      const grant = await decision(E2B_PRIVATE_ENDPOINT_ALIAS);
+      if (!grant.allowed || grant.signal?.aborted || captured !== policy(apiOrigin, pin))
+        throw new E2bEndpointError("endpoint");
+      return captured;
+    },
+    [forCleanup]: (pin, policy) => ({
+      fetch: (...args) => cleanup.run({ pin, policy }, () => shared.fetch(...args)),
+      [forEnvd]: (apiOrigin, origin) => ({
+        fetch: (...args) =>
+          cleanup.run({ pin, policy }, () =>
+            envd.run({ apiOrigin, origin }, () => shared.fetch(...args)),
+          ),
+      }),
+    }),
     [forEnvd]: (apiOrigin, origin) => ({
       fetch: (...args) => envd.run({ apiOrigin, origin }, () => shared.fetch(...args)),
     }),
@@ -164,6 +199,65 @@ const upload = z
  */
 export class E2bEndpoint {
   constructor(private readonly sources: E2bEndpointSources) {}
+
+  async cleanupPolicy(pin: Uint8Array) {
+    const { apiOrigin } = await this.resolve(pin);
+    return this.sources.net[snapshot]?.(apiOrigin, pin) ?? null;
+  }
+
+  /** A restricted view for the immutable route read from the cleanup ledger.
+   * Listing and inspection cannot start work. Mutations require the exact id. */
+  cleanup(pin: Uint8Array, policy: string | null, id?: string) {
+    const source = this.sources.net;
+    const net = source[forCleanup]?.(pin, policy);
+    const client = net ? new E2bEndpoint({ config: () => this.sources.config(), net }) : this;
+    const same = (candidate: Uint8Array) => Buffer.from(pin).equals(candidate);
+    const target = id && SANDBOX.test(id) ? "/sandboxes/" + id : undefined;
+    const view: Pick<E2bEndpoint, "requestFor" | "runAgent" | "resolve"> = {
+      resolve: (digest) => client.resolve(digest),
+      requestFor: async (digest, build, signal) => {
+        if (!same(digest)) throw new E2bEndpointError("endpoint");
+        return client.requestFor(
+          pin,
+          (config) => {
+            const text = build(config);
+            const { origin, path, method, body } = wire.parse(JSON.parse(text));
+            const read =
+              method === "GET" &&
+              (path === "/v2/sandboxes" ||
+                (target
+                  ? path === target || path === target + "/network"
+                  : /^\/sandboxes\/[a-z0-9]{1,56}$/.test(path)));
+            const change =
+              target &&
+              ((method === "DELETE" && path === target && body === undefined) ||
+                (method === "PUT" &&
+                  path === target + "/network" &&
+                  z.strictObject({ allow_internet_access: z.literal(false) }).safeParse(body)
+                    .success) ||
+                (method === "POST" &&
+                  path === target + "/pause" &&
+                  z.strictObject({ memory: z.literal(false) }).safeParse(body).success));
+            if (origin !== config.apiOrigin || (!read && !change))
+              throw new E2bEndpointError("wire");
+            return text;
+          },
+          signal,
+        );
+      },
+      runAgent: async (digest, resource, args, frame, inspect, signal) => {
+        if (
+          !same(digest) ||
+          !target ||
+          resource !== id ||
+          !((args[0] === "version" && args.length === 1) || (args[0] === "kill" && args.length > 1))
+        )
+          throw new E2bEndpointError("wire");
+        return client.runAgent(pin, resource, args, frame, inspect, signal);
+      },
+    };
+    return view;
+  }
 
   /** The only client stream is one supervisor request, selected by a fresh host tag to prevent PID reuse. */
   async runAgent(

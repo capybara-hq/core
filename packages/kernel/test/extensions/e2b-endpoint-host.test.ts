@@ -30,6 +30,7 @@ const approved: GrantSurface = {
 };
 const revokedGrant: GrantSurface = { ...approved, state: "partially_revoked", disabledKeys: [key] };
 const lookup: LookupFn = async (host) => {
+  if (host === "49983-sb7.e2b.internal") return [{ address: "10.9.0.6", family: 4 }];
   if (host !== "e2b.internal") throw new Error(`no such host ${host}`);
   return [{ address: "10.9.0.5", family: 4 }];
 };
@@ -96,7 +97,7 @@ function setup() {
       () => "sent",
       (e: Error) => e.name,
     );
-  return { leases, send };
+  return { leases, send, endpoint, cfg };
 }
 
 beforeEach(() => {
@@ -141,4 +142,40 @@ describe("the kernel E2B endpoint's private decision", () => {
     await setup().send();
     expect(pinned).toEqual([["10.9.0.5"], ["10.9.0.5"]]);
   });
+});
+
+it("keeps only recorded private cleanup after uninstall and still pins API and envd separately", async () => {
+  deployed = approved;
+  const { endpoint, cfg, send } = setup();
+  const record = await endpoint.cleanupPolicy(pin);
+  expect(record).toBeTruthy();
+  deployed = undefined;
+  expect(await send()).toBe("NetDeniedError");
+  const list = (record: string | null) =>
+    endpoint
+      .cleanup(pin, record)
+      .requestFor(pin, () => wire, signal)
+      .catch(() => {});
+  await list(null);
+  expect(pinned).toEqual([]);
+  await list(record);
+  expect(pinned).toEqual([["10.9.0.5"]]);
+  const cleanup = endpoint.cleanup(pin, record, "sb7");
+  await cleanup
+    .runAgent(pin, "sb7", ["version"], Buffer.alloc(0), async () => "synthetic", signal)
+    .catch(() => {});
+  expect(pinned).toEqual([["10.9.0.5"], ["10.9.0.6"]]);
+  await expect(
+    cleanup.runAgent(pin, "sb7", ["exec"], Buffer.alloc(0), async () => "synthetic", signal),
+  ).rejects.toThrow();
+  await expect(
+    cleanup.runAgent(pin, "sb8", ["version"], Buffer.alloc(0), async () => "synthetic", signal),
+  ).rejects.toThrow();
+  await expect(
+    cleanup.requestFor(pin, () => JSON.stringify({ ...JSON.parse(wire), method: "POST" }), signal),
+  ).rejects.toThrow();
+  expect(await send()).toBe("NetDeniedError");
+  cfg.net.privateEndpoints.e2b.allowLoopback = true;
+  await list(record);
+  expect(pinned).toHaveLength(2);
 });

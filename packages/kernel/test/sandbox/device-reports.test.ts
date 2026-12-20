@@ -426,3 +426,34 @@ describe("the report revision and the device authority epoch", () => {
     expect((await epoch(id)).revision).toBe(2);
   });
 });
+
+it("logs only a failure stage for E2B and never the raw report error", async () => {
+  entry = { ...entry, plugin: "device-e2b" };
+  const id = await seedDevice(raw, orgId, accountId);
+  answer = async () => {
+    throw Error("canary");
+  };
+  await reports.refresh(entry, { orgId, deviceId: id, handle: null }, signal());
+  expect(warn.mock.calls.at(-1)?.[1]).toEqual({
+    deviceId: id,
+    provider: "device-e2b",
+    stage: "fetch",
+  });
+});
+it("refreshes the E2B report at bind and resume, never for an unchanged running instance", async () => {
+  entry = { ...entry, plugin: "device-e2b" };
+  const id = await seedDevice(raw, orgId, accountId);
+  await sql`UPDATE capybara.devices SET provider='device-e2b' WHERE id=${id}`.execute(raw);
+  const s = service();
+  await run(s, id);
+  expect(reportCalls).toBe(1);
+  // Lose the fast path once. Under the exclusive lease the current instance still fits.
+  vi.spyOn(s as unknown as { mustRetire(): Promise<boolean> }, "mustRetire").mockResolvedValueOnce(
+    true,
+  );
+  await run(s, id);
+  expect(reportCalls).toBe(1);
+  expect(await s.suspendIdle(later(DAY))).toBe(1);
+  await run(s, id);
+  expect(reportCalls).toBe(2);
+});

@@ -104,13 +104,13 @@ export class DeviceReports {
       }
       answer = await this.ask(entry, ref, signal);
     } catch (err) {
-      if (!signal.aborted) await this.noteFailure(entry, ref.deviceId, err);
+      if (!signal.aborted) await this.noteFailure(entry, ref.deviceId, "fetch", err);
       return { changed: false };
     }
     try {
       return { changed: (await this.store(entry.plugin, ref, answer)).changed };
     } catch (err) {
-      await this.noteFailure(entry, ref.deviceId, err);
+      await this.noteFailure(entry, ref.deviceId, "store", err);
       return { changed: false };
     }
   }
@@ -311,7 +311,12 @@ export class DeviceReports {
   }
 
   /** Logs a refresh failure, at most once per device per hour (a Redis key with a TTL). */
-  private async noteFailure(entry: DeviceProviderEntry, deviceId: string, err: unknown) {
+  private async noteFailure(
+    entry: DeviceProviderEntry,
+    deviceId: string,
+    stage: "fetch" | "store",
+    err: unknown,
+  ) {
     let first = true;
     try {
       first = await this.locks.lease(failureLogKey(deviceId), "1", FAILURE_LOG_WINDOW_MS);
@@ -322,7 +327,7 @@ export class DeviceReports {
       this.log.warn("cannot refresh the device report; the stored one is kept", {
         deviceId,
         provider: entry.plugin,
-        err,
+        ...(entry.plugin === "device-e2b" ? { stage } : { err }),
       });
   }
 }

@@ -86,7 +86,23 @@ export class E2bMaintenance {
       })
       .parse(await this.intents.store.describe(key.orgId, key.allocationId));
     const pin = Buffer.from(info.endpointDigest, "hex");
-    const endpoint = this.source.e2bEndpoint();
+    const live = this.source.e2bEndpoint();
+    // org-filter: deployment-wide one immutable cleanup route, selected by the original version.
+    const endpoint = report
+      ? live
+      : await asPlatform("Resolve the E2B stop policy", async () => {
+          const saved = await this.db
+            .selectFrom("device_cleanup_routes as r")
+            .innerJoin("device_cleanup_credentials as c", "c.route_version", "r.route_version")
+            .select("r.e2b_private_policy")
+            .where("c.version_id", "=", info.version)
+            .where("r.endpoint_digest", "=", pin)
+            .where("r.engine_id", "=", route.engineId)
+            .where("r.deployment_id", "=", route.deploymentId)
+            .where("r.provider", "=", "device-e2b")
+            .executeTakeFirstOrThrow();
+          return live.cleanup(pin, saved.e2b_private_policy, key.instanceId);
+        });
     const { domain } = await endpoint.resolve(pin);
     const markers = await this.intents.markers();
     // org-filter: deployment-wide only the credential pinned by this allocation and its route.

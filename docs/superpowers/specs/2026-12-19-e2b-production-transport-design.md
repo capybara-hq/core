@@ -150,7 +150,7 @@ erasure. The plugin and its child never send to E2B.
     `net.httpsProxy` is set and the origin is not in `net.noProxy`, the proxy resolves the host
     and owns DNS and SSRF protection for that origin, as for every other kernel egress.
   - A private one is reached only through the `e2b` alias, while that alias lists `device-e2b` and
-    the decision still stands. The decision is read on every request
+    the decision still stands. For work, the decision is read on every request
     (`extensions/e2b-endpoint-host.ts`), and every step fails closed:
     1. The grant epoch must be fresh (the 5 s bound).
     2. Every `device-e2b` lease serving on this replica must allow
@@ -175,10 +175,12 @@ erasure. The plugin and its child never send to E2B.
     only to the kernel's own E2B endpoint, never to an extension's `ctx.net`.
   - Each envd host is resolved and pinned separately, and is refused when it resolves outside the
     addresses the alias may reach.
-- **After uninstall.** No version is dropped (§3.4). Stops, the sweep and erasure still reach a
-  public `apiOrigin`. A private one has no decision that stands, so that work stays owed and
-  visible (metrics, orphan records) and is never skipped. It resumes once `device-e2b` is
-  installed and its alias decision is granted again.
+- **After uninstall.** No version is dropped (§3.4). At creation the kernel records the
+  approved private alias policy digest on the immutable route. A different decision mints
+  a different route. Cleanup of recorded allocations (inventory, inspection, tagged stops,
+  closing the network, pause and removal) uses that decision only on the same endpoint
+  under the same alias policy. Each host still resolves and pins independently. A missing
+  record or changed policy refuses private cleanup. Work and reports require live grants.
 - **Production stays closed.** No production path writes a `device-e2b` route yet. The sweep and
   the retire probe act only on routes, so they act on nothing in production.
   `test/sandbox/e2b-production-closed.test.ts` pins the route writers; each new writer must be

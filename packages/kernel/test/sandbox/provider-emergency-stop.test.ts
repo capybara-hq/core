@@ -9,6 +9,7 @@ import { E2bCloudErasure } from "../../src/erasure/e2b-cloud-erasure.js";
 import { DeviceCleanupAllowance } from "../../src/extensions/isolated/lanes.js";
 import { IsolatedRpcError } from "../../src/extensions/isolated/rpc-frame.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { MaintenanceProcessor } from "../../src/runtime/maintenance.js";
 import { DeviceReports } from "../../src/sandbox/device-reports.js";
 import { E2bMaintenance } from "../../src/sandbox/e2b-maintenance.js";
 import { SandboxOperationIntents } from "../../src/sandbox/operation-intents.js";
@@ -574,3 +575,22 @@ it.each(["supervisor", "verifyStop", "verifyProcess"])(
     }
   },
 );
+
+it("dispatches the persisted E2B cutoff through maintenance without a plugin", async () => {
+  const f = await debt(raw, kernel, "device-e2b", 2000);
+  await withOrgScope(f.orgId, () => kernel.app.get(ProviderEmergencyStop).clock(f.row));
+  const job = await kernelDb(raw)
+    .selectFrom("outbox")
+    .selectAll()
+    .where("job_id", "=", `sandbox-operation-revoke-cutoff-${f.evidence.obligation_id}`)
+    .executeTakeFirstOrThrow();
+  expect(job.run_at?.getTime()).toBe(f.evidence.stop_owed_at.getTime() + 5000);
+  expect(await f.state()).toEqual(open);
+  await kernel.app.get(MaintenanceProcessor).process({
+    id: job.job_id,
+    name: job.job_name,
+    data: job.data,
+  } as never);
+  expect(f.stop).toHaveBeenCalledOnce();
+  expect(await f.state()).toEqual(done);
+});

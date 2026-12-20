@@ -119,6 +119,7 @@ function samePin(a: Pin, b: Pin) {
     a.deployment_id === b.deployment_id &&
     a.route_version === b.route_version &&
     a.endpoint_digest.equals(b.endpoint_digest) &&
+    a.e2b_private_policy === b.e2b_private_policy &&
     a.credential_origin === b.credential_origin &&
     a.credential_version === b.credential_version &&
     a.fence === b.fence

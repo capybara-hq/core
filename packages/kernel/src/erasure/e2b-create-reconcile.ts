@@ -179,12 +179,13 @@ export class E2bCreateReconcile {
 
   /** The allocation's sandboxes by its marker, with its own pinned key; undefined on failure. */
   private async lookup(claim: Claimed, outer: AbortSignal): Promise<Lookup | undefined> {
-    const endpoint = this.source?.e2bEndpoint();
-    if (!endpoint) return;
+    const source = this.source?.e2bEndpoint();
+    if (!source) return;
     const markers = await this.markers.markers();
     const pinned = await this.pinned(claim);
     if (!pinned) return;
     const { apiKey, endpointDigest } = pinned;
+    const endpoint = source.cleanup(endpointDigest, pinned.policy);
     const own = e2bAllocationMarker(markers, claim.allocationId);
     const linked = linkSignals([outer]);
     linked.deadline(LOOKUP_MS);
@@ -278,7 +279,7 @@ export class E2bCreateReconcile {
     return asPlatform("open the E2B create intent's pinned key", async () => {
       const route = await this.db
         .selectFrom("device_cleanup_routes")
-        .select(["endpoint_digest"])
+        .select(["endpoint_digest", "e2b_private_policy"])
         .where("route_version", "=", claim.routeVersion)
         .where("provider", "=", "device-e2b")
         .where("credential_origin", "=", "platform")
@@ -293,7 +294,7 @@ export class E2bCreateReconcile {
       try {
         const { apiKey } = JSON.parse(plain.toString("utf8")) as { apiKey?: unknown };
         return typeof apiKey === "string" && apiKey
-          ? { apiKey, endpointDigest: route.endpoint_digest }
+          ? { apiKey, endpointDigest: route.endpoint_digest, policy: route.e2b_private_policy }
           : undefined;
       } catch {
         return;

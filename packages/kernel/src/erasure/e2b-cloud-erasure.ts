@@ -51,7 +51,13 @@ export class E2bCloudErasure extends CloudErasureHost {
       !access.credential
     )
       refuse();
-    const endpoint = this.source.e2bEndpoint();
+    const endpoint = this.source
+      .e2bEndpoint()
+      .cleanup(
+        pin.endpoint_digest,
+        pin.e2b_private_policy,
+        "engine_resource_id" in pin ? pin.engine_resource_id : undefined,
+      );
     const { domain } = await endpoint.resolve(pin.endpoint_digest);
     const markers = await this.markers.markers();
     const own = markers.sandbox(id),

@@ -115,6 +115,7 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 // 0298 carries opaque allocation and tree ids on the existing binding, host and tag
 // rows. Their existing org rules erase them. The recovery and lookup columns are
 // deployment-only, immutable and removed with the corresponding cleanup work.
+// The private alias policy digest belongs to the immutable platform route.
 // The fingerprint includes relation/column identities and ordered PK, UNIQUE and inbound/outbound FK
 // columns and actions, including FKs from outside the kernel schema.
 export async function orgCatalogDrift(db: KernelSchemaDb): Promise<string | undefined> {
@@ -146,5 +147,5 @@ WITH catalog AS (
 SELECT md5(string_agg(entry, chr(10) ORDER BY entry COLLATE "C")) AS fingerprint FROM catalog
 `.execute(db);
 
-  return rows[0]?.fingerprint === "35262b3e6666680291ad116beb487bea" ? undefined : "schema-drift";
+  return rows[0]?.fingerprint === "fc09c5536e3252b86943331c69ec43c9" ? undefined : "schema-drift";
 }

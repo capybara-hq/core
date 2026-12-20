@@ -3909,6 +3909,7 @@ interface CleanupEngine {
 }
 
 export interface DeviceCleanupRoutesTable extends CleanupEngine {
+  e2b_private_policy: Generated<string | null>;
   route_version: string;
   endpoint_digest: Buffer;
   credential_origin: CleanupOrigin;

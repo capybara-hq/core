@@ -510,8 +510,12 @@ export class ProviderEmergencyStop {
 
   /** Return false only for the ordinary, non-isolated worker path. */
   async recover(row: OperationIntent, finish: () => Promise<void>) {
-    const production = row.provider === "device-e2b" && !this.host.isolated?.(row.provider);
-    if (!production && !this.host.isolated?.(row.provider)) {
+    const isolated = this.host.isolated?.(row.provider);
+    const production =
+      !isolated &&
+      row.provider === "device-e2b" &&
+      !!(await this.open(row).select("allocation_id").executeTakeFirst())?.allocation_id;
+    if (!production && !isolated) {
       if (!this.host.missingLocal(row.provider)) return false;
       await this.localCommand(row, finish);
       return true;
@@ -640,9 +644,9 @@ export class ProviderEmergencyStop {
       )
       .where("settled_at", "is", null)
       .where("retired_at", "is", null)
-      .executeTakeFirstOrThrow();
+      .executeTakeFirst();
+    if (!row?.allocation_id) return false;
     const allocation = row.allocation_id;
-    requireStop(allocation);
     await this.direct(
       row.obligation_id,
       async (_, active) => active(),
@@ -755,26 +759,37 @@ export class ProviderEmergencyStop {
         };
         await check();
         if (await this.destroyed(key.orgId, key.deviceId, allocationId, key.instanceId)) return;
-        const tags = await this.db
-          .selectFrom("device_e2b_tags")
-          .select("tag")
-          .where("org_id", "=", b.org_id)
-          .where("device_id", "=", b.device_id)
-          .where("tree_binding_id", "=", b.id)
-          .orderBy("tag")
-          .limit(4097)
-          .execute();
-        const send = worker.kill(
-          key,
-          tags.map((t) => t.tag),
-          signal,
-          async () => {
-            await check();
-            await worker.route(key);
-          },
-        );
-        track(send);
-        await send;
+        // stopBinding has fenced new admissions under the same row lock taken
+        // FOR SHARE by admitTag. The set is now stable, including an empty set.
+        await worker.route(key);
+        let after: string | undefined;
+        for (;;) {
+          await check();
+          const query = this.db
+            .selectFrom("device_e2b_tags")
+            .select("tag")
+            .where("org_id", "=", b.org_id)
+            .where("device_id", "=", b.device_id)
+            .where("tree_binding_id", "=", b.id);
+          const page: { tag: string }[] = await (after ? query.where("tag", ">", after) : query)
+            .orderBy("tag")
+            .limit(1000)
+            .execute();
+          if (!page.length) return;
+          const send = worker.kill(
+            key,
+            page.map((t) => t.tag),
+            signal,
+            async () => {
+              await check();
+              await worker.route(key);
+            },
+          );
+          track(send);
+          await send;
+          if (page.length < 1000) return;
+          after = page.at(-1)?.tag;
+        }
       },
       (_, active) => settle(active),
     );

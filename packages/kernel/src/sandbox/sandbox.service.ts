@@ -2798,7 +2798,7 @@ export class SandboxService {
       await this.register(env, shared.token);
       // A worker report takes its own shared lease only after the exclusive
       // lifecycle lease has been downgraded.
-      if (p.plugin === "device-e2b")
+      if (p.plugin === "device-e2b" && (s.info.fresh || s.resumed))
         await runOutsideTransaction(() =>
           this.reports.refresh(
             p,

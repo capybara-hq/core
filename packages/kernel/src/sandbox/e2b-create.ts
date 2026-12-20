@@ -38,6 +38,7 @@ export type E2bCreateRequest = {
   /** The bound create call's allocation id (`BoundDeviceCall.generation`): one use. */
   allocationId: string;
   deploymentId: string;
+  cleanupPolicy?: string | null;
   apiOrigin: string;
   domain: string;
   /** The live key from `device-e2b`'s platform config, snapshotted here and never kept. */
@@ -261,6 +262,7 @@ export class E2bCreateIntents implements E2bCreateBackend {
   @Transactional()
   async admitTag(key: E2bKey & { generation?: string }, tag: string, treeBindingId?: string) {
     if (treeBindingId !== undefined) {
+      // BoundDeviceCall.generation is the allocation UUID, not instance_generation.
       if (!key.generation) throw new Error("Missing E2B tree origin");
       await this.db
         .selectFrom("device_work_bindings")
@@ -340,7 +342,7 @@ export class E2bCreateIntents implements E2bCreateBackend {
     // Before the snapshot (the PR 2 obligation): the first create stores the check value.
     const markers = await this.markerSource.ensureInitialized();
     const digest = e2bEndpointDigest(request.apiOrigin, request.domain);
-    const route = await this.route(request.deploymentId, digest);
+    const route = await this.route(request.deploymentId, digest, request.cleanupPolicy ?? null);
     const version = await this.credentials.snapshot(route.route_version, request.apiKey);
     const profileDigest = e2bProfileDigest(request.profile);
     const instanceGeneration = randomUUID();
@@ -399,7 +401,7 @@ export class E2bCreateIntents implements E2bCreateBackend {
   }
 
   /** The endpoint's platform route of this deployment, minted once (an engine id per digest). */
-  private async route(deploymentId: string, digest: Buffer) {
+  private async route(deploymentId: string, digest: Buffer, policy: string | null) {
     // org-filter: deployment-wide routes carry no org; the intent written next stays org-scoped.
     const find = () =>
       asPlatform("find the E2B route", () =>
@@ -410,6 +412,7 @@ export class E2bCreateIntents implements E2bCreateBackend {
           .where("credential_origin", "=", "platform")
           .where("deployment_id", "=", deploymentId)
           .where("endpoint_digest", "=", digest)
+          .where("e2b_private_policy", policy === null ? "is" : "=", policy)
           .orderBy("route_version")
           .limit(1)
           .executeTakeFirst(),
@@ -431,6 +434,7 @@ export class E2bCreateIntents implements E2bCreateBackend {
           provider: "device-e2b",
           deployment_id: deploymentId,
           endpoint_digest: digest,
+          e2b_private_policy: policy,
           credential_origin: "platform",
         })
         .execute(),
