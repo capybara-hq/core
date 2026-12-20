@@ -722,7 +722,7 @@ describe("later calls", () => {
     const turns = (await eventsOf(id)).filter((e) => e.type === "external_turn");
     expect(turns.at(-1)?.payload).toEqual({
       state: "failed",
-      error: "The local agent is unavailable",
+      code: "target_unavailable",
     });
     // the cursor moved past the dropped message and the next one is owed again
     expect(await deliveredSeq(id)).toBe("2");
@@ -1012,7 +1012,7 @@ describe("delivery reliability", () => {
     const turn = (await eventsOf(id)).filter((e) => e.type === "external_turn").at(-1);
     expect(turn?.payload).toEqual({
       state: "failed",
-      error: "The local agent could not start this conversation.",
+      code: "start_failed",
     });
     expect(await stateOf(id)).toBe("ended");
     expect(await deliveredSeq(id)).toBe("-1");

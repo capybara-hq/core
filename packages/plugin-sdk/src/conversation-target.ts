@@ -453,6 +453,8 @@ export const EXTERNAL_TURN_FAILURE_CODES = Object.freeze([
   "outdated",
   "identity_mismatch",
   "process_exited",
+  "target_unavailable",
+  "start_failed",
 ] as const);
 export type ExternalTurnFailureCode = (typeof EXTERNAL_TURN_FAILURE_CODES)[number];
 

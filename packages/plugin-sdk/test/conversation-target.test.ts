@@ -67,6 +67,8 @@ describe("parseExternalEvents", () => {
       "outdated",
       "identity_mismatch",
       "process_exited",
+      "target_unavailable",
+      "start_failed",
     ].map((code) => ({
       type: "external_turn",
       payload: { state: "failed", code, diagnostic: "vendor detail" },

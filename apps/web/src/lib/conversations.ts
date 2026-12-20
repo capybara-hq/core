@@ -838,7 +838,9 @@ export type ExternalTurnFailureCode =
   | "not_installed"
   | "outdated"
   | "identity_mismatch"
-  | "process_exited";
+  | "process_exited"
+  | "target_unavailable"
+  | "start_failed";
 
 export interface ExternalRequestOption {
   id: string;

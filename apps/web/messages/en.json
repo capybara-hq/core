@@ -2053,7 +2053,9 @@
         "not_installed": "Install the local agent on your device and check that it is on PATH.",
         "outdated": "Update the local agent on your device and try again.",
         "identity_mismatch": "Check that the correct local agent is installed and try again.",
-        "process_exited": "The local agent stopped or disconnected. Restart it and try again."
+        "process_exited": "The local agent stopped or disconnected. Restart it and try again.",
+        "target_unavailable": "The local agent is unavailable. Check the device connection and resend your message.",
+        "start_failed": "The local agent could not start this conversation. Check the device connection and agent settings, then start a new conversation."
       },
       "setup": {
         "not_installed": "Install {agent} on your device by running {command} in a terminal. Then try again.",

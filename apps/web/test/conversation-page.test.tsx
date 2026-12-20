@@ -2704,6 +2704,15 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
       expect(container.textContent).toContain(expected);
     },
   );
+  it.each([
+    ["target_unavailable", "en", "Check the device connection and resend your message."],
+    ["start_failed", "zh", "请检查设备连接和智能体设置后新建会话。"],
+  ] as const)("localizes kernel failure %s", async (code, locale, expected) => {
+    apiExternal("idle", [log[0] as never, x(2, "external_turn", { state: "failed", code })]);
+    const { container } = await renderChat(locale);
+    await screen.findByText("fix the bug");
+    expect(container.textContent).toContain(expected);
+  });
   it.each(["quota", "rate_limit"])("links %s to remaining quota", async (code) => {
     apiExternal("idle", [log[0] as never, x(2, "external_turn", { state: "failed", code })]);
     await renderChat("en");

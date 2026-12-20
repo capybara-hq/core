@@ -2053,7 +2053,9 @@
         "not_installed": "请在设备上安装本地智能体，并确认可执行文件在 PATH 中。",
         "outdated": "请在设备上更新本地智能体后重试。",
         "identity_mismatch": "请确认设备上安装的是正确版本的本地智能体后重试。",
-        "process_exited": "本地智能体已退出或断开连接，请重新启动后重试。"
+        "process_exited": "本地智能体已退出或断开连接，请重新启动后重试。",
+        "target_unavailable": "本地智能体暂时不可用，请检查设备连接后重新发送消息。",
+        "start_failed": "本地智能体未能启动此会话。请检查设备连接和智能体设置后新建会话。"
       },
       "setup": {
         "not_installed": "请在设备的终端中运行 {command} 安装 {agent}，然后重试。",
