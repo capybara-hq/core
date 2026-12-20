@@ -53,7 +53,7 @@ Required change to `packages/kernel/src/extensions/isolated/authorization.ts`:
 
 - Add a deployment **grant epoch**: one row in a kernel table (`extension_grant_epoch`, no
   `org_id`). Deferred constraint triggers advance it at commit, once per transaction, on every
-  committed change to a table the grant check reads, so every revocation, partial revocation,
+  committed change to the authority the grant check reads, so every revocation, partial revocation,
   revision retirement and org disable bumps it in its own transaction without code of its own.
   Updates that change only audit columns do not bump; TRUNCATE bumps through a statement
   trigger. A guard test compiles the check and fails on a read table without the trigger.
@@ -79,6 +79,36 @@ Required change to `packages/kernel/src/extensions/isolated/authorization.ts`:
 
 This lands in roadmap step C1, independent of the capacity work, and before #1373's enforcement
 cutover relies on the 5 s bound.
+
+#### Replica status as built (#1519)
+
+Org admission considers the set of serving digests on fresh, non-unloaded replicas and whether
+any such replica uses the config source. A duplicate report can otherwise invalidate a draft
+between authorization and publication. The final synchronous fence still rejects an unconfirmed
+lease. The dual conversation-target test records the writer of each epoch increment during startup.
+The first replica contributes one status insert. The second equivalent replica contributes none.
+It also completes a real poll before the fence with a new serving revision and checks refusal.
+
+Migration 0301 keeps 0244's deferred status trigger and gives it a dedicated function. Under
+READ COMMITTED, two uncounted states or an unchanged counted report need no invalidation.
+Heartbeat updates participate in this decision. A stale row becoming fresh is an arrival.
+A counted row becoming stale is a departure. Time passing alone fires no trigger. Readers still
+check heartbeat freshness and the periodic revalidation and stale-row pruning paths remain active.
+
+An arriving loaded copy needs a different live replica with the same plugin, source, serving
+SHA-512 (required) and serving SHA-256 (including two nulls). Its heartbeat must predate the
+transaction and be younger than two thirds of the stale window. A row written by the transaction
+or a savepoint cannot establish prior service, even with a backdated heartbeat. The trigger holds
+the sibling with `FOR SHARE SKIP LOCKED` until commit. Without a qualifying unlocked sibling the
+arrival advances the epoch. The guard test checks the watched columns and the dual epoch test
+holds a concurrent delete open. Every delete, truncate, counted departure and write covered by
+the trigger outside READ COMMITTED still advances the epoch once per transaction. Skipping an
+arrival leaves the shared marker available for a grant change in that transaction.
+
+Placement is local to the serving instance and its grants and leases. Cutover and retirement
+read the live replica reports directly. Preserve individual status writes, membership locks
+and incarnation checks. The separate isolation report needs no epoch trigger. Grant, install,
+scope and permission changes continue to invalidate through their own triggers.
 
 ### Configuration and measured overhead
 
