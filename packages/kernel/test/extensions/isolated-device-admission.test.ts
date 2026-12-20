@@ -467,23 +467,31 @@ it("admits separate bounded stop and cancellation preflights with the unary budg
   expect(shared.hasCall("unary", "standard")).toBe(false);
   let stop!: () => void;
   expect(() => {
-    stop = shared.admitDevicePreflight("device-provider.settlement", "settlement");
+    stop = shared.admitDevicePreflight("device-provider.settlement", "settlement", "rev");
   }).not.toThrow();
-  const cancel = shared.admitDevicePreflight("device-provider.cancel", "cancel");
-  expect(() => shared.admitDevicePreflight("device-provider.kill", "kill")).toThrow();
-  expect(() => shared.admitDevicePreflight("device-provider.cancel", "cancel")).toThrow();
+  const cancel = shared.admitDevicePreflight("device-provider.cancel", "cancel", "rev");
+  expect(() => shared.admitDevicePreflight("device-provider.kill", "kill", "rev")).toThrow();
+  expect(() => shared.admitDevicePreflight("device-provider.cancel", "cancel", "rev")).toThrow();
   stop();
   stop();
-  const kill = shared.admitDevicePreflight("device-provider.kill", "kill");
-  expect(() => shared.admitDevicePreflight("device-provider.stopService", "stopService")).toThrow();
+  const kill = shared.admitDevicePreflight("device-provider.kill", "kill", "rev");
+  expect(() =>
+    shared.admitDevicePreflight("device-provider.stopService", "stopService", "rev"),
+  ).toThrow();
   kill();
   cancel();
-  expect(() => shared.admitDevicePreflight("device-provider.exec", "kill")).toThrow();
+  expect(() => shared.admitDevicePreflight("device-provider.exec", "kill", "rev")).toThrow();
   expect(() =>
-    shared.admitDevicePreflight("device-provider.kill", "kill", AbortSignal.abort()),
+    shared.admitDevicePreflight("device-provider.kill", "kill", "rev", AbortSignal.abort()),
   ).toThrow();
   expect(() =>
-    shared.admitDevicePreflight("device-provider.kill", "kill", undefined, performance.now()),
+    shared.admitDevicePreflight(
+      "device-provider.kill",
+      "kill",
+      "rev",
+      undefined,
+      performance.now(),
+    ),
   ).toThrow();
   expect(shared.hasCall("unary", "standard")).toBe(false);
   ordinary();

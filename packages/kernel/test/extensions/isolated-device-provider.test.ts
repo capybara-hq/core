@@ -441,20 +441,6 @@ it("registers a real device child only through the test grant", async () => {
       expect(route.send).toHaveBeenCalledOnce();
       return { value, brokered: stepsSeen.mock.calls.slice(before).map(([m]) => m) };
     }
-    expect(await serviceCall("serviceStatus", "status", "r22")).toEqual({
-      value: {
-        name: "demo.echo",
-        state: "stopped",
-        startedAt: null,
-        stateDir: "/state",
-        codeDir: "/code",
-      },
-      brokered: ["broker.device.step"],
-    });
-    expect(await serviceCall("stopService", "stopService", "r21")).toEqual({
-      value: null,
-      brokered: ["broker.device.control"],
-    });
     // Only the kernel method can select a control slot. A service named demo.kill is still ordinary.
     const releases: (() => void)[] = [];
     try {
@@ -483,6 +469,7 @@ it("registers a real device child only through the test grant", async () => {
       const tag = "01d1a949-e568-7000-8000-000000000008";
       const target = capture("local", ["kill"]);
       const kill = bound("kill");
+      const beforeControls = stepsSeen.mock.calls.length;
       const results = await Promise.allSettled([
         withOrgScope("o7", () =>
           invokeIsolatedDevice(
@@ -502,14 +489,32 @@ it("registers a real device child only through the test grant", async () => {
         serviceCall("stopService", "stopService", "r21"),
       ]);
       expect(results).toMatchObject([
-        { status: "fulfilled", value: { killed: [], stopped: [tag] } },
-        { status: "fulfilled", value: { value: null, brokered: ["broker.device.control"] } },
+        { status: "fulfilled", value: { killed: [tag], stopped: [tag] } },
+        { status: "fulfilled", value: { value: null } },
+      ]);
+      expect(stepsSeen.mock.calls.slice(beforeControls).map(([m]) => m)).toEqual([
+        "broker.device.control",
+        "broker.device.control",
       ]);
       target.done();
       released(kill);
     } finally {
       for (const release of releases) release();
     }
+    expect(await serviceCall("serviceStatus", "status", "r22")).toEqual({
+      value: {
+        name: "demo.echo",
+        state: "stopped",
+        startedAt: null,
+        stateDir: "/state",
+        codeDir: "/code",
+      },
+      brokered: ["broker.device.step"],
+    });
+    expect(await serviceCall("stopService", "stopService", "r21")).toEqual({
+      value: null,
+      brokered: ["broker.device.control"],
+    });
     // Refused before any lane call: no bound call, a call for another method, another handle.
     const serviceLanes = invoke.mock.calls.length;
     const unbound = withOrgScope("o7", () =>

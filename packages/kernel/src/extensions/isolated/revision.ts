@@ -101,7 +101,7 @@ import {
 } from "./admission.js";
 import { IsolatedGrantUncertain, type IsolatedInvocationGrant } from "./authorization.js";
 import { type BrokerOptions, createIsolatedBroker } from "./broker.js";
-import { type ChildCallback, ISOLATED_MAX_CALLBACKS } from "./child-protocol.js";
+import { type ChildCallback, deviceControlFor, ISOLATED_MAX_CALLBACKS } from "./child-protocol.js";
 import {
   CHANNEL_TERM_REQUESTS,
   ChannelExchange,
@@ -1715,16 +1715,21 @@ async function bind(
       const preflightStage = stageStart(stageId, "preflight");
       try {
         // A serving call may wait briefly for a slot, never past its own deadline (2.2h).
-        const slot = quota.admitPreflight(
-          orgId,
-          role,
-          setupCheck,
-          fairnessKey(orgId, admission).principal,
-          meta.signal,
-          codec?.deadline ?? facts?.deadlineAt,
-          // a call on a session lease runs on the call budget its lease holds
-          !(pin && "lease" in pin),
-        );
+        // The host bound this device method to the invocation ticket before dispatch.
+        // Neither a child descriptor nor an argument can promote ordinary work.
+        const control = codecCall?.device && deviceControlFor(id);
+        const slot = control
+          ? quota.admitDevicePreflight(id, control, revision, meta.signal, codec?.deadline)
+          : quota.admitPreflight(
+              orgId,
+              role,
+              setupCheck,
+              fairnessKey(orgId, admission).principal,
+              meta.signal,
+              codec?.deadline ?? facts?.deadlineAt,
+              // a call on a session lease runs on the call budget its lease holds
+              !(pin && "lease" in pin),
+            );
         releaseAdmission =
           slot instanceof Promise ? await timeStage(stageId, "preflight-slot", () => slot) : slot;
       } catch (error) {

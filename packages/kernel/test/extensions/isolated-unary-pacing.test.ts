@@ -188,7 +188,7 @@ describe("isolated extension quota (#1519)", () => {
     void Promise.resolve(waiting).catch(() => {});
     expect(shared.waitingCallbacks).toBe(1);
     // A device control takes its reserved preflight, independent of the serving callbacks.
-    const control = shared.admitDevicePreflight("device-provider.cancel", "cancel");
+    const control = shared.admitDevicePreflight("device-provider.cancel", "cancel", "rev");
     control();
     expect(immediate(shared.servingCallback("org\u0000member")).waitedMs).toBe(0);
     end.abort();

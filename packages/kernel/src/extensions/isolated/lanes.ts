@@ -859,11 +859,12 @@ export class IsolatedExtensionQuota {
     };
   }
 
-  /** Before grant checks, controls have one preflight per serving lane and class.
+  /** Before grant checks, controls have one preflight per revision, serving lane and class.
    * The caller releases this permit before lane admission. */
   admitDevicePreflight(
     callback: string,
     work: DeviceControl,
+    revision: string,
     signal?: AbortSignal,
     deadline?: number,
   ): () => void {
@@ -871,7 +872,7 @@ export class IsolatedExtensionQuota {
     if (!kind || deviceControlFor(callback) !== work) throw new IsolatedRpcError("refused");
     if (signal?.aborted) throw new IsolatedRpcError("cancelled");
     if (deadline !== undefined) remainingCallMs(deadline);
-    return this.boundedPreflight(kind, this.limits().servingLanes);
+    return this.boundedPreflight(`${kind}:${revision}`, this.limits().servingLanes);
   }
 
   /**
@@ -912,7 +913,7 @@ export class IsolatedExtensionQuota {
     );
   }
 
-  private boundedPreflight(key: ReservedRpcSlot | "control", limit: number) {
+  private boundedPreflight(key: `${ReservedRpcSlot}:${string}` | "control", limit: number) {
     const count = this.preflights.get(key) ?? 0;
     if (count >= limit) throw new IsolatedRejection("preflight_limit", undefined, "org");
     this.preflights.set(key, count + 1);
