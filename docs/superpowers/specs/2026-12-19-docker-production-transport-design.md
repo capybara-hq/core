@@ -373,6 +373,8 @@ E2B's envd `process.Start`. The E2B owner agreed the rows below, and they bind b
 - **Output.** stdout is a stream of length-prefixed frames typed `out`, `err` or `result`, with
   exactly one `result`, and it comes last. stderr is diagnostics only and is never parsed.
 - **Users.** Every dispatcher entry starts as **root**, and every `docker exec` runs as `User: "0"`.
+  In §2.4, the `capybara-svc` hardening, process sweep and privilege rules cover both
+  the base account and every service slot account. The base account runs no service.
   Each subcommand names the user its work runs as: `sandbox`, `capybara-svc` or `root`, never a
   numeric uid. For a `sandbox` verb, the root dispatcher forks a child that drops to that user and
   relays its reply (see "ptrace by construction" below). The dispatcher refuses when it does not
@@ -569,12 +571,12 @@ E2B's envd `process.Start`. The E2B owner agreed the rows below, and they bind b
 | `skills.sync` | root after hardening | `{agentDigest, path, bytes}` (canonical padded standard base64 for `bytes`) | `{written}` for one file below `/skills/` only, through the same volume mounted privately at `/opt/capybara/skills`, no links |
 | `file.commit <staging-id>` | root | `{agentDigest, target}` | `{written}` (E2B) |
 | `file.stat`, `list`, `scan` | root, work dropped to sandbox (untrusted) | `{path, …}` | as the SDK shapes |
-| `service.ensure <tag>` | root → capybara-svc | `{spec, filesDigest}` | running `DeviceServiceStatus` including the matching digest |
+| `service.ensure <tag>` | root → service slot | `{spec, filesDigest}` | running `DeviceServiceStatus` including the matching digest |
 | `service.status` | root | `{name}` | `DeviceServiceStatus`, including directories even when stopped |
 | `service.stop` | root | `{name}` | `{name, stopped: true}` after verified exit, also if absent |
-| `service.open <id>` | root → capybara-svc | `{name, generation, kind, lifetimeMs, maxBytes}` | `{id, generation, ready: true}` after the socket handshake |
-| `service.send <id>` | root → capybara-svc | `{generation, seq, bytes, end}` | `{id, generation, seq}` after accepting the chunk |
-| `service.poll <id>` | root → capybara-svc | `{generation, seq, waitMs}` | `{id, generation, seq, chunk}`, `chunk` is `{bytes, end}`, `null` (idle) or `{closed: true}` |
+| `service.open <id>` | root → service slot | `{name, generation, kind, lifetimeMs, maxBytes}` | `{id, generation, ready: true}` after the socket handshake |
+| `service.send <id>` | root → service slot | `{generation, seq, bytes, end}` | `{id, generation, seq}` after accepting the chunk |
+| `service.poll <id>` | root → service slot | `{generation, seq, waitMs}` | `{id, generation, seq, chunk}`, `chunk` is `{bytes, end}`, `null` (idle) or `{closed: true}` |
 | `service.close <id>` | root | `{generation}` | `{id, generation, closed: true}` after reaping, also if absent |
 
 **Sandbox services and relays (shared by Docker and E2B, #2312).** Every service frame also
@@ -589,28 +591,35 @@ new network destination or listener is authorized here.
 
 - Root owns identity, deadlines and kill evidence. Apply the same digest, non-dumpable,
   verified drop and subreaper rules as `exec` to service and relay work, dropping to
-  `capybara-svc`. The kernel admits the launch tag before dispatch. Serialize by SDK service
+  the assigned service account. The kernel admits the launch tag before dispatch. Serialize by SDK service
   id. Validate the reviewed Node `DeviceServiceSpec` without `host`, decode file values as
   canonical padded standard base64, verify `deviceServiceFilesDigest` and refuse oversized
   frames before launch. Use separate read-only code and writable state directories, walked
   without links. Run exactly the reviewed entry, args and environment with the SDK socket
   and state variables. A matching running launch is idempotent. Reap a replaced launch and
   its relays first. `ifRunning` uses only `service.status` and never starts work.
-- **Service isolation.** Parents are `root:capybara-svc` 0710 (group traversal only).
-  Root-owned read-only code sits beside the state and socket directories owned by
-  `capybara-svc` with mode 0700. At harden, check the primary gid and `/etc/group`.
-  Refuse if `sandbox` is in `capybara-svc` or any group granting access to these paths.
-  The verified dropped connector opens the socket path with `O_PATH | O_NOFOLLOW`,
-  checks socket type, owner (`capybara-svc`) and mode (0600) with `fstat`, then connects.
-  Before sending any bytes, root checks `SO_PEERCRED` on the connected descriptor for
-  uid `capybara-svc` and a pid inside the exact supervised launch. Refuse and close on
-  any mismatch.
-- **Image conformance on both transports.** Start a service and verify a request succeeds.
-  Verify group exclusion and that a command running as `sandbox` cannot traverse the 0710
-  parent, connect to, read or replace the socket, or write code or state, even with the
-  real paths. As `capybara-svc`, attempt to rename, replace and write the code directory
-  and its parent. Require permission denial. Verify the service received no connection,
-  no file appeared and the kernel can still make a request to that launch.
+- **Service isolation.** The shared image provisions 16 separate accounts and primary
+  groups, `capybara-svc-0` through `capybara-svc-15` (uids and gids 1110–1125). Under
+  the lifecycle lock, root permanently binds one slot per SDK service name on this
+  filesystem. Record the slot with the launch. Preserve the binding through stops,
+  replacements and reboot because state survives. With no slot free, refuse with
+  `service_slots_full` and direct the operator to another device.
+  Each service has its own root-owned 0710 parent with the slot's group. Root-owned
+  read-only code sits beside state and socket directories owned by the slot (0700).
+  At harden, check primary gids and all `/etc/group` entries, including duplicate gids.
+  Refuse shared identities or membership granting access to another slot or to `sandbox`.
+  Keep the verified drop and dumpability rules. Set HOME to an empty root-owned
+  directory and disable Node global search paths. Forbid HOME, NODE_PATH,
+  OPENSSL_MODULES, GCONV_PATH and LOCPATH overrides.
+  The dropped connector opens the socket path with `O_PATH | O_NOFOLLOW` and checks
+  socket type, slot uid and mode 0600 with `fstat` before connecting. Root verifies
+  `SO_PEERCRED` for the same uid and a pid inside this launch before sending any bytes.
+- **Image conformance on both transports.** Require permission denial when a `sandbox`
+  command tries to traverse a service parent, connect to, read or replace its socket,
+  or write code or state. As the service user, try to rename, replace or write its
+  code directory or parent. Verify no file appeared, no connection reached the service
+  and a kernel request still succeeds. Service A cannot traverse B's directories,
+  unlink or rebind B's socket, or read B's process environment.
 - The kernel mints a fresh lowercase UUIDv4 relay id and binds it to the allocation generation
   (opaque string), service, incarnation and exact running launch. Root verifies the binding on
   every step. Connect only to that launch's Unix socket. Use the SDK
@@ -636,6 +645,14 @@ new network destination or listener is authorized here.
   lease without consuming data and returns null unless closed. On expiry, stop, replacement,
   `settle` or `kill.all`, close
   the socket, kill and reap the relay even if the host disappeared. Never resume a relay.
+- Cap concurrent relays at 16 per VM. Recycle the used-id shards at settle after retiring
+  the old relays. Hosts always mint fresh ids. Pump both socket directions nonblocking
+  with bounded buffering. Root validates exact connector reply keys and canonical chunk
+  bounds and supplies the receipt identity and sequence itself.
+- Freeze and kill the selected processes before best-effort relay cleanup. A busy or
+  stale socket cannot veto a stop. Verify the recorded worker identity before signalling
+  it directly. Never retain lifecycle locks or RPC pipes in waiters. Bound socket waits,
+  end them on dispatcher death and fence failed detached starts before releasing the lock.
 
 
 For `exec` and `background.start`, absent `stdin` gives the command `/dev/null`. A present
