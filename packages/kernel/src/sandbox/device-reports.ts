@@ -288,7 +288,13 @@ export class DeviceReports {
         answer = await untilAborted(entry.impl.report(ref, lifetime), lifetime);
       }
       lifetime.throwIfAborted();
-      return await this.store(entry.plugin, ref, parseDeviceReport(answer));
+      return await this.store(
+        entry.plugin,
+        ref,
+        parseDeviceReport(answer),
+        undefined,
+        lease?.signal,
+      );
     } finally {
       if (acquired) {
         try {
@@ -324,6 +330,7 @@ export class DeviceReports {
     ref: DeviceRef,
     answer: DeviceReport,
     pin?: { id: string; generation: string; signal: AbortSignal },
+    leaseSignal?: AbortSignal,
   ): Promise<{ changed: boolean; published: boolean }> {
     const subject = { orgId: ref.orgId, deviceId: ref.deviceId };
     const row = await this.db
@@ -356,6 +363,8 @@ export class DeviceReports {
         .executeTakeFirstOrThrow();
       pin.signal.throwIfAborted();
     }
+    // The lease may have expired while waiting for the connection or either lock.
+    leaseSignal?.throwIfAborted();
     const report = answer;
     await this.db
       .updateTable("devices")

@@ -74,13 +74,20 @@ function fixture() {
       return narrow;
     });
   let report = { ...narrow, revision: "wide", reset: true };
+  const readHandle = vi.fn(async () => ({ handle: { id: "before" } }));
+  const afterRowLock = vi.fn(async () => {});
   const query = {
     selectFrom: () => query,
     innerJoin: () => query,
-    select: () => query,
+    select: (column: string) => (column === "handle" ? handleQuery : query),
     where: () => query,
-    forNoKeyUpdate: () => query,
-    executeTakeFirst: async () => ({ org_id: ref.orgId, handle: null, report }),
+    forNoKeyUpdate: () => ({
+      executeTakeFirst: async () => {
+        await afterRowLock();
+        return { report };
+      },
+    }),
+    executeTakeFirst: async () => ({ org_id: ref.orgId, report }),
     updateTable: () => query,
     set: (row: { report: string }) => ({
       where() {
@@ -91,6 +98,7 @@ function fixture() {
       },
     }),
   };
+  const handleQuery = { where: () => handleQuery, executeTakeFirst: readHandle };
   const publishLocked = vi.fn();
   const reports = new DeviceReports(
     query as never,
@@ -106,6 +114,8 @@ function fixture() {
   if (!entry) throw new Error("Missing device-local fixture");
   return {
     reports,
+    readHandle,
+    afterRowLock,
     lost,
     warn,
     providers,
@@ -122,8 +132,8 @@ function fixture() {
 }
 
 // Use the production lease and watchdog, with only Redis commands stubbed.
-async function exclusive() {
-  const redis = { eval: vi.fn(async () => 1) } as never;
+async function exclusive(evaluate = vi.fn(async () => 1)) {
+  const redis = { eval: evaluate } as never;
   const log = { warn: vi.fn() } as never;
   const leases = new SandboxLeases(new LockService(redis, log), redis, log);
   const lease = await leases.tryExclusive(ref.deviceId);
@@ -287,4 +297,48 @@ it("uses the configured device concurrency cap for a standalone report", async (
   const f = fixture();
   await f.reports.changed(plugin, ref.deviceId);
   expect(f.tryShared).toHaveBeenCalledWith(ref.deviceId, 3);
+});
+
+it("reads the current instance handle only after obtaining the shared lease", async () => {
+  const f = fixture();
+  const handle = { id: "after" };
+  f.tryShared.mockImplementationOnce(async () => {
+    f.readHandle.mockResolvedValue({ handle });
+    return f.lease;
+  });
+  await f.reports.changed(plugin, ref.deviceId);
+  expect(f.tryShared).toHaveBeenCalledBefore(f.readHandle);
+  expect(f.readHandle).toHaveBeenCalledBefore(f.release);
+  expect(f.invoke.mock.calls[0]?.[2]).toMatchObject({
+    method: "report",
+    args: { device: { ...ref, handle } },
+  });
+});
+
+it("rejects a shared report when the lease aborts while waiting for the device row", async () => {
+  const f = fixture();
+  const reason = new Error("shared lease lost");
+  f.afterRowLock.mockImplementationOnce(async () => f.lost.abort(reason));
+  await expect(f.reports.changed(plugin, ref.deviceId)).rejects.toBe(reason);
+  expect((await f.reports.read(ref.orgId, ref.deviceId))?.revision).toBe("wide");
+  expect(f.publishLocked).not.toHaveBeenCalled();
+  expect(f.release).toHaveBeenCalledOnce();
+});
+
+it("drops a lifecycle report if the exclusive lease expires before the device row is locked", async () => {
+  const f = fixture();
+  const evaluate = vi.fn(async () => 1);
+  const held = await exclusive(evaluate);
+  try {
+    f.afterRowLock.mockImplementationOnce(async () => {
+      evaluate.mockResolvedValueOnce(0);
+      await held.renew();
+    });
+    expect(await f.reports.refresh(f.entry, ref, f.signal, held)).toEqual({ changed: false });
+    expect(held.signal.aborted).toBe(true);
+    expect((await f.reports.read(ref.orgId, ref.deviceId))?.revision).toBe("wide");
+    expect(f.publishLocked).not.toHaveBeenCalled();
+  } finally {
+    await held.release();
+  }
 });
