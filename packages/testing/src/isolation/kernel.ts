@@ -88,7 +88,6 @@ const ADMISSION_FLAGS = new Set([
   "identitySourceFixture",
   "pushProviderFixture",
   "objectStoreFixture",
-  "conversationTargetFixture",
   "channelFixture",
   "deviceProviderFixture",
   "httpRoutesFixture",
@@ -272,7 +271,6 @@ export function admissionPoints(flags: IsolationTestAdmission | undefined): stri
   if (flags?.modelProviderFixture === true) points.push("model-provider@2");
   if (flags?.identitySourceFixture === true) points.push("identity-source@1");
   if (flags?.channelFixture === true) points.push("channel@1");
-  if (flags?.conversationTargetFixture === true) points.push("conversation-target@1");
   if (flags?.pushProviderFixture === true) points.push("push-provider@1");
   if (flags?.deviceProviderFixture === true) points.push("device-provider@2");
   // the kernel's DEVICE_ACCESS_SEAM_ENTRY

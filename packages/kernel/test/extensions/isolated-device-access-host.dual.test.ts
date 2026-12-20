@@ -306,12 +306,7 @@ beforeAll(async () => {
   bootstrap = await bootstrapFixture([{ bytes: dialIn, required: false }]);
   const seams = {
     [KERNEL_ISOLATION_TEST_SEAMS]: {
-      admission: Object.fromEntries(
-        [EXT, EXT_B].map((n) => [
-          n,
-          { conversationTargetFixture: true, deviceAccessFixture: true },
-        ]),
-      ),
+      admission: Object.fromEntries([EXT, EXT_B].map((n) => [n, { deviceAccessFixture: true }])),
     },
   } as const;
   const config = runConfig(

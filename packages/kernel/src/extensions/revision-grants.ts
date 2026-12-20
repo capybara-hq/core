@@ -24,6 +24,7 @@ import {
   type ExecutionRealm,
   executionDecision,
   fullAccessKey,
+  UNQUALIFIED_DEVICE_PROVIDER,
 } from "./execution-realm.js";
 import { testIsolatedPointsFor } from "./isolation-test-seam.js";
 
@@ -173,7 +174,7 @@ function hostServicesByKey(grant: HostKeyGrant): string[] {
  * Starting or keeping a service requires the device realm and a server running ctx.deviceAccess:
  * the server realm (in process), or, tests only, an isolated server under the device access seam
  * entry (`isolatedDeviceAccess`, from `testIsolatedPointsFor`; 5.1e PR 4), whose grant records the
- * device realm alone. Production is unchanged before 5.3a: the hostServices placement rule makes
+ * device realm alone. Until device access is marked: the hostServices placement rule makes
  * every grant with host keys carry the server realm.
  *
  * Under the seam, a grant that records a server realm still in force (forcing keys not retired)
@@ -186,7 +187,7 @@ export function grantHostServices(
   opts: { isolatedDeviceAccess?: boolean } = {},
 ): string[] {
   const realms = effectiveRealms(grant);
-  if (!realms.device) return [];
+  if (!realms.device || grant.realms.server?.includes(UNQUALIFIED_DEVICE_PROVIDER)) return [];
   if (realms.server) return hostServicesByKey(grant);
   if (opts.isolatedDeviceAccess !== true) return [];
   const retired = new Set(grant.retiredForcing.server ?? []);
@@ -342,7 +343,9 @@ export function missingGrantRealms(
     ...(testIsolatedPoints && { testIsolatedPoints }),
   }).fullAccess;
   return EXECUTION_REALMS.filter(
-    (realm) => required[realm] && (!realms[realm]?.length || !keys.includes(fullAccessKey(realm))),
+    (realm) =>
+      (realm === "server" && realms.server?.includes(UNQUALIFIED_DEVICE_PROVIDER)) ||
+      (required[realm] && (!realms[realm]?.length || !keys.includes(fullAccessKey(realm)))),
   );
 }
 
@@ -522,6 +525,9 @@ export function continuityProblem(
   source: RevisionGrant,
   candidate: ContinuationCandidate,
 ): string | undefined {
+  // A pre-17 grant cannot authorize a new transport or continue into isolated placement.
+  if (source.realms.server?.includes(UNQUALIFIED_DEVICE_PROVIDER))
+    return "Review the device provider transport before continuing this grant";
   const serving = new Set(effectiveKeys(source));
   const reviewed = new Map(source.purposes.map((row) => [row.key, row]));
   for (const row of candidate.purposes) {
@@ -586,6 +592,35 @@ export class ExtensionRevisionGrants {
 
   private get db(): KernelSchemaDb {
     return this.kdb.db;
+  }
+
+  /**
+   * Placement can become pending on upgrade without any grant write. Take the same install
+   * row lock as promotion, then the live grant. Only one replica owes previously unmarked
+   * placements. If a concurrent writer holds the install, periodic convergence checks again.
+   */
+  @Transactional()
+  async owePendingProviderStops(revision: RevisionIdentity, generation: number): Promise<void> {
+    const install = await this.db
+      .selectFrom("extension_installs")
+      .select("name")
+      .where("name", "=", revision.plugin)
+      .where("approved_version", "=", revision.version)
+      .where("approved_sha512", "=", revision.sha512)
+      .where("approved_generation", "=", generation)
+      .forUpdate()
+      .skipLocked()
+      .executeTakeFirst();
+    if (!install) return;
+    const row = await this.liveRow(revision, "update");
+    if (
+      !row ||
+      row.generation !== generation ||
+      !row.realms.server?.includes(UNQUALIFIED_DEVICE_PROVIDER)
+    )
+      return;
+    const live = await this.withOrgs(row);
+    await this.oweLostHostServices(live, live, "pending device provider transport review", true);
   }
 
   /**
@@ -1316,6 +1351,7 @@ export class ExtensionRevisionGrants {
     before: HostKeyGrant & Pick<RevisionGrant, "approvalScope">,
     after: RevisionGrant,
     reason: string,
+    unowedOnly = false,
   ): Promise<void> {
     const plugin = after.revision.plugin;
     const had = hostServicesByKey(before);
@@ -1333,7 +1369,15 @@ export class ExtensionRevisionGrants {
     );
     const lost = had.filter((service) => !kept.has(service));
     if (lost.length > 0)
-      await oweHostServicesStopOfExtension(this.db, this.outbox, null, plugin, reason, lost);
+      await oweHostServicesStopOfExtension(
+        this.db,
+        this.outbox,
+        null,
+        plugin,
+        reason,
+        lost,
+        unowedOnly,
+      );
     if (kept.size === 0 || after.approvalScope.mode !== "named") return;
     // org-filter: deployment-wide: the orgs where the plugin runs host services, to stop them in
     // the orgs a grant's narrowed approval scope no longer names

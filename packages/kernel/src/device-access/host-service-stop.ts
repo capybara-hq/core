@@ -202,6 +202,7 @@ export async function oweHostServicesStopOfExtension(
   plugin: string,
   reason: string,
   services?: readonly string[],
+  unowedOnly = false,
 ): Promise<void> {
   if (services === undefined) {
     await oweHostServicesStop(
@@ -223,6 +224,7 @@ export async function oweHostServicesStopOfExtension(
             .where("org_id", "=", orgId)
             .where("extension", "=", plugin)
             .where("service", "in", [...services])
+            .$if(unowedOnly, (q) => q.where("stop_owed_at", "is", null))
             .returning(markedHost)
             .execute(),
         )
@@ -234,6 +236,7 @@ export async function oweHostServicesStopOfExtension(
             .set(owed)
             .where("extension", "=", plugin)
             .where("service", "in", [...services])
+            .$if(unowedOnly, (q) => q.where("stop_owed_at", "is", null))
             .returning(markedHost)
             .execute();
         });
