@@ -3819,6 +3819,7 @@
         "settings": "设置"
       },
       "statusTitle": "状态",
+      "larkProxyRemedy": "Lark 长连接暂不支持出站代理。请改用 Webhook 接收消息。（{reason}）",
       "lastError": "最近错误",
       "refusedEvents": "已拒绝事件数",
       "lastRefusal": "最近拒绝时间",

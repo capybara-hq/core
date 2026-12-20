@@ -22,7 +22,12 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import { type ReactNode, useMemo, useState } from "react";
-import { AgentSelect, ChannelStatusMark, PolicyRadio } from "../../../../components/ChannelFields";
+import {
+  AgentSelect,
+  ChannelStatusMark,
+  PolicyRadio,
+  useChannelLastError,
+} from "../../../../components/ChannelFields";
 import { ConfigForm } from "../../../../components/config-form/ConfigForm";
 import {
   channelConfig,
@@ -259,6 +264,7 @@ function OverviewTab({
   const errorMessage = useErrorMessage();
   const [pending, setPending] = useState(false);
   const active = channel.status !== "disabled";
+  const lastError = useChannelLastError(channel.lastError);
 
   async function toggle() {
     setPending(true);
@@ -283,7 +289,7 @@ function OverviewTab({
                 {t("detail.lastError")}
               </Text>
               <Text tone="fail" icon="circle-x">
-                {channel.lastError}
+                {lastError}
               </Text>
             </Stack>
           ) : (

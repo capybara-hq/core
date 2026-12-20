@@ -3831,6 +3831,7 @@
         "settings": "Settings"
       },
       "statusTitle": "Status",
+      "larkProxyRemedy": "Lark long connections are unavailable through an outbound proxy. Switch to Webhook under Inbound mode. ({reason})",
       "lastError": "Last error",
       "refusedEvents": "Refused events",
       "lastRefusal": "Last refusal",
