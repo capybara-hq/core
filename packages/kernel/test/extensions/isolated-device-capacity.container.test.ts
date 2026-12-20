@@ -37,6 +37,7 @@ import {
 import { attemptStopControl } from "../../src/devices/stop-control.js";
 import * as broker from "../../src/extensions/isolated/device-provider-broker.js";
 import { DeviceCleanupAllowance } from "../../src/extensions/isolated/lanes.js";
+import { IsolatedRpcError } from "../../src/extensions/isolated/rpc-frame.js";
 import {
   createDb,
   ExtensionHost,
@@ -60,9 +61,9 @@ const required = process.env.CAPYBARA_TEST_REQUIRE_ISOLATION_LOAD === "1";
 const plugin = fixture.name;
 const service = "demo.echo";
 
-function gate() {
-  let resolve!: () => void;
-  const promise = new Promise<void>((done) => {
+function gate<T = void>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
     resolve = done;
   });
   return { promise, resolve };
@@ -73,15 +74,18 @@ async function pack(work: string) {
     new URL("../fixtures/plugins/isolated-device-provider/index.ts", import.meta.url),
     "utf8",
   );
+  // Match pluginTgz's bounded peer range in both manifests without changing the pipe fixture.
+  const sdk = "^0.1.0-rc.0";
   const source = stripTypeScriptTypes(raw)
     .trim()
+    .replace('sdk: "*"', `sdk: ${JSON.stringify(sdk)}`)
     .replace(
       "export default {",
       'import {defineExtension} from "@capybara-hq/plugin-sdk"; export default defineExtension({',
     )
     .replace(/}\s*;$/, "});");
-  assert(source.endsWith("});"));
-  const manifest = staticManifestOf(defineExtension(withFixturePurposes(fixture)));
+  assert(source.endsWith("});") && source.includes(JSON.stringify(sdk)));
+  const manifest = staticManifestOf(defineExtension(withFixturePurposes({ ...fixture, sdk })));
   const archive = join(work, "device-local.tgz");
   await writeFile(
     archive,
@@ -123,8 +127,14 @@ async function workload(kernel: IsolatedTestKernel, load: DeviceLoad) {
   assert(quota && lanes);
   const observer = lanes["options"].observer;
   assert(observer);
+  let execReleased = gate<number>();
   Object.assign(observer, {
-    deviceCapacity: (work: string, event: string) => load.capacity(work, event),
+    deviceCapacity: (work: string, event: string) => {
+      load.capacity(work, event);
+      if (work === "exec" && event === "release") {
+        execReleased.resolve(performance.now());
+      }
+    },
   });
   const deviceId = randomUUID(),
     conversationId = randomUUID(),
@@ -143,7 +153,8 @@ async function workload(kernel: IsolatedTestKernel, load: DeviceLoad) {
     processIdentity: { kind: "pid", pid: 77, startTime: "789" } as const,
   };
   const frames: string[] = [];
-  const signal = new AbortController().signal;
+  const lease = new AbortController();
+  const signal = lease.signal;
   const cleanup = new DeviceCleanupAllowance();
   const steps = vi.spyOn(broker, "dispatchDeviceStep");
   let statStarted = gate(),
@@ -340,6 +351,7 @@ async function workload(kernel: IsolatedTestKernel, load: DeviceLoad) {
         const caller = new AbortController();
         started = gate();
         aborted = gate();
+        execReleased = gate<number>();
         const pending = provider
           .exec(
             h,
@@ -405,17 +417,19 @@ async function workload(kernel: IsolatedTestKernel, load: DeviceLoad) {
           await stop("saturation", "kill");
           expectedTag = owedTag;
           expect(snapshot()).toEqual({ unary: 1, stream: 2, callbacks: 32 });
+          assert(execSignal && !execSignal.aborted);
           const startAt = performance.now();
           caller.abort();
+          // The codec replaces the reason. Observe synchronous propagation before any deadline fires.
+          assert(execSignal.aborted, "Exec abort did not reach LocalGateway");
+          assert(execSignal.reason instanceof IsolatedRpcError);
+          assert.equal(execSignal.reason.code, "cancelled");
           await aborted.promise;
-          // A later kernel deadline can also abort the transport. Only the caller's abort counts.
-          assert.equal(
-            execSignal?.reason,
-            caller.signal.reason,
-            "Exec abort did not reach LocalGateway",
-          );
           expect(await pending).toBe(true);
-          load.released(performance.now() - startAt);
+          // The broker can reject before the lane has returned the exec permit.
+          const releasedAt = await execReleased.promise;
+          assert(releasedAt >= startAt);
+          load.released(releasedAt - startAt);
           assert(captureSignal.aborted);
           assert.equal(snapshot().stream, 1);
           load.event("capture.disposed");
@@ -433,8 +447,10 @@ async function workload(kernel: IsolatedTestKernel, load: DeviceLoad) {
           load.event("ordinary.release");
           for (const release of permits.reverse()) release();
           statReply.resolve();
-          await pending;
           if (ordinary) expect(await ordinary).toEqual({ size: 0, isDir: true });
+          // Drain a broken caller-to-capture link on failure without waiting for the exec deadline.
+          if (execSignal && !execSignal.aborted) lease.abort();
+          await pending;
         }
         expect(snapshot()).toEqual({ unary: 0, stream: 0, callbacks: 0 });
       }
