@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto";
 import { inspect } from "node:util";
 import {
   type ChannelCredentialDeclaration,
+  type ChannelWebhookRequest,
   LARK_SOCKET_PROFILE,
   SLACK_SOCKET_PROFILE,
 } from "@capybara-hq/plugin-sdk";
@@ -16,7 +17,7 @@ import {
   channelSchema,
   slackDestination,
 } from "../../src/channels/broker.js";
-import { encode } from "../../src/channels/lark-codec.js";
+import { decode, encode } from "../../src/channels/lark-codec.js";
 import { ChannelSupervisor } from "../../src/channels/supervisor.js";
 import { withoutSecrets } from "../../src/config/fields.js";
 import { KernelConfigSchema } from "../../src/config/schema.js";
@@ -1116,6 +1117,93 @@ describe("kernel Lark discovery", () => {
       );
     else expect(websocket).not.toHaveBeenCalled();
     authority.close();
+  });
+  it("acks card actions with the kernel status only and withholds verification and update tokens", async () => {
+    const { fetch, websocket, authority, grant } = setup("card");
+    authority.close();
+    const send = vi.fn();
+    const action = encode({
+      SeqID: 1,
+      LogID: 2,
+      service: 1,
+      method: 1,
+      headers: Object.entries({ type: "event", message_id: "card", sum: "1", seq: "0" }).map(
+        ([key, value]) => ({ key, value }),
+      ),
+      payload: Buffer.from(
+        JSON.stringify({
+          header: { event_type: "card.action.trigger", token: "verification-secret" },
+          event: { token: "update-secret", context: { open_message_id: "om_card" } },
+        }),
+      ),
+    });
+    websocket.mockResolvedValueOnce({
+      close: vi.fn(),
+      send,
+      async *[Symbol.asyncIterator]() {
+        yield action;
+      },
+    } as never);
+    const placements: ChannelCredentialDeclaration[] = [
+      { scheme: "lark-tenant", operation: "channel.connect", purpose },
+      {
+        scheme: "lark-socket",
+        operation: "channel.connect",
+        purpose,
+        profile: LARK_SOCKET_PROFILE,
+      },
+    ];
+    const handle = vi.fn(async (_args: { request: ChannelWebhookRequest }) => ({
+      kind: "events" as const,
+      events: [],
+      ack: {
+        status: 200,
+        body: JSON.stringify({ toast: { content: "child-response" }, card: {} }),
+      },
+    }));
+    const provider = brokeredChannel(
+      {
+        features: { threads: false, cards: true, edit: true },
+        connectionSchema: channelSchema(
+          { type: "object", properties: { appId: { type: "string" }, appSecret: secret } },
+          placements,
+        ),
+        verify: vi.fn(),
+        connect: vi.fn(),
+        send: vi.fn(),
+        update: vi.fn(),
+        webhook: { handle },
+      },
+      {
+        declarations: placements,
+        net: { fetch, websocket },
+        network: ["open.larksuite.com"],
+        deployment: () => ({ apiUrl: root }),
+        org: () => "org",
+        version: () => "v1",
+        grant: async () => grant.signal,
+      },
+    );
+    const saved = { appId: "cli_1234567890abcdef", appSecret: "hidden" };
+    bindChannelConfig(saved, "one");
+    await expect(
+      provider.connect({
+        connectionId: "one",
+        config: saved,
+        signal: new AbortController().signal,
+        onEvent: vi.fn(),
+      }),
+    ).rejects.toThrow("socket_closed");
+    expect(handle).toHaveBeenCalledOnce();
+    const args = handle.mock.calls[0]?.[0];
+    expect(JSON.parse(Buffer.from(args?.request.body ?? []).toString())).toEqual({
+      header: { event_type: "card.action.trigger" },
+      event: { context: { open_message_id: "om_card" } },
+    });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(Buffer.from(decode(send.mock.calls[1]?.[0]).payload).toString())).toEqual({
+      code: 200,
+    });
   });
   it("refuses rediscovery after revocation", async () => {
     const { authority, grant, fetch } = setup("private");

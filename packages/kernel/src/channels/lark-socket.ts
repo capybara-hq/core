@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 import { type ExtensionWebSocket, LARK_SOCKET_PROFILE as profile } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
@@ -10,6 +9,7 @@ import {
   Fragments,
   headers,
   invalid,
+  normalizeEcho,
   reflectsSecret,
 } from "./lark-codec.js";
 
@@ -89,12 +89,26 @@ export async function serve(
   unknownFrame: () => void = () => {},
 ) {
   const fragments = new Fragments();
-  const privateValues = ["ticket", "device_id", "access_key"].flatMap((key) =>
+  const urlValues = ["ticket", "device_id", "access_key"].flatMap((key) =>
     session.target.searchParams.getAll(key),
   );
 
+  // Short device IDs can occur inside ordinary messages. Only match them
+  // as whole string values, while configured secrets always match substrings.
+  const exact = new Set<string>();
+  const privateValues: string[] = [];
+  for (const raw of urlValues) {
+    const value = normalizeEcho(raw);
+    if (!value) continue;
+    if ([...value].length >= 16) privateValues.push(value);
+    else {
+      exact.add(value);
+      exact.add(encodeURIComponent(value));
+    }
+  }
   for (const secret of [config.appSecret, config.verificationToken, config.encryptKey])
     if (typeof secret === "string") privateValues.push(secret);
+  const receiptSecrets = [...privateValues, ...exact];
   const idle = ws.guardIdleMs ?? Infinity;
   let unknownCount = 0;
   let timer: NodeJS.Timeout | undefined,
@@ -149,13 +163,13 @@ export async function serve(
     pending = pending
       .then(async () => {
         if (signal.aborted || failed || closed) return;
-        const event = eventBody(bytes, config.encryptKey, privateValues);
+        const event = eventBody(bytes, config.encryptKey, privateValues, exact);
         let code = 200;
         if (typeof event === "string") {
           const messageId =
-            /^[a-zA-Z0-9_-]{1,128}$/.test(id) && !reflectsSecret(id, privateValues)
+            /^[a-zA-Z0-9_-]{1,128}$/.test(id) && !reflectsSecret(id, receiptSecrets)
               ? id
-              : createHash("sha256").update(id).digest("hex");
+              : "redacted";
           // Persistence is required before consuming a refusal. On storage
           // failure close without acknowledging so a new holder can retry.
           if (!refuse) return invalid();

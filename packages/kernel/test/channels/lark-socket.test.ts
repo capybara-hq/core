@@ -405,3 +405,100 @@ it("never acknowledges a refused event without a durable recorder", async () => 
   expect(ws.close).toHaveBeenCalledOnce();
   expect(ws.send).toHaveBeenCalledTimes(1);
 });
+
+it("matches short URL credentials only as whole values and still detects embedded long or configured secrets", async () => {
+  const session = discover(root, response);
+  session.target.searchParams.set("device_id", "1");
+  session.target.searchParams.set("access_key", "key");
+  session.target.searchParams.set("ticket", "1234567890abcdef");
+  const payload = (text: string) =>
+    frame(Buffer.from(JSON.stringify({ header: {}, event: { text } })));
+  const ws = socket(["1 keyboard", "1", "key", "echo:1234567890abcdef", "echo:cfg"].map(payload));
+  const deliver = vi.fn(async (_data: Uint8Array) => {});
+  const refused = vi.fn();
+  await serve(
+    ws as never,
+    session,
+    { appSecret: "cfg" },
+    deliver,
+    new AbortController().signal,
+    refused,
+  );
+  expect(deliver).toHaveBeenCalledOnce();
+  expect(JSON.parse(Buffer.from(deliver.mock.calls[0]?.[0] ?? []).toString())).toMatchObject({
+    event: { text: "1 keyboard" },
+  });
+  expect(refused).toHaveBeenCalledTimes(4);
+  expect(refused.mock.calls.map(([event]) => event.reason)).toEqual(
+    Array(4).fill("event_refused_secret_echo"),
+  );
+});
+
+it("normalizes Unicode format characters before checking credential echoes", async () => {
+  const ws = socket([
+    frame(Buffer.from(JSON.stringify({ header: {}, event: { text: "App\u200bSe\u2060cret" } }))),
+  ]);
+  const deliver = vi.fn(),
+    refused = vi.fn();
+  await serve(
+    ws as never,
+    discover(root, response),
+    { appSecret: "AppSecret" },
+    deliver,
+    new AbortController().signal,
+    refused,
+  );
+  expect(deliver).not.toHaveBeenCalled();
+  expect(refused).toHaveBeenCalledWith({ messageId: "id", reason: "event_refused_secret_echo" });
+});
+
+it("classifies decrypted invalid JSON and undecipherable data identically", async () => {
+  const key = "encrypt-secret",
+    iv = Buffer.alloc(16);
+  const cipher = createCipheriv("aes-256-cbc", createHash("sha256").update(key).digest(), iv);
+  const encrypted = Buffer.concat([iv, cipher.update("invalid json"), cipher.final()]).toString(
+    "base64",
+  );
+  const ws = socket(
+    [encrypted, "broken"].map((encrypt) => frame(Buffer.from(JSON.stringify({ encrypt })))),
+  );
+  const deliver = vi.fn(),
+    refused = vi.fn();
+  await serve(
+    ws as never,
+    discover(root, response),
+    { encryptKey: key },
+    deliver,
+    new AbortController().signal,
+    refused,
+  );
+  expect(deliver).not.toHaveBeenCalled();
+  expect(refused.mock.calls.map(([event]) => event.reason)).toEqual([
+    "event_refused_decrypt",
+    "event_refused_decrypt",
+  ]);
+});
+
+it("uses a fixed marker for IDs containing credentials in durable receipts", async () => {
+  const ws = socket(
+    ["first-CANARY", "second-configvalue", "safe-id"].map((id) => {
+      const part = decode(frame(Buffer.from("bad")));
+      part.headers = part.headers.map((h) => (h.key === "message_id" ? { ...h, value: id } : h));
+      return encode(part);
+    }),
+  );
+  const refused = vi.fn();
+  await serve(
+    ws as never,
+    discover(root, response),
+    { appSecret: "configvalue" },
+    vi.fn(),
+    new AbortController().signal,
+    refused,
+  );
+  expect(refused.mock.calls.map(([event]) => event.messageId)).toEqual([
+    "redacted",
+    "redacted",
+    "safe-id",
+  ]);
+});

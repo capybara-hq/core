@@ -113,12 +113,19 @@ export type EventRefusal = {
   reason: "event_refused_decrypt" | "event_refused_secret_echo" | "event_refused_shape";
 };
 
+export function normalizeEcho(text: string) {
+  return text
+    .replace(/\p{Cf}/gu, "")
+    .normalize("NFKC")
+    .trim();
+}
+
 // Lark's app secrets, verification tokens and encryption keys are opaque and
 // case-sensitive. Compare only concrete values, never token-shaped patterns.
 export function reflectsSecret(text: string, secrets: readonly string[]) {
-  const normalized = text.normalize("NFKC").trim();
+  const normalized = normalizeEcho(text);
   return secrets.some((value) => {
-    const secret = value.normalize("NFKC").trim();
+    const secret = normalizeEcho(value);
     return (
       secret.length > 0 &&
       (normalized.includes(secret) || normalized.includes(encodeURIComponent(secret)))
@@ -127,16 +134,24 @@ export function reflectsSecret(text: string, secrets: readonly string[]) {
 }
 
 /** Both Lark transports share a projection, but authenticate independently. */
-export function sanitizedLark(value: unknown, secrets: readonly string[]) {
-  const json = JSON.stringify(value, (key, v) =>
-    /^(?:token|.*_token|response_urls?|upload_url|authorization|app_?secret|secret|encrypt|encrypt_?key|verificationToken|ticket|access_key|device_id)$/i.test(
-      key,
+export function sanitizedLark(
+  value: unknown,
+  secrets: readonly string[],
+  exact?: ReadonlySet<string>,
+) {
+  let echoed = false;
+  const json = JSON.stringify(value, (key, v) => {
+    if (
+      /^(?:token|.*_token|response_urls?|upload_url|authorization|app_?secret|secret|encrypt|encrypt_?key|verificationToken|ticket|access_key|device_id)$/i.test(
+        key,
+      )
     )
-      ? undefined
-      : v,
-  );
+      return undefined;
+    if (exact?.size && typeof v === "string" && exact.has(normalizeEcho(v))) echoed = true;
+    return v;
+  });
   if (!json) throw new Error("event_refused_shape");
-  return reflectsSecret(json, secrets) ? undefined : json;
+  return echoed || reflectsSecret(json, secrets) ? undefined : json;
 }
 
 function record(value: unknown) {
@@ -147,6 +162,7 @@ export function eventBody(
   data: Buffer,
   key: unknown,
   secrets: readonly string[],
+  exact?: ReadonlySet<string>,
 ): Buffer | EventRefusal["reason"] {
   try {
     let value = parse(data);
@@ -156,7 +172,6 @@ export function eventBody(
     if (Object.hasOwn(value, "encrypt")) {
       if (typeof key !== "string" || !key || typeof value.encrypt !== "string")
         return "event_refused_decrypt";
-      let plaintext: Buffer;
       try {
         const encrypted = Buffer.from(value.encrypt, "base64");
         const decipher = createDecipheriv(
@@ -164,14 +179,13 @@ export function eventBody(
           createHash("sha256").update(key).digest(),
           encrypted.subarray(0, 16),
         );
-        plaintext = Buffer.concat([decipher.update(encrypted.subarray(16)), decipher.final()]);
+        value = parse(Buffer.concat([decipher.update(encrypted.subarray(16)), decipher.final()]));
       } catch {
         return "event_refused_decrypt";
       }
-      value = parse(plaintext);
     }
     if (!record(value.header) || !record(value.event)) return "event_refused_shape";
-    const clean = sanitizedLark(value, secrets);
+    const clean = sanitizedLark(value, secrets, exact);
     return clean === undefined ? "event_refused_secret_echo" : Buffer.from(clean);
   } catch {
     return "event_refused_shape";
