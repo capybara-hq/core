@@ -73,6 +73,7 @@ await stack.stop();
     `objectStoreFixture`, still accepted and changing nothing: the catalog marks
     `identity-source@1` (catalog 11), `push-provider@1` (catalog 10) and `object-store@1`
     (catalog 15) isolatable. Catalog 18 admits `model-provider@2` without a flag.
+    Catalog 20 marks `channel@1` isolatable.
     `browserFullAccess` lets a client entry run in the page beside an isolated server. Nothing widens
     the server realm.
   - `net`: `{ hosts: { "api.vendor.example": ["127.0.0.1"] }, ca }` maps reviewed hostnames to

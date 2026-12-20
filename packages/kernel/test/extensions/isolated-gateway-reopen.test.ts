@@ -151,7 +151,7 @@ it("reopens a real gateway connection after a failed grant recheck and ends it o
       manifest: staticManifestOf(manifest),
       configSchemas: { channel: configJsonSchema(manifest.channelConnectionSchema) },
     },
-    grant: { channelFixture: true },
+    grant: {},
     identity: {
       login: "ext_test_reopen",
       url: "postgresql://ext_test_reopen:dedicated-password@localhost/db",

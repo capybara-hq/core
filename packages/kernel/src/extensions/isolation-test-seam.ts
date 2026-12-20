@@ -67,7 +67,6 @@ export function testIsolatedPointsFor(
   const flags = admission && Object.hasOwn(admission, plugin) ? admission[plugin] : undefined;
   const points: string[] = [];
   if (flags?.identitySourceFixture === true) points.push("identity-source@1");
-  if (flags?.channelFixture === true) points.push("channel@1");
   if (flags?.pushProviderFixture === true) points.push("push-provider@1");
   if (flags?.deviceAccessFixture === true) points.push(DEVICE_ACCESS_SEAM_ENTRY);
   return points.length > 0 ? points : undefined;

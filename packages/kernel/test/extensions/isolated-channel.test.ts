@@ -465,7 +465,7 @@ async function realChannel(uploadProbe: boolean) {
       manifest: staticManifestOf(manifest),
       configSchemas: { channel: configJsonSchema(manifest.channelConnectionSchema) },
     },
-    grant: { channelFixture: true },
+    grant: {},
     identity: {
       login: "ext_test_channel",
       url: "postgresql://ext_test_channel:dedicated-password@localhost/db",

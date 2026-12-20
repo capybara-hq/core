@@ -262,7 +262,7 @@ async function fixture(
     revision: "reviewed-digest",
     section: reviewedSection,
     ...(identity && {
-      grant: { identitySourceFixture: true, channelFixture: true },
+      grant: { identitySourceFixture: true },
     }),
     identity: {
       login: "extension_login",

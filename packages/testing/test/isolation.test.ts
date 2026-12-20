@@ -217,24 +217,25 @@ describe("the isolated grants", () => {
 
   it("keeps the local gateway fixture out of point admission", () => {
     expect(admissionPoints({ deviceProviderFixture: true })).toBeUndefined();
-    expect(admissionPoints({ channelFixture: true })).toEqual(["channel@1"]);
     expect(
       admissionPoints({
         objectStoreFixture: true,
         deviceProviderFixture: true,
         pushProviderFixture: true,
-        channelFixture: true,
         identitySourceFixture: true,
       }),
-    ).toEqual(["identity-source@1", "channel@1", "push-provider@1"]);
+    ).toEqual(["identity-source@1", "push-provider@1"]);
     expect(
       isolationTestSeams({ admission: { "device-local": { deviceProviderFixture: true } } }, [
         "device-local",
       ]),
     ).toEqual({ admission: { "device-local": { deviceProviderFixture: true } } });
-    expect(
-      isolationTestSeams({ admission: { slack: { channelFixture: true } } }, ["slack"]),
-    ).toEqual({ admission: { slack: { channelFixture: true } } });
+  });
+
+  it("refuses the removed channel admission flag", () => {
+    expect(() =>
+      isolationTestSeams({ admission: { slack: { channelFixture: true } as never } }, ["slack"]),
+    ).toThrow("channelFixture must be a known flag set to true");
   });
 
   it("accepts catalog 12 and 15 flags without adding fixture points", () => {
