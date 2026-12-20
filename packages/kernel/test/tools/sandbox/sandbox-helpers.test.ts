@@ -962,6 +962,8 @@ describe("custom roots (environments phase 2, spec §13.1)", () => {
       }
     }
     const bash = d.tool("Bash").spec.description;
+    expect(bash).not.toMatch(/HTTP_PROXY|SOCKS|keeps private, LAN/);
+    expect(bash).toContain("current permission context");
     expect(bash).toContain(
       "Run a shell command (bash) in this conversation's sandbox, an isolated machine.",
     );

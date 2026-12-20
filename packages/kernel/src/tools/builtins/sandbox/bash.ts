@@ -107,21 +107,10 @@ const SPEC: ToolSpec = {
     "command exits, and processes it left running are stopped. A background task is lost if the " +
     "sandbox is suspended (it is suspended after it has been running for a while, " +
     "sandbox.limits.maxRunningMinutes).\n\n" +
-    "Commands run inside an OS sandbox under every permission profile: it limits which " +
-    "directories they may write, keeps private, LAN, loopback and cloud metadata addresses and " +
-    "the Docker socket closed, and, when the device's network is an allowlist, limits which " +
-    "hosts they may reach. When the sandbox blocks a command you need (for example 'Operation " +
-    "not permitted' writing outside the project, a dev server that must listen on a port, or a " +
-    'service on localhost or the LAN), retry that one call with sandbox: "escalated" and a ' +
-    "justification saying why; this conversation's permission profile decides (the user, a " +
-    "review model, or Full access within the device's limits), and only that call runs outside " +
-    "the sandbox. Do not escalate by default: try inside the sandbox first. Some devices and " +
-    "organizations do not allow it.\n\n" +
-    "Network access goes through a proxy set in HTTP_PROXY / HTTPS_PROXY / ALL_PROXY; HTTP(S)- " +
-    "and SOCKS-aware clients work on any port. A tool that ignores them (plain ssh, for example) " +
-    "fails with 'Operation not permitted' or cannot resolve names; pass the proxy through its " +
-    "own option (for git over ssh, GIT_SSH_COMMAND with a SOCKS ProxyCommand). A blocked domain " +
-    "is reported after the output.",
+    "Check the current permission context for this device's network access, writable directories " +
+    "and approval rules. Try inside the sandbox first. If the sandbox blocks a required command " +
+    'and the context allows running outside it, retry that one call with sandbox: "escalated" ' +
+    "and a justification saying why. Only that call runs outside the sandbox if approved.",
   inputSchema: {
     type: "object",
     properties: {

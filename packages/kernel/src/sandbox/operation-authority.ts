@@ -1266,6 +1266,7 @@ export class SandboxOperationAuthority {
         // a host is granted per call only where each operation carries its own network (an
         // operation boundary whose provider reports `perOperationHosts`)
         perCallHosts: box.perCallHosts,
+        bashNetworkHintVersion: 1,
         // a device with an owner: the owner rules apply (device model simplification, §5.2)
         ...(base.rules !== null && { owner: true }),
       },

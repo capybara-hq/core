@@ -182,6 +182,8 @@ export const PermissionContextSandboxSchema = z
      * such a block renders the text it rendered, so replay never drifts.
      */
     perCallHosts: z.boolean().optional(),
+    /** Absent on historical events. Never default it when reading the log. */
+    bashNetworkHintVersion: z.literal(1).optional(),
     /**
      * A device with an owner (device model simplification design, §5.2): the owner rules apply
      * (writes in the scope's directories, machine-wide reads, the internet and localhost open, a

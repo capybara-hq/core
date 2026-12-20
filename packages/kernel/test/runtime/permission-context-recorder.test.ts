@@ -245,6 +245,7 @@ describe("recorded permission context recorder", () => {
         outsideSandbox: true,
         outerNetwork: { kind: "host-environment" },
         perCallHosts: false,
+        bashNetworkHintVersion: 1,
         owner: true,
       },
       rootConversationId: f.rootId,
