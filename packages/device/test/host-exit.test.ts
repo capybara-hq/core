@@ -586,21 +586,30 @@ it
   },
 );
 
+function visibleLeader(child: ChildProcess) {
+  // These services have no descendants. Keep both real PIDs visible without letting
+  // unrelated exits invalidate the Linux session scan during shutdown.
+  if (process.platform === "linux") {
+    visiblePids.add(String(process.pid));
+    visiblePids.add(String(child.pid));
+  }
+}
+
 it("terminates the sole stopped leader without a shutdown fork window", async () => {
-  const { root, supervisor, open } = await fixture((child) => {
-    // This service has no descendants. Keep both real PIDs visible without letting
-    // unrelated exits invalidate the Linux session scan during shutdown.
-    if (process.platform === "linux") {
-      visiblePids.add(String(process.pid));
-      visiblePids.add(String(child.pid));
-    }
-  });
+  // Only process-group containment freezes the leader. A cgroup gets SIGTERM by design.
+  const { root, records, supervisor, open } = await fixture(
+    visibleLeader,
+    undefined,
+    new HostContainment("darwin"),
+  );
   const marker = join(root, "shutdown");
   const source = `process.on("SIGTERM",()=>{require("node:fs").writeFileSync(${JSON.stringify(marker)},"ran");process.exit(0)});
 require("node:net").createServer().listen(process.env.${DEVICE_SERVICE_SOCKET_ENV});`;
   expect(await serveServiceOp(supervisor, hostEnsure(source), signal())).toMatchObject({
     ok: true,
   });
+  const record = JSON.parse(readFileSync(join(records, `${KEY}.json`), "utf8"));
+  expect(record.containment).toBe("process-group");
   expect(await serveServiceOp(supervisor, stopHost, signal())).toEqual({
     ok: true,
     result: hostStop,
@@ -608,6 +617,37 @@ require("node:net").createServer().listen(process.env.${DEVICE_SERVICE_SOCKET_EN
   await expect(stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
   await open().stopAll({ includeHost: true });
 });
+
+it.runIf(process.platform === "linux")(
+  "lets a cgroup leader clean up on SIGTERM before confirming exit",
+  async (context) => {
+    let leader: ChildProcess | undefined;
+    const { root, records, supervisor } = await fixture((child) => {
+      leader = child;
+      visibleLeader(child);
+    });
+    const marker = join(root, "running");
+    const source = `const fs = require("node:fs"), marker = ${JSON.stringify(marker)};
+fs.writeFileSync(marker, "running");
+process.on("SIGTERM", () => { fs.unlinkSync(marker); process.exit(0); });
+require("node:net").createServer().listen(process.env.${DEVICE_SERVICE_SOCKET_ENV});`;
+    expect(await serveServiceOp(supervisor, hostEnsure(source), signal())).toMatchObject({
+      ok: true,
+    });
+    const record = JSON.parse(readFileSync(join(records, `${KEY}.json`), "utf8"));
+    expect(readFileSync(marker, "utf8")).toBe("running");
+    expect(await serveServiceOp(supervisor, stopHost, signal())).toEqual({
+      ok: true,
+      result: hostStop,
+    });
+    // The JSON reporter omits the skip message. Preserve the launch mode for the CI check.
+    Object.assign(context.task.meta, { containment: record.containment });
+    if (record.containment === "process-group") context.skip("Cgroup attachment unavailable");
+    expect(record.containment).toBe("cgroup");
+    expect(leader?.exitCode).toBe(0);
+    await expect(stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
+  },
+);
 
 it.runIf(process.platform === "darwin")(
   "unrelated Z/E churn in every snapshot never leaves the frozen-leader observation owed",

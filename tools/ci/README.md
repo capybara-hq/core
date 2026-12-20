@@ -29,7 +29,9 @@ of `ci.yml` (every edit to it reruns the whole suite). The rules for each custom
   in [device-os-skips.ts](src/device-os-skips.ts). The lists name each file and full test
   title, including suite names and expanded parameter values. The two prerequisite failure
   checks stay dormant on a healthy runner. The overlayfs probe runs only on an overlay root,
-  which neither hosted runner uses. All other skips belong to the opposite OS. Unexpected,
+  which neither hosted runner uses. The cgroup shutdown test always skips on macOS. On Linux
+  it must pass or report `process-group` containment in the test metadata when neither a
+  delegated scope nor a writable subtree was available. All other skips belong to the opposite OS. Unexpected,
   duplicate or missing skips and unfinished tests fail the job. When changing an OS gate
   or renaming a test, review the declaration and update the corresponding entries in the
   same change. Never infer the expected list from a CI run.
