@@ -1,5 +1,23 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.138
+
+### Minor Changes
+
+- 66d4803: Allow Ark providers to discover endpoints through a reviewed ListEndpoints operation during
+  model listing and deployment checks. The kernel owns signing and returns only discovery fields
+  or a fixed failure reason.
+- 102a954: Run Lark event discovery and the long connection in the gateway under a reviewed channel grant.
+- bae5b73: Add the `vendor-region` credential placement destination for model operations: a fixed, versioned
+  profile (`ark-v1`, `bailian-v1`) derives the origin and base prefix from the region (and workspace)
+  fields of the same effective config, never from a URL. `vendorRegionBase`, `vendorRegionOrigins`
+  and `vendorRegionFields` expose the frozen profile tables (`ARK_REGION_PROFILE`,
+  `BAILIAN_REGION_PROFILE`).
+
+### Patch Changes
+
+- 6ccf683: Share host pattern matching and public suffix validation across the kernel and device. Export conformance vectors for standalone proxies.
+
 ## 0.1.0-rc.137
 
 ### Patch Changes
