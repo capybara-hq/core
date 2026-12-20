@@ -14,10 +14,12 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OrgLockModule } from "../orgs/org-lock.js";
 import { RetentionReportObligationsModule } from "../retention/report-obligations.js";
+import { DeviceReports } from "../sandbox/device-reports.js";
 import { E2bCreateModule } from "../sandbox/e2b-create.module.js";
-import { E2B_WORKER } from "../sandbox/e2b-create-token.js";
 import { E2bMaintenance } from "../sandbox/e2b-maintenance.js";
 import { E2bMarkersModule } from "../sandbox/e2b-markers.module.js";
+import { SandboxLeases } from "../sandbox/leases.js";
+import { SandboxModule } from "../sandbox/sandbox.module.js";
 import { StorageModule } from "../storage/storage.module.js";
 import { AccountErasure } from "./account-worker.js";
 import { CloudKeysModule } from "./cloud-keys.module.js";
@@ -88,6 +90,7 @@ export class ErasureWorker {
     ErasureModule,
     SuperAdminLockModule,
     DevicesModule,
+    SandboxModule,
     ConversationsModule,
     BlobObjectsModule,
     BlobSweepModule,
@@ -103,7 +106,6 @@ export class ErasureWorker {
   providers: [
     CloudStaging,
     E2bMaintenance,
-    { provide: E2B_WORKER, useExisting: E2bMaintenance },
     DeviceCleanupAllowance,
     CloudSchedule,
     CloudRecovery,
@@ -121,4 +123,12 @@ export class ErasureWorker {
   ],
   exports: [ErasureWorker, DeviceCleanupAllowance, E2bMaintenance],
 })
-export class ErasureWorkerModule {}
+export class ErasureWorkerModule {
+  constructor(
+    @Inject(DeviceReports) reports: DeviceReports,
+    @Inject(E2bMaintenance) maintenance: E2bMaintenance,
+    @Inject(SandboxLeases) leases: SandboxLeases,
+  ) {
+    reports.registerE2bWorker(maintenance, leases);
+  }
+}

@@ -2003,22 +2003,10 @@ describe("E2B worker without a plugin", () => {
   it("writes the worker report only at the inspected bound generation", async () => {
     const c = await seed();
     const release = vi.fn(async () => {});
-    const modules = {
-      get: (token: unknown) =>
-        typeof token === "symbol"
-          ? maintenance()
-          : { tryShared: async () => ({ renew: async () => true, signal: c.signal, release }) },
-    };
-    const reports = new DeviceReports(
-      h.db,
-      h.txHost,
-      locks,
-      log,
-      ceilings,
-      providers,
-      10000,
-      modules as never,
-    );
+    const reports = new DeviceReports(h.db, h.txHost, locks, log, ceilings, providers, 10000);
+    reports.registerE2bWorker(maintenance(), {
+      tryShared: async () => ({ renew: async () => true, signal: c.signal, release }),
+    } as never);
     const ref = { orgId: org, deviceId: c.deviceId, handle: { id: c.instanceId } };
     const refresh = () =>
       scope(() =>

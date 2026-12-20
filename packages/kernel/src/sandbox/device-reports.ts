@@ -5,7 +5,6 @@ import {
   type SandboxHandle,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Optional } from "@nestjs/common";
-import { ModuleRef } from "@nestjs/core";
 import { sql } from "kysely";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform, currentScope, withOrgScope } from "../infra/database/org-scope.js";
@@ -17,9 +16,8 @@ import { linkSignals } from "../linked-signal.js";
 import type { KernelLogger } from "../log.js";
 import { untilAborted } from "../until-aborted.js";
 import { WORKER_AUTHORITY } from "./device-call-authority.js";
-import { E2B_WORKER } from "./e2b-create-token.js";
 import type { E2bMaintenance } from "./e2b-maintenance.js";
-import { SandboxLeases } from "./leases.js";
+import type { SandboxLeases } from "./leases.js";
 import { PermissionCeilingWrites } from "./permission-ceiling-writes.js";
 
 import { type DeviceProviderEntry, DeviceProviders } from "./providers.js";
@@ -73,8 +71,15 @@ export class DeviceReports {
     @Optional()
     @Inject(DEVICE_REPORT_TIMEOUT)
     private readonly timeoutMs: number = DEVICE_REPORT_TIMEOUT_MS,
-    @Optional() @Inject(ModuleRef) private readonly modules?: ModuleRef,
   ) {}
+
+  // This store is below the extension host. Only the worker composition root has
+  // both the host-backed maintenance transport and the sandbox lease provider.
+  private e2b?: { worker: E2bMaintenance; leases: Pick<SandboxLeases, "tryShared"> };
+  registerE2bWorker(worker: E2bMaintenance, leases: Pick<SandboxLeases, "tryShared">) {
+    if (this.e2b) throw new Error("Duplicate E2B report worker");
+    this.e2b = { worker, leases };
+  }
 
   /**
    * Asks `entry` for the report of `ref`'s device (given up after {@link DEVICE_REPORT_TIMEOUT_MS}
@@ -195,7 +200,7 @@ export class DeviceReports {
       .execute();
     if (!rows.length) return;
     const a = rows[0];
-    const worker = this.modules?.get<E2bMaintenance>(E2B_WORKER, { strict: false });
+    const worker = this.e2b?.worker;
     if (
       !worker ||
       !a ||
@@ -205,9 +210,7 @@ export class DeviceReports {
       ref.handle?.id !== a.engine_resource_id
     )
       throw new Error("E2B report unavailable");
-    const lease = await this.modules
-      ?.get(SandboxLeases, { strict: false })
-      .tryShared(ref.deviceId, worker.reportCap);
+    const lease = await this.e2b?.leases.tryShared(ref.deviceId, worker.reportCap);
     if (!lease) throw new Error("E2B report lease unavailable");
     const call = linkSignals([signal, lease.signal]);
     call.deadline(Math.min(this.timeoutMs, DEVICE_REPORT_TIMEOUT_MS));

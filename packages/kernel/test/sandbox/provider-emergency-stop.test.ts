@@ -9,6 +9,7 @@ import { E2bCloudErasure } from "../../src/erasure/e2b-cloud-erasure.js";
 import { DeviceCleanupAllowance } from "../../src/extensions/isolated/lanes.js";
 import { IsolatedRpcError } from "../../src/extensions/isolated/rpc-frame.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { DeviceReports } from "../../src/sandbox/device-reports.js";
 import { E2bMaintenance } from "../../src/sandbox/e2b-maintenance.js";
 import { SandboxOperationIntents } from "../../src/sandbox/operation-intents.js";
 import {
@@ -45,6 +46,10 @@ afterAll(async () => {
 it("wires the E2B worker and erasure adapter to the shared cleanup allowance without the plugin", () => {
   expect(kernel.app.get(DeviceProviders).forDevice("device-e2b")).toBeUndefined();
   expect(kernel.app.get(DeviceStopHost).e2b).toBe(kernel.app.get(E2bMaintenance));
+  expect(kernel.app.get(DeviceReports)).toHaveProperty(
+    "e2b.worker",
+    kernel.app.get(E2bMaintenance),
+  );
   expect(kernel.app.get(CloudErasureHost)).toBeInstanceOf(E2bCloudErasure);
   expect(kernel.app.get(CloudRecovery)).toHaveProperty(
     "permits",
