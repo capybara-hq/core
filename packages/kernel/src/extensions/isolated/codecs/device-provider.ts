@@ -137,11 +137,13 @@ export function parseDeviceDescriptor(
   checkDeviceProvider(plugin, impl, dialIn);
   const snapshot = {
     [validated]: true as const,
+    docker: plugin === "device-docker",
     declarations,
     methods: Object.freeze(methodNames.filter((key) => supported.has(key))),
     ...(e2b && { transport: "e2b" as const }),
   };
   Object.defineProperty(snapshot, validated, { enumerable: false });
+  Object.defineProperty(snapshot, "docker", { enumerable: false });
   return Object.freeze(snapshot);
 }
 
@@ -354,7 +356,8 @@ function checkDeclaredCall(call: DeviceCall, descriptor: ReturnType<typeof parse
   if (!descriptor.methods.includes(call.method)) invalid();
   const d = descriptor.declarations;
   if (
-    (call.method === "list" || call.method === "scan" || call.method === "lowerCeiling") &&
+    (((call.method === "list" || call.method === "scan") && !descriptor.docker) ||
+      call.method === "lowerCeiling") &&
     !d.owner
   )
     invalid();

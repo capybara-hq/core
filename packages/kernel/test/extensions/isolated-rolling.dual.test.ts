@@ -596,6 +596,14 @@ it("serves warm policy requests through real child processes across an install b
     joiningApp = replacement;
     await Promise.race([wired.promise, replacement]);
     expect(apps).toHaveLength(2);
+    // Preparing v4 commits a new grant after the v2 warm checks. A poll that
+    // started before that commit can otherwise fence the first baseline RPC
+    // after admission. Observe the commit on both serving replicas before load.
+    for (const app of apps) {
+      const host = app.get(ExtensionHost);
+      // biome-ignore lint/complexity/useLiteralKeys: drive the same real poll as the joining replica below.
+      expect(await host["grantEpoch"].refreshAfterCommit()).toBeDefined();
+    }
     const report = await runRollingLoad({
       targetVersion: "4.0.0",
       rate: 40,

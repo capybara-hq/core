@@ -17,6 +17,8 @@ import {
   withTransactionFencePrelude,
 } from "../infra/database/transaction-host.js";
 import { orgDeviceSandboxOf, readDeviceSandboxSettingsView } from "./device-sandbox-settings.js";
+import { skillsPreparation } from "./docker-dispatch.js";
+import { dockerResources, retainDockerResources } from "./docker-resources.js";
 import type { PreparationPurpose, SandboxPreparation } from "./held-operations.js";
 import { createHeldOperations, type HeldProvider, type SandboxBrowse } from "./held-operations.js";
 import {
@@ -1527,9 +1529,10 @@ export class SandboxService {
         writeFile: async (path, bytes, request) => {
           // abort-any(short): one file under a preparation lease
           const signal = AbortSignal.any([sig, request]);
+          const input = { path, bytes, rules: await operation(path, signal) };
           return provider.writeFile(
             h,
-            { path, bytes, rules: await operation(path, signal) },
+            purpose === "skills" ? skillsPreparation(input) : input,
             signal,
           );
         },
@@ -1852,9 +1855,26 @@ export class SandboxService {
         const { lease, fence } = complete;
         if (revision !== complete.revision || lease.signal.aborted)
           throw new SandboxLockLostError(job.deviceId, "generation");
+        const prior =
+          p.plugin === "device-docker"
+            ? await this.db
+                .selectFrom("device_instances")
+                .select("instance_limits")
+                .where("org_id", "=", job.orgId)
+                .where("device_id", "=", job.deviceId)
+                .where("generation", "=", fence.gen)
+                .executeTakeFirstOrThrow()
+            : undefined;
         const result = await this.db
           .updateTable("device_instances")
-          .set({ generation: fence.gen + 1, instance_limits: publishedLimits(want, fence) })
+          .set({
+            generation: fence.gen + 1,
+            instance_limits: retainDockerResources(
+              p.plugin,
+              prior?.instance_limits,
+              publishedLimits(want, fence),
+            ),
+          })
           .where("org_id", "=", job.orgId)
           .where("device_id", "=", job.deviceId)
           .where("status", "=", "running")
@@ -3887,7 +3907,12 @@ export class SandboxService {
       else {
         // Only the committed suspension CAS retires the earlier attempt. Resume must start
         // from that exact generation, without copying its old publication into markPending.
-        row = { ...row, generation: settled.generation, instance_limits: null };
+        row = {
+          ...row,
+          generation: settled.generation,
+          instance_limits:
+            p.plugin === "device-docker" ? { docker: dockerResources(row.instance_limits) } : null,
+        };
       }
     }
     if (handle && row.status === "running" && unsupportedNetwork(p, want)) {
@@ -3962,7 +3987,11 @@ export class SandboxService {
           signal.throwIfAborted();
           await this.networkWrite(row, held, fence, {
             status: "running",
-            instance_limits: publishedLimits(want, fence),
+            instance_limits: retainDockerResources(
+              p.plugin,
+              row.instance_limits,
+              publishedLimits(want, fence),
+            ),
             running_since: sql<Date>`now()`,
             suspended_at: null,
             sweep_failed_at: null,
@@ -4279,7 +4308,11 @@ export class SandboxService {
             // created_at is the generation commitHandle allocates (never a reused millisecond)
             running_since: sql<Date>`now()`,
             last_used_at: sql<Date>`now()`,
-            instance_limits: publishedLimits(wanted, fence),
+            instance_limits: retainDockerResources(
+              p.plugin,
+              { docker: limits },
+              publishedLimits(wanted, fence),
+            ),
           },
           held.signal,
           fence.verifyNetworkLocked,
@@ -4316,11 +4349,15 @@ export class SandboxService {
   private async markPending(row: Row, lease: SandboxLease, fence: Fence, want: DeviceLimits) {
     const rec = readInstanceLimits(row.instance_limits);
     await this.networkWrite(row, lease, fence, {
-      instance_limits: instanceLimitsJson(
-        rec.applied,
-        rec.unapplied ?? undefined,
-        appliedOf(want),
-        networkGeneration(row),
+      instance_limits: retainDockerResources(
+        row.provider,
+        row.instance_limits,
+        instanceLimitsJson(
+          rec.applied,
+          rec.unapplied ?? undefined,
+          appliedOf(want),
+          networkGeneration(row),
+        ),
       ),
     });
   }
@@ -4392,7 +4429,7 @@ export class SandboxService {
       await this.fenced(lease, id, fence, {
         status: "suspended",
         // A confirmed stop resolves the uncertain request and invalidates its publication.
-        instance_limits: null,
+        instance_limits: retainDockerResources(plugin, row.instance_limits, null),
         suspended_at: sql<Date>`now()`,
         running_since: null,
       });
@@ -4436,7 +4473,13 @@ export class SandboxService {
     }
     if (confirm) await confirm();
     else
-      await this.networkWrite(row, held, fence, { instance_limits: publishedLimits(want, fence) });
+      await this.networkWrite(row, held, fence, {
+        instance_limits: retainDockerResources(
+          p.plugin,
+          row.instance_limits,
+          publishedLimits(want, fence),
+        ),
+      });
     return null;
   }
 

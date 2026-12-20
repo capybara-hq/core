@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 /**
  * Who may mint an authority that acts for a device's owner (the #2272 review, H1). An acting
  * account is minted only where a request carries its person; each narrow owner entry only in its
- * one kernel module; every kernel job passes the worker. And only the isolated facade enters an
+ * one kernel module; every kernel job passes the worker. Only the two reviewed facades enter an
  * isolated device point with a principal (`invokeIsolatedDevice`). A new caller fails here until
  * it is reviewed and listed.
  */
@@ -113,10 +113,18 @@ describe("device call authority callers", () => {
     expect(using(name)).toEqual([module]);
   });
 
-  it("lets nothing but the isolated facade enter an isolated device point", () => {
+  it("pins both isolated device facades and their call sites", () => {
     expect(using("invokeIsolatedDevice", "extensions/isolated/revision.ts")).toEqual([
+      "sandbox/docker-dispatch.ts",
       "sandbox/isolated-device-calls.ts",
     ]);
+    // Docker checks authority, lease and revision before both report and work.
+    // Count the lazy revision import wrapper separately from these two calls.
+    const docker = files.find((f) => f.path === "sandbox/docker-dispatch.ts")?.text ?? "";
+    expect(count(docker, /\brevision\.invokeIsolatedDevice\(/g)).toBe(1);
+    expect(count(docker, /(?<![.\w])invokeIsolatedDevice\(/g)).toBe(3);
+    const local = files.find((f) => f.path === "sandbox/isolated-device-calls.ts")?.text ?? "";
+    expect(count(local, /\binvokeIsolatedDevice\(/g)).toBe(1);
   });
 
   it("the check sees a caller it does not list", () => {

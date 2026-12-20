@@ -58,6 +58,7 @@ const TRACKED_EXTENSION_POINTS: Record<string, TrackOptions> = {
 @Injectable()
 export class ExtensionRegistry {
   private readonly instances = new Map<string, ExtensionInstance>();
+  private readonly deviceInstances = new WeakMap<ExtensionPointEntry, ExtensionInstance>();
   private readonly connectorInstances = new WeakMap<object, ExtensionInstance>();
   private readonly listeners = new Set<(name: string, change: ExtensionChange) => void>();
   private rev = 0;
@@ -99,6 +100,12 @@ export class ExtensionRegistry {
 
   current(name: string): ExtensionInstance | undefined {
     return this.instances.get(name);
+  }
+
+  /** A provider implementation and its revision key may both be reused after activation. */
+  servingDeviceInstance(entry: ExtensionPointEntry): ExtensionInstance | undefined {
+    const owner = this.deviceInstances.get(entry);
+    return owner && this.current(entry.plugin) === owner ? owner : undefined;
   }
 
   /** Resolves the instance behind a kernel-held connector implementation while it still serves. */
@@ -160,7 +167,7 @@ export class ExtensionRegistry {
           if (extensionPointName === "connector" && typeof bound === "object" && bound !== null) {
             this.connectorInstances.set(bound, i);
           }
-          out.push({
+          const entry: ExtensionPointEntry = {
             plugin: i.name,
             capability: cap,
             // provider calls the kernel consumes count in the instance's in-flight tracker:
@@ -170,7 +177,9 @@ export class ExtensionRegistry {
             version: i.version,
             configHash: i.configHash,
             inflight: i.inflight.keyed(registrationKeys.provider(cap)),
-          });
+          };
+          if (extensionPointName === "device-provider") this.deviceInstances.set(entry, i);
+          out.push(entry);
         }
       }
     }

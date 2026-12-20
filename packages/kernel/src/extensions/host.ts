@@ -194,6 +194,7 @@ import {
   stageConfiguredExtensionPackage,
 } from "./isolated/configured-package.js";
 import { type LaneDemandSample, LaneDemandStore, MINUTE_MS } from "./isolated/demand.js";
+import { takeDockerRow } from "./isolated/device-docker-host.js";
 import {
   IsolatedExtensionQuota,
   type IsolatedLanes,
@@ -5871,6 +5872,7 @@ export class ExtensionHost {
           webFetchMaxChars: () => this.config.get().web.fetch.maxPageChars,
           codecSinkBudget: this.codecSinkBudget,
           deviceEngines: {
+            ...(name === "device-docker" && { docker: takeDockerRow }),
             e2b: () => ({
               db: this.kernelDbHandle,
               endpoint: this.e2bEndpoint(),

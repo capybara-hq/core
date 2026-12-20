@@ -315,7 +315,12 @@ async function startCutoverFixture(
 // the real cold paths on both arms, outside the scheduled sample cohorts.
 async function runSmoke(options: RunOptions) {
   try {
-    return await driveSmoke(options);
+    const result = await driveSmoke(options);
+    // Calibration errors are recorded in completed reports. Surface them inside
+    // the log retention boundary, before a missing expectation obscures the cause.
+    if (result.report.calibrationFailure !== undefined)
+      throw new Error(`Smoke calibration failed: ${result.report.calibrationFailure}`);
+    return result;
   } catch (error) {
     await keepFailedSmokeLogs(options.outDir);
     throw error;

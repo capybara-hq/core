@@ -67,7 +67,7 @@ export interface DockerProfile {
   /** The instance; `resourceId` is its bound Docker ID, or "" before `create`. */
   identity: DockerStopIdentity;
   /** The allocation the file system's volumes are labelled with (`createFileSystem`'s). */
-  fileSystem: { allocationId: string };
+  fileSystem: { allocationId: string; diskMb?: number };
   /** The digest-pinned v2 sandbox image of the reviewed revision. */
   image: string;
   /** The digest-pinned egress proxy image (pulled with the sandbox image). */
@@ -322,14 +322,15 @@ function under(path: string, root: string) {
   return path === root || path.startsWith(root === "/" ? "/" : `${root}/`);
 }
 
-function validate(route: Route, p: DockerProfile) {
+function validate(route: Route, p: DockerProfile, fileSystemMethod = false) {
+  const workspace = fileSystemMethod && p.identity.role === "workspace";
   const i = p.identity;
   const scope = currentScope();
   requireProof(
     scope?.kind === "org" &&
       scope.orgId === i.orgId &&
       i.provider === "device-docker" &&
-      i.role === "instance" &&
+      (i.role === "instance" || workspace) &&
       i.engineId &&
       i.deploymentId &&
       route.engineId === i.engineId &&
@@ -339,7 +340,10 @@ function validate(route: Route, p: DockerProfile) {
   );
   // The guard scopes mounts by this UUID (create-body.ts), so nothing else may stand in for it.
   requireProof(UUID.test(i.deviceId));
-  const ids = [i.allocationId, i.generation, p.fileSystem.allocationId];
+  if (workspace) requireProof(i.allocationId === p.fileSystem.allocationId && i.resourceId === "");
+  const ids = workspace
+    ? [i.generation, p.fileSystem.allocationId]
+    : [i.allocationId, i.generation, p.fileSystem.allocationId];
   requireProof(new Set(ids).size === ids.length && ids.every((id) => UUID_V4.test(id)));
   requireProof(i.resourceId === "" || DOCKER_ID.test(i.resourceId));
   requireProof(FENCE.test(i.fence) && Number.isSafeInteger(Number(i.fence)));
@@ -357,8 +361,11 @@ function validate(route: Route, p: DockerProfile) {
   );
   requireProof(/^[0-9a-f]{64}$/.test(p.agentDigest));
   requireProof(p.runtime === "runsc" || p.runtime === "runc");
-  positive(p.nanoCpus);
-  positive(p.memory);
+  if (!workspace) {
+    positive(p.nanoCpus);
+    positive(p.memory);
+  }
+  if (p.fileSystem.diskMb !== undefined) positive(p.fileSystem.diskMb);
   requireProof(p.memory % MIB === 0);
   positive(p.diskMb);
   requireProof(
@@ -491,6 +498,19 @@ const off = (value: unknown) =>
   value === "" || value === 0 || value === false || value === undefined || empty(value);
 /** Image metadata labels Docker copies onto the container; inert to Docker itself. */
 const IMAGE_LABEL = /^org\.opencontainers\.image\.[a-z.]+$/;
+
+// Only for stopping an existing allocation. Never use these observed settings to
+// create, resume or publish anything. All ownership, mount and limit checks still apply.
+function stopProfile(info: Record<string, unknown>, p: DockerProfile): DockerProfile {
+  const runtime = record(info.HostConfig).Runtime;
+  const image = record(info.Config).Image;
+  requireProof(
+    (runtime === "runc" || runtime === "runsc") &&
+      typeof image === "string" &&
+      IMAGE_REF.test(image),
+  );
+  return { ...p, runtime, image };
+}
 
 /**
  * The profile constants on the inspected container (spec §2.3, #2312): the identity, the image
@@ -1043,7 +1063,7 @@ function session(
         same(v.Labels, volumeLabels(p, role)) &&
         (p.volumeDriver === undefined
           ? empty(v.Options)
-          : same(v.Options, { size: `${p.diskMb}M` })),
+          : same(v.Options, { size: `${p.fileSystem.diskMb ?? p.diskMb}M` })),
     );
   }
   /** Every volume of the file system, checked; FileSystemGoneError when one is missing. */
@@ -1673,7 +1693,7 @@ export function dockerTransport(
       requireProof(!used && bound === call && op.method === call.method);
       exactStep(step, op.method, localId);
       used = true;
-      validate(route, p);
+      validate(route, p, FILE_SYSTEM_METHODS.has(op.method));
       checkWork(op, p, credentials, skillsSync);
       const names = dockerNames(i.deviceId, i.generation);
       const fs = FILE_SYSTEM_METHODS.has(op.method);
@@ -1780,7 +1800,7 @@ export function dockerTransport(
       async function publishedProxy(fence: string | null) {
         const found = await s.inspect(names.egress);
         if (!found) return undefined;
-        const current = checkEgress(found, p);
+        const current = checkEgress(found, stopProfile(found, p));
         if (fence !== null && Number(current.fence) > Number(fence))
           throw new StaleFenceError("A newer holder published this device's network.", {
             current: Number(current.fence),
@@ -1953,7 +1973,7 @@ export function dockerTransport(
       async function live(): Promise<boolean> {
         const info = await s.inspect();
         if (!info) throw new SandboxGoneError("The device's instance is gone.");
-        return checkContainer(info, p) === "running";
+        return checkContainer(info, op.method === "kill" ? stopProfile(info, p) : p) === "running";
       }
       /** The whole retained output of a command that ended, window by window. */
       async function output(tag: string, maxOutputBytes: number) {
@@ -1998,7 +2018,9 @@ export function dockerTransport(
               Name: names.volumes[role],
               Labels: volumeLabels(p, role),
               Driver: p.volumeDriver ?? "local",
-              ...(p.volumeDriver !== undefined && { DriverOpts: { size: `${p.diskMb}M` } }),
+              ...(p.volumeDriver !== undefined && {
+                DriverOpts: { size: `${p.fileSystem.diskMb ?? p.diskMb}M` },
+              }),
             }));
             // Docker answers an existing volume of the name as it is: only ours passes.
             s.verifyVolume(role, created);
@@ -2075,10 +2097,11 @@ export function dockerTransport(
         case "suspend": {
           const info = await s.inspect();
           if (!info) return { value: null };
-          if (checkContainer(info, p) !== "running") return { value: null };
+          const existing = stopProfile(info, p);
+          if (checkContainer(info, existing) !== "running") return { value: null };
           requireProof((await s.request("POST", `containers/${names.container}/pause`)) === null);
           const after = await s.inspect();
-          requireProof(after && checkContainer(after, p) === "paused");
+          requireProof(after && checkContainer(after, existing) === "paused");
           return { value: null };
         }
         // The network goes with the instance (its fence's high-water mark too: the kernel's
