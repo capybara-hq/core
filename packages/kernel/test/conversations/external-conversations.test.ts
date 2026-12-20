@@ -37,7 +37,10 @@ import {
   ExternalCallsProcessor,
   ExternalCallsSweepJob,
 } from "../../src/conversations/external/external-calls.processor.js";
-import { ExternalConversationsService } from "../../src/conversations/external/external-conversations.service.js";
+import {
+  ExternalConversationsService,
+  projectTargetModes,
+} from "../../src/conversations/external/external-conversations.service.js";
 import { withMirrorScope } from "../../src/conversations/external/mirror-scope.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
@@ -333,6 +336,39 @@ describe("targets and the first message", () => {
       method: "targets",
       args: { orgId, accountId: ownerId },
     });
+  });
+
+  it("projects mode policy only for matching managed launches and disables unavailable switches", () => {
+    const modes = ["read-only", "default", "full-access"].map((id) => ({
+      id,
+      label: { zh: id, en: id },
+      launch: { agent: "codex" as const, mode: id as "read-only" | "default" | "full-access" },
+    }));
+    const target = {
+      key: "codex",
+      label: { zh: "Codex", en: "Codex" },
+      devices: [{ ...onDevice(device), modes }],
+    } as const;
+    const project = (extension: string, restarting = false) =>
+      projectTargetModes(
+        extension,
+        { ...target, devices: [...target.devices] },
+        new Set(restarting ? [device] : []),
+      ).devices[0]?.modes;
+    expect(project("local-agents")).toMatchObject(
+      ["read-only", "edits", "full"].map((tier) => ({
+        policy: { tier, requiresOwnerReview: tier === "full", canSwitch: true, restarts: true },
+      })),
+    );
+    expect(project("local-agents", true)?.[0]?.policy?.canSwitch).toBe(false);
+    expect(project("another")?.[0]?.policy).toBeUndefined();
+    expect(
+      projectTargetModes(
+        "local-agents",
+        { ...target, key: "claude", devices: [...target.devices] },
+        new Set(),
+      ).devices[0]?.modes,
+    ).toEqual([]);
   });
 
   it("lists modes with valid launch metadata and rejects malformed metadata", async () => {

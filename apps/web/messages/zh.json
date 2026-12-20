@@ -61,7 +61,7 @@
     "grant": "确认授权",
     "grantHint": "保存任务后，请核对设备权限再启用无人值守运行。",
     "none": "无",
-    "takeover": "接管或切换模式",
+    "switchMode": "切换模式",
     "launch": "启动本地智能体会话",
     "confirm": "确认",
     "launchScopeShort": "{agent} · {mode} · {root}",

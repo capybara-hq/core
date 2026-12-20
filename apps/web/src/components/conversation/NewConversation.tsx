@@ -358,7 +358,11 @@ export function useNewConversationPage(
     }
   };
 
-  const [review, setReview] = useState<{ launch: LocalLaunch; answer: (yes: boolean) => void }>();
+  const [review, setReview] = useState<{
+    launch: LocalLaunch;
+    label: string;
+    answer: (yes: boolean) => void;
+  }>();
   const send = async (m: ComposerMessage): Promise<SendResult> => {
     if (!agent && !pickedTarget) return { ok: false, error: new Error("no agent") };
     if (inFlight.current) return { ok: false, error: new Error("a first message is on its way") };
@@ -376,12 +380,11 @@ export function useNewConversationPage(
         ...(device.project !== undefined ? { project: device.project } : {}),
         ...targetChoice.picks,
       };
-      if (pickedTarget.extension === "local-agents") {
-        const mode = targetChoice.picks.mode;
-        const targetDevice = pickedTarget.target.devices.find(
-          (d) => d.deviceId === device.deviceId,
-        );
-        const launch = targetDevice?.modes.find((m) => m.id === mode)?.launch;
+      const mode = targetChoice.picks.mode;
+      const targetDevice = pickedTarget.target.devices.find((d) => d.deviceId === device.deviceId);
+      const option = targetDevice?.modes.find((m) => m.id === mode);
+      if (option?.policy?.requiresOwnerReview) {
+        const launch = option.launch;
         if (
           targetDevice?.restarting ||
           !launch ||
@@ -400,7 +403,7 @@ export function useNewConversationPage(
         };
         inFlight.current = true;
         const accepted = await new Promise<boolean>((answer) =>
-          setReview({ launch: confirmedLaunch, answer }),
+          setReview({ launch: confirmedLaunch, label: option.label[locale], answer }),
         );
         inFlight.current = false;
         if (!accepted || !alive.current) return { ok: false, error: new Error("Cancelled") };
@@ -614,6 +617,8 @@ export function useNewConversationPage(
         {review && (
           <LaunchReview
             launch={review.launch}
+            label={review.label}
+            full
             name={chosenDevice ? nameOf(chosenDevice) : review.launch.deviceId}
             cancel={() => {
               review.answer(false);

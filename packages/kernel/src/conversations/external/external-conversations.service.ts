@@ -97,7 +97,54 @@ export interface ConversationTargetItem {
   /** The extension's display name, for `lib/extension-label.ts`; null when it has none. */
   displayName: LocalizedName | null;
   target: Omit<ConversationTargetInfo, "devices"> & {
-    devices: (ConversationTargetInfo["devices"][number] & { restarting?: boolean })[];
+    devices: (Omit<ConversationTargetInfo["devices"][number], "modes"> & {
+      restarting?: boolean;
+      modes: (TargetOption & {
+        policy?: {
+          tier: ReturnType<typeof localAgentModePolicy>["tier"];
+          requiresOwnerReview: boolean;
+          canSwitch: boolean;
+          restarts: boolean;
+        };
+      })[];
+    })[];
+  };
+}
+
+/** Only the kernel can advertise a managed switch. Admission checks the actual choice again. */
+export function projectTargetModes(
+  extension: string,
+  target: ConversationTargetInfo,
+  restarting: ReadonlySet<string>,
+): ConversationTargetItem["target"] {
+  if (extension !== "local-agents") return target;
+  return {
+    ...target,
+    devices: target.devices.map((device) => {
+      const busy = restarting.has(device.deviceId);
+      const modes = device.modes.flatMap((option) => {
+        const launch = option.launch;
+        if (!launch || launch.agent !== target.key || launch.mode !== option.id) return [];
+        const { tier, requiresOwnerReview } = localAgentModePolicy(
+          launch.agent,
+          "person",
+          launch.mode,
+        );
+        // confirmMode ends the previous work tree before the next send starts a new one.
+        return [
+          {
+            ...option,
+            policy: {
+              tier,
+              requiresOwnerReview,
+              canSwitch: device.ready !== false && !busy,
+              restarts: true,
+            },
+          },
+        ];
+      });
+      return { ...device, restarting: busy, modes };
+    }),
   };
 }
 
@@ -411,6 +458,7 @@ export class ExternalConversationsService {
             (a) => p.impl.targets(a),
           );
           const targets = this.validTargets(p.extension, raw);
+          let restarting = new Set<string>();
           if (p.extension === "local-agents") {
             const placements = await this.db
               .selectFrom("device_service_placements")
@@ -420,7 +468,7 @@ export class ExternalConversationsService {
               .where("extension", "=", p.extension)
               .where("service", "=", "agents")
               .execute();
-            const restarting = new Set(
+            restarting = new Set(
               placements
                 .filter(
                   (r) =>
@@ -430,11 +478,11 @@ export class ExternalConversationsService {
                 )
                 .map((r) => r.device_id),
             );
-            for (const target of targets)
-              for (const device of target.devices)
-                Object.assign(device, { restarting: restarting.has(device.deviceId) });
           }
-          return { p, targets };
+          return {
+            p,
+            targets: targets.map((target) => projectTargetModes(p.extension, target, restarting)),
+          };
         } catch (err) {
           this.log.warn("conversation target provider left out of the list", {
             orgId,
