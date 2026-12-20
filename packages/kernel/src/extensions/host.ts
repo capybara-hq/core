@@ -145,6 +145,7 @@ import {
   revisionsLiveReplicasServe,
   servingKeysOf,
 } from "./approved-permissions.js";
+import { arkDeploymentSchema } from "./ark-discovery.js";
 import { autoGrantRefusal } from "./auto-grant.js";
 import { ExtensionBlobIntegrityError } from "./blobs.js";
 import { deploymentConfigHash } from "./config-hash.js";
@@ -1427,7 +1428,9 @@ export class ExtensionHost {
      * Each hook call's effective config for its organization, and the providers excluded from an
      * org's point resolution (layering spec A §6).
      */
-    @Inject(EffectiveConfigs) private readonly effective: Pick<EffectiveConfigs, "get">,
+    @Inject(EffectiveConfigs)
+    private readonly effective: Pick<EffectiveConfigs, "get"> &
+      Partial<Pick<EffectiveConfigs, "forArkDiscovery">>,
     /** `ctx.models`: the embeddings broker (spec B §5.4). */
     @Inject(ModelEmbeddings) embeddings: Pick<ModelEmbeddings, "embed" | "describe">,
     /** `ctx.models.generateImage`: the image generation calls (image generation spec §5.5). */
@@ -1653,6 +1656,9 @@ export class ExtensionHost {
             testResolution: testResolutionOf(testNet.hosts, testNet.ca),
           };
     this.deps = {
+      ...(this.effective.forArkDiscovery && {
+        arkConfig: this.effective.forArkDiscovery.bind(this.effective),
+      }),
       db: kdb.pool,
       dbUrl: c.db.url,
       connectTimeoutMs: c.db.connectTimeoutMs,
@@ -3324,8 +3330,18 @@ export class ExtensionHost {
     if (!matchesSection(manifest, c.d.name, c.d.section.manifest)) {
       throw new ManifestMismatchError(c.d.name, manifest.name);
     }
-    this.importedManifests.set(c.d.name, { sha256: c.d.sha256, manifest });
-    return manifest;
+    // Never pass raw management credentials to an imported refinement or transform.
+    const reviewed = c.d.section.manifest.permissions?.arkDiscovery
+      ? {
+          ...manifest,
+          config: {
+            ...manifest.config,
+            deployment: arkDeploymentSchema(manifest, c.d.section.configSchemas?.deployment),
+          },
+        }
+      : manifest;
+    this.importedManifests.set(c.d.name, { sha256: c.d.sha256, manifest: reviewed });
+    return reviewed;
   }
 
   /**

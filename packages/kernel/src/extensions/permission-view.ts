@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import {
+  ARK_DISCOVERY_KEY,
+  ARK_REGION_PROFILE,
   type ChannelCredentialDeclaration,
   CREDENTIAL_PLACEMENT_KEY_PREFIXES,
   type CredentialDestination,
@@ -476,6 +478,13 @@ export function permissionGroups(
         key: channelCredentialKey(item),
         purpose: item.purpose,
       },
+    );
+  }
+  if (p.arkDiscovery) {
+    const { origins, query } = ARK_REGION_PROFILE.listEndpoints;
+    scopedSecretItems.set(
+      `Ark POST {${Object.values(origins).join(" | ")}}/?${query} (management.accessKeyId, management.secretAccessKey)`,
+      { key: ARK_DISCOVERY_KEY, purpose: p.arkDiscovery.purpose },
     );
   }
   for (const item of p.credentialPlacements ?? []) {

@@ -51,6 +51,8 @@ export function hiddenConfigPaths(
   manifest: Pick<ExtensionManifest, "provides" | "permissions" | "config">,
   inProcess: boolean,
 ): string[] {
+  if (manifest.permissions?.arkDiscovery)
+    return ["management", ...(inProcess ? pushCredentialPaths(manifest) : [])];
   return inProcess ? pushCredentialPaths(manifest) : [];
 }
 

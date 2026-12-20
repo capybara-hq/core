@@ -164,7 +164,13 @@ export * from "./ui-resolve.js";
 export * from "./ui-slots.js";
 export * from "./usage-counter.js";
 export {
+  ARK_DISCOVERY_KEY,
   ARK_REGION_PROFILE,
+  type ArkDiscovery,
+  type ArkDiscoveryDeclaration,
+  type ArkDiscoveryResult,
+  type ArkEndpointPage,
+  arkDiscoverySchema,
   BAILIAN_REGION_PROFILE,
   VENDOR_REGION_PROFILES,
   type VendorRegionProfile,

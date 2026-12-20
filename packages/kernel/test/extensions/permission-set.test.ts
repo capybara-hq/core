@@ -772,6 +772,13 @@ describe("versioned permission catalog", () => {
           purpose,
         },
       ],
+      arkDiscovery: {
+        profile: "ark-v1",
+        action: "ListEndpoints",
+        accessKeyId: "management.accessKeyId",
+        secretAccessKey: "management.secretAccessKey",
+        purpose,
+      },
       net: {
         deviceEngine: [{ name: "docker", purpose }],
         privateEndpoints: [{ alias: "object-store", purpose }],

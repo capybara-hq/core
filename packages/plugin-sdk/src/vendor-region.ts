@@ -1,3 +1,50 @@
+import { z } from "zod";
+
+export const ARK_DISCOVERY_KEY = "permissions.net.credential-exchange:ark-v1:ListEndpoints";
+export const arkDiscoverySchema = z.strictObject({
+  profile: z.literal("ark-v1"),
+  action: z.literal("ListEndpoints"),
+  accessKeyId: z.literal("management.accessKeyId"),
+  secretAccessKey: z.literal("management.secretAccessKey"),
+  purpose: z.strictObject({
+    en: z.string().trim().min(1).max(500),
+    zh: z.string().trim().min(1).max(500),
+  }),
+});
+export type ArkDiscoveryDeclaration = z.infer<typeof arkDiscoverySchema>;
+export interface ArkEndpointPage {
+  PageNumber: number;
+  PageSize: number;
+}
+export type ArkDiscoveryResult =
+  | {
+      ok: true;
+      Result: {
+        TotalCount?: number;
+        Items: Array<{
+          Id: string;
+          Name: string;
+          Status: string;
+          ModelReference?: { FoundationModel: { Name: string; ModelVersion: string } };
+        }>;
+      };
+    }
+  | {
+      ok: false;
+      reason:
+        | "management_access_denied"
+        | "management_unavailable"
+        | "management_transport"
+        | "management_vendor_error"
+        | "management_invalid_response"
+        | "management_refused";
+    };
+/** Bound to this invocation. The kernel selects the account, endpoint and signing time. */
+export interface ArkDiscovery {
+  readonly present: boolean;
+  listEndpoints(body: ArkEndpointPage): Promise<ArkDiscoveryResult>;
+}
+
 /**
  * Fixed vendor region profiles for credential placements whose destination is derived from a
  * region (and a workspace) in config, never from a URL. Each profile is versioned and frozen: a
@@ -22,6 +69,19 @@ export const ARK_REGION_PROFILE = Object.freeze({
   regionField: "region",
   defaultRegion: "cn-beijing",
   prefix: "/api/v3",
+  listEndpoints: Object.freeze({
+    method: "POST",
+    path: "/",
+    query: "Action=ListEndpoints&Version=2024-01-01",
+    origins: Object.freeze({
+      "cn-beijing": "https://ark.cn-beijing.volcengineapi.com",
+      "cn-shanghai": "https://ark.cn-shanghai.volcengineapi.com",
+    }),
+    body: z.strictObject({
+      PageNumber: z.number().int().min(1).max(100),
+      PageSize: z.number().int().min(1).max(100),
+    }) as z.ZodType<ArkEndpointPage>,
+  } as const),
   origins: Object.freeze({
     "cn-beijing": "https://ark.cn-beijing.volces.com",
     "cn-shanghai": "https://ark.cn-shanghai.volces.com",

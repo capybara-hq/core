@@ -50,6 +50,7 @@ import { type PluginSetupGuide, SETUP_GUIDE_LIMITS, SETUP_GUIDE_PLACES } from ".
 import { type PluginThemeRef, THEME_LIMITS, themeIdOf } from "./theme.js";
 import { EXTENSION_TOOL_NAME } from "./tool.js";
 import { parseSlotRef, uiSlot } from "./ui-slots.js";
+import { arkDiscoverySchema } from "./vendor-region.js";
 
 /**
  * The plugin manifest `.capybara-plugin/plugin.json` (package ecosystem spec §4.1). A plugin is a
@@ -320,6 +321,7 @@ const staticExtensionManifest = z.strictObject({
     silentTools: z.array(silentTool).optional(),
     pushDelivery: pushDeliveryEndpointsSchema.optional(),
     channelCredentials: channelCredentialsSchema.optional(),
+    arkDiscovery: arkDiscoverySchema.optional(),
     credentialPlacements: credentialPlacementsSchema.optional(),
     identityPolicy: identityPolicySchema.optional(),
     secretReferences: z
@@ -797,6 +799,20 @@ const schema = z
     for (const { path, message } of configFieldOwnership(connection, "connection").problems)
       issue(["extension", "configSchemas", "channel", path], message);
     const platform = (path: string) => configPathLevel(levels, path) === "platform";
+    const ark = em.permissions.arkDiscovery;
+    if (ark) {
+      for (const path of [ark.accessKeyId, ark.secretAccessKey]) {
+        if (
+          !fieldSpecs.get(path) ||
+          configSchemaProperty(deployment, path)?.["x-secret"] !== true ||
+          platform(path) !== platform("region")
+        )
+          issue(
+            ["extension", "manifest", "permissions", "arkDiscovery"],
+            "Ark discovery requires two secret fields scoped with region",
+          );
+      }
+    }
     // In-process packages may declare an unmarked placement that isolated org calls cannot use.
     // Admission and the broker enforce the full input policy before granting a reference.
     for (const item of em.permissions.credentialPlacements ?? []) {

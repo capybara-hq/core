@@ -1,4 +1,5 @@
 import { createHmac } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type {
   Channel,
   DurableEffectOptions,
@@ -8,6 +9,8 @@ import type {
 import {
   AGENTS_KEY,
   type AgentsCtx,
+  ARK_DISCOVERY_KEY,
+  type ArkDiscovery,
   type AvailableHook,
   CHANNEL_EXTENSION_POINT,
   CONNECTOR_EXTENSION_POINT,
@@ -50,6 +53,8 @@ import {
   identityTenantExchangeKey,
   type Logger,
   MODEL_PROVIDER_EXTENSION_POINT_V2,
+  type ModelCallOptions,
+  type ModelProvider,
   OBJECT_STORE_EXTENSION_POINT,
   type ObjectStore,
   PEOPLE_FIELD_KEY_PREFIX,
@@ -108,6 +113,7 @@ import type {
 import type { ServiceEventHandler, ServiceEventsBackend } from "../device-access/service-events.js";
 import { type DialInAccess, expectedConnection } from "../dial-in/access.js";
 import { ApiError } from "../errors.js";
+import { arkDiscovery } from "../extensions/ark-discovery.js";
 import { enabledExtensionsQuery } from "../extensions/enabled.js";
 import { checkHookRegistration, type RegisteredHook } from "../extensions/hooks.js";
 import { InflightTracker } from "../extensions/inflight.js";
@@ -219,6 +225,10 @@ export interface KernelDeps {
    * Absent (a ctx built alone in a test): `ctx.net.fetch` rejects every request.
    */
   net?: ExtensionNetServices;
+  arkConfig?(
+    orgId: string,
+    plugin: string,
+  ): Promise<import("../extensions/effective-config.js").EffectiveConfig>;
   /**
    * The host's hook registry: `ctx.models.embed` and `generateImage` fire `model.request` through
    * it (spec B §5.4, image generation spec §5.6).
@@ -2470,6 +2480,56 @@ export function createExtensionContext(
       },
     };
   }
+  // Capture the kernel transport before setup. A plugin replacing ctx.net.fetch never sees a signature.
+  let signedFetch: KernelExtensionNet["fetch"] | undefined;
+  async function withDiscovery<T>(args: ModelCallOptions, run: (op: ArkDiscovery) => Promise<T>) {
+    const { orgId } = args;
+    const read = async () =>
+      orgId === undefined ? live.value : await deps.arkConfig?.(orgId, name);
+    const initial = await read();
+    const snapshot = structuredClone(initial);
+    const raw =
+      orgId === undefined
+        ? initial
+        : (initial as { ok?: boolean; config?: unknown } | undefined)?.config;
+    const controller = new AbortController();
+    const link = linkSignals([controller.signal, args.signal, lifecycle.signal]);
+    try {
+      const same = isDeepStrictEqual(withoutPaths(raw, hiddenPaths), args.config);
+      const discovery = arkDiscovery(same ? raw : undefined, {
+        signal: link.signal,
+        grant: async () =>
+          !!lease &&
+          same &&
+          isDeepStrictEqual(snapshot, await read()) &&
+          (await lease.confirm(ARK_DISCOVERY_KEY)) &&
+          (await lease.confirm(`provides:${MODEL_PROVIDER_EXTENSION_POINT_V2}`)),
+        send: async (url, init) => {
+          if (!signedFetch) throw new Error("Ark transport unavailable");
+          return signedFetch(
+            url,
+            init,
+            { ...(orgId !== undefined && { orgId }), publicOnly: true },
+            undefined,
+            undefined,
+            leaseSignal(ARK_DISCOVERY_KEY),
+          );
+        },
+      });
+      return await run(discovery);
+    } finally {
+      controller.abort();
+      link.dispose();
+    }
+  }
+  function withArkListing(provider: ModelProvider): ModelProvider {
+    const shell = Object.create(provider) as ModelProvider;
+    Object.defineProperty(shell, "listModels", {
+      value: (opts: ModelCallOptions = {}) =>
+        withDiscovery(opts, (arkDiscovery) => provider.listModels({ ...opts, arkDiscovery })),
+    });
+    return shell;
+  }
   const ctx: Omit<KernelExtensionContext, GatedKey> = {
     ...(identity.inProcess === false && scopedSecrets !== undefined && { scopedSecrets }),
     ...(modelGateway && { modelGateway }),
@@ -2774,7 +2834,12 @@ export function createExtensionContext(
             place === "channel-connection" && perms.channelCredentials?.length
               ? (args: SetupCheckArgs) =>
                   brokeredChannelCheck(channelHost(), id, args, run as RegisteredSetupCheck["run"])
-              : (run as RegisteredSetupCheck["run"]),
+              : place === "extension-deployment" && perms.arkDiscovery
+                ? (args: SetupCheckArgs) =>
+                    withDiscovery({ config: args.config, signal: args.signal }, (arkDiscovery) =>
+                      (run as RegisteredSetupCheck["run"])({ ...args, arkDiscovery }),
+                    )
+                : (run as RegisteredSetupCheck["run"]),
             `${SETUP_CHECK_KEY_PREFIX}${id}`,
           ),
         });
@@ -2946,7 +3011,12 @@ export function createExtensionContext(
           : checked,
         extensionPoint,
       );
-      const served = extensionPoint === PUSH_PROVIDER_EXTENSION_POINT ? brokeredPush(gated) : gated;
+      const served =
+        extensionPoint === PUSH_PROVIDER_EXTENSION_POINT
+          ? brokeredPush(gated)
+          : extensionPoint === MODEL_PROVIDER_EXTENSION_POINT_V2 && perms.arkDiscovery
+            ? withArkListing(gated as ModelProvider)
+            : gated;
       // the gate and the push broker serve other objects than `impl` (gateProvider's shell is an
       // Object.create of it): they keep its isolated mark, so callers get the lane start budget
       if (
@@ -3049,6 +3119,7 @@ export function createExtensionContext(
       configurable: false,
     });
   };
+  if (perms.arkDiscovery) signedFetch = ctx.net.fetch.bind(ctx.net);
   gated("secrets", secretsApi);
   gated("storage", storageApi);
   gated("models", modelsApi);

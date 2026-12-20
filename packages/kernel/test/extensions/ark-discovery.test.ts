@@ -1,0 +1,280 @@
+import type { ExtensionManifest } from "@capybara-hq/plugin-sdk";
+import { expect, it, vi } from "vitest";
+import { z } from "zod";
+import { arkDeploymentSchema, arkDiscovery } from "../../src/extensions/ark-discovery.js";
+import { hiddenConfigPaths, withoutPaths } from "../../src/push/credential-mask.js";
+
+const management = { accessKeyId: "AKLTEXAMPLE", secretAccessKey: "c2VjcmV0LWV4YW1wbGU=" };
+const config = { region: "cn-beijing", management };
+const page = { PageNumber: 1, PageSize: 100 };
+const item = {
+  Id: "ep-1",
+  Name: "example",
+  Status: "Running",
+  ModelReference: { FoundationModel: { Name: "model", ModelVersion: "1" } },
+};
+const canary = "UNKNOWN_VENDOR_FIELD";
+const raw = {
+  Result: { Items: [{ ...item, extra: canary }], TotalCount: 1, extra: canary },
+  extra: canary,
+};
+function fixture(response: unknown = raw, status = 200, region = "cn-beijing") {
+  const send = vi.fn(async (_url: string, _init: RequestInit) =>
+    Response.json(response, { status }),
+  );
+  const grant = vi.fn(async () => true);
+  const discovery = arkDiscovery(
+    { ...config, region },
+    {
+      grant,
+      send,
+      signal: new AbortController().signal,
+      now: () => new Date("2026-11-08T01:02:03.456Z"),
+    },
+  );
+  return { send, grant, discovery };
+}
+it.each([
+  "Action",
+  "Version",
+  "host",
+  "region",
+  "query",
+  "body",
+  "Authorization",
+  "X-Date",
+  "X-Content-Sha256",
+  "signature",
+  "credential",
+  "accessKeyId",
+  "secretAccessKey",
+])("rejects caller %s", async (key) => {
+  const { discovery, send } = fixture();
+  expect(await discovery.listEndpoints({ ...page, [key]: "other" })).toEqual({
+    ok: false,
+    reason: "management_refused",
+  });
+  expect(send).not.toHaveBeenCalled();
+});
+it("rejects regions outside the profile", async () => {
+  const { discovery, send } = fixture(raw, 200, "us-west-1");
+  expect((await discovery.listEndpoints(page)).ok).toBe(false);
+  expect(send).not.toHaveBeenCalled();
+});
+it("matches the Ark plugin's fixed V4 vector and drops vendor extras", async () => {
+  const { send, discovery } = fixture();
+  expect(await discovery.listEndpoints(page)).toEqual({
+    ok: true,
+    Result: { Items: [item], TotalCount: 1 },
+  });
+  const [url, init] = send.mock.calls[0]!;
+  expect(url).toBe(
+    "https://ark.cn-beijing.volcengineapi.com/?Action=ListEndpoints&Version=2024-01-01",
+  );
+  expect(new Headers(init.headers).get("authorization")).toBe(
+    "HMAC-SHA256 Credential=AKLTEXAMPLE/20261108/cn-beijing/ark/request, SignedHeaders=content-type;host;x-content-sha256;x-date, Signature=978c2a8abf05958ba5919a095a442e8b44fac10336af30af43c7e92bde59ea31",
+  );
+});
+it.each(["AccessDenied", "PermissionDenied", "Forbidden.NoPermission"])(
+  "reduces %s to a fixed reason",
+  async (Code) => {
+    const { discovery, send } = fixture(
+      { ResponseMetadata: { Error: { Code, Message: canary } }, extra: management },
+      403,
+    );
+    expect(await discovery.listEndpoints(page)).toEqual({
+      ok: false,
+      reason: "management_access_denied",
+    });
+    expect(send).toHaveBeenCalledOnce();
+  },
+);
+it("rejects a revoked second page", async () => {
+  const { discovery, grant, send } = fixture();
+  expect((await discovery.listEndpoints(page)).ok).toBe(true);
+  grant.mockResolvedValue(false);
+  expect(await discovery.listEndpoints({ ...page, PageNumber: 2 })).toEqual({
+    ok: false,
+    reason: "management_refused",
+  });
+  expect(send).toHaveBeenCalledOnce();
+});
+it.each([true, false])(
+  "keeps management out of extension config and plugin refinements (inProcess=%s)",
+  (inProcess) => {
+    const refine = vi.fn(() => true);
+    const manifest = {
+      provides: ["model-provider@2"],
+      permissions: { arkDiscovery: {} },
+      config: { deployment: z.object({ management: z.unknown().refine(refine) }) },
+    } as unknown as ExtensionManifest;
+    const schema = arkDeploymentSchema(manifest, {
+      type: "object",
+      properties: {
+        region: { type: "string" },
+        management: {
+          type: "object",
+          properties: {
+            accessKeyId: { type: "string", "x-secret": true },
+            secretAccessKey: { type: "string", "x-secret": true },
+          },
+        },
+      },
+    });
+    const parsed = schema.parse(config);
+    expect(parsed).toEqual(config);
+    expect(refine).not.toHaveBeenCalled();
+    expect(withoutPaths(parsed, hiddenConfigPaths(manifest, inProcess))).toEqual({
+      region: "cn-beijing",
+    });
+  },
+);
+
+import type { ArkDiscovery, ModelProvider, SetupCheckArgs } from "@capybara-hq/plugin-sdk";
+import { createExtensionContext, type KernelDeps } from "../../src/ctx/create-ctx.js";
+import { createDb } from "../../src/db/pool.js";
+import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
+import { ChildRegistrationLedger } from "../../src/extensions/isolated/child-registration.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
+
+it.each([true, false])(
+  "delivers only management presence at setup, listing and deployment check (inProcess=%s)",
+  async (inProcess) => {
+    const seen: unknown[] = [];
+    const log = vi.fn();
+    const db = createDb("postgres://unused@127.0.0.1:1/unused", 1);
+    const deps = {
+      db,
+      keyring: { deriveKey: () => ({ current: Buffer.alloc(32, 1) }) },
+      locks: { lease: async () => false },
+      runWorkers: false,
+      log: { info: log, warn: log, error: log, debug: log },
+      arkConfig: async () => ({ ok: true, source: "copy", config }),
+    } as unknown as KernelDeps;
+    const manifest = {
+      sdk: "^0.1.0-rc.0",
+      setup() {},
+      name: "ark",
+      version: "1.0.0",
+      provides: ["model-provider@2"],
+      permissions: {
+        arkDiscovery: {
+          profile: "ark-v1",
+          action: "ListEndpoints",
+          accessKeyId: "management.accessKeyId",
+          secretAccessKey: "management.secretAccessKey",
+          purpose: { en: "List", zh: "列表" },
+        },
+        setupChecks: ["management"],
+      },
+    } as ExtensionManifest;
+    const ctx = createExtensionContext(deps, manifest, config, undefined, {
+      sha256: "a".repeat(64),
+      inProcess,
+      db,
+    });
+    const inspect = async (args: { arkDiscovery?: ArkDiscovery; config?: unknown }) => {
+      seen.push(args);
+      expect(args.config).toEqual({ region: config.region });
+      expect(args.arkDiscovery?.present).toBe(true);
+      expect(await args.arkDiscovery?.listEndpoints(page)).toEqual({
+        ok: false,
+        reason: "management_refused",
+      });
+    };
+    try {
+      seen.push(ctx.config);
+      ctx.provide("model-provider@2", {
+        listModels: async (opts = {}) => {
+          await inspect(opts);
+          return [];
+        },
+        stream() {
+          throw new Error("unused");
+        },
+      } as ModelProvider);
+      const served = ctx.provided.get("model-provider@2") as ModelProvider;
+      await served.listModels({ config: ctx.config });
+      await withOrgScope("org", () => served.listModels({ orgId: "org", config: ctx.config }));
+      ctx.setup.check("management", {
+        place: "extension-deployment",
+        run: async (args) => {
+          await inspect(args);
+          return { status: "ok" };
+        },
+      });
+      const check = ctx.setupChecks.get("management");
+      expect(check).toBeDefined();
+      await check?.run({
+        orgId: null,
+        locale: "en",
+        mode: null,
+        signal: new AbortController().signal,
+        config: ctx.config,
+        target: { kind: "extension-deployment", plugin: "ark", config: ctx.config },
+      });
+      expect(seen).toHaveLength(4);
+      for (const key of Object.values(management)) {
+        expect(JSON.stringify([seen, log.mock.calls])).not.toContain(key);
+        expect(Object.values(process.env).includes(key)).toBe(false);
+      }
+    } finally {
+      await ctx.close();
+    }
+  },
+);
+
+it.each([200, 403])(
+  "sends the isolated setup callback only projected RPC data for HTTP %i",
+  async (status) => {
+    const { discovery } = fixture(
+      status === 200
+        ? raw
+        : { ResponseMetadata: { Error: { Code: "AccessDenied", Message: canary } } },
+      status,
+    );
+    const signal = new AbortController().signal;
+    const frames: unknown[] = [];
+    const broker = createIsolatedBroker({
+      ctx: {},
+      plugin: "ark",
+      revision: "test",
+      current: () => true,
+    } as unknown as Parameters<typeof createIsolatedBroker>[0]);
+    const ledger = new ChildRegistrationLedger(
+      undefined,
+      undefined,
+      async <T>(domain: string, method: string, args: unknown[]) => {
+        const result = await broker(
+          `broker.${domain}.${method}`,
+          args,
+          { mode: "setupCheck", signal, cleanup: new Set(), arkDiscovery: discovery },
+          signal,
+        );
+        frames.push(args, result);
+        return result as T;
+      },
+    );
+    ledger.runners().setup.check("management", {
+      place: "extension-deployment",
+      run: async (args: SetupCheckArgs) => {
+        frames.push(args);
+        const reply = await args.arkDiscovery?.listEndpoints(page);
+        expect(reply).toEqual(
+          status === 200
+            ? { ok: true, Result: { Items: [item], TotalCount: 1 } }
+            : { ok: false, reason: "management_access_denied" },
+        );
+        return { status: "ok" };
+      },
+    });
+    ledger.seal();
+    await ledger.handler("setup.check:management")(
+      [{ target: { kind: "extension-deployment" }, arkDiscovery: { present: true } }],
+      signal,
+      { region: config.region },
+    );
+    for (const value of [canary, ...Object.values(management), "Signature="])
+      expect(JSON.stringify(frames)).not.toContain(value);
+  },
+);

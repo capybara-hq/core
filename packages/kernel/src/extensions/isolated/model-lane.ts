@@ -347,6 +347,8 @@ function dispatchCall(
           if (project) {
             credentialConfig = credentialCall(method, resolution, snapshot);
             view = project(credentialConfig);
+            if (method === "listModels" && opts.arkDiscovery)
+              view.credentialPresent["management"] = opts.arkDiscovery.present;
             if (host.modelGateway) view.config = host.modelGateway.project(view.config);
           }
           const original = grant;
@@ -388,6 +390,8 @@ function dispatchCall(
             mode,
             orgId,
             ...(credentialConfig && { credentialConfig }),
+            ...(method === "listModels" &&
+              opts.arkDiscovery && { arkDiscovery: opts.arkDiscovery }),
             signal: live,
             codec,
             admission,

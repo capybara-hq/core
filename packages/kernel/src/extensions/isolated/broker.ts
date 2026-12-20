@@ -1368,6 +1368,18 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
         )
           return refuse();
       }
+      if (name === "ark.listEndpoints") {
+        if (
+          !scope.arkDiscovery ||
+          args.length !== 1 ||
+          (scope.mode !== "setupCheck" &&
+            (scope.model?.method !== "model.listModels" || !scope.codec?.takeNetFetch()))
+        )
+          return refuse();
+        return scope.arkDiscovery.listEndpoints(
+          args[0] as import("@capybara-hq/plugin-sdk").ArkEndpointPage,
+        );
+      }
       if (name === "net.upload" || name === "net.chunk" || name === "net.discard") {
         if (
           !config ||

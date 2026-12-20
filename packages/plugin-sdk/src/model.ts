@@ -600,6 +600,8 @@ export class ModelError extends Error {
  * A standalone conformance run may omit both orgId and config.
  */
 export interface ModelCallOptions {
+  /** Available only during a reviewed Ark listing or deployment check. */
+  readonly arkDiscovery?: import("./vendor-region.js").ArkDiscovery;
   orgId?: string;
   config?: unknown;
   /** Cancellation for catalog discovery. Streaming, embedding and image calls require it. */

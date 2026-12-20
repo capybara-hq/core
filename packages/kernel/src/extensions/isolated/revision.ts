@@ -1618,7 +1618,7 @@ async function bind(
       /** An HTTP route invocation's exchange, and a lease for a stream or socket (3.2b). */
       exchange?: Pick<
         Invocation,
-        "http" | "lease" | "work" | "channel" | "channelProbe" | "route" | "person"
+        "http" | "lease" | "work" | "channel" | "channelProbe" | "arkDiscovery" | "route" | "person"
       >;
       /** A connector session call: on its lease, or on a new one (plan task 3.2d). */
       pin?: ConnectorPin;
@@ -2406,6 +2406,13 @@ async function bind(
               config?: unknown;
             };
             args.target = target;
+          }
+          if (meta.target.kind === "extension-deployment" && meta.arkDiscovery) {
+            args.arkDiscovery = { present: meta.arkDiscovery.present };
+            return send<SetupCheckResult>(id, [args], scoped, {
+              setupCheck: true,
+              exchange: { arkDiscovery: meta.arkDiscovery },
+            });
           }
           return send<SetupCheckResult>(id, [args], scoped, { setupCheck: true });
         },

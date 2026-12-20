@@ -95,6 +95,7 @@ export async function invokeChildModel(
   context: { signal: AbortSignal; orgId?: string },
   read: (frame: unknown) => Promise<unknown>,
   transfer?: { method: string; writer: StreamWriter },
+  discovery?: import("@capybara-hq/plugin-sdk").ArkDiscovery["listEndpoints"],
 ) {
   if (
     args.length !== 2 ||
@@ -127,6 +128,14 @@ export async function invokeChildModel(
     async () => {
       switch (call.method) {
         case "listModels":
+          if (discovery && Object.hasOwn(opts.credentialPresent, "management")) {
+            const { management, ...credentialPresent } = opts.credentialPresent;
+            return provider.listModels({
+              ...opts,
+              credentialPresent,
+              arkDiscovery: { present: management === true, listEndpoints: discovery },
+            });
+          }
           return provider.listModels(opts);
         case "embed":
           if (provider.embed) return provider.embed(call.request, opts);

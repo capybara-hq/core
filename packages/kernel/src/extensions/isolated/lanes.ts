@@ -252,6 +252,7 @@ export interface Invocation {
   deviceWork?: DeviceWork;
   /** Validate the terminal result while the foreground lease is still charged. */
   settleExec?: (reply: unknown, signal: AbortSignal) => Promise<void>;
+  arkDiscovery?: import("@capybara-hq/plugin-sdk").ArkDiscovery;
   model?: ModelLaneCall;
   orgId?: string | undefined;
   mode: InvocationMode;
