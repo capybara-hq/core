@@ -45,7 +45,10 @@ export function ChannelCard({
         c.status === "disabled"
           ? { label: t("status.disabled"), tone: "muted" }
           : failing
-            ? { label: t("status.error"), tone: "fail" }
+            ? {
+                label: t(c.consumedEvents?.degraded ? "status.degraded" : "status.error"),
+                tone: "fail",
+              }
             : { label: t("status.active"), tone: "ok" }
       }
     />

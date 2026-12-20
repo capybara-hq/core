@@ -19,9 +19,11 @@ import { z } from "zod";
 import { configFields } from "../config/fields.js";
 import type { KernelExtensionNet } from "../ctx/net.js";
 import { isolatedDeploymentSchema } from "../extensions/isolated/admission.js";
+import { recordChannelFailure } from "../infra/metrics/kernel-metrics.js";
 import { linkSignals } from "../linked-signal.js";
 import type { PlatformBoundFetch } from "../net/platform-routes.js";
 import { TELEGRAM_PUBLIC, telegramMethods } from "../net/telegram-endpoint.js";
+import { type EventRefusal, sanitizedLark } from "./lark-codec.js";
 import { discover, serve } from "./lark-socket.js";
 import { SlackCommands } from "./slack-command.js";
 
@@ -225,7 +227,11 @@ export function authenticate(
       method: "POST",
       receivedAt: r.receivedAt,
       headers: { "content-type": "application/json" },
-      body: Buffer.from(sanitized(payload, privateValues)),
+      body: Buffer.from(
+        scheme === "lark-event"
+          ? (sanitizedLark(payload, privateValues) ?? deny())
+          : sanitized(payload, privateValues),
+      ),
     };
   } catch {
     return scheme === "lark-event" && c.encryptKey ? rejected : { kind: "reject", status: 400 };
@@ -735,7 +741,10 @@ export function channelAuthority(env: Environment) {
   };
   // This path belongs to the gateway, outside the RPC invocation. The child
   // gets one short webhook invocation per sanitized event, even on a long lease.
-  async function longConnection(deliver: (data: Uint8Array, live: AbortSignal) => Promise<void>) {
+  async function longConnection(
+    deliver: (data: Uint8Array, live: AbortSignal) => Promise<void>,
+    record?: RecordEvent,
+  ) {
     const current = async () => {
       try {
         if (env.operation !== "channel.connect") return deny();
@@ -747,6 +756,7 @@ export function channelAuthority(env: Environment) {
           await bindGrant(channelCredentialKey(event));
         }
       } catch {
+        lifetime.abort();
         throw new Error("socket_grant_refused");
       }
     };
@@ -807,14 +817,30 @@ export function channelAuthority(env: Environment) {
           c,
           async (body) => {
             await current();
-            await deliver(body, live);
-            await current();
+            try {
+              await deliver(body, live);
+            } finally {
+              await current();
+            }
           },
           live,
+          async (refusal) => {
+            await current();
+            if (!record) return deny();
+            await record(refusal);
+            recordChannelFailure(refusal.reason);
+            await current();
+          },
+          () => recordChannelFailure("socket_unknown_frame"),
         );
         reason = "socket_closed";
-      } catch {
-        /* Never propagate a transport exception containing the discovery ticket. */
+      } catch (e) {
+        // Only re-create known reasons. Transport errors can carry ticket material.
+        if (
+          e instanceof Error &&
+          (e.message === "socket_address_unpinned" || e.message === "socket_response_invalid")
+        )
+          throw new Error(e.message);
       }
       if (env.signal.aborted) return;
       await current();
@@ -864,8 +890,11 @@ export function channelAuthority(env: Environment) {
 // The SDK omits the connection ID on outbound calls. Bind the parsed runtime object only,
 // without serializing the binding into plugin config or saving it with a draft.
 const runtimeId = Symbol("channel connection");
-export function bindChannelConfig(config: object, id: string) {
+type RecordEvent = (refusal?: EventRefusal) => Promise<void>;
+const eventStatus = Symbol("kernel channel event status");
+export function bindChannelConfig(config: object, id: string, record?: RecordEvent) {
   Object.defineProperty(config, runtimeId, { value: id });
+  if (record) Object.defineProperty(config, eventStatus, { value: record });
 }
 
 type Host = Pick<
@@ -931,6 +960,7 @@ export function brokeredChannel(provider: Channel, host: Host): Channel {
         const { config, signal, connectionId, onEvent } = args;
         // Verify the bot and sign-in tenant again on each gateway takeover.
         await provider.verify(project({ config, signal }, a));
+        const record = (config as { [eventStatus]?: RecordEvent })[eventStatus];
         return a.longConnection(async (body, live) => {
           const request: ChannelWebhookRequest = {
             method: "POST",
@@ -946,7 +976,9 @@ export function brokeredChannel(provider: Channel, host: Host): Channel {
             live.throwIfAborted();
             await onEvent(event);
           }
-        });
+          live.throwIfAborted();
+          if (result.events.length) await record?.();
+        }, record);
       }),
     send: (args) => invoke("channel.send", args, (a) => provider.send(project(args, a))),
     update: (args) => invoke("channel.update", args, (a) => provider.update(project(args, a))),

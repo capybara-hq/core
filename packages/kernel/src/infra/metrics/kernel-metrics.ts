@@ -8,7 +8,7 @@ function instruments(meter: Meter) {
   return {
     channelFailures: meter.createCounter("capybara.channel.connection_failures", {
       unit: "{failure}",
-      description: "Failed gateway connections by fixed reason",
+      description: "Gateway connection and inbound event faults by fixed reason",
     }),
     orphanExpiryFailures: meter.createCounter("capybara.device.orphan_expiry_failures", {
       description: "Failed batches of expired device orphan candidates",
@@ -214,7 +214,7 @@ export function recordExtensionPoolWait(plugin: string, queued: boolean, seconds
 
 export function recordChannelFailure(message: string) {
   const reason =
-    /^socket_(?:host_unrecognized|destination_invalid|grant_refused|discovery_failed|response_invalid|vendor_error|dial_failed|frame_invalid|closed)$/.test(
+    /^(?:event_refused_(?:secret_echo|decrypt|shape)|socket_(?:host_unrecognized|destination_invalid|grant_refused|discovery_failed|response_invalid|vendor_error_(?:[1-5]xx|other)|dial_failed|frame_invalid|closed|unknown_frame|address_unpinned))$/.test(
       message,
     )
       ? message

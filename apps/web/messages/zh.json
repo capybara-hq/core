@@ -3764,6 +3764,7 @@
     "status": {
       "active": "运行中",
       "disabled": "已停用",
+      "degraded": "部分异常",
       "error": "出错"
     },
     "policy": {
@@ -3819,6 +3820,9 @@
       },
       "statusTitle": "状态",
       "lastError": "最近错误",
+      "refusedEvents": "已拒绝事件数",
+      "lastRefusal": "最近拒绝时间",
+      "refusalReason": "拒绝原因",
       "noError": "最近没有错误。",
       "enable": "启用",
       "disable": "停用",

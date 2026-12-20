@@ -351,7 +351,7 @@ export type KernelExtensionNet = {
     credential?: KernelNetCredential,
     authoritySignal?: AbortSignal,
     heartbeat?: "slack-v1",
-  ): Promise<ExtensionWebSocket>;
+  ): Promise<ExtensionWebSocket & { guardIdleMs?: number }>;
   /** `ctx.net.upgrade`; the host may add a credential and an authority signal. Optional likewise. */
   upgrade?(
     url: string,
@@ -1299,7 +1299,7 @@ export function createExtensionNet(
       (why) => opened.closed(why),
     );
     opened.track((close) => ws.closeByKernel(close));
-    return ws;
+    return opts.publicOnly ? Object.assign(ws, { guardIdleMs: opened.policy.idleMs }) : ws;
   }
 
   async function openUpgrade(

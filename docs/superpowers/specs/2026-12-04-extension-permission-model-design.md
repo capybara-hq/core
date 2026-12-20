@@ -403,10 +403,21 @@ fixes, with no field a plugin, connection or config chooses:
   admits it.
 - **Transport.** Slack receives a sanitized socket with kernel-owned native ping/pong. The
   gateway owns Lark's pbbp2 framing, bounded fragment reassembly, application heartbeat and
-  reconnect pacing. Invalid, oversized or expired fragments close the connection. It decrypts
-  encrypted events with the brokered key, removes credential fields and dispatches the same
-  event shape as webhook inbound. Both transports use the same durable deduplication keys. The
-  gateway acknowledges success only after all events are accepted, and returns 500 on failure.
+  reconnect pacing. Invalid, oversized or expired fragments close the connection. The gateway
+  counts and ignores up to 32 unknown data or control types per socket, then reconnects. It
+  continues servicing pongs during ordered delivery. The ping interval must stay below the
+  network guard's idle limit. Loss of authority closes the socket without acknowledgement.
+  Discovery authenticates WSS, so plaintext is accepted even with a webhook key. Encrypted
+  events use the brokered key. A webhook configured with a key still requires encryption.
+  Both transports share credential stripping and durable deduplication keys. Delivery returns
+  200 only after acceptance, or 500 on failure.
+- **Refused events.** Invalid JSON or event shape, failed decryption and echoes of the connection's
+  secrets never reach the child. Before acknowledging these events with 200 the gateway persists
+  a body-free receipt (message ID, fixed reason, time). Each connection retains its latest 32
+  receipts, cumulative count and last-seen time. One refusal since the latest successful
+  delivery marks it degraded. A successful delivery clears degradation without losing the count.
+  The three Lark credentials are case-sensitive, compared after NFKC normalization and trimming.
+  Discovery credentials are also screened. Unrelated token-shaped text passes.
 
 **The discovered URL is a credential.** Its query carries a ticket, device id or access key. The
 kernel never logs, audits, meters by, returns or puts it in an error. Slack's socket reports only

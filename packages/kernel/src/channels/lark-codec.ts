@@ -108,45 +108,72 @@ function parse(data: Buffer) {
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) return invalid();
   return obj as Record<string, unknown>;
 }
+export type EventRefusal = {
+  messageId: string;
+  reason: "event_refused_decrypt" | "event_refused_secret_echo" | "event_refused_shape";
+};
+
+// Lark's app secrets, verification tokens and encryption keys are opaque and
+// case-sensitive. Compare only concrete values, never token-shaped patterns.
+export function reflectsSecret(text: string, secrets: readonly string[]) {
+  const normalized = text.normalize("NFKC").trim();
+  return secrets.some((value) => {
+    const secret = value.normalize("NFKC").trim();
+    return (
+      secret.length > 0 &&
+      (normalized.includes(secret) || normalized.includes(encodeURIComponent(secret)))
+    );
+  });
+}
+
+/** Both Lark transports share a projection, but authenticate independently. */
+export function sanitizedLark(value: unknown, secrets: readonly string[]) {
+  const json = JSON.stringify(value, (key, v) =>
+    /^(?:token|.*_token|response_urls?|upload_url|authorization|app_?secret|secret|encrypt|encrypt_?key|verificationToken|ticket|access_key|device_id)$/i.test(
+      key,
+    )
+      ? undefined
+      : v,
+  );
+  if (!json) throw new Error("event_refused_shape");
+  return reflectsSecret(json, secrets) ? undefined : json;
+}
+
+function record(value: unknown) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
 export function eventBody(
   data: Buffer,
-  config: Record<string, unknown>,
-  privateValues: readonly string[] = [],
-) {
+  key: unknown,
+  secrets: readonly string[],
+): Buffer | EventRefusal["reason"] {
   try {
     let value = parse(data);
-    if (config.encryptKey) {
-      if (typeof config.encryptKey !== "string" || typeof value.encrypt !== "string")
-        return invalid();
-      const encrypted = Buffer.from(value.encrypt, "base64");
-      const decipher = createDecipheriv(
-        "aes-256-cbc",
-        createHash("sha256").update(config.encryptKey).digest(),
-        encrypted.subarray(0, 16),
-      );
-      value = parse(Buffer.concat([decipher.update(encrypted.subarray(16)), decipher.final()]));
-    } else if (value.encrypt !== undefined) return invalid();
-    const clean = JSON.stringify(value, (k, v) =>
-      /^(?:token|.*_token|response_urls?|upload_url|authorization|app_?secret|secret|encrypt|encrypt_?key|verificationToken|ticket|access_key|device_id)$/i.test(
-        k,
-      )
-        ? undefined
-        : v,
-    );
-    for (const secret of [
-      config.encryptKey,
-      config.verificationToken,
-      config.appSecret,
-      ...privateValues,
-    ])
-      if (
-        typeof secret === "string" &&
-        secret &&
-        (clean.includes(secret) || clean.includes(encodeURIComponent(secret)))
-      )
-        return invalid();
-    return Buffer.from(clean);
+    // Discovery authenticates the WSS connection. A configured webhook key
+    // does not require a plaintext WSS push to carry an encrypted envelope.
+    // https://open.feishu.cn/document/server-docs/event-subscription-guide/event-subscription-configure-/encrypt-key-encryption-configuration-case
+    if (Object.hasOwn(value, "encrypt")) {
+      if (typeof key !== "string" || !key || typeof value.encrypt !== "string")
+        return "event_refused_decrypt";
+      let plaintext: Buffer;
+      try {
+        const encrypted = Buffer.from(value.encrypt, "base64");
+        const decipher = createDecipheriv(
+          "aes-256-cbc",
+          createHash("sha256").update(key).digest(),
+          encrypted.subarray(0, 16),
+        );
+        plaintext = Buffer.concat([decipher.update(encrypted.subarray(16)), decipher.final()]);
+      } catch {
+        return "event_refused_decrypt";
+      }
+      value = parse(plaintext);
+    }
+    if (!record(value.header) || !record(value.event)) return "event_refused_shape";
+    const clean = sanitizedLark(value, secrets);
+    return clean === undefined ? "event_refused_secret_echo" : Buffer.from(clean);
   } catch {
-    return invalid();
+    return "event_refused_shape";
   }
 }

@@ -3776,6 +3776,7 @@
     "status": {
       "active": "Active",
       "disabled": "Disabled",
+      "degraded": "Degraded",
       "error": "Error"
     },
     "policy": {
@@ -3831,6 +3832,9 @@
       },
       "statusTitle": "Status",
       "lastError": "Last error",
+      "refusedEvents": "Refused events",
+      "lastRefusal": "Last refusal",
+      "refusalReason": "Refusal reason",
       "noError": "No recent errors.",
       "enable": "Enable",
       "disable": "Disable",

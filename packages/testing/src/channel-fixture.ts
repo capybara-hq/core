@@ -4,8 +4,8 @@ import {
   KERNEL_CHANNEL_FIXTURE,
   KERNEL_FIXTURE_TRUST,
   type KernelAppOptions,
-  testBrokeredChannel,
 } from "@capybara-hq/kernel";
+import { testBrokeredChannel } from "@capybara-hq/kernel/testing/channel";
 import type { Channel, ExtensionManifest } from "@capybara-hq/plugin-sdk";
 
 /** Pin one source fixture and its fake's exact HTTP origin. Never inferred from kernel config.

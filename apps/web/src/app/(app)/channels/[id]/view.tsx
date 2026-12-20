@@ -276,7 +276,8 @@ function OverviewTab({
     <Stack gap={16}>
       <Card title={t("detail.statusTitle")} actions={<ChannelStatusMark connection={channel} />}>
         <Stack gap={12}>
-          {channel.lastError !== null ? (
+          {channel.lastError === channel.consumedEvents?.reason ? null : channel.lastError !==
+            null ? (
             <Stack gap={4}>
               <Text variant="small" tone="muted">
                 {t("detail.lastError")}
@@ -287,6 +288,18 @@ function OverviewTab({
             </Stack>
           ) : (
             <Text tone="muted">{t("detail.noError")}</Text>
+          )}
+          {channel.consumedEvents && (
+            <KeyValue
+              rows={[
+                { k: t("detail.refusedEvents"), v: String(channel.consumedEvents.count) },
+                {
+                  k: t("detail.lastRefusal"),
+                  v: <DateTime value={channel.consumedEvents.lastSeen} />,
+                },
+                { k: t("detail.refusalReason"), v: channel.consumedEvents.reason },
+              ]}
+            />
           )}
           <AdminConfig manage={manage}>
             <Text variant="small" tone="muted">

@@ -555,6 +555,36 @@ describe("渠道连接详情（DetailPage）", () => {
     expect(screen.getByText(d.noError)).toBeTruthy();
   });
 
+  it.each([true, false])(
+    "shows refused event totals and the last refusal even after recovery (degraded %s)",
+    async (degraded) => {
+      routes({
+        [`GET ${BASE}/channels/ch1`]: () =>
+          json(200, {
+            channel: {
+              ...CHANNEL,
+              status: "active",
+              lastError: degraded ? "event_refused_shape" : null,
+              hasError: degraded,
+              consumedEvents: {
+                count: 17,
+                reason: "event_refused_shape",
+                lastSeen: "2026-12-01T08:00:00.000Z",
+                degraded,
+              },
+            },
+          }),
+      });
+      await renderDetail();
+      expect(await screen.findByText("Refused events")).toBeTruthy();
+      expect(screen.getByText("17")).toBeTruthy();
+      expect(screen.getByText("Last refusal")).toBeTruthy();
+      expect(
+        screen.getAllByText(degraded ? "Degraded" : en.channels.status.active).length,
+      ).toBeGreaterThan(0);
+    },
+  );
+
   it("an active connection with a last error reads failing in its status marks", async () => {
     routes({
       [`GET ${BASE}/channels/ch1`]: () => json(200, { channel: { ...CHANNEL, status: "active" } }),

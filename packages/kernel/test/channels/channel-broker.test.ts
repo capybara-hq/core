@@ -18,9 +18,12 @@ import {
 } from "../../src/channels/broker.js";
 import { encode } from "../../src/channels/lark-codec.js";
 import { ChannelSupervisor } from "../../src/channels/supervisor.js";
+import { withoutSecrets } from "../../src/config/fields.js";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { createExtensionNet } from "../../src/ctx/net.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
+import { isolatedDeploymentSchema } from "../../src/extensions/isolated/admission.js";
+import { projectProviderConfig } from "../../src/extensions/isolated/codecs/provider-config.js";
 import { channelFixtureFor } from "../../src/extensions/isolation-test-seam.js";
 import { KERNEL_CHANNEL_FIXTURE, KERNEL_FIXTURE_TRUST } from "../../src/lifecycle/tokens.js";
 import { receiveMultipart } from "./multipart-receiver.js";
@@ -1063,6 +1066,7 @@ describe("kernel Lark discovery", () => {
         throw new Error(endpoint);
       },
     );
+    const check = vi.fn(async () => grant.signal);
     const authority = channelAuthority({
       net: { fetch, websocket },
       declarations: [
@@ -1074,7 +1078,7 @@ describe("kernel Lark discovery", () => {
           profile: LARK_SOCKET_PROFILE,
         },
       ],
-      grant: async () => grant.signal,
+      grant: check,
       config: { appId: "cli_test", appSecret: "hidden" },
       deployment: { apiUrl: root },
       network: ["open.larksuite.com"],
@@ -1082,7 +1086,7 @@ describe("kernel Lark discovery", () => {
       operation: "channel.connect",
       signal: new AbortController().signal,
     });
-    return { authority, fetch, websocket, grant };
+    return { authority, fetch, websocket, grant, check };
   }
   it.each([
     ["host", "socket_host_unrecognized"],
@@ -1122,9 +1126,19 @@ describe("kernel Lark discovery", () => {
     authority.close();
   });
 
-  it("reports an unrecognized host in status and metrics without URL material", async () => {
+  it.each([
+    "socket_host_unrecognized",
+    "socket_address_unpinned",
+    "socket_vendor_error_4xx",
+    "event_refused_secret_echo",
+    "event_refused_decrypt",
+    "event_refused_shape",
+  ])("reports %s in status and metrics without URL material", async (reason) => {
     const { authority } = setup("host");
-    const error = await authority.longConnection(async () => {}).catch((e) => e);
+    const error =
+      reason !== "socket_host_unrecognized"
+        ? new Error(reason)
+        : await authority.longConnection(async () => {}).catch((e) => e);
     class Reader extends MetricReader {
       protected async onForceFlush() {}
       protected async onShutdown() {}
@@ -1146,14 +1160,14 @@ describe("kernel Lark discovery", () => {
         db: { updateTable: () => update },
       });
       await supervisor.failed("connection", error);
-      expect(update.set).toHaveBeenCalledWith({ last_error: "socket_host_unrecognized" });
+      expect(update.set).toHaveBeenCalledWith({ last_error: reason });
       const observed = (await reader.collect()).resourceMetrics.scopeMetrics.flatMap(
         (s) => s.metrics,
       );
       expect(
         observed.find((m) => m.descriptor.name === "capybara.channel.connection_failures")
           ?.dataPoints,
-      ).toMatchObject([{ attributes: { reason: "socket_host_unrecognized" }, value: 1 }]);
+      ).toMatchObject([{ attributes: { reason }, value: 1 }]);
       expect(inspect([warn.mock.calls, observed, error], { depth: null })).not.toMatch(
         /CANARY|service_id|device_id/,
       );
@@ -1198,19 +1212,20 @@ describe("kernel Lark discovery", () => {
   it.each(["size", "count", "age"])("rediscovers after refusing fragments by %s", async (mode) => {
     const { authority, websocket, fetch } = setup("retry");
     const close = vi.fn();
-    const part = encode({
-      SeqID: 1,
-      LogID: 1,
-      method: 1,
-      service: 1,
-      headers: Object.entries({
-        message_id: "x",
-        seq: "0",
-        sum: mode === "count" ? "129" : "2",
-        type: "event",
-      }).map(([key, value]) => ({ key, value })),
-      payload: Buffer.from("x"),
-    });
+    const part = (seq: number) =>
+      encode({
+        SeqID: 1,
+        LogID: 1,
+        method: 1,
+        service: 1,
+        headers: Object.entries({
+          message_id: "x",
+          seq: String(seq),
+          sum: mode === "count" ? "129" : "2",
+          type: "event",
+        }).map(([key, value]) => ({ key, value })),
+        payload: Buffer.from(seq === 0 ? '{"header":{},' : '"event":{}}'),
+      });
     const now = Date.now();
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);
     try {
@@ -1218,14 +1233,16 @@ describe("kernel Lark discovery", () => {
         close,
         send: vi.fn(),
         async *[Symbol.asyncIterator]() {
-          yield mode === "size" ? Buffer.alloc(2 ** 21) : part;
+          yield mode === "size" ? Buffer.alloc(2 ** 21) : part(0);
           if (mode === "age") {
             clock.mockReturnValue(now + 31000);
-            yield part;
+            yield part(1);
           }
         },
       } as never);
-      await expect(authority.longConnection(async () => {})).rejects.toThrow("socket_dial_failed");
+      const delivered = vi.fn();
+      await expect(authority.longConnection(delivered)).rejects.toThrow("socket_dial_failed");
+      expect(delivered).not.toHaveBeenCalled();
       expect(close).toHaveBeenCalled();
       expect(fetch).toHaveBeenCalledTimes(2);
     } finally {
@@ -1248,5 +1265,120 @@ describe("kernel Lark discovery", () => {
     expect(close).toHaveBeenCalled();
     expect(fetch).toHaveBeenCalledOnce();
     authority.close();
+  });
+  it("fails closed before an unpinned proxy dial and preserves that reason", async () => {
+    const dial = vi.fn();
+    const config = KernelConfigSchema.parse({
+      db: { url: "postgres://localhost/test" },
+      redis: { url: "redis://localhost" },
+      masterKey: Buffer.alloc(32, 7).toString("base64"),
+      net: { httpsProxy: "http://127.0.0.1:8123" },
+    });
+    const net = createExtensionNet({
+      plugin: "lark",
+      config: { get: () => config },
+      allowances: { policyFor: async () => ({ allowPrivateHosts: [], trustedOrigins: [] }) },
+      signal: new AbortController().signal,
+      privateEndpointDeclared: () => false,
+      privateEndpointGranted: () => ({ allowed: false, reason: "ungranted" }),
+      log: { warn: vi.fn() },
+      seams: { upgrade: { dial } },
+    });
+    const { authority, websocket } = setup("proxy");
+    websocket.mockImplementation(() =>
+      net.websocket(endpoint, { publicOnly: true, orgId: "org", redirect: "error" }),
+    );
+    await expect(authority.longConnection(async () => {})).rejects.toThrow(
+      /^socket_address_unpinned$/,
+    );
+    expect(dial).not.toHaveBeenCalled();
+    authority.close();
+  });
+  it.each(["revoked", "narrowed"])(
+    "closes without ack when a grant is %s during delivery",
+    async (mode) => {
+      const { authority, websocket, grant, fetch, check } = setup("retry");
+      const close = vi.fn(),
+        send = vi.fn();
+      const part = encode({
+        SeqID: 1,
+        LogID: 1,
+        method: 1,
+        service: 1,
+        headers: Object.entries({ message_id: "x", seq: "0", sum: "1", type: "event" }).map(
+          ([key, value]) => ({ key, value }),
+        ),
+        payload: Buffer.from('{"header":{},"event":{"text":"hello"}}'),
+      });
+      websocket.mockResolvedValueOnce({
+        close,
+        send,
+        async *[Symbol.asyncIterator]() {
+          yield part;
+        },
+      } as never);
+      const deliver = vi.fn(async () => {
+        if (mode === "revoked") grant.abort();
+        else check.mockRejectedValueOnce(new Error("narrowed"));
+      });
+      await expect(authority.longConnection(deliver)).rejects.toThrow("socket_grant_refused");
+      expect(deliver).toHaveBeenCalledOnce();
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(close).toHaveBeenCalledOnce();
+      expect(fetch).toHaveBeenCalledOnce();
+      authority.close();
+    },
+  );
+});
+it("shares stripping but requires encryption for webhooks even when WSS accepts plaintext", () => {
+  const payload = {
+    header: { token: "check" },
+    event: {
+      text: "hello",
+      encrypt_key: "gone",
+      appSecret: "gone",
+      ticket: "gone",
+      device_id: "gone",
+      access_key: "gone",
+      verificationToken: "gone",
+    },
+  };
+  const req = {
+    method: "POST" as const,
+    receivedAt: 100,
+    headers: {},
+    body: Buffer.from(JSON.stringify(payload)),
+  };
+  // Webhooks have no discovery-authenticated socket, so the plaintext exception never applies.
+  expect(
+    authenticate("lark-event", { verificationToken: "check", encryptKey: "key" }, req),
+  ).toMatchObject({ kind: "reject" });
+  const result = authenticate("lark-event", { verificationToken: "check" }, req);
+  if (!("body" in result)) throw new Error("unexpected refusal");
+  expect(JSON.parse(Buffer.from(result.body).toString())).toEqual({
+    header: {},
+    event: { text: "hello" },
+  });
+});
+it("keeps the standalone broker fixture off the kernel public entry", async () => {
+  expect(await import("../../src/index.js")).not.toHaveProperty("testBrokeredChannel");
+});
+
+it("isolated Lark setup receives public IDs and directory calls receive only presence flags", () => {
+  const app = { type: "object", properties: { appId: { type: "string" }, appSecret: secret } };
+  const deployment = isolatedDeploymentSchema({
+    ...app,
+    properties: { ...app.properties, directory: app },
+  });
+  const raw = {
+    appId: "login",
+    appSecret: "hidden",
+    directory: { appId: "sync", appSecret: "private" },
+  };
+  const visible = { appId: "login", directory: { appId: "sync" } };
+  expect(withoutSecrets(deployment, raw)).toEqual(visible);
+  expect(projectProviderConfig(deployment, raw)).toEqual({
+    config: visible,
+    credentialPresent: { appSecret: true, "directory.appSecret": true },
   });
 });

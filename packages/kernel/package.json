@@ -16,6 +16,12 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
+    "./testing/channel": {
+      "@capybara-hq/source": "./src/channels/test-channel.ts",
+      "types": "./dist/channels/test-channel.d.ts",
+      "import": "./dist/channels/test-channel.js",
+      "default": "./dist/channels/test-channel.js"
+    },
     ".": {
       "@capybara-hq/source": "./src/index.ts",
       "types": "./dist/index.d.ts",
@@ -25,6 +31,11 @@
   },
   "publishConfig": {
     "exports": {
+      "./testing/channel": {
+        "types": "./dist/channels/test-channel.d.ts",
+        "import": "./dist/channels/test-channel.js",
+        "default": "./dist/channels/test-channel.js"
+      },
       ".": {
         "types": "./dist/index.d.ts",
         "import": "./dist/index.js",

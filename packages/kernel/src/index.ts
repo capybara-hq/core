@@ -35,7 +35,6 @@ export {
   samePublisher,
 } from "./catalog/provenance.js";
 export { gatewayReplicasKey } from "./channels/supervisor.js";
-export { testBrokeredChannel } from "./channels/test-channel.js";
 export {
   autoApproveRefusal,
   isOfficialImage,
