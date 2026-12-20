@@ -1580,49 +1580,54 @@ function cwdOf(command: SimpleCommand, facts: ResolvedFacts): string {
   return command.cwd ?? facts.cwd;
 }
 
-function secretTokens(command: SimpleCommand, facts: ResolvedFacts): string[] {
-  const found = new Set<string>();
+/**
+ * The path words of a command: its {@link pathCandidates}, and for a command run after a `cd` out of
+ * the write roots ({@link SimpleCommand.away}) every other word too, bare names and patterns
+ * (`config`, `*`) and option values (`--file=config`): there they name files in that directory.
+ */
+function pathWordsOf(command: SimpleCommand): string[] {
+  const out: string[] = [];
   for (const token of command.argv) {
-    for (const candidate of pathCandidates(token)) {
-      const resolved = expandPath(candidate, facts, cwdOf(command, facts), command.vars);
-      if (resolved !== null && isSecretPath(resolved, facts)) found.add(resolved);
+    out.push(...pathCandidates(token));
+    if (command.away !== true) continue;
+    if (!token.startsWith("-")) out.push(token);
+    else {
+      const eq = token.indexOf("=");
+      if (token.startsWith("--") && eq > 0 && eq < token.length - 1) out.push(token.slice(eq + 1));
     }
   }
+  return [...new Set(out)];
+}
+
+/** The resolved paths of a command's path words and redirections that `matches` holds for. */
+function tokensWhere(
+  command: SimpleCommand,
+  facts: ResolvedFacts,
+  matches: (path: string, facts: ResolvedFacts) => boolean,
+): string[] {
+  const found = new Set<string>();
+  const cwd = cwdOf(command, facts);
+  for (const candidate of pathWordsOf(command)) {
+    const resolved = expandPath(candidate, facts, cwd, command.vars);
+    if (resolved !== null && matches(resolved, facts)) found.add(resolved);
+  }
   for (const redirect of command.redirects) {
-    const resolved = expandPath(redirect.target, facts, cwdOf(command, facts), command.vars);
-    if (resolved !== null && isSecretPath(resolved, facts)) found.add(resolved);
+    const resolved = expandPath(redirect.target, facts, cwd, command.vars);
+    if (resolved !== null && matches(resolved, facts)) found.add(resolved);
   }
   return [...found];
+}
+
+function secretTokens(command: SimpleCommand, facts: ResolvedFacts): string[] {
+  return tokensWhere(command, facts, isSecretPath);
 }
 
 function persistenceTokens(command: SimpleCommand, facts: ResolvedFacts): string[] {
-  const found = new Set<string>();
-  for (const token of command.argv) {
-    for (const candidate of pathCandidates(token)) {
-      const resolved = expandPath(candidate, facts, cwdOf(command, facts), command.vars);
-      if (resolved !== null && isPersistencePath(resolved, facts)) found.add(resolved);
-    }
-  }
-  for (const redirect of command.redirects) {
-    const resolved = expandPath(redirect.target, facts, cwdOf(command, facts), command.vars);
-    if (resolved !== null && isPersistencePath(resolved, facts)) found.add(resolved);
-  }
-  return [...found];
+  return tokensWhere(command, facts, isPersistencePath);
 }
 
 function deviceTokens(command: SimpleCommand, facts: ResolvedFacts): string[] {
-  const found = new Set<string>();
-  for (const token of command.argv) {
-    for (const candidate of pathCandidates(token)) {
-      const resolved = expandPath(candidate, facts, cwdOf(command, facts), command.vars);
-      if (resolved !== null && isDevicePath(resolved, facts)) found.add(resolved);
-    }
-  }
-  for (const redirect of command.redirects) {
-    const resolved = expandPath(redirect.target, facts, cwdOf(command, facts), command.vars);
-    if (resolved !== null && isDevicePath(resolved, facts)) found.add(resolved);
-  }
-  return [...found];
+  return tokensWhere(command, facts, isDevicePath);
 }
 
 /* -------------------------------------------------------------------------------------------- *
@@ -4547,6 +4552,13 @@ function readsOnly(
     },
   );
   if (unresolved) return false;
+  // an option or script that writes a file or runs a program (`sort -o`, `gawk -i inplace`), or an
+  // environment prefix that loads code into the program (`LD_PRELOAD=…`, `PAGER=…`)
+  if (writesByOption(inv)) return false;
+  // `xargs` appends operands: `xxd IN` / `uniq IN` gain the output file they write
+  if (baseName(command.argv[0] ?? "") === "xargs" && ["xxd", "uniq"].includes(inv.program))
+    return false;
+  if (loadsCodeByPrefix(inv, command)) return false;
   if (!secrets) return true;
   // Reading a secret path is not "reading anything except the secret paths".
   return (
@@ -4557,6 +4569,7 @@ function readsOnly(
         pipeline: command.pipeline,
         ...(command.cwd !== undefined && { cwd: command.cwd }),
         ...(command.vars !== undefined && { vars: command.vars }),
+        ...(command.away !== undefined && { away: command.away }),
       },
       facts,
     ).length === 0
@@ -5205,7 +5218,10 @@ function assignCwds(
   let left = false;
   for (const command of commands) {
     command.cwd = cwd;
-    if (left) away.add(command);
+    if (left) {
+      away.add(command);
+      command.away = true;
+    }
     const inv = stripNeutral(command.argv);
     if (inv === null) continue;
     if (inv.program === "pushd" || inv.program === "popd") {
@@ -5216,7 +5232,8 @@ function assignCwds(
     if (target === undefined)
       return { ok: false, unsure: "cd without a target (the home directory)" };
     const resolved = expandPath(target, facts, cwd);
-    if (resolved === null)
+    // `~user`, `~-` and `~+` stay unexpanded: the directory is not known
+    if (resolved === null || !resolved.startsWith("/"))
       return { ok: false, unsure: "cd into a directory that cannot be resolved" };
     if (leaves(resolved)) {
       if (isDevicePath(resolved, facts)) return { ok: false, unsure: CD_OUTSIDE };
@@ -5235,9 +5252,18 @@ function assignCwds(
  */
 function onlyReadAway(away: ReadonlySet<SimpleCommand>, facts: ResolvedFacts): boolean {
   for (const command of away) {
-    if (command.redirects.some((redirect) => redirect.op !== "<")) return false;
+    // output discarded to a device (`2>/dev/null`) is no write
+    if (command.redirects.some((r) => r.op !== "<" && !isIgnoredDevice(r.target))) return false;
     if (command.argv.length === 0) continue;
     if (writtenBy(command, facts).length > 0) return false;
+    // `..` in a file word is resolved by the file system through a symlinked cwd, not lexically
+    // as the review resolves it (`cd` itself is logical, so its `..` is not refused)
+    const words = [...command.argv, ...command.redirects.map((r) => r.target)];
+    if (
+      stripNeutral(command.argv)?.program !== "cd" &&
+      words.some((w) => w.split("/").includes(".."))
+    )
+      return false;
     const invs = invocationsOf(command);
     if (invs.length !== 1) return false;
     const inv = invs[0] as Invocation;
@@ -5246,7 +5272,19 @@ function onlyReadAway(away: ReadonlySet<SimpleCommand>, facts: ResolvedFacts): b
     if (command.argv.slice(0, command.argv.indexOf(inv.raw)).some((w) => baseName(w) === "nohup"))
       return false;
     if (!AWAY_READS.has(inv.program) || !readsOnly(inv, command, facts, false)) return false;
-    if (writesByOption(inv)) return false;
+    if (inv.program === "sed" && !sedOnlyPrints(inv.args)) return false;
+    // a program file, `print > "f"`, `print | "cmd"`, `system()` and `getline` read no script
+    // the review can vouch for there
+    if (
+      ["awk", "gawk"].includes(inv.program) &&
+      inv.args.some(
+        (a) =>
+          shortCluster(a, "f") ||
+          longOption(a, "file", 2) ||
+          (!a.startsWith("-") && /[>|]|system|getline/.test(a)),
+      )
+    )
+      return false;
   }
   return true;
 }
@@ -5310,34 +5348,82 @@ function sedOnlyPrints(args: string[]): boolean {
   );
 }
 
-/** Whether a read program's options or script make it write a file or run a program. */
+/** Whether `arg` is `--NAME` or `--NAME=…` with NAME an abbreviation (≥ `min` letters) of `long`. */
+function longOption(arg: string, long: string, min = 1): boolean {
+  if (!arg.startsWith("--")) return false;
+  const name = arg.slice(2).split("=")[0] as string;
+  return name.length >= min && long.startsWith(name);
+}
+
+/** A short option cluster (`-fo`) carrying one of `letters`. */
+function shortCluster(arg: string, letters: string): boolean {
+  if (!/^-[^-]/.test(arg)) return false;
+  return [...arg.slice(1)].some((letter) => letters.includes(letter));
+}
+
+/**
+ * Whether a read program's options, operands or script make it write a file or run a program,
+ * GNU abbreviations of the long options included (`sort --out=x`, `--comp=prog`).
+ */
 function writesByOption(inv: Invocation): boolean {
   const { program, args } = inv;
-  const has = (pattern: RegExp) => args.some((a) => pattern.test(a));
+  const any = (test: (arg: string) => boolean) => args.some(test);
   switch (program) {
     case "find":
-      return has(/^-(delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)$/);
+      return any((a) => /^-(delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)$/.test(a));
     case "sort":
-      return has(/^-[A-Za-z]*o|^--output/);
+      return any(
+        (a) =>
+          shortCluster(a, "o") || longOption(a, "output") || longOption(a, "compress-program", 2),
+      );
     case "uniq":
       return nonOptionArgs(args).length > 1;
     case "tree":
-      return has(/^-o/);
+      return any((a) => shortCluster(a, "o"));
     case "xxd":
-      return has(/^-[A-Za-z]*r|^-revert/);
+      return (
+        any((a) => shortCluster(a, "r") || longOption(a, "revert", 2)) ||
+        nonOptionArgs(args).length > 1
+      );
     case "yq":
-      return has(/^-[A-Za-z]*i|^--inplace/);
+      return any((a) => shortCluster(a, "i") || longOption(a, "inplace", 2));
     case "rg":
-      return has(/^--pre/);
+      return any((a) => longOption(a, "pre", 3) && !longOption(a, "pre-glob", 5));
+    case "bat":
+      return any((a) => a === "--pager" || a.startsWith("--pager="));
     case "sed":
-      return !sedOnlyPrints(args);
+      // a `w` / `W` command or flag writes a file (`e` is `unsure.interpreter`'s)
+      return any((a) => !a.startsWith("-") && /[wW](\s|$)/.test(a));
     case "awk":
     case "gawk":
-      // `print > "f"`, `print | "cmd"`, `system()`, `getline` and a program file are not reads
-      return has(/^-f|^--file/) || args.some((a) => /[>|]|system|getline/.test(a));
+      // an extension or include (`-i inplace` edits in place) loads code; `-E` runs a program file
+      return any(
+        (a) =>
+          shortCluster(a, "ilE") ||
+          ["include", "load", "exec"].some((long) => longOption(a, long, 2)),
+      );
     default:
       return false;
   }
+}
+
+/** Environment names that make a program load code or run another program. */
+const CODE_LOADING_ENV =
+  /^(LD_[A-Z_]*|DYLD_[A-Z_]*|PATH|PAGER|[A-Z_]*_PAGER|RIPGREP_CONFIG_PATH|BASH_ENV|ENV)$/;
+
+/** Whether the words before the program set a {@link CODE_LOADING_ENV} name (`LD_PRELOAD=x cat`). */
+function loadsCodeByPrefix(inv: Invocation, command: SimpleCommand): boolean {
+  const end = command.argv.indexOf(inv.raw);
+  return command.argv
+    .slice(0, end < 0 ? command.argv.length : end)
+    .some((word) => CODE_LOADING_ENV.test(ASSIGNMENT.exec(word)?.[1] ?? ""));
+}
+
+/** Whether a line assigns `pattern`'s names: a standalone, prefix or `export` assignment. */
+function assignsName(commands: SimpleCommand[], pattern: RegExp): boolean {
+  return commands.some((command) =>
+    command.argv.some((word) => pattern.test(ASSIGNMENT.exec(word)?.[1] ?? "")),
+  );
 }
 
 /**
@@ -5349,9 +5435,14 @@ function prepareCommands(
   facts: ResolvedFacts,
   leaves?: (dir: string) => boolean,
 ): DetailedParse {
+  // CDPATH sends a relative `cd` somewhere else than the review resolves it to
+  if (assignsName(commands, /^CDPATH$/))
+    return { ok: false, unsure: "CDPATH changes where cd goes" };
   const withCwds = assignCwds(commands, facts, leaves);
   if (!withCwds.ok) return withCwds;
   assignVariables(withCwds.value, facts);
+  if (withCwds.away.size > 0 && assignsName(commands, CODE_LOADING_ENV))
+    return { ok: false, unsure: CD_OUTSIDE };
   if (!onlyReadAway(withCwds.away, facts)) return { ok: false, unsure: CD_OUTSIDE };
   return { ok: true, value: withCwds.value };
 }

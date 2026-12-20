@@ -154,6 +154,12 @@ export interface SimpleCommand {
    * table built by `reviewRules`, with `PWD`): used to resolve `$X` inside path arguments.
    */
   vars?: ReadonlyMap<string, string | null>;
+  /**
+   * Set by `reviewRules` when a `cd` earlier in the line left the write roots: every bare word of
+   * the command is then also resolved against {@link cwd} for the secret, persistence and device
+   * checks (`cd ~/.kube && cat config` reads `~/.kube/config`).
+   */
+  away?: boolean;
 }
 
 /** The parsed command line: every simple command, in execution order. */
