@@ -59,6 +59,7 @@ import { accountsFor, apiTokensFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { drainOutbox } from "../helpers/outbox.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
+import { reviewedMigrationDir } from "../helpers/reviewed-migrations.js";
 import {
   buildKernelWithConfig,
   createAgent,
@@ -793,7 +794,9 @@ describe.each([TEST_PG_IMAGE])("extension database on %s", (image) => {
         "select * from public.operator_private",
       ]) {
         await writeFile(join(dir, file), probe);
-        await expect(ensureMigrated(deps, name, digest, dir)).rejects.toThrow(/permission denied/);
+        await expect(
+          ensureMigrated(deps, name, digest, await reviewedMigrationDir(dir)),
+        ).rejects.toThrow(/permission denied/);
       }
       expect(events).toEqual([]);
       expect(
@@ -806,9 +809,10 @@ describe.each([TEST_PG_IMAGE])("extension database on %s", (image) => {
       const migration =
         "create table items as select current_user as owner, current_schema() as schema";
       await writeFile(join(dir, file), migration);
+      const migrations = await reviewedMigrationDir(dir);
       const outcomes = await Promise.all([
-        ensureMigrated(deps, name, digest, dir),
-        ensureMigrated(deps, name, digest, dir),
+        ensureMigrated(deps, name, digest, migrations),
+        ensureMigrated(deps, name, digest, migrations),
       ]);
       expect(outcomes).toContain("migrated");
       expect(events).toEqual([{ plugin: name, sha256: digest }]);

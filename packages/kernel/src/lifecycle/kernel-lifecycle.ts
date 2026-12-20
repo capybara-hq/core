@@ -50,6 +50,7 @@ import {
 } from "../extensions/isolated/tier.js";
 import { ExtensionLifecycle } from "../extensions/lifecycle.js";
 import { ensureMigrated } from "../extensions/migrate-lock.js";
+import { reviewedPackageFiles } from "../extensions/package-files.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
 import { ExtensionRevocations } from "../extensions/revocation.js";
 import { ReplicaStatusStore } from "../extensions/sources.js";
@@ -68,6 +69,7 @@ import { ReplicaPresence } from "../infra/presence/replica-presence.js";
 import { KERNEL_BUS, KERNEL_LOGGER, KERNEL_POOL, REDIS } from "../infra/tokens.js";
 import { prepareKernelDatabase } from "../kernel.js";
 import type { KernelLogger } from "../log.js";
+import { packagePath } from "../packages/tgz.js";
 import { GatewayRole } from "../roles/gateway-role.js";
 import { WorkerRole } from "../roles/worker-role.js";
 import { UsageReporter } from "../runtime/usage-report.js";
@@ -352,6 +354,13 @@ export class KernelLifecycle
     this.host.holdWorkers();
     // 配置声明 → 安装记录（C15 / C13）。安装记录的包在本副本同步到 extensionHost.dir 后导入，
     // 与运行中的 reconcile 走同一条路径；迁移由一个副本持锁执行（ensureMigrated，C16）
+    const packageFiles = async (d: { name: string; sha256: string }) =>
+      reviewedPackageFiles(
+        d.name,
+        await this.blobs.get(d.sha256),
+        { sha256: d.sha256 },
+        { maxBytes: cfg().packages.maxBytes },
+      );
     // abort-any(rare): once per extension migration at startup
     await this.host.load({
       config: config.extensions,
@@ -375,6 +384,7 @@ export class KernelLifecycle
           syncPackage(cfg().extensionHost.dir, d.name, d.sha256, this.blobs, {
             maxBytes: cfg().packages.maxBytes,
           }),
+        packageFiles,
         migrate: async (d, dir, signal) =>
           d.migratedSha === d.sha256
             ? "migrated"
@@ -394,7 +404,16 @@ export class KernelLifecycle
                 },
                 d.name,
                 d.sha256,
-                dir,
+                // the SQL run is checked against digests from the verified package bytes
+                dir === undefined
+                  ? undefined
+                  : {
+                      dir,
+                      reviewed: {
+                        path: packagePath(d.section.migrations ?? ""),
+                        files: await packageFiles(d),
+                      },
+                    },
               ),
       },
     });

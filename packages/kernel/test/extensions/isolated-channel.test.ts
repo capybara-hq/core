@@ -475,6 +475,8 @@ async function realChannel(uploadProbe: boolean) {
       engineUrl: "http://engine-proxy",
       image: "sandbox",
       packageRoot: "/package",
+      // a mocked sandbox stages nothing
+      packageFiles: new Map(),
     },
     runtimeUrl: "postgresql://runtime:runtime-password@localhost/db",
     socketDir: "/socket",

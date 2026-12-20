@@ -1459,6 +1459,8 @@ async function childRevision(opts: { openGrant?: boolean } = {}) {
       engineUrl: "http://engine-proxy",
       image: "sandbox",
       packageRoot: root,
+      // a mocked sandbox stages nothing
+      packageFiles: new Map(),
     },
     runtimeUrl: pg.url,
     socketDir: root,

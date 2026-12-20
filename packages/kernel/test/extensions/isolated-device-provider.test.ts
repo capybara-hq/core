@@ -165,6 +165,8 @@ it("registers a real device child only through the test grant", async () => {
       engineUrl: "http://engine-proxy",
       image: "sandbox",
       packageRoot: root,
+      // a mocked sandbox stages nothing
+      packageFiles: new Map(),
     },
     runtimeUrl: "postgresql://runtime:runtime-password@localhost/db",
     socketDir: root,

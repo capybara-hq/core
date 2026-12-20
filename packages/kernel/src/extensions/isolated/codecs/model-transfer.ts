@@ -7,3 +7,6 @@ export const MODEL_TRANSFERS: ReadonlyMap<string, number> = new Map([
   ["model.embed", 600_000],
   ["model.generateImage", 600_000],
 ]);
+
+/** The reviewed archive digest a model provider revision's lanes and binding are keyed by. */
+export const REVIEWED_SHA512 = /^[0-9a-f]{128}$/;

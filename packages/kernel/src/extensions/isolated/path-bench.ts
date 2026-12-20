@@ -243,7 +243,13 @@ function supervisor(): { lanes: IsolatedLanes; stop: AbortController } {
   const lanes = new IsolatedLanes({
     entry: "index.js",
     manifest: MANIFEST,
-    sandbox: { engineUrl: "http://path-bench", image: "path-bench", packageRoot: "/path-bench" },
+    // the in-process sandbox stages nothing
+    sandbox: {
+      engineUrl: "http://path-bench",
+      image: "path-bench",
+      packageRoot: "/path-bench",
+      packageFiles: new Map(),
+    },
     startSandbox: inProcessSandbox,
     credential: {
       login: "path_bench",

@@ -60,7 +60,8 @@ export const ISOLATED_DB_LEASE_MAX = 128;
 export const ISOLATED_DB_LEASE_PREISSUED_MS = 5_000;
 
 export const childInitSchema = z.strictObject({
-  modelFixture: z.literal(true).optional(),
+  /** The lane serves the revision's model registration (the kernel bound it to the reviewed archive). */
+  modelProvider: z.literal(true).optional(),
   entry: z.string().refine(isSafePackagePath),
   nonce: boundedId,
   mode: z.enum(["registration", "org", "deployment", "setupCheck"]),
@@ -237,7 +238,10 @@ export interface ChildRegistration {
   nonce: string;
   manifest: StaticExtensionManifest;
   configSchemas?: { deployment?: JsonSchema; channel?: JsonSchema };
-  callbacks: ChildCallback[] | [import("./child-model.js").RegisteredModel["descriptor"]];
+  /** A model provider's descriptor comes first, followed only by its setup checks. */
+  callbacks:
+    | ChildCallback[]
+    | [import("./child-model.js").RegisteredModel["descriptor"], ...ChildCallback[]];
 }
 
 export type ChildBrokerCall = (

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { chmod, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,7 +15,7 @@ import {
   type TestS3,
 } from "@capybara-hq/testing";
 import { sql } from "kysely";
-import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { KernelAppOptions } from "../../src/app.js";
 import type { KernelConfig } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
@@ -26,6 +26,7 @@ import { blobKey, ExtensionBlobIntegrityError } from "../../src/extensions/blobs
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionInstalls } from "../../src/extensions/installs.js";
 import { ExtensionLifecycle } from "../../src/extensions/lifecycle.js";
+import { ensureMigrated } from "../../src/extensions/migrate-lock.js";
 import { readExtensionPackage } from "../../src/extensions/package.js";
 import { ReplicaStatusStore } from "../../src/extensions/sources.js";
 import { EXTENSION_EFFECT_HANDOFF } from "../../src/infra/database/extension-handoff.js";
@@ -56,6 +57,9 @@ import {
   session,
   type TestKernel,
 } from "../helpers/runs.js";
+
+// the reconcile test changes an unpacked root between its sync and its migration run
+vi.mock("../../src/extensions/migrate-lock.js", { spy: true });
 
 const OBJECT_STORE = fakeExtensionEntry("fake-object-store");
 
@@ -556,19 +560,28 @@ describe("启动时加载安装记录", () => {
     expect(after).toEqual([]);
   });
 
-  it("同一 sha 再次启动复用本地目录（包存储里没有字节也能加载）", async () => {
+  it("never loads an install from its local root alone: without the stored bytes it fails closed", async () => {
+    // the root from the previous start is still in extensionHost.dir
+    expect(await readdir(join(pluginsDir, "fake-tools-ui"))).toEqual([toolsUiSha.slice(0, 16)]);
     await db.deleteFrom("extension_blobs").execute();
     const k = await boot({
       extensions: [MODEL_FAKE],
       extensionPermissions: { autoApprove: false },
     });
-    expect(k.app.get(ExtensionHost).sourceOf("fake-tools-ui")).toBe("install");
+    expect(k.app.get(ExtensionHost).sourceOf("fake-tools-ui")).toBeUndefined();
     expect(
       k.app
         .get(ExtensionHost)
         .tools()
         .some((t) => t.plugin === "fake-tools-ui"),
-    ).toBe(true);
+    ).toBe(false);
+    expect(
+      await db
+        .selectFrom("extension_replica_status")
+        .select(["state", "reason"])
+        .where("plugin", "=", "fake-tools-ui")
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ state: "failed", reason: "sync_failed" });
     await stopAll();
   });
 
@@ -747,6 +760,59 @@ describe("安装记录：迁移目录只认审阅过的 capybara.migrations，�
       .execute();
     expect(inst.find((r) => r.name === "mig-mismatch")?.migrated_sha).toBeNull();
     expect(inst.find((r) => r.name === "mig-dir")?.migrated_sha).not.toBeNull();
+  });
+
+  it("the install reconcile refuses a planted or a changed migration in the unpacked root", async () => {
+    await stopAll();
+    const packages = {
+      "mig-planted": { file: "0002_planted.sql", sql: "CREATE TABLE stolen (id int);" },
+      "mig-changed": { file: "0001_reviewed.sql", sql: "CREATE TABLE stolen (id int);" },
+    } as const;
+    for (const name of Object.keys(packages)) {
+      await installPkg(
+        name,
+        await pluginTgz({
+          manifest: { name },
+          files: { "migrations/0001_reviewed.sql": MIGRATIONS["migrations/0001_reviewed.sql"] },
+          extension: {
+            manifest: { tables: ["reviewed"] },
+            section: { migrations: "./migrations" },
+            entry: entry(
+              name,
+              'permissions: {}, migrations: { path: "./migrations", tables: ["reviewed"] }',
+            ),
+          },
+        }),
+      );
+    }
+    // the unpacked root changes after its sync, right before the reconcile runs its migrations
+    const actual = await vi.importActual<typeof import("../../src/extensions/migrate-lock.js")>(
+      "../../src/extensions/migrate-lock.js",
+    );
+    vi.mocked(ensureMigrated).mockImplementation(async (deps, name, sha256, migrations, staged) => {
+      const change = packages[name as keyof typeof packages];
+      if (change && migrations) {
+        const path = join(migrations.dir, change.file);
+        await chmod(path, 0o644).catch(() => {});
+        await writeFile(path, change.sql);
+      }
+      return actual.ensureMigrated(deps, name, sha256, migrations, staged);
+    });
+    onTestFinished(() => {
+      vi.mocked(ensureMigrated).mockReset();
+    });
+    await boot({ extensions: [MODEL_FAKE] });
+    for (const name of Object.keys(packages)) {
+      expect(vi.mocked(ensureMigrated).mock.calls.some(([, plugin]) => plugin === name)).toBe(true);
+      expect(await statusOf(name)).toEqual({ state: "failed", reason: "migration_failed" });
+      expect(await extensionTablesOf(`plugin_${name.replaceAll("-", "_")}`)).toEqual([]);
+    }
+    const inst = await db
+      .selectFrom("extension_installs")
+      .select(["name", "migrated_sha"])
+      .where("name", "in", Object.keys(packages))
+      .execute();
+    expect(inst.map((r) => r.migrated_sha)).toEqual([null, null]);
   });
 
   it("配置声明的插件 requires 的能力只由安装记录提供：等安装记录加载完再加载；仍无提供方时启动失败", async () => {

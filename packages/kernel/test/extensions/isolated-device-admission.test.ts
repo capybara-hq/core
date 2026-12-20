@@ -90,7 +90,12 @@ async function start(
   const lanes = new IsolatedLanes({
     manifest,
     entry: "index.js",
-    sandbox: { engineUrl: "http://engine-proxy", image: "test", packageRoot: "/fixture" },
+    sandbox: {
+      engineUrl: "http://engine-proxy",
+      image: "test",
+      packageRoot: "/fixture",
+      packageFiles: new Map(),
+    },
     postgres: { kind: "socket", path: "/test", port: 5432 },
     credential: {
       login: "test",

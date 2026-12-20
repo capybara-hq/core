@@ -25,6 +25,7 @@ import {
   type IdentitySource,
   identityExchangeKey,
   identityTenantExchangeKey,
+  MODEL_PROVIDER_EXTENSION_POINT_V2,
   type PluginExtensionSection,
   POLICY_HOOKS,
   parseConversationTargetResult,
@@ -67,7 +68,6 @@ import { serviceEventAttemptSignal } from "../../device-access/service-event-att
 import { ApiError } from "../../errors.js";
 import { asPlatform, currentScope, withOrgScope } from "../../infra/database/org-scope.js";
 import type { RlsMode } from "../../infra/database/scoped-dialect.js";
-import type { KernelIsolationTestSeams } from "../../lifecycle/tokens.js";
 import { linkSignals } from "../../linked-signal.js";
 import { createRedactor } from "../../log.js";
 import { logContext } from "../../log-context.js";
@@ -89,7 +89,7 @@ import { canonicalJson } from "../../tools/canonical-json.js";
 import { UI_CALL_TIMEOUT_MS, UI_QUERY_TIMEOUT_MS } from "../../ui/time-limits.js";
 import { currentRouteDeadline, currentViewer } from "../../ui/viewer-binding.js";
 import { untilAborted } from "../../until-aborted.js";
-import { admitsModelFixture, modelFixtureFor } from "../isolation-test-seam.js";
+import type { RevisionIdentity } from "../revision-grants.js";
 import { closeByKernel, ROUTE_SOCKET_CLOSE } from "../routes/socket.js";
 import {
   assertIsolatedSection,
@@ -255,7 +255,7 @@ import {
   type ServingRole,
 } from "./lanes.js";
 import type { IsolationObserver } from "./metrics.js";
-import { registryFixture } from "./model-lane.js";
+import { bindIsolatedModelProvider, isolatedModelLanes } from "./model-lane.js";
 import { StorageBinding, storageAdapter } from "./object-store-broker.js";
 import { IsolatedDbCredential, refusalWarnings } from "./pg-credential.js";
 import {
@@ -762,7 +762,20 @@ function reviewedSection(
 }
 
 interface RevisionOptions {
-  modelFixture?: { seams: KernelIsolationTestSeams; sha512: string };
+  /**
+   * The revision as reviewed: plugin, version and the archive sha512 its grant is bound to (a
+   * config-declared archive's own digest, an install's package row). Required for a section that
+   * provides `model-provider@2`: its lanes and binding are keyed by that digest, never by a child
+   * descriptor or a test pin. Undefined (no recorded digest) refuses the model provider.
+   */
+  reviewed?: RevisionIdentity | undefined;
+  /**
+   * TESTS ONLY: the isolation-load driver's member reader of a model provider's streams, from the
+   * isolation test seam (`testModelLoadMemberFor`); the host never derives it from the revision.
+   */
+  testModelLoadMember?:
+    | (() => Readonly<{ orgId: string; accountId: string }> | undefined)
+    | undefined;
   manifest: ExtensionManifest;
   revision: string;
   section: PluginExtensionSection;
@@ -881,19 +894,13 @@ async function verifyDatabase(options: RevisionOptions, upstream: UpstreamTarget
 /** A manifest whose setup only installs reviewed kernel adapters and whose dispose closes its lanes. */
 export async function isolatedRevision(options: RevisionOptions): Promise<ExtensionManifest> {
   assertIsolatedSection(options.section, options.grant);
-  const fixture = options.modelFixture;
-  const warmRole = options.roles.includes("worker") ? "worker" : options.roles[0];
-  if (
-    fixture &&
-    (!warmRole ||
-      !admitsModelFixture(options.grant ?? {}, options.section) ||
-      !modelFixtureFor(fixture.seams, {
-        plugin: options.section.manifest.name,
-        version: options.section.manifest.version,
-        sha512: fixture.sha512,
-      }))
-  )
-    throw new IsolatedRpcError("refused");
+  // a model provider binds to the reviewed archive, never to a child descriptor or a test pin
+  const model = isolatedModelLanes(
+    options.section,
+    options.manifest,
+    options.reviewed,
+    options.roles,
+  );
   const { identity, section, manifest } = options;
   const deviceFixture = extensionPointRefs(section.manifest.provides).includes(
     deviceProviderCodec.point,
@@ -1039,7 +1046,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
       });
       // abort-any(cached): built once per revision setup; lives as long as the instance
       const instance = new IsolatedLanes({
-        ...(fixture && warmRole && { modelFixture: { ...fixture, warmRole } }),
+        ...(model && { modelProvider: model }),
         sandbox,
         postgres: upstream,
         revision: options.revision,
@@ -1113,34 +1120,85 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
       });
       credential.open();
       const callbacks = await instance.register();
-      if (fixture) {
-        if (!options.codecSinkBudget || !reviewedSection(section))
+      const bindDescriptor = (descriptor: ChildCallback) =>
+        bind(
+          ctx,
+          instance,
+          descriptor,
+          options.effective,
+          options.authorize,
+          options.roles,
+          options.quota,
+          options.observer,
+          {
+            manifest,
+            revision: options.revision,
+            pushBroker,
+            readOrgAdmissionPolicy: options.readOrgAdmissionPolicy,
+            webFetchMaxChars: options.webFetchMaxChars,
+            codecSinkBudget: options.codecSinkBudget,
+            policyInputBudget: options.policyInputBudget,
+            // Cloud device rows exist only under the reviewed device fixture grant (§8 rule 1).
+            deviceEngines:
+              options.grant?.deviceProviderFixture === true ? options.deviceEngines : undefined,
+            network: options.broker.network,
+            storageGate: options.storageGate,
+            deploymentSchema: config?.deployment,
+          },
+        );
+      if (model) {
+        if (!options.codecSinkBudget || !reviewedSection(section) || !Array.isArray(callbacks))
           throw new IsolatedRpcError("refused");
-        const point = registryFixture(fixture.seams, section, fixture.sha512, callbacks, instance, {
-          revision: options.revision,
-          roles: options.roles,
-          quota: options.quota,
-          budget: options.codecSinkBudget,
-          draining: ctx.draining,
-          modelGateway: ctx.modelGateway,
-          log: ctx.log,
-          authorize: options.authorize,
-          config: async (orgId) =>
-            orgId === undefined
-              ? { ok: true, config: ctx.config, source: "platform" }
-              : options.effective(orgId),
-          policy: (orgId, signal, deadline) =>
-            readBoundedAdmissionPolicy(
-              () => options.readOrgAdmissionPolicy?.(orgId) ?? Promise.resolve(undefined),
-              signal,
-              deadline,
-              manifest.name,
-              ctx.log,
-              options.observer,
-            ),
+        // Beside its one provider descriptor, a model provider registers setup checks only: they
+        // bind through the same path as every other isolated setup check (the child's ctx.net
+        // probes under the revision's grant, the setup-check timeout, no other projection).
+        // Anything else reaches the provider binding, whose strict one-descriptor tuple refuses
+        // it: tools, hooks and every other registration.
+        const isCheck = (entry: unknown) =>
+          !!entry &&
+          typeof entry === "object" &&
+          (entry as { kind?: unknown }).kind === "setup.check";
+        const checks = registeredCallbacks(callbacks.filter(isCheck), [], {
+          refused: (descriptor, rule) =>
+            ctx.log.warn("Isolated extension registration refused", {
+              plugin: manifest.name,
+              descriptor,
+              rule,
+            }),
         });
+        const reviewedModel = { section, sha512: model.sha512, grant: options.grant };
+        const point = bindIsolatedModelProvider(
+          reviewedModel,
+          callbacks.filter((entry) => !isCheck(entry)),
+          instance,
+          {
+            revision: options.revision,
+            roles: options.roles,
+            quota: options.quota,
+            budget: options.codecSinkBudget,
+            draining: ctx.draining,
+            modelGateway: ctx.modelGateway,
+            log: ctx.log,
+            authorize: options.authorize,
+            config: async (orgId) =>
+              orgId === undefined
+                ? { ok: true, config: ctx.config, source: "platform" }
+                : options.effective(orgId),
+            policy: (orgId, signal, deadline) =>
+              readBoundedAdmissionPolicy(
+                () => options.readOrgAdmissionPolicy?.(orgId) ?? Promise.resolve(undefined),
+                signal,
+                deadline,
+                manifest.name,
+                ctx.log,
+                options.observer,
+              ),
+          },
+          options.testModelLoadMember,
+        );
         await options.beforeBind?.(instance, false);
-        ctx.provide("model-provider@2", isolatedPoint({ ...point }));
+        ctx.provide(MODEL_PROVIDER_EXTENSION_POINT_V2, isolatedPoint({ ...point }));
+        for (const descriptor of checks) await bindDescriptor(descriptor);
         return;
       }
       const descriptors = registeredCallbacks(
@@ -1214,33 +1272,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
         instance,
         descriptors.some((d) => d.kind === "hook.policy"),
       );
-      for (const descriptor of descriptors) {
-        await bind(
-          ctx,
-          instance,
-          descriptor,
-          options.effective,
-          options.authorize,
-          options.roles,
-          options.quota,
-          options.observer,
-          {
-            manifest,
-            revision: options.revision,
-            pushBroker,
-            readOrgAdmissionPolicy: options.readOrgAdmissionPolicy,
-            webFetchMaxChars: options.webFetchMaxChars,
-            codecSinkBudget: options.codecSinkBudget,
-            policyInputBudget: options.policyInputBudget,
-            // Cloud device rows exist only under the reviewed device fixture grant (§8 rule 1).
-            deviceEngines:
-              options.grant?.deviceProviderFixture === true ? options.deviceEngines : undefined,
-            network: options.broker.network,
-            storageGate: options.storageGate,
-            deploymentSchema: config?.deployment,
-          },
-        );
-      }
+      for (const descriptor of descriptors) await bindDescriptor(descriptor);
     },
     async dispose() {
       try {

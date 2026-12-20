@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { extensionPointRefs, type StaticExtensionManifest } from "@capybara-hq/plugin-sdk";
+import {
+  extensionPointRefs,
+  MODEL_PROVIDER_EXTENSION_POINT_V2,
+  type StaticExtensionManifest,
+} from "@capybara-hq/plugin-sdk";
 import { type IsolatedCapacity, STANDARD_CAPACITY } from "../../config/capacity-presets.js";
-import type { KernelIsolationTestSeams } from "../../lifecycle/tokens.js";
 import { type LinkedSignal, linkSignals } from "../../linked-signal.js";
 import { canonicalJson } from "../../tools/canonical-json.js";
 import type { ViewerSnapshot } from "../../ui/viewer-binding.js";
 import { untilAborted } from "../../until-aborted.js";
-import { modelFixtureFor } from "../isolation-test-seam.js";
 import {
   type AdmitOptions,
   type CallbackAdmission,
@@ -29,7 +31,7 @@ import {
   invocationUsesConfig,
 } from "./child-protocol.js";
 import type { CodecInvocation, CodecScope } from "./codecs/index.js";
-import { MODEL_TRANSFERS } from "./codecs/model-transfer.js";
+import { MODEL_TRANSFERS, REVIEWED_SHA512 } from "./codecs/model-transfer.js";
 import { IsolatedLaneColdStart, LANE_COLD_START_BUDGET_MS } from "./cold-start.js";
 import type { CredentialConfig } from "./credential-broker.js";
 import {
@@ -376,8 +378,13 @@ export type BrokerCall = (
 ) => Promise<unknown>;
 
 export interface IsolatedLaneOptions {
-  /** Present only after configured fixture admission, from the captured archive. */
-  modelFixture?: { seams: KernelIsolationTestSeams; sha512: string; warmRole: ServingRole };
+  /**
+   * Present only for a revision that provides `model-provider@2`: `sha512` is the archive digest
+   * of the reviewed revision (the one its grant is bound to, never a child descriptor); its lanes
+   * serve the model registration, keyed per serving role, and `warmRole` is the role warm targets
+   * seed.
+   */
+  modelProvider?: { sha512: string; warmRole: ServingRole };
   staged?: boolean | undefined;
   sandbox: Omit<
     ExtensionSandboxOptions,
@@ -1021,7 +1028,7 @@ type BoundInvocation = Invocation & { readonly id: string };
 
 interface LaneIdentity {
   readonly role?: ServingRole;
-  readonly modelFixtureSha512?: string;
+  readonly modelSha512?: string;
   readonly lane: string;
   readonly mode: InvocationMode | "registration";
   readonly orgId: string | undefined;
@@ -1198,7 +1205,8 @@ async function waitForLane<T>(opening: Promise<T>, signal: AbortSignal): Promise
 
 /** Owns only this revision's authenticated pipes, lanes and live invocation handles. */
 export class IsolatedLanes {
-  readonly modelFixtureDigest?: string;
+  /** The reviewed archive digest of a model provider revision's lanes (see `modelProvider`). */
+  readonly modelDigest?: string;
 
   private readonly shutdown = new AbortController();
   private readonly lifetime: AbortSignal;
@@ -1227,17 +1235,16 @@ export class IsolatedLanes {
   private multiplexer: Promise<PgMultiplexer> | undefined;
 
   constructor(private readonly options: IsolatedLaneOptions) {
-    const fixture = options.modelFixture;
-    if (fixture) {
+    const model = options.modelProvider;
+    if (model) {
+      const provides = extensionPointRefs(options.manifest.provides ?? []);
       if (
-        !modelFixtureFor(fixture.seams, {
-          plugin: options.manifest.name,
-          version: options.manifest.version,
-          sha512: fixture.sha512,
-        })
+        !REVIEWED_SHA512.test(model.sha512) ||
+        provides.length !== 1 ||
+        provides[0] !== MODEL_PROVIDER_EXTENSION_POINT_V2
       )
         throw new IsolatedRpcError("refused");
-      this.modelFixtureDigest = fixture.sha512;
+      this.modelDigest = model.sha512;
     }
     this.staged = options.staged === true;
     this.laneClass = laneClassOf(options.manifest, options.quota.limits().laneClass);
@@ -1426,24 +1433,24 @@ export class IsolatedLanes {
   }
 
   // Non-model lanes continue to multiplex roles. Warm targets have no caller context,
-  // so seed only the default role and start other fixture roles on demand.
+  // so seed only the default role and start other model roles on demand.
   private groupKey(mode: ServingMode, orgId: string | undefined, role?: ServingRole) {
     const key = [this.options.revision, mode, orgId];
-    if (this.modelFixtureDigest) key.push(role ?? this.options.modelFixture?.warmRole);
+    if (this.modelDigest) key.push(role ?? this.options.modelProvider?.warmRole);
     return JSON.stringify(key);
   }
 
   private getGroup(
     mode: ServingMode,
     orgId: string | undefined,
-    role = this.options.modelFixture?.warmRole,
+    role = this.options.modelProvider?.warmRole,
   ): ServingGroup {
     const key = this.groupKey(mode, orgId, role);
     const existing = this.groups.get(key);
     if (existing) return existing;
     const group = Object.assign(
       new LaneGroup<ServingLane, Admission>(key, mode, orgId),
-      this.modelFixtureDigest && role ? { modelRole: role } : {},
+      this.modelDigest && role ? { modelRole: role } : {},
     );
     this.startDemandHistory(group);
     this.groups.set(key, group);
@@ -1468,7 +1475,7 @@ export class IsolatedLanes {
 
   warmTargets(): WarmLaneTarget[] {
     return [...this.groups.values()].flatMap((group) => {
-      if (group.modelRole && group.modelRole !== this.options.modelFixture?.warmRole) return [];
+      if (group.modelRole && group.modelRole !== this.options.modelProvider?.warmRole) return [];
       const count = this.readyLanes(group);
       return count ? [{ mode: group.mode, orgId: group.orgId, count }] : [];
     });
@@ -2173,7 +2180,7 @@ export class IsolatedLanes {
       if (model) {
         if (
           !scope ||
-          model.sha512 !== lane.identity.modelFixtureSha512 ||
+          model.sha512 !== lane.identity.modelSha512 ||
           lane.identity.mode !== scope.mode ||
           lane.identity.orgId !== scope.orgId ||
           !MODEL_TRANSFERS.has(model.method) ||
@@ -3263,8 +3270,8 @@ export class IsolatedLanes {
     const nonce = randomUUID();
     const identity: LaneIdentity = Object.freeze({
       lane: nonce,
-      ...(this.modelFixtureDigest && {
-        modelFixtureSha512: this.modelFixtureDigest,
+      ...(this.modelDigest && {
+        modelSha512: this.modelDigest,
         ...(measure.role !== "none" && { role: measure.role }),
       }),
       mode,
@@ -3362,7 +3369,7 @@ export class IsolatedLanes {
         diagnosticLane: nonce,
         // the kernel grants leases (calls beyond the unary ceiling) and enforces their hard limit
         lease: "grant",
-        ...(this.modelFixtureDigest && kind === "serving" && { transfers: MODEL_TRANSFERS }),
+        ...(this.modelDigest && kind === "serving" && { transfers: MODEL_TRANSFERS }),
         // a `failed` call's child error message, kept for the warn log only (handlerFailed)
         acceptErrorDetail: true,
         ...(kind === "serving" && {
@@ -3604,7 +3611,7 @@ export class IsolatedLanes {
           "initialize",
           {
             entry: this.options.entry,
-            ...(this.modelFixtureDigest && { modelFixture: true }),
+            ...(this.modelDigest && { modelProvider: true }),
             nonce,
             mode,
             receiveBudget,

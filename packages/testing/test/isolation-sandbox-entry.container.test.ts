@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -271,6 +271,8 @@ describe.skipIf(isolationSkip !== null)(
         engineUrl: isolation.engineUrl,
         image: isolation.image,
         packageRoot: root,
+        // the harness wrote the one file of this package tree
+        packageFiles: new Map([["index.mjs", createHash("sha256").update(code).digest("hex")]]),
         stagingDir: isolation.socketDir,
         sandboxId,
         laneClass,

@@ -14,11 +14,13 @@ import {
 } from "node:fs/promises";
 import { request } from "node:http";
 import { createServer, type Socket } from "node:net";
-import { basename, isAbsolute, join } from "node:path";
+import { basename, isAbsolute, join, sep } from "node:path";
 import { type Duplex, PassThrough, type Readable, type Writable } from "node:stream";
 import { HOST_PROVIDED_PACKAGES } from "@capybara-hq/plugin-sdk";
 import { packPackageTgz } from "../../packages/tgz.js";
 import { writeFileExact } from "../exact-mode.js";
+import type { PackageFileDigests } from "../package-files.js";
+import { MARKER } from "../sync.js";
 import {
   type LaunchPriority,
   type NodeBudgetView,
@@ -26,7 +28,6 @@ import {
   type SandboxClass,
 } from "./engine-admission.js";
 import { MAX_STAGED_ARCHIVE, MAX_STAGED_UNPACKED } from "./engine-binds.js";
-
 import {
   ATTACH_QUERY,
   CONTAINER_ID,
@@ -63,6 +64,11 @@ export interface ExtensionSandboxOptions {
   image: string;
   /** The verified package tree at the same absolute path on the daemon host. */
   packageRoot: string;
+  /**
+   * The reviewed package's file digests, from its verified archive and held outside the cache:
+   * the tree at `packageRoot` must match them exactly ({@link stagePackage}).
+   */
+  packageFiles: PackageFileDigests;
   stagingDir: string;
   sandboxId: string;
   /** Omit on metadata and read-only setup-check lanes. */
@@ -450,12 +456,25 @@ async function verifiedPath(path: string, kind: "directory" | "socket"): Promise
 }
 
 /** Stage only ordinary package files. Host dependencies resolve from the runtime image. */
-export async function stagePackage(root: string, destination: string) {
+/**
+ * Packs the package tree at `root` for the guard, checking every file against `reviewed`, the
+ * digests derived from the verified archive ({@link PackageFileDigests}): a file that differs,
+ * is missing or is not in the reviewed package refuses the start before anything reaches the
+ * guard, so a tampered cache never runs under the reviewed identity. The cache's own marker
+ * ({@link MARKER}) is the kernel's, not the package's: it is left out. The bytes packed are the
+ * bytes checked (read once).
+ */
+export async function stagePackage(
+  root: string,
+  destination: string,
+  reviewed: PackageFileDigests,
+) {
   const trustedLinks = new Set(HOST_PROVIDED_PACKAGES.map((name) => join("node_modules", name)));
   const directories = [""];
   const files = new Map<string, Uint8Array>();
   let paths = 0;
   let size = 0;
+  let tampered = false;
   try {
     while (directories.length !== 0) {
       const directory = directories.pop() as string;
@@ -464,14 +483,23 @@ export async function stagePackage(root: string, destination: string) {
         const path = join(directory, entry.name);
         if (entry.isDirectory()) directories.push(path);
         else if (entry.isFile()) {
+          if (path === MARKER) continue;
           const data = await readFile(join(root, path));
           size += data.length;
           if (size > MAX_STAGED_UNPACKED) throw new Error("package too large");
+          if (reviewed.get(path.split(sep).join("/")) !== sha256Hex(data)) {
+            tampered = true;
+            throw new Error("package file differs from the reviewed package");
+          }
           files.set(path, data);
         } else if (!(entry.isSymbolicLink() && trustedLinks.has(path))) {
           throw new Error("special package file");
         }
       }
+    }
+    if (files.size !== reviewed.size) {
+      tampered = true;
+      throw new Error("package files missing");
     }
     const archive = await packPackageTgz(files);
     if (archive.byteLength > MAX_STAGED_ARCHIVE) throw new Error("package too large");
@@ -479,10 +507,14 @@ export async function stagePackage(root: string, destination: string) {
     return createHash("sha256").update(archive).digest("hex");
   } catch {
     throw new ExtensionSandboxError(
-      "The isolated package tree must contain only reviewed package files",
+      tampered
+        ? "The isolated package tree does not match the reviewed package; refusing to start it"
+        : "The isolated package tree must contain only reviewed package files",
     );
   }
 }
+
+const sha256Hex = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
 /** Drain Docker attach and keep only the supervisor diagnostics on stderr. */
 async function demultiplex(channel: Duplex, stderr: PassThrough, signal: AbortSignal) {
@@ -694,7 +726,11 @@ export async function startExtensionSandbox(
       options.postgresSocket !== join(options.stagingDir, `.pg-${options.sandboxId}.${port}`))
   )
     throw new ExtensionSandboxError("Invalid isolated PostgreSQL staging socket");
-  const digest = await stagePackage(await verifiedPath(options.packageRoot, "directory"), path);
+  const digest = await stagePackage(
+    await verifiedPath(options.packageRoot, "directory"),
+    path,
+    options.packageFiles,
+  );
   let launching = false;
   let channel: Duplex | undefined;
   let lane: Awaited<ReturnType<typeof listenForLane>> | undefined;
