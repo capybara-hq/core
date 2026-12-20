@@ -2792,7 +2792,12 @@ export class SandboxService {
       // whose identity names its revision; a failure keeps the stored one and never fails the use
       if (s.resumed === true && p.plugin !== "device-e2b")
         await runOutsideTransaction(() =>
-          this.reports.refresh(p, { deviceId: env, orgId: ctx.orgId, handle: s.handle }, sig),
+          this.reports.refresh(
+            p,
+            { deviceId: env, orgId: ctx.orgId, handle: s.handle },
+            sig,
+            lease,
+          ),
         );
       const shared = await lease.downgrade();
       await this.register(env, shared.token);
@@ -3955,6 +3960,7 @@ export class SandboxService {
             p,
             { deviceId: id, orgId: ctx.orgId, handle: forDispatch(handle, fence.gen) },
             signal,
+            held,
           ),
         );
       if (fence.verifyNetworkLocked && !(await held.renew())) throw new SandboxLockLostError(id);
