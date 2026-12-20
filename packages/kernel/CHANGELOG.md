@@ -1,5 +1,30 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.204
+
+### Minor Changes
+
+- 8dc1ae9: Catalog 17 isolates supported dial-in device providers and `conversation-target@1`.
+  Engine and cloud providers and device access still require server full access.
+  Grants with the old unqualified device-provider@2 forcing key require a new review.
+  Bootstrap review hashes changed. Deployments that approved the previous batch must
+  approve the new batch as described in docs/deploy/upgrade.md.
+  
+  On upgrade, revisions with that old grant enter pending review. Their running device
+  host services are stopped and cannot start again until the revision is reapproved.
+
+### Patch Changes
+
+- 647dd98: Recover sandbox reservations under capacity pressure after a supervisor ends its session and Docker confirms the container is absent. Expose retained reservations in guard logs and the node budget.
+- 737ecb2: Reserve bounded preflight capacity per revision for isolated device controls so that ordinary
+  calls cannot prevent a kill or service stop from reaching the device.
+- aabd25d: Group external conversations by tool and device and preselect the group's device when starting a conversation.
+- 60250e1: Project mode tiers, review and restart requirements for managed conversations. Review full access at launch and refresh conflicting mode decisions before confirming again.
+- b3449c8: Allow conversation target providers to supply inline SVG icons up to 8192 characters and reject other data URLs.
+- Updated dependencies [8dc1ae9]
+- Updated dependencies [749bf35]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.140
+
 ## 0.1.0-rc.203
 
 ### Patch Changes

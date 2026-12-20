@@ -1,5 +1,24 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.233
+
+### Patch Changes
+
+- 647dd98: Recover sandbox reservations under capacity pressure after a supervisor ends its session and Docker confirms the container is absent. Expose retained reservations in guard logs and the node budget.
+- aabd25d: Group external conversations by tool and device and preselect the group's device when starting a conversation.
+- 368a3b9: Expose Checkbox, RadioGroup with per-option descriptions, and UsageMeter to plugin pages and the testing host.
+- 60250e1: Project mode tiers, review and restart requirements for managed conversations. Review full access at launch and refresh conflicting mode decisions before confirming again.
+- c408e7d: Show target permissions and turn outcomes in the same approval cards and run rows as ordinary conversations. Stack larger approval action sets on small screens.
+- 74a7421: Show the tool, device and target icon on recent and all-conversation rows, and scope filters to the selected device.
+- b3449c8: Allow conversation target providers to supply inline SVG icons up to 8192 characters and reject other data URLs.
+- Updated dependencies [647dd98]
+- Updated dependencies [737ecb2]
+- Updated dependencies [8dc1ae9]
+- Updated dependencies [aabd25d]
+- Updated dependencies [60250e1]
+- Updated dependencies [b3449c8]
+  - @capybara-hq/kernel@0.1.0-rc.204
+
 ## 0.1.0-rc.232
 
 ### Minor Changes

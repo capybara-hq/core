@@ -1,5 +1,11 @@
 # @capybara-hq/plugin-client
 
+## 0.1.0-rc.16
+
+### Minor Changes
+
+- 368a3b9: Expose Checkbox, RadioGroup with per-option descriptions, and UsageMeter to plugin pages and the testing host.
+
 ## 0.1.0-rc.15
 
 ### Patch Changes
