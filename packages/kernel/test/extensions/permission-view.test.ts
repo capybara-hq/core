@@ -826,3 +826,31 @@ it("discloses model and task segments and the closed catalog query in review", (
     "/api/v1/models?page_no=1..1000&page_size=200&supports=inference&language={zh-CN|en-US}&model={id}",
   );
 });
+
+it("shows the Ark signing scheme, origins, body bounds and management fields", () => {
+  const groups = permissionGroups({
+    ...base,
+    permissions: {
+      ...base.permissions,
+      arkDiscovery: {
+        profile: "ark-v1",
+        action: "ListEndpoints",
+        accessKeyId: "management.accessKeyId",
+        secretAccessKey: "management.secretAccessKey",
+        purpose: { en: "List", zh: "列表" },
+      },
+    },
+  });
+  expect(groups).toMatchObject([
+    {
+      category: "secrets",
+      entries: [
+        {
+          sensitive: true,
+          value:
+            "Ark POST {https://ark.cn-beijing.volcengineapi.com | https://ark.cn-shanghai.volcengineapi.com}/?Action=ListEndpoints&Version=2024-01-01 {PageNumber 1–100, PageSize 1–100} (Volcengine V4 HMAC-SHA256, service ark, management.accessKeyId, management.secretAccessKey)",
+        },
+      ],
+    },
+  ]);
+});

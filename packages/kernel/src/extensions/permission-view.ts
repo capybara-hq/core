@@ -483,7 +483,7 @@ export function permissionGroups(
   if (p.arkDiscovery) {
     const { origins, query } = ARK_REGION_PROFILE.listEndpoints;
     scopedSecretItems.set(
-      `Ark POST {${Object.values(origins).join(" | ")}}/?${query} (management.accessKeyId, management.secretAccessKey)`,
+      `Ark POST {${Object.values(origins).join(" | ")}}/?${query} {PageNumber 1–100, PageSize 1–100} (Volcengine V4 HMAC-SHA256, service ark, management.accessKeyId, management.secretAccessKey)`,
       { key: ARK_DISCOVERY_KEY, purpose: p.arkDiscovery.purpose },
     );
   }
