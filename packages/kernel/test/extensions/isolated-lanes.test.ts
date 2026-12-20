@@ -980,10 +980,10 @@ describe("an invocation's first database lease, sent with its request (#1519)", 
       lease: { hardMs: 60_000 },
       deviceWork: "exec",
     });
-    await lanes.invoke("device-provider.settlement", [], { ...org("a"), deviceWork: "settlement" });
+    await lanes.invoke("device-provider.stopTree", [], { ...org("a"), deviceWork: "stopTree" });
     expect(frames.map((frame) => [frame.callback, frame.dbLease, frame.pgAcquire])).toEqual([
       ["device-provider.exec", "preissued-token-1", true],
-      ["device-provider.settlement", undefined, undefined],
+      ["device-provider.stopTree", undefined, undefined],
     ]);
   });
 

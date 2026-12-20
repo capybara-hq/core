@@ -576,7 +576,7 @@ it.each([
         lanes: {
           async invoke(method, issue, scope) {
             if (method === "device-provider.cancel") {
-              cancelScope(scope);
+              cancelScope(scope, issue);
               return null;
             }
             const args = typeof issue === "function" ? issue() : issue;
@@ -620,6 +620,7 @@ it.each([
       });
     if (branch === "cancel") {
       expect(cancelScope).toHaveBeenCalledOnce();
+      expect(cancelScope.mock.calls[0]?.[1]).toEqual([pin.invocation]);
       expect(cancelScope.mock.calls[0]?.[0].execPin).toBe(pin);
       expect(cancelScope.mock.calls[0]?.[0].deviceWork).toBe("cancel");
     }

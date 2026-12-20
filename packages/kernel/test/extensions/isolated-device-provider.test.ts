@@ -441,6 +441,87 @@ it("registers a real device child only through the test grant", async () => {
       expect(route.send).toHaveBeenCalledOnce();
       return { value, brokered: stepsSeen.mock.calls.slice(before).map(([m]) => m) };
     }
+    // Only the kernel method can select a control slot. A service named demo.kill is still ordinary.
+    const releases: (() => void)[] = [];
+    try {
+      while (options.quota.hasCall("unary", "standard"))
+        releases.push(options.quota.call("unary", "standard"));
+      const ordinary = vi.spyOn(options.quota, "call");
+      const disguised = bound("serviceStatus");
+      const fakeSend = vi.fn();
+      await expect(
+        withOrgScope("o7", () =>
+          invokeIsolatedDevice(
+            point,
+            disguised,
+            { method: "serviceStatus", args: { ...service, name: "demo.kill" } },
+            { gateway: { ...gateway, send: fakeSend }, timeoutMs: 10000 },
+          ),
+        ),
+      ).rejects.toThrow("Device provider failed");
+      expect(ordinary.mock.results).toMatchObject([
+        { type: "throw", value: { reason: "call_limit" } },
+      ]);
+      ordinary.mockRestore();
+      expect(fakeSend).not.toHaveBeenCalled();
+      released(disguised);
+
+      const tag = "01d1a949-e568-7000-8000-000000000008";
+      const target = capture("local", ["kill"]);
+      const kill = bound("kill");
+      // Hold every ordinary org preflight as well, independently of unary saturation.
+      for (let i = 0; i < options.quota.limits().preflightsPerOrg; i++) {
+        const slot = options.quota.admitPreflight(
+          "o7",
+          "gateway",
+          false,
+          `ordinary-${i}`,
+          undefined,
+          undefined,
+          false,
+        );
+        if (typeof slot !== "function") throw Error("Expected an immediate ordinary preflight");
+        releases.push(slot);
+      }
+      // A single serving lane still has room for another org's control preflight.
+      capacity = { ...STANDARD_CAPACITY, servingLanes: 1 };
+      const flood = () =>
+        options.quota.admitDevicePreflight("device-provider.stopTree", "stopTree", "rev", "other");
+      releases.push(flood());
+      // Keep any incorrectly admitted excess work live so the other org must compete with it.
+      try {
+        releases.push(flood());
+      } catch (error) {
+        expect(error).toMatchObject({ reason: "preflight_limit", limit: "org" });
+      }
+      const beforeControls = stepsSeen.mock.calls.length;
+      const receipt = await withOrgScope("o7", () =>
+        invokeIsolatedDevice(
+          point,
+          kill,
+          { method: "kill", args: { h: device.handle, tags: [tag] } },
+          {
+            gateway: {
+              ...gateway,
+              requestId: () => "r9",
+              send: async (wire) => target.receiveJson(wire),
+            },
+            timeoutMs: 10000,
+          },
+        ),
+      );
+      expect(receipt).toMatchObject({ killed: [tag], stopped: [tag] });
+      expect((await serviceCall("stopService", "stopService", "r21")).value).toBeNull();
+      expect(stepsSeen.mock.calls.slice(beforeControls).map(([m]) => m)).toEqual([
+        "broker.device.control",
+        "broker.device.control",
+      ]);
+      target.done();
+      released(kill);
+    } finally {
+      capacity = STANDARD_CAPACITY;
+      for (const release of releases) release();
+    }
     expect(await serviceCall("serviceStatus", "status", "r22")).toEqual({
       value: {
         name: "demo.echo",

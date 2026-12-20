@@ -5,8 +5,10 @@ import { STANDARD_CAPACITY } from "../../src/config/capacity-presets.js";
 import {
   type ChildInvoke,
   childInvokeSchema,
+  DEVICE_CONTROLS,
   e2bChildInvokeSchema,
 } from "../../src/extensions/isolated/child-protocol.js";
+import { DEVICE_WORK_METHODS } from "../../src/extensions/isolated/codecs/device-arguments.js";
 import {
   DeviceCleanupAllowance,
   type DeviceExecPin,
@@ -149,6 +151,13 @@ function control(
 function observe<T>(pending: Promise<T>) {
   return pending.catch((error) => error.code ?? "failed");
 }
+it("reserves device controls only for provider stops and the kernel cancellation pin", () => {
+  const stops = ["kill", "stopTree", "stopHostService", "stopService"];
+  expect([...DEVICE_CONTROLS].sort()).toEqual([...stops, "cancel"].sort());
+  for (const method of stops) expect(DEVICE_WORK_METHODS).toContain(method);
+  expect(DEVICE_WORK_METHODS).not.toContain("cancel");
+});
+
 it("reaches stop and cancellation callbacks with every ordinary RPC and service permit occupied", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
   const shared = quota(1);
@@ -157,7 +166,7 @@ it("reaches stop and cancellation callbacks with every ordinary RPC and service 
   const lanes = await start(shared, "one", async (method, _args, scope) => {
     events.push(method);
     if (method === "ordinary") await release.promise;
-    if (scope.deviceWork === "settlement") await stop.promise;
+    if (scope.deviceWork === "stopTree") await stop.promise;
     return scope.deviceWork ?? null;
   });
   handle = async (call, peer) =>
@@ -196,7 +205,7 @@ it("reaches stop and cancellation callbacks with every ordinary RPC and service 
   const extra = shared.servingCallback("extra", [gone.signal]);
   expect(extra).toBeInstanceOf(Promise);
   void Promise.resolve(extra).catch(() => {});
-  const settling = observe(control(lanes, "settlement", { config: { sentinel: "private" } }));
+  const stopping = observe(control(lanes, "stopTree", { config: { sentinel: "private" } }));
   const cancel = observe(control(lanes, "cancel", { execPin: pin }));
   await vi.advanceTimersByTimeAsync(0);
   expect(events.slice(2)).toEqual(["broker.device.control", "broker.device.control"]);
@@ -213,8 +222,8 @@ it("reaches stop and cancellation callbacks with every ordinary RPC and service 
   pending.abort();
   expect(await queued).toBe("cancelled");
   stop.open();
-  expect(await settling).toBe("settlement");
-  for (const method of ["kill", "stopTree", "stopHostService", "stopService", "shutdown"] as const)
+  expect(await stopping).toBe("stopTree");
+  for (const method of ["kill", "stopTree", "stopHostService", "stopService"] as const)
     expect(await control(lanes, method)).toBe(method);
   gone.abort();
   for (const slot of held) slot.release();
@@ -349,7 +358,7 @@ it("protects a control-only lane through idle reap and reaps it after release", 
   const peer = peers.at(-1);
   expect(capacity).toEqual(["kill.reserve", "kill.dispatch"]);
   const expired = Array.from({ length: 8 }, () =>
-    observe(control(lanes, "shutdown", { deadline: performance.now() + 100 })),
+    observe(control(lanes, "stopService", { deadline: performance.now() + 100 })),
   );
   await expect(control(lanes, "stopTree")).rejects.toMatchObject({ reason: "queue_full" });
   await vi.advanceTimersByTimeAsync(1001);
@@ -467,27 +476,78 @@ it("admits separate bounded stop and cancellation preflights with the unary budg
   expect(shared.hasCall("unary", "standard")).toBe(false);
   let stop!: () => void;
   expect(() => {
-    stop = shared.admitDevicePreflight("device-provider.settlement", "settlement");
+    stop = shared.admitDevicePreflight("device-provider.stopTree", "stopTree", "rev", "org-a");
   }).not.toThrow();
-  const cancel = shared.admitDevicePreflight("device-provider.cancel", "cancel");
-  expect(() => shared.admitDevicePreflight("device-provider.kill", "kill")).toThrow();
-  expect(() => shared.admitDevicePreflight("device-provider.cancel", "cancel")).toThrow();
-  stop();
-  stop();
-  const kill = shared.admitDevicePreflight("device-provider.kill", "kill");
-  expect(() => shared.admitDevicePreflight("device-provider.stopService", "stopService")).toThrow();
-  kill();
-  cancel();
-  expect(() => shared.admitDevicePreflight("device-provider.exec", "kill")).toThrow();
+  const cancel = shared.admitDevicePreflight("device-provider.cancel", "cancel", "rev", "org-a");
   expect(() =>
-    shared.admitDevicePreflight("device-provider.kill", "kill", AbortSignal.abort()),
+    shared.admitDevicePreflight("device-provider.kill", "kill", "rev", "org-a"),
   ).toThrow();
   expect(() =>
-    shared.admitDevicePreflight("device-provider.kill", "kill", undefined, performance.now()),
+    shared.admitDevicePreflight("device-provider.cancel", "cancel", "rev", "org-a"),
+  ).toThrow();
+  stop();
+  stop();
+  const kill = shared.admitDevicePreflight("device-provider.kill", "kill", "rev", "org-a");
+  expect(() =>
+    shared.admitDevicePreflight("device-provider.stopService", "stopService", "rev", "org-a"),
+  ).toThrow();
+  kill();
+  cancel();
+  expect(() =>
+    shared.admitDevicePreflight("device-provider.exec", "kill", "rev", "org-a"),
+  ).toThrow();
+  expect(() =>
+    shared.admitDevicePreflight(
+      "device-provider.kill",
+      "kill",
+      "rev",
+      "org-a",
+      AbortSignal.abort(),
+    ),
+  ).toThrow();
+  expect(() =>
+    shared.admitDevicePreflight(
+      "device-provider.kill",
+      "kill",
+      "rev",
+      "org-a",
+      undefined,
+      performance.now(),
+    ),
   ).toThrow();
   expect(shared.hasCall("unary", "standard")).toBe(false);
   ordinary();
 });
+
+it.each([1, 2, 3, 8])(
+  "bounds stop and cancel by org and revision at %i serving lanes",
+  (servingLanes) => {
+    const shared = new IsolatedExtensionQuota(() => ({ ...STANDARD_CAPACITY, servingLanes }));
+    const cap = Math.max(2, servingLanes);
+    const share = Math.ceil(cap / 2);
+    const held: (() => void)[] = [];
+    for (const method of ["kill", "cancel"] as const) {
+      const reserve = (org: string, revision = "rev") =>
+        shared.admitDevicePreflight(`device-provider.${method}`, method, revision, org);
+      for (let i = 0; i < share; i++) held.push(reserve("a"));
+      expect(() => reserve("a")).toThrow(
+        expect.objectContaining({ reason: "preflight_limit", limit: "org" }),
+      );
+      for (let i = share; i < cap; i++) held.push(reserve("b"));
+      expect(() => reserve("c")).toThrow(
+        expect.objectContaining({ reason: "preflight_limit", limit: undefined }),
+      );
+      reserve("a", "other")();
+    }
+    shared.call("unary", "standard")();
+    for (const release of held) {
+      release();
+      release();
+    }
+    for (let i = 0; i < share; i++)
+      shared.admitDevicePreflight("device-provider.kill", "kill", "rev", "a")();
+  },
+);
 
 it("counts cutover wait against the original control delivery budget", async () => {
   vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
