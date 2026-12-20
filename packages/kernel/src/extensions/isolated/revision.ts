@@ -82,6 +82,7 @@ import {
 import type { BoundDeviceCall } from "../../sandbox/provider-dispatch.js";
 import type { ExecCredentials } from "../../sandbox/provider-transports/credentials.js";
 import type { LocalGateway } from "../../sandbox/provider-transports/local.js";
+import { servesDialIn } from "../../sandbox/providers.js";
 import { BOUND_STREAM_MARKER_MARGIN_MS, isStreamBinding } from "../../sandbox/stream-binding.js";
 import { toolCallDeadlines } from "../../tools/call-deadline.js";
 import { callScopeOf } from "../../tools/call-scope.js";
@@ -1294,6 +1295,20 @@ export function deviceWriteLimit(provider: string, io?: FixtureIO) {
   if (provider === "device-e2b") return 8 * 1024 * 1024;
   return io ? Math.floor((io.gateway.maxFrameBytes * 3) / 4) : 0;
 }
+
+// A reviewed dial-in implementation and a kernel-captured relay connection authorize
+// unary work away from the socket holder. The plugin name grants no role.
+export function deviceProviderRoles(
+  bound: BoundDeviceCall,
+  io: FixtureIO | undefined,
+  dialIn: boolean,
+): readonly ServingRole[] {
+  return bound.method === "report" ||
+    (dialIn && bound.connection && io && bound.method !== "openStream")
+    ? ["worker", "api", "gateway"]
+    : ["gateway"];
+}
+
 type DeviceDispatch = {
   bound: BoundDeviceCall;
   descriptor: ReturnType<typeof parseDeviceDescriptor>;
@@ -2169,8 +2184,7 @@ async function bind(
               codecCall: {
                 point: deviceProviderCodec.point,
                 method,
-                // A broker step goes out through the gateway route the caller captured.
-                roles: method === "report" ? ["worker", "api", "gateway"] : ["gateway"],
+                roles: deviceProviderRoles(bound, io, dialIn),
                 deadline: bound.parentDeadline,
                 device: {
                   bound,
@@ -2214,13 +2228,10 @@ async function bind(
       for (const method of snapshot.methods)
         if (isDeviceWorkMethod(method))
           impl[method] = (...args: unknown[]) => dispatch(method, args);
-      ctx.provide(
-        deviceProviderCodec.point,
-        markIsolatedPoint(
-          checkDeviceProvider(manifest.name, impl, manifest.permissions?.dialIn),
-          revision,
-        ),
-      );
+      // The manifest protocol was matched to the reviewed section before binding.
+      const checked = checkDeviceProvider(manifest.name, impl, manifest.permissions?.dialIn);
+      const dialIn = servesDialIn({ impl: checked });
+      ctx.provide(deviceProviderCodec.point, markIsolatedPoint(checked, revision));
       break;
     }
     case "http.route": {

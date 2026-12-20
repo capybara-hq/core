@@ -132,3 +132,13 @@ The companion plan names the red/green cases, legacy-parser control, real-child 
 Use org scope on every kernel read, existing lock order, no external wait under a DB transaction and no new DB writes or migrations. The queued effect requires the original admitted host intent. Redis data is bounded and expiring. Process-local state is limited to the existing socket and disposable test capability. No new workers, queues in BullMQ, public interfaces, plugin permissions, web routes or credentials. English comments and docs, synthetic test data, no fixed sleeps, two local workers, a registered container test, reviewed design and plan, independent boundary review and maintainer merge are required.
 
 - A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
+
+## Split roles as built
+
+The host may dispatch unary work on a captured device-local connection from an API or
+worker replica. Redis hands the request to the gateway holding the socket. Both the codec
+and the local transport enforce this distinction. Stream opening and socket control stay
+on the gateway. No child input selects the role or transport.
+
+The original two API + gateway replicas could satisfy a local gateway check on both ends.
+The dual suite now also exercises exec, kill and stopTree from API + worker to gateway only.
