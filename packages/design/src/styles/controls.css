@@ -166,12 +166,16 @@
     textarea,
     label,
     summary,
-    pre,
     [tabindex],
     [role="button"]
   ) {
   position: relative;
   z-index: 1;
+}
+.cb-card:has(> .cb-card-action) pre {
+  position: relative;
+  z-index: 1;
+  font-family: var(--cb-font-code);
 }
 .cb-card-head {
   display: flex;
