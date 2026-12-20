@@ -23,7 +23,8 @@ const sandbox =
   "ghcr.io/capybara-hq/capybara-sandbox@sha256:260175271444e313209ce5ed76f9067da584c847bc30d4689dae36668e22da4d";
 const egressImage =
   "ghcr.io/capybara-hq/capybara-sandbox-egress@sha256:bc8b096d463eb4280dca8cdf597f2fa7e5dc3c418ed90e146e24e3ddc45f98ba";
-const agentDigest = "2b95437ca41e91c0c9b0c45057e3dc8e2cbb28f2ee571691caadcc76062b3d57";
+// /opt/cap from the bootstrap marketplace commit (plugins 2bc3b9b61, device-docker rc.45).
+const agentDigest = "589f5fdb82ab0db3dd84fbdf914a96c32f6da3ba77c55e84bea7581edbb6fd67";
 type Row = Selectable<DeviceProviderAllocationsTable>;
 type Base = Omit<BoundDeviceCall, "instanceId" | "generation">;
 type Config = ReturnType<typeof reviewedDockerConfig>;
