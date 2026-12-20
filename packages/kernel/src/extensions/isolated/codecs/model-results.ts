@@ -16,6 +16,7 @@ import { ApiError } from "../../../errors.js";
 import { recordEncoder, type StreamConsumer, type StreamWriter } from "../rpc-stream.js";
 import { CODEC_CONTROL_BYTES, checkControlReply } from "./framing.js";
 import { checkModelCancellation } from "./model-cancellation.js";
+import type { ModelDiagnostic } from "./model-diagnostic.js";
 import { failure, modelError, modelFailure, modelUsage, transportFailure } from "./model-events.js";
 
 export type ModelResultCall =
@@ -219,6 +220,7 @@ export async function readInlineEmbedding(
   call: EmbeddingCall,
   parent: AbortSignal,
   dispatch: (signal: AbortSignal) => Promise<unknown>,
+  diagnostic?: ModelDiagnostic,
 ) {
   checkModelCancellation(parent);
   try {
@@ -226,9 +228,15 @@ export async function readInlineEmbedding(
     const result = await dispatch(parent);
     checkModelCancellation(parent);
     const error = failure.safeParse(result);
-    if (error.success) throw modelError(error.data.kind, error.data.retryAfterMs);
+    if (error.success) {
+      if (diagnostic) diagnostic.stage = "child_exception";
+      throw modelError(error.data.kind, error.data.retryAfterMs);
+    }
+    if (diagnostic) diagnostic.stage = "decode";
     const { vectors, usage } = inline.parse(result);
-    return checkedEmbedding(call, { vectors, usage });
+    const checked = checkedEmbedding(call, { vectors, usage });
+    if (diagnostic) diagnostic.stage = undefined;
+    return checked;
   } catch (error) {
     checkModelCancellation(parent);
     if (error instanceof ApiError) throw error;
@@ -240,6 +248,7 @@ export async function readModelResult(
   call: ModelResultCall,
   parent: AbortSignal,
   dispatch: (consumer: StreamConsumer, signal: AbortSignal) => Promise<unknown>,
+  diagnostic?: ModelDiagnostic,
 ): Promise<Result> {
   const items: unknown[] = [];
   let index = 0;
@@ -254,10 +263,13 @@ export async function readModelResult(
           incomplete = true;
         },
         decode(raw) {
+          if (diagnostic) diagnostic.stage = "decode";
           const row = page.safeParse(raw);
           if (row.success) {
             if (row.data.index !== index++) invalid();
-            return { terminal: false, value: readItem(call, row.data.value) };
+            const value = readItem(call, row.data.value);
+            if (diagnostic) diagnostic.stage = undefined;
+            return { terminal: false, value };
           }
           const error = failure.safeParse(raw);
           if (error.success) {
@@ -274,6 +286,7 @@ export async function readModelResult(
             if (end.count !== index) invalid();
             candidate = end;
           }
+          if (diagnostic) diagnostic.stage = undefined;
           return { terminal: true, value: candidate };
         },
         consume(item) {
@@ -283,9 +296,14 @@ export async function readModelResult(
       parent,
     );
     checkModelCancellation(parent);
+    if (diagnostic) diagnostic.stage = "sequence";
     if (!candidate || result !== candidate || items.length !== index) invalid();
     const error = failure.safeParse(result);
-    if (error.success) throw modelError(error.data.kind, error.data.retryAfterMs);
+    if (error.success) {
+      if (diagnostic) diagnostic.stage = "child_exception";
+      throw modelError(error.data.kind, error.data.retryAfterMs);
+    }
+    if (diagnostic) diagnostic.stage = "decode";
     if (call.method === "listModels") return items as ModelInfo[];
     if (call.method === "embed") {
       const { usage } = embeddingEnd.parse(result);

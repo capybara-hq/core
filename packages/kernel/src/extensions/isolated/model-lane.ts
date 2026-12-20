@@ -225,6 +225,7 @@ function dispatchCall(
   method: Method,
   opts: Options,
   project: Projection | undefined,
+  plugin: string,
   readLoadMember?: () => Readonly<{ orgId: string; accountId: string }> | undefined,
 ) {
   const resolution = opts[MODEL_RESOLUTION] ?? refused("resolution");
@@ -463,6 +464,14 @@ function dispatchCall(
     return reply.promise;
   }
   return {
+    diagnostic: {
+      log: host.log,
+      plugin,
+      orgId,
+      operation: (
+        { stream: "chat", embed: "embed", generateImage: "image", listModels: "list" } as const
+      )[method],
+    },
     signal: opts.signal,
     inputs,
     deadline,
@@ -592,7 +601,7 @@ export function bindIsolatedModelProvider(
       return (await resultRequest(
         { method: "listModels" },
         () => refused("token_count"),
-        dispatch(host, lanes, "listModels", opts, project),
+        dispatch(host, lanes, "listModels", opts, project, section.name),
       )) as ModelInfo[];
     },
     chat(request, opts: Options) {
@@ -605,7 +614,7 @@ export function bindIsolatedModelProvider(
         info,
         facts.mediaBytes,
         facts.idleMs,
-        dispatch(host, lanes, "stream", opts, project, testLoadMember),
+        dispatch(host, lanes, "stream", opts, project, section.name, testLoadMember),
       );
     },
     async image(request, opts: Options) {
@@ -619,7 +628,7 @@ export function bindIsolatedModelProvider(
       return (await resultRequest(
         { method: "generateImage", info, request },
         () => refused("token_count"),
-        dispatch(host, lanes, "generateImage", opts, project),
+        dispatch(host, lanes, "generateImage", opts, project, section.name),
       )) as ImageGenerateResult;
     },
     embedding(request, opts: Options) {
@@ -627,7 +636,7 @@ export function bindIsolatedModelProvider(
         resolved(opts, request.model, "embedding", "embed").embedding,
       );
       if (!info) refusedLogged(host, "embed", "embedding_info");
-      return { info, dispatch: dispatch(host, lanes, "embed", opts, project) };
+      return { info, dispatch: dispatch(host, lanes, "embed", opts, project, section.name) };
     },
   });
 }

@@ -4,6 +4,7 @@ import { linkSignals } from "../../../linked-signal.js";
 import { IsolatedRpcError } from "../rpc-frame.js";
 import type { StreamConsumer } from "../rpc-stream.js";
 import { checkModelCancellation } from "./model-cancellation.js";
+import { type ModelDiagnostic, noteModelFailure } from "./model-diagnostic.js";
 import {
   failure,
   MODEL_EVENTS,
@@ -24,6 +25,7 @@ function gate() {
 }
 
 interface Delivery {
+  diagnostic?: ModelDiagnostic;
   confirm?(): Promise<void>;
   close?(commit?: boolean): Promise<void>;
 }
@@ -65,6 +67,7 @@ async function* readChat(
   if (!Number.isSafeInteger(idleMs) || idleMs <= 0 || idleMs > 2147483647)
     throw modelError("invalid_request");
   const call = linkSignals([parent, stop]);
+  const diagnostic = delivery?.diagnostic;
   const sequence = new ModelSequence();
   let next = gate();
   let slot: { event: Delta; ack: ReturnType<typeof gate> } | undefined;
@@ -112,6 +115,7 @@ async function* readChat(
         arm();
         return { terminal: sequence.terminal, value: event };
       } catch (cause) {
+        if (diagnostic) diagnostic.stage = "decode";
         error = transportFailure(cause);
         throw error;
       }
@@ -158,11 +162,16 @@ async function* readChat(
     }
     check();
     if (error) throw error;
+    if (diagnostic) diagnostic.stage = "sequence";
     if (candidate === undefined) throw modelError("network");
     if (candidate !== result) throw modelError("server");
     const failed = failure.safeParse(result);
-    if (failed.success) throw modelError(failed.data.kind, failed.data.retryAfterMs);
+    if (failed.success) {
+      if (diagnostic) diagnostic.stage = "child_exception";
+      throw modelError(failed.data.kind, failed.data.retryAfterMs);
+    }
     if (!sequence.terminal) throw modelError("network");
+    if (diagnostic) diagnostic.stage = undefined;
     if (delivery?.confirm) {
       await delivery.confirm();
       check();
@@ -172,6 +181,9 @@ async function* readChat(
     clearTimeout(timer);
     call.dispose();
     yield result as Completion;
+  } catch (cause) {
+    noteModelFailure(diagnostic, cause);
+    throw cause;
   } finally {
     clearTimeout(timer);
     call.signal.removeEventListener("abort", wake);
