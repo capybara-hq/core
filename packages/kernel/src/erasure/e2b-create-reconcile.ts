@@ -227,9 +227,10 @@ export class E2bCreateReconcile {
         }
       } while (nextToken !== undefined && pages < PAGES);
       const list = [...ids];
-      // More than ten pages are still more than one match: bind none.
-      if (list.length === 0 && nextToken === undefined) return { kind: "none" };
-      if (list.length !== 1 || nextToken !== undefined) return { kind: "many", ids: list };
+      // Never stage a partial set or infer absence from an incomplete listing.
+      if (nextToken !== undefined) return;
+      if (list.length === 0) return { kind: "none" };
+      if (list.length > 1) return { kind: "many", ids: list };
       const [id] = list as [string];
       const reply = await endpoint.requestFor(
         endpointDigest,
@@ -330,8 +331,9 @@ export class E2bCreateReconcile {
     await asPlatform("hand several E2B create matches to cloud erasure recovery", async () => {
       for (const id of found.ids) await this.stage(claim, id);
       await recordOrphan(this.db.db, "create_multiple", this.orphan(claim));
+      // The intent trigger must still see the platform-only orphan and its expiry.
+      await this.abandon(claim);
     });
-    await this.abandon(claim);
     settled("multiple");
     return "multiple";
   }

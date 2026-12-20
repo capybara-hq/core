@@ -215,8 +215,36 @@ export class E2bInventory {
   ) {}
 
   @LockedCron("*/10 * * * *", { name: "device-e2b-inventory" })
-  async sweep() {
-    await this.run();
+  async sweep(signal?: AbortSignal) {
+    const deadline = AbortSignal.timeout(RUN_MS);
+    const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
+    try {
+      let cursor: string | undefined;
+      do {
+        active.throwIfAborted();
+        cursor = await this.recoverCreates(cursor);
+      } while (cursor);
+    } finally {
+      if (!active.aborted) await this.run(active);
+    }
+  }
+
+  /** A lost Redis job cannot keep a pending allocation alive indefinitely. The
+   * reconcile still checks the dispatch fence, claim and phase under row lock. */
+  @Transactional()
+  private async recoverCreates(cursor?: string): Promise<string | undefined> {
+    // org-filter: deployment-wide recover pending E2B create jobs across all orgs.
+    return asPlatform("restore missing E2B create reconciliation jobs", async () => {
+      const { rows } = await sql<{ org_id: string; allocation_id: string }>`
+        SELECT org_id,allocation_id FROM capybara.device_create_intents
+        WHERE provider='device-e2b' AND credential_origin='platform' AND phase='pending'
+          AND dispatch_until<=now() AND retry_at<=now()
+          AND (claim_until IS NULL OR claim_until<=now())
+          ${cursor ? sql`AND allocation_id>${cursor}` : sql``}
+        ORDER BY allocation_id LIMIT 256`.execute(this.db.db);
+      if (rows.length) await this.schedule.recoverCreates(rows);
+      return rows.length === 256 ? rows.at(-1)?.allocation_id : undefined;
+    });
   }
 
   async run(signal: AbortSignal = AbortSignal.timeout(RUN_MS)): Promise<InventoryReport> {

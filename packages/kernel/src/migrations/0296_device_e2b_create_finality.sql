@@ -22,7 +22,7 @@ BEGIN
     RETURN OLD;
   END IF;
   IF TG_OP = 'INSERT' THEN
-    IF NEW.dispatched_at IS NOT NULL OR NEW.phase <> 'pending' OR NOT EXISTS (
+    IF NEW.dispatched_at IS NOT NULL OR NEW.phase <> 'pending' OR NEW.reconcile_failures <> 0 OR NOT EXISTS (
       SELECT FROM capybara.device_provider_allocations a WHERE a.org_id = NEW.org_id
         AND a.allocation_id = NEW.source_id AND a.state = 'reserved'
         AND a.provider = NEW.provider AND a.deployment_id = NEW.deployment_id::text
@@ -46,6 +46,15 @@ BEGIN
      OR (OLD.phase NOT IN ('pending','identified') AND NEW IS DISTINCT FROM OLD)
      OR NEW.claim_generation < OLD.claim_generation
      OR NEW.reconcile_failures < OLD.reconcile_failures
+     -- Charging one failure consumes the live claim. Reopening it requires a new generation.
+     OR (OLD.claim_until IS NULL AND NEW.claim_until IS NOT NULL AND NEW.claim_generation = OLD.claim_generation)
+     OR (NEW.reconcile_failures > OLD.reconcile_failures AND (
+         NEW.reconcile_failures <> OLD.reconcile_failures + 1
+         OR OLD.phase <> 'pending' OR OLD.claim_generation = 0
+         OR NEW.claim_generation <> OLD.claim_generation
+         OR OLD.claim_until IS NULL OR OLD.claim_until <= clock_timestamp()
+         OR NEW.claim_until IS NOT NULL
+     ))
   THEN
     RAISE EXCEPTION 'Cannot rewrite device request' USING ERRCODE = '23514';
   END IF;
@@ -60,7 +69,7 @@ BEGIN
          -- The lost-create reconcile, only under its live claim: at the failure or time cap, or
          -- after it recorded several matching sandboxes (create_multiple).
          OR (OLD.claim_generation > 0 AND NEW.claim_generation = OLD.claim_generation
-             AND OLD.claim_until > clock_timestamp()
+             AND OLD.claim_until IS NOT NULL AND OLD.claim_until > clock_timestamp()
              AND (NEW.reconcile_failures >= 20
                   OR NEW.created_at <= clock_timestamp() - interval '168 hours'
                   OR EXISTS (

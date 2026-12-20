@@ -1,14 +1,20 @@
 import { randomUUID } from "node:crypto";
 import { DEVICE_PROVIDER_EXTENSION_POINT } from "@capybara-hq/plugin-sdk";
-import { type FakeE2BServer, startFakeE2B, startTestPostgres } from "@capybara-hq/testing";
+import {
+  type FakeE2BServer,
+  prepareRlsTestDb,
+  startFakeE2B,
+  startTestPostgres,
+} from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { KernelConfigSchema } from "../../src/config/schema.js";
 import { createKeyring } from "../../src/ctx/secrets.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { CloudCredentials } from "../../src/erasure/cloud-credentials.js";
 import { CloudKeys } from "../../src/erasure/cloud-keys.js";
-import type { CloudSchedule } from "../../src/erasure/cloud-schedule.js";
+import { CloudSchedule } from "../../src/erasure/cloud-schedule.js";
 import { E2bCreateReconcile } from "../../src/erasure/e2b-create-reconcile.js";
 import { E2bInventory, E2bInventoryHost } from "../../src/erasure/e2b-inventory.js";
 import { e2bCreateEngine } from "../../src/extensions/isolated/device-e2b-host.js";
@@ -50,6 +56,7 @@ const log = createLogger("error");
 
 let pg: Awaited<ReturnType<typeof startTestPostgres>>,
   pool: ReturnType<typeof createDb>,
+  runtime: ReturnType<typeof createDb>,
   h: DatabaseHandles,
   fake: FakeE2BServer,
   keys: CloudKeys,
@@ -62,6 +69,10 @@ let pg: Awaited<ReturnType<typeof startTestPostgres>>,
 type Job = { name: string; jobId: string; data: unknown; runAt?: Date; inTransaction: boolean };
 const jobs: Job[] = [];
 const outbox = {
+  addMany: async (batch: Omit<Job, "inTransaction">[]) => {
+    for (const job of batch) await outbox.add(job);
+    return batch.length;
+  },
   add: async (job: Omit<Job, "inTransaction">) => {
     jobs.push({ ...job, inTransaction: h.txHost.current() !== undefined });
     return true;
@@ -90,7 +101,11 @@ beforeAll(async () => {
   ]);
   await migrate(pg.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
   pool = createDb(pg.url, 8);
-  h = databaseHandles(pool, log);
+  const config = await prepareRlsTestDb(
+    KernelConfigSchema.shape.db.parse({ url: pg.url, rls: "enforce" }),
+  );
+  runtime = createDb(config.url, 4, undefined, { rls: "enforce" });
+  h = databaseHandles(runtime, log);
   keys = new CloudKeys(h.db, ring, h.txHost);
   credentials = new CloudCredentials(h.db, h.txHost, keys);
   const settings = {
@@ -139,6 +154,7 @@ beforeAll(async () => {
 });
 afterAll(async () => {
   await fake?.close();
+  await runtime?.destroy();
   await pool?.destroy();
   await pg?.stop();
 });
@@ -618,6 +634,77 @@ describe("the lost-create reconcile", () => {
     expect(rows).toEqual([{ engine_resource_id: late }]);
   });
 
+  it("recovers a dropped reconcile job on the locked inventory tick and skips live claims", async () => {
+    const lost = await begin(await device());
+    const leased = await begin(await device());
+    const early = await begin(await device());
+    await pastFence(lost.allocationId);
+    await pastFence(leased.allocationId);
+    await sql`UPDATE capybara.device_create_intents SET claim_generation=claim_generation+1,claim_until=now()+interval '1 hour' WHERE allocation_id=${leased.allocationId}`.execute(
+      pool,
+    );
+    jobs.length = 0;
+    const inventory = new E2bInventory(
+      h.db,
+      h.txHost,
+      markers,
+      keys,
+      new CloudSchedule(outbox as unknown as OutboxService),
+      new E2bInventoryHost({ e2bEndpoint: () => endpoint }),
+      undefined as never,
+      log,
+    );
+    const { LOCKED_JOB_BODY } = await import("../../src/infra/schedule/locked-tick.js");
+    const tick = () => Reflect.getMetadata(LOCKED_JOB_BODY, inventory.sweep).body.call(inventory);
+    const listed = vi.spyOn(inventory, "run").mockResolvedValue({} as never);
+    try {
+      await tick();
+      const job = jobs.find((j) => j.jobId.endsWith(lost.allocationId));
+      expect(job).toMatchObject({
+        name: "device-create-reconcile",
+        jobId: "device-create-reconcile-backstop-" + lost.allocationId,
+        data: { orgId: org, allocationId: lost.allocationId },
+        inTransaction: true,
+      });
+      expect(
+        jobs.some(
+          (j) => j.jobId.includes(early.allocationId) || j.jobId.includes(leased.allocationId),
+        ),
+      ).toBe(false);
+      jobs.length = 0;
+      await tick();
+      expect(jobs).toContainEqual(job);
+      expect(await run(lost.allocationId)).toBe("no_effect");
+      jobs.length = 0;
+      await tick();
+      expect(jobs).not.toContainEqual(job);
+    } finally {
+      listed.mockRestore();
+    }
+  });
+  it.each([0, 100])("retries an incomplete listing with %i items per page", async (count) => {
+    const intent = await begin(await device());
+    await pastFence(intent.allocationId);
+    let pages = 0;
+    const request = vi.spyOn(endpoint, "requestFor").mockImplementation(async () => ({
+      status: 200,
+      nextToken: String(++pages),
+      body: Array.from({ length: count }, (_, n) => ({
+        sandboxID: "s" + pages + "x" + n,
+        metadata: { "capybara-sandbox-name": MARKERS.sandbox(intent.allocationId) },
+      })),
+    }));
+    try {
+      expect(await run(intent.allocationId)).toBe("retry");
+      expect(await row(intent.allocationId)).toMatchObject({
+        phase: "pending",
+        reconcile_failures: 1,
+      });
+      expect(dues).toEqual([]);
+    } finally {
+      request.mockRestore();
+    }
+  });
   it("binds none of two matches: both handed to recovery, a create_multiple record (§10)", async () => {
     const intent = await begin(await device());
     const a = sandboxFor(intent.allocationId);
@@ -665,8 +752,13 @@ describe("the lost-create reconcile", () => {
     expect(jobs.at(-1)?.jobId).toMatch(/^device-create-reconcile-.+-\d+$/);
     // Still backing off: nothing runs.
     expect(await run(intent.allocationId)).toBe("early");
-    await sql`UPDATE capybara.device_create_intents SET reconcile_failures=19,retry_at=now()-interval '1 second'
+    for (let failure = 2; failure <= 20; failure++) {
+      await sql`UPDATE capybara.device_create_intents SET retry_at=now()-interval '1 second'
  WHERE allocation_id=${intent.allocationId}`.execute(pool);
+      if (failure === 20) break;
+      fake.failNext({ method: "GET", path: /^\/v2\/sandboxes$/ }, 500, "down");
+      expect(await run(intent.allocationId)).toBe("retry");
+    }
     fake.failNext({ method: "GET", path: /^\/v2\/sandboxes$/ }, 500, "down");
     expect(await run(intent.allocationId)).toBe("unresolved");
     expect(await row(intent.allocationId)).toMatchObject({
