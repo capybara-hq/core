@@ -9,6 +9,7 @@ import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { currentScope, withOrgScope } from "../../src/infra/database/org-scope.js";
+import { runOutsideTransaction } from "../../src/infra/database/transaction-host.js";
 import { createLogger, type KernelLogger } from "../../src/log.js";
 import { ModelPurposesService } from "../../src/models/purposes.js";
 import { LangGraphLoop } from "../../src/runtime/langgraph-loop.js";
@@ -776,12 +777,15 @@ describe.each(LOOPS)("RunWorker（%s）", (_name, loopFactory) => {
             run: (ctx) =>
               inner.run({
                 ...ctx,
-                // 第一次吸收返回之后、runModelStep 读日志之前，插入一条新消息（确定性地复现竞态窗口）
+                // Inject a separate HTTP request after absorption and before the model reads the log.
                 pendingAbsorbable: async (afterSeq) => {
                   const r = await ctx.pendingAbsorbable(afterSeq);
                   if (!injected) {
                     injected = true;
-                    late = await postMessage(req, orgId, convId, "echo:late");
+                    // In-process HTTP injection would otherwise inherit the worker’s claim.
+                    late = await runOutsideTransaction(() =>
+                      postMessage(req, orgId, convId, "echo:late"),
+                    );
                     lateDone();
                   }
                   return r;

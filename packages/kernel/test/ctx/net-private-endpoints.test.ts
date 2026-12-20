@@ -1481,7 +1481,7 @@ async function checkTelegramOrigin(inProcess: boolean) {
     onRestored() {},
   });
   const db = createDb("postgres://unused@127.0.0.1:1/unused", 1);
-  const audit = vi.spyOn(auditWriter, "writeAuditEvent").mockResolvedValue(undefined);
+  const audit = vi.spyOn(auditWriter, "writeAuditEvent").mockResolvedValue("1");
   const labels: unknown[] = [];
   const observed: (() => void)[] = [];
   const meter = metrics.getMeter("test");

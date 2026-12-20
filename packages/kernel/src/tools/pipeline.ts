@@ -106,7 +106,7 @@ import {
 } from "../runtime/hook-calls.js";
 import { type SubagentParent, subagentWaitingIdemKey, type WaitingFor } from "../runtime/loop.js";
 import { assistantIdemKey, MAX_STEP_MODEL_CALLS, modelCallIdemKey } from "../runtime/model-call.js";
-import { currentExecutionClaim } from "../runtime/run-execution.js";
+import { currentExecutionClaim, RunExecution } from "../runtime/run-execution.js";
 import { rootSurfaceOf } from "../runtime/subagents/child.js";
 import type { DispatchArgs, DispatchOutcome } from "../runtime/subagents/dispatch.js";
 import { type MessageOutcome, SubagentMessages } from "../runtime/subagents/messages.js";
@@ -1737,6 +1737,11 @@ export class ToolPipeline {
     this.decide = decide ?? ((tool, def, c) => createDecidePolicy(kdb.db)(tool, def, c));
   }
 
+  @Transactional()
+  private async recordMissingGrant(taskRunId: string, key: string): Promise<void> {
+    await appendMissingGrant(this.deps.db, taskRunId, key);
+  }
+
   /**
    * tools 节点：按顺序处理本步 assistant 消息里的全部 `tool_call`，每个调用都以一条 `tool_result` 结束
    * （之后才回到 prepare 构建下一次请求，保持「已记录调用、未记录结果之间不构建请求」的不变式）。
@@ -1745,6 +1750,7 @@ export class ToolPipeline {
    * 续跑时重新进入本函数，按 PG 里的审批 / 输入请求结果继续。
    */
   async runStep(given: ToolStepContext): Promise<ToolStepOutcome> {
+    await RunExecution.assertClaim();
     let ctx = given;
     const { eventLog } = this.deps;
     const msg = await eventLog.findByIdem(
@@ -2263,7 +2269,7 @@ export class ToolPipeline {
     if (decision === "deny") return fail(deniedText(tool.key, callPolicy?.key), outKey);
     if (typeof decision === "object" && "refused" in decision) {
       if (decision.missingGrant !== undefined && ctx.unattended != null) {
-        await appendMissingGrant(this.deps.db, ctx.unattended.taskRunId, decision.missingGrant);
+        await this.recordMissingGrant(ctx.unattended.taskRunId, decision.missingGrant);
       }
       return fail(decision.refused, outKey);
     }
@@ -2544,6 +2550,7 @@ export class ToolPipeline {
           outKey,
         );
       }
+      await RunExecution.assertClaim();
       const r = await dispatcher
         .dispatch({
           ctx,
@@ -2667,6 +2674,7 @@ export class ToolPipeline {
       return changedPolicy(error);
     }
     const t0 = Date.now();
+    await RunExecution.assertClaim();
     let outcome = await this.execute(
       tool,
       input,
@@ -2729,8 +2737,7 @@ export class ToolPipeline {
           ...(outcome.review !== undefined && { review: outcome.review }),
         };
       } else if (outcome.kind === "connection_required") {
-        await appendMissingGrant(
-          this.deps.db,
+        await this.recordMissingGrant(
           ctx.unattended.taskRunId,
           connectionGrantKey(outcome.connectorSlug),
         );
@@ -4388,7 +4395,7 @@ export class ToolPipeline {
     }
     if (ctx.unattended != null) {
       for (const key of plan.missingGrants) {
-        await appendMissingGrant(this.deps.db, ctx.unattended.taskRunId, key);
+        await this.recordMissingGrant(ctx.unattended.taskRunId, key);
       }
     }
     const offer = plan.offer;
@@ -4514,7 +4521,7 @@ export class ToolPipeline {
       ) {
         const refused = plan.ask.map((h) => h.host);
         for (const host of refused)
-          await appendMissingGrant(this.deps.db, ctx.unattended.taskRunId, networkGrantKey(host));
+          await this.recordMissingGrant(ctx.unattended.taskRunId, networkGrantKey(host));
         return {
           kind: "write",
           event,
@@ -5803,7 +5810,7 @@ export class ToolPipeline {
       const r = await this.bounded(
         ctx.signal,
         async (signal) => {
-          await this.txHost.run(async () => {});
+          await RunExecution.assertClaim();
           signal.throwIfAborted();
           // the call scope lives on this call's own context object (never a module map)
           const call = { ...base, ...config, signal };
@@ -6076,7 +6083,7 @@ export class ToolPipeline {
             },
           });
           const session = await opened;
-          await this.txHost.run(async () => {});
+          await RunExecution.assertClaim();
           signal.throwIfAborted();
           // abort-any(short): roots are this call's linked signal (bounded) and its suspend
           // controller, both created for the call

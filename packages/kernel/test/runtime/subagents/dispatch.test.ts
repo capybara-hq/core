@@ -22,6 +22,7 @@ import { childResult, finishedEvent } from "../../../src/runtime/subagents/child
 import {
   type DispatchDeps,
   dispatchSubagent as dispatchSubagentForOrg,
+  OrgAgentPreflight,
 } from "../../../src/runtime/subagents/dispatch.js";
 import { SubagentMessages } from "../../../src/runtime/subagents/messages.js";
 import { SUBAGENT_PREAMBLE } from "../../../src/runtime/subagents/preamble.js";
@@ -739,6 +740,7 @@ describe("dispatch idempotency under the parent run lock", () => {
     owe: async () => true,
     log: { error: () => {}, warn: () => {} },
     // the dispatch's writes in the kernel's own transaction (the same database)
+    preflight: k.app.get(OrgAgentPreflight),
     commitDispatch: commitDispatchOwing(k.app, k.app.get(EventLog), async (_data, jobId) => {
       owed.push(jobId);
       return true;

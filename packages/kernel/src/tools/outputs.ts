@@ -6,6 +6,8 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
+import { TransactionHost } from "../infra/database/transaction-host.js";
+import { Transactional } from "../infra/database/transactional.decorator.js";
 import { base64Bytes, isToolImageBlock, resultImageNotStoredText } from "./result-images.js";
 
 /** 文本行数（按 `\n` 切分；空串算 1 行，与按行分页读取一致）。 */
@@ -36,9 +38,11 @@ export interface OutputScope {
 export class ToolOutputs {
   constructor(
     @Inject(KernelDb) private readonly db: KernelDb,
+    @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(KernelConfigService) private readonly config: Pick<KernelConfigService, "get">,
   ) {}
 
+  @Transactional()
   async save(a: {
     orgId: string;
     conversationId: string;

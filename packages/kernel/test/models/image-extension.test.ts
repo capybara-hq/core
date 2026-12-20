@@ -7,6 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ApiError } from "../../src/errors.js";
+import { withTransactionFence } from "../../src/infra/database/transaction-host.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { ModelImages } from "../../src/models/images.js";
 import { ProviderRegistry } from "../../src/runtime/providers.js";
@@ -370,7 +371,10 @@ describe("ctx.models.generateImage: calls and usage", () => {
     await probeConfig({ denyModelPurposes: ["image"] });
     const before = (await probeRequests()).count;
     const err = (await rejection(
-      ctx().models.generateImage({ orgId, purpose: ART, prompt: PROMPT }),
+      withTransactionFence(
+        async () => {},
+        () => ctx().models.generateImage({ orgId, purpose: ART, prompt: PROMPT }),
+      ),
     )) as { code?: string; message?: string };
     expect(err.code).toBe("model.hook_denied");
     expect(err.message).toBe('Model request blocked by the "hooks-probe" policy hook: nope');

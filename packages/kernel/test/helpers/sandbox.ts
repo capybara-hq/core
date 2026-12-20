@@ -41,7 +41,7 @@ function kernelLog(log: Partial<Pick<Logger, "info" | "warn" | "error">>): Kerne
 
 /**
  * A `KernelDb` over a test's own schema view (`kernelDb(raw)`): the query methods resolve to it
- * (no transaction context; the sandbox service opens none).
+ * (for read-only dependencies).
  */
 function kernelDbOver(db: KernelSchemaDb): KernelDb {
   return Object.create(KernelDb.prototype, { db: { value: db } }) as KernelDb;
@@ -170,7 +170,8 @@ export function sandboxServiceFor(d: SandboxServiceDeps): SandboxService {
         : undefined,
   };
   return new SandboxService(
-    kernelDbOver(d.db),
+    handlesFor(d.db).db,
+    handlesFor(d.db).txHost,
     d.redis,
     leases,
     providers,

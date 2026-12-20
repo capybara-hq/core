@@ -2672,8 +2672,8 @@ export class ConnectorsService {
    * value is `{ clientId, clientSecret }`. A client credentials connector first fetches a token
    * with the new client to check it (failure -> 502 `connector.connect_failed`, nothing changed),
    * then replaces the client and the cached org token with the new one; an authorization-code
-   * connector (manual client only) replaces only the client (members' tokens stay, and a later
-   * refresh answered `invalid_client` drops them). The audit records the type and ownership only.
+   * connector (manual client only) replaces only the client. A rejected client configuration
+   * preserves members' tokens. The audit records the type and ownership only.
    * A connector with no client yet (`needs_config`, plugin pages spec §5.2.1) gets its first one
    * set up as a create does (the client credentials token, or the authorization-code endpoints
    * from discovery or the auth's URLs), outside any transaction.

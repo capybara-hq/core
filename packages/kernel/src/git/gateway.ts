@@ -930,12 +930,13 @@ export class GitGateway {
       ...(outcome !== "ask" && { outcome }),
     });
     if (decision.missingGrant !== undefined) {
-      await appendMissingGrant(
-        this.db.db,
-        decision.missingGrant.taskRunId,
-        decision.missingGrant.key,
-      );
+      await this.recordMissingGrant(decision.missingGrant.taskRunId, decision.missingGrant.key);
     }
+  }
+
+  @Transactional()
+  private async recordMissingGrant(taskRunId: string, key: string): Promise<void> {
+    await appendMissingGrant(this.db.db, taskRunId, key);
   }
 
   /** The connector's auth (it may have changed since the source was chosen); null when gone. */

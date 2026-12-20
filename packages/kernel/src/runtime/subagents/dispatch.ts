@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Logger } from "@capybara-hq/plugin-sdk";
+import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import type { AgentDefinition } from "../../agents/definition.js";
 import type { EventLog } from "../../conversations/event-log.js";
@@ -7,10 +8,13 @@ import type { ConversationEvent, EventPayload } from "../../conversations/events
 import { type KernelSchemaDb, kernelDb } from "../../db/kernel-schema.js";
 import { audit } from "../../identity/audit.js";
 import type { KernelConfigService } from "../../infra/config/kernel-config.service.js";
+import { KernelDb } from "../../infra/database/kernel-db.js";
 import {
   currentStore,
+  TransactionHost,
   withTransactionFencePrelude,
 } from "../../infra/database/transaction-host.js";
+import { Transactional } from "../../infra/database/transactional.decorator.js";
 import type { ModelPurposesService } from "../../models/purposes.js";
 import { forkAgentUnknownText, type SkillInvoker } from "../../skills/invoke.js";
 import { SEND_MESSAGE } from "../../tools/builtin-names.js";
@@ -41,7 +45,28 @@ import {
 } from "./roster.js";
 import { templateSkillMessages } from "./template-skills.js";
 
+/** The early check may write a refusal before a dispatch transaction exists.
+ * Recheck successful admissions inside commitDispatchIn under its ordered locks. */
+@Injectable()
+export class OrgAgentPreflight {
+  constructor(
+    @Inject(KernelDb) private readonly db: KernelDb,
+    @Inject(TransactionHost) readonly txHost: TransactionHost,
+  ) {}
+
+  @Transactional()
+  check(
+    a: { ctx: ToolStepContext; callId: string },
+    agentId: string,
+    agentType: string,
+    resumed: boolean,
+  ) {
+    return orgAgentGates(this.db.db, a, agentId, agentType, resumed);
+  }
+}
+
 export interface DispatchDeps {
+  preflight: Pick<OrgAgentPreflight, "check">;
   /** The context's handle: inside {@link commitDispatchIn} it is the dispatch's transaction. */
   db: KernelSchemaDb;
   eventLog: EventLog;
@@ -216,7 +241,7 @@ export async function dispatchSubagent(d: DispatchDeps, a: DispatchArgs): Promis
   if (!entry) return unknown(roster);
   let orgAgent: CheckedOrgAgent | undefined;
   if (entry.source === "agent") {
-    const gates = await orgAgentGates(d.db, a, entry.agentId ?? "", entry.type, false);
+    const gates = await d.preflight.check(a, entry.agentId ?? "", entry.type, false);
     if ("refused" in gates) return gates.refused;
     orgAgent = gates.checked;
   }
@@ -338,7 +363,7 @@ export async function dispatchSubagent(d: DispatchDeps, a: DispatchArgs): Promis
  * sub-agent freezes the definition read here) and again inside it under the parent run's row lock
  * ({@link commit}), so a gate revoked in between refuses (batch 9 review M1).
  */
-export async function orgAgentGates(
+async function orgAgentGates(
   db: KernelSchemaDb,
   a: { ctx: ToolStepContext; callId: string },
   agentId: string,

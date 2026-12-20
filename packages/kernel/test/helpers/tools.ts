@@ -46,7 +46,7 @@ export function kernelDbFor(db: Kysely<any>): KernelDb {
 }
 
 export function outputsFor(db: Kysely<any>, config: () => unknown): ToolOutputs {
-  return new ToolOutputs(kernelDbFor(db), configFrom(config));
+  return new ToolOutputs(kernelDbFor(db), handlesFor(db).txHost, configFrom(config));
 }
 
 export function breakerFor(redis: Redis, config: () => unknown): Breaker {
@@ -75,6 +75,7 @@ export function credentialsFor(
     oauth?.locks ?? (undefined as never),
     oauth?.redis ?? (undefined as never),
     { run: (_owner, _scope, work) => work(safeFetch), fenceAfterCommit: () => {} },
+    handlesFor(db).txHost,
   );
 }
 
