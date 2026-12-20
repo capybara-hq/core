@@ -286,3 +286,4 @@ export {
   testMigrationUrl,
 } from "./rls-test-db.js";
 export { openSse, type SseClient, type SseMessage } from "./sse.js";
+export { cliGuardEnv, readUnscopedReports } from "./unscoped-query-report.js";

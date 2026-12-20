@@ -4,8 +4,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type ExtensionPermissions, staticManifestOf } from "@capybara-hq/plugin-sdk";
-import { startTestPostgres, type TestContainer, testDbRolesEnv } from "@capybara-hq/testing";
+import {
+  cliGuardEnv,
+  prepareRlsTestDb,
+  startTestPostgres,
+  type TestContainer,
+  testDbRolesEnv,
+} from "@capybara-hq/testing";
 import { afterAll, describe, expect, it, onTestFinished } from "vitest";
+import { KernelConfigSchema } from "../../src/config/schema.js";
 import { permissionSetOfSection } from "../../src/extensions/package.js";
 import {
   blockingKeys,
@@ -140,12 +147,13 @@ describe("capybara extensions review", () => {
     const dir = await mkdtemp(join(tmpdir(), "capybara-client-review-"));
     onTestFinished(() => rm(dir, { recursive: true, force: true }));
     const archive = await writeStaticReviewFixture(CLIENT_A, dir);
-    const pending = await runCli(["extensions", "review"], pg.url, [archive]);
+    const db = await prepareRlsTestDb(KernelConfigSchema.shape.db.parse({ url: pg.url }));
+    const pending = await runCli(["extensions", "review"], db.url, [archive]);
     expect(pending.code, pending.stderr).toBe(0);
     expect(pending.stdout).toContain("client-a 0.1.0: awaiting approval");
     expect(pending.stdout).toContain("capybara bootstrap approve --review-hash");
 
-    const review = await runCli(["bootstrap", "review"], pg.url, [archive]);
+    const review = await runCli(["bootstrap", "review"], db.url, [archive]);
     expect(review.code, review.stderr).toBe(0);
     expect(review.stdout).toContain("client-a 0.1.0 (config-declared;");
     expect(review.stdout).toContain("sensitive  permissions.client:");
@@ -167,7 +175,7 @@ function runCli(
   for (const [k, v] of Object.entries(process.env)) if (!k.startsWith("CAPYBARA_")) env[k] = v;
   Object.assign(env, {
     CAPYBARA_DB__URL: dbUrl,
-    // the split-mode fields when the database was prepared for split roles (none here today)
+    ...cliGuardEnv(),
     ...testDbRolesEnv(dbUrl),
     CAPYBARA_REDIS__URL: "redis://127.0.0.1:1",
     CAPYBARA_MASTER_KEY: Buffer.alloc(32, 7).toString("base64"),

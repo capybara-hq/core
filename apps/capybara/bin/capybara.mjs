@@ -32,6 +32,16 @@ if (tsx) {
   register(
     "data:text/javascript,export function resolve(s, c, next) { return next(s, { ...c, conditions: [...c.conditions, '@capybara-hq/source'] }); }",
   );
+  // Only source checkouts have the test reporter. Install it before the CLI constructs a pool.
+  if (process.env.NODE_ENV === "test" && process.env.CAPYBARA_TEST_UNSCOPED_REPORT_DIR) {
+    const { unscopedQueryReporter } = await import(
+      "../../../packages/testing/src/unscoped-query-report.ts"
+    );
+    const { setUnscopedQueryCheck } = await import(
+      "../../../packages/kernel/src/infra/database/org-scope.ts"
+    );
+    setUnscopedQueryCheck(unscopedQueryReporter());
+  }
   await import(source.href);
 } else {
   if (existsSync(source)) {

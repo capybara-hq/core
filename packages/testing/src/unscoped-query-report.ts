@@ -10,6 +10,15 @@ type UnscopedQueryCheck = (table: string, sql: string, origin?: Error) => void;
  */
 export const UNSCOPED_REPORT_DIR_ENV = "CAPYBARA_TEST_UNSCOPED_REPORT_DIR";
 
+/** Carry only the test guard across the CLI helpers' clean environment boundary. */
+export function cliGuardEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const dir = env[UNSCOPED_REPORT_DIR_ENV];
+  return {
+    CAPYBARA_DB__RLS: "enforce",
+    ...(dir && { [UNSCOPED_REPORT_DIR_ENV]: dir }),
+  };
+}
+
 interface ReportLine {
   table: string;
   sql: string;

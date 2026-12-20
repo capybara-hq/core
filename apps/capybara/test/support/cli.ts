@@ -5,7 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { fakeExtensionDir, packFixture } from "@capybara-hq/testing";
+import {
+  cliGuardEnv,
+  fakeExtensionDir,
+  packFixture,
+  readUnscopedReports,
+} from "@capybara-hq/testing";
 
 export const REPO_ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 
@@ -19,29 +24,45 @@ export function cleanEnv(): NodeJS.ProcessEnv {
 }
 
 /** Runs `pnpm capybara <args>` from the repository root with `env`, writing `stdin` and closing it. */
-export function runCli(
+export async function runCli(
   args: string[],
   env: NodeJS.ProcessEnv,
   stdin = "",
 ): Promise<{ code: number | null; stdout: string; stderr: string }> {
-  return new Promise((resolve, reject) => {
-    const child = spawn("pnpm", ["--silent", "capybara", ...args], {
-      cwd: REPO_ROOT,
-      env,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (d) => {
-      stdout += String(d);
-    });
-    child.stderr.on("data", (d) => {
-      stderr += String(d);
-    });
-    child.on("error", reject);
-    child.on("close", (code) => resolve({ code, stdout, stderr }));
-    child.stdin.end(stdin);
-  });
+  // The node project has no kernel integration setup. Own the report until the child exits.
+  const dir = await mkdtemp(join(tmpdir(), "capybara-cli-scope-"));
+  try {
+    return await new Promise<{ code: number | null; stdout: string; stderr: string }>(
+      (resolve, reject) => {
+        const child = spawn("pnpm", ["--silent", "capybara", ...args], {
+          cwd: REPO_ROOT,
+          env: { ...env, ...cliGuardEnv({ CAPYBARA_TEST_UNSCOPED_REPORT_DIR: dir }) },
+          stdio: ["pipe", "pipe", "pipe"],
+        });
+        let stdout = "";
+        let stderr = "";
+        child.stdout.on("data", (d) => {
+          stdout += String(d);
+        });
+        child.stderr.on("data", (d) => {
+          stderr += String(d);
+        });
+        child.on("error", reject);
+        child.on("close", (code) => resolve({ code, stdout, stderr }));
+        child.stdin.end(stdin);
+      },
+    );
+  } finally {
+    try {
+      readUnscopedReports(dir, (table, sql, origin) => {
+        throw new Error(`CLI queried ${table} without an org or platform scope\n${sql}`, {
+          cause: origin,
+        });
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
 }
 
 /**

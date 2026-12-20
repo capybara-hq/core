@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import {
+  cliGuardEnv,
   readUnscopedReports,
   UNSCOPED_REPORT_DIR_ENV,
   unscopedQueryReporter,
@@ -51,4 +52,17 @@ it("a replica's report reaches the test file's guard with its source line", () =
 
 it("without the report directory a replica installs no check", () => {
   expect(unscopedQueryReporter({})).toBeUndefined();
+});
+
+it("restores only enforcement and the parent report directory after cleaning the CLI environment", () => {
+  expect(
+    cliGuardEnv({
+      CAPYBARA_DB__RLS: "off",
+      CAPYBARA_LOG__LEVEL: "info",
+      [UNSCOPED_REPORT_DIR_ENV]: "/reports",
+    }),
+  ).toEqual({
+    CAPYBARA_DB__RLS: "enforce",
+    [UNSCOPED_REPORT_DIR_ENV]: "/reports",
+  });
 });
