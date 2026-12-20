@@ -1413,6 +1413,35 @@ describe("the mirror", () => {
     expect(await echoes(id)).toEqual(["echo: mine", "sneaky"]);
   });
 
+  it("rejects failed writes without a code before appending any event in the batch", async () => {
+    const id = await startConversation("strict failures");
+    const ctx = fakeTargetConversations();
+    for (const payload of [{ state: "failed" }, { state: "failed", error: "legacy" }]) {
+      await expect(
+        withOrgScope(orgId, () =>
+          ctx.appendExternal({
+            orgId,
+            conversationId: id,
+            events: [
+              {
+                type: "external_notice",
+                payload: { noticeId: "must-not-land", code: "version_unknown" },
+              },
+              { type: "external_turn", payload },
+            ],
+          } as never),
+        ),
+      ).rejects.toMatchObject({ name: "CtxReadError", code: "invalid_args" });
+    }
+    expect(
+      (await eventsOf(id)).filter(
+        (e) =>
+          e.type === "external_notice" ||
+          (e.type === "external_turn" && (e.payload as { state: string }).state === "failed"),
+      ),
+    ).toEqual([]);
+  });
+
   it("stores redacted failure details and warns only with code and size when dropping an oversized diagnostic", async () => {
     const id = await startConversation("failure");
     const ctx = fakeTargetConversations();
@@ -1517,7 +1546,7 @@ describe("the mirror", () => {
     await expect(
       send([
         { type: "external_request_closed", payload: { requestId: "pending", reason: "cancelled" } },
-        { type: "external_turn", payload: { state: "failed", error: "test" } },
+        { type: "external_turn", payload: { state: "failed", code: "other" } },
       ]),
     ).rejects.toMatchObject({ code: "external_event_limit" });
     const log = await eventsOf(id);

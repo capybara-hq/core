@@ -3272,13 +3272,18 @@ export type ExternalEvent = {
 } | {
     type: "external_turn";
     payload: {
-        state: "ended" | "failed";
         treeId?: string;
         turnId?: string;
-        code?: ExternalTurnFailureCode;
+        error?: never;
+    } & ({
+        state: "ended";
+        code?: never;
+        diagnostic?: never;
+    } | {
+        state: "failed";
+        code: ExternalTurnFailureCode;
         diagnostic?: string;
-        error?: string;
-    };
+    });
 };
 
 // @public

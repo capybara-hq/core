@@ -511,18 +511,21 @@ export type ExternalEvent =
   | {
       type: "external_turn";
       payload: {
-        state: "ended" | "failed";
         /** Local agents supply both IDs. Unattributed events are display only. */
         treeId?: string;
         /** The admitted message ID. */
         turnId?: string;
-        /** Only for a failed turn. Mutually exclusive with error. */
-        code?: ExternalTurnFailureCode;
-        /** Optional plain text for a coded failure. Remove sensitive material before sending. */
-        diagnostic?: string;
-        /** @deprecated Send code and an optional redacted diagnostic on failed turns. */
-        error?: string;
-      };
+        /** @deprecated Historical log entries only. New failures require code. */
+        error?: never;
+      } & (
+        | { state: "ended"; code?: never; diagnostic?: never }
+        | {
+            state: "failed";
+            code: ExternalTurnFailureCode;
+            /** Optional plain text. Remove sensitive material before sending. */
+            diagnostic?: string;
+          }
+      );
     };
 
 /** Why a target closed an `external_request` without an answer. */
@@ -541,7 +544,7 @@ export type ExternalConversationState = "running" | "waiting" | "idle" | "ended"
 export const EXTERNAL_EVENT_LIMITS = {
   /** Events per `appendExternal` call. */
   events: 50,
-  /** UTF-8 bytes of a message `text`, of an activity or request `detail` and of a turn `error`. */
+  /** UTF-8 bytes of a message `text`, or of an activity or request `detail`. */
   textBytes: 64 * 1024,
   /** UTF-8 bytes of a terminal tree diagnostic before sanitizing it for plain-text display. */
   treeErrorBytes: 1024,
@@ -807,29 +810,25 @@ function parseOne(raw: unknown, at: string, policy?: ExternalDiagnosticPolicy): 
     }
     case "external_turn": {
       const state = oneOf(p, "state", pa, ["ended", "failed"] as const);
-      const error = optionalBounded(p, "error", pa);
-      const code =
-        p.code === undefined ? undefined : oneOf(p, "code", pa, EXTERNAL_TURN_FAILURE_CODES);
-      if (code !== undefined && (state !== "failed" || error !== undefined))
-        throw new TypeError(`${pa}.code requires a failed turn without error`);
-      if (code === undefined && p.diagnostic !== undefined)
-        throw new TypeError(`${pa}.diagnostic requires a failure code`);
-      const diagnostic =
-        code === undefined ? undefined : turnDiagnostic(p.diagnostic, pa, code, policy);
+      if (p.error !== undefined) throw new TypeError(`${pa}.error is read-only`);
+      const ids = {
+        ...(p.treeId !== undefined && {
+          treeId: id(p, "treeId", pa, EXTERNAL_EVENT_ID_RE, idChars),
+        }),
+        ...(p.turnId !== undefined && {
+          turnId: id(p, "turnId", pa, EXTERNAL_EVENT_ID_RE, idChars),
+        }),
+      };
+      if (state === "ended") {
+        if (p.code !== undefined || p.diagnostic !== undefined)
+          throw new TypeError(`${pa}.code and diagnostic require a failed turn`);
+        return { type: "external_turn", payload: { state, ...ids } };
+      }
+      const code = oneOf(p, "code", pa, EXTERNAL_TURN_FAILURE_CODES);
+      const diagnostic = turnDiagnostic(p.diagnostic, pa, code, policy);
       return {
         type: "external_turn",
-        payload: {
-          state,
-          ...(code !== undefined && { code }),
-          ...(diagnostic !== undefined && { diagnostic }),
-          ...(p.treeId !== undefined && {
-            treeId: id(p, "treeId", pa, EXTERNAL_EVENT_ID_RE, idChars),
-          }),
-          ...(p.turnId !== undefined && {
-            turnId: id(p, "turnId", pa, EXTERNAL_EVENT_ID_RE, idChars),
-          }),
-          ...(error !== undefined && { error }),
-        },
+        payload: { state, ...ids, code, ...(diagnostic !== undefined && { diagnostic }) },
       };
     }
     default:
