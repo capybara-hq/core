@@ -10,6 +10,7 @@ import {
   SandboxScopeDeniedError,
   ToolError,
 } from "@capybara-hq/plugin-sdk";
+import { audit } from "../identity/audit.js";
 import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import {
   runOutsideTransaction,
@@ -242,6 +243,20 @@ export interface SandboxUseInfo {
   contextEvidence?: HeldDeviceContextEvidence;
 }
 
+interface ServiceStart {
+  intentId: string;
+  serviceId: string;
+  startedAt: string;
+  filesDigest: string;
+}
+
+type ServiceUse<T> = (
+  h: SandboxHandle,
+  p: DeviceServiceMethods,
+  signal: AbortSignal,
+  receipt: (start: ServiceStart) => Promise<void>,
+) => Promise<T>;
+
 /** {@link SandboxUseInfo} before the roots are read from the handle. */
 type EnteredInfo = Omit<SandboxUseInfo, "roots" | "contextEvidence">;
 
@@ -277,7 +292,7 @@ type UseRoute<T> =
   | { kind: "kernelRead"; read: KernelReadInvocation; fn: SandboxUseCallback<T> }
   | {
       kind: "services";
-      fn: (h: SandboxHandle, p: DeviceServiceMethods, signal: AbortSignal) => Promise<T>;
+      fn: ServiceUse<T>;
     };
 
 type Row = Selectable<DeviceInstancesTable>;
@@ -511,6 +526,7 @@ export function instanceLimitsState(
 
 /** A holder ready to run `fn`: a shared lease, the running instance, the use info. */
 interface Entered {
+  generation: number;
   lease: SandboxLease;
   handle: SandboxHandle;
   createdAt: number;
@@ -1401,7 +1417,7 @@ export class SandboxService {
   async withDeviceServices<T>(
     ctx: SandboxUseContext,
     admit: (p: DeviceServiceMethods) => void,
-    fn: (h: SandboxHandle, p: DeviceServiceMethods, signal: AbortSignal) => Promise<T>,
+    fn: ServiceUse<T>,
     signal: AbortSignal,
   ): Promise<T> {
     admit(serviceMethodsOf((await this.require(ctx.deviceId, ctx.orgId)).impl));
@@ -2321,7 +2337,12 @@ export class SandboxService {
     const sig = AbortSignal.any([signal, e.lease.signal]);
     if (route.kind === "preparation")
       return route.run(e.handle, p.impl, { ...e.info, roots: rootsOf(e.handle) }, sig);
-    if (route.kind === "services") return route.fn(e.handle, serviceMethodsOf(p.impl), sig);
+    if (route.kind === "services")
+      return route.fn(e.handle, serviceMethodsOf(p.impl), sig, async (start) => {
+        if (!(await e.lease.renew())) throw new SandboxLockLostError(ctx.deviceId);
+        // Lease-fenced start receipt survives run takeover. Only a matching reviewed launch can settle.
+        await runOutsideTransaction(() => this.recordServiceStarted(ctx, e, start));
+      });
     const env = ctx.deviceId;
     if (route.kind === "kernelRead")
       return route.fn(
@@ -2735,6 +2756,7 @@ export class SandboxService {
       await this.takeOver(env, this.incarnationOf(row), handle, p, signal, lease);
       return {
         lease,
+        generation: committed.generation,
         handle,
         createdAt: row.created_at.getTime(),
         fsResets: row.fs_resets,
@@ -2801,6 +2823,7 @@ export class SandboxService {
         );
       return {
         lease: shared,
+        generation: s.fence.gen,
         handle: s.handle,
         createdAt: s.createdAt,
         fsResets: s.fsResets,
@@ -2812,6 +2835,62 @@ export class SandboxService {
       await lease.release();
       throw err;
     }
+  }
+
+  @Transactional()
+  private async recordServiceStarted(
+    { orgId, deviceId, actor }: SandboxUseContext,
+    e: Entered,
+    start: ServiceStart,
+  ): Promise<void> {
+    // Lock the generation through commit, serializing duplicate receipts for this device.
+    const current = await this.db
+      .selectFrom("device_instances")
+      .select("device_id")
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("status", "=", "running")
+      .where("generation", "=", e.generation)
+      .where(sql<Date>`date_trunc('milliseconds', created_at)`, "=", new Date(e.createdAt))
+      .forUpdate()
+      .executeTakeFirst();
+    if (!current || e.lease.signal.aborted) throw new SandboxLockLostError(deviceId, "generation");
+    const intent = await this.db
+      .selectFrom("audit_events")
+      .select(["actor_account_id", "detail"])
+      .where("org_id", "=", orgId)
+      .where("target", "=", deviceId)
+      .where("action", "=", "device.service_launch_authorized")
+      .where("id", "=", start.intentId)
+      .where("actor_account_id", "=", actor.accountId)
+      .where(sql<string>`detail->>'decision'`, "=", "allow")
+      .where(sql<string>`detail->>'serviceId'`, "=", start.serviceId)
+      .where(sql<string>`detail->>'filesDigest'`, "=", start.filesDigest)
+      .forShare()
+      .executeTakeFirstOrThrow();
+    const seen = await this.db
+      .selectFrom("audit_events")
+      .select("id")
+      .where("org_id", "=", orgId)
+      .where("target", "=", deviceId)
+      .where("action", "=", "device.service_started")
+      .where(sql<string>`detail->>'serviceId'`, "=", start.serviceId)
+      .where((eb) =>
+        eb.or([
+          eb(sql<string>`detail->>'intentId'`, "=", start.intentId),
+          eb(sql<string>`detail->>'startedAt'`, "=", start.startedAt),
+        ]),
+      )
+      .executeTakeFirst();
+    if (seen) return;
+    await audit(this.db.db, {
+      orgId,
+      actorAccountId: intent.actor_account_id,
+      action: "device.service_started",
+      target: deviceId,
+      detail: { ...(intent.detail as Record<string, unknown>), ...start },
+    });
+    if (e.lease.signal.aborted) throw new SandboxLockLostError(deviceId);
   }
 
   @Transactional()

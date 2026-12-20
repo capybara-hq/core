@@ -42,6 +42,7 @@ import { routeScopeOf } from "../../src/extensions/isolated/revision.js";
 import { RpcByteChunk } from "../../src/extensions/isolated/rpc.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
+import { RunExecution } from "../../src/runtime/run-execution.js";
 import { authorityGrant } from "../../src/sandbox/device-call-authority.js";
 import { DeviceServices } from "../../src/sandbox/device-services.js";
 import { PermissionFacts } from "../../src/sandbox/permission-facts.js";
@@ -73,6 +74,7 @@ import { builtinsOff } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
 import { seedOutsideConsent } from "../helpers/installed-evidence.js";
 import { LOOPBACK_PROVIDER, registerLoopbackProvider } from "../helpers/loopback-provider.js";
+import { startClaimedRun } from "../helpers/managed-calls.js";
 import { testMembers } from "../helpers/members.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import {
@@ -317,6 +319,81 @@ const ofType = <T extends ConversationEvent["type"]>(evs: ConversationEvent[], t
   evs.filter((e): e is Extract<ConversationEvent, { type: T }> => e.type === type);
 
 describe("ctx.deviceAccess", () => {
+  it.each(["takeover", "lease loss", "generation change", "missing intent"] as const)(
+    "launch receipt after %s",
+    async (change) => {
+      allowReview();
+      const sandbox = k.app.get(SandboxService);
+      const dispatch = sandbox.withDeviceServices.bind(sandbox);
+      const { claim, runId } = await startClaimedRun(k, raw, s.conversationId, s.accountId);
+      let confirmed = false;
+      const events = (action: string) =>
+        db
+          .selectFrom("audit_events")
+          .select(["id", "detail"])
+          .where("org_id", "=", orgId)
+          .where("target", "=", s.deviceId)
+          .where("action", "=", action)
+          .execute();
+      vi.spyOn(sandbox, "withDeviceServices").mockImplementation((ctx, admit, fn, signal) =>
+        dispatch(
+          ctx,
+          admit,
+          (h, p, sig, receipt) =>
+            fn(h, p, sig, async (start) => {
+              // The provider has confirmed a new process, and the sandbox is still held.
+              confirmed = true;
+              if (change === "takeover") {
+                await db
+                  .updateTable("runs")
+                  .set({ execution_id: randomUUID() })
+                  .where("id", "=", runId)
+                  .execute();
+                await receipt(start);
+                // Replay the exact confirmation under the same lease.
+                return receipt(start);
+              }
+              if (change === "generation change")
+                await db
+                  .updateTable("device_instances")
+                  .set({ generation: sql<number>`generation + 1` })
+                  .where("device_id", "=", s.deviceId)
+                  .execute();
+              if (change === "lease loss") await redis.del(`capk:sandbox-users:${s.deviceId}`);
+              return receipt(change === "missing intent" ? { ...start, intentId: "-1" } : start);
+            }),
+          signal,
+        ),
+      );
+      const launch = k.app.get(RunExecution).withClaim(
+        claim,
+        () => true,
+        () => ensureServiceInOrg(CALLER, callOf(), echoServiceSpec()),
+      );
+      if (change === "takeover") await expect(launch).resolves.toMatchObject({ state: "running" });
+      else await expect(launch).rejects.toThrow();
+      expect(confirmed).toBe(true);
+      const receipts = await events("device.service_started");
+      if (change !== "takeover") {
+        expect(receipts).toEqual([]);
+        return;
+      }
+      const [intent] = await events("device.service_launch_authorized");
+      expect(intent?.detail).toMatchObject({
+        serviceId: ID,
+        decision: "allow",
+        argv: expect.any(Array),
+        filesDigest: expect.any(String),
+      });
+      expect(receipts).toHaveLength(1);
+      expect(receipts[0]?.detail).toMatchObject({
+        intentId: String(intent?.id),
+        serviceId: ID,
+        startedAt: expect.any(String),
+      });
+    },
+  );
+
   it("ensureService runs the command review once per start and starts the service", async () => {
     const review = allowReview();
     const spec = { ...echoServiceSpec(), args: ["--title", "a b"] };
@@ -362,6 +439,7 @@ describe("ctx.deviceAccess", () => {
       decision: "allow",
       rule: null,
       reason: "start",
+      intentId: expect.any(String),
       startedAt: first.startedAt,
       filesDigest: deviceServiceFilesDigest(spec.files),
     });
