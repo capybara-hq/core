@@ -224,13 +224,21 @@ function pin(source: LocalGateway) {
   return { g, check, send, request };
 }
 
-function match(call: BoundDeviceCall, controls: DeviceControls, g: Route) {
+function match(
+  call: BoundDeviceCall,
+  controls: DeviceControls,
+  g: Route,
+  path: "work" | "control",
+) {
   const { binding, invocation } = controls;
   const scope = invocation.laneScope();
   if (
     scope.orgId !== call.orgId ||
     scope.revision !== call.revision ||
-    scope.role !== "gateway" ||
+    (scope.role !== "gateway" &&
+      (path !== "work" ||
+        call.method === "openStream" ||
+        (scope.role !== "worker" && scope.role !== "api"))) ||
     call.provider !== LOCAL_DEVICE_PROVIDER ||
     binding.provider !== call.provider ||
     call.point !== sdk.DEVICE_PROVIDER_EXTENSION_POINT ||
@@ -517,7 +525,7 @@ type Prepared = DeviceTransport<DeviceMethod, Step, DeviceOutcome> & {
 export function prepareLocal(call: BoundDeviceCall, options: Options): Prepared {
   const { controls, protocol, timeoutMs, secretEnv } = options;
   const { g, check, request } = pin(options.gateway);
-  match(call, controls, g);
+  match(call, controls, g, "work");
   if (
     protocol !== DEVICE_DIAL_IN_PROTOCOL ||
     !options.descriptor.methods.includes("dialIn.onHello") ||
@@ -538,7 +546,7 @@ export function prepareLocal(call: BoundDeviceCall, options: Options): Prepared 
   const step = { step: c.method, localIds: [...localIds] };
   let used = false;
   function active() {
-    match(call, controls, g);
+    match(call, controls, g, "work");
     call.signal.throwIfAborted();
     if (!Number.isFinite(call.parentDeadline) || performance.now() >= call.parentDeadline) refuse();
     controls.invocation.remainingMs();
@@ -667,7 +675,7 @@ export async function localControl(
   kind: "online" | "capacity" | "drain" | "stop",
 ) {
   const { g, check, send } = pin(gateway);
-  match(call, controls, g);
+  match(call, controls, g, "control");
   const { invocation } = controls;
   async function verify() {
     await call.check();
