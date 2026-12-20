@@ -30,8 +30,8 @@ Compose v2.23 or newer (the file uses inline `configs: content:`).
 
 ### First start
 
-You need only `docker/compose.yaml`, `docker/db-roles.sql` (beside it) and `docker/.env.example`
-from the repository. The default deployment includes conversation sandbox support and needs the
+You need only `docker/compose.yaml`, `docker/db-roles.sql` and `docker/sandbox-proxy/haproxy.cfg`
+(beside it, in the same layout) and `docker/.env.example` from the repository. The default deployment includes conversation sandbox support and needs the
 host Docker socket at `/var/run/docker.sock`. See [Conversation sandboxes](#conversation-sandboxes)
 for offline builds and deployments without a Docker socket.
 
@@ -40,13 +40,16 @@ git clone https://github.com/capybara-hq/core.git
 cd core/docker
 ```
 
-Create `.env` from `.env.example` with the eight required values generated. Run this in the shell (do
-not paste it into `.env`: compose does not run `$(...)`):
+Create `.env` from `.env.example` with the eleven required values generated. Run this in the shell
+on the Docker host (do not paste it into `.env`: compose does not run `$(...)`):
 
 ```bash
-grep -vE '^(POSTGRES_PASSWORD|CAPYBARA_DB_(OWNER|RUNTIME|PROVISIONER)_PASSWORD|CAPYBARA_MASTER_KEY|CAPYBARA_S3_ACCESS_KEY|CAPYBARA_S3_SECRET_KEY|CAPYBARA_SETUP_TOKEN)=' \
+grep -vE '^(POSTGRES_PASSWORD|CAPYBARA_DB_(OWNER|RUNTIME|PROVISIONER)_PASSWORD|CAPYBARA_MASTER_KEY|CAPYBARA_S3_ACCESS_KEY|CAPYBARA_S3_SECRET_KEY|CAPYBARA_SETUP_TOKEN|CAPYBARA_DEPLOYMENT_ID|CAPYBARA_DEVICE_ENGINE_CALLER_SECRET|CAPYBARA_DOCKER_GID)=' \
   .env.example > .env
 {
+  echo "CAPYBARA_DEPLOYMENT_ID=$(openssl rand -hex 16 | sed -E 's/^(.{8})(.{4}).(.{3}).(.{3})(.{12})$/\1-\2-4\3-a\4-\5/')"
+  echo "CAPYBARA_DEVICE_ENGINE_CALLER_SECRET=$(openssl rand -base64 32)"
+  echo "CAPYBARA_DOCKER_GID=$(stat -c %g /var/run/docker.sock 2>/dev/null || stat -L -f %g /var/run/docker.sock)"
   echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)"
   echo "CAPYBARA_DB_OWNER_PASSWORD=$(openssl rand -hex 24)"
   echo "CAPYBARA_DB_RUNTIME_PASSWORD=$(openssl rand -hex 24)"
@@ -56,6 +59,11 @@ grep -vE '^(POSTGRES_PASSWORD|CAPYBARA_DB_(OWNER|RUNTIME|PROVISIONER)_PASSWORD|C
   echo "CAPYBARA_S3_SECRET_KEY=$(openssl rand -hex 24)"
   echo "CAPYBARA_SETUP_TOKEN=$(openssl rand -hex 16)"
 } >> .env
+mkdir -p secrets   # the guard's copy of the caller secret: a file only uid 10003 reads
+grep '^CAPYBARA_DEVICE_ENGINE_CALLER_SECRET=' .env | cut -d= -f2- | tr -d '\n' \
+  > secrets/device_engine_caller_secret
+sudo chown 10003:10003 secrets/device_engine_caller_secret
+sudo chmod 0400 secrets/device_engine_caller_secret
 ```
 
 What the values are:
@@ -71,6 +79,18 @@ What the values are:
 - `CAPYBARA_S3_ACCESS_KEY` / `CAPYBARA_S3_SECRET_KEY`: hex only, because they are embedded in
   SeaweedFS's JSON config.
 - `CAPYBARA_SETUP_TOKEN`: the web setup page asks for it.
+- `CAPYBARA_DEPLOYMENT_ID`: this deployment's identity (a UUID), generated once and never changed.
+  The kernel reads it as `deployment.id`, `device-engine-guard` reports it in every attest, and
+  the Docker device route refuses on a mismatch.
+- `CAPYBARA_DEVICE_ENGINE_CALLER_SECRET`: 32 random bytes, base64. The kernel roles prove it to
+  `device-engine-guard` before every attest (`sandbox.engineGuard.callerSecret`). The guard reads
+  the same value from `secrets/device_engine_caller_secret` beside `compose.yaml` (or the file
+  `CAPYBARA_DEVICE_ENGINE_CALLER_SECRET_FILE` names), never from its environment, which
+  `docker inspect` would show. The guard is read-only, so Compose bind-mounts that file as it is:
+  keep it 0400 and owned by uid 10003, as the commands above leave it.
+- `CAPYBARA_DOCKER_GID`: the group that owns `/var/run/docker.sock`. The guard joins it and refuses
+  a socket owned by gid 0, so Docker Desktop's `root:root` socket does not work; a Linux host's
+  `root:docker` does. See [Conversation sandboxes](#conversation-sandboxes).
 
 To fill `.env` by hand instead, run each `openssl` command above and paste its **output** after the
 `=` of the matching line.
@@ -1792,8 +1812,8 @@ Background jobs cannot accept the update for the owner.
 
 ## Conversation sandboxes
 
-Compose starts `sandbox-proxy` by default and configures the preinstalled `device-docker` plugin
-with `tcp://sandbox-proxy:2375`. The plugin pulls the published images
+Compose starts `sandbox-proxy` and `device-engine-guard` by default and configures the preinstalled
+`device-docker` plugin with `tcp://sandbox-proxy:2375`. The plugin pulls the published images
 `ghcr.io/capybara-hq/capybara-sandbox` and `ghcr.io/capybara-hq/capybara-sandbox-egress` on first use.
 
 When trying the [Quickstart](../../README.md#quickstart), install `model-fake`, then switch on
@@ -1810,25 +1830,69 @@ there before is overridden.
 
 Set `CAPYBARA_DEVICE_DOCKER_ENDPOINT` in `.env` to override the default endpoint (for devices on
 another machine, see [Docker devices on a separate host](#docker-devices-on-a-separate-host)). To turn off
-Docker sandboxes for this deployment, add both lines to `.env`, then run `docker compose up -d`:
+Docker sandboxes for this deployment, add these lines to `.env`, then run `docker compose up -d`:
 
 ```dotenv
 CAPYBARA_DEVICE_DOCKER_ENDPOINT=
 CAPYBARA_SANDBOX_PROXY_SCALE=0
+CAPYBARA_DEVICE_ENGINE_GUARD_SCALE=0
 ```
 
 The empty endpoint leaves `device-docker` pending configuration. The kernel logs where to configure
-it at INFO. The zero scale keeps the proxy stopped on subsequent Compose runs. To restore the
-defaults, remove both entries and run `docker compose up -d` again.
+it at INFO. The zero scales keep the proxy and the guard stopped on subsequent Compose runs. To
+restore the defaults, remove the entries and run `docker compose up -d` again.
 
-- `sandbox-proxy` is the only container that mounts the Docker socket. It allows only the Engine API
-  calls the extension uses.
-- Whoever reaches it nearly controls Docker. So it sits only on the internal `sandbox` network, which
-  only the kernel roles join, and **it never publishes a port, not even on 127.0.0.1**. Keep it that
-  way in any other deployment too: never publish the socket proxy to a host address.
+**The route.** The kernel roles reach Docker only this way:
+
+```
+api / worker / gateway ── internal "sandbox" network ──► sandbox-proxy (HAProxy, the Engine API allowlist)
+  ── Unix socket on a volume only these two mount ──► device-engine-guard ──► /var/run/docker.sock
+```
+
+- `device-engine-guard` is the only container that mounts the Docker socket. It runs as uid 10003
+  in the socket's group (`CAPYBARA_DOCKER_GID`), on no network, with one replica. It answers the
+  kernel's challenge and attest itself, checks the caller secret, measures the Engine (`/info`
+  and the pinned images) and forwards a business request only on a connection that attested. It
+  mirrors the allowlist and checks container and network create bodies itself.
+- `sandbox-proxy` reaches no Engine: its only backend is the guard socket
+  `/run/capybara-device-engine-guard/guard.sock` (mode 0660, group 10005, which HAProxy's uid 99
+  joins). It sets `x-capybara-src` from the client address and never reuses a guard connection
+  across clients.
+- Whoever reaches `sandbox-proxy` can talk to the guard. So it sits only on the internal `sandbox`
+  network, which only the kernel roles join, and **neither it nor the guard ever publishes a port,
+  not even on 127.0.0.1**. Keep it that way in any other deployment too: never publish the socket
+  proxy to a host address. `pnpm check:compose-sandbox` holds the shipped files to this.
 - Every kernel role calls the extension: `worker` for tool calls, `gateway` for browser live views
   (`/device/stream`) and `api` for plugin UI routes. A role that cannot reach the proxy breaks its
   part (for example the live view never opens), so all three join the network; `web` never does.
+
+**Docker Desktop is not supported for Docker devices.** The guard checks the Docker socket on every
+open: a socket, owned by root and by the configured non-zero docker group, not writable by others.
+Inside Docker Desktop's VM the socket is `root:root` (gid 0), so every attest is refused and Docker
+devices stay unavailable (the rest of the deployment works). A Linux host with the usual
+`root:docker` socket is fine. `capybara doctor isolation` on the host checks the socket the same
+way.
+
+**Backups and the device Engine key.** The guard's key K lives on the `device-engine-key` volume
+(labelled `dev.capybara.backup=exclude`). The guard creates it once and never regenerates it.
+**Exclude that volume from every backup** (with volume-level backups, skip
+`<project>_device-engine-key`; with host snapshots, exclude its mount point under
+`/var/lib/docker/volumes/`). The Engine pairing record lives in PostgreSQL and binds a tag derived
+from K:
+
+- After a host or PostgreSQL restore, the restored record meets a new K. Every tag differs, and
+  every Docker device fails closed as `device.unavailable` until the super admin re-enrolls.
+- Losing K has the same effect, and is the intended way to force it.
+- To recover, run inside a kernel container, after the restore:
+
+  ```bash
+  docker compose exec api node /app/bin/capybara.mjs doctor isolation   # the guard and the record
+  docker compose exec -it api node /app/bin/capybara.mjs device-engine enroll
+  ```
+
+  `enroll` shows the measured facts and the impact, and writes only the record's tag, mode and
+  generation. If the daemon is the same one, every container is reachable again; if it changed,
+  the devices' instances are gone and are recreated on next use.
 
 Isolation (runc or gVisor), egress allowlists and limits are described in
 [the device-docker README](https://github.com/capybara-hq/plugins/blob/main/plugins/device-docker/README.md).
@@ -1845,30 +1909,71 @@ Devices can run on another Docker host than the kernel, for example to keep agen
 the machine that holds the database. The kernel then talks to that host's Docker only through a
 socket proxy running there.
 
-1. On the Docker host (Docker Engine 25 or newer), run the proxy of `docker/sandbox-proxy`: the
-   HAProxy image `docker/compose.yaml` pins, as root, with that host's `/var/run/docker.sock` and
-   `docker/sandbox-proxy/haproxy.cfg` mounted. Publish port 2375 **only on the host's private
-   address**, never on a public address, `0.0.0.0` or `127.0.0.1`:
+1. On the Docker host (Docker Engine 25 or newer, a Linux host with a `root:docker` socket), run
+   the device-engine guard and the proxy as `docker/compose.yaml` defines them. Use the kernel
+   deployment's own `CAPYBARA_DEPLOYMENT_ID` and caller secret, the kernel image of the same
+   release (`ghcr.io/capybara-hq/capybara-api:<version>`), the HAProxy digest and the two pinned
+   sandbox image digests `docker/compose.yaml` names, and `docker/sandbox-proxy/haproxy.cfg`.
+   Publish the proxy **only on the host's private address**, never on a public address,
+   `0.0.0.0` or `127.0.0.1`:
 
    ```sh
-   docker run -d --name sandbox-proxy --restart unless-stopped --user root \
-     -p 10.0.0.5:2375:2375 \
+   API=ghcr.io/capybara-hq/capybara-api:<version>
+   docker volume create capybara-guard-socket
+   docker volume create --label dev.capybara.backup=exclude capybara-guard-key   # never back it up
+   # The caller secret, typed at the prompt (not in shell history), into a file only uid 10003 reads.
+   read -rs -p 'CAPYBARA_DEVICE_ENGINE_CALLER_SECRET: ' secret; echo
+   printf '%s' "$secret" | sudo install -D -o 10003 -g 10003 -m 0400 /dev/stdin \
+     /etc/capybara/device-engine-caller-secret
+   unset secret
+   # Own the volumes for the guard (uid 10003): socket group 10005, key group 10004.
+   docker run --rm --user 0 --network none --entrypoint sh --cap-drop ALL \
+     --cap-add CHOWN --cap-add FOWNER --cap-add DAC_OVERRIDE --cap-add FSETID \
+     --security-opt no-new-privileges:true \
+     -v capybara-guard-socket:/run/capybara-device-engine-guard \
+     -v capybara-guard-key:/var/lib/capybara-device-engine-key "$API" -c \
+     'install -d -o 10003 -g 10005 -m 2750 /run/capybara-device-engine-guard &&
+      install -d -o 10003 -g 10004 -m 2750 /var/lib/capybara-device-engine-key'
+   docker run -d --name device-engine-guard --restart unless-stopped --network none \
+     --user 10003:10003 --group-add "$(stat -c %g /var/run/docker.sock)" \
+     --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+     -e DEVICE_ENGINE_GUARD_SOCKET=/run/capybara-device-engine-guard/guard.sock \
+     -e DEVICE_ENGINE_SOCKET_GID="$(stat -c %g /var/run/docker.sock)" \
+     -e DEVICE_ENGINE_KEY=/var/lib/capybara-device-engine-key/k \
+     -e DEVICE_ENGINE_SANDBOX_IMAGE=<the pinned sandbox image digest> \
+     -e DEVICE_ENGINE_EGRESS_IMAGE=<the pinned egress image digest> \
+     -e CAPYBARA_DEPLOYMENT_ID=<the kernel's CAPYBARA_DEPLOYMENT_ID> \
+     -e DEVICE_ENGINE_CALLER_SECRET_FILE=/run/secrets/caller \
+     -v /etc/capybara/device-engine-caller-secret:/run/secrets/caller:ro \
      -v /var/run/docker.sock:/var/run/docker.sock \
+     -v capybara-guard-socket:/run/capybara-device-engine-guard \
+     -v capybara-guard-key:/var/lib/capybara-device-engine-key \
+     --entrypoint node "$API" /app/node_modules/@capybara-hq/kernel/dist/sandbox/device-engine-guard/main.js
+   docker run -d --name sandbox-proxy --restart unless-stopped --user 99:99 --group-add 10005 \
+     --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+     -p 10.0.0.5:2375:2375 \
+     -v capybara-guard-socket:/run/capybara-device-engine-guard \
      -v "$PWD/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro" \
      haproxy:3.2-alpine@sha256:<the digest compose.yaml pins>
    ```
+
+   The proxy never mounts the Docker socket: the guard, on no network, is its only path to it.
 
 2. Allow only the kernel's hosts to connect to that port (a cloud security group, or the
    `DOCKER-USER` iptables chain: Docker's published ports bypass `ufw`). Every kernel role needs it:
    `worker` for tool calls, `gateway` for live views and `api` for plugin UI routes. In Compose these
    containers reach it over the `default` network; nothing else on the Docker host is needed.
-3. In `.env` on the kernel's side, point the plugin at the proxy and stop the bundled one, then run
-   `docker compose up -d`:
+3. In `.env` on the kernel's side, point the plugin and the kernel's route at the proxy and stop
+   the bundled proxy and guard, then run `docker compose up -d`:
 
    ```dotenv
    CAPYBARA_DEVICE_DOCKER_ENDPOINT=tcp://10.0.0.5:2375
    CAPYBARA_SANDBOX_PROXY_SCALE=0
+   CAPYBARA_DEVICE_ENGINE_GUARD_SCALE=0
    ```
+
+   and in a `compose.override.yaml` for `api`, `worker` and `gateway`:
+   `CAPYBARA_SANDBOX__DOCKER_ENGINE__URL: http://10.0.0.5:2375`.
 
 4. On the Docker host, pre-pull `ghcr.io/capybara-hq/capybara-sandbox` and
    `ghcr.io/capybara-hq/capybara-sandbox-egress` at the plugin's version, and install and register
@@ -1882,9 +1987,10 @@ Use an address in a private range (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/1
 `100.64.0.0/10`: the devices' egress proxies always refuse those, so a device cannot reach the
 proxy either.
 
-Not supported: **the proxy has no TLS and no authentication** (`haproxy.cfg` binds plain HTTP on
-`:2375`, and the plugin's endpoint is `tcp://` or `unix://` only). Its only protection is that only
-the kernel can reach it. Across an untrusted network, put your own encrypted tunnel (WireGuard, an
+Not supported: **the proxy has no TLS** (`haproxy.cfg` binds plain HTTP on `:2375`, and the
+plugin's endpoint is `tcp://` or `unix://` only). The guard's caller secret authenticates each
+attest, but a process that reaches the proxy can relay a challenge, so the network position stays
+the first protection: only the kernel may reach it. Across an untrusted network, put your own encrypted tunnel (WireGuard, an
 SSH tunnel, stunnel) between the kernel and the Docker host and point the endpoint at the tunnel. The plugin's setup guide on the extension page and its
 [README](https://github.com/capybara-hq/plugins/blob/main/plugins/device-docker/README.md#run-the-docker-host)
 cover the same steps.

@@ -32,6 +32,7 @@ import { DevicesService } from "../../src/devices/devices.service.js";
 import { deviceLeaseKey } from "../../src/dial-in/keys.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { openExtensionCli } from "../../src/extensions/cli.js";
+import { REVOCATION_BOUND_MS } from "../../src/extensions/grant-epoch.js";
 import { NodeBudgetReader } from "../../src/extensions/isolated/node-budget.js";
 import { resolveUpstreamTarget } from "../../src/extensions/isolated/pg-upstream-target.js";
 import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js";
@@ -757,30 +758,25 @@ describe("isolated host services on two replicas (5.1e PR 5)", () => {
 
     // An unconfirmed grant: the grant epoch is unreadable (an exclusive lock on its table). The
     // cached authority fails closed past the 5 s epoch: the action never reaches the machine.
-    const refusedUnder: { status: number; text: string }[] = [];
     await raw.connection().execute(async (conn) => {
       await sql`BEGIN`.execute(conn);
       await sql`LOCK TABLE capybara.extension_grant_epoch IN ACCESS EXCLUSIVE MODE`.execute(conn);
       try {
-        await waitFor(
-          async () => {
-            const r = await action(owner, "run", { deviceId: device.deviceId });
-            if (r.text.startsWith("ok")) return false;
-            refusedUnder.push(r);
-            return true;
-          },
-          30_000,
-          "the action refused while the grant epoch is unreadable",
-        );
+        // An action admitted before the bound can lose authority inside its handler.
+        // Start both calls after the bound to test refusal at admission itself.
+        await new Promise((resolve) => setTimeout(resolve, REVOCATION_BOUND_MS));
         const ops = device.ops.length;
-        refusedUnder.push(await action(owner, "run", { deviceId: device.deviceId }));
+        for (let i = 0; i < 2; i++) {
+          expect(await action(owner, "run", { deviceId: device.deviceId })).toEqual({
+            status: 502,
+            text: "ui.action_failed",
+          });
+        }
         expect(device.ops.length).toBe(ops);
       } finally {
         await sql`ROLLBACK`.execute(conn);
       }
     });
-    // the action itself is refused before the handler runs
-    for (const r of refusedUnder) expect(r).toEqual({ status: 502, text: "ui.action_failed" });
     // readable again: the same action serves
     await waitFor(
       async () => (await action(owner, "run", { deviceId: device.deviceId })).text.startsWith("ok"),
