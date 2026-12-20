@@ -1,0 +1,10 @@
+{
+  "name": "@capybara-hq/test-plugin-c7-docker",
+  "version": "0.1.0",
+  "private": true,
+  "description": "C7 isolated Docker device provider fixture",
+  "type": "module",
+  "dependencies": {
+    "@capybara-hq/plugin-sdk": "^0.1.0-rc.0"
+  }
+}

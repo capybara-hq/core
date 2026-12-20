@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "name": "device-docker",
+  "version": "0.1.0",
+  "publisher": "Capybara",
+  "description": "C7 isolated Docker device provider fixture"
+}

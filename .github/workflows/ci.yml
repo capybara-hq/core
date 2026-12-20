@@ -470,6 +470,27 @@ jobs:
           tag: capybara-extension-runtime:test
           state-directory: /srv/cil-state
           state-owner: guard
+      # C7 shares the disposable isolation Engine, but owns separate guard state.
+      - name: Exercise the Docker transport across two kernel replicas
+        env:
+          CAPYBARA_TEST_WORKERS: "2"
+          CAPYBARA_TEST_C7_ISOLATION_SOCKET: ${{ steps.engine.outputs.engine-socket }}
+          CAPYBARA_TEST_C7_RUNTIME_IMAGE: ${{ steps.engine.outputs.image-id }}
+          CAPYBARA_TEST_C7_STATE_DIR: /srv/cil-device-tests
+        run: |
+          sudo install -d -m 0755 -o "$(id -u)" -g "$(id -g)" \
+            "$CAPYBARA_TEST_C7_STATE_DIR"{,/stage,/binds}
+          # Before a plugin release the published sandbox still carries the previous
+          # agent. Build the pinned source and read the local containerd image store's RepoDigest.
+          revision=$(jq -er '.marketplace.commit | select(test("^[0-9a-f]{40}$"))' packages/kernel/bootstrap.json)
+          repo=127.0.0.1:5500/c7-sandbox
+          docker buildx build --load --provenance=false --platform linux/amd64 -t "$repo:test" \
+            "https://github.com/capybara-hq/plugins.git#$revision:plugins/device-docker/image"
+          CAPYBARA_TEST_C7_SANDBOX_IMAGE=$(docker image inspect "$repo:test" --format '{{index .RepoDigests 0}}')
+          [[ "$CAPYBARA_TEST_C7_SANDBOX_IMAGE" == "$repo"@sha256:* ]]
+          export CAPYBARA_TEST_C7_SANDBOX_IMAGE
+          pnpm exec vitest run --project kernel-container --no-file-parallelism --reporter=verbose \
+            packages/kernel/test/sandbox/device-docker-{tier,proxy,egress}.container.test.ts
       - name: Compose smoke test
         env:
           SKIP_BUILD: "1"

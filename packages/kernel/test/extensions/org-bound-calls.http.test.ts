@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { ToolError, type ToolResult } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import { SchedulerRegistry } from "@nestjs/schedule";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
@@ -9,7 +10,7 @@ import { EffectiveConfigs } from "../../src/extensions/effective-config.js";
 import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
-import { DirectorySync } from "../../src/orgs/directory-sync.js";
+import { DIRECTORY_SCAN_JOB, DirectorySync } from "../../src/orgs/directory-sync.js";
 import { fetchPage } from "../../src/tools/builtins/web/fetch.js";
 import { webSearchTool } from "../../src/tools/builtins/web/search.js";
 import { type OrgCall, orgCalls } from "../fixtures/plugins/orgcalls/index.js";
@@ -86,6 +87,9 @@ beforeAll(async () => {
       },
     ),
   );
+  // This suite scans explicitly. An hourly tick can record calls during unrelated tests
+  // and claim the same hourly job IDs before the explicit scan can enqueue its work.
+  k.app.get(SchedulerRegistry).getCronJob(DIRECTORY_SCAN_JOB).stop();
   await truncateTables(raw, "capybara.accounts, capybara.orgs, capybara.audit_events");
   ownerId = (await accountsFor(db).createLocal({ login: "owner", password: PW, displayName: "O" }))
     .id;

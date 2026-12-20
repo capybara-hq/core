@@ -124,5 +124,7 @@
   "ui/embed.dual.test.ts",
   "ui/m4-segment3.dual.test.ts",
   "ui/ui-stream.dual.test.ts",
-  "sandbox/device-docker-egress.container.test.ts"
+  "sandbox/device-docker-egress.container.test.ts",
+  "sandbox/device-docker-proxy.container.test.ts",
+  "sandbox/device-docker-tier.container.test.ts"
 ]
