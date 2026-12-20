@@ -15,8 +15,9 @@ import {
 import { Queue } from "bullmq";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChannelInbound } from "../../src/channels/inbound.js";
+import { ChannelJobs } from "../../src/channels/jobs.js";
 import { CHANNEL_QUEUE_NAME, idempotencyKey, inboundJobId } from "../../src/channels/outbound.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
@@ -102,6 +103,8 @@ beforeAll(async () => {
     ["u-out", outsider.id],
     ["u-race", ownerId],
     ["u-retry", ownerId],
+    ["u-redeliver-pending", ownerId],
+    ["u-redeliver-done", ownerId],
   ] as const) {
     await sql`INSERT INTO capybara.identities (source, external_id, account_id)
       VALUES (${SOURCE}, ${ext}, ${acct})`.execute(raw);
@@ -815,5 +818,118 @@ describe("kernel IM text in the person's language (run context spec §3.4)", () 
     const s = await sentAfter(n, "dm-nobody-zh");
     expect(s.message.text).toBe("请先绑定你的 Acme Agents 账号，再与我对话。");
     expect(s.locale).toBe("zh");
+  });
+});
+
+/**
+ * A platform redelivers an event the kernel already admitted before the plugin's offset or ack
+ * write happened (Telegram refetches an unconfirmed update after a gateway takeover, core#1519):
+ * the same connection and event id reaches `onEvent` again. Whether the first admission is still
+ * enqueueing (its dedupe key `pending`) or finished (`done`), one inbound job is queued and the
+ * conversation gets one user message, one run and one reply. The job count is the inbound guards'
+ * own evidence: the event log's user-message idempotency key would still hide a second job from
+ * the conversation counts.
+ */
+describe("a redelivered inbound event is admitted once", () => {
+  const conversationOf = async (chatId: string) =>
+    (await threads()).find((r) => r.chat_id === chatId)?.conversation_id;
+
+  /** The inbound jobs queued for `messageId` on this connection, whatever their state. */
+  const inboundJobs = async (messageId: string) =>
+    (
+      await queue.getJobs(["waiting", "active", "delayed", "completed", "failed", "prioritized"])
+    ).filter(
+      (j) =>
+        (j.data as { connectionId?: string; event?: { messageId?: string } }).connectionId ===
+          connId && (j.data as { event?: { messageId?: string } }).event?.messageId === messageId,
+    ).length;
+
+  /** Waits for the reply, then for the run to end; returns the job and conversation counts. */
+  async function settle(chatId: string, messageId: string, reply: string) {
+    await waitFor(
+      async () => im.sent.some((s) => s.target.chatId === chatId && s.message.text === reply),
+      15_000,
+      `reply in ${chatId}`,
+    );
+    const conv = (await conversationOf(chatId)) as string;
+    await waitFor(
+      async () => (await eventsOf(db, conv)).some((e) => e.type === "run_finished"),
+      15_000,
+      "run finished",
+    );
+    // Barrier: a later message in the same chat; once it is answered, a second job of the
+    // redelivered event (queued before it) has run too
+    const inbound = k.app.get(ChannelInbound);
+    await inbound.onEvent(connId, dm(`${chatId}-barrier`, chatId.slice(3), "echo:barrier"));
+    await waitFor(
+      async () => im.sent.some((s) => s.target.chatId === chatId && s.message.text === "barrier"),
+      15_000,
+      "barrier reply",
+    );
+    await waitFor(
+      async () =>
+        (await eventsOf(db, conv)).filter((e) => e.type === "run_finished").length >= 2 ||
+        undefined,
+      15_000,
+      "barrier run finished",
+    );
+    const events = await eventsOf(db, conv);
+    const count = (type: string) => events.filter((e) => e.type === type).length;
+    return {
+      inboundJobs: await inboundJobs(messageId),
+      userMessages: count("user_message") - 1,
+      runs: count("run_started") - 1,
+      replies: im.sent.filter((s) => s.target.chatId === chatId && s.message.text === reply).length,
+    };
+  }
+
+  it("while the first admission is still enqueueing (pending)", async () => {
+    const jobs = k.app.get(ChannelJobs);
+    const inbound = k.app.get(ChannelInbound);
+    const event = dm("redeliver-pending", "u-redeliver-pending", "echo:once while pending");
+    // the first admission's enqueue waits until the redelivery has been acked
+    let releaseFirst!: () => void;
+    const held = new Promise<void>((r) => {
+      releaseFirst = r;
+    });
+    const original = jobs.enqueueInbound.bind(jobs);
+    let calls = 0;
+    const spy = vi.spyOn(jobs, "enqueueInbound").mockImplementation(async (...args) => {
+      calls++;
+      if (calls === 1) await held;
+      return original(...args);
+    });
+    try {
+      const first = inbound.onEvent(connId, event);
+      await waitFor(async () => calls === 1 || undefined, 5_000, "the first enqueue started");
+      // the redelivery sees `pending` and is acked only once its own enqueue is done
+      await inbound.onEvent(connId, event);
+      releaseFirst();
+      await first;
+    } finally {
+      releaseFirst();
+      spy.mockRestore();
+    }
+    expect(
+      await settle("dm-u-redeliver-pending", "redeliver-pending", "once while pending"),
+    ).toEqual({
+      inboundJobs: 1,
+      userMessages: 1,
+      runs: 1,
+      replies: 1,
+    });
+  });
+
+  it("after the first admission is done", async () => {
+    const inbound = k.app.get(ChannelInbound);
+    const event = dm("redeliver-done", "u-redeliver-done", "echo:once when done");
+    await inbound.onEvent(connId, event);
+    await inbound.onEvent(connId, event);
+    expect(await settle("dm-u-redeliver-done", "redeliver-done", "once when done")).toEqual({
+      inboundJobs: 1,
+      userMessages: 1,
+      runs: 1,
+      replies: 1,
+    });
   });
 });
