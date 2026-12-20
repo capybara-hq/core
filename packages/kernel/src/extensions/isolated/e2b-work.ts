@@ -14,7 +14,10 @@ import { type ExecCredentials, resolveEnv } from "../../sandbox/provider-transpo
 import { e2bTransport } from "../../sandbox/provider-transports/e2b.js";
 import { AGENT_DIGEST, decodeAgentBytes } from "../../sandbox/provider-transports/e2b-agent.js";
 import { E2bEndpointError } from "../../sandbox/provider-transports/e2b-endpoint.js";
-import { e2bProfileDigest } from "../../sandbox/provider-transports/e2b-profile.js";
+import {
+  e2bProfileDigest,
+  e2bResponseDomain,
+} from "../../sandbox/provider-transports/e2b-profile.js";
 import { sandboxNameOf } from "./codecs/device-arguments.js";
 import type { DeviceCall } from "./codecs/device-provider.js";
 import { type E2bRowDeps, e2bCreateEngine, e2bTimeoutSeconds } from "./device-e2b-host.js";
@@ -339,7 +342,11 @@ export async function e2bDispatch(
         // anything, even if the connect reply cannot be decoded as a sandbox.
         await vm.network({ allow_internet_access: false });
         const connected = z
-          .object({ sandboxID: z.literal(vm.id), envdAccessToken: z.string().min(1) })
+          .object({
+            sandboxID: z.literal(vm.id),
+            domain: e2bResponseDomain(state.domain),
+            envdAccessToken: z.string().min(1),
+          })
           .parse(result);
         if ((await vm.inspect()).envdAccessToken !== connected.envdAccessToken) refuse();
         settledAt = Date.now();

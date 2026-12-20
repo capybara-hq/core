@@ -18,7 +18,7 @@ import {
 } from "../sandbox/e2b-create.js";
 import { E2bMarkers } from "../sandbox/e2b-markers.js";
 import { e2bAllocationMarker } from "../sandbox/provider-dispatch.js";
-import { e2bRequestDigest } from "../sandbox/provider-transports/e2b-profile.js";
+import { e2bRequestDigest, e2bResponseDomain } from "../sandbox/provider-transports/e2b-profile.js";
 import { CloudKeys } from "./cloud-keys.js";
 import { type Orphan, recordOrphan } from "./cloud-outcomes.js";
 import { CloudSchedule } from "./cloud-schedule.js";
@@ -246,7 +246,8 @@ export class E2bCreateReconcile {
         linked.signal,
       );
       if (reply.status !== 200) return;
-      const sandbox = inspected.safeParse(reply.body);
+      const { domain } = await endpoint.resolve(endpointDigest);
+      const sandbox = inspected.extend({ domain: e2bResponseDomain(domain) }).safeParse(reply.body);
       if (!sandbox.success || sandbox.data.sandboxID !== id) return;
       return this.madeByThisRequest(claim, sandbox.data)
         ? { kind: "one", id }
@@ -256,7 +257,7 @@ export class E2bCreateReconcile {
     }
   }
 
-  /** Only the exact request's echo adopts: its template, domain and both markers (N6). */
+  /** Only the exact request's echo adopts: its template, pinned domain and both markers (N6). */
   private madeByThisRequest(claim: Claimed, sandbox: z.infer<typeof inspected>): boolean {
     const name = sandbox.metadata[NAME];
     const deployment = sandbox.metadata[DEPLOYMENT];

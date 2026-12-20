@@ -20,11 +20,15 @@ import {
   prepareRlsTestDb,
   startFakeE2B,
   startTestPostgres,
+  startTestRedis,
 } from "@capybara-hq/testing";
+import { Queue } from "bullmq";
+import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
+import { createKv } from "../../src/ctx/kv.js";
 import { createKeyring } from "../../src/ctx/secrets.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
@@ -43,9 +47,10 @@ import {
 import type { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import * as metrics from "../../src/infra/metrics/kernel-metrics.js";
-import type { OutboxService } from "../../src/infra/outbox/outbox.service.js";
+import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
+import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { E2bCreateIntents, E2bCreateLock, E2bRouteLock } from "../../src/sandbox/e2b-create.js";
 import { E2bMarkerLock, E2bMarkers } from "../../src/sandbox/e2b-markers.js";
 import type { BoundDeviceCall } from "../../src/sandbox/provider-dispatch.js";
@@ -115,6 +120,9 @@ const logs: string[] = [],
   attributes: unknown[] = [],
   verbs: string[] = [];
 const log = createLogger("debug", { write: (line) => logs.push(line) });
+let redisContainer: Awaited<ReturnType<typeof startTestRedis>>;
+let redis: Redis;
+let queue: Queue;
 let pg: Awaited<ReturnType<typeof startTestPostgres>>,
   pool: ReturnType<typeof createDb>,
   fake: FakeE2BServer,
@@ -162,10 +170,13 @@ export default {
 };
 `;
 beforeAll(async () => {
+  redisContainer = await startTestRedis();
+  redis = new Redis(redisContainer.url);
+  queue = new Queue(MAINTENANCE_QUEUE_NAME, { connection: { url: redisContainer.url } });
+  await createKv(redis, "device-e2b").set("scan-control", "present", { ttlSeconds: 600 });
   [pg, fake] = await Promise.all([
     startTestPostgres(),
     startFakeE2B({
-      domain: DOMAIN,
       templates: [TEMPLATE],
       supervisor: async (args: string[], input: Buffer) => {
         const body = JSON.parse(input.subarray(4).toString());
@@ -298,6 +309,9 @@ afterAll(async () => {
   await fake?.close();
   await pool?.destroy();
   await pg?.stop();
+  await queue?.close();
+  redis?.disconnect();
+  await redisContainer?.stop();
   if (root) await rm(root, { recursive: true, force: true });
   vi.restoreAllMocks();
 });
@@ -335,13 +349,13 @@ async function replica(engine = true) {
       },
     },
   });
-  const outbox = { add: async () => true };
+  const outbox = new OutboxService(h.txHost, h.db, async () => {});
   const intents = new E2bCreateIntents(
     h.db,
     h.txHost,
     credentials,
     markers,
-    outbox as unknown as OutboxService,
+    outbox,
     new E2bCreateLock(h.xactLock, h.txHost),
     new E2bRouteLock(h.xactLock, h.txHost),
   );
@@ -450,6 +464,7 @@ async function replica(engine = true) {
   });
   let point: DeviceProvider | undefined;
   const ctx = {
+    kv: createKv(redis, "device-e2b"),
     signal: controller.signal,
     draining: controller.signal,
     log,
@@ -515,9 +530,61 @@ async function failure(pending: Promise<unknown>) {
 function checkCanaries(value: string) {
   for (const canary of [fake.apiKey, token]) {
     expect(canary.length).toBeGreaterThan(10);
-    if (value.includes(canary) || value.includes(Buffer.from(canary).toString("base64")))
+    if (
+      value.includes(canary) ||
+      value.includes(Buffer.from(canary).toString("base64")) ||
+      value.includes(Buffer.from(canary).toString("hex"))
+    )
       throw Error("E2B canary escaped");
   }
+}
+// Inspect durable rows while the VM is live as well as after its retirement.
+// PostgreSQL renders bytea in hex. Never report a row or a credential on failure.
+async function checkStoredCanaries() {
+  const tables = await sql<{ tablename: string }>`SELECT tablename FROM pg_tables
+   WHERE schemaname='capybara'`.execute(pool);
+  expect(tables.rows.map((t) => t.tablename)).toEqual(
+    expect.arrayContaining([
+      "device_create_intents",
+      "sandbox_operation_intents",
+      "accounts",
+      "outbox",
+      "audit_events",
+    ]),
+  );
+  for (const { tablename } of tables.rows) {
+    const result = await sql`SELECT to_jsonb(t)::text FROM capybara.${sql.id(tablename)} t`.execute(
+      pool,
+    );
+    checkCanaries(JSON.stringify(result.rows));
+  }
+  // The fixture runs no worker. Mirror committed maintenance jobs into its private
+  // BullMQ queue and leave them pending so both stores remain observable.
+  const pending = await sql<{
+    job_name: string;
+    job_id: string;
+    data: Record<string, unknown>;
+  }>`SELECT job_name, job_id, data FROM capybara.outbox WHERE queue = ${MAINTENANCE_QUEUE_NAME}`.execute(
+    pool,
+  );
+  for (const job of pending.rows) await queue.add(job.job_name, job.data, { jobId: job.job_id });
+  const jobs = await queue.getJobs();
+  expect(jobs.length).toBeGreaterThan(0);
+  for (const job of jobs) checkCanaries(JSON.stringify(job.data));
+  let cursor = "0";
+  let sawKv = false;
+  do {
+    const [next, keys] = await redis.scan(cursor);
+    cursor = next;
+    for (const key of keys) {
+      checkCanaries(key);
+      if (key.includes(":kv:")) {
+        sawKv = true;
+        checkCanaries((await redis.get(key)) ?? "");
+      }
+    }
+  } while (cursor !== "0");
+  expect(sawKv).toBe(true);
 }
 it("uses both isolated revisions for one allocation, aborts a revoked upload and confines both canaries", async () => {
   const meter = metrics.kernelMeter();
@@ -604,6 +671,7 @@ it("uses both isolated revisions for one allocation, aborts a revoked upload and
   expect(second).toHaveLength(1);
   expect(new Set([...first, ...second, process.pid]).size).toBe(3);
   // Abort with an outstanding envd send, after authority checks and before file.commit.
+  await checkStoredCanaries();
   const before = verbs.filter((v) => v === "file.commit").length;
   let cancelled = false;
   fault = async (url, signal) => {
@@ -664,6 +732,7 @@ it("uses both isolated revisions for one allocation, aborts a revoked upload and
     expect(text.includes(req.command)).toBe(false);
   }
   checkCanaries(JSON.stringify({ errors, logs, attributes, audit: audit.rows }));
+  await checkStoredCanaries();
 });
 
 it("binds service launches, chunks requests, closes revoked viewers and enforces their cap", async () => {

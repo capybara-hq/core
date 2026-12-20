@@ -40,6 +40,7 @@ import type { LockService } from "../../src/infra/lock/lock.service.js";
 import type { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
+import { WORKER_AUTHORITY } from "../../src/sandbox/device-call-authority.js";
 import { DeviceReports } from "../../src/sandbox/device-reports.js";
 import {
   CREATE_FENCE_MS,
@@ -109,6 +110,12 @@ const dues: Date[] = [];
 let afterReply: (() => Promise<void>) | undefined;
 /** Replaces the first reply it returns a response for (a proxy or a misbehaving E2B), once. */
 let rewrite: ((url: string, response: Response) => Promise<Response | undefined>) | undefined;
+function conflict(id: string, domain: string | null) {
+  rewrite = async (url, r) =>
+    url.endsWith("/sandboxes/" + id)
+      ? Response.json({ ...((await r.json()) as object), domain })
+      : undefined;
+}
 const schedule = { due: async (_key: unknown, date: Date) => void dues.push(date) };
 const config = (): ReviewedE2bConfig => ({
   apiKey: fake.apiKey,
@@ -124,7 +131,6 @@ beforeAll(async () => {
   [pg, fake] = await Promise.all([
     startTestPostgres(),
     startFakeE2B({
-      domain: DOMAIN,
       templates: [TEMPLATE],
       supervisor: async (args: string[], input: Buffer) => {
         const body = JSON.parse(input.subarray(4).toString());
@@ -656,6 +662,18 @@ describe("the lost-create reconcile", () => {
     expect(await row(intent.allocationId)).toMatchObject({ phase: "pending", state: "reserved" });
   });
 
+  it.each(["foreign.invalid", null])(
+    "keeps a lost create pending on conflicting domain %j",
+    async (domain) => {
+      const c = bound(await device());
+      await begin(c.deviceId, org, c);
+      conflict(sandboxFor(c.generation), domain);
+      await pastFence(c.generation);
+      expect(await run(c.generation)).toBe("retry");
+      expect(rewrite).toBeUndefined();
+      expect(await row(c.generation)).toMatchObject({ phase: "pending", state: "reserved" });
+    },
+  );
   it("adopts the sandbox of a create whose reply was lost (§10)", async () => {
     const call = bound(await device());
     fake.dropReplyNext({ method: "POST", path: /^\/v2\/sandboxes$/ });
@@ -867,6 +885,30 @@ describe("E2B destroyByName", () => {
         {},
       ),
     );
+  it("creates and inspects using the reviewed domain when E2B omits the field", async () => {
+    const call = bound(await device());
+    await create(call);
+    const id = (await row(call.generation))?.engine_resource_id as string;
+    await destroy(call);
+    expect(fake.sandboxes.get(id)?.state).toBe("paused");
+  });
+  it.each(["foreign.invalid", null, ""])(
+    "refuses an explicit unreviewed domain %s on create and inspect",
+    async (domain) => {
+      const call = bound(await device());
+      await create(call);
+      const id = (await row(call.generation))?.engine_resource_id as string;
+      const altered = async (r: Response) =>
+        Response.json({ ...((await r.json()) as object), domain }, { status: r.status });
+      rewrite = async (url, r) => (url.endsWith("/sandboxes/" + id) ? altered(r) : undefined);
+      await expect(destroy(call)).rejects.toThrow();
+      expect(fake.sandboxes.get(id)?.state).toBe("running");
+      rewrite = async (url, r) => (url.endsWith("/v2/sandboxes") ? altered(r) : undefined);
+      const other = bound(await device());
+      await expect(create(other)).rejects.toThrow();
+      expect((await row(other.generation))?.phase).toBe("pending");
+    },
+  );
   it("does nothing without a record, closes before cold pause and accepts repeat and absent calls", async () => {
     const call = bound(await device());
     await destroy(call);
@@ -1417,23 +1459,56 @@ describe("isolated lifecycle", () => {
       spy.mockRestore();
     }
   });
-  it("refuses a changed envd token after connect before any root verb", async () => {
+  it("checks connect against the allocation route even when the current config changes", async () => {
     const c = bound(await device());
     await create(c);
     const id = (await row(c.generation))?.engine_resource_id as string;
     const h = { id, networkFence: { token: 1 } };
     const spy = agent();
     try {
+      const domain = "foreign.invalid";
       rewrite = async (url, r) =>
         url.endsWith("/connect")
-          ? Response.json({ ...((await r.json()) as object), envdAccessToken: "another" })
+          ? Response.json({ ...((await r.json()) as object), domain })
           : undefined;
-      await expect(run({ ...c, instanceId: id }, "resume", { h, rules })).rejects.toThrow();
+      await expect(
+        withOrgScope(org, () =>
+          e2bDispatch(
+            deps(),
+            { ...c, instanceId: id, method: "resume" },
+            { method: "resume", args: { h, rules: { ...rules, privateHosts: [] } } },
+            { ...config(), domain },
+            () => {},
+            {},
+          ),
+        ),
+      ).rejects.toThrow();
+      expect(rewrite).toBeUndefined();
       expect(spy).not.toHaveBeenCalled();
     } finally {
       spy.mockRestore();
     }
   });
+  it.each([{ domain: "foreign.invalid" }, { envdAccessToken: "another" }])(
+    "refuses changed connect evidence before any root verb (%j)",
+    async (override) => {
+      const c = bound(await device());
+      await create(c);
+      const id = (await row(c.generation))?.engine_resource_id as string;
+      const h = { id, networkFence: { token: 1 } };
+      const spy = agent();
+      try {
+        rewrite = async (url, r) =>
+          url.endsWith("/connect")
+            ? Response.json({ ...((await r.json()) as object), ...override })
+            : undefined;
+        await expect(run({ ...c, instanceId: id }, "resume", { h, rules })).rejects.toThrow();
+        expect(spy).not.toHaveBeenCalled();
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
   it("does not treat a network route 404 as proof the VM disappeared", async () => {
     const c = bound(await device());
     await create(c);
@@ -1680,6 +1755,18 @@ describe("E2B terminal recovery", () => {
       expect(fake.calls.at(-1)?.path).toBe("/v2/sandboxes");
     },
   );
+  it.each(["foreign.invalid", null])("refuses erasure on conflicting domain %j", async (domain) => {
+    const c = bound(await device());
+    await begin(c.deviceId, org, c);
+    const id = sandboxFor(c.generation);
+    conflict(id, domain);
+    await pastFence(c.generation);
+    fake.calls.length = 0;
+    await erase();
+    expect(rewrite).toBeUndefined();
+    expect(fake.sandboxes.has(id)).toBe(true);
+    expect(fake.calls.every((call) => call.method === "GET")).toBe(true);
+  });
   it("refuses a pending lookup whose inspected template differs from the requested digest", async () => {
     const c = bound(await device());
     await begin(c.deviceId, org, c);
@@ -2327,6 +2414,24 @@ describe("E2B worker without a plugin", () => {
     expect(fresh.rows).toHaveLength(1);
     expect(fresh.rows).not.toEqual(old.rows);
   });
+  it.each(["foreign.invalid", null])(
+    "refuses maintenance on conflicting domain %j",
+    async (domain) => {
+      const c = await seed();
+      conflict(c.instanceId, domain);
+      await expect(
+        scope(() =>
+          maintenance().report(
+            { ...c, allocationId: c.generation },
+            WORKER_AUTHORITY,
+            c.signal,
+            async () => {},
+          ),
+        ),
+      ).rejects.toThrow();
+      expect(rewrite).toBeUndefined();
+    },
+  );
   it("writes the worker report only at the inspected bound generation", async () => {
     const c = await seed();
     const release = vi.fn(async () => {});
