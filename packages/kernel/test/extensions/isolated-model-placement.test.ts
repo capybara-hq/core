@@ -604,9 +604,9 @@ it("refuses an unreviewed vendor path at admission", () => {
     purpose: { en: "Chat", zh: "对话" },
   } as const;
   section.manifest.permissions.credentialPlacements = [placement];
-  expect(() => assertIsolatedSection(section, grant(section))).not.toThrow();
+  expect(() => assertIsolatedSection(section, grant())).not.toThrow();
   section.manifest.permissions.credentialPlacements = [{ ...placement, pathPrefix: "/chat" }];
-  expect(() => assertIsolatedSection(section, grant(section))).toThrow("reviewed vendor request");
+  expect(() => assertIsolatedSection(section, grant())).toThrow("reviewed vendor request");
 });
 
 describe("the reviewed identity of an isolated start (host wiring)", () => {
