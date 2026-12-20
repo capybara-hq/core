@@ -723,8 +723,10 @@ No lock is taken inside a transaction. External calls write their intent first.
 
 `report` refreshes what the device page shows: running or paused, plus the residual note. It
 runs as the worker under a short **shared** lease (one call, ≤ 10 s), so it never blocks or
-waits behind work leases. It writes only `device_instances` report fields, in a transaction that
-re-checks that the allocation is still `bound` at the same generation. It never changes the
+waits behind work leases. The existing report store writes
+`devices.report` and `devices.report_at` in a transaction that rechecks the allocation id,
+sandbox id and generation while the allocation is still `bound`. A stale response leaves the
+stored report unchanged. It never changes the
 allocation, the network or the pin.
 
 ### 6.4 Stream-level binding (exec output)
@@ -751,8 +753,23 @@ A stream never migrates to another replica.
 - `DeviceStopHost` gets the production cloud resolver. It builds the route from
   `device_cleanup_routes` and the allocation, and the credential from the pinned version,
   without the plugin. It uses the single `DeviceCleanupAllowance` instance.
-- The tree and host-service stop owners route `device-e2b` to the executor, as `device-local`
-  does today.
+- A tree stop sends only the ledger tags admitted for that tree and allocation through the
+  executor. The agent version and every kill receipt must verify. A missing tag set or a
+  partial receipt leaves the stop owed. Only device-wide stops and network narrowing may use
+  `kill.all`.
+- Until service dispatch ships, a host-service stop can settle as empty only when the ledger
+  proves that the original placement on that allocation never launched a service. Without
+  proof, scoped stops remain owed and retry until verified or until the exact allocation is
+  confirmed destroyed.
+
+### 6.6 Terminal recovery
+
+Platform cleanup retains the allocation UUID and dispatch deadline so it can derive markers
+and check the create fence after org erasure. A pending lookup also carries the request
+digest. A running sandbox must close its network and pause without memory before removal.
+A paused sandbox already counts as stopped. Recovery confirms absence with a documented
+API 404 and a complete empty listing across running and paused sandboxes after the create
+fence. Exhausted retries leave an expiring orphan record.
 
 ## 7. Limits
 
