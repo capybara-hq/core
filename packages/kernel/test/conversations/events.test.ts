@@ -394,6 +394,7 @@ describe("external conversation events", () => {
       type: "external_message",
       payload: { messageId: "a1", role: "assistant", text: "Looking at the build." },
     },
+    { type: "external_notice", payload: { noticeId: "n1", code: "mode_change_required" } },
     {
       type: "external_activity",
       payload: { activityId: "t1", title: "Run pnpm build", detail: "exit 1", status: "failed" },

@@ -774,6 +774,7 @@ type EventBody =
       type: "external_user_message";
       payload: { messageId: string; text: string; interrupt: boolean; deliverySeq: number };
     }
+  | { type: "external_notice"; payload: { noticeId: string; code: "mode_change_required" } }
   | { type: "external_message"; payload: { messageId: string; role: "assistant"; text: string } }
   | {
       type: "external_activity";

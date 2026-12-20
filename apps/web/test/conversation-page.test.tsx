@@ -2649,6 +2649,20 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     );
   });
 
+  it.each([
+    [
+      "en",
+      "This confirmation would change the permission mode. Switch modes in Capybara to continue.",
+    ],
+    ["zh", "这个确认会改变权限模式，请在 Capybara 里切换模式后继续"],
+  ] as const)("shows external notices in the viewer's language (%s)", async (locale, label) => {
+    apiExternal("idle", [
+      log[0] as never,
+      x(2, "external_notice", { noticeId: "n1", code: "mode_change_required" }),
+    ]);
+    await renderChat(locale);
+    expect(await screen.findByText(label)).toBeTruthy();
+  });
   it("a failed turn is the error divider with the target's error text", async () => {
     apiExternal("idle", [
       log[0] as never,

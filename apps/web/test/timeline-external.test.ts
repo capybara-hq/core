@@ -19,6 +19,14 @@ function ev(seq: number, type: string, payload: unknown, afterMs = 1000): Conver
     createdAt: new Date(at).toISOString(),
   } as ConversationEvent;
 }
+it("keeps one external notice in its original position across replay", () => {
+  const notice = (seq: number) =>
+    ev(seq, "external_notice", { noticeId: "n1", code: "mode_change_required" });
+  expect(buildExternalTimeline([notice(3), msg(2, "m", "later"), notice(1)])).toMatchObject([
+    { kind: "external-notice", key: "ext-notice:n1", code: "mode_change_required" },
+    { kind: "prose" },
+  ]);
+});
 const user = (seq: number, id: string, text: string) =>
   ev(seq, "external_user_message", { messageId: id, text, interrupt: false, deliverySeq: seq });
 const msg = (seq: number, id: string, text: string) =>

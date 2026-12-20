@@ -39,6 +39,16 @@ const request: ExternalEvent = {
 const turn: ExternalEvent = { type: "external_turn", payload: { state: "ended" } };
 
 describe("parseExternalEvents", () => {
+  it("accepts only known external notices without text or parameters", () => {
+    const payload = { noticeId: "n1", code: "mode_change_required" };
+    const event = { type: "external_notice", payload };
+    expect(parseExternalEvents([event])).toEqual([event]);
+    for (const fields of [{ noticeId: "" }, { code: "other" }, { text: "hello" }, { params: {} }]) {
+      expect(() =>
+        parseExternalEvents([{ ...event, payload: { ...payload, ...fields } }]),
+      ).toThrow();
+    }
+  });
   it("preserves bounded terminal tree and admitted message IDs, including queued failures", () => {
     const events = ["ended", "failed"].map((state, i) => ({
       type: "external_turn",
