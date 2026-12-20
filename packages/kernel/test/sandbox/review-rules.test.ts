@@ -759,13 +759,13 @@ describe("reviewRules: review findings", () => {
     expect(outcomeOf("git -C /tmp push origin main")).toBe("ask");
   });
 
-  it("does not deny reads of the device files or lookalike names", () => {
+  it("asks for device state reads and allows lookalike names", () => {
     expect(rulesOf("cat ~/.config/capybara-device/config.json 2>/dev/null")).toEqual([
-      "allow.read",
+      "ask.secret-file",
     ]);
     expect(rulesOf("ls ~/.config/capybara-device/ > /tmp/listing")).toEqual([
-      "allow.read",
       "allow.tmp-write",
+      "ask.secret-file",
     ]);
     expect(rulesOf("mv my-capybara-device-notes.txt notes.txt")).toEqual(["allow.workspace-write"]);
   });
@@ -1983,5 +1983,80 @@ describe("an implausible reported home and git hooks in any case (project root f
     }
     expect(reviewRules("echo x > .GIT/hooks/pre-commit", f).outcome).toBe("ask");
     expect(reviewWrite("/opt/app/.github/hooks.md", f).outcome).toBe("allow");
+  });
+});
+
+describe("read command boundaries", () => {
+  it.each([
+    "cat /etc/shadow",
+    "cat /etc/gshadow",
+    "cat /etc/shad*",
+    "cat /etc/master.passwd",
+    "cat ~/Library/Keychains/login.keychain-db",
+    "grep -r x ~/.config/gh",
+    "cat ~/.config/capybara-device/config.json",
+    "cat ~/.capybara/device/config.json",
+    "cat /dev/tcp/evil.example/80",
+    "cat /dev/udp/example.org/80",
+    "find ~/.config/gh -type f | xargs cat",
+  ])("asks for %s", (line) => {
+    expect(outcomeOf(line)).toBe("ask");
+    expect(rulesOf(line)).toContain("ask.secret-file");
+  });
+
+  it.each([
+    "xxd *",
+    "uniq *",
+    "sort *",
+    "ls | xargs sort",
+    "ls | xargs awk",
+    "ls | xargs tree",
+    "gawk --source=1 a",
+    "gawk --so=1 a",
+    "gawk '@load \"ext\"'",
+    "gawk '@include \"lib\"'",
+    "gawk 'BEGIN { @s(\"id\") }'",
+    "BAT_CONFIG_PATH=x bat a",
+    "rg --hostname-bin=x foo",
+    "GCONV_PATH=x cat a",
+    "sort -T dir a",
+    "sort -o x --compress-program=prog a",
+    "sort -T dir -o x a",
+    "ls | xargs sort -o x",
+    "GCONV_PATH=x sort -o x a",
+    "export GCONV_PATH=x; cat a",
+    "export BAT_CONFIG_PATH=x; bat a",
+    "xxd a *",
+    "tree -o x *",
+    "sort * > x",
+    "gawk --so=1 a > x",
+    "env xargs tree",
+    "sort --temporary-directory=dir a",
+    "sort --output=x -T dir a",
+  ])("cannot prove a plain read or bounded write for %s", (line) => {
+    expect(outcomeOf(line)).toBe("unsure");
+  });
+
+  it.each(["sort -o /outside/x a", "xxd a /outside/x", "tree -o /outside/x"])(
+    "asks for an outside output of %s",
+    (line) => {
+      expect(outcomeOf(line)).toBe("ask");
+    },
+  );
+  it("denies an output targeting device state", () => {
+    expect(outcomeOf("sort -o ~/.capybara/device/config.json a")).toBe("deny");
+  });
+  it.each([
+    ["sort -o x a", "x"],
+    ["sort --output=x a", "x"],
+    ["xxd a b", "b"],
+    ["xxd -p a b", "b"],
+    ["tree -fo x", "x"],
+    ["tree -o x", "x"],
+    ["cd sub && sort --out=x a", "sub/x"],
+  ] as const)("tracks the workspace output of %s", (line, file) => {
+    expect(rulesOf(line)).toContain("allow.workspace-write");
+    expect(outcomeOf(line)).toBe("allow");
+    expect(writtenPaths(line, facts)).toEqual([`${facts.workspace}/${file}`]);
   });
 });

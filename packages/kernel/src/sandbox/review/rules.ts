@@ -1137,7 +1137,22 @@ const foldedForms = (path: string, facts: ResolvedFacts): string[] =>
 const TMP_ROOTS = ["/tmp", "/private/tmp", "/var/tmp", "/var/folders", "/private/var/folders"];
 const tmpRootOf = (path: string): boolean => TMP_ROOTS.some((root) => inside(path, root));
 
+const DEVICE_DIRS = [
+  // capybara-device's state and per-device directories (never the whole ~/.capybara: a
+  // conversation without a project writes in ~/.capybara/workspace/<deviceId>)
+  "~/.capybara/device",
+  "~/.capybara/devices",
+  "~/.config/capybara-device",
+  "~/.capybara-device",
+  "~/.local/share/capybara-device",
+  "~/Library/Application Support/capybara-device",
+  "/etc/capybara-device",
+  "/var/lib/capybara-device",
+].map(foldCase);
+
 const SECRET_HOME_PATHS = [
+  ...DEVICE_DIRS.filter((dir) => dir.startsWith("~/")),
+  "~/library/keychains",
   "~/.ssh",
   "~/.aws",
   "~/.config/gcloud",
@@ -1146,7 +1161,7 @@ const SECRET_HOME_PATHS = [
   "~/.docker/config.json",
   "~/.netrc",
   "~/.git-credentials",
-  "~/.config/gh/hosts.yml",
+  "~/.config/gh",
   "~/.npmrc",
   "~/.pypirc",
   "~/.vault-token",
@@ -1170,6 +1185,8 @@ const SECRET_HOME_PATHS = [
  * `~/.config/gc*`), and `~/.docker` is included because `config.json` is its credential file.
  */
 const SECRET_HOME_DIRS = [
+  ...DEVICE_DIRS.filter((dir) => dir.startsWith("~/")),
+  "~/library/keychains",
   "~/.ssh",
   "~/.aws",
   "~/.azure",
@@ -1387,9 +1404,35 @@ function isSecretPath(path: string, facts: ResolvedFacts): boolean {
   return base.startsWith(".env") && !inside(path, facts.workspace);
 }
 
+const SYSTEM_SECRETS = [
+  "/etc/shadow",
+  "/etc/shadow-",
+  "/etc/gshadow",
+  "/etc/gshadow-",
+  "/etc/master.passwd",
+  "/etc/security/passwd",
+  "/etc/ssl/private",
+  "/dev/tcp",
+  "/dev/udp",
+  ...DEVICE_DIRS.filter((dir) => dir.startsWith("/")),
+].map((path) => path.split("/"));
+
 /** {@link isSecretPath} without `.env*`: the secrets judged wherever they lie. */
 function isHomeSecretPath(path: string, facts: ResolvedFacts): boolean {
   if (PROC_ENVIRON.test(path)) return true;
+  if (path.startsWith("/")) {
+    const absolute = foldCase(path).replace(/^\/private\/etc\//, "/etc/");
+    if (/^\/etc\/ssh\/ssh_host_[^/]+_key$/.test(absolute)) return true;
+    const parts = absolute.split("/");
+    if (
+      SYSTEM_SECRETS.some((secret) =>
+        secret.every(
+          (part, i) => parts[i] !== undefined && segmentMatches(parts[i] as string, part),
+        ),
+      )
+    )
+      return true;
+  }
   // A glob or brace is what the shell expands before the command runs: the path is a secret when
   // it can expand to one, so `cat ~/.netr?` is the same read as `cat ~/.netrc`.
   if (hasPattern(path) && isSecretPattern(path, facts)) return true;
@@ -1458,22 +1501,10 @@ const isGitConfigForm = (t: string): boolean =>
 /** A launch agent or daemon, the owner's or the machine's. */
 const isLaunchForm = (t: string): boolean => /^(~|)\/library\/launch(agents|daemons)/.test(t);
 
-const DEVICE_DIRS = [
-  // capybara-device's state and per-device directories (never the whole ~/.capybara: a
-  // conversation without a project writes in ~/.capybara/workspace/<deviceId>)
-  "~/.capybara/device",
-  "~/.capybara/devices",
-  "~/.config/capybara-device",
-  "~/.capybara-device",
-  "~/.local/share/capybara-device",
-  "~/Library/Application Support/capybara-device",
-  "/etc/capybara-device",
-  "/var/lib/capybara-device",
-];
-
 function isDevicePath(path: string, facts: ResolvedFacts): boolean {
-  const dirs = DEVICE_DIRS.map(foldCase);
-  if (foldedForms(path, facts).some((t) => dirs.some((d) => t === d || t.startsWith(`${d}/`)))) {
+  if (
+    foldedForms(path, facts).some((t) => DEVICE_DIRS.some((d) => t === d || t.startsWith(`${d}/`)))
+  ) {
     return true;
   }
   // The device binary, its unit file and its launch agent anywhere on disk.
@@ -1587,6 +1618,10 @@ function cwdOf(command: SimpleCommand, facts: ResolvedFacts): string {
  */
 function pathWordsOf(command: SimpleCommand): string[] {
   const out: string[] = [];
+  for (const inv of invocationsOf(command)) {
+    const target = readProgramOutput(inv);
+    if (target !== null) out.push(target);
+  }
   for (const token of command.argv) {
     out.push(...pathCandidates(token));
     if (command.away !== true) continue;
@@ -2719,7 +2754,37 @@ const GIT_WORKTREE_WRITERS: ReadonlySet<string> = new Set([
   "revert",
 ]);
 
+/** Only model literal outputs when every option has a known arity. */
+function readProgramOutput({ program, args }: Invocation): string | null {
+  if (
+    !["xxd", "sort", "tree"].includes(program) ||
+    args.some((a) => hasPattern(a) || isUnresolvedDynamic(a) || a.split("/").includes(".."))
+  )
+    return null;
+  if (program === "xxd") {
+    const operands = args.slice(-2);
+    if (args.slice(0, -2).some((a) => !["-p", "-u", "-b", "-i"].includes(a))) return null;
+    return operands.every((a) => !a.startsWith("-") || a === "-") ? (operands[1] ?? null) : null;
+  }
+  let output: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] as string;
+    if (!a.startsWith("-") || a === "-") continue;
+    if (program === "sort" && /^-[bdfgiMhnRrVus]+$/.test(a)) continue;
+    if (output !== undefined) return null;
+    if (a === "-o" || (program === "tree" && a === "-fo")) output = args[++i];
+    else if (program === "sort" && longOption(a, "output"))
+      output = a.includes("=") ? a.slice(a.indexOf("=") + 1) : args[++i];
+    else if (program === "sort" && a.startsWith("-o")) output = a.slice(2);
+    else return null;
+    if (!output || output.startsWith("-")) return null;
+  }
+  return output ?? null;
+}
+
 function writeTargetsOf(inv: Invocation): string[] {
+  const output = readProgramOutput(inv);
+  if (output !== null) return [output];
   const { program, args } = inv;
   const positional = nonOptionArgs(args);
   switch (program) {
@@ -4287,6 +4352,15 @@ function modifiesDevice(command: SimpleCommand, ctx: RuleContext): boolean {
     return resolved !== null && isDevicePath(resolved, ctx.facts);
   });
   if (redirectsDevice) return true;
+  if (
+    invocationsOf(command).some((inv) => {
+      const output = readProgramOutput(inv);
+      if (output === null) return false;
+      const target = expandPath(output, ctx.facts, cwdOf(command, ctx.facts), command.vars);
+      return target !== null && isDevicePath(target, ctx.facts);
+    })
+  )
+    return true;
   return (
     eachInvocation([command], (inv) =>
       [
@@ -4555,9 +4629,7 @@ function readsOnly(
   // an option or script that writes a file or runs a program (`sort -o`, `gawk -i inplace`), or an
   // environment prefix that loads code into the program (`LD_PRELOAD=…`, `PAGER=…`)
   if (writesByOption(inv)) return false;
-  // `xargs` appends operands: `xxd IN` / `uniq IN` gain the output file they write
-  if (baseName(command.argv[0] ?? "") === "xargs" && ["xxd", "uniq"].includes(inv.program))
-    return false;
+  if (variableOperands(inv, command)) return false;
   if (loadsCodeByPrefix(inv, command)) return false;
   if (!secrets) return true;
   // Reading a secret path is not "reading anything except the secret paths".
@@ -4645,6 +4717,14 @@ const RULES: readonly Rule[] = [
     id: "unsure.interpreter",
     outcome: "unsure",
     check: (ctx) => {
+      const loaders = ctx.commands.filter((command) =>
+        assignsName([command], /^(BAT_CONFIG_PATH|GCONV_PATH)$/),
+      );
+      if (loaders.length > 0)
+        return {
+          reason: "An environment assignment can load code into a program.",
+          commands: loaders,
+        };
       let why: string | null = null;
       const matched = eachInvocation(ctx.commands, (inv, command) => {
         const risk = interpreterRisk(inv, command, ctx);
@@ -5374,7 +5454,10 @@ function writesByOption(inv: Invocation): boolean {
     case "sort":
       return any(
         (a) =>
-          shortCluster(a, "o") || longOption(a, "output") || longOption(a, "compress-program", 2),
+          shortCluster(a, "oT") ||
+          longOption(a, "temporary-directory") ||
+          longOption(a, "output") ||
+          longOption(a, "compress-program", 2),
       );
     case "uniq":
       return nonOptionArgs(args).length > 1;
@@ -5382,13 +5465,18 @@ function writesByOption(inv: Invocation): boolean {
       return any((a) => shortCluster(a, "o"));
     case "xxd":
       return (
+        readProgramOutput(inv) !== null ||
         any((a) => shortCluster(a, "r") || longOption(a, "revert", 2)) ||
         nonOptionArgs(args).length > 1
       );
     case "yq":
       return any((a) => shortCluster(a, "i") || longOption(a, "inplace", 2));
     case "rg":
-      return any((a) => longOption(a, "pre", 3) && !longOption(a, "pre-glob", 5));
+      return any(
+        (a) =>
+          longOption(a, "hostname-bin", 5) ||
+          (longOption(a, "pre", 3) && !longOption(a, "pre-glob", 5)),
+      );
     case "bat":
       return any((a) => a === "--pager" || a.startsWith("--pager="));
     case "sed":
@@ -5399,17 +5487,39 @@ function writesByOption(inv: Invocation): boolean {
       // an extension or include (`-i inplace` edits in place) loads code; `-E` runs a program file
       return any(
         (a) =>
-          shortCluster(a, "ilE") ||
-          ["include", "load", "exec"].some((long) => longOption(a, long, 2)),
+          /@\s*[a-zA-Z_]/.test(a) ||
+          shortCluster(a, "ilEe") ||
+          ["include", "load", "exec", "source"].some((long) => longOption(a, long, 2)),
       );
     default:
       return false;
   }
 }
 
+/** A redirect or a known output only accounts for that write, never another effect. */
+function hasUnreviewedReadEffect(command: SimpleCommand): boolean {
+  return invocationsOf(command).some(
+    (inv) =>
+      READ_PROGRAMS.has(inv.program) &&
+      (variableOperands(inv, command) ||
+        loadsCodeByPrefix(inv, command) ||
+        (writesByOption(inv) && readProgramOutput(inv) === null)),
+  );
+}
+
+/** Expanded operands can supply options, an output file or an awk program. */
+function variableOperands(inv: Invocation, command: SimpleCommand): boolean {
+  if (!["xxd", "uniq", "sort", "tree", "awk", "gawk"].includes(inv.program)) return false;
+  const prefix = command.argv.slice(0, command.argv.indexOf(inv.raw));
+  return (
+    prefix.some((word) => baseName(word) === "xargs") ||
+    inv.args.some((a) => /[*?[]/.test(a) || /\{[^{}]*(?:,|\.\.)[^{}]*\}/.test(a))
+  );
+}
+
 /** Environment names that make a program load code or run another program. */
 const CODE_LOADING_ENV =
-  /^(LD_[A-Z_]*|DYLD_[A-Z_]*|PATH|PAGER|[A-Z_]*_PAGER|RIPGREP_CONFIG_PATH|BASH_ENV|ENV)$/;
+  /^(LD_[A-Z_]*|DYLD_[A-Z_]*|PATH|PAGER|[A-Z_]*_PAGER|GCONV_PATH|BAT_CONFIG_PATH|RIPGREP_CONFIG_PATH|BASH_ENV|ENV)$/;
 
 /** Whether the words before the program set a {@link CODE_LOADING_ENV} name (`LD_PRELOAD=x cat`). */
 function loadsCodeByPrefix(inv: Invocation, command: SimpleCommand): boolean {
@@ -5784,7 +5894,10 @@ export function reviewRules(command: string, facts: ReviewFacts): ReviewResult {
     const match = rule.check(ctx);
     if (match === null) continue;
     hits.push({ id: rule.id, outcome: rule.outcome, reason: match.reason });
-    for (const command of match.covered ?? match.commands) covered.add(command);
+    for (const command of match.covered ?? match.commands) {
+      if (rule.outcome === "allow" && hasUnreviewedReadEffect(command)) continue;
+      covered.add(command);
+    }
   }
   const uncovered = commands.filter((command) => command.argv.length > 0 && !covered.has(command));
   if (uncovered.length > 0) {
