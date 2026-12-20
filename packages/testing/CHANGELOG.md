@@ -1,5 +1,22 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.111
+
+### Patch Changes
+
+- c1e81c6: Load the packed model comparison control through the kernel's archive review and approval path.
+  Both tiers can now use the same fake HTTPS upstream without live credentials.
+- Updated dependencies [647dd98]
+- Updated dependencies [737ecb2]
+- Updated dependencies [8dc1ae9]
+- Updated dependencies [749bf35]
+- Updated dependencies [aabd25d]
+- Updated dependencies [60250e1]
+- Updated dependencies [b3449c8]
+  - @capybara-hq/kernel@0.1.0-rc.204
+  - @capybara-hq/plugin-sdk@0.1.0-rc.140
+  - @capybara-hq/plugin-tools@0.1.0-rc.47
+
 ## 0.1.0-rc.110
 
 ### Minor Changes
