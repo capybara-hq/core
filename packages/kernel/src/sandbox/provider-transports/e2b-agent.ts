@@ -1,8 +1,8 @@
 import { z } from "zod";
 
-// Image contract v2, plugins a1226ff486922f893afa1ea17d0b9827ebe6c947, /opt/cap with
+// Image contract v2, plugins #570 (sandbox 0.1.0-rc.45), /opt/cap with
 // init and supervisor installed at 0755. The VM must independently compute this digest.
-export const AGENT_DIGEST = "2b95437ca41e91c0c9b0c45057e3dc8e2cbb28f2ee571691caadcc76062b3d57";
+export const AGENT_DIGEST = "589f5fdb82ab0db3dd84fbdf914a96c32f6da3ba77c55e84bea7581edbb6fd67";
 const limit = 8 * 1024 * 1024 + 64 * 1024;
 function invalid(): never {
   throw new Error("Invalid E2B supervisor frame");

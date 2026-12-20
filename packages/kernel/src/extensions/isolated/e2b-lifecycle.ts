@@ -168,11 +168,10 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
     try {
       if ((await api("PUT", path + "/network", policy)) !== null) refuse();
     } catch (error) {
-      // A missing network endpoint alone is not evidence of a missing sandbox.
-      if (error instanceof E2bEndpointError && error.status === 404 && error.e2bFormat) {
-        await inspect();
+      // Hosted E2B returns 404 for a paused sandbox. Other versions return 409.
+      // Neither proves absence. Only an independent sandbox lookup can establish that.
+      if (error instanceof E2bEndpointError && (error.status === 404 || error.status === 409))
         refuse();
-      }
       throw error;
     }
     if (!confirmsE2bNetwork(await inspect(), policy)) refuse();

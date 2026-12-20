@@ -139,7 +139,7 @@ describe("fake E2B create and inspect", () => {
     expect(await inspect()).toMatchObject({ allowInternetAccess: false, network: policy });
     expect((await api(f, "POST", path + "/pause", { memory: false })).status).toBe(204);
     expect((await api(f, "PUT", path + "/network", { allow_internet_access: false })).status).toBe(
-      409,
+      404,
     );
     expect(await inspect()).toMatchObject({ state: "paused", network: policy });
     expect((await api(f, "DELETE", path)).status).toBe(204);
