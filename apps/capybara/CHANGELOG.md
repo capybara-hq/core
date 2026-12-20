@@ -1,5 +1,67 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.231
+
+### Patch Changes
+
+- bae5b73: The platform model gateway admits Anthropic's `GET /v1/models/{id}` (the SDK's `models.retrieve`)
+  for isolated revisions: one path segment in the model id grammar, no query, the same origin,
+  prefix and `x-api-key` placement. In `model-provider.stream` the id must be the call's own
+  model. In `model-provider.listModels` it must be one of the configured `models`. Without a
+  catalog only the list GET is available. A placement declares it with the path prefix `/v1/models`.
+- 66d4803: Allow Ark providers to discover endpoints through a reviewed ListEndpoints operation during
+  model listing and deployment checks. The kernel owns signing and returns only discovery fields
+  or a fixed failure reason.
+- 3a0f7de: Run CLI test children with enforced row-level security and report unscoped queries to the parent test.
+- 15cf01b: Enforce PostgreSQL row-level security by default. Use a restricted serving role and a separate migration owner. Serving roles cannot own kernel tables or belong to a role that owns them.
+- 0938544: Refresh valid permission leases' synchronous confirmation timestamp when a grant-epoch poll observes the epoch unchanged, so synchronous provider calls (`TriggerSource.events`, `PushProvider.apps`, `WebFetch.configured`) are not refused during an unrelated grant-epoch bump's revalidation read after >5 s of quiet operation while keeping the 5 s revocation bound intact.
+- 9e15968: Commit device file resets with their audit record so a crash before queue delivery cannot lose the wipe. Replaying a completed reset leaves replacement files intact.
+- a89ea0e: Recheck the active execution claim at tool and model dispatch and require transactional writes under a run fence. A replaced worker cannot archive tool results. Sandbox cleanup stays under its lease, and OAuth refresh results are committed only if the original credential is still current.
+  
+  Record reviewed sandbox service launches before dispatch and retain confirmed starts across run takeover while the sandbox lease and generation remain current.
+  
+  Keep member credentials when the OAuth client is misconfigured and prevent a late client grant from restoring a disconnected connector.
+- 88620c1: Show review holds on unattended task runs when a delegated operation still requires approval.
+- bae5b73: Isolated model providers can place their key on a reviewed request under the `ark-v1` and
+  `bailian-v1` region profiles. The kernel derives the origin from the same effective config as
+  the key. Review lists every possible origin. Each operation limits the method, path, query and
+  DashScope headers. Bailian model lookup is bound to the current stream's model.
+  
+  Public Anthropic model retrieval now checks the same exact path and model as the private gateway.
+  The isolated model broker rejects child-supplied Authorization, Cookie and X-Api-Key headers
+  even on keyless requests. Image downloads without credentials use public-only network checks.
+- Updated dependencies [bae5b73]
+- Updated dependencies [66d4803]
+- Updated dependencies [2d2586d]
+- Updated dependencies [30cec88]
+- Updated dependencies [b56acbc]
+- Updated dependencies [a63abca]
+- Updated dependencies [f59a447]
+- Updated dependencies [c3b12b0]
+- Updated dependencies [5437ca5]
+- Updated dependencies [68a5b0b]
+- Updated dependencies [837da49]
+- Updated dependencies [15cf01b]
+- Updated dependencies [7b9d452]
+- Updated dependencies [e42bfa0]
+- Updated dependencies [837da49]
+- Updated dependencies [837da49]
+- Updated dependencies [837da49]
+- Updated dependencies [ed61534]
+- Updated dependencies [102a954]
+- Updated dependencies [0938544]
+- Updated dependencies [837da49]
+- Updated dependencies [173c26b]
+- Updated dependencies [1a0b01c]
+- Updated dependencies [9e15968]
+- Updated dependencies [defe546]
+- Updated dependencies [a89ea0e]
+- Updated dependencies [6ccf683]
+- Updated dependencies [88620c1]
+- Updated dependencies [86e9025]
+- Updated dependencies [bae5b73]
+  - @capybara-hq/kernel@0.1.0-rc.202
+
 ## 0.1.0-rc.230
 
 ### Patch Changes
