@@ -238,6 +238,16 @@ export class ChildRegistrationLedger {
               ([arg], signal, config) => {
                 const call = ChildRegistrationLedger.withCall<SetupCheckArgs>(arg, signal, config);
                 const broker = this.invocationBroker;
+                if (call.target.kind === "extension-deployment" && call.arkDiscovery && broker) {
+                  return def.run({
+                    ...call,
+                    target: { ...call.target, config },
+                    arkDiscovery: {
+                      present: call.arkDiscovery.present,
+                      listEndpoints: (page) => broker("ark", "listEndpoints", [page], signal),
+                    },
+                  });
+                }
                 if (
                   call.target.kind === "channel-connection" &&
                   call.target.credentialPresent &&

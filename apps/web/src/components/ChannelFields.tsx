@@ -10,6 +10,12 @@ import {
   type UnboundPolicy,
 } from "../lib/channels";
 
+/** Keep the diagnostic code visible alongside the recovery steps on cards and in details. */
+export function useChannelLastError(reason: string | null) {
+  const t = useTranslations("channels.detail");
+  return reason === "socket_address_unpinned" ? t("larkProxyRemedy", { reason }) : reason;
+}
+
 /**
  * A channel connection's status mark: failing (`channelFailing`: a last error on a connection not
  * switched off, its status still `active` while the supervisor retries) reads as an error.
@@ -17,14 +23,14 @@ import {
 export function ChannelStatusMark({
   connection,
 }: {
-  connection: Pick<ChannelConnection, "status" | "hasError">;
+  connection: Pick<ChannelConnection, "status" | "hasError" | "consumedEvents">;
 }) {
   const t = useTranslations("channels.status");
   const status: ChannelStatus = channelFailing(connection) ? "error" : connection.status;
   return (
     <StatusMark
       status={status === "active" ? "success" : status === "error" ? "failed" : "cancelled"}
-      label={t(status)}
+      label={t(status === "error" && connection.consumedEvents?.degraded ? "degraded" : status)}
     />
   );
 }

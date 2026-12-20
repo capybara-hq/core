@@ -93,10 +93,10 @@ beforeAll(async () => {
           "model-fake": {
             models: [
               { id: "fake-1", contextWindow: 400_000 },
-              { id: "fake-nc", contextWindow: 400_000, cache: "none" },
+              { id: "fake-nc", contextWindow: 400_000, noCache: true },
               // compaction models: eligible (200k), and one whose window leaves no useful chunk
-              { id: "fake-c", contextWindow: 200_000, cache: "none" },
-              { id: "fake-c-small", contextWindow: 32_000, cache: "none" },
+              { id: "fake-c", contextWindow: 200_000, noCache: true },
+              { id: "fake-c-small", contextWindow: 32_000, noCache: true },
             ],
           },
         },

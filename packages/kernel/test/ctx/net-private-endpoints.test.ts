@@ -8,11 +8,13 @@ import { createServer as createHttpsServer } from "node:https";
 import { type AddressInfo, connect as netConnect, type Socket } from "node:net";
 import { gzipSync } from "node:zlib";
 import {
+  ARK_DISCOVERY_KEY,
   type Channel,
   channelCredentialKey,
   configUrlFetch,
   credentialPlacementKey,
   defineExtension,
+  type ModelProvider,
   PRIVATE_ENDPOINT_KEY_PREFIX,
   platformOnly,
   NetDeniedError as SdkNetDeniedError,
@@ -75,7 +77,9 @@ import { selfSigned } from "../net/self-signed.js";
 // fake DNS table; every checked connection goes to the local fake servers (the dispatcher seam),
 // recording the addresses the kernel pinned. No database: the org allowances are a fake.
 
+const arkHost = "ark.cn-beijing.volcengineapi.com";
 const NAMES = [
+  arkHost,
   "slack.com",
   "files.slack.com",
   "api.telegram.org",
@@ -2197,3 +2201,118 @@ describe("isolated channel HTTP accounting", () => {
     },
   );
 });
+
+it.each(["redirect", "private", "revoked"])(
+  "enforces the Ark signed request boundary for %s",
+  async (scenario) => {
+    const manifest = defineExtension({
+      name: "ark",
+      version: "1.0.0",
+      sdk: "^0.1.0-rc.0",
+      provides: ["model-provider@2"],
+      permissions: {
+        arkDiscovery: {
+          profile: "ark-v1",
+          action: "ListEndpoints",
+          accessKeyId: "management.accessKeyId",
+          secretAccessKey: "management.secretAccessKey",
+          purpose: { en: "List", zh: "列表" },
+        },
+      },
+      setup() {},
+    });
+    const snapshot = {
+      region: "cn-beijing",
+      management: { accessKeyId: "test-access-key", secretAccessKey: "test-secret-key" },
+    };
+    let grant: GrantSurface = {
+      keys: [ARK_DISCOVERY_KEY, "provides:model-provider@2"],
+      generation: 1,
+      disabledKeys: [],
+      retiredKeys: [],
+      realms: {},
+      retiredForcing: {},
+      state: "approved",
+    };
+    const leases = new RevisionLeases({
+      epochs: { start() {}, fresh: () => "1", ensureFresh: async () => "1" },
+      read: async (shas) => new Map(shas.map((sha) => [sha, leaseStateOf(grant)])),
+      onUnload() {},
+      onRestored() {},
+    });
+    const db = createDb("postgres://unused@127.0.0.1:1/unused", 1);
+    const dns = vi.fn(async () => [
+      { address: scenario === "private" ? "10.9.0.1" : "93.184.216.34", family: 4 as const },
+    ]);
+    const connect = buildConnector({ ca: cert });
+    const deps = {
+      db,
+      leases,
+      runWorkers: false,
+      log: { warn: vi.fn() },
+      locks: { lease: async () => false },
+      keyring: { deriveKey: () => ({ current: Buffer.alloc(32, 1) }) },
+      arkConfig: async () => ({ ok: true, source: "platform", config: snapshot }),
+      net: {
+        config,
+        allowances: {
+          policyFor: async () => ({
+            allowPrivateHosts: [arkHost],
+            trustedOrigins: [`https://${arkHost}`],
+          }),
+        },
+        seams: {
+          lookup: dns,
+          dispatcherFor: (ips: string[]) => {
+            pinned.push(ips);
+            return new Agent({
+              connect: (opts, cb) =>
+                connect(
+                  { ...opts, hostname: "127.0.0.1", servername: arkHost, port: String(tlsPort) },
+                  cb,
+                ),
+            });
+          },
+        },
+      },
+    } as unknown as KernelDeps;
+    const ctx = createExtensionContext(deps, manifest, snapshot, undefined, {
+      sha256: "a".repeat(64),
+      inProcess: false,
+      db,
+    });
+    const signed: boolean[] = [];
+    handler = (req, res) => {
+      signed.push(req.headers.authorization?.startsWith("HMAC-SHA256 ") === true);
+      if (scenario === "redirect") res.writeHead(307, { location: "https://public.example/next" });
+      res.end(JSON.stringify({ Result: { Items: [] } }));
+    };
+    try {
+      ctx.provide("model-provider@2", {
+        stream: vi.fn(),
+        listModels: async (opts = {}) => {
+          const discovery = opts.arkDiscovery;
+          if (!discovery?.present) throw new Error("Expected Ark discovery");
+          const first = await discovery.listEndpoints({ PageNumber: 1, PageSize: 1 });
+          if (scenario === "revoked") {
+            expect(first).toEqual({ ok: true, Result: { Items: [] } });
+            grant = { ...grant, state: "partially_revoked", disabledKeys: [ARK_DISCOVERY_KEY] };
+            await leases.fence("ark");
+            expect(await discovery.listEndpoints({ PageNumber: 2, PageSize: 1 })).toEqual({
+              ok: false,
+              reason: "management_refused",
+            });
+          } else expect(first).toEqual({ ok: false, reason: "management_transport" });
+          return [];
+        },
+      } as ModelProvider);
+      const served = ctx.provided.get("model-provider@2") as ModelProvider;
+      await withOrgScope("one", () => served.listModels({ orgId: "one", config: ctx.config }));
+      expect(dns).toHaveBeenCalledTimes(1);
+      expect(pinned).toEqual(scenario === "private" ? [] : [["93.184.216.34"]]);
+      expect(signed).toEqual(scenario === "private" ? [] : [true]);
+    } finally {
+      await ctx.close();
+    }
+  },
+);

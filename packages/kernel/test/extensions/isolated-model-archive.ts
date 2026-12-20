@@ -4,8 +4,7 @@ import { fileURLToPath } from "node:url";
 import { packPluginDir } from "../helpers/plugin-packages.js";
 export async function packModelFixture() {
   const src = fileURLToPath(new URL("../../../../plugins/model-fake", import.meta.url));
-  // The normal deployment schema includes unions outside the isolated subset. Only the
-  // temporary test archive supplies fixed models. Keep the actual script and its token rule.
+  // The lane probes need fixed listings, a request digest and a cancellable listing stall.
   const bytes = await packPluginDir(src, async (copy) => {
     await rename(join(copy, "src/index.ts"), join(copy, "src/original.ts"));
     await writeFile(
@@ -20,7 +19,7 @@ const {config,...manifest}=original;
 let listings=0;
 export default defineExtension({...manifest,setup(ctx){
   const provider=createFakeProvider({
-   kv:ctx.kv,models:[{id:"fake-1",vision:true,documents:true,cache:"none"},{id:"emb-1",kind:"embedding"},{id:"img-1",kind:"image_generation"}]
+   kv:ctx.kv,models:[{id:"fake-1",vision:true,documents:true,noCache:true},{id:"emb-1",kind:"embedding"},{id:"img-1",kind:"image_generation"}]
   });
   ctx.provide(MODEL_PROVIDER_EXTENSION_POINT_V2,{...provider,
   async *stream(request,call){

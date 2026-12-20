@@ -41,6 +41,7 @@ export interface ChannelConnection {
   lastError: string | null;
   /** The last connect or delivery failed (`lastError` is set), in every view. */
   hasError: boolean;
+  consumedEvents?: { count: number; lastSeen: string; reason: string; degraded: boolean };
   botUserId: string | null;
   tenantId: string | null;
   config: Record<string, unknown>;

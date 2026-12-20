@@ -151,7 +151,30 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+const proxiedLark = {
+  ...CHANNEL,
+  plugin: "lark",
+  status: "active",
+  lastError: "socket_address_unpinned",
+};
+const proxyRemedies = [
+  ["en", /outbound proxy.*Switch to Webhook/],
+  ["zh", /出站代理.*请改用 Webhook/],
+] as const;
+
 describe("渠道连接列表（ListPage）", () => {
+  it.each(proxyRemedies)(
+    "shows the Lark proxy remedy on the connection card (%s)",
+    async (locale, remedy) => {
+      stubApi({
+        [`GET ${BASE}/channels`]: () => json(200, { channels: [proxiedLark] }),
+        [`GET ${BASE}/agents`]: () => json(200, { agents: AGENTS }),
+      });
+      await renderList({ locale });
+      expect((await screen.findByText(/socket_address_unpinned/)).textContent).toMatch(remedy);
+    },
+  );
+
   it.each(["zh", "en"] as const)("列出连接、agent 名与状态；点一行进详情（%s）", async (locale) => {
     const m = msgs[locale].channels;
     stubApi({
@@ -554,6 +577,48 @@ describe("渠道连接详情（DetailPage）", () => {
     expect(await screen.findByRole("button", { name: d.enable })).toBeTruthy();
     expect(screen.getByText(d.noError)).toBeTruthy();
   });
+
+  it.each(proxyRemedies)(
+    "explains how to restore Lark inbound in the connection status (%s)",
+    async (locale, remedy) => {
+      routes({
+        [`GET ${BASE}/channels/ch1`]: () => json(200, { channel: proxiedLark }),
+        [`GET ${BASE}/channels/schema/lark`]: () => json(200, { plugin: "lark", schema: SCHEMA }),
+      });
+      await renderDetail({ locale });
+      expect((await screen.findByText(/socket_address_unpinned/)).textContent).toMatch(remedy);
+    },
+  );
+
+  it.each([true, false])(
+    "shows refused event totals and the last refusal even after recovery (degraded %s)",
+    async (degraded) => {
+      routes({
+        [`GET ${BASE}/channels/ch1`]: () =>
+          json(200, {
+            channel: {
+              ...CHANNEL,
+              status: "active",
+              lastError: degraded ? "event_refused_shape" : null,
+              hasError: degraded,
+              consumedEvents: {
+                count: 17,
+                reason: "event_refused_shape",
+                lastSeen: "2026-12-01T08:00:00.000Z",
+                degraded,
+              },
+            },
+          }),
+      });
+      await renderDetail();
+      expect(await screen.findByText("Refused events")).toBeTruthy();
+      expect(screen.getByText("17")).toBeTruthy();
+      expect(screen.getByText("Last refusal")).toBeTruthy();
+      expect(
+        screen.getAllByText(degraded ? "Degraded" : en.channels.status.active).length,
+      ).toBeGreaterThan(0);
+    },
+  );
 
   it("an active connection with a last error reads failing in its status marks", async () => {
     routes({

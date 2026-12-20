@@ -59,7 +59,7 @@ const agent: AgentDefinition = {
 const digest = (request: ModelRequest) =>
   createHash("sha256").update(JSON.stringify(request)).digest("hex");
 const models = [
-  { id: "fake-1", vision: true, documents: true, cache: "none" },
+  { id: "fake-1", vision: true, documents: true, noCache: true },
   { id: "emb-1", kind: "embedding" },
   { id: "img-1", kind: "image_generation" },
 ];

@@ -29,6 +29,7 @@ import { EXTENSION_TOOL_NAME } from "./tool.js";
 import { TRIGGER_MAX_TYPES, TRIGGER_TYPE_RE } from "./triggers.js";
 import { UI_ICONS, UI_PAGE_FRAMES, UI_PAGE_NAVS, type UiContribution } from "./ui.js";
 import { isCompactForm, parseSlotRef, uiSlot } from "./ui-slots.js";
+import { type ArkDiscoveryDeclaration, arkDiscoverySchema } from "./vendor-region.js";
 
 /** Identity fields that require independent approval. */
 export const PEOPLE_FIELDS = ["name", "avatar", "active"] as const;
@@ -70,6 +71,8 @@ export interface ExtensionPermissions {
   secretReferences?: SecretReferenceDeclaration[];
   /** Reviewed endpoints for brokered notification delivery. */
   pushDelivery?: PushDeliveryEndpoint[];
+  /** Kernel-signed endpoint discovery for model listings and deployment checks in either tier. */
+  arkDiscovery?: ArkDiscoveryDeclaration;
   /** Config-backed credentials available only to a reviewed isolated provider operation. */
   credentialPlacements?: CredentialPlacementDeclaration[];
   /** Named secrets this revision may read in plaintext in a verified org. */
@@ -253,6 +256,7 @@ export const PERMISSION_DECLARATION_KEYS = [
   "outbox",
   "secrets",
   "secretReferences",
+  "arkDiscovery",
   "credentialPlacements",
   "channelCredentials",
   "pushDelivery",
@@ -484,12 +488,29 @@ function validateNormalizedPermissions(
       }
     }
   }
+  if (
+    p.arkDiscovery !== undefined &&
+    (!arkDiscoverySchema.safeParse(p.arkDiscovery).success ||
+      !provides.includes("model-provider@2"))
+  )
+    errs.push(
+      "permissions.arkDiscovery requires the signed ark-v1 ListEndpoints operation on model-provider@2",
+    );
   if (p.credentialPlacements !== undefined) {
     const placements = credentialPlacementsSchema.safeParse(p.credentialPlacements);
     if (!placements.success) {
       errs.push(
         "permissions.credentialPlacements needs unique, bounded credential operations with reviewed destinations and purposes",
       );
+    } else if (
+      p.arkDiscovery &&
+      placements.data.some((item) => {
+        const inputs =
+          item.scheme === "bearer" ? [item.field] : item.exchange.fields.map((f) => f.configField);
+        return inputs.some((field) => field === "management" || field.startsWith("management."));
+      })
+    ) {
+      errs.push("Ark management fields are reserved for signed endpoint discovery");
     } else if (
       placements.data.some(({ operation }) => {
         const point = operation.split(".")[0];
