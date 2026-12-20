@@ -29,6 +29,7 @@ export const DESIGN_SUBSET = [
   "Card",
   "CardGrid",
   "CellTitle",
+  "Checkbox",
   "DangerConfirm",
   "DataTable",
   "DetailPage",
@@ -54,6 +55,7 @@ export const DESIGN_SUBSET = [
   "Popover",
   "PrincipalPicker",
   "PropertySection",
+  "RadioGroup",
   "Segmented",
   "Select",
   "SettingsPage",
@@ -67,6 +69,7 @@ export const DESIGN_SUBSET = [
   "TextLink",
   "Textarea",
   "Tooltip",
+  "UsageMeter",
   "ViewBlocks",
 ] as const;
 

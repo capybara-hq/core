@@ -1452,6 +1452,7 @@ to the guard, and the dedicated Engine runs extension workloads only.
 | `GET /containers/json` | Require `all=true`, the `com.capybara.extension-sandbox=1` label filter, and the `exited` and `dead` status filters. |
 | `POST /containers/create` | Require a generated `capybara-extension-<uuid>` name, archive digest, supervisor incarnation, sandbox class (`standard`, `stream` or `control`), launch priority (`demand` or `prewarm`) and optional PostgreSQL port. The guard accepts only that bounded JSON shape. It builds the fixed request with the pinned image, UID, entrypoint, security settings, the class's resources, and read-only non-recursive binds from its protected vault. The guard creates and starts the container before returning its ID. |
 | `GET /capybara/budget` | The guard's own route, not an Engine operation: the node budget as the calling supervisor sees it (see below). |
+| `DELETE /capybara/sessions/<incarnation>` | End the authenticated supervisor’s session after lane teardown. This guard-only operation marks its confirmed launches for inspection and never calls Engine delete. |
 | `POST /containers/<id>/attach` | Require a private attach upgrade with the exact stream query and an ID owned by that supervisor. |
 | `DELETE /containers/<id>` | Permit `force=true&v=true` only for the requesting supervisor's own sandbox ID or the generated name if the create response was lost. Allow `v=true` without force for labelled terminal sandboxes during startup cleanup. |
 
@@ -1510,6 +1511,22 @@ internal network, which only the kernels on the node reach: keep the guard and i
 other network. For the same reason, `GET /capybara/budget` shows each caller the node's totals and
 the number of live supervisors. These are the same deployment's figures, never another
 supervisor's identity or usage.
+
+A normal shutdown ends the supervisor's session after its lanes close. If Docker removed a
+sandbox but the supervisor missed the removal acknowledgement, the guard can recover its
+reservation. On a count or memory refusal, one shared pass inspects up to eight confirmed
+container IDs from ended sessions past the 30-second floor. Only an Engine 404 releases a
+reservation. A timeout, another error or an existing container keeps it. The guard writes
+`sandbox_reservation_released` to stdout with the container ID, owner hash and reason.
+
+A supervisor killed before it ends its session can leave reservations behind. Check
+`unended.sandboxes` and `unended.reservedBytes` in `GET /capybara/budget` or the guard's
+`sandbox_capacity_pressure` log. These totals include active supervisors too. Compare them
+with the Engine's inventory of containers labelled `com.capybara.extension-sandbox=1`.
+If reservations persist for absent containers, stop all supervisors on the node and verify
+that none is serving. Allow at least 20 seconds after the last sandbox create for pending
+launches to settle, then restart the guard to rebuild its reservations from the Engine
+inventory before starting the supervisors again.
 
 A launch that finds no free slot waits up to 5 s. Waiting `demand` launches go before `prewarm`
 ones, the supervisor holding the fewest launches first. `prewarm` launches hold at most three
