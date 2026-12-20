@@ -2,7 +2,9 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
   DEVICE_PROVIDER_EXTENSION_POINT,
+  DEVICE_SERVICE_MAX_MESSAGE,
   DeviceRequestNotSentError,
+  type DeviceStream,
   FileSystemGoneError,
   isDeviceRequestNotSent,
   SandboxGoneError,
@@ -50,6 +52,7 @@ type Engine =
   | {
       kind: "device-e2b";
       call: DeviceCall;
+      budget?: CodecSinkBudget;
       dispatch: (
         bound: BoundDeviceCall,
         attempt: () => void,
@@ -125,6 +128,7 @@ function prepare(
    * when the transport answers that this send was definitely not sent. */
   attempt: (sent: boolean) => void,
   opened: (tickets: unknown, controls: DeviceControls) => void,
+  held: BoundDeviceCall,
 ): Prepared {
   requireBound(
     bound.provider === engine.kind &&
@@ -144,7 +148,33 @@ function prepare(
       async dispatch(active) {
         let outcome: unknown;
         try {
-          const value = await dispatch(active, () => attempt(true), credentials);
+          let value = await dispatch(
+            call.method === "openStream" ? held : active,
+            () => attempt(true),
+            credentials,
+          );
+          if (call.method === "openStream") {
+            const stream = value as DeviceStream;
+            try {
+              requireBound(engine.budget && held.stream);
+              const controls = new DeviceControls(codec, {
+                provider: held.provider,
+                deviceId: held.deviceId,
+                generation: held.generation,
+                maxFrameBytes: Math.ceil(DEVICE_SERVICE_MAX_MESSAGE / 3) * 4 + 2,
+                budget: engine.budget,
+                check: async () => {
+                  await held.check();
+                  return true;
+                },
+              });
+              opened(controls.holdStream(stream, held.signal), controls);
+              value = { ready: true };
+            } catch (error) {
+              stream.close("failed");
+              throw error;
+            }
+          }
           outcome = { method: call.method, ok: true, value };
         } catch (error) {
           if (
@@ -286,6 +316,7 @@ type Callback = (
   step: unknown,
   signal: AbortSignal,
   current: () => boolean,
+  authoritySignal?: AbortSignal,
 ) => Promise<{ projection: unknown; accept: () => void }>;
 class Ticket {
   constructor(
@@ -348,7 +379,7 @@ export async function dispatchDeviceStep(
     try {
       const result = await withOrgScope(orgId, () =>
         untilAborted(
-          ticket.run(args[1], linked.signal, () => host.current()),
+          ticket.run(args[1], linked.signal, () => host.current(), scope.authoritySignal),
           linked.signal,
         ),
       );
@@ -438,6 +469,7 @@ async function invokeBound(
     let expected: unknown;
     let live: (() => boolean) | undefined;
     let stream: { tickets: unknown; controls: DeviceControls } | undefined;
+    let heldCurrent: (() => boolean) | undefined;
     const prepared = prepare(
       effectiveConfig.engine,
       bound,
@@ -461,6 +493,15 @@ async function invokeBound(
       (tickets, controls) => {
         stream = { tickets, controls };
       },
+      {
+        ...bound,
+        async check() {
+          requireBound(heldCurrent?.());
+          await check();
+          requireBound(heldCurrent?.());
+        },
+        signal: lifetime.signal,
+      },
     );
     await check();
     const callback = `device-provider.${bound.method}`;
@@ -480,7 +521,11 @@ async function invokeBound(
         lease: { hardMs: Math.min(limits.maxTimeoutMs, codec.remainingMs()) },
       }),
     };
-    const ticket = new Ticket(bound, async (step, signal, current) => {
+    const ticket = new Ticket(bound, async (step, signal, current, authoritySignal) => {
+      if (hold) {
+        heldCurrent = current;
+        lifetime.follow(authoritySignal);
+      }
       requireBound(
         !cancel?.aborted && step && typeof step === "object" && Reflect.ownKeys(step).length === 2,
       );

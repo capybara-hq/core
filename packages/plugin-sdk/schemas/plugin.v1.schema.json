@@ -1021,6 +1021,114 @@
                         "properties": {
                           "scheme": {
                             "type": "string",
+                            "const": "lark-socket"
+                          },
+                          "profile": {
+                            "type": "object",
+                            "properties": {
+                              "version": {
+                                "type": "number",
+                                "const": 1
+                              },
+                              "feishuOrigin": {
+                                "type": "string",
+                                "const": "https://open.feishu.cn"
+                              },
+                              "larkOrigin": {
+                                "type": "string",
+                                "const": "https://open.larksuite.com"
+                              },
+                              "discoveryPath": {
+                                "type": "string",
+                                "const": "/callback/ws/endpoint"
+                              },
+                              "method": {
+                                "type": "string",
+                                "const": "POST"
+                              },
+                              "selector": {
+                                "type": "string",
+                                "const": "data.URL"
+                              },
+                              "protocol": {
+                                "type": "string",
+                                "const": "wss:"
+                              },
+                              "port": {
+                                "type": "number",
+                                "const": 443
+                              },
+                              "pathPrefix": {
+                                "type": "string",
+                                "const": "/ws/"
+                              },
+                              "feishuHostPattern": {
+                                "type": "string",
+                                "const": "^msg(?:[0-9]+)?-frontier\\.feishu\\.cn$"
+                              },
+                              "larkHostPattern": {
+                                "type": "string",
+                                "const": "^msg(?:[0-9]+)?-frontier\\.larksuite\\.com$"
+                              },
+                              "redirect": {
+                                "type": "string",
+                                "const": "error"
+                              }
+                            },
+                            "required": [
+                              "version",
+                              "feishuOrigin",
+                              "larkOrigin",
+                              "discoveryPath",
+                              "method",
+                              "selector",
+                              "protocol",
+                              "port",
+                              "pathPrefix",
+                              "feishuHostPattern",
+                              "larkHostPattern",
+                              "redirect"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "operation": {
+                            "type": "string",
+                            "const": "channel.connect"
+                          },
+                          "purpose": {
+                            "type": "object",
+                            "properties": {
+                              "en": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 500
+                              },
+                              "zh": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 500
+                              }
+                            },
+                            "required": [
+                              "en",
+                              "zh"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "scheme",
+                          "profile",
+                          "operation",
+                          "purpose"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "scheme": {
+                            "type": "string",
                             "const": "slack-socket"
                           },
                           "profile": {
@@ -1387,6 +1495,55 @@
                       }
                     ]
                   }
+                },
+                "arkDiscovery": {
+                  "type": "object",
+                  "properties": {
+                    "profile": {
+                      "type": "string",
+                      "const": "ark-v1"
+                    },
+                    "action": {
+                      "type": "string",
+                      "const": "ListEndpoints"
+                    },
+                    "accessKeyId": {
+                      "type": "string",
+                      "const": "management.accessKeyId"
+                    },
+                    "secretAccessKey": {
+                      "type": "string",
+                      "const": "management.secretAccessKey"
+                    },
+                    "purpose": {
+                      "type": "object",
+                      "properties": {
+                        "en": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 500
+                        },
+                        "zh": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 500
+                        }
+                      },
+                      "required": [
+                        "en",
+                        "zh"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "profile",
+                    "action",
+                    "accessKeyId",
+                    "secretAccessKey",
+                    "purpose"
+                  ],
+                  "additionalProperties": false
                 },
                 "credentialPlacements": {
                   "minItems": 1,

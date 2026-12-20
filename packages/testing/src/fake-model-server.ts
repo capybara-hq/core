@@ -1,4 +1,5 @@
-import { createServer } from "node:http";
+import { createServer, type RequestListener } from "node:http";
+import { createServer as createSecureServer } from "node:https";
 import { listenOn } from "./listen.js";
 
 export interface FakeRequest {
@@ -38,6 +39,8 @@ export async function startFakeModelServer(
      * requests may reach (loopback never is for them).
      */
     host?: string;
+    /** Certificate for a reviewed hostname routed through the isolation net seam. */
+    tls?: { cert: string; key: string };
     /**
      * More addresses to listen on, on the same port (e.g. loopback for an in-process kernel next to
      * a bridge address for isolated sandboxes). The URL names `host`.
@@ -47,7 +50,7 @@ export async function startFakeModelServer(
 ): Promise<FakeModelServer> {
   const host = opts.host ?? "127.0.0.1";
   const requests: FakeRequest[] = [];
-  const server = createServer((req, res) => {
+  const handler: RequestListener = (req, res) => {
     const chunks: Buffer[] = [];
     req.on("data", (c: Buffer) => chunks.push(c));
     req.on("end", () => {
@@ -113,10 +116,11 @@ export async function startFakeModelServer(
         finish();
       }
     });
-  });
+  };
+  const server = opts.tls ? createSecureServer(opts.tls, handler) : createServer(handler);
   const { port, closeExtras } = await listenOn(server, host, opts.extraHosts);
   return {
-    url: `http://${urlHost(host)}:${port}`,
+    url: `${opts.tls ? "https" : "http"}://${urlHost(host)}:${port}`,
     requests,
     stop: () =>
       new Promise<void>((resolve) => {

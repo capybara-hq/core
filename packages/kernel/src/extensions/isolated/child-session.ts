@@ -112,6 +112,7 @@ const allowedDuringCheck = new Set([
   "net.probe",
   "net.probeIdentityPolicy",
   "channel.probe",
+  "ark.listEndpoints",
 ]);
 
 function cleanCause(event: TriggerEvent): TriggerEvent {
@@ -789,6 +790,7 @@ export function createChildSession(
             { signal, ...(orgId && { orgId }) },
             (payload) => broker("model", "input", [payload], signal),
             transfer,
+            (page) => broker("ark", "listEndpoints", [page], signal),
           )
       : ledger.handler(call.callback);
     // The lane's lifecycle outlives the invocation: a linked signal, detached when it ends. Its

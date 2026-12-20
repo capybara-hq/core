@@ -1,6 +1,12 @@
 import { isAbsolute } from "node:path";
 import { pathToFileURL } from "node:url";
-import { KERNEL_CHANNEL_FIXTURE, type KernelAppOptions } from "@capybara-hq/kernel";
+import {
+  KERNEL_CHANNEL_FIXTURE,
+  KERNEL_FIXTURE_TRUST,
+  type KernelAppOptions,
+} from "@capybara-hq/kernel";
+import { testBrokeredChannel } from "@capybara-hq/kernel/testing/channel";
+import type { Channel, ExtensionManifest } from "@capybara-hq/plugin-sdk";
 
 /** Pin one source fixture and its fake's exact HTTP origin. Never inferred from kernel config.
  * Use fixture credentials only, never real tokens: loopback HTTP is cleartext. */
@@ -39,4 +45,34 @@ export async function channelFixtureOptions(
       setup: fixture.setup,
     },
   };
+}
+
+/** Standalone version of channelFixtureOptions for tests of a single source plugin. */
+export function testLarkChannel(
+  provider: Channel,
+  manifest: ExtensionManifest,
+  deployment: unknown,
+  entryUrl: string,
+  origin?: string,
+): Channel {
+  if (manifest.name !== "lark") throw new Error("Expected a Lark source fixture");
+  return testBrokeredChannel(
+    provider,
+    manifest,
+    deployment,
+    origin
+      ? {
+          [KERNEL_FIXTURE_TRUST]: true,
+          [KERNEL_CHANNEL_FIXTURE]: {
+            plugin: manifest.name,
+            point: "channel@1",
+            version: manifest.version,
+            setup: manifest.setup,
+            entryUrl,
+            origin,
+          },
+        }
+      : {},
+    entryUrl,
+  );
 }

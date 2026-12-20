@@ -492,7 +492,7 @@ export async function startFakeLark(opts: FakeLarkOptions = {}): Promise<FakeLar
       if (str(body.AppID) !== appId || str(body.AppSecret) !== appSecret) {
         return reply(res, { code: 1000040343, msg: "internal error", data: { URL: "" } });
       }
-      const wsUrl = `${base.replace(/^http/, "ws")}/ws?fake=1&device_id=dev_1&service_id=1&ticket=${hex(4)}`;
+      const wsUrl = `${base.replace(/^http/, "ws")}/ws/link?fake=1&device_id=dev_1&service_id=1&ticket=CANARY-${hex(4)}`;
       return reply(res, {
         code: 0,
         msg: "ok",
@@ -501,8 +501,8 @@ export async function startFakeLark(opts: FakeLarkOptions = {}): Promise<FakeLar
           ClientConfig: {
             PingInterval: 120,
             ReconnectCount: -1,
-            ReconnectInterval: 120,
-            ReconnectNonce: 30,
+            ReconnectInterval: 1,
+            ReconnectNonce: 1,
           },
         },
       });
@@ -810,7 +810,7 @@ export async function startFakeLark(opts: FakeLarkOptions = {}): Promise<FakeLar
   const wss = new WebSocketServer({ noServer: true });
   server.on("upgrade", (req, socket, head) => {
     const u = new URL(req.url ?? "/", "http://x");
-    if (u.pathname !== "/ws") {
+    if (u.pathname !== "/ws/link") {
       socket.destroy();
       return;
     }
@@ -849,8 +849,8 @@ export async function startFakeLark(opts: FakeLarkOptions = {}): Promise<FakeLar
                 JSON.stringify({
                   PingInterval: 120,
                   ReconnectCount: -1,
-                  ReconnectInterval: 120,
-                  ReconnectNonce: 30,
+                  ReconnectInterval: 1,
+                  ReconnectNonce: 1,
                 }),
               ),
             }),

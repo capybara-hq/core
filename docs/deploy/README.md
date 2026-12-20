@@ -1144,6 +1144,11 @@ other plugins) go through the catalog:
     configure the proxy to deny private and metadata addresses on its own DNS answers as well.
     Hosts granted by `net.allowPrivateHosts` (or an organization's equivalent host grants for
     `ctx.net`) and reviewed private endpoint aliases go direct with local checks and pinning.
+  - **Lark bots** cannot currently use a long connection through an outbound proxy. The proxy
+    resolves the WebSocket hostname independently, so the gateway cannot pin the destination IP.
+    If the connection reports `socket_address_unpinned`, [configure webhook inbound](#webhook-optional)
+    and switch the connection's **Inbound mode** to **Webhook**. Register the webhook URL for
+    both events and card callbacks in Lark.
   - `net.noProxy` (default `[]`; e.g. `CAPYBARA_NET__NO_PROXY='["gitlab.corp.example"]'`) lists
     hostnames or IPs that go direct (an entry also matches its subdomains). Those are resolved locally
     and pinned as above, so an internal host listed there also needs `net.allowPrivateHosts`.

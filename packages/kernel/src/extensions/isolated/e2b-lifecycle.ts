@@ -78,9 +78,20 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
     .strictObject({ apiKey: z.string().min(1) })
     .parse(await backend.store.open(orgId, allocationId, "kernel", "device-e2b", version));
   let writer: string | undefined;
+  let incarnation: string | undefined;
+  let timeout: number;
   const check = async () => {
     const live = await allocation(deps, bound);
     if (writer) await backend.checkWriter(bound, writer);
+    if (incarnation) {
+      const current = await deps.db
+        .selectFrom("device_e2b_network")
+        .select("policy")
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .executeTakeFirst();
+      if (!current?.policy?.startsWith(readyPrefix + incarnation + ":")) refuse();
+    }
     if (
       !live ||
       live.instance_generation !== row.instance_generation ||
@@ -92,7 +103,12 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
       refuse();
   };
   const path = "/sandboxes/" + id;
-  async function api(method: "GET" | "PUT" | "POST" | "DELETE", target: string, body?: unknown) {
+  async function api(
+    method: "GET" | "PUT" | "POST" | "DELETE",
+    target: string,
+    body?: unknown,
+    signal = bound.signal,
+  ) {
     await backend.markers();
     await check();
     attempt();
@@ -110,7 +126,7 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
             },
             body,
           }),
-          bound.signal,
+          signal,
         )
       ).body;
     } finally {
@@ -118,8 +134,8 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
     }
   }
   let pinnedToken: string | undefined;
-  async function inspect() {
-    const value = await api("GET", path);
+  async function inspect(signal = bound.signal) {
+    const value = await api("GET", path, undefined, signal);
     const markers = await backend.markers();
     const state = z
       .object({
@@ -166,13 +182,18 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
     return true;
   }
   const pin = e2bEndpointDigest(route.apiOrigin, route.domain);
-  const token = async () => {
-    const vm = await inspect();
+  const token = async (signal = bound.signal) => {
+    const vm = await inspect(signal);
     if (vm.state !== "running" || !vm.envdAccessToken) refuse();
     return vm.envdAccessToken;
   };
   const readyPrefix = "ready:" + bound.generation + ":";
-  async function agent(verb: string, fields: Record<string, unknown> = {}, ids: string[] = []) {
+  async function agent(
+    verb: string,
+    fields: Record<string, unknown> = {},
+    ids: string[] = [],
+    signal = bound.signal,
+  ) {
     // Exec releases the launch writer before collecting output. A resume can have
     // invalidated this incarnation in the gap. Serialize only the individual poll.
     if (!writer && (verb === "tail" || verb === "status")) {
@@ -186,10 +207,17 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
         await backend.publishNetwork(bound, poll.writer, poll.previous);
       }
     }
-    return sendAgent(verb, fields, ids);
+    return sendAgent(verb, fields, ids, signal);
   }
-  async function sendAgent(verb: string, fields: Record<string, unknown>, ids: string[]) {
-    const input = agentFrame(fields);
+  async function sendAgent(
+    verb: string,
+    fields: Record<string, unknown>,
+    ids: string[],
+    signal = bound.signal,
+  ) {
+    const input = agentFrame(
+      verb.startsWith("service.") ? { ...fields, incarnation: incarnation ?? refuse() } : fields,
+    );
     attempt();
     // Read-only polls inspect once. Still check the allocation, grant and writer
     // at both frame boundaries, and never reuse a token across polls.
@@ -204,8 +232,21 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
       id,
       [verb, ...ids],
       input,
-      verb === "tail" || verb === "status" ? pollToken : token,
-      bound.signal,
+      verb === "tail" || verb === "status" ? pollToken : () => token(signal),
+      signal,
+    );
+  }
+  // Terminal cleanup can only close the exact original relay. Never resolve
+  // another sandbox or reconnect after the stream authority has ended.
+  async function closeRelay(relay: string) {
+    const access = pinnedToken ?? refuse();
+    return deps.endpoint.runAgent(
+      pin,
+      id,
+      ["service.close", relay],
+      agentFrame({ generation: bound.generation, incarnation: incarnation ?? refuse() }),
+      async () => access,
+      AbortSignal.timeout(2500),
     );
   }
   async function upload(staging: string, bytes: Uint8Array) {
@@ -243,6 +284,18 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
     check,
     agent,
     upload,
+    closeRelay,
+    get incarnation() {
+      return incarnation ?? refuse();
+    },
+    pinService(value: string, seconds: number) {
+      incarnation = value;
+      timeout = seconds;
+    },
+    async renew(signal: AbortSignal) {
+      if (!incarnation || (await api("POST", path + "/timeout", { timeout }, signal)) !== null)
+        refuse();
+    },
     readyPrefix,
     profile: row.profile_digest,
     setWriter: (id?: string) => {

@@ -83,6 +83,7 @@ export interface IsolationNetTarget {
 type Seams = NonNullable<KernelAppOptions[typeof KERNEL_ISOLATION_TEST_SEAMS]>;
 
 const ADMISSION_FLAGS = new Set([
+  "modelProviderFixture",
   "browserFullAccess",
   "identitySourceFixture",
   "pushProviderFixture",

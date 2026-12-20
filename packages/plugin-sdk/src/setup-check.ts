@@ -98,6 +98,8 @@ export type SetupCheckTarget =
 
 /** What `run` receives. */
 export interface SetupCheckArgs {
+  /** Available only during a reviewed Ark listing or deployment check. */
+  readonly arkDiscovery?: import("./vendor-region.js").ArkDiscovery;
   /** The org the check runs for; null for the `extension-deployment` place (the platform). */
   readonly orgId: string | null;
   /**

@@ -170,7 +170,7 @@ beforeAll(async () => {
           { id: "fake-stall", streamIdleTimeoutMs: 200 },
           { id: "fake-think", streamIdleTimeoutMs: 5000 },
           { id: "fake-small", contextWindow: 2000 },
-          { id: "fake-nocache", cache: "none" },
+          { id: "fake-nocache", noCache: true },
           // compaction model cases: a summarizer with a large window, and one too small (§4.3)
           { id: "fake-c", contextWindow: 200_000 },
           { id: "fake-c32", contextWindow: 32_000 },

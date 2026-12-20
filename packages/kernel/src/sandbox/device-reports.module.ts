@@ -1,5 +1,6 @@
 import { Module } from "@nestjs/common";
 import { DeviceReports } from "./device-reports.js";
+import { SandboxLeases } from "./leases.js";
 import { PermissionCeilingWritesModule } from "./permission-authority.module.js";
 import { SandboxProviderRegistryModule } from "./providers.module.js";
 
@@ -10,7 +11,7 @@ import { SandboxProviderRegistryModule } from "./providers.module.js";
  */
 @Module({
   imports: [SandboxProviderRegistryModule, PermissionCeilingWritesModule],
-  providers: [DeviceReports],
-  exports: [DeviceReports],
+  providers: [DeviceReports, SandboxLeases],
+  exports: [DeviceReports, SandboxLeases],
 })
 export class DeviceReportsModule {}

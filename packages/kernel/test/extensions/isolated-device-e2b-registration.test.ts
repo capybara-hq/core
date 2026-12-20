@@ -40,6 +40,11 @@ describe("the brokered E2B registration (child)", () => {
       "stat",
       "list",
       "scan",
+      "ensureService",
+      "serviceStatus",
+      "stopService",
+      "serviceRequest",
+      "openStream",
     ]);
   });
 
@@ -78,7 +83,7 @@ describe("the brokered E2B registration (child)", () => {
     const broker = vi.fn();
     const { invoke } = childE2bProvider({ transport: "e2b", declarations }, broker);
     await expect(invoke("report", [{ method: "report" }], signal)).rejects.toThrow();
-    for (const method of ["openStream", "lowerCeiling", "ensureService", "stopTree"])
+    for (const method of ["stopHostService", "lowerCeiling", "syncServiceNetwork", "stopTree"])
       await expect(invoke(method, ["step", [], { method }], signal), method).rejects.toThrow();
     expect(broker).not.toHaveBeenCalled();
   });

@@ -42,6 +42,11 @@ async function tempDir(): Promise<string> {
 }
 
 describe("isolationTestSeams", () => {
+  it("admits the named model archive", () => {
+    const admission = { model: { modelProviderFixture: true as const } };
+    expect(isolationTestSeams({ admission }, ["model"])).toEqual({ admission });
+    expect(admissionPoints(admission.model)).toEqual(["model-provider@2"]);
+  });
   it("asks for nothing without admission or net", () => {
     expect(isolationTestSeams({}, ["a"])).toBeUndefined();
     expect(isolationTestSeams({ admission: { a: {} } }, ["a"])).toBeUndefined();
