@@ -11,6 +11,9 @@ const target = [{ mode: "deployment", orgId: undefined, count: 1 }] as const;
 type Lanes = Pick<IsolatedLanes, "prewarm" | "warmStatus" | "activate">;
 type Probe = (signal: AbortSignal) => Promise<unknown>;
 
+export class StorageReadinessError extends Error {}
+export class StorageGrantEpochMoved extends Error {}
+
 /** One local observation per generation. A new lane or config needs its own successful probe. */
 export class StorageReadiness {
   private probe?: Probe;
@@ -90,7 +93,7 @@ export class StorageReadiness {
       signal.throwIfAborted();
       if (!this.probe || !this.config) throw new Error();
       const config = this.config();
-      phase = "grant";
+      phase = "grant_unverified";
       if (!(await untilAborted(check(signal), signal))) throw new Error();
       phase = "capacity or lane startup";
       if (!(await untilAborted(lanes.prewarm(target, signal, "cutover"), signal)))
@@ -116,14 +119,14 @@ export class StorageReadiness {
         this.nextProbe = performance.now() + PROBE_INTERVAL_MS;
         await untilAborted(this.probe(signal), signal);
       }
-      phase = "generation or grant changed";
-      if (
-        !(await untilAborted(check(signal), signal)) ||
-        epoch !== this.epoch ||
-        lanes.warmStatus(target) !== 1 ||
-        config !== this.config()
-      )
-        throw new Error();
+      phase = "grant_unverified";
+      if (!(await untilAborted(check(signal), signal))) throw new Error();
+      phase = "gate_epoch_moved";
+      if (epoch !== this.epoch) throw new Error();
+      phase = "warm_lanes";
+      if (lanes.warmStatus(target) !== 1) throw new Error();
+      phase = "config_identity";
+      if (config !== this.config()) throw new Error();
       signal.throwIfAborted();
       this.verified = config;
       this.lanes = lanes;
@@ -131,9 +134,10 @@ export class StorageReadiness {
         this.nextProbe = -Infinity;
       }
       this.healthy = true;
-    } catch {
+    } catch (error) {
       this.lost();
-      throw new Error(
+      if (error instanceof StorageGrantEpochMoved) phase = "grant_epoch_moved";
+      throw new StorageReadinessError(
         `Object storage readiness failed during ${phase}${signal.aborted ? " (timeout or shutdown)" : ""}`,
       );
     } finally {
