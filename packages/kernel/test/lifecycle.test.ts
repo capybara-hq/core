@@ -129,8 +129,12 @@ async function stopDuringMigration(schema: string, config: KernelConfig): Promis
     const k = await (schema === "capybara" ? buildKernelWithConfig(config) : buildKernel(config));
     kernels.push(k);
     const starting = k.start();
-    starting.catch(() => {});
+    let startupError: unknown;
+    starting.catch((error: unknown) => {
+      startupError = error;
+    });
     const waiting = await waitFor(async () => {
+      if (startupError) throw startupError;
       const r = await holder.query<{ n: number }>(
         "select count(*)::int as n from pg_stat_activity where application_name = 'capybara-kernel' and wait_event_type = 'Lock' and datname = current_database()",
       );
@@ -246,8 +250,10 @@ describe("插件生命周期", () => {
       await migrate(legacy.url, { schema: KERNEL_SCHEMA, dir: KERNEL_MIGRATIONS_DIR });
       await stopDuringMigration(
         "capybara",
-        // no worker: an unprepared database has no provisioner login
-        cfg({ db: { url: legacy.url, poolMax: 3 }, roles: ["api"] }),
+        // Only the migration owner can exercise startup migration. Enforce rejects that
+        // login before lock acquisition, so select scoped mode just for this legacy fixture.
+        // An unprepared database has no worker provisioner login.
+        cfg({ db: { url: legacy.url, poolMax: 3, rls: "scoped" }, roles: ["api"] }),
       );
     } finally {
       await legacy.stop();

@@ -263,7 +263,7 @@ export class KernelLifecycle
       const problem = await rlsEnforceProblem(this.pool, cfg().db.rlsOwnerRole);
       if (problem !== undefined) {
         throw new Error(
-          `Cannot start with db.rls=enforce: ${problem}. Prepare separate database logins and run capybara migrate before enabling enforcement.`,
+          `Cannot start with db.rls=enforce: ${problem}. Set db.url to a restricted runtime login and use a separate schema owner for db.migrationUrl only when running capybara migrate.`,
         );
       }
     }

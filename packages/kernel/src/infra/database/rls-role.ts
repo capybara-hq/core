@@ -40,6 +40,19 @@ export async function rlsEnforceProblem(
   if (schema.owner !== expectedOwner)
     return `the capybara schema has unexpected owner ${schema.owner}; expected ${expectedOwner}`;
 
+  // A serving login must not own even a table without an org policy, such as the journal.
+  const {
+    rows: [owned],
+  } = await sql<{ name: string }>`
+    select c.relname as name
+    from pg_catalog.pg_class c
+    join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'capybara' and c.relkind in ('r', 'p')
+      and (pg_catalog.pg_has_role(current_user, c.relowner, 'MEMBER')
+        or pg_catalog.pg_has_role(session_user, c.relowner, 'MEMBER'))
+    order by c.relname limit 1`.execute(pool);
+  if (owned) return `the database role owns capybara.${owned.name} or belongs to its owner role`;
+
   // The deparser may omit a visible function's schema. Check its catalog dependencies too.
   const { rows: tables } = await sql<{
     table: string;

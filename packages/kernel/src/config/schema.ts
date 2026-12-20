@@ -599,7 +599,7 @@ export const KernelConfigSchema = z.strictObject({
         ),
       rls: z
         .enum(["off", "scoped", "enforce"])
-        .default("off")
+        .default("enforce")
         .meta(
           meta({
             description:

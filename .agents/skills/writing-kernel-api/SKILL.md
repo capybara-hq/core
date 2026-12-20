@@ -329,7 +329,7 @@ Deployment-wide work inside one of them wraps exactly the deployment-wide part i
 `// org-filter: deployment-wide …`); a sweep that handles each org in turn enters `withOrgScope(orgId,
 fn)` per org. A scope entered inside a transaction applies to the queries made in it. A callback that
 outlives its registrant (a shared connection's listener) starts with `withoutOrgScope`. Tests that seed
-through a raw pool are unaffected (`db.rls` is `off` by default); `setUnscopedQueryCheck` reports
+through a raw pool are unaffected (`db.rls` is `enforce` by default); `setUnscopedQueryCheck` reports
 unscoped queries on org-scoped tables under the scoped pool, and the kernel integration project fails
 a test file on any of them (no exception list). No PgBouncer transaction pooling unless
 `db.rls` is `off` (the session-level setting needs a session).
