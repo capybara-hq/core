@@ -14,6 +14,10 @@ const MAX_JSON_DEPTH = 32;
 const METHOD = /^[a-z][A-Za-z0-9]*(?:\.[a-z][A-Za-z0-9]*)*$/;
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 
+function setupGroupMessage(group: "dialIn" | "devices") {
+  return `Isolated extension setup failed. ctx.${group} is unavailable in isolation. Do not read it during setup. Read it only when needed inside in-process provider methods.` as const;
+}
+
 const messages = {
   draining: "The isolated extension generation is draining",
   closed: "Isolated RPC channel closed",
@@ -25,6 +29,8 @@ const messages = {
   failed: "Isolated RPC handler failed",
   initialization_failed: "Isolated extension initialization failed",
   setup_failed: "Isolated extension setup failed",
+  setup_dial_in_unavailable: setupGroupMessage("dialIn"),
+  setup_devices_unavailable: setupGroupMessage("devices"),
   // Reported by the child (only diagnostic: the extension could pick it for any setup failure;
   // it carries no child string and grants nothing)
   contract_refused:
@@ -32,6 +38,13 @@ const messages = {
 } as const;
 
 export type IsolatedRpcErrorCode = keyof typeof messages;
+
+// A child can claim either code. Only select local diagnostic text, never authority or retry policy.
+export function setupGroupReason(code: IsolatedRpcErrorCode | undefined) {
+  return code === "setup_dial_in_unavailable" || code === "setup_devices_unavailable"
+    ? messages[code]
+    : undefined;
+}
 
 export class IsolatedRpcError extends Error {
   constructor(readonly code: IsolatedRpcErrorCode) {
