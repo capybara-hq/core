@@ -1961,6 +1961,9 @@ export interface DeviceProviderDeclarations {
 }
 
 // @public
+export function deviceProviderTransports(keys: readonly string[]): DeviceTransport[];
+
+// @public
 export interface DeviceRef {
     deviceId: string;
     handle: SandboxHandle | null;
@@ -2072,6 +2075,9 @@ export interface DeviceToolScope {
     call: ToolCallContext;
     deviceId: string;
 }
+
+// @public
+export type DeviceTransport = "dial-in" | "engine" | "cloud";
 
 // @public
 export const DIAL_IN_KEY_PREFIX = "permissions.dialin:";
@@ -4017,6 +4023,9 @@ export function isNetDeniedError(e: unknown): e is NetDeniedError;
 export const ISOLATED_CLIENT_REALM_AVAILABLE = false;
 
 // @public
+export const ISOLATED_DEVICE_TRANSPORTS_SINCE: Readonly<Partial<Record<DeviceTransport, number>>>;
+
+// @public
 export const ISOLATED_EXTENSION_POINTS: readonly string[];
 
 // @public
@@ -5490,7 +5499,7 @@ export const PERMISSION_CATALOG: {
 };
 
 // @public
-export const PERMISSION_CATALOG_VERSION = 15;
+export const PERMISSION_CATALOG_VERSION = 17;
 
 // @public
 export const PERMISSION_DECLARATION_KEYS: readonly ["fullAccess", "net", "kv", "lock", "bus", "queue", "outbox", "secrets", "secretReferences", "arkDiscovery", "credentialPlacements", "channelCredentials", "pushDelivery", "identityPolicy", "secretsRawRead", "http", "tools", "silentTools", "hooks", "policyHooks", "models", "storage", "network", "ui", "client", "setupChecks", "dialIn", "deviceAccess", "triggers", "inbox", "agents", "conversations", "people", "personalCredentials"];

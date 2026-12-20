@@ -1,5 +1,7 @@
 import {
+  type DeviceTransport,
   type ExtensionContext,
+  ISOLATED_DEVICE_TRANSPORTS_SINCE,
   ISOLATED_SINCE,
   ISOLATED_SURFACE_SINCE,
   PERMISSION_REALM_FIT,
@@ -90,6 +92,8 @@ const PROVIDER_KEY_PREFIX = "execution.provider.unsupported:";
 export function forcingKeyPoint(key: string): string | undefined {
   if (key.startsWith(PROVIDER_KEY_PREFIX)) {
     const point = key.slice(PROVIDER_KEY_PREFIX.length);
+    if (point.startsWith("device-provider@2:")) return point;
+    if (point === "device-provider@2") return undefined;
     return PROVIDER_CONTRACTS[point]?.forcingKey === key ? point : undefined;
   }
   const matches = permissionCatalogMatches(key);
@@ -115,6 +119,11 @@ export function retirableForcingKey(
   }
   const point = forcingKeyPoint(key);
   if (point === undefined) return false;
+  if (point.startsWith("device-provider@2:")) {
+    const transport = point.slice("device-provider@2:".length) as DeviceTransport;
+    const since = ISOLATED_DEVICE_TRANSPORTS_SINCE[transport];
+    return typeof since === "number" && since <= floor;
+  }
   const since = marked[point];
   return since !== undefined && since <= floor;
 }

@@ -2,10 +2,11 @@
   "manifestSha256": "6ba3ea85df2cd5c67bc436bc2ed7106712af891f506840e489482f9368b79079",
   "batchContract": 1,
   "reviewContract": 1,
-  "catalog": 15,
+  "catalog": 17,
   "isolatedSince": {
     "connector@1": 12,
     "context@1": 10,
+    "conversation-target@1": 17,
     "counter@1": 11,
     "directory@1": 10,
     "file-preview@1": 10,
@@ -17,6 +18,10 @@
     "web-search@1": 10
   },
   "isolatedSurfaceSince": {
+    "permissions.dialin": 17,
+    "permissions.deviceaccess": 17,
+    "permissions.deviceaccess.loopbackports": 17,
+    "permissions.deviceaccess.siteaccess": 17,
     "permissions.http.public": 12,
     "permissions.http.embed": 12,
     "permissions.http.member": 12,

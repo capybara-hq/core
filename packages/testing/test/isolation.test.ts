@@ -205,7 +205,6 @@ describe("isolatedKernelConfig", () => {
 
 describe("the isolated grants", () => {
   it("derive the fixture points from the admission flags, as the kernel's seam does", () => {
-    expect(admissionPoints({ conversationTargetFixture: true })).toEqual(["conversation-target@1"]);
     expect(admissionPoints(undefined)).toBeUndefined();
     expect(admissionPoints({ browserFullAccess: true })).toBeUndefined();
     expect(admissionPoints({ identitySourceFixture: true, pushProviderFixture: true })).toEqual([
@@ -222,17 +221,10 @@ describe("the isolated grants", () => {
         objectStoreFixture: true,
         deviceProviderFixture: true,
         pushProviderFixture: true,
-        conversationTargetFixture: true,
         channelFixture: true,
         identitySourceFixture: true,
       }),
-    ).toEqual([
-      "identity-source@1",
-      "channel@1",
-      "conversation-target@1",
-      "push-provider@1",
-      "device-provider@2",
-    ]);
+    ).toEqual(["identity-source@1", "channel@1", "push-provider@1", "device-provider@2"]);
     expect(
       isolationTestSeams({ admission: { "device-e2b": { deviceProviderFixture: true } } }, [
         "device-e2b",
@@ -270,23 +262,6 @@ describe("the isolated grants", () => {
       "device",
     ]);
     expect(ungrantedRealms({ browser: ["k"] }, { browserFullAccess: true })).toEqual([]);
-  });
-
-  it("grants the device realm with deviceAccessFixture, never the server (5.1e)", () => {
-    const flags = { deviceAccessFixture: true } as const;
-    expect(ungrantedRealms({ device: ["permissions.deviceaccess.host:agents"] }, flags)).toEqual(
-      [],
-    );
-    expect(ungrantedRealms({ server: ["k"], device: ["d"] }, flags)).toEqual(["server"]);
-    expect(ungrantedRealms({ browser: ["k"], device: ["d"] }, flags)).toEqual(["browser"]);
-    // the kernel's seam entry for device access, in its place in the kernel's order
-    expect(admissionPoints({ ...flags, conversationTargetFixture: true })).toEqual([
-      "conversation-target@1",
-      "device-access",
-    ]);
-    expect(isolationTestSeams({ admission: { "local-agents": flags } }, ["local-agents"])).toEqual({
-      admission: { "local-agents": flags },
-    });
   });
 });
 

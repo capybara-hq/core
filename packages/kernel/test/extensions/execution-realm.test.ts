@@ -210,7 +210,7 @@ describe("executionDecision: spec rows", () => {
     expect(d.fullAccess).toEqual({ [realm]: [key] });
   });
 
-  it("a service outside the device sandbox forces device full access, and the server it registers in", () => {
+  it("a service outside the device sandbox forces device full access only", () => {
     const host = "permissions.deviceaccess.host:proxy";
     const d = executionDecision({
       keys: [...ISOLATED_KEYS, host],
@@ -218,13 +218,8 @@ describe("executionDecision: spec rows", () => {
       host: "available",
     });
     expect(d.device).toEqual({ mode: "full-access", forcingKeys: [host] });
-    // the isolated runtime has no ctx.deviceAccess: a server nothing else forces would run where
-    // it could never serve the host service, so the host-service key forces it too
-    expect(d.server).toEqual({ mode: "full-access", forcingKeys: [host] });
-    expect(fullAccessKeys(d)).toEqual([
-      "execution.full-access:device",
-      "execution.full-access:server",
-    ]);
+    expect(d.server).toEqual({ mode: "isolated" });
+    expect(fullAccessKeys(d)).toEqual(["execution.full-access:device"]);
     // a server another key already forces keeps its own forcing keys (no new review)
     const forced = executionDecision({
       keys: ["permissions.http:GET /x", host],
@@ -339,11 +334,7 @@ describe("PERMISSION_REALM_FIT", () => {
   });
 
   it("matches today's isolated admission: trusted-only capabilities never fit isolation", () => {
-    for (const family of [
-      "permissions.dialin",
-      "permissions.deviceaccess",
-      "permissions.fullaccess.rawegress",
-    ] as const) {
+    for (const family of ["permissions.fullaccess.rawegress"] as const) {
       expect(PERMISSION_REALM_FIT[family], family).toBe("server");
     }
     expect(PERMISSION_REALM_FIT["permissions.client"]).toBe("browser");
@@ -374,7 +365,7 @@ describe("parity with today's isolated admission", () => {
     }) as PluginExtensionSection;
   const admitted = (section: PluginExtensionSection) => {
     try {
-      assertIsolatedSection(section);
+      assertIsolatedSection(section, { deviceFullAccess: true });
       return true;
     } catch {
       return false;

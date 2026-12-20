@@ -4,7 +4,6 @@ import { OFFICIAL_MARKETPLACE_ID } from "../../catalog/publisher-policy.js";
 import type { ExtensionBlobs } from "../blobs.js";
 import type { LoadedBootstrapManifest } from "../bootstrap-extra.js";
 import {
-  DEVICE_ACCESS_SEAM_ENTRY,
   type ExecutionDecision,
   executionDecision,
   HOST_NO_ISOLATION_KEY,
@@ -402,6 +401,7 @@ export function uncoveredForcing(
     const missing = forcing.filter((key) => !have.has(key));
     if (missing.length > 0) uncovered[realm] = missing;
   }
+  requireTransportReview(grant, uncovered);
   return uncovered;
 }
 
@@ -424,7 +424,18 @@ export function unreviewedForcing(
     const missing = forcing.filter((key) => !reviewed.has(key) || retired.has(key));
     if (missing.length > 0) out[realm] = missing;
   }
+  requireTransportReview(grant, out);
   return out;
+}
+
+// A pre-17 review did not bind a transport. Both placement and review must reject it,
+// even when dial-in now forces nothing, so a new review can replace the grant.
+function requireTransportReview(
+  grant: Pick<GrantSurface, "realms"> | undefined,
+  missing: Partial<Record<ExecutionRealm, string[]>>,
+): void {
+  const legacy = "execution.provider.unsupported:device-provider@2";
+  if (grant?.realms.server?.includes(legacy)) missing.server = [...(missing.server ?? []), legacy];
 }
 
 /**
@@ -537,7 +548,6 @@ export function assertPlacementFits(
       ...isolatedSectionGrant(extension, grant),
       ...(testIsolatedPoints?.includes("model-provider@2") && { modelProviderFixture: true }),
       ...(testIsolatedPoints?.includes("device-provider@2") && { deviceProviderFixture: true }),
-      ...(testIsolatedPoints?.includes(DEVICE_ACCESS_SEAM_ENTRY) && { deviceAccessFixture: true }),
     });
   }
 }
@@ -574,7 +584,7 @@ export function isolatedSectionGrant(
 
 /**
  * The admission a config-declared archive is checked with before any grant is read (its boot and
- * migrate checks; tests only, under the seam's `deviceAccessFixture`): the device realm of its host
+ * migrate checks): the device realm of its host
  * services is left to activation, whose admission reads the live grant ({@link isolatedSectionGrant}
  * through `isolatedGrantFor`) and refuses without it (#2278 L1). Never stored as a grant: the
  * declared archive keeps only the seam's flags.
@@ -584,7 +594,7 @@ export function bootAdmission(
   test: IsolatedSectionGrant | undefined,
 ): IsolatedSectionGrant | undefined {
   const host = (section.manifest.permissions?.deviceAccess?.hostServices?.length ?? 0) > 0;
-  if (!host || test?.deviceAccessFixture !== true) return test;
+  if (!host) return test;
   return { ...test, deviceFullAccess: true };
 }
 

@@ -29,7 +29,6 @@ import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { ExtensionRevocations } from "../../src/extensions/revocation.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
-import { KERNEL_ISOLATION_TEST_SEAMS } from "../../src/lifecycle/tokens.js";
 import { createLogger } from "../../src/log.js";
 import { accountAuthority } from "../../src/sandbox/device-call-authority.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -199,9 +198,7 @@ it("runs targets on two apps with real child RPC, ordered drafts and grant withd
   // split database roles: the extension's own login, provisioned like the worker does
   await registerTestExtensionNames([name]);
   config.db = await prepareRlsTestDb(config.db);
-  const cli = await openExtensionCli(config, log, {
-    [KERNEL_ISOLATION_TEST_SEAMS]: { admission: { [name]: { conversationTargetFixture: true } } },
-  });
+  const cli = await openExtensionCli(config, log);
   const sub = new Redis(redis.url);
   try {
     const accountId = (
@@ -241,9 +238,6 @@ it("runs targets on two apps with real child RPC, ordered drafts and grant withd
         {
           logger: log,
           env: {},
-          [KERNEL_ISOLATION_TEST_SEAMS]: {
-            admission: { [name]: { conversationTargetFixture: true } },
-          },
         },
         { signals: new EventEmitter() },
       );

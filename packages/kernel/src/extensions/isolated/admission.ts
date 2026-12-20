@@ -1,8 +1,8 @@
 import {
   CREDENTIAL_ORIGIN_KEYWORD,
   credentialPlacementConfigError,
-  DEVICE_ENGINE_KEY_PREFIX,
-  DIAL_IN_KEY_PREFIX,
+  type DeviceTransport,
+  deviceProviderTransports,
   extensionPointRefs,
   ISOLATED_EXTENSION_POINTS,
   ISOLATED_SURFACE_SINCE,
@@ -17,7 +17,7 @@ import { configFields, unreachableSecrets } from "../../config/fields.js";
 import { declaresVendorRow } from "../../net/model-routes.js";
 import type { OfficialNpmRevision } from "../../packages/official-publisher.js";
 import { UNTRUSTED_SCHEMA_MAX_BYTES } from "../../tools/validate.js";
-import { identitySourceShapeFits } from "../execution-realm.js";
+import { ISOLATED_DEVICE_TRANSPORTS, identitySourceShapeFits } from "../execution-realm.js";
 import { fieldLevels, pathLevel } from "../org-levels.js";
 import { permissionSetOfSection } from "../package.js";
 import { permissionKeys } from "../permission-set.js";
@@ -467,18 +467,14 @@ export interface IsolatedSectionGrant {
   pushProviderFixture?: true;
   /** No-op since catalog 15. Kept for existing isolation harness callers. */
   objectStoreFixture?: true;
-  /** Device-provider registration remains restricted to isolated test fixtures. */
+  /** Test-only admission of unmarked engine and cloud providers. */
   deviceProviderFixture?: true;
-  /** Test-only admission of `permissions.deviceAccess` before the 5.3a marking (5.1e). */
-  deviceAccessFixture?: true;
   /**
-   * The live grant covers the device realm the host services force (5.1e PR 4): with
-   * `deviceAccessFixture`, an isolated server may then declare `hostServices`. Only from the grant
+   * The live grant covers the device realm the host services force. Only then
+   * may an isolated server declare `hostServices`. Only from the grant
    * (`isolatedSectionGrant`), never a harness flag.
    */
   deviceFullAccess?: boolean;
-  /** Test-only admission before conversation-target@1 has catalog evidence. */
-  conversationTargetFixture?: true;
   channelFixture?: true;
   /** Test-only admission of `model-provider@2` before the 4.4a marking. */
   modelProviderFixture?: true;
@@ -491,27 +487,6 @@ export interface IsolatedSectionGrant {
   /** No-op since catalog 12. Kept for existing isolation harness callers. */
   embedsFixture?: true;
 }
-
-/**
- * A `device-provider@2` revision's transport classes, from its reviewed canonical keys only (wiring
- * design "The 5.3a marking"): `dial-in` (a `permissions.dialin:*` key), `engine` (a device-engine
- * key: Docker) and `cloud` (neither: E2B and any other provider). A mixed manifest has every class
- * it declares, so it is isolated only once each of them is marked.
- */
-export type DeviceTransport = "dial-in" | "engine" | "cloud";
-export function deviceProviderTransports(keys: readonly string[]): DeviceTransport[] {
-  const dialIn = keys.some((k) => k.startsWith(DIAL_IN_KEY_PREFIX));
-  const engine = keys.some((k) => k.startsWith(DEVICE_ENGINE_KEY_PREFIX));
-  if (!dialIn && !engine) return ["cloud"];
-  return [...(dialIn ? (["dial-in"] as const) : []), ...(engine ? (["engine"] as const) : [])];
-}
-
-/**
- * The device transports the isolated tier serves. None before the 5.3a marking (M2 marks
- * `dial-in`); Docker and E2B stay unmarked until #2312. Isolated test fixtures reach a device
- * provider only through `deviceProviderFixture`.
- */
-export const ISOLATED_DEVICE_TRANSPORTS: readonly DeviceTransport[] = Object.freeze([]);
 
 /**
  * Whether a section's `device-provider@2` registration is served isolated: it provides only that
@@ -571,7 +546,7 @@ export function assertIsolatedSection(
     provides[0] === "device-provider@2" &&
     !manifest.requires.length &&
     !manifest.optional.length;
-  // the production path: a device provider whose every transport is marked (none before M2)
+  // the production path: a device provider whose every transport is marked
   const deviceProvider = deviceFixture || isolatedDeviceProvider(section, deviceTransports);
   const identitySource = provides.includes("identity-source@1");
   const isolatedPoint = (point: string) =>
@@ -580,8 +555,7 @@ export function assertIsolatedSection(
     (grant.identitySourceFixture === true && point === "identity-source@1" && identitySource) ||
     (deviceProvider && point === "device-provider@2") ||
     (grant.pushProviderFixture === true && point === "push-provider@1") ||
-    (grant.channelFixture === true && point === "channel@1") ||
-    (grant.conversationTargetFixture === true && point === "conversation-target@1");
+    (grant.channelFixture === true && point === "channel@1");
   // Mixed sign-in, channel and directory registrations share this predicate with placement.
   if (
     identitySource &&
@@ -611,10 +585,8 @@ export function assertIsolatedSection(
       (route) => !Object.hasOwn(ISOLATED_SURFACE_SINCE, `permissions.http.${route.access}`),
     ) ||
     (permissions?.dialIn && !deviceProvider) ||
-    // device access only under the seam (5.1e); host services only with the device realm the live
-    // grant acknowledged (plan PR 4 lifts the hostServices placement rule with them)
     (permissions?.deviceAccess &&
-      (grant.deviceAccessFixture !== true ||
+      (!Object.hasOwn(ISOLATED_SURFACE_SINCE, "permissions.deviceaccess") ||
         ((permissions.deviceAccess.hostServices?.length ?? 0) > 0 &&
           grant.deviceFullAccess !== true))) ||
     // raw egress opens its own connections: only the server full-access realm carries it

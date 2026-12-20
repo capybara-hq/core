@@ -8,7 +8,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
 import type { ExtensionEffects } from "../../src/ctx/durable-effects.service.js";
 import { issuePersonHandle, revokePersonHandle } from "../../src/device-access/person-handles.js";
-import { assertIsolatedSection } from "../../src/extensions/isolated/admission.js";
 import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
 import {
   childDeviceAccess,
@@ -631,7 +630,7 @@ describe("the child's host service methods (5.1e PR 4p)", () => {
   });
 });
 
-it("leaves a config-declared archive's device realm to activation under the seam (#2278 L1)", () => {
+it("leaves a config-declared archive's device realm to activation (#2278 L1)", () => {
   const section = {
     entry: "./dist/index.mjs",
     manifest: {
@@ -640,17 +639,10 @@ it("leaves a config-declared archive's device realm to activation under the seam
       permissions: { deviceAccess: { services: ["agents"], hostServices: ["agents"] } },
     },
   } as never;
-  // boot and migrate: the seam's fixture flag admits the section, the grant is read later
-  expect(bootAdmission(section, { deviceAccessFixture: true })).toEqual({
-    deviceAccessFixture: true,
+  expect(bootAdmission(section, undefined)).toEqual({
     deviceFullAccess: true,
   });
-  // without the fixture flag nothing is deferred: refused as before
-  expect(bootAdmission(section, undefined)).toBeUndefined();
-  expect(() => assertIsolatedSection(section, bootAdmission(section, undefined))).toThrow();
   // a section without host services is unchanged
   const plain = { ...(section as object), manifest: { name: "realm", permissions: {} } } as never;
-  expect(bootAdmission(plain, { deviceAccessFixture: true })).toEqual({
-    deviceAccessFixture: true,
-  });
+  expect(bootAdmission(plain, undefined)).toBeUndefined();
 });

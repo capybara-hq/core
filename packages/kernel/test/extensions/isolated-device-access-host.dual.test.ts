@@ -41,7 +41,6 @@ import { fullAccessKey, type RevisionIdentity } from "../../src/extensions/revis
 import { ExtensionRevocations } from "../../src/extensions/revocation.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
-import { KERNEL_ISOLATION_TEST_SEAMS } from "../../src/lifecycle/tokens.js";
 import { createLogger } from "../../src/log.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { UI_CALL_TIMEOUT_MS } from "../../src/ui/time-limits.js";
@@ -302,18 +301,7 @@ beforeAll(async () => {
   ]);
   await writeFile(join(root, "a.tgz"), bytesA);
   await writeFile(join(root, "b.tgz"), bytesB);
-  // the device provider is a bootstrap plugin (in process): a config-declared archive runs isolated
   bootstrap = await bootstrapFixture([{ bytes: dialIn, required: false }]);
-  const seams = {
-    [KERNEL_ISOLATION_TEST_SEAMS]: {
-      admission: Object.fromEntries(
-        [EXT, EXT_B].map((n) => [
-          n,
-          { conversationTargetFixture: true, deviceAccessFixture: true },
-        ]),
-      ),
-    },
-  } as const;
   const config = runConfig(
     { pg: pgc.url, redis: rdc.url },
     {
@@ -335,7 +323,7 @@ beforeAll(async () => {
   await registerTestExtensionNames([EXT, EXT_B, PROVIDER]);
   config.db = await prepareRlsTestDb(config.db);
   const log = createLogger("info", { write: (line) => void logLines.push(line) });
-  cli = await openExtensionCli(config, log, seams as never);
+  cli = await openExtensionCli(config, log);
   // the device realm of the host services comes from each revision's reviewed grant
   revisionA = (await grantPackageRevision(cli.app as never, bytesA, { host: "available" }))
     .revision;
@@ -351,7 +339,6 @@ beforeAll(async () => {
           env: {},
           bootstrap: { dir: bootstrap.dir },
           bootstrapManifest: bootstrap.manifest,
-          ...seams,
         } as never,
         { signals: new EventEmitter() },
       ),

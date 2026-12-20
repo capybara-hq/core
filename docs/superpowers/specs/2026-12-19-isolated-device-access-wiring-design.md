@@ -710,69 +710,6 @@ budget reading. First starts and crash replacements go directly to the guard. In
 `IsolatedRpcPeer` tracks reserved incoming and outgoing work on the same peer. These slots add
 bounded concurrency within existing processes and allocate no extra sandbox beyond node sizing.
 
-## The 5.3a marking: per transport, then the seam goes (2026-12-19)
-
-Coordinator rulings of 2026-12-19: forcing keys are per transport, with no compatibility path.
-Only dial-in is marked in 5.3a. Docker and E2B keep forcing until #2312, which also owns G5, G2b
-and G2c. The create/exec relaxation (G2a) stays closed under isolated placement.
-
-- **Transport, from the reviewed keys only.** The decision runs before anything loads, so the
-  transport comes from the revision's canonical keys, never from the provider object.
-  - `dial-in`: the revision declares a `permissions.dialin:<protocol>` key and no
-    `permissions.net.deviceengine:<name>` key.
-  - `engine`: the revision declares at least one device-engine key (Docker today).
-  - `cloud`: neither (E2B, and any other provider of `device-provider@2`).
-
-  A manifest that fits more than one class takes every class's key, so a mixed revision keeps
-  forcing until every class it declares is marked.
-- **Forcing keys.** For `device-provider@2` the provider forcing key becomes
-  `execution.provider.unsupported:device-provider@2:<transport>`. Every other point keeps
-  `execution.provider.unsupported:<point>`. The SDK adds `deviceProviderTransports(keys)` and
-  `ISOLATED_DEVICE_TRANSPORTS_SINCE`. 5.3a marks only `{ "dial-in": 17 }`.
-  - **No compat.** A grant that carries the old unqualified key no longer matches its revision's
-    decision, so it goes back to review and is never served wider. The changeset says so.
-- **What else 5.3a marks, at catalog 17** (the version after 4.4's 16; whichever marking lands
-  second takes the higher number).
-  - `permissions.dialin` and the three server device-access families
-    (`permissions.deviceaccess`, `permissions.deviceaccess.loopbackports`,
-    `permissions.deviceaccess.siteaccess`) move from realm fit `server` to `surface`, and join
-    `ISOLATED_SURFACE_SINCE`. Their server forcing reason goes, the same way the HTTP families'
-    went at catalog 12.
-  - `permissions.deviceaccess.host` keeps forcing the device realm, because a host service runs
-    as the person, outside the sandbox. The "host keys also force the server before 5.3a" rule
-    in `executionDecision` goes.
-  - `ISOLATED_SINCE["conversation-target@1"] = 17`.
-  - `DEVICE_ACCESS_SEAM_ENTRY` and its `DEVICE_ACCESS_SERVER_FAMILIES` exception are removed:
-    the marking replaces them.
-- **Retirement.** `forcingKeyPoint` reads the transport suffix. `retirableForcingKey` retires
-  `…:device-provider@2:dial-in` only when the transport's version is at most the live replicas'
-  floor (unchanged gate: every live replica reports catalog 17, fail closed). `engine` and
-  `cloud` keys never retire in 5.3a.
-- **The seam goes, as production wiring that does nothing until the marking.**
-  - The relay's and gateway's isolated capture, the facade (`installIsolatedDeviceCalls` with
-    the stream opener), `DeviceProviders`' isolated wrap, and the admission and revision device
-    grants are installed at boot on every replica, instead of under `deviceProviderFixture`,
-    `deviceAccessFixture` and the conversation-target fixture.
-  - Each is reached only by a revision the decision placed isolated. Before catalog 17 nothing is
-    (the forcing keys hold), so this PR can land and be reviewed ahead of the marking.
-  - Defense in depth, kept and tested: the isolated broker refuses the `device-docker` and
-    `device-e2b` engine kinds for every revision until #2312 marks them. The admission refuses an
-    isolated `device-provider@2` whose keys are not `dial-in`. G2a refuses the create/exec
-    relaxation under isolated placement.
-  - The test seams stay only where a test still needs a point that is not marked (Docker and E2B
-    under #2312).
-- **PRs.**
-  - **M1, production wiring (high risk, ready on green).** The seam gates become boot wiring
-    behind the decision, with the three refusals above and their tests. Nothing changes for a
-    released revision: they all still carry forcing keys.
-  - **M2, the marking (draft until 4.3b and the load2 runs).** It contains the per-transport
-    keys, catalog 17, the surface and point marks, retirement, the regenerated bootstrap
-    preseed and compose hashes, and the changeset (old grants re-review). It moves to ready only
-    with the X1/E1/E2 run IDs.
-- **Evidence for M2.** On load2 (not this Mac, never production): a real kernel stack with
-  isolated placement, a real `capybara-device` dialing in, and a real Browser run with a site
-  report (E2). The run IDs are recorded here and in the PR.
-
 ## PR split (each PR gets its own security review; all seam-gated until 5.3a)
 
 0. **Slice fix (L8).** `surfacePrefix` keeps a key without a colon whole, in `execution-realm.ts`
