@@ -106,7 +106,8 @@ const create = {
       binding: "01941f29-7c00-4000-8000-000000000004",
     },
     HostConfig: {
-      NetworkMode: "none",
+      // The device's internal network: its egress proxy is the instance's only way out (C4b).
+      NetworkMode: `${device}-net`,
       Privileged: false,
       CapDrop: ["ALL"],
       CapAdd: ["CHOWN", "KILL", "SETGID", "SETUID"],

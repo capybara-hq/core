@@ -10,12 +10,21 @@ import {
   type DeviceEngineGuardOptions,
   startDeviceEngineGuard,
 } from "../../src/sandbox/device-engine-guard/guard.js";
+import { hasKernelProfile } from "../../src/sandbox/device-engine-guard/networks.js";
+import {
+  dockerEgressNetworkBody,
+  dockerInternalNetworkBody,
+} from "../../src/sandbox/provider-transports/docker.js";
 import {
   ATTEST_LINE,
   CONTAINER_CREATE,
   callerProof,
   connectRaw,
+  DEFAULT_IPAM,
   DEVICE_ID,
+  DEVICE_NETWORK,
+  defaultInfo,
+  EGRESS_CREATE,
   EGRESS_IMAGE,
   type FakeEngine,
   jsonReply,
@@ -240,6 +249,34 @@ describe("the attest", () => {
     await client.closed;
     expect(env.engine.business()).toEqual([]);
   });
+
+  // moby/moby#47589 (26.0.0, CVE-2024-29018): older Engines forward an internal-only
+  // container's DNS queries to external servers, past the egress proxy.
+  it.each([
+    ["25.0.5", "25.0.5"],
+    ["24.0.9", "24.0.9"],
+    ["a missing version", undefined],
+    ["a version with leading zeros", "026.0.0"],
+    ["a version with no patch", "26.0"],
+    ["a version with spaces", " 29.1.2"],
+  ])("refuses an Engine below 26.0.0: %s", async (_name, version) => {
+    const env = await setup();
+    env.engine.info = { ...defaultInfo(ID_D), ServerVersion: version };
+    const client = await env.connect();
+    const answer = await client.attest();
+    expect(answer.status).toBe(403);
+    expect(answer.json().reason).toBe("engine_too_old");
+    await client.closed;
+  });
+
+  it.each(["26.0.0", "26.1.5+dfsg1", "27.0.3-ce", "29.1.2"])(
+    "pairs with Engine %s",
+    async (version) => {
+      const env = await setup();
+      env.engine.info = { ...defaultInfo(ID_D), ServerVersion: version };
+      await attested(env);
+    },
+  );
 
   it("answers 403 to a request pipelined behind a failed attest and closes", async () => {
     const env = await setup();
@@ -576,12 +613,70 @@ describe("the Engine socket checks", () => {
   });
 });
 
+describe("Docker 29.1.3 default IPAM", () => {
+  // GET /v1.44/networks/cap-sandbox on load1, before the first proxy joined.
+  const pool = { Subnet: "10.214.3.0/24", Gateway: "10.214.3.1" };
+  const network = {
+    ...EGRESS_NETWORK,
+    Name: "cap-sandbox",
+    Id: "6162aeded1807580d11c137fb850178f3beabe3458eabce0848b60307a644283",
+    Created: "2026-12-20T20:19:31.584739234+08:00",
+    Scope: "local",
+    EnableIPv4: true,
+    IPAM: { Driver: "default", Options: null, Config: [{ ...pool, IPRange: "" }] },
+    Attachable: false,
+    Ingress: false,
+    ConfigFrom: { Network: "" },
+    ConfigOnly: false,
+    Containers: {},
+  };
+  const inspect = (value: unknown) =>
+    hasKernelProfile(value, network.Name, network.Name, "inspect");
+
+  it("accepts the empty IPRange exactly like an absent range on inspect", () => {
+    expect(inspect(network)).toBe(true);
+    expect(inspect({ ...network, IPAM: { ...network.IPAM, Config: [pool] } })).toBe(true);
+  });
+
+  it.each(["10.214.3.0/28", " ", null, false, 0, {}, []].map((IPRange) => ({ IPRange })))(
+    "refuses IPRange $IPRange on inspect",
+    ({ IPRange }) => {
+      expect(
+        inspect({ ...network, IPAM: { ...network.IPAM, Config: [{ ...pool, IPRange }] } }),
+      ).toBe(false);
+    },
+  );
+
+  it("keeps unexpected pool fields out of the default profile", () => {
+    const IPAM = { ...network.IPAM, Config: [{ ...pool, AuxiliaryAddresses: {} }] };
+    expect(inspect({ ...network, IPAM })).toBe(false);
+  });
+
+  it("omits IPAM on both creates and refuses even the inspected default IPAM", () => {
+    for (const body of [
+      dockerEgressNetworkBody(network.Name),
+      dockerInternalNetworkBody(DEVICE_ID),
+    ]) {
+      expect(body).not.toHaveProperty("IPAM");
+      expect(
+        hasKernelProfile({ ...body, IPAM: network.IPAM }, body.Name, network.Name, "create"),
+      ).toBe(false);
+    }
+  });
+});
+
 describe("container create networks", () => {
-  async function create(body: string, networks: Record<string, Record<string, unknown>> = {}) {
+  async function create(
+    body: string,
+    networks: Record<string, Record<string, unknown>> = {},
+    target = CONTAINER_CREATE,
+    reply?: FakeEngine["reply"],
+  ) {
     const env = await setup();
     for (const [name, value] of Object.entries(networks)) env.engine.networks.set(name, value);
+    env.engine.reply = reply;
     const client = await attested(env);
-    const answer = await client.send("POST", CONTAINER_CREATE, {
+    const answer = await client.send("POST", target, {
       body,
     });
     const creates = env.engine.requests.filter((r) =>
@@ -591,38 +686,94 @@ describe("container create networks", () => {
   }
 
   it("forwards a sandbox on its instance network", async () => {
-    const { answer, creates } = await create(createBody({ NetworkMode: "cap-device-1-net" }), {
-      "cap-device-1-net": INSTANCE_NETWORK,
+    const { answer, creates } = await create(createBody({ NetworkMode: DEVICE_NETWORK }), {
+      [DEVICE_NETWORK]: INSTANCE_NETWORK,
     });
     expect(answer.status).toBe(201);
     expect(creates).toHaveLength(1);
-    expect(creates[0]?.body.toString()).toContain("cap-device-1-net");
+    expect(creates[0]?.body.toString()).toContain(DEVICE_NETWORK);
   });
 
-  const onEgress = (image: string) =>
-    createBody(
-      { NetworkMode: "cap-device-1-net" },
-      {
-        Image: image,
-        NetworkingConfig: { EndpointsConfig: { "cap-device-1-net": {}, "cap-sandbox": {} } },
-      },
-    );
-  const egressNetworks = { "cap-device-1-net": INSTANCE_NETWORK, "cap-sandbox": EGRESS_NETWORK };
+  const onEgress = (image: string, hostConfig: Record<string, unknown> = {}) =>
+    createBody(hostConfig, {
+      Image: image,
+      NetworkingConfig: { EndpointsConfig: { [DEVICE_NETWORK]: {}, "cap-sandbox": {} } },
+    });
+  const egressNetworks = { [DEVICE_NETWORK]: INSTANCE_NETWORK, "cap-sandbox": EGRESS_NETWORK };
 
-  it("forwards the pinned egress image onto the egress network", async () => {
-    const { answer, creates } = await create(onEgress(EGRESS_IMAGE), egressNetworks);
+  it("forwards the pinned egress image onto the egress network and its device's network", async () => {
+    const { answer, creates } = await create(onEgress(EGRESS_IMAGE), egressNetworks, EGRESS_CREATE);
     expect(answer.status).toBe(201);
     expect(creates).toHaveLength(1);
   });
 
   it.each([
-    ["the sandbox image", SANDBOX_IMAGE],
-    ["a tag of the egress image", "ghcr.io/capybara-hq/capybara-sandbox-egress:latest"],
-    ["another digest", `ghcr.io/capybara-hq/capybara-sandbox-egress@sha256:${"f".repeat(64)}`],
-  ])("refuses %s on the egress network: it would skip the egress proxy", async (_name, image) => {
-    const { answer, creates } = await create(onEgress(image), egressNetworks);
+    ["the sandbox image", SANDBOX_IMAGE, "network_refused"],
+    [
+      "a tag of the egress image",
+      "ghcr.io/capybara-hq/capybara-sandbox-egress:latest",
+      "image_refused",
+    ],
+    [
+      "another digest",
+      `ghcr.io/capybara-hq/capybara-sandbox-egress@sha256:${"f".repeat(64)}`,
+      "image_refused",
+    ],
+  ])(
+    "refuses %s on the egress network: it would skip the egress proxy",
+    async (_name, image, reason) => {
+      const { answer, creates } = await create(
+        onEgress(image, { NetworkMode: DEVICE_NETWORK }),
+        egressNetworks,
+      );
+      expect(answer.status).toBe(403);
+      expect(answer.json().reason).toBe(reason);
+      expect(creates).toEqual([]);
+    },
+  );
+
+  // C4b: networks are scoped by the create's name, as mounts are.
+  const OTHER_NETWORK = "cap-device-0f0f0f0f-1111-4222-8333-444455556666-net";
+  const scoped = { ...egressNetworks, [OTHER_NETWORK]: INSTANCE_NETWORK };
+  it.each([
+    [
+      "an instance on another device's network",
+      createBody({ NetworkMode: OTHER_NETWORK }),
+      CONTAINER_CREATE,
+    ],
+    [
+      "an instance with another device's endpoint",
+      createBody(
+        { NetworkMode: DEVICE_NETWORK },
+        { NetworkingConfig: { EndpointsConfig: { [OTHER_NETWORK]: {} } } },
+      ),
+      CONTAINER_CREATE,
+    ],
+    [
+      "the egress proxy on another device's network",
+      createBody(
+        {},
+        {
+          Image: EGRESS_IMAGE,
+          NetworkingConfig: { EndpointsConfig: { [OTHER_NETWORK]: {}, "cap-sandbox": {} } },
+        },
+      ),
+      EGRESS_CREATE,
+    ],
+    [
+      "the egress proxy with its device's network as its mode",
+      onEgress(EGRESS_IMAGE, { NetworkMode: DEVICE_NETWORK }),
+      EGRESS_CREATE,
+    ],
+    [
+      "a create of no device on a network",
+      createBody({ NetworkMode: DEVICE_NETWORK, Mounts: undefined }),
+      "/v1.44/containers/create?name=cap-other-1",
+    ],
+  ])("refuses %s", async (_name, body, target) => {
+    const { answer, creates } = await create(body, scoped, target);
     expect(answer.status).toBe(403);
-    expect(answer.json().reason).toBe("image_refused");
+    expect(answer.json().reason).toBe("network_refused");
     expect(creates).toEqual([]);
   });
 
@@ -642,57 +793,134 @@ describe("container create networks", () => {
   });
 
   const composeLabels = { ...KERNEL_LABELS, "com.docker.compose.project": "capybara" };
-  const networks = {
-    capybara_default: { ...INSTANCE_NETWORK, Labels: composeLabels },
-    "cap-compose": { ...INSTANCE_NETWORK, Labels: composeLabels },
-    "cap-plain": { ...INSTANCE_NETWORK, Labels: {} },
-    // The label alone is forgeable: these carry it without the profile's properties.
-    "cap-forged": { Driver: "bridge", Internal: false, EnableIPv6: false, Labels: KERNEL_LABELS },
-    "cap-gateway": { ...INSTANCE_NETWORK, Options: {} },
-    "cap-ipv6": { ...INSTANCE_NETWORK, EnableIPv6: true },
-    "cap-external": { ...INSTANCE_NETWORK, Internal: false },
-    "cap-overlay": { ...INSTANCE_NETWORK, Driver: "overlay" },
-    "cap-sandbox": {
-      ...EGRESS_NETWORK,
-      Options: { "com.docker.network.bridge.enable_icc": "true" },
+  // Each variant sits under the device's own network name, so the scoping by name admits it and
+  // only the network profile can refuse it (a variant under another name would be refused by the
+  // scoping alone, and its test would pass without the rule it names).
+  it.each([
+    ["a Compose-labelled network", { ...INSTANCE_NETWORK, Labels: composeLabels }],
+    ["an unlabelled network", { ...INSTANCE_NETWORK, Labels: {} }],
+    // The label alone is forgeable: this carries it without the profile's properties.
+    [
+      "a forged-label network with no profile properties",
+      { Driver: "bridge", Internal: true, EnableIPv6: false, Labels: KERNEL_LABELS },
+    ],
+    ["an internal network with a host-side gateway", { ...INSTANCE_NETWORK, Options: {} }],
+    ["an internal network with IPv6", { ...INSTANCE_NETWORK, EnableIPv6: true }],
+    ["a network that is not internal", { ...INSTANCE_NETWORK, Internal: false }],
+    ["a network of another driver", { ...INSTANCE_NETWORK, Driver: "overlay" }],
+    ["an attachable network", { ...INSTANCE_NETWORK, Attachable: true }],
+    // Answered 404 with an otherwise valid body: only the status refuses it.
+    ["a missing network", undefined],
+    // C4b review: options and IPAM off the profile.
+    [
+      "an option off the profile",
+      {
+        ...INSTANCE_NETWORK,
+        Options: {
+          ...INSTANCE_NETWORK.Options,
+          "com.docker.network.bridge.enable_ip_masquerade": "false",
+        },
+      },
+    ],
+    [
+      "an Engine option at another value",
+      {
+        ...INSTANCE_NETWORK,
+        Options: { ...INSTANCE_NETWORK.Options, "com.docker.network.enable_ipv6": "true" },
+      },
+    ],
+    ["IPAM options", { ...INSTANCE_NETWORK, IPAM: { Driver: "default", Options: { x: "y" } } }],
+    [
+      "an IPAM pool with more than a subnet and gateway",
+      {
+        ...INSTANCE_NETWORK,
+        IPAM: {
+          Driver: "default",
+          Options: null,
+          Config: [{ Subnet: "10.9.0.0/16", IPRange: "10.9.1.0/24" }],
+        },
+      },
+    ],
+    ["another IPAM driver", { ...INSTANCE_NETWORK, IPAM: { Driver: "dhcp", Options: null } }],
+  ] as [string, Record<string, unknown> | undefined][])(
+    "refuses the device's network as %s",
+    async (_name, variant) => {
+      const missing = (r: { method: string; path: string }) =>
+        r.method === "GET" && r.path === `/v1.44/networks/${DEVICE_NETWORK}`
+          ? jsonReply(404, { Name: DEVICE_NETWORK, ...INSTANCE_NETWORK, IPAM: DEFAULT_IPAM })
+          : undefined;
+      const { answer, creates } = await create(
+        createBody({ NetworkMode: DEVICE_NETWORK }),
+        variant ? { [DEVICE_NETWORK]: variant } : {},
+        CONTAINER_CREATE,
+        variant ? undefined : missing,
+      );
+      expect(answer.status).toBe(403);
+      expect(answer.json().reason).toBe("network_refused");
+      expect(creates).toEqual([]);
     },
-    // Egress properties under a name that is not the configured egress network.
-    "cap-other-egress": EGRESS_NETWORK,
-    bridge: { Driver: "bridge", Labels: {} },
-  };
+  );
+
+  // Refused by the name alone: each name holds a valid profile, so only the name rules refuse.
   it.each([
     ["a Compose network by its own name", { NetworkMode: "capybara_default" }],
-    ["a Compose-labelled cap- network", { NetworkMode: "cap-compose" }],
-    ["an unlabelled network", { NetworkMode: "cap-plain" }],
-    ["a forged-label network with no profile properties", { NetworkMode: "cap-forged" }],
-    ["an internal network with a host-side gateway", { NetworkMode: "cap-gateway" }],
-    ["an internal network with IPv6", { NetworkMode: "cap-ipv6" }],
-    ["a network that is not internal", { NetworkMode: "cap-external" }],
-    ["a network of another driver", { NetworkMode: "cap-overlay" }],
-    ["a missing network", { NetworkMode: "cap-gone" }],
     ["the bridge network", { NetworkMode: "bridge" }],
     ["a container network mode", { NetworkMode: "container:abc" }],
     ["no NetworkMode (the default network)", { NetworkMode: undefined }],
   ])("refuses %s", async (_name, hostConfig) => {
-    const { answer, creates } = await create(createBody(hostConfig), networks);
+    const { answer, creates } = await create(createBody(hostConfig), {
+      [DEVICE_NETWORK]: INSTANCE_NETWORK,
+      capybara_default: INSTANCE_NETWORK,
+      bridge: INSTANCE_NETWORK,
+      "container:abc": INSTANCE_NETWORK,
+    });
+    expect(answer.status).toBe(403);
+    expect(answer.json().reason).toBe("network_refused");
+    expect(creates).toEqual([]);
+  });
+
+  // The device's egress proxy as it is created (on the egress network, endpoint on its device's
+  // network), with one of its two networks off the profile.
+  it.each([
+    [
+      "the egress network with inter-container traffic on",
+      "cap-sandbox",
+      { ...EGRESS_NETWORK, Options: { "com.docker.network.bridge.enable_icc": "true" } },
+    ],
+    [
+      "its device's network forged",
+      DEVICE_NETWORK,
+      { Driver: "bridge", Internal: true, EnableIPv6: false, Labels: KERNEL_LABELS },
+    ],
+  ])("refuses the egress proxy on %s", async (_name, name, variant) => {
+    const { answer, creates } = await create(
+      onEgress(EGRESS_IMAGE),
+      { ...egressNetworks, [name]: variant },
+      EGRESS_CREATE,
+    );
     expect(answer.status).toBe(403);
     expect(answer.json().reason).toBe("network_refused");
     expect(creates).toEqual([]);
   });
 
   it.each([
-    ["the egress network with inter-container traffic on", "cap-sandbox"],
-    ["egress properties under another name", "cap-other-egress"],
-    ["a forged-label network", "cap-forged"],
+    // A valid instance profile under another name: only the scoping by name refuses it.
+    ["a kernel network of no device", "cap-other-net"],
+    // Refused by name twice: no cap- name, and no network of this device.
     ["a Compose network", "capybara_sandbox"],
   ])("refuses an EndpointsConfig naming %s", async (_name, network) => {
-    // The egress image, so the network profile (not the image rule) is what refuses.
     const { answer, creates } = await create(
       createBody(
-        { NetworkMode: "none" },
-        { Image: EGRESS_IMAGE, NetworkingConfig: { EndpointsConfig: { [network]: {} } } },
+        {},
+        {
+          Image: EGRESS_IMAGE,
+          NetworkingConfig: {
+            EndpointsConfig: { [DEVICE_NETWORK]: {}, "cap-sandbox": {}, [network]: {} },
+          },
+        },
       ),
-      networks,
+      { ...egressNetworks, [network]: INSTANCE_NETWORK },
+      EGRESS_CREATE,
     );
     expect(answer.status).toBe(403);
     expect(answer.json().reason).toBe("network_refused");
@@ -719,7 +947,7 @@ describe("container create networks", () => {
     ],
     ["trailing bytes", `${createBody({ NetworkMode: "none" })}{}`, "body_invalid"],
   ])("refuses %s", async (_name, body, reason) => {
-    const { answer, creates } = await create(body, networks);
+    const { answer, creates } = await create(body, { [DEVICE_NETWORK]: INSTANCE_NETWORK });
     expect(answer.status).toBe(403);
     expect(answer.json().reason).toBe(reason);
     expect(creates).toEqual([]);
@@ -728,7 +956,7 @@ describe("container create networks", () => {
 
 describe("network creates", () => {
   const internal = {
-    Name: "cap-device-1-net",
+    Name: DEVICE_NETWORK,
     Driver: "bridge",
     Internal: true,
     EnableIPv6: false,
@@ -773,11 +1001,44 @@ describe("network creates", () => {
     ["another driver", { ...internal, Driver: "macvlan" }],
     ["a name outside cap-", { ...internal, Name: "capybara_default" }],
     ["egress properties under another name", { ...egress, Name: "cap-other" }],
+    // C4b: only a device's internal network or the egress network.
+    ["an internal network under no device's name", { ...internal, Name: "cap-other-net" }],
+    ["a near miss of a device's network name", { ...internal, Name: `${DEVICE_NETWORK}x` }],
     ["the egress network with inter-container traffic on", { ...egress, Options: {} }],
     ["a config-only network", { ...internal, ConfigOnly: true }],
     ["a network built from another's config", { ...internal, ConfigFrom: { Network: "x" } }],
     ["an ingress network", { ...internal, Ingress: true }],
     ["a duplicate key", '{"Name":"cap-a","Name":"cap-b"}'],
+    // C4b review: the profile's one option and no IPAM, on either network.
+    [
+      "the egress network with its own gateway mode",
+      {
+        ...egress,
+        Options: { ...egress.Options, "com.docker.network.bridge.gateway_mode_ipv4": "routed" },
+      },
+    ],
+    [
+      "the egress network without masquerading",
+      {
+        ...egress,
+        Options: { ...egress.Options, "com.docker.network.bridge.enable_ip_masquerade": "false" },
+      },
+    ],
+    [
+      "an internal network with a host binding",
+      {
+        ...internal,
+        Options: { ...internal.Options, "com.docker.network.bridge.host_binding_ipv4": "0.0.0.0" },
+      },
+    ],
+    [
+      "an Engine-reported option in a create",
+      { ...internal, Options: { ...internal.Options, "com.docker.network.enable_ipv4": "true" } },
+    ],
+    [
+      "an IPAM in a create",
+      { ...egress, IPAM: { Driver: "default", Config: [{ Subnet: "10.0.0.0/8" }] } },
+    ],
   ])("refuses %s", async (_name, body) => {
     const { answer, forwarded } = await createNetwork(body);
     expect(answer.status).toBe(403);
@@ -920,6 +1181,59 @@ describe("the stop path without the pinned images", () => {
     const { answer, forwarded } = await withoutImages(method, target);
     expect(answer.status).toBe(403);
     expect(forwarded).toEqual([]);
+  });
+});
+
+describe("an egress proxy removed by its Id (C4b, review M1)", () => {
+  const ID = "e9".repeat(32);
+  const target = `/v1.44/containers/${ID}?force=true&v=false`;
+  const proxy = {
+    Id: ID,
+    Name: `/cap-device-${DEVICE_ID}-egress`,
+    Config: { Image: EGRESS_IMAGE },
+  };
+  async function remove(inspected: Record<string, unknown> | undefined, path = target) {
+    const env = await setup();
+    env.engine.reply = (r) =>
+      r.method === "GET" && r.path === `/v1.44/containers/${ID}/json`
+        ? inspected
+          ? jsonReply(200, inspected)
+          : jsonReply(404, { message: "No such container" })
+        : undefined;
+    const client = await attested(env);
+    const answer = await client.send("DELETE", path, {});
+    return { answer, sent: env.engine.business().map((r) => `${r.method} ${r.path}`) };
+  }
+
+  it("forwards the removal of a device's egress proxy after inspecting that exact Id", async () => {
+    const { answer, sent } = await remove(proxy);
+    expect(answer.status).toBe(200);
+    expect(sent).toEqual([`GET /v1.44/containers/${ID}/json`, `DELETE ${target}`]);
+  });
+
+  it("forwards an Id that is already gone: the Engine's 404 is the answer", async () => {
+    const { sent } = await remove(undefined);
+    expect(sent.at(-1)).toBe(`DELETE ${target}`);
+  });
+
+  it.each([
+    ["an instance", { ...proxy, Name: `/cap-device-${DEVICE_ID}-g1` }],
+    ["a foreign container", { ...proxy, Name: "/postgres" }],
+    ["another image under the proxy's name", { ...proxy, Config: { Image: SANDBOX_IMAGE } }],
+    ["another Id", { ...proxy, Id: "e8".repeat(32) }],
+  ])("refuses %s and sends no removal", async (_, inspected) => {
+    const { answer, sent } = await remove(inspected);
+    expect(answer.status).toBe(403);
+    expect(sent.filter((r) => r.startsWith("DELETE"))).toEqual([]);
+  });
+
+  it.each([
+    ["an Id prefix", `/v1.44/containers/${"e9".repeat(6)}`],
+    ["an extra query key", `${target}&link=true`],
+  ])("refuses %s before any inspect", async (_, path) => {
+    const { answer, sent } = await remove(proxy, path);
+    expect(answer.status).toBe(403);
+    expect(sent).toEqual([]);
   });
 });
 

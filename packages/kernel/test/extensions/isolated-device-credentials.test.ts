@@ -144,7 +144,7 @@ async function run(
           db: h.db,
           selection: { isOnInOrg: async () => true },
           grantLive: check,
-          leases: { holderLive: async () => true },
+          leases: { holderLive: async () => true, exclusiveLive: async () => true },
           currentAllocation: async () => ({
             orgId,
             deviceId,

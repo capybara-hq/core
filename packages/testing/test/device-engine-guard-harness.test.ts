@@ -26,6 +26,7 @@ async function startEngine(dir: string) {
     if (req.url === "/v1.44/info")
       return send(200, {
         ID: ENGINE_ID,
+        ServerVersion: "29.1.0",
         SecurityOptions: ["name=apparmor", "name=seccomp,profile=builtin"],
         CgroupVersion: "2",
         Runtimes: { runc: { path: "runc" } },
