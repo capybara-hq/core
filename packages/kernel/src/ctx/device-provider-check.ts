@@ -24,10 +24,19 @@ const REQUIRED_FUNCTIONS = [
 ] as const;
 
 /**
- * The methods of the brokered E2B provider (spec §4.2): the required set plus `list` and `scan`.
+ * The methods of the brokered E2B provider (spec §4.2): sandbox services only.
  * The kernel does the work. The child declares these and relays the host's tickets.
  */
-export const E2B_DEVICE_METHODS = [...REQUIRED_FUNCTIONS, "list", "scan"] as const;
+export const E2B_DEVICE_METHODS = [
+  ...REQUIRED_FUNCTIONS,
+  "list",
+  "scan",
+  "ensureService",
+  "serviceStatus",
+  "stopService",
+  "serviceRequest",
+  "openStream",
+] as const;
 
 /** Snapshot declarations separately from mutable provider state, preserving method receivers. */
 export function declaredProvider(impl: DeviceProvider): DeviceProvider {
