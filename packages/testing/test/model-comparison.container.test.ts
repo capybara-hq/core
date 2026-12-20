@@ -25,3 +25,27 @@ it.skipIf(!required && !isolatedProfile())(
     expect(seen).toEqual(["/chat", "/chat", "/embed", "/embed", "/limit", "/limit"]);
   },
 );
+
+it.skipIf(!required && !isolatedProfile())(
+  "allows a configured upstream on the isolated tier only with its exact trusted origin",
+  async () => {
+    const origin = "https://compatible.example.com";
+    const seen: string[] = [];
+    const fake = { ...upstream(seen), hosts: [new URL(origin).hostname] };
+    const target = {
+      plugin: "comparison-model",
+      dir,
+      config: { baseUrl: origin },
+      cases: cases.slice(0, 1),
+      credentialEnv: {},
+    };
+    const denied = await compareModelProviderTiers(target, fake);
+    expect(denied).toEqual([
+      { inProcess: expected[0], isolated: { errorKind: expect.any(String) } },
+    ]);
+    expect(seen).toEqual(["/chat"]);
+    const allowed = await compareModelProviderTiers({ ...target, trustedOrigins: [origin] }, fake);
+    expect(allowed).toEqual([{ inProcess: expected[0], isolated: expected[0] }]);
+    expect(seen).toEqual(["/chat", "/chat", "/chat"]);
+  },
+);

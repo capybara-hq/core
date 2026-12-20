@@ -1,5 +1,13 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.141
+
+### Patch Changes
+
+- d8668eb: Add viewer-localized external notices and failure codes with optional redacted details. Deprecate the legacy turn error field.
+- fb55c93: Report deliberately stopped, unhandled messages with the external turn failure code `stopped`. Remove the unused `agent_stopped` notice before release.
+- e77ac2e: Expose last contact and the started host service revision in personal device views.
+
 ## 0.1.0-rc.140
 
 ### Minor Changes

@@ -1,5 +1,17 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.205
+
+### Patch Changes
+
+- 2c994fd: Allow isolated Bailian requests to reach the exact workspace origin bound to a reviewed credential placement. Refuse redirects and changes to the effective configuration or grant epoch.
+- 6dd73c7: Identify unavailable `ctx.dialIn` and `ctx.devices` reads during isolated extension setup in
+  lane startup warnings. The kernel supplies the diagnostic without exposing extension error text.
+- Updated dependencies [d8668eb]
+- Updated dependencies [fb55c93]
+- Updated dependencies [e77ac2e]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.141
+
 ## 0.1.0-rc.204
 
 ### Minor Changes
