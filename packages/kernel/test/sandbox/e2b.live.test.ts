@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { deviceExecTag, NetDeniedError, OPEN_PUBLIC_DENIED_CIDRS } from "@capybara-hq/plugin-sdk";
+import { deviceExecTag, NetDeniedError } from "@capybara-hq/plugin-sdk";
 import { type FakeE2BServer, startFakeE2B } from "@capybara-hq/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { KernelConfigSchema } from "../../src/config/schema.js";
+import { policy } from "../../src/extensions/isolated/e2b-work.js";
 import type { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { AGENT_DIGEST, agentFrame } from "../../src/sandbox/provider-transports/e2b-agent.js";
 import {
@@ -20,7 +21,9 @@ import {
   e2bProfile,
   e2bResponseDomain,
 } from "../../src/sandbox/provider-transports/e2b-profile.js";
+import { removeOwned, sweep } from "./e2b-live-cleanup.js";
 
+// For interrupted runs, see e2b-live.md beside this file.
 // Load the local test environment only in the vitest command. Never log a wire object,
 // response, configured endpoint, template or credential. Never build a template here.
 // Run this file as a whole. Each sequential suite shares one private sandbox and
@@ -154,20 +157,7 @@ function controlPlane(live: boolean) {
         if (!rows.success) throw new Error("E2B live marker mismatch");
         return rows.data.map((row) => row.sandboxID);
       }
-      async function remove(sandbox: string) {
-        const path = `/sandboxes/${sandbox}`;
-        const read = await request("GET", path);
-        if (read.status === 404 && isE2bError(read)) return;
-        const match = owned.safeParse(read.body);
-        if (read.status !== 200 || !match.success || match.data.sandboxID !== sandbox)
-          throw new Error("E2B live cleanup could not confirm ownership");
-        const removed = await request("DELETE", path);
-        if (removed.status !== 204 && !(removed.status === 404 && isE2bError(removed)))
-          throw new Error("E2B live cleanup refused");
-        const verify = await request("GET", path);
-        if (verify.status !== 404 || !isE2bError(verify))
-          throw new Error("E2B live deletion unconfirmed");
-      }
+      const remove = (sandbox: string) => removeOwned(request, sandbox, marker);
 
       let verified: Awaited<ReturnType<typeof profile>> | undefined;
       let sandbox: string | undefined;
@@ -268,21 +258,10 @@ function controlPlane(live: boolean) {
           throw Error("Supervisor failed at " + verb);
         }
       }
-      const closed = { allow_internet_access: false };
-      const ipv6 = ["fc00::/7", "fe80::/10", "::1/128"];
-      const open = {
-        allow_internet_access: true,
-        denyOut: [
-          ...OPEN_PUBLIC_DENIED_CIDRS.filter((x) => !x.includes(":") && x !== "0.0.0.0/8"),
-          ...ipv6,
-        ],
-      };
-      const allowlist = {
-        allow_internet_access: false,
-        allowOut: ["example.com"],
-        denyOut: ["0.0.0.0/0", ...ipv6],
-        dnsServers: ["8.8.8.8"],
-      };
+      const rules = { writeRoots: "instance" as const, privateHosts: [] };
+      const closed = policy({ ...rules, publicNetwork: { allowlist: [] } }, true);
+      const open = policy({ ...rules, publicNetwork: "open" }, true);
+      const allowlist = policy({ ...rules, publicNetwork: { allowlist: ["example.com"] } }, true);
       async function apply(current: string, policy: E2bNetworkPolicy) {
         const path = "/sandboxes/" + current;
         const update = await request("PUT", path + "/network", policy);
@@ -381,6 +360,19 @@ function controlPlane(live: boolean) {
           await fake?.close();
         }
       });
+      const action = env.CAPYBARA_TEST_E2B_SWEEP;
+      if (live && action !== undefined) {
+        it("sweeps interrupted live runs", async () => {
+          const markers = await sweep(action, request);
+          console.info(
+            "E2B sweep",
+            action === "list" ? "found" : "deleted",
+            markers.length,
+            ...markers,
+          );
+        });
+        return;
+      }
       it("checks the private template alias", async () => {
         verified = await profile();
       });
@@ -530,3 +522,64 @@ function controlPlane(live: boolean) {
 }
 controlPlane(false);
 controlPlane(true);
+describe("w2312 cleanup", () => {
+  const marker = "w2312-" + randomUUID();
+  const row = { sandboxID: "mine", metadata: { "capybara-sandbox-name": marker } };
+  const absent = { status: 404, body: { code: 404, message: "gone" } };
+  it("lists only generated markers across pages and sends no deletes by default", async () => {
+    const pages = [
+      {
+        status: 200,
+        body: [{ ...row, metadata: { "capybara-sandbox-name": "w2312-other" } }],
+        nextToken: "next",
+      },
+      { status: 200, body: [row] },
+    ];
+    const found = await sweep("list", async (method, path, _, query) => {
+      expect(method).toBe("GET");
+      expect(path).toBe("/v2/sandboxes");
+      expect(query?.nextToken).toBe(pages.length === 2 ? undefined : "next");
+      return pages.shift() ?? absent;
+    });
+    expect(found).toEqual([marker]);
+  });
+  it("refuses marker drift between listing and delete", async () => {
+    const methods: string[] = [];
+    await expect(
+      sweep("delete:" + marker, async (method, path) => {
+        methods.push(method);
+        return { status: 200, body: path === "/v2/sandboxes" ? [row] : { ...row, metadata: {} } };
+      }),
+    ).rejects.toThrow("ownership");
+    expect(methods).toEqual(["GET", "GET"]);
+  });
+  it("deletes only an exact confirmed marker and verifies absence", async () => {
+    const methods: string[] = [];
+    await sweep("delete:" + marker, async (method, path) => {
+      methods.push(method + " " + path);
+      if (path === "/v2/sandboxes")
+        return {
+          status: 200,
+          body: [
+            row,
+            {
+              ...row,
+              sandboxID: "other",
+              metadata: { "capybara-sandbox-name": "w2312-" + randomUUID() },
+            },
+          ],
+        };
+      if (method === "DELETE") return { status: 204, body: null };
+      return methods.length === 2 ? { status: 200, body: row } : absent;
+    });
+    expect(methods).toEqual([
+      "GET /v2/sandboxes",
+      "GET /sandboxes/mine",
+      "DELETE /sandboxes/mine",
+      "GET /sandboxes/mine",
+    ]);
+  });
+  it("rejects a wildcard deletion", async () => {
+    await expect(sweep("delete:w2312-*", async () => absent)).rejects.toThrow("marker");
+  });
+});
