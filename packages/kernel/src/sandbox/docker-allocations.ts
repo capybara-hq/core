@@ -516,13 +516,14 @@ export class DockerAllocations {
           row.credential_origin === "keyless" &&
           row.cleanup_credential_ref === null,
       );
+      // A failed resume can leave the DB suspended after Engine unpause.
+      // For owed stops only, stopDockerLaunches verifies the exact running container.
       const instance = await this.db
         .selectFrom("device_instances")
         .select(["instance_limits", "handle"])
         .where("org_id", "=", org)
         .where("device_id", "=", device)
         .where("provider", "=", "device-docker")
-        .where("status", "=", "running")
         .executeTakeFirstOrThrow();
       requireRow(instance.handle?.id === b.instance_id);
       const url = this.settings.get().sandbox.dockerEngine.url;

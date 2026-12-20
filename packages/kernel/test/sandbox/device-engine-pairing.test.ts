@@ -1424,6 +1424,37 @@ describe("the Docker transport over the guard", () => {
     };
   }
 
+  it("ledger Route.admit refuses unpause even after a successful exact inspect", async () => {
+    const { sim, profile, call } = await provisioned();
+    await call({ method: "suspend" });
+    const signal = new AbortController().signal;
+    const path = `/v1.44/containers/${SIM_CONTAINER}`;
+    const transport = await import("../../src/sandbox/provider-transports/docker.js");
+    // Replace only the caller. Exercise the production ledger route and its
+    // ordinary inspect prerequisite, so that prerequisite cannot mask a missing guard.
+    let before = -1;
+    vi.spyOn(transport, "stopDockerLaunches").mockImplementationOnce(async (ledger) => {
+      await ledger.attest(signal);
+      expect(await ledger.send(wire("GET", `${path}/json`), signal)).toMatchObject({
+        Id: profile.identity.resourceId,
+      });
+      await ledger.attest(signal);
+      before = d.requests.length;
+      await ledger.send(wire("POST", `${path}/unpause`), signal);
+    });
+    await expectRefused(
+      routes().stopLaunches(
+        profile,
+        ["01912345-0000-7000-8000-000000000001"],
+        signal,
+        async () => {},
+      ),
+      "request_refused",
+    );
+    expect(d.requests).toHaveLength(before);
+    expect(sim.containers.get(SIM_CONTAINER)?.status).toBe("paused");
+  });
+
   it("pulls the missing images, creates the file system and the instance, and prepares the agent", async () => {
     d.images = new Set();
     const { sim, profile } = await provisioned();

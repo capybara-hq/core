@@ -886,6 +886,26 @@ require("node:net").createServer(s=>{
                 await dispatch(1, { method: "serviceStatus", args: serviceArgs }),
               ).toMatchObject({ state: "running" });
             }
+            // Resume can unpause the Engine before persistence fails. The caller
+            // never commits running, but revocation must still stop both launches.
+            if (sim && paired) {
+              await dispatch(0, { method: "suspend", args: { h } });
+              await update().set({ status: "suspended" }).execute();
+              failPin = true;
+              try {
+                await expect(dispatch(1, { method: "resume", args: { h, rules } })).rejects.toThrow(
+                  "pin unavailable",
+                );
+              } finally {
+                failPin = false;
+              }
+              expect([...sim.containers.values()].find((c) => c.id === handle.id)?.status).toBe(
+                "running",
+              );
+              await expect(
+                dispatch(1, { method: "serviceStatus", args: serviceArgs }),
+              ).rejects.toThrow();
+            }
             {
               const bindingId = tags[0]?.binding_id;
               if (!bindingId) throw Error("Missing Docker service binding");
@@ -962,7 +982,7 @@ require("node:net").createServer(s=>{
                   }
                 }
               }
-              if (sim && paired) {
+              if (sim && !paired) {
                 // Pause a real ensure under its writer lease, just before admission.
                 // The other kernel must neither deliver nor settle in that window.
                 const owner = kernel(1).app.get(DockerAllocations);
@@ -991,8 +1011,6 @@ require("node:net").createServer(s=>{
                   }),
                 ).rejects.toThrow("end simulated overlap");
                 expect(admission).toHaveBeenCalledOnce();
-              }
-              if (sim && !paired) {
                 const { ProviderEmergencyStop } = await import(
                   "../../src/sandbox/provider-emergency-stop.js"
                 );
@@ -1030,6 +1048,18 @@ require("node:net").createServer(s=>{
               if (sim) {
                 expect(kills()?.slice(-2).sort()).toEqual(tags.map((t) => t.tag).sort());
                 expect(sim.frames.slice(prior).filter((f) => f.sub === "kill")).toHaveLength(1);
+              }
+              if (sim && paired) {
+                expect(kills()).toHaveLength(2);
+                expect(
+                  await db()
+                    .selectFrom("device_instances")
+                    .select("status")
+                    .where("org_id", "=", orgId)
+                    .where("device_id", "=", deviceId)
+                    .executeTakeFirstOrThrow(),
+                ).toEqual({ status: "suspended" });
+                await update().set({ status: "running" }).execute();
               }
               expect(
                 await dispatch(1, { method: "serviceStatus", args: serviceArgs }),
@@ -1120,12 +1150,13 @@ require("node:net").createServer(s=>{
             }
             if (sim) {
               const settled = sim.frames.filter((f) => f.sub === "settle");
-              expect(settled).toHaveLength(2);
-              const resumed = settled[1];
-              if (!resumed) throw Error("Missing resume frame");
-              expect((resumed.frame.live as string[]).sort()).toEqual(
-                paired ? tags.map((t) => t.tag).sort() : [],
-              );
+              // Both paired resumes, including the failed pin, must keep both launches.
+              expect(settled).toHaveLength(paired ? 3 : 2);
+              for (const resumed of settled.slice(1)) {
+                expect((resumed.frame.live as string[]).sort()).toEqual(
+                  paired ? tags.map((t) => t.tag).sort() : [],
+                );
+              }
             }
             const guard = guards.get(paired ? "paired" : "local");
             if (!guard) throw Error("No guard");
