@@ -79,7 +79,7 @@ export default defineExtension({...original,
   permissions:{network:[{value:"models.example",purpose:${JSON.stringify(purpose)}}],credentialPlacements:${JSON.stringify(placements)}},
   config:{deployment:z.object({baseUrl:z.string(),platformKey:platformOnly(secret(z.string())),key:secret(z.string()),label:z.string(),publicLabel:platformOnly(z.string())})},
   setup(ctx){
-  const provider=createFakeProvider({kv:ctx.kv,models:[{id:"fake-1",cache:"none"},{id:"emb-1",kind:"embedding"},{id:"img-1",kind:"image_generation"}]});
+  const provider=createFakeProvider({kv:ctx.kv,models:[{id:"fake-1",noCache:true},{id:"emb-1",kind:"embedding"},{id:"img-1",kind:"image_generation"}]});
   async function fetchFor(id,opts){
     const {config,orgId,credentialPresent}=opts;
     if(config.publicLabel!=="public" || config.key!==undefined || config.platformKey!==undefined ||

@@ -47,13 +47,14 @@ export interface FakeModelConfig {
   maxReferenceImages?: number | undefined;
   /** The sizes of an image_generation model (default 1024x1024, 1536x1024, 1024x1536; the first is the default). */
   imageSizes?: ImageSize[] | undefined;
-  /** The prompt cache the model declares (default {@link FAKE_CACHE}); "none" declares none and counts no cache tokens. */
+  /** Omit the cache declaration and count no cache tokens. */
+  noCache?: boolean | undefined;
+  /** The prompt cache the model declares (default {@link FAKE_CACHE}). */
   cache?:
     | (Omit<ModelCacheInfo, "defaultTtl" | "minTokens"> & {
         defaultTtl?: number | undefined;
         minTokens?: number | undefined;
       })
-    | "none"
     | undefined;
 }
 
@@ -532,7 +533,7 @@ export function createFakeProvider(opts: FakeProviderOptions): ModelProvider {
     "aborted",
     "refusal",
   ] satisfies ModelErrorKind[];
-  function cacheOf(c: Exclude<FakeModelConfig["cache"], "none">): ModelCacheInfo {
+  function cacheOf(c: FakeModelConfig["cache"]): ModelCacheInfo {
     if (c === undefined) return structuredClone(FAKE_CACHE);
     const { defaultTtl, minTokens, ...rest } = structuredClone(c);
     return {
@@ -572,7 +573,7 @@ export function createFakeProvider(opts: FakeProviderOptions): ModelProvider {
               },
             }
           : {}),
-        ...(m.cache !== "none" ? { cache: cacheOf(m.cache) } : {}),
+        ...(!m.noCache ? { cache: cacheOf(m.cache) } : {}),
         contextWindow: m.contextWindow ?? 32000,
         maxOutputTokens: 4096,
         capabilities: {

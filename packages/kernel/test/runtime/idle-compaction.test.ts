@@ -103,10 +103,10 @@ beforeAll(async () => {
           "model-fake": {
             models: [
               { id: "fake-1", contextWindow: 400_000 },
-              { id: "fake-nc", contextWindow: 400_000, cache: "none" },
+              { id: "fake-nc", contextWindow: 400_000, noCache: true },
               // another conversation model (a different window), and the compaction model
-              { id: "fake-2", contextWindow: 300_000, cache: "none" },
-              { id: "fake-c", contextWindow: 200_000, cache: "none" },
+              { id: "fake-2", contextWindow: 300_000, noCache: true },
+              { id: "fake-c", contextWindow: 200_000, noCache: true },
             ],
           },
         },

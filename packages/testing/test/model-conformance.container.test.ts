@@ -1,22 +1,9 @@
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterAll, beforeAll } from "vitest";
+import { fileURLToPath } from "node:url";
 import { runModelProviderConformance } from "../src/model-conformance.js";
-import { isolatedProfile } from "../src/packed-model.js";
-import { stageModelFake } from "./model-fake-archive.js";
-
-const dir = isolatedProfile() ? await mkdtemp(join(tmpdir(), "model-fake-")) : "";
-beforeAll(async () => {
-  if (dir) await stageModelFake(dir);
-});
-afterAll(async () => {
-  if (dir) await rm(dir, { recursive: true, force: true });
-});
 
 runModelProviderConformance({
   plugin: "model-fake",
-  dir,
+  dir: fileURLToPath(new URL("../../../plugins/model-fake/", import.meta.url)),
   config: {
     models: [
       { id: "fake-1" },

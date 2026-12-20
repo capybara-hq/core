@@ -114,7 +114,7 @@ beforeAll(async () => {
           models: [
             { id: "fake-1", contextWindow: 400_000 },
             // the compaction model of the compaction-model org (200k window: eligible)
-            { id: "fake-c", contextWindow: 200_000, cache: "none" },
+            { id: "fake-c", contextWindow: 200_000, noCache: true },
           ],
         },
       },
