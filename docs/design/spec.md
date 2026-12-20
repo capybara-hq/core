@@ -4010,6 +4010,12 @@ States: `providers`, `providers-loading`, `compact-providers`
 
 ### 6.34 CardGrid and ObjectCard
 
+For a model selector, `Select searchable` keeps the filter on short lists too, in the menu or compact sheet. Filtering never submits typed text.
+
+A content grid (`CardGrid variant="content"`) lays out independent `Card` children with the same minimum width and gap. On compact it keeps the gap and stacks one per row. Each `Card action` is a named, full-surface button, with the focus ring around the card. Tab reaches each action and secondary control in document order. Enter and Space activate only the focused button. Interactive descendants and copyable commands stay above the surface. Content cards do not participate in ObjectCard roving focus.
+
+A `UsageMeter` indicates the labeled percentage. For remaining quota, `remaining` opts into inclusive low-water marks (default warning 20%, danger 5%, configurable independently). Use the ok, warn and fail tokens and show the remaining percentage in text as well. Consumption meters keep the neutral color. No measurement draws no bar.
+
 `CardGrid({ label, loading?, empty?, children })` lays `ObjectCard`s out on the page ground (ruling P4-15 of the plugin component management design: the workspace 智能体 page's 智能体 and 模板 tabs, the admin 智能体 / 模板 tab's template list; on a list page `ListPage variant="cards"`, §5.1). It is a `ul` named by `label` with no box of its own: a CSS grid of `auto-fill` columns at least `layout.card-min` (280) wide (`minmax(min(100%, layout.card-min), 1fr)`), `space.3` apart both ways, so three columns at the content width and one below 600 (§4.3). It is drawn on the page ground only (§1); inside a box the same things are `ItemList` rows (§6.33).
 
 `ObjectCard({ avatar?, title, mono?, chips?, href?, description?, progress?, members?, meta?, state?, primary?, menu?, oneButton?, toggle?, busy?, id? })`, or `{ loading: true }`, is one `li` and the one box (§1): the `panel` ground, a 1px `line-card` border, radius `md`, padding `space.4`, its parts `space.3` apart in a column. Nothing inside it is boxed.

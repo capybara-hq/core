@@ -11,7 +11,9 @@ import {
   EXEC_MERGE_ERROR_MAX,
   EXTERNAL_EVENT_ID_RE,
   EXTERNAL_EVENT_LIMITS,
+  EXTERNAL_NOTICE_CODES,
   EXTERNAL_OPTION_ID_RE,
+  EXTERNAL_TURN_FAILURE_CODES,
   hasControlChars,
   IMAGE_MEDIA_TYPES,
   isAttachmentId,
@@ -2392,7 +2394,7 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
   /** Viewer-only external notice. No model input or DriftReason. */
   ev(
     "external_notice",
-    z.object({ noticeId: externalId, code: z.enum(["mode_change_required"]) }).strict(),
+    z.object({ noticeId: externalId, code: z.enum(EXTERNAL_NOTICE_CODES) }).strict(),
   ),
   /**
    * What the target is doing or did (a command, an edit). Not model-visible; external
@@ -2468,12 +2470,26 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
    */
   ev(
     "external_turn",
-    z.object({
-      state: z.enum(["ended", "failed"]),
-      treeId: externalId.optional(),
-      turnId: externalId.optional(),
-      error: externalText.optional(),
-    }),
+    z
+      .object({
+        state: z.enum(["ended", "failed"]),
+        treeId: externalId.optional(),
+        turnId: externalId.optional(),
+        code: z.enum(EXTERNAL_TURN_FAILURE_CODES).optional(),
+        diagnostic: z.string().optional(),
+        error: externalText.optional(),
+      })
+      .refine((p) =>
+        p.code === undefined
+          ? p.diagnostic === undefined
+          : p.state === "failed" && p.error === undefined,
+      )
+      .transform(({ diagnostic, ...turn }) =>
+        diagnostic !== undefined &&
+        Buffer.byteLength(diagnostic) <= EXTERNAL_EVENT_LIMITS.diagnosticBytes
+          ? { ...turn, diagnostic }
+          : turn,
+      ),
   ),
 ]);
 

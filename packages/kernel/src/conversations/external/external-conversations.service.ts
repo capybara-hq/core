@@ -172,12 +172,6 @@ export interface ExternalCreated {
 /** The longest title an external conversation takes from its first prompt (characters). */
 export const EXTERNAL_TITLE_CHARS = 80;
 
-/** What a failed turn says when a call could not reach the target within its retries. */
-export const TARGET_UNAVAILABLE_TEXT = "The local agent is unavailable";
-
-/** What the failed turn says when the conversation's `start` was dropped after its retries. */
-export const START_FAILED_TEXT = "The local agent could not start this conversation.";
-
 /**
  * How old a conversation's next undelivered message may get before the stall sweep owes its
  * delivery again (a lost job, or one whose retries ran out before its cursor moved): well past
@@ -347,13 +341,15 @@ function projectExternal(
       return { type: e.type, payload: { requestId, reason } };
     }
     case "external_turn": {
-      const { state, error, treeId, turnId } = e.payload;
+      const { state, error, code, diagnostic, treeId, turnId } = e.payload;
       return {
         type: e.type,
         payload: {
           state,
           ...(treeId && { treeId }),
           ...(turnId && { turnId }),
+          ...(code !== undefined && { code }),
+          ...(diagnostic !== undefined && { diagnostic }),
           ...(error !== undefined && { error }),
         },
       };
@@ -1851,7 +1847,7 @@ export class ExternalConversationsService {
         type: "external_turn",
         payload: {
           state: "failed",
-          error: started ? TARGET_UNAVAILABLE_TEXT : START_FAILED_TEXT,
+          code: started ? "target_unavailable" : "start_failed",
         },
       },
     ]);
@@ -1874,7 +1870,11 @@ export class ExternalConversationsService {
     const conversationId = conversationIdOf(args);
     let events: ExternalEvent[];
     try {
-      events = parseExternalEvents(structuredClone(args.events));
+      events = parseExternalEvents(structuredClone(args.events), {
+        redact: (text) => this.log.redact(text),
+        onOversize: (code, bytes) =>
+          this.log.warn("external turn diagnostic omitted", { code, bytes }),
+      });
     } catch (e) {
       throw new CtxReadError("invalid_args", errMsg(e));
     }

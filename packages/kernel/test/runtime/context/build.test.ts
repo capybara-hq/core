@@ -14,8 +14,9 @@ import {
   summaryText,
   TEXT_INLINE_MAX_CHARS,
 } from "../../../src/runtime/context/build.js";
+import { buildCompactionRequest, compactionPlan } from "../../../src/runtime/context/compaction.js";
 import { guardToolPairs } from "../../../src/runtime/context/pairing.js";
-import { AGENT, Log, MODEL } from "./fixtures.js";
+import { AGENT, compactionSettings, Log, MODEL, NO_TAIL_LIMIT } from "./fixtures.js";
 
 const build = (log: Log, step = 0) =>
   buildModelRequest({ events: log.events, agent: AGENT, agentVersion: 1, model: MODEL, step });
@@ -27,6 +28,45 @@ const opaqueThinking = {
 };
 
 describe("buildModelRequest", () => {
+  it("excludes external notices and failed turn details from both model requests and compaction", () => {
+    const log = new Log();
+    log.turn(1);
+    log.add(
+      ConversationEventSchema.parse({
+        type: "external_notice",
+        payload: { noticeId: "notice-private", code: "version_newer" },
+      }),
+      null,
+    );
+    log.add(
+      ConversationEventSchema.parse({
+        type: "external_turn",
+        payload: {
+          state: "failed",
+          code: "identity_mismatch",
+          diagnostic: "private-vendor-detail",
+        },
+      }),
+      null,
+    );
+    for (let i = 2; i <= 6; i++) log.turn(i);
+    const plan = compactionPlan(log.events, compactionSettings(), NO_TAIL_LIMIT);
+    expect(plan?.coversUpToSeq).toBeGreaterThanOrEqual(4);
+    for (const request of [
+      build(log).request,
+      buildCompactionRequest(plan?.transcript ?? "", MODEL.id),
+    ]) {
+      const json = JSON.stringify(request);
+      expect(json).toContain("question 1");
+      for (const value of [
+        "notice-private",
+        "version_newer",
+        "identity_mismatch",
+        "private-vendor-detail",
+      ])
+        expect(json).not.toContain(value);
+    }
+  });
   it("builds system from behavior rules + instructions with a cache breakpoint", () => {
     const log = new Log();
     log.user("hi");
