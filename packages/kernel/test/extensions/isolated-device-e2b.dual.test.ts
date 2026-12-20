@@ -1,0 +1,639 @@
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import { fileURLToPath } from "node:url";
+import {
+  configJsonSchema,
+  DEVICE_PROVIDER_EXTENSION_POINT,
+  type DeviceProvider,
+  deviceExecTag,
+  type ExtensionManifest,
+  staticManifestOf,
+} from "@capybara-hq/plugin-sdk";
+import {
+  type FakeE2BServer,
+  prepareRlsTestDb,
+  startFakeE2B,
+  startTestPostgres,
+} from "@capybara-hq/testing";
+import { sql } from "kysely";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { KernelConfigSchema } from "../../src/config/schema.js";
+import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
+import { createKeyring } from "../../src/ctx/secrets.js";
+import { migrate } from "../../src/db/migrator.js";
+import { createDb } from "../../src/db/pool.js";
+import { CloudCredentials } from "../../src/erasure/cloud-credentials.js";
+import { CloudKeys } from "../../src/erasure/cloud-keys.js";
+import { CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
+import { IsolatedExtensionQuota } from "../../src/extensions/isolated/lanes.js";
+import { resolveUpstreamTarget } from "../../src/extensions/isolated/pg-upstream-target.js";
+import { invokeIsolatedDevice, isolatedRevision } from "../../src/extensions/isolated/revision.js";
+import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js";
+import {
+  type GrantSurface,
+  leaseStateOf,
+  RevisionLeases,
+} from "../../src/extensions/revocation-leases.js";
+import type { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import * as metrics from "../../src/infra/metrics/kernel-metrics.js";
+import type { OutboxService } from "../../src/infra/outbox/outbox.service.js";
+import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
+import { createLogger } from "../../src/log.js";
+import { E2bCreateIntents, E2bCreateLock, E2bRouteLock } from "../../src/sandbox/e2b-create.js";
+import { E2bMarkerLock, E2bMarkers } from "../../src/sandbox/e2b-markers.js";
+import type { BoundDeviceCall } from "../../src/sandbox/provider-dispatch.js";
+import { AGENT_DIGEST } from "../../src/sandbox/provider-transports/e2b-agent.js";
+import {
+  E2bEndpoint,
+  e2bEndpointDigest,
+} from "../../src/sandbox/provider-transports/e2b-endpoint.js";
+import { databaseHandles } from "../helpers/database.js";
+
+// Test-owned child packages use private pipes. The revision, registration, broker,
+// guarded sender, isolated RPC and both kernels' database connections are real.
+vi.mock("../../src/extensions/isolated/pg-upstream-target.js", { spy: true });
+vi.mock(import("../../src/db/extension-db.js"), async (original) => ({
+  ...(await original()),
+  assertExtensionSchemaOwner: async () => {},
+  assertExtensionSession: async () => {},
+}));
+vi.mock("../../src/extensions/isolated/pg-multiplexer.js", () => ({
+  PgLeaseLimitError: class extends Error {},
+  startPgMultiplexer: async () => ({
+    openLane: async () => ({
+      socket: "/gate/.s.PGSQL.5432",
+      lease: () => "test",
+      close: async () => {},
+    }),
+    stats: () => ({}),
+    close: async () => {},
+  }),
+}));
+vi.mock("../../src/extensions/isolated/sandbox.js", async (original) => ({
+  ...(await original<typeof import("../../src/extensions/isolated/sandbox.js")>()),
+  sweepExtensionSandboxOrphans: async () => {},
+  readNodeBudget: async () => ({
+    budgetBytes: 2 ** 30,
+    reservedBytes: 0,
+    sandboxes: 0,
+    maxSandboxes: 10,
+    admits: { standard: true, stream: true, control: true },
+  }),
+  probeExtensionSandboxChecks: async () => ({ ok: true }),
+  startExtensionSandbox: vi.fn(),
+}));
+
+const API = "https://api.e2b.invalid";
+const DOMAIN = "e2b.invalid";
+const TEMPLATE = "capybara-v2";
+const SECRET = Buffer.alloc(32, 3);
+const DEPLOYMENT = randomUUID();
+const ring = createKeyring(Buffer.alloc(32, 9), []);
+
+const org = "one",
+  deviceId = randomUUID(),
+  generation = randomUUID(),
+  name = `cap-device-${deviceId}`;
+const limits = { cpu: 1, memoryMb: 512, diskMb: 512, maxCommandSeconds: 60 };
+const rules = { writeRoots: "instance", publicNetwork: "open", privateHosts: [] };
+const logs: string[] = [],
+  pipes: Buffer[][] = [],
+  errors: string[] = [],
+  attributes: unknown[] = [],
+  verbs: string[] = [];
+const log = createLogger("debug", { write: (line) => logs.push(line) });
+let pg: Awaited<ReturnType<typeof startTestPostgres>>,
+  pool: ReturnType<typeof createDb>,
+  fake: FakeE2BServer,
+  root: string,
+  runtimeUrl: string;
+const close: Array<() => Promise<void>> = [];
+let fault: ((url: URL, signal: AbortSignal) => Promise<void>) | undefined;
+let committed: Buffer | undefined;
+const admin = randomUUID();
+let token = "";
+const sent = new Map<number, Buffer[]>();
+function capture(pid?: number) {
+  const pipe = new PassThrough();
+  const chunks: Buffer[] = [];
+  pipes.push(chunks);
+  if (pid) sent.set(pid, chunks);
+  pipe.on("data", (chunk: Buffer) => chunks.push(Buffer.from(chunk)));
+  return pipe;
+}
+const fixtureSource = `
+import { z } from "${import.meta.resolve("zod")}";
+const field = (v) => v.meta({ platformOnly: true });
+export default {
+  name: "device-e2b", version: "1.0.0", sdk: "*", permissions: {},
+  provides: ["device-provider@2"],
+  config: {
+    deployment: z.object({
+      apiKey: z.string().meta({ platformOnly: true, secret: true }),
+      apiUrl: field(z.string()),
+      domain: field(z.string()),
+      template: field(z.string()),
+      timeoutSeconds: field(z.number().int()),
+      domainAllowlist: field(z.boolean()),
+    }),
+  },
+  setup(ctx) {
+    ctx.provide("device-provider@2", {
+      transport: "e2b",
+      declarations: {
+        owner: false, outsideSandbox: false, privateHosts: false,
+        egressAllowlist: true, hostServices: false,
+      },
+    });
+  },
+};
+`;
+beforeAll(async () => {
+  [pg, fake] = await Promise.all([
+    startTestPostgres(),
+    startFakeE2B({
+      domain: DOMAIN,
+      templates: [TEMPLATE],
+      supervisor: async (args: string[], input: Buffer) => {
+        const body = JSON.parse(input.subarray(4).toString());
+        if (
+          body.agentDigest !== AGENT_DIGEST ||
+          body.v !== 2 ||
+          input.readUInt32BE() !== input.length - 4
+        )
+          throw new Error("bad frame");
+        verbs.push(args[0] as string);
+        if (args[0] === "file.commit") {
+          const vm = [...fake.sandboxes.values()][0];
+          if (!vm || !args[1] || !/^[a-f0-9-]{36}$/.test(args[1]) || body.target !== "/workspace/a")
+            throw Error("Bad staging");
+          committed = await readFile(join(vm.root, "var/lib/capybara/root/staging", args[1]));
+        }
+        const start = { accepted: true, startedAt: new Date().toISOString() };
+        const replies: Record<string, unknown> = {
+          settle: { incarnation: "one", swept: 0 },
+          harden: { hardened: true, incarnation: "one" },
+          version: { contract: 2, treeSha256: AGENT_DIGEST },
+          exec: start,
+          "background.start": start,
+          tail: {
+            chunks: [{ stream: "stdout", text: "ok" }],
+            done: true,
+            next: 2,
+            truncated: false,
+          },
+          status: { exitCode: 0, state: "exited" },
+          "file.commit": {},
+          "file.read": { bytes: committed?.toString("base64") ?? null, truncated: false },
+          "file.stat": { isDir: false, size: committed?.length },
+          kill: { killed: [], stopped: args.slice(1) },
+          "kill.all": { matched: 0, remaining: 0 },
+        };
+        const value = replies[args[0] as string];
+        if (!value) throw new Error("bad verb");
+        const data = Buffer.from(JSON.stringify({ ok: true, t: "result", value }));
+        const header = Buffer.alloc(4);
+        header.writeUInt32BE(data.length);
+        return Buffer.concat([header, data]);
+      },
+    }),
+  ]);
+  await migrate(pg.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
+  pool = createDb(pg.url, 8);
+  const config = await prepareRlsTestDb(
+    KernelConfigSchema.shape.db.parse({ url: pg.url, rls: "enforce" }),
+  );
+
+  runtimeUrl = config.url;
+
+  await sql`INSERT INTO capybara.accounts(id,display_name,status,is_super_admin) VALUES (${admin},'Admin','active',true)`.execute(
+    pool,
+  );
+  await sql`INSERT INTO capybara.orgs(id,slug,name) VALUES (${org},'one','One')`.execute(pool);
+  await sql`INSERT INTO capybara.devices(id,org_id,owner_kind,owner_account_id,provider) VALUES (${deviceId},${org},'personal',${admin},'device-e2b')`.execute(
+    pool,
+  );
+  const url = new URL(pg.url);
+  vi.mocked(resolveUpstreamTarget).mockResolvedValue({
+    kind: "tcp",
+    host: url.hostname,
+    port: Number(url.port),
+    tls: false,
+  });
+  root = await mkdtemp(join(tmpdir(), "e2b-child-"));
+  await writeFile(join(root, "index.mjs"), fixtureSource);
+  vi.mocked(startExtensionSandbox).mockImplementation(async ({ packageRoot }) => {
+    const worker = spawn(
+      process.execPath,
+      [
+        "--conditions=@capybara-hq/source",
+        "--import",
+        import.meta.resolve("tsx"),
+        fileURLToPath(new URL("../helpers/policy-child.ts", import.meta.url)),
+      ],
+      {
+        cwd: packageRoot,
+        stdio: ["pipe", "pipe", "pipe", "ipc"],
+        env: {
+          TSX_TSCONFIG_PATH: fileURLToPath(
+            new URL("../../../../tsconfig.base.json", import.meta.url),
+          ),
+        },
+      },
+    );
+    if (!worker.stdin || !worker.stdout || !worker.stderr) throw Error("Missing pipes");
+    const input = capture(worker.pid);
+    input.pipe(worker.stdin);
+    const output = worker.stdout.pipe(capture());
+    const exited = once(worker, "exit").then(() => {});
+    await Promise.race([
+      once(worker, "message"),
+      exited.then(() => {
+        throw Error("Child exited before setup");
+      }),
+    ]);
+    return {
+      input,
+      output,
+      stderr: worker.stderr,
+      exited,
+      close: async () => {
+        worker.kill();
+        await exited;
+      },
+    };
+  });
+});
+afterAll(async () => {
+  for (const dispose of close.reverse()) await dispose();
+  await fake?.close();
+  await pool?.destroy();
+  await pg?.stop();
+  if (root) await rm(root, { recursive: true, force: true });
+  vi.restoreAllMocks();
+});
+async function replica(engine = true) {
+  const runtime = createDb(runtimeUrl, 4, undefined, { rls: "enforce" });
+  close.push(() => runtime.destroy());
+  const h = databaseHandles(runtime, log);
+  const keys = new CloudKeys(h.db, ring, h.txHost);
+  const credentials = new CloudCredentials(h.db, h.txHost, keys);
+  const settings = {
+    get: () => ({ devices: { e2b: { markerSecret: SECRET.toString("base64") } } }),
+  };
+  const markers = new E2bMarkers(
+    settings as unknown as KernelConfigService,
+    h.db,
+    h.txHost,
+    new E2bMarkerLock(h.xactLock, h.txHost),
+  );
+  // The fake speaks plain http on loopback: the endpoint's https origin is mapped onto it.
+  const endpoint = new E2bEndpoint({
+    config: async () => ({ apiUrl: API, domain: DOMAIN }),
+    net: {
+      fetch: async (url, init) => {
+        const target = new URL(String(url));
+        const sb = target.hostname.match(/^49983-([a-z0-9]+)\./)?.[1];
+
+        await fault?.(target, init?.signal as AbortSignal);
+        if (!sb && target.origin !== API) throw Error("Unexpected destination");
+        return sb
+          ? fetch(fake.url + target.pathname + target.search, {
+              ...init,
+              headers: { ...init?.headers, "e2b-sandbox-id": sb },
+            })
+          : fetch(fake.url + target.pathname + target.search, init);
+      },
+    },
+  });
+  const outbox = { add: async () => true };
+  const intents = new E2bCreateIntents(
+    h.db,
+    h.txHost,
+    credentials,
+    markers,
+    outbox as unknown as OutboxService,
+    new E2bCreateLock(h.xactLock, h.txHost),
+    new E2bRouteLock(h.xactLock, h.txHost),
+  );
+
+  const fixture = (await import(join(root, "index.mjs"))).default as ExtensionManifest;
+  const schema = fixture.config?.deployment;
+  if (!schema) throw Error("Missing config");
+  const effective = async () => ({
+    ok: true,
+    config: {
+      apiKey: fake.apiKey,
+      apiUrl: API,
+      domain: DOMAIN,
+      template: TEMPLATE,
+      timeoutSeconds: 300,
+      domainAllowlist: false,
+    },
+  });
+  const controller = new AbortController();
+  // The epoch and grant read are controlled, the permission lease fences live calls.
+  const key = "provides:device-provider@2";
+  const grant: GrantSurface = {
+    keys: [key],
+    generation: 1,
+    disabledKeys: [],
+    retiredKeys: [],
+    realms: {},
+    retiredForcing: {},
+    state: "approved",
+  };
+  const leases = new RevisionLeases({
+    epochs: {
+      start() {},
+      fresh: () => String(grant.generation),
+      ensureFresh: async () => String(grant.generation),
+    },
+    read: async (ids) => new Map(ids.map((id) => [id, leaseStateOf(grant)])),
+    onUnload() {},
+    onRestored() {},
+  });
+  const lease = leases.open({ plugin: fixture.name, sha256: "e".repeat(64), inProcess: false });
+  if (!lease || !(await lease.confirm(key))) throw Error("Missing fixture lease");
+  close.push(async () => lease.close());
+  async function revoke() {
+    grant.state = "partially_revoked";
+    grant.generation++;
+    grant.disabledKeys = [key];
+    await leases.fence(fixture.name);
+  }
+  const adapter = await isolatedRevision({
+    grant: { deviceProviderFixture: true },
+    manifest: fixture,
+    section: {
+      entry: "./index.mjs",
+      manifest: staticManifestOf(fixture),
+      configSchemas: { deployment: configJsonSchema(schema) },
+    },
+    deviceEngines: {
+      e2b: () =>
+        !engine
+          ? undefined
+          : {
+              idleMinutes: () => 10,
+              db: h.db,
+              endpoint,
+              deploymentId: () => DEPLOYMENT,
+              create: intents,
+            },
+    },
+    revision: "rev",
+    identity: { login: new URL(runtimeUrl).username, url: runtimeUrl },
+    sandbox: {
+      postgresSocket: "/tmp/.s.PGSQL.5432",
+      engineUrl: "http://engine-proxy",
+      image: "sandbox",
+      packageRoot: root,
+      packageFiles: new Map(),
+    },
+    runtimeUrl,
+    socketDir: root,
+    signal: controller.signal,
+    codecSinkBudget: new CodecSinkBudget(),
+    quota: new IsolatedExtensionQuota(),
+    cleanupFault() {},
+    rls: "enforce",
+    databaseTimeouts: { statementMs: 60000, idleInTransactionMs: 30000 },
+    roles: ["worker", "gateway"],
+    effective,
+    authorize: async () => ({
+      signal: controller.signal,
+      authoritySignal: lease.signal(key),
+      release() {},
+      confirm: () => lease.confirm(key),
+    }),
+    broker: {
+      plugin: fixture.name,
+      current: () => true,
+      network: async () => false,
+      effects: () => {
+        throw Error("unexpected effect");
+      },
+      keys: () => {
+        throw Error("unexpected key");
+      },
+    },
+  });
+  let point: DeviceProvider | undefined;
+  const ctx = {
+    signal: controller.signal,
+    draining: controller.signal,
+    log,
+    ledger: { add() {} },
+    provide(key: string, p: DeviceProvider) {
+      expect(key).toBe(DEVICE_PROVIDER_EXTENSION_POINT);
+      point = p;
+    },
+  } as unknown as KernelExtensionContext;
+  close.push(async () => {
+    await adapter.dispose?.(ctx);
+    controller.abort();
+  });
+  await adapter.setup(ctx);
+  if (!point) throw Error("Registration missing");
+  const provider = point;
+  async function run(
+    method: BoundDeviceCall["method"],
+    args: object,
+    id = "pending",
+    allocation = { deviceId, generation },
+  ) {
+    const bound: BoundDeviceCall = {
+      revision: "rev",
+      point: DEVICE_PROVIDER_EXTENSION_POINT,
+      orgId: org,
+      principal: { kind: "worker" },
+      provider: fixture.name,
+      ...allocation,
+      instanceId: id,
+      holder: "holder",
+      method,
+      parentDeadline: performance.now() + 30000,
+      signal: new AbortController().signal,
+      dispose() {},
+      check: async () => {},
+    };
+    return withOrgScope(org, () =>
+      invokeIsolatedDevice(provider, bound, { method, args } as never),
+    );
+  }
+  return { run, revoke, endpoint };
+}
+it("refuses an isolated registration without the E2B engine before any send", async () => {
+  const closed = await replica(false);
+  await expect(closed.run("createFileSystem", { name, limits })).rejects.toThrow();
+  expect(fake.calls).toHaveLength(0);
+});
+async function failure(pending: Promise<unknown>) {
+  const result = await pending.then(
+    () => undefined,
+    (e) => e,
+  );
+  if (!(result instanceof Error)) throw Error("Expected a refusal");
+  errors.push(result.stack ?? result.message);
+  return result;
+}
+function checkCanaries(value: string) {
+  for (const canary of [fake.apiKey, token]) {
+    expect(canary.length).toBeGreaterThan(10);
+    if (value.includes(canary) || value.includes(Buffer.from(canary).toString("base64")))
+      throw Error("E2B canary escaped");
+  }
+}
+it("uses both isolated revisions for one allocation, aborts a revoked upload and confines both canaries", async () => {
+  const meter = metrics.kernelMeter();
+  const create = meter.createCounter.bind(meter);
+  vi.spyOn(metrics, "kernelMeter").mockReturnValue(meter);
+  vi.spyOn(meter, "createCounter").mockImplementation((name, options) => {
+    const counter = create(name, options);
+    return {
+      add(n, attrs, ctx) {
+        attributes.push({ name, attrs });
+        counter.add(n, attrs, ctx);
+      },
+    };
+  });
+  const a = await replica(),
+    b = await replica();
+  const fileSystem = (await a.run("createFileSystem", { name, limits })) as { id: string };
+  const id = fileSystem.id;
+  const h = { id, networkFence: { token: 2 } };
+  const vm = fake.sandboxes.get(id);
+  if (!vm) throw Error("Missing sandbox");
+  token = vm.envdAccessToken;
+  expect(
+    await b.run("create", { name, limits, fileSystem, rules, fence: { token: 1 } }, id),
+  ).toEqual({ id });
+  const path = "/workspace/a";
+  await a.run("writeFile", { h, path, bytes: new TextEncoder().encode("ok"), rules }, id);
+  expect(await b.run("readFile", { h, path, maxBytes: 10, rules }, id)).toMatchObject({
+    data: new TextEncoder().encode("ok"),
+  });
+  const tag = deviceExecTag(Date.now(), randomUUID());
+  const req = {
+    actor: { accountId: "a", conversationId: "c" },
+    tag,
+    command: "printf ok",
+    rules,
+    maxOutputBytes: 100,
+    timeoutMs: 10000,
+  };
+  expect(await a.run("exec", { h, req }, id)).toMatchObject({ stdout: "ok", exitCode: 0 });
+  expect(await a.run("stat", { h, path, rules }, id)).toEqual({ isDir: false, size: 2 });
+  // List and scan are owner-only, even when a child declares the methods.
+  const beforeOwnerCalls = fake.calls.length;
+  await failure(b.run("list", { h, path: "/workspace", limit: 10 }, id));
+  await failure(b.run("scan", { h, base: "/workspace" }, id));
+  expect(fake.calls.length).toBe(beforeOwnerCalls);
+  const bg = deviceExecTag(Date.now(), randomUUID());
+  const background = {
+    outputPath: "/workspace/out",
+    retainUntilMs: Date.now() + 60000,
+    taskId: "bt_aaaaaa",
+  };
+  await b.run("startBackground", { h, req: { ...req, tag: bg, background } }, id);
+  expect(await a.run("backgroundStatus", { h, tag: bg }, id)).toMatchObject({ state: "exited" });
+  expect(
+    await a.run("backgroundTail", { h, tag: bg, fromByte: 0, maxBytes: 65536 }, id),
+  ).toMatchObject({ stdout: "ok" });
+  expect(await a.run("kill", { h, tags: [bg] }, id)).toMatchObject({ stopped: [bg] });
+  await b.run(
+    "readFile",
+    { h, path, maxBytes: 10, rules: { ...rules, publicNetwork: { allowlist: [] } } },
+    id,
+  );
+  expect(vm.network).toMatchObject({ allow_internet_access: false });
+  expect(verbs.filter((v) => v === "kill.all")).toHaveLength(2);
+  await b.run("suspend", { h }, id);
+  expect(vm.state).toBe("paused");
+  expect(await a.run("resume", { h, rules }, id)).toBe("resumed");
+  expect(verbs.filter((v) => ["settle", "harden"].includes(v))).toEqual([
+    "settle",
+    "harden",
+    "settle",
+    "harden",
+  ]);
+  const owners = (method: string) =>
+    [...sent]
+      .filter(([, chunks]) =>
+        Buffer.concat(chunks).includes(`"callback":"device-provider.${method}"`),
+      )
+      .map(([pid]) => pid);
+  const first = owners("createFileSystem"),
+    second = owners("create");
+  expect(first).toHaveLength(1);
+  expect(second).toHaveLength(1);
+  expect(new Set([...first, ...second, process.pid]).size).toBe(3);
+  // Abort with an outstanding envd send, after authority checks and before file.commit.
+  const before = verbs.filter((v) => v === "file.commit").length;
+  let cancelled = false;
+  fault = async (url, signal) => {
+    if (url.pathname !== "/files") return;
+    await b.revoke();
+    cancelled = signal.aborted;
+    signal.throwIfAborted();
+  };
+  await failure(
+    b.run("writeFile", { h, path, bytes: new TextEncoder().encode("revoked"), rules }, id),
+  );
+  expect(cancelled).toBe(true);
+  const count = fake.calls.length;
+  await failure(b.run("readFile", { h, path, maxBytes: 10, rules }, id));
+  expect(fake.calls.length).toBe(count);
+  expect(verbs.filter((v) => v === "file.commit")).toHaveLength(before);
+  fault = undefined;
+  await a.run("destroy", { h, fence: { token: 3 } }, id);
+  await a.run("destroyFileSystem", { fileSystem }, id);
+  expect(fake.sandboxes.size).toBe(0);
+  const other = { deviceId: randomUUID(), generation: randomUUID() };
+  await sql`INSERT INTO capybara.devices(id,org_id,owner_kind,owner_account_id,provider) VALUES (${other.deviceId},${org},'personal',${admin},'device-e2b')`.execute(
+    pool,
+  );
+  fault = async (url) => {
+    if (url.pathname === "/v2/sandboxes") throw Error([fake.apiKey, token].join(" "));
+  };
+  await failure(
+    a.run("createFileSystem", { name: `cap-device-${other.deviceId}`, limits }, "pending", other),
+  );
+  expect(attributes).toContainEqual({
+    name: "capybara.device.e2b_transport_failures",
+    attrs: { stage: "send" },
+  });
+  const wire = JSON.stringify({
+    origin: API,
+    method: "GET",
+    path: "/v2/sandboxes",
+    headers: { "X-API-Key": fake.apiKey },
+    query: {},
+  });
+  const guarded = await failure(
+    a.endpoint.sender(e2bEndpointDigest(API, DOMAIN))(wire, new AbortController().signal),
+  );
+  checkCanaries(guarded.message);
+  expect(guarded).toMatchObject({ reason: "wire", sent: true });
+  log.warn("E2B transport refused", { reason: guarded.message });
+  await log.flush();
+  const audit = await sql`SELECT * FROM capybara.audit_events`.execute(pool);
+  expect(audit.rows).toContainEqual(
+    expect.objectContaining({ action: "device.e2b_marker_initialized" }),
+  );
+  expect(logs.length).toBeGreaterThan(0);
+  for (const chunks of pipes) {
+    const text = Buffer.concat(chunks).toString("latin1");
+    checkCanaries(text);
+    expect(text.includes("config.prepare")).toBe(false);
+    expect(text.includes(req.command)).toBe(false);
+  }
+  checkCanaries(JSON.stringify({ errors, logs, attributes, audit: audit.rows }));
+});
