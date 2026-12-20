@@ -13,7 +13,7 @@ import { arkDeploymentSchema, arkDiscovery } from "../../src/extensions/ark-disc
 import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
 import {
   invokeChildModel,
-  modelFixtureRegistration,
+  modelProviderRegistration,
 } from "../../src/extensions/isolated/child-model.js";
 import { ChildRegistrationLedger } from "../../src/extensions/isolated/child-registration.js";
 import { CodecInvocation } from "../../src/extensions/isolated/codecs/index.js";
@@ -448,7 +448,7 @@ it.each([200, 403])(
         read: vi.fn(),
       },
     };
-    const registration = modelFixtureRegistration();
+    const registration = modelProviderRegistration();
     let reply: unknown;
     registration.provide("model-provider@2", {
       stream: vi.fn(),
