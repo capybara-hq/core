@@ -108,6 +108,12 @@ export interface GrantEpochOptions {
   /** Called after a read that observed a different epoch than the previous successful read. */
   onChange: (epoch: string) => void;
   /**
+   * Called after a read that observed the same epoch as the previous successful read, with the
+   * start time of that read (`readAt` on the epoch's clock): no grant changed before `readAt`, so
+   * leases already valid at `epoch` remained current then.
+   */
+  onUnchanged?: (epoch: string, readAt: number) => void;
+  /**
    * Called after a change was observed, at {@link FENCE_DEADLINE_MS} counted from the start of the
    * last read that saw the old epoch: in-flight work not revalidated at the new epoch must be fenced.
    */
@@ -246,6 +252,8 @@ export class GrantEpoch {
     if (previous !== undefined && previous !== epoch) {
       this.options.onChange(epoch);
       this.armSettleDeadline(previousReadAt);
+    } else if (previous !== undefined && previous === epoch) {
+      this.options.onUnchanged?.(epoch, startedAt);
     }
     return this.fresh();
   }

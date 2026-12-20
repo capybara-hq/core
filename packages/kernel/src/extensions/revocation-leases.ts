@@ -480,6 +480,11 @@ export class PermissionLease {
   /** The epoch the state was confirmed at; undefined while unconfirmed. */
   private epoch: string | undefined;
   private checkedAt = Number.NEGATIVE_INFINITY;
+  /**
+   * When this lease's state was last known current on the lease's clock: either a full grant read
+   * ({@link checkedAt}) or an unchanged grant-epoch poll while the lease was valid at that epoch.
+   */
+  private confirmedAt = Number.NEGATIVE_INFINITY;
   /** The last revalidation failed (no epoch or no grant read): what is known is not confirmed. */
   private readFailed = false;
   private pending: Promise<LeaseState | undefined> | undefined;
@@ -505,6 +510,7 @@ export class PermissionLease {
     if (admission?.key === sha256) {
       this.state = admission.state;
       this.checkedAt = admission.checkedAt;
+      this.confirmedAt = admission.checkedAt;
     }
   }
 
@@ -611,12 +617,13 @@ export class PermissionLease {
    */
   recentlyConfirmed(): boolean {
     // an invalidation (a hint, an epoch change) keeps the last state for this window: a
-    // dispatch is not refused everywhere on every grant change, only once no read succeeded in it
+    // dispatch is not refused everywhere on every grant change, only once no confirmation
+    // succeeded in it (full grant read or unchanged grant-epoch poll)
     return (
       !this.closed &&
       !this.readFailed &&
       this.state !== undefined &&
-      this.owner.now() - this.checkedAt < SYNC_CONFIRMATION_MS
+      this.owner.now() - this.confirmedAt < SYNC_CONFIRMATION_MS
     );
   }
 
@@ -685,9 +692,21 @@ export class PermissionLease {
     this.fenced = new AbortController();
   }
 
+  /**
+   * An unchanged grant-epoch poll started at `readAt`: while this lease is open and valid at
+   * `epoch`, no grant changed before `readAt`, so synchronous dispatches keep the
+   * {@link SYNC_CONFIRMATION_MS} window across a later epoch change's revalidation read.
+   * {@link checkedAt} stays on the last full grant read so {@link GRANT_FULL_REVALIDATION_MS}
+   * still triggers periodic full revalidation.
+   */
+  confirmUnchanged(epoch: string, readAt: number): void {
+    if (this.closed || this.held || !this.valid(epoch)) return;
+    if (readAt > this.confirmedAt) this.confirmedAt = readAt;
+  }
+
   /** Refreshes a confirmation that aged out while migrations or setup ran. */
   async refreshAfterSetup(): Promise<void> {
-    if (this.closed || this.owner.now() - this.checkedAt < SYNC_CONFIRMATION_MS) return;
+    if (this.closed || this.owner.now() - this.confirmedAt < SYNC_CONFIRMATION_MS) return;
     // A read begun during setup may still carry an old confirmation time.
     this.invalidate();
     await this.revalidate();
@@ -734,6 +753,7 @@ export class PermissionLease {
     this.state = next;
     this.epoch = epoch;
     this.checkedAt = checkedAt;
+    this.confirmedAt = checkedAt;
     const added = [...next.refused].filter((key) => !previous?.refused.has(key));
     const restored = [...(previous?.refused ?? [])].filter((key) => !next.refused.has(key));
     const hadServer = previous?.realmsRevoked.includes("server") ?? false;
@@ -907,6 +927,11 @@ export class RevisionLeases {
   /** The grant epoch advanced: every lease may be stale; revalidate them all with one read. */
   async epochChanged(): Promise<void> {
     await this.revalidateAll([...this.leases]);
+  }
+
+  /** A grant-epoch poll saw `epoch` unchanged at `readAt`: refresh leases valid at `epoch`. */
+  epochUnchanged(epoch: string, readAt: number): void {
+    for (const lease of this.leases) lease.confirmUnchanged(epoch, readAt);
   }
 
   /** The settle deadline after an epoch change: close what was not confirmed at the new epoch. */

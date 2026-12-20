@@ -25,6 +25,7 @@ function epochOf(script: (string | Error | typeof never)[], maxAgeMs = 3_000) {
     return Promise.resolve(next);
   });
   const onChange = vi.fn();
+  const onUnchanged = vi.fn();
   const onSettleDeadline = vi.fn();
   const onExpired = vi.fn();
   const onFault = vi.fn();
@@ -32,12 +33,13 @@ function epochOf(script: (string | Error | typeof never)[], maxAgeMs = 3_000) {
     read,
     maxAgeMs,
     onChange,
+    onUnchanged,
     onSettleDeadline,
     onExpired,
     onFault,
     now: () => Date.now(),
   });
-  return { epoch, read, onChange, onSettleDeadline, onExpired, onFault };
+  return { epoch, read, onChange, onUnchanged, onSettleDeadline, onExpired, onFault };
 }
 
 it("trusts a successful read only for the configured age", async () => {
@@ -264,4 +266,67 @@ it("refuses at once past the fence deadline, still starting a read so it recover
   await vi.advanceTimersByTimeAsync(0);
   expect(epoch.fresh()).toBe("7");
   await expect(epoch.ensureFresh()).resolves.toBe("7");
+});
+
+it("reports an unchanged epoch with its read start time, never on first read, change, failure or hang", async () => {
+  const start = Date.now();
+  const { epoch, onChange, onUnchanged } = epochOf([
+    "7",
+    "7",
+    new Error("transient db error"),
+    never,
+    "8",
+    "8",
+  ]);
+  epoch.start();
+  await vi.advanceTimersByTimeAsync(0);
+  // First read: establishes the initial epoch, not an unchanged poll.
+  expect(onUnchanged).not.toHaveBeenCalled();
+  // Second read at t = 1 s: unchanged epoch "7".
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(onUnchanged).toHaveBeenCalledExactlyOnceWith("7", start + 1_000);
+  // Third read at t = 2 s: fails; fourth read at t = 3 s: hangs and times out at 5 s.
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(onUnchanged).toHaveBeenCalledTimes(1);
+  // Fifth read at t = 5 s: changed to "8" (onChange only, never onUnchanged).
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(onChange).toHaveBeenCalledExactlyOnceWith("8");
+  expect(onUnchanged).toHaveBeenCalledTimes(1);
+  // Sixth read at t = 6 s: unchanged epoch "8".
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(onUnchanged).toHaveBeenCalledTimes(2);
+  expect(onUnchanged).toHaveBeenLastCalledWith("8", start + 6_000);
+  epoch.stop();
+});
+
+it("passes the read start time rather than callback time when an unchanged poll settles slowly", async () => {
+  const resolvers: ((epoch: string) => void)[] = [];
+  const read = vi.fn(
+    () =>
+      new Promise<string>((resolve) => {
+        resolvers.push(resolve);
+      }),
+  );
+  const onUnchanged = vi.fn();
+  const epoch = new GrantEpoch({
+    read,
+    maxAgeMs: 3_000,
+    onChange: () => {},
+    onUnchanged,
+    onSettleDeadline: () => {},
+    onExpired: () => {},
+    now: () => Date.now(),
+  });
+  const start = Date.now();
+  epoch.start();
+  await vi.advanceTimersByTimeAsync(0);
+  resolvers.shift()?.("7");
+  await vi.advanceTimersByTimeAsync(0);
+  // Next poll starts at t = 1 s and resolves 1.5 s later (at t = 2.5 s).
+  await vi.advanceTimersByTimeAsync(1_000);
+  await vi.advanceTimersByTimeAsync(1_500);
+  resolvers.shift()?.("7");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(onUnchanged).toHaveBeenCalledExactlyOnceWith("7", start + 1_000);
+  epoch.stop();
 });
