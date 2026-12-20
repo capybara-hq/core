@@ -39,8 +39,8 @@ const listingFields = z.strictObject({
   publisher: z.string().optional(),
   description: z.union([z.string(), z.record(z.string(), z.string())]).optional(),
   retiresAt: z.string().optional(),
-  contextWindow: count.positive(),
-  maxOutputTokens: count.positive(),
+  contextWindow: count,
+  maxOutputTokens: count,
   capabilities: z.strictObject({
     tools: z.boolean(),
     vision: z.boolean(),
@@ -55,8 +55,10 @@ const listingFields = z.strictObject({
   cache: z.unknown().optional(),
 });
 // Only chat parameters are validated per entry by ProviderRegistry.
-const listing = listingFields.refine(
-  (m) => m.kind === undefined || m.kind === "chat" || Array.isArray(m.parameters),
+const listing = listingFields.refine((m) =>
+  m.kind === undefined || m.kind === "chat"
+    ? m.contextWindow > 0 && m.maxOutputTokens > 0
+    : Array.isArray(m.parameters),
 );
 const itemLimit = 16 * 1024 * 1024;
 const maxBytes = 40 * 1024 * 1024;

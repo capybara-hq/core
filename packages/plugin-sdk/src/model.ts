@@ -162,6 +162,7 @@ export interface ModelInfo {
   embedding?: ModelEmbeddingInfo;
   /** Set when `kind` is `image_generation`. */
   imageGeneration?: ModelImageGenerationInfo;
+  /** Both token limits are positive integers for chat. For any non-chat kind, 0 means not applicable. */
   contextWindow: number;
   maxOutputTokens: number;
   capabilities: {
