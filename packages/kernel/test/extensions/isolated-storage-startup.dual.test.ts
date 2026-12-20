@@ -19,13 +19,19 @@ import {
 import { ExtensionHost } from "../../src/extensions/host.js";
 import * as authorization from "../../src/extensions/isolated/authorization.js";
 import { isolatedRevision } from "../../src/extensions/isolated/revision.js";
+import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { createLogger } from "../../src/log.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
 import { gate, runConfig } from "../helpers/runs.js";
 
 vi.mock("../../src/extensions/isolated/revision.js", { spy: true });
 
-it("starts three required stores when a sibling publishes during both other probe admissions", async () => {
+it.each(["probe admission", "final grant", "revocation", "changed grant"] as const)(
+  "checks cold storage readiness across sibling publication: %s",
+  runStartup,
+);
+
+async function runStartup(phase: string) {
   const name = "joining-store";
   const cleanups: (() => Promise<unknown>)[] = [];
   const [postgres, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
@@ -63,32 +69,6 @@ it("starts three required stores when a sibling publishes during both other prob
   const config = { ...base, db: await prepareRlsTestDb({ ...base.db, rls: "enforce" }) };
 
   const admitting = new AsyncLocalStorage<boolean>();
-  // Only the sandbox adapter is substituted. Run both the private probe and the
-  // final readiness check through the host's real deployment grant cache.
-  vi.mocked(isolatedRevision).mockImplementation(async (options) => ({
-    ...options.manifest,
-    setup(ctx) {
-      ctx.provide("object-store@1", unusedStore() as never);
-      options.onLanes?.({
-        warmTargets: () => [{ mode: "deployment", count: 1 }],
-        warmStatus: () => 1,
-        prewarm: async () => true,
-        activate() {},
-        revokeOrg: vi.fn(),
-        beginDrain: async () => {},
-      } as never);
-      let initial = true;
-      options.storageGate?.bind(
-        async (signal) => {
-          const call = await admitting.run(initial, () => options.authorize(undefined, { signal }));
-          if (!call) throw new Error("Storage probe refused");
-          initial = false;
-          call.release();
-        },
-        () => ctx.config,
-      );
-    },
-  }));
   const read = authorization.readIsolatedGrant;
   const published = gate();
   const starts: Promise<void>[] = [];
@@ -97,6 +77,7 @@ it("starts three required stores when a sibling publishes during both other prob
       [0, 1, 2].map(async (index) => {
         const local = {
           ...config,
+          roles: index === 2 ? ["worker" as const] : config.roles,
           extensionHost: { ...config.extensionHost, dir: join(root, `cache-${index}`) },
         };
         const app = await buildKernelApp(local, {
@@ -108,20 +89,70 @@ it("starts three required stores when a sibling publishes during both other prob
         const host = app.get(ExtensionHost);
         // biome-ignore lint/complexity/useLiteralKeys: observe the committed sibling status before returning the first grant read.
         const epochs = host["grantEpoch"];
-        return { app, local, host, epochs, entered: gate(), reads: [] as (string | undefined)[] };
+        return {
+          app,
+          local,
+          host,
+          epochs,
+          probed: false,
+          entered: gate(),
+          reads: [] as (string | undefined)[],
+        };
       }),
     );
+
     const joining = new AsyncLocalStorage<(typeof replicas)[number]>();
     cleanups.push(async () => joining.disable());
+    // Only the sandbox adapter is substituted. Run both the private probe and the
+    // final readiness check through the host's real deployment grant cache.
+    vi.mocked(isolatedRevision).mockImplementation(async (options) => ({
+      ...options.manifest,
+      setup(ctx) {
+        ctx.provide("object-store@1", unusedStore() as never);
+        options.onLanes?.({
+          warmTargets: () => [{ mode: "deployment", count: 1 }],
+          warmStatus: () => 1,
+          prewarm: async () => true,
+          activate() {},
+          revokeOrg: vi.fn(),
+          beginDrain: async () => {},
+        } as never);
+        let initial = true;
+        options.storageGate?.bind(
+          async (signal) => {
+            const call = await admitting.run(initial, () =>
+              options.authorize(undefined, { signal }),
+            );
+            if (!call) throw new Error("Storage probe refused");
+            if (initial) {
+              const replica = joining.getStore();
+              if (replica) replica.probed = true;
+            }
+            initial = false;
+            call.release();
+          },
+          () => ctx.config,
+        );
+      },
+    }));
+
     vi.spyOn(authorization, "readIsolatedGrant").mockImplementation(async (db, scope) => {
       const replica = joining.getStore();
-      if (!replica || !admitting.getStore()) return read(db, scope);
+      if (
+        !replica ||
+        (phase === "probe admission"
+          ? !admitting.getStore()
+          : !replica.probed || admitting.getStore() !== undefined)
+      )
+        return read(db, scope);
       replica.reads.push(replica.epochs.fresh());
       const ok = await read(db, scope);
       if (replica.reads.length === 1) {
         replica.entered.open();
         await published.promise;
         await replica.epochs.refreshAfterCommit();
+      } else if (phase !== "probe admission") {
+        replica.probed = false;
       }
       return ok;
     });
@@ -143,6 +174,27 @@ it("starts three required stores when a sibling publishes during both other prob
     const sibling = replicas[2];
     if (!sibling) throw new Error("Missing sibling");
     await start(sibling);
+    if (phase === "revocation" || phase === "changed grant") {
+      const update = await sibling.app
+        .get(KernelDb)
+        .db.updateTable("extension_revision_grants")
+        .set(phase === "revocation" ? { state: "revoked" } : { approval_scope: "optional" })
+        .where("plugin", "=", name)
+        .executeTakeFirstOrThrow();
+      expect(update.numUpdatedRows).toBe(1n);
+      published.open();
+      const outcomes = await Promise.allSettled(starts);
+      for (const outcome of outcomes) {
+        expect(outcome.status).toBe("rejected");
+        if (outcome.status === "rejected")
+          expect(outcome.reason.message).toContain("grant_unverified");
+      }
+      for (const replica of peers) {
+        expect(replica.host.current(name)).toBeUndefined();
+        expect(replica.reads).toHaveLength(2);
+      }
+      return;
+    }
     published.open();
     await Promise.all(starts);
     for (const replica of replicas) expect(replica.host.current(name)?.storageReady?.()).toBe(true);
@@ -159,7 +211,7 @@ it("starts three required stores when a sibling publishes during both other prob
     admitting.disable();
     for (const cleanup of cleanups) await cleanup();
   }
-});
+}
 
 /** An ObjectStore whose methods these startup tests never call (ctx.provide checks its shape). */
 function unusedStore() {
