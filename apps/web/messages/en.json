@@ -2036,8 +2036,7 @@
         "mode_changed": "The local agent changed permission modes and the session stopped. Confirm the mode before starting a new session.",
         "settings_not_applied": "The local agent did not apply the selected settings. Check its supported options and try again.",
         "output_limit": "The local agent exceeded the output or event limit. Split the task into smaller steps and try again.",
-        "binary_changed": "The local agent executable changed. Check the installation before trying again.",
-        "agent_stopped": "The local agent stopped unexpectedly. Send your message again."
+        "binary_changed": "The local agent executable changed. The change takes effect the next time this agent starts."
       },
       "failures": {
         "mode_rejected": "The local agent rejected the permission mode. Choose a supported mode and try again.",
@@ -2053,6 +2052,7 @@
         "not_installed": "Install the local agent on your device and check that it is on PATH.",
         "outdated": "Update the local agent on your device and try again.",
         "identity_mismatch": "Check that the correct local agent is installed and try again.",
+        "stopped": "Stopped. This message was not handled. Send it again if you still need it.",
         "process_exited": "The local agent stopped or disconnected. Restart it and try again.",
         "target_unavailable": "The local agent is unavailable. Check the device connection and resend your message.",
         "start_failed": "The local agent could not start this conversation. Check the device connection and agent settings, then start a new conversation."

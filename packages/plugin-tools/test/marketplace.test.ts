@@ -326,6 +326,57 @@ describe("capybara-plugin marketplace", () => {
     ]);
   }, 60_000);
 
+  describe("package.json capybara.minKernel", () => {
+    function configure(capybara: unknown) {
+      const path = join(root, "plugins/declarative/package.json");
+      const original = readFileSync(path, "utf8");
+      writeFileSync(path, JSON.stringify({ ...JSON.parse(original), capybara }));
+      return () => writeFileSync(path, original);
+    }
+
+    it("copies an exact minimum once and leaves a listed version alone", async () => {
+      const minKernel = "0.1.0-rc.205";
+      const restore = configure({ minKernel });
+      try {
+        expect((await sync(true)).findings).toEqual([]);
+        expect(readManifest().plugins.map((e) => e.minKernel)).toEqual([minKernel, undefined]);
+      } finally {
+        restore();
+      }
+      expect((await sync(true)).findings).toEqual([]);
+      expect(readManifest().plugins[0]?.minKernel).toBe(minKernel);
+    });
+
+    it.each([
+      null,
+      false,
+      1,
+      "",
+      "v1.0.0",
+      "^1.0.0",
+      "1.2",
+      "1.0.0-01",
+      `1.2.3+${"a".repeat(251)}`,
+    ])("refuses invalid minimum %j without changing the file", async (minKernel) => {
+      const restore = configure({ minKernel });
+      try {
+        for (const write of [false, true]) {
+          expect(
+            (await syncMarketplace({ root, file, write, plugins: "plugins/declarative" })).findings,
+          ).toContainEqual(
+            expect.objectContaining({
+              rule: "marketplace-invalid",
+              message: expect.stringContaining("capybara.minKernel"),
+            }),
+          );
+        }
+        expect(readManifest()).toEqual(EMPTY);
+      } finally {
+        restore();
+      }
+    });
+  });
+
   describe("--base: versions only increase, a published version keeps its integrity", () => {
     const git = (...args: string[]) =>
       execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
@@ -356,6 +407,23 @@ describe("capybara-plugin marketplace", () => {
           integrity: `sha512-${"A".repeat(86)}==`,
         },
       },
+    });
+
+    it("protects the published minimum and repairs a new entry against its package", async () => {
+      const manifest = readManifest();
+      const entry = manifest.plugins[0] as Record<string, unknown>;
+      entry.minKernel = "1.0.0";
+      writeManifest(manifest);
+      expect((await check()).findings.map((f) => f.rule)).toEqual(["marketplace-integrity"]);
+      writeManifest(EMPTY);
+      git("add", "-A");
+      git("commit", "-q", "-m", "empty");
+      base = git("rev-parse", "HEAD").trim();
+      writeManifest(manifest);
+      expect((await check()).findings.map((f) => f.rule)).toEqual(["marketplace-integrity"]);
+      expect((await syncMarketplace({ root, file, write: true, base })).findings).toEqual([]);
+      expect(readManifest().plugins[0]).not.toHaveProperty("minKernel");
+      expect((await check()).findings).toEqual([]);
     });
 
     it("passes when entries are added, reordered, edited in display fields or collapsed", async () => {

@@ -20,6 +20,7 @@ import {
   parsePluginManifest,
   pluginDescription,
   SDK_VERSION,
+  SEMVER_VERSION_RE,
 } from "@capybara-hq/plugin-sdk";
 import type { Finding } from "../check/source.js";
 import { discoverPlugins } from "../discover.js";
@@ -257,6 +258,24 @@ export async function syncMarketplace(
       // (the display fields of a listed entry are refreshed from this source plugin.json)
       const name = String(source.name);
       const version = String(pkg.version);
+      const config = pkg.capybara;
+      const minKernel = isObj(config) ? config.minKernel : undefined;
+      if (
+        (config !== undefined && !isObj(config)) ||
+        (minKernel !== undefined &&
+          (typeof minKernel !== "string" ||
+            minKernel.length > 256 ||
+            !SEMVER_VERSION_RE.test(minKernel)))
+      ) {
+        findings.push({
+          file: pkgFile,
+          line: 1,
+          rule: "marketplace-invalid",
+          message: "capybara.minKernel must be an exact semver version of at most 256 characters",
+        });
+        continue;
+      }
+      const minimum = minKernel === undefined ? {} : { minKernel };
       const mine = parsed.plugins.flatMap((e, i) => (e.name === name ? [{ e, i }] : []));
       const listed = mine.filter(({ e }) => versionOf(e) === version);
       const dropped = mine
@@ -297,6 +316,14 @@ export async function syncMarketplace(
       };
       let resourced = false;
       for (const { e } of toCompare) {
+        if (e.minKernel !== minKernel) {
+          if (opts.write) resourced = true;
+          else
+            at(
+              "marketplace-integrity",
+              `${name}@${version} must match package.json capybara.minKernel`,
+            );
+        }
         const src = "npm" in e.source ? e.source.npm : undefined;
         if (src?.package !== npm.package || src.integrity !== npm.integrity) {
           if (opts.write) {
@@ -317,12 +344,16 @@ export async function syncMarketplace(
       }
       if (kept !== undefined) {
         const was = rawEntries[kept.i];
-        keep(resourced && isObj(was) ? { ...was, source: { npm } } : was, resourced);
+        if (resourced && isObj(was)) {
+          const { minKernel: _old, ...rest } = was;
+          keep({ ...rest, ...minimum, source: { npm } }, true);
+        } else keep(was);
         continue;
       }
       const entry: MarketplaceEntry = {
         name: r.manifest.name,
         version: npm.version,
+        ...minimum,
         summary: summaryOf(r.manifest.description),
         ...(r.manifest.displayName !== undefined && { displayName: r.manifest.displayName }),
         ...(r.manifest.icon !== undefined && {
@@ -465,6 +496,8 @@ function publishedRules(base: unknown[], current: unknown[], file: string): Find
     const b = baseByKey.get(key);
     const src = (e: unknown) => (isObj(e) ? e.source : undefined);
     if (b !== undefined) {
+      if (isObj(c) && isObj(b) && c.minKernel !== b.minKernel)
+        finding("marketplace-integrity", `${key} must keep its published minKernel`);
       if (canonical(src(c)) !== canonical(src(b))) {
         finding(
           "marketplace-integrity",

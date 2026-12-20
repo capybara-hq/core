@@ -423,7 +423,7 @@ export type RunEnd =
        */
       limit?: RunLimit;
     }
-  | { status: "stopped"; byAccountId: string | null }
+  | { status: "stopped"; byAccountId: string | null; unhandled?: true }
   | {
       status: "failed";
       failureCode?: ExternalTurnFailureCode;
