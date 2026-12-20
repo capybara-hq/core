@@ -10,6 +10,33 @@ afterEach(cleanup);
 const host = (el: ReactElement) => renderWithFakeHost(el, { slot: "org.page" });
 
 describe("forwarded design components", () => {
+  it("forwards selections, descriptions and measured usage through the test host", () => {
+    const change = vi.fn();
+    host(
+      <>
+        <api.Checkbox label="Available" checked={false} onChange={change} />
+        <api.RadioGroup
+          label="Mode"
+          value="plan"
+          onChange={change}
+          options={[
+            { value: "plan", label: "Plan" },
+            { value: "ask", label: "Ask", description: "Review changes" },
+          ]}
+        />
+        <api.UsageMeter label="Five hours" pct={75} />
+      </>,
+    );
+    fireEvent.click(screen.getByRole("checkbox", { name: "Available" }));
+    expect(change).toHaveBeenCalledWith(true);
+    fireEvent.click(screen.getByRole("radio", { name: /Ask/ }));
+    expect(change).toHaveBeenCalledWith("ask");
+    expect(screen.getByText("Review changes")).toBeTruthy();
+    expect(screen.getByRole("meter", { name: "Five hours" }).getAttribute("aria-valuenow")).toBe(
+      "75",
+    );
+  });
+
   it("every design name is an export", () => {
     for (const name of DESIGN_NAMES) expect(api).toHaveProperty(name);
   });

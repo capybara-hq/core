@@ -1,6 +1,6 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { ContextMeter, DesignProvider } from "../src/index";
+import { ContextMeter, DesignProvider, UsageMeter } from "../src/index";
 
 afterEach(cleanup);
 
@@ -26,5 +26,23 @@ describe("ContextMeter", () => {
   it("over sets data-tone fail", () => {
     wrap(<ContextMeter pct={86} over />);
     expect(screen.getByRole("meter").getAttribute("data-tone")).toBe("fail");
+  });
+});
+
+describe("UsageMeter", () => {
+  it.each([
+    [0, 0],
+    [57.4, 57],
+    [125, 100],
+    [-5, 0],
+  ])("shows %s as a bounded percent", (pct, expected) => {
+    wrap(<UsageMeter label="Account usage" pct={pct} />);
+    const meter = screen.getByRole("meter", { name: "Account usage" });
+    expect(meter.getAttribute("aria-valuenow")).toBe(String(expected));
+    expect((meter.firstElementChild as HTMLElement).style.width).toBe(`${expected}%`);
+  });
+  it("hides an unknown usage value", () => {
+    wrap(<UsageMeter label="Account usage" pct={Number.NaN} />);
+    expect(screen.queryByRole("meter")).toBeNull();
   });
 });

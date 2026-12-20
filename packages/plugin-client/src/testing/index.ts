@@ -21,6 +21,7 @@ import {
   type BoardCard,
   type BoardProps,
   type CardGridProps,
+  type CheckboxProps,
   clientHost,
   type DataTableProps,
   DESIGN_NAMES,
@@ -29,6 +30,7 @@ import {
   type InputProps,
   type ObjectCardProps,
   type PrincipalPickerProps,
+  type RadioGroupProps,
   type SelectProps,
   type StatusMarkProps,
   type SwitchProps,
@@ -36,6 +38,7 @@ import {
   type TabsProps,
   type TextareaProps,
   type TextLinkProps,
+  type UsageMeterProps,
 } from "../design.js";
 import type { ComponentSlotId } from "../slots.generated.js";
 import type {
@@ -150,6 +153,52 @@ function fakeDesign(): Record<string, ComponentType<never>> {
       ),
     );
   out.Select = FakeSelect as ComponentType<never>;
+  const FakeCheckbox = (p: CheckboxProps) =>
+    createElement(
+      "label",
+      null,
+      createElement("input", {
+        type: "checkbox",
+        checked: p.checked === true,
+        disabled: p.disabled,
+        "aria-checked": p.checked === "indeterminate" ? "mixed" : p.checked,
+        onChange: () => p.onChange(p.checked !== true),
+      }),
+      p.label,
+    );
+  out.Checkbox = FakeCheckbox as ComponentType<never>;
+  const FakeRadioGroup = (p: RadioGroupProps) =>
+    createElement(
+      "div",
+      { role: "radiogroup", "aria-label": p.label },
+      ...p.options.map((o) =>
+        createElement(
+          "label",
+          { key: o.value },
+          createElement("input", {
+            type: "radio",
+            checked: o.value === p.value,
+            disabled: p.disabled || o.disabled,
+            value: o.value,
+            onChange: () => p.onChange(o.value),
+          }),
+          o.label,
+          o.description && createElement("span", null, o.description),
+        ),
+      ),
+    );
+  out.RadioGroup = FakeRadioGroup as ComponentType<never>;
+  const FakeUsageMeter = (p: UsageMeterProps) =>
+    Number.isFinite(p.pct)
+      ? createElement("meter", {
+          "aria-label": p.label,
+          "aria-valuenow": Math.min(100, Math.max(0, Math.round(p.pct))),
+          min: 0,
+          max: 100,
+          value: p.pct,
+        })
+      : null;
+  out.UsageMeter = FakeUsageMeter as ComponentType<never>;
   const FakeSwitch = (props: SwitchProps) =>
     createElement("button", {
       type: "button",
