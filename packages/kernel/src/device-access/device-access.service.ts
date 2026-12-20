@@ -504,6 +504,34 @@ export class DeviceAccessService {
     // other files just before, and runs with a new startedAt now; one row per start, also when
     // two replicas' calls both got here (the second finds the first one's process)
     if (started.state !== "running" || started.startedAt === raced.startedAt) return started;
+    const rolled = raced.state === "running";
+    await this.recordServiceStarted(call, use.deviceId, {
+      extension: caller.extension,
+      service: name,
+      serviceId: providerSpec.name,
+      deviceId: use.deviceId,
+      argv,
+      decision: record.decision,
+      rule: record.rule,
+      // a roll replaces a process running other files; a start follows a stopped service
+      reason: rolled ? "files_changed" : "start",
+      startedAt: started.startedAt,
+      filesDigest: started.filesDigest ?? digest,
+      ...(rolled && {
+        replacedStartedAt: raced.startedAt,
+        ...(raced.filesDigest !== undefined && { replacedFilesDigest: raced.filesDigest }),
+      }),
+    });
+    return started;
+  }
+
+  /** The launch intent committed before provider I/O. Fence the observation separately. */
+  @Transactional()
+  private async recordServiceStarted(
+    call: Pick<ToolCallContext, "orgId" | "accountId">,
+    deviceId: string,
+    detail: Record<string, unknown> & { serviceId: string; startedAt: string | null },
+  ): Promise<void> {
     // the start's own row, written by whichever call saw it first (a check, then the insert: two
     // replicas reaching it in the same milliseconds may still both write)
     const seen = await this.db
@@ -511,38 +539,20 @@ export class DeviceAccessService {
       .select("id")
       .where("org_id", "=", call.orgId)
       .where("action", "=", "device.service_started")
-      .where("target", "=", use.deviceId)
-      .where(sql<string>`detail->>'serviceId'`, "=", providerSpec.name)
-      .where(sql<string>`detail->>'startedAt'`, "=", started.startedAt)
+      .where("target", "=", deviceId)
+      .where(sql<string>`detail->>'serviceId'`, "=", detail.serviceId)
+      .where(sql<string>`detail->>'startedAt'`, "=", detail.startedAt)
       // the start just happened: the (org_id, at) index keeps the range tiny
       .where("at", ">=", sql<Date>`now() - interval '10 minutes'`)
       .executeTakeFirst();
-    if (seen !== undefined) return started;
-    const rolled = raced.state === "running";
+    if (seen !== undefined) return;
     await audit(this.db, {
       actorAccountId: call.accountId,
       orgId: call.orgId,
       action: "device.service_started",
-      target: use.deviceId,
-      detail: {
-        extension: caller.extension,
-        service: name,
-        serviceId: providerSpec.name,
-        deviceId: use.deviceId,
-        argv,
-        decision: record.decision,
-        rule: record.rule,
-        // a roll replaces a process running other files; a start follows a stopped service
-        reason: rolled ? "files_changed" : "start",
-        startedAt: started.startedAt,
-        filesDigest: started.filesDigest ?? digest,
-        ...(rolled && {
-          replacedStartedAt: raced.startedAt,
-          ...(raced.filesDigest !== undefined && { replacedFilesDigest: raced.filesDigest }),
-        }),
-      },
+      target: deviceId,
+      detail,
     });
-    return started;
   }
 
   /**

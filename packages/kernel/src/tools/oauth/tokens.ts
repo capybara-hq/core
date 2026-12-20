@@ -286,13 +286,14 @@ export interface OAuthStore {
     connectorId: string,
     owner: OAuthOwner,
   ): Promise<OAuthTokenRecord | null>;
-  writeTokens(
+  /** Replace only the credential used for the request. A null result clears a definitive rejection. */
+  compareAndSet(
     orgId: string,
     connectorId: string,
     owner: OAuthOwner,
-    rec: OAuthTokenRecord,
-  ): Promise<void>;
-  deleteTokens(orgId: string, connectorId: string, owner: OAuthOwner): Promise<void>;
+    expected: OAuthTokenRecord | null,
+    next: OAuthTokenRecord | null,
+  ): Promise<boolean>;
 }
 
 /** 取 token 所需的认证方式字段（与 credentials.ts 的 OAuthAuth 对应）。 */
@@ -464,28 +465,24 @@ export class OAuthTokens {
     if (audience && oauthAudience(audience.endpoint, client) !== audience.binding) {
       throw new OAuthReconnectRequired(owner, true);
     }
-    const invalidate = async (reason: string): Promise<string> => {
-      const current = await this.store.readTokens(orgId, connectorId, owner);
-      checkAudience(current, owner, audience);
-      const unchanged =
-        current !== null &&
-        rec !== null &&
-        current.access_token === rec.access_token &&
-        current.refresh_token === rec.refresh_token;
-      if (current !== null && !unchanged) return current.access_token;
-      // still ours (renewing a held lease is harmless right before the delete)
-      if (current !== null && !(await this.locks.renew(lockKey, lockId, lockTtlMs))) {
-        // 锁已不归自己（过期）：不删，交给持锁者；这次按暂时不可用处理
-        throw new OAuthUnavailable();
+    // No transaction spans the request or the lease renewal. A reconnect can replace
+    // the credential during either, so the store compares the original record atomically.
+    const commit = async (next: OAuthTokenRecord | null): Promise<string> => {
+      if (!(await this.locks.renew(lockKey, lockId, lockTtlMs))) throw new OAuthUnavailable();
+      if (!(await this.store.compareAndSet(orgId, connectorId, owner, rec, next))) {
+        const winner = await this.store.readTokens(orgId, connectorId, owner);
+        checkAudience(winner, owner, audience);
+        if (!winner) throw new OAuthReconnectRequired(owner);
+        return winner.access_token;
       }
-      if (current !== null) await this.store.deleteTokens(orgId, connectorId, owner);
-      this.log.warn("oauth credential invalidated", { connectorId, owner: owner.kind, reason });
+      if (next) return next.access_token;
+      this.log.warn("oauth credential invalidated", { connectorId, owner: owner.kind });
       throw new OAuthReconnectRequired(owner);
     };
     let next: OAuthTokenRecord;
     try {
       if (auth.type === "oauth_code") {
-        if (rec?.refresh_token === undefined) return await invalidate("no_refresh_token");
+        if (rec?.refresh_token === undefined) throw new OAuthReconnectRequired(owner);
         next = await tokenRequest(
           client,
           {
@@ -510,20 +507,18 @@ export class OAuthTokens {
       }
     } catch (e) {
       if (e instanceof OAuthGrantError) {
-        if (INVALIDATING_ERRORS.has(e.error)) return invalidate(e.error);
+        if (INVALIDATING_ERRORS.has(e.error)) return commit(null);
         // invalid_scope / invalid_request 等：配置问题，凭据保留
         this.log.warn("oauth token request rejected", { connectorId, error: e.error });
         throw new OAuthUnavailable(
           `Could not obtain an access token: the authorization server rejected the request (${e.error}). Ask an administrator to check the app.`,
         );
       }
-      // invalidate() inside the try ends in a reconnect (or unavailable): never "request failed"
       if (e instanceof OAuthUnavailable || e instanceof OAuthReconnectRequired) throw e;
       // URL 校验失败等（配置问题）：按不可用处理，不删凭据
       this.log.warn("oauth token request failed", { connectorId, err: e });
       throw new OAuthUnavailable();
     }
-    await this.store.writeTokens(orgId, connectorId, owner, { ...next, refreshed_at: Date.now() });
-    return next.access_token;
+    return commit({ ...next, refreshed_at: Date.now() });
   }
 }

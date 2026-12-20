@@ -17,8 +17,10 @@ import { kernelDb } from "../../../src/db/kernel-schema.js";
 import { migrate } from "../../../src/db/migrator.js";
 import { createDb } from "../../../src/db/pool.js";
 import { withOrgScope } from "../../../src/infra/database/org-scope.js";
+import { withTransactionFence } from "../../../src/infra/database/transaction-host.js";
 import { LockService } from "../../../src/infra/lock/lock.service.js";
 import { createLogger } from "../../../src/log.js";
+import { ExecutionRevoked } from "../../../src/runtime/run-execution.js";
 import {
   type ConnectorAuth,
   CredentialMissing,
@@ -169,6 +171,87 @@ const refreshes = (as: FakeOAuthServer) =>
   as.tokenRequests.filter((r) => r.grantType === "refresh_token");
 
 describe("OAuth 刷新加锁（双副本）", () => {
+  it("stores a rotating refresh after the invoking run loses its claim", async () => {
+    let current = true;
+    const as = await startFakeOAuthServer({
+      clients: [pub],
+      beforeRefresh: () => {
+        current = false;
+      },
+    });
+    stops.push(() => as.stop());
+    const a = replica();
+    const id = "app_rotation_takeover";
+    const t = await seed(a, as, id);
+    await withTransactionFence(
+      async () => {
+        if (!current) throw new ExecutionRevoked();
+      },
+      () => unauthorized(a, id, { headers: { Authorization: `Bearer ${t.access_token}` } }),
+    );
+    expect(current).toBe(false);
+    expect(refreshes(as).map((r) => r.status)).toEqual([200]);
+    const stored = await replica().oauthTokens(ORG, id, { kind: "user", accountId: ACCOUNT });
+    expect(stored?.refresh_token).toBeDefined();
+    expect(stored?.refresh_token === t.refresh_token).toBe(false);
+    expect(as.verify(stored?.access_token ?? "")).toBe(true);
+  });
+
+  it("refuses a late successful rotation over a replacement by a second replica", async () => {
+    const started = gate();
+    const release = gate();
+    const as = await startFakeOAuthServer({
+      clients: [pub],
+      beforeRefresh: () => {
+        started.open();
+        return release.promise;
+      },
+    });
+    stops.push(() => as.stop());
+    const a = replica();
+    const b = replica();
+    const id = "app_stale_rotation";
+    const t = await seed(a, as, id);
+    const owner = { kind: "user" as const, accountId: ACCOUNT };
+    const original = await b.oauthTokens(ORG, id, owner);
+    if (!original) throw new Error("Expected the seeded credential");
+    const fresh = await issueTokens(as);
+    const pending = unauthorized(a, id, { headers: { Authorization: `Bearer ${t.access_token}` } });
+    try {
+      await Promise.race([started.promise, pending]);
+      await b.setOAuthTokens(ORG, id, owner, {
+        ...original,
+        access_token: fresh.access_token,
+        refresh_token: fresh.refresh_token,
+      });
+    } finally {
+      release.open();
+    }
+    await pending;
+    expect(refreshes(as).map((r) => r.status)).toEqual([200]);
+    const saved = await b.oauthTokens(ORG, id, owner);
+    expect(saved?.refresh_token === fresh.refresh_token).toBe(true);
+    expect(saved?.access_token === fresh.access_token).toBe(true);
+  });
+
+  it("keeps a credential without a refresh token and asks to reconnect", async () => {
+    const as = await startFakeOAuthServer({ clients: [pub] });
+    stops.push(() => as.stop());
+    const a = replica();
+    const id = "app_no_refresh";
+    const t = await seed(a, as, id);
+    const owner = { kind: "user" as const, accountId: ACCOUNT };
+    const rec = await a.oauthTokens(ORG, id, owner);
+    if (!rec) throw new Error("Expected the seeded credential");
+    delete rec.refresh_token;
+    await a.setOAuthTokens(ORG, id, owner, rec);
+    await expect(
+      unauthorized(a, id, { headers: { Authorization: `Bearer ${t.access_token}` } }),
+    ).rejects.toBeInstanceOf(CredentialMissing);
+    expect(await a.status(ORG, id, AUTH, ACCOUNT)).toBe("connected");
+    expect(refreshes(as)).toHaveLength(0);
+  });
+
   it("两个副本同时收到 401（各 5 个并发请求）→ 只刷新一次，全部拿到同一个新 token", async () => {
     const as = await startFakeOAuthServer({ clients: [pub], tokenDelayMs: 300 });
     stops.push(() => as.stop());
@@ -238,17 +321,25 @@ describe("OAuth 刷新加锁（双副本）", () => {
     }
   });
 
-  it("refresh 被拒（invalid_grant）→ 凭据删除，抛 CredentialMissing（personal）", async () => {
+  it("clears a definitively rejected refresh exactly once and requires reconnect", async () => {
     const as = await startFakeOAuthServer({ clients: [pub] });
     stops.push(() => as.stop());
     const a = replica();
     const t = await seed(a, as, "app_lock_2");
     as.revokeRefreshTokens();
     const stale = { headers: { Authorization: `Bearer ${t.access_token}` } };
-    const err = await unauthorized(a, "app_lock_2", stale).catch((e) => e);
+    const clear = vi.spyOn(a, "clear");
+    const err = await withTransactionFence(
+      async () => {
+        throw new ExecutionRevoked();
+      },
+      () => unauthorized(a, "app_lock_2", stale),
+    ).catch((e) => e);
     expect(err).toBeInstanceOf(CredentialMissing);
     expect((err as CredentialMissing).ownership).toBe("personal");
     expect(await a.status(ORG, "app_lock_2", AUTH, ACCOUNT)).toBe("missing");
+    await expect(unauthorized(a, "app_lock_2", stale)).rejects.toBeInstanceOf(CredentialMissing);
+    expect(clear).toHaveBeenCalledTimes(1);
   });
 
   it("429 / 408 / WAF 403 / 没有错误码的 400 / invalid_scope → 暂时不可用，凭据保留", async () => {

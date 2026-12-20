@@ -174,11 +174,10 @@ function memoryTokens(client: OAuthClientRecord, rec: OAuthTokenRecord) {
   const store: OAuthStore = {
     readClient: async () => client,
     readTokens: async () => tokens,
-    writeTokens: async (_o, _c, _w: OAuthOwner, r) => {
-      tokens = r;
-    },
-    deleteTokens: async () => {
-      tokens = null;
+    compareAndSet: async (_o, _c, _w, expected, next) => {
+      if (tokens !== expected) return false;
+      tokens = next;
+      return true;
     },
   };
   const held = new Set<string>();

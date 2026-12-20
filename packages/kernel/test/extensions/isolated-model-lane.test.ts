@@ -44,7 +44,7 @@ import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { packagePath } from "../../src/packages/tgz.js";
 import { prepareModelStream } from "../../src/runtime/providers.js";
-import { RunExecution } from "../../src/runtime/run-execution.js";
+import { ExecutionRevoked, RunExecution } from "../../src/runtime/run-execution.js";
 import { providerRegistryFor } from "../helpers/runtime.js";
 import { packModelFixture } from "./isolated-model-archive.js";
 import { type CredentialTrace, credentialCases } from "./isolated-model-credential-lane.js";
@@ -443,7 +443,16 @@ async function ready(orgId: string) {
   };
 }
 
-const execution = new RunExecution(undefined as never, undefined as never, undefined as never);
+// This lane exercises provider grants without a database. The run remains current until
+// withClaim closes the scope, when dispatch must stop before touching the provider.
+const execution = new RunExecution(
+  undefined as never,
+  undefined as never,
+  {
+    current: () => undefined,
+    run: async (check: () => Promise<void>) => check(),
+  } as never,
+);
 const claim = {
   orgId: "a",
   rootId: "root",
@@ -596,7 +605,7 @@ it("refuses detached model work after its execution scope closes", async () => {
     "one",
   );
   gate1.open();
-  await expect(late).rejects.toMatchObject({ code: "agent.model_unavailable" });
+  await expect(late).rejects.toBeInstanceOf(ExecutionRevoked);
 });
 
 it("keeps each isolated catalog private even when both orgs follow platform config", async () => {

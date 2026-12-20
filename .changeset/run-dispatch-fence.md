@@ -3,4 +3,4 @@
 "@capybara-hq/capybara": patch
 ---
 
-Recheck the active execution claim at tool and model dispatch and require transactional writes under a run fence. A replaced worker cannot record sandbox lifecycle changes or archive tool results.
+Recheck the active execution claim at tool and model dispatch and require transactional writes under a run fence. A replaced worker cannot archive tool results. Sandbox cleanup stays under its lease, and OAuth refresh results are committed only if the original credential is still current.

@@ -2790,8 +2790,7 @@ export class SandboxService {
         );
       const shared = await lease.downgrade();
       await this.register(env, shared.token);
-      // A worker report takes its own shared lease only after the exclusive
-      // lifecycle lease has been downgraded.
+      // Lease-fenced E2B reports check the live device under a shared lease after downgrade.
       if (p.plugin === "device-e2b" && (s.info.fresh || s.resumed))
         await runOutsideTransaction(() =>
           this.reports.refresh(

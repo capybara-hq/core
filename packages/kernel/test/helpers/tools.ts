@@ -75,6 +75,7 @@ export function credentialsFor(
     oauth?.locks ?? (undefined as never),
     oauth?.redis ?? (undefined as never),
     { run: (_owner, _scope, work) => work(safeFetch), fenceAfterCommit: () => {} },
+    handlesFor(db).txHost,
   );
 }
 
