@@ -1,5 +1,4 @@
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -30,6 +29,7 @@ import {
   type TestKernel,
   testKernelConfig,
 } from "./kernel-helpers.js";
+import { livePackedModelNet, packedModelSecrets } from "./packed-model-secrets.js";
 
 export interface PackedModel {
   plugin: string;
@@ -176,35 +176,15 @@ export async function openPackedModel(
     });
     const { plugin } = target;
     if (section.name !== plugin) throw new Error("Unexpected model archive");
-    const settings = { ...target.config };
-    const placements = section.manifest.permissions?.credentialPlacements ?? [];
-    const secrets = section.manifest.config.deployment.filter((f) => f.secret).map((f) => f.path);
-    if (live && Object.keys(live).some((field) => !secrets.includes(field)))
-      throw new Error("Unreviewed credential");
-    for (const field of secrets) {
-      if (
-        Object.hasOwn(settings, field) ||
-        !placements.some(
-          (p) =>
-            p.scheme === "bearer" && p.field === field && p.operation.startsWith("model-provider."),
-        )
-      )
-        throw new Error("Expected a brokered model secret");
-      const endpoint = placements.find(
-        (p) =>
-          p.scheme === "bearer" && p.field === field && p.destination.kind === "model-endpoint",
-      )?.destination;
-      const fakeValue = () => {
-        if (endpoint?.kind !== "model-endpoint") return randomUUID();
-        const entries = settings[endpoint.field];
-        if (!Array.isArray(entries)) throw new Error("Missing model endpoints");
-        return Object.fromEntries(entries.map((entry) => [entry.name, randomUUID()]));
-      };
-      const value = live ? live[field] : fakeValue();
-      if (!value) throw new Error("Missing model credential");
-      settings[field] = value;
-    }
-    const config = { extensionConfig: { [plugin]: settings }, roles: ["api", "worker"] };
+    const settings = packedModelSecrets(section.manifest, target.config, live);
+    // A live run on a proxy-only host reaches the vendor through the same proxy on both tiers.
+    const egress = live ? livePackedModelNet(process.env) : undefined;
+    if (egress && upstream) throw new Error("A fake upstream takes no egress proxy");
+    const config = {
+      extensionConfig: { [plugin]: settings },
+      roles: ["api", "worker"],
+      ...(egress && { net: egress }),
+    };
     const extensions = [archive.file];
     const net: IsolationSeamsInput["net"] = upstream && (await fakeNet(work, upstream, cleanups));
     const stack = await startIsolationStack(profile);
