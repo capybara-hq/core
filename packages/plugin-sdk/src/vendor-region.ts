@@ -188,7 +188,6 @@ export function vendorRegionBase(
   if (workspace !== undefined) {
     if (typeof workspace !== "string" || !WORKSPACE.test(workspace) || /^..--/.test(workspace))
       return;
-    workspace = workspace.toLowerCase();
   }
   if (region === "us-east-1") return { origin: p.shared["us-east-1"], prefix: p.prefix };
   if (!(p.workspaceRegions as readonly string[]).includes(region)) return;

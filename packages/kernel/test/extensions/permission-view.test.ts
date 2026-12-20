@@ -625,7 +625,7 @@ it("shows both exchange destinations and treats the exact operation key as sensi
       entries: [
         {
           value:
-            "placement:tenant (bearer): GET https://directory.example/members via POST https://auth.example/token",
+            "placement:tenant (bearer): GET https://directory.example/members/** (any subpath or query) via POST https://auth.example/token",
           sensitive: true,
           granted: true,
         },
@@ -666,7 +666,7 @@ it("shows every origin a vendor-region placement can reach, verbatim", () => {
       entries: [
         {
           value:
-            "placement:chat (bearer): POST vendor-region:bailian-v1 {https://dashscope-us.aliyuncs.com | https://dashscope.aliyuncs.com | https://{workspaceId}.cn-beijing.maas.aliyuncs.com | https://{workspaceId}.ap-southeast-1.maas.aliyuncs.com | https://{workspaceId}.cn-hongkong.maas.aliyuncs.com | https://{workspaceId}.ap-northeast-1.maas.aliyuncs.com | https://{workspaceId}.eu-central-1.maas.aliyuncs.com}/api/v1/services/aigc/text-generation/generation from config:apiKey",
+            "placement:chat (bearer): POST vendor-region:bailian-v1 {https://dashscope-us.aliyuncs.com | https://dashscope.aliyuncs.com | https://{workspaceId}.cn-beijing.maas.aliyuncs.com | https://{workspaceId}.ap-southeast-1.maas.aliyuncs.com | https://{workspaceId}.cn-hongkong.maas.aliyuncs.com | https://{workspaceId}.ap-northeast-1.maas.aliyuncs.com | https://{workspaceId}.eu-central-1.maas.aliyuncs.com}/api/v1/services/aigc/text-generation/generation [X-DashScope-SSE: enable] from config:apiKey",
         },
       ],
     },
@@ -795,9 +795,31 @@ it("discloses model and task segments and the closed catalog query in review", (
   const review = JSON.stringify(
     permissionGroups({
       ...base,
-      permissions: { ...base.permissions, credentialPlacements: [model, lookup, task] },
+      permissions: {
+        ...base.permissions,
+        credentialPlacements: [
+          model,
+          lookup,
+          task,
+          {
+            ...model,
+            id: "subtree",
+            method: "POST",
+            pathPrefix: "/v1",
+            placement: { kind: "bearer" },
+          },
+          {
+            ...task,
+            id: "async",
+            method: "POST",
+            pathPrefix: "/services/aigc/text2image/image-synthesis",
+          },
+        ],
+      },
     }),
   );
+  expect(review).toContain("/v1/** (any subpath or query)");
+  expect(review).toContain("/image-synthesis [X-DashScope-Async: enable]");
   expect(review).toContain("/v1/models/{id}");
   expect(review).toContain("/api/v1/tasks/{id}");
   expect(review).toContain(
