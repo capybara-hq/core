@@ -4,6 +4,7 @@
  * keys the kernel owns (assert on them instead of copying their values).
  */
 export {
+  assertIsolatedToolSchema,
   type ConversationEvent,
   createDb,
   gatewayReplicasKey,
