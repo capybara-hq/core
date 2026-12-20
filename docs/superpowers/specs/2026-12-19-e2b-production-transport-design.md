@@ -338,7 +338,16 @@ These cover `device-provider@2` as `SandboxService` calls it, with real callers 
     `createFileSystem`, `instance` for E2B's (M8).
   - `createFileSystem` performs the cloud create (§5).
   - `create` and `resume` connect, with `memory: false` when paused.
-  - `suspend` and `destroy` close the network, then pause without memory.
+  - The kernel schedules idle suspension first. Create and connect use the greater of the
+    configured timeout and the idle interval plus two minutes for the minute sweep. Ordinary
+    activity refreshes the timeout, allowing for the command duration as well. Refuse a
+    required timeout above 86,400 seconds. The effective create timeout enters the profile.
+  - `suspend` and `destroy` close the network, then pause without memory. Only a confirmed
+    close and pause records a closed policy for this allocation. Finding an already paused
+    sandbox without that proof leaves the network unknown.
+  - Until paused policy updates are verified, close and read back the network immediately
+    after connect. On a cold boot, any processes swept by `settle` or a failed boot-window
+    check make that incarnation unusable. No work may run on it.
   - `destroyFileSystem` deletes.
   - The `*ByName` variants resolve only through the ledger.
 - **Work.**
@@ -346,7 +355,12 @@ These cover `device-provider@2` as `SandboxService` calls it, with real callers 
     run through the agent.
   - `kill({ tags })` uses the agent's tagged kill and `kill.all`, with the plugin's settlement
     rules moved host-side: tombstones even while paused, never resume for a kill, `settle`
-    before work on resume, and only verified deletion acknowledges every tag.
+    before work on resume, and only verified deletion acknowledges every tag. The host
+    accepts stops only for known launch records or command intents. It verifies the agent
+    version and the complete receipt for both direct kills and replay.
+  - P2 returns no eviction watermark. At settle the kernel keeps the newest 4,096 tags
+    issued by the settle timestamp and all future tags. It refuses launch below the retained
+    range and fails closed if replay would exceed 4,096 stops.
   - File work: `readFile`, `stat`, `list` and `scan` through the agent. `writeFile` uploads
     through envd `/files` into root-only staging, then `file.commit`.
 - **Network.** `OperationRules.publicNetwork` (`open` or an allowlist) through
@@ -637,7 +651,7 @@ route with a retained version.
   per-sandbox row (there is no org to scope it to).
 - **Alert (N5).** Any non-zero `e2b_orphans` alerts. A late create means the 180 s assumption
   broke. An unknown marker means another kernel uses our deployment marker.
-- **Cost bound (N5).** A late orphan runs at most `min(timeoutSeconds, 20 min)`. It pauses
+- **Cost bound (N5).** A late orphan runs at most `min(effective create timeout, 20 min)`. It pauses
   itself when the timeout expires (`autoPause`), and stays as paused storage until the second
   sweep deletes it, at most 20 min after it first appears in a listing.
 
