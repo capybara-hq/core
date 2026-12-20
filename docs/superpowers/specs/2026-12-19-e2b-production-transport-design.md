@@ -373,10 +373,14 @@ These cover `device-provider@2` as `SandboxService` calls it, with real callers 
     before pause, and `DENIED` / `OPEN_DENIED` from the SDK.
   - Private hosts are refused without asking, because E2B devices declare no `privateHosts`
     (the rule "private hosts require grants" holds trivially).
-- **Deferred: services and host-held streams.** `ensureService`, `stopService`,
-  `serviceStatus`, `serviceRequest` and `openStream` are **refused** on isolated E2B in the first
-  release, never half-built. They are owed before P1 publishes at 5.3a. Browser on an E2B device
-  needs them, and publishing without them would break it. That is a separate step (§10, PR 6).
+- **Sandbox services and host-held streams (PR 6, before P1).** Use the shared v2
+  `service.*` contract in the [Docker spec §2.4](2026-12-19-docker-production-transport-design.md#24-the-agent-contract-under-optcap-image-contract-v2-shared-with-e2b).
+  Each step is one framed supervisor invocation over the allocation's pinned envd endpoint
+  with the existing 15 s request cap and any shorter remaining deadline. No public port,
+  extra host or child network access. Apply the instance rules before launch and refuse
+  unsupported routes and host admissions. Check the allocation UUID and live revision grant
+  throughout the stream. Close never connects or resumes a replacement VM. Lost contact leaves
+  the agent lease to reap the relay. Keep production gated until the image implements the verbs.
 
 ### 4.3 The in-VM agent: image contract v2 (owned by #2298)
 
