@@ -44,6 +44,9 @@ import type {
   SheetProps,
   SpinnerProps,
   StackProps,
+  CheckboxProps,
+  RadioGroupProps,
+  UsageMeterProps,
   SwitchProps,
   TabsProps,
   TextProps,
@@ -93,6 +96,9 @@ import type {
   Sheet,
   Spinner,
   Stack,
+  Checkbox,
+  RadioGroup,
+  UsageMeter,
   Switch,
   Tabs,
   Text,
@@ -148,6 +154,9 @@ accepts<Narrow<Hosted<SettingsPageProps>, DP<typeof SettingsPage>>, DP<typeof Se
 accepts<Narrow<SheetProps, DP<typeof Sheet>>, DP<typeof Sheet>>(true);
 accepts<Narrow<SpinnerProps, DP<typeof Spinner>>, DP<typeof Spinner>>(true);
 accepts<Narrow<StackProps, DP<typeof Stack>>, DP<typeof Stack>>(true);
+accepts<Narrow<CheckboxProps, DP<typeof Checkbox>>, DP<typeof Checkbox>>(true);
+accepts<Narrow<RadioGroupProps, DP<typeof RadioGroup>>, DP<typeof RadioGroup>>(true);
+accepts<Narrow<UsageMeterProps, DP<typeof UsageMeter>>, DP<typeof UsageMeter>>(true);
 accepts<Narrow<SwitchProps, DP<typeof Switch>>, DP<typeof Switch>>(true);
 accepts<Narrow<TabsProps, DP<typeof Tabs>>, DP<typeof Tabs>>(true);
 accepts<Narrow<TextProps, DP<typeof Text>>, DP<typeof Text>>(true);
@@ -196,6 +205,9 @@ known<Hosted<SettingsPageProps>, DP<typeof SettingsPage>>(true);
 known<SheetProps, DP<typeof Sheet>>(true);
 known<SpinnerProps, DP<typeof Spinner>>(true);
 known<StackProps, DP<typeof Stack>>(true);
+known<CheckboxProps, DP<typeof Checkbox>>(true);
+known<RadioGroupProps, DP<typeof RadioGroup>>(true);
+known<UsageMeterProps, DP<typeof UsageMeter>>(true);
 known<SwitchProps, DP<typeof Switch>>(true);
 known<TabsProps, DP<typeof Tabs>>(true);
 known<TextProps, DP<typeof Text>>(true);

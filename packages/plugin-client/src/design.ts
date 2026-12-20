@@ -12,6 +12,7 @@ export const DESIGN_NAMES = [
   "Card",
   "CardGrid",
   "CellTitle",
+  "Checkbox",
   "DangerConfirm",
   "DataTable",
   "DetailPage",
@@ -37,6 +38,7 @@ export const DESIGN_NAMES = [
   "Popover",
   "PrincipalPicker",
   "PropertySection",
+  "RadioGroup",
   "Segmented",
   "Select",
   "SettingsPage",
@@ -50,6 +52,7 @@ export const DESIGN_NAMES = [
   "TextLink",
   "Textarea",
   "Tooltip",
+  "UsageMeter",
   "ViewBlocks",
 ] as const;
 
@@ -114,6 +117,23 @@ export interface StackProps {
   justify?: "start" | "center" | "end" | "between";
   wrap?: boolean;
   children?: ReactNode;
+}
+export interface CheckboxProps {
+  checked: boolean | "indeterminate";
+  onChange: (next: boolean) => void;
+  label: string;
+  disabled?: boolean;
+}
+export interface RadioGroupProps {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  disabled?: boolean;
+  options: { value: string; label: string; description?: string; disabled?: boolean }[];
+}
+export interface UsageMeterProps {
+  label: string;
+  pct: number;
 }
 export interface SwitchProps {
   checked: boolean;
@@ -725,6 +745,9 @@ export const Kbd = forward<KbdProps>("Kbd");
 export const Logo = forward<LogoProps>("Logo");
 export const Spinner = forward<SpinnerProps>("Spinner");
 export const Stack = forward<StackProps>("Stack");
+export const Checkbox = forward<CheckboxProps>("Checkbox");
+export const RadioGroup = forward<RadioGroupProps>("RadioGroup");
+export const UsageMeter = forward<UsageMeterProps>("UsageMeter");
 export const Switch = forward<SwitchProps>("Switch");
 export const Text = forward<TextProps>("Text");
 export const Tooltip = forward<TooltipProps>("Tooltip");

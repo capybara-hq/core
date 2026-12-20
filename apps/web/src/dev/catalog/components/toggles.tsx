@@ -1,4 +1,4 @@
-import { Checkbox, Grid, RadioGroup, Stack, Switch, Text } from "@capybara-hq/design";
+import { Checkbox, Grid, RadioGroup, Stack, Switch, Text, UsageMeter } from "@capybara-hq/design";
 import { useState } from "react";
 import { FORM_TRIGGERS } from "../fixtures";
 import { Row, Section } from "../frame";
@@ -34,6 +34,14 @@ export function TogglesSection() {
           onChange={noop}
           options={FORM_TRIGGERS.map((o) => ({ value: o.value, label: o.label }))}
         />
+      </Row>
+      <Row label="用量">
+        <Stack gap={4}>
+          <Text variant="small">5 小时额度已用 25%</Text>
+          <UsageMeter label="5 小时额度已用" pct={25} />
+          <Text variant="small">7 天额度已用 68%</Text>
+          <UsageMeter label="7 天额度已用" pct={68} />
+        </Stack>
       </Row>
       <Row label="开关">
         <Stack direction="row" gap={8} align="center">
