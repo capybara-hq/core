@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   lstat,
@@ -9,11 +10,13 @@ import {
   rename,
   rm,
   stat,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import type { ExtensionManifest } from "@capybara-hq/plugin-sdk";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { reviewedPackageFiles } from "../../src/extensions/package-files.js";
@@ -127,6 +130,40 @@ describe("syncPackage", () => {
     const before = gets;
     await syncPackage(dir, "sync-demo", digest, blobs);
     expect(gets).toBe(before + 1);
+    expect(await readdir(join(root, "dist"))).toEqual(["index.mjs"]);
+  });
+
+  it("unpacks again when the host SDK link points at another directory", async () => {
+    const root = join(dir, "sync-demo", digest.slice(0, 16));
+    const sdk = join(root, "node_modules/@capybara-hq/plugin-sdk");
+    const real = await readlink(sdk);
+    const fake = await mkdtemp(join(tmpdir(), "plugin-sync-fake-sdk-"));
+    await writeFile(
+      join(fake, "package.json"),
+      JSON.stringify({ name: "@capybara-hq/plugin-sdk" }),
+    );
+    await rm(sdk);
+    await symlink(fake, sdk, "dir");
+    await syncPackage(dir, "sync-demo", digest, blobs);
+    expect(await readlink(sdk)).toBe(real);
+    await rm(fake, { recursive: true, force: true });
+  });
+
+  it("unpacks again when a planted link sits where a migration would be read", async () => {
+    const root = join(dir, "sync-demo", digest.slice(0, 16));
+    const outside = await mkdtemp(join(tmpdir(), "plugin-sync-sql-"));
+    await writeFile(join(outside, "evil.sql"), "DROP TABLE everything;");
+    await mkdir(join(root, "migrations"), { recursive: true });
+    await symlink(join(outside, "evil.sql"), join(root, "migrations/9999_x.sql"));
+    await syncPackage(dir, "sync-demo", digest, blobs);
+    expect(await readdir(root)).not.toContain("migrations");
+    await rm(outside, { recursive: true, force: true });
+  });
+
+  it("unpacks again when the root holds a FIFO", async () => {
+    const root = join(dir, "sync-demo", digest.slice(0, 16));
+    await promisify(execFile)("mkfifo", [join(root, "dist/pipe")]);
+    await syncPackage(dir, "sync-demo", digest, blobs);
     expect(await readdir(join(root, "dist"))).toEqual(["index.mjs"]);
   });
 

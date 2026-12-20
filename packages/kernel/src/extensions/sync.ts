@@ -1,6 +1,18 @@
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, realpathSync } from "node:fs";
-import { mkdir, readdir, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { constants, existsSync, realpathSync } from "node:fs";
+import {
+  lstat,
+  mkdir,
+  open,
+  readdir,
+  readFile,
+  readlink,
+  rename,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { dirname, join, relative, resolve as resolvePath, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
@@ -77,15 +89,33 @@ function hostPackageDirs(): Map<string, string> {
  * never from the marker), every file's content matches, and the host package links are there.
  * The marker alone binds nothing (it is written into the same root): a root unpacked from another
  * archive with a self-consistent marker does not match `reviewed` and is never reused.
+ *
+ * The tree is walked with `lstat` ({@link walkRoot}): a symbolic link is allowed only as exactly
+ * one host package link whose target is that host copy ({@link hostPackageDirs}); any other link
+ * (a planted `node_modules/@capybara-hq/plugin-sdk`, a `migrations/9999_x.sql` pointing elsewhere)
+ * and any FIFO, socket or device make the root not intact, so it is unpacked again.
  */
 async function intact(
   root: string,
   sha: string,
   reviewed: PackageFileDigests,
 ): Promise<Marker | undefined> {
+  let tree: RootTree;
+  try {
+    tree = await walkRoot(root);
+  } catch {
+    return undefined;
+  }
+  if (tree.special) return undefined;
+  const hosts = hostPackageDirs();
+  if (tree.links.size !== hosts.size) return undefined;
+  for (const [pkg, target] of hosts) {
+    if (tree.links.get(["node_modules", ...pkg.split("/")].join("/")) !== target) return undefined;
+  }
+  if (!tree.files.has(MARKER)) return undefined;
   let marker: Marker;
   try {
-    marker = JSON.parse(await readFile(join(root, MARKER), "utf8")) as Marker;
+    marker = JSON.parse(await readRegular(join(root, MARKER), "utf8")) as Marker;
   } catch {
     return undefined;
   }
@@ -95,41 +125,61 @@ async function intact(
   const listed = Object.entries(marker.files);
   if (listed.length !== reviewed.size || listed.some(([path, d]) => reviewed.get(path) !== d))
     return undefined;
-  for (const [path, digest] of Object.entries(marker.files)) {
-    if (!isSafePackagePath(path)) return undefined;
+  // the regular files in the tree are exactly the reviewed ones (and the marker)
+  if (tree.files.size !== reviewed.size + 1) return undefined;
+  for (const [path, digest] of reviewed) {
+    if (!isSafePackagePath(path) || !tree.files.has(path)) return undefined;
     try {
-      if (sha256(await readFile(join(root, path))) !== digest) return undefined;
+      if (sha256(await readRegular(join(root, path))) !== digest) return undefined;
     } catch {
       return undefined;
     }
   }
-  for (const pkg of HOST_PROVIDED_PACKAGES) {
-    if (!existsSync(join(root, "node_modules", ...pkg.split("/"), "package.json")))
-      return undefined;
-  }
-  // 文件集合也要一致：多出来的文件（不在校验文件里）同样视为不完整，重新解包
-  let present: string[];
-  try {
-    present = (await listFiles(root)).filter((f) => f !== MARKER);
-  } catch {
-    return undefined;
-  }
-  const expected = Object.keys(marker.files);
-  if (present.length !== expected.length || present.some((f) => !Object.hasOwn(marker.files, f))) {
-    return undefined;
-  }
   return marker;
 }
 
-/** 列出目录下的全部普通文件（相对路径，`/` 分隔；不跟随符号链接，宿主包链接不算）。 */
-async function listFiles(root: string, sub = ""): Promise<string[]> {
-  const out: string[] = [];
-  for (const e of await readdir(join(root, sub), { withFileTypes: true })) {
-    const rel = sub === "" ? e.name : `${sub}/${e.name}`;
-    if (e.isDirectory()) out.push(...(await listFiles(root, rel)));
-    else if (e.isFile()) out.push(rel);
+interface RootTree {
+  /** Regular files (relative, `/`-separated). */
+  files: Set<string>;
+  /** Symbolic links (relative path -> link target). */
+  links: Map<string, string>;
+  /** Whether the tree holds anything other than directories, regular files and links. */
+  special: boolean;
+}
+
+/** Walks a root with `lstat` semantics: links are recorded, never followed. */
+async function walkRoot(root: string): Promise<RootTree> {
+  const tree: RootTree = { files: new Set(), links: new Map(), special: false };
+  const walk = async (sub: string): Promise<void> => {
+    for (const name of await readdir(join(root, sub))) {
+      const rel = sub === "" ? name : `${sub}/${name}`;
+      const st = await lstat(join(root, rel));
+      if (st.isSymbolicLink()) tree.links.set(rel, await readlink(join(root, rel)));
+      else if (st.isDirectory()) await walk(rel);
+      else if (st.isFile()) tree.files.add(rel);
+      else tree.special = true;
+    }
+  };
+  await walk("");
+  return tree;
+}
+
+/** Reads a regular file without following a link at its last component. */
+async function readRegular(path: string): Promise<Buffer>;
+async function readRegular(path: string, encoding: "utf8"): Promise<string>;
+async function readRegular(path: string, encoding?: "utf8"): Promise<Buffer | string> {
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    if (!(await file.stat()).isFile()) throw new Error(`${path} is not a regular file`);
+    return encoding ? file.readFile(encoding) : file.readFile();
+  } finally {
+    await file.close();
   }
-  return out;
+}
+
+/** Every regular file under a directory (relative, `/`-separated; links are not followed). */
+async function listFiles(root: string): Promise<string[]> {
+  return [...(await walkRoot(root)).files];
 }
 
 /**
