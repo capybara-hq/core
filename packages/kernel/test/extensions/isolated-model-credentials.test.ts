@@ -64,6 +64,7 @@ function setup(
   orgId = "one",
   declaration: CredentialPlacementDeclaration = { ...stream, field: "keys" },
   modelGateway?: ModelGateway,
+  plugin = "fixture",
 ) {
   const signal = new AbortController();
   const authority = new AbortController();
@@ -120,7 +121,7 @@ function setup(
   const broker = createIsolatedBroker({
     ctx: { net: { fetch: sent }, modelGateway } as unknown as KernelExtensionContext,
     revision: "rev",
-    plugin: "fixture",
+    plugin,
     current: () => true,
     credentials,
     network: async () => true,
@@ -772,4 +773,352 @@ describe("private model callback binding", () => {
       }
     },
   );
+});
+
+describe("anthropic model retrieval", () => {
+  const route = modelRoute("anthropic");
+  if (!route) throw new Error("missing route");
+  const origin = "https://models.example";
+  const placement = { kind: "named-header", name: "x-api-key" } as const;
+  const declaration = (id: string, operation: string, method: "GET" | "POST", path: string) =>
+    ({
+      id,
+      scheme: "bearer",
+      field: "apiKey",
+      operation,
+      destination: { kind: "config-url", field: "baseUrl" },
+      method,
+      pathPrefix: path,
+      placement,
+      purpose: { en: "Models", zh: "模型" },
+    }) as CredentialPlacementDeclaration;
+  const declarations = [
+    declaration("list", "model-provider.listModels", "GET", "/v1/models"),
+    declaration("model", "model-provider.stream", "GET", "/v1/models"),
+    declaration("chat", "model-provider.stream", "POST", "/v1/messages"),
+  ];
+  const snapshot = { baseUrl: `${origin}/anthropic`, models: ["claude-x"] };
+  it.each(["", "/other", "/other/../claude-x", "/claude-x/y", "/claude-x?", "/claude-x?q=1"])(
+    "keeps the public retrieve placement exact for suffix %j",
+    async (suffix) => {
+      const schema = z.object({ baseUrl: z.string(), apiKey: secret(z.string()) });
+      const { scope, codec, call, sent } = setup(
+        false,
+        schema,
+        undefined,
+        "one",
+        declarations[1],
+        undefined,
+        "renamed",
+      );
+      scope.credentialConfig = {
+        ...streaming,
+        source: "copy",
+        config: { ...snapshot, apiKey: "fixture" },
+      };
+      async function retrieve(tail: string) {
+        const secretRef = await call("secrets.configReference", "model");
+        return call(
+          "net.fetch",
+          snapshot.baseUrl + "/v1/models" + tail,
+          { method: "GET", headers: [] },
+          { secretRef },
+        );
+      }
+      try {
+        await retrieve("/claude-x");
+        await expect(retrieve(suffix)).rejects.toThrow();
+        expect(sent).toHaveBeenCalledOnce();
+      } finally {
+        codec.close();
+      }
+    },
+  );
+  it.each(["/batches", "/count_tokens", "?x=1"])(
+    "refuses undeclared message suffix %s",
+    async (suffix) => {
+      const schema = z.object({ baseUrl: z.string(), apiKey: secret(z.string()) });
+      const { scope, codec, call, sent } = setup(false, schema, undefined, "one", declarations[2]);
+      scope.credentialConfig = {
+        ...streaming,
+        source: "copy",
+        config: { ...snapshot, apiKey: "fixture" },
+      };
+      const post = async (tail: string) =>
+        call(
+          "net.fetch",
+          snapshot.baseUrl + "/v1/messages" + tail,
+          { method: "POST", headers: [] },
+          { secretRef: await call("secrets.configReference", "chat") },
+        );
+      try {
+        await post("");
+        await expect(post(suffix)).rejects.toThrow();
+        expect(sent).toHaveBeenCalledOnce();
+      } finally {
+        codec.close();
+      }
+    },
+  );
+  function gateway(read: () => unknown = () => snapshot) {
+    const sent: string[] = [];
+    const gate = createModelGateway({
+      route: route as NonNullable<typeof route>,
+      read,
+      origin: () => origin,
+      declarations,
+      generation: () => 1,
+      grant: async () => new AbortController().signal,
+      warn: () => {},
+      send: async (request) => {
+        sent.push(`${request.init.method} ${request.model?.binding.prefix}${request.method}`);
+        return new Response("ok");
+      },
+    });
+    return { gate, sent };
+  }
+  const listing = {
+    ...org,
+    operation: "model-provider.listModels",
+    source: "platform",
+    config: snapshot,
+  } as const;
+  const streaming = {
+    ...org,
+    operation: "model-provider.stream",
+    model: "claude-x",
+    source: "platform",
+    config: snapshot,
+  } as const;
+  const credential = (id: string): KernelNetCredential => {
+    const d = declarations.find((item) => item.id === id);
+    if (!d) throw new Error("missing declaration");
+    return {
+      origin,
+      placement,
+      authorityKey: credentialPlacementKey(d),
+      resolve: async () => ({ value: "fixture", sources: [] }),
+    };
+  };
+  async function fetchVia(
+    gate: ModelGateway,
+    call: typeof listing | typeof streaming,
+    path: string,
+    method = "GET",
+    id = call.operation === "model-provider.listModels" ? "list" : "model",
+    headers: [string, string][] = [],
+  ) {
+    return withOrgScope("one", async () => {
+      const target = gate.select(call, new URL(`https://model-route.invalid${path}`), method);
+      if (!target) throw new Error("not routed");
+      await target.send(
+        { method, redirect: "error", headers },
+        credential(id),
+        async () => {},
+        undefined,
+      );
+      return target.url.href;
+    });
+  }
+  it("retrieves a configured model in listModels and the call's own model in stream", async () => {
+    const { gate, sent } = gateway();
+    expect(await fetchVia(gate, listing, "/v1/models/claude-x")).toBe(
+      `${origin}/anthropic/v1/models/claude-x`,
+    );
+    expect(await fetchVia(gate, streaming, "/v1/models/claude-x")).toBe(
+      `${origin}/anthropic/v1/models/claude-x`,
+    );
+    await withOrgScope("one", () => gate.beforeIssue(streaming, "model", async () => {}));
+    expect(sent).toEqual([
+      "GET /anthropic/v1/models/claude-x",
+      "GET /anthropic/v1/models/claude-x",
+    ]);
+  });
+  it("allows only the list GET when the effective config has no catalog", async () => {
+    const bare = { baseUrl: snapshot.baseUrl };
+    const { gate, sent } = gateway(() => bare);
+    const call = { ...listing, config: bare } as never;
+    await expect(fetchVia(gate, call, "/v1/models/claude-z")).rejects.toThrow(route.error);
+    await fetchVia(gate, call, "/v1/models");
+    expect(sent).toEqual(["GET /anthropic/v1/models"]);
+  });
+  it.each([
+    ["another method", streaming, "/v1/models/claude-x", "POST"],
+    ["a query", streaming, "/v1/models/claude-x?beta=true", "GET"],
+    ["two segments", streaming, "/v1/models/claude-x/y", "GET"],
+    ["the list path in stream", streaming, "/v1/models", "GET"],
+    ["a dot segment", listing, "/v1/models/claude-x/..", "GET"],
+    ["an encoded slash", listing, "/v1/models/a%2Fclaude-x", "GET"],
+    ["another model in stream", streaming, "/v1/models/claude-y", "GET"],
+    ["an unconfigured id in listModels", listing, "/v1/models/claude-y", "GET"],
+    ["an overlong id", listing, `/v1/models/c${"x".repeat(128)}`, "GET"],
+  ] as const)("refuses %s", async (_name, call, path, method) => {
+    const { gate, sent } = gateway();
+    await expect(fetchVia(gate, call, path, method)).rejects.toThrow(route.error);
+    expect(sent).toEqual([]);
+  });
+  it.each(["Authorization", "Cookie", "X-Api-Key"])("refuses %s set by the child", async (name) => {
+    const { gate, sent } = gateway();
+    await expect(
+      fetchVia(gate, streaming, "/v1/messages", "POST", "chat", [[name, "child"]]),
+    ).rejects.toThrow(route.error);
+    await fetchVia(gate, streaming, "/v1/messages", "POST", "chat", [["accept", "x"]]);
+    expect(sent).toEqual(["POST /anthropic/v1/messages"]);
+  });
+});
+
+describe("vendor-region credential placements", () => {
+  const schema = z.object({
+    apiKey: secret(z.string()),
+    region: z.string().optional(),
+    workspaceId: z.string().optional(),
+  });
+  const vendor = (
+    profile: "ark-v1" | "bailian-v1",
+    method: "GET" | "POST",
+    pathPrefix: string,
+  ): CredentialPlacementDeclaration => ({
+    id: "chat",
+    scheme: "bearer",
+    field: "apiKey",
+    operation: "model-provider.stream",
+    destination: { kind: "vendor-region", profile },
+    method,
+    pathPrefix,
+    placement: { kind: "bearer" },
+    purpose: { en: "Chat", zh: "对话" },
+  });
+  const generation = "/services/aigc/text-generation/generation";
+  const query = "page_no=1&page_size=200&supports=inference&language=zh-CN";
+  async function run(
+    declaration: CredentialPlacementDeclaration,
+    config: object,
+    target: string,
+    headers: [string, string][] = [],
+  ) {
+    const { scope, codec, call, sent } = setup(false, schema, undefined, "one", declaration);
+    try {
+      scope.credentialConfig = {
+        ...org,
+        operation: "model-provider.stream",
+        model: "qwen-plus",
+        source: "copy",
+        config: { apiKey: "fixture", ...config },
+      };
+      const secretRef = await call("secrets.configReference", "chat");
+      await call("net.fetch", target, { method: declaration.method, headers }, { secretRef });
+      return sent.mock.calls.map(([url]) => url);
+    } finally {
+      codec.close();
+    }
+  }
+  it("fetches an image result without a placement and with public-only network checks", async () => {
+    const { scope, codec, call, sent } = setup(false, schema);
+    scope.credentialConfig = {
+      ...org,
+      operation: "model-provider.generateImage",
+      model: "image",
+      source: "copy",
+      config: { apiKey: "fixture" },
+    };
+    try {
+      sent.mockResolvedValueOnce(new Response("ok"));
+      await call(
+        "net.fetch",
+        "https://images.example/image.png",
+        { method: "GET", headers: [] },
+        {},
+      );
+      expect(sent.mock.calls[0]?.[2]).toMatchObject({ publicOnly: true });
+      expect(sent.mock.calls[0]?.[4]).toBeUndefined();
+    } finally {
+      codec.close();
+    }
+  });
+  it("attaches the key only to the profile's origin on a reviewed request", async () => {
+    expect(
+      await run(
+        vendor("bailian-v1", "POST", generation),
+        { region: "cn-hongkong", workspaceId: "ws-1" },
+        `https://ws-1.cn-hongkong.maas.aliyuncs.com/api/v1${generation}`,
+        [["X-DashScope-SSE", "enable"]],
+      ),
+    ).toEqual([`https://ws-1.cn-hongkong.maas.aliyuncs.com/api/v1${generation}`]);
+    expect(
+      await run(
+        vendor("bailian-v1", "GET", "/models"),
+        {},
+        `https://dashscope.aliyuncs.com/api/v1/models?${query}&model=qwen-plus`,
+      ),
+    ).toHaveLength(1);
+    expect(
+      await run(
+        vendor("ark-v1", "POST", "/chat/completions"),
+        { region: "cn-shanghai" },
+        "https://ark.cn-shanghai.volces.com/api/v3/chat/completions",
+      ),
+    ).toHaveLength(1);
+  });
+  it.each([
+    ["an unlisted region", vendor("ark-v1", "POST", "/chat/completions"), { region: "cn-x" }],
+    ["a workspace with a dot", vendor("bailian-v1", "POST", generation), { workspaceId: "a.b" }],
+    ["an xn-- workspace", vendor("bailian-v1", "POST", generation), { workspaceId: "xn--a" }],
+    ["a missing workspace", vendor("bailian-v1", "POST", generation), { region: "eu-central-1" }],
+    ["an unreviewed path prefix", vendor("ark-v1", "POST", "/chat"), {}],
+  ] as const)("refuses to issue a reference for %s", async (_name, declaration, config) => {
+    const { scope, codec, call } = setup(false, schema, undefined, "one", declaration);
+    scope.credentialConfig = {
+      ...org,
+      operation: "model-provider.stream",
+      model: "qwen-plus",
+      source: "copy",
+      config: { apiKey: "fixture", ...config },
+    };
+    try {
+      await expect(call("secrets.configReference", "chat")).rejects.toThrow();
+    } finally {
+      codec.close();
+    }
+  });
+  it.each([
+    [
+      "another model in the lookup",
+      vendor("bailian-v1", "GET", "/models"),
+      `https://dashscope.aliyuncs.com/api/v1/models?${query}&model=qwen-max`,
+      [],
+    ],
+    [
+      "an unconfigured region's origin",
+      vendor("ark-v1", "POST", "/chat/completions"),
+      "https://ark.cn-shanghai.volces.com/api/v3/chat/completions",
+      [],
+    ],
+    [
+      "a query on a no-query route",
+      vendor("ark-v1", "POST", "/chat/completions"),
+      "https://ark.cn-beijing.volces.com/api/v3/chat/completions?x=1",
+      [],
+    ],
+    [
+      "an X-DashScope header outside the allowlist",
+      vendor("bailian-v1", "POST", generation),
+      `https://dashscope.aliyuncs.com/api/v1${generation}`,
+      [["x-dashscope-datainspection", "enable"]],
+    ],
+    [
+      "X-Api-Key set by the child",
+      vendor("bailian-v1", "POST", generation),
+      `https://dashscope.aliyuncs.com/api/v1${generation}`,
+      [["x-api-key", "other"]],
+    ],
+  ] as const)("refuses %s", async (_name, declaration, target, headers) => {
+    await expect(
+      run(
+        declaration,
+        {},
+        target,
+        headers.map(([k, v]) => [k, v]),
+      ),
+    ).rejects.toThrow();
+  });
 });

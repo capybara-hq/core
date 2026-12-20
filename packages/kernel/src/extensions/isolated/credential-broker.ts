@@ -5,12 +5,21 @@ import {
   credentialPlacementConfigError,
   credentialPlacementKey,
   isCanonicalSecretOrigin,
+  vendorRegionBase,
+  vendorRegionFields,
 } from "@capybara-hq/plugin-sdk";
 import type { z } from "zod";
 import { configFields, getPath } from "../../config/fields.js";
 import { bearerValue, jsonField } from "../../ctx/credential-placement.js";
 import type { KernelExtensionNet, KernelNetCredential } from "../../ctx/net.js";
 import { linkSignals } from "../../linked-signal.js";
+import {
+  dashScopeHeadersAllowed,
+  declaredModelRoute,
+  declaresVendorRow,
+  modelIds,
+  vendorRequestAllowed,
+} from "../../net/model-routes.js";
 import { isolatedConfigFingerprint } from "../effective-config.js";
 import { fieldLevels, pathLevel } from "../org-levels.js";
 import type { CodecInvocation, CodecScope } from "./codecs/index.js";
@@ -219,8 +228,16 @@ export class ConfigCredentialBroker {
       if (!isCanonicalSecretOrigin(target.origin)) return refuse();
       return { url: new URL(target.origin) };
     }
-    const level = this.level(target.field);
-    if (this.fields.get(target.field) !== false) return refuse();
+    // Each field choosing the destination follows the config URL field rules.
+    const sources =
+      target.kind === "vendor-region" ? vendorRegionFields(target.profile) : [target.field];
+    let level: ReturnType<typeof this.level> | undefined;
+    for (const source of sources) {
+      const own = this.level(source);
+      if (this.fields.get(source) !== false || (level !== undefined && own !== level))
+        return refuse();
+      level = own;
+    }
     // Only an override-level pair can be inherited from the same platform snapshot.
     if (inheritedOrgModel(config) && level !== "override") return refuse();
     if (
@@ -229,6 +246,12 @@ export class ConfigCredentialBroker {
         (config.source === "platform" && !inheritedOrgModel(config)))
     )
       return refuse();
+    if (target.kind === "vendor-region") {
+      // The profile derives the origin; no URL from config, the plugin or the child.
+      const base = "scope" in config ? vendorRegionBase(target.profile, config.config) : undefined;
+      if (!base) return refuse();
+      return { url: new URL(base.prefix, base.origin) };
+    }
     let endpoint: ReturnType<typeof modelEndpoint> | undefined;
     if (target.kind === "model-endpoint") {
       if (!("scope" in config) || fields.some((field) => this.level(field) !== level))
@@ -284,6 +307,8 @@ export class ConfigCredentialBroker {
     )
       return refuse();
     this.validate(declaration);
+    if (declaration.destination.kind === "vendor-region" && !declaresVendorRow(declaration))
+      return refuse();
     const key = credentialPlacementKey(declaration);
     if (modelCall) {
       if (declaration.scheme !== "bearer" || declaration.placement.kind === "body-field")
@@ -358,6 +383,7 @@ export class ConfigCredentialBroker {
     rewritten: () => void,
     redirect: "follow" | "error" | "manual" = "error",
     confirmSnapshot?: () => Promise<void>,
+    headers?: RequestInit["headers"],
   ): KernelNetCredential | undefined {
     const ref = invocation.resolveHandle(id, requester);
     if (!(ref instanceof ConfigReference)) return;
@@ -372,9 +398,38 @@ export class ConfigCredentialBroker {
       method !== ref.declaration.method ||
       (ref.declaration.platformCredential
         ? redirect !== "error" || url.href !== ref.origin + ref.prefix
-        : !containsPath(ref.prefix, url.pathname))
+        : !containsPath(ref.prefix, url.pathname)) ||
+      (ref.declaration.destination.kind === "vendor-region" &&
+        (!("scope" in ref.config) ||
+          !vendorRequestAllowed(
+            ref.declaration,
+            {
+              config: ref.config.config,
+              model: "model" in ref.config ? ref.config.model : undefined,
+            },
+            url,
+            method,
+            headers,
+          )))
     )
       return refuse();
+    if (
+      "scope" in ref.config &&
+      ref.declaration.destination.kind !== "vendor-region" &&
+      !dashScopeHeadersAllowed(new Headers(headers))
+    )
+      return refuse();
+    const d = ref.declaration;
+    const route = declaredModelRoute(d);
+    if ("scope" in ref.config && route) {
+      const path = url.pathname.slice(ref.prefix.length - d.pathPrefix.length);
+      if (
+        url.href !== url.origin + url.pathname ||
+        route.policy(d.operation, path, "", method, modelIds(route, ref.config))?.declared !==
+          d.pathPrefix
+      )
+        return refuse();
+    }
     // The request may run for its operation's budget from the claim, within the invocation's
     // deadline (the reference's own expiry only bounded when it could be claimed).
     const ends = Math.min(

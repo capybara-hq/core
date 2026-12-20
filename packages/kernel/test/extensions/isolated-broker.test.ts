@@ -1625,3 +1625,48 @@ describe("net.fetch spans (#1519 diagnostics)", () => {
     expect(events).toEqual([expect.objectContaining({ callId: "call-2", ok: true })]);
   });
 });
+
+it("rejects DashScope headers even on a named secret reference in a model call", async () => {
+  const { call, issue, get } = secretFixture();
+  const lane: CodecScope = {
+    mode: "org",
+    orgId: "org-a",
+    invocation: "model",
+    role: "api",
+    revision: "fixture-sha256",
+    lane: "lane",
+  };
+  const codec = new CodecInvocation(lane, {
+    parentDeadline: performance.now() + 60000,
+    maxTimeoutMs: 60000,
+    maxReferences: 2,
+  });
+  const scope: Invocation = { ...org, codec };
+  try {
+    const secretRef = await issue(scope);
+    scope.credentialConfig = {
+      scope: "org",
+      orgId: "org-a",
+      config: {},
+      source: "copy",
+      operation: "model-provider.stream",
+      model: "x",
+    };
+    await expect(
+      call(
+        "broker.net.fetch",
+        [
+          "https://vendor.example/chat",
+          { method: "POST", headers: [["x-dashscope-sse", "enable"]] },
+          { secretRef },
+        ],
+        scope,
+        current.signal,
+        lane,
+      ),
+    ).rejects.toThrow();
+    expect(get).not.toHaveBeenCalled();
+  } finally {
+    codec.close();
+  }
+});

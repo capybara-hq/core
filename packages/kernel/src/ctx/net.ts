@@ -734,7 +734,7 @@ export function createExtensionNet(
     ) => {
       try {
         const scope = currentScope();
-        const policy = route.policy(operation, method, credential, init.method);
+        const policy = route.policy(operation, method, credential, init.method, model?.ids);
         if (
           !policy ||
           !org ||

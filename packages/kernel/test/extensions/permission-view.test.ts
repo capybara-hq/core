@@ -643,6 +643,36 @@ it("shows both exchange destinations and treats the exact operation key as sensi
   ).not.toBe(key);
 });
 
+it("shows every origin a vendor-region placement can reach, verbatim", () => {
+  const placement: CredentialPlacementDeclaration = {
+    id: "chat",
+    scheme: "bearer",
+    field: "apiKey",
+    operation: "model-provider.stream",
+    destination: { kind: "vendor-region", profile: "bailian-v1" },
+    pathPrefix: "/services/aigc/text-generation/generation",
+    method: "POST",
+    placement: { kind: "bearer" },
+    purpose: { en: "Chat", zh: "对话" },
+  };
+  expect(
+    permissionGroups({
+      ...base,
+      permissions: { ...base.permissions, credentialPlacements: [placement] },
+    }),
+  ).toMatchObject([
+    {
+      category: "secrets",
+      entries: [
+        {
+          value:
+            "placement:chat (bearer): POST vendor-region:bailian-v1 {https://dashscope-us.aliyuncs.com | https://dashscope.aliyuncs.com | https://{workspaceId}.cn-beijing.maas.aliyuncs.com | https://{workspaceId}.ap-southeast-1.maas.aliyuncs.com | https://{workspaceId}.cn-hongkong.maas.aliyuncs.com | https://{workspaceId}.ap-northeast-1.maas.aliyuncs.com | https://{workspaceId}.eu-central-1.maas.aliyuncs.com}/api/v1/services/aigc/text-generation/generation from config:apiKey",
+        },
+      ],
+    },
+  ]);
+});
+
 it("shows the reviewed emailVerified rule on the identity exchange entry", () => {
   const purpose = { en: "Sign in with Example.", zh: "使用示例登录。" };
   const policy = identityPolicySchema.parse({
@@ -735,4 +765,42 @@ it("reviews a channel credential separately from the declared destinations", () 
     "slack.com",
     "wss-primary.slack.com",
   ]);
+});
+
+it("discloses model and task segments and the closed catalog query in review", () => {
+  const model = {
+    id: "model",
+    operation: "model-provider.stream",
+    method: "GET",
+    scheme: "bearer",
+    destination: { kind: "config-url", field: "baseUrl" },
+    field: "apiKey",
+    pathPrefix: "/v1/models",
+    placement: { kind: "named-header", name: "x-api-key" },
+    purpose: { en: "Models", zh: "模型" },
+  } as const;
+  const lookup = {
+    ...model,
+    id: "lookup",
+    destination: { kind: "vendor-region", profile: "bailian-v1" },
+    pathPrefix: "/models",
+    placement: { kind: "bearer" },
+  } as const;
+  const task = {
+    ...lookup,
+    id: "task",
+    operation: "model-provider.generateImage",
+    pathPrefix: "/tasks",
+  } as const;
+  const review = JSON.stringify(
+    permissionGroups({
+      ...base,
+      permissions: { ...base.permissions, credentialPlacements: [model, lookup, task] },
+    }),
+  );
+  expect(review).toContain("/v1/models/{id}");
+  expect(review).toContain("/api/v1/tasks/{id}");
+  expect(review).toContain(
+    "/api/v1/models?page_no=1..1000&page_size=200&supports=inference&language={zh-CN|en-US}&model={id}",
+  );
 });

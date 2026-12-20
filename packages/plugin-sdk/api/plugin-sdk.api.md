@@ -153,6 +153,18 @@ export type AnswerDecision = "allow" | "allow-session" | "deny" | "cancel" | "ch
 export function appearanceIssues(manifest: PluginManifest, themeIds: readonly string[]): string[];
 
 // @public
+export const ARK_REGION_PROFILE: Readonly<{
+    readonly name: "ark-v1";
+    readonly regionField: "region";
+    readonly defaultRegion: "cn-beijing";
+    readonly prefix: "/api/v3";
+    readonly origins: Readonly<{
+        "cn-beijing": "https://ark.cn-beijing.volces.com";
+        "cn-shanghai": "https://ark.cn-shanghai.volces.com";
+    }>;
+}>;
+
+// @public
 export function asCode(s: string): string;
 
 // @public
@@ -260,6 +272,21 @@ export type AvatarValue = {
     kind: "image";
     src: string;
 } | null;
+
+// @public
+export const BAILIAN_REGION_PROFILE: Readonly<{
+    readonly name: "bailian-v1";
+    readonly regionField: "region";
+    readonly workspaceField: "workspaceId";
+    readonly defaultRegion: "cn-beijing";
+    readonly prefix: "/api/v1";
+    readonly shared: Readonly<{
+        "us-east-1": "https://dashscope-us.aliyuncs.com";
+        "cn-beijing": "https://dashscope.aliyuncs.com";
+    }>;
+    readonly workspaceRegions: readonly ["cn-beijing", "ap-southeast-1", "cn-hongkong", "ap-northeast-1", "eu-central-1"];
+    readonly workspaceHost: ".maas.aliyuncs.com";
+}>;
 
 // @public
 export const BOOTSTRAP_EXTRA_MANIFEST_SCHEMA_VERSION = 1;
@@ -1329,6 +1356,9 @@ export type CredentialDestination = {
 } | {
     kind: "model-endpoint";
     field: string;
+} | {
+    kind: "vendor-region";
+    profile: VendorRegionProfile;
 };
 
 // @public
@@ -8152,6 +8182,24 @@ export function validateUiContributions(ui: unknown, permissions: unknown): stri
 export function validateUiView(v: unknown, opts?: {
     component?: boolean;
 }): string[];
+
+// @public
+export const VENDOR_REGION_PROFILES: readonly ["ark-v1", "bailian-v1"];
+
+// @public
+export function vendorRegionBase(profile: VendorRegionProfile, config: unknown): {
+    origin: string;
+    prefix: string;
+} | undefined;
+
+// @public
+export function vendorRegionFields(profile: VendorRegionProfile): readonly string[];
+
+// @public
+export function vendorRegionOrigins(profile: VendorRegionProfile): readonly string[];
+
+// @public
+export type VendorRegionProfile = (typeof VENDOR_REGION_PROFILES)[number];
 
 // @public
 export const WARNINGS_KEY_PREFIX = "migration.warnings:";

@@ -3,6 +3,7 @@ import type { ExtensionPermissions } from "@capybara-hq/plugin-sdk";
 import type { KernelNetCredential } from "../ctx/net.js";
 import {
   type ModelBinding,
+  type ModelIds,
   type ModelPlacement,
   type ModelRoute,
   modelBindings,
@@ -31,7 +32,8 @@ export interface PlatformRoute {
     method: string,
     credential: string,
     verb: string | undefined,
-  ): { path: string; placement: { kind: "path" } | ModelPlacement } | undefined;
+    models?: ModelIds,
+  ): { path: string; placement: { kind: "path" } | ModelPlacement; declared?: string } | undefined;
 }
 
 const methods: Readonly<Record<string, readonly string[]>> = {
@@ -159,6 +161,8 @@ export type PlatformCall = {
   model?: {
     keyless: boolean;
     binding: ModelBinding;
+    /** The model ids a `{model}` path segment may name in this call ({@link modelIds}). */
+    ids: ModelIds;
     credential: KernelNetCredential;
     authority?: AbortSignal | undefined;
   };
@@ -203,7 +207,7 @@ export function bindPlatformRoute(
         new URL(origin).origin !== origin ||
         origin === route.publicOrigin ||
         init.redirect !== "error" ||
-        !route.policy(operation, method, credential, init.method)
+        !route.policy(operation, method, credential, init.method, request.model?.ids)
       )
         throw new Error(route.error);
       await bindGrant(

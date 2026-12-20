@@ -478,3 +478,26 @@ it("does not extend configured fixture placement to installed revision promotion
     reason: "review missing full access for server",
   });
 });
+
+it("refuses an unreviewed vendor path at admission", () => {
+  const section = structuredClone(archive.review.section);
+  section.configSchemas = {
+    deployment: { type: "object", properties: { apiKey: { type: "string", "x-secret": true } } },
+  };
+  section.manifest.config.deployment = [{ path: "apiKey", secret: true, hot: false }];
+  const placement = {
+    id: "chat",
+    operation: "model-provider.stream",
+    method: "POST",
+    scheme: "bearer",
+    destination: { kind: "vendor-region", profile: "ark-v1" },
+    field: "apiKey",
+    pathPrefix: "/chat/completions",
+    placement: { kind: "bearer" },
+    purpose: { en: "Chat", zh: "对话" },
+  } as const;
+  section.manifest.permissions.credentialPlacements = [placement];
+  expect(() => assertIsolatedSection(section, grant(section))).not.toThrow();
+  section.manifest.permissions.credentialPlacements = [{ ...placement, pathPrefix: "/chat" }];
+  expect(() => assertIsolatedSection(section, grant(section))).toThrow("reviewed vendor request");
+});

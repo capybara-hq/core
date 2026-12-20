@@ -163,4 +163,13 @@ export * from "./ui-parts.js";
 export * from "./ui-resolve.js";
 export * from "./ui-slots.js";
 export * from "./usage-counter.js";
+export {
+  ARK_REGION_PROFILE,
+  BAILIAN_REGION_PROFILE,
+  VENDOR_REGION_PROFILES,
+  type VendorRegionProfile,
+  vendorRegionBase,
+  vendorRegionFields,
+  vendorRegionOrigins,
+} from "./vendor-region.js";
 export * from "./web.js";

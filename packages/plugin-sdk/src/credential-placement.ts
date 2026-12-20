@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { isCanonicalSecretOrigin } from "./secret-reference.js";
 import { sortedJson } from "./sorted-json.js";
+import { VENDOR_REGION_PROFILES, type VendorRegionProfile } from "./vendor-region.js";
 
 const fieldSegment = /^(?!__proto__$|prototype$|constructor$)[a-zA-Z0-9_-]{1,63}$/;
 const field = z
@@ -88,6 +89,10 @@ const credentialPlacement = z
       destination: z.union([
         destination,
         z.strictObject({ kind: z.literal("model-endpoint"), field }),
+        z.strictObject({
+          kind: z.literal("vendor-region"),
+          profile: z.enum(VENDOR_REGION_PROFILES),
+        }),
       ]),
     }),
     base.extend({
@@ -120,6 +125,7 @@ const credentialPlacement = z
     }
     return (
       value.destination.kind !== "model-endpoint" &&
+      value.destination.kind !== "vendor-region" &&
       (value.placement.kind !== "body-field" || value.method === "POST")
     );
   });
@@ -134,12 +140,15 @@ export const credentialPlacementsSchema = z
  * A reviewed origin or a destination from effective config. A model-endpoint field holds
  * an array of named endpoints (name, baseUrl, models). The kernel matches the resolved
  * model id to one endpoint and indexes the placement's secret record by the same name.
- * The child supplies no endpoint selector.
+ * The child supplies no endpoint selector. A vendor-region destination (model operations only) is
+ * the origin a fixed profile ({@link VENDOR_REGION_PROFILES}) derives from region fields in the
+ * same effective config; its path prefix is relative to the profile's base prefix.
  */
 export type CredentialDestination =
   | { kind: "origin"; origin: string }
   | { kind: "config-url"; field: string }
-  | { kind: "model-endpoint"; field: string };
+  | { kind: "model-endpoint"; field: string }
+  | { kind: "vendor-region"; profile: VendorRegionProfile };
 
 /** The host's request slot for a resolved credential. */
 export type CredentialPlacement =
