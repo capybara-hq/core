@@ -5,6 +5,7 @@ import {
   platformOnly,
   secret,
 } from "@capybara-hq/plugin-sdk";
+import { type Agent, MockAgent } from "undici";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
@@ -118,13 +119,15 @@ function setup(
       return new Response(result.value === "fixture" ? "ok" : "wrong");
     },
   );
+  const network = vi.fn(async () => true);
+  const warn = vi.fn();
   const broker = createIsolatedBroker({
-    ctx: { net: { fetch: sent }, modelGateway } as unknown as KernelExtensionContext,
+    ctx: { net: { fetch: sent }, modelGateway, log: { warn } } as unknown as KernelExtensionContext,
     revision: "rev",
     plugin,
     current: () => true,
     credentials,
-    network: async () => true,
+    network,
     effects: vi.fn(),
     keys: vi.fn(),
   });
@@ -145,6 +148,8 @@ function setup(
     broker(`broker.${name}`, args, scope, signal.signal, lane);
   return {
     broker,
+    network,
+    warn,
     vendor,
     generation,
     call,
@@ -990,6 +995,139 @@ describe("vendor-region credential placements", () => {
   });
   const generation = "/services/aigc/text-generation/generation";
   const query = "page_no=1&page_size=200&supports=inference&language=zh-CN";
+  const workspace = "https://ws-1.cn-hongkong.maas.aliyuncs.com";
+  const target = workspace + "/api/v1" + generation;
+  function workspaceCall() {
+    const fixture = setup(
+      false,
+      schema,
+      undefined,
+      "one",
+      vendor("bailian-v1", "POST", generation),
+    );
+    fixture.network.mockResolvedValue(false);
+    fixture.scope.credentialConfig = {
+      ...org,
+      operation: "model-provider.stream",
+      model: "qwen-plus",
+      source: "copy",
+      config: { apiKey: "fixture", region: "cn-hongkong", workspaceId: "ws-1" },
+    };
+    const confirm = vi.fn(async () => {});
+    fixture.scope.model = {
+      method: "model.stream",
+      sha512: "fixture",
+      read: vi.fn(),
+      settle: vi.fn(),
+      confirm,
+    };
+    const issue = () => fixture.call("secrets.configReference", "chat");
+    const fetch = (url: string, secretRef?: unknown, redirect = "error") =>
+      fixture.call(
+        "net.fetch",
+        url,
+        { method: "POST", headers: [], redirect },
+        secretRef ? { secretRef } : {},
+      );
+    return { ...fixture, confirm, issue, fetch };
+  }
+  it("authorizes only the reviewed workspace request without a network entry", async () => {
+    const f = workspaceCall();
+    try {
+      await f.fetch(target, await f.issue());
+      expect(f.vendor).toHaveBeenCalledOnce();
+      expect(f.confirm).toHaveBeenCalledWith("sameEpoch");
+      await expect(f.fetch(target)).rejects.toThrow();
+      await expect(f.fetch("https://undeclared.example/path")).rejects.toThrow();
+      expect(f.sent).toHaveBeenCalledOnce();
+    } finally {
+      f.codec.close();
+    }
+  });
+  it.each([
+    target.replace("ws-1", "ws-2"),
+    target.replace(".com/", ".com:444/"),
+    target.replace(".com/", ".com./"),
+  ])("rejects a different origin %s", async (url) => {
+    const f = workspaceCall();
+    try {
+      await expect(f.fetch(url, await f.issue())).rejects.toThrow();
+      expect(f.sent).not.toHaveBeenCalled();
+      expect(f.warn).toHaveBeenCalledWith("model_request_refused");
+    } finally {
+      f.codec.close();
+    }
+  });
+  it("keeps a fixed Bailian placement subject to ordinary destination checks", async () => {
+    const f = workspaceCall();
+    try {
+      if (!f.scope.credentialConfig) throw new Error("Missing config");
+      f.scope.credentialConfig = {
+        ...f.scope.credentialConfig,
+        config: { apiKey: "fixture", region: "cn-beijing" },
+      };
+      await expect(
+        f.fetch("https://dashscope.aliyuncs.com/api/v1" + generation, await f.issue()),
+      ).rejects.toThrow();
+      expect(f.network).toHaveBeenCalledOnce();
+      expect(f.sent).not.toHaveBeenCalled();
+    } finally {
+      f.codec.close();
+    }
+  });
+  it("refuses changed config or placement generation before dispatch", async () => {
+    const f = workspaceCall();
+    try {
+      f.confirm.mockRejectedValueOnce(new Error("changed"));
+      await expect(f.fetch(target, await f.issue())).rejects.toThrow();
+      expect(f.confirm).toHaveBeenCalledOnce();
+      const ref = await f.issue();
+      f.generation.mockReturnValue(2);
+      await expect(f.fetch(target, ref)).rejects.toThrow();
+      expect(f.vendor).not.toHaveBeenCalled();
+    } finally {
+      f.codec.close();
+    }
+  });
+  it("refuses an off-origin redirect without logging the workspace", async () => {
+    const f = workspaceCall();
+    const agent = new MockAgent();
+    agent.disableNetConnect();
+    agent
+      .get(workspace)
+      .intercept({ path: new URL(target).pathname, method: "POST" })
+      .reply(307, "", { headers: { location: "https://other.example/" } });
+    const net = createExtensionNet({
+      config: { get: () => ({ net: {} }) as never },
+      allowances: { policyFor: async () => ({ allowPrivateHosts: [], trustedOrigins: [] }) },
+      plugin: "fixture",
+      isolated: true,
+      signal: f.authority.signal,
+      privateEndpointDeclared: () => false,
+      privateEndpointGranted: () => ({ allowed: false, reason: "ungranted" }),
+      log: { warn: f.warn },
+      seams: {
+        lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+        dispatcherFor: () => agent as unknown as Agent,
+      },
+    });
+    try {
+      f.sent.mockImplementation((url, init, _opts, _check, credential) =>
+        net.fetch(url, init, { orgId: "one" }, undefined, credential),
+      );
+      await expect(f.fetch(target, await f.issue(), "follow")).rejects.toThrow();
+      expect(f.sent).not.toHaveBeenCalled();
+      await expect(f.fetch(target, await f.issue())).rejects.toThrow();
+      agent.assertNoPendingInterceptors();
+      expect(f.warn).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ code: "net.redirect" }),
+      );
+      expect(JSON.stringify(f.warn.mock.calls)).not.toContain("ws-1");
+    } finally {
+      f.codec.close();
+    }
+  });
   async function run(
     declaration: CredentialPlacementDeclaration,
     config: object,
@@ -1004,6 +1142,13 @@ describe("vendor-region credential placements", () => {
         model: "qwen-plus",
         source: "copy",
         config: { apiKey: "fixture", ...config },
+      };
+      scope.model = {
+        method: "model.stream",
+        sha512: "fixture",
+        read: vi.fn(),
+        settle: vi.fn(),
+        confirm: vi.fn(),
       };
       const secretRef = await call("secrets.configReference", "chat");
       await call("net.fetch", target, { method: declaration.method, headers }, { secretRef });
@@ -1060,6 +1205,15 @@ describe("vendor-region credential placements", () => {
     ).toHaveLength(1);
   });
   it.each([
+    ...["a.evil", "a/..", "a@x", "ABC", "-a", "a-", "ab--c", "a".repeat(64)].map(
+      (workspaceId) =>
+        [workspaceId, vendor("bailian-v1", "POST", generation), { workspaceId }] as const,
+    ),
+    [
+      "unknown Bailian region",
+      vendor("bailian-v1", "POST", generation),
+      { region: "unknown", workspaceId: "ws" },
+    ],
     ["an unlisted region", vendor("ark-v1", "POST", "/chat/completions"), { region: "cn-x" }],
     ["a workspace with a dot", vendor("bailian-v1", "POST", generation), { workspaceId: "a.b" }],
     ["an xn-- workspace", vendor("bailian-v1", "POST", generation), { workspaceId: "xn--a" }],

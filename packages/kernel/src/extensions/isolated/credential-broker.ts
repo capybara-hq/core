@@ -1,4 +1,5 @@
 import {
+  BAILIAN_REGION_PROFILE,
   type ChannelCredentialDeclaration,
   type CredentialOperationName,
   type CredentialPlacementDeclaration,
@@ -179,6 +180,7 @@ async function responseJson(response: Response, signal: AbortSignal): Promise<un
 }
 
 export class ConfigCredentialBroker {
+  readonly hasBailianPlacement: boolean;
   private readonly declarations = new Map<string, CredentialPlacementDeclaration>();
   private readonly fields: ReadonlyMap<string, boolean>;
   private readonly levels: ReturnType<typeof fieldLevels>;
@@ -187,6 +189,10 @@ export class ConfigCredentialBroker {
   private readonly now: () => number;
 
   constructor(private readonly options: BrokerOptions) {
+    this.hasBailianPlacement = options.declarations.some(
+      ({ destination }) =>
+        destination.kind === "vendor-region" && destination.profile === "bailian-v1",
+    );
     for (const declaration of options.declarations)
       this.declarations.set(declaration.id, declaration);
     this.fields = new Map(
@@ -382,7 +388,7 @@ export class ConfigCredentialBroker {
     protect: (value: string) => void,
     rewritten: () => void,
     redirect: "follow" | "error" | "manual" = "error",
-    confirmSnapshot?: () => Promise<void>,
+    confirmSnapshot?: (binding?: "sameEpoch") => Promise<void>,
     headers?: RequestInit["headers"],
   ): KernelNetCredential | undefined {
     const ref = invocation.resolveHandle(id, requester);
@@ -420,6 +426,13 @@ export class ConfigCredentialBroker {
     )
       return refuse();
     const d = ref.declaration;
+    // Only the workspace variant needs a request-local destination grant. Fixed origins
+    // still require network permission. vendorRequestAllowed checked the entire origin above.
+    const workspaceOrigin =
+      d.destination.kind === "vendor-region" &&
+      d.destination.profile === "bailian-v1" &&
+      !Object.values(BAILIAN_REGION_PROFILE.shared).some((origin) => origin === ref.origin);
+    if (workspaceOrigin && redirect !== "error") return refuse();
     const route = declaredModelRoute(d);
     if ("scope" in ref.config && route) {
       const path = url.pathname.slice(ref.prefix.length - d.pathPrefix.length);
@@ -454,6 +467,7 @@ export class ConfigCredentialBroker {
     };
     return {
       origin: ref.origin,
+      ...(workspaceOrigin && { workspaceOrigin: true as const }),
       ...(ref.org === undefined && { platformListing: true as const }),
       authorityKey: ref.key,
       placement: ref.declaration.placement,
@@ -483,7 +497,10 @@ export class ConfigCredentialBroker {
             ? (selectedModelKey(ref.config.config, ref.declaration.field, ref.endpoint) ?? refuse())
             : this.read(ref.config.config, ref.declaration.field);
         }
-        if (inheritedOrgModel(ref.config)) {
+        if (workspaceOrigin) {
+          if (!confirmSnapshot) return refuse();
+          await confirmSnapshot("sameEpoch");
+        } else if (inheritedOrgModel(ref.config)) {
           if (!confirmSnapshot) return refuse();
           await confirmSnapshot();
         }

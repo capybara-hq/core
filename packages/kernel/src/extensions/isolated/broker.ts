@@ -740,7 +740,7 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
       // a connector session call reaches its endpoint's origins (decided by the kernel from the
       // endpoint it opened the session with); only the destination: ctx.net's rules still apply
       const endpointOrigin = org !== undefined && scope.connector?.reaches(url) === true;
-      if (!endpointOrigin && !(await options.network(url, org))) {
+      if (!endpointOrigin && !placement?.workspaceOrigin && !(await options.network(url, org))) {
         if (!isCurrent(signal)) return refuse();
         return refuseDestination(url, org, scope);
       }
@@ -1584,7 +1584,19 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
     };
     const result = await (org === undefined
       ? asPlatform("Dispatch an isolated deployment callback", dispatchCall)
-      : withOrgScope(org, dispatchCall));
+      : withOrgScope(org, dispatchCall)
+    ).catch((error: unknown) => {
+      const config = scope.credentialConfig;
+      if (
+        options.credentials?.hasBailianPlacement &&
+        config &&
+        "scope" in config &&
+        (name === "net.fetch" || name === "secrets.configReference")
+      ) {
+        ctx.log.warn(name === "net.fetch" ? "model_request_refused" : "model_placement_refused");
+      }
+      throw error;
+    });
     if (name === "net.fetch" || name === "channel.request") {
       const response = result as Response;
       const credentialLifetime = credentialResponseSignals.get(response);

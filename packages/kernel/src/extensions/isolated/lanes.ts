@@ -159,7 +159,7 @@ export interface ModelLaneCall {
   readonly stream?: StreamConsumer;
   /** A chat stream's idle watchdog (ms): the child's `ctx.net.fetch` inherits it (#2295). */
   readonly idleMs?: number;
-  confirm(): Promise<void>;
+  confirm(binding?: "sameEpoch"): Promise<void>;
   read(payload: unknown): unknown;
   settle(reply: unknown, signal: AbortSignal): Promise<void>;
 }

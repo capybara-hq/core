@@ -272,12 +272,12 @@ function dispatchCall(
   let authority: AbortSignal | undefined;
   let cutoff = deadline;
   let settlementError: unknown;
-  let verify: (() => Promise<void>) | undefined;
+  let verify: ((binding?: "sameEpoch") => Promise<void>) | undefined;
   let settled: Promise<void> | undefined;
-  const confirm = async () => {
+  const confirm = async (binding?: "sameEpoch") => {
     if (cancellation) checkModelCancellation(cancellation);
     if (!verify) throw modelError("aborted");
-    await verify();
+    await verify(binding);
   };
   async function send(input: unknown, signal: AbortSignal, stream?: StreamConsumer) {
     const reply = deferred<unknown>();
@@ -352,7 +352,7 @@ function dispatchCall(
             if (host.modelGateway) view.config = host.modelGateway.project(view.config);
           }
           const original = grant;
-          verify = async () => {
+          verify = async (binding) => {
             try {
               check();
               const current = await untilAborted(config(), live);
@@ -360,7 +360,7 @@ function dispatchCall(
               if (
                 !isDeepStrictEqual(snapshot, current) ||
                 !original.confirm ||
-                !(await untilAborted(original.confirm(), live))
+                !(await untilAborted(original.confirm(binding), live))
               )
                 lifetime.abort(new IsolatedRpcError("cancelled"));
               check();
