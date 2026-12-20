@@ -1351,6 +1351,24 @@ describe("the mirror", () => {
     expect(await echoes(id)).toEqual(["echo: mine", "sneaky"]);
   });
 
+  it("stores a retried external notice once without opening a request", async () => {
+    const id = await startConversation("notice");
+    const ctx = fakeTargetConversations();
+    const notice = {
+      type: "external_notice",
+      payload: { noticeId: "n1", code: "mode_change_required" },
+    } as const;
+    for (let i = 0; i < 2; i++)
+      await withOrgScope(orgId, () =>
+        ctx.appendExternal({ orgId, conversationId: id, events: [notice] }),
+      );
+    expect(
+      (await eventsOf(id)).filter(
+        (e) => e.type === "external_notice" || e.type === "external_request",
+      ),
+    ).toMatchObject([notice]);
+  });
+
   it("pauses mirroring once per UTC day, preserves retries and closes, then resumes", async () => {
     const id = await startConversation("quota");
     const ctx = fakeTargetConversations();

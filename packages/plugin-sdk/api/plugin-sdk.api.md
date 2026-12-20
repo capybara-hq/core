@@ -3208,6 +3208,12 @@ export type ExternalConversationState = "running" | "waiting" | "idle" | "ended"
 
 // @public
 export type ExternalEvent = {
+    type: "external_notice";
+    payload: {
+        noticeId: string;
+        code: ExternalNoticeCode;
+    };
+} | {
     type: "external_message";
     payload: {
         messageId: string;
@@ -3264,6 +3270,9 @@ export interface ExternalIdentity {
     source: string;
     tenantId: string;
 }
+
+// @public
+export type ExternalNoticeCode = "mode_change_required";
 
 // @public
 export type ExternalRequestCloseReason = "cancelled" | "expired" | "superseded" | "restarted" | "stopped" | "turn_ended";

@@ -25,6 +25,7 @@ const firstLine = (text: string): string => text.split(LINE, 1)[0] ?? "";
 /** The timeline of an external conversation's log (no drafts, see {@link withExternalDrafts}). */
 export function buildExternalTimeline(events: readonly ConversationEvent[]): TimelineEntry[] {
   const out: TimelineEntry[] = [];
+  const notices = new Map<string, Extract<TimelineEntry, { kind: "external-notice" }>>();
   const activities = new Map<string, TimelineTool>();
   const requests = new Map<string, ExternalRequestItem>();
   // Replay and live delivery may overlap. Apply snapshots in log order, including turn boundaries.
@@ -51,6 +52,17 @@ export function buildExternalTimeline(events: readonly ConversationEvent[]): Tim
           at: Date.parse(e.createdAt),
         });
         break;
+      case "external_notice": {
+        const { noticeId, code } = e.payload;
+        const existing = notices.get(noticeId);
+        if (existing) existing.code = code;
+        else {
+          const entry = { kind: "external-notice" as const, key: `ext-notice:${noticeId}`, code };
+          notices.set(noticeId, entry);
+          out.push(entry);
+        }
+        break;
+      }
       case "external_activity": {
         const p = e.payload;
         const at = Date.parse(e.createdAt);

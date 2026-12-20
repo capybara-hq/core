@@ -2026,6 +2026,9 @@
       "requestSuperseded": "Request superseded",
       "answerQueued": "Answer saved. Delivery pending.",
       "answered": "Answered",
+      "notices": {
+        "mode_change_required": "This confirmation would change the permission mode. Switch modes in {product} to continue."
+      },
       "turnFailed": "The local agent's turn failed",
       "stopped": "Stopped"
     },

@@ -421,11 +421,15 @@ export interface ConversationTarget {
   ): Promise<void>;
 }
 
+/** Viewer-localized notices have no free-form text or parameters. */
+export type ExternalNoticeCode = "mode_change_required";
+
 /**
  * What a target appends to an external conversation. User messages and the answers to requests are
  * written by the kernel, never by the extension.
  */
 export type ExternalEvent =
+  | { type: "external_notice"; payload: { noticeId: string; code: ExternalNoticeCode } }
   | { type: "external_message"; payload: { messageId: string; role: "assistant"; text: string } }
   | {
       type: "external_activity";
@@ -629,6 +633,16 @@ function parseOne(raw: unknown, at: string): ExternalEvent {
           text: bounded(p, "text", pa),
         },
       };
+    case "external_notice":
+      strictRecord(e, ["type", "payload"], at);
+      strictRecord(p, ["noticeId", "code"], pa);
+      return {
+        type: e.type,
+        payload: {
+          noticeId: id(p, "noticeId", pa, EXTERNAL_EVENT_ID_RE, idChars),
+          code: oneOf(p, "code", pa, ["mode_change_required"] as const),
+        },
+      };
     case "external_activity": {
       const activityId = id(p, "activityId", pa, EXTERNAL_EVENT_ID_RE, idChars);
       const t = title(p, pa);
@@ -735,7 +749,7 @@ function parseOne(raw: unknown, at: string): ExternalEvent {
 
 /**
  * Checks the events a target appends and returns them rebuilt from their known fields only
- * (unknown keys are refused on `tree_ended` and otherwise dropped). Reject caller-supplied
+ * (unknown keys are refused on `external_notice` and `tree_ended`, otherwise dropped). Reject caller-supplied
  * authority and obsolete proof fields.
  * Throws `TypeError` naming the field and the limit it breaks.
  */

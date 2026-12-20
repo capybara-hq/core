@@ -623,6 +623,7 @@ export type TimelineEntry =
   /** A local agent's request (an external conversation): its options as buttons. */
   | { kind: "external-request"; key: string; item: ExternalRequestItem }
   /** A local agent's turn failed (`external_turn`): the error text the target reported. */
+  | { kind: "external-notice"; key: string; code: "mode_change_required" }
   | { kind: "external-turn"; key: string; error: string }
   | {
       kind: "card";

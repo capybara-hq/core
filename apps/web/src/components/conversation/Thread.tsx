@@ -1098,6 +1098,16 @@ function EntryNode({ e, c }: { e: ThreadEntry; c: EntryContext }): ReactNode {
         return <ConnectCard orgId={orgId} item={e.item} />;
       case "external-request":
         return <ExternalRequestCard orgId={orgId} conversationId={conversationId} item={e.item} />;
+      case "external-notice":
+        return (
+          <RunRow
+            status="warning"
+            parts={[]}
+            statusText={t(`external.notices.${e.code}`)}
+            facts={[]}
+            links={[]}
+          />
+        );
       case "external-turn":
         if (e.error === "The agent process stopped. Please resend the message.")
           return (
