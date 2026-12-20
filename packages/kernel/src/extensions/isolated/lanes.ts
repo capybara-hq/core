@@ -2275,7 +2275,7 @@ export class IsolatedLanes {
       await model.settle(reply, signal);
       return reply;
     };
-    return invocationUsesConfig(callback)
+    return invocationUsesConfig(callback, this.options.manifest.name)
       ? lane.configs.withVersion(
           config,
           signal,
