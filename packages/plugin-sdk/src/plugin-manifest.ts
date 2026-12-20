@@ -804,6 +804,9 @@ const schema = z
       for (const path of [ark.accessKeyId, ark.secretAccessKey]) {
         if (
           !fieldSpecs.get(path) ||
+          configSchemaProperty(deployment, path)?.type !== "string" ||
+          configSchemaProperty(deployment, "region")?.type !== "string" ||
+          fieldSpecs.get("region") !== false ||
           configSchemaProperty(deployment, path)?.["x-secret"] !== true ||
           platform(path) !== platform("region")
         )

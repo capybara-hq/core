@@ -2485,17 +2485,16 @@ export function createExtensionContext(
   async function withDiscovery<T>(args: ModelCallOptions, run: (op: ArkDiscovery) => Promise<T>) {
     const { orgId } = args;
     const read = async () =>
-      orgId === undefined ? live.value : await deps.arkConfig?.(orgId, name);
-    const initial = await read();
-    const snapshot = structuredClone(initial);
-    const raw =
       orgId === undefined
-        ? initial
-        : (initial as { ok?: boolean; config?: unknown } | undefined)?.config;
+        ? { ok: true as const, source: "platform" as const, config: live.value }
+        : withOrgScope(orgId, () => deps.arkConfig?.(orgId, name));
+    const snapshot = structuredClone(await read());
+    const raw = snapshot?.ok ? snapshot.config : undefined;
     const controller = new AbortController();
     const link = linkSignals([controller.signal, args.signal, lifecycle.signal]);
     try {
-      const same = isDeepStrictEqual(withoutPaths(raw, hiddenPaths), args.config);
+      const same =
+        snapshot?.ok === true && isDeepStrictEqual(withoutPaths(raw, hiddenPaths), args.config);
       const discovery = arkDiscovery(same ? raw : undefined, {
         signal: link.signal,
         grant: async () =>
@@ -2503,7 +2502,8 @@ export function createExtensionContext(
           same &&
           isDeepStrictEqual(snapshot, await read()) &&
           (await lease.confirm(ARK_DISCOVERY_KEY)) &&
-          (await lease.confirm(`provides:${MODEL_PROVIDER_EXTENSION_POINT_V2}`)),
+          (await lease.confirm(`provides:${MODEL_PROVIDER_EXTENSION_POINT_V2}`)) &&
+          lease.confirmedAllows(ARK_DISCOVERY_KEY),
         send: async (url, init) => {
           if (!signedFetch) throw new Error("Ark transport unavailable");
           return signedFetch(

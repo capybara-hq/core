@@ -39,3 +39,30 @@ it.each([
       .success,
   ).toBe(false);
 });
+it.each(["management.accessKeyId", "management.secretAccessKey"])(
+  "keeps %s out of ordinary placements",
+  (field) => {
+    expect(
+      validatePermissions(
+        "ark",
+        {
+          arkDiscovery,
+          credentialPlacements: [
+            {
+              id: "chat",
+              scheme: "bearer",
+              field,
+              operation: "model-provider.stream",
+              destination: { kind: "vendor-region", profile: "ark-v1" },
+              method: "POST",
+              pathPrefix: "/chat/completions",
+              placement: { kind: "bearer" },
+              purpose: arkDiscovery.purpose,
+            },
+          ],
+        },
+        ["model-provider@2"],
+      ),
+    ).not.toEqual([]);
+  },
+);

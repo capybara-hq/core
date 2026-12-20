@@ -44,8 +44,8 @@ export function pushCredentialPaths(
 }
 
 /**
- * The deployment config paths an extension instance never sees: {@link pushCredentialPaths} for an
- * in-process instance; none for an isolated one (its child only gets the public projection).
+ * Both realms omit Ark management credentials. In-process push providers also omit their
+ * delivery credentials. Isolated children receive a further public projection.
  */
 export function hiddenConfigPaths(
   manifest: Pick<ExtensionManifest, "provides" | "permissions" | "config">,

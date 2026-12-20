@@ -128,8 +128,9 @@ export async function invokeChildModel(
     async () => {
       switch (call.method) {
         case "listModels":
-          if (discovery && Object.hasOwn(opts.credentialPresent, "management")) {
-            const { management, ...credentialPresent } = opts.credentialPresent;
+          if (discovery && Object.hasOwn(opts.credentialPresent, "ark-v1:ListEndpoints")) {
+            const { "ark-v1:ListEndpoints": management, ...credentialPresent } =
+              opts.credentialPresent;
             return provider.listModels({
               ...opts,
               credentialPresent,

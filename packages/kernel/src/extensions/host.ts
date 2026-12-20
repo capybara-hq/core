@@ -1023,7 +1023,13 @@ function isolatedManifestOf(section: PluginExtensionSection): ExtensionManifest 
   const schema = section.configSchemas?.deployment;
   const checked = {
     ...manifest,
-    ...(schema && { config: { deployment: isolatedDeploymentSchema(schema) } }),
+    ...(schema && {
+      config: {
+        deployment: manifest.permissions?.arkDiscovery
+          ? arkDeploymentSchema(manifest, schema)
+          : isolatedDeploymentSchema(schema),
+      },
+    }),
     ...(section.migrations && { migrations: packagePath(section.migrations) }),
   };
   assertSecretsReachable(checked);

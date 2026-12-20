@@ -1,7 +1,25 @@
-import type { ExtensionManifest } from "@capybara-hq/plugin-sdk";
+import type {
+  ArkDiscovery,
+  ExtensionManifest,
+  ModelCallOptions,
+  ModelProvider,
+  SetupCheckArgs,
+} from "@capybara-hq/plugin-sdk";
 import { expect, it, vi } from "vitest";
 import { z } from "zod";
+import { createExtensionContext, type KernelDeps } from "../../src/ctx/create-ctx.js";
+import { createDb } from "../../src/db/pool.js";
 import { arkDeploymentSchema, arkDiscovery } from "../../src/extensions/ark-discovery.js";
+import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
+import {
+  invokeChildModel,
+  modelFixtureRegistration,
+} from "../../src/extensions/isolated/child-model.js";
+import { ChildRegistrationLedger } from "../../src/extensions/isolated/child-registration.js";
+import { CodecInvocation } from "../../src/extensions/isolated/codecs/index.js";
+import type { Invocation } from "../../src/extensions/isolated/lanes.js";
+import type { StreamWriter } from "../../src/extensions/isolated/rpc-stream.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { hiddenConfigPaths, withoutPaths } from "../../src/push/credential-mask.js";
 
 const management = { accessKeyId: "AKLTEXAMPLE", secretAccessKey: "c2VjcmV0LWV4YW1wbGU=" };
@@ -67,7 +85,9 @@ it("matches the Ark plugin's fixed V4 vector and drops vendor extras", async () 
     ok: true,
     Result: { Items: [item], TotalCount: 1 },
   });
-  const [url, init] = send.mock.calls[0]!;
+  const call = send.mock.calls[0];
+  if (!call) throw new Error("Expected a signed request");
+  const [url, init] = call;
   expect(url).toBe(
     "https://ark.cn-beijing.volcengineapi.com/?Action=ListEndpoints&Version=2024-01-01",
   );
@@ -129,13 +149,6 @@ it.each([true, false])(
     });
   },
 );
-
-import type { ArkDiscovery, ModelProvider, SetupCheckArgs } from "@capybara-hq/plugin-sdk";
-import { createExtensionContext, type KernelDeps } from "../../src/ctx/create-ctx.js";
-import { createDb } from "../../src/db/pool.js";
-import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
-import { ChildRegistrationLedger } from "../../src/extensions/isolated/child-registration.js";
-import { withOrgScope } from "../../src/infra/database/org-scope.js";
 
 it.each([true, false])(
   "delivers only management presence at setup, listing and deployment check (inProcess=%s)",
@@ -276,5 +289,138 @@ it.each([200, 403])(
     );
     for (const value of [canary, ...Object.values(management), "Signature="])
       expect(JSON.stringify(frames)).not.toContain(value);
+  },
+);
+
+it.each(["AccessDenied", "PermissionDenied", "Forbidden.NoPermission", "Access_Denied"])(
+  "maps %s from successful HTTP status without forwarding the error",
+  async (Code) => {
+    const { discovery } = fixture({
+      ResponseMetadata: { Error: { Code, Message: canary } },
+      Result: raw.Result,
+    });
+    expect(await discovery.listEndpoints(page)).toEqual({
+      ok: false,
+      reason: "management_access_denied",
+    });
+  },
+);
+it("bounds the vendor body and rejects malformed or reflected discovery data", async () => {
+  for (const body of [
+    { ...raw, extra: "x".repeat(1024 * 1024) },
+    { Result: { Items: [{ Id: management.accessKeyId }] } },
+    { Result: { Items: [{ Id: management.secretAccessKey }] } },
+    { Result: { Items: [{ Id: 12 }] } },
+  ]) {
+    expect(await fixture(body).discovery.listEndpoints(page)).toEqual({
+      ok: false,
+      reason: "management_invalid_response",
+    });
+  }
+});
+it("does not echo transport or vendor errors and never retries", async () => {
+  const { send, discovery } = fixture(
+    { ResponseMetadata: { Error: { Code: "Busy", Message: canary } } },
+    500,
+  );
+  send.mockRejectedValueOnce(new Error(management.secretAccessKey));
+  expect(await discovery.listEndpoints(page)).toEqual({
+    ok: false,
+    reason: "management_transport",
+  });
+  expect(await discovery.listEndpoints(page)).toEqual({
+    ok: false,
+    reason: "management_vendor_error",
+  });
+  expect(send).toHaveBeenCalledTimes(2);
+});
+
+it.each([200, 403])(
+  "only sends closed ListEndpoints replies over the model callback for HTTP %i",
+  async (status) => {
+    const { discovery } = fixture(
+      status === 200
+        ? raw
+        : { ResponseMetadata: { Error: { Code: "AccessDenied", Message: canary } } },
+      status,
+    );
+    const signal = new AbortController().signal;
+    const frames: unknown[] = [];
+    const broker = createIsolatedBroker({
+      ctx: {},
+      plugin: "ark",
+      revision: "test",
+      current: () => true,
+    } as unknown as Parameters<typeof createIsolatedBroker>[0]);
+    const lane = {
+      invocation: "list",
+      mode: "deployment",
+      revision: "test",
+      role: "worker",
+      lane: "lane",
+    } as const;
+    const codec = new CodecInvocation(lane, {
+      parentDeadline: performance.now() + 60000,
+      maxTimeoutMs: 60000,
+      maxReferences: 1,
+    });
+    const scope: Invocation = {
+      mode: "deployment",
+      codec,
+      signal,
+      arkDiscovery: discovery,
+      credentialConfig: {
+        operation: "model-provider.listModels",
+        scope: "platform",
+        source: "platform",
+        config: { region: config.region },
+      },
+      model: {
+        method: "model.listModels",
+        sha512: "test",
+        confirm: vi.fn(),
+        settle: vi.fn(),
+        read: vi.fn(),
+      },
+    };
+    const registration = modelFixtureRegistration();
+    let reply: unknown;
+    registration.provide("model-provider@2", {
+      stream: vi.fn(),
+      listModels: async (opts: ModelCallOptions) => {
+        frames.push(opts);
+        reply = await opts.arkDiscovery?.listEndpoints(page);
+        return [];
+      },
+    });
+    const args = [
+      { inline: { method: "listModels" } },
+      { config: { region: config.region }, credentialPresent: { "ark-v1:ListEndpoints": true } },
+    ];
+    frames.push(args);
+    try {
+      await invokeChildModel(
+        registration.finish(),
+        "model-provider.listModels",
+        args,
+        { signal },
+        vi.fn(),
+        { method: "model.listModels", writer: { append: vi.fn() } as unknown as StreamWriter },
+        async (body) => {
+          const value = await broker("broker.ark.listEndpoints", [body], scope, signal, lane);
+          frames.push(body, value);
+          return value as Awaited<ReturnType<ArkDiscovery["listEndpoints"]>>;
+        },
+      );
+      expect(reply).toEqual(
+        status === 200
+          ? { ok: true, Result: { Items: [item], TotalCount: 1 } }
+          : { ok: false, reason: "management_access_denied" },
+      );
+      for (const value of [canary, ...Object.values(management), "Signature="])
+        expect(JSON.stringify(frames)).not.toContain(value);
+    } finally {
+      codec.close();
+    }
   },
 );

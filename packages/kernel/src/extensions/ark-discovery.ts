@@ -119,7 +119,7 @@ async function parse(response: Response, privateValues: string[]): Promise<ArkDi
   if (
     response.status === 403 ||
     (typeof code === "string" &&
-      /accessdenied|permission|forbidden|unauthorizedoperation/i.test(code))
+      /access[_-]?denied|permission|forbidden|unauthorizedoperation/i.test(code))
   )
     return failed("management_access_denied");
   if (!response.ok || error != null) return failed("management_vendor_error");
@@ -134,7 +134,11 @@ async function parse(response: Response, privateValues: string[]): Promise<ArkDi
     }),
   };
   const json = JSON.stringify(projected);
-  if (privateValues.some((v) => json.includes(v)) || Buffer.byteLength(json) > 256 * 1024)
+  // Leave room for the RPC envelope. Match escaped strings too, including quotes in a secret.
+  if (
+    privateValues.some((v) => json.includes(JSON.stringify(v).slice(1, -1))) ||
+    Buffer.byteLength(json) > 240 * 1024
+  )
     return failed("management_invalid_response");
   return { ok: true, Result: projected };
 }
@@ -163,7 +167,7 @@ export function arkDiscovery(config: unknown, host: Host): ArkDiscovery {
         const headers = sign(region, body, ak, sk, host.now?.() ?? new Date());
         // abort-any(rare): one short-lived deadline per discovery page.
         const signal = AbortSignal.any([host.signal, AbortSignal.timeout(30000)]);
-        const url = operation.origins[region] + operation.path + "?" + operation.query;
+        const url = `${operation.origins[region]}${operation.path}?${operation.query}`;
         try {
           const response = await host.send(url, {
             method: operation.method,
@@ -176,7 +180,7 @@ export function arkDiscovery(config: unknown, host: Host): ArkDiscovery {
             ak,
             sk,
             headers.authorization,
-            headers.authorization.split("Signature=")[1]!,
+            headers.authorization.slice(-64),
           ]);
           return signal.aborted || !(await host.grant()) ? failed("management_refused") : reply;
         } catch {

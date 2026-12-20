@@ -71,8 +71,9 @@ export interface ExtensionPermissions {
   secretReferences?: SecretReferenceDeclaration[];
   /** Reviewed endpoints for brokered notification delivery. */
   pushDelivery?: PushDeliveryEndpoint[];
-  /** Config-backed credentials available only to a reviewed isolated provider operation. */
+  /** Kernel-signed endpoint discovery for model listings and deployment checks in either tier. */
   arkDiscovery?: ArkDiscoveryDeclaration;
+  /** Config-backed credentials available only to a reviewed isolated provider operation. */
   credentialPlacements?: CredentialPlacementDeclaration[];
   /** Named secrets this revision may read in plaintext in a verified org. */
   secretsRawRead?: SecretRawReadDeclaration[];
@@ -501,6 +502,15 @@ function validateNormalizedPermissions(
       errs.push(
         "permissions.credentialPlacements needs unique, bounded credential operations with reviewed destinations and purposes",
       );
+    } else if (
+      p.arkDiscovery &&
+      placements.data.some((item) => {
+        const inputs =
+          item.scheme === "bearer" ? [item.field] : item.exchange.fields.map((f) => f.configField);
+        return inputs.some((field) => field === "management" || field.startsWith("management."));
+      })
+    ) {
+      errs.push("Ark management fields are reserved for signed endpoint discovery");
     } else if (
       placements.data.some(({ operation }) => {
         const point = operation.split(".")[0];

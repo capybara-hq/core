@@ -348,7 +348,7 @@ function dispatchCall(
             credentialConfig = credentialCall(method, resolution, snapshot);
             view = project(credentialConfig);
             if (method === "listModels" && opts.arkDiscovery)
-              view.credentialPresent["management"] = opts.arkDiscovery.present;
+              view.credentialPresent["ark-v1:ListEndpoints"] = opts.arkDiscovery.present;
             if (host.modelGateway) view.config = host.modelGateway.project(view.config);
           }
           const original = grant;
