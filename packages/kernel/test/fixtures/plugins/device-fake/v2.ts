@@ -96,7 +96,7 @@ import {
  *   makes them throw `SandboxGoneError`. `create` seeds the fence token, `destroy` /
  *   `destroyByName` refuse a lower one with `StaleFenceError`;
  * - `root/instances/<id>/tags/<tag>.json`: the record of every command the instance ran,
- *   foreground or background (`{ state, exitCode, startedAt, pgid, network, truncated }`), kept
+ *   foreground or background (`{ state, exitCode, startedAt, pgid, supervisorPid, network, truncated }`), kept
  *   while the instance exists. The fake never evicts records, so it has no watermark or
  *   `too_old` state. It keeps `<tag>.out`, a background command's retained output (frames:
  *   one stream byte, 1 stdout / 2 stderr, a 4-byte big-endian length, the bytes). A record left
@@ -188,6 +188,7 @@ interface TagRecord {
   timedOut?: true;
   startedAt: string;
   pgid: number | null;
+  supervisorPid?: number;
   network: ExecNetworkReport;
   truncated: boolean;
 }
@@ -564,15 +565,15 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
       return false;
     }
   };
-  const groupAlive = (pgid: number | null): boolean => {
-    if (pgid === null) return false;
+  const alive = (pid: number): boolean => {
     try {
-      process.kill(-pgid, 0);
+      process.kill(pid, 0);
       return true;
     } catch {
       return false;
     }
   };
+  const groupAlive = (pgid: number | null) => pgid !== null && alive(-pgid);
   /** Kills every command of the instance this provider knows of (live or recorded). */
   const killEverything = async (id: string) => {
     const pending: Promise<void>[] = [];
@@ -809,6 +810,7 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
           exitCode: null,
           startedAt,
           pgid: child.pid ?? null,
+          supervisorPid: process.pid,
           network: report(),
           truncated: false,
         });
@@ -1143,7 +1145,12 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
         };
       const r = await readRecord(h.id, tag);
       if (r === null) return { state: "unknown" };
-      if (r.state === "running" && groupAlive(r.pgid))
+      // Another replica can observe the group exit before the launcher drains stdio and
+      // atomically publishes the exit code. Only a dead launcher can leave an orphan record.
+      if (
+        r.state === "running" &&
+        (groupAlive(r.pgid) || (r.supervisorPid !== undefined && alive(r.supervisorPid)))
+      )
         return { state: "running", network: r.network };
       return {
         state: "exited",

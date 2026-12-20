@@ -9,6 +9,7 @@ import { IsolatedRpcError } from "./rpc-frame.js";
 export async function readIsolatedGrant(
   db: KernelSchemaDb,
   grant: {
+    sameGrant?: ((identity: string) => boolean) | undefined;
     plugin: string;
     installedSha: string | null | undefined;
     /** A config-declared extension's revision (see `admittedApprovalCovers`). */

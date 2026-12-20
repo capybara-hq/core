@@ -106,6 +106,7 @@ export interface EngineFacts {
   seccomp: boolean;
   apparmor: boolean;
   cgroupV2: boolean;
+  /** runsc is registered with `--oci-seccomp`, so the container's seccomp profile applies. */
   runsc: boolean;
   userns: boolean;
 }
@@ -120,11 +121,55 @@ function securityOption(entry: string) {
 }
 
 /**
+ * Whether runsc applies the container's seccomp profile: gVisor ignores it unless runsc runs with
+ * `--oci-seccomp` (Go flags: one or two dashes, a boolean value, the last occurrence wins). The
+ * daemon reports a runtime's arguments as `runtimeArgs`.
+ */
+function runscAppliesSeccomp(runsc: unknown): boolean {
+  if (!isStrictObject(runsc)) return false;
+  const args = runsc.runtimeArgs ?? [];
+  if (!Array.isArray(args) || args.some((arg) => typeof arg !== "string")) refuse("info_invalid");
+  let on = false;
+  for (const arg of args as string[]) {
+    const match = /^--?oci-seccomp(?:=(.*))?$/.exec(arg);
+    if (match) on = match[1] === undefined || match[1] === "true" || match[1] === "1";
+  }
+  return on;
+}
+
+/**
  * The strict `/info` parse (spec §2.2): a bounded body, exactly one canonical top-level `ID`
  * (exact case; a case variant is a conflict the JSON parse refuses), and the measured facts of
  * the attest table. Fields of the wrong type refuse rather than reading as false.
  */
-export function parseEngineInfo(body: Buffer): { id: string; facts: EngineFacts } {
+/**
+ * The oldest Engine the guard pairs with: 26.0.0 stopped forwarding a container's DNS queries to
+ * external servers when it is attached only to internal networks (moby/moby#47589,
+ * CVE-2024-29018, also in 25.0.5). Below it, a device's instance could resolve names, and so
+ * leak data through DNS, past its egress proxy.
+ */
+export const MIN_ENGINE_VERSION = [26, 0, 0] as const;
+/** A release `MAJOR.MINOR.PATCH`, optionally with a distribution suffix (`-ce`, `+dfsg1`). */
+const SERVER_VERSION =
+  /^(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})(?:[-+~][A-Za-z0-9.+~-]{1,64})?$/;
+
+/** Whether `/info`'s ServerVersion is at least {@link MIN_ENGINE_VERSION}; unparsable is not. */
+export function engineVersionSupported(version: string | undefined): boolean {
+  const match = version === undefined ? null : SERVER_VERSION.exec(version);
+  if (!match) return false;
+  const parts = match.slice(1, 4).map(Number);
+  for (const [at, min] of MIN_ENGINE_VERSION.entries()) {
+    const part = parts[at] as number;
+    if (part !== min) return part > min;
+  }
+  return true;
+}
+
+export function parseEngineInfo(body: Buffer): {
+  id: string;
+  facts: EngineFacts;
+  version: string | undefined;
+} {
   const info = parseStrictJson(body, MAX_JSON_RESPONSE);
   if (!isStrictObject(info)) refuse("info_invalid");
   const id = info.ID;
@@ -137,13 +182,16 @@ export function parseEngineInfo(body: Buffer): { id: string; facts: EngineFacts 
   if (!isStrictObject(runtimes)) refuse("info_invalid");
   const cgroup = info.CgroupVersion;
   if (cgroup !== undefined && typeof cgroup !== "string") refuse("info_invalid");
+  const version = info.ServerVersion;
+  if (version !== undefined && typeof version !== "string") refuse("info_invalid");
   return {
     id,
+    version,
     facts: {
       seccomp: parsed.some((o) => o.name === "seccomp" && o.profile === "builtin"),
       apparmor: parsed.some((o) => o.name === "apparmor"),
       cgroupV2: cgroup === "2",
-      runsc: isStrictObject(runtimes.runsc),
+      runsc: runscAppliesSeccomp(runtimes.runsc),
       userns: parsed.some((o) => o.name === "userns"),
     },
   };

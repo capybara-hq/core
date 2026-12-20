@@ -302,6 +302,11 @@ it("runs targets on two apps with real child RPC, ordered drafts and grant withd
             optionId: "o",
           }),
         );
+      } catch (cause) {
+        const replica = provider === a.provider ? "A" : "B";
+        throw new Error(`Target fixture RPC failed on replica ${replica} during ${method}`, {
+          cause,
+        });
       } finally {
         revokePersonHandle(person);
       }
@@ -319,25 +324,36 @@ it("runs targets on two apps with real child RPC, ordered drafts and grant withd
     await invoke(b, "send");
     await vi.waitFor(() => expect(seen).toEqual(["first", "second", "third"]));
     // Both workers have warm target lanes. Hold A after reservation until B has joined.
-    const gateA = gate();
+    const reader = sub.duplicate();
+    const key = draftQueueKey(orgId, conversationId);
+    const reserved = gate();
+    const release = gate();
     const service = a.app.get(ExternalConversationsService);
     const authorize = service.authorizeDraft.bind(service);
     const spy = vi.spyOn(service, "authorizeDraft").mockImplementationOnce(async (...args) => {
-      await gateA.promise;
+      reserved.open();
+      await release.promise;
       return authorize(...args);
     });
-    const reader = sub.duplicate();
-    const key = draftQueueKey(orgId, conversationId);
-    const left = invoke(a, "send", "fourth");
     try {
-      await vi.waitFor(() => expect(spy).toHaveBeenCalledOnce());
-      const right = invoke(b, "send", "fifth");
-      await vi.waitFor(async () => expect(await reader.llen(key)).toBe(2));
-      gateA.open();
-      await Promise.all([left, right]);
+      // Connect before either reservation starts its Redis deadline. Start B on the
+      // actual reservation callback and observe both RPC failures from the outset.
+      expect(await reader.llen(key)).toBe(0);
+      const left = invoke(a, "send", "fourth");
+      const right = reserved.promise.then(() => invoke(b, "send", "fifth"));
+      const both = Promise.all([left, right]);
+      await Promise.race([
+        both.then(() => {
+          throw Error("Draft calls completed before release");
+        }),
+        waitFor(async () => (await reader.llen(key)) === 2, 1000, "both draft reservations", 5),
+      ]);
+      expect(spy).toHaveBeenCalledOnce();
+      release.open();
+      await both;
       await vi.waitFor(() => expect(seen.slice(3)).toEqual(["fourth", "fifth"]));
     } finally {
-      gateA.open();
+      release.open();
       reader.disconnect();
       spy.mockRestore();
     }

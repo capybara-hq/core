@@ -375,6 +375,8 @@ export async function queryDeclaredDeviceServices(db: KernelSchemaDb): Promise<s
 export async function admittedApprovalCovers(
   db: KernelSchemaDb,
   admission: {
+    /** Startup pins the exact grant across reads without exposing its contents. */
+    sameGrant?: ((identity: string) => boolean) | undefined;
     plugin: string;
     installedSha: string | null | undefined;
     /** A config-declared extension's revision (no install package). */
@@ -421,6 +423,18 @@ export async function admittedApprovalCovers(
           .where("orgs.deleted_at", "is", null),
       ),
     );
+  }
+  if (admission.sameGrant) {
+    const row = await query
+      .select(
+        // Ignore the same audit fields as the grant epoch trigger (0235).
+        sql<string>`encode(sha256(convert_to((to_jsonb(g) - array[
+          'approved_by', 'approved_at', 'state_changed_by', 'state_changed_at'
+        ])::text, 'UTF8')), 'hex')`.as("identity"),
+      )
+      .limit(1)
+      .executeTakeFirst();
+    return row !== undefined && admission.sameGrant(row.identity);
   }
   return (await query.limit(1).executeTakeFirst()) !== undefined;
 }

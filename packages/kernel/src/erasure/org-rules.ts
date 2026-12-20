@@ -91,6 +91,7 @@ export const rowRules: OrgRule[] = [
   rule("device_e2b_inventory_sightings", "allocation_id, sandbox_id"),
   rule("device_create_intents", "allocation_id"),
   rule("device_provider_stop_evidence", "obligation_id"),
+  // Includes docker_disk_mb, the workspace quota recorded by 0300.
   rule("device_provider_allocations", "parent_fs_allocation_id NULLS LAST, allocation_id"),
   rule("device_enrollment_debts", "machine_id, id"),
   rule("device_service_placements", "device_id, extension, service"),

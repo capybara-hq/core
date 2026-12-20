@@ -159,6 +159,68 @@ export class GuardConnection {
   }
 
   /**
+   * One attached exec start (spec §2.7): the request with `Upgrade: tcp`, a 101 answer, then
+   * `stdin` written into the tunnel and Docker's multiplexed stream (no TTY) read to its end. The
+   * stdout payload is answered; stderr is diagnostics, bounded and dropped. A tunnel is terminal
+   * in the guard, so the connection is closed afterwards whatever happened. `onWritten` runs once
+   * the request left. Throws `connection_lost` (nothing written), `route_unreachable` (nothing came
+   * back) or `response_invalid` (any other answer than a 101, or a stream that is not exactly
+   * whole frames within the bounds).
+   */
+  async upgrade(
+    target: string,
+    options: {
+      headers: readonly (readonly [string, string])[];
+      body: Buffer;
+      stdin: Buffer;
+      deadlineMs: number;
+      maxStdout: number;
+      signal: AbortSignal;
+      onWritten?: () => void;
+    },
+  ): Promise<Buffer> {
+    if (this.closed || this.busy || this.reader.buffered > 0) refuseRoute("connection_lost");
+    options.signal.throwIfAborted();
+    this.busy = true;
+    const abort = () => this.socket.destroy();
+    options.signal.addEventListener("abort", abort, { once: true });
+    const timer = setTimeout(abort, options.deadlineMs);
+    let received = 0;
+    const count = (chunk: Buffer) => {
+      received += chunk.length;
+    };
+    this.socket.on("data", count);
+    try {
+      const headers = [
+        ...options.headers,
+        ["Content-Length", String(options.body.length)],
+        ["Connection", "Upgrade"],
+        ["Upgrade", "tcp"],
+      ] as const;
+      this.socket.write(requestHead("POST", target, headers));
+      this.socket.write(options.body);
+      options.onWritten?.();
+      const head = await readResponseHead(this.reader);
+      if (head.status !== 101 || head.framing.kind !== "upgrade")
+        throw new GuardRefusal("engine_response_invalid");
+      this.socket.write(options.stdin);
+      return await demultiplex(this.reader, options.maxStdout);
+    } catch (error) {
+      if (options.signal.aborted) throw options.signal.reason;
+      if (error instanceof GuardRefusal)
+        refuseRoute(received === 0 ? "route_unreachable" : "response_invalid");
+      throw error;
+    } finally {
+      this.ended = true;
+      this.socket.destroy();
+      this.socket.off("data", count);
+      clearTimeout(timer);
+      options.signal.removeEventListener("abort", abort);
+      this.busy = false;
+    }
+  }
+
+  /**
    * The challenge and then the attest with the caller proof over this connection's nonce
    * (#2304's `x-capybara-caller`). Anything but a 200 with a strictly parsed answer refuses.
    */
@@ -204,6 +266,40 @@ async function readStreamedResponse(reader: ByteReader, onBody: (chunk: Buffer) 
   for await (const chunk of bodyChunks(reader, head.framing)) onBody(chunk);
   if (reader.buffered > 0) throw new GuardRefusal("engine_response_invalid");
   return { status: head.status, headers: head.headers, body: Buffer.alloc(0) };
+}
+
+/** The stderr an attached exec may write; the agent's stderr is diagnostics only. */
+const MAX_EXEC_STDERR = 64 * 1024;
+
+/**
+ * Docker's multiplexed stream of an exec without a TTY, read to EOF: each frame is an 8-byte header
+ * (stream 1 stdout or 2 stderr, three zero bytes, a big-endian length) and its payload. EOF inside
+ * a frame, another stream type, a non-zero header byte or a payload past its bound refuses.
+ */
+async function demultiplex(reader: ByteReader, maxStdout: number): Promise<Buffer> {
+  const stdout: Buffer[] = [];
+  let out = 0;
+  let err = 0;
+  for (;;) {
+    const first = await reader.readSome(8);
+    if (!first) break;
+    const header =
+      first.length === 8 ? first : Buffer.concat([first, await reader.readExact(8 - first.length)]);
+    const stream = header[0];
+    if (header[1] !== 0 || header[2] !== 0 || header[3] !== 0)
+      throw new GuardRefusal("engine_response_invalid");
+    const size = header.readUInt32BE(4);
+    if (stream === 1) {
+      out += size;
+      if (out > maxStdout) throw new GuardRefusal("engine_response_invalid");
+      stdout.push(await reader.readExact(size));
+    } else if (stream === 2) {
+      err += size;
+      if (err > MAX_EXEC_STDERR) throw new GuardRefusal("engine_response_invalid");
+      await reader.readExact(size);
+    } else throw new GuardRefusal("engine_response_invalid");
+  }
+  return Buffer.concat(stdout);
 }
 
 /** A gateway status: the proxy answered for a guard it could not reach. */
