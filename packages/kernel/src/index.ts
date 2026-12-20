@@ -262,6 +262,7 @@ export {
   UPGRADE_WARN_THRESHOLD,
 } from "./extensions/instance.js";
 export {
+  assertIsolatedToolSchema,
   deploymentConfigIsolatable,
   isolatedDeploymentSchema,
   secretMarkMismatches,

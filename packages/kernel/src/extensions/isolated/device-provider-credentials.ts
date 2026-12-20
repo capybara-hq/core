@@ -81,7 +81,10 @@ export async function resolveCloudCredentials(
       row.allocation_id === bound.generation &&
       row.device_id === bound.deviceId &&
       row.provider === engine.kind &&
-      row.resource_role === (bound.method === "createFileSystem" ? "workspace" : "instance") &&
+      row.resource_role ===
+        (engine.kind === "device-docker" && bound.method === "createFileSystem"
+          ? "workspace"
+          : "instance") &&
       row.engine_id === route.engineId &&
       row.deployment_id === route.deploymentId &&
       (creation

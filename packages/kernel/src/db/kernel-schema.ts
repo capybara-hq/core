@@ -1590,6 +1590,7 @@ export interface DeviceWithdrawalsTable {
 
 /** 0268: dispatch identity and outstanding delivery survive deletion of the grant or target. */
 export interface DeviceWorkBindingsTable {
+  e2b_allocation_id: NullableText;
   machine_id: NullableText;
   epoch: NullableText;
   id: string;
@@ -1783,6 +1784,7 @@ export interface DeviceSiteGrantsTable {
  * confirms it.
  */
 export interface DeviceHostServicesTable {
+  e2b_allocation_id: ColumnType<string | null, never, never>;
   placement_id: NullableText;
   org_id: string;
   device_id: string;
@@ -1812,6 +1814,24 @@ export interface DeviceE2bMarkerCheckTable {
   singleton: ColumnType<boolean, boolean | undefined, never>;
   check_value: ColumnType<Buffer, Buffer, never>;
   created_at: ColumnType<Date, never, never>;
+}
+
+export interface DeviceE2bNetworkTable {
+  org_id: string;
+  device_id: string;
+  fence: CleanupCounter;
+  policy: NullableText;
+  writer: NullableText;
+  pending: NullableText;
+  expires_at: TsNullable;
+}
+
+export interface DeviceE2bTagsTable {
+  tree_binding_id: NullableText;
+  org_id: string;
+  device_id: string;
+  tag: string;
+  stopped: boolean;
 }
 
 /** A listed late-create E2B orphan the inventory sweep saw (migration 0294). */
@@ -3014,6 +3034,8 @@ export interface KernelDatabase {
   device_host_service_starts: DeviceHostServiceStartsTable;
   device_engine_pairings: DeviceEnginePairingsTable;
   device_e2b_marker_check: DeviceE2bMarkerCheckTable;
+  device_e2b_network: DeviceE2bNetworkTable;
+  device_e2b_tags: DeviceE2bTagsTable;
   device_e2b_inventory_sightings: DeviceE2bInventorySightingsTable;
   device_service_events: DeviceServiceEventsTable;
   device_service_event_cursors: DeviceServiceEventCursorsTable;
@@ -3887,6 +3909,7 @@ interface CleanupEngine {
 }
 
 export interface DeviceCleanupRoutesTable extends CleanupEngine {
+  e2b_private_policy: Generated<string | null>;
   route_version: string;
   endpoint_digest: Buffer;
   credential_origin: CleanupOrigin;
@@ -4010,6 +4033,8 @@ export interface DeviceCleanupRetiredFingerprintsTable {
 }
 
 export interface DeviceCleanupRecoveryTable extends CleanupAttempt {
+  e2b_allocation_id: NullableText;
+  e2b_dispatch_until: TsNullable;
   credential_origin: CleanupOrigin;
   master_key_id: NullableText;
   ciphertext: Buffer | null;
@@ -4017,6 +4042,8 @@ export interface DeviceCleanupRecoveryTable extends CleanupAttempt {
 }
 
 export interface DeviceCleanupLookupsTable extends CleanupAttempt, CleanupIdentity {
+  e2b_dispatch_until: TsNullable;
+  e2b_request_digest: ColumnType<Buffer | null, Buffer | null | undefined, never>;
   credential_origin: "platform" | "keyless";
   phase: Generated<"lookup">;
 }

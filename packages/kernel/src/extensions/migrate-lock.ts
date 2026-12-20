@@ -8,7 +8,7 @@ import {
   withExtensionCredential,
 } from "../db/extension-db-pool.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
-import { migrate } from "../db/migrator.js";
+import { migrate, type ReviewedMigrationFiles } from "../db/migrator.js";
 import { pgConnectOptions } from "../db/pool.js";
 import { type InstallWarmPermit, warmInstallQuery } from "./approved-permissions.js";
 
@@ -17,6 +17,12 @@ export type ExtensionDbSource = ExtensionDbConnection | (() => Promise<Extension
 
 function connectionOf(source: ExtensionDbSource): Promise<ExtensionDbConnection> {
   return typeof source === "function" ? source() : Promise.resolve(source);
+}
+
+/** An unpacked package's migrations directory and the reviewed digests its files must match. */
+export interface ReviewedMigrationSource {
+  dir: string;
+  reviewed: ReviewedMigrationFiles;
 }
 
 /** 插件迁移完成（kernel bus 主题，频道 `cap:kernel:plugins.migrated`，payload `{ plugin, sha256 }`）。 */
@@ -68,14 +74,16 @@ export const MIGRATION_LOCK_TIMEOUT_MS = 30_000;
  * 3. 执行迁移（迁移器另开会话，持按 schema 的锁；只做扩展，见 .agents/skills/writing-migrations；`timeoutMs` 限时），
  *    写 `migrated_sha`；
  * 4. 结束会话（锁随之释放，进程崩溃时同样释放），发布 `plugins.migrated {plugin, sha256}`（失败只告警）。
- * `dir` 为迁移目录的绝对路径（只取审阅过的 `capybara.migrations`）；没有迁移时直接记下 `migrated_sha`。
- * 迁移出错时抛出（不写 `migrated_sha`）。
+ * `migrations` is the absolute migrations directory of the unpacked package (only the reviewed
+ * `capybara.migrations`) with the package's reviewed file digests: the migrator reads each SQL file
+ * once, checks it against them and runs those bytes ({@link ReviewedMigrationFiles}); without
+ * migrations it records `migrated_sha` directly. Throws on a migration error (no `migrated_sha`).
  */
 export async function ensureMigrated(
   d: MigrateLockDeps,
   name: string,
   sha256: string,
-  dir: string | undefined,
+  migrations: ReviewedMigrationSource | undefined,
   staged?: InstallWarmPermit,
 ): Promise<"migrated" | "busy"> {
   const client = new pg.Client({
@@ -109,7 +117,7 @@ export async function ensureMigrated(
       if (row?.sha256 !== sha256) return "busy";
       if (row.migrated_sha === sha256) return "migrated";
     }
-    if (dir !== undefined) {
+    if (migrations !== undefined) {
       const timeout = d.timeoutMs === undefined ? undefined : AbortSignal.timeout(d.timeoutMs);
       const signals = [d.signal, timeout].filter((x): x is AbortSignal => x !== undefined);
       const extensionDb = await connectionOf(d.extensionDb);
@@ -117,7 +125,7 @@ export async function ensureMigrated(
       const run = (connection: ExtensionDbConnection) =>
         migrate(
           connection.url,
-          { schema: pluginSchemaName(name), dir },
+          { schema: pluginSchemaName(name), dir: migrations.dir, reviewed: migrations.reviewed },
           {
             connectTimeoutMs: d.connectTimeoutMs,
             signal: signals.length > 0 ? AbortSignal.any(signals) : undefined,

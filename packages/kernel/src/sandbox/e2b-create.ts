@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { StaleFenceError } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { CloudCredentials } from "../erasure/cloud-credentials.js";
@@ -37,6 +38,7 @@ export type E2bCreateRequest = {
   /** The bound create call's allocation id (`BoundDeviceCall.generation`): one use. */
   allocationId: string;
   deploymentId: string;
+  cleanupPolicy?: string | null;
   apiOrigin: string;
   domain: string;
   /** The live key from `device-e2b`'s platform config, snapshotted here and never kept. */
@@ -45,7 +47,18 @@ export type E2bCreateRequest = {
 };
 
 /** What the isolated `device-e2b` row reaches (the host finds it at the time of use). */
-export interface E2bCreateBackend {
+type E2bKey = { orgId: string; deviceId: string };
+export interface E2bCreateBackend
+  extends Pick<
+    E2bCreateIntents,
+    | "guardVerification"
+    | "checkWriter"
+    | "reserveNetwork"
+    | "publishNetwork"
+    | "stopTags"
+    | "admitTag"
+    | "settleTags"
+  > {
   begin(request: E2bCreateRequest): Promise<E2bCreateIntent>;
   /** The production read-only credential store the broker opens the allocation's pin from. */
   readonly store: DeviceCredentialStore;
@@ -126,6 +139,156 @@ export class E2bCreateIntents implements E2bCreateBackend {
     @Inject(E2bRouteLock) private readonly routeLock: E2bRouteLock,
   ) {}
 
+  private async networkRow(key: E2bKey) {
+    const scope = currentScope();
+    if (scope?.kind !== "org" || scope.orgId !== key.orgId) throw new Error("Missing E2B scope");
+    await sql`INSERT INTO capybara.device_e2b_network(org_id,device_id)
+      SELECT org_id,id FROM capybara.devices WHERE org_id=${key.orgId} AND id=${key.deviceId} AND provider='device-e2b'
+      ON CONFLICT DO NOTHING`.execute(this.db.db);
+  }
+
+  @Transactional()
+  async reserveNetwork(key: E2bKey, token: number | null) {
+    if (token !== null && (!Number.isSafeInteger(token) || token < 0))
+      throw new Error("Invalid network fence");
+    await this.networkRow(key);
+    const {
+      rows: [current],
+    } = await sql<{ fence: string; policy: string | null; writer: string | null; busy: boolean }>`
+      SELECT fence,policy,writer,expires_at>clock_timestamp() AS busy FROM capybara.device_e2b_network
+      WHERE org_id=${key.orgId} AND device_id=${key.deviceId} FOR UPDATE`.execute(this.db.db);
+    if (!current || current.busy) throw new Error("E2B network writer unavailable");
+    const high = Number(current.fence);
+    if (token !== null && token < high)
+      throw new StaleFenceError("Stale E2B network fence", { current: high });
+    const writer = randomUUID();
+    await sql`UPDATE capybara.device_e2b_network SET writer=${writer},pending=${token ?? high},
+      expires_at=clock_timestamp()+interval '90 seconds'
+      WHERE org_id=${key.orgId} AND device_id=${key.deviceId}`.execute(this.db.db);
+    return {
+      writer,
+      blocked: current.policy?.startsWith("unusable:")
+        ? current.policy.slice("unusable:".length)
+        : undefined,
+      previous: current.writer ? null : current.policy,
+      uncertain: !!current.writer || (current.policy === null && high >= 0),
+    };
+  }
+
+  /** Arm the refusal before hardening or checking the image. A lost writer cannot
+   * accidentally authorize work. Only verified publication or a cold pause clears it. */
+  @Transactional()
+  async guardVerification(key: E2bKey & { generation: string }, writer: string) {
+    const scope = currentScope();
+    if (scope?.kind !== "org" || scope.orgId !== key.orgId) throw new Error("Missing E2B scope");
+    const { rows } =
+      await sql`UPDATE capybara.device_e2b_network SET policy=${"unusable:" + key.generation}
+      WHERE org_id=${key.orgId} AND device_id=${key.deviceId} AND writer=${writer}
+      AND expires_at>clock_timestamp()+interval '15 seconds' RETURNING writer`.execute(this.db.db);
+    if (!rows.length) throw new Error("Lost E2B network writer");
+  }
+
+  /** Keep a full request budget between the last permitted send and any takeover. */
+  async checkWriter(key: E2bKey, writer: string) {
+    const scope = currentScope();
+    if (scope?.kind !== "org" || scope.orgId !== key.orgId) throw new Error("Missing E2B scope");
+    const { rows } = await sql`SELECT 1 FROM capybara.device_e2b_network
+      WHERE org_id=${key.orgId} AND device_id=${key.deviceId} AND writer=${writer}
+      AND expires_at>clock_timestamp()+interval '15 seconds'`.execute(this.db.db);
+    if (!rows.length) throw new Error("Lost E2B network writer");
+  }
+
+  @Transactional()
+  async publishNetwork(key: E2bKey, writer: string, policy: string | null, advance = true) {
+    const scope = currentScope();
+    if (scope?.kind !== "org" || scope.orgId !== key.orgId) throw new Error("Missing E2B scope");
+    const { rows } = await sql`UPDATE capybara.device_e2b_network SET writer=NULL,expires_at=NULL,
+      fence=CASE WHEN NOT ${advance} OR ${policy}::text IS NULL THEN fence ELSE pending END, pending=NULL,
+      policy=CASE WHEN ${policy}::text IS NULL AND policy LIKE 'unusable:%' THEN policy ELSE ${policy} END
+      WHERE org_id=${key.orgId} AND device_id=${key.deviceId} AND writer=${writer}
+      AND expires_at>clock_timestamp() RETURNING fence`.execute(this.db.db);
+    if (!rows.length) throw new Error("Lost E2B network writer");
+  }
+
+  @Transactional()
+  async stopTags(key: E2bKey, tags: readonly string[]) {
+    await this.networkRow(key);
+    // A revoke can beat dispatch. Accept either the durable command intent or
+    // the local launch record, and roll the whole batch back on an unknown tag.
+    const { rows } = await sql`INSERT INTO capybara.device_e2b_tags(org_id,device_id,tag,stopped)
+      SELECT ${key.orgId},${key.deviceId},tag,true FROM (
+        SELECT tag FROM capybara.device_e2b_tags WHERE org_id=${key.orgId} AND device_id=${key.deviceId} AND tag=ANY(${[...tags]}::text[])
+        UNION SELECT tag FROM capybara.sandbox_operation_intents WHERE org_id=${key.orgId} AND device_id=${key.deviceId}
+          AND provider='device-e2b' AND NOT legacy AND method IN ('exec','background') AND tag=ANY(${[...tags]}::text[])
+      ) known ORDER BY tag
+      ON CONFLICT(org_id,device_id,tag) DO UPDATE SET stopped=true RETURNING tag`.execute(
+      this.db.db,
+    );
+    if (rows.length !== tags.length) throw new Error("Unknown E2B command");
+  }
+
+  /** P2 returns only swept and incarnation. Mirror its 4096-record horizon at
+   * settle, excluding future UUIDv7 timestamps. Keep the retained floor as a
+   * durable admission barrier even after removing the individual tombstones. */
+  @Transactional()
+  async settleTags(key: E2bKey, writer: string, now: number) {
+    await this.checkWriter(key, writer);
+    const hex = now.toString(16).padStart(12, "0");
+    const cutoff = hex.slice(0, 8) + "-" + hex.slice(8);
+    await sql`DELETE FROM capybara.device_e2b_tags WHERE org_id=${key.orgId} AND device_id=${key.deviceId}
+      AND tag IN (SELECT tag FROM capybara.device_e2b_tags WHERE org_id=${key.orgId} AND device_id=${key.deviceId}
+        AND (tree_binding_id IS NULL OR NOT EXISTS(SELECT FROM capybara.device_work_bindings b WHERE b.org_id=${key.orgId} AND b.id=tree_binding_id AND b.status<>'stopped')) AND left(tag,13) COLLATE "C" <= ${cutoff} ORDER BY tag COLLATE "C" DESC OFFSET 4096)`.execute(
+      this.db.db,
+    );
+    return this.stoppedTags(key);
+  }
+
+  async stoppedTags(key: E2bKey) {
+    const scope = currentScope();
+    if (scope?.kind !== "org" || scope.orgId !== key.orgId) throw new Error("Missing E2B scope");
+    const tags = await this.db
+      .selectFrom("device_e2b_tags")
+      .select("tag")
+      .where("org_id", "=", key.orgId)
+      .where("device_id", "=", key.deviceId)
+      .where("stopped", "=", true)
+      .orderBy("tag")
+      .limit(4097)
+      .execute();
+    if (tags.length > 4096) throw new Error("E2B stop replay limit exceeded");
+    return tags.map((row) => row.tag);
+  }
+
+  @Transactional()
+  async admitTag(key: E2bKey & { generation?: string }, tag: string, treeBindingId?: string) {
+    if (treeBindingId !== undefined) {
+      // BoundDeviceCall.generation is the allocation UUID, not instance_generation.
+      if (!key.generation) throw new Error("Missing E2B tree origin");
+      await this.db
+        .selectFrom("device_work_bindings")
+        .select("id")
+        .where("org_id", "=", key.orgId)
+        .where("device_id", "=", key.deviceId)
+        .where("id", "=", treeBindingId)
+        .where("e2b_allocation_id", "=", key.generation)
+        .where("tree_id", "is not", null)
+        .where("status", "in", ["dispatching", "running"])
+        .forShare()
+        .executeTakeFirstOrThrow();
+    }
+    await this.networkRow(key);
+    const { rows } =
+      await sql`INSERT INTO capybara.device_e2b_tags(org_id,device_id,tag,stopped,tree_binding_id)
+      SELECT ${key.orgId},${key.deviceId},${tag},false,${treeBindingId ?? null} WHERE ${tag}::text COLLATE "C" >= COALESCE((
+        SELECT tag FROM capybara.device_e2b_tags WHERE org_id=${key.orgId} AND device_id=${key.deviceId}
+        ORDER BY tag COLLATE "C" DESC OFFSET 4095 LIMIT 1),'')
+      ON CONFLICT(org_id,device_id,tag) DO UPDATE SET stopped=false
+      WHERE NOT device_e2b_tags.stopped AND device_e2b_tags.tree_binding_id IS NOT DISTINCT FROM excluded.tree_binding_id RETURNING tag`.execute(
+        this.db.db,
+      );
+    if (!rows.length) throw new Error("Stopped E2B command");
+  }
+
   get store(): DeviceCredentialStore {
     return this.credentials;
   }
@@ -179,7 +342,7 @@ export class E2bCreateIntents implements E2bCreateBackend {
     // Before the snapshot (the PR 2 obligation): the first create stores the check value.
     const markers = await this.markerSource.ensureInitialized();
     const digest = e2bEndpointDigest(request.apiOrigin, request.domain);
-    const route = await this.route(request.deploymentId, digest);
+    const route = await this.route(request.deploymentId, digest, request.cleanupPolicy ?? null);
     const version = await this.credentials.snapshot(route.route_version, request.apiKey);
     const profileDigest = e2bProfileDigest(request.profile);
     const instanceGeneration = randomUUID();
@@ -238,7 +401,7 @@ export class E2bCreateIntents implements E2bCreateBackend {
   }
 
   /** The endpoint's platform route of this deployment, minted once (an engine id per digest). */
-  private async route(deploymentId: string, digest: Buffer) {
+  private async route(deploymentId: string, digest: Buffer, policy: string | null) {
     // org-filter: deployment-wide routes carry no org; the intent written next stays org-scoped.
     const find = () =>
       asPlatform("find the E2B route", () =>
@@ -249,6 +412,7 @@ export class E2bCreateIntents implements E2bCreateBackend {
           .where("credential_origin", "=", "platform")
           .where("deployment_id", "=", deploymentId)
           .where("endpoint_digest", "=", digest)
+          .where("e2b_private_policy", policy === null ? "is" : "=", policy)
           .orderBy("route_version")
           .limit(1)
           .executeTakeFirst(),
@@ -270,6 +434,7 @@ export class E2bCreateIntents implements E2bCreateBackend {
           provider: "device-e2b",
           deployment_id: deploymentId,
           endpoint_digest: digest,
+          e2b_private_policy: policy,
           credential_origin: "platform",
         })
         .execute(),

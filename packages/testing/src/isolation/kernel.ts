@@ -268,6 +268,7 @@ function isolatedConfigArgs(
  */
 export function admissionPoints(flags: IsolationTestAdmission | undefined): string[] | undefined {
   const points: string[] = [];
+  if (flags?.modelProviderFixture === true) points.push("model-provider@2");
   if (flags?.identitySourceFixture === true) points.push("identity-source@1");
   if (flags?.channelFixture === true) points.push("channel@1");
   if (flags?.conversationTargetFixture === true) points.push("conversation-target@1");

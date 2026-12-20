@@ -1,0 +1,252 @@
+import { isDeepStrictEqual } from "node:util";
+import { z } from "zod";
+import { currentScope } from "../../infra/database/org-scope.js";
+import type { BoundDeviceCall } from "../../sandbox/provider-dispatch.js";
+import { agentFrame } from "../../sandbox/provider-transports/e2b-agent.js";
+import {
+  E2bEndpointError,
+  e2bEndpointDigest,
+} from "../../sandbox/provider-transports/e2b-endpoint.js";
+import { type E2bRowDeps, e2bHostRoute } from "./device-e2b-host.js";
+import { IsolatedRpcError } from "./rpc-frame.js";
+
+function refuse(): never {
+  throw new IsolatedRpcError("refused");
+}
+
+async function allocation(deps: E2bRowDeps, bound: BoundDeviceCall) {
+  const scope = currentScope();
+  if (scope?.kind !== "org" || scope.orgId !== bound.orgId || bound.provider !== "device-e2b")
+    refuse();
+  bound.signal.throwIfAborted();
+  await bound.check();
+  const rows = await deps.db
+    .selectFrom("device_provider_allocations")
+    .selectAll()
+    .where("org_id", "=", scope.orgId)
+    .where("provider", "=", "device-e2b")
+    .where("state", "!=", "retired")
+    .where((eb) =>
+      eb.or([eb("device_id", "=", bound.deviceId), eb("allocation_id", "=", bound.generation)]),
+    )
+    .limit(2)
+    .execute();
+  await bound.check();
+  bound.signal.throwIfAborted();
+  if (!rows.length) return;
+  const row = rows[0];
+  if (
+    rows.length !== 1 ||
+    !row ||
+    row.device_id !== bound.deviceId ||
+    row.allocation_id !== bound.generation ||
+    row.resource_role !== "instance" ||
+    row.state !== "bound" ||
+    row.deployment_id !== deps.deploymentId() ||
+    !row.engine_resource_id ||
+    !/^[a-z0-9]{1,56}$/.test(row.engine_resource_id)
+  )
+    refuse();
+  return row;
+}
+
+/** The sandbox name never goes to E2B. Resolve only the device's one live instance. */
+export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, attempt: () => void) {
+  const row = await allocation(deps, bound);
+  if (!row) return;
+  const backend = deps.create ?? refuse();
+  const id = row.engine_resource_id ?? refuse();
+  const route = await e2bHostRoute(deps, bound);
+  const { orgId, deviceId, generation: allocationId } = bound;
+  const version = route.cleanupCredentialRef;
+  if (
+    !isDeepStrictEqual(await backend.store.describe(orgId, allocationId), {
+      orgId,
+      deviceId,
+      allocationId,
+      provider: "device-e2b",
+      engineId: route.engineId,
+      deploymentId: route.deploymentId,
+      version,
+      namespace: "kernel",
+      name: "device-e2b",
+      endpointDigest: e2bEndpointDigest(route.apiOrigin, route.domain).toString("hex"),
+    })
+  )
+    refuse();
+  const { apiKey } = z
+    .strictObject({ apiKey: z.string().min(1) })
+    .parse(await backend.store.open(orgId, allocationId, "kernel", "device-e2b", version));
+  let writer: string | undefined;
+  const check = async () => {
+    const live = await allocation(deps, bound);
+    if (writer) await backend.checkWriter(bound, writer);
+    if (
+      !live ||
+      live.instance_generation !== row.instance_generation ||
+      live.engine_resource_id !== id ||
+      live.cleanup_credential_ref !== version ||
+      live.engine_id !== route.engineId ||
+      live.profile_digest !== row.profile_digest
+    )
+      refuse();
+  };
+  const path = "/sandboxes/" + id;
+  async function api(method: "GET" | "PUT" | "POST" | "DELETE", target: string, body?: unknown) {
+    await backend.markers();
+    await check();
+    attempt();
+    try {
+      return (
+        await route.send(
+          JSON.stringify({
+            origin: route.apiOrigin,
+            path: target,
+            method,
+            query: {},
+            headers: {
+              "X-API-Key": apiKey,
+              ...(body !== undefined && { "Content-Type": "application/json" }),
+            },
+            body,
+          }),
+          bound.signal,
+        )
+      ).body;
+    } finally {
+      await check();
+    }
+  }
+  let pinnedToken: string | undefined;
+  async function inspect() {
+    const value = await api("GET", path);
+    const markers = await backend.markers();
+    const state = z
+      .object({
+        sandboxID: z.literal(id),
+        templateID: z.string(),
+        domain: z.literal(route.domain),
+        metadata: z.object({
+          "capybara-sandbox-name": z.literal(markers.sandbox(allocationId)),
+          "capybara-deployment": z.literal(markers.deployment(route.deploymentId)),
+        }),
+        state: z.enum(["paused", "running"]),
+        envdAccessToken: z.string().min(1).optional(),
+      })
+      .parse(value);
+    if (state.state === "running") {
+      if (!state.envdAccessToken || (pinnedToken && pinnedToken !== state.envdAccessToken))
+        refuse();
+      pinnedToken = state.envdAccessToken;
+    }
+    return state;
+  }
+  async function network(policy: object) {
+    const target = path + "/network";
+    try {
+      if (
+        (await api("PUT", target, policy)) !== null ||
+        !isDeepStrictEqual(await api("GET", target), policy)
+      )
+        refuse();
+    } catch (error) {
+      // A missing network endpoint alone is not evidence of a missing sandbox.
+      if (error instanceof E2bEndpointError && error.status === 404 && error.e2bFormat) {
+        await inspect();
+        refuse();
+      }
+      throw error;
+    }
+  }
+  async function pause() {
+    if ((await inspect()).state === "paused") return false;
+    await network({ allow_internet_access: false });
+    if ((await api("POST", path + "/pause", { memory: false })) !== null) refuse();
+    if ((await inspect()).state !== "paused") refuse();
+    return true;
+  }
+  const pin = e2bEndpointDigest(route.apiOrigin, route.domain);
+  const token = async () => {
+    const vm = await inspect();
+    if (vm.state !== "running" || !vm.envdAccessToken) refuse();
+    return vm.envdAccessToken;
+  };
+  const readyPrefix = "ready:" + bound.generation + ":";
+  async function agent(verb: string, fields: Record<string, unknown> = {}, ids: string[] = []) {
+    // Exec releases the launch writer before collecting output. A resume can have
+    // invalidated this incarnation in the gap. Serialize only the individual poll.
+    if (!writer && (verb === "tail" || verb === "status")) {
+      const poll = await backend.reserveNetwork(bound, null);
+      writer = poll.writer;
+      try {
+        if (!poll.previous?.startsWith(readyPrefix)) refuse();
+        return await sendAgent(verb, fields, ids);
+      } finally {
+        writer = undefined;
+        await backend.publishNetwork(bound, poll.writer, poll.previous);
+      }
+    }
+    return sendAgent(verb, fields, ids);
+  }
+  async function sendAgent(verb: string, fields: Record<string, unknown>, ids: string[]) {
+    const input = agentFrame(fields);
+    attempt();
+    // Read-only polls inspect once. Still check the allocation, grant and writer
+    // at both frame boundaries, and never reuse a token across polls.
+    let access: string | undefined;
+    const pollToken = async () => {
+      if (!access) access = await token();
+      else await check();
+      return access;
+    };
+    return deps.endpoint.runAgent(
+      pin,
+      id,
+      [verb, ...ids],
+      input,
+      verb === "tail" || verb === "status" ? pollToken : token,
+      bound.signal,
+    );
+  }
+  async function upload(staging: string, bytes: Uint8Array) {
+    const access = await token();
+    const target = "/var/lib/capybara/root/staging/" + staging;
+    const response = await route.send(
+      JSON.stringify({
+        origin: "https://49983-" + id + "." + route.domain,
+        method: "POST",
+        path: "/files",
+        headers: { "X-Access-Token": access, "Content-Type": "multipart/form-data" },
+        query: { path: target, username: "root" },
+        body: [
+          {
+            name: "file",
+            filename: staging,
+            bytes: bytes.length,
+            data: Buffer.from(bytes).toString("base64"),
+            encoding: "base64",
+          },
+        ],
+      }),
+      bound.signal,
+    );
+    if ((await token()) !== access) refuse();
+    z.tuple([z.object({ path: z.literal(target) })]).parse(response.body);
+  }
+  return {
+    id,
+    path,
+    api,
+    inspect,
+    pause,
+    network,
+    check,
+    agent,
+    upload,
+    readyPrefix,
+    profile: row.profile_digest,
+    setWriter: (id?: string) => {
+      writer = id;
+    },
+  };
+}

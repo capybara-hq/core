@@ -98,6 +98,21 @@ export function estimateTokens(
 }
 
 /**
+ * Token estimate of one plain text by the same rule as {@link estimateTokens}: ASCII characters
+ * ÷ 4 plus one per other UTF-16 code unit, rounded up. Linear, no tokenizer.
+ *
+ * The embedding input limit checks it against `maxInputTokens` on every tier. It undercounts
+ * dense ASCII (code, base64, long numbers tokenize at fewer than four characters per token), so
+ * such an input can pass the kernel's check and still be over the model's real limit: the
+ * provider's own error for it is the backstop, by design.
+ */
+export function estimateTextTokens(text: string): number {
+  const c = new CharCounter();
+  c.add(text);
+  return c.tokens();
+}
+
+/**
  * 用上一轮的真实输入 token 数校正估算：乘以 `inputTokens / estimate`，比例夹在 0.5–3。
  * 没有上一轮（或上一轮估算为 0）时原样返回。
  */

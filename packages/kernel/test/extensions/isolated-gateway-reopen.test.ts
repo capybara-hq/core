@@ -161,6 +161,8 @@ it("reopens a real gateway connection after a failed grant recheck and ends it o
       engineUrl: "http://engine-proxy",
       image: "sandbox",
       packageRoot: "/package",
+      // a mocked sandbox stages nothing
+      packageFiles: new Map(),
     },
     runtimeUrl: "postgresql://runtime:runtime-password@localhost/db",
     socketDir: "/socket",

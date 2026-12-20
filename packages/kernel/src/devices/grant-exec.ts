@@ -4,7 +4,7 @@ import type { KernelSchemaDb, SandboxOperationIntentsTable } from "../db/kernel-
 import { UNKNOWN_ENROLLMENT } from "./enrollment-debt.js";
 import { bindWork, type Dependency } from "./grant-lifecycle.js";
 import type { LiveDelegation } from "./live-delegation.js";
-import { recordStop, tagStopTarget } from "./stop-evidence.js";
+import { recordCloudCommand, recordStop, tagStopTarget } from "./stop-evidence.js";
 
 type Intent = Selectable<SandboxOperationIntentsTable>;
 export async function bindExec(
@@ -105,6 +105,7 @@ export async function trackExec(
   status: "started-or-unknown" | "background-running" | "stopped" | "stopping",
 ) {
   if (!row.tag || !row.instance_id || row.legacy) return;
+  if (status === "stopping") await recordCloudCommand(db, row);
   let q = db
     .updateTable("device_work_bindings")
     .set({

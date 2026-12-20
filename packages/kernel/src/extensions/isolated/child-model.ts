@@ -19,8 +19,13 @@ function refuse(): never {
   throw new IsolatedRpcError("refused");
 }
 
-/** Test child only. No functions, user-defined names or selected RPC methods cross registration. */
-export function modelFixtureRegistration() {
+/**
+ * The child's one model registration (`ctx.provide("model-provider@2", …)`, once, during setup): a
+ * plain object with own `listModels` and `stream` functions and optional `embed` and
+ * `generateImage`, nothing else. No functions, user-defined names or selected RPC methods cross
+ * registration: only the descriptor of which optional methods exist.
+ */
+export function modelProviderRegistration() {
   let provider:
     | Readonly<{
         listModels: ModelProvider["listModels"];
@@ -81,7 +86,7 @@ export function modelFixtureRegistration() {
   };
 }
 
-export type RegisteredModel = ReturnType<ReturnType<typeof modelFixtureRegistration>["finish"]>;
+export type RegisteredModel = ReturnType<ReturnType<typeof modelProviderRegistration>["finish"]>;
 
 export async function invokeChildModel(
   { provider }: RegisteredModel,

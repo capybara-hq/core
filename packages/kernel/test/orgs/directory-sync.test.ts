@@ -925,20 +925,22 @@ describe("通讯录同步", () => {
       VALUES ('extension', 'model-fake', ${unconfigured}, true)
       ON CONFLICT (kind, component_id, org_id) DO UPDATE SET enabled = true`.execute(raw);
 
-    const first = await k.app.get(DirectorySync).scan();
+    // Pin the scan clock so crossing a UTC hour boundary mid-test cannot split the bucket.
+    const scanAt = new Date("2026-12-20T06:59:59.999Z");
+    const first = await k.app.get(DirectorySync).scan(scanAt);
     const mine = (orgId: string) => first.filter((t) => t.orgId === orgId);
     expect(mine(ok.orgId)).toEqual([
       {
         orgId: ok.orgId,
         plugin: "dir-mini",
-        jobId: `directory-sync-${ok.orgId}-dir-mini-${hourBucket(new Date())}`,
+        jobId: `directory-sync-${ok.orgId}-dir-mini-${hourBucket(scanAt)}`,
       },
     ]);
     for (const o of [disabled.orgId, invalid, unconfigured, deleted.orgId]) {
       expect(mine(o), o).toEqual([]);
     }
-    // 另一副本同一小时再扫一次：同一个 job id，队列里只有一个任务
-    const second = await k.app.get(DirectorySync).scan();
+    // Second scan from another replica in the same hour: same job id, single job in the queue.
+    const second = await k.app.get(DirectorySync).scan(scanAt);
     const jobId = mine(ok.orgId)[0]?.jobId as string;
     expect(second.find((t) => t.orgId === ok.orgId)?.jobId).toBe(jobId);
     await waitFor(async () => ok.book.starts() === 1, 10_000, "scheduled sync started");
@@ -950,8 +952,8 @@ describe("通讯录同步", () => {
       "scheduled sync audit",
     );
     expect(synced.detail).toMatchObject({ trigger: "schedule", added: 1 });
-    // 同一小时的第三次扫描也不会再跑一轮（完成的任务按 job id 保留，重复投递被去重）
-    await k.app.get(DirectorySync).scan();
+    // Third scan in the same hour does not start another round (completed job id is kept and deduped).
+    await k.app.get(DirectorySync).scan(scanAt);
     await new Promise((r) => setTimeout(r, 500));
     expect(ok.book.starts()).toBe(1);
     expect(await audits(ok.orgId, "org.directory.synced")).toHaveLength(1);

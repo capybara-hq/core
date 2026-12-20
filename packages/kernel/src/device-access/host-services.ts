@@ -846,6 +846,7 @@ export class HostServiceAccess {
     owed?: string,
     emergency?: ProviderEmergencyStop,
   ) {
+    if (emergency && owed && (await emergency.e2bHost(k, owed))) return;
     const origin = await this.stopOrigin(k, undefined, owed);
     if (origin.unsent || (owed !== undefined && origin.mark !== owed)) return;
     const expected = {

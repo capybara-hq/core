@@ -77,6 +77,7 @@ import {
   permissionSetOfSection,
   readExtensionPackage,
 } from "./package.js";
+import { reviewedPackageFiles } from "./package-files.js";
 import type { AdminExtensionView } from "./permission-view.js";
 import { extensionSourcesQuery } from "./plugin-items.js";
 import { ExtensionRegistry } from "./registry.js";
@@ -538,8 +539,23 @@ export class ExtensionAdminOps {
     const url = await syncPackage(config.extensionHost.dir, name, permit.sha256, this.blobs, {
       maxBytes: config.packages.maxBytes,
     });
-    const dir = section.migrations
-      ? resolve(packageRootOf(url, packagePath(section.entry)), packagePath(section.migrations))
+    // the SQL run is checked against digests from the verified package bytes, not the cache
+    const migrations = section.migrations
+      ? {
+          dir: resolve(
+            packageRootOf(url, packagePath(section.entry)),
+            packagePath(section.migrations),
+          ),
+          reviewed: {
+            path: packagePath(section.migrations),
+            files: await reviewedPackageFiles(
+              name,
+              await this.blobs.get(permit.sha256),
+              { sha256: permit.sha256 },
+              { maxBytes: config.packages.maxBytes },
+            ),
+          },
+        }
       : undefined;
     if (
       (await ensureMigrated(
@@ -553,7 +569,7 @@ export class ExtensionAdminOps {
         },
         name,
         permit.sha256,
-        dir,
+        migrations,
         permit,
       )) !== "migrated"
     )

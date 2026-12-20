@@ -17,7 +17,7 @@ import {
   withoutRemovedManifestFields,
 } from "../catalog/plugin-package.js";
 import { pluginSchemaName } from "../ctx/create-ctx.js";
-import { MIGRATION_FILE_RE } from "../db/migrator.js";
+import { MIGRATION_FILE_RE, readMigrationFiles } from "../db/migrator.js";
 import { ApiError } from "../errors.js";
 import {
   HOST_ZOD_VERSION,
@@ -28,6 +28,7 @@ import {
   unpackPackageTgz,
 } from "../packages/tgz.js";
 import { mkdirExact, writeFileExact } from "./exact-mode.js";
+import type { PackageFileDigests } from "./package-files.js";
 import { buildPermissionSet, type PermissionSet, parseCreatedTables } from "./permission-set.js";
 import { migrationWarnings, warningsDigest } from "./permission-view.js";
 
@@ -311,18 +312,23 @@ export function permissionSetOfSection(
 /**
  * Reads the migration SQL in `extension.migrations` under the locally unpacked directory `root` (not
  * recursive, only files with migration names, sorted by name), in the same shape as the
- * `migrationSql` of {@link readExtensionPackage}; empty when no migrations are declared.
+ * `migrationSql` of {@link readExtensionPackage}; empty when no migrations are declared. With
+ * `reviewed` (the package's digests from its verified bytes), the files are checked against them
+ * and the returned SQL is exactly the checked bytes (`readMigrationFiles`).
  */
 export async function readMigrationSql(
   root: string,
   section: Pick<PluginExtensionSection, "migrations">,
+  reviewed?: PackageFileDigests,
 ): Promise<{ file: string; sql: string }[]> {
   if (section.migrations === undefined) return [];
-  const dir = resolvePath(root, packagePath(section.migrations));
-  const names = (await readdir(dir)).filter((f) => MIGRATION_FILE_RE.test(f)).sort();
-  const out: { file: string; sql: string }[] = [];
-  for (const file of names) out.push({ file, sql: await readFile(resolvePath(dir, file), "utf8") });
-  return out;
+  const path = packagePath(section.migrations);
+  const files = await readMigrationFiles(
+    resolvePath(root, path),
+    "the package",
+    reviewed && { path, files: reviewed },
+  );
+  return files.map(({ name, content }) => ({ file: name, sql: content }));
 }
 
 /**

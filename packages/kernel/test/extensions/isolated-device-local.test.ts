@@ -14,6 +14,7 @@ import {
   parseDeviceDescriptor,
 } from "../../src/extensions/isolated/codecs/device-provider.js";
 import { CodecInvocation, CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
+import { deviceProviderRoles } from "../../src/extensions/isolated/revision.js";
 import { IsolatedRpcError, RpcByteChunk } from "../../src/extensions/isolated/rpc-frame.js";
 import type { BoundDeviceCall } from "../../src/sandbox/provider-dispatch.js";
 import type { DeviceMethod, StopTarget } from "../../src/sandbox/provider-transports/contracts.js";
@@ -203,6 +204,7 @@ function setup(
   args: unknown = { h, req },
   id = 5,
   receive: (wire: string) => unknown = () => null,
+  role: "api" | "gateway" | "worker" = "gateway",
 ) {
   const ac = new AbortController();
   const call: BoundDeviceCall = {
@@ -221,7 +223,7 @@ function setup(
   };
   const scope = {
     mode: "org",
-    role: "gateway",
+    role,
     lane: "A",
     revision: "rev",
     orgId: "o7",
@@ -763,6 +765,54 @@ it.each([
     call.dispose();
   }
 });
+it.each(["device-local-lookalike", "device-local", "device-docker", "device-e2b"])(
+  "denies API and worker unary dispatch for %s even with relay inputs",
+  (provider) => {
+    const { call, options } = setup("suspend", { h });
+    try {
+      const roles = deviceProviderRoles({ ...call, provider }, options, false);
+      expect(roles).toEqual(["gateway"]);
+      expect(roles.filter((role) => role === "api" || role === "worker")).toEqual([]);
+    } finally {
+      call.dispose();
+    }
+  },
+);
+it("requires a relay connection and IO for reviewed dial-in regardless of name", () => {
+  const { call, options } = setup("suspend", { h });
+  try {
+    const { connection: _, ...withoutConnection } = call;
+    expect(deviceProviderRoles(withoutConnection, options, true)).toEqual(["gateway"]);
+    expect(deviceProviderRoles(call, undefined, true)).toEqual(["gateway"]);
+    expect(deviceProviderRoles({ ...call, provider: "other-provider" }, options, true)).toEqual([
+      "worker",
+      "api",
+      "gateway",
+    ]);
+  } finally {
+    call.dispose();
+  }
+});
+
+it.each(["api", "worker"] as const)(
+  "allows %s relay work but no stream or local connection control",
+  async (role) => {
+    const unary = setup("suspend", { h }, 1, undefined, role);
+    const stream = setup("openStream", { h, target: { service: name } }, 1, undefined, role);
+    try {
+      expect(() => prepareLocal(unary.call, unary.options)).not.toThrow();
+      expect(() => prepareLocal(stream.call, stream.options)).toThrow();
+      await expect(
+        localControl(unary.call, unary.controls, unary.options.gateway, "stop"),
+      ).rejects.toThrow();
+      expect(unary.send).not.toHaveBeenCalled();
+      expect(stream.send).not.toHaveBeenCalled();
+    } finally {
+      unary.call.dispose();
+      stream.call.dispose();
+    }
+  },
+);
 it.each(["online", "capacity", "drain", "stop"] as const)("pins the %s control", async (kind) => {
   const endpoint = capture("local", [kind]);
   const { call, options } = setup("suspend", { h }, 1, (w) => endpoint.receiveJson(w));

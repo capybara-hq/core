@@ -26,7 +26,7 @@ import {
 } from "../../src/extensions/isolated/codecs/index.js";
 import { ConfigCredentialBroker } from "../../src/extensions/isolated/credential-broker.js";
 import type { BrokerCall } from "../../src/extensions/isolated/lanes.js";
-import type { FixtureHost } from "../../src/extensions/isolated/model-lane.js";
+import type { IsolatedModelHost } from "../../src/extensions/isolated/model-lane.js";
 import type { ExtensionPackageSection } from "../../src/extensions/package.js";
 import type { BoundProvider } from "../../src/runtime/providers.js";
 import { packPluginDir } from "../helpers/plugin-packages.js";
@@ -119,8 +119,8 @@ type Launch = (
   brokerFor: (revision: string, section: ExtensionPackageSection) => BrokerCall,
   trace: CredentialTrace,
 ) => Promise<{
-  host: FixtureHost;
-  bind(host: FixtureHost): ModelProvider;
+  host: IsolatedModelHost;
+  bind(host: IsolatedModelHost): ModelProvider;
   killOrg(): void;
 }>;
 

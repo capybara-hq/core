@@ -150,7 +150,7 @@ erasure. The plugin and its child never send to E2B.
     `net.httpsProxy` is set and the origin is not in `net.noProxy`, the proxy resolves the host
     and owns DNS and SSRF protection for that origin, as for every other kernel egress.
   - A private one is reached only through the `e2b` alias, while that alias lists `device-e2b` and
-    the decision still stands. The decision is read on every request
+    the decision still stands. For work, the decision is read on every request
     (`extensions/e2b-endpoint-host.ts`), and every step fails closed:
     1. The grant epoch must be fresh (the 5 s bound).
     2. Every `device-e2b` lease serving on this replica must allow
@@ -175,10 +175,12 @@ erasure. The plugin and its child never send to E2B.
     only to the kernel's own E2B endpoint, never to an extension's `ctx.net`.
   - Each envd host is resolved and pinned separately, and is refused when it resolves outside the
     addresses the alias may reach.
-- **After uninstall.** No version is dropped (§3.4). Stops, the sweep and erasure still reach a
-  public `apiOrigin`. A private one has no decision that stands, so that work stays owed and
-  visible (metrics, orphan records) and is never skipped. It resumes once `device-e2b` is
-  installed and its alias decision is granted again.
+- **After uninstall.** No version is dropped (§3.4). At creation the kernel records the
+  approved private alias policy digest on the immutable route. A different decision mints
+  a different route. Cleanup of recorded allocations (inventory, inspection, tagged stops,
+  closing the network, pause and removal) uses that decision only on the same endpoint
+  under the same alias policy. Each host still resolves and pins independently. A missing
+  record or changed policy refuses private cleanup. Work and reports require live grants.
 - **Production stays closed.** No production path writes a `device-e2b` route yet. The sweep and
   the retire probe act only on routes, so they act on nothing in production.
   `test/sandbox/e2b-production-closed.test.ts` pins the route writers; each new writer must be
@@ -338,7 +340,16 @@ These cover `device-provider@2` as `SandboxService` calls it, with real callers 
     `createFileSystem`, `instance` for E2B's (M8).
   - `createFileSystem` performs the cloud create (§5).
   - `create` and `resume` connect, with `memory: false` when paused.
-  - `suspend` and `destroy` close the network, then pause without memory.
+  - The kernel schedules idle suspension first. Create and connect use the greater of the
+    configured timeout and the idle interval plus two minutes for the minute sweep. Ordinary
+    activity refreshes the timeout, allowing for the command duration as well. Refuse a
+    required timeout above 86,400 seconds. The effective create timeout enters the profile.
+  - `suspend` and `destroy` close the network, then pause without memory. Only a confirmed
+    close and pause records a closed policy for this allocation. Finding an already paused
+    sandbox without that proof leaves the network unknown.
+  - Until paused policy updates are verified, close and read back the network immediately
+    after connect. On a cold boot, any processes swept by `settle` or a failed boot-window
+    check make that incarnation unusable. No work may run on it.
   - `destroyFileSystem` deletes.
   - The `*ByName` variants resolve only through the ledger.
 - **Work.**
@@ -346,7 +357,12 @@ These cover `device-provider@2` as `SandboxService` calls it, with real callers 
     run through the agent.
   - `kill({ tags })` uses the agent's tagged kill and `kill.all`, with the plugin's settlement
     rules moved host-side: tombstones even while paused, never resume for a kill, `settle`
-    before work on resume, and only verified deletion acknowledges every tag.
+    before work on resume, and only verified deletion acknowledges every tag. The host
+    accepts stops only for known launch records or command intents. It verifies the agent
+    version and the complete receipt for both direct kills and replay.
+  - P2 returns no eviction watermark. At settle the kernel keeps the newest 4,096 tags
+    issued by the settle timestamp and all future tags. It refuses launch below the retained
+    range and fails closed if replay would exceed 4,096 stops.
   - File work: `readFile`, `stat`, `list` and `scan` through the agent. `writeFile` uploads
     through envd `/files` into root-only staging, then `file.commit`.
 - **Network.** `OperationRules.publicNetwork` (`open` or an allowlist) through
@@ -403,9 +419,13 @@ agreed points:
   - The shared contract in #2298 defines both the per-frame digest and the escalation check
     below. c47674ba is adding them (Docker N3).
 - **VM hardening and the template check (E3, ruling "option A").** The template is never
-  changed. The kernel hardens **each VM's disk once**, with the `harden` verb of the shared
-  /opt/cap contract. It runs as root on the first root call after create, while the network is
-  still closed and before any `sandbox` or `capybara-svc` work. `harden`:
+  changed. The kernel runs `harden` in the first root sequence, right after `settle`, on
+  create and every resume ([#2312 ruling](https://github.com/capybara-hq/core/issues/2312#issuecomment-7877817443)).
+  The network stays closed throughout
+  `settle` → `harden` → `version`. All three run as root. Only `settle` creates the incarnation
+  record in `/run/cap`. It starts no non-root process. The host checks that `harden` confirms
+  the same incarnation and that `version` confirms the pinned agent before allowing any
+  `sandbox` or `capybara-svc` work. The shared /opt/cap verb `harden` performs these checks.
   - locks every account with an empty password in `/etc/shadow`, root included, and sets an
     empty `/etc/passwd` password field to `x`;
   - locks E2B's `user`, gives it the shell `/usr/sbin/nologin` and removes it from the `sudo`
@@ -463,9 +483,9 @@ agreed points:
     run; the template has no start command;
   - no file under another account's home is writable by `sandbox` or `capybara-svc`.
 
-  A failed check **fails closed**: the host refuses every non-root exec on an incarnation that
-  is unhardened or fails `version`, and reports the device unusable. `harden` is idempotent, and
-  an existing VM (made before `harden` existed) is hardened on its next first root call.
+  A failed `harden` or `version` leaves the incarnation unusable. The host refuses non-root
+  execution even on a later dispatch to another replica. After a cold pause the host requires
+  the complete root sequence again. The idempotent `harden` also covers existing VMs.
 - **Live evidence (H2 settled, 2026-12-19).** E2B's template build logs show a `[base]` stage
   (`DEFAULT USER user`) and a final `[config]` stage ("Create default user 'user'", "Add sudo to
   'user' with no password"). The `[config]` stage runs **after** the template's own build steps,
@@ -633,7 +653,7 @@ route with a retained version.
   per-sandbox row (there is no org to scope it to).
 - **Alert (N5).** Any non-zero `e2b_orphans` alerts. A late create means the 180 s assumption
   broke. An unknown marker means another kernel uses our deployment marker.
-- **Cost bound (N5).** A late orphan runs at most `min(timeoutSeconds, 20 min)`. It pauses
+- **Cost bound (N5).** A late orphan runs at most `min(effective create timeout, 20 min)`. It pauses
   itself when the timeout expires (`autoPause`), and stays as paused storage until the second
   sweep deletes it, at most 20 min after it first appears in a listing.
 
@@ -705,8 +725,10 @@ No lock is taken inside a transaction. External calls write their intent first.
 
 `report` refreshes what the device page shows: running or paused, plus the residual note. It
 runs as the worker under a short **shared** lease (one call, ≤ 10 s), so it never blocks or
-waits behind work leases. It writes only `device_instances` report fields, in a transaction that
-re-checks that the allocation is still `bound` at the same generation. It never changes the
+waits behind work leases. The existing report store writes
+`devices.report` and `devices.report_at` in a transaction that rechecks the allocation id,
+sandbox id and generation while the allocation is still `bound`. A stale response leaves the
+stored report unchanged. It never changes the
 allocation, the network or the pin.
 
 ### 6.4 Stream-level binding (exec output)
@@ -733,8 +755,23 @@ A stream never migrates to another replica.
 - `DeviceStopHost` gets the production cloud resolver. It builds the route from
   `device_cleanup_routes` and the allocation, and the credential from the pinned version,
   without the plugin. It uses the single `DeviceCleanupAllowance` instance.
-- The tree and host-service stop owners route `device-e2b` to the executor, as `device-local`
-  does today.
+- A tree stop sends only the ledger tags admitted for that tree and allocation through the
+  executor. The agent version and every kill receipt must verify. A missing tag set or a
+  partial receipt leaves the stop owed. Only device-wide stops and network narrowing may use
+  `kill.all`.
+- Until service dispatch ships, a host-service stop can settle as empty only when the ledger
+  proves that the original placement on that allocation never launched a service. Without
+  proof, scoped stops remain owed and retry until verified or until the exact allocation is
+  confirmed destroyed.
+
+### 6.6 Terminal recovery
+
+Platform cleanup retains the allocation UUID and dispatch deadline so it can derive markers
+and check the create fence after org erasure. A pending lookup also carries the request
+digest. A running sandbox must close its network and pause without memory before removal.
+A paused sandbox already counts as stopped. Recovery confirms absence with a documented
+API 404 and a complete empty listing across running and paused sandboxes after the create
+fence. Exhausted retries leave an expiring orphan record.
 
 ## 7. Limits
 
@@ -822,7 +859,7 @@ Every new unit or container test joins its list in the same PR.
   - **a second kernel on the same team**, as a database clone with and without the same marker
     secret;
   - a template in E2B's stock state (`user` with an empty password, `sudo` and `NOPASSWD`, root
-    with an empty password, PAM `nullok`): `harden` locks it on the first root call, and
+    with an empty password, PAM `nullok`): `harden` locks it right after `settle`, and
     `version` passes after that;
   - a VM where any of these comes back after `harden`, or that `harden` cannot fix, refused for
     non-root exec:
@@ -851,7 +888,7 @@ This runs in PRs 1, 3 and 8.
 | 2 | Marker secret and check value; the inventory sweep with positive-evidence deletion, caps, audit, metrics and alert | A clone with a different secret refuses and matches nothing; a clone with the same secret is reported (the documented case); unknown markers are reported only; reserved and pending allocations are never deleted; truncation metric |
 | 3 | Brokered registration `{ transport: "e2b" }`, static admission naming `apiKey`, `reviewedE2bConfig` (https, no defaults), host route and profile from effective config, in-process refusal under the seam | Admission parity: the key is brokered only for this exact shape; an `http:` URL or a schema default refuses; canaries |
 | 4 | Create finality: intent producer and caps, dispatch claim with PG-time abort, reconcile with claim, PG gate and the safe multi-match path, platform `abandoned_unresolved` migration | Lost reply then adopt; late commit then orphan, deleted by the sweep; two matches bind none; reconcile racing a definite reply on two replicas; early BullMQ fire under skew re-delays |
-| 5 | Lifecycle and work methods through the v2 agent; network ordering host-side; template and integrity checks | Most recent rules win across two replicas; narrowing runs `kill.all` both sides; closed before pause; `harden` on the first root call, an unhardened or failing incarnation refused for non-root exec, a tampered agent refused; live su/sudo and envd-without-token probes; `runDeviceProviderConformance` on isolated E2B |
+| 5 | Lifecycle and work methods through the v2 agent; network ordering host-side; template and integrity checks | Most recent rules win across two replicas; narrowing runs `kill.all` both sides; closed before pause; root-only `settle` → `harden` → `version` with the network closed on create and every resume, an unhardened or failing incarnation refused for non-root exec, a tampered agent refused; live su/sudo and envd-without-token probes; `runDeviceProviderConformance` on isolated E2B |
 | 7 | Stops and erasure: cloud `recordStop`, production `DeviceStopHost` resolver, tree and host-service owners, `E2bCloudErasure` (paused as stopped), bind report | Owed kill within 5 s with the plugin uninstalled; erasure from pending, identified and bound, through to absent; revoked key → abandonment with orphan records |
 | 8 | Container evidence: two replicas, a real isolated child, the full flow, revocation mid-call | `isolated-device-e2b.dual.test.ts` in the `container` project; canaries |
 | 6 | **Later, before P1:** services and host-held service streams through the v2 agent | Stream closes on generation change; relay killed; viewer caps |

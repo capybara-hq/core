@@ -44,6 +44,13 @@ export interface IsolationTestAdmission {
   conversationTargetFixture?: true;
   /** Test-only admission pending channel isolation evidence. */
   channelFixture?: true;
+  /**
+   * Test-only admission of `model-provider@2` before the 4.4a marking: the execution decision
+   * drops the point's provider forcing key, so the revision may be placed isolated. It names no
+   * archive: the isolated binding takes its identity from the reviewed revision (plugin, version
+   * and the archive sha512 its grant is bound to), never from the seam.
+   */
+  modelProviderFixture?: true;
   /** No-op since catalog 12. Kept for existing isolation harness callers. */
   httpRoutesFixture?: true;
   /** No-op since catalog 12. Kept for existing isolation harness callers. */
@@ -69,23 +76,11 @@ export type TestResolutionTarget =
 export const KERNEL_ISOLATION_TEST_SEAMS = Symbol("KERNEL_ISOLATION_TEST_SEAMS");
 export type KernelIsolationTestSeams = {
   readonly [KERNEL_ISOLATION_TEST_SEAMS]?: {
-    /** One explicitly pinned, config-declared test archive. Never derived from the child. */
-    readonly modelProviderFixture?: {
-      readonly sha512: string;
-      readonly point: "model-provider@2";
-    } & (
-      | {
-          readonly plugin: "model-fake";
-          readonly version: string;
-          readonly embeddingModel: "emb-1";
-        }
-      | {
-          readonly plugin: "isolation-load-model";
-          readonly version: "0.1.0";
-          readonly embeddingModel?: never;
-        }
-    );
-    /** Read only on a verified isolation-load-model chat invocation outside a real run. */
+    /**
+     * The isolation-load driver's member of a model stream outside a real run (its fairness
+     * principal). Read only for a plugin whose admission carries `modelProviderFixture`, and only
+     * on a `stream` call without a run claim (`testModelLoadMemberFor`).
+     */
     readonly readModelLoadMember?: () => Readonly<{ orgId: string; accountId: string }> | undefined;
     readonly admission?: Readonly<Record<string, IsolationTestAdmission>>;
     /**

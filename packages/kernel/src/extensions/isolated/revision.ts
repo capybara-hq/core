@@ -25,6 +25,7 @@ import {
   type IdentitySource,
   identityExchangeKey,
   identityTenantExchangeKey,
+  MODEL_PROVIDER_EXTENSION_POINT_V2,
   type PluginExtensionSection,
   POLICY_HOOKS,
   parseConversationTargetResult,
@@ -67,7 +68,6 @@ import { serviceEventAttemptSignal } from "../../device-access/service-event-att
 import { ApiError } from "../../errors.js";
 import { asPlatform, currentScope, withOrgScope } from "../../infra/database/org-scope.js";
 import type { RlsMode } from "../../infra/database/scoped-dialect.js";
-import type { KernelIsolationTestSeams } from "../../lifecycle/tokens.js";
 import { linkSignals } from "../../linked-signal.js";
 import { createRedactor } from "../../log.js";
 import { logContext } from "../../log-context.js";
@@ -80,7 +80,9 @@ import {
   PushProxyUnsupportedError,
 } from "../../push/isolated-delivery.js";
 import type { BoundDeviceCall } from "../../sandbox/provider-dispatch.js";
+import type { ExecCredentials } from "../../sandbox/provider-transports/credentials.js";
 import type { LocalGateway } from "../../sandbox/provider-transports/local.js";
+import { servesDialIn } from "../../sandbox/providers.js";
 import { BOUND_STREAM_MARKER_MARGIN_MS, isStreamBinding } from "../../sandbox/stream-binding.js";
 import { toolCallDeadlines } from "../../tools/call-deadline.js";
 import { callScopeOf } from "../../tools/call-scope.js";
@@ -88,7 +90,7 @@ import { canonicalJson } from "../../tools/canonical-json.js";
 import { UI_CALL_TIMEOUT_MS, UI_QUERY_TIMEOUT_MS } from "../../ui/time-limits.js";
 import { currentRouteDeadline, currentViewer } from "../../ui/viewer-binding.js";
 import { untilAborted } from "../../until-aborted.js";
-import { admitsModelFixture, modelFixtureFor } from "../isolation-test-seam.js";
+import type { RevisionIdentity } from "../revision-grants.js";
 import { closeByKernel, ROUTE_SOCKET_CLOSE } from "../routes/socket.js";
 import {
   assertIsolatedSection,
@@ -215,7 +217,7 @@ import { searchReply, searchRequest, webSearchCodec } from "./codecs/web-search.
 import { isIsolatedPoint, LANE_COLD_START_BUDGET_MS, markIsolatedPoint } from "./cold-start.js";
 import { type ConnectorPin, type ConnectorSend, isolatedConnector } from "./connector-adapter.js";
 import { ConfigCredentialBroker, type CredentialConfig } from "./credential-broker.js";
-import { type E2bRowDeps, e2bCreateEngine, e2bHostRoute } from "./device-e2b-host.js";
+import type { E2bRowDeps } from "./device-e2b-host.js";
 import {
   type DeviceEngine,
   dispatchDeviceStep,
@@ -239,6 +241,7 @@ import {
   tracePreflight,
 } from "./diagnostics.js";
 import { reviewedE2bConfig } from "./e2b-config.js";
+import { e2bDispatch } from "./e2b-work.js";
 import { type AdmissionIdentity, fairnessKey, type OrgAdmissionPolicy } from "./fair-queue.js";
 import { HttpExchange } from "./http-exchange.js";
 import {
@@ -253,7 +256,7 @@ import {
   type ServingRole,
 } from "./lanes.js";
 import type { IsolationObserver } from "./metrics.js";
-import { registryFixture } from "./model-lane.js";
+import { bindIsolatedModelProvider, isolatedModelLanes } from "./model-lane.js";
 import { StorageBinding, storageAdapter } from "./object-store-broker.js";
 import { IsolatedDbCredential, refusalWarnings } from "./pg-credential.js";
 import {
@@ -760,7 +763,20 @@ function reviewedSection(
 }
 
 interface RevisionOptions {
-  modelFixture?: { seams: KernelIsolationTestSeams; sha512: string };
+  /**
+   * The revision as reviewed: plugin, version and the archive sha512 its grant is bound to (a
+   * config-declared archive's own digest, an install's package row). Required for a section that
+   * provides `model-provider@2`: its lanes and binding are keyed by that digest, never by a child
+   * descriptor or a test pin. Undefined (no recorded digest) refuses the model provider.
+   */
+  reviewed?: RevisionIdentity | undefined;
+  /**
+   * TESTS ONLY: the isolation-load driver's member reader of a model provider's streams, from the
+   * isolation test seam (`testModelLoadMemberFor`); the host never derives it from the revision.
+   */
+  testModelLoadMember?:
+    | (() => Readonly<{ orgId: string; accountId: string }> | undefined)
+    | undefined;
   manifest: ExtensionManifest;
   revision: string;
   section: PluginExtensionSection;
@@ -879,19 +895,13 @@ async function verifyDatabase(options: RevisionOptions, upstream: UpstreamTarget
 /** A manifest whose setup only installs reviewed kernel adapters and whose dispose closes its lanes. */
 export async function isolatedRevision(options: RevisionOptions): Promise<ExtensionManifest> {
   assertIsolatedSection(options.section, options.grant);
-  const fixture = options.modelFixture;
-  const warmRole = options.roles.includes("worker") ? "worker" : options.roles[0];
-  if (
-    fixture &&
-    (!warmRole ||
-      !admitsModelFixture(options.grant ?? {}, options.section) ||
-      !modelFixtureFor(fixture.seams, {
-        plugin: options.section.manifest.name,
-        version: options.section.manifest.version,
-        sha512: fixture.sha512,
-      }))
-  )
-    throw new IsolatedRpcError("refused");
+  // a model provider binds to the reviewed archive, never to a child descriptor or a test pin
+  const model = isolatedModelLanes(
+    options.section,
+    options.manifest,
+    options.reviewed,
+    options.roles,
+  );
   const { identity, section, manifest } = options;
   const deviceFixture = extensionPointRefs(section.manifest.provides).includes(
     deviceProviderCodec.point,
@@ -1037,7 +1047,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
       });
       // abort-any(cached): built once per revision setup; lives as long as the instance
       const instance = new IsolatedLanes({
-        ...(fixture && warmRole && { modelFixture: { ...fixture, warmRole } }),
+        ...(model && { modelProvider: model }),
         sandbox,
         postgres: upstream,
         revision: options.revision,
@@ -1111,34 +1121,85 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
       });
       credential.open();
       const callbacks = await instance.register();
-      if (fixture) {
-        if (!options.codecSinkBudget || !reviewedSection(section))
+      const bindDescriptor = (descriptor: ChildCallback) =>
+        bind(
+          ctx,
+          instance,
+          descriptor,
+          options.effective,
+          options.authorize,
+          options.roles,
+          options.quota,
+          options.observer,
+          {
+            manifest,
+            revision: options.revision,
+            pushBroker,
+            readOrgAdmissionPolicy: options.readOrgAdmissionPolicy,
+            webFetchMaxChars: options.webFetchMaxChars,
+            codecSinkBudget: options.codecSinkBudget,
+            policyInputBudget: options.policyInputBudget,
+            // Cloud device rows exist only under the reviewed device fixture grant (§8 rule 1).
+            deviceEngines:
+              options.grant?.deviceProviderFixture === true ? options.deviceEngines : undefined,
+            network: options.broker.network,
+            storageGate: options.storageGate,
+            deploymentSchema: config?.deployment,
+          },
+        );
+      if (model) {
+        if (!options.codecSinkBudget || !reviewedSection(section) || !Array.isArray(callbacks))
           throw new IsolatedRpcError("refused");
-        const point = registryFixture(fixture.seams, section, fixture.sha512, callbacks, instance, {
-          revision: options.revision,
-          roles: options.roles,
-          quota: options.quota,
-          budget: options.codecSinkBudget,
-          draining: ctx.draining,
-          modelGateway: ctx.modelGateway,
-          log: ctx.log,
-          authorize: options.authorize,
-          config: async (orgId) =>
-            orgId === undefined
-              ? { ok: true, config: ctx.config, source: "platform" }
-              : options.effective(orgId),
-          policy: (orgId, signal, deadline) =>
-            readBoundedAdmissionPolicy(
-              () => options.readOrgAdmissionPolicy?.(orgId) ?? Promise.resolve(undefined),
-              signal,
-              deadline,
-              manifest.name,
-              ctx.log,
-              options.observer,
-            ),
+        // Beside its one provider descriptor, a model provider registers setup checks only: they
+        // bind through the same path as every other isolated setup check (the child's ctx.net
+        // probes under the revision's grant, the setup-check timeout, no other projection).
+        // Anything else reaches the provider binding, whose strict one-descriptor tuple refuses
+        // it: tools, hooks and every other registration.
+        const isCheck = (entry: unknown) =>
+          !!entry &&
+          typeof entry === "object" &&
+          (entry as { kind?: unknown }).kind === "setup.check";
+        const checks = registeredCallbacks(callbacks.filter(isCheck), [], {
+          refused: (descriptor, rule) =>
+            ctx.log.warn("Isolated extension registration refused", {
+              plugin: manifest.name,
+              descriptor,
+              rule,
+            }),
         });
+        const reviewedModel = { section, sha512: model.sha512, grant: options.grant };
+        const point = bindIsolatedModelProvider(
+          reviewedModel,
+          callbacks.filter((entry) => !isCheck(entry)),
+          instance,
+          {
+            revision: options.revision,
+            roles: options.roles,
+            quota: options.quota,
+            budget: options.codecSinkBudget,
+            draining: ctx.draining,
+            modelGateway: ctx.modelGateway,
+            log: ctx.log,
+            authorize: options.authorize,
+            config: async (orgId) =>
+              orgId === undefined
+                ? { ok: true, config: ctx.config, source: "platform" }
+                : options.effective(orgId),
+            policy: (orgId, signal, deadline) =>
+              readBoundedAdmissionPolicy(
+                () => options.readOrgAdmissionPolicy?.(orgId) ?? Promise.resolve(undefined),
+                signal,
+                deadline,
+                manifest.name,
+                ctx.log,
+                options.observer,
+              ),
+          },
+          options.testModelLoadMember,
+        );
         await options.beforeBind?.(instance, false);
-        ctx.provide("model-provider@2", isolatedPoint({ ...point }));
+        ctx.provide(MODEL_PROVIDER_EXTENSION_POINT_V2, isolatedPoint({ ...point }));
+        for (const descriptor of checks) await bindDescriptor(descriptor);
         return;
       }
       const descriptors = registeredCallbacks(
@@ -1212,33 +1273,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
         instance,
         descriptors.some((d) => d.kind === "hook.policy"),
       );
-      for (const descriptor of descriptors) {
-        await bind(
-          ctx,
-          instance,
-          descriptor,
-          options.effective,
-          options.authorize,
-          options.roles,
-          options.quota,
-          options.observer,
-          {
-            manifest,
-            revision: options.revision,
-            pushBroker,
-            readOrgAdmissionPolicy: options.readOrgAdmissionPolicy,
-            webFetchMaxChars: options.webFetchMaxChars,
-            codecSinkBudget: options.codecSinkBudget,
-            policyInputBudget: options.policyInputBudget,
-            // Cloud device rows exist only under the reviewed device fixture grant (§8 rule 1).
-            deviceEngines:
-              options.grant?.deviceProviderFixture === true ? options.deviceEngines : undefined,
-            network: options.broker.network,
-            storageGate: options.storageGate,
-            deploymentSchema: config?.deployment,
-          },
-        );
-      }
+      for (const descriptor of descriptors) await bindDescriptor(descriptor);
     },
     async dispose() {
       try {
@@ -1256,10 +1291,29 @@ type Authorize = RevisionOptions["authorize"];
 const SIGN_IN_ADMISSION: AdmissionIdentity = Object.freeze({ signIn: true });
 
 type FixtureIO = { gateway: LocalGateway; ceiling?: MachineConsent; timeoutMs: number };
+export function deviceWriteLimit(provider: string, io?: FixtureIO) {
+  if (provider === "device-e2b") return 8 * 1024 * 1024;
+  return io ? Math.floor((io.gateway.maxFrameBytes * 3) / 4) : 0;
+}
+
+// A reviewed dial-in implementation and a kernel-captured relay connection authorize
+// unary work away from the socket holder. The plugin name grants no role.
+export function deviceProviderRoles(
+  bound: BoundDeviceCall,
+  io: FixtureIO | undefined,
+  dialIn: boolean,
+): readonly ServingRole[] {
+  return bound.method === "report" ||
+    (dialIn && bound.connection && io && bound.method !== "openStream")
+    ? ["worker", "api", "gateway"]
+    : ["gateway"];
+}
+
 type DeviceDispatch = {
   bound: BoundDeviceCall;
   descriptor: ReturnType<typeof parseDeviceDescriptor>;
   call: Extract<DeviceCall, { method: DeviceHostMethod }>;
+  credentials?: ExecCredentials | undefined;
   io?: FixtureIO | undefined;
   hold?: DeviceStreamHold | undefined;
 };
@@ -1267,7 +1321,7 @@ type DeviceDispatch = {
 // Enter through the ordinary provided method so the provides-key tracker owns the call.
 const fixtureCalls = new WeakMap<
   AbortSignal,
-  { bound: BoundDeviceCall; io?: FixtureIO | undefined; hold?: DeviceStreamHold | undefined }
+  Pick<DeviceDispatch, "bound" | "io" | "hold" | "credentials">
 >();
 
 /** The one host entry for an isolated device provider call. The caller supplies the bound
@@ -1277,6 +1331,7 @@ export async function invokeIsolatedDevice(
   bound: BoundDeviceCall,
   call: Extract<DeviceCall, { method: DeviceHostMethod }>,
   io?: FixtureIO,
+  credentials?: ExecCredentials,
 ) {
   const link = linkSignals([bound.signal]);
   // a bound stream carries its own byte cap; an unbound one keeps the unary life below
@@ -1309,7 +1364,7 @@ export async function invokeIsolatedDevice(
       bound.signal.aborted
     )
       throw new IsolatedRpcError("refused");
-    fixtureCalls.set(link.signal, { bound, io, ...(hold && { hold }) });
+    fixtureCalls.set(link.signal, { bound, io, credentials, ...(hold && { hold }) });
     const value = await invokeDeviceMethod(point, call, link.signal);
     // A stream keeps the caller's link and binding: its close ends them.
     if (hold && value !== hold.stream) throw new IsolatedRpcError("refused");
@@ -1930,7 +1985,9 @@ async function bind(
                       { ...scope, ...invocation },
                     ),
                 },
+                cloudEngines: e2b !== undefined,
                 ...(e2b?.create && { store: e2b.create.store }),
+                execInputs: () => device.credentials ?? {},
                 effective: async () => {
                   // F2 (#2312): one row per provider, keyed by the bound provider that prepare()
                   // matches against the engine kind. A provider without a row refuses.
@@ -1954,19 +2011,15 @@ async function bind(
                     ...(deviceEngines?.e2b && {
                       "device-e2b": async () => {
                         if (!e2b) throw new IsolatedRpcError("refused");
-                        // Create finality (#2312 PR 4): the intent first, then the send.
-                        if (call.method === "create")
-                          return {
-                            engine: await e2bCreateEngine(
-                              e2b,
-                              bound,
-                              reviewedE2bConfig(deploymentSchema, config),
-                            ),
-                          };
-                        await e2bHostRoute(e2b, bound);
-                        // Work and its profile come with the v2 agent (spec §10, PR 5); until
-                        // then the reachable route refuses.
-                        throw new IsolatedRpcError("refused");
+                        const reviewed = reviewedE2bConfig(deploymentSchema, config);
+                        return {
+                          engine: {
+                            kind: "device-e2b",
+                            call,
+                            dispatch: (active, attempt, credentials) =>
+                              e2bDispatch(e2b, active, call, reviewed, attempt, credentials),
+                          },
+                        };
                       },
                     }),
                   };
@@ -2092,8 +2145,8 @@ async function bind(
           { method, args },
           {
             descriptor: snapshot,
-            // Written bytes cross the machine socket as base64 inside one frame.
-            maxWriteBytes: io ? Math.floor((io.gateway.maxFrameBytes * 3) / 4) : 0,
+            // Only local devices transfer the bytes in a machine socket frame.
+            maxWriteBytes: deviceWriteLimit(bound.provider, io),
           },
         );
         if (parsed.method !== "report" && !isDeviceWorkMethod(parsed.method))
@@ -2124,10 +2177,16 @@ async function bind(
               codecCall: {
                 point: deviceProviderCodec.point,
                 method,
-                // A broker step goes out through the gateway route the caller captured.
-                roles: method === "report" ? ["worker", "api", "gateway"] : ["gateway"],
+                roles: deviceProviderRoles(bound, io, dialIn),
                 deadline: bound.parentDeadline,
-                device: { bound, descriptor: snapshot, call, io, hold },
+                device: {
+                  bound,
+                  descriptor: snapshot,
+                  call,
+                  io,
+                  hold,
+                  credentials: ticket.credentials,
+                },
                 ...(principal.kind === "account" && {
                   admission: {
                     accountId: principal.accountId,
@@ -2162,13 +2221,10 @@ async function bind(
       for (const method of snapshot.methods)
         if (isDeviceWorkMethod(method))
           impl[method] = (...args: unknown[]) => dispatch(method, args);
-      ctx.provide(
-        deviceProviderCodec.point,
-        markIsolatedPoint(
-          checkDeviceProvider(manifest.name, impl, manifest.permissions?.dialIn),
-          revision,
-        ),
-      );
+      // The manifest protocol was matched to the reviewed section before binding.
+      const checked = checkDeviceProvider(manifest.name, impl, manifest.permissions?.dialIn);
+      const dialIn = servesDialIn({ impl: checked });
+      ctx.provide(deviceProviderCodec.point, markIsolatedPoint(checked, revision));
       break;
     }
     case "http.route": {

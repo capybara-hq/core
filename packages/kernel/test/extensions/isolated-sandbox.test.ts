@@ -235,6 +235,8 @@ const start = (db = true) =>
     engineUrl,
     image: IMAGE,
     packageRoot,
+    // the package tree is empty: its reviewed file list is too
+    packageFiles: new Map(),
     stagingDir: root,
     sandboxId: SANDBOX_ID,
     ...(db && { postgresSocket }),

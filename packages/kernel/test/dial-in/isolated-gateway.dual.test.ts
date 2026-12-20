@@ -96,6 +96,7 @@ import {
 import * as sandboxLauncher from "../../src/extensions/isolated/sandbox.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { sha256Hex } from "../../src/identity/hash.js";
+import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
@@ -1370,7 +1371,7 @@ let provisioned = false;
  * own entry (the SandboxService path through the installed seam) gets a test grant that stays
  * live while the child runs; the helpers below set their own.
  */
-async function childRevision(opts: { openGrant?: boolean } = {}) {
+async function childRevision(opts: { openGrant?: boolean; caller?: TestKernel } = {}) {
   const controller = new AbortController();
   const revision = randomUUID();
   const password = fixturePassword;
@@ -1459,6 +1460,8 @@ async function childRevision(opts: { openGrant?: boolean } = {}) {
       engineUrl: "http://engine-proxy",
       image: "sandbox",
       packageRoot: root,
+      // a mocked sandbox stages nothing
+      packageFiles: new Map(),
     },
     runtimeUrl: pg.url,
     socketDir: root,
@@ -1468,7 +1471,7 @@ async function childRevision(opts: { openGrant?: boolean } = {}) {
     cleanupFault() {},
     rls: "enforce",
     databaseTimeouts: { statementMs: 60000, idleInTransactionMs: 30000 },
-    roles: ["worker", "gateway"],
+    roles: opts.caller?.app.get(KernelConfigService).get().roles ?? ["worker", "gateway"],
     effective: async () => ({ ok: true, config: { token: "isolated-only-sentinel" } }),
     authorize: async (requested) => {
       const active = invocation;
@@ -1528,7 +1531,7 @@ async function childRevision(opts: { openGrant?: boolean } = {}) {
     const point = provider;
     const invoke = async (c: Captured, method: "report" | "lowerCeiling") =>
       scoped(async () => {
-        const leases = b.app.get(SandboxLeases);
+        const leases = (opts.caller ?? b).app.get(SandboxLeases);
         const g = c.gateway;
         const held = await leases.acquireShared(g.deviceId, 1, c.signal, 2000);
         const lifetime = linkSignals([c.signal, controller.signal, held.signal]);
@@ -1591,7 +1594,7 @@ async function childRevision(opts: { openGrant?: boolean } = {}) {
       timeoutMs = 10000,
     ) =>
       scoped(async () => {
-        const leases = b.app.get(SandboxLeases);
+        const leases = (opts.caller ?? b).app.get(SandboxLeases);
         const g = c.gateway;
         const held = await leases.acquireShared(g.deviceId, 1, c.signal, 2000);
         const lifetime = linkSignals([c.signal, controller.signal, held.signal]);
@@ -1635,7 +1638,7 @@ async function childRevision(opts: { openGrant?: boolean } = {}) {
     // An isolated stream: the binding, its lease and the test grant stay live until it closes.
     const stream = async (c: Captured, open: NonNullable<LocalGateway["openStream"]>) =>
       scoped(async () => {
-        const leases = b.app.get(SandboxLeases);
+        const leases = (opts.caller ?? b).app.get(SandboxLeases);
         const g = c.gateway;
         const held = await leases.acquireShared(g.deviceId, 1, c.signal, 2000);
         const lifetime = linkSignals([c.signal, controller.signal, held.signal]);
@@ -2350,10 +2353,17 @@ it("admits an owed stop past a lane full of ordinary work, within its own headro
 });
 
 it("runs lifecycle, file and command work through the real child", async () => {
-  const x = await workSetup();
-  const child = await childRevision();
+  await exerciseWork(await workSetup());
+});
+
+async function exerciseWork(
+  x: Pick<Awaited<ReturnType<typeof workSetup>>, "m" | "socket" | "deviceId" | "capture">,
+  caller?: TestKernel,
+) {
+  const child = await childRevision(caller ? { caller } : {});
   try {
     const h = { id: x.deviceId };
+    const tree = { service: "local-agents.agents", placementId: "p7", treeId: "t7" };
     const tag = "01d1a949-e568-7000-8000-000000000007";
     const actor = { accountId: x.m.who.accountId, conversationId: randomUUID(), runId: "run7" };
     const owner = {
@@ -2433,6 +2443,13 @@ it("runs lifecycle, file and command work through the real child", async () => {
         principal: { kind: "worker" },
       },
       {
+        call: { method: "stopTree", args: { h, tree } } as never,
+        body: { op: "stopTree", args: tree },
+        result: tree,
+        value: tree,
+        principal: { kind: "worker" },
+      },
+      {
         call: { method: "suspend", args: { h } } as never,
         body: { op: "suspend", args: {} },
         result: null,
@@ -2441,6 +2458,7 @@ it("runs lifecycle, file and command work through the real child", async () => {
       },
     ];
     for (const item of cases) {
+      if (caller && !["exec", "kill", "stopTree"].includes(item.call.method)) continue;
       // A command's answer must fit its budget: its own timeout plus the relay answer margin
       // (30 s in this configuration).
       const budget = item.call.method === "exec" ? 40000 : 10000;
@@ -2469,7 +2487,7 @@ it("runs lifecycle, file and command work through the real child", async () => {
   } finally {
     await child.close();
   }
-});
+}
 
 it("creates through the real child before the instance has a handle", async () => {
   const x = await workSetup();
@@ -5053,4 +5071,41 @@ it("authorizes a hopped viewer's open only on the holder, by its binding (5.3a)"
   v.ws.close(1000);
   expect((await v.closed).code).toBe(1000);
   await waitFor(async () => streamFrames(x.socket, "stream-close").length > 0);
+});
+
+// T12 deliberately keeps both replicas gateway-capable and worker-free for outbox retention.
+// Use a separate pair for this case, with the caller's actual configured roles.
+it("relays exec, kill and stopTree from api+worker to a gateway-only holder", async () => {
+  const start = (roles: ("api" | "worker" | "gateway")[]) =>
+    startKernel(runConfig({ pg: pg.url, redis: redis.url }, { roles }), {
+      bootstrap: { dir: bootstrap.dir },
+      bootstrapManifest: bootstrap.manifest,
+    });
+  const m = await enroll();
+  const holder = await start(["gateway"]);
+  const cleanup: (() => Promise<void>)[] = [() => holder.close()];
+  try {
+    const worker = await start(["api", "worker"]);
+    cleanup.unshift(() => worker.close());
+    expect(() => worker.app.get(DialInGateway)).toThrow();
+    const caller = worker.app
+      .get(DialInRelay)
+      .installIsolatedForTest(worker.app.get(KernelDb), optIn);
+    cleanup.unshift(async () => {
+      await caller.dispose();
+    });
+    const serving = await holder.app
+      .get(DialInGateway)
+      .installIsolatedForTest(holder.app.get(KernelDb), optIn);
+    cleanup.unshift(async () => {
+      await serving.dispose();
+    });
+    const socket = await connect(holder, m);
+    const deviceId = m.who.deviceId;
+    const capture = (ms = 10000, work?: ExpectedWork) =>
+      scoped(() => caller.capture(deviceId, "work", ms, undefined, work));
+    await exerciseWork({ m, socket, deviceId, capture }, worker);
+  } finally {
+    for (const close of cleanup) await close();
+  }
 });

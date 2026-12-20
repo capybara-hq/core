@@ -1,6 +1,19 @@
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, realpathSync } from "node:fs";
-import { mkdir, readdir, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { constants, existsSync, realpathSync } from "node:fs";
+import {
+  chmod,
+  lstat,
+  mkdir,
+  open,
+  readdir,
+  readFile,
+  readlink,
+  rename,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { dirname, join, relative, resolve as resolvePath, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
@@ -10,14 +23,17 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { packagePath } from "../packages/tgz.js";
 import { type ExtensionPackageLimits, extractExtensionPackage } from "./package.js";
+import { type PackageFileDigests, reviewedPackageFiles } from "./package-files.js";
 
 /**
  * 把内容寻址的插件包同步到本副本的本地目录（C13）：`<dir>/<name>/<sha256 前 16 位>/`。
  *
- * - 目录里有校验文件 {@link MARKER} 且其中每个文件的 sha256 都对得上 → 直接复用（同一 sha 重启不再下载）；
- * - Otherwise fetch the package (`blobs.get` reads it from the recorded location and checks the
- *   sha256), unpack it into a sibling temporary directory, write the host package links and the
- *   marker, then rename it in. Concurrent processes on the same machine each unpack into their own
+ * - Every sync reads the package (`blobs.get` checks its sha256) and derives its file digests. A
+ *   root in place is reused only when its files equal those digests ({@link MARKER} is only the
+ *   completeness record; it binds nothing by itself), so a tampered or swapped root is unpacked
+ *   again from the verified bytes.
+ * - Otherwise unpack the verified bytes into a sibling temporary directory, write the host
+ *   package links and the marker, then rename it in. Concurrent processes on the same machine each unpack into their own
  *   temporary directory; when the rename finds a root in place, a complete one is used as is and
  *   never moved (a peer may be reading it), and only an incomplete one is moved aside atomically
  *   and deleted (never removed in place, see {@link clearBrokenRoot}) before one more rename.
@@ -68,52 +84,130 @@ function hostPackageDirs(): Map<string, string> {
   return hostDirs;
 }
 
-/** 已就位的目录是否完整：校验文件的 sha256 对得上、每个文件内容对得上、宿主包链接都在。 */
-async function intact(root: string, sha: string): Promise<Marker | undefined> {
+/**
+ * Whether a root in place is complete and is the reviewed package: its marker names `sha`, its
+ * file list and digests equal `reviewed` (derived from the package bytes verified against `sha`,
+ * never from the marker), every file's content matches, and the host package links are there.
+ * The marker alone binds nothing (it is written into the same root): a root unpacked from another
+ * archive with a self-consistent marker does not match `reviewed` and is never reused.
+ *
+ * The tree is walked with `lstat` ({@link walkRoot}): a symbolic link is allowed only as exactly
+ * one host package link whose target is that host copy ({@link hostPackageDirs}); any other link
+ * (a planted `node_modules/@capybara-hq/plugin-sdk`, a `migrations/9999_x.sql` pointing elsewhere)
+ * and any FIFO, socket or device make the root not intact, so it is unpacked again.
+ *
+ * An intact root is still read again later: an in-process import loads the files after this
+ * check (hash, then import), so a write between the two is not caught here (see
+ * {@link freezeFiles} for the limit and the real fix, a cache the kernel's account cannot write).
+ */
+async function intact(
+  root: string,
+  sha: string,
+  reviewed: PackageFileDigests,
+): Promise<Marker | undefined> {
+  let tree: RootTree;
+  try {
+    tree = await walkRoot(root);
+  } catch {
+    return undefined;
+  }
+  if (tree.special) return undefined;
+  const hosts = hostPackageDirs();
+  if (tree.links.size !== hosts.size) return undefined;
+  for (const [pkg, target] of hosts) {
+    if (tree.links.get(["node_modules", ...pkg.split("/")].join("/")) !== target) return undefined;
+  }
+  if (!tree.files.has(MARKER)) return undefined;
   let marker: Marker;
   try {
-    marker = JSON.parse(await readFile(join(root, MARKER), "utf8")) as Marker;
+    marker = JSON.parse(await readRegular(join(root, MARKER), "utf8")) as Marker;
   } catch {
     return undefined;
   }
   if (marker.sha256 !== sha || typeof marker.files !== "object" || !marker.files) return undefined;
   if (typeof marker.entry !== "string" || !Object.hasOwn(marker.files, marker.entry))
     return undefined;
-  for (const [path, digest] of Object.entries(marker.files)) {
-    if (!isSafePackagePath(path)) return undefined;
+  const listed = Object.entries(marker.files);
+  if (listed.length !== reviewed.size || listed.some(([path, d]) => reviewed.get(path) !== d))
+    return undefined;
+  // the regular files in the tree are exactly the reviewed ones (and the marker)
+  if (tree.files.size !== reviewed.size + 1) return undefined;
+  for (const [path, digest] of reviewed) {
+    if (!isSafePackagePath(path) || !tree.files.has(path)) return undefined;
     try {
-      if (sha256(await readFile(join(root, path))) !== digest) return undefined;
+      if (sha256(await readRegular(join(root, path))) !== digest) return undefined;
     } catch {
       return undefined;
     }
   }
-  for (const pkg of HOST_PROVIDED_PACKAGES) {
-    if (!existsSync(join(root, "node_modules", ...pkg.split("/"), "package.json")))
-      return undefined;
-  }
-  // 文件集合也要一致：多出来的文件（不在校验文件里）同样视为不完整，重新解包
-  let present: string[];
-  try {
-    present = (await listFiles(root)).filter((f) => f !== MARKER);
-  } catch {
-    return undefined;
-  }
-  const expected = Object.keys(marker.files);
-  if (present.length !== expected.length || present.some((f) => !Object.hasOwn(marker.files, f))) {
-    return undefined;
-  }
   return marker;
 }
 
-/** 列出目录下的全部普通文件（相对路径，`/` 分隔；不跟随符号链接，宿主包链接不算）。 */
-async function listFiles(root: string, sub = ""): Promise<string[]> {
-  const out: string[] = [];
-  for (const e of await readdir(join(root, sub), { withFileTypes: true })) {
-    const rel = sub === "" ? e.name : `${sub}/${e.name}`;
-    if (e.isDirectory()) out.push(...(await listFiles(root, rel)));
-    else if (e.isFile()) out.push(rel);
+interface RootTree {
+  /** Regular files (relative, `/`-separated). */
+  files: Set<string>;
+  /** Symbolic links (relative path -> link target). */
+  links: Map<string, string>;
+  /** Whether the tree holds anything other than directories, regular files and links. */
+  special: boolean;
+}
+
+/** Walks a root with `lstat` semantics: links are recorded, never followed. */
+async function walkRoot(root: string): Promise<RootTree> {
+  const tree: RootTree = { files: new Set(), links: new Map(), special: false };
+  const walk = async (sub: string): Promise<void> => {
+    for (const name of await readdir(join(root, sub))) {
+      const rel = sub === "" ? name : `${sub}/${name}`;
+      const st = await lstat(join(root, rel));
+      if (st.isSymbolicLink()) tree.links.set(rel, await readlink(join(root, rel)));
+      else if (st.isDirectory()) await walk(rel);
+      else if (st.isFile()) tree.files.add(rel);
+      else tree.special = true;
+    }
+  };
+  await walk("");
+  return tree;
+}
+
+/** Reads a regular file without following a link at its last component. */
+async function readRegular(path: string): Promise<Buffer>;
+async function readRegular(path: string, encoding: "utf8"): Promise<string>;
+async function readRegular(path: string, encoding?: "utf8"): Promise<Buffer | string> {
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    if (!(await file.stat()).isFile()) throw new Error(`${path} is not a regular file`);
+    return encoding ? file.readFile(encoding) : file.readFile();
+  } finally {
+    await file.close();
   }
-  return out;
+}
+
+/**
+ * Makes every regular file of an unpacked root read-only (0444) before it is renamed in, so a
+ * stray write by this account fails instead of changing a reviewed file. Directories stay
+ * writable by the owner: a broken root is still moved aside and deleted ({@link clearBrokenRoot}),
+ * and an operator or a test can remove the cache with a plain recursive delete.
+ *
+ * Why 0444 files but writable directories: 0555 directories would make every recursive delete
+ * of the cache (an operator emptying `extensionHost.dir`, a test's cleanup, `rm -rf`) fail with
+ * EACCES, while adding nothing against the kernel's own account, which can chmod them back; a
+ * planted file in a writable directory is caught by {@link intact}, `stagePackage` and
+ * `readMigrationFiles`.
+ *
+ * Limit: this is no boundary against code running as the kernel's own account, which can chmod
+ * the files back. An in-process extension's import still reads the files after they were hashed:
+ * the hash-then-import race is inherent to loading a module from a directory this account can
+ * write. The real fix is a package cache the kernel's account cannot write (unpacked by another
+ * account, or mounted read-only). What reaches an isolated child or the migrator is checked again
+ * against the reviewed digests at that point (`stagePackage`, `readMigrationFiles`).
+ */
+async function freezeFiles(root: string): Promise<void> {
+  for (const file of (await walkRoot(root)).files) await chmod(join(root, file), 0o444);
+}
+
+/** Every regular file under a directory (relative, `/`-separated; links are not followed). */
+async function listFiles(root: string): Promise<string[]> {
+  return [...(await walkRoot(root)).files];
 }
 
 /**
@@ -133,19 +227,23 @@ export async function syncPackage(
   const root = join(base, sha.slice(0, 16));
   const urlOf = (m: Marker) => pathToFileURL(join(root, ...m.entry.split("/"))).href;
 
-  const existing = await intact(root, sha);
+  // The package bytes are read (and verified) on every sync, a reused root included: only they
+  // say which files the root must hold (`intact`).
+  const bytes = await blobs.get(sha);
+  if (sha256(bytes) !== sha) throw new PackageShaMismatchError(name, sha);
+  const unpackLimits = limits ?? { maxBytes: bytes.byteLength };
+  const reviewed = await reviewedPackageFiles(name, bytes, { sha256: sha }, unpackLimits);
+  const existing = await intact(root, sha, reviewed);
   if (existing) {
     // a directory synced before 0.1.0 is complete but in the old format: refuse it the same way
     await extensionEntryOf(root, name);
     return urlOf(existing);
   }
 
-  const bytes = await blobs.get(sha);
-  if (sha256(bytes) !== sha) throw new PackageShaMismatchError(name, sha);
   await mkdir(base, { recursive: true, mode: 0o755 });
   const tmp = join(base, `.tmp-${sha.slice(0, 16)}-${randomBytes(4).toString("hex")}`);
   try {
-    await extractExtensionPackage(bytes, tmp, limits ?? { maxBytes: bytes.byteLength });
+    await extractExtensionPackage(bytes, tmp, unpackLimits);
     const entry = await extensionEntryOf(tmp, name);
     const files: Record<string, string> = {};
     for (const f of await listFiles(tmp)) files[f] = sha256(await readFile(join(tmp, f)));
@@ -157,6 +255,7 @@ export async function syncPackage(
     }
     const marker: Marker = { sha256: sha, entry, files };
     await writeFile(join(tmp, MARKER), JSON.stringify(marker), { flag: "wx", mode: 0o644 });
+    await freezeFiles(tmp);
     // Swap in: rename first. A root already in place (another process on this volume swapped in
     // the same sha, maybe while we unpacked) is used as is when complete and never leaves its
     // place: that process may be reading it right now (listing migrations, importing). Only a
@@ -166,10 +265,10 @@ export async function syncPackage(
         await rename(tmp, root);
         return urlOf(marker);
       } catch (e) {
-        const other = await intact(root, sha);
+        const other = await intact(root, sha, reviewed);
         if (other) return urlOf(other);
         if (attempt > 0) throw e;
-        const restored = await clearBrokenRoot(root, sha);
+        const restored = await clearBrokenRoot(root, sha, reviewed);
         if (restored) return urlOf(restored);
       }
     }
@@ -215,7 +314,11 @@ async function extensionEntryOf(root: string, name: string): Promise<string> {
  * when yet another process filled the root meanwhile, that one is used) and returned; otherwise the
  * moved-aside copy is deleted. Exported for tests.
  */
-export async function clearBrokenRoot(root: string, sha: string): Promise<Marker | undefined> {
+export async function clearBrokenRoot(
+  root: string,
+  sha: string,
+  reviewed: PackageFileDigests,
+): Promise<Marker | undefined> {
   if (!(await exists(root))) return undefined;
   const aside = join(dirname(root), `.old-${sha.slice(0, 16)}-${randomBytes(4).toString("hex")}`);
   try {
@@ -225,13 +328,13 @@ export async function clearBrokenRoot(root: string, sha: string): Promise<Marker
     throw e;
   }
   try {
-    const moved = await intact(aside, sha);
+    const moved = await intact(aside, sha, reviewed);
     if (!moved) return undefined;
     try {
       await rename(aside, root);
       return moved;
     } catch {
-      return await intact(root, sha);
+      return await intact(root, sha, reviewed);
     }
   } finally {
     await rm(aside, { recursive: true, force: true }).catch(() => {});

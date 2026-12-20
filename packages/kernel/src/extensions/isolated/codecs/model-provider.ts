@@ -1,16 +1,17 @@
 import {
+  type EmbedRequest,
   type EmbedResult,
   MODEL_PROVIDER_EXTENSION_POINT_V2,
+  type ModelEmbeddingInfo,
   type ModelProvider,
 } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
-import type { KernelIsolationTestSeams } from "../../../lifecycle/tokens.js";
-import { modelFixtureFor, testSectionGrantFor } from "../../isolation-test-seam.js";
+import { estimateTextTokens } from "../../../runtime/context/tokens.js";
 import type { ExtensionPackageSection } from "../../package.js";
-import { assertIsolatedSection } from "../admission.js";
+import { assertIsolatedSection, type IsolatedSectionGrant } from "../admission.js";
 import { IsolatedRpcError } from "../rpc-frame.js";
-import { modelError } from "./model-events.js";
 import { resultRequest } from "./model-request.js";
+import { REVIEWED_SHA512 } from "./model-transfer.js";
 
 const descriptor = z.strictObject({
   point: z.literal(MODEL_PROVIDER_EXTENSION_POINT_V2),
@@ -24,56 +25,55 @@ function refuse(): never {
   throw new IsolatedRpcError("refused");
 }
 
-export { modelFixtureRegistration } from "../child-model.js";
+export { modelProviderRegistration } from "../child-model.js";
 
-interface FixtureTransport {
+interface ModelTransport {
+  /** The archive digest the revision's lanes were started for. */
   readonly sha512: string;
   list: ModelProvider["listModels"];
   chat: ModelProvider["stream"];
   image: NonNullable<ModelProvider["generateImage"]>;
+  /**
+   * The host-resolved embedding facts of the request's model and the call's dispatch; throws
+   * before anything is sent when the resolution has no valid facts.
+   */
   embedding: (
+    request: EmbedRequest,
     options: Parameters<NonNullable<ModelProvider["embed"]>>[1],
-  ) => Parameters<typeof resultRequest>[2];
+  ) => { info: ModelEmbeddingInfo; dispatch: Parameters<typeof resultRequest>[2] };
 }
 
-/** A private test proxy. Its transport stays behind the registry and the existing request hooks.
- * Never infer a tokenizer from a child descriptor, a model id alone or reported usage. */
-export function bindModelFixture(
-  options: KernelIsolationTestSeams,
-  archive: { sha512: string; review: { section: ExtensionPackageSection } },
+/**
+ * The kernel's provider for an isolated revision's model registration. The revision is the
+ * reviewed one (`sha512` is the archive digest its grant is bound to) and its lanes run that
+ * archive; the descriptor only says which optional methods the child registered. Token counts of
+ * embedding inputs come from the kernel's own estimator against the host-resolved listing, never
+ * from a child descriptor, a model id alone or reported usage.
+ */
+export function bindModelProvider(
+  revision: { sha512: string; review: { section: ExtensionPackageSection } },
+  grant: IsolatedSectionGrant | undefined,
   declarations: unknown,
-  transport: FixtureTransport,
+  transport: ModelTransport,
 ): ModelProvider {
-  const { section } = archive.review;
-  const { name, version } = section;
-  const pin = modelFixtureFor(options, { plugin: name, version, sha512: archive.sha512 });
+  const { section } = revision.review;
   if (
-    !pin ||
-    section.manifest.name !== name ||
-    section.manifest.version !== version ||
-    transport.sha512 !== pin.sha512
+    !REVIEWED_SHA512.test(revision.sha512) ||
+    section.manifest.name !== section.name ||
+    section.manifest.version !== section.version ||
+    transport.sha512 !== revision.sha512
   )
     refuse();
-  assertIsolatedSection(
-    section,
-    testSectionGrantFor(options, name, { section, sha512: archive.sha512 }),
-  );
+  assertIsolatedSection(section, grant);
   const parsed = z.tuple([descriptor]).safeParse(declarations);
   if (!parsed.success) refuse();
   const [methods] = parsed.data;
-  if (pin.plugin === "isolation-load-model" && (methods.embed || methods.generateImage)) refuse();
   const embed: NonNullable<ModelProvider["embed"]> = async (request, opts) => {
-    if (pin.plugin !== "model-fake" || request.model !== pin.embeddingModel)
-      throw modelError("invalid_request");
-    // Fixed by the pinned test archive's script.ts and its emb-1 declaration.
+    const { info, dispatch } = transport.embedding(request, opts);
     return (await resultRequest(
-      {
-        method: "embed",
-        request,
-        info: { maxInputTokens: 512, maxBatch: 4, dimensions: [8, 16], defaultDimensions: 8 },
-      },
-      (_model, text) => Math.ceil(text.length / 4),
-      transport.embedding(opts),
+      { method: "embed", request, info },
+      (_model, text) => estimateTextTokens(text),
+      dispatch,
     )) as EmbedResult;
   };
   return Object.freeze({

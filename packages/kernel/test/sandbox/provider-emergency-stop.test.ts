@@ -4,11 +4,20 @@ import pgDriver from "pg";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { CloudErasureHost, CloudRecovery } from "../../src/erasure/cloud-recovery.js";
+import { E2bCloudErasure } from "../../src/erasure/e2b-cloud-erasure.js";
 import { DeviceCleanupAllowance } from "../../src/extensions/isolated/lanes.js";
 import { IsolatedRpcError } from "../../src/extensions/isolated/rpc-frame.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { MaintenanceProcessor } from "../../src/runtime/maintenance.js";
+import { DeviceReports } from "../../src/sandbox/device-reports.js";
+import { E2bMaintenance } from "../../src/sandbox/e2b-maintenance.js";
 import { SandboxOperationIntents } from "../../src/sandbox/operation-intents.js";
-import { DeviceStopHost, verifiedDockerExit } from "../../src/sandbox/provider-emergency-stop.js";
+import {
+  DeviceStopHost,
+  ProviderEmergencyStop,
+  verifiedDockerExit,
+} from "../../src/sandbox/provider-emergency-stop.js";
 import type { StopTarget } from "../../src/sandbox/provider-transports/contracts.js";
 import { e2bCleanup } from "../../src/sandbox/provider-transports/e2b.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
@@ -24,7 +33,7 @@ let raw: ReturnType<typeof createDb>;
 beforeAll(async () => {
   [pg, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
   kernel = await startKernelUnscheduled(
-    runConfig({ pg: pg.url, redis: redis.url }, { roles: ["worker"] }),
+    runConfig({ pg: pg.url, redis: redis.url }, { roles: ["worker"], db: { rls: "enforce" } }),
     ["outbox-relay"],
   );
   raw = createDb(pg.url, 4);
@@ -35,6 +44,23 @@ afterAll(async () => {
   await Promise.all([pg?.stop(), redis?.stop()]);
 });
 
+it("wires the E2B worker and erasure adapter to the shared cleanup allowance without the plugin", () => {
+  expect(kernel.app.get(DeviceProviders).forDevice("device-e2b")).toBeUndefined();
+  expect(kernel.app.get(DeviceStopHost).e2b).toBe(kernel.app.get(E2bMaintenance));
+  expect(kernel.app.get(DeviceReports)).toHaveProperty(
+    "e2b.worker",
+    kernel.app.get(E2bMaintenance),
+  );
+  expect(kernel.app.get(CloudErasureHost)).toBeInstanceOf(E2bCloudErasure);
+  expect(kernel.app.get(CloudRecovery)).toHaveProperty(
+    "permits",
+    kernel.app.get(DeviceCleanupAllowance),
+  );
+  expect(kernel.app.get(ProviderEmergencyStop)).toHaveProperty(
+    "allowance",
+    kernel.app.get(DeviceCleanupAllowance),
+  );
+});
 it("recovers a persisted stop after losing the original plugin", async () => {
   const f = await debt(raw, kernel);
   expect(kernel.app.get(DeviceProviders).forDevice(f.provider)).toBeUndefined();
@@ -549,3 +575,22 @@ it.each(["supervisor", "verifyStop", "verifyProcess"])(
     }
   },
 );
+
+it("dispatches the persisted E2B cutoff through maintenance without a plugin", async () => {
+  const f = await debt(raw, kernel, "device-e2b", 2000);
+  await withOrgScope(f.orgId, () => kernel.app.get(ProviderEmergencyStop).clock(f.row));
+  const job = await kernelDb(raw)
+    .selectFrom("outbox")
+    .selectAll()
+    .where("job_id", "=", `sandbox-operation-revoke-cutoff-${f.evidence.obligation_id}`)
+    .executeTakeFirstOrThrow();
+  expect(job.run_at?.getTime()).toBe(f.evidence.stop_owed_at.getTime() + 5000);
+  expect(await f.state()).toEqual(open);
+  await kernel.app.get(MaintenanceProcessor).process({
+    id: job.job_id,
+    name: job.job_name,
+    data: job.data,
+  } as never);
+  expect(f.stop).toHaveBeenCalledOnce();
+  expect(await f.state()).toEqual(done);
+});

@@ -23,20 +23,23 @@ type Pin = Selectable<DeviceCleanupRoutesTable> & {
   fence: string;
   credential_version: string | null;
 };
-type Request = Pin &
-  Pick<
+export type Request = Pin & { dispatchUntil?: Date | null; requestDigest?: Buffer | null } & Pick<
     Selectable<DeviceOrphanRecordsTable>,
     "allocation_id" | "instance_generation" | "resource_role"
   >;
-type Target = Pin & { engine_resource_id: string };
-type Access = { credential: Buffer | null; signal: AbortSignal };
+export type Target = Pin & {
+  engine_resource_id: string;
+  allocationId?: string | null;
+  dispatchUntil?: Date | null;
+};
+export type Access = { credential: Buffer | null; signal: AbortSignal };
 type Ownership = {
   independentExactInspection: boolean;
   exclusiveImmutable: boolean;
   uniqueMatch: boolean;
   fullMarkerAndRole: boolean;
 };
-type Receipt = Request & {
+export type Receipt = Request & {
   authenticated: boolean;
   terminal: boolean;
   lateSendExcluded: boolean;
@@ -48,7 +51,7 @@ type Receipt = Request & {
         inspected: Request & Ownership & { engine_resource_id: string };
       }
   );
-type Observation = Target & {
+export type Observation = Target & {
   authenticated: boolean;
   fresh: boolean;
   futureStartsExcluded: boolean;
@@ -116,6 +119,7 @@ function samePin(a: Pin, b: Pin) {
     a.deployment_id === b.deployment_id &&
     a.route_version === b.route_version &&
     a.endpoint_digest.equals(b.endpoint_digest) &&
+    a.e2b_private_policy === b.e2b_private_policy &&
     a.credential_origin === b.credential_origin &&
     a.credential_version === b.credential_version &&
     a.fence === b.fence
@@ -204,6 +208,10 @@ function table(row: Work) {
 function request(pin: Pin, row: Lookup | Intent): Request {
   return {
     ...pin,
+    ...(pin.provider === "device-e2b" && {
+      dispatchUntil: "dispatch_until" in row ? row.dispatch_until : row.e2b_dispatch_until,
+      requestDigest: "request_digest" in row ? row.request_digest : row.e2b_request_digest,
+    }),
     allocation_id: row.allocation_id,
     instance_generation: row.instance_generation,
     resource_role: row.resource_role,
@@ -445,7 +453,14 @@ export class CloudRecovery {
         await this.resolve(claim, pin, end, proof);
         return;
       }
-      const target = { ...pin, engine_resource_id: claim.engine_resource_id };
+      const target = {
+        ...pin,
+        engine_resource_id: claim.engine_resource_id,
+        ...(pin.provider === "device-e2b" && {
+          allocationId: claim.e2b_allocation_id,
+          dispatchUntil: claim.e2b_dispatch_until,
+        }),
+      };
       let state = await inspect(this.host, target, access);
       if (state === "running" && claim.phase === "stop") {
         await this.guard(claim, pin, end);
@@ -547,8 +562,9 @@ export class CloudRecovery {
       retry_at: Date;
       expiry: Date;
     }>`INSERT INTO capybara.device_cleanup_recovery
- (key_version,digest,route_version,credential_origin,platform_version,fence,staged_at,claim_generation)
- SELECT ${key.key_version},${key.digest},route_version,credential_origin,platform_version,fence,staged_at,claim_generation
+ (key_version,digest,route_version,credential_origin,platform_version,fence,staged_at,claim_generation,e2b_allocation_id,e2b_dispatch_until)
+ SELECT ${key.key_version},${key.digest},route_version,credential_origin,platform_version,fence,staged_at,claim_generation,
+ CASE WHEN provider='device-e2b' THEN allocation_id END,e2b_dispatch_until
  FROM capybara.device_cleanup_lookups WHERE ${match(row)} AND claim_until>clock_timestamp() AND ${expiry}>clock_timestamp()
  RETURNING retry_at,${expiry} AS expiry`.execute(this.db.db);
     const work = result.rows[0];
@@ -564,3 +580,4 @@ export class CloudRecovery {
     alive(end);
   }
 }
+export type { Stopped };

@@ -3,8 +3,11 @@ import { isDeepStrictEqual } from "node:util";
 import {
   DEVICE_PROVIDER_EXTENSION_POINT,
   DeviceRequestNotSentError,
+  FileSystemGoneError,
   isDeviceRequestNotSent,
+  SandboxGoneError,
   SandboxOperationOutcomeUnknownError,
+  StaleFenceError,
 } from "@capybara-hq/plugin-sdk";
 import { currentScope, withOrgScope } from "../../infra/database/org-scope.js";
 import { linkSignals } from "../../linked-signal.js";
@@ -21,6 +24,7 @@ import { untilAborted } from "../../until-aborted.js";
 import { deviceControlFor } from "./child-protocol.js";
 import { DeviceControls, deviceJson } from "./codecs/device-controls.js";
 import {
+  type DeviceCall,
   type DeviceEvidence,
   type DeviceOutcome,
   deviceProviderCodec,
@@ -43,6 +47,15 @@ type Codec = CodecInvocation<unknown, unknown>;
 type Local = Parameters<typeof prepareLocal>[1];
 export type DeviceEngine = Engine;
 type Engine =
+  | {
+      kind: "device-e2b";
+      call: DeviceCall;
+      dispatch: (
+        bound: BoundDeviceCall,
+        attempt: () => void,
+        credentials: ExecCredentials,
+      ) => Promise<unknown>;
+    }
   | CloudEngine
   | ({ kind: "device-local"; budget: CodecSinkBudget } & Omit<Local, "controls" | "secretEnv">);
 type Options = {
@@ -119,6 +132,36 @@ function prepare(
         bound.method === "exec" ||
         bound.method === "startBackground"),
   );
+  if ("dispatch" in engine) {
+    const { call, dispatch } = engine;
+    requireBound(call.method === bound.method && !bound.connection);
+    return {
+      step: {
+        step: call.method,
+        localIds:
+          call.method === "createFileSystem" || call.method === "create" ? [] : [randomUUID()],
+      },
+      async dispatch(active) {
+        let outcome: unknown;
+        try {
+          const value = await dispatch(active, () => attempt(true), credentials);
+          outcome = { method: call.method, ok: true, value };
+        } catch (error) {
+          if (
+            !(
+              error instanceof StaleFenceError ||
+              error instanceof SandboxGoneError ||
+              error instanceof FileSystemGoneError
+            )
+          )
+            throw error;
+          outcome = { method: call.method, ok: false, error: publicFailure(error) };
+        }
+        observe({ call, outcome: structuredClone(outcome) });
+        return outcome;
+      },
+    };
+  }
   if (engine.kind === "device-local") {
     requireBound(!credentials.secureInput && bound.connection);
     const call = parseDeviceCall({ method: bound.method, args: engine.args }, engine);
@@ -386,7 +429,11 @@ async function invokeBound(
     // defense in depth (5.3a): Docker and E2B stay unmarked until #2312
     requireBound(effectiveConfig.engine.kind === "device-local" || cloudEngines === true);
     const protectedValues = new Set<string>();
-    const credentials = pinCredentials(execInputs?.(bound) ?? {}, (v) => protectedValues.add(v));
+    const credentials = pinCredentials(
+      execInputs?.(bound) ?? {},
+      (v) => protectedValues.add(v),
+      bound.provider === "device-e2b",
+    );
     let evidence: DeviceEvidence | undefined;
     let expected: unknown;
     let live: (() => boolean) | undefined;

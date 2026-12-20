@@ -1,5 +1,4 @@
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
 import { getEventListeners, once } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { Socket } from "node:net";
@@ -34,13 +33,15 @@ import {
   IsolatedExtensionQuota,
   IsolatedLanes,
 } from "../../src/extensions/isolated/lanes.js";
-import { type FixtureHost, registryFixture } from "../../src/extensions/isolated/model-lane.js";
+import {
+  bindIsolatedModelProvider,
+  type IsolatedModelHost,
+} from "../../src/extensions/isolated/model-lane.js";
 import { MODEL_RESOLUTION } from "../../src/extensions/isolated/model-resolution.js";
 import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js";
 import type { ExtensionPackageSection } from "../../src/extensions/package.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
-import { KERNEL_ISOLATION_TEST_SEAMS } from "../../src/lifecycle/tokens.js";
 import { packagePath } from "../../src/packages/tgz.js";
 import { prepareModelStream } from "../../src/runtime/providers.js";
 import { RunExecution } from "../../src/runtime/run-execution.js";
@@ -147,7 +148,7 @@ let registry: ReturnType<typeof providerRegistryFor>;
 let provider: ModelProvider;
 /** The isolated provider's logged refusals (`noteRefusal`). */
 const refusals: unknown[] = [];
-let fixture: FixtureHost;
+let fixture: IsolatedModelHost;
 const ref = (model: string) => ({ provider: plugin, model });
 const request = (text: string, pad = 0): ModelRequest => ({
   model: "fake-1",
@@ -194,22 +195,23 @@ async function launch(
     trace.frames.push(() => [Buffer.concat(incoming), Buffer.concat(outgoing)]);
     return { ...child, input: tap };
   });
-  const seams = {
-    [KERNEL_ISOLATION_TEST_SEAMS]: {
-      modelProviderFixture: {
-        plugin,
-        version: section.version,
-        sha512: createHash("sha512").update(bytes).digest("hex"),
-        point: "model-provider@2",
-        embeddingModel: "emb-1",
-      },
-    },
-  } as const;
+  // the test seam's admission of model-provider@2 (until the 4.4a marking); the identity is the
+  // packed archive's own digest, as a reviewed revision's
+  const reviewed = {
+    section,
+    sha512: archive.sha512,
+    grant: { modelProviderFixture: true as const },
+  };
   const instance = new IsolatedLanes({
     manifest: section.manifest,
     entry: packagePath(section.entry),
     configSchemas: section.configSchemas,
-    sandbox: { engineUrl: "http://engine-proxy", image: "fixture", packageRoot: root },
+    sandbox: {
+      engineUrl: "http://engine-proxy",
+      image: "fixture",
+      packageRoot: root,
+      packageFiles: new Map(),
+    },
     postgres: { kind: "socket", path: "/db/.s.PGSQL.5432", port: 5432 },
     credential: {
       login: "test",
@@ -227,19 +229,19 @@ async function launch(
     signal: lifecycle.signal,
     quota,
     revision,
-    modelFixture: { seams, sha512: archive.sha512, warmRole: "worker" },
+    modelProvider: { sha512: archive.sha512, warmRole: "worker" },
     cleanupFault: () => {},
     onHandlerFailed: ({ message }) => trace?.warn(message),
     broker: brokerFor(revision, section),
   });
   instances.push(instance);
   const declarations = await instance.register();
-  return { instance, revision, section, archive, seams, declarations };
+  return { instance, revision, reviewed, declarations };
 }
 const instances: IsolatedLanes[] = [];
 beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), "model-lane-"));
-  const { instance, revision, section, archive, seams, declarations } = await launch(
+  const { instance, revision, reviewed, declarations } = await launch(
     await packModelFixture(),
     6,
     () => async (method, args, scope) => {
@@ -292,13 +294,13 @@ beforeAll(async () => {
     },
   };
   const impl: ModelProvider = markIsolatedPoint({
-    ...registryFixture(seams, section, archive.sha512, declarations, lanes, fixture),
+    ...bindIsolatedModelProvider(reviewed, declarations, lanes, fixture),
   });
   provider = impl;
   extensions.activate({
     name: plugin,
-    version: section.version,
-    manifest: { name: plugin, version: section.version },
+    version: reviewed.section.version,
+    manifest: { name: plugin, version: reviewed.section.version },
     inflight,
     provided: new Map([["model-provider@2", impl]]),
   } as unknown as ExtensionInstance);
@@ -569,7 +571,7 @@ it("keeps the same grant denial with and without a scheduling account", async ()
       code: "agent.model_unavailable",
       // the refusal names its bounded reason, never request content (#1519)
       reason: "grant",
-      message: "Model fixture unavailable (grant)",
+      message: "Isolated model provider unavailable (grant)",
     });
   }
 });
@@ -1082,20 +1084,15 @@ it("ends a pinned call with typed drain on publication without rebinding", async
   expect((await listing)[0]).toMatchObject({ status: "error", errorKind: "aborted", models: [] });
 });
 
-// Use a second, independently pinned archive. Its registration and two serving
+// Use a second, independently packed archive. Its registration and two serving
 // processes are separate from the config-free comparison above.
 credentialCases(async (bytes, brokerFor, trace) => {
-  const { instance, revision, section, archive, seams, declarations } = await launch(
-    bytes,
-    3,
-    brokerFor,
-    trace,
-  );
+  const { instance, revision, reviewed, declarations } = await launch(bytes, 3, brokerFor, trace);
   return {
     host: { ...fixture, revision },
-    bind: (host: FixtureHost) =>
+    bind: (host: IsolatedModelHost) =>
       markIsolatedPoint({
-        ...registryFixture(seams, section, archive.sha512, declarations, instance, host),
+        ...bindIsolatedModelProvider(reviewed, declarations, instance, host),
       }),
     killOrg: () => children.at(-1)?.kill(),
   };

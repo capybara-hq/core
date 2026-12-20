@@ -60,7 +60,8 @@ export const ISOLATED_DB_LEASE_MAX = 128;
 export const ISOLATED_DB_LEASE_PREISSUED_MS = 5_000;
 
 export const childInitSchema = z.strictObject({
-  modelFixture: z.literal(true).optional(),
+  /** The lane serves the revision's model registration (the kernel bound it to the reviewed archive). */
+  modelProvider: z.literal(true).optional(),
   entry: z.string().refine(isSafePackagePath),
   nonce: boundedId,
   mode: z.enum(["registration", "org", "deployment", "setupCheck"]),
@@ -118,9 +119,11 @@ export function deviceControlFor(callback: string): DeviceControl | undefined {
 }
 
 /** Public-only methods carry their reviewed fields in args and never receive a config snapshot. */
-export function invocationUsesConfig(callback: string): boolean {
+export function invocationUsesConfig(callback: string, plugin?: string): boolean {
   return (
     !deviceControlFor(callback) &&
+    // E2B only relays tickets. Its required deployment fields stay in the host.
+    !(plugin === "device-e2b" && callback.startsWith("device-provider.")) &&
     callback !== "trigger-source.subjectLink" &&
     callback !== "object-store" &&
     callback !== "push-provider.apps" &&
@@ -141,34 +144,39 @@ export function invocationUsesConfig(callback: string): boolean {
   );
 }
 
-export const childInvokeSchema = z
-  .strictObject({
-    callback: boundedId,
-    invocation: boundedId,
-    args: z.array(z.unknown()).max(8),
-    configVersion: configVersion.optional(),
-    /**
-     * A traced invocation (diagnostics only, #1519): the child answers
-     * `{ value, childPause }` ({@link childPausedReplySchema}) instead of the bare value (a
-     * stream's terminal frame stays the stream's own), and its peer reports its frame coding on
-     * the terminal frame (`RpcFrameCodingReport`).
-     */
-    diagnostics: z.literal(true).optional(),
-    /**
-     * The kernel takes the invocation's `ctx.db` connection checkout waits (#1519), failed ones
-     * included, on the request's terminal frame (`pgAcquire`, see `RpcTerminal`): its answer, its
-     * error, or the error that acknowledges a cancellation or deadline, never a callback of their
-     * own. Only a lane that closes before the child answers sends no frame, and so no waits.
-     * Sent only to an org lane of a revision that declares tables.
-     */
-    pgAcquire: z.literal(true).optional(),
-    /**
-     * A lease token for the invocation's first database connection (#1519), as
-     * {@link ISOLATED_DB_LEASE} would answer: an org lane of a revision that declares tables.
-     */
-    dbLease: z.string().min(1).max(ISOLATED_DB_LEASE_MAX).optional(),
-  })
-  .refine((call) => invocationUsesConfig(call.callback) === (call.configVersion !== undefined));
+const invokeFrame = z.strictObject({
+  callback: boundedId,
+  invocation: boundedId,
+  args: z.array(z.unknown()).max(8),
+  configVersion: configVersion.optional(),
+  /**
+   * A traced invocation (diagnostics only, #1519): the child answers
+   * `{ value, childPause }` ({@link childPausedReplySchema}) instead of the bare value (a
+   * stream's terminal frame stays the stream's own), and its peer reports its frame coding on
+   * the terminal frame (`RpcFrameCodingReport`).
+   */
+  diagnostics: z.literal(true).optional(),
+  /**
+   * The kernel takes the invocation's `ctx.db` connection checkout waits (#1519), failed ones
+   * included, on the request's terminal frame (`pgAcquire`, see `RpcTerminal`): its answer, its
+   * error, or the error that acknowledges a cancellation or deadline, never a callback of their
+   * own. Only a lane that closes before the child answers sends no frame, and so no waits.
+   * Sent only to an org lane of a revision that declares tables.
+   */
+  pgAcquire: z.literal(true).optional(),
+  /**
+   * A lease token for the invocation's first database connection (#1519), as
+   * {@link ISOLATED_DB_LEASE} would answer: an org lane of a revision that declares tables.
+   */
+  dbLease: z.string().min(1).max(ISOLATED_DB_LEASE_MAX).optional(),
+});
+function invokeSchema(plugin?: string) {
+  return invokeFrame.refine(
+    (call) => invocationUsesConfig(call.callback, plugin) === (call.configVersion !== undefined),
+  );
+}
+export const childInvokeSchema = invokeSchema();
+export const e2bChildInvokeSchema = invokeSchema("device-e2b");
 
 export type ChildInvoke = z.infer<typeof childInvokeSchema>;
 
@@ -237,7 +245,10 @@ export interface ChildRegistration {
   nonce: string;
   manifest: StaticExtensionManifest;
   configSchemas?: { deployment?: JsonSchema; channel?: JsonSchema };
-  callbacks: ChildCallback[] | [import("./child-model.js").RegisteredModel["descriptor"]];
+  /** A model provider's descriptor comes first, followed only by its setup checks. */
+  callbacks:
+    | ChildCallback[]
+    | [import("./child-model.js").RegisteredModel["descriptor"], ...ChildCallback[]];
 }
 
 export type ChildBrokerCall = (

@@ -1,23 +1,25 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import type {
-  ImageGenerateResult,
-  Logger,
-  ModelCallOptions,
-  ModelInfo,
+import {
+  extensionPointRefs,
+  type ImageGenerateResult,
+  type Logger,
+  MODEL_PROVIDER_EXTENSION_POINT_V2,
+  type ModelCallOptions,
+  type ModelEmbeddingInfo,
+  type ModelInfo,
+  type PluginExtensionSection,
+  type StaticExtensionManifest,
 } from "@capybara-hq/plugin-sdk";
 import { ApiError } from "../../errors.js";
 import { currentScope, withOrgScope } from "../../infra/database/org-scope.js";
-import {
-  KERNEL_ISOLATION_TEST_SEAMS,
-  type KernelIsolationTestSeams,
-} from "../../lifecycle/tokens.js";
 import { linkSignals } from "../../linked-signal.js";
 import { logContext } from "../../log-context.js";
 import { modelSchedulingForRun } from "../../runtime/run-execution.js";
 import { untilAborted } from "../../until-aborted.js";
 import type { ExtensionPackageSection } from "../package.js";
-import { isolatedDeploymentSchema } from "./admission.js";
+import type { RevisionIdentity } from "../revision-grants.js";
+import { type IsolatedSectionGrant, isolatedDeploymentSchema } from "./admission.js";
 import {
   type GrantUncertainReason,
   IsolatedGrantUncertain,
@@ -28,15 +30,14 @@ import { CodecInvocation, type CodecSinkBudget } from "./codecs/index.js";
 import { checkModelCancellation } from "./codecs/model-cancellation.js";
 import { modelError, transportFailure } from "./codecs/model-events.js";
 import { ModelInputs } from "./codecs/model-input.js";
-import { bindModelFixture } from "./codecs/model-provider.js";
+import { bindModelProvider } from "./codecs/model-provider.js";
 import { chatRequest, resultRequest } from "./codecs/model-request.js";
-import { MODEL_TRANSFERS } from "./codecs/model-transfer.js";
+import { MODEL_TRANSFERS, REVIEWED_SHA512 } from "./codecs/model-transfer.js";
 import { LANE_COLD_START_BUDGET_MS } from "./cold-start.js";
 import { diagnosticCall, stageEnd, stageStart, timeStage } from "./diagnostics.js";
 import { fairnessKey, type OrgAdmissionPolicy } from "./fair-queue.js";
 import type { IsolatedExtensionQuota, IsolatedLanes, ServingRole } from "./lanes.js";
 import { type ModelCredentialConfig, projectModelConfig } from "./model-credentials.js";
-import { MODEL_FIXTURE_PLUGINS } from "./model-fixture-names.js";
 import type { ModelGateway } from "./model-gateway.js";
 import { MODEL_RESOLUTION, type ModelResolution } from "./model-resolution.js";
 import { IsolatedRpcError } from "./rpc-frame.js";
@@ -44,7 +45,8 @@ import type { StreamConsumer } from "./rpc-stream.js";
 
 type Options = ModelCallOptions & { [MODEL_RESOLUTION]?: ModelResolution };
 export type Method = "listModels" | "stream" | "embed" | "generateImage";
-export interface FixtureHost {
+/** What the kernel side of an isolated model provider takes from its revision's host. */
+export interface IsolatedModelHost {
   modelGateway?: ModelGateway | undefined;
   revision: string;
   roles: readonly ServingRole[];
@@ -53,7 +55,7 @@ export interface FixtureHost {
   draining: AbortSignal;
   authorize(orgId?: string): Promise<IsolatedInvocationGrant | undefined>;
   config(orgId?: string): Promise<{ ok: boolean; config?: unknown; source?: string }>;
-  /** Where a refused call's bounded reason is logged ({@link ModelFixtureRefusal}). */
+  /** Where a refused call's bounded reason is logged ({@link IsolatedModelRefusal}). */
   log?: Pick<Logger, "warn"> | undefined;
   policy?(
     orgId: string,
@@ -63,8 +65,8 @@ export interface FixtureHost {
 }
 
 /**
- * Why the isolated model fixture refused a call: a fixed set, so the reason can be logged and shown
- * to a caller without carrying any request content (#1519).
+ * Why an isolated model provider refused a call: a fixed set, so the reason can be logged and
+ * shown to a caller without carrying any request content (#1519).
  */
 export type ModelRefusalReason =
   | "role"
@@ -73,7 +75,7 @@ export type ModelRefusalReason =
   | "model_info"
   | "resolution"
   | "transfer_limit"
-  | "fixture_digest"
+  | "revision_digest"
   | "call_shape"
   | "run_scheduling"
   | "load_member"
@@ -85,20 +87,20 @@ export type ModelRefusalReason =
   | "embedding_info"
   | "token_count";
 
-/** `agent.model_unavailable` with the fixture's bounded reason, in the message and on `reason`. */
-export class ModelFixtureRefusal extends ApiError {
+/** `agent.model_unavailable` with the refusal's bounded reason, in the message and on `reason`. */
+export class IsolatedModelRefusal extends ApiError {
   constructor(readonly reason: ModelRefusalReason) {
-    super("agent.model_unavailable", `Model fixture unavailable (${reason})`);
+    super("agent.model_unavailable", `Isolated model provider unavailable (${reason})`);
   }
 }
 
 function refused(reason: ModelRefusalReason): never {
-  throw new ModelFixtureRefusal(reason);
+  throw new IsolatedModelRefusal(reason);
 }
 
 /** A refusal outside a dispatched call (registration or the provider methods), logged here. */
-function refusedLogged(host: FixtureHost, method: string, reason: ModelRefusalReason): never {
-  const refusal = new ModelFixtureRefusal(reason);
+function refusedLogged(host: IsolatedModelHost, method: string, reason: ModelRefusalReason): never {
+  const refusal = new IsolatedModelRefusal(reason);
   noteRefusal(host, method, refusal);
   throw refusal;
 }
@@ -108,8 +110,8 @@ function refusedLogged(host: FixtureHost, method: string, reason: ModelRefusalRe
  * refusal is logged once: {@link dispatch} sees only those thrown before the call starts, the call's
  * own catch only those inside it (keep it so if `dispatchCall` becomes async).
  */
-function noteRefusal(host: FixtureHost, method: string, error: unknown): void {
-  if (error instanceof ModelFixtureRefusal)
+function noteRefusal(host: IsolatedModelHost, method: string, error: unknown): void {
+  if (error instanceof IsolatedModelRefusal)
     host.log?.warn("Isolated model provider refused a call", {
       revision: host.revision,
       method,
@@ -147,7 +149,7 @@ export function methodLimitMs(
 function unconfirmed(reason: GrantUncertainReason): never {
   throw new ApiError(
     "agent.model_unavailable",
-    `Model fixture unavailable: grant unconfirmed (${reason})`,
+    `Isolated model provider unavailable: grant unconfirmed (${reason})`,
     [{ reason }],
   );
 }
@@ -217,7 +219,7 @@ function dispatch(...args: Parameters<typeof dispatchCall>): ReturnType<typeof d
 }
 
 function dispatchCall(
-  host: FixtureHost,
+  host: IsolatedModelHost,
   lanes: IsolatedLanes,
   method: Method,
   opts: Options,
@@ -228,7 +230,7 @@ function dispatchCall(
   const orgId = opts.orgId;
   const ambient = currentScope();
   const max = MODEL_TRANSFERS.get(`model.${method}`) ?? refused("transfer_limit");
-  const sha512 = lanes.modelFixtureDigest ?? refused("fixture_digest");
+  const sha512 = lanes.modelDigest ?? refused("revision_digest");
   if (
     !opts.signal ||
     // a listing carries its deadline and its own limit (refused here, logged by dispatch)
@@ -470,17 +472,94 @@ function dispatchCall(
   };
 }
 
-/** Only the pinned test archive enters here. Derive public fields from its reviewed schema. */
-export function registryFixture(
-  options: KernelIsolationTestSeams,
-  section: ExtensionPackageSection,
-  sha512: string,
+/**
+ * The model lanes of an isolated revision start, or undefined when it provides no model: keyed by
+ * the reviewed revision's archive sha512 (the one its grant is bound to), and only when that
+ * revision is the section and module being started. Refuses a model provider without such a
+ * reviewed revision or a serving role, and a module that provides the point its section does not.
+ */
+export function isolatedModelLanes(
+  section: Pick<PluginExtensionSection, "manifest">,
+  manifest: Pick<StaticExtensionManifest, "name" | "version" | "provides">,
+  reviewed: RevisionIdentity | undefined,
+  roles: readonly ServingRole[],
+): { sha512: string; warmRole: ServingRole } | undefined {
+  const declared = extensionPointRefs(section.manifest.provides).includes(
+    MODEL_PROVIDER_EXTENSION_POINT_V2,
+  );
+  const loaded = extensionPointRefs(manifest.provides ?? []).includes(
+    MODEL_PROVIDER_EXTENSION_POINT_V2,
+  );
+  if (!declared && !loaded) return undefined;
+  const warmRole = roles.includes("worker") ? "worker" : roles[0];
+  if (
+    !declared ||
+    !warmRole ||
+    !reviewed ||
+    !REVIEWED_SHA512.test(reviewed.sha512) ||
+    reviewed.plugin !== section.manifest.name ||
+    reviewed.version !== section.manifest.version ||
+    manifest.name !== reviewed.plugin ||
+    manifest.version !== reviewed.version
+  )
+    throw new IsolatedRpcError("refused");
+  return { sha512: reviewed.sha512, warmRole };
+}
+
+/** A positive safe integer, as the listing's limits must be. */
+function positiveCount(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) > 0;
+}
+
+/**
+ * The embedding facts of a host-resolved listing, or undefined when any is missing or invalid: a
+ * positive `maxInputTokens` and `maxBatch`, and a non-empty set of positive `dimensions` holding
+ * `defaultDimensions`. Only the host's resolution supplies them, never the child at call time.
+ */
+export function validEmbeddingInfo(info: unknown): ModelEmbeddingInfo | undefined {
+  if (!info || typeof info !== "object") return undefined;
+  const { maxInputTokens, maxBatch, dimensions, defaultDimensions } = info as ModelEmbeddingInfo;
+  if (
+    !positiveCount(maxInputTokens) ||
+    !positiveCount(maxBatch) ||
+    !Array.isArray(dimensions) ||
+    dimensions.length === 0 ||
+    !dimensions.every(positiveCount) ||
+    !positiveCount(defaultDimensions) ||
+    !dimensions.includes(defaultDimensions)
+  )
+    return undefined;
+  return Object.freeze({
+    maxInputTokens,
+    maxBatch,
+    dimensions: Object.freeze([...dimensions]) as number[],
+    defaultDimensions,
+  });
+}
+
+/**
+ * The kernel's provider for the model registration of an isolated revision. `reviewed` is the
+ * revision as reviewed: its section, the archive sha512 its grant is bound to (the lanes must run
+ * that archive) and the isolated admission of its grant. Public fields come from its reviewed
+ * schema; the child supplies only the descriptor of its optional methods.
+ *
+ * `testLoadMember` is the isolation-load driver's member reader (TESTS ONLY): the host passes it
+ * only from the isolation test seam (`testModelLoadMemberFor`), never from the revision.
+ */
+export function bindIsolatedModelProvider(
+  reviewed: {
+    section: ExtensionPackageSection;
+    sha512: string;
+    grant?: IsolatedSectionGrant | undefined;
+  },
   declarations: unknown,
   lanes: IsolatedLanes,
-  host: FixtureHost,
+  host: IsolatedModelHost,
+  testLoadMember?: () => Readonly<{ orgId: string; accountId: string }> | undefined,
 ) {
-  const digest = lanes.modelFixtureDigest;
-  if (!digest) refusedLogged(host, "register", "fixture_digest");
+  const { section, sha512 } = reviewed;
+  const digest = lanes.modelDigest;
+  if (!digest || digest !== sha512) refusedLogged(host, "register", "revision_digest");
   const deployment = section.configSchemas?.deployment;
   const schema = deployment === undefined ? undefined : isolatedDeploymentSchema(deployment);
   const placements = section.manifest.permissions?.credentialPlacements ?? [];
@@ -488,18 +567,16 @@ export function registryFixture(
   const project: Projection | undefined = schema
     ? (call) => projectModelConfig(schema, call, placements)
     : undefined;
-  function resolved(opts: Options, model: string, kind: string) {
+  // The registry resolves the model before it calls the provider: a missing resolution or one for
+  // another model or kind is a kernel wiring fault, not caller input (model_unavailable).
+  function resolved(opts: Options, model: string, kind: string, method: Method) {
     const info = opts[MODEL_RESOLUTION]?.info;
-    if (!info || info.id !== model || info.kind !== kind) throw modelError("invalid_request");
+    if (!info || info.id !== model || info.kind !== kind) refusedLogged(host, method, "resolution");
     return info;
   }
-  // bindModelFixture verifies the archive digest against both the host pin and lane before
-  // exposing this chat closure. The reader stays on the host, outside the descriptor and codec.
-  const readLoadMember =
-    section.name === MODEL_FIXTURE_PLUGINS.load
-      ? options[KERNEL_ISOLATION_TEST_SEAMS]?.readModelLoadMember
-      : undefined;
-  return bindModelFixture(options, { sha512, review: { section } }, declarations, {
+  // bindModelProvider verifies the lanes' digest against the reviewed archive before exposing
+  // these closures. The member reader stays on the host, outside the descriptor and codec.
+  return bindModelProvider({ sha512, review: { section } }, reviewed.grant, declarations, {
     sha512: digest,
     async list(opts: Options = {}) {
       return (await resultRequest(
@@ -509,7 +586,7 @@ export function registryFixture(
       )) as ModelInfo[];
     },
     chat(request, opts: Options) {
-      const info = resolved(opts, request.model, "chat");
+      const info = resolved(opts, request.model, "chat", "stream");
       const facts = opts[MODEL_RESOLUTION];
       if (!facts?.idleMs || facts.mediaBytes === undefined)
         refusedLogged(host, "stream", "media_facts");
@@ -518,11 +595,16 @@ export function registryFixture(
         info,
         facts.mediaBytes,
         facts.idleMs,
-        dispatch(host, lanes, "stream", opts, project, readLoadMember),
+        dispatch(host, lanes, "stream", opts, project, testLoadMember),
       );
     },
     async image(request, opts: Options) {
-      const info = resolved(opts, request.model, "image_generation").imageGeneration;
+      const info = resolved(
+        opts,
+        request.model,
+        "image_generation",
+        "generateImage",
+      ).imageGeneration;
       if (!info) refusedLogged(host, "generateImage", "image_info");
       return (await resultRequest(
         { method: "generateImage", info, request },
@@ -530,16 +612,12 @@ export function registryFixture(
         dispatch(host, lanes, "generateImage", opts, project),
       )) as ImageGenerateResult;
     },
-    embedding(opts: Options) {
-      const info = resolved(opts, "emb-1", "embedding").embedding;
-      if (
-        info?.maxBatch !== 4 ||
-        info.maxInputTokens !== 512 ||
-        info.defaultDimensions !== 8 ||
-        !isDeepStrictEqual(info.dimensions, [8, 16])
-      )
-        refusedLogged(host, "embed", "embedding_info");
-      return dispatch(host, lanes, "embed", opts, project);
+    embedding(request, opts: Options) {
+      const info = validEmbeddingInfo(
+        resolved(opts, request.model, "embedding", "embed").embedding,
+      );
+      if (!info) refusedLogged(host, "embed", "embedding_info");
+      return { info, dispatch: dispatch(host, lanes, "embed", opts, project) };
     },
   });
 }

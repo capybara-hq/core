@@ -6,19 +6,32 @@ import {
   mkdir,
   mkdtemp,
   readdir,
+  readFile,
   realpath,
   rename,
   rm,
+  stat,
   writeFile,
 } from "node:fs/promises";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdirExact, writeFileExact } from "../../src/extensions/exact-mode.js";
 import { stageBinds } from "../../src/extensions/isolated/engine-binds.js";
 import { rpcStageName } from "../../src/extensions/isolated/engine-policy.js";
 import { stagePackage } from "../../src/extensions/isolated/sandbox.js";
+import { MARKER } from "../../src/extensions/sync.js";
+import { unpackPackageTgz } from "../../src/packages/tgz.js";
+
+const digestsOf = (files: Record<string, string>) =>
+  new Map(
+    Object.entries(files).map(([path, text]) => [
+      path,
+      createHash("sha256").update(text).digest("hex"),
+    ]),
+  );
+
 import { packPackageTgz } from "../../src/packages/tgz.js";
 
 // A hardened host runs with umask 077. Files and directories staged for a container that runs as
@@ -79,8 +92,44 @@ describe("staging modes under umask 077", () => {
     await writeFile(join(root, "package.json"), "{}");
     await writeFile(join(root, "dist", "index.js"), "export {};");
     const destination = join(base, "staged.tgz");
-    await stagePackage(root, destination);
+    await stagePackage(
+      root,
+      destination,
+      digestsOf({ "package.json": "{}", "dist/index.js": "export {};" }),
+    );
     expect(await modeOf(destination)).toBe(0o640);
+  });
+
+  describe("the staged tree is the reviewed package", () => {
+    const reviewed = { "package.json": "{}", "dist/index.js": "export {};" };
+    async function tree(files: Record<string, string>) {
+      const root = await mkdtemp(join(base, "tree-"));
+      for (const [path, text] of Object.entries(files)) {
+        await mkdir(dirname(join(root, path)), { recursive: true });
+        await writeFile(join(root, path), text);
+      }
+      return root;
+    }
+    const stage = async (files: Record<string, string>) => {
+      const destination = join(await mkdtemp(join(base, "out-")), "staged.tgz");
+      await stagePackage(await tree(files), destination, digestsOf(reviewed));
+      return unpackPackageTgz(await readFile(destination), { maxBytes: 1 << 20 });
+    };
+    it("stages exactly the reviewed files, without the cache's marker", async () => {
+      const staged = await stage({ ...reviewed, [MARKER]: "{}" });
+      expect(staged.map((f) => f.path).sort()).toEqual(Object.keys(reviewed).sort());
+    });
+    it.each([
+      ["a tampered file", { ...reviewed, "dist/index.js": "process.exit(1);" }],
+      ["a planted file", { ...reviewed, "dist/planted.js": "export {};" }],
+      ["a missing file", { "package.json": "{}" }],
+    ])("refuses %s before anything reaches the guard", async (_case, files) => {
+      const destination = join(await mkdtemp(join(base, "out-")), "staged.tgz");
+      await expect(
+        stagePackage(await tree(files), destination, digestsOf(reviewed)),
+      ).rejects.toThrow(/does not match the reviewed package/);
+      await expect(stat(destination)).rejects.toMatchObject({ code: "ENOENT" });
+    });
   });
 
   it("the guard stages the binds as 0755 directories and 0644 files", async () => {

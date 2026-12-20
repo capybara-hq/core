@@ -51,8 +51,9 @@ export type ProbeRequest =
       image: string;
       /** The guard's stage: the kernel's `extensionHost.isolation.socketDir`. */
       stagingDir: string;
-      /** The probe extension's package tree and its entry. */
+      /** The probe extension's package tree, its file digests and its entry. */
       packageRoot: string;
+      packageFiles: Record<string, string>;
       entry: string;
     }
   | { op: "close" };
@@ -218,6 +219,7 @@ async function laneStartSample(probe: Extract<ProbeRequest, { op: "lane-start" }
     engineUrl: probe.engineUrl,
     image: probe.image,
     packageRoot: probe.packageRoot,
+    packageFiles: new Map(Object.entries(probe.packageFiles)),
     stagingDir: probe.stagingDir,
     sandboxId: randomUUID(),
     laneClass: "standard",
