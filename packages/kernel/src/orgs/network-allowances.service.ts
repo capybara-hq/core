@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { BlockList, isIP } from "node:net";
+import { publicSuffixWildcard } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Module } from "@nestjs/common";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
-import { publicSuffixWildcard } from "../devices/public-suffix.js";
 import { ApiError } from "../errors.js";
 import { audit } from "../identity/audit.js";
 import type { WriteActor } from "../identity/write-actor.js";

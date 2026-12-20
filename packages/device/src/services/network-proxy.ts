@@ -8,6 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import {
   classifyAddress,
+  coversHost,
   OPEN_PUBLIC_DENIED_CIDRS,
   type OperationRules,
   SANDBOX_FAKE_IP_DNS,
@@ -280,9 +281,7 @@ export async function createNetworkProxy(
         throw Error();
       return { ip: host === "::1" ? "::1" : "127.0.0.1", port, url, local: true as const };
     }
-    const publicAllowed =
-      network === "open" ||
-      network.allowlist.some((h) => (h.startsWith("*.") ? host.endsWith(h.slice(1)) : h === host));
+    const publicAllowed = network === "open" || network.allowlist.some((h) => coversHost(h, host));
     if (!publicAllowed && !allowed.has(authority)) throw Error();
     const ip = isIP(host) ? host : await resolveOnce(guard, host, port);
     if (

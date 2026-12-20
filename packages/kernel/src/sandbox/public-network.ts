@@ -1,6 +1,6 @@
-/** Whether the allowlist entry `pattern` admits `host` (`*.x.com`: subdomains, never the apex). */
-export const coversHost = (pattern: string, host: string): boolean =>
-  pattern === host || (pattern.startsWith("*.") && host.endsWith(pattern.slice(1)));
+import { coversHost } from "@capybara-hq/plugin-sdk";
+
+export { coversHost };
 
 /**
  * The hosts of `a` the list `b` covers and the hosts of `b` that `a` covers (wildcards included),

@@ -62,6 +62,7 @@ export * from "./extension-point.js";
 export * from "./file-preview.js";
 export * from "./git-hosts.js";
 export * from "./hooks.js";
+export * from "./host-rules.js";
 export * from "./http-access.js";
 export * from "./identity.js";
 export * from "./inbox.js";
