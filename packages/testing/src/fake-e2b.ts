@@ -423,8 +423,12 @@ export async function startFakeE2B(opts: FakeE2BOptions = {}): Promise<FakeE2BSe
     if (m && (method === "GET" || method === "PUT")) {
       const s = sandboxes.get(m[1] as string);
       if (!s) return notFound(res, m[1] as string);
-      if (method === "GET") return sendJson(res, 200, s.network);
-      if (s.state !== "running") return sendJson(res, 409, { code: 409, message: "Paused" });
+      if (method === "GET")
+        return sendJson(res, 404, { code: 404, message: "No GET network route" });
+      if (s.state !== "running") return sendJson(res, 404, { code: 404, message: "Paused" });
+      // The switch is sticky when omitted. The egress arrays are replaced on each PUT.
+      if (typeof body.allow_internet_access === "boolean")
+        s.allowInternetAccess = body.allow_internet_access;
       s.network = body;
       return sendJson(res, 204);
     }
@@ -532,7 +536,11 @@ export async function startFakeE2B(opts: FakeE2BOptions = {}): Promise<FakeE2BSe
     if (m && method === "GET") {
       const s = sandboxes.get(m[1] as string);
       if (!s) return notFound(res, m[1] as string);
+      const network = { ...(s.network as Record<string, unknown> | undefined) };
+      delete network.allow_internet_access;
       sendJson(res, 200, {
+        allowInternetAccess: s.allowInternetAccess,
+        network,
         sandboxID: s.id,
         templateID: s.templateID,
         domain: opts.domain ?? null,

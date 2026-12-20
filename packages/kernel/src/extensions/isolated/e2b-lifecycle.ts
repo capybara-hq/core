@@ -4,6 +4,10 @@ import { currentScope } from "../../infra/database/org-scope.js";
 import type { BoundDeviceCall } from "../../sandbox/provider-dispatch.js";
 import { agentFrame } from "../../sandbox/provider-transports/e2b-agent.js";
 import {
+  confirmsE2bNetwork,
+  type E2bNetworkPolicy,
+} from "../../sandbox/provider-transports/e2b-egress.js";
+import {
   E2bEndpointError,
   e2bEndpointDigest,
 } from "../../sandbox/provider-transports/e2b-endpoint.js";
@@ -147,6 +151,8 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
           "capybara-deployment": z.literal(markers.deployment(route.deploymentId)),
         }),
         state: z.enum(["paused", "running"]),
+        network: z.unknown().optional(),
+        allowInternetAccess: z.unknown().optional(),
         envdAccessToken: z.string().min(1).optional(),
       })
       .parse(value);
@@ -157,14 +163,17 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
     }
     return state;
   }
-  async function network(policy: object) {
-    const target = path + "/network";
+  async function network(policy: E2bNetworkPolicy) {
+    // E2B retains the previous internet switch when a rule update omits it.
+    // A boot close always specifies false and must be the first call after connect.
+    let priorSwitch: boolean | undefined;
+    if (policy.allow_internet_access === undefined) {
+      const prior = await inspect();
+      if (prior.state !== "running" || typeof prior.allowInternetAccess !== "boolean") refuse();
+      priorSwitch = prior.allowInternetAccess;
+    }
     try {
-      if (
-        (await api("PUT", target, policy)) !== null ||
-        !isDeepStrictEqual(await api("GET", target), policy)
-      )
-        refuse();
+      if ((await api("PUT", path + "/network", policy)) !== null) refuse();
     } catch (error) {
       // A missing network endpoint alone is not evidence of a missing sandbox.
       if (error instanceof E2bEndpointError && error.status === 404 && error.e2bFormat) {
@@ -173,6 +182,7 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
       }
       throw error;
     }
+    if (!confirmsE2bNetwork(await inspect(), policy, priorSwitch)) refuse();
   }
   async function pause() {
     if ((await inspect()).state === "paused") return false;

@@ -225,9 +225,7 @@ export class E2bEndpoint {
             const read =
               method === "GET" &&
               (path === "/v2/sandboxes" ||
-                (target
-                  ? path === target || path === target + "/network"
-                  : /^\/sandboxes\/[a-z0-9]{1,56}$/.test(path)));
+                (target ? path === target : /^\/sandboxes\/[a-z0-9]{1,56}$/.test(path)));
             const change =
               target &&
               ((method === "DELETE" && path === target && body === undefined) ||
