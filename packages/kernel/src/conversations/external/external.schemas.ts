@@ -54,6 +54,21 @@ const TargetModeSchema = TargetOptionSchema.extend({
     .optional(),
 }).strict();
 
+// Target avatars are image sources only. Check the original header for inline SVG,
+// then use URL parsing to recognize other data schemes after browser normalization.
+const TargetIconSchema = z
+  .string()
+  .max(8192)
+  .refine((icon) => {
+    if (/^data:image\/svg\+xml(?:;charset=utf-8)?(?:;base64)?,./i.test(icon)) return true;
+    if (icon.length > 2000) return false;
+    try {
+      return new URL(icon, "https://example.invalid").protocol !== "data:";
+    } catch {
+      return false;
+    }
+  });
+
 /**
  * One target as a provider's `targets()` returns it (`ConversationTargetInfo`); a target that does
  * not parse is left out of the list (logged).
@@ -62,7 +77,7 @@ export const ConversationTargetInfoSchema = z.object({
   key: z.string().regex(TARGET_KEY_RE),
   label: LocalizedNameSchema,
   description: LocalizedNameSchema.optional(),
-  icon: z.string().max(2000).optional(),
+  icon: TargetIconSchema.optional(),
   devices: z
     .array(
       z.object({
