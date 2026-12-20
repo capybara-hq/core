@@ -162,6 +162,7 @@ export interface SwitchProps {
   "aria-describedby"?: string;
 }
 export interface TextProps {
+  as?: "span" | "h3";
   variant?: "h1" | "h2" | "h3" | "body" | "small" | "micro" | "prose";
   tone?: "ink" | "muted" | "faint" | "accent" | "ok" | "fail" | "warn";
   truncate?: boolean;

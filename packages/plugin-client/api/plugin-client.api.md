@@ -1177,6 +1177,7 @@ export interface TextLinkProps {
 
 // @public
 export interface TextProps {
+    as?: "span" | "h3";
     children?: ReactNode;
     icon?: string;
     pre?: boolean;
