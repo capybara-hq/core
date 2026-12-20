@@ -1323,7 +1323,7 @@ export interface ConversationListPage {
  * local agent's (`target`, external conversations); exactly one of `agent` and `target` is set.
  */
 export interface ConversationGroup {
-  /** The group's identity and cursor: the agent id, or `target/<extension>/<targetKey>`. */
+  /** The group's identity and cursor: the agent id, or `target/<extension>/<targetKey>/<deviceId>`. */
   key: string;
   agent: ConversationAgent | null;
   /** A local agent's group: its target; the label is its newest conversation's. */

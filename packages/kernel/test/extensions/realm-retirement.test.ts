@@ -481,6 +481,23 @@ describe("ForcingKeyRetirement: extension points marked isolatable (2.5b)", () =
     expect(await grants.live(rev)).toEqual(before);
   });
 
+  it("waits for all live replicas before retiring only dial-in at catalog 17", async () => {
+    await clearReplicas();
+    const rev = revision("device-rollout");
+    const base = "execution.provider.unsupported:device-provider@2";
+    const dial = `${base}:dial-in`;
+    await record(rev, { server: [dial, `${base}:engine`, `${base}:cloud`] });
+    await replica("old", { catalog: 16, status: true });
+    await replica("current", { catalog: 17, status: true });
+    const before = await grants.live(rev);
+    await retirement.retireIsolatedPoints();
+    expect(await grants.live(rev)).toEqual(before);
+    await sql`UPDATE capybara.extension_replica_isolation SET catalog_version = 17,
+      heartbeat_at = now(), catalog_reported_at = now() WHERE replica_id = 'old'`.execute(raw);
+    await retirement.retireIsolatedPoints();
+    expect((await grants.live(rev))?.retiredForcing.server).toEqual([dial]);
+  });
+
   it("retires policy reasons at floor 14 and keeps unrelated server authority", async () => {
     const policy = "permissions.hooks.policy:model.request";
     const provider = "execution.provider.unsupported:model-provider@2";

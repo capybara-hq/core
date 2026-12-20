@@ -188,8 +188,6 @@ async function fixture(
     section: PluginExtensionSection;
     context: Pick<KernelExtensionContext, "net" | "identityExchangeGrant">;
     network: (url: URL) => Promise<boolean>;
-    /** Further test-only admission flags (a conversation target, 5.1e PR 4e). */
-    grant?: { conversationTargetFixture: true };
   },
   /** Revision options replacing the fixture's (a model provider's section, grant and identity). */
   overrides: Partial<Parameters<typeof isolatedRevision>[0]> = {},
@@ -261,7 +259,7 @@ async function fixture(
     revision: "reviewed-digest",
     section: reviewedSection,
     ...(identity && {
-      grant: { identitySourceFixture: true, channelFixture: true, ...identity.grant },
+      grant: { identitySourceFixture: true, channelFixture: true },
     }),
     identity: {
       login: "extension_login",
@@ -2891,7 +2889,6 @@ describe("an isolated onServiceEvent registration (5.1e PR 4e)", () => {
             section: targetSection,
             context: { deviceAccess: { onServiceEvent } } as never,
             network: async () => false,
-            grant: { conversationTargetFixture: true },
           },
         ),
     };

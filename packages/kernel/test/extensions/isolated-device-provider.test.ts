@@ -89,7 +89,7 @@ vi.mock("../../src/extensions/isolated/sandbox.js", async (original) => ({
   startExtensionSandbox: vi.fn(),
 }));
 
-it("registers a real device child only through the test grant", async () => {
+it("registers a dial-in device child without a fixture grant", async () => {
   const root = await mkdtemp(join(tmpdir(), "device-child-"));
   const source = await readFile(
     new URL("../fixtures/plugins/isolated-device-provider/index.ts", import.meta.url),
@@ -209,12 +209,10 @@ it("registers a real device child only through the test grant", async () => {
     },
   } as unknown as KernelExtensionContext;
   try {
-    await expect(isolatedRevision(options)).rejects.toThrow(/trusted/);
     expect(children.size).toBe(0);
     await expect(
       isolatedRevision({
         ...options,
-        grant: { deviceProviderFixture: true },
         manifest: { ...fixture, version: "other" },
       }),
     ).rejects.toThrow();
@@ -242,7 +240,6 @@ it("registers a real device child only through the test grant", async () => {
       sandbox: { ...options.sandbox, packageRoot: missingRoot },
       socketDir: missingRoot,
       quota: new IsolatedExtensionQuota(),
-      grant: { deviceProviderFixture: true },
     });
     await expect(adapter.setup(ctx)).rejects.toThrow();
     expect(launches).toHaveBeenCalledTimes(before + 1);
@@ -257,7 +254,7 @@ it("registers a real device child only through the test grant", async () => {
     const missing = parse.mock.calls[0];
     await adapter.dispose?.(ctx);
     parse.mockClear();
-    adapter = await isolatedRevision({ ...options, grant: { deviceProviderFixture: true } });
+    adapter = await isolatedRevision(options);
     await adapter.setup(ctx);
     expect(launches).toHaveBeenCalledTimes(before + 2);
     expect(children.size).toBe(0);

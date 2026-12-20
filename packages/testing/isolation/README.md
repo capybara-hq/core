@@ -69,8 +69,6 @@ await stack.stop();
     closes the kernel and throws. A returned kernel runs every archive isolated.
   - `net.allowInsecureLoopback` is off (and cannot be turned on): the isolated lanes' `ctx.net` gets
     no plain-http loopback exemption. Reach a fake through `net` below (https with the test CA).
-  - The per-plugin `admission` flag `conversationTargetFixture` admits `conversation-target@1`
-    only for the named test plugin. It grants no device operations or host services.
   - Other admission flags include `identitySourceFixture`, `pushProviderFixture` and
     `objectStoreFixture`, still accepted and changing nothing: the catalog marks
     `identity-source@1` (catalog 11), `push-provider@1` (catalog 10) and `object-store@1`

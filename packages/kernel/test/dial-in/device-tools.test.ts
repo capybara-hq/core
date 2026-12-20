@@ -196,10 +196,7 @@ const viewOf = async (req: Req, id: string): Promise<DeviceView> => {
   return (res.json() as { device: DeviceView }).device;
 };
 
-// 5.3a M1: the isolated device wiring is installed at boot on every replica, with no test seam,
-// yet nothing reaches it before the marking: a released dial-in provider still carries its
-// provider forcing key and runs in process.
-describe("the isolated device wiring before the 5.3a marking", () => {
+describe("the isolated device wiring on a host without isolation", () => {
   it("is installed at boot, and a released dial-in revision still runs in process", async () => {
     const kdb = k.app.get(KernelDb);
     // the boot installations hold: a second production install is refused
@@ -220,11 +217,8 @@ describe("the isolated device wiring before the 5.3a marking", () => {
     );
     expect(grants.length).toBeGreaterThan(0);
     for (const g of grants) {
-      // the grant covers the server full access the provider forcing key requires
       expect(g.keys).toContain("execution.full-access:server");
-      expect((g.realms as { server?: string[] }).server).toContain(
-        "execution.provider.unsupported:device-provider@2",
-      );
+      expect((g.realms as { server?: string[] }).server).toContain("host.no-isolation");
     }
   });
 });

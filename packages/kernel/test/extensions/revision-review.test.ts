@@ -4,7 +4,11 @@ import { ApiError } from "../../src/errors.js";
 import { executionDecision } from "../../src/extensions/execution-realm.js";
 import { buildPermissionSet, permissionKeys } from "../../src/extensions/permission-set.js";
 import { grantPurposeRows } from "../../src/extensions/review-hash.js";
-import type { PublisherIdentity, RevisionGrant } from "../../src/extensions/revision-grants.js";
+import {
+  continuityProblem,
+  type PublisherIdentity,
+  type RevisionGrant,
+} from "../../src/extensions/revision-grants.js";
 import {
   buildRevisionReview,
   checkAcknowledgement,
@@ -154,6 +158,39 @@ describe("buildRevisionReview: re-consent matrix", () => {
       });
     },
   );
+
+  it.each(["dial-in", "engine", "cloud"])("refuses legacy continuity into %s", (transport) => {
+    const base = "execution.provider.unsupported:device-provider@2";
+    const qualified = `${base}:${transport}`;
+    const candidate = {
+      realms: { server: [qualified] },
+      approvalScope: { mode: "optional" as const },
+      publisher: verified,
+      purposes: previousGrant().purposes,
+    };
+    // An otherwise matching key cannot rescue a grant that also contains the legacy key.
+    const qualifiedOnly = previousGrant({ realms: { server: [qualified] } });
+    expect(continuityProblem(qualifiedOnly, candidate)).toBeUndefined();
+    for (const server of [[base], [base, qualified]]) {
+      expect(continuityProblem(previousGrant({ realms: { server } }), candidate)).toMatch(
+        /transport/,
+      );
+    }
+  });
+
+  it("does not continue an unqualified device provider grant", () => {
+    const previous = previousGrant({
+      realms: { server: ["host.no-isolation", "execution.provider.unsupported:device-provider@2"] },
+    });
+    expect(review({ previous }).consent.kind).toBe("review");
+    expect(review({ previous, host: "available" }).consent.kind).toBe("review");
+    expect(
+      review({
+        own: { ...previous, revision: { plugin: "p", version: "1.1.0", sha512: sha("2") } },
+        host: "available",
+      }).consent.kind,
+    ).toBe("review");
+  });
 
   it("continues a narrower revision (a removed key)", () => {
     const narrower = previousGrant({

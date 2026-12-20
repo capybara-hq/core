@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, resolve as resolvePath } from "node:path";
@@ -161,7 +161,7 @@ import {
 import { ExtensionDbLogins } from "./db-logins.js";
 import { deployedE2bGrant, kernelE2bEndpoint } from "./e2b-endpoint-host.js";
 import { EffectiveConfigs } from "./effective-config.js";
-import type { HostIsolation } from "./execution-realm.js";
+import { type HostIsolation, UNQUALIFIED_DEVICE_PROVIDER } from "./execution-realm.js";
 import { GrantEpoch, grantEpochReader, grantEpochReadTimeoutMs } from "./grant-epoch.js";
 import { HookRegistry } from "./hooks.js";
 import { incompatibleExtensionPoint } from "./incompatible-extension-point.js";
@@ -213,6 +213,7 @@ import { NetworkPolicyCache } from "./isolated/network-policy-cache.js";
 import { NodeBudgetReader } from "./isolated/node-budget.js";
 import { isolatedRevision } from "./isolated/revision.js";
 import {
+  endSandboxSession,
   probeExtensionSandboxChecks,
   readNodeBudget,
   type SandboxProbe,
@@ -266,7 +267,12 @@ import {
   type RevisionFacts,
   revisionDecision,
 } from "./revision-approvals.js";
-import { instanceRevision, type RevisionIdentity, readLiveGrant } from "./revision-grants.js";
+import {
+  ExtensionRevisionGrants,
+  instanceRevision,
+  type RevisionIdentity,
+  readLiveGrant,
+} from "./revision-grants.js";
 import { RevisionReviews } from "./revision-review.js";
 import {
   type AdmissionLeaseState,
@@ -1314,8 +1320,11 @@ export class ExtensionHost {
   private readonly usageCounters = new ExtensionUsageCounters();
   private readonly usageFlusher: ExtensionUsageFlusher;
   private readonly unobserveEpochLag: () => void;
+  private readonly sandboxSession = randomUUID();
   /** This replica's view of its node's sandbox budget (3.1b), started with the first isolated instance. */
-  private nodeBudget: { reader: NodeBudgetReader; unobserve: () => void } | undefined;
+  private nodeBudget:
+    | { engineUrl: string; reader: NodeBudgetReader; unobserve: () => void }
+    | undefined;
   private capacityCache: { from: unknown; limits: IsolatedCapacity } | undefined;
   private readonly executionTier = new Map<string, ExtensionTier>();
   private policyExpected = new Map<string, readonly string[]>();
@@ -1525,6 +1534,9 @@ export class ExtensionHost {
     @Optional()
     @Inject(ConnectorReferences)
     private readonly connectorReferences?: Pick<ConnectorReferences, "claim">,
+    @Optional()
+    @Inject(ExtensionRevisionGrants)
+    private readonly pendingGrants?: Pick<ExtensionRevisionGrants, "owePendingProviderStops">,
   ) {
     const c = config.get();
     this.hooks = new HookRegistry({
@@ -2826,6 +2838,12 @@ export class ExtensionHost {
           (grant.state === "approved" || grant.state === "partially_revoked");
         if (placement.placement === "pending_review" && live) {
           awaitingReview.set(d.name, pendingReviewDetail(placement));
+          if (d.sha512 && grant.realms.server?.includes(UNQUALIFIED_DEVICE_PROVIDER)) {
+            await this.pendingGrants?.owePendingProviderStops(
+              { plugin: d.name, version: d.version, sha512: d.sha512 },
+              grant.generation,
+            );
+          }
           continue;
         }
         if (placement.placement === "unavailable") {
@@ -5771,6 +5789,7 @@ export class ExtensionHost {
           // the revision's gate follows rotations: the hint and the 28P01 path re-read the row
           credentials: this.dbCredentials(name),
           sandbox: {
+            session: this.sandboxSession,
             engineUrl: isolation.engineUrl,
             image: isolation.image,
             postgresSocket: isolation.postgresSocket,
@@ -6928,6 +6947,7 @@ export class ExtensionHost {
     this.grantEpoch.stop();
     const demandStopped = this.laneDemand?.stop();
     this.unobserveEpochLag();
+    const engineUrl = this.nodeBudget?.engineUrl;
     this.nodeBudget?.reader.stop();
     this.nodeBudget?.unobserve();
     this.nodeBudget = undefined;
@@ -6977,6 +6997,11 @@ export class ExtensionHost {
         this.log.error("plugin close failed", { plugin: inst.name, err: e });
       }
     }
+    if (engineUrl) {
+      await endSandboxSession(engineUrl, this.sandboxSession).catch(() => {
+        this.log.warn("Could not confirm the end of the extension sandbox session");
+      });
+    }
     // Every isolated call has ended: book and flush this replica's last usage increments.
     await this.usageFlusher.stop();
   }
@@ -6989,7 +7014,11 @@ export class ExtensionHost {
         onError: (err) => this.log.warn("reading the node's sandbox budget failed", { err }),
       });
       reader.start();
-      this.nodeBudget = { reader, unobserve: observeNodeSandboxBytes(() => reader.bytes()) };
+      this.nodeBudget = {
+        engineUrl,
+        reader,
+        unobserve: observeNodeSandboxBytes(() => reader.bytes()),
+      };
     }
     return this.nodeBudget.reader;
   }
