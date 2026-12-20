@@ -3208,13 +3208,13 @@ export const EXTERNAL_EVENT_LIMITS: {
 };
 
 // @public
-export const EXTERNAL_NOTICE_CODES: readonly ["mode_change_required", "version_unverified", "version_unknown", "version_newer", "no_usable_options", "approval_in_full_access", "mode_changed", "settings_not_applied", "output_limit", "binary_changed", "agent_stopped"];
+export const EXTERNAL_NOTICE_CODES: readonly ["mode_change_required", "version_unverified", "version_unknown", "version_newer", "no_usable_options", "approval_in_full_access", "mode_changed", "settings_not_applied", "output_limit", "binary_changed"];
 
 // @public
 export const EXTERNAL_OPTION_ID_RE: RegExp;
 
 // @public
-export const EXTERNAL_TURN_FAILURE_CODES: readonly ["mode_rejected", "invalid_config", "not_logged_in", "network", "quota", "rate_limit", "policy", "resume_failed", "invalid_cwd", "other", "not_installed", "outdated", "identity_mismatch", "process_exited", "target_unavailable", "start_failed"];
+export const EXTERNAL_TURN_FAILURE_CODES: readonly ["mode_rejected", "invalid_config", "not_logged_in", "network", "quota", "rate_limit", "policy", "resume_failed", "invalid_cwd", "other", "not_installed", "outdated", "identity_mismatch", "process_exited", "stopped", "target_unavailable", "start_failed"];
 
 // @public
 export type ExternalConversationState = "running" | "waiting" | "idle" | "ended";

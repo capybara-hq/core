@@ -794,7 +794,7 @@ function EntryNode({ e, c }: { e: ThreadEntry; c: EntryContext }): ReactNode {
           parts={parts}
           statusText={
             e.origin === "target"
-              ? t("external.stopped")
+              ? t(e.unhandled ? "external.failures.stopped" : "external.stopped")
               : withNode(
                   (who) => t("run.stopped", { who, time: shortTime(e.at, locale, timeZone) }),
                   whoStopped(e.byAccountId),

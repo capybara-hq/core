@@ -822,8 +822,7 @@ export type ExternalNoticeCode =
   | "mode_changed"
   | "settings_not_applied"
   | "output_limit"
-  | "binary_changed"
-  | "agent_stopped";
+  | "binary_changed";
 export type ExternalTurnFailureCode =
   | "mode_rejected"
   | "invalid_config"
@@ -839,6 +838,7 @@ export type ExternalTurnFailureCode =
   | "outdated"
   | "identity_mismatch"
   | "process_exited"
+  | "stopped"
   | "target_unavailable"
   | "start_failed";
 
