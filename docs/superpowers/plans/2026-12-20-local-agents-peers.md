@@ -1,7 +1,8 @@
 # Local agents plan 4: peers
 
-Spec: `docs/superpowers/specs/2026-12-20-local-agents-peers-design.md`. Replaces the unmerged
-`2026-12-05-peers.md` (branch `feat/peers`, never opened as a PR).
+Spec: `docs/superpowers/specs/2026-12-20-local-agents-peers-design.md`. Issue #2408. Supersedes
+the unmerged `2026-12-05-peers.md` (branch `feat/peers`, never opened as a PR), which is deleted
+after this merges.
 
 **Goal.** Capybara agents and the person's local sessions coordinate as equal peers through six
 tools, gated by a per-device switch and capped at the parent's tier.
@@ -68,6 +69,7 @@ Files: `packages/plugin-sdk/src/conversation-target.ts`, `local-agent-mode.ts`,
 - Implement the helpers and the `capTier` field. Remove the SDK text that says agent work needs a
   grant listing the pair.
 - This changes the admission the daemon parses: bump the device service protocol version with it.
+  Kernel, device program and daemon ship together (see Rollout).
 
 ### C2. The device switch **[TB]**
 
@@ -184,7 +186,7 @@ the isolated extension codecs, `packages/plugin-sdk/src/ctx.ts`, API report, cha
 Depends on C3, C6. Files: the directed event path in `automations/`, `conversations.service.ts`,
 `devices/delegations.service.ts`.
 
-- Blocked on the spec's open point 2. Do not start before the coordinator rules.
+- Ruled in review: the derived authority is the profile only and depends on the parent's link.
 - Tests first:
   - the start is a directed event through the person's acceptance rule; each start is a new
     conversation with the caller as parent;
@@ -198,8 +200,10 @@ Depends on C3, C6. Files: the directed event path in `automations/`, `conversati
 
 Depends on C2, C5, C6. Files under `apps/web/src` and `packages/design` only as needed.
 
-- The switch on the device login confirmation page; the above-cap card; "stop chain" on the peer
-  card; zh and en messages.
+- Mockups come from the interaction design session (Codex 431854e8); this task implements them.
+- The switch on the device login confirmation page; the above-cap card; the peer bubble, chip and
+  chain card with "stop chain", naming peers as the sidebar does ("Codex @ device name"); zh and
+  en messages. No "takeover" wording or state in the UI.
 - Tests: `renderRouteWithCache` for each state (off, on, pending stop, blocked by ceiling); the
   exact decision sent; both locales. `pnpm check:web-ui`, `pnpm check:i18n`.
 
@@ -285,7 +289,7 @@ Depends on P2, P3. Files: `src/mirror.ts`, `src/peers/calls.ts`.
 | A2 | C2, C3 | Parallel; disjoint files. Both [TB]. |
 | A3 | C4, C6 | Parallel. C4 needs C1 to C3; C6 needs C3. |
 | A4 | C5, C7 | Parallel. Both need C4. |
-| A5 | C8, C9 | C8 only after the open point is ruled. C9 needs C2, C5, C6. |
+| A5 | C8, C9 | Parallel. C8 needs C3, C6. C9 needs C2, C5, C6 and the mockups. |
 | A6 | C10 | Review, merge, prerelease. |
 | B1 | P1, then P2 | P2 has no daemon file. |
 | B2 | P3, P5 | After the ACP train merges. Parallel: new files plus one commit each in shared files. |
@@ -295,6 +299,21 @@ Depends on P2, P3. Files: `src/mirror.ts`, `src/peers/calls.ts`.
 - One PR per task. Each PR is opened as a draft and marked ready when it stops changing.
 - Each PR merges on a green run against current `main`.
 - At most two fix rounds per review; a third goes to the coordinator.
+
+## Rollout of the protocol bump (C1)
+
+The `capTier` field changes the admission the device forwards and the daemon parses. An old peer
+on either side rejects or misreads agent work, so the three parts move together and no dual parser
+is added (pre-0.1.0).
+
+1. Core: merge C1 to C8 and publish the prerelease (kernel, SDK and the `capybara-device` program
+   with the bumped protocol version and exact-version hello).
+2. Plugins: P1 pins that prerelease; P3 to P6 ship the daemon that parses the new admission. The
+   plugin release is imported into the deployment before the device program is released.
+3. Device last: release `capybara-device`. Devices stay offline for agent and person local work
+   from the kernel upgrade until they are reinstalled, as in the 2026-12-15 rollout.
+4. Gate new local dispatch on matching protocol versions. Drain running local trees under the old
+   version before the kernel upgrade; never replay a start.
 
 ## Not in this plan
 

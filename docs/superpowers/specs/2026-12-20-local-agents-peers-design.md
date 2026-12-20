@@ -1,9 +1,10 @@
 # Local agents plan 4: peers
 
-Status: draft for coordinator review (2026-12-20). Implementation waits until #1519 closes.
+Status: approved by the coordinator (2026-12-20), issue #2408. Implementation waits until #1519 closes.
 
-Builds on [local agents](2026-12-01-local-agents-design.md) Part 3 and replaces the unmerged plan
-`2026-12-05-peers.md`. Changes the local-agent rules of
+Builds on [local agents](2026-12-01-local-agents-design.md) Part 3. The earlier unmerged plan
+`2026-12-05-peers.md` on branch `feat/peers` is superseded by this design and its plan; the branch
+is deleted after this merges. Changes the local-agent rules of
 [remove signing](2026-12-13-remove-signing-design.md),
 [the ACP driver](2026-12-14-local-agents-acp-driver-design.md) and
 [grants without duration](2026-12-15-device-grants-without-duration-design.md); the exact
@@ -284,13 +285,23 @@ Every withdrawal is transactional and owes its stops through the outbox, as in D
 
 ### 10. Web and client
 
+Requirements only. The interaction design session (Codex 431854e8) owns the mockups, and new
+layouts go to the maintainer first with expanded, medium and compact shown.
+
+- **Local sessions are ordinary conversations** (maintainer ruling, 2026-12-20). They sit in the
+  left sidebar grouped by agent like Capybara conversations, labelled by agent and device ("Codex @
+  device name"). A session an agent started appears there like one the person started, and the
+  person chats with it directly. There is no separate "takeover" concept in the UI.
 - The device login confirmation page and the local agents page show the switch with its text.
 - The Grant dialog loses the local agents toggle.
-- A peer message renders as a peer bubble with a chip (agent icon, agent name, conversation title)
-  built from the event's structured data. The card behind it shows the relation and a "stop chain"
-  action. Compact widths use a bottom sheet.
-- The above-cap card uses the existing approval card.
-- New layouts go to the maintainer as mockups first, with expanded, medium and compact shown.
+- A peer message renders as a peer bubble inside the ordinary thread, in chat and external
+  conversations alike. Its chip names the sender the same way the sidebar does (agent icon, agent
+  and device or agent name, conversation title), is built from the event's structured data, never
+  parsed from text, and opens that conversation.
+- The chain card shows the relation (started by, started this, same network), each member as its
+  sidebar entry, and a "stop chain" action. A peer that is gone or outside the network shows its
+  name only.
+- The above-cap request uses the existing approval card.
 - zh and en copy; zh says 智能体.
 
 ### 11. Multi-replica and audit
@@ -317,18 +328,16 @@ Every withdrawal is transactional and owes its stops through the outbox, as in D
 - **2026-12-01 local agents.** Call 9's limits move from the plugin's tables to the kernel. Part 3
   is this document.
 
-## Open points for the coordinator
+## Points ruled in review (coordinator, 2026-12-20)
 
-1. **Where the tools live.** The remit says kernel tools; this draft keeps the 2026-12-01 shape
-   (plugin tools over a kernel API) because the kernel provides capabilities only through
-   extensions. All authorization is in the kernel either way.
-2. **Derived profile for a Capybara child (§3).** An agent start gives a new root conversation an
-   auto profile without a human confirmation of that conversation. The draft limits it to the
-   profile with no expanded scope and ties it to the parent. Confirm this reading of ruling 7.
-3. **Messages to a higher-tier peer (§5).** The draft admits reports upward and asks once for an
-   upward `peer_send`. The alternative is to admit every in-network message as untrusted content.
-4. **`ask_person` from IM-rooted chains.** The draft sends the question to the inbox and lets the
-   owner answer in IM, since the answer is content only.
+1. **Where the tools live.** In the plugin, over the kernel `ctx.peers` API. All authorization
+   stays in the kernel.
+2. **Derived profile for a Capybara child (§3).** The profile only, with no outside-sandbox
+   access, hosts, directories or services. It depends on the parent's link and drops back to
+   Request approval when the link ends.
+3. **Messages to a higher-tier peer (§5).** A report to the starter is always admitted, enveloped.
+   An upward `peer_send` asks the owner once per link.
+4. **`ask_person` answered in IM.** Allowed; the answer is content only.
 
 ## AGENTS.md rules touched
 
