@@ -115,7 +115,10 @@ export const KERNEL_CHANNEL_FIXTURE = Symbol("KERNEL_CHANNEL_FIXTURE");
 
 /** Testing only. Not forwarded by kernel.ts. Use only fake credentials in disposable databases. */
 export const KERNEL_SOURCE_FIXTURE_GRANT = Symbol("KERNEL_SOURCE_FIXTURE_GRANT");
+/** Replica harness only. No config, environment or manifest representation. */
+export const KERNEL_KV_WRITE_FIXTURE = Symbol("KERNEL_KV_WRITE_FIXTURE");
 export type KernelFixtureTrust = {
+  readonly [KERNEL_KV_WRITE_FIXTURE]?: (plugin: string, key: string) => Promise<void> | undefined;
   readonly [KERNEL_SOURCE_FIXTURE_GRANT]?: {
     readonly plugin: string;
     readonly version: string;

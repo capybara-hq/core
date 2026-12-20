@@ -105,6 +105,7 @@ import {
   type KERNEL_CHANNEL_FIXTURE,
   KERNEL_FIXTURE_TRUST,
   KERNEL_ISOLATION_TEST_SEAMS,
+  KERNEL_KV_WRITE_FIXTURE,
   KERNEL_SOURCE_FIXTURE_GRANT,
   type KernelFixtureTrust,
   type KernelIsolationTestSeams,
@@ -1419,6 +1420,7 @@ export class ExtensionHost {
       KernelAppOptions,
       | "resolveFrom"
       | typeof KERNEL_SOURCE_FIXTURE_GRANT
+      | typeof KERNEL_KV_WRITE_FIXTURE
       | typeof KERNEL_CHANNEL_FIXTURE
       | typeof KERNEL_FIXTURE_TRUST
       | typeof KERNEL_ISOLATION_TEST_SEAMS
@@ -1657,6 +1659,10 @@ export class ExtensionHost {
       dbUrl: c.db.url,
       connectTimeoutMs: c.db.connectTimeoutMs,
       redis,
+      ...(this.options[KERNEL_FIXTURE_TRUST] === true &&
+        this.options[KERNEL_KV_WRITE_FIXTURE] && {
+          beforeKvWrite: this.options[KERNEL_KV_WRITE_FIXTURE],
+        }),
       busSubscriber,
       redisUrl: c.redis.url,
       keyring,

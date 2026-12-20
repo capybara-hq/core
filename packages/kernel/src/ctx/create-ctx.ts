@@ -198,6 +198,7 @@ export interface KernelDeps {
   /** PG 建立连接的超时（迁移器的独立连接使用）。 */
   connectTimeoutMs?: number;
   redis: Redis;
+  beforeKvWrite?: (plugin: string, key: string) => Promise<void> | undefined;
   /** The kernel's lock primitives (`ctx.lock`, the dedupe markers). */
   locks: Pick<LockService, "lease" | "renew" | "releaseIf">;
   busSubscriber: BusSubscriber;
@@ -2494,7 +2495,7 @@ export function createExtensionContext(
           return leaseSignal(key);
         },
       }),
-    kv: leased(createKv(deps.redis, name), "permissions.kv"),
+    kv: leased(createKv(deps.redis, name, deps.beforeKvWrite), "permissions.kv"),
     lock: {
       // record the lease taken: the instance's disposal releases it if still held; the
       // extension's own release clears the record
