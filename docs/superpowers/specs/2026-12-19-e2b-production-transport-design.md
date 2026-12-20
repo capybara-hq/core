@@ -403,9 +403,13 @@ agreed points:
   - The shared contract in #2298 defines both the per-frame digest and the escalation check
     below. c47674ba is adding them (Docker N3).
 - **VM hardening and the template check (E3, ruling "option A").** The template is never
-  changed. The kernel hardens **each VM's disk once**, with the `harden` verb of the shared
-  /opt/cap contract. It runs as root on the first root call after create, while the network is
-  still closed and before any `sandbox` or `capybara-svc` work. `harden`:
+  changed. The kernel runs `harden` in the first root sequence, right after `settle`, on
+  create and every resume ([#2312 ruling](https://github.com/capybara-hq/core/issues/2312#issuecomment-7877817443)).
+  The network stays closed throughout
+  `settle` → `harden` → `version`. All three run as root. Only `settle` creates the incarnation
+  record in `/run/cap`. It starts no non-root process. The host checks that `harden` confirms
+  the same incarnation and that `version` confirms the pinned agent before allowing any
+  `sandbox` or `capybara-svc` work. The shared /opt/cap verb `harden` performs these checks.
   - locks every account with an empty password in `/etc/shadow`, root included, and sets an
     empty `/etc/passwd` password field to `x`;
   - locks E2B's `user`, gives it the shell `/usr/sbin/nologin` and removes it from the `sudo`
@@ -463,9 +467,9 @@ agreed points:
     run; the template has no start command;
   - no file under another account's home is writable by `sandbox` or `capybara-svc`.
 
-  A failed check **fails closed**: the host refuses every non-root exec on an incarnation that
-  is unhardened or fails `version`, and reports the device unusable. `harden` is idempotent, and
-  an existing VM (made before `harden` existed) is hardened on its next first root call.
+  A failed `harden` or `version` leaves the incarnation unusable. The host refuses non-root
+  execution even on a later dispatch to another replica. After a cold pause the host requires
+  the complete root sequence again. The idempotent `harden` also covers existing VMs.
 - **Live evidence (H2 settled, 2026-12-19).** E2B's template build logs show a `[base]` stage
   (`DEFAULT USER user`) and a final `[config]` stage ("Create default user 'user'", "Add sudo to
   'user' with no password"). The `[config]` stage runs **after** the template's own build steps,
@@ -822,7 +826,7 @@ Every new unit or container test joins its list in the same PR.
   - **a second kernel on the same team**, as a database clone with and without the same marker
     secret;
   - a template in E2B's stock state (`user` with an empty password, `sudo` and `NOPASSWD`, root
-    with an empty password, PAM `nullok`): `harden` locks it on the first root call, and
+    with an empty password, PAM `nullok`): `harden` locks it right after `settle`, and
     `version` passes after that;
   - a VM where any of these comes back after `harden`, or that `harden` cannot fix, refused for
     non-root exec:
@@ -851,7 +855,7 @@ This runs in PRs 1, 3 and 8.
 | 2 | Marker secret and check value; the inventory sweep with positive-evidence deletion, caps, audit, metrics and alert | A clone with a different secret refuses and matches nothing; a clone with the same secret is reported (the documented case); unknown markers are reported only; reserved and pending allocations are never deleted; truncation metric |
 | 3 | Brokered registration `{ transport: "e2b" }`, static admission naming `apiKey`, `reviewedE2bConfig` (https, no defaults), host route and profile from effective config, in-process refusal under the seam | Admission parity: the key is brokered only for this exact shape; an `http:` URL or a schema default refuses; canaries |
 | 4 | Create finality: intent producer and caps, dispatch claim with PG-time abort, reconcile with claim, PG gate and the safe multi-match path, platform `abandoned_unresolved` migration | Lost reply then adopt; late commit then orphan, deleted by the sweep; two matches bind none; reconcile racing a definite reply on two replicas; early BullMQ fire under skew re-delays |
-| 5 | Lifecycle and work methods through the v2 agent; network ordering host-side; template and integrity checks | Most recent rules win across two replicas; narrowing runs `kill.all` both sides; closed before pause; `harden` on the first root call, an unhardened or failing incarnation refused for non-root exec, a tampered agent refused; live su/sudo and envd-without-token probes; `runDeviceProviderConformance` on isolated E2B |
+| 5 | Lifecycle and work methods through the v2 agent; network ordering host-side; template and integrity checks | Most recent rules win across two replicas; narrowing runs `kill.all` both sides; closed before pause; root-only `settle` → `harden` → `version` with the network closed on create and every resume, an unhardened or failing incarnation refused for non-root exec, a tampered agent refused; live su/sudo and envd-without-token probes; `runDeviceProviderConformance` on isolated E2B |
 | 7 | Stops and erasure: cloud `recordStop`, production `DeviceStopHost` resolver, tree and host-service owners, `E2bCloudErasure` (paused as stopped), bind report | Owed kill within 5 s with the plugin uninstalled; erasure from pending, identified and bound, through to absent; revoked key → abandonment with orphan records |
 | 8 | Container evidence: two replicas, a real isolated child, the full flow, revocation mid-call | `isolated-device-e2b.dual.test.ts` in the `container` project; canaries |
 | 6 | **Later, before P1:** services and host-held service streams through the v2 agent | Stream closes on generation change; relay killed; viewer caps |

@@ -12,8 +12,9 @@ production stop resolver belong to later PRs.
    an empty pipe, and reject malformed base64. Refuse missing or inconsistent replies.
 3. Resolve the instance through the org/device ledger and pinned credential. Cover
    missing records and definite 404 on destroyByName, stale generations and bad markers.
-   Create the file system once. Connect without memory, harden and verify before work,
-   settle on resume, close before pause, and delete only on file system destruction.
+   Create the file system once. Connect without memory. On create and every resume, keep the
+   network closed through root-only `settle`, `harden` and `version`. Refuse work on a failed
+   incarnation. Close before pause and delete only on file system destruction.
 4. Persist network ordering and stop obligations under RLS. Test competing writers on
    two replicas, kill on both sides of narrowing and refuse stale tickets. Review the
    erasure rules and regenerate the catalog fingerprint.
