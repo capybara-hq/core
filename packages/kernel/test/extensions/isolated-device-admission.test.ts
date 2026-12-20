@@ -1,3 +1,4 @@
+import { appendFileSync } from "node:fs";
 import { PassThrough } from "node:stream";
 import type { StaticExtensionManifest } from "@capybara-hq/plugin-sdk";
 import { afterEach, expect, it, vi } from "vitest";
@@ -5,9 +6,12 @@ import { STANDARD_CAPACITY } from "../../src/config/capacity-presets.js";
 import {
   type ChildInvoke,
   childInvokeSchema,
+  DEVICE_CONTROLS,
   e2bChildInvokeSchema,
 } from "../../src/extensions/isolated/child-protocol.js";
+import { DEVICE_WORK_METHODS } from "../../src/extensions/isolated/codecs/device-arguments.js";
 import {
+  CANCELLATION_GRACE_MS,
   DeviceCleanupAllowance,
   type DeviceExecPin,
   type Invocation,
@@ -149,6 +153,13 @@ function control(
 function observe<T>(pending: Promise<T>) {
   return pending.catch((error) => error.code ?? "failed");
 }
+it("reserves device controls only for provider stops and the kernel cancellation pin", () => {
+  const stops = ["kill", "stopTree", "stopHostService", "stopService"];
+  expect([...DEVICE_CONTROLS].sort()).toEqual([...stops, "cancel"].sort());
+  for (const method of stops) expect(DEVICE_WORK_METHODS).toContain(method);
+  expect(DEVICE_WORK_METHODS).not.toContain("cancel");
+});
+
 it("reaches stop and cancellation callbacks with every ordinary RPC and service permit occupied", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
   const shared = quota(1);
@@ -157,7 +168,7 @@ it("reaches stop and cancellation callbacks with every ordinary RPC and service 
   const lanes = await start(shared, "one", async (method, _args, scope) => {
     events.push(method);
     if (method === "ordinary") await release.promise;
-    if (scope.deviceWork === "settlement") await stop.promise;
+    if (scope.deviceWork === "stopTree") await stop.promise;
     return scope.deviceWork ?? null;
   });
   handle = async (call, peer) =>
@@ -196,7 +207,7 @@ it("reaches stop and cancellation callbacks with every ordinary RPC and service 
   const extra = shared.servingCallback("extra", [gone.signal]);
   expect(extra).toBeInstanceOf(Promise);
   void Promise.resolve(extra).catch(() => {});
-  const settling = observe(control(lanes, "settlement", { config: { sentinel: "private" } }));
+  const stopping = observe(control(lanes, "stopTree", { config: { sentinel: "private" } }));
   const cancel = observe(control(lanes, "cancel", { execPin: pin }));
   await vi.advanceTimersByTimeAsync(0);
   expect(events.slice(2)).toEqual(["broker.device.control", "broker.device.control"]);
@@ -213,8 +224,8 @@ it("reaches stop and cancellation callbacks with every ordinary RPC and service 
   pending.abort();
   expect(await queued).toBe("cancelled");
   stop.open();
-  expect(await settling).toBe("settlement");
-  for (const method of ["kill", "stopTree", "stopHostService", "stopService", "shutdown"] as const)
+  expect(await stopping).toBe("stopTree");
+  for (const method of ["kill", "stopTree", "stopHostService", "stopService"] as const)
     expect(await control(lanes, method)).toBe(method);
   gone.abort();
   for (const slot of held) slot.release();
@@ -349,7 +360,7 @@ it("protects a control-only lane through idle reap and reaps it after release", 
   const peer = peers.at(-1);
   expect(capacity).toEqual(["kill.reserve", "kill.dispatch"]);
   const expired = Array.from({ length: 8 }, () =>
-    observe(control(lanes, "shutdown", { deadline: performance.now() + 100 })),
+    observe(control(lanes, "stopService", { deadline: performance.now() + 100 })),
   );
   await expect(control(lanes, "stopTree")).rejects.toMatchObject({ reason: "queue_full" });
   await vi.advanceTimersByTimeAsync(1001);
@@ -467,27 +478,78 @@ it("admits separate bounded stop and cancellation preflights with the unary budg
   expect(shared.hasCall("unary", "standard")).toBe(false);
   let stop!: () => void;
   expect(() => {
-    stop = shared.admitDevicePreflight("device-provider.settlement", "settlement");
+    stop = shared.admitDevicePreflight("device-provider.stopTree", "stopTree", "rev", "org-a");
   }).not.toThrow();
-  const cancel = shared.admitDevicePreflight("device-provider.cancel", "cancel");
-  expect(() => shared.admitDevicePreflight("device-provider.kill", "kill")).toThrow();
-  expect(() => shared.admitDevicePreflight("device-provider.cancel", "cancel")).toThrow();
-  stop();
-  stop();
-  const kill = shared.admitDevicePreflight("device-provider.kill", "kill");
-  expect(() => shared.admitDevicePreflight("device-provider.stopService", "stopService")).toThrow();
-  kill();
-  cancel();
-  expect(() => shared.admitDevicePreflight("device-provider.exec", "kill")).toThrow();
+  const cancel = shared.admitDevicePreflight("device-provider.cancel", "cancel", "rev", "org-a");
   expect(() =>
-    shared.admitDevicePreflight("device-provider.kill", "kill", AbortSignal.abort()),
+    shared.admitDevicePreflight("device-provider.kill", "kill", "rev", "org-a"),
   ).toThrow();
   expect(() =>
-    shared.admitDevicePreflight("device-provider.kill", "kill", undefined, performance.now()),
+    shared.admitDevicePreflight("device-provider.cancel", "cancel", "rev", "org-a"),
+  ).toThrow();
+  stop();
+  stop();
+  const kill = shared.admitDevicePreflight("device-provider.kill", "kill", "rev", "org-a");
+  expect(() =>
+    shared.admitDevicePreflight("device-provider.stopService", "stopService", "rev", "org-a"),
+  ).toThrow();
+  kill();
+  cancel();
+  expect(() =>
+    shared.admitDevicePreflight("device-provider.exec", "kill", "rev", "org-a"),
+  ).toThrow();
+  expect(() =>
+    shared.admitDevicePreflight(
+      "device-provider.kill",
+      "kill",
+      "rev",
+      "org-a",
+      AbortSignal.abort(),
+    ),
+  ).toThrow();
+  expect(() =>
+    shared.admitDevicePreflight(
+      "device-provider.kill",
+      "kill",
+      "rev",
+      "org-a",
+      undefined,
+      performance.now(),
+    ),
   ).toThrow();
   expect(shared.hasCall("unary", "standard")).toBe(false);
   ordinary();
 });
+
+it.each([1, 2, 3, 8])(
+  "bounds stop and cancel by org and revision at %i serving lanes",
+  (servingLanes) => {
+    const shared = new IsolatedExtensionQuota(() => ({ ...STANDARD_CAPACITY, servingLanes }));
+    const cap = Math.max(2, servingLanes);
+    const share = Math.ceil(cap / 2);
+    const held: (() => void)[] = [];
+    for (const method of ["kill", "cancel"] as const) {
+      const reserve = (org: string, revision = "rev") =>
+        shared.admitDevicePreflight(`device-provider.${method}`, method, revision, org);
+      for (let i = 0; i < share; i++) held.push(reserve("a"));
+      expect(() => reserve("a")).toThrow(
+        expect.objectContaining({ reason: "preflight_limit", limit: "org" }),
+      );
+      for (let i = share; i < cap; i++) held.push(reserve("b"));
+      expect(() => reserve("c")).toThrow(
+        expect.objectContaining({ reason: "preflight_limit", limit: undefined }),
+      );
+      reserve("a", "other")();
+    }
+    shared.call("unary", "standard")();
+    for (const release of held) {
+      release();
+      release();
+    }
+    for (let i = 0; i < share; i++)
+      shared.admitDevicePreflight("device-provider.kill", "kill", "rev", "a")();
+  },
+);
 
 it("counts cutover wait against the original control delivery budget", async () => {
   vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
@@ -557,4 +619,204 @@ it("forbids config on E2B tickets while other device execs still require it", ()
   expect(e2bChildInvokeSchema.safeParse(configured).success).toBe(false);
   expect(childInvokeSchema.safeParse(ticket).success).toBe(false);
   expect(childInvokeSchema.safeParse(configured).success).toBe(true);
+});
+
+const releaseMarginMs = 10;
+it.each(Array.from({ length: 8 }, (_, i) => i))(
+  "T16: pinned cancel under saturation retires a stuck peer before any reply (%i)",
+  async (sample) => {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const shared = new IsolatedExtensionQuota(() => ({
+      ...STANDARD_CAPACITY,
+      servingLanes: 1,
+      callsPerLane: 1,
+      standardStreamsPerLane: 1,
+    }));
+    const lanes = await start(shared);
+    const caller = new AbortController();
+    const stuck = gate();
+    const settle = vi.fn(async () => {});
+    let pin: DeviceExecPin | undefined;
+    let child: IsolatedRpcPeer | undefined;
+    let elapsed: number | undefined;
+    handle = async (call, peer) => {
+      if (call.callback === "device-provider.cancel") return child === peer;
+      child = peer;
+      await stuck.promise;
+      return "late";
+    };
+    const pending = observe(
+      lanes.invoke("device-provider.exec", [], {
+        ...exec,
+        signal: caller.signal,
+        settleExec: settle,
+        onExecBound: (value) => {
+          pin = value;
+        },
+      }),
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      if (!pin || !child) throw Error("The child did not receive the exec");
+      expect(shared.hasCall("stream", "standard")).toBe(false);
+      let collateral: string | undefined;
+      const other = observe(
+        lanes.invoke("same-org", [], { ...base, admission: { accountId: "other" } }),
+      );
+      void other.then((result) => {
+        collateral = result;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(seen.at(-1)?.callback).toBe("same-org");
+      expect(peers.at(-1)).toBe(child);
+      const held = await Promise.all(
+        Array.from({ length: 32 }, (_, i) => shared.servingCallback("T16-" + i)),
+      );
+      expect(shared.hasCall("unary", "standard")).toBe(false);
+      const cancel = observe(control(lanes, "cancel", { execPin: pin }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(capacity).toContain("cancel.release");
+      expect(await cancel).toBe(true);
+      const startAt = performance.now();
+      void pending.then(() => {
+        elapsed = performance.now() - startAt;
+      });
+      caller.abort();
+      await vi.advanceTimersByTimeAsync(CANCELLATION_GRACE_MS - 1);
+      expect(elapsed).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(elapsed).toBeGreaterThanOrEqual(CANCELLATION_GRACE_MS);
+      expect(elapsed).toBeLessThanOrEqual(CANCELLATION_GRACE_MS + releaseMarginMs);
+      for (const permit of held) permit.release();
+      expect(collateral).toBe("closed");
+      expect(shared.hasCall("unary", "standard")).toBe(true);
+      expect(child.closed).toBe(true);
+      expect(shared.hasCall("stream", "standard")).toBe(true);
+      expect(capacity.filter((e) => e === "exec.release")).toHaveLength(1);
+      expect(await pending).toBe("cancelled");
+      stuck.open();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settle).not.toHaveBeenCalled();
+      expect(await other).toBe("closed");
+      expect(seen.filter((c) => c.callback === "same-org")).toHaveLength(1);
+      handle = async () => "recovered";
+      const backoff = Math.ceil(shared.backoffRemaining("one"));
+      expect(backoff).toBe(0);
+      await vi.advanceTimersByTimeAsync(backoff);
+      const recovery = observe(lanes.invoke("run", [], base));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await recovery).toBe("recovered");
+      expect(peers.at(-1)).not.toBe(child);
+      const out = process.env.CAPYBARA_TEST_DEVICE_REPORT;
+      if (out)
+        appendFileSync(
+          `${out}/pin.jsonl`,
+          JSON.stringify({
+            sample,
+            backoff,
+            elapsed,
+            graceMs: CANCELLATION_GRACE_MS,
+            releaseMarginMs,
+            sameLane: collateral,
+            termination: "grace",
+            recovery: "new lane on demand without crash backoff",
+          }) + "\n",
+        );
+    } finally {
+      stuck.open();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+  },
+);
+
+it("T16: retiring a stuck lane leaves an in-flight call of another org on its original peer", async () => {
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  const shared = new IsolatedExtensionQuota(() => ({
+    ...STANDARD_CAPACITY,
+    servingLanes: 2,
+    maxLanesPerGroup: 1,
+  }));
+  const lanes = await start(shared);
+  const controller = new AbortController();
+  const blocked = gate(),
+    respond = gate();
+  const targets = new Map<string, IsolatedRpcPeer>();
+  handle = async (call, peer) => {
+    targets.set(call.callback, peer);
+    if (call.callback === "other-org") {
+      await respond.promise;
+      return "preserved";
+    }
+    await blocked.promise;
+    return "late";
+  };
+  const a = observe(
+    lanes.invoke("device-provider.exec", [], { ...exec, signal: controller.signal }),
+  );
+  const b = observe(lanes.invoke("other-org", [], { ...base, orgId: "b" }));
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    const first = targets.get("device-provider.exec"),
+      second = targets.get("other-org");
+    if (!first || !second) throw Error("Both org calls must be running");
+    expect(first).not.toBe(second);
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(CANCELLATION_GRACE_MS);
+    expect(first.closed).toBe(true);
+    expect(second.closed).toBe(false);
+    expect(await a).toBe("cancelled");
+    respond.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await b).toBe("preserved");
+    expect(seen.filter((call) => call.callback === "other-org")).toHaveLength(1);
+  } finally {
+    blocked.open();
+    respond.open();
+    await vi.advanceTimersByTimeAsync(0);
+  }
+});
+
+it("T16: releasing a sandbox does not replenish the serving start budget", () => {
+  vi.useFakeTimers({ toFake: ["performance"] });
+  const shared = new IsolatedExtensionQuota(() => ({
+    ...STANDARD_CAPACITY,
+    servingLanes: 1,
+    startsPerSecond: 2,
+  }));
+  for (let i = 0; i < 2; i++) {
+    const lease = shared.process("serving");
+    if (!lease) throw Error("Missing burst token");
+    lease.release();
+  }
+  expect(shared.process("serving")).toBeUndefined();
+  vi.advanceTimersByTime(499);
+  expect(shared.process("serving")).toBeUndefined();
+  vi.advanceTimersByTime(1);
+  const next = shared.process("serving");
+  expect(next).toBeDefined();
+  next?.release();
+});
+
+it("T16: discards a successful reply already on the wire when cancellation wins", async () => {
+  const request = new PassThrough();
+  const response = new PassThrough();
+  const peer = new IsolatedRpcPeer(request, response, { handle: async () => "late success" });
+  const delivered = new PassThrough();
+  const host = new IsolatedRpcPeer(delivered, request);
+  const controller = new AbortController();
+  try {
+    response.pause();
+    const readable = new Promise<void>((resolve) => response.once("readable", resolve));
+    const result = observe(
+      host.call("held", {}, { signal: controller.signal, cancelGraceMs: CANCELLATION_GRACE_MS }),
+    );
+    await readable;
+    controller.abort();
+    response.pipe(delivered);
+    expect(await result).toBe("cancelled");
+    expect(await host.call("next", {})).toBe("late success");
+  } finally {
+    host.close();
+    peer.close();
+  }
 });

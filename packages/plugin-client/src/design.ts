@@ -12,6 +12,9 @@ export const DESIGN_NAMES = [
   "Card",
   "CardGrid",
   "CellTitle",
+  "Checkbox",
+  "CopyCode",
+  "CopyField",
   "DangerConfirm",
   "DataTable",
   "DetailPage",
@@ -28,6 +31,7 @@ export const DESIGN_NAMES = [
   "ItemListItem",
   "Kbd",
   "KeyValue",
+  "LinkButton",
   "ListPage",
   "Logo",
   "Markdown",
@@ -37,6 +41,7 @@ export const DESIGN_NAMES = [
   "Popover",
   "PrincipalPicker",
   "PropertySection",
+  "RadioGroup",
   "Segmented",
   "Select",
   "SettingsPage",
@@ -50,6 +55,7 @@ export const DESIGN_NAMES = [
   "TextLink",
   "Textarea",
   "Tooltip",
+  "UsageMeter",
   "ViewBlocks",
 ] as const;
 
@@ -71,6 +77,7 @@ export function setClientHost(host: ClientHostGlobal | undefined): void {
 // The props below are hand-written minimal copies of the design system's (frozen per
 // CLIENT_API_VERSION); tools/checks tests prove each is compatible with the design component.
 export interface ButtonProps {
+  density?: "dense";
   variant?: "primary" | "secondary" | "default" | "ghost" | "danger" | "danger-solid";
   loading?: boolean;
   shortcut?: string;
@@ -82,6 +89,7 @@ export interface ButtonProps {
   children?: ReactNode;
 }
 export interface BadgeProps {
+  wrap?: boolean;
   tone?: "default" | "accent" | "warn" | "fail" | "count";
   children?: ReactNode;
 }
@@ -91,6 +99,7 @@ export interface IconProps {
   label?: string;
 }
 export interface KeyValueProps {
+  variant?: "facts";
   rows: { k: ReactNode; v: ReactNode }[];
   keyWidth?: `${number}ch`;
   columns?: 1 | 2;
@@ -115,6 +124,34 @@ export interface StackProps {
   wrap?: boolean;
   children?: ReactNode;
 }
+export interface CheckboxProps {
+  checked: boolean | "indeterminate";
+  onChange: (next: boolean) => void;
+  label: string;
+  disabled?: boolean;
+}
+export interface CopyCodeProps {
+  label: string;
+  value: string;
+}
+export interface CopyFieldProps {
+  label: string;
+  value: string;
+  help?: string;
+}
+export interface RadioGroupProps {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  disabled?: boolean;
+  options: { value: string; label: ReactNode; description?: string; disabled?: boolean }[];
+}
+export interface UsageMeterProps {
+  /** Opt in for remaining quota. Inclusive cutoffs default to 20 and 5 percent. */
+  remaining?: boolean | { warning?: number; danger?: number };
+  label: string;
+  pct: number;
+}
 export interface SwitchProps {
   checked: boolean;
   onChange: (next: boolean) => void;
@@ -125,6 +162,7 @@ export interface SwitchProps {
   "aria-describedby"?: string;
 }
 export interface TextProps {
+  as?: "span" | "h3";
   variant?: "h1" | "h2" | "h3" | "body" | "small" | "micro" | "prose";
   tone?: "ink" | "muted" | "faint" | "accent" | "ok" | "fail" | "warn";
   truncate?: boolean;
@@ -154,6 +192,8 @@ export interface SelectOption {
   disabled?: boolean;
 }
 export interface SelectProps {
+  /** Keep the option filter available even on short lists. */
+  searchable?: boolean;
   options: SelectOption[];
   value?: string;
   /** The chosen value, as a native select's change event carries it (`.target.value`). */
@@ -611,18 +651,22 @@ export interface AvatarStackProps {
   label?: string;
 }
 export interface CardProps {
+  /** A named primary button covering the card, independent of controls inside it. */
+  action?: { label: string; onSelect: () => void } | undefined;
   title?: ReactNode;
   actions?: ReactNode;
   tone?: "default" | "danger" | "accent";
   children?: ReactNode;
 }
 export interface CardGridProps extends ListMoreProps {
+  /** Use independent Card controls instead of roving ObjectCard links. */
+  variant?: "content";
   /** The list's accessible name. */
   label: string;
   /** Skeleton cards: true for six, or a count. */
   loading?: boolean | number;
   empty?: EmptyStateProps;
-  /** `ObjectCard`s, each with a stable key. */
+  /** `ObjectCard`s or, in content grids, `Card`s with stable keys. */
   children?: ReactNode;
 }
 export interface ObjectCardAction {
@@ -667,6 +711,10 @@ export interface StatusMarkProps {
   status: "running" | "success" | "failed" | "waiting" | "queued" | "cancelled" | "capped";
   /** The word instead of the default (e.g. "In progress" for a running item). */
   label?: string;
+}
+export interface LinkButtonProps {
+  href: string;
+  children: ReactNode;
 }
 export interface TextLinkProps {
   href: string;
@@ -725,6 +773,11 @@ export const Kbd = forward<KbdProps>("Kbd");
 export const Logo = forward<LogoProps>("Logo");
 export const Spinner = forward<SpinnerProps>("Spinner");
 export const Stack = forward<StackProps>("Stack");
+export const Checkbox = forward<CheckboxProps>("Checkbox");
+export const CopyCode = forward<CopyCodeProps>("CopyCode");
+export const CopyField = forward<CopyFieldProps>("CopyField");
+export const RadioGroup = forward<RadioGroupProps>("RadioGroup");
+export const UsageMeter = forward<UsageMeterProps>("UsageMeter");
 export const Switch = forward<SwitchProps>("Switch");
 export const Text = forward<TextProps>("Text");
 export const Tooltip = forward<TooltipProps>("Tooltip");
@@ -738,6 +791,7 @@ export const CardGrid = forward<CardGridProps>("CardGrid");
 export const Disclosure = forward<DisclosureProps>("Disclosure");
 export const ObjectCard = forward<ObjectCardProps>("ObjectCard");
 export const StatusMark = forward<StatusMarkProps>("StatusMark");
+export const LinkButton = forward<LinkButtonProps>("LinkButton");
 export const TextLink = forward<TextLinkProps>("TextLink");
 export const Board = forward<BoardProps<never>>("Board") as <C extends BoardCard>(
   props: BoardProps<C>,

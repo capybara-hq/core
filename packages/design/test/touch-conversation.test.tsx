@@ -321,18 +321,19 @@ describe("the approval card on touch", () => {
     touchDevice();
     wrap(<ApprovalBlock {...approval} />);
     expect(names()).toEqual(["拒绝", "批准"]);
+    expect(document.querySelector(".cb-hcard-actions")?.hasAttribute("data-stack")).toBe(false);
     const approve = screen.getByRole("button", { name: "批准" });
     expect(approve.getAttribute("data-variant")).toBe("primary");
   });
 
-  it("with three scopes the card stays 拒绝, the wider grants, then 批准 last, in one row", () => {
+  it("stacks more than two decisions while retaining the mobile action order", () => {
     touchDevice();
     wrap(<ApprovalBlock {...approval} scopes={["once", "session", "always"]} />);
     expect(names()).toEqual(["拒绝", "本会话内都批准", "总是批准", "批准"]);
     expect(screen.getByRole("button", { name: "批准" }).getAttribute("data-variant")).toBe(
       "primary",
     );
-    // every button has flex-basis 0 and may shrink: they cannot wrap to a second row
+    expect(document.querySelector(".cb-hcard-actions")?.getAttribute("data-stack")).toBe("true");
     expect(touch(".cb-hcard-actions > .cb-btn")).toMatchObject({ flex: "1 1 0", "min-width": "0" });
   });
 

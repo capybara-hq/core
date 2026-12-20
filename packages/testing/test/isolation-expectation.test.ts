@@ -9,7 +9,8 @@ import {
   readFrameHeader,
 } from "@capybara-hq/kernel";
 import { defineExtension } from "@capybara-hq/plugin-sdk";
-import { describe, expect, it } from "vitest";
+import pg from "pg";
+import { describe, expect, it, vi } from "vitest";
 import { START_PROBE_SOURCE, startCalibrationProbe } from "../src/isolation-load/calibration.js";
 import { parseCli } from "../src/isolation-load/cli.js";
 import type { Sample } from "../src/isolation-load/driver.js";
@@ -182,6 +183,29 @@ describe("calibration", () => {
     await expect(
       startCalibrationProbe({ ...probeOptions, sampleScale: 0.01, referenceHost: true }),
     ).rejects.toThrow(/reference-host calibration takes every rule's full sample count/);
+  });
+
+  it("waits for the full Engine route before starting calibration", async () => {
+    const events: string[] = [];
+    const probe = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+      events.push(String(url));
+      return new Response(null, { status: events.length === 1 ? 503 : 200 });
+    });
+    const connect = vi.spyOn(pg.Client.prototype, "connect").mockImplementation(() => {
+      events.push("postgres");
+      throw Error("stop before creating calibration resources");
+    });
+    try {
+      await expect(startCalibrationProbe(probeOptions)).rejects.toThrow("stop before creating");
+      expect(events).toEqual([
+        expect.stringMatching(/\/info$/),
+        expect.stringMatching(/\/info$/),
+        "postgres",
+      ]);
+    } finally {
+      probe.mockRestore();
+      connect.mockRestore();
+    }
   });
 
   it("passes a formal run's pin gate when every ratio is within its pin", () => {

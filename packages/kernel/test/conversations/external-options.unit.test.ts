@@ -47,3 +47,41 @@ it.each([
   expect(selectedLocalMode(agent, "explicit", "configured")).toBe("explicit");
   expect(selectedLocalMode(agent, undefined, "configured")).toBe("configured");
 });
+
+function acceptsIcon(icon: string) {
+  return ConversationTargetInfoSchema.safeParse({
+    key: "tool",
+    label: { en: "Tool", zh: "工具" },
+    devices: [],
+    icon,
+  }).success;
+}
+
+it("reserves the 8192 character allowance for inline SVG target images", () => {
+  const prefix = "data:image/svg+xml,";
+  const svg = prefix + encodeURIComponent("<svg/>").padEnd(8192 - prefix.length, "a");
+  expect(acceptsIcon(svg)).toBe(true);
+  expect(acceptsIcon(`${svg}a`)).toBe(false);
+  expect(
+    acceptsIcon(
+      "data:image/svg+xml;base64," +
+        Buffer.from(`<svg>${" ".repeat(3000)}</svg>`).toString("base64"),
+    ),
+  ).toBe(true);
+  const url = "https://example.org/icon.svg?".padEnd(2000, "x");
+  expect(acceptsIcon(url)).toBe(true);
+  expect(acceptsIcon(`${url}x`)).toBe(false);
+});
+
+it("rejects other data URLs even when short", () => {
+  for (const icon of [
+    "data:text/html,hi",
+    "DATA:image/png;base64,AAAA",
+    "data:,hi",
+    "data:image/svg+xmlx,hi",
+    " data:text/plain,hi",
+    "da\nta:text/html,hi",
+    "data:image/svg+xml,",
+  ])
+    expect(acceptsIcon(icon), icon).toBe(false);
+});

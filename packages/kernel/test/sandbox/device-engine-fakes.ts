@@ -4,10 +4,12 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { EGRESS_HEALTHCHECK } from "../../src/sandbox/device-engine-guard/create-body.js";
 import {
   ByteReader,
   readStrictResponse,
 } from "../../src/sandbox/device-engine-guard/engine-wire.js";
+import { SANDBOX_SECCOMP_OPT } from "../../src/sandbox/device-engine-guard/seccomp-profile.js";
 
 /** A short temporary directory: macOS limits Unix socket paths to 104 bytes. */
 export async function shortTmp() {
@@ -29,10 +31,17 @@ export const EGRESS_IMAGE = `ghcr.io/capybara-hq/capybara-sandbox-egress@sha256:
 /** The device the profile bodies belong to, and its container create's path and query. */
 export const DEVICE_ID = "0e0e0e0e-1111-4222-8333-444455556666";
 export const CONTAINER_CREATE = `/v1.44/containers/create?name=cap-device-${DEVICE_ID}-g1`;
+/** The device's egress proxy create, and the device's internal network (C4b). */
+export const EGRESS_CREATE = `/v1.44/containers/create?name=cap-device-${DEVICE_ID}-egress`;
+export const DEVICE_NETWORK = `cap-device-${DEVICE_ID}-net`;
 
 /**
  * A container create body the guard admits: the transport's profile with the forbidden keys left
  * out (spec §2.6). `hostConfig` and `top` override or add fields; an `undefined` value drops one.
+ */
+/**
+ * The transport's create body for the image `top.Image` names (the sandbox by default): the
+ * sandbox profile, or the mount-free egress proxy profile. `undefined` drops a field.
  */
 export function profileCreate(
   hostConfig: Record<string, unknown> = {},
@@ -40,6 +49,40 @@ export function profileCreate(
 ): Record<string, unknown> {
   const drop = (value: Record<string, unknown>) =>
     Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined));
+  const egress = top.Image === EGRESS_IMAGE;
+  const common = {
+    Privileged: false,
+    CapDrop: ["ALL"],
+    NetworkMode: "none",
+    PidMode: "",
+    IpcMode: "private",
+    CgroupnsMode: "private",
+    UTSMode: "",
+    UsernsMode: "",
+    SecurityOpt: ["no-new-privileges", SANDBOX_SECCOMP_OPT],
+    ReadonlyRootfs: true,
+    Runtime: "runc",
+    Init: true,
+  };
+  if (egress)
+    return drop({
+      Image: EGRESS_IMAGE,
+      User: "1000",
+      Env: ["MODE=allowlist", 'ALLOW_HOSTS=["example.com"]'],
+      Labels: { "dev.capybara.owner": "kernel" },
+      Healthcheck: EGRESS_HEALTHCHECK,
+      ...top,
+      HostConfig: drop({
+        ...common,
+        NetworkMode: "cap-sandbox",
+        NanoCpus: 500_000_000,
+        Memory: 134_217_728,
+        MemorySwap: 134_217_728,
+        PidsLimit: 128,
+        ShmSize: 67_108_864,
+        ...hostConfig,
+      }),
+    });
   return drop({
     Image: SANDBOX_IMAGE,
     WorkingDir: "/workspace",
@@ -49,15 +92,8 @@ export function profileCreate(
     Labels: { "dev.capybara.owner": "kernel" },
     ...top,
     HostConfig: drop({
-      Privileged: false,
-      CapDrop: ["ALL"],
-      NetworkMode: "none",
-      PidMode: "",
-      IpcMode: "private",
-      CgroupnsMode: "private",
-      UTSMode: "",
-      UsernsMode: "",
-      SecurityOpt: ["no-new-privileges"],
+      ...common,
+      CapAdd: ["CHOWN", "KILL", "SETGID", "SETUID"],
       Mounts: [
         {
           Type: "volume",
@@ -66,14 +102,11 @@ export function profileCreate(
           ReadOnly: false,
         },
       ],
-      ReadonlyRootfs: true,
       Tmpfs: { "/tmp": "size=64m,mode=0700,nosuid,nodev,noexec" },
-      Runtime: "runc",
-      Init: true,
       NanoCpus: 1_000_000_000,
       Memory: 536_870_912,
       MemorySwap: 536_870_912,
-      PidsLimit: 128,
+      PidsLimit: 1024,
       ShmSize: 67_108_864,
       ...hostConfig,
     }),
@@ -83,10 +116,14 @@ export function profileCreate(
 export function defaultInfo(id: string): Record<string, unknown> {
   return {
     ID: id,
+    ServerVersion: "29.1.2",
     Containers: 3,
     SecurityOptions: ["name=apparmor", "name=seccomp,profile=builtin", "name=cgroupns"],
     CgroupVersion: "2",
-    Runtimes: { runc: { path: "runc" }, runsc: { path: "/usr/local/bin/runsc" } },
+    Runtimes: {
+      runc: { path: "runc" },
+      runsc: { path: "/usr/local/bin/runsc", runtimeArgs: ["--oci-seccomp"] },
+    },
     Labels: [],
   };
 }
@@ -115,6 +152,13 @@ export function jsonReply(
  * (fixed Content-Length bodies only), records every one, and answers from its defaults unless
  * `reply` returns raw bytes. An `Upgrade: tcp` request gets 101 and then an echo tunnel.
  */
+/** The IPAM a network inspect shows when its create chose none (dockerd 29). */
+export const DEFAULT_IPAM = {
+  Driver: "default",
+  Options: {},
+  Config: [{ Subnet: "192.168.32.0/20" }],
+};
+
 export async function startFakeEngine(dir: string, name: string, id: string) {
   const path = join(dir, name);
   const live = new Set<Socket>();
@@ -135,6 +179,17 @@ export async function startFakeEngine(dir: string, name: string, id: string) {
     networks: new Map<string, Record<string, unknown>>(),
     /** Raw reply override; undefined falls back to the defaults. */
     reply: undefined as ((request: FakeEngineRequest) => string | undefined) | undefined,
+    /**
+     * A scripted attached exec: after the 101, the stdin bytes are collected until `tunnel`
+     * answers raw bytes for them (a Docker multiplexed stream), which are written before the
+     * Engine ends the connection, as dockerd does when the exec's process exits. Undefined keeps
+     * waiting for more stdin. Without it a tunnel echoes.
+     */
+    tunnel: undefined as
+      | ((request: FakeEngineRequest, stdin: Buffer) => Buffer | undefined)
+      | undefined,
+    /** The stdin bytes of every scripted tunnel, in order. */
+    stdins: [] as Buffer[],
     /** The business requests: everything but the guard's own measurements and inspections. */
     business() {
       return engine.requests.filter(
@@ -185,7 +240,7 @@ export async function startFakeEngine(dir: string, name: string, id: string) {
     if (method === "GET" && network) {
       const found = engine.networks.get(network);
       return found
-        ? jsonReply(200, { Name: network, Id: "d".repeat(64), ...found })
+        ? jsonReply(200, { Name: network, Id: "d".repeat(64), IPAM: DEFAULT_IPAM, ...found })
         : jsonReply(404, { message: "network not found" });
     }
     if (method === "POST" && p.startsWith("/v1.44/containers/create"))
@@ -200,9 +255,20 @@ export async function startFakeEngine(dir: string, name: string, id: string) {
     socket.on("error", () => socket.destroy());
     let pending = Buffer.alloc(0);
     let tunnel = false;
+    let scripted: { request: FakeEngineRequest; stdin: Buffer } | undefined;
+    const feed = (chunk: Buffer) => {
+      if (!scripted) return;
+      scripted.stdin = Buffer.concat([scripted.stdin, chunk]);
+      const answer = engine.tunnel?.(scripted.request, scripted.stdin);
+      if (answer === undefined) return;
+      engine.stdins.push(scripted.stdin);
+      scripted = undefined;
+      socket.end(answer);
+    };
     socket.on("data", (chunk: Buffer) => {
       if (tunnel) {
-        socket.write(chunk);
+        if (scripted) feed(chunk);
+        else socket.write(chunk);
         return;
       }
       pending = Buffer.concat([pending, chunk]);
@@ -229,8 +295,11 @@ export async function startFakeEngine(dir: string, name: string, id: string) {
             "HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n",
           );
           tunnel = true;
-          if (pending.length) socket.write(pending);
+          if (engine.tunnel) scripted = { request, stdin: Buffer.alloc(0) };
+          const rest = pending;
           pending = Buffer.alloc(0);
+          if (scripted) feed(rest);
+          else if (rest.length) socket.write(rest);
           return;
         }
         if (engine.holdInfo && request.path === "/v1.44/info") {
@@ -248,6 +317,34 @@ export async function startFakeEngine(dir: string, name: string, id: string) {
 }
 
 export type FakeEngine = Awaited<ReturnType<typeof startFakeEngine>>;
+
+/** Docker's multiplexed stream framing of an attached exec without a TTY (1 stdout, 2 stderr). */
+export function multiplexed(...parts: [1 | 2, Buffer | string][]) {
+  return Buffer.concat(
+    parts.map(([stream, data]) => {
+      const bytes = Buffer.from(data);
+      const head = Buffer.alloc(8);
+      head[0] = stream;
+      head.writeUInt32BE(bytes.length, 4);
+      return Buffer.concat([head, bytes]);
+    }),
+  );
+}
+
+/** One agent output frame (image contract v2): a 4-byte big-endian length, then the JSON. */
+export function agentFrame(value: unknown) {
+  const body = Buffer.from(JSON.stringify(value));
+  const head = Buffer.alloc(4);
+  head.writeUInt32BE(body.length);
+  return Buffer.concat([head, body]);
+}
+
+/** The whole stdin request frame once it arrived, else undefined. */
+export function completeFrame(stdin: Buffer): Buffer | undefined {
+  if (stdin.length < 4) return undefined;
+  const size = stdin.readUInt32BE(0);
+  return stdin.length >= 4 + size ? stdin.subarray(4, 4 + size) : undefined;
+}
 
 /** The caller secret the tests give the guard (the kernel's `sandbox.engineGuard.callerSecret`). */
 export const TEST_CALLER_SECRET = "test-caller-secret-0123456789abcdef";

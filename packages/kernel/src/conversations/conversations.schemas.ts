@@ -24,6 +24,7 @@ export const ListQuery = z.object({
   after: z.string().min(1).max(100).optional(),
   limit: z.coerce.number().int().min(1).max(200).default(50),
   /** Only this agent's conversations (the sidebar's per-group "More"). */
+  deviceId: z.string().min(1).max(100).optional(),
   agentId: z.string().min(1).max(100).optional(),
   /**
    * Only the external conversations with this target, as `<extension>/<targetKey>` (a target

@@ -455,3 +455,29 @@ describe("Select options with a person (§6.2)", () => {
     expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
   });
 });
+
+it("filters a short model list without accepting arbitrary text", async () => {
+  const pick = vi.fn();
+  zh(
+    <Select
+      searchable
+      aria-label="Model"
+      options={[
+        { value: "one", label: "First" },
+        { value: "two", label: "Second" },
+      ]}
+      value="one"
+      onChange={pick}
+    />,
+  );
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("combobox", { name: "Model" }));
+  const filter = within(await screen.findByRole("listbox")).getByRole("textbox");
+  await user.type(filter, "other{Enter}");
+  expect(pick).not.toHaveBeenCalled();
+  await user.clear(filter);
+  await user.type(filter, "sec{Enter}");
+  expect(pick).toHaveBeenCalledWith(
+    expect.objectContaining({ target: expect.objectContaining({ value: "two" }) }),
+  );
+});

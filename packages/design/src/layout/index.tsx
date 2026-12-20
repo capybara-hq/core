@@ -117,17 +117,20 @@ export function Grid({ columns, gap = 16, divided, open, onBack, label, children
 export function Card({
   title,
   actions,
+  action,
   tone = "default",
   children,
 }: {
   title?: ReactNode;
   actions?: ReactNode;
+  /** A named primary button covering the card, independent of controls inside it. */
+  action?: { label: string; onSelect: () => void } | undefined;
   /** danger：危险区块；accent：待人处理的对话卡片（审批 / 提问 / 连接，spec §6.9）。 */
   tone?: "default" | "danger" | "accent";
   children?: ReactNode;
 }) {
   return (
-    <CardFrame title={title} actions={actions} tone={tone}>
+    <CardFrame action={action} title={title} actions={actions} tone={tone}>
       {children}
     </CardFrame>
   );
@@ -141,6 +144,7 @@ export function Card({
 export function CardFrame({
   title,
   actions,
+  action,
   tone = "default",
   part = "card",
   state,
@@ -148,6 +152,8 @@ export function CardFrame({
 }: {
   title?: ReactNode;
   actions?: ReactNode;
+  /** A named primary button covering the card, independent of controls inside it. */
+  action?: { label: string; onSelect: () => void } | undefined;
   tone?: "default" | "danger" | "accent";
   part?: string;
   state?: string | undefined;
@@ -162,6 +168,14 @@ export function CardFrame({
       data-state={state}
     >
       <BoxScope kind="card">
+        {action && (
+          <button
+            type="button"
+            className="cb-card-action"
+            aria-label={action.label}
+            onClick={action.onSelect}
+          />
+        )}
         {title || actions ? (
           <header className="cb-card-head">
             <div className="cb-card-title">{title}</div>

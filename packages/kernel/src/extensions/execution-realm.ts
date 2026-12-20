@@ -1,14 +1,38 @@
 import {
   CLIENT_KEY,
   DEVICE_HOST_KEY_PREFIX,
+  type DeviceTransport,
+  DIAL_IN_KEY_PREFIX,
+  deviceProviderTransports,
   IDENTITY_EXCHANGE_KEY_PREFIX,
   ISOLATED_CLIENT_REALM_AVAILABLE,
+  ISOLATED_DEVICE_TRANSPORTS_SINCE,
   ISOLATED_EXTENSION_POINTS,
   ISOLATED_SURFACE_SINCE,
+  PERMISSION_CATALOG_VERSION,
   PERMISSION_REALM_FIT,
   PROVIDER_CONTRACTS,
   permissionCatalogMatches,
 } from "@capybara-hq/plugin-sdk";
+
+import { DEVICE_DIAL_IN_PROTOCOL } from "@capybara-hq/plugin-sdk/device-protocol";
+
+export const UNQUALIFIED_DEVICE_PROVIDER = "execution.provider.unsupported:device-provider@2";
+export const DIAL_IN_SHAPE_UNSUPPORTED_KEY = "execution.dialin.unsupported";
+
+/** Only a standalone provider using the broker's protocol can declare isolated dial-in. */
+export function dialInShapeFits(keys: readonly string[]): boolean {
+  const protocols = keys.filter((key) => key.startsWith(DIAL_IN_KEY_PREFIX));
+  if (!protocols.length) return true;
+  const provides = keys.filter((key) => key.startsWith("provides:"));
+  return (
+    protocols.length === 1 &&
+    protocols[0] === DIAL_IN_KEY_PREFIX + DEVICE_DIAL_IN_PROTOCOL &&
+    provides.length === 1 &&
+    provides[0] === "provides:device-provider@2" &&
+    !keys.some((key) => key.startsWith("requires:") || key.startsWith("optional:"))
+  );
+}
 
 /**
  * TESTS ONLY: the entry of `ExecutionInput.testIsolatedPoints` the isolation test seam's
@@ -27,6 +51,11 @@ export const DEVICE_ACCESS_SERVER_FAMILIES: readonly string[] = Object.freeze([
   "permissions.deviceaccess.loopbackports",
   "permissions.deviceaccess.siteaccess",
 ]);
+export const ISOLATED_DEVICE_TRANSPORTS: readonly DeviceTransport[] = Object.freeze(
+  (Object.keys(ISOLATED_DEVICE_TRANSPORTS_SINCE) as DeviceTransport[]).filter(
+    (t) => (ISOLATED_DEVICE_TRANSPORTS_SINCE[t] ?? Infinity) <= PERMISSION_CATALOG_VERSION,
+  ),
+);
 
 export type ExecutionRealm = "server" | "browser" | "device";
 export const EXECUTION_REALMS: readonly ExecutionRealm[] = ["server", "browser", "device"];
@@ -302,11 +331,17 @@ export function executionDecision(input: ExecutionInput): ExecutionDecision {
       unknownKeys.push(key);
       forcing.server.push(key);
     } else if (forced) {
-      forcing[forced.realm].push(forced.forcingKey);
+      if (forced.forcingKey === UNQUALIFIED_DEVICE_PROVIDER) {
+        for (const transport of deviceProviderTransports(input.keys)) {
+          if (!ISOLATED_DEVICE_TRANSPORTS.includes(transport))
+            forcing.server.push(`${forced.forcingKey}:${transport}`);
+        }
+      } else forcing[forced.realm].push(forced.forcingKey);
     }
   }
+  if (!dialInShapeFits(input.keys)) forcing.server.push(DIAL_IN_SHAPE_UNSUPPORTED_KEY);
   // A host service is served through ctx.deviceAccess, which the isolated runtime does not offer
-  // before 5.3a: a server nothing else forces would be placed isolated and could never register
+  // before the device access marking: a server nothing else forces would be placed isolated and could never register
   // it, so its host-service keys force the server too (only then: a server already forced keeps
   // its keys). Tests only: under the device access seam entry the isolated child brokers
   // ctx.deviceAccess (5.1e PR 4), so the rule is lifted there and the host keys force only the

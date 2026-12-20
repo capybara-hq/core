@@ -654,6 +654,44 @@ const clockMs = (clock: ProcessEntry["clock"], now: number): number | null =>
 
 const hasCards = (b: ProcessEntry) => b.pinned.length > 0 || b.steps.some((s) => s.kind === "card");
 
+// Commands are fixed display hints. Neither the device nor the event supplies a command.
+const localAgentSteps = {
+  claude: { agent: "Claude Code", login: "claude", package: "@anthropic-ai/claude-code" },
+  codex: { agent: "Codex", login: "codex login", package: "@openai/codex" },
+  copilot: { agent: "GitHub Copilot CLI", login: "copilot login", package: "@github/copilot" },
+  kimi: { agent: "Kimi Code CLI", login: "kimi login", package: "@moonshot-ai/kimi-code" },
+  qwen: { agent: "Qwen Code", login: "qwen", package: "@qwen-code/qwen-code" },
+  agy: { agent: "Antigravity", login: "agy", package: null },
+} as const;
+
+function externalFailure(e: FailedRun, t: ReturnType<typeof useTranslations<"chat">>): string {
+  const { failureCode: code, localAgent: kind } = e;
+  if (!code) return t("external.turnFailed");
+  if (
+    kind &&
+    Object.hasOwn(localAgentSteps, kind) &&
+    (code === "not_logged_in" || code === "not_installed" || code === "outdated")
+  ) {
+    const step = localAgentSteps[kind as keyof typeof localAgentSteps];
+    if (code === "not_logged_in")
+      return kind === "qwen"
+        ? t("external.setup.qwenLogin")
+        : t("external.setup.not_logged_in", { agent: step.agent, command: step.login });
+    if (!step.package)
+      return code === "not_installed"
+        ? t("external.setup.agyInstall")
+        : t("external.setup.agyUpdate");
+    const command =
+      code === "not_installed"
+        ? `npm install -g ${step.package}`
+        : kind === "claude"
+          ? "claude update"
+          : `npm install -g ${step.package}@latest`;
+    return t(`external.setup.${code}`, { agent: step.agent, command });
+  }
+  return t(`external.failures.${code}`);
+}
+
 function EntryNode({ e, c }: { e: ThreadEntry; c: EntryContext }): ReactNode {
   const t = useTranslations("chat");
   const tb = useTranslations("background");
@@ -718,14 +756,15 @@ function EntryNode({ e, c }: { e: ThreadEntry; c: EntryContext }): ReactNode {
           }),
         ]
       : [];
-    const links = c.links.trajectory
-      ? [
-          {
-            label: t("run.trajectory"),
-            href: `/trajectories/${encodeURIComponent(conversationId)}`,
-          },
-        ]
-      : [];
+    const links =
+      e.origin !== "target" && c.links.trajectory
+        ? [
+            {
+              label: t("run.trajectory"),
+              href: `/trajectories/${encodeURIComponent(conversationId)}`,
+            },
+          ]
+        : [];
     if (e.status === "ok" && e.limit !== undefined)
       return (
         <RunRow
@@ -753,26 +792,34 @@ function EntryNode({ e, c }: { e: ThreadEntry; c: EntryContext }): ReactNode {
           status="stopped"
           {...(label !== undefined ? { label } : {})}
           parts={parts}
-          statusText={withNode(
-            (who) => t("run.stopped", { who, time: shortTime(e.at, locale, timeZone) }),
-            whoStopped(e.byAccountId),
-          )}
+          statusText={
+            e.origin === "target"
+              ? t(e.unhandled ? "external.failures.stopped" : "external.stopped")
+              : withNode(
+                  (who) => t("run.stopped", { who, time: shortTime(e.at, locale, timeZone) }),
+                  whoStopped(e.byAccountId),
+                )
+          }
           facts={facts}
           links={links}
         />
       );
     }
     const summary =
-      e.hook !== null
-        ? e.hook.plugin !== null
-          ? te("run.hook_denied", { plugin: e.hook.plugin })
-          : te("run.hook_denied_unknown")
-        : errorMessage(new ApiClientError(0, e.code, e.code, [], e.budget ? [e.budget] : []));
+      e.origin === "target"
+        ? externalFailure(e, t)
+        : e.hook !== null
+          ? e.hook.plugin !== null
+            ? te("run.hook_denied", { plugin: e.hook.plugin })
+            : te("run.hook_denied_unknown")
+          : errorMessage(new ApiClientError(0, e.code, e.code, [], e.budget ? [e.budget] : []));
     const detail = e.hook?.reason ?? e.message;
+    if (e.localAgent && (e.failureCode === "quota" || e.failureCode === "rate_limit"))
+      links.push({ label: t("external.viewQuota"), href: "/p/local-agents/agents" });
     const canRetry =
       !e.retried && e.retry !== null && e.hook === null && e.key === lastFailed && onRetry;
     const fixHref =
-      c.links.configureModels !== null
+      e.origin !== "target" && c.links.configureModels !== null
         ? configureModelsHref(c.links.configureModels, e.code)
         : null;
     const fix = fixHref !== null ? [{ label: t("run.configureModels"), href: fixHref }] : [];
@@ -1098,25 +1145,12 @@ function EntryNode({ e, c }: { e: ThreadEntry; c: EntryContext }): ReactNode {
         return <ConnectCard orgId={orgId} item={e.item} />;
       case "external-request":
         return <ExternalRequestCard orgId={orgId} conversationId={conversationId} item={e.item} />;
-      case "external-turn":
-        if (e.error === "The agent process stopped. Please resend the message.")
-          return (
-            <RunRow
-              status="stopped"
-              parts={[]}
-              statusText={t("external.stopped")}
-              facts={[]}
-              links={[]}
-            />
-          );
+      case "external-notice":
         return (
           <RunRow
-            status="failed"
+            status="warning"
             parts={[]}
-            error={{
-              summary: t("external.turnFailed"),
-              ...(e.error !== "" ? { detail: e.error } : {}),
-            }}
+            statusText={t(`external.notices.${e.code}`)}
             facts={[]}
             links={[]}
           />

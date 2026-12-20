@@ -6,10 +6,13 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
+import { useDrawerRecent } from "../src/components/shell/conversations";
 import { bodyOf, json, noContent, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
 import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
+import { renderPage } from "./support/render";
 import { expectNoFirstPaintFetch, type Routes } from "./support/server";
+import { stubWindowWidth } from "./support/width";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 vi.mock("next/navigation", () => ({
@@ -165,6 +168,85 @@ describe("/conversations", () => {
     expect(screen.queryByText("Industry reports")).toBeNull();
     await act(async () => release());
     expect(await screen.findByText("Industry reports")).toBeTruthy();
+  });
+
+  it("resolves the mobile recent row even outside the loaded groups", async () => {
+    stubWindowWidth(390);
+    const recent = {
+      ...conv("ct", "", "Draft", TODAY),
+      agentId: null,
+      external: { extension: "tools", targetKey: "code", label: "Code", state: "idle" },
+      deviceId: "d1",
+      kind: "external",
+    };
+    stubApi({
+      [`GET ${O}/conversations`]: () => json(200, { conversations: [recent], next: null }),
+      [`GET ${O}/devices`]: () => json(200, { items: [{ id: "d1", name: "Laptop" }] }),
+      [`GET ${O}/conversation-targets`]: () =>
+        json(200, {
+          targets: [{ extension: "tools", target: { key: "code", icon: "/code.svg" } }],
+        }),
+    });
+    function Recent() {
+      const agent = useDrawerRecent("o1", "/").items[0]?.agent;
+      return (
+        <span>
+          {agent?.name} {agent?.avatar?.kind === "image" && agent.avatar.src}
+        </span>
+      );
+    }
+    renderPage(<Recent />, { locale: "en" });
+    expect(await screen.findByText("Code · Laptop /code.svg")).toBeTruthy();
+  });
+  it("names target rows by device and filters a target chip on both dimensions", async () => {
+    const target = {
+      extension: "tools",
+      targetKey: "code",
+      label: "Code",
+      deviceId: "d1",
+      deviceName: "Laptop",
+      deviceAvailable: true,
+      icon: "/code.svg",
+      canNew: true,
+    };
+    const recent = {
+      ...conv("ct", "", "Draft", TODAY),
+      agentId: null,
+      external: { extension: "tools", targetKey: "code", label: "Code", state: "idle" },
+      deviceId: "d1",
+      kind: "external",
+    };
+    const routes: Routes = {
+      ...ROUTES,
+      [`GET ${O}/conversations/groups`]: () =>
+        json(200, {
+          ...GROUPS,
+          groups: [
+            ...GROUPS.groups,
+            { ...group("unused", "unused"), agent: null, key: "target/tools/code/d1", target },
+          ],
+        }),
+      [`GET ${O}/conversations`]: () =>
+        json(200, { conversations: [recent], next: null, total: 1 }),
+    };
+    await renderRouteWithCache("/conversations", routes);
+    const row = within(list()).getByRole("link", { name: /Draft/ });
+    expect(row.textContent).toContain("Code · Laptop");
+    expect(row.querySelector("img")?.getAttribute("src")).toBe("/code.svg");
+    const calls = stubApi(routes);
+    await userEvent.click(screen.getByRole("radio", { name: "Code · Laptop" }));
+    await waitFor(() =>
+      expect(
+        calls.some((c) => {
+          const query = new URL(c.url, "https://example.org").searchParams;
+          return (
+            query.get("target") === "tools/code" &&
+            query.get("deviceId") === "d1" &&
+            !query.has("agentId")
+          );
+        }),
+      ).toBe(true),
+    );
   });
 
   it("lists by time in day sections, each row with its agent, state and time", async () => {

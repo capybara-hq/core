@@ -1,5 +1,6 @@
 import { refuse } from "./reasons.js";
 import { CAP_NAME } from "./routes.js";
+import { isSandboxSeccompOpt } from "./seccomp-profile.js";
 import { isStrictObject, type StrictObject } from "./strict-json.js";
 
 /**
@@ -17,13 +18,46 @@ export interface CreatePolicy {
   paired: boolean;
   /** The pinned image references; the create's Image must be exactly one of them. */
   images: readonly string[];
+  /** The pinned egress proxy image: its create is held to the egress profile, any other to the
+   * sandbox profile. */
+  egressImage: string;
+  /** The platform's sandbox size maxima: a sandbox create above either refuses. */
+  maxima: SandboxMaxima;
   /** The create's `?name=`: `cap-device-<deviceId>-g<generation>` scopes its volume mounts. */
   name: string;
 }
 
+const DEVICE_ID = "([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})";
 /** A sandbox container's name (spec §2.5); the device ID is a UUID, so no prefix is ambiguous. */
-const DEVICE_CONTAINER =
-  /^cap-device-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})-g[A-Za-z0-9_.-]+$/;
+const DEVICE_CONTAINER = new RegExp(`^cap-device-${DEVICE_ID}-g[A-Za-z0-9_.-]+$`);
+/** A device's egress proxy container and its internal network (C4b): one each per device. */
+const DEVICE_EGRESS = new RegExp(`^cap-device-${DEVICE_ID}-egress$`);
+export const DEVICE_NETWORK = new RegExp(`^cap-device-${DEVICE_ID}-net$`);
+
+/** The device a container name belongs to, and as what; undefined for any other name. */
+export function deviceOfContainer(
+  name: string,
+): { device: string; kind: "instance" | "egress" } | undefined {
+  const instance = DEVICE_CONTAINER.exec(name)?.[1];
+  if (instance !== undefined) return { device: instance, kind: "instance" };
+  const egress = DEVICE_EGRESS.exec(name)?.[1];
+  return egress === undefined ? undefined : { device: egress, kind: "egress" };
+}
+
+/**
+ * The egress proxy's readiness probe (C4b): its own `/healthz`, probed every 100 ms while it
+ * starts. The transport waits for `healthy` before a command can use the proxy; the guard admits
+ * exactly this value, and only on the egress image.
+ */
+export const EGRESS_HEALTHCHECK = {
+  Test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3128/healthz"],
+  Interval: 30_000_000_000,
+  Timeout: 2_000_000_000,
+  Retries: 3,
+  StartPeriod: 30_000_000_000,
+  StartInterval: 100_000_000,
+} as const;
+const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 type Rule = (value: unknown) => boolean;
 
@@ -49,14 +83,25 @@ const MOUNT_KEYS: Readonly<Record<string, Rule>> = {
   readonly: oneOf(true, false),
 };
 
+/** After drop ALL only the sandbox agent may change ownership, signal and drop IDs. */
+export const AGENT_CAPABILITIES = ["CHOWN", "KILL", "SETGID", "SETUID"] as const;
+export function hasAgentCapabilities(value: unknown): boolean {
+  return (
+    Array.isArray(value) &&
+    value.length === AGENT_CAPABILITIES.length &&
+    AGENT_CAPABILITIES.every((cap) => value.includes(cap))
+  );
+}
+
 /**
  * HostConfig keys the profile sends. Absent from this table, and so refused even when empty:
- * Binds, Devices, DeviceRequests, DeviceCgroupRules, VolumesFrom, CapAdd, Capabilities,
+ * Binds, Devices, DeviceRequests, DeviceCgroupRules, VolumesFrom, Capabilities,
  * PortBindings, PublishAllPorts, Sysctls, CgroupParent, Links, ExtraHosts, MaskedPaths,
  * ReadonlyPaths, Annotations, Ulimits and the rest.
  */
 const HOST_CONFIG_KEYS: Readonly<Record<string, Rule>> = {
   privileged: oneOf(false),
+  capadd: hasAgentCapabilities,
   // Every capability dropped; Docker reads `all` as `ALL`.
   capdrop: (v) => Array.isArray(v) && v.length === 1 && (v[0] === "ALL" || v[0] === "all"),
   // Checked by the guard's network rule (`none` or a kernel network).
@@ -67,8 +112,13 @@ const HOST_CONFIG_KEYS: Readonly<Record<string, Rule>> = {
   cgroupnsmode: oneOf("", "private"),
   utsmode: oneOf(""),
   usernsmode: oneOf(""),
-  // Exactly no-new-privileges (C4 adds exactly the kernel's seccomp profile, spec §2.6).
-  securityopt: (v) => Array.isArray(v) && v.length === 1 && v[0] === "no-new-privileges",
+  // Exactly no-new-privileges and the kernel's own seccomp profile inline, in either order (spec
+  // §2.6): the profile text must hash to the pin, so no path, builtin or unconfined passes.
+  securityopt: (v) =>
+    Array.isArray(v) &&
+    v.length === 2 &&
+    v.includes("no-new-privileges") &&
+    v.some((opt) => isSandboxSeccompOpt(opt)),
   mounts: (v) =>
     Array.isArray(v) && v.every((m) => fieldsAllowed(m, MOUNT_KEYS, ["type", "source", "target"])),
   readonlyrootfs: oneOf(true),
@@ -103,7 +153,43 @@ const HOST_CONFIG_REQUIRED = [
   "capdrop",
   "readonlyrootfs",
   "init",
+  "pidslimit",
+  "memory",
+  "memoryswap",
+  "nanocpus",
 ] as const;
+
+/**
+ * The sandbox profile's exact values (spec §2.6; the transport's `dockerContainerBody`): a mount
+ * uses one of the device's three volumes. The two skills targets must occur together.
+ * Memory and CPU are the device's configured size, so the guard holds them to "no swap" only.
+ */
+export const SANDBOX_PIDS_LIMIT = 1024;
+/** The platform's sandbox size maxima, in Docker's units. */
+export interface SandboxMaxima {
+  memoryBytes: number;
+  nanoCpus: number;
+}
+/** The kernel's defaults for `sandbox.limits.maxMemoryMb` (256 GiB) and `maxCpu` (64 cores). */
+export const DEFAULT_SANDBOX_MAXIMA: SandboxMaxima = {
+  memoryBytes: 262_144 * 1024 * 1024,
+  nanoCpus: 64_000_000_000,
+};
+const SANDBOX_MOUNTS: Readonly<Record<string, { suffix: string; readOnly: boolean }>> = {
+  "/workspace": { suffix: "ws", readOnly: false },
+  "/skills": { suffix: "skills", readOnly: true },
+  "/opt/capybara/skills": { suffix: "skills", readOnly: false },
+  "/var/lib/capybara": { suffix: "state", readOnly: false },
+};
+const SANDBOX_TMPFS = ["/tmp", "/run/cap"];
+/** The egress proxy profile's exact values (C4b; rc.42's): mount-free, its image's user. */
+export const EGRESS_PROFILE = {
+  user: "1000",
+  pidsLimit: 128,
+  memory: 128 * 1024 * 1024,
+  nanoCpus: 500_000_000,
+  shmSize: 64 * 1024 * 1024,
+} as const;
 
 const TOP_KEYS: Readonly<Record<string, Rule>> = {
   // Checked by the image rule below.
@@ -113,6 +199,8 @@ const TOP_KEYS: Readonly<Record<string, Rule>> = {
   env: stringArray,
   cmd: stringArray,
   labels: stringMap,
+  // Only the egress proxy's own probe, held to the image by checkCreateFields.
+  healthcheck: (v) => sameJson(v, EGRESS_HEALTHCHECK),
   hostconfig: (v) => fieldsAllowed(v, HOST_CONFIG_KEYS, HOST_CONFIG_REQUIRED),
   networkingconfig: (v) => fieldsAllowed(v, NETWORKING_KEYS, []),
 };
@@ -151,27 +239,77 @@ export function checkCreateFields(create: unknown, policy: CreatePolicy): void {
     refuse("runtime_refused");
   const image = field(create, "image");
   if (typeof image !== "string" || !policy.images.includes(image)) refuse("image_refused");
-  if (!fieldsAllowed(create, TOP_KEYS, ["image", "hostconfig"])) refuse("create_refused");
-  // A device mounts only its own volumes. A create whose name is not a device's (the egress
-  // proxy's name is C4's) mounts nothing.
+  if (!fieldsAllowed(create, TOP_KEYS, ["image", "hostconfig", "user"])) refuse("create_refused");
   const mounts = field(host, "mounts");
+  const tmpfs = field(host, "tmpfs");
+  const memory = field(host, "memory");
+  if (field(host, "memoryswap") !== memory) refuse("create_refused");
+  const healthcheck = field(create, "healthcheck");
+  if (image === policy.egressImage) {
+    // The egress proxy mounts nothing and runs with fixed, small limits, under its device's name.
+    if (
+      field(host, "capadd") !== undefined ||
+      deviceOfContainer(policy.name)?.kind !== "egress" ||
+      healthcheck === undefined ||
+      field(host, "shmsize") !== EGRESS_PROFILE.shmSize ||
+      field(create, "user") !== EGRESS_PROFILE.user ||
+      (Array.isArray(mounts) && mounts.length > 0) ||
+      (isStrictObject(tmpfs) && Object.keys(tmpfs).length > 0) ||
+      field(host, "pidslimit") !== EGRESS_PROFILE.pidsLimit ||
+      memory !== EGRESS_PROFILE.memory ||
+      field(host, "nanocpus") !== EGRESS_PROFILE.nanoCpus
+    )
+      refuse("create_refused");
+    return;
+  }
+  if (
+    field(host, "capadd") === undefined ||
+    healthcheck !== undefined ||
+    field(create, "user") !== "0" ||
+    field(host, "pidslimit") !== SANDBOX_PIDS_LIMIT ||
+    (memory as number) > policy.maxima.memoryBytes ||
+    (field(host, "nanocpus") as number) > policy.maxima.nanoCpus
+  )
+    refuse("create_refused");
+  if (isStrictObject(tmpfs) && Object.keys(tmpfs).some((path) => !SANDBOX_TMPFS.includes(path)))
+    refuse("create_refused");
+  // A device mounts only its own volumes, each at its own target. A create whose name is not a
+  // device's mounts nothing.
   if (Array.isArray(mounts) && mounts.length > 0) {
     const device = DEVICE_CONTAINER.exec(policy.name)?.[1];
     if (device === undefined) refuse("create_refused");
+    const targets = new Set<string>();
     for (const mount of mounts) {
-      const source = field(mount as StrictObject, "source");
-      if (typeof source !== "string" || !source.startsWith(`cap-device-${device}-`))
+      const target = field(mount as StrictObject, "target");
+      // Own keys only: the table is a plain object with a prototype.
+      const expected =
+        typeof target === "string" && Object.hasOwn(SANDBOX_MOUNTS, target)
+          ? SANDBOX_MOUNTS[target]
+          : undefined;
+      if (
+        !expected ||
+        targets.has(target as string) ||
+        field(mount as StrictObject, "source") !== `cap-device-${device}-${expected.suffix}` ||
+        (field(mount as StrictObject, "readonly") ?? false) !== expected.readOnly
+      )
         refuse("create_refused");
+      targets.add(target as string);
     }
+    if (targets.has("/skills") !== targets.has("/opt/capybara/skills")) refuse("create_refused");
   }
 }
 
-/** An exec create: the transport's keys only, Cmd required, and never privileged. */
+/**
+ * An exec create: the transport's keys only, never privileged, and always the agent's one entry
+ * point started as root (spec §2.4: `/opt/cap/supervisor <subcommand> [ids]`, `User: "0"`). The
+ * command, its user and its environment travel in the request frame on stdin, so the exec itself
+ * carries no environment.
+ */
 const EXEC_KEYS: Readonly<Record<string, Rule>> = {
-  cmd: (v) => stringArray(v) && (v as unknown[]).length > 0,
-  user: isString,
-  workingdir: isString,
-  env: stringArray,
+  cmd: (v) => stringArray(v) && (v as unknown[]).length > 1 && (v as unknown[])[0] === AGENT_ENTRY,
+  user: oneOf("0"),
+  workingdir: (v) => typeof v === "string" && ABSOLUTE.test(v),
+  env: (v) => Array.isArray(v) && v.length === 0,
   attachstdin: oneOf(true, false),
   attachstdout: oneOf(true, false),
   attachstderr: oneOf(true, false),
@@ -179,8 +317,11 @@ const EXEC_KEYS: Readonly<Record<string, Rule>> = {
   privileged: oneOf(false),
 };
 
+/** The in-container agent's only entry point (image contract v2). */
+export const AGENT_ENTRY = "/opt/cap/supervisor";
+
 export function checkExecCreate(body: unknown): void {
-  if (!fieldsAllowed(body, EXEC_KEYS, ["cmd"])) refuse("create_refused");
+  if (!fieldsAllowed(body, EXEC_KEYS, ["cmd", "user"])) refuse("create_refused");
 }
 
 /**

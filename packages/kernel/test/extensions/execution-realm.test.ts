@@ -340,7 +340,6 @@ describe("PERMISSION_REALM_FIT", () => {
 
   it("matches today's isolated admission: trusted-only capabilities never fit isolation", () => {
     for (const family of [
-      "permissions.dialin",
       "permissions.deviceaccess",
       "permissions.fullaccess.rawegress",
     ] as const) {

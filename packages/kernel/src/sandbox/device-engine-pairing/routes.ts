@@ -1,5 +1,6 @@
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import { KernelConfigService } from "../../infra/config/kernel-config.service.js";
+import { AGENT_ENTRY } from "../device-engine-guard/create-body.js";
 import { DEVICE_ENGINE_API } from "../device-engine-guard/engine-wire.js";
 import { GuardRefusal } from "../device-engine-guard/reasons.js";
 import { isStrictObject, parseStrictJson } from "../device-engine-guard/strict-json.js";
@@ -54,6 +55,17 @@ export interface PinnedImages {
 export interface DockerRouteOptions {
   placement: EnginePlacement;
   images: PinnedImages;
+  /**
+   * The device the dispatch serves (a UUID). While a pinned image is missing, only this device's
+   * instances (`cap-device-<deviceId>-g…`) can be inspected, unpaused, stopped, killed or removed:
+   * a stop owed now must never wait on a registry.
+   */
+  deviceId: string;
+  /**
+   * The deployment's egress network (`cap-…`, never `cap-device-…`): the one network a create
+   * may name besides this device's own (C4b). The guard binds it to its own setting too.
+   */
+  egressNetwork: string;
   /** Commits allocation → resource under the lease generation (the caller's ledger, C5). */
   bind: DockerRoute["bind"];
   /** The host-held registry credential for the image pull. */
@@ -80,6 +92,13 @@ const PATH = /^\/v1\.44\/[A-Za-z0-9._:@/-]+$/;
 const HEADERS = new Set(["Content-Type", "X-Registry-Auth"]);
 /** One line of an image pull's progress stream; a longer line refuses the answer. */
 export const MAX_PULL_LINE = 64 * 1024;
+/** The agent's request frame bound (image contract v2): a 4-byte length and 8 MiB + 64 KiB. */
+export const MAX_AGENT_STDIN = 4 + 8 * 1024 * 1024 + 64 * 1024;
+/** The agent's stdout bound: its relay limit (twice the frame limit) plus framing. */
+export const MAX_AGENT_STDOUT = 2 * (8 * 1024 * 1024 + 64 * 1024) + 64 * 1024;
+/** An exec ID as dockerd mints it. */
+const EXEC_ID = /^[0-9a-f]{64}$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 interface Wire {
   method: "GET" | "POST" | "DELETE";
@@ -134,11 +153,18 @@ function strictWire(text: string, origin: string): Wire {
  * since the previous send, and only the attested connection carries it.
  *
  * Request rules the route enforces on top of the guard (the coordinator's C3 rules):
- * - while a pinned image is missing, only `images/create?fromImage=<that exact digest>` is sent;
+ * - while a pinned image is missing, only `images/create?fromImage=<that exact digest>` and the
+ *   stop path of the dispatch's own device (inspect, unpause, stop, kill and remove of a
+ *   `cap-device-<deviceId>-g…` container, and the agent's `kill <tags…>` exec in it) are sent:
+ *   an owed stop or kill never waits on a registry;
  * - a container create names a pinned image by digest and the placement's forced runtime;
  * - a container start or restart (Docker starts a created container on restart) follows a create
  *   on this route and an inspect of that container after it;
- * - an unpause names a container this route has inspected.
+ * - an unpause names a container this route has inspected;
+ * - an exec start is only the transport's attached one ({@link DockerRoute.attach}), once per exec
+ *   this route created and then inspected. The tunnel ends the connection by design (the guard
+ *   makes it terminal), so the next attest dials a fresh connection: the only dial after the
+ *   first, and never after a lost connection.
  *
  * Outcomes: a refusal before a business byte is written is `device.unavailable` (or not sent when
  * the route is unreachable). Once a business request is written, a lost connection, a non-2xx
@@ -157,6 +183,13 @@ class Route {
   private readonly created = new Map<string, { inspected: boolean; peer: string }>();
   /** Containers (by the path segment used) that a 2xx inspect on this route answered. */
   private readonly inspected = new Set<string>();
+  /**
+   * Execs created on this route, by ID: whether a 2xx inspect of each answered since, and whether
+   * it is the agent's `kill` on this device's instance (the one exec an owed stop needs).
+   */
+  private readonly execs = new Map<string, { inspected: boolean; kill: boolean }>();
+  /** The Ids this route's inspects or creates answered for this device's egress proxy. */
+  private readonly egressIds = new Set<string>();
   engineId = "";
 
   constructor(
@@ -242,7 +275,72 @@ class Route {
       deploymentId: row.deployment_id,
       image: this.options.images.sandbox,
       runtime: this.runtime,
+      imagesReady: this.ready,
     };
+  }
+
+  /**
+   * One short attached exec (spec §2.7): `POST /v1.44/exec/<id>/start` with `Upgrade: tcp` for an
+   * exec this route created and inspected, the one stdin frame, and Docker's stdout demultiplexed
+   * to its end. Needs a fresh attest like a send. A tunnel that ended cleanly leaves the route
+   * without a connection, which the next attest opens anew; a lost or invalid tunnel after the
+   * write is {@link DeviceEngineOutcomeUnknown} and the route is dead (never replayed).
+   */
+  async attach(text: string, stdin: Buffer, signal: AbortSignal): Promise<Buffer> {
+    signal.throwIfAborted();
+    const connection = this.connection;
+    if (!connection || this.dead || connection.closed) routeNotSent();
+    if (!this.attested) this.fail("not_attested");
+    this.attested = false;
+    const wire = strictWire(text, this.origin);
+    const id = /^\/v1\.44\/exec\/([^/]+)\/start$/.exec(wire.path)?.[1];
+    const body = wire.body;
+    if (
+      wire.method !== "POST" ||
+      !id ||
+      !EXEC_ID.test(id) ||
+      Object.keys(wire.query).length > 0 ||
+      Object.keys(wire.headers).length !== 1 ||
+      wire.headers["Content-Type"] !== "application/json" ||
+      !body ||
+      Object.keys(body).length !== 2 ||
+      body.Detach !== false ||
+      body.Tty !== false ||
+      !this.execs.get(id)?.inspected ||
+      stdin.length > MAX_AGENT_STDIN
+    )
+      this.fail("request_refused");
+    if (!this.ready && !this.execs.get(id)?.kill) this.fail("images_missing");
+    // One start per exec, whatever its outcome.
+    this.execs.delete(id);
+    let written = false;
+    let stdout: Buffer;
+    try {
+      stdout = await connection.upgrade(wire.path, {
+        headers: [["Content-Type", "application/json"]],
+        body: Buffer.from(JSON.stringify(body)),
+        stdin,
+        deadlineMs: ENGINE_CALL_DEADLINE_MS,
+        maxStdout: MAX_AGENT_STDOUT,
+        signal,
+        onWritten: () => {
+          written = true;
+          this.sent = true;
+        },
+      });
+    } catch (error) {
+      this.close();
+      if (signal.aborted) throw error;
+      if (!written) {
+        if (error instanceof DeviceEngineRouteRefusal) routeNotSent();
+        throw error;
+      }
+      throw new DeviceEngineOutcomeUnknown();
+    }
+    // The guard ended the connection with its tunnel: the next attest dials once more.
+    this.connection = undefined;
+    this.dialed = false;
+    return stdout;
   }
 
   async send(text: string, signal: AbortSignal): Promise<unknown> {
@@ -290,8 +388,44 @@ class Route {
     return this.answer(wire, kind, response, progress);
   }
 
+  /** The dispatch's own device's egress proxy, by name. */
+  private ownEgress(name: string) {
+    return name === `cap-device-${this.options.deviceId}-egress`;
+  }
+
+  /** One of the dispatch's own device's instances, by name. */
+  private ownInstance(name: string) {
+    const prefix = `cap-device-${this.options.deviceId}`;
+    return name.startsWith(prefix) && /^-g[A-Za-z0-9_.-]+$/.test(name.slice(prefix.length));
+  }
+
+  /**
+   * A request of the stop path on one of the dispatch's own device's instances: inspect, unpause,
+   * stop, kill and remove, and the agent's `kill <tags…>` exec (its create, its inspect, and its
+   * attached start in {@link attach}), so an owed stop or kill never waits on a registry; and
+   * the inspect and removal of the device's egress proxy, which a retirement removes.
+   */
+  private stopPath(wire: Wire, rest: string) {
+    const { method } = wire;
+    const exec = /^\/exec\/([^/]+)\/json$/.exec(rest);
+    if (exec) return method === "GET" && this.execs.get(exec[1] as string)?.kill === true;
+    const match = /^\/containers\/([^/]+)(\/json|\/unpause|\/stop|\/kill|\/exec)?$/.exec(rest);
+    if (!match) return false;
+    const [, name = "", verb] = match;
+    // A retirement removes the device's egress proxy too (C4b): its inspect and removal only.
+    if (this.ownEgress(name))
+      return (verb === "/json" && method === "GET") || (verb === undefined && method === "DELETE");
+    if (!this.ownInstance(name)) return false;
+    if (verb === "/exec") return method === "POST" && killExec(wire.body);
+    if (verb === "/json") return method === "GET";
+    if (verb === undefined) return method === "DELETE";
+    return method === "POST";
+  }
+
   /** The route's request rules; refused requests send nothing. */
-  private admit(wire: Wire): "pull" | "create" | "inspect" | "start" | "plain" {
+  private admit(
+    wire: Wire,
+  ): "pull" | "create" | "inspect" | "start" | "exec" | "exec-inspect" | "plain" {
     const rest = wire.path.slice(DEVICE_ENGINE_API.length);
     const images = this.options.images;
     if (wire.method === "POST" && rest === "/images/create") {
@@ -305,21 +439,44 @@ class Route {
         this.fail("request_refused");
       return "pull";
     }
-    if (!this.ready) this.fail("images_missing");
+    if (!this.ready && !this.stopPath(wire, rest)) this.fail("images_missing");
     if (wire.method === "POST" && rest === "/containers/create") {
       const body = wire.body ?? {};
       const host = body.HostConfig;
       const image = body.Image;
+      const name = wire.query.name;
+      // Bound to the dispatch's device (C4b): its instances on the sandbox image, its egress
+      // proxy on the egress image, and nothing of another device.
       if (
         typeof image !== "string" ||
         !DIGEST_REF.test(image) ||
-        (image !== images.sandbox && image !== images.egress) ||
         !isStrictObject(host) ||
         host.Runtime !== this.runtime ||
-        typeof wire.query.name !== "string"
+        typeof name !== "string" ||
+        !(
+          (this.ownInstance(name) && image === images.sandbox) ||
+          (this.ownEgress(name) && image === images.egress)
+        )
       )
         this.fail("request_refused");
       return "create";
+    }
+    if (wire.method === "POST" && rest === "/networks/create") {
+      const name = wire.body?.Name;
+      if (name !== `cap-device-${this.options.deviceId}-net` && name !== this.options.egressNetwork)
+        this.fail("request_refused");
+      return "plain";
+    }
+    const byId = /^\/containers\/([0-9a-f]{64})$/.exec(rest);
+    if (byId) {
+      // Only the Id of this device's egress proxy as answered on this route (review M1).
+      if (
+        wire.method !== "DELETE" ||
+        !this.egressIds.has(byId[1] as string) ||
+        Object.keys(wire.query).some((key) => key !== "force" && key !== "v")
+      )
+        this.fail("request_refused");
+      return "plain";
     }
     const inspect = /^\/containers\/([^/]+)\/json$/.exec(rest);
     if (wire.method === "GET" && inspect) return "inspect";
@@ -332,6 +489,10 @@ class Route {
     const unpause = /^\/containers\/([^/]+)\/unpause$/.exec(rest);
     if (unpause && (wire.method !== "POST" || !this.inspected.has(unpause[1] as string)))
       this.fail("request_refused");
+    // An exec starts only attached, through attach().
+    if (/^\/exec\/[^/]+\/start$/.test(rest)) this.fail("request_refused");
+    if (wire.method === "POST" && /^\/containers\/[^/]+\/exec$/.test(rest)) return "exec";
+    if (wire.method === "GET" && /^\/exec\/[^/]+\/json$/.test(rest)) return "exec-inspect";
     return "plain";
   }
 
@@ -366,6 +527,18 @@ class Route {
       throw error;
     }
     const rest = wire.path.slice(DEVICE_ENGINE_API.length);
+    if (
+      (kind === "create" || kind === "inspect") &&
+      isStrictObject(value) &&
+      typeof value.Id === "string" &&
+      EXEC_ID.test(value.Id) &&
+      this.ownEgress(
+        kind === "create"
+          ? (wire.query.name as string)
+          : (/^\/containers\/([^/]+)\/json$/.exec(rest)?.[1] as string),
+      )
+    )
+      this.egressIds.add(value.Id);
     if (kind === "create" && isStrictObject(value) && typeof value.Id === "string") {
       const name = wire.query.name as string;
       const entry = { inspected: false, peer: value.Id };
@@ -382,6 +555,16 @@ class Route {
         if (peer) peer.inspected = true;
       }
     }
+    if (kind === "exec" && isStrictObject(value) && typeof value.Id === "string")
+      if (EXEC_ID.test(value.Id)) {
+        const target = /^\/containers\/([^/]+)\/exec$/.exec(rest)?.[1] as string;
+        const kill = this.ownInstance(target) && killExec(wire.body);
+        this.execs.set(value.Id, { inspected: false, kill });
+      }
+    if (kind === "exec-inspect") {
+      const exec = this.execs.get(/^\/exec\/([^/]+)\/json$/.exec(rest)?.[1] as string);
+      if (exec) exec.inspected = true;
+    }
     if (kind === "start") {
       const target = /^\/containers\/([^/]+)\/(?:start|restart)$/.exec(rest)?.[1] as string;
       const entry = this.created.get(target);
@@ -391,6 +574,19 @@ class Route {
     return value;
   }
 }
+
+/** The agent's `kill <tag…>` exec body: its one entry point, the verb and at least one tag. */
+function killExec(body: Wire["body"]) {
+  const cmd = body?.Cmd;
+  return (
+    Array.isArray(cmd) &&
+    cmd.length >= 3 &&
+    cmd[0] === AGENT_ENTRY &&
+    cmd[1] === "kill" &&
+    cmd.slice(2).every((tag) => typeof tag === "string" && KILL_TAG.test(tag))
+  );
+}
+const KILL_TAG = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 function parse(body: Buffer): unknown {
   try {
@@ -495,7 +691,13 @@ export class DeviceEngineRoutes {
     if (!required) refuseRoute("placement_refused");
     const settings = configured(this.config);
     if (!settings) refuseRoute("route_unconfigured");
-    if (!DIGEST_REF.test(options.images.sandbox) || !DIGEST_REF.test(options.images.egress))
+    if (
+      !DIGEST_REF.test(options.images.sandbox) ||
+      !DIGEST_REF.test(options.images.egress) ||
+      !UUID.test(options.deviceId) ||
+      !/^cap-[a-z0-9][a-z0-9_.-]{0,62}$/.test(options.egressNetwork) ||
+      options.egressNetwork.startsWith("cap-device-")
+    )
       refuseRoute("request_refused");
     const route = new Route(
       this.pairings,
@@ -516,6 +718,7 @@ export class DeviceEngineRoutes {
       deploymentId: route.deploymentId,
       attest: (signal) => route.attest(signal),
       send: (wire, signal) => route.send(wire, signal),
+      attach: (wire, stdin, signal) => route.attach(wire, stdin, signal),
       bind: options.bind,
       secret: options.secret,
     };

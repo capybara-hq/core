@@ -7,7 +7,9 @@ import {
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { NextIntlClientProvider } from "next-intl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import zh from "../messages/zh.json";
 import { noOrgConversations, useConversationGroups } from "../src/components/shell/conversations";
 import type { ConversationGroupsPage } from "../src/lib/conversations";
 import { keys } from "../src/lib/query/keys";
@@ -78,9 +80,11 @@ let client: QueryClient = testQueryClient();
 
 const frame = (orgId: string, path?: string) => (
   <QueryClientProvider client={client}>
-    <DesignProvider locale="zh" link={Link as LinkComponent}>
-      <Harness orgId={orgId} {...(path ? { path } : {})} />
-    </DesignProvider>
+    <NextIntlClientProvider locale="zh" messages={zh} timeZone="UTC">
+      <DesignProvider locale="zh" link={Link as LinkComponent}>
+        <Harness orgId={orgId} {...(path ? { path } : {})} />
+      </DesignProvider>
+    </NextIntlClientProvider>
   </QueryClientProvider>
 );
 const show = (orgId: string, path?: string) => {
@@ -254,9 +258,18 @@ describe("useConversationGroups", () => {
       activity: "running" as "running" | "waiting" | null,
     });
     const targetGroup = (convs: ReturnType<typeof ext>[], more = false) => ({
-      key: "target/local-agents/claude-code",
+      key: "target/local-agents/claude-code/d2",
       agent: null,
-      target: { extension: "local-agents", targetKey: "claude-code", label: "Claude Code" },
+      target: {
+        extension: "local-agents",
+        targetKey: "claude-code",
+        label: "Claude Code",
+        deviceId: "d2",
+        deviceName: "MacBook",
+        deviceAvailable: true,
+        icon: "/logo.svg",
+        canNew: true,
+      },
       latestAt: "2026-10-20T06:32:00.000Z",
       conversations: convs,
       more,
@@ -278,15 +291,24 @@ describe("useConversationGroups", () => {
       const row = await screen.findByRole("link", { name: "修复构建" });
       expect(row.getAttribute("href")).toBe("/chat/e1");
       expect(row.getAttribute("aria-current")).toBe("page");
-      expect(screen.getByRole("button", { name: "Claude Code" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Claude Code · MacBook" })).toBeTruthy();
       expect(screen.getByRole("button", { name: "研究助手" })).toBeTruthy();
+    });
+
+    it("leaves history readable without offering a new conversation on a withdrawn device", async () => {
+      const g = targetGroup([ext("e1", "修复构建")]);
+      g.target.canNew = false;
+      stubApi({ [GROUPS]: () => json(200, { groups: [g], next: null }) });
+      show("o1");
+      expect(await screen.findByRole("link", { name: "修复构建" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: /与 Claude Code.*新建会话/ })).toBeNull();
     });
 
     it("More asks for the target's next conversations; ＋ picks the local agent", async () => {
       const calls = stubApi({
         [GROUPS]: () => json(200, { groups: [targetGroup([ext("e1", "一")], true)], next: null }),
-        "GET /api/v1/orgs/o1/conversations?target=local-agents%2Fclaude-code&after=e1": () =>
-          json(200, { conversations: [ext("e0", "二")], next: null }),
+        "GET /api/v1/orgs/o1/conversations?target=local-agents%2Fclaude-code&deviceId=d2&after=e1":
+          () => json(200, { conversations: [ext("e0", "二")], next: null }),
       });
       show("o1");
       await screen.findByRole("link", { name: "一" });
@@ -294,11 +316,15 @@ describe("useConversationGroups", () => {
       expect(await screen.findByRole("link", { name: "二" })).toBeTruthy();
       expect(
         calls.some((c) =>
-          c.url.endsWith("/conversations?target=local-agents%2Fclaude-code&after=e1"),
+          c.url.endsWith("/conversations?target=local-agents%2Fclaude-code&deviceId=d2&after=e1"),
         ),
       ).toBe(true);
-      await userEvent.click(screen.getByRole("button", { name: "与 Claude Code 新建会话" }));
-      expect(router.push).toHaveBeenCalledWith("/?agent=target%3Alocal-agents%3Aclaude-code");
+      await userEvent.click(
+        screen.getByRole("button", { name: "与 Claude Code · MacBook 新建会话" }),
+      );
+      expect(router.push).toHaveBeenCalledWith(
+        "/?agent=target%3Alocal-agents%3Aclaude-code&deviceId=d2",
+      );
     });
   });
 
@@ -354,9 +380,11 @@ describe("useConversationGroups", () => {
   it("no current org: an empty ready list, no request", () => {
     const calls = stubApi({});
     render(
-      <DesignProvider locale="zh" link={Link as LinkComponent}>
-        <Sidebar {...base} conversations={noOrgConversations("/")} mode="full" />
-      </DesignProvider>,
+      <NextIntlClientProvider locale="zh" messages={zh} timeZone="UTC">
+        <DesignProvider locale="zh" link={Link as LinkComponent}>
+          <Sidebar {...base} conversations={noOrgConversations("/")} mode="full" />
+        </DesignProvider>
+      </NextIntlClientProvider>,
     );
     expect(within(section()).getByText("还没有会话")).toBeTruthy();
     expect(calls).toHaveLength(0);

@@ -571,7 +571,7 @@ const tail = (lines: string[]) => lines.join("").trim() || "(empty)";
  * the kernel's probe walks (guard reachability, then the Engine). The guard refuses a request
  * without an owner secret, so the probe sends a fresh one, as the kernel does.
  */
-async function waitForEngine(
+export async function waitForEngine(
   engineUrl: string,
   timeoutMs: number,
   signal: AbortSignal | undefined,

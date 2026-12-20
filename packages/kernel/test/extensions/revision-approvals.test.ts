@@ -12,6 +12,7 @@ import {
   BootstrapReviewService,
   type BootstrapRevisionInput,
 } from "../../src/extensions/bootstrap-review.js";
+import { ExtensionHost } from "../../src/extensions/host.js";
 import { CUTOVER_PROTOCOL, InstallAttempts } from "../../src/extensions/install-attempts.js";
 import { ExtensionInstalls } from "../../src/extensions/installs.js";
 import { IsolationStatusReader } from "../../src/extensions/isolated/status.js";
@@ -638,6 +639,71 @@ describe("promotion", () => {
       expect(await grants.live(b.revision)).toBeUndefined();
     },
   );
+
+  it("rechecks pending provider services during initial and periodic convergence", async () => {
+    const name = "pending-provider";
+    const { revision, sha256 } = await stored(name, "1.0.0");
+    await asPlatform("install the fixture", () =>
+      k.app.get(ExtensionAdminOps).install(name, sha256, null),
+    );
+    const grant = await grants.record({
+      revision,
+      purposes: [{ key: "execution.full-access:server", ...purpose }],
+      realms: { server: ["host.no-isolation"] },
+      reviewHash: "review-before-transport",
+      approvalScope: { mode: "all" },
+      source: "review",
+      publisher,
+      approvedBy: null,
+    });
+    await sql`UPDATE capybara.extension_revision_grants
+      SET realms = '{"server":["execution.provider.unsupported:device-provider@2"]}'::jsonb
+      WHERE plugin = ${name}`.execute(raw);
+    await sql`UPDATE capybara.extension_installs SET desired_state = 'enabled',
+      approved_version = ${revision.version}, approved_sha512 = ${revision.sha512},
+      approved_generation = ${grant.generation}
+      WHERE name = ${name}`.execute(raw);
+    const stops = vi.spyOn(grants, "owePendingProviderStops");
+    try {
+      for (const periodic of [false, true]) {
+        stops.mockClear();
+        await k.app.get(ExtensionHost).converge(periodic);
+        expect(stops).toHaveBeenCalledWith(revision, grant.generation);
+      }
+    } finally {
+      stops.mockRestore();
+    }
+  });
+
+  it("leaves an unqualified device provider grant pending on promotion", async () => {
+    const name = "legacy-device-provider";
+    const a = await stored(name, "1.0.0");
+    const b = await stored(name, "2.0.0");
+    await asPlatform("install the serving package", () =>
+      k.app.get(ExtensionAdminOps).install(name, a.sha256, null),
+    );
+    await grants.record({
+      revision: b.revision,
+      purposes: [{ key: "execution.full-access:server", ...purpose }],
+      realms: { server: ["host.no-isolation"] },
+      reviewHash: "old",
+      approvalScope: { mode: "all" },
+      source: "review",
+      publisher,
+      approvedBy: null,
+    });
+    // Reproduce a pre-17 row without routing it through today's grant writer.
+    await sql`UPDATE capybara.extension_revision_grants
+      SET realms = '{"server":["execution.provider.unsupported:device-provider@2"]}'::jsonb,
+          keys = '["execution.full-access:server","provides:device-provider@2","permissions.dialin:capybara-device/10"]'::jsonb
+      WHERE plugin = ${name}`.execute(raw);
+    const before = await grants.installRevisions(name);
+    expect(await approvals.promote(b.revision, { publisher })).toMatchObject({
+      status: "pending",
+      reason: expect.stringMatching(/review.*server/),
+    });
+    expect((await grants.installRevisions(name)).approved).toEqual(before.approved);
+  });
 
   it("keeps a candidate with an incomplete historical grant pending", async () => {
     const name = "old-continuity";

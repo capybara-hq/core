@@ -1450,7 +1450,6 @@ async function childRevision(opts: { openGrant?: boolean; caller?: TestKernel } 
     manifest: fixture,
     section: { entry: "./index.mjs", manifest: staticManifestOf(fixture) },
     revision,
-    grant: { deviceProviderFixture: true },
     allowInsecureLoopback: true,
     identity: {
       login: url.username,

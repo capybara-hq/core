@@ -14,6 +14,7 @@ import {
   startTestRedis,
 } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
+import { sql } from "kysely";
 import { expect, it, vi } from "vitest";
 import { closeKernelApp, startKernelApp } from "../../src/app.js";
 import { ExternalConversationsService } from "../../src/conversations/external/external-conversations.service.js";
@@ -22,6 +23,7 @@ import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { issuePersonHandle, revokePersonHandle } from "../../src/device-access/person-handles.js";
 import { openExtensionCli } from "../../src/extensions/cli.js";
+import { ExtensionHost } from "../../src/extensions/host.js";
 import { NodeBudgetReader } from "../../src/extensions/isolated/node-budget.js";
 import { resolveUpstreamTarget } from "../../src/extensions/isolated/pg-upstream-target.js";
 import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js";
@@ -29,7 +31,6 @@ import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { ExtensionRevocations } from "../../src/extensions/revocation.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
-import { KERNEL_ISOLATION_TEST_SEAMS } from "../../src/lifecycle/tokens.js";
 import { createLogger } from "../../src/log.js";
 import { accountAuthority } from "../../src/sandbox/device-call-authority.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -199,9 +200,7 @@ it("runs targets on two apps with real child RPC, ordered drafts and grant withd
   // split database roles: the extension's own login, provisioned like the worker does
   await registerTestExtensionNames([name]);
   config.db = await prepareRlsTestDb(config.db);
-  const cli = await openExtensionCli(config, log, {
-    [KERNEL_ISOLATION_TEST_SEAMS]: { admission: { [name]: { conversationTargetFixture: true } } },
-  });
+  const cli = await openExtensionCli(config, log);
   const sub = new Redis(redis.url);
   try {
     const accountId = (
@@ -241,9 +240,6 @@ it("runs targets on two apps with real child RPC, ordered drafts and grant withd
         {
           logger: log,
           env: {},
-          [KERNEL_ISOLATION_TEST_SEAMS]: {
-            admission: { [name]: { conversationTargetFixture: true } },
-          },
         },
         { signals: new EventEmitter() },
       );
@@ -261,8 +257,63 @@ it("runs targets on two apps with real child RPC, ordered drafts and grant withd
       return { app, provider, pid: Number(list[0]?.target.label.en) };
     };
     pool.push(...(await Promise.all(Array.from({ length: 6 }, preload))));
-    const a = await start(0);
-    const b = await start(1);
+    // In this disposable database, tag each deferred writer just before grant_epoch
+    // (alphabetical trigger order). Count actual increments, including unexpected sources.
+    await sql`
+      CREATE TABLE public.epoch_sources (epoch bigint PRIMARY KEY, source text);
+      GRANT INSERT ON public.epoch_sources TO PUBLIC;
+      CREATE FUNCTION public.tag_writer() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        PERFORM set_config('test.epoch_source', TG_TABLE_NAME || ':' || TG_OP, true);
+        RETURN NULL;
+      END $$;
+      DO $$
+      DECLARE rel regclass;
+      BEGIN
+        FOR rel IN SELECT tgrelid FROM pg_trigger
+          WHERE tgname = 'grant_epoch' AND tgdeferrable LOOP
+          EXECUTE format('CREATE CONSTRAINT TRIGGER before_epoch AFTER INSERT OR UPDATE OR DELETE
+            ON %s DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.tag_writer()', rel);
+        END LOOP;
+      END $$;
+      CREATE FUNCTION public.trace_epoch() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        INSERT INTO public.epoch_sources VALUES (NEW.epoch, current_setting('test.epoch_source', true));
+        RETURN NULL;
+      END $$;
+      CREATE TRIGGER trace_epoch AFTER UPDATE ON capybara.extension_grant_epoch
+        FOR EACH ROW EXECUTE FUNCTION public.trace_epoch();
+    `.execute(raw);
+    const epoch = async () =>
+      (
+        await db
+          .selectFrom("extension_grant_epoch")
+          .select("epoch")
+          .where("id", "=", 1)
+          .executeTakeFirstOrThrow()
+      ).epoch;
+    const observedStart = async (index: number) => {
+      const before = await epoch();
+      const replica = await start(index);
+      const after = await epoch();
+      const sources = (
+        await sql<{
+          source: string;
+        }>`SELECT source FROM public.epoch_sources WHERE epoch > ${before} AND epoch <= ${after} ORDER BY epoch`.execute(
+          raw,
+        )
+      ).rows.map((r) => r.source);
+      expect(sources).toHaveLength(Number(BigInt(after) - BigInt(before)));
+      return { replica, sources };
+    };
+    const { replica: a, sources: firstSources } = await observedStart(0);
+    const { replica: b, sources: secondSources } = await observedStart(1);
+    expect({ firstSources, secondSources }).toEqual({
+      firstSources: ["extension_replica_status:INSERT"],
+      secondSources: [],
+    });
+    // biome-ignore lint/complexity/useLiteralKeys: drive the replica poll between authorization and publication.
+    const poll = a.app.get(ExtensionHost)["grantEpoch"];
     expect(a.pid).not.toBe(b.pid);
     expect([...children].map((child) => child.pid)).toEqual(expect.arrayContaining([a.pid, b.pid]));
     const seen: string[] = [];
@@ -302,6 +353,11 @@ it("runs targets on two apps with real child RPC, ordered drafts and grant withd
             optionId: "o",
           }),
         );
+      } catch (cause) {
+        const replica = provider === a.provider ? "A" : "B";
+        throw new Error(`Target fixture RPC failed on replica ${replica} during ${method}`, {
+          cause,
+        });
       } finally {
         revokePersonHandle(person);
       }
@@ -319,27 +375,74 @@ it("runs targets on two apps with real child RPC, ordered drafts and grant withd
     await invoke(b, "send");
     await vi.waitFor(() => expect(seen).toEqual(["first", "second", "third"]));
     // Both workers have warm target lanes. Hold A after reservation until B has joined.
-    const gateA = gate();
+    const reader = sub.duplicate();
+    const key = draftQueueKey(orgId, conversationId);
+    const reserved = gate();
+    const release = gate();
     const service = a.app.get(ExternalConversationsService);
     const authorize = service.authorizeDraft.bind(service);
     const spy = vi.spyOn(service, "authorizeDraft").mockImplementationOnce(async (...args) => {
-      await gateA.promise;
-      return authorize(...args);
+      reserved.open();
+      await release.promise;
+      await authorize(...args);
+      // Complete a real poll inside the original race window, before the synchronous fence.
+      await poll.refreshAfterCommit();
     });
-    const reader = sub.duplicate();
-    const key = draftQueueKey(orgId, conversationId);
-    const left = invoke(a, "send", "fourth");
     try {
-      await vi.waitFor(() => expect(spy).toHaveBeenCalledOnce());
-      const right = invoke(b, "send", "fifth");
-      await vi.waitFor(async () => expect(await reader.llen(key)).toBe(2));
-      gateA.open();
-      await Promise.all([left, right]);
+      // Connect before either reservation starts its Redis deadline. Start B on the
+      // actual reservation callback and observe both RPC failures from the outset.
+      expect(await reader.llen(key)).toBe(0);
+      const left = invoke(a, "send", "fourth");
+      const right = reserved.promise.then(() => invoke(b, "send", "fifth"));
+      const both = Promise.all([left, right]);
+      await Promise.race([
+        both.then(() => {
+          throw Error("Draft calls completed before release");
+        }),
+        waitFor(async () => (await reader.llen(key)) === 2, 1000, "both draft reservations", 5),
+      ]);
+      expect(spy).toHaveBeenCalledOnce();
+      release.open();
+      await both;
       await vi.waitFor(() => expect(seen.slice(3)).toEqual(["fourth", "fifth"]));
     } finally {
-      gateA.open();
+      release.open();
       reader.disconnect();
       spy.mockRestore();
+    }
+    // A different serving revision still invalidates the confirmed lease in that window.
+    const previous = await epoch();
+    // Keep revalidation pending even if the periodic poll observes the insert first.
+    // biome-ignore lint/complexity/useLiteralKeys: pause only the asynchronous lease recheck.
+    const leases = a.app.get(ExtensionHost)["revisionLeases"];
+    const revalidate = leases.epochChanged.bind(leases);
+    const resume = gate();
+    const pending = vi.spyOn(leases, "epochChanged").mockImplementationOnce(async () => {
+      await resume.promise;
+      await revalidate();
+    });
+    const change = vi.spyOn(service, "authorizeDraft").mockImplementationOnce(async (...args) => {
+      await authorize(...args);
+      await sql`INSERT INTO capybara.extension_replica_status
+        (replica_id, plugin, version, source, state, serving_sha256, serving_sha512)
+        SELECT 'new-revision', plugin, version, source, state, serving_sha256, repeat('b',128)
+        FROM capybara.extension_replica_status WHERE plugin=${name} AND state='loaded' LIMIT 1`.execute(
+        raw,
+      );
+      await poll.refreshAfterCommit();
+    });
+    try {
+      await expect(invoke(a, "send", "fenced")).rejects.toMatchObject({
+        cause: { code: "failed" },
+      });
+      expect(change).toHaveBeenCalledOnce();
+      expect(pending).toHaveBeenCalledOnce();
+      expect(BigInt(await epoch()) - BigInt(previous)).toBe(1n);
+    } finally {
+      resume.open();
+      await pending.mock.results[0]?.value;
+      pending.mockRestore();
+      change.mockRestore();
     }
     const state = () =>
       withOrgScope(orgId, () =>

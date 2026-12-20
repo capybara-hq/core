@@ -15,13 +15,16 @@ import { expect, it, vi } from "vitest";
 import { closeKernelApp, startKernelApp } from "../../src/app.js";
 import { ScopeWriter } from "../../src/catalog/scope-writer.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
+import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
+import { orgCatalogDrift } from "../../src/erasure/org-catalog.js";
 import { openExtensionCli } from "../../src/extensions/cli.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import type { IsolatedInvocationGrant } from "../../src/extensions/isolated/authorization.js";
 import { isolatedRevision } from "../../src/extensions/isolated/revision.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { KERNEL_MIGRATIONS_DIR, KERNEL_SCHEMA } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
 import { runConfig } from "../helpers/runs.js";
@@ -201,5 +204,39 @@ it("bounds a missed revocation and an epoch outage to 5 s on the sibling, and ke
     await raw.destroy();
     vi.restoreAllMocks();
     await Promise.all([postgres.stop(), redis.stop(), rm(root, { force: true, recursive: true })]);
+  }
+});
+
+it("counts an arrival while the only equivalent sibling is being deleted", async () => {
+  const pg = await startTestPostgres();
+  const raw = createDb(pg.url, 2);
+  try {
+    await migrate(pg.url, { schema: KERNEL_SCHEMA, dir: KERNEL_MIGRATIONS_DIR });
+    expect(await orgCatalogDrift(kernelDb(raw))).toBeUndefined();
+    const epoch = async () =>
+      BigInt(
+        (
+          await kernelDb(raw)
+            .selectFrom("extension_grant_epoch")
+            .select("epoch")
+            .where("id", "=", 1)
+            .executeTakeFirstOrThrow()
+        ).epoch,
+      );
+    const arrive = (id: string) =>
+      sql`INSERT INTO capybara.extension_replica_status
+      (plugin,replica_id,source,state,version,serving_sha512)
+      VALUES ('racing',${id},'config','loaded','1',repeat('a',128))`.execute(raw);
+    await arrive("a");
+    const initial = await epoch();
+    await raw.transaction().execute(async (tx) => {
+      await sql`DELETE FROM capybara.extension_replica_status WHERE plugin='racing'`.execute(tx);
+      await arrive("b");
+      expect((await epoch()) - initial).toBe(1n);
+    });
+    expect((await epoch()) - initial).toBe(2n);
+  } finally {
+    await raw.destroy();
+    await pg.stop();
   }
 });

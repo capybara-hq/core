@@ -22,8 +22,9 @@
 #   5. object storage on the web origin (the bootstrap plugin object-store-s3): an attachment's
 #      presigned upload and download go through web's proxy (the client uses another Host than the
 #      signed one, like behind a front proxy);
-#   6. networks: web reaches only api, the gateway (device connections) and the S3 gateway; the default sandbox-proxy publishes no port and
-#      only the kernel roles (api, worker, gateway) reach it;
+#   6. networks: web reaches only api, the gateway (device connections) and the S3 gateway; the
+#      default sandbox-proxy publishes no port, only the kernel roles (api, worker, gateway) reach
+#      it, and it reaches device-engine-guard (the only holder of docker.sock) on its Unix socket;
 #   7. PostgreSQL 14 on fresh volumes: db-roles fails with a clear error, so init and api never
 #      start;
 #   8. a fresh isolation host (the isolation-host overlay's settings, no Engine): init reviews
@@ -36,7 +37,6 @@
 #   (docker/bootstrap-preseed.json) with no approval step, and a stale preseed grants nothing,
 #   leaves init passing (the batch is already granted, so the start gate stays clear) and makes the
 #   start log the approve command.
-# (`pnpm check` keeps the inline haproxy config in sync with docker/sandbox-proxy/haproxy.cfg.)
 # Written for bash 3.2 (macOS) too. Needs Docker, node and curl on the host, and
 # pnpm with dependencies installed unless MODEL_FAKE_TGZ is given; init needs the npm registry.
 #
@@ -102,6 +102,8 @@ dc_iso() {
 drop_engine_networks() {
   docker network rm "${PROJECT}_extension-engine" "${PROJECT}_extension-engine-backend" \
     >/dev/null 2>&1 || true
+  # and the overlay's probe volume, which the proxy's one-off run creates
+  docker volume rm "${PROJECT}_device-engine-probe" >/dev/null 2>&1 || true
 }
 
 cleanup() {
@@ -137,6 +139,12 @@ WEB_PORT="$(node -e 'const s = require("node:net").createServer().listen(0, "127
   console.log(s.address().port); s.close(); });')"
 # Local images: no registry prefix, tag "test" (the tags docker/test/{kernel,web}-image.sh use).
 # The database values are the quickstart's: compose builds every URL from them.
+# The guard reads the caller secret from a file bind mount (it is read-only). World-readable
+# here so uid 10003 reads it on any host; a deployment makes it 0400 and owned by 10003.
+CALLER_SECRET="$(head -c 32 /dev/urandom | base64)"
+CALLER_SECRET_FILE="$TMP/device_engine_caller_secret"
+printf '%s' "$CALLER_SECRET" >"$CALLER_SECRET_FILE"
+chmod 0444 "$CALLER_SECRET_FILE"
 cat >"$ENV_FILE" <<EOF
 CAPYBARA_IMAGE_PREFIX=
 CAPYBARA_VERSION=$TAG
@@ -153,6 +161,10 @@ CAPYBARA_INIT_ADMIN_LOGIN=$ADMIN
 CAPYBARA_INIT_ADMIN_NAME=Root
 CAPYBARA_SETUP_TOKEN=$SETUP_TOKEN
 CAPYBARA_OFFICIAL_MARKETPLACE=false
+CAPYBARA_DEPLOYMENT_ID=$(hex 16 | sed -E 's/^(.{8})(.{4}).(.{3}).(.{3})(.{12})$/\1-\2-4\3-a\4-\5/')
+CAPYBARA_DEVICE_ENGINE_CALLER_SECRET=$CALLER_SECRET
+CAPYBARA_DEVICE_ENGINE_CALLER_SECRET_FILE=$CALLER_SECRET_FILE
+CAPYBARA_DOCKER_GID=$(stat -c %g /var/run/docker.sock 2>/dev/null || stat -L -f %g /var/run/docker.sock)
 EOF
 if [ -n "$ISOLATION_ENV" ]; then
   [ -f "$ISOLATION_ENV" ] || fail "SMOKE_ISOLATION_ENV=$ISOLATION_ENV does not exist"
@@ -215,10 +227,21 @@ const cfg = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))
 const nets = (s) => Object.keys(s.networks ?? { default: null }).sort();
 const on = (net) => Object.entries(cfg.services).filter(([, s]) => nets(s).includes(net)).map(([n]) => n).sort().join(" ");
 const proxy = cfg.services["sandbox-proxy"];
+const guard = cfg.services["device-engine-guard"];
 if (!cfg.networks.sandbox.internal || nets(proxy).join(",") !== "sandbox") throw new Error("sandbox proxy network");
-if (proxy.volumes.length !== 1 || proxy.volumes[0].source !== "/var/run/docker.sock" ||
-    proxy.volumes[0].target !== "/var/run/docker.sock") throw new Error("sandbox proxy socket mount");
+// sandbox-proxy reaches only the guard socket; the guard, on no network, alone holds docker.sock
+if (proxy.volumes.length !== 1 || proxy.volumes[0].target !== "/run/capybara-device-engine-guard")
+  throw new Error("sandbox proxy mounts something but the guard socket volume");
+if (guard.network_mode !== "none" || (guard.ports ?? []).length !== 0) throw new Error("guard network");
+if (!guard.volumes.some((v) => v.source === "/var/run/docker.sock" && v.target === "/var/run/docker.sock"))
+  throw new Error("guard socket mount");
+for (const [name, s] of Object.entries(cfg.services))
+  if (name !== "device-engine-guard" && (s.volumes ?? []).some((v) => /docker\.sock$/.test(v.source ?? "")))
+    throw new Error(`${name} mounts the Docker socket`);
 for (const role of ["api", "worker", "gateway"]) {
+  if (cfg.services[role].environment.CAPYBARA_SANDBOX__DOCKER_ENGINE__URL !== "http://sandbox-proxy:2375") {
+    throw new Error(`missing the Docker route URL on ${role}`);
+  }
   if (cfg.services[role].environment.CAPYBARA_EXTENSION_CONFIG__DEVICE_DOCKER__ENDPOINT !== "tcp://sandbox-proxy:2375") {
     throw new Error(`missing default Docker endpoint on ${role}`);
   }
@@ -250,8 +273,8 @@ console.log(`${on("frontend")} | ${on("objectstore")} | ${on("devices")} | ${net
       -e EXTENSION_ENGINE_GUARD=127.0.0.1:2376 --entrypoint haproxy extension-engine-proxy \
       -c -f /usr/local/etc/haproxy/haproxy.cfg
 )
-# That run created the overlay's networks, which no `down` below knows: remove them now (Docker
-# has a limited number of address pools).
+# That run created the overlay's networks and probe volume, which no `down` below knows: remove
+# them now (Docker has a limited number of address pools).
 drop_engine_networks
 # The guard is on an isolated backend network. Only it receives the extension Engine socket.
 node -e '
@@ -295,7 +318,7 @@ missing_out="$(dc_base run --rm --no-deps -T -e CAPYBARA_DB_RUNTIME_PASSWORD= db
   || fail "db-roles did not refuse a missing password ($code): $missing_out"
 
 if [ "${ISOLATION_CONFIG_ONLY:-}" = "1" ]; then
-  echo "==> validate the base sandbox proxy's inline configuration"
+  echo "==> validate the base sandbox proxy's configuration (docker/sandbox-proxy/haproxy.cfg)"
   dc_base run --rm -T --no-deps --entrypoint haproxy sandbox-proxy -c -f /usr/local/etc/haproxy/haproxy.cfg
   exit 0
 fi
@@ -728,20 +751,25 @@ probe() {
 fetch("http://sandbox-proxy:2375" + process.argv[1], { signal: AbortSignal.timeout(5000) })
   .then((r) => console.log(r.status), () => console.log(0));' "$2"
 }
+# The guard's challenge (answered by device-engine-guard itself, through the proxy and its Unix
+# socket) is the end-to-end probe: 200 proves sandbox-proxy -> guard socket -> guard.
+[ -n "$(dc ps -q device-engine-guard)" ] || fail "device-engine-guard did not start with the default services"
 st=""
 for _ in $(seq 1 30); do
-  st="$(probe worker /_ping)"
+  st="$(probe worker /_capybara/challenge)"
   [ "$st" = "200" ] && break
   sleep 1
 done
-[ "$st" = "200" ] || fail "worker -> sandbox-proxy /_ping: $st"
+[ "$st" = "200" ] || fail "worker -> sandbox-proxy -> guard /_capybara/challenge: $st"
 [ "$(probe worker /containers/json)" = "403" ] || fail "sandbox-proxy allowed /containers/json"
+# Business bytes before an attest: the guard answers 403 and forwards nothing.
+[ "$(probe worker /v1.44/version)" = "403" ] || fail "the guard forwarded /v1.44/version before an attest"
 # every kernel role calls the sandbox provider: api (plugin UI routes), gateway (live views)
 for role in api gateway; do
-  [ "$(probe "$role" /_ping)" = "200" ] || fail "$role cannot reach sandbox-proxy"
+  [ "$(probe "$role" /_capybara/challenge)" = "200" ] || fail "$role cannot reach sandbox-proxy"
 done
-[ "$(probe web /_ping)" = "0" ] || fail "web reaches sandbox-proxy"
-echo "    no published port; api, worker and gateway get /_ping 200, /containers/json 403; web can't reach it"
+[ "$(probe web /_capybara/challenge)" = "0" ] || fail "web reaches sandbox-proxy"
+echo "    no published port; api, worker and gateway reach the guard's challenge, /containers/json and an unattested /v1.44/version get 403; web can't reach it"
 
 # Each project below takes its own networks: free the main project's first (Docker has a limited
 # number of address pools)

@@ -71,7 +71,12 @@ export const conversationGroupsQuery = (orgId: string, search: ConversationSearc
 /** A group's next rows (the sidebar's More), after its last shown row. */
 export const moreConversationsQuery = (
   orgId: string,
-  opts: { agentId?: string; target?: string; after?: string } & ConversationSearch,
+  opts: {
+    agentId?: string;
+    target?: string;
+    deviceId?: string;
+    after?: string;
+  } & ConversationSearch,
 ) =>
   defineQuery({
     key: keys.org(orgId).conversationGroupsMore("rows", JSON.stringify(opts)),
@@ -91,10 +96,21 @@ export const moreGroupsQuery = (orgId: string, opts: { after: string } & Convers
 export const CONVERSATION_PAGE = 30;
 
 /** What narrows the by-time list: a title substring and one agent. */
-export type ConversationListSearch = { q?: string; agentId?: string };
+export type ConversationListSearch = {
+  q?: string;
+  agentId?: string;
+  target?: string;
+  deviceId?: string;
+};
 
 const listParams = (s: ConversationListSearch, after?: string) =>
-  JSON.stringify([s.q?.trim() ?? "", s.agentId ?? "", after ?? ""]);
+  JSON.stringify([
+    s.q?.trim() ?? "",
+    s.agentId ?? "",
+    s.target ?? "",
+    s.deviceId ?? "",
+    after ?? "",
+  ]);
 
 /**
  * A page of the conversations page (`GET …/conversations`, my conversations by time, newest
@@ -113,6 +129,8 @@ export const conversationListQuery = (
         limit: CONVERSATION_PAGE,
         ...(search.q?.trim() ? { q: search.q } : {}),
         ...(search.agentId ? { agentId: search.agentId } : {}),
+        ...(search.target ? { target: search.target } : {}),
+        ...(search.deviceId ? { deviceId: search.deviceId } : {}),
         ...(after !== undefined ? { after } : { withTotal: true }),
       }),
     freshness: "live",

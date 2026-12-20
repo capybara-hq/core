@@ -52,7 +52,7 @@ export function testModelLoadMemberFor(
  *
  * The points are derived from the plugin's admission flags, never listed freely:
  * `modelProviderFixture` gives `model-provider@2` (the binding's identity is the reviewed
- * revision's, never the seam's), `conversationTargetFixture` gives `conversation-target@1`,
+ * revision's, never the seam's),
  * `identitySourceFixture` gives `identity-source@1`, `pushProviderFixture` gives `push-provider@1`,
  * `deviceAccessFixture` gives the seam entry `device-access` (`DEVICE_ACCESS_SEAM_ENTRY`), which
  * drops the server forcing keys of the device-access families but not the host family's
@@ -72,7 +72,6 @@ export function testIsolatedPointsFor(
   if (flags?.modelProviderFixture === true) points.push("model-provider@2");
   if (flags?.identitySourceFixture === true) points.push("identity-source@1");
   if (flags?.channelFixture === true) points.push("channel@1");
-  if (flags?.conversationTargetFixture === true) points.push("conversation-target@1");
   if (flags?.pushProviderFixture === true) points.push("push-provider@1");
   if (flags?.deviceProviderFixture === true) points.push("device-provider@2");
   if (flags?.deviceAccessFixture === true) points.push(DEVICE_ACCESS_SEAM_ENTRY);
@@ -80,9 +79,9 @@ export function testIsolatedPointsFor(
 }
 
 /**
- * In-process `device-e2b` is refused by name (spec §2, D1). Until the 5.3a marking the refusal
+ * In-process `device-e2b` is refused by name (spec §2, D1). Until the E2B marking (#2312) the refusal
  * holds only while the seam isolates `device-e2b`'s provider, so the released in-process plugin
- * keeps working in production. 5.3a drops the seam condition.
+ * keeps working in production. The E2B marking in #2312 removes that condition.
  */
 export function inProcessE2bRefused(
   options: KernelIsolationTestSeams | undefined,
