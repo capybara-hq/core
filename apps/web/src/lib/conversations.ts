@@ -1320,7 +1320,16 @@ export interface ConversationGroup {
   key: string;
   agent: ConversationAgent | null;
   /** A local agent's group: its target; the label is its newest conversation's. */
-  target: { extension: string; targetKey: string; label: string } | null;
+  target: {
+    extension: string;
+    targetKey: string;
+    label: string;
+    deviceId: string | null;
+    deviceName: string | null;
+    deviceAvailable: boolean;
+    icon: string | null;
+    canNew: boolean;
+  } | null;
   /** The group's latest activity (ISO). */
   latestAt: string;
   /** At most `perGroup`, newest first. */
@@ -1397,6 +1406,7 @@ export const listConversations = (
     agentId?: string;
     /** Only a local agent's conversations: `<extension>/<targetKey>`. */
     target?: string;
+    deviceId?: string;
     after?: string;
     limit?: number;
     withTotal?: boolean;
@@ -1406,6 +1416,7 @@ export const listConversations = (
     `${base(orgId)}${query({
       agentId: opts.agentId,
       target: opts.target,
+      deviceId: opts.deviceId,
       after: opts.after,
       limit: opts.limit,
       withTotal: opts.withTotal === true && opts.after === undefined ? "true" : undefined,

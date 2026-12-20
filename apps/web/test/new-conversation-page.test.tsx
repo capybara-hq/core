@@ -7,6 +7,7 @@ import {
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { NextIntlClientProvider } from "next-intl";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
@@ -392,9 +393,11 @@ describe("the new conversation page (agent profile design §4)", () => {
     stubApi({ [`GET ${ORG}/conversations/groups`]: () => new Promise<Response>(() => {}) });
     render(
       <QueryClientProvider client={client}>
-        <DesignProvider locale="en" link={Link as LinkComponent}>
-          <SidebarHarness />
-        </DesignProvider>
+        <NextIntlClientProvider locale="en" messages={en} timeZone="UTC">
+          <DesignProvider locale="en" link={Link as LinkComponent}>
+            <SidebarHarness />
+          </DesignProvider>
+        </NextIntlClientProvider>
       </QueryClientProvider>,
     );
     const head = (name: string) =>
@@ -1636,6 +1639,16 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
     );
     expect(await screen.findByText(en.chat.targetDeviceOnly)).toBeTruthy();
     expect(input().getAttribute("aria-placeholder")).toBe("What should Codex CLI do?");
+  });
+
+  it("prefers the group device to the account default", async () => {
+    await renderRouteWithCache(
+      "/?agent=target%3Aagent-codex%3Acodex&deviceId=e2",
+      withTargets([
+        targetItem("codex", "Codex CLI", [deviceOptions("e1", true), deviceOptions("e2", true)]),
+      ]),
+    );
+    expect(picker(en.chat.pickDevice)?.textContent).toContain("Build box");
   });
 
   it("pickers show the target's models, efforts and modes", async () => {
