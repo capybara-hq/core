@@ -1,4 +1,5 @@
 import {
+  type DeviceStream,
   type DevicesCtx,
   type DialInChannel,
   DialInStreamElsewhereError,
@@ -301,7 +302,7 @@ export class DeviceControls {
 
   /** Only the holder's gateway can bind a stream. The existing gateway bounds the open to 15 s. */
   openStream(target: unknown, open: DialInChannel["openStream"]) {
-    const { deviceId, connection, maxFrameBytes, budget } = this.binding;
+    const { deviceId, connection, maxFrameBytes } = this.binding;
     if (this.invocation.laneScope().role !== "gateway" || !connection) refused();
     const wire = deviceJson(target, maxFrameBytes);
     return this.issue("openStream", async (signal) => {
@@ -309,77 +310,86 @@ export class DeviceControls {
         signal,
         expectedConnectionId: connection.connectionId,
       });
-      let sink = new CodecSink(maxFrameBytes, budget);
-      let ended = false;
-      const end = () => {
-        ended = true;
-        signal.removeEventListener("abort", abort);
-        sink.close();
-      };
-      const abort = () => {
-        end();
-        stream.close("device control ended");
-      };
-      if (signal.aborted) {
+      return this.holdStream(stream, signal);
+    });
+  }
+
+  /** The host owns all message handles, including those of a cloud relay. */
+  holdStream(
+    stream: Pick<DeviceStream, "closed" | "messages" | "close" | "send">,
+    signal: AbortSignal,
+  ) {
+    const { maxFrameBytes, budget } = this.binding;
+    let sink = new CodecSink(maxFrameBytes, budget);
+    let ended = false;
+    const end = () => {
+      ended = true;
+      signal.removeEventListener("abort", abort);
+      sink.close();
+    };
+    const abort = () => {
+      end();
+      stream.close("device control ended");
+    };
+    if (signal.aborted) {
+      abort();
+      refused();
+    }
+    signal.addEventListener("abort", abort, { once: true });
+    // The machine may end the stream on its own (the service exited): the holder hears it
+    // at once instead of on its next read or at the deadline.
+    const closed = () => {
+      end();
+      this.streamEnded = true;
+      const listener = this.streamListener;
+      this.streamListener = undefined;
+      listener?.();
+    };
+    void stream.closed.then(closed, closed);
+    const messages = stream.messages[Symbol.asyncIterator]();
+    const read: Action = async () => {
+      const next = await messages.next();
+      if (next.done) return { closed: true };
+      if (next.value.byteLength > maxFrameBytes) refused();
+      const bytes = Buffer.from(next.value);
+      if (machineCredential.test(bytes.toString("latin1"))) {
         abort();
         refused();
       }
-      signal.addEventListener("abort", abort, { once: true });
-      // The machine may end the stream on its own (the service exited): the holder hears it
-      // at once instead of on its next read or at the deadline.
-      const closed = () => {
-        end();
-        this.streamEnded = true;
-        const listener = this.streamListener;
-        this.streamListener = undefined;
-        listener?.();
-      };
-      void stream.closed.then(closed, closed);
-      const messages = stream.messages[Symbol.asyncIterator]();
-      const read: Action = async () => {
-        const next = await messages.next();
-        if (next.done) return { closed: true };
-        if (next.value.byteLength > maxFrameBytes) refused();
-        const bytes = Buffer.from(next.value);
-        if (machineCredential.test(bytes.toString("latin1"))) {
-          abort();
-          refused();
-        }
-        const body = this.body(bytes.toString("base64"));
-        return { body, read: this.issue("read", read) };
-      };
-      // A fresh single-use reference is credit for exactly one segment. The final
-      // segment earns the next reference only after the machine accepts the message.
-      const send: Action = async (_, input) => {
-        if (ended || input.kind !== "send" || (!input.final && !input.bytes.length)) refused();
-        try {
-          if (input.bytes.length) sink.write(input.bytes);
-          if (input.final) {
-            await stream.send(sink.take());
-            sink.close();
-            sink = new CodecSink(maxFrameBytes, budget);
-          }
-          return { send: this.issue("send", send) };
-        } catch (error) {
-          abort();
-          throw error;
-        }
-      };
+      const body = this.body(bytes.toString("base64"));
+      return { body, read: this.issue("read", read) };
+    };
+    // A fresh single-use reference is credit for exactly one segment. The final
+    // segment earns the next reference only after the machine accepts the message.
+    const send: Action = async (_, input) => {
+      if (ended || input.kind !== "send" || (!input.final && !input.bytes.length)) refused();
       try {
-        return {
-          read: this.issue("read", read),
-          send: this.issue("send", send),
-          close: this.issue("close", async () => {
-            if (!ended) abort();
-            await stream.closed;
-            return { closed: true };
-          }),
-        };
+        if (input.bytes.length) sink.write(input.bytes);
+        if (input.final) {
+          await stream.send(sink.take());
+          sink.close();
+          sink = new CodecSink(maxFrameBytes, budget);
+        }
+        return { send: this.issue("send", send) };
       } catch (error) {
         abort();
         throw error;
       }
-    });
+    };
+    try {
+      return {
+        read: this.issue("read", read),
+        send: this.issue("send", send),
+        close: this.issue("close", async () => {
+          if (!ended) abort();
+          await stream.closed;
+          return { closed: true };
+        }),
+      };
+    } catch (error) {
+      abort();
+      throw error;
+    }
   }
 
   /** One report per reference. The receiver captures the original live tool call. */

@@ -172,7 +172,12 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
     return vm.envdAccessToken;
   };
   const readyPrefix = "ready:" + bound.generation + ":";
-  async function agent(verb: string, fields: Record<string, unknown> = {}, ids: string[] = []) {
+  async function agent(
+    verb: string,
+    fields: Record<string, unknown> = {},
+    ids: string[] = [],
+    signal = bound.signal,
+  ) {
     // Exec releases the launch writer before collecting output. A resume can have
     // invalidated this incarnation in the gap. Serialize only the individual poll.
     if (!writer && (verb === "tail" || verb === "status")) {
@@ -186,9 +191,14 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
         await backend.publishNetwork(bound, poll.writer, poll.previous);
       }
     }
-    return sendAgent(verb, fields, ids);
+    return sendAgent(verb, fields, ids, signal);
   }
-  async function sendAgent(verb: string, fields: Record<string, unknown>, ids: string[]) {
+  async function sendAgent(
+    verb: string,
+    fields: Record<string, unknown>,
+    ids: string[],
+    signal = bound.signal,
+  ) {
     const input = agentFrame(fields);
     attempt();
     // Read-only polls inspect once. Still check the allocation, grant and writer
@@ -205,7 +215,20 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
       [verb, ...ids],
       input,
       verb === "tail" || verb === "status" ? pollToken : token,
-      bound.signal,
+      signal,
+    );
+  }
+  // Terminal cleanup can only close the exact original relay. Never resolve
+  // another sandbox or reconnect after the stream authority has ended.
+  async function closeRelay(relay: string) {
+    const access = pinnedToken ?? refuse();
+    return deps.endpoint.runAgent(
+      pin,
+      id,
+      ["service.close", relay],
+      agentFrame({ generation: bound.generation }),
+      async () => access,
+      AbortSignal.timeout(2500),
     );
   }
   async function upload(staging: string, bytes: Uint8Array) {
@@ -243,6 +266,7 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
     check,
     agent,
     upload,
+    closeRelay,
     readyPrefix,
     profile: row.profile_digest,
     setWriter: (id?: string) => {

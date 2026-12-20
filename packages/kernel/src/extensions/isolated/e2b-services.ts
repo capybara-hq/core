@@ -1,0 +1,294 @@
+import { randomUUID } from "node:crypto";
+import {
+  DEVICE_SERVICE_MAX_MESSAGE,
+  type DeviceStream,
+  deviceExecTag,
+  deviceServiceFilesDigest,
+} from "@capybara-hq/plugin-sdk";
+import { z } from "zod";
+import { withOrgScope } from "../../infra/database/org-scope.js";
+import { linkSignals } from "../../linked-signal.js";
+import type { E2bCreateBackend } from "../../sandbox/e2b-create.js";
+import type { BoundDeviceCall } from "../../sandbox/provider-dispatch.js";
+import { decodeAgentBytes } from "../../sandbox/provider-transports/e2b-agent.js";
+import {
+  DEVICE_STREAM_BOUND_MAX_BYTES,
+  DEVICE_STREAM_BOUND_MAX_LIFETIME_MS,
+  isStreamBinding,
+  takeStreamBinding,
+} from "../../sandbox/stream-binding.js";
+import { untilAborted } from "../../until-aborted.js";
+import type { DeviceCall } from "./codecs/device-provider.js";
+import type { e2bInstance } from "./e2b-lifecycle.js";
+import { IsolatedRpcError } from "./rpc-frame.js";
+
+type VM = NonNullable<Awaited<ReturnType<typeof e2bInstance>>>;
+function refuse(): never {
+  throw new IsolatedRpcError("refused");
+}
+const chunkSize = 64 * 1024;
+const data = z.strictObject({
+  bytes: z.string().max(Math.ceil(chunkSize / 3) * 4),
+  end: z.boolean(),
+});
+const closed = z.strictObject({ closed: z.literal(true) });
+
+export function checkViewer(bound: BoundDeviceCall, service: string) {
+  const s = bound.stream;
+  if (
+    !isStreamBinding(s) ||
+    s.service !== service ||
+    s.provider !== bound.provider ||
+    s.orgId !== bound.orgId ||
+    s.deviceId !== bound.deviceId ||
+    s.holdToken !== bound.holder ||
+    bound.principal.kind !== "account" ||
+    bound.principal.accountId !== s.accountId ||
+    bound.principal.conversationId !== s.conversationId ||
+    s.expiresAt <= performance.now() ||
+    !Number.isSafeInteger(s.maxBytes) ||
+    s.maxBytes < 1 ||
+    s.maxBytes > DEVICE_STREAM_BOUND_MAX_BYTES
+  )
+    refuse();
+  return s;
+}
+
+// The child never receives the relay id. Sequence numbers are independent in
+// each direction. There is no retry after an ambiguous send or poll.
+export async function serviceRelay(
+  vm: Pick<VM, "agent" | "closeRelay" | "check">,
+  bound: BoundDeviceCall,
+  name: string,
+  timeoutMs?: number,
+): Promise<DeviceStream> {
+  const viewer = timeoutMs === undefined ? checkViewer(bound, name) : undefined;
+  if (viewer && !takeStreamBinding(viewer)) refuse();
+  const id = randomUUID(),
+    generation = bound.generation;
+  const identity = { id: z.literal(id), generation: z.literal(generation) };
+  const deadline = Math.min(
+    bound.parentDeadline,
+    viewer?.expiresAt ?? Infinity,
+    performance.now() + (timeoutMs ?? DEVICE_STREAM_BOUND_MAX_LIFETIME_MS),
+  );
+  const lifetimeMs = Math.floor(deadline - performance.now());
+  if (lifetimeMs <= 0) refuse();
+  let remaining = viewer?.maxBytes ?? 2 * DEVICE_SERVICE_MAX_MESSAGE;
+  const lifetime = linkSignals([bound.signal]);
+  lifetime.deadline(lifetimeMs);
+  let read = 0,
+    write = 0,
+    reading = false,
+    sending = false,
+    ended = false;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let finish!: (arg: { reason: string }) => void;
+  const done = new Promise<{ reason: string }>((resolve) => {
+    finish = resolve;
+  });
+  const abort = () => close("cancelled");
+  function close(reason = "closed") {
+    if (ended) return;
+    ended = true;
+    clearInterval(timer);
+    lifetime.signal.removeEventListener("abort", abort);
+    lifetime.abort();
+    // Only a close for this exact id can outlive the invocation. The lease
+    // reaps a lost close even when the replica disappears.
+    void vm
+      .closeRelay(id)
+      .then((value) => z.strictObject({ ...identity, closed: z.literal(true) }).parse(value))
+      .then(
+        () => finish({ reason }),
+        () => finish({ reason: "unconfirmed" }),
+      );
+  }
+  async function check() {
+    if (ended || performance.now() >= deadline || lifetime.signal.aborted) refuse();
+    if (viewer && !(await untilAborted(viewer.holdLive(), lifetime.signal))) refuse();
+    await untilAborted(vm.check(), lifetime.signal);
+    if (ended || performance.now() >= deadline || lifetime.signal.aborted) refuse();
+  }
+  async function step(method: string, fields: Record<string, unknown>) {
+    await check();
+    const value = await untilAborted(
+      vm.agent(method, { generation, ...fields }, [id], lifetime.signal),
+      lifetime.signal,
+    );
+    await check();
+    return value;
+  }
+  async function poll(waitMs: number) {
+    const reply = z
+      .strictObject({ ...identity, seq: z.literal(read), chunk: z.union([data, closed, z.null()]) })
+      .parse(await step("service.poll", { seq: read, waitMs }));
+    if (reply.chunk && "closed" in reply.chunk) {
+      close();
+      return;
+    }
+    if (reply.chunk === null) return null;
+    if (!waitMs) refuse();
+    const bytes = decodeAgentBytes(reply.chunk.bytes);
+    if (bytes.length > chunkSize || (!bytes.length && !reply.chunk.end) || bytes.length > remaining)
+      refuse();
+    remaining -= bytes.length;
+    read++;
+    return { bytes, end: reply.chunk.end };
+  }
+  async function* messages() {
+    try {
+      while (!ended) {
+        let size = 0;
+        const chunks: Buffer[] = [];
+        for (;;) {
+          if (reading) {
+            await idle;
+            continue;
+          }
+          reading = true;
+          let next: Awaited<ReturnType<typeof poll>>;
+          try {
+            next = await poll(1000);
+          } finally {
+            reading = false;
+          }
+          if (next === undefined) {
+            if (chunks.length) refuse();
+            return;
+          }
+          if (next === null) continue;
+          size += next.bytes.length;
+          if (size > DEVICE_SERVICE_MAX_MESSAGE) refuse();
+          chunks.push(next.bytes);
+          if (next.end) break;
+        }
+        yield Uint8Array.from(Buffer.concat(chunks, size));
+      }
+    } finally {
+      close();
+    }
+  }
+  let idle: Promise<void> | undefined;
+  try {
+    z.strictObject({ ...identity, ready: z.literal(true) }).parse(
+      await step("service.open", {
+        name,
+        kind: viewer ? "stream" : "request",
+        lifetimeMs,
+        maxBytes: remaining,
+      }),
+    );
+    lifetime.signal.addEventListener("abort", abort, { once: true });
+    if (viewer) {
+      // One renewal per idle, replica-owned relay. A reader already polls.
+      timer = setInterval(() => {
+        if (ended || reading) return;
+        reading = true;
+        idle = withOrgScope(bound.orgId, async () => {
+          await poll(0);
+        })
+          .catch(() => close("lost"))
+          .finally(() => {
+            reading = false;
+          });
+      }, 2500);
+      timer.unref();
+    }
+  } catch {
+    close("failed");
+    refuse();
+  }
+  return {
+    closed: done,
+    close,
+    messages: messages(),
+    async send(message) {
+      try {
+        if (sending || message.length > DEVICE_SERVICE_MAX_MESSAGE || message.length > remaining)
+          refuse();
+        remaining -= message.length;
+        sending = true;
+        for (let offset = 0; offset < message.length || offset === 0; offset += chunkSize) {
+          const bytes = Buffer.from(message.subarray(offset, offset + chunkSize)).toString(
+            "base64",
+          );
+          z.strictObject({ ...identity, seq: z.literal(write) }).parse(
+            await step("service.send", {
+              seq: write,
+              bytes,
+              end: offset + chunkSize >= message.length,
+            }),
+          );
+          write++;
+        }
+      } catch {
+        close("failed");
+        refuse();
+      } finally {
+        sending = false;
+      }
+    },
+  };
+}
+
+export async function serviceWork(
+  vm: VM,
+  bound: BoundDeviceCall,
+  backend: E2bCreateBackend,
+  writer: string,
+  call: DeviceCall,
+) {
+  switch (call.method) {
+    case "serviceStatus":
+      return vm.agent("service.status", { name: call.args.name });
+    case "ensureService": {
+      const { spec, ifRunning } = call.args;
+      if (ifRunning) return vm.agent("service.status", { name: spec.name });
+      if (bound.principal.kind !== "account") refuse();
+      const tag = deviceExecTag(Date.now(), randomUUID());
+      const filesDigest = deviceServiceFilesDigest(spec.files);
+      const files = Object.fromEntries(
+        Object.entries(spec.files).map(([path, value]) => [
+          path,
+          Buffer.from(value).toString("base64"),
+        ]),
+      );
+      await backend.admitService(bound, writer, bound.principal.accountId, spec.name, tag);
+      const result = await vm.agent("service.ensure", { spec: { ...spec, files }, filesDigest }, [
+        tag,
+      ]);
+      z.object({
+        name: z.literal(spec.name),
+        filesDigest: z.literal(filesDigest),
+        state: z.literal("running"),
+      }).parse(result);
+      return result;
+    }
+    case "stopService": {
+      const { name } = call.args;
+      z.strictObject({ name: z.literal(name), stopped: z.literal(true) }).parse(
+        await vm.agent("service.stop", { name }),
+      );
+      await backend.serviceStopped(bound, writer, name);
+      return null;
+    }
+    case "serviceRequest": {
+      const { name, body, timeoutMs } = call.args;
+      const relay = await serviceRelay(vm, bound, name, timeoutMs);
+      try {
+        await relay.send(body);
+        const answer = await relay.messages[Symbol.asyncIterator]().next();
+        if (answer.done) refuse();
+        return answer.value;
+      } finally {
+        relay.close();
+        await relay.closed;
+      }
+    }
+    case "openStream":
+      return serviceRelay(vm, bound, call.args.target.service);
+    default:
+      refuse();
+  }
+}

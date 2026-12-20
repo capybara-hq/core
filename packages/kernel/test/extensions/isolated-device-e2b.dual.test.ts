@@ -10,6 +10,7 @@ import {
   configJsonSchema,
   DEVICE_PROVIDER_EXTENSION_POINT,
   type DeviceProvider,
+  type DeviceStream,
   deviceExecTag,
   type ExtensionManifest,
   staticManifestOf,
@@ -89,6 +90,10 @@ vi.mock("../../src/extensions/isolated/sandbox.js", async (original) => ({
   startExtensionSandbox: vi.fn(),
 }));
 
+import { mintStreamBinding, type StreamBinding } from "../../src/sandbox/stream-binding.js";
+import { FakeAgentServices } from "../helpers/fake-agent-services.js";
+
+const services = new FakeAgentServices();
 const API = "https://api.e2b.invalid";
 const DOMAIN = "e2b.invalid";
 const TEMPLATE = "capybara-v2";
@@ -195,7 +200,13 @@ beforeAll(async () => {
           kill: { killed: [], stopped: args.slice(1) },
           "kill.all": { matched: 0, remaining: 0 },
         };
-        const value = replies[args[0] as string];
+        const value =
+          args[0]?.startsWith("service.") ||
+          args[0] === "kill.all" ||
+          args[0] === "kill" ||
+          args[0] === "settle"
+            ? (services.run(args[0], args[1] ?? "", body) ?? replies[args[0]])
+            : replies[args[0] as string];
         if (!value) throw new Error("bad verb");
         const data = Buffer.from(JSON.stringify({ ok: true, t: "result", value }));
         const header = Buffer.alloc(4);
@@ -448,12 +459,17 @@ async function replica(engine = true) {
     args: object,
     id = "pending",
     allocation = { deviceId, generation },
+    stream?: StreamBinding,
   ) {
     const bound: BoundDeviceCall = {
       revision: "rev",
       point: DEVICE_PROVIDER_EXTENSION_POINT,
       orgId: org,
-      principal: { kind: "worker" },
+      principal:
+        stream || method === "ensureService"
+          ? { kind: "account", accountId: admin, conversationId: "conversation" }
+          : { kind: "worker" },
+      ...(stream && { stream }),
       provider: fixture.name,
       ...allocation,
       instanceId: id,
@@ -636,4 +652,130 @@ it("uses both isolated revisions for one allocation, aborts a revoked upload and
     expect(text.includes(req.command)).toBe(false);
   }
   checkCanaries(JSON.stringify({ errors, logs, attributes, audit: audit.rows }));
+});
+
+it("binds service launches, chunks requests, closes revoked viewers and enforces their cap", async () => {
+  fault = undefined;
+  const a = await replica(),
+    b = await replica();
+  const key = { deviceId: randomUUID(), generation: randomUUID() };
+  await sql`INSERT INTO capybara.devices(id,org_id,owner_kind,owner_account_id,provider) VALUES (${key.deviceId},${org},'personal',${admin},'device-e2b')`.execute(
+    pool,
+  );
+  const name = "cap-device-" + key.deviceId;
+  const fileSystem = (await a.run("createFileSystem", { name, limits }, "pending", key)) as {
+    id: string;
+  };
+  const id = fileSystem.id;
+  const h = { id, networkFence: { token: 2 } };
+  await b.run("create", { name, limits, fileSystem, rules, fence: { token: 1 } }, id, key);
+  const service = "demo.browser";
+  const spec = {
+    name: service,
+    runtime: "node",
+    entry: "index.js",
+    args: [],
+    files: { "index.js": new TextEncoder().encode("service-private-canary") },
+  };
+  const beforeInvalid = fake.calls.length;
+  await failure(a.run("ensureService", { h, spec: { ...spec, host: true }, rules }, id, key));
+  await failure(
+    a.run(
+      "ensureService",
+      { h, spec, rules: { ...rules, privateHosts: ["private.invalid"] } },
+      id,
+      key,
+    ),
+  );
+  expect(fake.calls.length).toBe(beforeInvalid);
+  const probe = { ...spec, entry: "", files: {} };
+  expect(
+    await a.run("ensureService", { h, spec: probe, rules, ifRunning: true }, id, key),
+  ).toMatchObject({ state: "stopped" });
+  expect(services.launches.size).toBe(0);
+  expect(await a.run("ensureService", { h, spec, rules }, id, key)).toMatchObject({
+    state: "running",
+  });
+  const launch = services.launches.get(service);
+  expect(launch).toBeDefined();
+  const tree =
+    await sql`SELECT b.e2b_allocation_id FROM capybara.device_work_bindings b JOIN capybara.device_e2b_tags t ON t.tree_binding_id=b.id WHERE t.tag=${launch?.tag}`.execute(
+      pool,
+    );
+  expect(tree.rows).toEqual([{ e2b_allocation_id: key.generation }]);
+  expect(await b.run("serviceStatus", { h, name: service }, id, key)).toMatchObject({
+    state: "running",
+  });
+  const body = new Uint8Array(65537).fill(44);
+  const answer = (await b.run(
+    "serviceRequest",
+    { h, name: service, body, timeoutMs: 10000 },
+    id,
+    key,
+  )) as Uint8Array;
+  expect(Buffer.from(answer).equals(body)).toBe(true);
+  expect(services.relays.size).toBe(0);
+  const open = async (maxBytes = 100) => {
+    const binding = mintStreamBinding({
+      orgId: org,
+      provider: "device-e2b",
+      deviceId: key.deviceId,
+      accountId: admin,
+      conversationId: "conversation",
+      rootConversationId: "conversation",
+      holdToken: "holder",
+      service,
+      ticketHash: randomUUID(),
+      connectionId: "unused",
+      holdLive: async () => true,
+      connectionLive: () => true,
+      expiresAt: performance.now() + 25000,
+      maxBytes,
+    });
+    return (await a.run(
+      "openStream",
+      { h, target: { service } },
+      id,
+      key,
+      binding,
+    )) as DeviceStream;
+  };
+  await failure(a.run("openStream", { h, target: { service } }, id, key));
+  const viewer = await open(4);
+  const relayId = [...services.relays.keys()][0];
+  if (!relayId) throw Error("Missing viewer relay");
+  await viewer.send(Uint8Array.of(1, 2));
+  expect((await viewer.messages[Symbol.asyncIterator]().next()).value).toEqual(Uint8Array.of(1, 2));
+  await expect(viewer.send(Uint8Array.of(3))).rejects.toThrow();
+  expect(await viewer.closed).toEqual({ reason: "cap" });
+  await vi.waitFor(() => expect(services.relays.size).toBe(0));
+  const stopped = await open();
+  await b.run("stopService", { h, name: service }, id, key);
+  expect(services.relays.size).toBe(0);
+  expect(await b.run("serviceStatus", { h, name: service }, id, key)).toMatchObject({
+    state: "stopped",
+  });
+  const binding =
+    await sql`SELECT status FROM capybara.device_work_bindings WHERE e2b_allocation_id=${key.generation}`.execute(
+      pool,
+    );
+  expect(binding.rows).toEqual([{ status: "stopped" }]);
+  stopped.close();
+  await stopped.closed;
+  await a.run("ensureService", { h, spec, rules }, id, key);
+  const stream = await open();
+  expect(services.relays.size).toBe(1);
+  await sql`UPDATE capybara.device_provider_allocations SET state='retiring' WHERE allocation_id=${key.generation}`.execute(
+    pool,
+  );
+  await expect(stream.send(Uint8Array.of(4))).rejects.toThrow();
+  await stream.closed;
+  await vi.waitFor(() => expect(services.relays.size).toBe(0));
+  expect(verbs.at(-1)).toBe("service.close");
+  for (const chunks of pipes) {
+    const frames = Buffer.concat(chunks);
+    expect(frames.includes("service-private-canary")).toBe(false);
+    expect(frames.includes(Buffer.from("service-private-canary").toString("base64"))).toBe(false);
+    expect(frames.includes(relayId)).toBe(false);
+  }
 });
