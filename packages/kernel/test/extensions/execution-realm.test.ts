@@ -202,12 +202,15 @@ describe("executionDecision: spec rows", () => {
   });
 
   it.each([
-    ["permissions.deviceaccess.loopbackports", "server"],
-    ["permissions.deviceaccess.siteaccess", "server"],
-    ["permissions.deviceaccess:proxy", "server"],
-  ] as const)("%s alone forces the %s realm", (key, realm) => {
+    "permissions.deviceaccess.loopbackports",
+    "permissions.deviceaccess.siteaccess",
+    "permissions.deviceaccess:proxy",
+    "permissions.dialin:capybara-device/10",
+    "provides:conversation-target@1",
+  ])("isolates %s at catalog 17", (key) => {
     const d = executionDecision({ keys: [key], server: true, host: "available" });
-    expect(d.fullAccess).toEqual({ [realm]: [key] });
+    expect(d.server).toEqual({ mode: "isolated" });
+    expect(d.fullAccess).toEqual({});
   });
 
   it("a service outside the device sandbox forces device full access only", () => {

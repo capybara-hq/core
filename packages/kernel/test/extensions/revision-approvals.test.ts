@@ -562,10 +562,7 @@ describe("host service grant recording", () => {
     expect(recorded?.keys).toContain("permissions.deviceaccess.host:agents");
     expect(recorded?.realms).toEqual({
       device: ["permissions.deviceaccess.host:agents"],
-      server:
-        host === "not_configured"
-          ? ["host.no-isolation", "permissions.deviceaccess:agents"]
-          : ["permissions.deviceaccess:agents"],
+      ...(host === "not_configured" && { server: ["host.no-isolation"] }),
     });
   });
 });
@@ -581,7 +578,7 @@ describe("promotion", () => {
   });
 
   it.each([false, true])(
-    "keeps the approved revision pending a full-access review (host service: %s)",
+    "requires a new full-access review only for host services (host service: %s)",
     async (host) => {
       const name = host ? "local-agents-fixture" : "device-access-fixture";
       const device = host ? "host" : "service";
@@ -622,6 +619,10 @@ describe("promotion", () => {
       const plan = await k.app
         .get(TransactionHost)
         .run(() => approvals.prepareForCutover(b.revision, set, { publisher }, "upgrade"));
+      if (!host) {
+        expect(plan).toMatchObject({ status: "prepared", continued: true });
+        return;
+      }
       expect(plan).toMatchObject({
         status: "pending",
         reason: expect.stringMatching(/full access/i),
@@ -638,6 +639,36 @@ describe("promotion", () => {
       expect(await grants.live(b.revision)).toBeUndefined();
     },
   );
+
+  it("leaves an unqualified device provider grant pending on promotion", async () => {
+    const name = "legacy-device-provider";
+    const a = await stored(name, "1.0.0");
+    const b = await stored(name, "2.0.0");
+    await asPlatform("install the serving package", () =>
+      k.app.get(ExtensionAdminOps).install(name, a.sha256, null),
+    );
+    await grants.record({
+      revision: b.revision,
+      purposes: [{ key: "execution.full-access:server", ...purpose }],
+      realms: { server: ["host.no-isolation"] },
+      reviewHash: "old",
+      approvalScope: { mode: "all" },
+      source: "review",
+      publisher,
+      approvedBy: null,
+    });
+    // Reproduce a pre-17 row without routing it through today's grant writer.
+    await sql`UPDATE capybara.extension_revision_grants
+      SET realms = '{"server":["execution.provider.unsupported:device-provider@2"]}'::jsonb,
+          keys = '["execution.full-access:server","provides:device-provider@2","permissions.dialin:capybara-device/10"]'::jsonb
+      WHERE plugin = ${name}`.execute(raw);
+    const before = await grants.installRevisions(name);
+    expect(await approvals.promote(b.revision, { publisher })).toMatchObject({
+      status: "pending",
+      reason: expect.stringMatching(/review.*server/),
+    });
+    expect((await grants.installRevisions(name)).approved).toEqual(before.approved);
+  });
 
   it("keeps a candidate with an incomplete historical grant pending", async () => {
     const name = "old-continuity";
@@ -660,7 +691,7 @@ describe("promotion", () => {
       WHERE plugin = ${name}`.execute(raw);
     expect(await approvals.promote(b.revision, { publisher })).toMatchObject({
       status: "pending",
-      reason: expect.stringMatching(/server.*device/),
+      reason: expect.stringMatching(/device/),
     });
   });
 

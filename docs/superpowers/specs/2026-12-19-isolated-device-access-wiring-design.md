@@ -710,6 +710,27 @@ budget reading. First starts and crash replacements go directly to the guard. In
 `IsolatedRpcPeer` tracks reserved incoming and outgoing work on the same peer. These slots add
 bounded concurrency within existing processes and allocate no extra sandbox beyond node sizing.
 
+### M2 as built (2026-12-20)
+
+Catalog 17 marks dial-in, conversation targets and the four server surfaces above. The SDK
+classifies canonical permission keys. A mixed dial-in and engine provider still needs the engine
+forcing key. The kernel uses the same transport marks for placement and isolated admission.
+Unqualified provider grants go back to review on both the bootstrap and revision review paths,
+including when the new decision needs no server realm. The old key never retires.
+`missingGrantRealms` blocks promotion of the old revision. `continuityProblem` rejects that
+source for any successor, including an isolated one or one with a qualified forcing key.
+Removing each check separately failed its regression tests in `full-access-realms.test.ts`
+and `revision-review.test.ts`, respectively.
+
+The device-access and conversation-target fixture gates are gone. A config-declared archive
+defers the host-service grant check until activation. Activation still requires a live device
+grant. Revoking a server realm with outstanding forcing keys still stops its host services.
+The provider fixture remains for unmarked transports. The production broker still rejects
+Docker and E2B, and M1's G2a checks are unchanged.
+
+Evidence comes from the placement, retirement, broker and widening tests. X1, E1 and E2 on
+load2 remain required before the draft is ready.
+
 ## PR split (each PR gets its own security review; all seam-gated until 5.3a)
 
 0. **Slice fix (L8).** `surfacePrefix` keeps a key without a colon whole, in `execution-realm.ts`
@@ -734,6 +755,10 @@ bounded concurrency within existing processes and allocate no extra sandbox beyo
    cut at the action limit (no detached call), and Local Agents' boot-deferral evidence.
 
 ## AGENTS.md rules touched
+
+- Public API reports: regenerate the SDK report and include the SDK and kernel changeset.
+- Plugins and the catalog: regenerate the bootstrap review hashes for both host profiles.
+- Sandboxes: isolated calls cannot widen device authority. Engine transports remain restricted.
 
 - Device access: only the acting owner on their own device. Host stops are owed transactionally,
   and they are also owed on revocation of the device realm.

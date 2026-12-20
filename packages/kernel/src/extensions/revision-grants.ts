@@ -298,6 +298,8 @@ function checkRevision({ plugin, version, sha512 }: RevisionIdentity): void {
   }
 }
 
+const UNQUALIFIED_DEVICE_PROVIDER = "execution.provider.unsupported:device-provider@2";
+
 /** Check the recorded surface, independent of today's supervisor and any later revocations.
  * Review metadata (full access acknowledgements, purpose text) is not a permission declaration.
  */
@@ -313,7 +315,9 @@ export function missingGrantRealms(
     ...(testIsolatedPoints && { testIsolatedPoints }),
   }).fullAccess;
   return EXECUTION_REALMS.filter(
-    (realm) => required[realm] && (!realms[realm]?.length || !keys.includes(fullAccessKey(realm))),
+    (realm) =>
+      (realm === "server" && realms.server?.includes(UNQUALIFIED_DEVICE_PROVIDER)) ||
+      (required[realm] && (!realms[realm]?.length || !keys.includes(fullAccessKey(realm)))),
   );
 }
 
@@ -493,6 +497,9 @@ export function continuityProblem(
   source: RevisionGrant,
   candidate: ContinuationCandidate,
 ): string | undefined {
+  // A pre-17 grant cannot authorize a new transport or continue into isolated placement.
+  if (source.realms.server?.includes(UNQUALIFIED_DEVICE_PROVIDER))
+    return "Review the device provider transport before continuing this grant";
   const serving = new Set(effectiveKeys(source));
   const reviewed = new Map(source.purposes.map((row) => [row.key, row]));
   for (const row of candidate.purposes) {

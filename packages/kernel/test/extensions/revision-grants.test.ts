@@ -300,9 +300,7 @@ describe("record and read", () => {
   });
 
   it.each([
-    ["permissions.deviceaccess.host:agents", "server"],
     ["permissions.deviceaccess.host:agents", "device"],
-    ["permissions.deviceaccess:agents", "server"],
     ["permissions.client", "browser"],
   ] as const)("rejects %s without the %s realm", async (key, missing) => {
     const other = missing === "device" ? "server" : "device";
@@ -332,7 +330,7 @@ describe("record and read", () => {
       WHERE plugin IN (${rev.plugin}, ${retired.plugin})`.execute(raw);
     const before = await readEpoch(raw);
     expect(await checkGrantRealms(kernelDb(raw))).toEqual([
-      { ...rev, generation: 1, missing: ["server", "device"] },
+      { ...rev, generation: 1, missing: ["device"] },
     ]);
     expect(await readEpoch(raw)).toBe(before);
   });

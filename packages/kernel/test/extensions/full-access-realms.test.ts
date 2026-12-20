@@ -35,6 +35,7 @@ import { retirableForcingKey } from "../../src/extensions/realm-retirement.js";
 import {
   fullAccessKey,
   grantHostServices,
+  missingGrantRealms,
   type RevisionGrant,
   type RevisionGrantState,
 } from "../../src/extensions/revision-grants.js";
@@ -794,6 +795,15 @@ describe("device providers at catalog 17", () => {
     },
   });
   const provider = "execution.provider.unsupported:device-provider@2";
+  it("blocks promotion of an unqualified grant despite its server acknowledgement", () => {
+    const keys = [
+      "provides:device-provider@2",
+      "permissions.dialin:capybara-device/10",
+      fullAccessKey("server"),
+    ];
+    expect(missingGrantRealms(keys, { server: [provider] })).toEqual(["server"]);
+    expect(missingGrantRealms(keys, { server: ["host.no-isolation"] })).toEqual([]);
+  });
   it("isolates dial-in without a forcing key and requires review of old grants", () => {
     const ext = install(dialInSection);
     expect(revisionPlacementOf(ext, "available", grant({}))).toMatchObject({

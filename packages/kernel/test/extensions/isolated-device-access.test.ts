@@ -15,7 +15,7 @@ import {
 import { CODEC_CONTROL_BYTES } from "../../src/extensions/isolated/codecs/framing.js";
 import { IsolatedRpcError } from "../../src/extensions/isolated/rpc-frame.js";
 
-it("requires trusted execution when an otherwise admissible section declares device access", () => {
+it("admits a service declaration with no host services", () => {
   const section: PluginExtensionSection = {
     entry: "./dist/index.mjs",
     manifest: {
@@ -31,9 +31,7 @@ it("requires trusted execution when an otherwise admissible section declares dev
   };
   expect(() => assertIsolatedSection(section)).not.toThrow();
   section.manifest.permissions = { deviceAccess: { services: ["browser"] } };
-  expect(() => assertIsolatedSection(section)).toThrow(
-    /^This extension declares a capability that requires trusted execution$/,
-  );
+  expect(() => assertIsolatedSection(section)).not.toThrow();
 });
 
 it("admits declared device access without host services at catalog 17", () => {
