@@ -38,7 +38,7 @@ const raw = {
 };
 function fixture(response: unknown = raw, status = 200, region = "cn-beijing", present = true) {
   const send = vi.fn(async (_url: string, _init: RequestInit) =>
-    Response.json(response, { status }),
+    response === null ? new Response(null, { status }) : Response.json(response, { status }),
   );
   const grant = vi.fn(async () => true);
   const discovery = arkDiscovery(present ? { ...config, region } : { region }, {
@@ -236,6 +236,29 @@ it.each([true, false])(
 
 it.each([
   ["success", 200, raw, true],
+  ["management_credentials_invalid", 401, null, true],
+  [
+    "management_credentials_invalid",
+    401,
+    { ResponseMetadata: { Error: { Code: "InvalidAccessKey", Message: canary } } },
+    true,
+  ],
+  ["management_access_denied", 403, null, true],
+  ...[
+    "InvalidAccessKeyId.NotFound",
+    "SignatureDoesNotMatch",
+    "InvalidCredential.Token",
+    "InvalidAuthorizationHeader",
+  ].map(
+    (Code) =>
+      [
+        "management_credentials_invalid",
+        200,
+        { ResponseMetadata: { Error: { Code, Message: canary } } },
+        true,
+      ] as const,
+  ),
+  ["management_vendor_error", 429, null, true],
   [
     "management_access_denied",
     403,

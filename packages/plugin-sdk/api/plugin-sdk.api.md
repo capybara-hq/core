@@ -205,7 +205,7 @@ export type ArkDiscoveryResult = {
     };
 } | {
     ok: false;
-    reason: "management_access_denied" | "management_unavailable" | "management_transport" | "management_vendor_error" | "management_invalid_response" | "management_refused";
+    reason: "management_credentials_invalid" | "management_access_denied" | "management_unavailable" | "management_transport" | "management_vendor_error" | "management_invalid_response" | "management_refused";
 };
 
 // @public

@@ -81,11 +81,15 @@ const failed = (
   reason: Extract<ArkDiscoveryResult, { ok: false }>["reason"],
 ): ArkDiscoveryResult => ({ ok: false, reason });
 async function parse(response: Response, privateValues: string[]): Promise<ArkDiscoveryResult> {
+  // These statuses are conclusive even for an empty, malformed or oversized vendor body.
+  if (response.status === 401 || response.status === 403 || response.status === 429) {
+    await response.body?.cancel().catch(() => {});
+    if (response.status === 401) return failed("management_credentials_invalid");
+    return failed(response.status === 403 ? "management_access_denied" : "management_vendor_error");
+  }
   const reader = response.body?.getReader();
   if (!reader)
-    return failed(
-      response.status === 403 ? "management_access_denied" : "management_invalid_response",
-    );
+    return failed(response.ok ? "management_invalid_response" : "management_vendor_error");
   const chunks: Buffer[] = [];
   let bytes = 0;
   try {
@@ -106,22 +110,18 @@ async function parse(response: Response, privateValues: string[]): Promise<ArkDi
   try {
     raw = JSON.parse(Buffer.concat(chunks).toString("utf8"));
   } catch {
-    return failed(
-      response.status === 403
-        ? "management_access_denied"
-        : response.ok
-          ? "management_invalid_response"
-          : "management_vendor_error",
-    );
+    return failed(response.ok ? "management_invalid_response" : "management_vendor_error");
   }
   const error = getPath(raw, "ResponseMetadata.Error");
   const code = getPath(error, "Code");
-  if (
-    response.status === 403 ||
-    (typeof code === "string" &&
-      /access[_-]?denied|permission|forbidden|unauthorizedoperation/i.test(code))
-  )
-    return failed("management_access_denied");
+  if (typeof code === "string") {
+    if (
+      /^(invalidaccesskey|signaturedoesnotmatch|invalidcredential|invalidauthorization)/i.test(code)
+    )
+      return failed("management_credentials_invalid");
+    if (/access[_-]?denied|permission|forbidden|unauthorizedoperation/i.test(code))
+      return failed("management_access_denied");
+  }
   if (!response.ok || error != null) return failed("management_vendor_error");
   const parsed = result.safeParse(getPath(raw, "Result"));
   if (!parsed.success) return failed("management_invalid_response");

@@ -16,6 +16,8 @@ export interface ArkEndpointPage {
   PageNumber: number;
   PageSize: number;
 }
+/** Timeouts return management_transport and HTTP 429 returns management_vendor_error.
+ * The broker exposes neither timeout nor rate_limited as a separate reason. */
 export type ArkDiscoveryResult =
   | {
       ok: true;
@@ -32,6 +34,7 @@ export type ArkDiscoveryResult =
   | {
       ok: false;
       reason:
+        | "management_credentials_invalid"
         | "management_access_denied"
         | "management_unavailable"
         | "management_transport"
