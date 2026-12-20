@@ -50,7 +50,6 @@ describe("parseExternalEvents", () => {
       "settings_not_applied",
       "output_limit",
       "binary_changed",
-      "agent_stopped",
     ].map((code, i) => ({ type: "external_notice", payload: { code, noticeId: "n" + i } }));
     const turns = [
       "mode_rejected",
@@ -67,6 +66,7 @@ describe("parseExternalEvents", () => {
       "outdated",
       "identity_mismatch",
       "process_exited",
+      "stopped",
       "target_unavailable",
       "start_failed",
     ].map((code) => ({
@@ -117,6 +117,13 @@ describe("parseExternalEvents", () => {
       expect(JSON.stringify(result)).not.toContain("example");
       expect(JSON.stringify(result)).not.toContain("\u202e");
     }
+  });
+  it("rejects the unused agent_stopped notice", () => {
+    expect(() =>
+      parseExternalEvents([
+        { type: "external_notice", payload: { noticeId: "n", code: "agent_stopped" } },
+      ]),
+    ).toThrow();
   });
   it("accepts only known external notices without text or parameters", () => {
     const payload = { noticeId: "n1", code: "mode_change_required" };
