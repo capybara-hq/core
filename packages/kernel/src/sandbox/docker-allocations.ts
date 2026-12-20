@@ -6,7 +6,6 @@ import type { DeviceProviderAllocationsTable } from "../db/kernel-schema.js";
 import type { DeviceCall } from "../extensions/isolated/codecs/device-provider.js";
 import type { DockerRowDeps } from "../extensions/isolated/device-docker-host.js";
 import { reviewedDockerConfig } from "../extensions/isolated/docker-config.js";
-import { audit } from "../identity/audit.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { currentScope } from "../infra/database/org-scope.js";
@@ -31,7 +30,7 @@ const sandbox =
 const egressImage =
   "ghcr.io/capybara-hq/capybara-sandbox-egress@sha256:bc8b096d463eb4280dca8cdf597f2fa7e5dc3c418ed90e146e24e3ddc45f98ba";
 // /opt/cap from the bootstrap marketplace commit (plugins 2bc3b9b61, device-docker rc.45).
-const agentDigest = "589f5fdb82ab0db3dd84fbdf914a96c32f6da3ba77c55e84bea7581edbb6fd67";
+export const agentDigest = "589f5fdb82ab0db3dd84fbdf914a96c32f6da3ba77c55e84bea7581edbb6fd67";
 type Row = Selectable<DeviceProviderAllocationsTable>;
 type Base = Omit<BoundDeviceCall, "instanceId" | "generation">;
 type Config = ReturnType<typeof reviewedDockerConfig>;
@@ -347,24 +346,32 @@ export class DockerAllocations {
         .where("engine_id", "=", pair.engine_id)
         .where("deployment_id", "=", pair.deployment_id)
         .where("profile_digest", "=", hash);
+    const openingPin = row.docker_incarnation;
     const deps: DockerRowDeps = {
       ...((call.method === "create" || call.method === "resume") && {
         verifiedIncarnation: async (value: string) => {
           await base.check();
           await this.fenced(base, current.generation, async () => {
             const existing = await boundAllocation().forUpdate().executeTakeFirstOrThrow();
-            if (existing.docker_incarnation !== null) {
-              requireRow(existing.docker_incarnation === value);
-              return;
-            }
+            if (existing.docker_incarnation === value) return;
+            // Only a verified resume may advance an existing pin. A delayed callback
+            // must never overwrite a newer settle by another replica.
+            requireRow(
+              existing.docker_incarnation === openingPin &&
+                (openingPin === null ||
+                  (call.method === "resume" && existing.engine_resource_id === binding.instanceId)),
+            );
             await this.db
               .updateTable("device_provider_allocations")
-              .set({ docker_incarnation: value, docker_config: JSON.stringify(config) })
+              .set({
+                docker_incarnation: value,
+                ...(openingPin === null && { docker_config: JSON.stringify(config) }),
+              })
               .where("org_id", "=", orgId)
               .where("device_id", "=", deviceId)
               .where("allocation_id", "=", allocationId)
               .where("state", "=", "bound")
-              .where("docker_incarnation", "is", null)
+              .where("docker_incarnation", openingPin === null ? "is" : "=", openingPin)
               .returning("allocation_id")
               .executeTakeFirstOrThrow();
           });
@@ -529,13 +536,6 @@ export class DockerAllocations {
       await resolve();
       signal.throwIfAborted();
     });
-    for (const tag of tags)
-      await audit(this.db.db, {
-        orgId: org,
-        action: "device.docker_service_stop",
-        target: b.id,
-        detail: { deviceId: device, allocationId: id, tag },
-      });
   }
 
   @Transactional()

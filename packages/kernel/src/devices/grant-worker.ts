@@ -9,6 +9,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { HostPlacements } from "../device-access/host-placements.js";
 import { assertDeviceSettled } from "../dial-in/settlement.js";
+import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
@@ -108,8 +109,8 @@ export class GrantWorker {
         const { b, handle, provider } = result;
         if (provider === "device-docker") {
           if (!this.emergency || !b.docker_allocation_id) throw deferred();
-          return this.emergency.dockerTree(b, async (active) =>
-            this.receipt(job, b, handle, active),
+          return this.emergency.dockerTree(b, async (active, delivered) =>
+            this.receipt(job, b, handle, active, delivered),
           );
         }
         if (provider === "device-e2b") {
@@ -334,6 +335,7 @@ export class GrantWorker {
     sent: Binding,
     handle: SandboxHandle,
     active?: () => void,
+    delivered = false,
   ) {
     const { instance_id: instance, machine_id: machineId } = sent;
     // The provider call ran outside our transaction. Recheck the entire target
@@ -382,6 +384,25 @@ export class GrantWorker {
         .where("settled_at", "is", null)
         .returning("obligation_id")
         .executeTakeFirstOrThrow();
+      if (delivered && b.docker_allocation_id) {
+        // Stopping fences tag inserts. Commit the exact launch audits with the receipt.
+        const tags = await this.db
+          .selectFrom("device_docker_service_tags")
+          .select("tag")
+          .where("org_id", "=", job.orgId)
+          .where("device_id", "=", b.device_id)
+          .where("binding_id", "=", b.id)
+          .execute();
+        for (const { tag } of tags) {
+          active?.();
+          await audit(this.db.db, {
+            orgId: job.orgId,
+            action: "device.docker_service_stop",
+            target: b.id,
+            detail: { deviceId: b.device_id, allocationId, tag },
+          });
+        }
+      }
     } else await settleStop(this.db.db, treeStopTarget(b));
     await this.db
       .deleteFrom("device_work_dependencies")

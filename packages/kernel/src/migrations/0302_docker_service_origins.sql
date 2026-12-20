@@ -15,7 +15,7 @@ ALTER TABLE device_work_bindings ADD CONSTRAINT device_work_origin_v2 CHECK (
 );
 
 -- The allocation's engine identity remains immutable. Only a bound Docker instance
--- can publish its settle result, once. A replacement needs a new allocation.
+-- may advance its settle pin after restart. The cleanup config stays immutable.
 CREATE OR REPLACE FUNCTION guard_device_provider_allocation() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
@@ -26,7 +26,7 @@ BEGIN
      OR (NEW.docker_config IS DISTINCT FROM OLD.docker_config AND
          (OLD.docker_config IS NOT NULL OR NEW.docker_incarnation IS NULL OR OLD.docker_incarnation IS NOT NULL))
      OR (NEW.docker_incarnation IS DISTINCT FROM OLD.docker_incarnation AND
-         (OLD.docker_incarnation IS NOT NULL OR OLD.state <> 'bound' OR NEW.state <> 'bound'))
+         (NEW.docker_incarnation IS NULL OR OLD.state <> 'bound' OR NEW.state <> 'bound'))
      OR (OLD.engine_resource_id IS NOT NULL AND NEW.engine_resource_id IS DISTINCT FROM OLD.engine_resource_id)
      OR (NEW.cleanup_credential_ref IS DISTINCT FROM OLD.cleanup_credential_ref
          AND (NEW.cleanup_credential_ref IS NOT NULL OR OLD.state <> 'retired'))
@@ -44,8 +44,8 @@ CREATE TABLE IF NOT EXISTS device_docker_service_tags (
   device_id text NOT NULL,
   binding_id text NOT NULL,
   tag text NOT NULL CHECK (tag ~ '^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'),
-  PRIMARY KEY (org_id,device_id,tag),
-  FOREIGN KEY (org_id,binding_id) REFERENCES device_work_bindings(org_id,id)
+  -- Grant repair prunes stopped bindings. Check the binding at insert only.
+  PRIMARY KEY (org_id,device_id,tag)
 );
 CREATE INDEX IF NOT EXISTS device_docker_tags_by_binding ON device_docker_service_tags(org_id,binding_id,tag);
 DROP POLICY IF EXISTS org_scope ON device_docker_service_tags;

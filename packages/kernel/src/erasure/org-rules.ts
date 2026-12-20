@@ -439,7 +439,6 @@ export const childReferences: Partial<Record<OrgTable, ReadonlyArray<[OrgTable, 
     ["eval_runs", "child.set_id = parent.id"],
   ],
   device_work_bindings: [
-    ["device_docker_service_tags", "child.org_id = parent.org_id AND child.binding_id = parent.id"],
     ["device_work_dependencies", "child.org_id = parent.org_id AND child.binding_id = parent.id"],
   ],
   device_machines: [

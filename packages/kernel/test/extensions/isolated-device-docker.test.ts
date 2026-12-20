@@ -707,6 +707,17 @@ describe("lifecycle", () => {
     }
   });
 
+  it("keeps the running instance when a kernel pin fails after prepare", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(NOW);
+    const h = harness(["running", "egressServing", ...prepare, "remove", "removed"]);
+    h.route.verifiedIncarnation = async () => {
+      throw Error("pin unavailable");
+    };
+    await expect(h.work({ method: "resume", live: [], ...net }).run()).rejects.toThrow(
+      "pin unavailable",
+    );
+    expect(h.sent).toEqual(["running", "egressServing", ...prepare]);
+  });
   it("removes the instance when its prepare refuses on resume", async () => {
     vi.spyOn(Date, "now").mockReturnValue(NOW);
     const { endpoint, work } = harness(

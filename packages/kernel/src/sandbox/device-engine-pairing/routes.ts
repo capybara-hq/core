@@ -603,7 +603,7 @@ class Route {
 }
 
 /** Only the two requests before the checked, route-local exec inspect and attach. */
-export function ledgerRequest(
+function ledgerRequest(
   name: string,
   tags: readonly string[],
   method: string,

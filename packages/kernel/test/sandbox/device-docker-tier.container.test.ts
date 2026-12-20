@@ -15,6 +15,7 @@ import { summarize } from "../../../testing/src/isolation-load/stats.js";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { stopBinding } from "../../src/devices/grant-lifecycle.js";
+import { GrantRepair } from "../../src/devices/grant-repair.js";
 import { GrantWorker } from "../../src/devices/grant-worker.js";
 import type { DeviceWorkCall } from "../../src/extensions/isolated/codecs/device-arguments.js";
 import { isolatedRevisionOf } from "../../src/extensions/isolated/cold-start.js";
@@ -69,7 +70,7 @@ import {
   TEST_CALLER_SECRET,
 } from "./device-engine-fakes.js";
 import { startDockerSim } from "./docker-engine-sim.js";
-import { liveKernels, liveProxy } from "./docker-tier-live.js";
+import { liveKernels, liveProxy, restartTierInstance } from "./docker-tier-live.js";
 
 const deploymentId = randomUUID();
 const compose = await readFile(new URL("../../../../docker/compose.yaml", import.meta.url), "utf8");
@@ -101,6 +102,7 @@ function point(index: number) {
   return { revision, impl: entry.impl as DeviceProvider };
 }
 const cleanup: (() => Promise<unknown>)[] = [];
+
 const signal = new AbortController().signal;
 const kernels: TestKernel[] = [];
 let relay: Awaited<ReturnType<typeof startProxyRelay>>;
@@ -632,6 +634,10 @@ for (const mode of ["device-only", "paired"] as const) {
               .updateTable("device_instances")
               .where("org_id", "=", orgId)
               .where("device_id", "=", deviceId);
+          let failPin = false;
+          let withdraw = () => {};
+          let revision = 0;
+          let delayedPin: ((value: string) => Promise<void>) | undefined;
           let interruptedAt = 0;
           let sim: ReturnType<typeof startDockerSim> | undefined;
           async function dispatch(
@@ -641,9 +647,14 @@ for (const mode of ["device-only", "paired"] as const) {
           ) {
             const controller = new AbortController();
             let granted = true;
+            withdraw = () => {
+              granted = false;
+            };
+            const opening = revision;
             const check = async () => {
               controller.signal.throwIfAborted();
               if (!granted) throw Error("C7 grant revoked");
+              if (opening !== revision) throw Error("C7 revision withdrawn");
             };
             const base = {
               orgId,
@@ -691,6 +702,12 @@ for (const mode of ["device-only", "paired"] as const) {
             if (!liveSocket) {
               sim ??= startDockerSim(d, deps.profile.agentDigest);
               d.images = new Set([deps.profile.image, deps.profile.egressImage]);
+            }
+            if (failPin && call.method === "resume") {
+              delayedPin = deps.verifiedIncarnation;
+              deps.verifiedIncarnation = async () => {
+                throw Error("pin unavailable");
+              };
             }
             if (adapter) deps.open = (o) => pairedRunc(index, o);
             else if (paired) deps.open = (o) => routes(index).open({ ...o, placement: isolated });
@@ -745,6 +762,7 @@ for (const mode of ["device-only", "paired"] as const) {
               }),
             })
             .execute();
+          let afterDestroy: (() => Promise<void>) | undefined;
           try {
             const service = "demo.echo";
             const source = `
@@ -810,6 +828,49 @@ require("node:net").createServer(s=>{
               expect(frames.filter((f) => f.sub === "service.close")).toHaveLength(2);
               for (const f of frames) expect(f.frame.incarnation).toBe("one");
             }
+            if (sim && !paired) {
+              const network = async (value: number) =>
+                db()
+                  .updateTable("device_instances")
+                  .set({
+                    instance_limits: sql<string>`jsonb_set(instance_limits,'{networkGeneration}',to_jsonb(${value}::integer))`,
+                  })
+                  .where("org_id", "=", orgId)
+                  .where("device_id", "=", deviceId)
+                  .executeTakeFirstOrThrow();
+              const rotate = async (value: string) =>
+                db()
+                  .updateTable("device_provider_allocations")
+                  .set({ docker_incarnation: value })
+                  .where("org_id", "=", orgId)
+                  .where("device_id", "=", deviceId)
+                  .where("engine_resource_id", "=", handle.id)
+                  .executeTakeFirstOrThrow();
+              for (const change of ["grant", "revision", "network", "pin"]) {
+                const relay = (await dispatch(0, {
+                  method: "openStream",
+                  args: { h, target: { service } },
+                })) as DeviceStream;
+                const before = sim.frames.length;
+                try {
+                  if (change === "grant") withdraw();
+                  if (change === "revision") revision++;
+                  if (change === "network") await network(2);
+                  if (change === "pin") await rotate("alien");
+                  await expect(relay.send(bytes), change).rejects.toThrow();
+                  expect(await relay.closed, change).toMatchObject({ reason: "unconfirmed" });
+                  expect(
+                    sim.frames.slice(before).filter((f) => f.sub === "service.send"),
+                    change,
+                  ).toHaveLength(0);
+                } finally {
+                  relay.close();
+                  await relay.closed;
+                  if (change === "network") await network(1);
+                  if (change === "pin") await rotate("one");
+                }
+              }
+            }
             const tags = await db()
               .selectFrom("device_docker_service_tags")
               .selectAll()
@@ -818,7 +879,14 @@ require("node:net").createServer(s=>{
               .execute();
             expect(tags).toHaveLength(2);
             expect(tags[0]?.binding_id).toBe(tags[1]?.binding_id);
-            if (!paired) {
+            if (paired) {
+              await dispatch(0, { method: "suspend", args: { h } });
+              expect(await dispatch(1, { method: "resume", args: { h, rules } })).toBe("resumed");
+              expect(
+                await dispatch(1, { method: "serviceStatus", args: serviceArgs }),
+              ).toMatchObject({ state: "running" });
+            }
+            {
               const bindingId = tags[0]?.binding_id;
               if (!bindingId) throw Error("Missing Docker service binding");
               const binding = await db()
@@ -894,14 +962,74 @@ require("node:net").createServer(s=>{
                   }
                 }
               }
+              if (sim && paired) {
+                // Pause a real ensure under its writer lease, just before admission.
+                // The other kernel must neither deliver nor settle in that window.
+                const owner = kernel(1).app.get(DockerAllocations);
+                using admission = vi
+                  .spyOn(owner, "admitService")
+                  .mockImplementationOnce(async () => {
+                    await expect(run(0)).rejects.toThrow();
+                    expect((await debt()).settled_at).toBeNull();
+                    expect(kills()).toEqual([]);
+                    throw Error("end simulated overlap");
+                  });
+                await expect(
+                  dispatch(1, {
+                    method: "ensureService",
+                    args: {
+                      h,
+                      spec: {
+                        name: service,
+                        entry: "main.js",
+                        args: [],
+                        runtime: "node",
+                        files: { "main.js": Buffer.from(source) },
+                      },
+                      rules,
+                    },
+                  }),
+                ).rejects.toThrow("end simulated overlap");
+                expect(admission).toHaveBeenCalledOnce();
+              }
+              if (sim && !paired) {
+                const { ProviderEmergencyStop } = await import(
+                  "../../src/sandbox/provider-emergency-stop.js"
+                );
+                const stopping = await db()
+                  .selectFrom("device_work_bindings")
+                  .selectAll()
+                  .where("org_id", "=", orgId)
+                  .where("id", "=", bindingId)
+                  .executeTakeFirstOrThrow();
+                await expect(
+                  kernel(0)
+                    .app.get(ProviderEmergencyStop)
+                    .dockerTree(stopping, async () => {
+                      throw Error("lost receipt");
+                    }),
+                ).rejects.toThrow("lost receipt");
+                expect((await debt()).settled_at).toBeNull();
+                expect(kills()?.sort()).toEqual(tags.map((t) => t.tag).sort());
+                expect(
+                  await db()
+                    .selectFrom("audit_events")
+                    .select("action")
+                    .where("org_id", "=", orgId)
+                    .where("target", "=", bindingId)
+                    .where("action", "=", "device.docker_service_stop")
+                    .execute(),
+                ).toEqual([]);
+              }
+              const prior = sim?.frames.length ?? 0;
               const deliveries = await Promise.allSettled([run(0), run(1)]);
               if (deliveries[0].status === "rejected" && deliveries[1].status === "rejected")
                 throw deliveries[0].reason;
               expect((await debt()).settled_at).toBeInstanceOf(Date);
               await run(1);
               if (sim) {
-                expect(kills()?.sort()).toEqual(tags.map((t) => t.tag).sort());
-                expect(sim.frames.filter((f) => f.sub === "kill")).toHaveLength(1);
+                expect(kills()?.slice(-2).sort()).toEqual(tags.map((t) => t.tag).sort());
+                expect(sim.frames.slice(prior).filter((f) => f.sub === "kill")).toHaveLength(1);
               }
               expect(
                 await dispatch(1, { method: "serviceStatus", args: serviceArgs }),
@@ -913,6 +1041,29 @@ require("node:net").createServer(s=>{
                   .where("org_id", "=", orgId)
                   .where("action", "=", "device.docker_service_stop")
                   .where("target", "=", bindingId)
+                  .execute(),
+              ).toHaveLength(2);
+              await db()
+                .updateTable("device_work_bindings")
+                .set({ stopped_at: sql<Date>`now()-interval '11 minutes'` })
+                .where("org_id", "=", orgId)
+                .where("id", "=", bindingId)
+                .execute();
+              await kernel(0).app.get(GrantRepair).repair(orgId);
+              expect(
+                await db()
+                  .selectFrom("device_work_bindings")
+                  .select("id")
+                  .where("org_id", "=", orgId)
+                  .where("id", "=", bindingId)
+                  .execute(),
+              ).toEqual([]);
+              expect(
+                await db()
+                  .selectFrom("device_docker_service_tags")
+                  .select("tag")
+                  .where("org_id", "=", orgId)
+                  .where("binding_id", "=", bindingId)
                   .execute(),
               ).toHaveLength(2);
             }
@@ -963,8 +1114,10 @@ require("node:net").createServer(s=>{
             expect(
               await dispatch(1, { method: "scan", args: { h, base: "/workspace" } }),
             ).toContainEqual(expect.objectContaining({ path: "/workspace" }));
-            await dispatch(0, { method: "suspend", args: { h } });
-            expect(await dispatch(1, { method: "resume", args: { h, rules } })).toBe("resumed");
+            if (!paired) {
+              await dispatch(0, { method: "suspend", args: { h } });
+              expect(await dispatch(1, { method: "resume", args: { h, rules } })).toBe("resumed");
+            }
             if (sim) {
               const settled = sim.frames.filter((f) => f.sub === "settle");
               expect(settled).toHaveLength(2);
@@ -973,12 +1126,6 @@ require("node:net").createServer(s=>{
               expect((resumed.frame.live as string[]).sort()).toEqual(
                 paired ? tags.map((t) => t.tag).sort() : [],
               );
-            }
-            if (paired) {
-              expect(
-                await dispatch(1, { method: "serviceStatus", args: serviceArgs }),
-              ).toMatchObject({ state: "running" });
-              await dispatch(1, { method: "stopService", args: serviceArgs });
             }
             const guard = guards.get(paired ? "paired" : "local");
             if (!guard) throw Error("No guard");
@@ -1086,6 +1233,50 @@ require("node:net").createServer(s=>{
               }
             }
             if (!paired) {
+              const pin = async () =>
+                (
+                  await db()
+                    .selectFrom("device_provider_allocations")
+                    .select("docker_incarnation")
+                    .where("org_id", "=", orgId)
+                    .where("device_id", "=", deviceId)
+                    .where("engine_resource_id", "=", handle.id)
+                    .executeTakeFirstOrThrow()
+                ).docker_incarnation;
+              const first = await pin();
+              if (sim) sim.incarnation = "successor";
+              else await restartTierInstance(handle.id);
+              failPin = true;
+              try {
+                await expect(dispatch(0, { method: "resume", args: { h, rules } })).rejects.toThrow(
+                  "pin unavailable",
+                );
+              } finally {
+                failPin = false;
+              }
+              expect(await pin()).toBe(first);
+              await expect(
+                dispatch(1, { method: "serviceStatus", args: serviceArgs }),
+              ).rejects.toMatchObject({
+                subcommand: "service.status",
+                code: "invalid_frame",
+                message: expect.stringContaining("incarnation"),
+              });
+              expect(await pin()).toBe(first);
+              expect(await dispatch(1, { method: "resume", args: { h, rules } })).toBe("resumed");
+              const next = await pin();
+              expect(next).not.toBe(first);
+              if (sim) expect(next).toBe("successor");
+              if (!delayedPin || !first) throw Error("Missing initial verification");
+              await expect(delayedPin(first)).rejects.toThrow();
+              expect(await pin()).toBe(next);
+              expect(await dispatch(0, { method: "resume", args: { h, rules } })).toBe("resumed");
+              expect(await pin()).toBe(next);
+              expect(
+                await dispatch(1, { method: "serviceStatus", args: serviceArgs }),
+              ).toMatchObject({ state: "stopped" });
+            }
+            if (!paired) {
               // T1b. Preserve the allocation, revision and handles across the switch.
               const before = await pairing(0).read();
               paired = true;
@@ -1103,22 +1294,75 @@ require("node:net").createServer(s=>{
                 (await audit()).filter((e) => e.action === "device_engine.mode_raised"),
               ).toHaveLength(1);
             }
+            if (sim) {
+              const name = "demo.orphan";
+              await dispatch(1, {
+                method: "ensureService",
+                args: {
+                  h,
+                  spec: {
+                    name,
+                    entry: "main.js",
+                    args: [],
+                    runtime: "node",
+                    files: { "main.js": Buffer.from(source) },
+                  },
+                  rules,
+                },
+              });
+              const orphan = await db()
+                .selectFrom("device_work_bindings")
+                .selectAll()
+                .where("org_id", "=", orgId)
+                .where("device_id", "=", deviceId)
+                .where("service", "=", name)
+                .executeTakeFirstOrThrow();
+              await kernel(0)
+                .app.get(TransactionHost)
+                .run(async () => {
+                  await stopBinding(db(), { add: vi.fn() }, orphan, "revoked");
+                });
+              afterDestroy = async () => {
+                const count = sim?.frames.length;
+                await kernel(1).app.get(GrantWorker).process({
+                  kind: "stop",
+                  orgId,
+                  deviceId,
+                  id: orphan.id,
+                  revision: orphan.revision,
+                });
+                expect(sim?.frames.length).toBe(count);
+                expect(
+                  await db()
+                    .selectFrom("device_provider_stop_evidence")
+                    .select("settled_at")
+                    .where("org_id", "=", orgId)
+                    .where("source_id", "=", orphan.id)
+                    .executeTakeFirstOrThrow(),
+                ).toMatchObject({ settled_at: expect.any(Date) });
+                expect(
+                  await db()
+                    .selectFrom("audit_events")
+                    .select("action")
+                    .where("org_id", "=", orgId)
+                    .where("target", "=", orphan.id)
+                    .where("action", "=", "device.docker_service_stop")
+                    .execute(),
+                ).toEqual([]);
+              };
+            }
           } finally {
             await dispatch(0, { method: "destroy", args: { h, fence } });
             await dispatch(1, { method: "destroyFileSystem", args: { fileSystem } });
           }
+          await afterDestroy?.();
           if (sim) {
             expect(sim.containers.size).toBe(0);
             expect(sim.volumes.size).toBe(0);
           }
         });
       } finally {
-        // Reset the insert-only ledger as the disposable test database owner.
-        try {
-          await sql`TRUNCATE capybara.device_docker_service_tags`.execute(rawDb);
-        } finally {
-          await rawDb.destroy();
-        }
+        await rawDb.destroy();
       }
     });
   }

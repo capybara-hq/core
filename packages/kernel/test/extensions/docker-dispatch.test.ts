@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { readBootstrapManifest } from "../../src/extensions/bootstrap-manifest.js";
 import { fullAccessKey } from "../../src/extensions/execution-realm.js";
 import { ExtensionInstance } from "../../src/extensions/instance.js";
 import type { DeviceCall } from "../../src/extensions/isolated/codecs/device-provider.js";
@@ -28,6 +29,7 @@ import { WORKER_AUTHORITY } from "../../src/sandbox/device-call-authority.js";
 import { dockerProfile, validateAllocation } from "../../src/sandbox/docker-allocations.js";
 import { DockerDispatch } from "../../src/sandbox/docker-dispatch.js";
 import { dockerResources, retainDockerResources } from "../../src/sandbox/docker-resources.js";
+import * as releasePolicy from "../../src/sandbox/docker-service-release.js";
 import type { DeviceCallScope } from "../../src/sandbox/isolated-device-seam.js";
 import type { BoundDeviceCall } from "../../src/sandbox/provider-dispatch.js";
 import {
@@ -333,7 +335,7 @@ it("never falls through to the local gateway for a missing Docker row or a forei
   expect(local).not.toHaveBeenCalled();
 });
 
-function facade(replace = false) {
+function facade(replace = false, version = "1") {
   const work = vi.fn(async () => ({ size: 0, isDir: false }));
   const impl = Object.fromEntries([...DOCKER_TRANSPORT_METHODS].map((m) => [m, work]));
   impl.declarations = DOCKER_TRANSPORT_DECLARATIONS as never;
@@ -350,7 +352,7 @@ function facade(replace = false) {
     registry.activate({
       ...instance,
       name: "device-docker",
-      version: "1",
+      version,
       provided: new Map([["device-provider@2", impl]]),
       inflight: {
         keyed: () => ({ run: (s: AbortSignal, fn: (s: AbortSignal) => unknown) => fn(s) }),
@@ -637,6 +639,7 @@ it("refuses isolated Docker without the device provider fixture flag", async () 
 });
 
 it("requires a viewer binding before a Docker stream can prepare a route", async () => {
+  using _policy = vi.spyOn(releasePolicy, "dockerServicesReleased").mockReturnValue(true);
   const t = facade();
   const open = t.providers.bound(t.entry, t.scope).impl.openStream;
   if (!open) throw Error("Missing Docker stream method");
@@ -644,4 +647,18 @@ it("requires a viewer binding before a Docker stream can prepare a route", async
     withOrgScope("org", () => open(handle, { service: "demo.echo" }, new AbortController().signal)),
   ).rejects.toThrow();
   expect(t.prepare).not.toHaveBeenCalled();
+});
+
+it("keeps all five Docker service methods off at the rc.45 bootstrap pin even with advertised stubs", async () => {
+  const release = (await readBootstrapManifest()).plugins.find((p) => p.name === "device-docker");
+  expect(release).toMatchObject({ version: "0.1.0-rc.45" });
+  const t = facade(false, "0.1.0-rc.45");
+  for (const key of [
+    "serviceStatus",
+    "ensureService",
+    "stopService",
+    "serviceRequest",
+    "openStream",
+  ] as const)
+    expect(t.entry.impl[key]).toBeUndefined();
 });

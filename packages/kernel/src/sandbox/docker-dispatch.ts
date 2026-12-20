@@ -16,9 +16,11 @@ import { type ExtensionPointEntry, ExtensionRegistry } from "../extensions/regis
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { currentScope } from "../infra/database/org-scope.js";
 import { authorityGrant } from "./device-call-authority.js";
-import { DockerAllocations } from "./docker-allocations.js";
+import { agentDigest, DockerAllocations } from "./docker-allocations.js";
+import { dockerServicesReleased } from "./docker-service-release.js";
 import type { DeviceCallScope } from "./isolated-device-seam.js";
 import type { BoundDeviceCall } from "./provider-dispatch.js";
+import { dockerServiceMethods } from "./provider-transports/docker.js";
 import { WORKER_METHODS } from "./provider-transports/local.js";
 import { isStreamBinding } from "./stream-binding.js";
 
@@ -69,6 +71,8 @@ export class DockerDispatch {
     return (scope?: DeviceCallScope): DeviceProvider => {
       const impl: Record<string, unknown> = { declarations: descriptor.declarations };
       for (const name of descriptor.methods) {
+        if (dockerServiceMethods.has(name) && !dockerServicesReleased(entry.version, agentDigest))
+          continue;
         if (name === "report" && !isolated) {
           impl.report = async (...[device, signal]: Parameters<DeviceProvider["report"]>) => {
             requireHost(current && (await noIsolation()));

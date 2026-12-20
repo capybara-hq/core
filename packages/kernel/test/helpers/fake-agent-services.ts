@@ -29,9 +29,8 @@ export class FakeAgentServices {
     this.launches.delete(name);
     for (const [id, r] of this.relays) if (r.name === name) this.relays.delete(id);
   }
-  run(verb: string, id: string, body: Record<string, unknown>) {
+  run(verb: string, id: string, body: Record<string, unknown>, incarnation = "one") {
     this.sweep();
-    const incarnation = "one";
     if (verb.startsWith("service.") && body.incarnation !== incarnation)
       throw Error("Stale incarnation");
     if (verb === "kill.all" || verb === "settle") {

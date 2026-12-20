@@ -1805,15 +1805,33 @@ it.each([
 ] as const)(
   "refuses non-ledger actions after revocation %s %s %j",
   async (method, path, cmd = undefined as readonly string[] | undefined) => {
-    const { ledgerRequest } = await import("../../src/sandbox/device-engine-pairing/routes.js");
-    expect(
-      ledgerRequest(
-        "name",
-        ["01912345-0000-7000-8000-000000000001"],
-        method,
-        path,
-        cmd ? { Cmd: cmd } : undefined,
-      ),
-    ).toBe(false);
+    await seedRow({});
+    const opened = await open(isolated);
+    const signal = new AbortController().signal;
+    await opened.route.attest(signal);
+    const profile = dockerProfile(opened, "ab".repeat(32));
+    opened.close();
+    const transport = await import("../../src/sandbox/provider-transports/docker.js");
+    const tags = ["01912345-0000-7000-8000-000000000001"];
+    let before = -1;
+    vi.spyOn(transport, "stopDockerLaunches").mockImplementationOnce(async (route) => {
+      await route.attest(signal);
+      before = d.requests.length;
+      const query = path === "/images/create" ? { fromImage: SANDBOX_IMAGE } : {};
+      await route.send(
+        wire(
+          method,
+          `/v1.44${path.replace("/name/", `/${SIM_CONTAINER}/`)}`,
+          query,
+          cmd ? { Cmd: cmd } : undefined,
+        ),
+        signal,
+      );
+    });
+    await expectRefused(
+      routes().stopLaunches(profile, tags, signal, async () => {}),
+      "request_refused",
+    );
+    expect(d.requests).toHaveLength(before);
   },
 );

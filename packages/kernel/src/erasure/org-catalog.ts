@@ -121,7 +121,7 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 // IDs, reasons and timestamps, with no account reference or change to created_by erasure.
 // 0300 adds device_provider_allocations.docker_disk_mb. The workspace quota has no subject
 // reference and is erased with its allocation by the existing org and device rules.
-// 0302 erases Docker launch evidence before its binding. The allocation configuration and incarnation
+// 0302 retains Docker launch tags independently of pruned bindings until erasure. The allocation configuration and incarnation
 // and the binding origin disappear with their rows and add no account references.
 // The fingerprint includes relation/column identities and ordered PK, UNIQUE and inbound/outbound FK
 // columns and actions, including FKs from outside the kernel schema.
@@ -154,5 +154,5 @@ WITH catalog AS (
 SELECT md5(string_agg(entry, chr(10) ORDER BY entry COLLATE "C")) AS fingerprint FROM catalog
 `.execute(db);
 
-  return rows[0]?.fingerprint === "0e48b3a256d590d47abb392cb431bb5c" ? undefined : "schema-drift";
+  return rows[0]?.fingerprint === "ab69fa7615be0cb67d64a69f37fbd58f" ? undefined : "schema-drift";
 }

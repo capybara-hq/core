@@ -721,7 +721,7 @@ export class ProviderEmergencyStop {
 
   async dockerTree(
     b: import("../devices/grant-lifecycle.js").Binding,
-    settle: (active: () => void) => Promise<void>,
+    settle: (active: () => void, delivered: boolean) => Promise<void>,
   ) {
     const worker = this.host.docker;
     const allocationId = b.docker_allocation_id;
@@ -741,55 +741,81 @@ export class ProviderEmergencyStop {
         .where("settled_at", "is", null)
         .executeTakeFirstOrThrow();
     const { obligation_id } = await evidence();
-    await this.direct(
-      obligation_id,
-      async (signal, active, track) => {
-        const check = async () => {
-          active();
-          requireStop((await evidence()).obligation_id === obligation_id);
-          const source = await this.db
-            .selectFrom("device_work_bindings")
-            .selectAll()
-            .where("org_id", "=", b.org_id)
-            .where("device_id", "=", b.device_id)
-            .where("id", "=", b.id)
-            .where("status", "=", "stopping")
-            .executeTakeFirstOrThrow();
-          requireStop(isDeepStrictEqual(source, b));
-          active();
-        };
-        await check();
-        // The stopping binding fences further inserts. Include every replaced launch.
-        let after: string | undefined;
-        for (;;) {
+    // Serialize with ensure through receipt, without holding a database transaction.
+    await this.locks.run(`docker-service:${allocationId}`, { ttlMs: 15000 }, async (writer) =>
+      this.direct(
+        obligation_id,
+        async (signal, active, track) => {
+          const check = async () => {
+            writer.lost.throwIfAborted();
+            active();
+            requireStop((await evidence()).obligation_id === obligation_id);
+            const source = await this.db
+              .selectFrom("device_work_bindings")
+              .selectAll()
+              .where("org_id", "=", b.org_id)
+              .where("device_id", "=", b.device_id)
+              .where("id", "=", b.id)
+              .where("status", "=", "stopping")
+              .executeTakeFirstOrThrow();
+            requireStop(isDeepStrictEqual(source, b));
+            writer.lost.throwIfAborted();
+            active();
+          };
           await check();
-          const query = this.db
-            .selectFrom("device_docker_service_tags")
-            .select("tag")
+          // Lifecycle destroy retires the exact bound instance. Erasure also
+          // retires its evidence, so cannot settle here. An Engine 404 is no proof.
+          const destroyed = await this.db
+            .selectFrom("device_provider_allocations")
+            .select("allocation_id")
             .where("org_id", "=", b.org_id)
             .where("device_id", "=", b.device_id)
-            .where("binding_id", "=", b.id);
-          const tags: { tag: string }[] = await (after ? query.where("tag", ">", after) : query)
-            .orderBy("tag")
-            .limit(1000)
-            .execute();
-          if (!tags.length) {
-            requireStop(after);
-            return;
+            .where("provider", "=", "device-docker")
+            .where("resource_role", "=", "instance")
+            .where("allocation_id", "=", allocationId)
+            .where("engine_resource_id", "=", b.instance_id)
+            .where("state", "=", "retired")
+            .executeTakeFirst();
+          if (destroyed) {
+            await check();
+            return false;
           }
-          const send = worker.stopLaunches(
-            b,
-            tags.map((t) => t.tag),
-            signal,
-            check,
-          );
-          track(send);
-          await send;
-          if (tags.length < 1000) return;
-          after = tags.at(-1)?.tag;
-        }
-      },
-      (_, active) => settle(active),
+          // The stopping binding fences further inserts. Include every replaced launch.
+          let after: string | undefined;
+          for (;;) {
+            await check();
+            const query = this.db
+              .selectFrom("device_docker_service_tags")
+              .select("tag")
+              .where("org_id", "=", b.org_id)
+              .where("device_id", "=", b.device_id)
+              .where("binding_id", "=", b.id);
+            const tags: { tag: string }[] = await (after ? query.where("tag", ">", after) : query)
+              .orderBy("tag")
+              .limit(1000)
+              .execute();
+            if (!tags.length) {
+              requireStop(after);
+              return true;
+            }
+            const send = worker.stopLaunches(
+              b,
+              tags.map((t) => t.tag),
+              signal,
+              check,
+            );
+            track(send);
+            await send;
+            if (tags.length < 1000) return true;
+            after = tags.at(-1)?.tag;
+          }
+        },
+        (delivered, active) =>
+          settle(() => {
+            writer.lost.throwIfAborted();
+            active();
+          }, delivered),
+      ),
     );
   }
 

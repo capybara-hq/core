@@ -1781,9 +1781,9 @@ export function dockerTransport(
        * name to the kernel's owed destroy, and the agent refuses hardened verbs meanwhile.
        */
       async function preparedOrRemoved(live: readonly string[]) {
+        let incarnation: string;
         try {
-          const incarnation = await s.prepare(live);
-          await route.verifiedIncarnation?.(incarnation);
+          incarnation = await s.prepare(live);
         } catch (error) {
           try {
             const path = `containers/${names.container}`;
@@ -1794,6 +1794,9 @@ export function dockerTransport(
           }
           throw error;
         }
+        // Losing the kernel fence or database after a proven prepare is not an
+        // agent failure. Preserve the instance and its outstanding service stops.
+        await route.verifiedIncarnation?.(incarnation);
       }
       async function removeContainer(fence: string | null, id?: string) {
         const info = await s.inspect();
