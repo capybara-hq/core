@@ -4,6 +4,47 @@ Read the release notes of every version between yours and the target first. Whil
 0.x, the plugin SDK and the HTTP API may change in breaking ways, and the release notes say how to
 migrate.
 
+## Move E2B devices to the isolated kernel transport
+
+Upgrade the kernel and the thin `device-e2b` plugin together at the #2312 cutover.
+Back up any files you need from old devices. Drain **every** replica running the
+in-process provider and stop new device creation before applying the plugin migration.
+It drops the old `commands`, `stop_receipts` and `instances` tables. It does not delete
+the sandboxes. Old devices become unavailable and must be recreated.
+
+Use the new CLI with the original team's API key. Explicitly configure the platform's
+`apiUrl` (HTTPS origin), `domain` (lowercase sandbox hostname) and `apiKey`. For a private
+endpoint, keep the `e2b` alias and an enabled install with the approved grant during cleanup.
+The CLI reads the effective deployment settings and needs database access. It never reads
+the retired plugin tables. Before creating new devices, also set `template` to the reviewed
+v2 template alias, `timeoutSeconds` and `domainAllowlist`. Configure the
+[E2B marker secret](README.md#the-e2b-marker-secret).
+
+Run the dry run first.
+
+```sh
+capybara devices e2b cleanup-legacy
+```
+
+Review the sandbox id, state and name on every line. The scan covers running and paused VMs
+with a `capybara-sandbox-name` like `cap-device-<id>` and **no** `capybara-deployment` marker.
+The automatic inventory cannot attribute these VMs to a deployment.
+
+**Another deployment in the same team may own matching sandboxes.** Confirmation repeats
+the scan and deletes all matches, including any new matches. If any might belong to another
+deployment, stop and coordinate with its operator. Keep legacy creation stopped. Only when
+all matches can be permanently deleted, run
+
+```sh
+capybara devices e2b cleanup-legacy --confirm
+```
+
+The command records `device.cloud_legacy_delete_requested` before each deletion and
+`device.cloud_legacy_deleted` after E2B confirms it. A request without a success event
+can mean a lost response or an already absent VM. Check the team inventory and audit trail
+after an interruption. Repeat the dry run to review what remains. Repeating cleanup leaves
+absent sandboxes alone.
+
 ## Breaking: object storage runs only isolated
 
 The release that pins the isolated `object-store-s3` 0.1.0-rc.18 (permission catalog 15) runs the

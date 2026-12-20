@@ -59,6 +59,7 @@ export type Command =
   | { command: "secrets-rewrap" }
   | { command: "relogin-residual"; apply: boolean; reason?: string }
   | { command: "config-check" }
+  | { command: "e2b-cleanup-legacy"; confirm: boolean }
   | { command: "device-engine-enroll"; yes: boolean }
   | {
       command: "doctor-isolation";
@@ -175,6 +176,9 @@ export const USAGE = `Usage:
                                                the environment), without the database or Redis;
                                                exit 1 if it is invalid or a value fell back to
                                                its preset or default (each path is listed)
+  capybara devices e2b cleanup-legacy [--confirm]
+                                               List unmarked legacy sandboxes across the E2B
+                                               team. Only --confirm deletes the listed VMs.
   capybara device-engine enroll [--yes]        Measure the device Engine through sandbox-proxy and
                                                the guard (run inside a kernel container), show
                                                its facts and the impact, and after confirmation
@@ -250,6 +254,17 @@ export function parseCli(argv: string[]): Command {
   }
   const [command, ...rest] = parsed.positionals;
   const v = parsed.values;
+  if (command === "devices") {
+    if (rest.length !== 2 || rest[0] !== "e2b" || rest[1] !== "cleanup-legacy")
+      throw new UsageError("expected devices e2b cleanup-legacy [--confirm]");
+    if (v.help) return { command: "help" };
+    const options = parsed.tokens.filter((t) => t.kind === "option");
+    if (options.length > 1 || options.some((t) => t.name !== "confirm"))
+      throw new UsageError("cleanup-legacy accepts only one optional --confirm");
+    return { command: "e2b-cleanup-legacy", confirm: v.confirm === true };
+  }
+  if (v.confirm !== undefined)
+    throw new UsageError("--confirm is only valid for devices e2b cleanup-legacy");
   const activatePermissionConfig = v["activate-permission-config"];
   if (activatePermissionConfig !== undefined) {
     if (command !== "start")
@@ -625,6 +640,7 @@ function parse(argv: string[]) {
       email: { type: "string" },
       "if-none": { type: "boolean" },
       "password-file": { type: "string" },
+      confirm: { type: "boolean" },
       yes: { type: "boolean", short: "y" },
       apply: { type: "boolean" },
       reason: { type: "string" },
