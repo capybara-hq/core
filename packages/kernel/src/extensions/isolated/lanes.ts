@@ -859,20 +859,38 @@ export class IsolatedExtensionQuota {
     };
   }
 
-  /** Before grant checks, controls have separate stop and cancel caps of servingLanes per revision.
+  /** Before grant checks, each revision reserves stop and cancel capacity separately.
    * The caller releases this permit before lane admission. */
   admitDevicePreflight(
     callback: string,
     work: DeviceControl,
     revision: string,
+    orgId: string,
     signal?: AbortSignal,
     deadline?: number,
   ): () => void {
     const kind = reservedSlot(work);
-    if (!kind || deviceControlFor(callback) !== work) throw new IsolatedRpcError("refused");
+    if (!kind || !orgId || deviceControlFor(callback) !== work)
+      throw new IsolatedRpcError("refused");
     if (signal?.aborted) throw new IsolatedRpcError("cancelled");
     if (deadline !== undefined) remainingCallMs(deadline);
-    return this.boundedPreflight(`${kind}:${revision}`, this.limits().servingLanes);
+    // These are kernel preflights only. Even with one serving lane, leave room for a
+    // second org without increasing the process cap or the RPC slots on that lane.
+    const cap = Math.max(2, this.limits().servingLanes);
+    const total = this.boundedPreflight(`${kind}:${revision}`, cap);
+    try {
+      const org = this.boundedPreflight(
+        `org:${JSON.stringify([kind, revision, orgId])}`,
+        Math.ceil(cap / 2),
+      );
+      return () => {
+        org();
+        total();
+      };
+    } catch (error) {
+      total();
+      throw error;
+    }
   }
 
   /**
@@ -913,13 +931,13 @@ export class IsolatedExtensionQuota {
     );
   }
 
-  private boundedPreflight(key: `${ReservedRpcSlot}:${string}` | "control", limit: number) {
+  private boundedPreflight(key: `${ReservedRpcSlot | "org"}:${string}` | "control", limit: number) {
     const count = this.preflights.get(key) ?? 0;
     if (count >= limit)
       throw new IsolatedRejection(
         "preflight_limit",
         undefined,
-        key === "control" ? "org" : undefined,
+        key === "control" || key.startsWith("org:") ? "org" : undefined,
       );
     this.preflights.set(key, count + 1);
     let holding = true;

@@ -1717,19 +1717,21 @@ async function bind(
       // Neither a child descriptor nor an argument can promote ordinary work.
       const control = codecCall?.device && deviceControlFor(id);
       try {
+        if (control && !orgId) throw new IsolatedRpcError("refused");
         const deadline = codec?.deadline ?? facts?.deadlineAt;
-        const slot = control
-          ? quota.admitDevicePreflight(id, control, revision, meta.signal, deadline)
-          : quota.admitPreflight(
-              orgId,
-              role,
-              setupCheck,
-              fairnessKey(orgId, admission).principal,
-              meta.signal,
-              deadline,
-              // a call on a session lease runs on the call budget its lease holds
-              !(pin && "lease" in pin),
-            );
+        const slot =
+          control && orgId
+            ? quota.admitDevicePreflight(id, control, revision, orgId, meta.signal, deadline)
+            : quota.admitPreflight(
+                orgId,
+                role,
+                setupCheck,
+                fairnessKey(orgId, admission).principal,
+                meta.signal,
+                deadline,
+                // a call on a session lease runs on the call budget its lease holds
+                !(pin && "lease" in pin),
+              );
         releaseAdmission =
           slot instanceof Promise ? await timeStage(stageId, "preflight-slot", () => slot) : slot;
       } catch (error) {

@@ -476,28 +476,41 @@ it("admits separate bounded stop and cancellation preflights with the unary budg
   expect(shared.hasCall("unary", "standard")).toBe(false);
   let stop!: () => void;
   expect(() => {
-    stop = shared.admitDevicePreflight("device-provider.stopTree", "stopTree", "rev");
+    stop = shared.admitDevicePreflight("device-provider.stopTree", "stopTree", "rev", "org-a");
   }).not.toThrow();
-  const cancel = shared.admitDevicePreflight("device-provider.cancel", "cancel", "rev");
-  expect(() => shared.admitDevicePreflight("device-provider.kill", "kill", "rev")).toThrow();
-  expect(() => shared.admitDevicePreflight("device-provider.cancel", "cancel", "rev")).toThrow();
-  stop();
-  stop();
-  const kill = shared.admitDevicePreflight("device-provider.kill", "kill", "rev");
+  const cancel = shared.admitDevicePreflight("device-provider.cancel", "cancel", "rev", "org-a");
   expect(() =>
-    shared.admitDevicePreflight("device-provider.stopService", "stopService", "rev"),
+    shared.admitDevicePreflight("device-provider.kill", "kill", "rev", "org-a"),
+  ).toThrow();
+  expect(() =>
+    shared.admitDevicePreflight("device-provider.cancel", "cancel", "rev", "org-a"),
+  ).toThrow();
+  stop();
+  stop();
+  const kill = shared.admitDevicePreflight("device-provider.kill", "kill", "rev", "org-a");
+  expect(() =>
+    shared.admitDevicePreflight("device-provider.stopService", "stopService", "rev", "org-a"),
   ).toThrow();
   kill();
   cancel();
-  expect(() => shared.admitDevicePreflight("device-provider.exec", "kill", "rev")).toThrow();
   expect(() =>
-    shared.admitDevicePreflight("device-provider.kill", "kill", "rev", AbortSignal.abort()),
+    shared.admitDevicePreflight("device-provider.exec", "kill", "rev", "org-a"),
   ).toThrow();
   expect(() =>
     shared.admitDevicePreflight(
       "device-provider.kill",
       "kill",
       "rev",
+      "org-a",
+      AbortSignal.abort(),
+    ),
+  ).toThrow();
+  expect(() =>
+    shared.admitDevicePreflight(
+      "device-provider.kill",
+      "kill",
+      "rev",
+      "org-a",
       undefined,
       performance.now(),
     ),
@@ -506,27 +519,35 @@ it("admits separate bounded stop and cancellation preflights with the unary budg
   ordinary();
 });
 
-it("bounds stop and cancel independently per revision without spending ordinary slots", () => {
-  const shared = new IsolatedExtensionQuota(() => ({
-    ...STANDARD_CAPACITY,
-    servingLanes: 1,
-    callsPerLane: 1,
-  }));
-  for (const method of ["kill", "cancel"] as const) {
-    const reserve = (revision: string) =>
-      shared.admitDevicePreflight(`device-provider.${method}`, method, revision);
-    const release = reserve("a");
-    expect(() => reserve("a")).toThrow(
-      expect.objectContaining({ reason: "preflight_limit", limit: undefined }),
-    );
-    const other = reserve("b");
-    const ordinary = shared.call("unary", "standard");
-    ordinary();
-    other();
-    release();
-    reserve("a")();
-  }
-});
+it.each([1, 2, 3, 8])(
+  "bounds stop and cancel by org and revision at %i serving lanes",
+  (servingLanes) => {
+    const shared = new IsolatedExtensionQuota(() => ({ ...STANDARD_CAPACITY, servingLanes }));
+    const cap = Math.max(2, servingLanes);
+    const share = Math.ceil(cap / 2);
+    const held: (() => void)[] = [];
+    for (const method of ["kill", "cancel"] as const) {
+      const reserve = (org: string, revision = "rev") =>
+        shared.admitDevicePreflight(`device-provider.${method}`, method, revision, org);
+      for (let i = 0; i < share; i++) held.push(reserve("a"));
+      expect(() => reserve("a")).toThrow(
+        expect.objectContaining({ reason: "preflight_limit", limit: "org" }),
+      );
+      for (let i = share; i < cap; i++) held.push(reserve("b"));
+      expect(() => reserve("c")).toThrow(
+        expect.objectContaining({ reason: "preflight_limit", limit: undefined }),
+      );
+      reserve("a", "other")();
+    }
+    shared.call("unary", "standard")();
+    for (const release of held) {
+      release();
+      release();
+    }
+    for (let i = 0; i < share; i++)
+      shared.admitDevicePreflight("device-provider.kill", "kill", "rev", "a")();
+  },
+);
 
 it("counts cutover wait against the original control delivery budget", async () => {
   vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });

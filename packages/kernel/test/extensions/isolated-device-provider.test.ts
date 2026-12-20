@@ -483,29 +483,35 @@ it("registers a real device child only through the test grant", async () => {
         if (typeof slot !== "function") throw Error("Expected an immediate ordinary preflight");
         releases.push(slot);
       }
+      // A single serving lane still has room for another org's control preflight.
+      capacity = { ...STANDARD_CAPACITY, servingLanes: 1 };
+      const flood = () =>
+        options.quota.admitDevicePreflight("device-provider.stopTree", "stopTree", "rev", "other");
+      releases.push(flood());
+      // Keep any incorrectly admitted excess work live so the other org must compete with it.
+      try {
+        releases.push(flood());
+      } catch (error) {
+        expect(error).toMatchObject({ reason: "preflight_limit", limit: "org" });
+      }
       const beforeControls = stepsSeen.mock.calls.length;
-      const results = await Promise.allSettled([
-        withOrgScope("o7", () =>
-          invokeIsolatedDevice(
-            point,
-            kill,
-            { method: "kill", args: { h: device.handle, tags: [tag] } },
-            {
-              gateway: {
-                ...gateway,
-                requestId: () => "r9",
-                send: async (wire) => target.receiveJson(wire),
-              },
-              timeoutMs: 10000,
+      const receipt = await withOrgScope("o7", () =>
+        invokeIsolatedDevice(
+          point,
+          kill,
+          { method: "kill", args: { h: device.handle, tags: [tag] } },
+          {
+            gateway: {
+              ...gateway,
+              requestId: () => "r9",
+              send: async (wire) => target.receiveJson(wire),
             },
-          ),
+            timeoutMs: 10000,
+          },
         ),
-        serviceCall("stopService", "stopService", "r21"),
-      ]);
-      expect(results).toMatchObject([
-        { status: "fulfilled", value: { killed: [tag], stopped: [tag] } },
-        { status: "fulfilled", value: { value: null } },
-      ]);
+      );
+      expect(receipt).toMatchObject({ killed: [tag], stopped: [tag] });
+      expect((await serviceCall("stopService", "stopService", "r21")).value).toBeNull();
       expect(stepsSeen.mock.calls.slice(beforeControls).map(([m]) => m)).toEqual([
         "broker.device.control",
         "broker.device.control",
@@ -513,6 +519,7 @@ it("registers a real device child only through the test grant", async () => {
       target.done();
       released(kill);
     } finally {
+      capacity = STANDARD_CAPACITY;
       for (const release of releases) release();
     }
     expect(await serviceCall("serviceStatus", "status", "r22")).toEqual({

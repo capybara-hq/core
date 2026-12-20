@@ -692,11 +692,14 @@ provider cancel callback. The kernel owns the relay capture and owes the tagged 
 device performs the work. A child RPC cannot confirm that the device stopped.
 
 On each replica, `IsolatedExtensionQuota.admitDevicePreflight` and `boundedPreflight` in
-`lanes.ts` allow up to `servingLanes` simultaneous kernel preflights per class per revision.
+`lanes.ts` allow up to C = `max(2, servingLanes)` simultaneous kernel preflights per class per revision.
 The two classes have separate counters. Pinned cancellation goes straight to the lane. A full
-counter fails immediately with `preflight_limit`. Orgs share each revision's counter. A flood
-cannot consume another revision's control permits. Across R live revisions with the same limit L,
-the upper bound is 2 × R × L preflights, including overlapping revisions during upgrades.
+counter fails immediately with `preflight_limit`. Each org holds at most `ceil(C / 2)` slots in that class and revision. Even at
+`servingLanes = 1`, one org can hold one preflight while another admits a kill. This adds one
+kernel permit per class at that setting, with no extra RPC slot or sandbox. Hot changes apply to
+new admissions as existing holders drain. A flood cannot consume another revision's control
+permits. Across R live revisions with the same limit C, the upper bound is 2 × R × C preflights,
+including overlapping revisions during upgrades.
 Administrators choose the installed revisions and node sizing (4.3) limits the active sandbox
 population. Preflights cost kernel work and memory even before a lane is available.
 
