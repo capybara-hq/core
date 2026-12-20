@@ -906,6 +906,8 @@ it.each(["success", "forged", "stale"])(
             return scenario === "forged" ? null : reply.value;
           },
         },
+        // the E2B transport is unmarked (#2312): only the isolated test grant reaches it
+        cloudEngines: true,
       }),
     );
     if (scenario === "forged") await expect(run).rejects.toThrow(unknown);
