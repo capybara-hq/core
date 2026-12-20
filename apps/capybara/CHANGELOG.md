@@ -1,5 +1,18 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.234
+
+### Patch Changes
+
+- 814ca61: Pin device-local 0.1.0-rc.33 in the bootstrap manifest so isolated setup registers
+  the provider without reading `ctx.dialIn` or `ctx.devices` (capybara-hq/plugins#589).
+  Update device-docker to 0.1.0-rc.45 from the same marketplace revision. Deployments
+  that approved the previous bootstrap batch must approve the new review hashes.
+- 64c333a: Support accessible content cards with independent actions and configurable remaining-quota meters on plugin pages. Forward copyable commands, field facts, dense buttons, wrapping badges and rich radio labels.
+- Updated dependencies [2c994fd]
+- Updated dependencies [6dd73c7]
+  - @capybara-hq/kernel@0.1.0-rc.205
+
 ## 0.1.0-rc.233
 
 ### Patch Changes
