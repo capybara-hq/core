@@ -2020,6 +2020,10 @@
     "external": {
       "ended": "Ended",
       "modelLocked": "A local agent keeps its own model and effort",
+      "serviceRestarted": "Agent service restarted",
+      "sessionStopped": "Session stopped",
+      "turnEnded": "Turn ended",
+      "requestSuperseded": "Request superseded",
       "answerQueued": "Answer saved. Delivery pending.",
       "answered": "Answered",
       "turnFailed": "The local agent's turn failed",

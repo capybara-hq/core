@@ -1227,6 +1227,13 @@ function questionBlocks(): ReactNode {
       <Block id="question-block-cancelled">
         <QuestionBlock title={Q.question} fields={[field]} state={{ kind: "cancelled" }} />
       </Block>
+      <Block id="question-block-cancelled-label">
+        <QuestionBlock
+          title={Q.question}
+          fields={[field]}
+          state={{ kind: "cancelled", label: "本轮已结束" }}
+        />
+      </Block>
       <Block id="question-block-expired">
         <QuestionBlock title={Q.question} fields={[field]} state={{ kind: "expired" }} />
       </Block>

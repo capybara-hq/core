@@ -70,7 +70,7 @@ describe("parseExternalEvents", () => {
     expect(parseExternalEvents([{ ...closed, payload: { ...closed.payload, note: "x" } }])).toEqual(
       [closed],
     );
-    for (const reason of ["expired", "superseded"])
+    for (const reason of ["expired", "superseded", "restarted", "stopped", "turn_ended"])
       expect(
         parseExternalEvents([
           { type: "external_request_closed", payload: { requestId: "r", reason } },

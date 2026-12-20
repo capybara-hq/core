@@ -19,7 +19,7 @@ import { useErrorMessage } from "../lib/use-error-message";
  * else answered first (409 `conversation.request_answered`) reads as answered too, naming the
  * option once the log's event arrives. A request the local agent closed without an answer
  * (`external_request_closed`, or 409 `conversation.request_closed` before its event arrives) has no
- * buttons and reads as expired when the agent says so, cancelled otherwise (cancelled, superseded).
+ * buttons and shows the reason reported by the local agent.
  */
 export function ExternalRequestCard({
   orgId,
@@ -54,7 +54,25 @@ export function ExternalRequestCard({
   if (item.answered !== null) {
     state = { kind: "answered", pairs: [[item.title, labelOf(item.answered.optionId)]] };
   } else if (item.closed !== null || lateClose) {
-    state = item.closed === "expired" ? { kind: "expired" } : { kind: "cancelled" };
+    switch (item.closed) {
+      case "expired":
+        state = { kind: "expired" };
+        break;
+      case "restarted":
+        state = { kind: "cancelled", label: t("serviceRestarted") };
+        break;
+      case "stopped":
+        state = { kind: "cancelled", label: t("sessionStopped") };
+        break;
+      case "turn_ended":
+        state = { kind: "cancelled", label: t("turnEnded") };
+        break;
+      case "superseded":
+        state = { kind: "cancelled", label: t("requestSuperseded") };
+        break;
+      default:
+        state = { kind: "cancelled" };
+    }
   } else if (lateAnswer) {
     state = { kind: "answered", pairs: [[item.title, t("answered")]] };
   } else {
