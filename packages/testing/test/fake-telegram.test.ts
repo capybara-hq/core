@@ -328,6 +328,68 @@ describe("fake Telegram Bot API", () => {
     expect(tg.edits).toHaveLength(1);
   });
 
+  it("attributes sent and edited messages to their bot id without storing the token", async () => {
+    const botA = { token: "1001:secret-alpha", id: 1001, username: "alpha_bot" };
+    const botB = { token: "2002:secret-beta", id: 2002, username: "beta_bot" };
+    tg = await startFakeTelegram({ bots: [botA, botB] });
+
+    const a1 = await call(tg, "sendMessage", { chat_id: -100, text: "a first" }, botA.token);
+    const b1 = await call(tg, "sendMessage", { chat_id: -100, text: "b first" }, botB.token);
+    const b2 = await call(tg, "sendMessage", { chat_id: -100, text: "b second" }, botB.token);
+    const b2Edit = await call(
+      tg,
+      "editMessageText",
+      { chat_id: -100, message_id: 2, text: "b second edited" },
+      botB.token,
+    );
+    const aEditB2 = await call(
+      tg,
+      "editMessageText",
+      { chat_id: -100, message_id: 2, text: "wrong bot" },
+      botA.token,
+    );
+
+    expect((a1.body.result as { message_id: number }).message_id).toBe(1);
+    expect((b1.body.result as { message_id: number }).message_id).toBe(1);
+    expect((b2.body.result as { message_id: number }).message_id).toBe(2);
+    expect(b2Edit.status).toBe(200);
+    expect(aEditB2.status).toBe(400);
+
+    expect(tg.messages).toMatchObject([
+      { botId: 1001, chatId: -100, messageId: 1, text: "a first" },
+      { botId: 2002, chatId: -100, messageId: 1, text: "b first" },
+      { botId: 2002, chatId: -100, messageId: 2, text: "b second" },
+    ]);
+    expect(tg.edits).toMatchObject([
+      { botId: 2002, chatId: -100, messageId: 2, text: "b second edited" },
+    ]);
+
+    const serialized = JSON.stringify({ messages: tg.messages, edits: tg.edits });
+    expect(serialized).not.toContain("secret-alpha");
+    expect(serialized).not.toContain("secret-beta");
+
+    expect(tg.message(-100, 1, botA.id)).toMatchObject({
+      botId: 1001,
+      chatId: -100,
+      messageId: 1,
+      text: "a first",
+    });
+    expect(tg.message(-100, 1, botB.id)).toMatchObject({
+      botId: 2002,
+      chatId: -100,
+      messageId: 1,
+      text: "b first",
+    });
+    expect(tg.message(-100, 2, botA.id)).toBeUndefined();
+    expect(tg.message(-100, 2)).toBeUndefined();
+    expect(tg.message(-100, 2, botB.id)).toMatchObject({
+      botId: 2002,
+      chatId: -100,
+      messageId: 2,
+      text: "b second edited",
+    });
+  });
+
   it("answerCallbackQuery records the callback query id", async () => {
     tg = await startFakeTelegram();
     const r = await call(tg, "answerCallbackQuery", { callback_query_id: "cbq-1" });

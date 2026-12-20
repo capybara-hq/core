@@ -49,6 +49,8 @@ export interface FakeTelegramCall {
 
 /** A message the bot sent (`sendMessage`) or an edit of one (`editMessageText`). */
 export interface FakeTelegramMessage {
+  /** Sending bot id (the numeric part of the token before `:`). */
+  botId: number;
   chatId: number;
   messageId: number;
   text: string;
@@ -86,6 +88,11 @@ export interface FakeTelegramServer {
   messages: FakeTelegramMessage[];
   /** Successful editMessageText calls, in order (markup-only edits are recorded too). */
   edits: FakeTelegramMessage[];
+  /**
+   * Looks up the latest recorded message (after any edits) for `chatId` and `messageId`.
+   * Scoped to `botId`, defaulting to the first bot when omitted.
+   */
+  message(chatId: number, messageId: number, botId?: number): FakeTelegramMessage | undefined;
   calls: FakeTelegramCall[];
   /** answerCallbackQuery `callback_query_id`s, in order. */
   callbackAnswers: string[];
@@ -157,6 +164,19 @@ const DEFAULT_BOT: FakeTelegramBot = {
   username: "capybara_bot",
   firstName: "Capybara",
 };
+
+/** Extracts the bot's numeric id from `<id>:<secret>`, falling back to `bot.id`. */
+function botIdOf(bot: FakeTelegramBot): number {
+  const colon = bot.token.indexOf(":");
+  if (colon > 0) {
+    const prefix = bot.token.slice(0, colon);
+    if (/^\d+$/.test(prefix)) {
+      const parsed = Number(prefix);
+      if (Number.isSafeInteger(parsed)) return parsed;
+    }
+  }
+  return bot.id;
+}
 
 class TelegramError extends Error {
   constructor(
@@ -399,6 +419,7 @@ export async function startFakeTelegram(
     const replyTo = num(replyParams?.message_id) ?? num(params.reply_to_message_id);
     const parseMode = str(params.parse_mode);
     const m: FakeTelegramMessage = {
+      botId: botIdOf(s.bot),
       chatId,
       messageId,
       text,
@@ -440,6 +461,7 @@ export async function startFakeTelegram(
     }
     const parseMode = str(params.parse_mode);
     const m: FakeTelegramMessage = {
+      botId: botIdOf(s.bot),
       chatId,
       messageId,
       text,
@@ -598,6 +620,15 @@ export async function startFakeTelegram(
     bots,
     messages,
     edits,
+    message(chatId, messageId, botId) {
+      const target = botId ?? botIdOf(first);
+      for (const s of states.values()) {
+        if (botIdOf(s.bot) !== target) continue;
+        const found = current.get(`${s.bot.token}|${chatId}|${messageId}`);
+        if (found) return found;
+      }
+      return undefined;
+    },
     calls,
     callbackAnswers,
     push(update, token) {
