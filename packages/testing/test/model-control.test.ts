@@ -10,6 +10,7 @@ import { cases, dir, expected, upstream } from "./comparison-cases.js";
 
 const cleanups: (() => Promise<unknown>)[] = [];
 const seen: string[] = [];
+const logs: string[] = [];
 let provider: ModelProvider;
 beforeAll(async () => {
   const work = await mkdtemp(join(tmpdir(), "model-control-"));
@@ -29,12 +30,14 @@ beforeAll(async () => {
     cleanups,
     net,
     [baseUrl],
+    { level: "info", write: (line) => logs.push(line) },
   );
 });
 afterAll(async () => {
   for (const close of cleanups.reverse()) await close();
 });
 it("serves a reviewed packed model archive in process", async () => {
+  expect(logs.some((line) => JSON.parse(line).level === "info")).toBe(true);
   const results = [];
   for (const input of cases) results.push(await observeModelCase(provider, input, []));
   expect(results).toEqual(expected);

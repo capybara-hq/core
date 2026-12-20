@@ -75,6 +75,7 @@ do not forward the test symbol.
 `describeModelProviderConformance(name, setup)` accepts an async factory for an in-process
 provider or an isolated target object. In a plugin's `test/isolated/*.isolated.test.ts`,
 `runModelProviderConformance(target)` registers the isolated suite using the plugin name.
+Set `log: { level: "warn", write: (line) => console.warn(line) }` on a packed target to receive JSON kernel logs from both tiers. Both are silent by default.
 
 ```ts
 runModelProviderConformance({
