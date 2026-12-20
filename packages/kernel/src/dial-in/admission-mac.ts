@@ -9,8 +9,8 @@ import type { Keyring } from "../ctx/secrets.js";
  * Redis alone, where the item and its MAC wait, cannot forge or redirect work.
  *
  * The MAC binds the whole context, each part length-prefixed: a domain tag and version, the org,
- * the device, the request id, the target connection and its dispatch generation, the expiry, and
- * the item's canonical bytes. A valid pair moved to another request, device, connection or org,
+ * the device, the request id, the target connection and its dispatch generation, the expiry, the
+ * one-time approval it carries (`once-approval.ts`), and the item's canonical bytes. A valid pair moved to another request, device, connection or org,
  * or kept past its expiry, does not verify. Rotation: the current key signs, previous keys only
  * verify; a key no longer in the keyring verifies nothing.
  */
@@ -27,6 +27,8 @@ export interface AdmissionContext {
   dispatchGeneration: string;
   /** The item's absolute expiry (ms since the epoch, Redis time). */
   expiresAt: number;
+  /** The one-time approval the item carries (`onceContext`), empty for none. */
+  once: string;
 }
 
 function keys(keyring: Keyring): Buffer[] {
@@ -50,6 +52,7 @@ function macWith(key: Buffer, c: AdmissionContext, raw: string): Buffer {
     c.connectionId,
     c.dispatchGeneration,
     String(c.expiresAt),
+    c.once,
     raw,
   ]) {
     const bytes = Buffer.from(part, "utf8");

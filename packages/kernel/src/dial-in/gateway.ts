@@ -33,7 +33,7 @@ import { z } from "zod";
 import type { Keyring } from "../ctx/secrets.js";
 import type { DeviceProviderOffNotice } from "../device-access/host-service-stop.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
-import type { KernelDb } from "../infra/database/kernel-db.js";
+import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform, withOrgScope, withoutOrgScope } from "../infra/database/org-scope.js";
 import { type LeaseHandle, LockService } from "../infra/lock/lock.service.js";
 import { KERNEL_BUS, KERNEL_LOGGER, KEYRING, REDIS } from "../infra/tokens.js";
@@ -78,6 +78,13 @@ import {
 } from "./keys.js";
 import { MachineConsents } from "./machine-consent.js";
 import { DialInMachines, type MachineIdentity, type MachineRevokedMessage } from "./machines.js";
+import {
+  isWorkOp,
+  onceApprovalOf,
+  onceContext,
+  onceMarkerKey,
+  onceMarkerValue,
+} from "./once-approval.js";
 import {
   type AdmittedIsolated,
   isolatedCommand,
@@ -1444,6 +1451,8 @@ class DeviceConnection {
    * with the item's generation and expiry. Redis write access alone cannot pass it.
    */
   private admitted(item: IsolatedItem, id: string, raw: string, mac: string, now: number) {
+    const once = onceApprovalOf(item.request.body);
+    if (once === null) return false;
     return verifyAdmission(
       this.gw.keyring,
       {
@@ -1453,6 +1462,7 @@ class DeviceConnection {
         connectionId: this.connectionId,
         dispatchGeneration: item.pin.dispatchGeneration,
         expiresAt: item.expiresAt,
+        once: onceContext(once),
       },
       raw,
       mac,
@@ -1525,6 +1535,19 @@ class DeviceConnection {
         const item = decodeIsolated(head, keys.list, cap, now, (i) =>
           this.admitted(i, id, head, mac, now),
         );
+        // an isolated exec never runs outside the sandbox, and a one-time approval was consumed
+        // by exactly this request, this command and these bytes
+        const body = item.request.body;
+        const rules = isWorkOp(body) ? body.args.rules : undefined;
+        if (rules && typeof rules === "object" && "outsideSandbox" in rules) throw Error();
+        const once = onceApprovalOf(body);
+        if (
+          once === null ||
+          (once &&
+            (await redis.get(onceMarkerKey(this.deviceId, once.tag))) !==
+              onceMarkerValue(id, once, head))
+        )
+          throw Error();
         verified = { item, raw: head, mac };
       } catch {
         await redis.eval(DROP, 1, keys.list, head);
@@ -1995,12 +2018,46 @@ export type DialInAdmission =
 @Injectable()
 export class DialInGateway {
   private installation: { db: KernelDb; signal: AbortSignal } | undefined;
+  private boot: { dispose: () => Promise<void> } | undefined;
   isolatedFixture() {
     return this.installation;
   }
-  installIsolatedForTest(db: KernelDb, options: KernelIsolationTestSeams) {
+
+  /**
+   * Isolated serving as every gateway replica installs it at boot: a device-local connection
+   * also takes isolated items (one queue peek when its ordinary queue is empty). Only an isolated
+   * relay capture enqueues them, and only for a revision placed isolated: none before the 5.3a
+   * marking.
+   */
+  onApplicationBootstrap() {
+    if (this.installation || !(this.kdb instanceof KernelDb)) return;
+    this.boot = this.install(this.kdb);
+  }
+
+  /** The boot installation ends with the process: its controller aborts, its connections withdraw. */
+  async onApplicationShutdown() {
+    const boot = this.boot;
+    this.boot = undefined;
+    await boot?.dispose();
+  }
+
+  /**
+   * Test seam: isolated serving under the named test admission. It supersedes the boot
+   * installation; a second test installation is refused.
+   */
+  async installIsolatedForTest(db: KernelDb, options: KernelIsolationTestSeams) {
     requireDeviceFixture(db, options);
+    if (this.installation && !this.boot) throw new Error("Fixture already installed");
+    const boot = this.boot;
+    this.boot = undefined;
+    this.installation = undefined;
+    // the boot installation's connections withdraw before the test one serves
+    await boot?.dispose();
     if (this.installation) throw new Error("Fixture already installed");
+    return this.install(db);
+  }
+
+  private install(db: KernelDb) {
     const controller = new AbortController();
     const fixture = { db, signal: controller.signal };
     this.installation = fixture;
@@ -2060,6 +2117,8 @@ export class DialInGateway {
     @Inject(DeviceSettingsPush) readonly settings: Pick<DeviceSettingsPush, "sendCurrent">,
     /** Verifies isolated items' admission MACs (`admission-mac.ts`). */
     @Inject(KEYRING) readonly keyring: Keyring,
+    /** The database the boot installation reads isolated facts from. */
+    @Inject(KernelDb) private readonly kdb: KernelDb,
   ) {
     // ctx.dialIn.openStream on this process reaches the sockets this gateway holds
     access.serveStreams(this);

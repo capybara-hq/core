@@ -4,7 +4,10 @@ import {
   type DeviceProvider,
   type DeviceStream,
   deviceServiceFilesDigest,
+  isDeviceRequestNotSent,
+  SandboxScopeDeniedError,
 } from "@capybara-hq/plugin-sdk";
+import { type ExpectedWork, expectedWork, ONCE_SPENT_MESSAGE } from "../dial-in/once-approval.js";
 import {
   type DialInRelay,
   ISOLATED_EXEC_CAPTURE_MS,
@@ -20,7 +23,8 @@ import {
 import { inheritIsolatedPoint, isolatedRevisionOf } from "../extensions/isolated/cold-start.js";
 import { invokeIsolatedDevice } from "../extensions/isolated/revision.js";
 import { IsolatedRpcError } from "../extensions/isolated/rpc-frame.js";
-import type { KernelDb } from "../infra/database/kernel-db.js";
+import { KernelDb } from "../infra/database/kernel-db.js";
+import { currentScope } from "../infra/database/org-scope.js";
 import type { KernelIsolationTestSeams } from "../lifecycle/tokens.js";
 import { linkSignals } from "../linked-signal.js";
 import { authorityGrant, type NarrowOwner } from "./device-call-authority.js";
@@ -29,6 +33,13 @@ import {
   type IsolatedDeviceWrap,
   recordIsolatedDeviceWrap,
 } from "./isolated-device-seam.js";
+import {
+  assertExecNotWidening,
+  assertWithinAuthority,
+  authorityOptions,
+  type DeviceLimitsReader,
+  isAuthorityChecked,
+} from "./isolated-widening.js";
 import type { SandboxLeases } from "./leases.js";
 import type { BoundDeviceCall } from "./provider-dispatch.js";
 import { WORKER_METHODS } from "./provider-transports/local.js";
@@ -56,6 +67,8 @@ interface Installation {
   readonly leases: Pick<SandboxLeases, "holderLive">;
   /** Bound streams only (`stream-binding.ts`); without it every `openStream` is refused. */
   readonly streams: LocalStreamOpener | undefined;
+  /** `SandboxService.deviceLimits`; without it every create is refused (`isolated-widening.ts`). */
+  readonly limits: DeviceLimitsReader | undefined;
 }
 const installations = new WeakSet<Installation>();
 
@@ -78,9 +91,26 @@ function execCaptureMs(named: Record<string, unknown>, answerMarginMs: number): 
 }
 
 /**
- * The bound host entry for the isolated device-local provider (TESTS ONLY). The only source is
- * {@link KERNEL_ISOLATION_TEST_SEAMS} on the options a test passes, checked by the relay's own
- * gate. Production never installs it, so an isolated device point keeps refusing every call.
+ * The bound host entry for the isolated device-local provider as every replica installs it at
+ * boot (`IsolatedDeviceWiring`). It serves only an isolated device-local point, which only a
+ * revision its execution decision placed isolated has: none before the 5.3a marking, since the
+ * provider's forcing key holds every released revision in process. `limits` is
+ * `SandboxService.deviceLimits` itself (a create is checked against it, `isolated-widening.ts`).
+ */
+export function installBootDeviceCalls(
+  db: KernelDb,
+  relay: Relay,
+  leases: Pick<SandboxLeases, "holderLive">,
+  streams: LocalStreamOpener,
+  limits: DeviceLimitsReader,
+): IsolatedDeviceWrap {
+  if (!(db instanceof KernelDb)) refused();
+  return wrapFor(Object.freeze({ relay, leases, streams, limits }));
+}
+
+/**
+ * Test seam: the same entry under {@link KERNEL_ISOLATION_TEST_SEAMS} on the options a test
+ * passes, checked by the relay's own gate. Without `limits` every create is refused.
  */
 export function installIsolatedDeviceCalls(
   db: KernelDb,
@@ -88,9 +118,13 @@ export function installIsolatedDeviceCalls(
   relay: Relay,
   leases: Pick<SandboxLeases, "holderLive">,
   streams?: LocalStreamOpener,
+  limits?: DeviceLimitsReader,
 ): IsolatedDeviceWrap {
   requireDeviceFixture(db, options);
-  const installation = Object.freeze({ relay, leases, streams });
+  return wrapFor(Object.freeze({ relay, leases, streams, limits }));
+}
+
+function wrapFor(installation: Installation): IsolatedDeviceWrap {
   installations.add(installation);
   return recordIsolatedDeviceWrap((plugin, point, scope) =>
     isolatedDeviceFacade(plugin, point, installation, scope),
@@ -232,6 +266,32 @@ export function isolatedDeviceFacade(
         (named.target as { service?: unknown } | undefined)?.service !== stream.service)
     )
       refused();
+    // D2 (G2a): work that widens device access is refused before any capture, with no frame
+    // an exec or background start: the relay sends exactly the machine body of this request
+    // (and binds and consumes its one-time approval, if it carries one)
+    let work: ExpectedWork | undefined;
+    if (method === "exec" || method === "startBackground") {
+      assertExecNotWidening(named.req);
+      try {
+        work = expectedWork(method === "exec" ? "exec" : "backgroundStart", named.req);
+      } catch {
+        refused();
+      }
+    }
+    // the org the authority was read under; the capture must be for the same org
+    let readOrg: string | undefined;
+    if (isAuthorityChecked(method)) {
+      const org = currentScope();
+      if (org?.kind !== "org") refused();
+      readOrg = org.orgId;
+      await assertWithinAuthority(
+        method,
+        authorityOptions(method, positional),
+        { orgId: org.orgId, deviceId },
+        point.declarations,
+        installation.limits,
+      );
+    }
     const narrow = grant.narrow?.methods.includes(method) ? grant.narrow : undefined;
     // under a narrow entry an owner method outside its set is refused, never tried as the worker
     if (grant.narrow && !narrow && !WORKER_METHODS.some((m) => m === method)) refused();
@@ -255,9 +315,15 @@ export function isolatedDeviceFacade(
           : DEFAULT_CAPTURE_MS;
     const c: Captured = stream
       ? await installation.relay.capture(deviceId, { stream: stream.service }, captureMs, stream)
-      : await installation.relay.capture(deviceId, captureFor(method, named), captureMs);
+      : await installation.relay.capture(
+          deviceId,
+          captureFor(method, named),
+          captureMs,
+          undefined,
+          work,
+        );
     const g = c.gateway;
-    if (narrow && narrow.orgId !== g.orgId) {
+    if ((narrow && narrow.orgId !== g.orgId) || (readOrg !== undefined && readOrg !== g.orgId)) {
       c.dispose();
       refused();
     }
@@ -299,7 +365,7 @@ export function isolatedDeviceFacade(
         c.dispose();
       },
     };
-    return invokeIsolatedDevice(
+    const invoked = invokeIsolatedDevice(
       point,
       bound,
       { method, args } as Parameters<typeof invokeIsolatedDevice>[2],
@@ -311,6 +377,13 @@ export function isolatedDeviceFacade(
             ...(method === "lowerCeiling" && c.ceiling && { ceiling: c.ceiling }),
           },
     );
+    if (!work) return invoked;
+    // a one-time approval spent without the command running: the owner approves it again
+    return invoked.catch((error: unknown) => {
+      if ((c as { onceSpent?: () => boolean }).onceSpent?.() && isDeviceRequestNotSent(error))
+        throw new SandboxScopeDeniedError(ONCE_SPENT_MESSAGE);
+      throw error;
+    });
   };
   if (typeof raw.report === "function")
     facade.report = (...args: unknown[]) => call("report", args);

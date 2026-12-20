@@ -72,6 +72,13 @@ import {
   deviceTakenKey,
   deviceTransportKey,
 } from "./keys.js";
+import {
+  consumeOnceApproval,
+  type ExpectedWork,
+  onceApprovalOf,
+  onceContext,
+  workMatches,
+} from "./once-approval.js";
 import { type DeviceConnectionInfo, type DeviceTargetState, DeviceTargets } from "./targets.js";
 
 /** The device's machine is not connected (no replica holds its lease): the kernel's own error. */
@@ -219,12 +226,35 @@ const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
  */
 @Injectable()
 export class DialInRelay {
-  private installation: AbortController | undefined;
+  private installation: { controller: AbortController; boot: boolean } | undefined;
+
+  /**
+   * The isolated capture as every replica installs it at boot (`IsolatedDeviceWiring`). It is
+   * reached only through the isolated device-local point, which only a revision its execution
+   * decision placed isolated has: before the 5.3a marking none is, because the provider's forcing
+   * key holds every released revision in process.
+   */
+  installIsolated(db: KernelDb) {
+    if (!(db instanceof KernelDb) || this.installation) refused();
+    return this.install(db, true);
+  }
+
+  /**
+   * Test seam: the same capture under the named test admission. It supersedes the boot
+   * installation (whose captures then refuse); a second test installation is refused.
+   */
   installIsolatedForTest(db: KernelDb, options: KernelIsolationTestSeams) {
     requireDeviceFixture(db, options);
-    if (this.installation) refused();
+    if (this.installation && !this.installation.boot) refused();
+    this.installation?.controller.abort();
+    this.installation = undefined;
+    return this.install(db, false);
+  }
+
+  private install(db: KernelDb, boot: boolean) {
     const controller = new AbortController();
-    this.installation = controller;
+    const installation = { controller, boot };
+    this.installation = installation;
     const host = {
       db,
       redis: this.redis,
@@ -240,12 +270,14 @@ export class DialInRelay {
         method: Exclude<Operation, { work: unknown }> | "work",
         timeoutMs: number,
         binding?: StreamBinding,
-      ) => captureIsolated(host, deviceId, method, timeoutMs, binding),
+        /** The exec or background start this work capture may send (`once-approval.ts`). */
+        work?: ExpectedWork,
+      ) => captureIsolated(host, deviceId, method, timeoutMs, binding, work),
       /** The answer margin a capture's machine work must leave (`fitsBudget`). */
       answerMarginMs: () => host.margin(),
       dispose: () => {
         controller.abort();
-        if (this.installation === controller) this.installation = undefined;
+        if (this.installation === installation) this.installation = undefined;
       },
     };
   }
@@ -1066,7 +1098,10 @@ export interface AdmittedIsolated {
 
 /** The admission context of an item, as the relay that admits it states it. */
 export function admissionContext(item: IsolatedItem): AdmissionContext {
+  const once = onceApprovalOf(item.request.body);
+  if (once === null) throw new Error("Invalid isolated request");
   return {
+    once: onceContext(once),
     orgId: item.pin.orgId,
     deviceId: item.pin.deviceId,
     requestId: item.id,
@@ -1187,6 +1222,14 @@ export const ISOLATED_UNARY_CAPTURE_MS = ISOLATED_UNARY_DEADLINE_MS;
  * the kernel before the call; this only refuses a capture no exec could need.
  */
 export const ISOLATED_EXEC_CAPTURE_MS = ISOLATED_EXEC_DEADLINE_MS;
+
+/**
+ * How long a consumed one-time approval's marker is kept: past the longest capture of its command
+ * and the expiry margins of its item, so no item that could use the approval outlives its marker.
+ */
+export const ONCE_MARKER_TTL_MS = ISOLATED_EXEC_CAPTURE_MS + 10 * 60_000;
+if (ONCE_MARKER_TTL_MS <= ISOLATED_EXEC_CAPTURE_MS + LIST_TTL_MARGIN_MS)
+  throw new Error("The one-time approval marker must outlive every exec capture");
 /**
  * The longest bound stream capture: the binding's own lifetime and the marker margin (the
  * viewer's cap closes the stream first). Only a minted stream binding asks for one.
@@ -1200,8 +1243,11 @@ async function captureIsolated(
   operation: Exclude<Operation, { work: unknown }> | "work",
   timeoutMs: number,
   binding?: StreamBinding,
+  expectedWork?: ExpectedWork,
 ) {
   const { redis, db, bus, keyring } = host;
+  // only a work capture states the exec it sends
+  if (expectedWork !== undefined && operation !== "work") refused();
   const stream = typeof operation === "object" && "stream" in operation;
   if (
     currentStore() ||
@@ -1314,6 +1360,7 @@ async function captureIsolated(
       }
     }
     let used = false;
+    let onceSpent = false;
     let frame = encoded && isolatedFrame(encoded.item);
     let expected = frame && {
       deviceId,
@@ -1373,6 +1420,16 @@ async function captureIsolated(
           expiresAt: queuedAt + budget,
           request: { deadlineMs: budget, body },
         });
+        // an exec or background start is exactly the command the facade stated (its own
+        // request, under a standing grant or a one-time approval), never outside the sandbox;
+        // a one-time approval is the device owner's
+        const approval = onceApprovalOf(body);
+        if (
+          !workMatches(body, expectedWork) ||
+          approval === null ||
+          (approval && approval.accountId !== pin.accountId)
+        )
+          refused();
         // the MAC from the keyring is what the gateway trusts, never the bytes in Redis alone
         const admittedItem: AdmittedIsolated = {
           ...admittedBytes,
@@ -1383,6 +1440,23 @@ async function captureIsolated(
         unsubscribe = await bus.subscribe(deviceResTopic(id), notify);
         await check();
         live();
+        // consume the approval once, for this request and these bytes (a lost race refuses);
+        // the marker outlives every capture of its command
+        if (approval) {
+          // from here a refusal spends the approval: the caller asks for a new one
+          onceSpent = true;
+          if (
+            !(await consumeOnceApproval(
+              redis,
+              deviceId,
+              approval,
+              id,
+              admittedItem.raw,
+              ONCE_MARKER_TTL_MS,
+            ))
+          )
+            refused();
+        }
         attempted = true;
         const admitted = await run(ENQUEUE, String(host.margin()), String(LIST_TTL_MARGIN_MS));
         if (admitted !== 1) {
@@ -1446,6 +1520,8 @@ async function captureIsolated(
       signal: lifetime.signal,
       check,
       dispose: () => lifetime.abort(),
+      /** Whether this capture's one-time approval was spent (consumed, or already used). */
+      onceSpent: () => onceSpent,
       lower: body?.op === "lowerCeiling" ? structuredClone(body.args) : undefined,
       ceiling: structuredClone(facts.expected),
       dispatchGeneration: pin.dispatchGeneration,

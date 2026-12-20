@@ -306,6 +306,14 @@ export const KC_EXCEPTIONS: readonly KcException[] = [
       "superseded stop of an idle compact run never relabels a person's stop racing it",
   },
   {
+    rule: "kc-lock",
+    path: "packages/kernel/src/dial-in/once-approval.ts",
+    within: "consumeOnceApproval",
+    reason:
+      "a single-use marker written only when none is stored (SET NX) and never released, not a " +
+      "lock: it consumes an isolated one-time approval for exactly one request (5.3a G2a b)",
+  },
+  {
     rule: "kc-queue",
     path: "packages/kernel/src/ctx/queue.ts",
     reason:

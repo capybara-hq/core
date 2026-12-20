@@ -5,6 +5,7 @@ import { SandboxProviderRegistryModule } from "../sandbox/providers.module.js";
 import { SandboxModule } from "../sandbox/sandbox.module.js";
 import { ServiceNetworksModule } from "../sandbox/service-networks.js";
 import { DialInHandlers } from "./handlers.js";
+import { IsolatedDeviceWiring } from "./isolated-wiring.js";
 import { MachineConsents } from "./machine-consent.js";
 import { DialInMachines } from "./machines.js";
 import { DialInRelayModule } from "./relay.module.js";
@@ -26,7 +27,7 @@ import { DialInRelayModule } from "./relay.module.js";
     SandboxModule,
     SandboxProviderRegistryModule,
   ],
-  providers: [DialInMachines, MachineConsents, DialInHandlers],
+  providers: [DialInMachines, MachineConsents, DialInHandlers, IsolatedDeviceWiring],
   exports: [DialInRelayModule, DialInMachines, MachineConsents, DialInHandlers],
 })
 export class DialInModule {}

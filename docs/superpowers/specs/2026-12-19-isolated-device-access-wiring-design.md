@@ -557,6 +557,132 @@ and G2c. The create/exec relaxation (G2a) stays closed under isolated placement.
   isolated placement, a real `capybara-device` dialing in, and a real Browser run with a site
   report (E2). The run IDs are recorded here and in the PR.
 
+### D2's resolution: no widening under isolated placement (G2a, coordinator rulings and maintainer decision 2026-12-19)
+
+D2 is the race in which PostgreSQL authority changes after a capture's last read, so stale work
+admitted just before a withdrawal can still reach the machine. Under isolated placement the
+facade (`isolated-widening.ts`, called from `isolatedDeviceFacade`) refuses work that widens
+device access. Every refusal happens before any capture, with no frame, and raises a
+`SandboxScopeDeniedError` with an English message that says what to do instead.
+
+- **(a)** An `exec` or `startBackground` whose `rules` carry `outsideSandbox` is refused, with or
+  without an approval. So is one without `rules`.
+- **(b) One-time approvals, bound to one command** (maintainer decision 2026-12-19, replacing
+  the first ruling that refused them). An `exec` or `startBackground` runs under the standing
+  grant (`"auto"`) or under a one-time approval (`"once"`). Any other `authoritySource` is
+  refused. A request-approval conversation's owner commands keep working on an isolated
+  device-local. The binding (`dial-in/once-approval.ts`):
+  - **The body is the kernel's request** (#2350 delta review, high). For every exec or background
+    start, under `"auto"` and `"once"` alike, the facade states the canonical machine body its own
+    `named.req` maps to (`expectedWork`: the local transport's `parseDeviceFrame` mapping, keys
+    sorted). The relay sends a work body only when it is canonically equal to that statement and
+    carries no `outsideSandbox`. The child therefore cannot swap the command, cwd, env, rules, tag,
+    actor, source, timeouts or background fields, or send one op for the other. The gateway also
+    refuses an `outsideSandbox` work body at take.
+  - An approval names its op, command tag, owner (the pin's account) and the sha256 of the
+    canonical body. All four are in the item's admission MAC context (G1): a valid MAC does not
+    verify for a body without the approval, or with another op, tag, owner or command.
+  - It is single-use. Before it enqueues, the relay consumes it with an NX write of
+    `dial:isolated:v1:once:<device>:<tag>`, whose value names the request id, the body digest and
+    the sha256 of the item's bytes. A second request under the same approval is refused there. At
+    take, the gateway requires the marker to name exactly this request and these bytes, so the
+    approval cannot be moved to another request, op or command, or replayed.
+  - It expires no later than the capture's deadline: the item's MAC-bound expiry is within the
+    capture, and the marker is kept for the longest exec capture plus 10 minutes
+    (`ONCE_MARKER_TTL_MS`, with a module-level assertion that it outlives the capture and the list
+    margin).
+  - **A failure after consumption spends the approval.** The marker is never released. The caller
+    gets a `SandboxScopeDeniedError` with a fixed message (`ONCE_SPENT_MESSAGE`) asking the
+    device's owner to approve the command again.
+  - **Accepted residual (maintainer, 2026-12-19).** A revocation between the approval's last
+    check and the machine's effect still lets the approved command run, as it does in process
+    today.
+- **(c')** A `create`, `resume`, `ensureService` or `createFileSystem` must be a structural
+  subset of the device's authority, recomputed just before the capture.
+  - The reference is `SandboxService.deviceLimits` itself, passed to `installBootDeviceCalls` as
+    a closure, never copied. It does the same reads the lease path does for `want`: the device
+    policy, the org and platform limit overrides, the config, and the network ceiling. The read
+    runs under the call's org, and a capture for any other org is refused.
+  - Limits (`create`, `createFileSystem`): exactly `cpu`, `memoryMb`, `diskMb` and
+    `maxCommandSeconds`. Each must be positive (a zero means unlimited on some engines) and at
+    most `providerLimits(want)`.
+  - Rules (`create`, `resume`, `ensureService`): within `baselineRules(declarations,
+    want.network)` on every axis. That covers write roots, private hosts, and network kind and
+    hosts (an allowlist within the reference allowlist, `open` only under `open`).
+    `outsideSandbox` is never allowed.
+  - Strictness: an option field the method does not carry, an unknown or extra field in the
+    limits or rules, a missing limit or a read failure refuses. Equal or narrower passes. Wider
+    on any axis refuses. A one-time approval widens none of these: a create carries no approval.
+  - Each call reads the reference afresh. A first create on a new device and a re-create after
+    a destroy pass at the current authority. A create, resume, service ensure or file-system
+    create computed before an admin narrowing refuses.
+  - **The last-read race is accepted.** The reference is read just before the capture, not
+    inside it, so a change between that read and the machine's effect is the same race as in
+    process.
+  - **Roots and mode** (accepted as built). The create frame carries only `{limits, rules}`.
+    Roots are reported by the machine after a create, and the mode is not sent at all, so
+    neither has its own axis. The create's write roots are its `rules.writeRoots`, checked
+    against the baseline: `[]` for an owner device, `"instance"` otherwise. That is never wider
+    than the committed `permission_roots`, or than the reported roots within the owner's grant
+    and the local login ceiling, so the check needs no read of either. Every later operation's
+    roots are checked against the committed roots by the existing per-operation rules.
+  - **Rejected alternative: an `instance_limits` overlay.** Also bounding a create by the last
+    applied limits was rejected. It would block a legitimate admin raise until the instance is
+    destroyed, and it does not help D2, which is about stale wider work after a narrowing; the
+    live PostgreSQL authority above covers that.
+- Ordinary in-sandbox work under the applied limits keeps the same last-read race as in process.
+- **Reopening.** Widening stays in process until the device protocol enforces an authority
+  generation at the effect boundary, so that the machine itself refuses work issued under a
+  withdrawn authority. That condition lifts (a) and (c'), and closes (b)'s accepted residual.
+
+### M1 as built (2026-12-19)
+
+- **Boot wiring, no seam.**
+  - `IsolatedDeviceWiring` (dial-in module, `onApplicationBootstrap`) installs the relay's
+    isolated capture (`DialInRelay.installIsolated`), the facade (`installBootDeviceCalls`, with
+    the stream opener and `SandboxService.deviceLimits`) and `DeviceProviders.installIsolated` on
+    every replica. `onApplicationShutdown` disposes the relay installation, aborting its
+    controller.
+  - The gateway installs its isolated serving in its own `onApplicationBootstrap` and disposes it
+    in `onApplicationShutdown`. A device-local connection peeks the isolated queue once per drain
+    when its ordinary queue is empty. Drains come from the request topic, the heartbeat tick and
+    revocation, so the peek adds one Redis read per drain at the existing cadence.
+  - Each production entry checks for the kernel's own `KernelDb` and refuses a second install.
+  - The `…ForTest` variants supersede the boot installation; a second test installation is
+    refused.
+- **Admission by transport.** `deviceProviderTransports(keys)` classifies a revision's reviewed
+  keys as `dial-in`, `engine` or `cloud`; a mixed manifest has every class it declares.
+  - `isolatedDeviceProvider(section, marked)` is shared by `assertIsolatedSection` and the
+    revision's device gate. It admits `device-provider@2` and `permissions.dialIn` only when
+    every class is in `ISOLATED_DEVICE_TRANSPORTS`, which is frozen and empty until M2.
+  - `device-provider@2` is never admitted as a whole point from `ISOLATED_EXTENSION_POINTS`.
+  - `deviceProviderFixture` remains the isolated test path for Docker and E2B under #2312.
+- **Still gated in M1, moved to M2.** `permissions.deviceAccess` is still admitted isolated only
+  under `deviceAccessFixture`, and `conversation-target@1` only under its fixture. Lifting them
+  (and removing `DEVICE_ACCESS_SEAM_ENTRY`) is part of the marking, M2.
+- **Broker.** `runDeviceBroker` refuses the `device-docker` and `device-e2b` engine kinds unless
+  `cloudEngines` is set, which only the isolated test fixtures do. The refusal happens before
+  any step reaches the child or the engine.
+- **Tests (each refusal shown red by mutation):**
+  - `test/sandbox/isolated-widening.test.ts` covers G2a on `installBootDeviceCalls`: (a); (b)'s
+    exec body stated to the relay for both sources, refused with outside-sandbox rules, without
+    a tag or owner, or under another source, and the spent-approval message; (c') on each axis and method, with stale wider calls
+    after an admin narrowing, zero limits and a capture for another org.
+  - `test/dial-in/once-approval.test.ts` covers the body comparison on every field, the op
+    binding in the MAC context and marker, and the marker's TTL.
+  - `test/dial-in/isolated-gateway.dual.test.ts` covers (b)'s binding on the real relay and
+    gateway: an approved command runs once, a replay refuses, and an approval moved to another
+    request or kept past its expiry refuses at take. Under both sources, a child that changes the
+    tag, command, cwd, env or rules, adds `outsideSandbox` or sends a background start for a stated
+    exec is refused before anything is queued, and a standing-grant body rewritten outside the
+    sandbox in Redis is refused at take. Its lease-point exec runs under both
+    a request-approval and a delegated conversation.
+  - `test/extensions/full-access-realms.test.ts` covers the transport rule, and checks that a
+    released dial-in revision with its forcing keys is never placed isolated;
+  - `test/extensions/isolated-device-broker.test.ts` covers the engine refusal;
+  - `test/dial-in/device-tools.test.ts` checks that a seamless kernel has the boot wiring and
+    keeps its fixture dial-in provider in process under the provider forcing key.
+
 ## PR split (each PR gets its own security review; all seam-gated until 5.3a)
 
 0. **Slice fix (L8).** `surfacePrefix` keeps a key without a colon whole, in `execution-realm.ts`

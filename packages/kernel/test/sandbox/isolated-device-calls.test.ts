@@ -10,6 +10,7 @@ import { markIsolatedPoint } from "../../src/extensions/isolated/cold-start.js";
 import { invokeIsolatedDevice } from "../../src/extensions/isolated/revision.js";
 import { IsolatedRpcError } from "../../src/extensions/isolated/rpc-frame.js";
 import type { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import * as authorityModule from "../../src/sandbox/device-call-authority.js";
 import {
   accountAuthority,
@@ -94,11 +95,23 @@ function point(): DeviceProvider {
   );
 }
 
+// the device's authority (`SandboxService.deviceLimits`): service ensures stay within it (G2a c')
+const ownerRules = { writeRoots: [], privateHosts: [], publicNetwork: "open" } as const;
+const deviceLimits = async () => ({
+  cpu: 2,
+  memoryMb: 2048,
+  diskMb: 10240,
+  maxCommandSeconds: 600,
+  mode: "auto" as const,
+  network: { kind: "open-public" as const, hosts: [] },
+});
 const wrap = installIsolatedDeviceCalls(
   {} as KernelDb,
   {} as never,
   relay as never,
   { holderLive } as never,
+  undefined,
+  deviceLimits,
 );
 const facade = (authority: DeviceCallAuthority, scope: Partial<DeviceCallScope> = {}) =>
   wrap("device-local", point(), { deviceId: "d7", lease, authority, ...scope });
@@ -111,6 +124,7 @@ const streamWrap = installIsolatedDeviceCalls(
   relay as never,
   { holderLive } as never,
   openLocal,
+  deviceLimits,
 );
 const streamFacade = (authority: DeviceCallAuthority, scope: Partial<DeviceCallScope> = {}) =>
   streamWrap("device-local", point(), { deviceId: "d7", lease, authority, ...scope });
@@ -355,7 +369,17 @@ describe("exec capture (PR2b)", () => {
   const exec = (timeoutMs: number) =>
     facade(accountAuthority({ accountId: "a7", conversationId: "c7" })).exec(
       h,
-      { command: "sleep 3600", cwd: "/w", timeoutMs, maxOutputBytes: 4096 } as never,
+      {
+        command: "sleep 3600",
+        cwd: "/w",
+        env: {},
+        timeoutMs,
+        maxOutputBytes: 4096,
+        tag: "01d1a949-e568-7000-8000-000000000008",
+        actor: { accountId: "a7", conversationId: "c7" },
+        authoritySource: "auto",
+        rules: ownerRules,
+      } as never,
       signal(),
     );
   const captured = () => (relay.capture.mock.calls.at(-1) as unknown[] | undefined)?.[2];
@@ -438,7 +462,7 @@ describe("narrow owner entries", () => {
       p.ensureService?.(
         h,
         { name: "demo.echo", runtime: "node", entry: "", args: [], files: {} },
-        { ifRunning: true, rules: {} as never },
+        { ifRunning: true, rules: ownerRules as never },
         signal(),
       ),
     );
@@ -465,25 +489,27 @@ describe("narrow owner entries", () => {
     ).toBeNull();
   });
 
-  it("the loopback refresh only reapplies a running service, as the owner", async () => {
-    const authority = await loopbackRefreshAuthority(rows({ devices: device }), {
-      orgId: "o7",
-      deviceId: "d7",
-    });
-    if (!authority) throw new Error("expected an authority");
-    const p = facade(authority);
-    const spec: DeviceServiceSpec = {
-      name: "demo.echo",
-      runtime: "node",
-      entry: "",
-      args: [],
-      files: {},
-    };
-    await p.ensureService?.(h, spec, { ifRunning: true, rules: {} as never }, signal());
-    expect(principal()).toEqual(owner);
-    await refused(() => p.ensureService?.(h, spec, { rules: {} as never }, signal()));
-    expect(invoke).toHaveBeenCalledOnce();
-  });
+  // a narrow entry runs in its job's org scope, as the relay capture requires
+  it("the loopback refresh only reapplies a running service, as the owner", () =>
+    withOrgScope("o7", async () => {
+      const authority = await loopbackRefreshAuthority(rows({ devices: device }), {
+        orgId: "o7",
+        deviceId: "d7",
+      });
+      if (!authority) throw new Error("expected an authority");
+      const p = facade(authority);
+      const spec: DeviceServiceSpec = {
+        name: "demo.echo",
+        runtime: "node",
+        entry: "",
+        args: [],
+        files: {},
+      };
+      await p.ensureService?.(h, spec, { ifRunning: true, rules: ownerRules as never }, signal());
+      expect(principal()).toEqual(owner);
+      await refused(() => p.ensureService?.(h, spec, { rules: ownerRules as never }, signal()));
+      expect(invoke).toHaveBeenCalledOnce();
+    }));
 
   it("the network delivery acts as the owner for the sync only", async () => {
     const authority = await networkDeliveryAuthority(rows({ devices: device }), {
@@ -548,7 +574,12 @@ describe("narrow owner entries", () => {
       files: {},
     };
     await refused(() =>
-      facade(authority).ensureService?.(h, spec, { ifRunning: true, rules: {} as never }, signal()),
+      facade(authority).ensureService?.(
+        h,
+        spec,
+        { ifRunning: true, rules: ownerRules as never },
+        signal(),
+      ),
     );
   });
 
@@ -563,42 +594,44 @@ describe("narrow owner entries", () => {
     ...over,
   });
   const recorded = { service: "local-agents.daemon", digest: deviceServiceFilesDigest(files) };
-  const rules = { rules: {} as never };
+  const rules = { rules: ownerRules as never };
 
-  it("a grant rotation starts only the recorded spec, as the owner", async () => {
-    const placement = {
-      account_id: "a7",
-      placement_id: "p7",
-      rotation_from: null,
-      status: "retired",
-      install_dispatched_at: new Date(),
-      spec: recorded,
-      next_spec: null,
-    };
-    const authority = await grantRotationAuthority(
-      rows({ devices: device, device_service_placements: placement }),
-      {
-        orgId: "o7",
-        deviceId: "d7",
-        extension: "local-agents",
-        service: "daemon",
-        placementId: "p7",
+  // a narrow entry runs in its job's org scope, as the relay capture requires
+  it("a grant rotation starts only the recorded spec, as the owner", () =>
+    withOrgScope("o7", async () => {
+      const placement = {
+        account_id: "a7",
+        placement_id: "p7",
+        rotation_from: null,
+        status: "retired",
+        install_dispatched_at: new Date(),
         spec: recorded,
-      },
-    );
-    if (!authority) throw new Error("expected an authority");
-    const p = facade(authority);
-    await p.ensureService?.(h, spec(), rules, signal());
-    expect(principal()).toEqual(owner);
-    // other files or another service: refused, never started
-    await refused(() =>
-      p.ensureService?.(h, spec({ files: { "main.js": new Uint8Array([1]) } }), rules, signal()),
-    );
-    await refused(() =>
-      p.ensureService?.(h, spec({ name: "local-agents.other" }), rules, signal()),
-    );
-    expect(invoke).toHaveBeenCalledOnce();
-  });
+        next_spec: null,
+      };
+      const authority = await grantRotationAuthority(
+        rows({ devices: device, device_service_placements: placement }),
+        {
+          orgId: "o7",
+          deviceId: "d7",
+          extension: "local-agents",
+          service: "daemon",
+          placementId: "p7",
+          spec: recorded,
+        },
+      );
+      if (!authority) throw new Error("expected an authority");
+      const p = facade(authority);
+      await p.ensureService?.(h, spec(), rules, signal());
+      expect(principal()).toEqual(owner);
+      // other files or another service: refused, never started
+      await refused(() =>
+        p.ensureService?.(h, spec({ files: { "main.js": new Uint8Array([1]) } }), rules, signal()),
+      );
+      await refused(() =>
+        p.ensureService?.(h, spec({ name: "local-agents.other" }), rules, signal()),
+      );
+      expect(invoke).toHaveBeenCalledOnce();
+    }));
 
   it.each([
     ["the placement belongs to another account", { account_id: "b7" }],
@@ -631,43 +664,45 @@ describe("narrow owner entries", () => {
     ).toBeNull();
   });
 
-  it("a conversation target reaches only its own plugin's services, by its call kind", async () => {
-    const conversation = {
-      account_id: "a7",
-      device_id: "d7",
-      external: { extension: "local-agents" },
-      deleted_at: null,
-    };
-    const of = (call: "send" | "stop") =>
-      conversationTargetAuthority(rows({ devices: device, conversations: conversation }), {
-        orgId: "o7",
-        deviceId: "d7",
-        conversationId: "c7",
-        plugin: "local-agents",
-        call,
-      });
-    const send = await of("send");
-    if (!send) throw new Error("expected an authority");
-    await facade(send).ensureService?.(h, spec(), rules, signal());
-    expect(principal()).toEqual({ ...owner, conversationId: "c7" });
-    await facade(send).serviceRequest?.(h, "local-agents.daemon", new Uint8Array(), {
-      timeoutMs: 5000,
-      signal: signal(),
-    });
-    expect(principal()).toEqual({ ...owner, conversationId: "c7" });
-    // another plugin's service: refused
-    await refused(() =>
-      facade(send).serviceRequest?.(h, "browser.chrome", new Uint8Array(), {
+  // a narrow entry runs in its job's org scope, as the relay capture requires
+  it("a conversation target reaches only its own plugin's services, by its call kind", () =>
+    withOrgScope("o7", async () => {
+      const conversation = {
+        account_id: "a7",
+        device_id: "d7",
+        external: { extension: "local-agents" },
+        deleted_at: null,
+      };
+      const of = (call: "send" | "stop") =>
+        conversationTargetAuthority(rows({ devices: device, conversations: conversation }), {
+          orgId: "o7",
+          deviceId: "d7",
+          conversationId: "c7",
+          plugin: "local-agents",
+          call,
+        });
+      const send = await of("send");
+      if (!send) throw new Error("expected an authority");
+      await facade(send).ensureService?.(h, spec(), rules, signal());
+      expect(principal()).toEqual({ ...owner, conversationId: "c7" });
+      await facade(send).serviceRequest?.(h, "local-agents.daemon", new Uint8Array(), {
         timeoutMs: 5000,
         signal: signal(),
-      }),
-    );
-    // a stop call never starts anything
-    const stop = await of("stop");
-    if (!stop) throw new Error("expected an authority");
-    await refused(() => facade(stop).ensureService?.(h, spec(), rules, signal()));
-    expect(invoke).toHaveBeenCalledTimes(2);
-  });
+      });
+      expect(principal()).toEqual({ ...owner, conversationId: "c7" });
+      // another plugin's service: refused
+      await refused(() =>
+        facade(send).serviceRequest?.(h, "browser.chrome", new Uint8Array(), {
+          timeoutMs: 5000,
+          signal: signal(),
+        }),
+      );
+      // a stop call never starts anything
+      const stop = await of("stop");
+      if (!stop) throw new Error("expected an authority");
+      await refused(() => facade(stop).ensureService?.(h, spec(), rules, signal()));
+      expect(invoke).toHaveBeenCalledTimes(2);
+    }));
 
   it.each([
     ["the conversation was deleted", { deleted_at: new Date() }],

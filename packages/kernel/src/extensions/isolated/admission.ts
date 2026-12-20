@@ -1,6 +1,8 @@
 import {
   CREDENTIAL_ORIGIN_KEYWORD,
   credentialPlacementConfigError,
+  DEVICE_ENGINE_KEY_PREFIX,
+  DIAL_IN_KEY_PREFIX,
   extensionPointRefs,
   ISOLATED_EXTENSION_POINTS,
   ISOLATED_SURFACE_SINCE,
@@ -485,6 +487,49 @@ export interface IsolatedSectionGrant extends ModelFixtureGrant {
 }
 
 /**
+ * A `device-provider@2` revision's transport classes, from its reviewed canonical keys only (wiring
+ * design "The 5.3a marking"): `dial-in` (a `permissions.dialin:*` key), `engine` (a device-engine
+ * key: Docker) and `cloud` (neither: E2B and any other provider). A mixed manifest has every class
+ * it declares, so it is isolated only once each of them is marked.
+ */
+export type DeviceTransport = "dial-in" | "engine" | "cloud";
+export function deviceProviderTransports(keys: readonly string[]): DeviceTransport[] {
+  const dialIn = keys.some((k) => k.startsWith(DIAL_IN_KEY_PREFIX));
+  const engine = keys.some((k) => k.startsWith(DEVICE_ENGINE_KEY_PREFIX));
+  if (!dialIn && !engine) return ["cloud"];
+  return [...(dialIn ? (["dial-in"] as const) : []), ...(engine ? (["engine"] as const) : [])];
+}
+
+/**
+ * The device transports the isolated tier serves. None before the 5.3a marking (M2 marks
+ * `dial-in`); Docker and E2B stay unmarked until #2312. Isolated test fixtures reach a device
+ * provider only through `deviceProviderFixture`.
+ */
+export const ISOLATED_DEVICE_TRANSPORTS: readonly DeviceTransport[] = Object.freeze([]);
+
+/**
+ * Whether a section's `device-provider@2` registration is served isolated: it provides only that
+ * point and every transport class its keys declare is marked. Shared by the section admission and
+ * the revision's device gate.
+ */
+export function isolatedDeviceProvider(
+  section: PluginExtensionSection,
+  marked: readonly DeviceTransport[] = ISOLATED_DEVICE_TRANSPORTS,
+): boolean {
+  const { manifest } = section;
+  const provides = extensionPointRefs(manifest.provides);
+  if (
+    provides.length !== 1 ||
+    provides[0] !== "device-provider@2" ||
+    manifest.requires.length ||
+    manifest.optional.length
+  )
+    return false;
+  const transports = deviceProviderTransports(permissionKeys(permissionSetOfSection(section, [])));
+  return transports.every((t) => marked.includes(t));
+}
+
+/**
  * Whether the server part of a section fits the isolated tier. The extension points come from the
  * capability catalog's `ISOLATED_EXTENSION_POINTS` (marked per point on evidence, never by a codec
  * landing). Client code is browser realm: it is admitted beside an isolated server only under a
@@ -493,6 +538,7 @@ export interface IsolatedSectionGrant extends ModelFixtureGrant {
 export function assertIsolatedSection(
   section: PluginExtensionSection,
   grant: IsolatedSectionGrant = {},
+  deviceTransports: readonly DeviceTransport[] = ISOLATED_DEVICE_TRANSPORTS,
 ): void {
   const { manifest, client } = section;
   const mismatched = secretMarkMismatches(section);
@@ -518,11 +564,14 @@ export function assertIsolatedSection(
     provides[0] === "device-provider@2" &&
     !manifest.requires.length &&
     !manifest.optional.length;
+  // the production path: a device provider whose every transport is marked (none before M2)
+  const deviceProvider = deviceFixture || isolatedDeviceProvider(section, deviceTransports);
   const identitySource = provides.includes("identity-source@1");
   const isolatedPoint = (point: string) =>
-    ISOLATED_EXTENSION_POINTS.includes(point) ||
+    // device-provider@2 is marked per transport, never as a whole point
+    (point !== "device-provider@2" && ISOLATED_EXTENSION_POINTS.includes(point)) ||
     (grant.identitySourceFixture === true && point === "identity-source@1" && identitySource) ||
-    (deviceFixture && point === "device-provider@2") ||
+    (deviceProvider && point === "device-provider@2") ||
     (grant.pushProviderFixture === true && point === "push-provider@1") ||
     (grant.channelFixture === true && point === "channel@1") ||
     (grant.conversationTargetFixture === true && point === "conversation-target@1");
@@ -550,7 +599,7 @@ export function assertIsolatedSection(
     staticPermissionDeclarations(manifest).permissions.http?.some(
       (route) => !Object.hasOwn(ISOLATED_SURFACE_SINCE, `permissions.http.${route.access}`),
     ) ||
-    (permissions?.dialIn && !deviceFixture) ||
+    (permissions?.dialIn && !deviceProvider) ||
     // device access only under the seam (5.1e); host services only with the device realm the live
     // grant acknowledged (plan PR 4 lifts the hostServices placement rule with them)
     (permissions?.deviceAccess &&
