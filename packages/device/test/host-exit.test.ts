@@ -640,6 +640,8 @@ require("node:net").createServer().listen(process.env.${DEVICE_SERVICE_SOCKET_EN
       ok: true,
       result: hostStop,
     });
+    // The JSON reporter omits the skip message. Preserve the launch mode for the CI check.
+    Object.assign(context.task.meta, { containment: record.containment });
     if (record.containment === "process-group") context.skip("Cgroup attachment unavailable");
     expect(record.containment).toBe("cgroup");
     expect(leader?.exitCode).toBe(0);
