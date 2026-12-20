@@ -183,6 +183,15 @@ export function purposeRowsOf(set: PermissionSet): { rows: PurposeRow[]; missing
           },
         ] as const;
       if (
+        purpose &&
+        row.key.startsWith("permissions.net.credential-exchange:channel-v1:lark-socket:")
+      ) {
+        return [
+          row.key,
+          { en: `${purpose.en} · ${row.reason}`, zh: `${purpose.zh} · ${row.reason}` },
+        ] as const;
+      }
+      if (
         !socket ||
         !purpose ||
         !row.key.startsWith("permissions.net.credential-exchange:channel-v1:slack-socket:")

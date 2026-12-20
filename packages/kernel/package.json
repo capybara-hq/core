@@ -16,6 +16,12 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
+    "./testing/channel": {
+      "@capybara-hq/source": "./src/channels/test-channel.ts",
+      "types": "./dist/channels/test-channel.d.ts",
+      "import": "./dist/channels/test-channel.js",
+      "default": "./dist/channels/test-channel.js"
+    },
     ".": {
       "@capybara-hq/source": "./src/index.ts",
       "types": "./dist/index.d.ts",
@@ -25,6 +31,11 @@
   },
   "publishConfig": {
     "exports": {
+      "./testing/channel": {
+        "types": "./dist/channels/test-channel.d.ts",
+        "import": "./dist/channels/test-channel.js",
+        "default": "./dist/channels/test-channel.js"
+      },
       ".": {
         "types": "./dist/index.d.ts",
         "import": "./dist/index.js",
@@ -78,6 +89,7 @@
     "pg": "^8.23.1",
     "pino": "10.4.0",
     "pino-pretty": "13.2.0",
+    "protobufjs": "^7.5.4",
     "reflect-metadata": "0.2.2",
     "rxjs": "^7.8.2",
     "semver": "^7.8.5",

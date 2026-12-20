@@ -375,6 +375,9 @@ importers:
       pino-pretty:
         specifier: 13.2.0
         version: 13.2.0
+      protobufjs:
+        specifier: ^7.5.4
+        version: 7.6.6
       reflect-metadata:
         specifier: 0.2.2
         version: 0.2.2

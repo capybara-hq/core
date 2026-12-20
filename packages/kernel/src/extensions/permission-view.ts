@@ -64,7 +64,13 @@ export function permissionPurposes(set: PermissionSet): Map<string, PermissionPu
 }
 
 /** Both review surfaces describe the exact profile covered by the grant. */
-function socketReview(item: Extract<ChannelCredentialDeclaration, { scheme: "slack-socket" }>) {
+function socketReview(
+  item: Extract<ChannelCredentialDeclaration, { scheme: "slack-socket" | "lark-socket" }>,
+) {
+  if (item.scheme === "lark-socket") {
+    const p = item.profile;
+    return `Lark v${p.version} · ${p.method} ${p.feishuOrigin} / ${p.larkOrigin} ${p.discoveryPath} · ${p.protocol} ${p.port} ${p.feishuHostPattern} / ${p.larkHostPattern} ${p.pathPrefix} · redirect ${p.redirect}`;
+  }
   const p = item.profile;
   return [
     `Slack Socket Mode v${p.version}`,
@@ -81,7 +87,9 @@ export function reviewPermissionRows(set: PermissionSet) {
     set,
     new Map(Object.entries(set.purposes ?? {})),
   );
-  const socket = set.permissions.channelCredentials?.find((item) => item.scheme === "slack-socket");
+  const socket = set.permissions.channelCredentials?.find(
+    (item) => item.scheme === "slack-socket" || item.scheme === "lark-socket",
+  );
   const socketKey = socket && channelCredentialKey(socket);
   const rows = permissionKeys(set).flatMap((key) => {
     const [entry, ...otherMatches] = permissionCatalogMatches(key);
@@ -471,7 +479,9 @@ export function permissionGroups(
   for (const item of p.channelCredentials ?? []) {
     const label = `channel:${item.scheme} (${item.operation})`;
     scopedSecretItems.set(
-      item.scheme === "slack-socket" ? `${label} · ${socketReview(item)}` : label,
+      item.scheme === "slack-socket" || item.scheme === "lark-socket"
+        ? `${label} · ${socketReview(item)}`
+        : label,
       {
         key: channelCredentialKey(item),
         purpose: item.purpose,

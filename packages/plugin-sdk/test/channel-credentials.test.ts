@@ -325,3 +325,16 @@ describe("packaged Lark app identity", () => {
     expect(errors(true, publicId, { root: true })).toBe("");
   });
 });
+
+it("binds the closed Lark profile to connect only", async () => {
+  const { LARK_SOCKET_PROFILE: profile } = await import("../src/index.js");
+  const item = { scheme: "lark-socket", operation: "channel.connect", profile, purpose } as const;
+  expect(validate([item])).toEqual([]);
+  expect(channelCredentialKey(item)).toMatch(/:channel.connect:[a-f0-9]{64}$/);
+  for (const override of [
+    { operation: "channel.send" },
+    { profile: { ...profile, redirect: "follow" } },
+    { profile: { ...profile, url: "https://example.org" } },
+  ])
+    expect(validate([{ ...item, ...override }])).not.toEqual([]);
+});

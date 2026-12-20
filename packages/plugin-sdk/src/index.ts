@@ -13,6 +13,7 @@ export {
   type ChannelCredentialDeclaration,
   type ChannelUploadReference,
   channelCredentialKey,
+  LARK_SOCKET_PROFILE,
   SLACK_SOCKET_PROFILE,
 } from "./channel-credentials.js";
 export * from "./client-css.js";

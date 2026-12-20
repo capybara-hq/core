@@ -31,6 +31,7 @@
   "channels/features.test.ts",
   "channels/file-delivery.test.ts",
   "channels/im-device-review.test.ts",
+  "channels/lark-socket.test.ts",
   "channels/progress.unit.test.ts",
   "channels/public-https.test.ts",
   "claude-code/marketplace.test.ts",
