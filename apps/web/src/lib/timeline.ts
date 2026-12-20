@@ -20,6 +20,7 @@ import type {
   ContentBlock,
   ConversationEvent,
   ExternalRequestCloseReason,
+  ExternalRequestOption,
   FormAnswer,
   HandoffTarget,
   InlineEntry,
@@ -337,7 +338,7 @@ export interface ExternalRequestItem {
   requestId: string;
   title: string;
   detail?: string;
-  options: { id: string; label: { zh: string; en: string } }[];
+  options: ExternalRequestOption[];
   /** The option the person chose; null while the request waits. */
   answered: { optionId: string; byAccountId: string } | null;
   /** Why the local agent closed the request without an answer; null unless it did. */
@@ -437,6 +438,8 @@ export type RunEnd =
 
 /** A run that ended, from the log alone (`run_started`, `model_call`, `usage`, the terminal). */
 export type RunData = {
+  /** Target runs have no kernel trajectory or model configuration links. */
+  origin?: "target";
   runId: string | null;
   /** The run's last model call, else the model it started with; null when the log has neither. */
   model: ModelRef | null;
@@ -622,8 +625,6 @@ export type TimelineEntry =
   | { kind: "connect"; key: string; item: ConnectItem }
   /** A local agent's request (an external conversation): its options as buttons. */
   | { kind: "external-request"; key: string; item: ExternalRequestItem }
-  /** A local agent's turn failed (`external_turn`): the error text the target reported. */
-  | { kind: "external-turn"; key: string; error: string }
   | {
       kind: "card";
       key: string;

@@ -171,6 +171,18 @@ export type ApprovalBlockProps = {
   keyArgs?: string[];
   /** The scopes the request allows; one approve button each, the first is the primary one. */
   scopes: ApprovalScope[];
+  /** An explicit set of actions when the caller owns the decision vocabulary and IDs.
+   * No implicit scope or free-text rejection can be submitted in this case. */
+  actions?: readonly {
+    id: string;
+    label: string;
+    kind: "once" | "session" | "other" | "reject";
+    onSelect(): void;
+  }[];
+  /** Exact result label for decisions with caller-defined options. */
+  resultLabel?: string;
+  /** An answer arrived before the specific decision was known. */
+  awaitingResult?: boolean;
   /** Button labels per scope in place of the defaults (a network ask has its own). */
   scopeLabels?: Partial<Record<ApprovalScope, string>>;
   /** A small line under a scope's button saying what it means. */
@@ -371,6 +383,10 @@ const fullInput = (input: Record<string, unknown>): string => {
   }
 };
 
+function stackActions(count: number) {
+  return count > 2 ? "true" : undefined;
+}
+
 /**
  * Orders a pending approval's buttons for the form factor: the approvals then the deny button, and
  * on touch (spec §6.16.11) the short deny button first, the wider grants next and the primary approval
@@ -501,16 +517,17 @@ export function ApprovalBlock(p: ApprovalBlockProps): JSX.Element {
         <div className="cb-tool-line" data-part="tool-line" data-decision="approved">
           <Icon name="check" size={12} />
           <span className="cb-tool-label">
-            {fillWho(t("hitl.approvedBy"), s.who, { tool: p.tool })}{" "}
+            {p.resultLabel ? p.tool : fillWho(t("hitl.approvedBy"), s.who, { tool: p.tool })}{" "}
             <span className="cb-faint" data-part="tool-key">
-              {[p.toolKey, p.decidedNote, scope, s.when].filter(Boolean).join(" · ")}
+              {[p.toolKey, p.resultLabel, p.decidedNote, scope, s.when].filter(Boolean).join(" · ")}
             </span>
           </span>
         </div>
       );
     }
-    const lead =
-      s.decision === "denied"
+    const lead = p.resultLabel
+      ? p.tool
+      : s.decision === "denied"
         ? fillWho(t("hitl.deniedBy"), s.who, { tool: p.tool })
         : fillCopy(
             t(
@@ -523,12 +540,16 @@ export function ApprovalBlock(p: ApprovalBlockProps): JSX.Element {
             { tool: p.tool },
           );
     return (
-      <div className="cb-tool-line" data-part="tool-line" data-decision={s.decision}>
-        <Icon name="x" size={12} />
+      <div
+        className="cb-tool-line"
+        data-part="tool-line"
+        data-decision={p.awaitingResult ? "answered" : s.decision}
+      >
+        {p.awaitingResult ? null : <Icon name="x" size={12} />}
         <span className="cb-tool-label">
           {lead}{" "}
           <span className="cb-faint" data-part="tool-key">
-            {p.toolKey}
+            {[p.toolKey, p.resultLabel].filter(Boolean).join(" · ")}
           </span>
           {s.reason ? (
             <span className="cb-muted">
@@ -545,7 +566,37 @@ export function ApprovalBlock(p: ApprovalBlockProps): JSX.Element {
   const args = approvalArgs(p.input, p.keyArgs);
   const title = t("hitl.approvalNeeded");
   let actions: ReactNode;
-  if (denying) {
+  if (p.actions) {
+    const primary = p.actions.find((o) => o.kind === "once");
+    const accept = p.actions
+      .filter((o) => o.kind !== "reject")
+      .sort((a, b) => Number(b === primary) - Number(a === primary));
+    const reject = p.actions
+      .filter((o) => o.kind === "reject")
+      .map((o) => (
+        <Button key={o.id} disabled={busy} onClick={o.onSelect}>
+          {o.label}
+        </Button>
+      ));
+    actions = (
+      <div className="cb-hcard-actions" data-stack={stackActions(p.actions.length)}>
+        {actionOrder(
+          accept.map((o) => (
+            <ScopeChoice
+              key={o.id}
+              primary={o === primary}
+              disabled={busy}
+              label={o.label}
+              hint={undefined}
+              onClick={o.onSelect}
+            />
+          )),
+          reject,
+          reject,
+        )}
+      </div>
+    );
+  } else if (denying) {
     const trimmed = reason.trim();
     actions = (
       <div className="cb-hcard-deny">
@@ -582,7 +633,7 @@ export function ApprovalBlock(p: ApprovalBlockProps): JSX.Element {
     );
   } else {
     actions = (
-      <div className="cb-hcard-actions">
+      <div className="cb-hcard-actions" data-stack={stackActions(p.scopes.length + 1)}>
         {actionOrder(
           p.scopes.map((scope, i) => (
             <ScopeChoice
@@ -622,9 +673,11 @@ export function ApprovalBlock(p: ApprovalBlockProps): JSX.Element {
         <span className="cb-hcard-dot" aria-hidden="true" />
         <strong className="cb-hcard-strong">{title}</strong>
         <span className="cb-muted cb-small">{p.tool}</span>
-        <span className="cb-faint cb-small cb-hcard-key" data-part="tool-key">
-          {p.toolKey}
-        </span>
+        {p.toolKey && (
+          <span className="cb-faint cb-small cb-hcard-key" data-part="tool-key">
+            {p.toolKey}
+          </span>
+        )}
       </div>
       {p.reason ? <ApprovalReason reason={p.reason} /> : null}
       {p.summary ? (
@@ -634,7 +687,7 @@ export function ApprovalBlock(p: ApprovalBlockProps): JSX.Element {
       ) : null}
       {p.facts ? <ApprovalFacts facts={p.facts} /> : null}
       {p.workingRoot !== undefined ? <WorkingRoot path={p.workingRoot} /> : null}
-      {args.length === 0 ? (
+      {args.length === 0 && p.actions ? null : args.length === 0 ? (
         <div className="cb-muted cb-small">{t("hitl.noArgs")}</div>
       ) : (
         <div className="cb-hcard-args">
@@ -941,7 +994,11 @@ function NetworkApproval(p: ApprovalBlockProps & { network: NetworkAsk }): JSX.E
     );
   } else {
     actions = (
-      <div className="cb-hcard-actions" data-hints="true">
+      <div
+        className="cb-hcard-actions"
+        data-hints="true"
+        data-stack={stackActions(scopes.length + 1)}
+      >
         {actionOrder(
           scopes.map((scope, i) => (
             <ScopeChoice
@@ -1160,7 +1217,7 @@ function CommandApproval(p: ApprovalBlockProps & { command: CommandAsk }): JSX.E
     );
   } else {
     actions = (
-      <div className="cb-hcard-actions">
+      <div className="cb-hcard-actions" data-stack={stackActions(p.scopes.length + 1)}>
         {actionOrder(
           p.scopes.map((scope, i) => (
             <ScopeChoice
@@ -1793,10 +1850,7 @@ export function QuestionBlock(p: QuestionBlockProps): JSX.Element {
       ) : null}
       {fields}
       {/* more than two choice buttons stack in a column at compact (conversation-page.css) */}
-      <div
-        className="cb-hcard-actions"
-        data-stack={(buttons?.choices?.length ?? 0) > 2 ? "true" : undefined}
-      >
+      <div className="cb-hcard-actions" data-stack={stackActions(buttons?.choices?.length ?? 0)}>
         {link ? (
           <a
             className="cb-btn"

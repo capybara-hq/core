@@ -790,7 +790,7 @@ type EventBody =
         requestId: string;
         title: string;
         detail?: string;
-        options: { id: string; label: { zh: string; en: string } }[];
+        options: ExternalRequestOption[];
       };
     }
   | {
@@ -802,6 +802,12 @@ type EventBody =
       payload: { requestId: string; reason: ExternalRequestCloseReason };
     }
   | { type: "external_turn"; payload: { state: "ended" | "failed"; error?: string } };
+
+export interface ExternalRequestOption {
+  id: string;
+  label: { zh: string; en: string };
+  answer?: { decision: "allow" | "allow-session" | "deny" | "cancel" | "choice" };
+}
 
 /** Why a local agent closed its request without an answer (`external_request_closed`). */
 export type ExternalRequestCloseReason =

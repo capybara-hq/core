@@ -718,14 +718,15 @@ function EntryNode({ e, c }: { e: ThreadEntry; c: EntryContext }): ReactNode {
           }),
         ]
       : [];
-    const links = c.links.trajectory
-      ? [
-          {
-            label: t("run.trajectory"),
-            href: `/trajectories/${encodeURIComponent(conversationId)}`,
-          },
-        ]
-      : [];
+    const links =
+      e.origin !== "target" && c.links.trajectory
+        ? [
+            {
+              label: t("run.trajectory"),
+              href: `/trajectories/${encodeURIComponent(conversationId)}`,
+            },
+          ]
+        : [];
     if (e.status === "ok" && e.limit !== undefined)
       return (
         <RunRow
@@ -753,26 +754,32 @@ function EntryNode({ e, c }: { e: ThreadEntry; c: EntryContext }): ReactNode {
           status="stopped"
           {...(label !== undefined ? { label } : {})}
           parts={parts}
-          statusText={withNode(
-            (who) => t("run.stopped", { who, time: shortTime(e.at, locale, timeZone) }),
-            whoStopped(e.byAccountId),
-          )}
+          statusText={
+            e.origin === "target"
+              ? t("external.stopped")
+              : withNode(
+                  (who) => t("run.stopped", { who, time: shortTime(e.at, locale, timeZone) }),
+                  whoStopped(e.byAccountId),
+                )
+          }
           facts={facts}
           links={links}
         />
       );
     }
     const summary =
-      e.hook !== null
-        ? e.hook.plugin !== null
-          ? te("run.hook_denied", { plugin: e.hook.plugin })
-          : te("run.hook_denied_unknown")
-        : errorMessage(new ApiClientError(0, e.code, e.code, [], e.budget ? [e.budget] : []));
+      e.origin === "target"
+        ? t("external.turnFailed")
+        : e.hook !== null
+          ? e.hook.plugin !== null
+            ? te("run.hook_denied", { plugin: e.hook.plugin })
+            : te("run.hook_denied_unknown")
+          : errorMessage(new ApiClientError(0, e.code, e.code, [], e.budget ? [e.budget] : []));
     const detail = e.hook?.reason ?? e.message;
     const canRetry =
       !e.retried && e.retry !== null && e.hook === null && e.key === lastFailed && onRetry;
     const fixHref =
-      c.links.configureModels !== null
+      e.origin !== "target" && c.links.configureModels !== null
         ? configureModelsHref(c.links.configureModels, e.code)
         : null;
     const fix = fixHref !== null ? [{ label: t("run.configureModels"), href: fixHref }] : [];
@@ -1098,29 +1105,6 @@ function EntryNode({ e, c }: { e: ThreadEntry; c: EntryContext }): ReactNode {
         return <ConnectCard orgId={orgId} item={e.item} />;
       case "external-request":
         return <ExternalRequestCard orgId={orgId} conversationId={conversationId} item={e.item} />;
-      case "external-turn":
-        if (e.error === "The agent process stopped. Please resend the message.")
-          return (
-            <RunRow
-              status="stopped"
-              parts={[]}
-              statusText={t("external.stopped")}
-              facts={[]}
-              links={[]}
-            />
-          );
-        return (
-          <RunRow
-            status="failed"
-            parts={[]}
-            error={{
-              summary: t("external.turnFailed"),
-              ...(e.error !== "" ? { detail: e.error } : {}),
-            }}
-            facts={[]}
-            links={[]}
-          />
-        );
       case "card":
         return renderCard?.(e) ?? null;
       case "device-code":
