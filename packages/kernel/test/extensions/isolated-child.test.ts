@@ -16,6 +16,7 @@ import {
   decodeFrame,
   encodeFrame,
   frameError,
+  IsolatedRpcError,
   readFrameHeader,
 } from "../../src/extensions/isolated/rpc-frame.js";
 
@@ -1615,9 +1616,9 @@ it("lets only ifRunning requests cross in a watcher run and drops its reports (5
   expect(broker.mock.calls.map(([method]) => method)).toEqual(["broker.deviceAccess.request"]);
 });
 
-const modelModule = (name: string, provides: string, body: string) => `
+const modelModule = (name: string, provides: string, body: string, permissions = "{}") => `
   export default {
-    name: "${name}", version: "1.0.0", sdk: "*", provides: [${provides}],
+    name: "${name}", version: "1.0.0", sdk: "*", provides: [${provides}], permissions: ${permissions},
     setup(ctx) { ${body} }
   };
 `;
@@ -1648,6 +1649,97 @@ it("binds the model registration of any plugin the kernel started as a model pro
   });
 });
 
+// An Ark-shaped check: a typed HEAD probe of the management API, mapped to a result code.
+const managementCheck = `ctx.setup.check("management", {
+  place: "extension-deployment",
+  async run({ mode }) {
+    const result = await ctx.net.fetch("https://ark.example/api/v3/endpoints", { method: mode });
+    return result.status === 403
+      ? { ok: false, code: "management_access_denied", message: "No management access" }
+      : { ok: true, status: result.status };
+  },
+});`;
+
+it("runs a model provider's setup check in its setup-check lane, through the kernel's probe only", async () => {
+  const module = modelModule(
+    "any-model-plugin",
+    modelPoint,
+    `ctx.provide("model-provider@2", ${model}); ${managementCheck}`,
+  );
+  const registration = await fixture(module);
+  expect(
+    await registration.handle(
+      "initialize",
+      { ...initialize, mode: "registration", modelProvider: true },
+      signal,
+    ),
+  ).toMatchObject({
+    callbacks: [
+      { point: "model-provider@2", listModels: true, stream: true },
+      {
+        kind: "setup.check",
+        id: "setup.check:management",
+        target: "management",
+        place: "extension-deployment",
+      },
+    ],
+  });
+  for (const [status, expected] of [
+    [204, { ok: true, status: 204 }],
+    [403, { ok: false, code: "management_access_denied", message: "No management access" }],
+  ] as const) {
+    const { handle, broker } = await fixture(module, async () => ({ status }));
+    await handle("initialize", { ...initialize, mode: "setupCheck", modelProvider: true }, signal);
+    await prepareFixtureConfig(handle, {});
+    const run = (callback: string) =>
+      handle(
+        "invoke",
+        {
+          callback,
+          invocation: "check",
+          configVersion: fixtureConfigVersion,
+          args: [
+            { mode: "HEAD", target: { kind: "extension-deployment", plugin: "any-model-plugin" } },
+          ],
+        },
+        signal,
+      );
+    await expect(run("setup.check:management")).resolves.toEqual(expected);
+    expect(broker.mock.calls.map(([method, payload]) => [method, payload])).toEqual([
+      ["broker.net.probe", { invocation: "check", args: ["https://ark.example/api/v3/endpoints"] }],
+    ]);
+  }
+});
+
+it("fails a model provider's setup check whose probe the kernel refuses (a host outside the grant)", async () => {
+  const { handle } = await fixture(
+    modelModule(
+      "any-model-plugin",
+      modelPoint,
+      `ctx.provide("model-provider@2", ${model}); ${managementCheck}`,
+    ),
+    async () => {
+      throw new IsolatedRpcError("refused");
+    },
+  );
+  await handle("initialize", { ...initialize, mode: "setupCheck", modelProvider: true }, signal);
+  await prepareFixtureConfig(handle, {});
+  await expect(
+    handle(
+      "invoke",
+      {
+        callback: "setup.check:management",
+        invocation: "check",
+        configVersion: fixtureConfigVersion,
+        args: [
+          { mode: "HEAD", target: { kind: "extension-deployment", plugin: "any-model-plugin" } },
+        ],
+      },
+      signal,
+    ),
+  ).rejects.toMatchObject({ code: "refused" });
+});
+
 const otherPoint = `{ value: "context@1", purpose: { en: "C", zh: "C" } }`;
 const provideModel = `ctx.provide("model-provider@2", ${model});`;
 // the kernel's refusal before setup (initialization_failed with the closed `refused` cause), or
@@ -1660,6 +1752,19 @@ it.each([
     "a tool beside the model",
     modelPoint,
     `${provideModel} ctx.tools.register({ name: "t", description: "T", inputSchema: {} }, async () => 1);`,
+    "refused",
+  ],
+  [
+    "a hook beside the model",
+    modelPoint,
+    `${provideModel} ctx.hooks.on("model.request", () => undefined, { mode: "policy" });`,
+    "refused",
+    `{ hooks: ["model.request"], policyHooks: ["model.request"] }`,
+  ],
+  [
+    "a tool beside the model and its setup check",
+    modelPoint,
+    `${provideModel} ctx.setup.check("management", { place: "extension-deployment", async run() { return { ok: true }; } }); ctx.tools.register({ name: "t", description: "T", inputSchema: {} }, async () => 1);`,
     "refused",
   ],
   ["a second provide", modelPoint, `${provideModel} ${provideModel}`, "setup_failed"],
@@ -1681,19 +1786,22 @@ it.each([
     `ctx.provide("model-provider@2", Object.create(${model}));`,
     "setup_failed",
   ],
-])("refuses a model provider lane with %s", async (_case, provides, body, expected) => {
-  const { handle } = await fixture(modelModule("any-model-plugin", provides, body));
-  const error = await handle(
-    "initialize",
-    { ...initialize, mode: "registration", modelProvider: true },
-    signal,
-  ).then(
-    () => undefined,
-    (reason: unknown) => reason,
-  );
-  if (expected === "setup_failed") expect(error).toMatchObject({ code: "setup_failed" });
-  else {
-    expect(error).toMatchObject({ code: "initialization_failed" });
-    expect(childFailureDetail(error)).toMatch(/refused/i);
-  }
-});
+])(
+  "refuses a model provider lane with %s",
+  async (_case: string, provides: string, body: string, expected: string, permissions?: string) => {
+    const { handle } = await fixture(modelModule("any-model-plugin", provides, body, permissions));
+    const error = await handle(
+      "initialize",
+      { ...initialize, mode: "registration", modelProvider: true },
+      signal,
+    ).then(
+      () => undefined,
+      (reason: unknown) => reason,
+    );
+    if (expected === "setup_failed") expect(error).toMatchObject({ code: "setup_failed" });
+    else {
+      expect(error).toMatchObject({ code: "initialization_failed" });
+      expect(childFailureDetail(error)).toMatch(/refused/i);
+    }
+  },
+);

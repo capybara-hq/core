@@ -656,11 +656,7 @@ export function createChildSession(
     const schema = manifest.config?.deployment;
     if (init.modelProvider) {
       const provides = extensionPointRefs(staticManifest.provides);
-      if (
-        mode === "setupCheck" ||
-        provides.length !== 1 ||
-        provides[0] !== MODEL_PROVIDER_EXTENSION_POINT_V2
-      )
+      if (provides.length !== 1 || provides[0] !== MODEL_PROVIDER_EXTENSION_POINT_V2)
         throw new IsolatedRpcError("refused");
       registration = modelProviderRegistration();
     }
@@ -677,9 +673,11 @@ export function createChildSession(
       ledger.seal();
     }
     if (registration) {
-      if (ledger.declarations.length) throw new IsolatedRpcError("refused");
+      // beside the provider, a model provider registers setup checks only
+      if (ledger.declarations.some((entry) => entry.kind !== "setup.check"))
+        throw new IsolatedRpcError("refused");
       model = registration.finish();
-      if (mode !== "registration") {
+      if (mode !== "registration" && mode !== "setupCheck") {
         if (!options.acceptTransfers) throw new IsolatedRpcError("refused");
         options.acceptTransfers(
           MODEL_TRANSFERS,
@@ -706,7 +704,7 @@ export function createChildSession(
           }),
         },
       }),
-      callbacks: model ? [model.descriptor] : ledger.declarations,
+      callbacks: model ? [model.descriptor, ...ledger.declarations] : ledger.declarations,
     };
   }
 
@@ -778,7 +776,8 @@ export function createChildSession(
     if ((mode === "setupCheck") !== call.callback.startsWith("setup.check:"))
       throw new Error("This callback is unavailable in the isolated lane");
     const publicConfig = call.callback === "object-store" ? storageNamingConfig(call.args[0]) : {};
-    const fixture = model;
+    // a model provider's setup checks run as registered, like any other isolated setup check
+    const fixture = mode === "setupCheck" ? undefined : model;
     const run = fixture
       ? (args: unknown[], signal: AbortSignal) =>
           invokeChildModel(

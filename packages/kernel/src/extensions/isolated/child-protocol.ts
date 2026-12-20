@@ -238,7 +238,10 @@ export interface ChildRegistration {
   nonce: string;
   manifest: StaticExtensionManifest;
   configSchemas?: { deployment?: JsonSchema; channel?: JsonSchema };
-  callbacks: ChildCallback[] | [import("./child-model.js").RegisteredModel["descriptor"]];
+  /** A model provider's descriptor comes first, followed only by its setup checks. */
+  callbacks:
+    | ChildCallback[]
+    | [import("./child-model.js").RegisteredModel["descriptor"], ...ChildCallback[]];
 }
 
 export type ChildBrokerCall = (

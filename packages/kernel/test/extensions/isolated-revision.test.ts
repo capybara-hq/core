@@ -38,6 +38,7 @@ import {
 import { createChildSession } from "../../src/extensions/isolated/child-session.js";
 import { counterCodec } from "../../src/extensions/isolated/codecs/counter.js";
 import { identitySourceCodec } from "../../src/extensions/isolated/codecs/identity-source.js";
+import { CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
 import { SERVICE_EVENT_CODEC_MS } from "../../src/extensions/isolated/codecs/target-wire.js";
 import type { TriggerSourceWithDeadline } from "../../src/extensions/isolated/codecs/trigger-source.js";
 import {
@@ -190,8 +191,10 @@ async function fixture(
     /** Further test-only admission flags (a conversation target, 5.1e PR 4e). */
     grant?: { conversationTargetFixture: true };
   },
+  /** Revision options replacing the fixture's (a model provider's section, grant and identity). */
+  overrides: Partial<Parameters<typeof isolatedRevision>[0]> = {},
 ) {
-  const reviewedSection = identity?.section ?? section;
+  const reviewedSection = overrides.section ?? identity?.section ?? section;
   let current = true;
   let handler: ToolHandler | undefined;
   let registered: ToolSpec | undefined;
@@ -297,6 +300,7 @@ async function fixture(
         throw new Error("No keyring available");
       },
     },
+    ...overrides,
   });
   return {
     setup: () => adapter.setup(ctx),
@@ -1023,6 +1027,87 @@ it("binds setup checks to the API role on a replica serving both roles", async (
   const workerOnly = await fixture(["worker"]);
   await workerOnly.setup();
   await expect(workerOnly.setupCheck()).rejects.toMatchObject({ code: "refused" });
+});
+
+describe("an isolated model provider's setup checks", () => {
+  // a reviewed package section: the identity the model binding checks
+  const modelSection = {
+    name: "isolated",
+    version: "1.0.0",
+    entry: "./index.mjs",
+    manifest: {
+      name: "isolated",
+      sdk: "*",
+      version: "1.0.0",
+      provides: ["model-provider@2"],
+      requires: [],
+      optional: [],
+      permissions: { setupChecks: ["management"], tools: ["check"] },
+      config: { deployment: [] },
+    },
+  } as PluginExtensionSection;
+  const descriptor = {
+    point: "model-provider@2",
+    listModels: true,
+    stream: true,
+    embed: false,
+    generateImage: false,
+  };
+  const check = {
+    kind: "setup.check",
+    id: "setup.check:management",
+    target: "management",
+    place: "extension-deployment",
+  };
+  const model = (roles: ServingRole[] = ["api", "worker"]) =>
+    fixture(roles, undefined, undefined, undefined, undefined, {
+      section: modelSection,
+      grant: { modelProviderFixture: true },
+      reviewed: { plugin: "isolated", version: "1.0.0", sha512: "a".repeat(128) },
+      codecSinkBudget: new CodecSinkBudget(),
+    });
+
+  it("binds the provider and its setup checks, and runs a check on the setup-check lane", async () => {
+    transport.register.mockResolvedValue([descriptor, check]);
+    const adapter = await model();
+    await adapter.setup();
+    expect(adapter.providers.has("model-provider@2")).toBe(true);
+    transport.invoke.mockResolvedValueOnce({
+      ok: false,
+      code: "management_access_denied",
+    } as never);
+    await expect(adapter.setupCheck()).resolves.toEqual({
+      ok: false,
+      code: "management_access_denied",
+    });
+    // the same arguments as every other isolated setup check: no config, no secret projection
+    expect(transport.invoke).toHaveBeenLastCalledWith(
+      "setup.check:management",
+      [
+        {
+          orgId: null,
+          locale: "en",
+          mode: null,
+          target: { kind: "extension-deployment", plugin: "isolated" },
+        },
+      ],
+      expect.objectContaining({ role: "api", mode: "setupCheck", config: {} }),
+    );
+  });
+
+  it.each([
+    ["a tool", { kind: "tool", id: "tool:check", spec }],
+    [
+      "a policy hook",
+      { kind: "hook.policy", id: "hook.policy:model.request:0", mount: "model.request" },
+    ],
+    ["a queue", { kind: "queue", id: "queue:work", name: "work" }],
+  ])("refuses %s beside the provider and its setup check", async (_case, other) => {
+    transport.register.mockResolvedValue([descriptor, check, other]);
+    const adapter = await model();
+    await expect(adapter.setup()).rejects.toThrow();
+    expect(adapter.providers.has("model-provider@2")).toBe(false);
+  });
 });
 
 it("hands the lanes a password-free child endpoint and keeps the password for the gate", async () => {

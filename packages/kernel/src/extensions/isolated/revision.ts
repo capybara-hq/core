@@ -1120,13 +1120,56 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
       });
       credential.open();
       const callbacks = await instance.register();
+      const bindDescriptor = (descriptor: ChildCallback) =>
+        bind(
+          ctx,
+          instance,
+          descriptor,
+          options.effective,
+          options.authorize,
+          options.roles,
+          options.quota,
+          options.observer,
+          {
+            manifest,
+            revision: options.revision,
+            pushBroker,
+            readOrgAdmissionPolicy: options.readOrgAdmissionPolicy,
+            webFetchMaxChars: options.webFetchMaxChars,
+            codecSinkBudget: options.codecSinkBudget,
+            policyInputBudget: options.policyInputBudget,
+            // Cloud device rows exist only under the reviewed device fixture grant (§8 rule 1).
+            deviceEngines:
+              options.grant?.deviceProviderFixture === true ? options.deviceEngines : undefined,
+            network: options.broker.network,
+            storageGate: options.storageGate,
+            deploymentSchema: config?.deployment,
+          },
+        );
       if (model) {
-        if (!options.codecSinkBudget || !reviewedSection(section))
+        if (!options.codecSinkBudget || !reviewedSection(section) || !Array.isArray(callbacks))
           throw new IsolatedRpcError("refused");
+        // Beside its one provider descriptor, a model provider registers setup checks only: they
+        // bind through the same path as every other isolated setup check (the child's ctx.net
+        // probes under the revision's grant, the setup-check timeout, no other projection).
+        // Anything else reaches the provider binding, whose strict one-descriptor tuple refuses
+        // it: tools, hooks and every other registration.
+        const isCheck = (entry: unknown) =>
+          !!entry &&
+          typeof entry === "object" &&
+          (entry as { kind?: unknown }).kind === "setup.check";
+        const checks = registeredCallbacks(callbacks.filter(isCheck), [], {
+          refused: (descriptor, rule) =>
+            ctx.log.warn("Isolated extension registration refused", {
+              plugin: manifest.name,
+              descriptor,
+              rule,
+            }),
+        });
         const reviewedModel = { section, sha512: model.sha512, grant: options.grant };
         const point = bindIsolatedModelProvider(
           reviewedModel,
-          callbacks,
+          callbacks.filter((entry) => !isCheck(entry)),
           instance,
           {
             revision: options.revision,
@@ -1155,6 +1198,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
         );
         await options.beforeBind?.(instance, false);
         ctx.provide(MODEL_PROVIDER_EXTENSION_POINT_V2, isolatedPoint({ ...point }));
+        for (const descriptor of checks) await bindDescriptor(descriptor);
         return;
       }
       const descriptors = registeredCallbacks(
@@ -1228,33 +1272,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
         instance,
         descriptors.some((d) => d.kind === "hook.policy"),
       );
-      for (const descriptor of descriptors) {
-        await bind(
-          ctx,
-          instance,
-          descriptor,
-          options.effective,
-          options.authorize,
-          options.roles,
-          options.quota,
-          options.observer,
-          {
-            manifest,
-            revision: options.revision,
-            pushBroker,
-            readOrgAdmissionPolicy: options.readOrgAdmissionPolicy,
-            webFetchMaxChars: options.webFetchMaxChars,
-            codecSinkBudget: options.codecSinkBudget,
-            policyInputBudget: options.policyInputBudget,
-            // Cloud device rows exist only under the reviewed device fixture grant (§8 rule 1).
-            deviceEngines:
-              options.grant?.deviceProviderFixture === true ? options.deviceEngines : undefined,
-            network: options.broker.network,
-            storageGate: options.storageGate,
-            deploymentSchema: config?.deployment,
-          },
-        );
-      }
+      for (const descriptor of descriptors) await bindDescriptor(descriptor);
     },
     async dispose() {
       try {
