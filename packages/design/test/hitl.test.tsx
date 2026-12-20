@@ -642,6 +642,13 @@ describe("QuestionBlock (§6.16.12)", () => {
     expect(two.container.textContent).toContain("数量：3");
   });
 
+  it("uses an explicit cancellation label", () => {
+    const card = wrap(
+      <QuestionBlock title="q" fields={[]} state={{ kind: "cancelled", label: "Turn ended" }} />,
+      "en",
+    );
+    expect(card.container.textContent).toContain("Turn ended");
+  });
   it("skipped (a message was sent instead), cancelled and expired", () => {
     const { container } = wrap(
       <QuestionBlock title="q" fields={[]} state={{ kind: "skipped", who: "grant" }} />,

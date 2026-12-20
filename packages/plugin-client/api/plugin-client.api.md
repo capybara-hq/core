@@ -84,6 +84,7 @@ export const Badge: ComponentType<BadgeProps>;
 export interface BadgeProps {
     children?: ReactNode;
     tone?: "default" | "accent" | "warn" | "fail" | "count";
+    wrap?: boolean;
 }
 
 // @public
@@ -130,6 +131,7 @@ export const Button: ComponentType<ButtonProps>;
 export interface ButtonProps {
     "aria-label"?: string;
     children?: ReactNode;
+    density?: "dense";
     disabled?: boolean;
     loading?: boolean;
     onClick?: () => void;
@@ -186,10 +188,15 @@ export interface CardGridProps extends ListMoreProps {
     empty?: EmptyStateProps;
     label: string;
     loading?: boolean | number;
+    variant?: "content";
 }
 
 // @public
 export interface CardProps {
+    action?: {
+        label: string;
+        onSelect: () => void;
+    } | undefined;
     actions?: ReactNode;
     children?: ReactNode;
     title?: ReactNode;
@@ -206,6 +213,17 @@ export interface CellTitleProps {
     mono?: boolean;
     title: string;
     trailing?: string;
+}
+
+// @public
+export const Checkbox: ComponentType<CheckboxProps>;
+
+// @public
+export interface CheckboxProps {
+    checked: boolean | "indeterminate";
+    disabled?: boolean;
+    label: string;
+    onChange: (next: boolean) => void;
 }
 
 // @public
@@ -256,6 +274,25 @@ export type ComponentProps<S extends ComponentSlotId> = BaseComponentProps & Slo
 
 // @public
 export type ComponentSlotId = "conversation.panel" | "conversation.properties.section" | "conversation.tool-result.card" | "org.page" | "agent.detail.section" | "org.settings.section" | "platform.page" | "shell.brand" | "shell.overlay" | "conversation.empty" | "conversation.composer.frame";
+
+// @public
+export const CopyCode: ComponentType<CopyCodeProps>;
+
+// @public
+export interface CopyCodeProps {
+    label: string;
+    value: string;
+}
+
+// @public
+export const CopyField: ComponentType<CopyFieldProps>;
+
+// @public
+export interface CopyFieldProps {
+    help?: string;
+    label: string;
+    value: string;
+}
 
 // @public
 export const DangerConfirm: ComponentType<DangerConfirmProps>;
@@ -588,6 +625,16 @@ export interface KeyValueProps {
         k: ReactNode;
         v: ReactNode;
     }[];
+    variant?: "facts";
+}
+
+// @public
+export const LinkButton: ComponentType<LinkButtonProps>;
+
+// @public
+export interface LinkButtonProps {
+    children: ReactNode;
+    href: string;
 }
 
 // @public
@@ -878,6 +925,23 @@ export interface QueryState<T = unknown> {
 }
 
 // @public
+export const RadioGroup: ComponentType<RadioGroupProps>;
+
+// @public
+export interface RadioGroupProps {
+    disabled?: boolean;
+    label: string;
+    onChange: (value: string) => void;
+    options: {
+        value: string;
+        label: ReactNode;
+        description?: string;
+        disabled?: boolean;
+    }[];
+    value: string;
+}
+
+// @public
 export type RunState = "idle" | "running" | "waiting" | "failed";
 
 // @public
@@ -919,6 +983,7 @@ export interface SelectProps {
     }) => void;
     options: SelectOption[];
     placeholder?: string;
+    searchable?: boolean;
     value?: string;
 }
 
@@ -1112,6 +1177,7 @@ export interface TextLinkProps {
 
 // @public
 export interface TextProps {
+    as?: "span" | "h3";
     children?: ReactNode;
     icon?: string;
     pre?: boolean;
@@ -1141,6 +1207,19 @@ export interface UiView {
     }>;
     data?: JsonValue;
     open?: unknown;
+}
+
+// @public
+export const UsageMeter: ComponentType<UsageMeterProps>;
+
+// @public
+export interface UsageMeterProps {
+    label: string;
+    pct: number;
+    remaining?: boolean | {
+        warning?: number;
+        danger?: number;
+    };
 }
 
 // @public

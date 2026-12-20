@@ -9,7 +9,6 @@ import {
 } from "../../src/extensions/bootstrap-review.js";
 import { ExtensionsModule } from "../../src/extensions/extensions.module.js";
 import { revisionPlacementOf } from "../../src/extensions/isolated/tier.js";
-import { testIsolatedPointsFor } from "../../src/extensions/isolation-test-seam.js";
 import { readExtensionPackage } from "../../src/extensions/package.js";
 import { effectiveKeys, isLive } from "../../src/extensions/revision-grants.js";
 import { ExtensionRevocations } from "../../src/extensions/revocation.js";
@@ -21,10 +20,6 @@ import { openKernelCli } from "../../src/infra/cli/kernel-cli.module.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { asPlatform } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
-import {
-  KERNEL_ISOLATION_TEST_SEAMS,
-  type KernelIsolationTestSeams,
-} from "../../src/lifecycle/tokens.js";
 import { createLogger } from "../../src/log.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
 import { runConfig } from "../helpers/runs.js";
@@ -34,9 +29,6 @@ const version = "1.0.0";
 const dialIn = "permissions.dialin:capybara-device/10";
 const fullAccess = "execution.full-access:server";
 const provider = "provides:device-provider@2";
-const seams = {
-  [KERNEL_ISOLATION_TEST_SEAMS]: { admission: { [name]: { deviceProviderFixture: true } } },
-} satisfies KernelIsolationTestSeams;
 let pg: TestContainer;
 let redis: TestContainer;
 let app: Awaited<ReturnType<typeof openKernelCli>>;
@@ -50,7 +42,6 @@ beforeAll(async () => {
     { extensions: [], roles: ["api"], extensionPermissions: { autoApprove: false } },
   );
   app = await openKernelCli(config, {
-    ...seams,
     env: {},
     logger: createLogger("error", { write: () => {} }),
     modules: [ExtensionsModule],
@@ -66,7 +57,7 @@ afterAll(async () => {
 
 // Config origin supplies review data only. Exercise the installed-revision placement
 // function independently of config declaredAdmission/activate. Never install or load code.
-it("returns to pending placement at the live generation when only server full access is revoked", async () => {
+it("keeps dial-in isolated when a host-only server grant is revoked", async () => {
   const bytes = await pluginTgz({
     manifest: { name, version },
     extension: {
@@ -90,8 +81,6 @@ it("returns to pending placement at the live generation when only server full ac
     version,
     sha512: sha512.slice(0, -1) + (sha512.endsWith("0") ? "1" : "0"),
   });
-  const points = testIsolatedPointsFor(seams, revision);
-  expect(points).toEqual(["device-provider@2"]);
   const inputs: BootstrapRevisionInput[] = [
     {
       name,
@@ -118,9 +107,8 @@ it("returns to pending placement at the live generation when only server full ac
         { name, version, section: pkg.section },
         "available",
         grant,
-        points,
       );
-      expect(result.decision.server).toEqual({ mode: "full-access", forcingKeys: [dialIn] });
+      expect(result.decision.server).toEqual({ mode: "isolated" });
       const live = grant !== undefined && isLive(grant.state);
       const effective = grant ? effectiveKeys(grant) : [];
       return { grant, live, effective, result };
@@ -129,8 +117,8 @@ it("returns to pending placement at the live generation when only server full ac
     expect(absent.grant).toBeUndefined();
     expect(absent.live).toBe(false);
     expect(absent.result.generation).toBeUndefined();
-    expect(absent.result).toMatchObject({ placement: "pending_review" });
-    expect(absent.result.uncovered).toEqual({ server: [dialIn] });
+    expect(absent.result).toMatchObject({ placement: "isolated" });
+    expect(absent.result.uncovered).toEqual({});
     const batch = await service.review(inputs);
     expect(batch.complete).toBe(true);
     expect(batch.host).toBe("not_configured");
@@ -164,11 +152,11 @@ it("returns to pending placement at the live generation when only server full ac
       realms: batch.entries[0]?.display?.execution.realms,
     });
     expect(covered.grant?.retiredForcing).toEqual({});
-    expect(covered.grant?.realms.server).toContain(dialIn);
+    expect(covered.grant?.realms.server).toEqual(["host.no-isolation"]);
     expect(covered.live).toBe(true);
     expect(covered.effective).toEqual(covered.grant?.keys);
 
-    expect(covered.result).toMatchObject({ generation, placement: "in_process" });
+    expect(covered.result).toMatchObject({ generation, placement: "isolated" });
     expect(covered.result.uncovered).toEqual({});
     await app.get(ExtensionRevocations).revokeKeys(revision, [fullAccess], { accountId: null });
     const revoked = await observe();
@@ -179,7 +167,7 @@ it("returns to pending placement at the live generation when only server full ac
     });
     expect(revoked.live).toBe(true);
     expect(revoked.effective).toEqual(covered.effective.filter((key) => key !== fullAccess));
-    expect(revoked.result).toMatchObject({ generation, placement: "pending_review" });
-    expect(revoked.result.uncovered).toEqual({ server: [dialIn] });
+    expect(revoked.result).toMatchObject({ generation, placement: "isolated" });
+    expect(revoked.result.uncovered).toEqual({});
   });
 });

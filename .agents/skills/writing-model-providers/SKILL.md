@@ -87,6 +87,10 @@ interface ModelParameter {
 
 ## Provider-side rules (in the plugins repository)
 
+On the isolated tier, reviewed `vendor-region` placements bind their derived origin for that
+request only. Bailian workspace hosts need no `permissions.network` entry. Use `redirect: "error"`.
+Fixed origins, uncredentialed requests and sockets still need ordinary network approval.
+
 Dialect presets for Chat Completions-compatible services, the native-protocol principle (each provider calls its native API with its own official SDK, never through a compatibility layer, so provider-private capabilities such as thinking signatures, encrypted reasoning items and cache breakpoints survive), the per-provider mapping of each block and the fixtures are author guidance, kept in the plugins repository's skill. The sections below are the parts of the contract the kernel depends on.
 
 ## Request mapping is append-only

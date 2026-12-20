@@ -17,7 +17,7 @@ import {
 } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import {
@@ -42,6 +42,7 @@ import { type GrantSurface, leaseStateOf } from "../../src/extensions/revocation
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { KERNEL_ISOLATION_TEST_SEAMS } from "../../src/lifecycle/tokens.js";
 import { accountAuthority } from "../../src/sandbox/device-call-authority.js";
 import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
@@ -993,6 +994,47 @@ describe("host service stops on grant revocation", () => {
     afterEach(async () => {
       await sql`DELETE FROM capybara.extension_installs WHERE name = ${EXT}`.execute(raw);
     });
+
+    it.each([false, true])(
+      "reconciles a pending provider once under the live grant (reapproved: %s)",
+      async (reapproved) => {
+        const m = await started();
+        const revision = await granted();
+        await install(revision);
+        await sql`UPDATE capybara.extension_revision_grants
+        SET realms = jsonb_set(realms, '{server}', '["execution.provider.unsupported:device-provider@2"]')
+        WHERE plugin = ${EXT} AND sha512 = ${revision.sha512}`.execute(raw);
+        // Simulate a fresh review committed after the host observed pending placement.
+        if (reapproved)
+          await sql`UPDATE capybara.extension_revision_grants
+        SET realms = ${JSON.stringify(realms)}::jsonb
+        WHERE plugin = ${EXT} AND sha512 = ${revision.sha512}`.execute(raw);
+        const added = vi.spyOn(k.app.get(OutboxService), "add");
+        const reconcile = () =>
+          k.app.get(ExtensionRevisionGrants).owePendingProviderStops(revision, 1);
+        try {
+          await asPlatform("reconcile pending device provider", async () => {
+            await k.app.get(TransactionHost).run(async () => {
+              await reconcile();
+              await reconcile();
+            });
+            await reconcile();
+          });
+          const jobs = added.mock.calls.filter(([job]) =>
+            job.jobId?.startsWith(`dhs-stop-all-${EXT}-any-`),
+          );
+          expect(jobs).toHaveLength(reapproved ? 0 : 1);
+          if (reapproved) {
+            expect(fakeHostServiceRunning(m.deviceId, KEY)).toBe(true);
+            expect(await placements(m.deviceId)).toEqual([
+              expect.objectContaining({ stop_owed_at: null }),
+            ]);
+          } else await stoppedOn(m.deviceId);
+        } finally {
+          added.mockRestore();
+        }
+      },
+    );
 
     it("revoking a grant of a revision the plugin does not run owes nothing", async () => {
       const m = await started();

@@ -31,17 +31,13 @@ export interface IsolationTestAdmission {
   pushProviderFixture?: true;
   /** No-op since catalog 15. Kept for existing isolation harness callers. */
   objectStoreFixture?: true;
-  /** Device-provider registration remains restricted to isolated test fixtures. */
+  /** Test-only admission of unmarked engine and cloud providers. */
   deviceProviderFixture?: true;
   /**
-   * Test-only admission of `permissions.deviceAccess` before the 5.3a marking (5.1e wiring): the
-   * revision's server runs isolated, and its `ctx.deviceAccess` refuses every call without sending
-   * a frame until the brokered methods land. `permissions.deviceaccess.host:*` still forces the
-   * device realm.
+   * Test-only admission of `permissions.deviceAccess` until the device access marking.
+   * Host services still require a live device realm grant.
    */
   deviceAccessFixture?: true;
-  /** Test-only admission before conversation-target@1 has catalog evidence. */
-  conversationTargetFixture?: true;
   /** Test-only admission pending channel isolation evidence. */
   channelFixture?: true;
   /**

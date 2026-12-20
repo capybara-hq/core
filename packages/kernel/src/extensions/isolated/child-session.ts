@@ -79,7 +79,7 @@ import {
   type RpcFrameCoding,
   sanitizeChildErrorDetail,
 } from "./rpc.js";
-import type { RpcTerminal } from "./rpc-frame.js";
+import { type RpcTerminal, setupGroupReason } from "./rpc-frame.js";
 import type { StreamHandler, StreamWriter } from "./rpc-stream.js";
 
 type Invocation = DeviceAccessInvocation & {
@@ -104,6 +104,21 @@ type Invocation = DeviceAccessInvocation & {
 const unsupported = () => {
   throw new Error("The capability is unavailable to isolated extensions");
 };
+
+// Extension code can catch, edit and rethrow an error. Only the private group selects a code.
+class UnavailableContextGroup extends Error {
+  readonly #group: "dialIn" | "devices";
+
+  constructor(group: "dialIn" | "devices") {
+    super("The capability is unavailable to isolated extensions");
+    this.#group = group;
+  }
+
+  static setupCode(error: unknown) {
+    if (typeof error !== "object" || error === null || !(#group in error)) return;
+    return error.#group === "dialIn" ? "setup_dial_in_unavailable" : "setup_devices_unavailable";
+  }
+}
 
 const allowedDuringCheck = new Set([
   "log.info",
@@ -445,7 +460,9 @@ export function createChildSession(
 
   function buildContext(): ExtensionContext {
     const capability = ledger.runners();
-    const noGroup = () => unsupported();
+    const noGroup = (group: "dialIn" | "devices") => {
+      throw new UnavailableContextGroup(group);
+    };
     const logFor =
       (level: "info" | "warn" | "error") => (message: string, fields?: Record<string, unknown>) => {
         if (!scope.getStore()?.active) return;
@@ -464,10 +481,10 @@ export function createChildSession(
       // Captured in setup like the in-process handle; resolved on each use inside a call.
       db: deferredDb,
       get dialIn() {
-        return noGroup();
+        return noGroup("dialIn");
       },
       get devices() {
-        return noGroup();
+        return noGroup("devices");
       },
       deviceAccess: childDeviceAccess(
         broker,
@@ -611,7 +628,9 @@ export function createChildSession(
     } catch (error) {
       if (
         error instanceof IsolatedRpcError &&
-        (error.code === "setup_failed" || error.code === "contract_refused")
+        (error.code === "setup_failed" ||
+          error.code === "contract_refused" ||
+          setupGroupReason(error.code) !== undefined)
       ) {
         throw new IsolatedRpcError(error.code);
       }
@@ -668,6 +687,8 @@ export function createChildSession(
       signal.throwIfAborted();
     } catch (error) {
       await destroyPool();
+      const groupCode = UnavailableContextGroup.setupCode(error);
+      if (groupCode) throw new IsolatedRpcError(groupCode);
       throw new IsolatedRpcError(
         error instanceof IsolatedContractRefusal ? "contract_refused" : "setup_failed",
       );

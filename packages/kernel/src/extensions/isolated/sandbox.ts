@@ -58,6 +58,8 @@ const SANDBOX_OWNER = randomUUID();
 const ENGINE_OWNER_SECRET = randomBytes(32).toString("hex");
 
 export interface ExtensionSandboxOptions {
+  /** The extension host incarnation shared by all its lanes. */
+  session?: string;
   /** The private restricted HTTP Engine API proxy origin. */
   engineUrl: string;
   /** The operator-reviewed, preloaded immutable image digest or image ID. */
@@ -279,6 +281,11 @@ interface StoppedContainer {
   Id?: string;
   State?: string;
   Labels?: Record<string, string>;
+}
+
+/** Retire only this host's launches, authenticated by the same Engine client as create. */
+export async function endSandboxSession(engineUrl: string, session: string): Promise<void> {
+  await new Engine(engineUrl).json("DELETE", `/capybara/sessions/${session}`, [204]);
 }
 
 /** On a shared Engine, only a terminal state can establish that another replica is done. */
@@ -687,7 +694,7 @@ async function listenForLane(staging: string, name: string) {
 
 /**
  * The node budget as this kernel process sees it, from its node's guard (`GET /capybara/budget`).
- * Also the process's heartbeat: the guard counts an owner for the floors only while it calls.
+ * Reading the budget does not extend the supervisor's floor.
  */
 export async function readNodeBudget(engineUrl: string): Promise<NodeBudgetView> {
   const view = await new Engine(engineUrl).json<NodeBudgetView>("GET", "/capybara/budget", [200]);
@@ -745,7 +752,7 @@ export async function startExtensionSandbox(
       [201],
       {
         digest,
-        incarnation: SANDBOX_OWNER,
+        incarnation: options.session ?? SANDBOX_OWNER,
         class: options.laneClass,
         priority: options.priority,
         ...(port && { postgresPort: port }),

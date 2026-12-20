@@ -216,6 +216,8 @@ function noOrgHints(url: string, plugin: string): { privateHint: string; insecur
 export interface KernelNetCredential {
   /** Set only by the isolated broker for platform model discovery. */
   platformListing?: true;
+  /** An exact, reviewed Bailian workspace placement, for this request only. */
+  workspaceOrigin?: true;
   origin: string;
   placement?: CredentialPlacementDeclaration["placement"];
   authorityKey?: string;
@@ -916,6 +918,7 @@ export function createExtensionNet(
       undefined,
       bound,
       opts?.publicOnly,
+      credential && !isInjection(credential) && credential.workspaceOrigin,
     );
     if (grantSignal) {
       authorities.push(grantSignal);
@@ -1085,6 +1088,8 @@ export function createExtensionNet(
             new NetDeniedError(e.code, host, "The credentialed request was refused.", e.status),
             orgId,
             match?.alias,
+            "fetch",
+            credential.workspaceOrigin,
           );
         }
         // Transport errors may contain outgoing header values or arbitrary upstream text.
@@ -1123,6 +1128,7 @@ export function createExtensionNet(
     upgrade?: PrivateEndpointUpgrade,
     bound?: BoundDestination,
     publicOnly = false,
+    workspaceOrigin = false,
   ): Promise<{ policy: NetPolicy; match?: PrivateEndpointMatch; grantSignal?: AbortSignal }> {
     const cfg = deps.config.get();
     const net = cfg.net;
@@ -1201,6 +1207,7 @@ export function createExtensionNet(
         match?.alias ??
           (e instanceof UndeclaredPrivateEndpointError ? e.aliases.join(", ") : undefined),
         operation,
+        workspaceOrigin,
       );
     }
     // authorized, but the instance is gone: nothing may leave on its behalf
@@ -1970,15 +1977,24 @@ export function createExtensionNet(
     orgId: string | undefined,
     alias?: string,
     operation: NetOperation = "fetch",
+    workspaceOrigin = false,
   ): unknown {
     if (!(e instanceof NetDeniedError)) return e;
-    deps.log.warn(`ctx.net.${operation} refused a request`, {
-      plugin: deps.plugin,
-      orgId: orgId ?? null,
-      host: e.host,
-      code: e.code,
-      ...(alias !== undefined && { privateEndpoint: alias }),
-    });
+    if (workspaceOrigin && e.code === "net.redirect") {
+      deps.log.warn("Workspace request refused", {
+        code: "workspace_redirect",
+        plugin: deps.plugin,
+        orgId,
+      });
+    } else {
+      deps.log.warn(`ctx.net.${operation} refused a request`, {
+        plugin: deps.plugin,
+        orgId: orgId ?? null,
+        ...(!workspaceOrigin && { host: e.host }),
+        code: e.code,
+        ...(!workspaceOrigin && alias !== undefined && { privateEndpoint: alias }),
+      });
+    }
     return new SdkNetDeniedError(e.code, e.host, e.message, e.status);
   }
 }

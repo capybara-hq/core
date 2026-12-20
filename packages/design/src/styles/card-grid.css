@@ -9,6 +9,18 @@
   padding: 0;
   list-style: none;
 }
+.cb-card-grid[data-variant="content"] {
+  gap: var(--cb-space-3);
+  overflow: visible;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+}
+.cb-card-grid[data-variant="content"] > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
 .cb-object-card {
   position: relative;
   isolation: isolate;

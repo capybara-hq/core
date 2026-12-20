@@ -1877,6 +1877,13 @@ describe("host device services", () => {
       ]),
     );
     expect([...byId.keys()].sort()).toEqual([on, never, unreported, offline].sort());
+    const machine = await db
+      .selectFrom("device_machines")
+      .select("last_seen_at")
+      .where("device_id", "=", on)
+      .executeTakeFirstOrThrow();
+    expect(byId.get(on)?.lastSeenAt).toEqual(machine.last_seen_at?.toISOString());
+    expect(byId.get(offline)?.lastSeenAt).toBeNull();
     // the machine's own switch as it last reported it; null before it reported one
     expect(byId.get(on)).toMatchObject({ hostServices: true, online: true });
     expect(byId.get(never)).toMatchObject({ hostServices: false, online: true });
@@ -1915,9 +1922,9 @@ describe("host device services", () => {
     expect((await refusal(access.ensureHostService(CALLER, at, echoHostServiceSpec()))).code).toBe(
       "host_consent_missing",
     );
-    expect(waiting).toMatchObject({ service: "echo-host", state: "waiting" });
+    expect(waiting).toMatchObject({ service: "echo-host", state: "waiting", version: null });
     const [denied] = (await startsOf()) ?? [];
-    expect(denied).toMatchObject({ service: "echo-host", state: "denied" });
+    expect(denied).toMatchObject({ service: "echo-host", state: "denied", version: null });
     expect(Date.parse(denied?.at ?? "")).toBeGreaterThanOrEqual(
       Date.parse((waiting as { at: string }).at),
     );
@@ -1926,7 +1933,44 @@ describe("host device services", () => {
     setFakeHostConsent(deviceId, KEY, true);
     await access.ensureHostService(CALLER, at, echoHostServiceSpec());
     const [running] = (await startsOf()) ?? [];
-    expect(running).toMatchObject({ service: "echo-host", state: "running" });
+    expect(running).toMatchObject({ service: "echo-host", state: "running", version: null });
+    // Only the revision of the started placement counts, even with a replacement pending.
+    const placement = db.updateTable("device_service_placements").where("device_id", "=", deviceId);
+    await placement
+      .set({
+        spec: sql<string>`jsonb_set(spec, '{caller,revision}', '{"version":"1.2.3","sha512":"abc"}')`,
+        next_spec: JSON.stringify({ caller: { revision: { version: "2.0.0" } } }),
+      })
+      .execute();
+    expect((await startsOf())?.[0]?.version).toBe("1.2.3");
+    const sha = "e".repeat(64);
+    await db
+      .insertInto("extension_packages")
+      .values({
+        sha256: sha,
+        name: EXT,
+        package_name: "test-service",
+        version: "1.5.0",
+        size: 1,
+        section: "{}",
+        blob_store: "pg",
+        source: "file",
+        source_ref: "fixture",
+        uploaded_by: null,
+      })
+      .execute();
+    await placement
+      .set({
+        spec: sql<string>`jsonb_set(spec, '{caller}', ${JSON.stringify({ sha256: sha })}::jsonb)`,
+      })
+      .execute();
+    expect((await startsOf())?.[0]?.version).toBe("1.5.0");
+    await placement
+      .set({
+        spec: sql<string>`jsonb_set(spec, '{caller}', ${JSON.stringify({ sha256: "f".repeat(64) })}::jsonb)`,
+      })
+      .execute();
+    expect((await startsOf())?.[0]?.version).toBeNull();
     expect(Date.parse(running?.at ?? "")).toBeGreaterThan(Date.parse(denied?.at ?? ""));
 
     // Only for the calling extension's own declared host services, and only to the person

@@ -3,7 +3,9 @@
 import { Sidebar, useDesignLink } from "@capybara-hq/design";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { NextIntlClientProvider } from "next-intl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import en from "../messages/en.json";
 import { DesignRoot } from "../src/components/design-root";
 import { useConversationGroups } from "../src/components/shell/conversations";
 import { meQuery } from "../src/lib/query/shell";
@@ -143,7 +145,9 @@ describe("a conversation row in view", () => {
     return (
       <QueryClientProvider client={client}>
         <DesignRoot locale="en">
-          <Harness />
+          <NextIntlClientProvider locale="en" messages={en} timeZone="UTC">
+            <Harness />
+          </NextIntlClientProvider>
         </DesignRoot>
       </QueryClientProvider>
     );

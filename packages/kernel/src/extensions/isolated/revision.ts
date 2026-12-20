@@ -104,7 +104,7 @@ import {
 } from "./admission.js";
 import { IsolatedGrantUncertain, type IsolatedInvocationGrant } from "./authorization.js";
 import { type BrokerOptions, createIsolatedBroker } from "./broker.js";
-import { type ChildCallback, ISOLATED_MAX_CALLBACKS } from "./child-protocol.js";
+import { type ChildCallback, deviceControlFor, ISOLATED_MAX_CALLBACKS } from "./child-protocol.js";
 import {
   CHANNEL_TERM_REQUESTS,
   ChannelExchange,
@@ -1738,18 +1738,25 @@ async function bind(
       // tool dispatch (a model stream) is traced under the harness's diagnostic call id.
       const stageId = setupCheck ? undefined : (dispatchCall?.callId ?? diagnosticCall());
       const preflightStage = stageStart(stageId, "preflight");
+      // The host bound this device method to the invocation ticket before dispatch.
+      // Neither a child descriptor nor an argument can promote ordinary work.
+      const control = codecCall?.device && deviceControlFor(id);
       try {
-        // A serving call may wait briefly for a slot, never past its own deadline (2.2h).
-        const slot = quota.admitPreflight(
-          orgId,
-          role,
-          setupCheck,
-          fairnessKey(orgId, admission).principal,
-          meta.signal,
-          codec?.deadline ?? facts?.deadlineAt,
-          // a call on a session lease runs on the call budget its lease holds
-          !(pin && "lease" in pin),
-        );
+        if (control && !orgId) throw new IsolatedRpcError("refused");
+        const deadline = codec?.deadline ?? facts?.deadlineAt;
+        const slot =
+          control && orgId
+            ? quota.admitDevicePreflight(id, control, revision, orgId, meta.signal, deadline)
+            : quota.admitPreflight(
+                orgId,
+                role,
+                setupCheck,
+                fairnessKey(orgId, admission).principal,
+                meta.signal,
+                deadline,
+                // a call on a session lease runs on the call budget its lease holds
+                !(pin && "lease" in pin),
+              );
         releaseAdmission =
           slot instanceof Promise ? await timeStage(stageId, "preflight-slot", () => slot) : slot;
       } catch (error) {
@@ -1761,7 +1768,7 @@ async function bind(
           observer?.rejected(
             setupCheck
               ? { laneClass: "control", mode: "setupCheck", role: "none", orgId }
-              : { laneClass: "standard", mode, role, orgId },
+              : { laneClass: control ? "control" : "standard", mode, role, orgId },
             error.reason,
             error.limit,
           );

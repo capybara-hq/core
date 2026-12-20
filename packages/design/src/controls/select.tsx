@@ -64,6 +64,8 @@ export type SelectChangeEvent = {
 };
 
 export type SelectProps = {
+  /** Show a filter on short lists too. Only a listed value may be picked. */
+  searchable?: boolean;
   /** The options, plain or in titled groups ({@link SelectOptionGroup}); values are unique across groups. */
   options: SelectEntry[];
   /** The chosen value (controlled); `defaultValue` for an uncontrolled one (default: the first option). */
@@ -101,6 +103,7 @@ export type SelectProps = {
  */
 export function Select({
   options: entries,
+  searchable,
   value,
   defaultValue,
   onChange,
@@ -305,6 +308,9 @@ export function Select({
       <ConvMenu
         trigger={trigger}
         entries={menuEntries}
+        {...(searchable
+          ? { filter: { threshold: 0, label: t("menu.filter"), empty: t("menu.noMatch") } }
+          : {})}
         anchored
         listbox
         {...(listName.labelledBy ? { labelledBy: listName.labelledBy } : {})}
@@ -326,7 +332,7 @@ export function Select({
           title={title}
           part="select-sheet"
         >
-          {options.length > MENU_FILTER_THRESHOLD ? (
+          {searchable || options.length > MENU_FILTER_THRESHOLD ? (
             <input
               type="search"
               className="cb-cmenu-filter cb-select-sheet-search"

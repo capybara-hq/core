@@ -223,6 +223,8 @@ export interface DeviceToolScope {
 
 /** One personal device of a person as {@link DeviceAccessCtx.personalDevices} lists it. */
 export interface PersonalDeviceView {
+  /** Last contact with the enrolled machine in UTC (ISO 8601), or null if unknown. */
+  lastSeenAt: string | null;
   deviceId: string;
   name: string;
   online: boolean;
@@ -245,6 +247,8 @@ export interface PersonalDeviceView {
 
 /** One host service's latest start outcome, as {@link PersonalDeviceView.hostServiceStarts} lists it. */
 export interface HostServiceStart {
+  /** Version of the revision that started this service, null unless running and known. */
+  version: string | null;
   /** The bare service name the extension declares. */
   service: string;
   state: "waiting" | "denied" | "running";

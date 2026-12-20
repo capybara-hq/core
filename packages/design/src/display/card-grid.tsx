@@ -256,12 +256,14 @@ function moveTo(key: string, at: number, count: number, cols: number): number | 
  * under the grid from 600 up.
  */
 export function CardGrid({
+  variant,
   label,
   loading,
   empty,
   children,
   ...more
 }: {
+  variant?: "content";
   label: string;
   loading?: boolean | number;
   empty?: EmptyStateProps;
@@ -335,6 +337,7 @@ export function CardGrid({
   return (
     <SheetHostContext.Provider value={host}>
       <ul
+        data-variant={variant}
         ref={listRef}
         className="cb-card-grid"
         data-part="card-grid"
@@ -342,24 +345,28 @@ export function CardGrid({
         aria-busy={more.loadingMore === true ? true : undefined}
         onKeyDown={onKeyDown}
       >
-        {entries.map((entry) => (
-          <SlotContext.Provider
-            // Keyed by the child's own key, so a card keeps its state (and the stop) when the list
-            // is filtered or reordered.
-            key={entry.key}
-            value={{
-              holder: entry.key === holder,
-              onFocusCard: () => {
-                if (entry.holdable) setStop(entry.key);
-              },
-              onLeaveWithFocus: () => {
-                lostFocus.current = true;
-              },
-            }}
-          >
-            <CardKey.Provider value={entry.key}>{entry.node}</CardKey.Provider>
-          </SlotContext.Provider>
-        ))}
+        {entries.map((entry) =>
+          variant === "content" ? (
+            <li key={entry.key}>{entry.node}</li>
+          ) : (
+            <SlotContext.Provider
+              // Keyed by the child's own key, so a card keeps its state (and the stop) when the list
+              // is filtered or reordered.
+              key={entry.key}
+              value={{
+                holder: entry.key === holder,
+                onFocusCard: () => {
+                  if (entry.holdable) setStop(entry.key);
+                },
+                onLeaveWithFocus: () => {
+                  lostFocus.current = true;
+                },
+              }}
+            >
+              <CardKey.Provider value={entry.key}>{entry.node}</CardKey.Provider>
+            </SlotContext.Provider>
+          ),
+        )}
         <ListEnd more={more} skeleton={<SkeletonCard end />} />
       </ul>
       <ListMoreButton more={more} />

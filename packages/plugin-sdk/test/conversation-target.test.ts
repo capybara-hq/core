@@ -39,6 +39,102 @@ const request: ExternalEvent = {
 const turn: ExternalEvent = { type: "external_turn", payload: { state: "ended" } };
 
 describe("parseExternalEvents", () => {
+  it("accepts closed notice and failure codes and rejects mixed turn formats", () => {
+    const notices = [
+      "version_unverified",
+      "version_unknown",
+      "version_newer",
+      "no_usable_options",
+      "approval_in_full_access",
+      "mode_changed",
+      "settings_not_applied",
+      "output_limit",
+      "binary_changed",
+    ].map((code, i) => ({ type: "external_notice", payload: { code, noticeId: "n" + i } }));
+    const turns = [
+      "mode_rejected",
+      "invalid_config",
+      "not_logged_in",
+      "network",
+      "quota",
+      "rate_limit",
+      "policy",
+      "resume_failed",
+      "invalid_cwd",
+      "other",
+      "not_installed",
+      "outdated",
+      "identity_mismatch",
+      "process_exited",
+      "stopped",
+      "target_unavailable",
+      "start_failed",
+    ].map((code) => ({
+      type: "external_turn",
+      payload: { state: "failed", code, diagnostic: "vendor detail" },
+    }));
+    expect(parseExternalEvents([...notices, ...turns])).toEqual([...notices, ...turns]);
+    for (const data of [
+      { code: "unexpected" },
+      { code: 42 },
+      { code: "network", error: "old" },
+      { code: "network", diagnostic: 7 },
+      { diagnostic: "no code" },
+      { state: "ended", code: "other" },
+    ]) {
+      expect(() =>
+        parseExternalEvents([{ type: "external_turn", payload: { state: "failed", ...data } }]),
+      ).toThrow();
+    }
+  });
+  it("redacts diagnostics and drops only oversized detail, never the failure", () => {
+    const payload = { state: "failed", code: "network", treeId: "t1", turnId: "m1" };
+    const parse = (diagnostic: string) =>
+      parseExternalEvents([{ type: "external_turn", payload: { ...payload, diagnostic } }])[0]
+        ?.payload;
+    const exact = "界".repeat(341) + "!";
+    expect(parse(exact)).toEqual({ ...payload, diagnostic: exact });
+    expect(parse(exact + "a")).toEqual(payload);
+    expect(parse("x".repeat(1018) + " sk-a")).toEqual(payload);
+    for (const sample of [
+      "Bearer opaque-example",
+      "sk-live-example",
+      "ghp_test-example",
+      "https://person:example@vendor.invalid",
+      "?access_token=example",
+      "api_key: example",
+      '"password":"example"',
+      "Authorization: Basic example",
+      "Authorization: Digest username=example",
+      "Cookie: first=opaque; second=example",
+      String.raw`"password":"a\"example"`,
+    ]) {
+      const result = parse("Vendor error: " + sample + "\u202e");
+      expect(result).toMatchObject({
+        code: "network",
+        diagnostic: expect.stringContaining("[REDACTED]"),
+      });
+      expect(JSON.stringify(result)).not.toContain("example");
+      expect(JSON.stringify(result)).not.toContain("\u202e");
+    }
+  });
+  it("rejects the unused agent_stopped notice", () => {
+    expect(() =>
+      parseExternalEvents([
+        { type: "external_notice", payload: { noticeId: "n", code: "agent_stopped" } },
+      ]),
+    ).toThrow();
+  });
+  it("accepts only known external notices without text or parameters", () => {
+    const payload = { noticeId: "n1", code: "mode_change_required" };
+    const event = { type: "external_notice", payload };
+    expect(parseExternalEvents([event])).toEqual([event]);
+    for (const fields of [{ noticeId: "" }, { code: "other" }, { text: "hello" }, { params: {} }]) {
+      expect(() =>
+        parseExternalEvents([{ ...event, payload: { ...payload, ...fields } }]),
+      ).toThrow();
+    }
+  });
   it("preserves bounded terminal tree and admitted message IDs, including queued failures", () => {
     const events = ["ended", "failed"].map((state, i) => ({
       type: "external_turn",
@@ -70,7 +166,7 @@ describe("parseExternalEvents", () => {
     expect(parseExternalEvents([{ ...closed, payload: { ...closed.payload, note: "x" } }])).toEqual(
       [closed],
     );
-    for (const reason of ["expired", "superseded"])
+    for (const reason of ["expired", "superseded", "restarted", "stopped", "turn_ended"])
       expect(
         parseExternalEvents([
           { type: "external_request_closed", payload: { requestId: "r", reason } },

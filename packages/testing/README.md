@@ -80,12 +80,16 @@ provider or an isolated target object. In a plugin's `test/isolated/*.isolated.t
 runModelProviderConformance({
   plugin: "example",
   dir: fileURLToPath(new URL("../../", import.meta.url)),
+  trustedOrigins: ["https://api.example.org"],
   config: { baseUrl: "https://api.example.org/v1", models: [{ id: "chat" }] },
   model: "chat",
   expect: { thinking: false, caching: true },
   upstream: { hosts: ["api.example.org"], routes: exampleRoutes() },
 });
 ```
+
+For configured endpoints, `trustedOrigins` grants each test org only the listed exact HTTPS origins
+before enablement on both tiers. Omit paths, trailing slashes, credentials, queries and wildcards.
 
 The harness packs the directory and grants only the named model fixture admission. It reads
 `credentialPlacements` from the archive. Leave secret fields out of `config`. The kernel supplies
@@ -96,13 +100,18 @@ Set `CAPYBARA_TEST_REQUIRE_ISOLATION=1` to fail instead.
 
 For live comparisons use only a trusted plugin. The control has full process access.
 `compareModelProviderTiers({ plugin, dir, config, credentialEnv, cases })` packs once and runs
-the same ordered cases on both tiers. Pass environment variable names, e.g.
+the same ordered cases on both tiers. The control approves a required offline bootstrap pin
+through the operator CLI with server full access. Both tiers check their running archive and
+grant against the same SHA-256 and SHA-512 digests. Pass environment variable names, e.g.
 `credentialEnv: { apiKey: "CAPYBARA_TEST_EXAMPLE_API_KEY" }` or
 `{ apiKeys: { primary: "CAPYBARA_TEST_PRIMARY_KEY" } }` for an endpoint map.
 Each case is `{ kind, request }` with the SDK request for `chat`, `embedding` or
 `image_generation`. Each output row has `inProcess` and `isolated`, each containing the terminal
 result with usage or `{ errorKind }`. A result containing a supplied credential is withheld
 as `redacted`. No command-line key arguments are supported.
+
+For a fake HTTPS upstream, pass `{ hosts, routes }` as the second argument and set
+`credentialEnv: {}`. Both tiers use the same fake server and synthetic credentials.
 
 ## Holding a replica's KV writes
 

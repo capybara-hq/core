@@ -33,7 +33,11 @@ import {
 } from "../../lib/query/shell";
 import { useWarm } from "../../lib/query/warm";
 import { HOME_PATH, newConversationPath } from "../../lib/routes";
-import { conversationRow, useConversationRowActions } from "../conversation-rows";
+import {
+  useConversationRowActions,
+  useConversationRows,
+  useTargetIdentity,
+} from "../conversation-rows";
 
 /** The conversation id of a `/chat/<id>` route. */
 export function activeIdFrom(pathname: string): string | undefined {
@@ -191,6 +195,7 @@ export function useConversationGroups(
   options: ConversationGroupsOptions = {},
 ): SidebarConversations {
   const router = useRouter();
+  const identity = useTargetIdentity();
   const qc = useQueryClient();
   const warm = useWarm(router);
   const warmOnTouch = (href: string) => {
@@ -289,7 +294,10 @@ export function useConversationGroups(
           ...(g.agent !== null
             ? { agentId: g.agent.id }
             : g.target !== null
-              ? { target: `${g.target.extension}/${g.target.targetKey}` }
+              ? {
+                  target: `${g.target.extension}/${g.target.targetKey}`,
+                  ...(g.target.deviceId ? { deviceId: g.target.deviceId } : {}),
+                }
               : {}),
           ...(last ? { after: last.id } : {}),
           ...searchOf(view),
@@ -394,7 +402,7 @@ export function useConversationGroups(
   });
   // The group titles' avatars come with the groups (the sidebar reads no agents list); an agent
   // without an avatar shows the initial of its name.
-  // A local agent's group (external conversations, `target`) is one group per target, named by
+  // A local agent's group (external conversations, `target`) is one group per target and device, named by
   // the target's label, its plus button starting a new conversation with that local agent picked.
   const groups: SidebarGroup[] = (mine?.groups ?? []).flatMap((g): SidebarGroup[] => {
     const agent = g.agent;
@@ -413,15 +421,26 @@ export function useConversationGroups(
     }
     const target = g.target;
     if (target === null) return [];
+    const { name, avatar } = identity(target);
     return [
       {
         agentId: g.key,
-        agentName: target.label,
-        agentAvatar: null,
+        agentName: name,
+        agentAvatar: avatar,
         conversations: g.conversations.map(toRow),
         more: g.more,
         onMore: () => void onMore(g),
-        onNew: () => onNew(targetPickId(target.extension, target.targetKey)),
+        ...(target.canNew && target.deviceId
+          ? {
+              onNew: () =>
+                router.push(
+                  newConversationPath(
+                    targetPickId(target.extension, target.targetKey),
+                    target.deviceId ?? undefined,
+                  ),
+                ),
+            }
+          : {}),
       },
     ];
   });
@@ -471,11 +490,14 @@ export function useDrawerRecent(
     refetchInterval: compact ? GROUPS_POLL_MS : false,
   });
   const rows = q.data?.conversations ?? [];
+  const groupsQ = conversationGroupsQuery(orgId);
+  const groups = useQuery({ ...groupsQ, enabled: false }).data;
+  const items = useConversationRows(compact ? rows : [], orgId, groups?.groups);
   const actions = useConversationRowActions(orgId, pathname, options.onError);
   const activeId = activeIdFrom(pathname);
   return {
     state: q.data !== undefined ? "ready" : q.error !== null ? "error" : "loading",
-    items: rows.map((c) => conversationRow(c, orgId)),
+    items,
     onRetry: () => void q.refetch(),
     onRefresh: () => q.refetch(),
     actions,

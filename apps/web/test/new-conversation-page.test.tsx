@@ -7,6 +7,7 @@ import {
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { NextIntlClientProvider } from "next-intl";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
@@ -392,9 +393,11 @@ describe("the new conversation page (agent profile design §4)", () => {
     stubApi({ [`GET ${ORG}/conversations/groups`]: () => new Promise<Response>(() => {}) });
     render(
       <QueryClientProvider client={client}>
-        <DesignProvider locale="en" link={Link as LinkComponent}>
-          <SidebarHarness />
-        </DesignProvider>
+        <NextIntlClientProvider locale="en" messages={en} timeZone="UTC">
+          <DesignProvider locale="en" link={Link as LinkComponent}>
+            <SidebarHarness />
+          </DesignProvider>
+        </NextIntlClientProvider>
       </QueryClientProvider>,
     );
     const head = (name: string) =>
@@ -1638,6 +1641,16 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
     expect(input().getAttribute("aria-placeholder")).toBe("What should Codex CLI do?");
   });
 
+  it("prefers the group device to the account default", async () => {
+    await renderRouteWithCache(
+      "/?agent=target%3Aagent-codex%3Acodex&deviceId=e2",
+      withTargets([
+        targetItem("codex", "Codex CLI", [deviceOptions("e1", true), deviceOptions("e2", true)]),
+      ]),
+    );
+    expect(picker(en.chat.pickDevice)?.textContent).toContain("Build box");
+  });
+
   it("pickers show the target's models, efforts and modes", async () => {
     await renderRouteWithCache(
       "/",
@@ -1677,13 +1690,26 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
       const mode = "read-only";
       const options = deviceOptions("e2", true, {
         restarting,
-        modes: [{ ...opt(mode, "Read only"), launch: { agent: "codex", mode } }],
+        modes: [
+          {
+            ...opt(mode, "Read only"),
+            policy: {
+              tier: "read-only",
+              requiresOwnerReview: false,
+              restarts: true,
+              canSwitch: true,
+            },
+            launch: { agent: "codex", mode },
+          },
+        ],
         defaults: { mode },
       });
       const calls = stubApi({
-        ...withTargets([
-          { ...targetItem("codex", "Codex CLI", [options]), extension: "local-agents" },
-        ]),
+        ...withTargets([{ ...targetItem("codex", "Codex CLI", [options]), extension: "source" }]),
+        [`GET ${ORG}/conversations/c1`]: () =>
+          json(200, {
+            conversation: { id: "c1", external: { modeRevision: 9, mode: "read-only" } },
+          }),
         [`POST ${ORG}/conversations/c1/local-mode`]: () => json(409, { message: "pending" }),
       });
       renderPage(
@@ -1693,6 +1719,7 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
           id="c1"
           deviceId="e2"
           name="Computer"
+          extension="source"
           agent="codex"
           root="/project"
         />,
@@ -1700,21 +1727,27 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
       );
       if (restarting) {
         expect(await screen.findByText(en.owner.restarting)).toBeTruthy();
-        expect(screen.queryByRole("button", { name: en.owner.takeover })).toBeNull();
+        expect(screen.queryByRole("button", { name: en.owner.switchMode })).toBeNull();
         return;
       }
       const user = userEvent.setup();
-      const takeover = await screen.findByRole("button", { name: en.owner.takeover });
+      const switchMode = await screen.findByRole("button", { name: en.owner.switchMode });
       if (modeRevision === undefined || modeRevision < 0 || !Number.isInteger(modeRevision)) {
-        expect(takeover.hasAttribute("disabled")).toBe(true);
+        expect(switchMode.hasAttribute("disabled")).toBe(true);
         return;
       }
-      await user.click(takeover);
+      await user.click(switchMode);
       const dialog = await screen.findByRole("dialog");
       expect(dialog.textContent).toContain("/project");
       expect(calls.some((c) => c.method === "POST")).toBe(false);
       await user.click(within(dialog).getByRole("button", { name: en.owner.confirm }));
       expect(await screen.findByText(en.owner.waiting)).toBeTruthy();
+      await vi.waitFor(() =>
+        expect(calls.some((c) => c.method === "GET" && c.url === `${ORG}/conversations/c1`)).toBe(
+          true,
+        ),
+      );
+      expect(screen.queryByRole("dialog")).toBeNull();
       const writes = calls.filter((c) => c.method === "POST");
       expect(writes).toHaveLength(1);
       expect(bodyOf(writes[0])).toEqual({
@@ -1726,11 +1759,17 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
       });
     },
   );
-  it("requires review of the exact local launch before the first message", async () => {
+  it("sends a non-full managed launch without a review or confirmation payload", async () => {
     const calls = stubApi({ [FIRST]: created });
-    const mode = "full-access";
+    const mode = "default";
     const options = deviceOptions("e2", true, {
-      modes: [{ ...opt(mode, "Full access"), launch: { agent: "codex", mode } }],
+      modes: [
+        {
+          ...opt(mode, "Project edits"),
+          launch: { agent: "codex", mode },
+          policy: { tier: "edits", requiresOwnerReview: false, canSwitch: true, restarts: true },
+        },
+      ],
       defaults: { mode },
     });
     await renderRouteWithCache(
@@ -1741,16 +1780,43 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
     await user.click(await within(row() as HTMLElement).findByRole("button", { name: "More +3" }));
     await user.click(await screen.findByRole("option", { name: /Codex CLI/ }));
     sendComposer("go");
+    await vi.waitFor(() => expect(calls.some((c) => c.method === "POST")).toBe(true));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(bodyOf(calls.find((c) => c.method === "POST"))).not.toHaveProperty("confirmedLaunch");
+  });
+
+  it("requires review of the exact local launch before the first message", async () => {
+    const calls = stubApi({ [FIRST]: created });
+    const mode = "full-access";
+    const options = deviceOptions("e2", true, {
+      modes: [
+        {
+          ...opt("native", "Full access"),
+          policy: { tier: "full", requiresOwnerReview: true, restarts: true, canSwitch: true },
+          launch: { agent: "codex", mode },
+        },
+      ],
+      defaults: { mode: "native" },
+    });
+    await renderRouteWithCache(
+      "/",
+      withTargets([{ ...targetItem("workspace", "Codex CLI", [options]), extension: "source" }]),
+    );
+    const user = userEvent.setup();
+    await user.click(await within(row() as HTMLElement).findByRole("button", { name: "More +3" }));
+    await user.click(await screen.findByRole("option", { name: /Codex CLI/ }));
+    sendComposer("go");
     const dialog = await screen.findByRole("dialog");
     expect(dialog.textContent).toContain("Build box");
     expect(dialog.textContent).toContain("~/.capybara/workspace/…");
-    expect(dialog.textContent).toContain(en.owner.modes["full-access"]);
+    expect(dialog.textContent).toContain("Full access");
     expect(dialog.textContent).toContain(en.owner.yolo);
-    expect(dialog.textContent).toContain(en.owner.restartSession);
+    expect(dialog.textContent).not.toContain(en.owner.restartSession);
     expect(calls.some((c) => c.method === "POST")).toBe(false);
     await user.click(within(dialog).getByRole("button", { name: en.owner.confirm }));
     await vi.waitFor(() =>
       expect(bodyOf(calls.find((c) => c.method === "POST"))).toMatchObject({
+        mode: "native",
         confirmedLaunch: { deviceId: "e2", agent: "codex", mode, root: "~/.capybara/workspace/e2" },
       }),
     );

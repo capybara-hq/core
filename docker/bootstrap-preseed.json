@@ -1,11 +1,12 @@
 {
-  "manifestSha256": "6ba3ea85df2cd5c67bc436bc2ed7106712af891f506840e489482f9368b79079",
+  "manifestSha256": "f3b0d7446f302794fdba82356a2b661ac9e78a260ca27c109ab94eb9b18d8b6f",
   "batchContract": 1,
   "reviewContract": 1,
-  "catalog": 15,
+  "catalog": 17,
   "isolatedSince": {
     "connector@1": 12,
     "context@1": 10,
+    "conversation-target@1": 17,
     "counter@1": 11,
     "directory@1": 10,
     "file-preview@1": 10,
@@ -17,6 +18,7 @@
     "web-search@1": 10
   },
   "isolatedSurfaceSince": {
+    "permissions.dialin": 17,
     "permissions.http.public": 12,
     "permissions.http.embed": 12,
     "permissions.http.member": 12,
@@ -24,8 +26,11 @@
     "ui.embed": 12,
     "permissions.hooks.policy": 14
   },
+  "isolatedDeviceTransportsSince": {
+    "dial-in": 17
+  },
   "reviews": {
-    "not_configured": "bootstrap:v1:39f340183c0e50e8ee118def8ea5ea4e4aa2a0b133f1b9b8aa2048f197a6f7d0",
-    "available": "bootstrap:v1:8951751535c6f123f21c4611ffde72ca2b86aa5e3c792e74d38f973c14f464ea"
+    "not_configured": "bootstrap:v1:8347fda8d816642110f1ada501df987e1e30b92cdf5cdc3a3cfa403de839670a",
+    "available": "bootstrap:v1:ebe12183df9037fa116c2de89886636a103498b93927a044d9c19f17681e943c"
   }
 }
