@@ -579,6 +579,48 @@ it("refuses ctx.db in a call that runs without an organization", async () => {
   ).toMatchObject({ sql: expect.stringContaining("runs without an organization") });
 });
 
+it.each([
+  ["dialIn", "setup_dial_in_unavailable"],
+  ["devices", "setup_devices_unavailable"],
+])(
+  "names the unavailable ctx.%s group during isolated device provider setup",
+  async (group, code) => {
+    const { handle, broker } = await fixture(`
+      export default {
+        name: "test-device", version: "1.0.0", sdk: "*", provides: ["device-provider@2"],
+        setup(ctx) {
+          const service = ctx.${group};
+          ctx.provide("device-provider@2", service);
+        },
+      };
+    `);
+    const error = await handle("initialize", { ...initialize, mode: "registration" }, signal).catch(
+      (e: unknown) => e,
+    );
+    expect(error).toMatchObject({
+      code,
+      message: `Isolated extension setup failed. ctx.${group} is unavailable in isolation. Do not read it during setup. Read it only when needed inside in-process provider methods.`,
+    });
+    expect(childFailureDetail(error)).toBeUndefined();
+    expect(broker).not.toHaveBeenCalled();
+  },
+);
+
+it("rejects free text on child-claimed setup group error frames", () => {
+  for (const code of ["setup_dial_in_unavailable", "setup_devices_unavailable"]) {
+    const body = Buffer.from(
+      JSON.stringify({
+        v: 1,
+        t: "error",
+        id: 1,
+        code,
+        detail: "fixture-setup-secret",
+      }),
+    );
+    expect(() => decodeFrame(body, false, 60_000)).toThrow("Invalid isolated RPC frame");
+  }
+});
+
 it("returns a fixed category when extension setup throws a secret", async () => {
   const secret = "fixture-setup-secret";
   const { handle } = await fixture(`
@@ -587,7 +629,9 @@ it("returns a fixed category when extension setup throws a secret", async () => 
       setup() { throw new TypeError(${JSON.stringify(secret)}); }
     };
   `);
-  await expect(handle("initialize", initialize, signal)).rejects.toMatchObject({
+  const error = await handle("initialize", initialize, signal).catch((e: unknown) => e);
+  expect(childFailureDetail(error)).toBeUndefined();
+  expect(error).toMatchObject({
     code: "setup_failed",
     message: "Isolated extension setup failed",
   });
