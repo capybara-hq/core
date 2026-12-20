@@ -2036,7 +2036,7 @@
         "mode_changed": "The local agent changed permission modes and the session stopped. Confirm the mode before starting a new session.",
         "settings_not_applied": "The local agent did not apply the selected settings. Check its supported options and try again.",
         "output_limit": "The local agent exceeded the output or event limit. Split the task into smaller steps and try again.",
-        "binary_changed": "The local agent executable changed. Check the installation before trying again."
+        "binary_changed": "The local agent executable changed. The change takes effect the next time this agent starts."
       },
       "failures": {
         "mode_rejected": "The local agent rejected the permission mode. Choose a supported mode and try again.",

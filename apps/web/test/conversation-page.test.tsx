@@ -2685,7 +2685,11 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
       const { container } = await renderChat(locale);
       const copy = (locale === "en" ? en : zh).chat.external;
       await screen.findByText("fix the bug");
-      expect(container.textContent).toContain(copy.notices.binary_changed);
+      expect(container.textContent).toContain(
+        locale === "en"
+          ? "takes effect the next time this agent starts"
+          : "将在下次启动此智能体时生效",
+      );
       expect(container.textContent).toContain(copy.failures.network);
       expect(container.textContent).not.toContain("vendor detail");
       if (locale === "en") {
