@@ -16,6 +16,24 @@ import {
 const later = <T>(ms: number, v: T) => new Promise<T>((r) => setTimeout(() => r(v), ms));
 
 describe("trackCalls", () => {
+  it("tracks a non-configurable, read-only listModels until its promise settles", async () => {
+    const tracker = new InflightTracker("ark");
+    const provider = Object.freeze({
+      models: ["example"],
+      async listModels() {
+        expect(this).toBe(provider);
+        return this.models;
+      },
+    });
+    const tracked = trackCalls(provider, tracker);
+    const listing = tracked.listModels();
+    expect(tracker.size).toBe(1);
+    expect(await listing).toBe(provider.models);
+    expect(tracker.size).toBe(0);
+    expect(Object.hasOwn(tracked, "listModels")).toBe(true);
+    expect(tracked.listModels).toBe(tracked.listModels);
+  });
+
   it("Promise 方法：调用期间计入在途，排空等它结束", async () => {
     const t = new InflightTracker("p");
     const impl = {
@@ -91,16 +109,16 @@ describe("trackCalls", () => {
     expect(t2.size).toBe(0);
   });
 
-  it("会话（connector open）：会话打开期间一直计入，close 后才离开", async () => {
+  it("counts a frozen connector session until close", async () => {
     const t = new InflightTracker("c");
     const impl = {
       async open() {
-        return {
+        return Object.freeze({
           async callTool(name: string) {
             return later(50, `called ${name}`);
           },
           async close() {},
-        };
+        });
       },
     };
     const w = trackCalls(impl, t, { sessions: ["open"] });

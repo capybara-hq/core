@@ -8,6 +8,7 @@ import {
   checkedModelEvents,
   MODEL_EVENTS,
   ModelSequence,
+  modelFailure,
 } from "../../src/extensions/isolated/codecs/model-events.js";
 import { IsolatedRpcError, IsolatedRpcPeer } from "../../src/extensions/isolated/rpc.js";
 import {
@@ -391,3 +392,33 @@ it("preserves the kernel's outer policy denial", async () => {
   });
   await expect(stream.next()).rejects.toBe(denied);
 });
+
+it.each(["decode", "child_exception"] as const)(
+  "logs only fixed fields once on %s",
+  async (stage) => {
+    const warn = vi.fn();
+    const secret = "sk-do-not-echo-123456";
+    const error = new Error(secret);
+    error.name = secret;
+    const stream = modelChat(
+      new AbortController().signal,
+      1000,
+      async (_, consumer) => {
+        const record = stage === "decode" ? { type: secret } : modelFailure(error);
+        return consumer.decode(record).value;
+      },
+      { diagnostic: { log: { warn }, plugin: "fixture", orgId: "org", operation: "chat" } },
+    );
+    await expect(stream.next()).rejects.toMatchObject({ kind: "server" });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]?.[1]).toStrictEqual({
+      plugin: "fixture",
+      orgId: "org",
+      operation: "chat",
+      stage,
+      reason: stage === "decode" ? "invalid_record" : "model_error",
+      kind: "server",
+    });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(secret);
+  },
+);

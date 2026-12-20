@@ -456,9 +456,9 @@ export class ConfigCredentialBroker {
     if ("scope" in ref.config && route) {
       const path = url.pathname.slice(ref.prefix.length - d.pathPrefix.length);
       if (
-        url.href !== url.origin + url.pathname ||
-        route.policy(d.operation, path, "", method, modelIds(route, ref.config))?.declared !==
-          d.pathPrefix
+        url.href !== url.origin + url.pathname + url.search ||
+        route.policy(d.operation, path + url.search, "", method, modelIds(route, ref.config))
+          ?.declared !== d.pathPrefix
       )
         return refuse();
     }

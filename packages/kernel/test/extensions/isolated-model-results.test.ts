@@ -108,6 +108,48 @@ const chat = {
   maxOutputTokens: 128,
   capabilities: { tools: false, vision: false, reasoning: false, midConversationSystem: false },
 };
+function decodeListing(...rows: unknown[]) {
+  return transfer({ method: "listModels" }, async (_, __, writer) => {
+    for (const [index, value] of rows.entries())
+      await writer.append(encodeRecord({ type: "item", index, value }, 4096));
+    await writer.append(encodeRecord({ type: "complete", count: rows.length }, 4096));
+  });
+}
+
+const nonChat = [
+  "embedding",
+  "image_generation",
+  "video_generation",
+  "text_to_speech",
+  "rerank",
+  "speech_to_text",
+  "foo",
+];
+it.each(nonChat)("accepts inapplicable token limits for %s", async (kind) => {
+  const row = {
+    ...chat,
+    id: kind,
+    displayName: kind,
+    kind,
+    parameters: [],
+    contextWindow: 0,
+    maxOutputTokens: 0,
+  };
+  expect(await decodeListing(row)).toEqual([row]);
+});
+
+it.each([undefined, "chat", ...nonChat])("validates each token limit for kind %s", async (kind) => {
+  const invalid = [undefined, -1, 1.5];
+  if (kind === undefined || kind === "chat") invalid.push(0);
+  for (const field of ["contextWindow", "maxOutputTokens"]) {
+    for (const value of invalid) {
+      await expect(
+        decodeListing({ ...chat, kind, parameters: [], [field]: value }),
+      ).rejects.toMatchObject({ kind: "server" });
+    }
+  }
+});
+
 const catalog = [
   { ...chat, parameters: [] },
   { ...chat, id: "bad", parameters: null },

@@ -10,6 +10,7 @@ import { z } from "zod";
 import { createExtensionContext, type KernelDeps } from "../../src/ctx/create-ctx.js";
 import { createDb } from "../../src/db/pool.js";
 import { arkDeploymentSchema, arkDiscovery } from "../../src/extensions/ark-discovery.js";
+import { InflightTracker, trackCalls } from "../../src/extensions/inflight.js";
 import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
 import {
   invokeChildModel,
@@ -203,8 +204,12 @@ it.each([true, false])(
           throw new Error("unused");
         },
       } as ModelProvider);
-      const served = ctx.provided.get("model-provider@2") as ModelProvider;
-      await served.listModels({ config: ctx.config });
+      const tracker = new InflightTracker("ark");
+      const served = trackCalls(ctx.provided.get("model-provider@2") as ModelProvider, tracker);
+      const listing = served.listModels({ config: ctx.config });
+      expect(tracker.size).toBe(1);
+      expect(await listing).toEqual([]);
+      expect(tracker.size).toBe(0);
       await withOrgScope("org", () => served.listModels({ orgId: "org", config: ctx.config }));
       ctx.setup.check("management", {
         place: "extension-deployment",

@@ -195,3 +195,35 @@ it.each([11, Number.NaN, -1, 0.5])(
     expect(target.send).not.toHaveBeenCalled();
   },
 );
+
+it("logs a malformed listing once without its contents", async () => {
+  const warn = vi.fn();
+  const diagnostic = {
+    log: { warn },
+    plugin: "fixture",
+    orgId: undefined,
+    operation: "list",
+  } as const;
+  await expect(
+    resultRequest({ method: "listModels" }, () => 0, {
+      ...dispatch(),
+      diagnostic,
+      async send(_input, _signal, stream) {
+        return stream?.decode({ type: "item", index: 0, value: { id: "sk-private" } });
+      },
+    }),
+  ).rejects.toMatchObject({ kind: "server" });
+  expect(warn.mock.calls).toStrictEqual([
+    [
+      "Isolated model call failed",
+      {
+        plugin: "fixture",
+        orgId: null,
+        operation: "list",
+        stage: "decode",
+        reason: "invalid_record",
+        kind: "server",
+      },
+    ],
+  ]);
+});

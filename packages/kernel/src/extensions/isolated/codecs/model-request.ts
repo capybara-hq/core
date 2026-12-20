@@ -8,6 +8,7 @@ import { REQUEST_MEDIA_BYTES_MAX } from "../../../config/schema.js";
 import type { StreamConsumer } from "../rpc-stream.js";
 import { checkModelCancellation } from "./model-cancellation.js";
 import { modelChat } from "./model-chat.js";
+import { type ModelDiagnostic, noteModelFailure } from "./model-diagnostic.js";
 import { modelError } from "./model-events.js";
 import type { ModelInputs } from "./model-input.js";
 import {
@@ -19,6 +20,7 @@ import {
 } from "./model-results.js";
 
 interface Dispatch {
+  diagnostic?: ModelDiagnostic;
   confirm?(): Promise<void>;
   close?(commit?: boolean): Promise<void>;
   inputs: ModelInputs;
@@ -93,7 +95,20 @@ export async function resultRequest(
   countTokens: (model: string, text: string) => number,
   dispatch: Dispatch,
 ) {
-  const { signal, deadline, inputs } = dispatch;
+  try {
+    return await runResultRequest(call, countTokens, dispatch);
+  } catch (error) {
+    noteModelFailure(dispatch.diagnostic, error);
+    throw error;
+  }
+}
+
+async function runResultRequest(
+  call: ModelResultCall,
+  countTokens: (model: string, text: string) => number,
+  dispatch: Dispatch,
+) {
+  const { signal, deadline, inputs, diagnostic } = dispatch;
   checkModelCancellation(signal);
   const small = inlineEmbedding(call, deadline - performance.now());
   if (call.method === "embed") {
@@ -112,11 +127,17 @@ export async function resultRequest(
       deadline,
       async (input) => {
         if (small && "inline" in input)
-          return readInlineEmbedding(call, signal, (s) => dispatch.send(input, s));
-        return readModelResult(call, signal, (stream, s) => dispatch.send(input, s, stream));
+          return readInlineEmbedding(call, signal, (s) => dispatch.send(input, s), diagnostic);
+        return readModelResult(
+          call,
+          signal,
+          (stream, s) => dispatch.send(input, s, stream),
+          diagnostic,
+        );
       },
       call.method === "generateImage" && !!call.request.referenceImages?.length,
     );
+    if (diagnostic) diagnostic.stage = undefined;
     if (dispatch.confirm) await dispatch.confirm();
     checkModelCancellation(signal);
     verified = true;

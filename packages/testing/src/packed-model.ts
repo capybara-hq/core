@@ -51,6 +51,8 @@ import { livePackedModelNet, packedModelSecrets } from "./packed-model-secrets.j
 import { prepareRlsTestDb, registerTestExtensionNames } from "./rls-test-db.js";
 
 export interface PackedModel {
+  /** Receive JSON kernel log lines from both tiers. Silent by default. */
+  log?: { level: "debug" | "info" | "warn" | "error"; write: (line: string) => void };
   /** Exact HTTPS origins to trust in each test org before enabling the extension. */
   trustedOrigins?: readonly string[];
   plugin: string;
@@ -267,6 +269,7 @@ export async function openPackedModel(
     cleanups.push(() => stack.stop());
     const kernel = await startIsolatedTestKernel({
       stack,
+      ...(target.log && { log: target.log }),
       extensions,
       config,
       admission: { [plugin]: { modelProviderFixture: true } },
@@ -276,7 +279,8 @@ export async function openPackedModel(
     await expectIsolated(kernel, plugin);
     await checkRevision(kernel, archive, "config");
     const provider = await providerFor(kernel, kernel.db.adminUrl, plugin, origins);
-    const inProcess = () => openModelControl(archive, config, work, cleanups, net, origins);
+    const inProcess = () =>
+      openModelControl(archive, config, work, cleanups, net, origins, target.log);
     return { provider, inProcess, teardown };
   } catch (error) {
     await teardown();
@@ -291,6 +295,7 @@ export async function openModelControl(
   cleanups: Cleanup[],
   net?: IsolationSeamsInput["net"],
   trustedOrigins?: readonly string[],
+  log?: PackedModel["log"],
 ) {
   const origins = checkedOrigins(trustedOrigins);
   // Config extensions are always isolated sources. A required offline bootstrap pin installs
@@ -328,7 +333,7 @@ export async function openModelControl(
     ...base,
     db: await prepareRlsTestDb(base.db, undefined, { masterKey: base.masterKey }),
   };
-  const logger = createLogger("error", { write: () => {} });
+  const logger = createLogger(log?.level ?? "error", { write: log?.write ?? (() => {}) });
   // The operator CLI inspects offline pins without executing their code. Bind approval
   // to the exact bytes packed for the isolated arm before starting a full-access server.
   const cli = await openExtensionCli(reviewed, logger);

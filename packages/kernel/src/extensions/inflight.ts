@@ -374,7 +374,35 @@ export function trackCalls<T extends object>(
   return proxy;
 }
 
-/** 方法代理：每次调用 enter → 替换信号 → 调原方法 → 交给 `after` 决定何时离开。 */
+/**
+ * A Proxy must return a fixed own data property's exact value. For providers like the
+ * Ark listing shell, use a separate target with accessors for those methods. Preserve
+ * own keys (the registry checks them), including symbols and non-enumerable methods.
+ * Reads and calls still use the original implementation.
+ */
+function methodProxy<T extends object>(
+  impl: T,
+  handler: Required<Pick<ProxyHandler<T>, "get">>,
+): T {
+  const descriptors: PropertyDescriptorMap = Object.getOwnPropertyDescriptors(impl);
+  let needsShell = false;
+  for (const key of Reflect.ownKeys(descriptors)) {
+    const d = descriptors[key];
+    if (d && !d.configurable && !d.writable && typeof d.value === "function") {
+      descriptors[key] = { get: () => d.value, enumerable: !!d.enumerable };
+      needsShell = true;
+    }
+  }
+  if (!needsShell) return new Proxy(impl, handler);
+  const shell = Object.create(Object.getPrototypeOf(impl), descriptors) as T;
+  if (!Object.isExtensible(impl)) Object.preventExtensions(shell);
+  return new Proxy(shell, {
+    get: (_, prop, receiver) => handler.get(impl, prop, receiver),
+    set: (_, prop, value) => Reflect.set(impl, prop, value),
+  });
+}
+
+/** Enter, link signals, invoke the original method and let after decide when to leave. */
 function wrapMethods<T extends object>(
   impl: T,
   tracker: InflightTracker,
@@ -383,7 +411,7 @@ function wrapMethods<T extends object>(
   after: (prop: string, entry: InflightEntry, result: unknown) => unknown,
 ): T {
   const fns = new Map<PropertyKey, unknown>();
-  return new Proxy(impl, {
+  return methodProxy(impl, {
     get(target, prop, receiver) {
       const v = Reflect.get(target, prop, receiver);
       if (typeof v !== "function") return v;
@@ -500,7 +528,7 @@ function wrapIterable(
 
 /** A session: leaves on `close()` (idempotent); its other methods race the abort (the whole session counts once). */
 function wrapSession<S extends object>(session: S, abort: AbortSignal, entry: InflightEntry): S {
-  return new Proxy(session, {
+  return methodProxy(session, {
     get(target, prop, receiver) {
       const v = Reflect.get(target, prop, receiver);
       if (typeof v !== "function") return v;

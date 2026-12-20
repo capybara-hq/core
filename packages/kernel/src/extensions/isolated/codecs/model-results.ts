@@ -16,6 +16,7 @@ import { ApiError } from "../../../errors.js";
 import { recordEncoder, type StreamConsumer, type StreamWriter } from "../rpc-stream.js";
 import { CODEC_CONTROL_BYTES, checkControlReply } from "./framing.js";
 import { checkModelCancellation } from "./model-cancellation.js";
+import type { ModelDiagnostic } from "./model-diagnostic.js";
 import { failure, modelError, modelFailure, modelUsage, transportFailure } from "./model-events.js";
 
 export type ModelResultCall =
@@ -39,8 +40,8 @@ const listingFields = z.strictObject({
   publisher: z.string().optional(),
   description: z.union([z.string(), z.record(z.string(), z.string())]).optional(),
   retiresAt: z.string().optional(),
-  contextWindow: count.positive(),
-  maxOutputTokens: count.positive(),
+  contextWindow: count,
+  maxOutputTokens: count,
   capabilities: z.strictObject({
     tools: z.boolean(),
     vision: z.boolean(),
@@ -55,8 +56,10 @@ const listingFields = z.strictObject({
   cache: z.unknown().optional(),
 });
 // Only chat parameters are validated per entry by ProviderRegistry.
-const listing = listingFields.refine(
-  (m) => m.kind === undefined || m.kind === "chat" || Array.isArray(m.parameters),
+const listing = listingFields.refine((m) =>
+  m.kind === undefined || m.kind === "chat"
+    ? m.contextWindow > 0 && m.maxOutputTokens > 0
+    : Array.isArray(m.parameters),
 );
 const itemLimit = 16 * 1024 * 1024;
 const maxBytes = 40 * 1024 * 1024;
@@ -217,6 +220,7 @@ export async function readInlineEmbedding(
   call: EmbeddingCall,
   parent: AbortSignal,
   dispatch: (signal: AbortSignal) => Promise<unknown>,
+  diagnostic?: ModelDiagnostic,
 ) {
   checkModelCancellation(parent);
   try {
@@ -224,9 +228,15 @@ export async function readInlineEmbedding(
     const result = await dispatch(parent);
     checkModelCancellation(parent);
     const error = failure.safeParse(result);
-    if (error.success) throw modelError(error.data.kind, error.data.retryAfterMs);
+    if (error.success) {
+      if (diagnostic) diagnostic.stage = "child_exception";
+      throw modelError(error.data.kind, error.data.retryAfterMs);
+    }
+    if (diagnostic) diagnostic.stage = "decode";
     const { vectors, usage } = inline.parse(result);
-    return checkedEmbedding(call, { vectors, usage });
+    const checked = checkedEmbedding(call, { vectors, usage });
+    if (diagnostic) diagnostic.stage = undefined;
+    return checked;
   } catch (error) {
     checkModelCancellation(parent);
     if (error instanceof ApiError) throw error;
@@ -238,6 +248,7 @@ export async function readModelResult(
   call: ModelResultCall,
   parent: AbortSignal,
   dispatch: (consumer: StreamConsumer, signal: AbortSignal) => Promise<unknown>,
+  diagnostic?: ModelDiagnostic,
 ): Promise<Result> {
   const items: unknown[] = [];
   let index = 0;
@@ -252,10 +263,13 @@ export async function readModelResult(
           incomplete = true;
         },
         decode(raw) {
+          if (diagnostic) diagnostic.stage = "decode";
           const row = page.safeParse(raw);
           if (row.success) {
             if (row.data.index !== index++) invalid();
-            return { terminal: false, value: readItem(call, row.data.value) };
+            const value = readItem(call, row.data.value);
+            if (diagnostic) diagnostic.stage = undefined;
+            return { terminal: false, value };
           }
           const error = failure.safeParse(raw);
           if (error.success) {
@@ -272,6 +286,7 @@ export async function readModelResult(
             if (end.count !== index) invalid();
             candidate = end;
           }
+          if (diagnostic) diagnostic.stage = undefined;
           return { terminal: true, value: candidate };
         },
         consume(item) {
@@ -281,9 +296,14 @@ export async function readModelResult(
       parent,
     );
     checkModelCancellation(parent);
+    if (diagnostic) diagnostic.stage = "sequence";
     if (!candidate || result !== candidate || items.length !== index) invalid();
     const error = failure.safeParse(result);
-    if (error.success) throw modelError(error.data.kind, error.data.retryAfterMs);
+    if (error.success) {
+      if (diagnostic) diagnostic.stage = "child_exception";
+      throw modelError(error.data.kind, error.data.retryAfterMs);
+    }
+    if (diagnostic) diagnostic.stage = "decode";
     if (call.method === "listModels") return items as ModelInfo[];
     if (call.method === "embed") {
       const { usage } = embeddingEnd.parse(result);
