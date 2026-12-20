@@ -22,7 +22,10 @@ const LINE = /\r?\n/;
 const firstLine = (text: string): string => text.split(LINE, 1)[0] ?? "";
 
 /** The timeline of an external conversation's log (no drafts, see {@link withExternalDrafts}). */
-export function buildExternalTimeline(events: readonly ConversationEvent[]): TimelineEntry[] {
+export function buildExternalTimeline(
+  events: readonly ConversationEvent[],
+  localAgent?: string,
+): TimelineEntry[] {
   const out: TimelineEntry[] = [];
   const notices = new Map<string, Extract<TimelineEntry, { kind: "external-notice" }>>();
   const activities = new Map<string, TimelineTool>();
@@ -132,12 +135,15 @@ export function buildExternalTimeline(events: readonly ConversationEvent[]): Tim
           durationMs: null,
           ...(e.payload.state === "ended"
             ? { status: "ok" as const }
-            : e.payload.error === "The agent process stopped. Please resend the message."
+            : e.payload.code === undefined &&
+                e.payload.error === "The agent process stopped. Please resend the message."
               ? { status: "stopped" as const, byAccountId: null }
               : {
                   status: "failed" as const,
                   code: "conversation.target_failed",
-                  message: e.payload.error ?? "",
+                  ...(e.payload.code && { failureCode: e.payload.code }),
+                  ...(localAgent && { localAgent }),
+                  message: e.payload.code ? (e.payload.diagnostic ?? "") : (e.payload.error ?? ""),
                   hook: null,
                   retry: null,
                   retried: false,

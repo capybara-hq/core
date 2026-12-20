@@ -3198,6 +3198,7 @@ export const EXTERNAL_EVENT_LIMITS: {
     readonly events: 50;
     readonly textBytes: number;
     readonly treeErrorBytes: 1024;
+    readonly diagnosticBytes: 1024;
     readonly titleChars: 200;
     readonly idChars: 128;
     readonly options: 8;
@@ -3207,10 +3208,22 @@ export const EXTERNAL_EVENT_LIMITS: {
 };
 
 // @public
+export const EXTERNAL_NOTICE_CODES: readonly ["mode_change_required", "version_unverified", "version_unknown", "version_newer", "no_usable_options", "approval_in_full_access", "mode_changed", "settings_not_applied", "output_limit", "binary_changed", "agent_stopped"];
+
+// @public
 export const EXTERNAL_OPTION_ID_RE: RegExp;
 
 // @public
+export const EXTERNAL_TURN_FAILURE_CODES: readonly ["mode_rejected", "invalid_config", "not_logged_in", "network", "quota", "rate_limit", "policy", "resume_failed", "invalid_cwd", "other", "not_installed", "outdated", "identity_mismatch", "process_exited", "target_unavailable", "start_failed"];
+
+// @public
 export type ExternalConversationState = "running" | "waiting" | "idle" | "ended";
+
+// @public
+export interface ExternalDiagnosticPolicy {
+    onOversize(code: ExternalTurnFailureCode, bytes: number): void;
+    redact(text: string): string;
+}
 
 // @public
 export type ExternalEvent = {
@@ -3262,6 +3275,8 @@ export type ExternalEvent = {
         state: "ended" | "failed";
         treeId?: string;
         turnId?: string;
+        code?: ExternalTurnFailureCode;
+        diagnostic?: string;
         error?: string;
     };
 };
@@ -3278,10 +3293,13 @@ export interface ExternalIdentity {
 }
 
 // @public
-export type ExternalNoticeCode = "mode_change_required";
+export type ExternalNoticeCode = (typeof EXTERNAL_NOTICE_CODES)[number];
 
 // @public
 export type ExternalRequestCloseReason = "cancelled" | "expired" | "superseded" | "restarted" | "stopped" | "turn_ended";
+
+// @public
+export type ExternalTurnFailureCode = (typeof EXTERNAL_TURN_FAILURE_CODES)[number];
 
 // @public
 export function fieldExtensionPoints(schema: JsonSchema): Record<string, string[]>;
@@ -5033,7 +5051,7 @@ export function parseExtensionPoint(ref: string): {
 };
 
 // @public
-export function parseExternalEvents(x: unknown): ExternalEvent[];
+export function parseExternalEvents(x: unknown, policy?: ExternalDiagnosticPolicy): ExternalEvent[];
 
 // @public
 export function parseGitSource(git: unknown): GitSource | {
