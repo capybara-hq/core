@@ -30,7 +30,7 @@ export type { PermissionCrossingKind };
 
 import { ownerRefusalOpts } from "../machine-write-roots.js";
 import { hostsWithinOuter, permissionScopeHash } from "../permission-facts.js";
-import { parseCommand, reviewRules } from "./rules.js";
+import { cdLeadsOnlyToReads, parseCommand, reviewRules } from "./rules.js";
 import type { ReviewFacts } from "./types.js";
 
 export const withinDirectory = (target: string, root: string): boolean =>
@@ -536,7 +536,8 @@ export function buildPermissionCandidate(
       ownerDeniedPath(root, homeRoots) !== undefined;
     return refused ? dir : root;
   };
-  const proposeWriteDirectory = (value: string) => {
+  // `propose: false` runs every refusal but proposes nothing (a `cd` that leads only to reads)
+  const proposeWriteDirectory = (value: string, propose = true) => {
     const normalized = directory(path.posix.resolve(facts.workingRoot, value));
     refuseDenied(normalized);
     if (!facts.baseWriteDirectories.some((root) => withinDirectory(normalized, root))) {
@@ -544,7 +545,7 @@ export function buildPermissionCandidate(
       const runtime = runtimeWriteRootRefusal(normalized, facts.escalationRefusal);
       if (runtime) throw new ProtectedPathError(runtime);
       refuseOwner(normalized);
-      writes.push(proposalOf(normalized));
+      if (propose) writes.push(proposalOf(normalized));
     }
   };
   // the paths a file call names: `file_path`, or every path a `GenerateImage` call writes into the
@@ -589,9 +590,19 @@ export function buildPermissionCandidate(
       // already reaches every public host, and private ones only outside the sandbox
       const allowlist = facts.network !== "open-public";
       const parsed = parseCommand(input.command);
+      // a `cd` whose line only reads after it needs no write directory (#2353); its target is
+      // still refused where it always was (a credential location, a protected or runtime one)
+      const onlyReads = cdLeadsOnlyToReads(input.command, {
+        workspace: facts.workingRoot,
+        cwd: facts.workingRoot,
+        writeRoots: facts.baseWriteDirectories,
+        home: homeRoots[0] ?? null,
+        mode: "auto",
+        attended: true,
+      });
       for (const command of parsed?.commands ?? []) {
         if (command.argv[0] === "cd" && command.argv.length === 2 && command.argv[1])
-          proposeWriteDirectory(command.argv[1]);
+          proposeWriteDirectory(command.argv[1], !onlyReads);
         for (const word of command.argv) {
           if (!allowlist || !/^https?:\/\//i.test(word)) continue;
           const url = new URL(word);

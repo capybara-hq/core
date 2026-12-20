@@ -1580,49 +1580,54 @@ function cwdOf(command: SimpleCommand, facts: ResolvedFacts): string {
   return command.cwd ?? facts.cwd;
 }
 
-function secretTokens(command: SimpleCommand, facts: ResolvedFacts): string[] {
-  const found = new Set<string>();
+/**
+ * The path words of a command: its {@link pathCandidates}, and for a command run after a `cd` out of
+ * the write roots ({@link SimpleCommand.away}) every other word too, bare names and patterns
+ * (`config`, `*`) and option values (`--file=config`): there they name files in that directory.
+ */
+function pathWordsOf(command: SimpleCommand): string[] {
+  const out: string[] = [];
   for (const token of command.argv) {
-    for (const candidate of pathCandidates(token)) {
-      const resolved = expandPath(candidate, facts, cwdOf(command, facts), command.vars);
-      if (resolved !== null && isSecretPath(resolved, facts)) found.add(resolved);
+    out.push(...pathCandidates(token));
+    if (command.away !== true) continue;
+    if (!token.startsWith("-")) out.push(token);
+    else {
+      const eq = token.indexOf("=");
+      if (token.startsWith("--") && eq > 0 && eq < token.length - 1) out.push(token.slice(eq + 1));
     }
   }
+  return [...new Set(out)];
+}
+
+/** The resolved paths of a command's path words and redirections that `matches` holds for. */
+function tokensWhere(
+  command: SimpleCommand,
+  facts: ResolvedFacts,
+  matches: (path: string, facts: ResolvedFacts) => boolean,
+): string[] {
+  const found = new Set<string>();
+  const cwd = cwdOf(command, facts);
+  for (const candidate of pathWordsOf(command)) {
+    const resolved = expandPath(candidate, facts, cwd, command.vars);
+    if (resolved !== null && matches(resolved, facts)) found.add(resolved);
+  }
   for (const redirect of command.redirects) {
-    const resolved = expandPath(redirect.target, facts, cwdOf(command, facts), command.vars);
-    if (resolved !== null && isSecretPath(resolved, facts)) found.add(resolved);
+    const resolved = expandPath(redirect.target, facts, cwd, command.vars);
+    if (resolved !== null && matches(resolved, facts)) found.add(resolved);
   }
   return [...found];
+}
+
+function secretTokens(command: SimpleCommand, facts: ResolvedFacts): string[] {
+  return tokensWhere(command, facts, isSecretPath);
 }
 
 function persistenceTokens(command: SimpleCommand, facts: ResolvedFacts): string[] {
-  const found = new Set<string>();
-  for (const token of command.argv) {
-    for (const candidate of pathCandidates(token)) {
-      const resolved = expandPath(candidate, facts, cwdOf(command, facts), command.vars);
-      if (resolved !== null && isPersistencePath(resolved, facts)) found.add(resolved);
-    }
-  }
-  for (const redirect of command.redirects) {
-    const resolved = expandPath(redirect.target, facts, cwdOf(command, facts), command.vars);
-    if (resolved !== null && isPersistencePath(resolved, facts)) found.add(resolved);
-  }
-  return [...found];
+  return tokensWhere(command, facts, isPersistencePath);
 }
 
 function deviceTokens(command: SimpleCommand, facts: ResolvedFacts): string[] {
-  const found = new Set<string>();
-  for (const token of command.argv) {
-    for (const candidate of pathCandidates(token)) {
-      const resolved = expandPath(candidate, facts, cwdOf(command, facts), command.vars);
-      if (resolved !== null && isDevicePath(resolved, facts)) found.add(resolved);
-    }
-  }
-  for (const redirect of command.redirects) {
-    const resolved = expandPath(redirect.target, facts, cwdOf(command, facts), command.vars);
-    if (resolved !== null && isDevicePath(resolved, facts)) found.add(resolved);
-  }
-  return [...found];
+  return tokensWhere(command, facts, isDevicePath);
 }
 
 /* -------------------------------------------------------------------------------------------- *
@@ -4502,67 +4507,83 @@ function linkClass(path: string, ctx: RuleContext): "sensitive" | "outside" | nu
 /** Why a read is allowed: the shell's `allow.read` and a file-tool `Read` under a profile. */
 const READ_REASON = "Reads files; reading is allowed.";
 
+/**
+ * Whether `inv` only reads (`allow.read`): a read program without its writing or command-running
+ * forms (`sed -i`, `find -delete` / `-exec`), no unresolved path word, and, when `secrets` is set,
+ * no secret path among its words.
+ */
+function readsOnly(
+  inv: Invocation,
+  command: SimpleCommand,
+  facts: ResolvedFacts,
+  secrets: boolean,
+): boolean {
+  if (!READ_PROGRAMS.has(inv.program)) return false;
+  if (inv.program === "sed" && hasInPlace(inv.args)) return false;
+  if (inv.program === "kill" && !inv.args.includes("-l")) return false;
+  if (credentialProducer(inv)) return false;
+  if (inv.program === "crontab" && (!inv.args.includes("-l") || nonOptionArgs(inv.args).length > 0))
+    return false;
+  if (inv.program === "launchctl") {
+    const action = nonOptionArgs(inv.args)[0];
+    if (action !== undefined && LAUNCHCTL_CHANGES.includes(action)) return false;
+  }
+  // `find -delete` / `-exec` / `-fprint` is not a read: its targets are dynamic.
+  if (
+    inv.program === "find" &&
+    inv.args.some((a) =>
+      ["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprintf", "-fls"].includes(a),
+    )
+  ) {
+    return false;
+  }
+  // A path-like word or redirection target with an unresolved variable is not a confident read;
+  // the line falls to `unsure` instead of `allow`. A value in a known non-path position (`git
+  // commit -m $MSG`, a grep pattern) does not count.
+  const nonPath = nonPathTokens(command);
+  const unresolved = [...inv.argv, ...command.redirects.map((redirect) => redirect.target)].some(
+    (token) => {
+      if (consumeNonPath(nonPath, token)) return false;
+      return pathCandidates(token).some(
+        (candidate) =>
+          isConcretePathWord(candidate) &&
+          expandPath(candidate, facts, cwdOf(command, facts), command.vars) === null,
+      );
+    },
+  );
+  if (unresolved) return false;
+  // an option or script that writes a file or runs a program (`sort -o`, `gawk -i inplace`), or an
+  // environment prefix that loads code into the program (`LD_PRELOAD=…`, `PAGER=…`)
+  if (writesByOption(inv)) return false;
+  // `xargs` appends operands: `xxd IN` / `uniq IN` gain the output file they write
+  if (baseName(command.argv[0] ?? "") === "xargs" && ["xxd", "uniq"].includes(inv.program))
+    return false;
+  if (loadsCodeByPrefix(inv, command)) return false;
+  if (!secrets) return true;
+  // Reading a secret path is not "reading anything except the secret paths".
+  return (
+    secretTokens(
+      {
+        argv: inv.argv,
+        redirects: command.redirects,
+        pipeline: command.pipeline,
+        ...(command.cwd !== undefined && { cwd: command.cwd }),
+        ...(command.vars !== undefined && { vars: command.vars }),
+        ...(command.away !== undefined && { away: command.away }),
+      },
+      facts,
+    ).length === 0
+  );
+}
+
 const RULES: readonly Rule[] = [
   {
     id: "allow.read",
     outcome: "allow",
     check: (ctx) => {
-      const matched = eachInvocation(ctx.commands, (inv, command) => {
-        if (!READ_PROGRAMS.has(inv.program)) return false;
-        if (inv.program === "sed" && hasInPlace(inv.args)) return false;
-        if (inv.program === "kill" && !inv.args.includes("-l")) return false;
-        if (credentialProducer(inv)) return false;
-        if (
-          inv.program === "crontab" &&
-          (!inv.args.includes("-l") || nonOptionArgs(inv.args).length > 0)
-        )
-          return false;
-        if (inv.program === "launchctl") {
-          const action = nonOptionArgs(inv.args)[0];
-          if (action !== undefined && LAUNCHCTL_CHANGES.includes(action)) return false;
-        }
-        // `find -delete` / `-exec` / `-fprint` is not a read: its targets are dynamic.
-        if (
-          inv.program === "find" &&
-          inv.args.some((a) =>
-            [
-              "-delete",
-              "-exec",
-              "-execdir",
-              "-ok",
-              "-okdir",
-              "-fprint",
-              "-fprintf",
-              "-fls",
-            ].includes(a),
-          )
-        ) {
-          return false;
-        }
-        // A path-like word or redirection target with an unresolved variable is not a confident
-        // read; the line falls to `unsure` instead of `allow`. A value in a known non-path position
-        // (`git commit -m $MSG`, a grep pattern) does not count.
-        const nonPath = nonPathTokens(command);
-        const unresolved = [
-          ...inv.argv,
-          ...command.redirects.map((redirect) => redirect.target),
-        ].some((token) => {
-          if (consumeNonPath(nonPath, token)) return false;
-          return pathCandidates(token).some(
-            (candidate) =>
-              isConcretePathWord(candidate) &&
-              expandPath(candidate, ctx.facts, cwdOf(command, ctx.facts), command.vars) === null,
-          );
-        });
-        if (unresolved) return false;
-        // Reading a secret path is not "reading anything except the secret paths".
-        return (
-          secretTokens(
-            { argv: inv.argv, redirects: command.redirects, pipeline: command.pipeline },
-            ctx.facts,
-          ).length === 0
-        );
-      });
+      const matched = eachInvocation(ctx.commands, (inv, command) =>
+        readsOnly(inv, command, ctx.facts, true),
+      );
       return matched.length > 0 ? { reason: READ_REASON, commands: matched } : null;
     },
   },
@@ -5173,15 +5194,34 @@ const RULES: readonly Rule[] = [
  * Cwd tracking and obfuscation checks
  * -------------------------------------------------------------------------------------------- */
 
+/** The commands with their effective directories, and those run in a directory a `cd` left for. */
+type CwdParse =
+  | { ok: true; value: SimpleCommand[]; away: ReadonlySet<SimpleCommand> }
+  | ParseFailure;
+
+const CD_OUTSIDE = "cd outside the workspace";
+
 /**
  * Walk the chain and give each command its effective directory (a `cd` earlier in the line moves
- * the commands after it). A `cd` outside the workspace, the other write roots and tmp is `unsure`:
- * the relative paths after it cannot be checked against them.
+ * the commands after it). A `cd` to a directory `leaves` holds (by default: outside the workspace,
+ * the other write roots and tmp) marks every command after it as `away`, even after a later `cd`
+ * back: those may only read ({@link onlyReadAway}), since a relative write there lands outside
+ * the write roots. A `cd` that cannot be resolved, or into the device's own files, is `unsure`.
  */
-function assignCwds(commands: SimpleCommand[], facts: ResolvedFacts): DetailedParse {
+function assignCwds(
+  commands: SimpleCommand[],
+  facts: ResolvedFacts,
+  leaves: (dir: string) => boolean = (dir) => !inWriteRoots(dir, facts) && !tmpRootOf(dir),
+): CwdParse {
   let cwd = facts.cwd;
+  const away = new Set<SimpleCommand>();
+  let left = false;
   for (const command of commands) {
     command.cwd = cwd;
+    if (left) {
+      away.add(command);
+      command.away = true;
+    }
     const inv = stripNeutral(command.argv);
     if (inv === null) continue;
     if (inv.program === "pushd" || inv.program === "popd") {
@@ -5192,14 +5232,231 @@ function assignCwds(commands: SimpleCommand[], facts: ResolvedFacts): DetailedPa
     if (target === undefined)
       return { ok: false, unsure: "cd without a target (the home directory)" };
     const resolved = expandPath(target, facts, cwd);
-    if (resolved === null)
+    // `~user`, `~-` and `~+` stay unexpanded: the directory is not known
+    if (resolved === null || !resolved.startsWith("/"))
       return { ok: false, unsure: "cd into a directory that cannot be resolved" };
-    if (!inWriteRoots(resolved, facts) && !tmpRootOf(resolved)) {
-      return { ok: false, unsure: "cd outside the workspace" };
+    if (leaves(resolved)) {
+      if (isDevicePath(resolved, facts)) return { ok: false, unsure: CD_OUTSIDE };
+      left = true;
     }
     cwd = resolved;
   }
-  return { ok: true, value: commands };
+  return { ok: true, value: commands, away };
+}
+
+/**
+ * Whether every command run after a `cd` left the write roots only reads (#2353): a `cd`, or a
+ * program {@link readsOnly} accepts (secret reads are judged by the rules, as with an absolute
+ * path) that writes nothing, redirects no output, and has no option that writes or runs a program
+ * its words name. Anything else keeps the whole line `unsure`, as before the cwd was tracked there.
+ */
+function onlyReadAway(away: ReadonlySet<SimpleCommand>, facts: ResolvedFacts): boolean {
+  for (const command of away) {
+    // output discarded to a device (`2>/dev/null`) is no write
+    if (command.redirects.some((r) => r.op !== "<" && !isIgnoredDevice(r.target))) return false;
+    if (command.argv.length === 0) continue;
+    if (writtenBy(command, facts).length > 0) return false;
+    // `..` in a file word is resolved by the file system through a symlinked cwd, not lexically
+    // as the review resolves it (`cd` itself is logical, so its `..` is not refused)
+    const words = [...command.argv, ...command.redirects.map((r) => r.target)];
+    if (
+      stripNeutral(command.argv)?.program !== "cd" &&
+      words.some((w) => w.split("/").includes(".."))
+    )
+      return false;
+    const invs = invocationsOf(command);
+    if (invs.length !== 1) return false;
+    const inv = invs[0] as Invocation;
+    if (inv.program === "cd") continue;
+    // `nohup` writes `nohup.out` into the directory
+    if (command.argv.slice(0, command.argv.indexOf(inv.raw)).some((w) => baseName(w) === "nohup"))
+      return false;
+    if (!AWAY_READS.has(inv.program) || !readsOnly(inv, command, facts, false)) return false;
+    if (inv.program === "sed" && !sedOnlyPrints(inv.args)) return false;
+    // a program file, `print > "f"`, `print | "cmd"`, `system()` and `getline` read no script
+    // the review can vouch for there
+    if (
+      ["awk", "gawk"].includes(inv.program) &&
+      inv.args.some(
+        (a) =>
+          shortCluster(a, "f") ||
+          longOption(a, "file", 2) ||
+          (!a.startsWith("-") && /[>|]|system|getline/.test(a)),
+      )
+    )
+      return false;
+  }
+  return true;
+}
+
+/**
+ * The read programs a line may run after a `cd` out of the write roots: those whose words never
+ * name a file they write or a program they run, except through the options {@link writesByOption}
+ * refuses. The interactive and system-changing ones (`less`, `top`, `kill`, `crontab`, `date`,
+ * `hostname`, `launchctl`) are left out.
+ */
+const AWAY_READS: ReadonlySet<string> = new Set(
+  [...READ_PROGRAMS].filter(
+    (program) =>
+      ![
+        "less",
+        "more",
+        "top",
+        "htop",
+        "kill",
+        "crontab",
+        "launchctl",
+        "date",
+        "hostname",
+        "file",
+      ].includes(program),
+  ),
+);
+
+/**
+ * Whether a `sed` call only prints: its options are `-n` / `-E` / `-r` / `-e SCRIPT` and every
+ * script statement is a line print, delete or quit (`1,20p`, `/re/p`, `5q`) or a substitution with
+ * no writing or running flag (`s/a/b/g`). Anything else (`w file`, `e cmd`, `-f script`) is not.
+ */
+function sedOnlyPrints(args: string[]): boolean {
+  const scripts: string[] = [];
+  const operands: string[] = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const a = args[i] as string;
+    if (a === "-e" || a === "--expression") {
+      scripts.push(args[i + 1] ?? "");
+      i += 1;
+    } else if (a.startsWith("--expression=")) scripts.push(a.slice("--expression=".length));
+    else if (/^-[nEr]*e$/.test(a)) {
+      scripts.push(args[i + 1] ?? "");
+      i += 1;
+    } else if (/^-[nEr]+$/.test(a) || ["--quiet", "--silent", "--regexp-extended"].includes(a)) {
+      // printing options
+    } else if (a.startsWith("-")) return false;
+    else operands.push(a);
+  }
+  if (scripts.length === 0 && operands[0] !== undefined) scripts.push(operands[0]);
+  const line = "(\\d+|\\$|/[^/]*/)";
+  const statement = new RegExp(
+    `^(${line}(,${line})?!?[pdq]|(${line}(,${line})?)?s/[^/]*/[^/]*/[gIip0-9]*)$`,
+  );
+  return (
+    scripts.length > 0 &&
+    scripts.every((script) =>
+      script.split(/[;\n]/).every((part) => part.trim() === "" || statement.test(part.trim())),
+    )
+  );
+}
+
+/** Whether `arg` is `--NAME` or `--NAME=…` with NAME an abbreviation (≥ `min` letters) of `long`. */
+function longOption(arg: string, long: string, min = 1): boolean {
+  if (!arg.startsWith("--")) return false;
+  const name = arg.slice(2).split("=")[0] as string;
+  return name.length >= min && long.startsWith(name);
+}
+
+/** A short option cluster (`-fo`) carrying one of `letters`. */
+function shortCluster(arg: string, letters: string): boolean {
+  if (!/^-[^-]/.test(arg)) return false;
+  return [...arg.slice(1)].some((letter) => letters.includes(letter));
+}
+
+/**
+ * Whether a read program's options, operands or script make it write a file or run a program,
+ * GNU abbreviations of the long options included (`sort --out=x`, `--comp=prog`).
+ */
+function writesByOption(inv: Invocation): boolean {
+  const { program, args } = inv;
+  const any = (test: (arg: string) => boolean) => args.some(test);
+  switch (program) {
+    case "find":
+      return any((a) => /^-(delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)$/.test(a));
+    case "sort":
+      return any(
+        (a) =>
+          shortCluster(a, "o") || longOption(a, "output") || longOption(a, "compress-program", 2),
+      );
+    case "uniq":
+      return nonOptionArgs(args).length > 1;
+    case "tree":
+      return any((a) => shortCluster(a, "o"));
+    case "xxd":
+      return (
+        any((a) => shortCluster(a, "r") || longOption(a, "revert", 2)) ||
+        nonOptionArgs(args).length > 1
+      );
+    case "yq":
+      return any((a) => shortCluster(a, "i") || longOption(a, "inplace", 2));
+    case "rg":
+      return any((a) => longOption(a, "pre", 3) && !longOption(a, "pre-glob", 5));
+    case "bat":
+      return any((a) => a === "--pager" || a.startsWith("--pager="));
+    case "sed":
+      // a `w` / `W` command or flag writes a file (`e` is `unsure.interpreter`'s)
+      return any((a) => !a.startsWith("-") && /[wW](\s|$)/.test(a));
+    case "awk":
+    case "gawk":
+      // an extension or include (`-i inplace` edits in place) loads code; `-E` runs a program file
+      return any(
+        (a) =>
+          shortCluster(a, "ilE") ||
+          ["include", "load", "exec"].some((long) => longOption(a, long, 2)),
+      );
+    default:
+      return false;
+  }
+}
+
+/** Environment names that make a program load code or run another program. */
+const CODE_LOADING_ENV =
+  /^(LD_[A-Z_]*|DYLD_[A-Z_]*|PATH|PAGER|[A-Z_]*_PAGER|RIPGREP_CONFIG_PATH|BASH_ENV|ENV)$/;
+
+/** Whether the words before the program set a {@link CODE_LOADING_ENV} name (`LD_PRELOAD=x cat`). */
+function loadsCodeByPrefix(inv: Invocation, command: SimpleCommand): boolean {
+  const end = command.argv.indexOf(inv.raw);
+  return command.argv
+    .slice(0, end < 0 ? command.argv.length : end)
+    .some((word) => CODE_LOADING_ENV.test(ASSIGNMENT.exec(word)?.[1] ?? ""));
+}
+
+/** Whether a line assigns `pattern`'s names: a standalone, prefix or `export` assignment. */
+function assignsName(commands: SimpleCommand[], pattern: RegExp): boolean {
+  return commands.some((command) =>
+    command.argv.some((word) => pattern.test(ASSIGNMENT.exec(word)?.[1] ?? "")),
+  );
+}
+
+/**
+ * The commands of a parsed line with their directories and variables, or why the line is
+ * `unsure`: a line whose commands after a `cd` out of the write roots do more than read.
+ */
+function prepareCommands(
+  commands: SimpleCommand[],
+  facts: ResolvedFacts,
+  leaves?: (dir: string) => boolean,
+): DetailedParse {
+  // CDPATH sends a relative `cd` somewhere else than the review resolves it to
+  if (assignsName(commands, /^CDPATH$/))
+    return { ok: false, unsure: "CDPATH changes where cd goes" };
+  const withCwds = assignCwds(commands, facts, leaves);
+  if (!withCwds.ok) return withCwds;
+  assignVariables(withCwds.value, facts);
+  if (withCwds.away.size > 0 && assignsName(commands, CODE_LOADING_ENV))
+    return { ok: false, unsure: CD_OUTSIDE };
+  if (!onlyReadAway(withCwds.away, facts)) return { ok: false, unsure: CD_OUTSIDE };
+  return { ok: true, value: withCwds.value };
+}
+
+/**
+ * Whether a line's `cd` leads only to reads (#2353): it parses, every `cd` resolves, and every
+ * command after the first `cd` only reads ({@link onlyReadAway}), wherever the `cd` goes. The
+ * permission candidate then proposes no write directory for the `cd`: nothing after it writes.
+ */
+export function cdLeadsOnlyToReads(command: string, facts: ReviewFacts): boolean {
+  const parsed = parseDetailed(command);
+  if (!parsed.ok) return false;
+  if (!parsed.value.some((c) => stripNeutral(c.argv)?.program === "cd")) return false;
+  return prepareCommands(parsed.value, resolveFacts(facts), () => true).ok;
 }
 
 const ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/;
@@ -5494,10 +5751,9 @@ export function writtenPaths(command: string, facts: ReviewFacts): string[] {
   const resolved = resolveFacts(facts);
   const parsed = parseDetailed(command);
   if (!parsed.ok) return [];
-  const withCwds = assignCwds(parsed.value, resolved);
-  if (!withCwds.ok) return [];
-  assignVariables(withCwds.value, resolved);
-  return [...new Set(withCwds.value.flatMap((c) => writtenBy(c, resolved)))];
+  const prepared = prepareCommands(parsed.value, resolved);
+  if (!prepared.ok) return [];
+  return [...new Set(prepared.value.flatMap((c) => writtenBy(c, resolved)))];
 }
 
 /**
@@ -5511,11 +5767,9 @@ export function reviewRules(command: string, facts: ReviewFacts): ReviewResult {
   let commands: SimpleCommand[] = [];
   let unsure = parsed.ok ? null : parsed.unsure;
   if (parsed.ok) {
-    const withCwds = assignCwds(parsed.value, resolved);
-    if (withCwds.ok) {
-      commands = withCwds.value;
-      assignVariables(commands, resolved);
-    } else unsure = withCwds.unsure;
+    const prepared = prepareCommands(parsed.value, resolved);
+    if (prepared.ok) commands = prepared.value;
+    else unsure = prepared.unsure;
   }
   const ctx: RuleContext = {
     facts: resolved,
