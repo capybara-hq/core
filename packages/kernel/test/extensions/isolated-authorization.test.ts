@@ -661,3 +661,21 @@ it("keeps a revocation and a denial plain refusals, never uncertain (#2195)", as
     { plugin: "first", orgId: "org-a", reason: "epoch_unconfirmed", calls: 1 },
   ]);
 });
+
+it("refuses an epoch-bound confirmation even if the grant revalidates", async () => {
+  const { grants, state } = epochGrants();
+  const grant = await grants.issue(
+    { plugin: "first", orgId: "org-a" },
+    async () => true,
+    undefined,
+    instance().signal,
+  );
+  try {
+    expect(await grant?.confirm?.("sameEpoch")).toBe(true);
+    state.epoch = "2";
+    expect(await grant?.confirm?.()).toBe(true);
+    expect(await grant?.confirm?.("sameEpoch")).toBe(false);
+  } finally {
+    grant?.release();
+  }
+});

@@ -33,7 +33,7 @@ import {
 import type { CodecInvocation, CodecScope } from "./codecs/index.js";
 import { MODEL_TRANSFERS, REVIEWED_SHA512 } from "./codecs/model-transfer.js";
 import { IsolatedLaneColdStart, LANE_COLD_START_BUDGET_MS } from "./cold-start.js";
-import type { CredentialConfig } from "./credential-broker.js";
+import type { CredentialConfig, WorkspaceBinding } from "./credential-broker.js";
 import {
   type LaneDemandSample,
   MINUTE_MS,
@@ -159,7 +159,7 @@ export interface ModelLaneCall {
   readonly stream?: StreamConsumer;
   /** A chat stream's idle watchdog (ms): the child's `ctx.net.fetch` inherits it (#2295). */
   readonly idleMs?: number;
-  confirm(): Promise<void>;
+  confirm(binding?: WorkspaceBinding): Promise<void>;
   read(payload: unknown): unknown;
   settle(reply: unknown, signal: AbortSignal): Promise<void>;
 }
