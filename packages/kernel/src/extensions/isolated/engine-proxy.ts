@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, request, type ServerResponse } from "node:http";
-import { isAbsolute, join } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import type { Duplex } from "node:stream";
 import { isDeepStrictEqual } from "node:util";
 import { writeFileExact } from "../exact-mode.js";
@@ -40,6 +40,9 @@ import {
 } from "./engine-policy.js";
 import { EngineVaults, VAULT_CLASS_FILE } from "./engine-vaults.js";
 
+const MAX_DEPARTED_INSPECTIONS = 8;
+// Leave room in the supervisor's create request for a real launch after reconciliation.
+const INSPECTION_TIMEOUT_MS = 1_000;
 const MAX_BODY = 16 * 1024;
 const MAX_RESPONSE = 256 * 1024;
 const MAX_INVENTORY_RESPONSE = 4 * 1024 * 1024;
@@ -71,6 +74,7 @@ interface Node {
   vaults: EngineVaults;
   launches: LaunchScheduler;
   capacity: GuardCapacity;
+  reconciling?: Promise<void>;
 }
 
 /** The guard's own route: the node budget as the calling owner sees it. */
@@ -218,14 +222,14 @@ async function launch(
   });
   if (created.status !== 201) throw new Error("Engine create failed");
   const { Id, Warnings } = JSON.parse(created.data.toString("utf8"));
-  if (!CONTAINER_ID.test(Id ?? "") || Warnings?.length)
+  if (typeof Id !== "string" || !CONTAINER_ID.test(Id) || Warnings?.length)
     throw new Error("Engine did not confirm isolated resources");
   if (gone.aborted) return discard(options, Id, state);
   await prepared.verify();
   const started = await docker(options, "POST", `/containers/${Id}/start`);
   if (started.status !== 204) throw new Error("Engine start failed");
   if (gone.aborted) return discard(options, Id, state);
-  return { status: 201, data: Buffer.from(JSON.stringify({ Id })) };
+  return { id: Id, status: 201, data: Buffer.from(JSON.stringify({ Id })) };
 }
 
 /**
@@ -258,6 +262,7 @@ function docker(
   path: string,
   json?: object,
   responseLimit = MAX_RESPONSE,
+  timeoutMs = EXTENSION_ENGINE_REQUEST_TIMEOUT_MS,
 ) {
   const body = json === undefined ? undefined : Buffer.from(JSON.stringify(json));
   return new Promise<{ status: number; data: Buffer }>((resolve, reject) => {
@@ -267,7 +272,7 @@ function docker(
         path: `${EXTENSION_ENGINE_API}${path}`,
         method,
         agent: false,
-        signal: AbortSignal.timeout(EXTENSION_ENGINE_REQUEST_TIMEOUT_MS),
+        signal: AbortSignal.timeout(timeoutMs),
         ...(body && {
           headers: { "Content-Type": "application/json", "Content-Length": body.length },
         }),
@@ -451,6 +456,50 @@ async function removeContainer(
   }
 }
 
+/** Share a single bounded inspection pass across launches refused by the node.
+ * Only a confirmed container ID can prove absence. Never inspect or remove by a reused name. */
+async function reconcileDeparted(
+  options: EngineProxyOptions,
+  node: Node,
+  launching: Set<string>,
+  removing: Set<string>,
+) {
+  const { vaults } = node;
+  const admission = vaults.admission;
+  process.stdout.write(
+    `${JSON.stringify({ event: "sandbox_capacity_pressure", unended: admission.unended() })}\n`,
+  );
+  await Promise.allSettled(
+    admission.departed(MAX_DEPARTED_INSPECTIONS).map(async ({ path, owner, id }) => {
+      const name = basename(path);
+      if (launching.has(name) || removing.has(name)) return;
+      removing.add(name);
+      try {
+        const reply = await docker(
+          options,
+          "GET",
+          `/containers/${id}/json`,
+          undefined,
+          MAX_RESPONSE,
+          INSPECTION_TIMEOUT_MS,
+        );
+        if (reply.status !== 404) return;
+        await vaults.remove(path);
+        process.stdout.write(
+          `${JSON.stringify({
+            event: "sandbox_reservation_released",
+            sandboxId: id,
+            owner,
+            reason: "session_ended_container_absent",
+          })}\n`,
+        );
+      } finally {
+        removing.delete(name);
+      }
+    }),
+  );
+}
+
 async function dispatch(
   options: EngineProxyOptions,
   launching: Set<string>,
@@ -480,7 +529,19 @@ async function dispatch(
       return;
     }
     const vault = vaults.path(owner, name);
-    const admission = vaults.reserve(vault, owner, body.class);
+    let admission = vaults.reserve(vault, owner, body.class);
+    if (admission === "budget" || admission === "sandboxes") {
+      node.reconciling ??= reconcileDeparted(options, node, launching, removing).finally(() => {
+        delete node.reconciling;
+      });
+      await node.reconciling;
+      if (res.destroyed) return;
+      if (launching.has(name) || removing.has(name)) {
+        res.writeHead(409).end();
+        return;
+      }
+      admission = vaults.reserve(vault, owner, body.class);
+    }
     if (admission === "held") {
       res.writeHead(409).end();
       return;
@@ -511,7 +572,9 @@ async function dispatch(
         return;
       }
       try {
-        finish(res, await launch(options, capacity, body, owner, name, state, gone.signal));
+        const created = await launch(options, capacity, body, owner, name, state, gone.signal);
+        vaults.admission.confirm(vault, created.id, body.incarnation);
+        finish(res, created);
       } catch (error) {
         if (!(error instanceof Abandoned)) throw error;
       }
@@ -529,6 +592,12 @@ async function dispatch(
     return;
   }
   if (hasBody(req)) refuse();
+  const session = /^\/capybara\/sessions\/([^/]+)$/.exec(path)?.[1];
+  if (method === "DELETE" && session && OWNER_ID.test(session)) {
+    vaults.admission.endSession(owner, session);
+    res.writeHead(204).end();
+    return;
+  }
   if (method === "GET" && path === BUDGET_PATH) {
     const view = vaults.admission.view(owner, launches.stats());
     finish(res, { status: 200, data: Buffer.from(JSON.stringify(view)) });
