@@ -17,11 +17,21 @@ import { IsolatedRpcError } from "./rpc-frame.js";
 export type E2bRowDeps = {
   db: Pick<KernelDb, "selectFrom">;
   endpoint: E2bEndpoint;
+  idleMinutes?: () => number;
+  waitForOutput?: (ms: number, signal: AbortSignal) => Promise<void>;
   /** `deployment.id`: unset refuses (spec §3.1). */
   deploymentId: () => string | undefined;
   /** The create intent, the credential store and the markers; unset refuses every create. */
   create?: E2bCreateBackend | undefined;
 };
+
+/** Allow two scheduler ticks beyond the idle cutoff and cover the command itself. */
+export function e2bTimeoutSeconds(deps: E2bRowDeps, config: ReviewedE2bConfig, commandMs = 0) {
+  const idle = deps.idleMinutes?.() ?? refuse();
+  const timeout = Math.max(config.timeoutSeconds, 60 * idle + 120 + Math.ceil(commandMs / 1000));
+  if (!Number.isSafeInteger(timeout) || timeout > 86400 || idle <= 0) refuse();
+  return timeout;
+}
 
 export type E2bHostRoute = Omit<E2bHost["route"], "apiKey" | "userAuth">;
 
@@ -96,7 +106,7 @@ export async function e2bHostRoute(
  * read from the configured template alias with the live key before anything is written; then one
  * transaction writes the intent (caps, markers, route, snapshot, reservation, reconcile job) under
  * the call's own allocation id, and only then does the broker send, through the route of the
- * allocation that transaction reserved. Methods other than create stay refused (PR 5).
+ * allocation that transaction reserved. The lifecycle dispatcher owns subsequent work.
  */
 export async function e2bCreateEngine(
   deps: E2bRowDeps,
@@ -133,7 +143,8 @@ export async function e2bCreateEngine(
   } catch {
     refuse();
   }
-  const profile = e2bProfile(config, reply) ?? refuse();
+  const profile =
+    e2bProfile({ ...config, timeoutSeconds: e2bTimeoutSeconds(deps, config) }, reply) ?? refuse();
   await bound.check();
   const intent = await create
     .begin({
@@ -157,7 +168,7 @@ export async function e2bCreateEngine(
       markers: () => create.markers(),
       route,
       profile: { ...profile, digest: intent.profileDigest },
-      // Work, stops and their evidence come with the v2 agent (PRs 5 and 7): none here.
+      // Create does not authorize agent work or stops.
       verifyNetwork: async () => false,
       verifyProcess: async () => false,
       supervisor: async () => null,

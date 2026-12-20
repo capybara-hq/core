@@ -1,10 +1,17 @@
+import { getEventListeners } from "node:events";
 import { Agent } from "undici";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CloudKeyProbe } from "../../src/erasure/cloud-credential-retire.js";
 import { E2bInventoryHost } from "../../src/erasure/e2b-inventory.js";
 import type { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import type { LookupFn } from "../../src/net/public-address.js";
+import { pinCredentials } from "../../src/sandbox/provider-transports/credentials.js";
 import { e2bEndpointDigest } from "../../src/sandbox/provider-transports/e2b.js";
+import {
+  AGENT_DIGEST,
+  agentFrame,
+  agentResult,
+} from "../../src/sandbox/provider-transports/e2b-agent.js";
 import {
   E2bEndpoint,
   E2bEndpointError,
@@ -238,7 +245,13 @@ describe("E2bEndpoint: the wire check", () => {
     const init = net.fetch.mock.calls[0]?.[1] as RequestInit;
     expect(init.body).toBeInstanceOf(FormData);
     expect(init.headers).toEqual({ "X-Access-Token": "t" });
-    for (const body of [[{ ...file, bytes: 4 }], [file, file], []])
+    const binary = { ...file, encoding: "base64", data: "AP8=", bytes: 2 };
+    await e.sender(pin)(upload([binary]), signal);
+    const form = net.fetch.mock.calls[1]?.[1]?.body as FormData;
+    expect(new Uint8Array(await (form.get("file") as Blob).arrayBuffer())).toEqual(
+      Uint8Array.of(0, 255),
+    );
+    for (const body of [[{ ...binary, data: "AP9=" }], [{ ...file, bytes: 4 }], [file, file], []])
       expect(await reason(e.request(pin, upload(body), signal))).toBe("wire");
   });
 
@@ -260,6 +273,8 @@ describe("E2bEndpoint: device-e2b's private-endpoint decision", () => {
   const DNS: Record<string, string> = {
     "e2b.internal": "10.9.0.5",
     "49983-sb7.e2b.internal": "10.9.0.6",
+    "49983-sb8.e2b.internal": "10.9.0.7",
+    "49983-sb9.e2b.internal": "169.254.169.254",
     "api.e2b.app": "93.184.216.34",
   };
   const lookup: LookupFn = async (host) => {
@@ -325,6 +340,75 @@ describe("E2bEndpoint: device-e2b's private-endpoint decision", () => {
       .request(privatePin, privateApi, signal)
       .catch(() => {});
     expect(pinned).toEqual([["10.9.0.5"]]);
+  });
+
+  const privateEnvd = (id: string) => envd({ origin: `https://49983-${id}.e2b.internal` });
+
+  it("shares one bounded pool and shutdown listener across repeated envd requests", async () => {
+    const life = new AbortController();
+    const endpoint = new E2bEndpoint({
+      config: async () => privateConfig,
+      net: e2bEndpointNet(services(), granted, life.signal),
+    });
+    const listeners = () => getEventListeners(life.signal, "abort").length;
+    const initial = listeners();
+    try {
+      for (const id of ["sb7", "sb7", "sb8", "sb7"])
+        await endpoint.request(privatePin, privateEnvd(id), life.signal).catch(() => {});
+      expect(listeners()).toBe(initial);
+      expect(pinned).toEqual([["10.9.0.6"], ["10.9.0.7"]]);
+    } finally {
+      life.abort();
+    }
+    expect(listeners()).toBe(0);
+  });
+  it("validates the raw private envd origin before reading the alias grant", async () => {
+    const grant = vi.fn(granted);
+    const ep = endpointWith(grant);
+    for (const origin of [
+      "https://49983-SB7.e2b.internal",
+      "https://49983-sb7.e2b.internal.",
+      "https://49983-sb7.e2b.internal:443",
+      "https://user@49983-sb7.e2b.internal",
+      "https://49983-sb7.other.internal",
+    ]) {
+      expect(await reason(ep.request(privatePin, envd({ origin }), signal))).toBe("wire");
+    }
+    expect(grant).not.toHaveBeenCalled();
+    expect(pinned).toEqual([]);
+  });
+  it("refuses a forbidden address even when the derived alias is granted", async () => {
+    const grant = vi.fn(granted);
+    expect(await denied(endpointWith(grant).request(privatePin, privateEnvd("sb9"), signal))).toBe(
+      "net.private_address",
+    );
+    expect(grant).toHaveBeenCalledWith("e2b");
+    expect(pinned).toEqual([]);
+  });
+  it("pins each envd host separately under the API alias and checks each decision", async () => {
+    const decision = vi.fn(granted);
+    const endpoint = endpointWith(decision);
+    for (const id of ["sb7", "sb8"])
+      await endpoint.request(privatePin, privateEnvd(id), signal).catch(() => {});
+    expect(pinned).toEqual([["10.9.0.6"], ["10.9.0.7"]]);
+    expect(decision.mock.calls).toEqual([["e2b"], ["e2b"]]);
+  });
+
+  it("keeps the API alias restrictions on each envd request", async () => {
+    for (const change of [
+      { origin: "https://other.internal" },
+      { origin: "https://49983-sb7.e2b.internal" },
+      { pathPrefix: "/v2" },
+      { methods: ["GET"] },
+      { plugins: ["other"] },
+    ]) {
+      cfg.net.privateEndpoints = { e2b: { ...alias(), ...change } };
+      await denied(endpointWith(granted).request(privatePin, privateEnvd("sb7"), signal));
+    }
+    cfg.net.privateEndpoints = { e2b: alias() };
+    await denied(endpointWith(revoked).request(privatePin, privateEnvd("sb7"), signal));
+    await denied(endpointWith(granted).request(privatePin, privateEnvd("sb9"), signal));
+    expect(pinned).toEqual([]);
   });
 
   it("fails closed when device-e2b's private-endpoint decision is revoked", async () => {
@@ -490,4 +574,121 @@ describe("E2bEndpoint: whether a refused request was sent (#2312 PR 4)", () => {
     });
     expect(await error(bare.sender(pin)(api(), signal))).toMatchObject({ e2bFormat: false });
   });
+});
+
+describe("agent v2 framing", () => {
+  it("keeps absent, empty and binary stdin distinct in one canonical frame", () => {
+    for (const stdin of [undefined, "", "AP8="]) {
+      const data = agentFrame({ command: "true", ...(stdin === undefined ? {} : { stdin }) });
+      expect(data.readUInt32BE()).toBe(data.length - 4);
+      expect(data.subarray(4).toString()).toBe(
+        JSON.stringify({
+          agentDigest: AGENT_DIGEST,
+          command: "true",
+          ...(stdin === undefined ? {} : { stdin }),
+          v: 2,
+        }),
+      );
+    }
+  });
+  it("rejects malformed input, digest overrides and oversized bodies before sending", () => {
+    for (const stdin of ["A", "YQ", "YR==", " YQ==", "YQ==\n", "!!!!"])
+      expect(() => agentFrame({ stdin })).toThrow();
+    expect(() => agentFrame({ agentDigest: "other" })).toThrow();
+    expect(() => agentFrame({ stdin: "AAAA".repeat(2113536) })).toThrow("8 MiB");
+  });
+  it("requires a complete, unique terminal result", () => {
+    const value = Buffer.from('{"ok":true,"t":"result","value":7}');
+    const frame = Buffer.concat([Buffer.alloc(4), value]);
+    frame.writeUInt32BE(value.length);
+    expect(agentResult(frame)).toEqual(7);
+    for (const bad of [
+      Buffer.alloc(0),
+      frame.subarray(1),
+      frame.subarray(0, -1),
+      Buffer.concat([frame, frame]),
+    ])
+      expect(() => agentResult(bad)).toThrow();
+  });
+});
+
+describe("envd supervisor stream", () => {
+  const wrap = (flags: number, obj: unknown) => {
+    const data = Buffer.from(JSON.stringify(obj)),
+      header = Buffer.alloc(5);
+    header[0] = flags;
+    header.writeUInt32BE(data.length, 1);
+    return Buffer.concat([header, data]);
+  };
+  const reply = (...frames: Buffer[]) =>
+    new Response(Buffer.concat(frames), {
+      headers: { "Content-Type": "application/connect+json" },
+    });
+  const result = Buffer.from('{"ok":true,"t":"result","value":7}');
+  const record = Buffer.concat([Buffer.alloc(4), result]);
+  record.writeUInt32BE(result.length);
+  const start = wrap(0, { event: { start: { pid: 7 } } });
+  const output = wrap(0, { event: { data: { stdout: record.toString("base64") } } });
+  const end = wrap(0, { event: { end: { exited: true, exitCode: 0 } } });
+  const eos = wrap(2, {});
+  function run(events: Buffer[], token = vi.fn(async () => "token")) {
+    let tag: string;
+    const calls: string[] = [];
+    const net = {
+      fetch: async (url: string, init?: RequestInit) => {
+        const path = new URL(url).pathname;
+        calls.push(path);
+        const data = Buffer.from(init?.body as Uint8Array);
+        if (path.endsWith("/Start")) {
+          tag = JSON.parse(data.subarray(5).toString()).tag;
+          expect(tag).toMatch(/^[a-f0-9-]{36}$/);
+          expect(JSON.parse(data.subarray(5).toString())).toEqual({
+            tag,
+            process: { cmd: "/opt/cap/supervisor", args: ["version"] },
+            stdin: true,
+          });
+          return reply(...events);
+        }
+        expect(path).toBe("/process.Process/StreamInput");
+        const offset = 5 + data.readUInt32BE(1);
+        expect(JSON.parse(data.subarray(5, offset).toString())).toEqual({
+          start: { process: { tag } },
+        });
+        expect(JSON.parse(data.subarray(offset + 5).toString())).toEqual({
+          data: { input: { stdin: agentFrame({}).toString("base64") } },
+        });
+        return reply(wrap(0, {}), eos);
+      },
+    };
+    const e = new E2bEndpoint({ config: async () => config, net });
+    return { calls, pending: e.runAgent(pin, "sb7", ["version"], agentFrame({}), token, signal) };
+  }
+  it("streams one framed request to the started supervisor and waits for clean EOF", async () => {
+    const { calls, pending } = run([start, output, end, eos]);
+    await expect(pending).resolves.toEqual(7);
+    expect(calls).toEqual(["/process.Process/Start", "/process.Process/StreamInput"]);
+  });
+  it("refuses rotated tokens, premature EOF, duplicate starts and Connect errors", async () => {
+    for (const events of [
+      [wrap(0, { event: { start: { pid: 7 } }, extra: true }), output, end, eos],
+      [start, output],
+      [start, start, output, end, eos],
+      [start, output, end, wrap(2, { error: { code: "internal" } })],
+      [start, output, end, eos, output],
+    ])
+      await expect(run(events).pending).rejects.toThrow();
+    const { calls, pending } = run(
+      [start, output, end, eos],
+      vi.fn(async () => "new").mockResolvedValueOnce("old"),
+    );
+    await expect(pending).rejects.toThrow();
+    expect(calls).toHaveLength(1);
+  });
+});
+
+it("preserves an empty pipe for E2B without registering an empty echo sentinel", () => {
+  const protect = vi.fn();
+  expect(pinCredentials({ secureInput: () => "" }, protect, true).secureInput?.()).toBe("");
+  expect(protect).not.toHaveBeenCalled();
+  expect(() => pinCredentials({ secureInput: () => "" }).secureInput?.()).toThrow();
 });

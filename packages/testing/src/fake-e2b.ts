@@ -52,6 +52,8 @@ import { dirname, join } from "node:path";
  */
 
 export interface FakeE2BOptions {
+  /** A v2 supervisor adapter. It receives and returns length-prefixed frames, never logged. */
+  supervisor?: (args: string[], frame: Buffer) => Promise<Buffer>;
   /** 期望的 API key（默认随机生成，见 {@link FakeE2BServer.apiKey}）。 */
   apiKey?: string;
   /** 列表接口每页条数（默认 100；测分页时调小）。 */
@@ -245,6 +247,7 @@ export async function startFakeE2B(opts: FakeE2BOptions = {}): Promise<FakeE2BSe
   await chmod(join(shims, "setsid"), 0o755);
 
   const sandboxes = new Map<string, FakeE2BSandbox>();
+  const supervisors = new Map<string, { args: string[]; reply: ServerResponse }>();
   const procs = new Map<string, Proc[]>();
   const templates = new Map<string, FakeE2BTemplate>();
   for (const alias of opts.templates ?? [])
@@ -415,6 +418,24 @@ export async function startFakeE2B(opts: FakeE2BOptions = {}): Promise<FakeE2BSe
         domain: opts.domain ?? null,
       });
       return;
+    }
+    m = /^\/sandboxes\/([^/]+)\/network$/.exec(path);
+    if (m && (method === "GET" || method === "PUT")) {
+      const s = sandboxes.get(m[1] as string);
+      if (!s) return notFound(res, m[1] as string);
+      if (method === "GET") return sendJson(res, 200, s.network);
+      if (s.state !== "running") return sendJson(res, 409, { code: 409, message: "Paused" });
+      s.network = body;
+      return sendJson(res, 204);
+    }
+    m = /^\/sandboxes\/([^/]+)\/timeout$/.exec(path);
+    if (m && method === "POST") {
+      const s = sandboxes.get(m[1] as string);
+      if (!s) return notFound(res, m[1] as string);
+      if (s.state !== "running" || typeof body.timeout !== "number")
+        return sendJson(res, 409, { code: 409, message: "Invalid timeout" });
+      s.timeout = body.timeout;
+      return sendJson(res, 204);
     }
     m = /^\/sandboxes\/([^/]+)\/pause$/.exec(path);
     if (m && method === "POST") {
@@ -635,7 +656,8 @@ export async function startFakeE2B(opts: FakeE2BOptions = {}): Promise<FakeE2BSe
         sendJson(res, 400, { code: 400, message: "missing file part" });
         return;
       }
-      const host = mapPath(s.root, target);
+      const staging = /^\/var\/lib\/capybara\/root\/staging\/[0-9a-f-]{36}$/.test(target);
+      const host = staging && call.user === "root" ? join(s.root, target) : mapPath(s.root, target);
       if (host === target) {
         sendJson(res, 400, { code: 400, message: "path outside the fake sandbox roots" });
         return;
@@ -657,7 +679,46 @@ export async function startFakeE2B(opts: FakeE2BOptions = {}): Promise<FakeE2BSe
       }
       const msg = JSON.parse(raw.subarray(5, 5 + raw.readUInt32BE(1)).toString("utf8"));
       call.body = msg;
+      if (opts.supervisor && msg.process?.cmd === "/opt/cap/supervisor") {
+        const key = id + "/" + msg.tag;
+        if (call.user !== "root" || msg.stdin !== true || !msg.tag || supervisors.has(key))
+          return sendJson(res, 400, { code: 400, message: "Invalid supervisor start" });
+        supervisors.set(key, { args: msg.process.args, reply: res });
+        res.on("close", () => supervisors.delete(key));
+        res.writeHead(200, { "content-type": "application/connect+json" });
+        res.write(envelope(0, { event: { start: { pid: 7 } } }));
+        return;
+      }
       startProcess(s, msg, res);
+      return;
+    }
+    if (opts.supervisor && path === "/process.Process/StreamInput" && req.method === "POST") {
+      const input: Buffer[] = [];
+      let key = "";
+      for (let i = 0; i < raw.length; ) {
+        const n = raw.readUInt32BE(i + 1);
+        if (raw[i] !== 0 || i + 5 + n > raw.length) throw new Error("Invalid input stream");
+        const msg = JSON.parse(raw.subarray(i + 5, i + 5 + n).toString());
+        if (i === 0) key = id + "/" + msg.start.process.tag;
+        else input.push(Buffer.from(msg.data.input.stdin, "base64"));
+        i += 5 + n;
+      }
+      const pending = supervisors.get(key);
+      if (!pending || userOf(req) !== "root")
+        return sendJson(res, 404, { code: 404, message: "No supervisor" });
+      supervisors.delete(key);
+      res.writeHead(200, { "content-type": "application/connect+json" });
+      res.end(Buffer.concat([envelope(0, {}), envelope(2, {})]));
+      try {
+        const output = await opts.supervisor(pending.args, Buffer.concat(input));
+        pending.reply.write(
+          envelope(0, { event: { data: { stdout: output.toString("base64") } } }),
+        );
+        pending.reply.write(envelope(0, { event: { end: { exited: true } } }));
+        pending.reply.end(envelope(2, {}));
+      } catch {
+        pending.reply.end(envelope(2, { error: { code: "internal" } }));
+      }
       return;
     }
     if (path === "/process.Process/SendSignal" && req.method === "POST") {

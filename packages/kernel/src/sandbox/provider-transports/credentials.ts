@@ -11,6 +11,7 @@ function refuse(): never {
 export function pinCredentials(
   input: ExecCredentials,
   protect?: (value: string) => void,
+  allowEmptyInput = false,
 ): ExecCredentials {
   const read = (resolve: () => string, env: boolean) => {
     if (typeof resolve !== "function") refuse();
@@ -18,12 +19,12 @@ export function pinCredentials(
       const value = resolve();
       if (
         typeof value !== "string" ||
-        !value.length ||
+        (!value.length && (env || !allowEmptyInput)) ||
         (env && value.includes("\0")) ||
         Buffer.from(value).toString() !== value
       )
         refuse();
-      protect?.(value);
+      if (value) protect?.(value);
       return value;
     };
   };

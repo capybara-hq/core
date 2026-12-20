@@ -80,6 +80,7 @@ import {
   PushProxyUnsupportedError,
 } from "../../push/isolated-delivery.js";
 import type { BoundDeviceCall } from "../../sandbox/provider-dispatch.js";
+import type { ExecCredentials } from "../../sandbox/provider-transports/credentials.js";
 import type { LocalGateway } from "../../sandbox/provider-transports/local.js";
 import { BOUND_STREAM_MARKER_MARGIN_MS, isStreamBinding } from "../../sandbox/stream-binding.js";
 import { toolCallDeadlines } from "../../tools/call-deadline.js";
@@ -215,7 +216,7 @@ import { searchReply, searchRequest, webSearchCodec } from "./codecs/web-search.
 import { isIsolatedPoint, LANE_COLD_START_BUDGET_MS, markIsolatedPoint } from "./cold-start.js";
 import { type ConnectorPin, type ConnectorSend, isolatedConnector } from "./connector-adapter.js";
 import { ConfigCredentialBroker, type CredentialConfig } from "./credential-broker.js";
-import { type E2bRowDeps, e2bCreateEngine, e2bHostRoute } from "./device-e2b-host.js";
+import type { E2bRowDeps } from "./device-e2b-host.js";
 import {
   type DeviceEngine,
   dispatchDeviceStep,
@@ -239,6 +240,7 @@ import {
   tracePreflight,
 } from "./diagnostics.js";
 import { reviewedE2bConfig } from "./e2b-config.js";
+import { e2bDispatch } from "./e2b-work.js";
 import { type AdmissionIdentity, fairnessKey, type OrgAdmissionPolicy } from "./fair-queue.js";
 import { HttpExchange } from "./http-exchange.js";
 import {
@@ -1256,10 +1258,15 @@ type Authorize = RevisionOptions["authorize"];
 const SIGN_IN_ADMISSION: AdmissionIdentity = Object.freeze({ signIn: true });
 
 type FixtureIO = { gateway: LocalGateway; ceiling?: MachineConsent; timeoutMs: number };
+export function deviceWriteLimit(provider: string, io?: FixtureIO) {
+  if (provider === "device-e2b") return 8 * 1024 * 1024;
+  return io ? Math.floor((io.gateway.maxFrameBytes * 3) / 4) : 0;
+}
 type DeviceDispatch = {
   bound: BoundDeviceCall;
   descriptor: ReturnType<typeof parseDeviceDescriptor>;
   call: Extract<DeviceCall, { method: DeviceHostMethod }>;
+  credentials?: ExecCredentials | undefined;
   io?: FixtureIO | undefined;
   hold?: DeviceStreamHold | undefined;
 };
@@ -1267,7 +1274,7 @@ type DeviceDispatch = {
 // Enter through the ordinary provided method so the provides-key tracker owns the call.
 const fixtureCalls = new WeakMap<
   AbortSignal,
-  { bound: BoundDeviceCall; io?: FixtureIO | undefined; hold?: DeviceStreamHold | undefined }
+  Pick<DeviceDispatch, "bound" | "io" | "hold" | "credentials">
 >();
 
 /** The one host entry for an isolated device provider call. The caller supplies the bound
@@ -1277,6 +1284,7 @@ export async function invokeIsolatedDevice(
   bound: BoundDeviceCall,
   call: Extract<DeviceCall, { method: DeviceHostMethod }>,
   io?: FixtureIO,
+  credentials?: ExecCredentials,
 ) {
   const link = linkSignals([bound.signal]);
   // a bound stream carries its own byte cap; an unbound one keeps the unary life below
@@ -1309,7 +1317,7 @@ export async function invokeIsolatedDevice(
       bound.signal.aborted
     )
       throw new IsolatedRpcError("refused");
-    fixtureCalls.set(link.signal, { bound, io, ...(hold && { hold }) });
+    fixtureCalls.set(link.signal, { bound, io, credentials, ...(hold && { hold }) });
     const value = await invokeDeviceMethod(point, call, link.signal);
     // A stream keeps the caller's link and binding: its close ends them.
     if (hold && value !== hold.stream) throw new IsolatedRpcError("refused");
@@ -1931,6 +1939,7 @@ async function bind(
                     ),
                 },
                 ...(e2b?.create && { store: e2b.create.store }),
+                execInputs: () => device.credentials ?? {},
                 effective: async () => {
                   // F2 (#2312): one row per provider, keyed by the bound provider that prepare()
                   // matches against the engine kind. A provider without a row refuses.
@@ -1954,19 +1963,15 @@ async function bind(
                     ...(deviceEngines?.e2b && {
                       "device-e2b": async () => {
                         if (!e2b) throw new IsolatedRpcError("refused");
-                        // Create finality (#2312 PR 4): the intent first, then the send.
-                        if (call.method === "create")
-                          return {
-                            engine: await e2bCreateEngine(
-                              e2b,
-                              bound,
-                              reviewedE2bConfig(deploymentSchema, config),
-                            ),
-                          };
-                        await e2bHostRoute(e2b, bound);
-                        // Work and its profile come with the v2 agent (spec §10, PR 5); until
-                        // then the reachable route refuses.
-                        throw new IsolatedRpcError("refused");
+                        const reviewed = reviewedE2bConfig(deploymentSchema, config);
+                        return {
+                          engine: {
+                            kind: "device-e2b",
+                            call,
+                            dispatch: (active, attempt, credentials) =>
+                              e2bDispatch(e2b, active, call, reviewed, attempt, credentials),
+                          },
+                        };
                       },
                     }),
                   };
@@ -2092,8 +2097,8 @@ async function bind(
           { method, args },
           {
             descriptor: snapshot,
-            // Written bytes cross the machine socket as base64 inside one frame.
-            maxWriteBytes: io ? Math.floor((io.gateway.maxFrameBytes * 3) / 4) : 0,
+            // Only local devices transfer the bytes in a machine socket frame.
+            maxWriteBytes: deviceWriteLimit(bound.provider, io),
           },
         );
         if (parsed.method !== "report" && !isDeviceWorkMethod(parsed.method))
@@ -2127,7 +2132,14 @@ async function bind(
                 // A broker step goes out through the gateway route the caller captured.
                 roles: method === "report" ? ["worker", "api", "gateway"] : ["gateway"],
                 deadline: bound.parentDeadline,
-                device: { bound, descriptor: snapshot, call, io, hold },
+                device: {
+                  bound,
+                  descriptor: snapshot,
+                  call,
+                  io,
+                  hold,
+                  credentials: ticket.credentials,
+                },
                 ...(principal.kind === "account" && {
                   admission: {
                     accountId: principal.accountId,
