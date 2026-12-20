@@ -930,14 +930,19 @@ describe("runModelStep", () => {
     });
     await say("hi");
     const ac = new AbortController();
-    const t0 = Date.now();
-    // the abort must land inside the retry wait, after the stub's throw has been handled; no
-    // seam marks that point.
-    setTimeout(() => ac.abort(), 100);
-    const r = await step({
+    const pending = step({
       signal: ac.signal,
       agent: agentWith({ model: { provider: "stub", model: "busy" } }),
     });
+    // The abort must land inside the retry wait. The first attempt's model_call row marks that its
+    // failure was handled; a fixed timer raced a slow first attempt under load (no row at all).
+    await vi.waitFor(async () => expect(await ofType("model_call")).toHaveLength(1), {
+      timeout: 4_000,
+      interval: 20,
+    });
+    const t0 = Date.now();
+    ac.abort();
+    const r = await pending;
     expect(Date.now() - t0).toBeLessThan(2_500);
     expect(r).toMatchObject({ aborted: true, content: [] });
     expect(await ofType("model_call")).toHaveLength(1);
