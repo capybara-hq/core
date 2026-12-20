@@ -18,15 +18,5 @@ export function serviceWork(
   writer: string,
   call: DeviceCall,
 ) {
-  return work(
-    decodeAgentBytes,
-    vm,
-    bound,
-    {
-      admitService: (accountId, name, tag) =>
-        backend.admitService(bound, writer, accountId, name, tag),
-      serviceStopped: (name) => backend.serviceStopped(bound, writer, name),
-    },
-    call,
-  );
+  return work(decodeAgentBytes, vm, bound, backend, writer, call);
 }

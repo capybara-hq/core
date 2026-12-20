@@ -37,8 +37,14 @@ export interface ServiceTransport {
 
 /** Both callbacks run under the transport's existing writer for the bound device. */
 interface ServiceAdmission {
-  admitService(accountId: string, name: string, tag: string): Promise<unknown>;
-  serviceStopped(name: string): Promise<unknown>;
+  admitService(
+    bound: BoundDeviceCall,
+    writer: string,
+    accountId: string,
+    name: string,
+    tag: string,
+  ): Promise<unknown>;
+  serviceStopped(bound: BoundDeviceCall, writer: string, name: string): Promise<unknown>;
 }
 
 type DecodeBytes = (value: unknown) => Buffer;
@@ -279,6 +285,7 @@ export async function serviceWork(
   vm: ServiceTransport,
   bound: BoundDeviceCall,
   admission: ServiceAdmission,
+  writer: string,
   call: DeviceCall,
 ) {
   switch (call.method) {
@@ -296,7 +303,7 @@ export async function serviceWork(
           Buffer.from(value).toString("base64"),
         ]),
       );
-      await admission.admitService(bound.principal.accountId, spec.name, tag);
+      await admission.admitService(bound, writer, bound.principal.accountId, spec.name, tag);
       const result = await vm.agent("service.ensure", { spec: { ...spec, files }, filesDigest }, [
         tag,
       ]);
@@ -312,7 +319,7 @@ export async function serviceWork(
       z.strictObject({ name: z.literal(name), stopped: z.literal(true) }).parse(
         await vm.agent("service.stop", { name }),
       );
-      await admission.serviceStopped(name);
+      await admission.serviceStopped(bound, writer, name);
       return null;
     }
     case "serviceRequest": {
