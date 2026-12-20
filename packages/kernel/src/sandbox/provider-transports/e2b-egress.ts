@@ -2,9 +2,10 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 
 export type E2bNetworkPolicy = {
-  allow_internet_access?: boolean;
+  allow_internet_access: boolean;
   allowOut?: string[];
   denyOut?: string[];
+  dnsServers?: string[];
 };
 
 // SandboxDetail separates the internet switch from the network object.
@@ -16,6 +17,7 @@ const detail = z.object({
   network: z.strictObject({
     allowOut: z.array(z.string()).optional(),
     denyOut: z.array(z.string()).optional(),
+    dnsServers: z.array(z.string()).optional(),
     allowPublicTraffic: z.boolean().nullish(),
     exposeLocalhostPorts: z.boolean().nullish(),
     maskRequestHost: z.string().optional(),
@@ -24,17 +26,14 @@ const detail = z.object({
 });
 
 /** Check only a fresh, independently identity-checked GET /sandboxes/{id}. */
-export function confirmsE2bNetwork(
-  response: unknown,
-  expected: E2bNetworkPolicy,
-  priorSwitch?: boolean,
-): boolean {
+export function confirmsE2bNetwork(response: unknown, expected: E2bNetworkPolicy): boolean {
   const parsed = detail.safeParse(response);
   if (!parsed.success) return false;
   const { allowInternetAccess, network } = parsed.data;
   return (
-    allowInternetAccess === (expected.allow_internet_access ?? priorSwitch) &&
+    allowInternetAccess === expected.allow_internet_access &&
     isDeepStrictEqual(network.allowOut, expected.allowOut) &&
-    isDeepStrictEqual(network.denyOut, expected.denyOut)
+    isDeepStrictEqual(network.denyOut, expected.denyOut) &&
+    isDeepStrictEqual(network.dnsServers, expected.dnsServers)
   );
 }

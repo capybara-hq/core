@@ -1445,6 +1445,25 @@ describe("isolated lifecycle", () => {
       run(c, "destroyByName", { name: "cap-device-" + c.deviceId, fence: null }),
     ).rejects.toThrow();
   });
+  it("refuses a network PUT conflict if the VM pauses immediately after connect", async () => {
+    const { call, h, vm } = await instance();
+    const spy = agent();
+    let status: number | undefined;
+    try {
+      rewrite = async (url, response) => {
+        if (url.endsWith("/connect")) vm.state = "paused";
+        if (url.endsWith("/network")) status = response.status;
+        return undefined;
+      };
+      await expect(run(call, "resume", { h, rules })).rejects.toThrow();
+      expect(status).toBe(409);
+      expect(fake.calls.at(-1)?.method).toBe("PUT");
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      rewrite = undefined;
+      spy.mockRestore();
+    }
+  });
   it("checks sandbox details immediately after each PUT, never GET network", async () => {
     const { call, h } = await instance();
     const spy = agent();
@@ -1487,51 +1506,86 @@ describe("isolated lifecycle", () => {
       spy.mockRestore();
     }
   });
-  it.each(["exact", "extra destination", "changed switch"])(
-    "matches exact allowlist evidence (%s)",
-    async (mode) => {
-      const { call, h } = await instance();
-      const spy = agent();
-      const scopedRules = {
-        ...rules,
-        privateHosts: [],
-        publicNetwork: { allowlist: ["example.com"] },
-      };
-      try {
-        if (mode !== "exact")
-          rewrite = async (url, r) => {
-            if (
-              !url.endsWith("/sandboxes/" + h.id) ||
-              fake.calls.at(-2)?.method !== "PUT" ||
-              !(fake.calls.at(-2)?.body as { allowOut?: string[] } | undefined)?.allowOut
-            )
-              return;
-            const detail = (await r.json()) as { network: object };
-            if (mode === "changed switch")
-              return Response.json({ ...detail, allowInternetAccess: true });
-            return Response.json({
-              ...detail,
-              network: { ...detail.network, allowOut: ["example.com", "other.invalid"] },
-            });
-          };
-        const started = withOrgScope(org, () =>
-          e2bDispatch(
-            deps(),
-            { ...call, method: "resume" },
-            { method: "resume", args: { h, rules: scopedRules } },
-            { ...config(), domainAllowlist: true },
-            () => {},
-            {},
-          ),
-        );
-        if (mode !== "exact") await expect(started).rejects.toThrow();
-        else await expect(started).resolves.toBe("resumed");
-      } finally {
-        rewrite = undefined;
-        spy.mockRestore();
+  it("disables internet when narrowing open to an allowlist without a reboot", async () => {
+    const { call, h, vm } = await instance();
+    const spy = agent();
+    try {
+      await run(call, "resume", { h, rules });
+      expect(vm.allowInternetAccess).toBe(true);
+      fake.calls.length = 0;
+      const scoped = { ...rules, privateHosts: [], publicNetwork: { allowlist: ["example.com"] } };
+      await withOrgScope(org, () =>
+        e2bDispatch(
+          deps(),
+          { ...call, method: "readFile" },
+          { method: "readFile", args: { h, path: "/workspace/a", maxBytes: 2, rules: scoped } },
+          { ...config(), domainAllowlist: true },
+          () => {},
+          {},
+        ),
+      );
+      expect(fake.calls.some((c) => c.path.endsWith("/connect"))).toBe(false);
+      expect(vm.allowInternetAccess).toBe(false);
+      expect(fake.calls.find((c) => c.method === "PUT")?.body).toMatchObject({
+        allow_internet_access: false,
+        allowOut: ["example.com"],
+        dnsServers: ["8.8.8.8"],
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+  it.each([
+    ["exact", undefined],
+    ["extra destination", { allowOut: ["example.com", "other.invalid"] }],
+    ["changed switch", { allowInternetAccess: true }],
+    ["missing DNS", { dnsServers: undefined }],
+    ["extra DNS", { dnsServers: ["8.8.8.8", "8.8.4.4"] }],
+    ["different DNS", { dnsServers: ["8.8.4.4"] }],
+  ] as const)("matches exact allowlist evidence (%s)", async (_, override) => {
+    const { call, h, vm } = await instance();
+    const spy = agent();
+    const scopedRules = {
+      ...rules,
+      privateHosts: [],
+      publicNetwork: { allowlist: ["example.com"] },
+    };
+    try {
+      if (override)
+        rewrite = async (url, r) => {
+          if (
+            !url.endsWith("/sandboxes/" + h.id) ||
+            fake.calls.at(-2)?.method !== "PUT" ||
+            !(fake.calls.at(-2)?.body as { allowOut?: string[] } | undefined)?.allowOut
+          )
+            return;
+          const detail = (await r.json()) as { network: object };
+          return Response.json(
+            "allowInternetAccess" in override
+              ? { ...detail, ...override }
+              : { ...detail, network: { ...detail.network, ...override } },
+          );
+        };
+      const started = withOrgScope(org, () =>
+        e2bDispatch(
+          deps(),
+          { ...call, method: "resume" },
+          { method: "resume", args: { h, rules: scopedRules } },
+          { ...config(), domainAllowlist: true },
+          () => {},
+          {},
+        ),
+      );
+      if (override) await expect(started).rejects.toThrow();
+      else {
+        await expect(started).resolves.toBe("resumed");
+        expect(vm.network).toMatchObject({ dnsServers: ["8.8.8.8"] });
       }
-    },
-  );
+    } finally {
+      rewrite = undefined;
+      spy.mockRestore();
+    }
+  });
   it("refuses an open readback that lost the denied ranges", async () => {
     const { call, h } = await instance();
     const spy = agent();

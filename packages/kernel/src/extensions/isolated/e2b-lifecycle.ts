@@ -164,14 +164,6 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
     return state;
   }
   async function network(policy: E2bNetworkPolicy) {
-    // E2B retains the previous internet switch when a rule update omits it.
-    // A boot close always specifies false and must be the first call after connect.
-    let priorSwitch: boolean | undefined;
-    if (policy.allow_internet_access === undefined) {
-      const prior = await inspect();
-      if (prior.state !== "running" || typeof prior.allowInternetAccess !== "boolean") refuse();
-      priorSwitch = prior.allowInternetAccess;
-    }
     try {
       if ((await api("PUT", path + "/network", policy)) !== null) refuse();
     } catch (error) {
@@ -182,7 +174,7 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
       }
       throw error;
     }
-    if (!confirmsE2bNetwork(await inspect(), policy, priorSwitch)) refuse();
+    if (!confirmsE2bNetwork(await inspect(), policy)) refuse();
   }
   async function pause() {
     if ((await inspect()).state === "paused") return false;

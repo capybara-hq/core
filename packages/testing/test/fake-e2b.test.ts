@@ -139,9 +139,13 @@ describe("fake E2B create and inspect", () => {
     expect(await inspect()).toMatchObject({ allowInternetAccess: false, network: policy });
     expect((await api(f, "POST", path + "/pause", { memory: false })).status).toBe(204);
     expect((await api(f, "PUT", path + "/network", { allow_internet_access: false })).status).toBe(
-      404,
+      409,
     );
     expect(await inspect()).toMatchObject({ state: "paused", network: policy });
+    expect((await api(f, "DELETE", path)).status).toBe(204);
+    expect((await api(f, "PUT", path + "/network", { allow_internet_access: false })).status).toBe(
+      404,
+    );
   });
 
   it("drops the reply of a create but keeps its sandbox, once", async () => {

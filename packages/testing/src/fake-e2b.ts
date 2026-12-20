@@ -425,7 +425,7 @@ export async function startFakeE2B(opts: FakeE2BOptions = {}): Promise<FakeE2BSe
       if (!s) return notFound(res, m[1] as string);
       if (method === "GET")
         return sendJson(res, 404, { code: 404, message: "No GET network route" });
-      if (s.state !== "running") return sendJson(res, 404, { code: 404, message: "Paused" });
+      if (s.state !== "running") return sendJson(res, 409, { code: 409, message: "Paused" });
       // The switch is sticky when omitted. The egress arrays are replaced on each PUT.
       if (typeof body.allow_internet_access === "boolean")
         s.allowInternetAccess = body.allow_internet_access;
