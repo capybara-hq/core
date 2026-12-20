@@ -203,6 +203,7 @@ function setup(
   args: unknown = { h, req },
   id = 5,
   receive: (wire: string) => unknown = () => null,
+  role: "api" | "gateway" | "worker" = "gateway",
 ) {
   const ac = new AbortController();
   const call: BoundDeviceCall = {
@@ -221,7 +222,7 @@ function setup(
   };
   const scope = {
     mode: "org",
-    role: "gateway",
+    role,
     lane: "A",
     revision: "rev",
     orgId: "o7",
@@ -763,6 +764,25 @@ it.each([
     call.dispose();
   }
 });
+it.each(["api", "worker"] as const)(
+  "allows %s relay work but no stream or local connection control",
+  async (role) => {
+    const unary = setup("suspend", { h }, 1, undefined, role);
+    const stream = setup("openStream", { h, target: { service: name } }, 1, undefined, role);
+    try {
+      expect(() => prepareLocal(unary.call, unary.options)).not.toThrow();
+      expect(() => prepareLocal(stream.call, stream.options)).toThrow();
+      await expect(
+        localControl(unary.call, unary.controls, unary.options.gateway, "stop"),
+      ).rejects.toThrow();
+      expect(unary.send).not.toHaveBeenCalled();
+      expect(stream.send).not.toHaveBeenCalled();
+    } finally {
+      unary.call.dispose();
+      stream.call.dispose();
+    }
+  },
+);
 it.each(["online", "capacity", "drain", "stop"] as const)("pins the %s control", async (kind) => {
   const endpoint = capture("local", [kind]);
   const { call, options } = setup("suspend", { h }, 1, (w) => endpoint.receiveJson(w));

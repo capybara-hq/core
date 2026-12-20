@@ -2129,8 +2129,16 @@ async function bind(
               codecCall: {
                 point: deviceProviderCodec.point,
                 method,
-                // A broker step goes out through the gateway route the caller captured.
-                roles: method === "report" ? ["worker", "api", "gateway"] : ["gateway"],
+                // The host-bound local route relays unary work to the socket holder.
+                // Streams open here. Other transports keep their existing role requirement.
+                roles:
+                  method === "report" ||
+                  (bound.provider === "device-local" &&
+                    bound.connection &&
+                    io &&
+                    method !== "openStream")
+                    ? ["worker", "api", "gateway"]
+                    : ["gateway"],
                 deadline: bound.parentDeadline,
                 device: {
                   bound,
