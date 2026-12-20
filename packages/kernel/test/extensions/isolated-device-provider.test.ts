@@ -469,6 +469,20 @@ it("registers a real device child only through the test grant", async () => {
       const tag = "01d1a949-e568-7000-8000-000000000008";
       const target = capture("local", ["kill"]);
       const kill = bound("kill");
+      // Hold every ordinary org preflight as well, independently of unary saturation.
+      for (let i = 0; i < options.quota.limits().preflightsPerOrg; i++) {
+        const slot = options.quota.admitPreflight(
+          "o7",
+          "gateway",
+          false,
+          `ordinary-${i}`,
+          undefined,
+          undefined,
+          false,
+        );
+        if (typeof slot !== "function") throw Error("Expected an immediate ordinary preflight");
+        releases.push(slot);
+      }
       const beforeControls = stepsSeen.mock.calls.length;
       const results = await Promise.allSettled([
         withOrgScope("o7", () =>
