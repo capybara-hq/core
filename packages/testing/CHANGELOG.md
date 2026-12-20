@@ -1,5 +1,27 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.113
+
+### Patch Changes
+
+- 2ecb89d: Verify E2B network updates through sandbox details before continuing work or pausing for erasure.
+  The fake E2B server now reports the internet switch and egress rules on sandbox inspection.
+- e27b346: Use the reviewed E2B domain when sandbox responses omit it. Reject conflicting domains.
+  The fake E2B server now omits the field by default, matching the hosted API.
+- ad40b31: Allow packed model conformance and comparison tests to capture kernel logs from both tiers.
+- Updated dependencies [ad40b31]
+- Updated dependencies [ad40b31]
+- Updated dependencies [cc46c4f]
+- Updated dependencies [cfa242f]
+- Updated dependencies [2ecb89d]
+- Updated dependencies [e27b346]
+- Updated dependencies [ad40b31]
+- Updated dependencies [ad40b31]
+- Updated dependencies [758ea12]
+- Updated dependencies [f5f478b]
+  - @capybara-hq/kernel@0.1.0-rc.206
+  - @capybara-hq/plugin-tools@0.1.0-rc.48
+
 ## 0.1.0-rc.112
 
 ### Patch Changes
