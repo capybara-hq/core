@@ -47,10 +47,6 @@ describe("vendor region profiles", () => {
     expect(origin({ region: "eu-central-1", workspaceId: "ws-1" })).toBe(
       "https://ws-1.eu-central-1.maas.aliyuncs.com",
     );
-    // Uppercase is accepted only after lowercasing (a host name is case-insensitive).
-    expect(origin({ region: "cn-hongkong", workspaceId: "WS-1" })).toBe(
-      "https://ws-1.cn-hongkong.maas.aliyuncs.com",
-    );
     expect(vendorRegionBase("bailian-v1", {})?.prefix).toBe("/api/v1");
   });
   it.each([
@@ -65,6 +61,8 @@ describe("vendor region profiles", () => {
     ["a workspace with a percent sign", "bailian-v1", { workspaceId: "ws%2e" }],
     ["a workspace with a slash", "bailian-v1", { workspaceId: "ws/x" }],
     ["an IDNA workspace label", "bailian-v1", { workspaceId: "xn--ws" }],
+    ["an uppercase workspace", "bailian-v1", { workspaceId: "WS-1" }],
+    ["a non-ASCII workspace", "bailian-v1", { workspaceId: "K" }],
     ["an uppercase IDNA workspace label", "bailian-v1", { workspaceId: "XN--ws" }],
     ["an overlong workspace", "bailian-v1", { workspaceId: `w${"x".repeat(63)}` }],
     ["a bad workspace in us-east-1", "bailian-v1", { region: "us-east-1", workspaceId: "a.b" }],

@@ -102,8 +102,8 @@ const own = (config: unknown, field: string): unknown =>
 
 /**
  * The origin and base prefix a profile chooses from one effective config, or undefined to refuse:
- * an unknown region, or a bad or missing workspace where one is required. A workspace is
- * lowercased, then must be one DNS label (`[a-z0-9][a-z0-9-]{0,62}`) not starting with `xn--`.
+ * an unknown region, or a bad or missing workspace where one is required. A workspace must
+ * already be one lowercase DNS label (`[a-z0-9][a-z0-9-]{0,62}`) not starting with `xn--`.
  */
 export function vendorRegionBase(
   profile: VendorRegionProfile,
@@ -124,9 +124,9 @@ export function vendorRegionBase(
   if (workspace !== undefined && blank(workspace)) workspace = undefined;
   if (typeof region !== "string") return;
   if (workspace !== undefined) {
-    if (typeof workspace !== "string") return;
+    if (typeof workspace !== "string" || !WORKSPACE.test(workspace) || workspace.startsWith("xn--"))
+      return;
     workspace = workspace.toLowerCase();
-    if (!WORKSPACE.test(workspace as string) || (workspace as string).startsWith("xn--")) return;
   }
   if (region === "us-east-1") return { origin: p.shared["us-east-1"], prefix: p.prefix };
   if (!(p.workspaceRegions as readonly string[]).includes(region)) return;
