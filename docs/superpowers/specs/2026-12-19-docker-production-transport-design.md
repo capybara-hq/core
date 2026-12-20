@@ -578,7 +578,12 @@ E2B's envd `process.Start`. The E2B owner agreed the rows below, and they bind b
 | `service.close <id>` | root | `{generation}` | `{id, generation, closed: true}` after reaping, also if absent |
 
 **Sandbox services and relays (shared by Docker and E2B, #2312).** Every service frame also
-requires `v: 2` and `agentDigest`. The rows specify the image contract. Each transport stays
+requires `v: 2`, `agentDigest` and `incarnation` from the verified `settle` result. The agent
+compares it with the current root-owned incarnation before every service operation, including
+an idempotent close. A mismatch refuses without touching a relay. The kernel pins the opening
+incarnation for the entire relay, including terminal cleanup. Every relay receipt echoes that
+incarnation alongside the relay id and allocation generation.
+The rows specify the image contract. Each transport stays
 gated until its image supports them. No `hostServices`, host placement, `service.network`,
 new network destination or listener is authorized here.
 
