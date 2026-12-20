@@ -36,6 +36,7 @@ import { OutboxService } from "../infra/outbox/outbox.service.js";
 import type { ExecutionClaim } from "../runtime/run-execution.js";
 import type { ExecPresentation, ManagedStartArgs } from "./held-operations.js";
 import type { KernelReadInvocation, KernelReadMethod } from "./kernel-read.js";
+import { replayedNetworkNotSent } from "./network-republish.js";
 import type { SandboxAuthorityOperation } from "./operation-authority.js";
 import { SandboxOperationAuthority } from "./operation-authority.js";
 import { describeOperationPayload, OperationPayloads } from "./operation-payloads.js";
@@ -150,7 +151,8 @@ export function operationResult(value: unknown): unknown {
       const refused = new SandboxScopeDeniedError(f.message);
       throw refused;
     }
-    if (f.kind === "not_sent") throw new DeviceRequestNotSentError(f.message);
+    if (f.kind === "not_sent")
+      throw replayedNetworkNotSent(f.message) ?? new DeviceRequestNotSentError(f.message);
     if (f.kind === "unsupported") throw new SandboxScopeDeniedError(f.message);
     if (f.kind === "failed") throw new ToolError(f.message, { kind: f.toolKind ?? "error" });
   }

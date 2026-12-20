@@ -13,13 +13,18 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { currentScope, withOrgScope } from "../../infra/database/org-scope.js";
 import { linkSignals } from "../../linked-signal.js";
+import { isNetworkRepublishRequired } from "../../sandbox/network-republish.js";
 import type { BoundDeviceCall } from "../../sandbox/provider-dispatch.js";
 import {
   type ExecCredentials,
   pinCredentials,
   resolveEnv,
 } from "../../sandbox/provider-transports/credentials.js";
-import { dockerTransport } from "../../sandbox/provider-transports/docker.js";
+import {
+  checkedDockerInput,
+  dockerTransport,
+  isDockerFrameRefusal,
+} from "../../sandbox/provider-transports/docker.js";
 import { e2bTransport } from "../../sandbox/provider-transports/e2b.js";
 import { prepareLocal } from "../../sandbox/provider-transports/local.js";
 import { untilAborted } from "../../until-aborted.js";
@@ -36,6 +41,7 @@ import {
 import { decodeDeviceError, encodeDeviceBrokerError } from "./codecs/device-provider-errors.js";
 import { CODEC_CONTROL_BYTES, checkControlReply } from "./codecs/framing.js";
 import type { CodecInvocation, CodecScope, CodecSinkBudget } from "./codecs/index.js";
+import { dockerOutcome } from "./device-docker-host.js";
 import {
   type CloudEngine,
   type DeviceCredentialStore,
@@ -255,12 +261,17 @@ function prepare(
       !bound.connection &&
       engine.work.method === bound.method &&
       !("secretEnv" in engine.work) &&
-      !("secureInput" in engine.work),
+      !("secureInput" in engine.work) &&
+      !("skillsSync" in engine.work),
   );
   const id = randomUUID();
   const localIds = bound.method === "create" || bound.method === "createFileSystem" ? [] : [id];
   if (engine.kind === "device-docker") {
-    const route = { ...engine.route, send: attempting(engine.route.send, attempt) };
+    const route = {
+      ...engine.route,
+      send: attempting(engine.route.send, attempt),
+      attach: attempting(engine.route.attach, attempt),
+    };
     const profile = structuredClone(engine.profile);
     const work = { ...engine.work, ...credentials };
     const step = { step: work.method, localIds };
@@ -274,13 +285,20 @@ function prepare(
           store,
         );
         requireBound(auth.kind === "device-docker");
-        return dockerTransport(
+        const result = await dockerTransport(
           { ...route, secret: auth.secret },
           profile,
           owner,
           work,
           id,
+          engine.skillsSync,
         ).dispatch(owner, step);
+        // Only a host-parsed call can settle. A raw capture fixture has no call.
+        if (engine.call) {
+          requireBound(engine.call.method === work.method);
+          observe({ call: engine.call, outcome: dockerOutcome(engine.call, result.value) });
+        }
+        return { accepted: true } as const;
       },
     };
   }
@@ -395,6 +413,17 @@ export async function dispatchDeviceStep(
   }
 }
 
+/** The transport refusals {@link invokeBound} raised itself: the only ones passed on as they are. */
+const refusals = new WeakSet<object>();
+/** A host transport's refusal; a hostile value (a throwing prototype) is none. */
+function republishRefusal(e: unknown): e is Error {
+  try {
+    return isNetworkRepublishRequired(e);
+  } catch {
+    return false;
+  }
+}
+
 /** The host owns the codec and the binding through the final callback. Fixture-only. */
 export async function runDeviceBroker(
   bound: BoundDeviceCall,
@@ -408,6 +437,7 @@ export async function runDeviceBroker(
       else bound.dispose();
     }
   } catch (error) {
+    if (typeof error === "object" && error !== null && refusals.has(error)) throw error;
     throw decodeDeviceError(publicFailure(error), { deviceId: bound.deviceId, timeoutMs: 0 });
   }
 }
@@ -422,6 +452,7 @@ async function invokeBound(
   let attempted = false;
   let notSent = false;
   let sends = 0;
+  let refused: Error | undefined;
   try {
     const { role, revision, orgId, mode } = codec.scope;
     const org = currentScope();
@@ -460,8 +491,13 @@ async function invokeBound(
     // defense in depth (5.3a): Docker and E2B stay unmarked until #2312
     requireBound(effectiveConfig.engine.kind === "device-local" || cloudEngines === true);
     const protectedValues = new Set<string>();
+    const inputs = execInputs?.(bound) ?? {};
+    const stdin = inputs.secureInput;
+    // Give malformed Docker stdin its fixed host diagnostic before generic pin validation.
     const credentials = pinCredentials(
-      execInputs?.(bound) ?? {},
+      effectiveConfig.engine.kind === "device-docker" && stdin
+        ? { ...inputs, secureInput: () => checkedDockerInput(stdin()) }
+        : inputs,
       (v) => protectedValues.add(v),
       bound.provider === "device-e2b",
     );
@@ -549,7 +585,19 @@ async function invokeBound(
       };
 
       await active.check();
-      const outcome = await prepared.dispatch(active);
+      let outcome: unknown;
+      try {
+        outcome = await prepared.dispatch(active);
+      } catch (error) {
+        // Kept host-side: the child sees only a public failure, and its reply cannot make one.
+        if (
+          republishRefusal(error) ||
+          ((bound.method === "exec" || bound.method === "startBackground") &&
+            isDockerFrameRefusal(error))
+        )
+          refused = error;
+        throw error;
+      }
       await active.check();
       const secret = Object.keys(credentials).length > 0;
       if (secret) {
@@ -637,6 +685,12 @@ async function invokeBound(
     }
     return outcome;
   } catch (error) {
+    // A republish refusal triggers a lease upgrade. An oversized command failed serialization
+    // before exec creation. Both are host diagnostics, even if an inspect has already run.
+    if (refused) {
+      refusals.add(refused);
+      throw refused;
+    }
     // Once a frame may have reached the machine, a lost, withheld or tampered answer leaves
     // the effect unknown. Only an observed definite "not sent" stays a definite failure.
     const seen = observed?.outcome as { ok?: unknown; error?: { kind?: unknown } } | undefined;

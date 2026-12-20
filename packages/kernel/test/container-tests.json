@@ -51,6 +51,7 @@
   "extensions/grant-read-failure-converge.dual.test.ts",
   "extensions/isolated-catalog-revocation.dual.test.ts",
   "extensions/install-cutover.dual.test.ts",
+  "extensions/isolated-device-capacity.container.test.ts",
   "extensions/isolated-grant-epoch.dual.test.ts",
   "extensions/isolated-gateway-reopen.test.ts",
   "extensions/isolated-model-lane.test.ts",
@@ -122,5 +123,6 @@
   "tools/sandbox/read-before-write.dual.test.ts",
   "ui/embed.dual.test.ts",
   "ui/m4-segment3.dual.test.ts",
-  "ui/ui-stream.dual.test.ts"
+  "ui/ui-stream.dual.test.ts",
+  "sandbox/device-docker-egress.container.test.ts"
 ]

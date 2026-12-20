@@ -421,11 +421,49 @@ export interface ConversationTarget {
   ): Promise<void>;
 }
 
+/** Viewer-localized notices have no free-form text or parameters. */
+export const EXTERNAL_NOTICE_CODES = Object.freeze([
+  "mode_change_required",
+  "version_unverified",
+  "version_unknown",
+  "version_newer",
+  "no_usable_options",
+  "approval_in_full_access",
+  "mode_changed",
+  "settings_not_applied",
+  "output_limit",
+  "binary_changed",
+] as const);
+export type ExternalNoticeCode = (typeof EXTERNAL_NOTICE_CODES)[number];
+
+/** Viewer-facing failures. Keep vendor output out of the localized summary. */
+export const EXTERNAL_TURN_FAILURE_CODES = Object.freeze([
+  "mode_rejected",
+  "invalid_config",
+  "not_logged_in",
+  "network",
+  "quota",
+  "rate_limit",
+  "policy",
+  "resume_failed",
+  "invalid_cwd",
+  "other",
+  "not_installed",
+  "outdated",
+  "identity_mismatch",
+  "process_exited",
+  "stopped",
+  "target_unavailable",
+  "start_failed",
+] as const);
+export type ExternalTurnFailureCode = (typeof EXTERNAL_TURN_FAILURE_CODES)[number];
+
 /**
  * What a target appends to an external conversation. User messages and the answers to requests are
  * written by the kernel, never by the extension.
  */
 export type ExternalEvent =
+  | { type: "external_notice"; payload: { noticeId: string; code: ExternalNoticeCode } }
   | { type: "external_message"; payload: { messageId: string; role: "assistant"; text: string } }
   | {
       type: "external_activity";
@@ -478,12 +516,23 @@ export type ExternalEvent =
         treeId?: string;
         /** The admitted message ID. */
         turnId?: string;
+        /** Only for a failed turn. Mutually exclusive with error. */
+        code?: ExternalTurnFailureCode;
+        /** Optional plain text for a coded failure. Remove sensitive material before sending. */
+        diagnostic?: string;
+        /** @deprecated Send code and an optional redacted diagnostic on failed turns. */
         error?: string;
       };
     };
 
 /** Why a target closed an `external_request` without an answer. */
-export type ExternalRequestCloseReason = "cancelled" | "expired" | "superseded";
+export type ExternalRequestCloseReason =
+  | "cancelled"
+  | "expired"
+  | "superseded"
+  | "restarted"
+  | "stopped"
+  | "turn_ended";
 
 /** The state of an external conversation a target reports with `setExternalState`. */
 export type ExternalConversationState = "running" | "waiting" | "idle" | "ended";
@@ -496,6 +545,8 @@ export const EXTERNAL_EVENT_LIMITS = {
   textBytes: 64 * 1024,
   /** UTF-8 bytes of a terminal tree diagnostic before sanitizing it for plain-text display. */
   treeErrorBytes: 1024,
+  /** Discard a larger diagnostic without losing the terminal event. */
+  diagnosticBytes: 1024,
   /** Characters of a title and of each language of an option label. */
   titleChars: 200,
   /** Characters of a `messageId`, `activityId` or `requestId` ({@link EXTERNAL_EVENT_ID_RE}). */
@@ -607,8 +658,47 @@ function denseEntries(value: unknown, at: string, max: number): unknown[] {
   return entries;
 }
 
+/** Host hooks for secrets known only at the storage boundary and body-free warnings. */
+export interface ExternalDiagnosticPolicy {
+  redact(text: string): string;
+  onOversize(code: ExternalTurnFailureCode, bytes: number): void;
+}
+
+function turnDiagnostic(
+  value: unknown,
+  at: string,
+  code: ExternalTurnFailureCode,
+  policy?: ExternalDiagnosticPolicy,
+): string | undefined {
+  if (value === undefined) return;
+  if (typeof value !== "string") throw new TypeError(`${at}.diagnostic must be a string`);
+  const size = bytes(value);
+  const limit = EXTERNAL_EVENT_LIMITS.diagnosticBytes;
+  if (size > limit) {
+    policy?.onOversize(code, size);
+    return;
+  }
+  // Redact complete values before display normalization. Never retain a partial credential.
+  const clean = (policy?.redact(value) ?? value)
+    .replace(/(\b(?:authorization|cookie)\s*:\s*)[^\r\n]*/gi, "$1[REDACTED]")
+    .replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]+/gu, " ")
+    .replace(/(https?:\/\/)[^\s/]+@/gi, "$1[REDACTED]@")
+    .replace(/\b(Bearer|Basic)\s+[^\s,;"']+/gi, "$1 [REDACTED]")
+    .replace(
+      /((?:api[-_]?key|(?:access[-_]?|refresh[-_]?|id[-_]?)?token|password|passwd|secret|authorization|cookie)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|[^&\s,;]+)/gi,
+      "$1[REDACTED]",
+    )
+    .replace(/\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)[\w.-]+/gi, "[REDACTED]")
+    .trim();
+  if (bytes(clean) > limit) {
+    policy?.onOversize(code, size);
+    return;
+  }
+  return clean || undefined;
+}
+
 /** Rebuild one event from its known fields. Terminal reports require an exact shape. */
-function parseOne(raw: unknown, at: string): ExternalEvent {
+function parseOne(raw: unknown, at: string, policy?: ExternalDiagnosticPolicy): ExternalEvent {
   const e = obj(raw, at);
   const p = obj(e.payload, `${at}.payload`);
   const pa = `${at}.payload`;
@@ -621,6 +711,16 @@ function parseOne(raw: unknown, at: string): ExternalEvent {
           messageId: id(p, "messageId", pa, EXTERNAL_EVENT_ID_RE, idChars),
           role: oneOf(p, "role", pa, ["assistant"] as const),
           text: bounded(p, "text", pa),
+        },
+      };
+    case "external_notice":
+      strictRecord(e, ["type", "payload"], at);
+      strictRecord(p, ["noticeId", "code"], pa);
+      return {
+        type: e.type,
+        payload: {
+          noticeId: id(p, "noticeId", pa, EXTERNAL_EVENT_ID_RE, idChars),
+          code: oneOf(p, "code", pa, EXTERNAL_NOTICE_CODES),
         },
       };
     case "external_activity": {
@@ -678,7 +778,14 @@ function parseOne(raw: unknown, at: string): ExternalEvent {
         type: "external_request_closed",
         payload: {
           requestId: id(p, "requestId", pa, EXTERNAL_EVENT_ID_RE, idChars),
-          reason: oneOf(p, "reason", pa, ["cancelled", "expired", "superseded"] as const),
+          reason: oneOf(p, "reason", pa, [
+            "cancelled",
+            "expired",
+            "superseded",
+            "restarted",
+            "stopped",
+            "turn_ended",
+          ] as const),
         },
       };
     case "tree_ended": {
@@ -701,10 +808,20 @@ function parseOne(raw: unknown, at: string): ExternalEvent {
     case "external_turn": {
       const state = oneOf(p, "state", pa, ["ended", "failed"] as const);
       const error = optionalBounded(p, "error", pa);
+      const code =
+        p.code === undefined ? undefined : oneOf(p, "code", pa, EXTERNAL_TURN_FAILURE_CODES);
+      if (code !== undefined && (state !== "failed" || error !== undefined))
+        throw new TypeError(`${pa}.code requires a failed turn without error`);
+      if (code === undefined && p.diagnostic !== undefined)
+        throw new TypeError(`${pa}.diagnostic requires a failure code`);
+      const diagnostic =
+        code === undefined ? undefined : turnDiagnostic(p.diagnostic, pa, code, policy);
       return {
         type: "external_turn",
         payload: {
           state,
+          ...(code !== undefined && { code }),
+          ...(diagnostic !== undefined && { diagnostic }),
           ...(p.treeId !== undefined && {
             treeId: id(p, "treeId", pa, EXTERNAL_EVENT_ID_RE, idChars),
           }),
@@ -722,15 +839,18 @@ function parseOne(raw: unknown, at: string): ExternalEvent {
 
 /**
  * Checks the events a target appends and returns them rebuilt from their known fields only
- * (unknown keys are refused on `tree_ended` and otherwise dropped). Reject caller-supplied
+ * (unknown keys are refused on `external_notice` and `tree_ended`, otherwise dropped). Reject caller-supplied
  * authority and obsolete proof fields.
  * Throws `TypeError` naming the field and the limit it breaks.
  */
-export function parseExternalEvents(x: unknown): ExternalEvent[] {
+export function parseExternalEvents(
+  x: unknown,
+  policy?: ExternalDiagnosticPolicy,
+): ExternalEvent[] {
   const events = denseEntries(x, "events", EXTERNAL_EVENT_LIMITS.events);
   let total = 1;
   const out = events.map((raw, i) => {
-    const e = parseOne(raw, `events[${i}]`);
+    const e = parseOne(raw, `events[${i}]`, policy);
     const size = bytes(JSON.stringify(e));
     if (size > EXTERNAL_EVENT_LIMITS.eventBytes)
       throw new TypeError(

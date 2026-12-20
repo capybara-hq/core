@@ -9,6 +9,7 @@ import {
   readBootstrapManifest,
 } from "@capybara-hq/kernel";
 import {
+  ISOLATED_DEVICE_TRANSPORTS_SINCE,
   ISOLATED_SINCE,
   ISOLATED_SURFACE_SINCE,
   PERMISSION_CATALOG_VERSION,
@@ -47,6 +48,7 @@ export async function checkBootstrapPreseed(root: string): Promise<Finding[]> {
     catalog?: unknown;
     isolatedSince?: unknown;
     isolatedSurfaceSince?: unknown;
+    isolatedDeviceTransportsSince?: unknown;
     reviews?: Record<string, unknown>;
   };
   try {
@@ -85,6 +87,14 @@ export async function checkBootstrapPreseed(root: string): Promise<Finding[]> {
   }
   if (canonicalPoints(preseed.isolatedSurfaceSince) !== canonicalPoints(ISOLATED_SURFACE_SINCE)) {
     findings.push(at(PRESEED_FILE, 1, `isolatedSurfaceSince differs from the catalog. ${FIX}`));
+  }
+  if (
+    canonicalPoints(preseed.isolatedDeviceTransportsSince) !==
+    canonicalPoints(ISOLATED_DEVICE_TRANSPORTS_SINCE)
+  ) {
+    findings.push(
+      at(PRESEED_FILE, 1, `isolatedDeviceTransportsSince differs from the catalog. ${FIX}`),
+    );
   }
   const hashes = HOSTS.map((h) => preseed.reviews?.[h]);
   if (!hashes.every((h) => typeof h === "string" && HASH.test(h))) {

@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, resolve as resolvePath } from "node:path";
@@ -161,7 +161,7 @@ import {
 import { ExtensionDbLogins } from "./db-logins.js";
 import { deployedE2bGrant, kernelE2bEndpoint } from "./e2b-endpoint-host.js";
 import { EffectiveConfigs } from "./effective-config.js";
-import type { HostIsolation } from "./execution-realm.js";
+import { type HostIsolation, UNQUALIFIED_DEVICE_PROVIDER } from "./execution-realm.js";
 import { GrantEpoch, grantEpochReader, grantEpochReadTimeoutMs } from "./grant-epoch.js";
 import { HookRegistry } from "./hooks.js";
 import { incompatibleExtensionPoint } from "./incompatible-extension-point.js";
@@ -194,6 +194,7 @@ import {
   stageConfiguredExtensionPackage,
 } from "./isolated/configured-package.js";
 import { type LaneDemandSample, LaneDemandStore, MINUTE_MS } from "./isolated/demand.js";
+import { takeDockerRow } from "./isolated/device-docker-host.js";
 import {
   IsolatedExtensionQuota,
   type IsolatedLanes,
@@ -212,13 +213,19 @@ import { NetworkPolicyCache } from "./isolated/network-policy-cache.js";
 import { NodeBudgetReader } from "./isolated/node-budget.js";
 import { isolatedRevision } from "./isolated/revision.js";
 import {
+  endSandboxSession,
   probeExtensionSandboxChecks,
   readNodeBudget,
   type SandboxProbe,
   sweepExtensionSandboxOrphans,
 } from "./isolated/sandbox.js";
 import type { ReplicaIsolationRecord } from "./isolated/status.js";
-import { loadStorageFirst, StorageReadiness } from "./isolated/storage-readiness.js";
+import {
+  loadStorageFirst,
+  StorageGrantEpochMoved,
+  StorageReadiness,
+  StorageReadinessError,
+} from "./isolated/storage-readiness.js";
 import {
   assertPlacementFits,
   BOOTSTRAP_PIN_MOVED,
@@ -260,7 +267,12 @@ import {
   type RevisionFacts,
   revisionDecision,
 } from "./revision-approvals.js";
-import { instanceRevision, type RevisionIdentity, readLiveGrant } from "./revision-grants.js";
+import {
+  ExtensionRevisionGrants,
+  instanceRevision,
+  type RevisionIdentity,
+  readLiveGrant,
+} from "./revision-grants.js";
 import { RevisionReviews } from "./revision-review.js";
 import {
   type AdmissionLeaseState,
@@ -347,6 +359,12 @@ const CUTOVER_LANE_WARMUP_MS = 120_000;
 /** 部署已知插件名（配置声明 / 安装记录）缓存的有效期：路由闸门 503 / 404 用，跨副本靠它收敛。 */
 const KNOWN_NAMES_TTL_MS = 5_000;
 const ISOLATION_DIAGNOSTIC_TTL_MS = 2_000;
+
+type StorageStartup = {
+  signal: AbortSignal;
+  preparing: boolean;
+  sameGrant: (identity: string) => boolean;
+};
 
 type HostAdmission = AdmissionGrant & {
   unavailable?: true;
@@ -1267,7 +1285,7 @@ export class ExtensionHost {
   private readonly isolatedLanes = new WeakMap<ExtensionInstance, IsolatedLanes>();
   private readonly isolatedWarmChecks = new WeakMap<
     ExtensionInstance,
-    (orgId?: string, startup?: AbortSignal) => Promise<boolean>
+    (orgId?: string, startup?: StorageStartup) => Promise<boolean>
   >();
   private readonly isolatedCutovers = new Map<string, IsolatedCutover>();
   private readonly withdrawnCutovers = new Map<string, ExtensionInstance>();
@@ -1302,8 +1320,11 @@ export class ExtensionHost {
   private readonly usageCounters = new ExtensionUsageCounters();
   private readonly usageFlusher: ExtensionUsageFlusher;
   private readonly unobserveEpochLag: () => void;
+  private readonly sandboxSession = randomUUID();
   /** This replica's view of its node's sandbox budget (3.1b), started with the first isolated instance. */
-  private nodeBudget: { reader: NodeBudgetReader; unobserve: () => void } | undefined;
+  private nodeBudget:
+    | { engineUrl: string; reader: NodeBudgetReader; unobserve: () => void }
+    | undefined;
   private capacityCache: { from: unknown; limits: IsolatedCapacity } | undefined;
   private readonly executionTier = new Map<string, ExtensionTier>();
   private policyExpected = new Map<string, readonly string[]>();
@@ -1513,6 +1534,9 @@ export class ExtensionHost {
     @Optional()
     @Inject(ConnectorReferences)
     private readonly connectorReferences?: Pick<ConnectorReferences, "claim">,
+    @Optional()
+    @Inject(ExtensionRevisionGrants)
+    private readonly pendingGrants?: Pick<ExtensionRevisionGrants, "owePendingProviderStops">,
   ) {
     const c = config.get();
     this.hooks = new HookRegistry({
@@ -2814,6 +2838,12 @@ export class ExtensionHost {
           (grant.state === "approved" || grant.state === "partially_revoked");
         if (placement.placement === "pending_review" && live) {
           awaitingReview.set(d.name, pendingReviewDetail(placement));
+          if (d.sha512 && grant.realms.server?.includes(UNQUALIFIED_DEVICE_PROVIDER)) {
+            await this.pendingGrants?.owePendingProviderStops(
+              { plugin: d.name, version: d.version, sha512: d.sha512 },
+              grant.generation,
+            );
+          }
           continue;
         }
         if (placement.placement === "unavailable") {
@@ -3653,6 +3683,8 @@ export class ExtensionHost {
         this.logFailure(name, a.sha256, reason, e, { version: manifest.version });
       }
       await this.writeStatus({ ...base, state: "failed", reason, detail, ...dbLoginFailureOf(e) });
+      if (e instanceof StorageReadinessError && this.requiredStorage?.name === name)
+        this.storageReason = `${reason}: ${detail}`;
       if (a.fatal && a.isolated && admission?.refuseDeclaration) {
         throw new Error(`Configured extension ${name} was refused: ${errMsg(e)}`, { cause: e });
       }
@@ -4566,11 +4598,20 @@ export class ExtensionHost {
       const check = this.isolatedWarmChecks.get(inst);
       if (!lanes || !check) throw new Error("Object storage registration is missing");
       this.grantEpoch.start();
+      const preparing = !recover && !this.workersOpen && !this.registry.current(inst.name);
+      let identity: string | undefined;
+      const sameGrant = (observed: string) => {
+        identity ??= observed;
+        return identity === observed;
+      };
       await gate.verify(
         lanes,
         async (signal) => {
           await this.grantEpoch.ensureFresh();
-          return check(undefined, startup ? signal : undefined);
+          return check(
+            undefined,
+            startup || preparing ? { signal, preparing, sameGrant } : undefined,
+          );
         },
         this.reloadSetupTimeoutMs(),
         // abort-any(rare): one per local storage verification
@@ -5491,7 +5532,7 @@ export class ExtensionHost {
     let active: ExtensionInstance | undefined;
     let startLease: (() => Promise<void>) | undefined;
     let lanes: IsolatedLanes | undefined;
-    let warmCheck: ((orgId?: string, startup?: AbortSignal) => Promise<boolean>) | undefined;
+    let warmCheck: ((orgId?: string, startup?: StorageStartup) => Promise<boolean>) | undefined;
     const authority = spec.isolated ? new AbortController() : undefined;
     const storageGate =
       authority && spec.manifest.provides.includes(OBJECT_STORE_EXTENSION_POINT)
@@ -5562,9 +5603,13 @@ export class ExtensionHost {
           declaredSha512 === null
             ? undefined
             : { version: declaredVersion, sha512: declaredSha512 };
-        const checkGrant = (orgId?: string): Promise<boolean> => {
+        const checkGrant = (
+          orgId?: string,
+          sameGrant?: StorageStartup["sameGrant"],
+        ): Promise<boolean> => {
           const read = () =>
             readIsolatedGrant(db, {
+              sameGrant,
               plugin: name,
               installedSha: spec.source === "install" ? spec.sha256 : undefined,
               ...(spec.source !== "install" && { revision: declaredRevision }),
@@ -5573,19 +5618,31 @@ export class ExtensionHost {
             });
           return orgId === undefined ? read() : withOrgScope(orgId, read);
         };
-        const checkWarmGrant = async (orgId?: string, startup?: AbortSignal): Promise<boolean> => {
+        const checkWarmGrant = async (
+          orgId?: string,
+          startup?: StorageStartup,
+        ): Promise<boolean> => {
           const epoch = this.grantEpoch.fresh();
           if (authority.signal.aborted || this.closed || epoch === undefined) return false;
           if (startup && storageGate && orgId === undefined) {
-            // A sibling publishing its status can advance the deployment epoch while
-            // the already published store is being checked before serving. Only a
-            // fresh, stable read of the same live store can confirm the new epoch.
-            const live = () => current() && !this.stopping && !startup.aborted;
-            if (!live() || !(await checkGrant()) || !live()) return false;
+            // Before publication only the candidate with an empty registry slot can
+            // recheck. After publication the same instance must still own the slot.
+            const live = () =>
+              active !== undefined &&
+              !authority.signal.aborted &&
+              !this.closed &&
+              !this.stopping &&
+              !startup.signal.aborted &&
+              (startup.preparing ? !this.workersOpen && !this.registry.current(name) : current());
+            const verify = () => checkGrant(undefined, startup.sameGrant);
+            if (!live() || !(await verify()) || !live()) return false;
             const observed = this.grantEpoch.fresh();
             if (observed === undefined) return false;
             if (observed === epoch) return true;
-            return (await checkGrant()) && live() && this.grantEpoch.fresh() === observed;
+            // Allow one sibling publication within the original readiness deadline.
+            if (!(await verify()) || !live()) return false;
+            if (this.grantEpoch.fresh() !== observed) throw new StorageGrantEpochMoved();
+            return true;
           }
           return (
             (await (stage && !active
@@ -5732,6 +5789,7 @@ export class ExtensionHost {
           // the revision's gate follows rotations: the hint and the 28P01 path re-read the row
           credentials: this.dbCredentials(name),
           sandbox: {
+            session: this.sandboxSession,
             engineUrl: isolation.engineUrl,
             image: isolation.image,
             postgresSocket: isolation.postgresSocket,
@@ -5795,7 +5853,7 @@ export class ExtensionHost {
               )
               .catch(() => {});
           },
-          onStartFailure: ({ mode, orgId, failure, category, isolationCheck }) => {
+          onStartFailure: ({ mode, orgId, failure, category, reason, isolationCheck }) => {
             this.laneStartWarnings(name, (suppressed) =>
               this.log.warn("Isolated extension lane failed to start", {
                 plugin: name,
@@ -5803,6 +5861,7 @@ export class ExtensionHost {
                 ...(orgId !== undefined && { orgId }),
                 failure,
                 ...(category !== undefined && { category }),
+                ...(reason !== undefined && { reason }),
                 ...(isolationCheck !== undefined && { isolationCheck }),
                 suppressed,
               }),
@@ -5833,6 +5892,7 @@ export class ExtensionHost {
           webFetchMaxChars: () => this.config.get().web.fetch.maxPageChars,
           codecSinkBudget: this.codecSinkBudget,
           deviceEngines: {
+            ...(name === "device-docker" && { docker: takeDockerRow }),
             e2b: () => ({
               db: this.kernelDbHandle,
               endpoint: this.e2bEndpoint(),
@@ -6888,6 +6948,7 @@ export class ExtensionHost {
     this.grantEpoch.stop();
     const demandStopped = this.laneDemand?.stop();
     this.unobserveEpochLag();
+    const engineUrl = this.nodeBudget?.engineUrl;
     this.nodeBudget?.reader.stop();
     this.nodeBudget?.unobserve();
     this.nodeBudget = undefined;
@@ -6937,6 +6998,11 @@ export class ExtensionHost {
         this.log.error("plugin close failed", { plugin: inst.name, err: e });
       }
     }
+    if (engineUrl) {
+      await endSandboxSession(engineUrl, this.sandboxSession).catch(() => {
+        this.log.warn("Could not confirm the end of the extension sandbox session");
+      });
+    }
     // Every isolated call has ended: book and flush this replica's last usage increments.
     await this.usageFlusher.stop();
   }
@@ -6949,7 +7015,11 @@ export class ExtensionHost {
         onError: (err) => this.log.warn("reading the node's sandbox budget failed", { err }),
       });
       reader.start();
-      this.nodeBudget = { reader, unobserve: observeNodeSandboxBytes(() => reader.bytes()) };
+      this.nodeBudget = {
+        engineUrl,
+        reader,
+        unobserve: observeNodeSandboxBytes(() => reader.bytes()),
+      };
     }
     return this.nodeBudget.reader;
   }

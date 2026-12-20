@@ -3,6 +3,10 @@ import * as sdk from "@capybara-hq/plugin-sdk";
 import { parseDeviceServiceRules, parseOpResult } from "@capybara-hq/plugin-sdk/device-protocol";
 import { z } from "zod";
 import { checkDeviceProvider, E2B_DEVICE_METHODS } from "../../../ctx/device-provider-check.js";
+import {
+  DOCKER_TRANSPORT_DECLARATIONS,
+  DOCKER_TRANSPORT_METHODS,
+} from "../../../sandbox/provider-transports/docker.js";
 import { IsolatedRpcError } from "../rpc-frame.js";
 import { deviceJson } from "./device-controls.js";
 import {
@@ -104,9 +108,17 @@ export function parseDeviceDescriptor(
   dialIn?: { protocol: string },
 ) {
   const raw = codecValue(descriptor, value);
-  const declarations = sdk.assertDeviceProviderDeclarations(raw.declarations);
-  const supported = new Set(raw.methods);
-  if (supported.size !== raw.methods.length) invalid();
+  const declarations = transportDeclarations(
+    plugin,
+    sdk.assertDeviceProviderDeclarations(raw.declarations),
+  );
+  if (new Set(raw.methods).size !== raw.methods.length) invalid();
+  // device-docker gets the transport's methods only (its declarations above, likewise).
+  const supported = new Set(
+    plugin === "device-docker"
+      ? raw.methods.filter((m) => DOCKER_TRANSPORT_METHODS.has(m))
+      : raw.methods,
+  );
   const e2b = raw.transport === "e2b";
   if (e2b !== (plugin === E2B_PLUGIN)) invalid();
   if (
@@ -125,12 +137,27 @@ export function parseDeviceDescriptor(
   checkDeviceProvider(plugin, impl, dialIn);
   const snapshot = {
     [validated]: true as const,
+    docker: plugin === "device-docker",
     declarations,
     methods: Object.freeze(methodNames.filter((key) => supported.has(key))),
     ...(e2b && { transport: "e2b" as const }),
   };
   Object.defineProperty(snapshot, validated, { enumerable: false });
+  Object.defineProperty(snapshot, "docker", { enumerable: false });
   return Object.freeze(snapshot);
+}
+
+/**
+ * device-docker's work is served by the kernel's `dockerTransport` in both placements, so its
+ * declarations are the transport's, not the child's (spec 2026-12-19 docker production transport
+ * §2.1, Must fix 8): a revision that claims a capability the transport does not enforce is
+ * refused, and one that claims less is given the transport's set.
+ */
+function transportDeclarations(plugin: string, declared: sdk.DeviceProviderDeclarations) {
+  if (plugin !== "device-docker") return declared;
+  for (const key of Object.keys(declared) as (keyof sdk.DeviceProviderDeclarations)[])
+    if (declared[key] && !DOCKER_TRANSPORT_DECLARATIONS[key]) invalid();
+  return { ...DOCKER_TRANSPORT_DECLARATIONS };
 }
 
 export function describeDeviceProvider(
@@ -329,7 +356,8 @@ function checkDeclaredCall(call: DeviceCall, descriptor: ReturnType<typeof parse
   if (!descriptor.methods.includes(call.method)) invalid();
   const d = descriptor.declarations;
   if (
-    (call.method === "list" || call.method === "scan" || call.method === "lowerCeiling") &&
+    (((call.method === "list" || call.method === "scan") && !descriptor.docker) ||
+      call.method === "lowerCeiling") &&
     !d.owner
   )
     invalid();

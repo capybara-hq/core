@@ -212,9 +212,9 @@ export function permissionKeys(set: PermissionKeyInput): string[] {
  * plan task 2.5b marks isolatable; 11: counter@1 and identity-source@1 (2.5c, 2.5a), see
  * {@link ISOLATED_SINCE}). Version 12 marks connector@1, web-fetch@1, HTTP access levels and UI embeds.
  * Version 13 adds named device Engines. Version 14 isolates policy hooks. Version 15 marks
- * object-store@1.
+ * object-store@1. Version 17 marks dial-in device providers and conversation-target@1.
  */
-export const PERMISSION_CATALOG_VERSION = 15;
+export const PERMISSION_CATALOG_VERSION = 17;
 
 /** Risk levels shown during permission review. */
 export type PermissionRisk =
@@ -519,6 +519,12 @@ export const PERMISSION_CATALOG = {
     risk: "fullAccess",
     reason: "The deployment config schema is outside the isolated tier's declarative subset.",
   },
+  "execution.dialin.unsupported": {
+    pattern: /^execution\.dialin\.unsupported$/,
+    risk: "fullAccess",
+    reason:
+      "Isolated dial-in requires only device-provider@2, no dependencies and the supported device protocol.",
+  },
   "execution.identity.unsupported": {
     pattern: /^execution\.identity\.unsupported$/,
     risk: "fullAccess",
@@ -612,7 +618,7 @@ export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionR
     "ui.query": "isolated",
     "ui.action": "isolated",
     "setup.check": "isolated",
-    "permissions.dialin": "server",
+    "permissions.dialin": "surface",
     "permissions.deviceaccess": "server",
     "permissions.deviceaccess.loopbackports": "server",
     "permissions.deviceaccess.siteaccess": "server",
@@ -629,6 +635,7 @@ export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionR
     "host.no-isolation": "kernel",
     "execution.config.unsupported": "kernel",
     "execution.identity.unsupported": "kernel",
+    "execution.dialin.unsupported": "kernel",
     "execution.config.secret-unbrokered": "kernel",
     "execution.provider.unsupported": "kernel",
     "permissions.fullaccess.rawegress": "server",
@@ -636,6 +643,7 @@ export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionR
 
 /** First isolatable catalog per permission prefix. Unqualified legacy HTTP keys stay forced. */
 export const ISOLATED_SURFACE_SINCE: Readonly<Record<string, number>> = Object.freeze({
+  "permissions.dialin": 17,
   "permissions.http.public": 12,
   "permissions.http.embed": 12,
   "permissions.http.member": 12,
@@ -653,6 +661,7 @@ export const ISOLATED_SURFACE_SINCE: Readonly<Record<string, number>> = Object.f
  * the key it forces gone.
  */
 export const ISOLATED_SINCE: Readonly<Record<string, number>> = Object.freeze({
+  "conversation-target@1": 17,
   "connector@1": 12,
   "web-fetch@1": 12,
   "trigger-source@1": 2,
@@ -776,3 +785,20 @@ export const PROVIDER_CONTRACTS: Readonly<Record<string, { forcingKey: string }>
       }),
     ),
   );
+
+/**
+ * A `device-provider@2` revision's transport classes, from its reviewed canonical keys only (wiring
+ * design "The 5.3a marking"): `dial-in` (a `permissions.dialin:*` key), `engine` (a device-engine
+ * key: Docker) and `cloud` (neither: E2B and any other provider). A mixed manifest has every class
+ * it declares, so it is isolated only once each of them is marked.
+ */
+export type DeviceTransport = "dial-in" | "engine" | "cloud";
+export function deviceProviderTransports(keys: readonly string[]): DeviceTransport[] {
+  const dialIn = keys.some((k) => k.startsWith(DIAL_IN_KEY_PREFIX));
+  const engine = keys.some((k) => k.startsWith(DEVICE_ENGINE_KEY_PREFIX));
+  if (!dialIn && !engine) return ["cloud"];
+  return [...(dialIn ? (["dial-in"] as const) : []), ...(engine ? (["engine"] as const) : [])];
+}
+
+export const ISOLATED_DEVICE_TRANSPORTS_SINCE: Readonly<Partial<Record<DeviceTransport, number>>> =
+  Object.freeze({ "dial-in": 17 });

@@ -774,6 +774,7 @@ type EventBody =
       type: "external_user_message";
       payload: { messageId: string; text: string; interrupt: boolean; deliverySeq: number };
     }
+  | { type: "external_notice"; payload: { noticeId: string; code: ExternalNoticeCode } }
   | { type: "external_message"; payload: { messageId: string; role: "assistant"; text: string } }
   | {
       type: "external_activity";
@@ -790,7 +791,7 @@ type EventBody =
         requestId: string;
         title: string;
         detail?: string;
-        options: { id: string; label: { zh: string; en: string } }[];
+        options: ExternalRequestOption[];
       };
     }
   | {
@@ -801,10 +802,60 @@ type EventBody =
       type: "external_request_closed";
       payload: { requestId: string; reason: ExternalRequestCloseReason };
     }
-  | { type: "external_turn"; payload: { state: "ended" | "failed"; error?: string } };
+  | {
+      type: "external_turn";
+      payload: {
+        state: "ended" | "failed";
+        code?: ExternalTurnFailureCode;
+        diagnostic?: string;
+        error?: string;
+      };
+    };
+
+export type ExternalNoticeCode =
+  | "mode_change_required"
+  | "version_unverified"
+  | "version_unknown"
+  | "version_newer"
+  | "no_usable_options"
+  | "approval_in_full_access"
+  | "mode_changed"
+  | "settings_not_applied"
+  | "output_limit"
+  | "binary_changed";
+export type ExternalTurnFailureCode =
+  | "mode_rejected"
+  | "invalid_config"
+  | "not_logged_in"
+  | "network"
+  | "quota"
+  | "rate_limit"
+  | "policy"
+  | "resume_failed"
+  | "invalid_cwd"
+  | "other"
+  | "not_installed"
+  | "outdated"
+  | "identity_mismatch"
+  | "process_exited"
+  | "stopped"
+  | "target_unavailable"
+  | "start_failed";
+
+export interface ExternalRequestOption {
+  id: string;
+  label: { zh: string; en: string };
+  answer?: { decision: "allow" | "allow-session" | "deny" | "cancel" | "choice" };
+}
 
 /** Why a local agent closed its request without an answer (`external_request_closed`). */
-export type ExternalRequestCloseReason = "cancelled" | "expired" | "superseded";
+export type ExternalRequestCloseReason =
+  | "cancelled"
+  | "expired"
+  | "superseded"
+  | "restarted"
+  | "stopped"
+  | "turn_ended";
 
 /** The `skill` of a person''s invocation message (kernel `user_message.skill`, phase D). */
 export interface SkillInvocationRecord {
@@ -1310,11 +1361,20 @@ export interface ConversationListPage {
  * local agent's (`target`, external conversations); exactly one of `agent` and `target` is set.
  */
 export interface ConversationGroup {
-  /** The group's identity and cursor: the agent id, or `target/<extension>/<targetKey>`. */
+  /** The group's identity and cursor: the agent id, or `target/<extension>/<targetKey>/<deviceId>`. */
   key: string;
   agent: ConversationAgent | null;
   /** A local agent's group: its target; the label is its newest conversation's. */
-  target: { extension: string; targetKey: string; label: string } | null;
+  target: {
+    extension: string;
+    targetKey: string;
+    label: string;
+    deviceId: string | null;
+    deviceName: string | null;
+    deviceAvailable: boolean;
+    icon: string | null;
+    canNew: boolean;
+  } | null;
   /** The group's latest activity (ISO). */
   latestAt: string;
   /** At most `perGroup`, newest first. */
@@ -1391,6 +1451,7 @@ export const listConversations = (
     agentId?: string;
     /** Only a local agent's conversations: `<extension>/<targetKey>`. */
     target?: string;
+    deviceId?: string;
     after?: string;
     limit?: number;
     withTotal?: boolean;
@@ -1400,6 +1461,7 @@ export const listConversations = (
     `${base(orgId)}${query({
       agentId: opts.agentId,
       target: opts.target,
+      deviceId: opts.deviceId,
       after: opts.after,
       limit: opts.limit,
       withTotal: opts.withTotal === true && opts.after === undefined ? "true" : undefined,

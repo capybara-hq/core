@@ -9,6 +9,7 @@ import {
   executionDecision,
   HOST_NO_ISOLATION_KEY,
   type HostIsolation,
+  UNQUALIFIED_DEVICE_PROVIDER,
 } from "../execution-realm.js";
 import type { DesiredExtension } from "../installs.js";
 import { permissionSetOfSection } from "../package.js";
@@ -402,6 +403,7 @@ export function uncoveredForcing(
     const missing = forcing.filter((key) => !have.has(key));
     if (missing.length > 0) uncovered[realm] = missing;
   }
+  requireTransportReview(grant, uncovered);
   return uncovered;
 }
 
@@ -424,7 +426,18 @@ export function unreviewedForcing(
     const missing = forcing.filter((key) => !reviewed.has(key) || retired.has(key));
     if (missing.length > 0) out[realm] = missing;
   }
+  requireTransportReview(grant, out);
   return out;
+}
+
+// A pre-17 review did not bind a transport. Both placement and review must reject it,
+// even when dial-in now forces nothing, so a new review can replace the grant.
+function requireTransportReview(
+  grant: Pick<GrantSurface, "realms"> | undefined,
+  missing: Partial<Record<ExecutionRealm, string[]>>,
+): void {
+  const legacy = UNQUALIFIED_DEVICE_PROVIDER;
+  if (grant?.realms.server?.includes(legacy)) missing.server = [...(missing.server ?? []), legacy];
 }
 
 /**

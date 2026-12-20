@@ -84,6 +84,11 @@ capybara-plugin guide <id> [--locale en|zh] [--mode <mode>] [--audience <audienc
   also requires a plugin's version to only increase over the versions `<rev>` lists
   (`marketplace-version-decrease`), a version `<rev>` lists to keep its integrity, and the entries
   added since to match their packs (`marketplace-integrity`).
+  To require a minimum kernel for marketplace installs, set `capybara.minKernel` in the plugin's
+  `package.json` to an exact semver version (at most 256 characters). Both commands reject malformed
+  values. A new entry gets this optional minimum. An existing entry keeps its own. With `--base`,
+  published minima cannot change and new entries must match their packages. Use `--write --base`
+  to repair a new entry.
 - **release**: publishes every non-private workspace package whose version is not on npm yet:
   plugins (the packages under `plugins/`) as their plugin tgz, libraries through `pnpm pack`, with
   the dist-tag rule (prerelease `next`, backport `release-<major>.<minor>`, else `latest`), then

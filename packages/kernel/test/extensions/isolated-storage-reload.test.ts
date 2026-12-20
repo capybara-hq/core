@@ -4,14 +4,15 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  grantPackageRevision,
   prepareRlsTestDb,
   registerTestExtensionNames,
   startTestPostgres,
   startTestRedis,
 } from "@capybara-hq/testing";
-import { sql } from "kysely";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { closeKernelApp, KERNEL_ISOLATION_TEST_SEAMS, startKernelApp } from "../../src/app.js";
+import type { GrantEpoch } from "../../src/extensions/grant-epoch.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import * as authorization from "../../src/extensions/isolated/authorization.js";
 import { isolatedRevision } from "../../src/extensions/isolated/revision.js";
@@ -28,6 +29,19 @@ let beforeAdmission: (() => void) | undefined;
 let onProbe: (() => Promise<void>) | undefined;
 const revoke = vi.fn();
 const cleanups: (() => Promise<unknown>)[] = [];
+
+// Another revision's approval changes the deployment epoch without revoking the store.
+// Equivalent replica reports can share an epoch, so they cannot force a crossing.
+let peerVersion = 0;
+async function crossGrantEpoch(epochs: GrantEpoch, previous: string | undefined) {
+  const bytes = await pluginTgz({
+    manifest: { name: "storage-epoch-peer", version: `1.0.${++peerVersion}` },
+    extension: {},
+  });
+  await grantPackageRevision(app, bytes, { host: "available" });
+  const next = await epochs.refreshAfterCommit();
+  if (!previous || !next || previous === next) throw new Error("Expected an epoch advance");
+}
 
 beforeAll(async () => {
   const [postgres, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
@@ -122,8 +136,11 @@ it.each([
     await host.converge();
     // biome-ignore lint/complexity/useLiteralKeys: observe the commit before returning the grant read.
     const epochs = host["grantEpoch"];
+    // Observe setup commits first so an old cached epoch cannot supply the crossing.
+    expect(await epochs.refreshAfterCommit()).toBeDefined();
     const read = authorization.readIsolatedGrant;
     const decisions: boolean[] = [];
+    let crossings = 0;
     const startup = new AsyncLocalStorage<boolean>();
     const stop = new AbortController();
     const fresh = epochs.fresh.bind(epochs);
@@ -137,15 +154,8 @@ it.each([
         decisions.length === (scenario === "final check" ? 2 : 1) ||
         (scenario === "second crossing" && decisions.length === 2)
       ) {
-        await sql`
-          INSERT INTO capybara.extension_replica_status
-            (replica_id, plugin, version, source, state, serving_sha512, heartbeat_at)
-          SELECT ${`startup-${scenario}-${decisions.length}`}, plugin, version, source, state, serving_sha512, now()
-          FROM capybara.extension_replica_status
-          WHERE plugin = ${name} AND state = 'loaded' LIMIT 1
-        `.execute(db);
-        const next = await epochs.refreshAfterCommit();
-        if (!previous || !next || previous === next) throw new Error("Expected an epoch advance");
+        await crossGrantEpoch(epochs, previous);
+        crossings++;
         if (scenario === "expiry")
           vi.spyOn(epochs, "fresh").mockImplementation(() =>
             startup.getStore() ? undefined : fresh(),
@@ -161,11 +171,15 @@ it.each([
         expect(decisions).toEqual([true, true, true]);
         expect(host.current(name)?.storageReady?.()).toBe(true);
       } else {
-        await expect(warm).rejects.toThrow("during grant");
+        await expect(warm).rejects.toThrow(
+          scenario === "second crossing" ? "grant_epoch_moved" : "during grant",
+        );
         if (scenario === "second crossing") expect(decisions).toEqual([true, true]);
         else if (scenario === "denied on recheck") expect(decisions).toEqual([true, false]);
         else expect(decisions).toEqual([true]);
       }
+      // A failed fixture write must not satisfy the expiry or shutdown refusal.
+      expect(crossings).toBe(scenario === "second crossing" ? 2 : 1);
     } finally {
       startup.disable();
       vi.restoreAllMocks();
@@ -236,7 +250,7 @@ it.each([
     if (scenario === "denied during probe" || scenario === "unknown initial epoch") {
       // Report only the generation if a failed probe unexpectedly publishes an instance.
       await expect(host.reload(name).then((instance) => instance.generation)).rejects.toThrow(
-        "generation or grant changed",
+        "gate_epoch_moved",
       );
       expect(host.current(name)?.generation).toBe(before?.generation);
       expect(revoke).toHaveBeenCalledOnce();
@@ -290,6 +304,9 @@ it.each(admissionFailures)(
     await host.converge();
     // biome-ignore lint/complexity/useLiteralKeys: control when the replica observes a commit or expiry.
     const epochs = host["grantEpoch"];
+    // Observe setup commits first so an old cached epoch cannot supply the crossing.
+    if (scenario === "two consecutive epoch crossings")
+      expect(await epochs.refreshAfterCommit()).toBeDefined();
     const read = authorization.readIsolatedGrant;
     const grant = vi.spyOn(authorization, "readIsolatedGrant");
     const admitted = vi.fn(async () => {});
@@ -302,16 +319,7 @@ it.each(admissionFailures)(
         const crossEpoch: typeof read = async (db, scope) => {
           const previous = epochs.fresh();
           const ok = await read(db, scope);
-          // A different sibling publishes after each positive primary read.
-          await sql`
-            INSERT INTO capybara.extension_replica_status
-              (replica_id, plugin, version, source, state, serving_sha512, heartbeat_at)
-            SELECT ${`sibling-${decisions.length}`}, plugin, version, source, state, serving_sha512, now()
-            FROM capybara.extension_replica_status
-            WHERE plugin = ${name} AND state = 'loaded' LIMIT 1
-          `.execute(db);
-          const next = await epochs.refreshAfterCommit();
-          if (!previous || !next || previous === next) throw new Error("Expected an epoch advance");
+          await crossGrantEpoch(epochs, previous);
           decisions.push(ok);
           return ok;
         };

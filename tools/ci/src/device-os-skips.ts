@@ -8,6 +8,9 @@ const shared = [
   "runtime-backend-mac.test.ts > has a private non-loopback address",
 ];
 
+const cgroupShutdown =
+  "host-exit.test.ts > lets a cgroup leader clean up on SIGTERM before confirming exit";
+
 export const expectedSkips = {
   linux: [
     ...shared,
@@ -16,6 +19,8 @@ export const expectedSkips = {
     "background-output.test.ts > actual macOS credit-starved control and terminal delivery bypass the paused sink (fault: true)",
     "background-output.test.ts > actual macOS stop terminates quiet B while A's final journal commit is uncertain",
     "background-output.test.ts > actual macOS kill terminates quiet B while A's final journal commit is uncertain",
+    // Linux skips only when the actual launch could not attach to a cgroup.
+    cgroupShutdown,
     "host-exit.test.ts > unrelated Z/E churn in every snapshot never leaves the frozen-leader observation owed",
     "mac-exit-evidence.test.ts > the Darwin snapshot reports fresh Z/E rows and drops rows already exiting before",
     "mac-exit-evidence.test.ts > the Darwin snapshot takes a second listing only for rows related to the roots",
@@ -82,6 +87,8 @@ export const expectedSkips = {
   ],
   darwin: [
     ...shared,
+    // macOS has no Linux cgroups.
+    cgroupShutdown,
     "host-exit.test.ts > requires a complete stopped Linux thread group before recording a host observation (converges)",
     "host-exit.test.ts > requires a complete stopped Linux thread group before recording a host observation (drift)",
     "host-exit.test.ts > requires a complete stopped Linux thread group before recording a host observation (unreadable)",
@@ -146,7 +153,7 @@ type VitestReport = {
   success: boolean;
   testResults: {
     name: string;
-    assertionResults: { fullName: string; status: string }[];
+    assertionResults: { fullName: string; status: string; meta?: { containment?: string } }[];
   }[];
 };
 
@@ -154,18 +161,26 @@ export function checkDeviceOsSkips(os: string, report: VitestReport): number {
   if (os !== "darwin" && os !== "linux") throw Error(`Unsupported device OS: ${os}`);
   if (report.success !== true) throw Error("Device OS tests failed");
   const missing = new Set(expectedSkips[os]);
+  let skipped = 0;
   const errors: string[] = [];
   for (const file of report.testResults) {
     const path = relative("packages/device/test", file.name);
     for (const test of file.assertionResults) {
-      if (test.status === "passed") continue;
       const id = `${path} > ${test.fullName}`;
-      if (test.status !== "skipped" || !missing.delete(id)) {
+      const linuxCgroup = os === "linux" && id === cgroupShutdown;
+      if (test.status === "passed") {
+        if (linuxCgroup && !missing.delete(id)) errors.push(`Duplicate result: ${id}`);
+        continue;
+      }
+      const allowed = !linuxCgroup || test.meta?.containment === "process-group";
+      if (test.status === "skipped" && allowed && missing.delete(id)) {
+        skipped++;
+      } else {
         errors.push(`Unexpected ${test.status}: ${id}`);
       }
     }
   }
   for (const id of missing) errors.push(`Missing expected skip: ${id}`);
   if (errors.length) throw Error(errors.join("\n"));
-  return expectedSkips[os].length;
+  return skipped;
 }

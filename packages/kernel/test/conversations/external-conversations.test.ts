@@ -37,7 +37,10 @@ import {
   ExternalCallsProcessor,
   ExternalCallsSweepJob,
 } from "../../src/conversations/external/external-calls.processor.js";
-import { ExternalConversationsService } from "../../src/conversations/external/external-conversations.service.js";
+import {
+  ExternalConversationsService,
+  projectTargetModes,
+} from "../../src/conversations/external/external-conversations.service.js";
 import { withMirrorScope } from "../../src/conversations/external/mirror-scope.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
@@ -335,6 +338,60 @@ describe("targets and the first message", () => {
     });
   });
 
+  it("projects mode policy only for matching managed launches and disables unavailable switches", () => {
+    const modes = ["read-only", "default", "full-access"].map((id) => ({
+      id,
+      label: { zh: id, en: id },
+      launch: { agent: "codex" as const, mode: id as "read-only" | "default" | "full-access" },
+    }));
+    const target = {
+      key: "codex",
+      label: { zh: "Codex", en: "Codex" },
+      devices: [{ ...onDevice(device), modes }],
+    } as const;
+    const project = (restarting = false) =>
+      projectTargetModes(
+        { ...target, devices: [...target.devices] },
+        new Set(restarting ? [device] : []),
+      ).devices[0]?.modes;
+    expect(project()).toMatchObject(
+      ["read-only", "edits", "full"].map((tier) => ({
+        policy: { tier, requiresOwnerReview: tier === "full", canSwitch: true, restarts: true },
+      })),
+    );
+    expect(project(true)?.[0]?.policy?.canSwitch).toBe(false);
+  });
+
+  it("projects a recognized launch from a different provider without relying on target or option IDs", async () => {
+    const plain = { id: "custom", label: { zh: "自定义", en: "Custom" } };
+    const managed = {
+      id: "native",
+      label: { zh: "完全访问", en: "Full access" },
+      launch: { agent: "codex", mode: "full-access" } as const,
+    };
+    setFakeTargetDevices([{ ...onDevice(device), modes: [plain, managed] }]);
+    const r = await owner({ method: "GET", url: `/api/v1/orgs/${orgId}/conversation-targets` });
+    expect(r.statusCode, r.body).toBe(200);
+    const provider = r.json().targets[0];
+    expect(provider.extension).not.toBe("local-agents");
+    expect(provider.target.devices[0].modes).toEqual([
+      plain,
+      {
+        ...managed,
+        policy: { tier: "full", requiresOwnerReview: true, canSwitch: true, restarts: true },
+      },
+    ]);
+  });
+
+  it("passes through a target's ordinary modes without launch metadata", async () => {
+    const modes = [{ id: "plan", label: { zh: "普通", en: "Ordinary" } }];
+    const options = { ...onDevice(device), modes };
+    setFakeTargetDevices([options]);
+    const r = await owner({ method: "GET", url: `/api/v1/orgs/${orgId}/conversation-targets` });
+    expect(r.statusCode, r.body).toBe(200);
+    expect(r.json().targets[0].target.devices[0]).toEqual(options);
+  });
+
   it("lists modes with valid launch metadata and rejects malformed metadata", async () => {
     const mode = {
       id: "plan",
@@ -346,7 +403,12 @@ describe("targets and the first message", () => {
     const url = `/api/v1/orgs/${orgId}/conversation-targets`;
     const valid = await owner({ method: "GET", url });
     expect(valid.statusCode, valid.body).toBe(200);
-    expect(valid.json().targets[0].target.devices[0].modes).toEqual([mode]);
+    expect(valid.json().targets[0].target.devices[0].modes).toEqual([
+      {
+        ...mode,
+        policy: { tier: "read-only", requiresOwnerReview: false, canSwitch: true, restarts: true },
+      },
+    ]);
 
     for (const launch of [
       { scope: { roots: [1.5] }, text: "allow_plan" },
@@ -660,7 +722,7 @@ describe("later calls", () => {
     const turns = (await eventsOf(id)).filter((e) => e.type === "external_turn");
     expect(turns.at(-1)?.payload).toEqual({
       state: "failed",
-      error: "The local agent is unavailable",
+      code: "target_unavailable",
     });
     // the cursor moved past the dropped message and the next one is owed again
     expect(await deliveredSeq(id)).toBe("2");
@@ -950,7 +1012,7 @@ describe("delivery reliability", () => {
     const turn = (await eventsOf(id)).filter((e) => e.type === "external_turn").at(-1);
     expect(turn?.payload).toEqual({
       state: "failed",
-      error: "The local agent could not start this conversation.",
+      code: "start_failed",
     });
     expect(await stateOf(id)).toBe("ended");
     expect(await deliveredSeq(id)).toBe("-1");
@@ -1349,6 +1411,73 @@ describe("the mirror", () => {
       poll.mockRestore();
     }
     expect(await echoes(id)).toEqual(["echo: mine", "sneaky"]);
+  });
+
+  it("stores redacted failure details and warns only with code and size when dropping an oversized diagnostic", async () => {
+    const id = await startConversation("failure");
+    const ctx = fakeTargetConversations();
+    const logger = k.app.get(ExternalConversationsService)["log"];
+    const secret = "fixture-only-secret";
+    logger.addOrgSecrets([secret]);
+    logger.addSecrets(["zz99"]);
+    const warn = vi.spyOn(logger, "warn");
+    const payload = { state: "failed", code: "network" } as const;
+    const details = [
+      "Vendor " + secret + " Bearer hidden-value",
+      "private-body" + "界".repeat(342),
+      "x".repeat(1018) + " zz99",
+      "x".repeat(1018) + " sk-a",
+    ];
+    try {
+      await withOrgScope(orgId, () =>
+        ctx.appendExternal({
+          orgId,
+          conversationId: id,
+          events: details.map((diagnostic) => ({
+            type: "external_turn",
+            payload: { ...payload, diagnostic },
+          })),
+        }),
+      );
+      const turns = (await eventsOf(id)).filter(
+        (e) => e.type === "external_turn" && (e.payload as { code?: string }).code === "network",
+      );
+      expect(turns.map((e) => e.payload)).toEqual([
+        { ...payload, diagnostic: "Vendor [REDACTED] Bearer [REDACTED]" },
+        payload,
+        payload,
+        payload,
+      ]);
+      expect(warn.mock.calls.filter(([msg]) => msg === "external turn diagnostic omitted")).toEqual(
+        details
+          .slice(1)
+          .map((d) => [
+            "external turn diagnostic omitted",
+            { code: "network", bytes: Buffer.byteLength(d) },
+          ]),
+      );
+      for (const text of [secret, "private-body", "hidden-value", "zz99", "sk-a"])
+        expect(JSON.stringify(warn.mock.calls)).not.toContain(text);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+  it("stores a retried external notice once without opening a request", async () => {
+    const id = await startConversation("notice");
+    const ctx = fakeTargetConversations();
+    const notice = {
+      type: "external_notice",
+      payload: { noticeId: "n1", code: "mode_change_required" },
+    } as const;
+    for (let i = 0; i < 2; i++)
+      await withOrgScope(orgId, () =>
+        ctx.appendExternal({ orgId, conversationId: id, events: [notice] }),
+      );
+    expect(
+      (await eventsOf(id)).filter(
+        (e) => e.type === "external_notice" || e.type === "external_request",
+      ),
+    ).toMatchObject([notice]);
   });
 
   it("pauses mirroring once per UTC day, preserves retries and closes, then resumes", async () => {

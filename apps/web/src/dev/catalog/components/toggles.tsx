@@ -1,4 +1,14 @@
-import { Checkbox, Grid, RadioGroup, Stack, Switch, Text } from "@capybara-hq/design";
+import {
+  Button,
+  Card,
+  Checkbox,
+  Grid,
+  RadioGroup,
+  Stack,
+  Switch,
+  Text,
+  UsageMeter,
+} from "@capybara-hq/design";
 import { useState } from "react";
 import { FORM_TRIGGERS } from "../fixtures";
 import { Row, Section } from "../frame";
@@ -7,6 +17,7 @@ const noop = () => {};
 
 /** spec §6.3：复选 / 单选 / 开关 / 选项卡片，全部方形。 */
 export function TogglesSection() {
+  const [choice, choose] = useState("查看详情");
   const [plain, setPlain] = useState("webhook");
   const [card, setCard] = useState("cron");
   const [on, setOn] = useState(true);
@@ -34,6 +45,28 @@ export function TogglesSection() {
           onChange={noop}
           options={FORM_TRIGGERS.map((o) => ({ value: o.value, label: o.label }))}
         />
+      </Row>
+      <Row label="用量">
+        <Stack gap={4}>
+          <Text variant="small">5 小时额度已用 25%</Text>
+          <UsageMeter label="5 小时额度已用" pct={25} />
+          <Text variant="small">7 天额度已用 68%</Text>
+          <UsageMeter label="7 天额度已用" pct={68} />
+        </Stack>
+      </Row>
+      <Row label="剩余额度">
+        <Card action={{ label: "查看额度详情", onSelect: () => choose("已打开详情") }}>
+          <Stack gap={8}>
+            {[75, 20, 5].map((pct) => (
+              <Stack key={pct} gap={4}>
+                <Text variant="small">剩余 {pct}%</Text>
+                <UsageMeter label={`剩余 ${pct}%`} pct={pct} remaining />
+              </Stack>
+            ))}
+            <Button onClick={() => choose("已刷新")}>刷新</Button>
+            <Text variant="small">{choice}</Text>
+          </Stack>
+        </Card>
       </Row>
       <Row label="开关">
         <Stack direction="row" gap={8} align="center">

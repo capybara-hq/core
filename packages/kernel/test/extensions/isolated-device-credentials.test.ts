@@ -12,8 +12,11 @@ import { GrantEpoch } from "../../src/extensions/grant-epoch.js";
 import { type BrokerOptions, createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
 import { CodecInvocation } from "../../src/extensions/isolated/codecs/index.js";
 import { runDeviceBroker } from "../../src/extensions/isolated/device-provider-broker.js";
+import { resolveCloudCredentials } from "../../src/extensions/isolated/device-provider-credentials.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
+import { DockerAllocations } from "../../src/sandbox/docker-allocations.js";
+import type { BoundDeviceCall } from "../../src/sandbox/provider-dispatch.js";
 import { bindDeviceCall, e2bAllocationMarker } from "../../src/sandbox/provider-dispatch.js";
 import {
   E2B_ENVD_USER_AUTH,
@@ -144,7 +147,7 @@ async function run(
           db: h.db,
           selection: { isOnInOrg: async () => true },
           grantLive: check,
-          leases: { holderLive: async () => true },
+          leases: { holderLive: async () => true, exclusiveLive: async () => true },
           currentAllocation: async () => ({
             orgId,
             deviceId,
@@ -406,4 +409,268 @@ it("rechecks the grant after E2B allocation readback and before its first reques
   expect(open).toHaveBeenCalledOnce();
   expect(check).toHaveLastReturnedWith(false);
   expect(send).not.toHaveBeenCalled();
+});
+
+it("keeps Docker volume size only on workspace allocations and refuses mutation", async () => {
+  const { orgId, accountId } = await seedConversation(raw);
+  const deviceId = await seedDevice(raw, orgId, accountId, "device-docker");
+  const row = {
+    org_id: orgId,
+    device_id: deviceId,
+    provider: "device-docker",
+    deployment_id: randomUUID(),
+    engine_id: randomUUID(),
+    profile_digest: "a".repeat(64),
+    resource_role: "workspace",
+    instance_generation: randomUUID(),
+    allocation_id: randomUUID(),
+    fence: 1,
+    credential_origin: "keyless" as const,
+    cleanup_credential_ref: null,
+    parent_fs_allocation_id: null,
+    docker_disk_mb: 4096,
+  };
+  const db = kernelDb(raw);
+  await db.insertInto("device_provider_allocations").values(row).execute();
+  for (const change of [{ resource_role: "instance" }, { docker_disk_mb: 0 }]) {
+    await expect(
+      db
+        .insertInto("device_provider_allocations")
+        .values({
+          ...row,
+          ...change,
+          allocation_id: randomUUID(),
+          instance_generation: randomUUID(),
+        })
+        .execute(),
+    ).rejects.toMatchObject({ code: "23514" });
+  }
+  await expect(
+    sql`UPDATE capybara.device_provider_allocations SET docker_disk_mb=2 WHERE org_id=${orgId} AND allocation_id=${row.allocation_id}`.execute(
+      raw,
+    ),
+  ).rejects.toMatchObject({ code: "23514" });
+});
+
+it("recovers the original resource sizes on a second replica and fences allocation commits", async () => {
+  const { orgId, accountId } = await seedConversation(raw);
+  const provider = "device-docker";
+  const deviceId = await seedDevice(raw, orgId, accountId, provider);
+  const name = `cap-device-${deviceId}`;
+  const pair = { engine_id: randomUUID(), deployment_id: randomUUID() };
+  const route = {
+    origin: "http://engine.invalid",
+    engineId: pair.engine_id,
+    deploymentId: pair.deployment_id,
+  };
+  const db = kernelDb(raw);
+  const signal = new AbortController().signal;
+  const base = {
+    deviceId,
+    orgId,
+    provider,
+    exclusive: true,
+    check: async () => {},
+    signal,
+  } as unknown as BoundDeviceCall;
+  const limits = { cpu: 2, memoryMb: 512, diskMb: 2048, maxCommandSeconds: 60 };
+  const maxima = { maxCpu: 64, maxMemoryMb: 262144 };
+  const replica = () =>
+    new DockerAllocations(
+      h.db,
+      h.txHost,
+      { read: async () => pair } as never,
+      {} as never,
+      {
+        get: () => ({
+          sandbox: {
+            dockerEngine: { url: route.origin },
+            limits: maxima,
+          },
+          deployment: { id: pair.deployment_id },
+        }),
+      } as never,
+    );
+  const update = () =>
+    db
+      .updateTable("device_instances")
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId);
+  await db
+    .insertInto("device_instances")
+    .values({ org_id: orgId, device_id: deviceId, provider, generation: 1, status: "creating" })
+    .execute();
+  await withOrgScope(orgId, async () => {
+    const first = replica();
+    await expect
+      .soft(
+        first.prepare(
+          { ...base, method: "destroyFileSystem" },
+          { method: "destroyFileSystem", args: { fileSystem: { id: name } } },
+          {},
+          true,
+          false,
+        ),
+      )
+      .rejects.toThrow("Docker allocation");
+    const fs = await first.prepare(
+      { ...base, method: "createFileSystem" },
+      { method: "createFileSystem", args: { name, limits } },
+      {},
+      true,
+      false,
+    );
+    if (!fs) throw new Error("Missing filesystem allocation");
+    await fs.deps.bind(fs.binding.generation, name, signal);
+    await update()
+      .set({ generation: 2, fs_handle: JSON.stringify({ id: name }), fs_status: "ready" })
+      .execute();
+    const args = {
+      name,
+      limits: { ...limits, diskMb: 4096 },
+      rules: { publicNetwork: "open" as const, writeRoots: "instance" as const, privateHosts: [] },
+      fileSystem: { id: name },
+      fence: { token: 2 },
+    };
+    await expect
+      .soft(
+        first.prepare(
+          { ...base, method: "create" },
+          { method: "create", args: { ...args, image: "override" } },
+          {},
+          true,
+          false,
+        ),
+      )
+      .rejects.toThrow("Docker allocation");
+    const instance = await first.prepare(
+      { ...base, method: "create" },
+      { method: "create", args },
+      {},
+      true,
+      false,
+    );
+    if (!instance) throw new Error("Missing instance allocation");
+    const handle = { id: "a".repeat(64), networkFence: { token: 3 } };
+    await instance.deps.bind(instance.binding.generation, handle.id, signal);
+    // A crash before commitHandle leaves only the allocation and creating row.
+    const recovery = await replica().prepare(
+      { ...base, method: "destroyByName" },
+      { method: "destroyByName", args: { name, fence: { token: 2 } } },
+      {},
+      true,
+      false,
+    );
+    expect(recovery?.deps.profile).toMatchObject({
+      diskMb: 4096,
+      memory: 536870912,
+      nanoCpus: 2000000000,
+    });
+    await expect(
+      replica().prepare(
+        { ...base, method: "destroy" },
+        { method: "destroy", args: { h: handle, fence: { token: 2 } } },
+        {},
+        true,
+        false,
+      ),
+    ).resolves.toBeDefined();
+    await update()
+      .set({
+        generation: 3,
+        status: "running",
+        handle: JSON.stringify({ id: handle.id }),
+        instance_limits: JSON.stringify({ docker: args.limits }),
+      })
+      .execute();
+    await expect(
+      instance.deps.bind(instance.binding.generation, "b".repeat(64), signal),
+    ).rejects.toThrow("lease changed");
+    const read = () =>
+      replica().prepare(
+        { ...base, method: "stat" },
+        { method: "stat", args: { h: handle, rules: args.rules, path: "/workspace" } },
+        {},
+        true,
+        false,
+      );
+    const again = await read();
+    expect(again?.deps.profile).toMatchObject({
+      memory: 536870912,
+      nanoCpus: 2000000000,
+      diskMb: 4096,
+      fileSystem: { diskMb: 2048, allocationId: fs.binding.generation },
+    });
+    await update()
+      .set({ instance_limits: JSON.stringify({ docker: { ...args.limits, cpu: 4 } }) })
+      .execute();
+    await expect.soft(read()).rejects.toThrow("Docker allocation");
+    await update().set({ instance_limits: null }).execute();
+    await expect(read()).rejects.toThrow("Docker resource");
+    await update()
+      .set({ instance_limits: JSON.stringify({ docker: args.limits }) })
+      .execute();
+    await update()
+      .set({ handle: JSON.stringify({ id: "b".repeat(64) }) })
+      .execute();
+    await expect.soft(read()).rejects.toThrow("Docker allocation");
+    await update().set({ handle: null, status: "creating" }).execute();
+    const changed = { runtime: "runc", sandboxImage: `new@sha256:${"b".repeat(64)}` };
+    await update()
+      .set({ handle: JSON.stringify({ id: handle.id }), status: "running" })
+      .execute();
+    const cleanup = (call: Parameters<DockerAllocations["prepare"]>[1]) =>
+      replica().prepare({ ...base, method: call.method }, call, changed, false, false);
+    await expect(
+      cleanup({ method: "stat", args: { h: handle, rules: args.rules, path: "/workspace" } }),
+    ).rejects.toThrow("Docker allocation");
+    const destroy = { method: "destroy", args: { h: handle, fence: { token: 3 } } } as const;
+    await expect.soft(cleanup(destroy)).resolves.toBeDefined();
+    maxima.maxCpu = 1;
+    maxima.maxMemoryMb = 256;
+    await expect(read()).rejects.toThrow("Docker resource");
+    await expect.soft(cleanup({ method: "suspend", args: { h: handle } })).resolves.toBeDefined();
+    await expect.soft(cleanup(destroy)).resolves.toBeDefined();
+    await update().set({ instance_limits: null }).execute();
+    await expect(cleanup(destroy)).rejects.toThrow("Docker resource");
+    await update()
+      .set({
+        handle: null,
+        status: "creating",
+        instance_limits: JSON.stringify({ docker: args.limits }),
+      })
+      .execute();
+    const byName = await replica().prepare(
+      { ...base, method: "destroyByName" },
+      { method: "destroyByName", args: { name, fence: { token: 3 } } },
+      changed,
+      false,
+      false,
+    );
+    if (!byName) throw new Error("Missing cleanup binding");
+    await resolveCloudCredentials(
+      { ...base, ...byName.binding, method: "destroyByName" },
+      {
+        kind: "device-docker",
+        profile: byName.deps.profile,
+        work: { method: "destroyByName", name, fence: "3" },
+        route: route as never,
+      },
+      byName.deps.store,
+    );
+    await byName.finish();
+    const destroyFs = await cleanup({
+      method: "destroyFileSystem",
+      args: { fileSystem: { id: name } },
+    });
+    expect(destroyFs?.deps.profile.fileSystem.diskMb).toBe(2048);
+    await destroyFs?.finish();
+    expect(
+      await db
+        .selectFrom("device_provider_allocations")
+        .select("state")
+        .where("device_id", "=", deviceId)
+        .execute(),
+    ).toEqual([{ state: "retired" }, { state: "retired" }]);
+  });
 });

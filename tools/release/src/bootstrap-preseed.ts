@@ -24,6 +24,7 @@ import {
   REVIEW_CONTRACT_VERSION,
 } from "@capybara-hq/kernel";
 import {
+  ISOLATED_DEVICE_TRANSPORTS_SINCE,
   ISOLATED_SINCE,
   ISOLATED_SURFACE_SINCE,
   PERMISSION_CATALOG_VERSION,
@@ -52,6 +53,7 @@ export interface BootstrapPreseed {
    */
   isolatedSince: Record<string, number>;
   isolatedSurfaceSince: Record<string, number>;
+  isolatedDeviceTransportsSince: Record<string, number>;
   /** The fresh batch hash per host profile. */
   reviews: Record<(typeof PRESEED_HOSTS)[number], string>;
 }
@@ -91,6 +93,7 @@ export async function computePreseed(o: {
       Object.entries(ISOLATED_SINCE).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
     ),
     isolatedSurfaceSince: { ...ISOLATED_SURFACE_SINCE },
+    isolatedDeviceTransportsSince: { ...ISOLATED_DEVICE_TRANSPORTS_SINCE },
     reviews,
   };
 }

@@ -6,8 +6,10 @@
   "isolation-replicas.container.test.ts",
   "isolation-points.container.test.ts",
   "model-conformance.container.test.ts",
+  "model-comparison.container.test.ts",
   "isolation-storage.container.test.ts",
   "isolation-storage-replicas.container.test.ts",
   "isolation-expectation.container.test.ts",
-  "isolation-revocation-step.container.test.ts"
+  "isolation-revocation-step.container.test.ts",
+  "device-engine-guard-replay.container.test.ts"
 ]

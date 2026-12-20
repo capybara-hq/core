@@ -28,7 +28,6 @@ import { retryOnMountOf } from "../../lib/query/client";
 import { deviceProjectsQuery } from "../../lib/query/devices";
 import { useDeviceName } from "../use-device-name";
 import type { EnableAskRow, Requestable } from "../use-enable-ask";
-import { useModeLabel } from "./LocalMode";
 
 export type { Effort } from "../../lib/agents";
 
@@ -310,6 +309,7 @@ export function useDeviceChoice(
    * shown disabled with the readiness hint, and the single device left is locked.
    */
   target?: readonly TargetDeviceOptions[],
+  preferredDevice: string | null = null,
 ): DeviceChoice {
   const t = useTranslations("chat");
   const te = useTranslations("devices");
@@ -329,7 +329,11 @@ export function useDeviceChoice(
   const notReady = new Set(
     target?.filter((d) => d.ready === false || d.restarting).map((d) => d.deviceId),
   );
-  const id = list === undefined ? undefined : chosenDeviceId(list, picked, notReady);
+  // A group starts on its own device. Never send its draft to a fallback device.
+  const wanted = picked ?? preferredDevice;
+  const candidate = list === undefined ? undefined : chosenDeviceId(list, wanted, notReady);
+  const missing = preferredDevice !== null && candidate !== wanted;
+  const id = missing ? undefined : candidate;
   // prefetched with the page for the device it starts on (the route's `then`)
   const projectsQ = deviceProjectsQuery(orgId, id ?? "");
   const projectsRead = useQuery({
@@ -407,7 +411,11 @@ export function useDeviceChoice(
     deviceId: id,
     project,
     projectPath: offered.find((p) => p.name === project)?.path,
-    ...(id === undefined && list.providers.length === 0 ? { unavailable: t("deviceOffline") } : {}),
+    ...(missing
+      ? { unavailable: t("targetNotReady") }
+      : id === undefined && list.providers.length === 0
+        ? { unavailable: t("deviceOffline") }
+        : {}),
     picker: locked ?? {
       label: t("pickDevice"),
       value: name,
@@ -538,7 +546,6 @@ export function useTargetChoice(
   const known = (id: string | undefined, options: readonly { id: string }[]) =>
     id !== undefined && options.some((o) => o.id === id) ? id : undefined;
   const models = device?.models ?? [];
-  const modeLabel = useModeLabel();
   const modes = device?.modes ?? [];
   const efforts = device?.efforts ?? [];
   const model = known(mine.model, models) ?? known(device?.defaults.model, models);
@@ -546,7 +553,7 @@ export function useTargetChoice(
   const modeItems = modes.map((o) => ({
     id: o.id,
     checked: o.id === mode,
-    label: o.launch ? modeLabel(o.launch.agent, o.id, o.label) : o.label[locale],
+    label: o.label[locale],
   }));
   const effort =
     (mine.effort !== undefined && efforts.includes(mine.effort) ? mine.effort : undefined) ??

@@ -10,10 +10,19 @@ import {
   MIN_CALLER_SECRET_BYTES,
   verifyCaller,
 } from "./caller.js";
-import { checkCreateFields, checkExecCreate, checkVolumeCreate } from "./create-body.js";
+import {
+  checkCreateFields,
+  checkExecCreate,
+  checkVolumeCreate,
+  DEFAULT_SANDBOX_MAXIMA,
+  DEVICE_NETWORK,
+  deviceOfContainer,
+  type SandboxMaxima,
+} from "./create-body.js";
 import {
   deriveEngineKeys,
   engineTag,
+  engineVersionSupported,
   ensureEngineKey,
   parseEngineInfo,
   readEngineKey,
@@ -32,7 +41,7 @@ import { DEFAULT_EGRESS_NETWORK, hasKernelProfile } from "./networks.js";
 import { verifyDistinctPeer } from "./peer.js";
 import { TokenBuckets } from "./rate.js";
 import { type GuardReason, GuardRefusal, reasonOf, refuse } from "./reasons.js";
-import { CAP_NAME, matchRoute } from "./routes.js";
+import { CAP_NAME, CONTAINER_ID, matchRoute } from "./routes.js";
 import { isStrictObject, jsonField, parseStrictJson } from "./strict-json.js";
 import { closeServer, listenUnix } from "./unix-listen.js";
 
@@ -87,6 +96,11 @@ export interface DeviceEngineGuardOptions {
    * the local driver, or exactly this one with only a `size` option; unset means local only.
    */
   volumeDriver?: string;
+  /**
+   * The platform's sandbox size maxima (the kernel's `sandbox.limits.maxMemoryMb` and `maxCpu`):
+   * a sandbox create above either refuses. Unset: the kernel's defaults (256 GiB, 64 cores).
+   */
+  maxima?: SandboxMaxima;
   /** The probe socket: configured means paired mode, absent means device-only. */
   probeSocket?: string;
   limits?: {
@@ -282,7 +296,9 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
     const keys = deriveEngineKeys(await readEngineKey(options.keyPath));
     const info = await engineCall(engine, "GET", `${DEVICE_ENGINE_API}/info`);
     if (info.status !== 200) refuse("info_invalid");
-    const { id, facts } = parseEngineInfo(info.body);
+    const { id, facts, version } = parseEngineInfo(info.body);
+    // An older Engine forwards an internal-only container's DNS past the egress proxy (C4b).
+    if (!engineVersionSupported(version)) refuse("engine_too_old");
     // The daemon defaults every placement needs refuse here, so they can never read as ok. The
     // runtime (runsc or userns, by S7 and placement) and the pinned images (pulled through this
     // guard) are reported for the kernel route, which must refuse on a false one (C3).
@@ -397,7 +413,13 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
       refuse("network_refused");
     // The field allowlist, then the runtime and the pinned image: in paired mode (isolated
     // placement) only runsc, so the guard holds even if a route reads a false fact as ok.
-    checkCreateFields(create, { paired, images: pinned, name });
+    checkCreateFields(create, {
+      paired,
+      images: pinned,
+      egressImage: options.images.egress,
+      name,
+      maxima: options.maxima ?? DEFAULT_SANDBOX_MAXIMA,
+    });
     const names = new Set<string>(mode === "none" ? [] : [mode]);
     const networking = jsonField(create, "NetworkingConfig");
     if (networking !== undefined && networking !== null) {
@@ -408,17 +430,65 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
         for (const name of Object.keys(endpoints)) names.add(name);
       }
     }
+    // Networks are scoped by the create's name, as its mounts are (C4b): a device's instance
+    // joins only its device's internal network, the device's egress proxy that network and the
+    // egress network, and any other name no network at all.
+    const owner = deviceOfContainer(name);
+    const internal = owner && `cap-device-${owner.device}-net`;
+    for (const network of names)
+      if (
+        owner === undefined ||
+        (network !== internal && !(owner.kind === "egress" && network === egressNetwork))
+      )
+        refuse("network_refused");
+    if (owner?.kind === "egress" && (mode !== egressNetwork || image !== options.images.egress))
+      refuse("network_refused");
     // Only the egress proxy joins the egress network; anything else there skips the proxy.
     if (names.has(egressNetwork) && image !== options.images.egress) refuse("image_refused");
-    for (const name of names) await checkNetwork(engine, name);
+    for (const network of names) await checkNetwork(engine, network);
+  }
+
+  /**
+   * A removal by container Id (C4b, review M1): forwarded only for a device's egress proxy on the
+   * pinned egress image, inspected by that exact Id on the held connection. An Id that is already
+   * gone is forwarded too: a full Id names one container for its lifetime, so the Engine's 404 is
+   * the answer and nothing else can be removed.
+   */
+  async function checkEgressRemove(engine: EngineConnection, path: string) {
+    const id = path.slice(`${DEVICE_ENGINE_API}/containers/`.length);
+    if (!CONTAINER_ID.test(id)) refuse("request_refused");
+    const found = await engineCall(engine, "GET", `${DEVICE_ENGINE_API}/containers/${id}/json`);
+    if (found.status === 404) return;
+    if (found.status !== 200) refuse("request_refused");
+    let container: unknown;
+    try {
+      container = parseStrictJson(found.body, MAX_JSON_RESPONSE);
+    } catch {
+      refuse("request_refused");
+    }
+    const name = jsonField(container, "Name");
+    const config = jsonField(container, "Config");
+    if (
+      jsonField(container, "Id") !== id ||
+      typeof name !== "string" ||
+      !name.startsWith("/") ||
+      deviceOfContainer(name.slice(1))?.kind !== "egress" ||
+      !isStrictObject(config) ||
+      jsonField(config, "Image") !== options.images.egress
+    )
+      refuse("request_refused");
   }
 
   /** The bodies the guard decides on itself: strict JSON, then the per-route rule. */
   async function checkBody(
     engine: EngineConnection,
-    { kind, query }: ReturnType<typeof matchRoute>,
+    { kind, path, query }: ReturnType<typeof matchRoute>,
     body: Buffer,
   ) {
+    if (kind === "egress-remove") {
+      if (body.length > 0) refuse("body_invalid");
+      return checkEgressRemove(engine, path);
+    }
     if (kind === "plain" || kind === "image-pull") {
       if (body.length > 0) refuse("body_invalid");
       // Device-only mode pins images too: a pull names exactly one of the pinned references.
@@ -431,7 +501,12 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
     if (!isStrictObject(parsed)) refuse("body_invalid");
     if (kind === "network-create") {
       const name = jsonField(parsed, "Name");
-      if (typeof name !== "string" || !hasKernelProfile(parsed, name, egressNetwork, "create"))
+      // Only a device's internal network or the one egress network (C4b).
+      if (
+        typeof name !== "string" ||
+        (!DEVICE_NETWORK.test(name) && name !== egressNetwork) ||
+        !hasKernelProfile(parsed, name, egressNetwork, "create")
+      )
         refuse("network_refused");
     }
     if (kind === "volume-create") checkVolumeCreate(parsed, options.volumeDriver);

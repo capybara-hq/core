@@ -253,12 +253,12 @@ function externalOf(serving: readonly string[], ref: string) {
 
 /**
  * SQL: the {@link ConversationGroup} key of the conversation row aliased/named `ref`: its agent id,
- * or `target/<extension>/<targetKey>` for an external conversation.
+ * or `target/<extension>/<targetKey>/<deviceId>` for an external conversation.
  */
 function groupKeySql(ref: string) {
   const ext = sql.ref(`${ref}.external`);
   return sql<string>`CASE WHEN ${sql.ref(`${ref}.kind`)} = 'external'
-    THEN 'target/' || (${ext}->>'extension') || '/' || (${ext}->>'targetKey')
+    THEN 'target/' || (${ext}->>'extension') || '/' || (${ext}->>'targetKey') || '/' || COALESCE(${sql.ref(`${ref}.device_id`)}, '')
     ELSE ${sql.ref(`${ref}.agent_id`)} END`;
 }
 
@@ -310,12 +310,21 @@ export interface ConversationListRow extends ConversationView {
 export interface ConversationGroup {
   /**
    * The group's identity and the groups cursor (`after`): the agent's id, or
-   * `target/<extension>/<targetKey>` for a target's group.
+   * `target/<extension>/<targetKey>/<deviceId>` for a target's group.
    */
   key: string;
   agent: ConversationAgent | null;
   /** The target of an external conversations' group; its label is its newest conversation's. */
-  target: { extension: string; targetKey: string; label: string } | null;
+  target: {
+    extension: string;
+    targetKey: string;
+    label: string;
+    deviceId: string | null;
+    deviceName: string | null;
+    deviceAvailable: boolean;
+    icon: string | null;
+    canNew: boolean;
+  } | null;
   /** max(updated_at) of the group's conversations. */
   latestAt: Date;
   /** At most `perGroup`, updated_at DESC, id DESC. */
@@ -1738,6 +1747,7 @@ export class ConversationsService {
       limit: number;
       agentId?: string;
       target?: ConversationTargetRef;
+      deviceId?: string;
       archived?: boolean;
       q?: string;
       state?: "running" | "waiting";
@@ -1784,6 +1794,7 @@ export class ConversationsService {
       .limit(opts.limit);
     if (opts.agentId !== undefined) q = q.where("agent_id", "=", opts.agentId);
     if (opts.target !== undefined) q = q.where(targetIs(opts.target, "conversations"));
+    if (opts.deviceId !== undefined) q = q.where("device_id", "=", opts.deviceId);
     if (opts.q !== undefined) {
       q = q.where(sql<boolean>`conversations.title ILIKE ${`%${escapeLike(opts.q)}%`} ESCAPE '\\'`);
     }
@@ -1843,7 +1854,7 @@ export class ConversationsService {
 
   /**
    * My conversations grouped by agent (the sidebar, UI refresh spec §5.9), and my external
-   * conversations by target (local agents spec Part 2), in one statement. Only agents that are not
+   * conversations by target and device (local agents spec Part 2), in one statement. Only agents that are not
    * deleted and still visible to me and targets whose extension serves `conversation-target@1` in
    * the org now (as {@link listMine}). Groups are ordered by (latestAt DESC, key DESC); each holds
    * up to `perGroup` conversations and says whether it has more. `after` is the last group's key,
@@ -1887,6 +1898,8 @@ export class ConversationsService {
           )`;
     const { rows } = await sql<{
       group_key: string;
+      device_name: string | null;
+      device_available: boolean;
       latest_at: Date;
       agent_id: string | null;
       agent_name: string | null;
@@ -1917,24 +1930,27 @@ export class ConversationsService {
       WITH g AS (
         SELECT c.agent_id, c.external->>'extension' AS extension,
           c.external->>'targetKey' AS target_key,
+          CASE WHEN c.kind = 'external' THEN c.device_id END AS target_device,
           ${groupKeySql("c")} AS group_key, max(c.updated_at) AS latest_at
         FROM capybara.conversations c
         WHERE c.org_id = ${orgId} AND c.account_id = ${accountId}
           AND c.deleted_at IS NULL AND ${archivedFilter} ${searchFilter} ${stateFilter}
           AND ${listed}
-        GROUP BY 1, 2, 3, 4
+        GROUP BY 1, 2, 3, 4, 5
       ), page AS (
-        SELECT g.agent_id, g.extension, g.target_key, g.group_key, g.latest_at FROM g
+        SELECT g.agent_id, g.extension, g.target_key, g.target_device, g.group_key, g.latest_at FROM g
         ${cursor}
         ORDER BY g.latest_at DESC, g.group_key DESC
         LIMIT ${opts.limit + 1}
       )
-      SELECT page.group_key, page.latest_at, page.agent_id, v.definition ->> 'name' AS agent_name,
+      SELECT page.group_key, d.name AS device_name, d.id IS NOT NULL AS device_available, page.latest_at, page.agent_id, v.definition ->> 'name' AS agent_name,
         a.profile_avatar, a.profile_updated_at, cs.id, cs.org_id, cs.account_id, cs.title, cs.title_source, cs.selection, cs.last_seq,
         cs.created_at, cs.updated_at, cs.parent_conversation_id, cs.subagent_type,
         cs.archived_at, cs.device_id, cs.automation_id, cs.subject, cs.project_name, cs.project_path,
         cs.kind, cs.external, cs.external_state, cs.activity
       FROM page
+      LEFT JOIN capybara.devices d ON d.id = page.target_device AND d.org_id = ${orgId}
+        AND d.owner_kind = 'personal' AND d.owner_account_id = ${accountId} AND d.deleted_at IS NULL
       LEFT JOIN capybara.agents a ON a.id = page.agent_id
       LEFT JOIN capybara.agent_versions v ON v.agent_id = a.id AND v.version = a.current_version
       CROSS JOIN LATERAL (
@@ -1949,7 +1965,8 @@ export class ConversationsService {
             (page.agent_id IS NOT NULL AND c.kind = 'chat' AND c.agent_id = page.agent_id)
             OR (page.agent_id IS NULL AND c.kind = 'external'
               AND c.external->>'extension' = page.extension
-              AND c.external->>'targetKey' = page.target_key)
+              AND c.external->>'targetKey' = page.target_key
+              AND c.device_id IS NOT DISTINCT FROM page.target_device)
           )
         ORDER BY c.updated_at DESC, c.id DESC
         LIMIT ${opts.perGroup + 1}
@@ -1978,6 +1995,11 @@ export class ConversationsService {
                   extension: r.external.extension,
                   targetKey: r.external.targetKey,
                   label: r.external.label,
+                  deviceId: r.device_id,
+                  deviceName: r.device_name,
+                  deviceAvailable: r.device_available,
+                  icon: null,
+                  canNew: false,
                 }
               : null,
           latestAt: r.latest_at,

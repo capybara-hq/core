@@ -113,13 +113,14 @@ export class ConversationsOperations implements OnModuleInit {
       defineOperation({
         id: "conversations.list",
         description:
-          "List your own conversations, most recently updated first: id, name, kind (chat, or external: held with a local agent on your device, which has no agentId and names it in target), state (running, waiting, idle or archived), agentId and agent (id, name, profile; null when no longer visible), target (extension, targetKey, label; null for a chat) and update time. Pages by 50: pass the returned next as params.after; the first page (no after) also returns total, the count of all matches. Filter by title text q, by agentId, by target (extension/targetKey), by state (running or waiting), or pass archived 1 for the archived ones.",
+          "List your own conversations, most recently updated first: id, name, kind (chat, or external: held with a local agent on your device, which has no agentId and names it in target), state (running, waiting, idle or archived), agentId and agent (id, name, profile; null when no longer visible), target (extension, targetKey, label; null for a chat) and update time. Pages by 50: pass the returned next as params.after; the first page (no after) also returns total, the count of all matches. Filter by title text q, by agentId, by target (extension/targetKey), by deviceId, by state (running or waiting), or pass archived 1 for the archived ones.",
         input: ListQuery.pick({
           q: true,
           state: true,
           archived: true,
           agentId: true,
           target: true,
+          deviceId: true,
           after: true,
         }).strict(),
         example: { q: "report" },
@@ -137,6 +138,7 @@ export class ConversationsOperations implements OnModuleInit {
               total: input.after === undefined,
               ...(input.after !== undefined && { after: input.after }),
               ...(input.agentId !== undefined && { agentId: input.agentId }),
+              ...(input.deviceId !== undefined ? { deviceId: input.deviceId } : {}),
               ...(input.target !== undefined && { target: targetRefOf(input.target) }),
               ...(input.q !== undefined && { q: input.q }),
               ...(input.state !== undefined && { state: input.state }),

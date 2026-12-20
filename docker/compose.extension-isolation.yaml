@@ -46,7 +46,8 @@ services:
     security_opt: ["no-new-privileges:true"]
     mem_limit: 1g
     pids_limit: 32
-    group_add: ["10001", "${CAPYBARA_EXTENSION_ENGINE_SOCKET_GID:?Set the dedicated Engine socket group}"]
+    # 10004: K's group (read-only); 10006: the probe socket directory's group.
+    group_add: ["10001", "10004", "10006", "${CAPYBARA_EXTENSION_ENGINE_SOCKET_GID:?Set the dedicated Engine socket group}"]
     environment:
       EXTENSION_ENGINE_SOCKET: /run/extension-engine/engine.sock
       EXTENSION_ENGINE_SOCKET_GID: ${CAPYBARA_EXTENSION_ENGINE_SOCKET_GID:?Set the dedicated Engine socket group}
@@ -58,7 +59,17 @@ services:
       # EXTENSION_ENGINE_SANDBOX_BUDGET: 50%
       # EXTENSION_ENGINE_MAX_SANDBOXES: <budget / 192 MiB>
       # EXTENSION_ENGINE_MAX_CONCURRENT_LAUNCHES: <2 x CPUs, 2 to 8>
+      # The device-engine guard's peer probe (spec 2026-12-19 docker-production-transport §2.3): its
+      # own socket on a volume only the two guards mount, and K read-only from the device guard's
+      # key volume (group 10004; this guard never creates K).
+      EXTENSION_ENGINE_PROBE_SOCKET: /run/capybara-engine-probe/probe.sock
+      EXTENSION_ENGINE_PROBE_KEY: /var/lib/capybara-device-engine-key/k
     volumes:
+      - device-engine-probe:/run/capybara-engine-probe
+      - type: volume
+        source: device-engine-key
+        target: /var/lib/capybara-device-engine-key
+        read_only: true
       - type: bind
         source: ${CAPYBARA_EXTENSION_ENGINE_SOCKET:?Set the dedicated Engine socket}
         target: /run/extension-engine/engine.sock
@@ -70,12 +81,40 @@ services:
         bind:
           create_host_path: false
     networks: [extension-engine-backend]
+    depends_on:
+      device-engine-guard-volumes:
+        condition: service_completed_successfully
+
+  # Paired mode: the device guard compares its Engine with the isolation Engine on every attest
+  # (spec §2.3). A configured probe socket that does not answer refuses every attest.
+  device-engine-guard:
+    group_add: ["10006"]
+    environment:
+      DEVICE_ENGINE_PROBE_SOCKET: /run/capybara-engine-probe/probe.sock
+    volumes:
+      - device-engine-probe:/run/capybara-engine-probe
+
+  device-engine-guard-volumes:
+    volumes:
+      - device-engine-probe:/run/capybara-engine-probe
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        install -d -o 10003 -g 10005 -m 2750 /run/capybara-device-engine-guard
+        install -d -o 10003 -g 10004 -m 2750 /var/lib/capybara-device-engine-key
+        install -d -o 10002 -g 10006 -m 2750 /run/capybara-engine-probe
 
 networks:
   extension-engine:
     internal: true
   extension-engine-backend:
     internal: true
+
+volumes:
+  # The peer probe's socket: only the two guards mount it.
+  device-engine-probe:
 
 configs:
   extension-engine-proxy-haproxy:

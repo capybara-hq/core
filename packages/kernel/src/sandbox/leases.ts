@@ -185,6 +185,10 @@ const HOLDER_LIVE =
   sharedLeaseReadScript(`if cur == ARGV[1] or redis.call('ZSCORE', KEYS[2], ARGV[1]) then return 1 end
 return 0`);
 
+/** The token holds the exclusive lease itself (a shared holder is only in the users set). */
+const EXCLUSIVE_LIVE = sharedLeaseReadScript(`if cur == ARGV[1] then return 1 end
+return 0`);
+
 const abortReason = (signal: AbortSignal): unknown =>
   signal.reason ?? new DOMException("This operation was aborted", "AbortError");
 
@@ -491,6 +495,12 @@ export class SandboxLeases {
   async holderLive(env: string, token: string) {
     const { lock, users } = this.keys(env);
     return (await this.redis.eval(HOLDER_LIVE, 2, lock, users, token)) === 1;
+  }
+
+  /** Whether `token` still holds the device's exclusive lease (not downgraded, not lost). */
+  async exclusiveLive(env: string, token: string) {
+    const { lock, users } = this.keys(env);
+    return (await this.redis.eval(EXCLUSIVE_LIVE, 2, lock, users, token)) === 1;
   }
 
   /** Removes crashed holders' records whose revocation is owed durably ({@link deadHolders}). */

@@ -1,5 +1,69 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.112
+
+### Patch Changes
+
+- 2c994fd: Support exact HTTPS trusted origins for configured model endpoints on both tiers of packed model conformance tests.
+- Updated dependencies [2c994fd]
+- Updated dependencies [d8668eb]
+- Updated dependencies [fb55c93]
+- Updated dependencies [6dd73c7]
+- Updated dependencies [7a1008a]
+- Updated dependencies [e77ac2e]
+  - @capybara-hq/kernel@0.1.0-rc.205
+  - @capybara-hq/plugin-sdk@0.1.0-rc.141
+  - @capybara-hq/plugin-tools@0.1.0-rc.48
+
+## 0.1.0-rc.111
+
+### Patch Changes
+
+- c1e81c6: Load the packed model comparison control through the kernel's archive review and approval path.
+  Both tiers can now use the same fake HTTPS upstream without live credentials.
+- Updated dependencies [647dd98]
+- Updated dependencies [737ecb2]
+- Updated dependencies [8dc1ae9]
+- Updated dependencies [749bf35]
+- Updated dependencies [aabd25d]
+- Updated dependencies [60250e1]
+- Updated dependencies [b3449c8]
+  - @capybara-hq/kernel@0.1.0-rc.204
+  - @capybara-hq/plugin-sdk@0.1.0-rc.140
+  - @capybara-hq/plugin-tools@0.1.0-rc.47
+
+## 0.1.0-rc.110
+
+### Minor Changes
+
+- f1ff885: `@capybara-hq/testing` gains `startDeviceEngineGuardHarness`: the real device-engine guard started
+  in-process with a fresh test caller secret, deployment ID, K and pinned images in temp
+  directories, and a one-connection client that drives the challenge, the attest (its proof computed
+  independently), business requests and the exec upgrade, directly or through sandbox-proxy, with extra headers on the challenge and attest. `socketDir`
+  listens in a caller-prepared setgid directory, so the socket is in a group the test user need not
+  join (production's 10005). The
+  kernel exports `startDeviceEngineGuard`, `DeviceEngineGuardOptions` and `GuardReason` for it.
+
+### Patch Changes
+
+- 03db394: Wait for the isolation Engine to answer through the proxy and guard before starting the
+  load harness calibration probes.
+- 6db5cc1: Packed model suites leave a reviewed Ark management pair (`permissions.arkDiscovery`) unset instead
+  of refusing it as an unbrokered secret, and pass a live pair through at its nested path. Every
+  data-plane secret still needs a reviewed bearer placement. A live run on a host whose only egress
+  is an HTTP(S) proxy sets `CAPYBARA_TEST_NET_HTTPS_PROXY` (and optionally `CAPYBARA_TEST_NET_NO_PROXY`),
+  and both tiers then reach the vendor through that same `net.httpsProxy`.
+- Updated dependencies [c66120c]
+- Updated dependencies [35667f4]
+- Updated dependencies [f1ff885]
+- Updated dependencies [03db394]
+- Updated dependencies [9be3c4a]
+- Updated dependencies [f4d2391]
+- Updated dependencies [96dd387]
+  - @capybara-hq/kernel@0.1.0-rc.203
+  - @capybara-hq/plugin-sdk@0.1.0-rc.139
+  - @capybara-hq/plugin-tools@0.1.0-rc.47
+
 ## 0.1.0-rc.109
 
 ### Minor Changes

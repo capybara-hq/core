@@ -28,12 +28,15 @@ import {
   type PinOnlyAdmission,
   revisionPlacementOf,
   sha512HexOfIntegrity,
+  unreviewedForcing,
   withTestAdmission,
 } from "../../src/extensions/isolated/tier.js";
 import { testAdmissionFor } from "../../src/extensions/isolation-test-seam.js";
+import { retirableForcingKey } from "../../src/extensions/realm-retirement.js";
 import {
   fullAccessKey,
   grantHostServices,
+  missingGrantRealms,
   type RevisionGrant,
   type RevisionGrantState,
 } from "../../src/extensions/revision-grants.js";
@@ -823,11 +826,7 @@ describe("identity sources and the sign-in slice at catalog 11 (2.5a, #1823 H1)"
   });
 });
 
-// 5.3a M1 (wiring design "The 5.3a marking"): the isolated device wiring is installed at boot, yet
-// before the marking nothing reaches it. A released device provider still carries its forcing
-// keys, so it runs in process under a covering grant and is never placed isolated; the admission
-// isolates only a provider whose every transport class is marked.
-describe("device providers before the 5.3a marking", () => {
+describe("device providers at catalog 17", () => {
   const dialInSection = sectionOf({
     provides: ["device-provider@2"],
     permissions: { dialIn: { protocol: "capybara-device/10" } },
@@ -846,42 +845,110 @@ describe("device providers before the 5.3a marking", () => {
     },
   });
   const provider = "execution.provider.unsupported:device-provider@2";
-  const dialIn = "permissions.dialin:capybara-device/10";
-
-  it("keeps a released dial-in revision's forcing keys: in process, never isolated", () => {
-    const placed = revisionPlacementOf(install(dialInSection), "available", undefined);
-    expect(placed.decision.server).toEqual({
-      mode: "full-access",
-      forcingKeys: expect.arrayContaining([provider, dialIn]),
-    });
-    expect(placed).toMatchObject({ placement: "pending_review" });
-    // a grant that covers the forcing keys runs it in process
-    const server = placed.decision.server;
-    if (server.mode !== "full-access") throw new Error("expected server full access");
-    const covering = grant({ server: server.forcingKeys });
-    expect(revisionPlacementOf(install(dialInSection), "available", covering)).toMatchObject({
-      placement: "in_process",
-      uncovered: {},
-    });
-    // a grant without them waits for a review: no grant places it isolated
-    for (const g of [undefined, grant({}), grant({ server: [dialIn] })])
-      expect(revisionPlacementOf(install(dialInSection), "available", g).placement).not.toBe(
-        "isolated",
-      );
-    // and the admission refuses to isolate it whatever placement a caller computed
-    expect(() => assertIsolatedSection(dialInSection)).toThrow();
+  it("denies host services under an unqualified grant even with both realms", () => {
+    const host = "permissions.deviceaccess.host:agents";
+    const g = {
+      state: "approved" as const,
+      keys: [host, fullAccessKey("device"), fullAccessKey("server")],
+      disabledKeys: [],
+      retiredKeys: [],
+      retiredForcing: {},
+      realms: { device: [host], server: [provider] },
+    };
+    expect(grantHostServices(g)).toEqual([]);
+    expect(grantHostServices({ ...g, realms: { device: [host], server: [host] } })).toEqual([
+      "agents",
+    ]);
   });
-
-  it("isolates a device provider only when every transport class is marked", () => {
-    // the M2 marking: only dial-in
-    const marked = ["dial-in"] as const;
-    expect(() => assertIsolatedSection(dialInSection, {}, marked)).not.toThrow();
-    for (const section of [engineSection, cloudSection, mixedSection])
-      expect(() => assertIsolatedSection(section, {}, marked)).toThrow(
-        "requires trusted execution",
+  for (const [name, overrides] of [
+    ["optional", { optional: ["object-store@1"] }],
+    ["required", { requires: ["object-store@1"] }],
+    ["non-provider", { provides: [] }],
+    ["multiple points", { provides: ["device-provider@2", "conversation-target@1"] }],
+    ["unknown protocol", { permissions: { dialIn: { protocol: "another/1" } } }],
+  ] as const) {
+    it(`keeps unsupported dial-in in process after review (${name})`, () => {
+      // The SDK rejects new non-provider declarations. Exercise the stored section directly.
+      const section: PluginExtensionSection =
+        name === "non-provider"
+          ? { ...dialInSection, manifest: { ...dialInSection.manifest, provides: [] } }
+          : sectionOf({
+              provides: ["device-provider@2"],
+              permissions: { dialIn: { protocol: "capybara-device/10" } },
+              ...overrides,
+            });
+      const ext = install(section);
+      const decision = revisionPlacementOf(ext, "available", grant({})).decision;
+      expect(decision.fullAccess.server).toContain("execution.dialin.unsupported");
+      expect(revisionPlacementOf(ext, "available", grant(decision.fullAccess)).placement).toBe(
+        "in_process",
       );
-    // nothing is marked before M2
-    for (const section of [dialInSection, engineSection, cloudSection, mixedSection])
+      expect(() => assertIsolatedSection(section)).toThrow();
+    });
+  }
+  it("blocks promotion of an unqualified grant despite its server acknowledgement", () => {
+    const keys = [
+      "provides:device-provider@2",
+      "permissions.dialin:capybara-device/10",
+      fullAccessKey("server"),
+    ];
+    expect(missingGrantRealms(keys, { server: [provider] })).toEqual(["server"]);
+    expect(missingGrantRealms(keys, { server: ["host.no-isolation"] })).toEqual([]);
+  });
+  it("isolates dial-in without a forcing key and requires review of old grants", () => {
+    const ext = install(dialInSection);
+    expect(revisionPlacementOf(ext, "available", grant({}))).toMatchObject({
+      placement: "isolated",
+      decision: { server: { mode: "isolated" } },
+    });
+    expect(revisionPlacementOf(ext, "available", grant({})).decision.fullAccess).toEqual({});
+    expect(() => assertIsolatedSection(dialInSection)).not.toThrow();
+    expect(unreviewedForcing({ fullAccess: {} }, grant({ server: [provider] }))).toEqual({
+      server: [provider],
+    });
+    expect(
+      revisionPlacementOf(
+        ext,
+        "available",
+        grant({ server: [provider, "permissions.dialin:capybara-device/10"] }),
+      ).placement,
+    ).toBe("pending_review");
+  });
+  for (const [name, section, transport] of [
+    ["engine", engineSection, "engine"],
+    ["cloud", cloudSection, "cloud"],
+    ["mixed", mixedSection, "engine"],
+  ] as const) {
+    it(`requires server access for ${name}`, () => {
+      const ext = install(section);
+      expect(revisionPlacementOf(ext, "available", grant({})).decision.fullAccess).toEqual({
+        server: [`${provider}:${transport}`],
+      });
+      expect(revisionPlacementOf(ext, "available", grant({ server: [provider] })).placement).toBe(
+        "pending_review",
+      );
       expect(() => assertIsolatedSection(section)).toThrow("requires trusted execution");
-  });
+    });
+  }
+});
+it("retires only marked device reasons at a replica floor of 17", () => {
+  const key = "execution.provider.unsupported:device-provider@2";
+  for (const k of [
+    `${key}:dial-in`,
+    "permissions.dialin:device",
+    "execution.provider.unsupported:conversation-target@1",
+  ]) {
+    expect(retirableForcingKey(k, 16)).toBe(false);
+    expect(retirableForcingKey(k, 17)).toBe(true);
+  }
+  for (const k of [
+    "permissions.deviceaccess:browser",
+    "permissions.deviceaccess.loopbackports",
+    "permissions.deviceaccess.siteaccess",
+    key,
+    `${key}:engine`,
+    `${key}:cloud`,
+    "permissions.deviceaccess.host:agents",
+  ])
+    expect(retirableForcingKey(k, 17)).toBe(false);
 });

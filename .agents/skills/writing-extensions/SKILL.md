@@ -381,6 +381,10 @@ The `sdk` range is validated by the kernel against `SDK_VERSION` (equal to the p
 
 ### Scoped secrets
 
+On the isolated tier, reviewed `vendor-region` placements bind their derived origin for that
+request only. Bailian workspace hosts need no `permissions.network` entry. Use `redirect: "error"`.
+Fixed origins, uncredentialed requests and sockets still need ordinary network approval.
+
 In an isolated org invocation, call `ctx.secrets.reference(name, { origin, use: "bearer" })`
 and pass the result as `ctx.net.fetch(url, init, { secretRef })`. The origin must be the canonical,
 reviewed HTTPS origin, with its non-default port when present. Each reference works once in its

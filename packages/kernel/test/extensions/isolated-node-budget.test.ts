@@ -13,6 +13,7 @@ const view = (admits: boolean, reservedBytes = 100): NodeBudgetView => ({
   sandboxes: 1,
   maxSandboxes: 2,
   liveOwners: 1,
+  unended: { sandboxes: 1, reservedBytes },
   owner: { sandboxes: 1, reservedBytes, floorSandboxes: 2, floorBytes: 500 },
   admits: { standard: admits, stream: false, control: admits },
   launches: { max: 2, active: 0, waiting: 0 },

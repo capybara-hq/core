@@ -52,8 +52,10 @@ export const isAdminPath = (path: string): boolean => under(path, "/admin");
 export const HOME_PATH = "/";
 
 /** The new conversation, with `agentId` picked when given (`/?agent=<id>`). */
-export const newConversationPath = (agentId?: string): string =>
-  agentId === undefined ? HOME_PATH : `${HOME_PATH}?agent=${encodeURIComponent(agentId)}`;
+export const newConversationPath = (agentId?: string, deviceId?: string): string =>
+  agentId === undefined
+    ? HOME_PATH
+    : `${HOME_PATH}?agent=${encodeURIComponent(agentId)}${deviceId ? `&deviceId=${encodeURIComponent(deviceId)}` : ""}`;
 
 /** The new conversation with an existing library file in its composer. */
 export const fileConversationPath = (fileId: string): string =>

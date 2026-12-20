@@ -335,7 +335,10 @@ export function useConversationPage(
     () =>
       isExternal
         ? {
-            entries: buildExternalTimeline(conv.events),
+            entries: buildExternalTimeline(
+              conv.events,
+              external?.extension === "local-agents" ? external.targetKey : undefined,
+            ),
             modelOf: () => null,
             info,
             locale,
@@ -351,6 +354,8 @@ export function useConversationPage(
           }),
     [
       conv.events,
+      external?.extension,
+      external?.targetKey,
       info,
       locale,
       conv.state.progress,
@@ -692,7 +697,7 @@ export function useConversationPage(
     composer: ({ sendDisabled }) => (
       <Stack gap={8}>
         {conv.error !== undefined && <FormError message={conv.error} />}
-        {external?.extension === "local-agents" &&
+        {external?.modeRevision !== undefined &&
           conv.conversation?.accountId === session.me.account.id &&
           conv.conversation.deviceId && (
             <LocalMode
@@ -707,6 +712,7 @@ export function useConversationPage(
                 conv.conversation.project?.path ??
                 `~/.capybara/workspace/${conv.conversation.deviceId}`
               }
+              extension={external.extension}
               agent={external.targetKey}
             />
           )}
