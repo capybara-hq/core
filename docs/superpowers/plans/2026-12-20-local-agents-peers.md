@@ -127,6 +127,13 @@ web messages.
 - Implement: derive the initiator; the `peer` authority kind in `currentTreeAuthority` and
   `reserveTree`; remove `coversLocalAgent`, the local-agent `serviceScopes` path and the Grant
   toggle with its copy.
+- Person turns in an agent-started session (spec §5): test first that the owner's typed message
+  is admitted as person-initiated at the session's current mode with the switch off and on, that
+  the owner can change the mode, and that no other account can. No separate takeover step.
+- Cleanup in the same PR: rename `requireTakeover` to `requireCurrentPersonMode` (behaviour
+  unchanged, its tests keep passing) and drop "takeover" from kernel identifiers, error messages
+  and web copy in both locales. `git grep -i takeover` over `packages` and `apps` returns nothing
+  outside applied migrations and historical specs.
 - Run the existing local-agent admission and external conversation suites unchanged first; they
   pin the person path.
 

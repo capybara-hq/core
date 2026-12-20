@@ -210,6 +210,13 @@ request or stored row supplies it (unchanged). `local-admissions.ts` changes as 
 - Every turn is rechecked at ingress and before delivery, as today. A refused turn never reaches
   the driver.
 - An agent cannot change a session's mode. Only the owner can (`daemon/sessions.ts:535`).
+- **The person in an agent-started session.** When the person types into a session an agent
+  started, the turn is person-initiated and is admitted without a separate takeover step. It uses
+  the session's current mode, which the person may change as usual. A person turn never needs the
+  device switch.
+- The internal guard `requireTakeover` (`host-decisions.ts:22`) stays as a check: the person's
+  latest mode row is at the expected revision, not revoked and not superseded. It is renamed to
+  what it checks, and "takeover" leaves kernel names, errors and copy.
 - Removed: `coversLocalAgent`, the `initiators` tuple, local-agent `serviceScopes` and the Grant
   dialog toggle. The delegation `covers` logic for other scope kinds stays.
 
