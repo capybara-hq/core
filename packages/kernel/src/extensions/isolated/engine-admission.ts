@@ -165,11 +165,19 @@ export interface NodeBudgetView {
   sandboxes: number;
   maxSandboxes: number;
   liveOwners: number;
+  /** Includes live supervisors and charges without a confirmed session end. */
+  unended: { sandboxes: number; reservedBytes: number };
   owner: { sandboxes: number; reservedBytes: number; floorSandboxes: number; floorBytes: number };
   /** Whether a sandbox of each class would be admitted for this owner now. */
   admits: Record<SandboxClass, boolean>;
   launches: { max: number; active: number; waiting: number };
   classes: Record<SandboxClass, { memoryBytes: number; cpus: number }>;
+}
+
+interface Reservation {
+  owner: string;
+  bytes: number;
+  confirmed?: { id: string; session: string; ended: boolean };
 }
 
 /**
@@ -184,7 +192,8 @@ export interface NodeBudgetView {
  * only kernels reach. At most {@link MAX_FLOOR_OWNERS} live owners get a floor, the earliest first.
  */
 export class SandboxAdmission {
-  private readonly held = new Map<string, { owner: string; bytes: number }>();
+  private readonly held = new Map<string, Reservation>();
+  private cursor = 0;
   /** Owner → its last launch; in first-launch order (a re-launch keeps the owner's position). */
   private readonly launchedAt = new Map<string, number>();
 
@@ -212,6 +221,43 @@ export class SandboxAdmission {
     // (#1838 review L1).
     this.launched(owner);
     return "reserved";
+  }
+
+  confirm(path: string, id: string, session: string): void {
+    const charge = this.held.get(path);
+    if (charge) charge.confirmed = { id, session, ended: false };
+  }
+
+  /** An end covers only the sender's already confirmed launches in this incarnation. */
+  endSession(owner: string, session: string): void {
+    for (const charge of this.held.values()) {
+      if (charge.owner === owner && charge.confirmed?.session === session)
+        charge.confirmed.ended = true;
+    }
+  }
+
+  /** Rotate past inconclusive inspections. A recent launch still protects the owner's floor. */
+  departed(limit: number) {
+    const cutoff = this.now() - OWNER_LIVE_MS;
+    const eligible = [];
+    for (const [path, { owner, confirmed }] of this.held) {
+      if (!confirmed?.ended || (this.launchedAt.get(owner) ?? -Infinity) >= cutoff) continue;
+      eligible.push({ path, owner, id: confirmed.id });
+    }
+    const start = this.cursor % (eligible.length || 1);
+    this.cursor = start + limit;
+    return [...eligible.slice(start), ...eligible.slice(0, start)].slice(0, limit);
+  }
+
+  unended() {
+    let sandboxes = 0;
+    let reservedBytes = 0;
+    for (const charge of this.held.values()) {
+      if (charge.confirmed?.ended) continue;
+      sandboxes++;
+      reservedBytes += charge.bytes;
+    }
+    return { sandboxes, reservedBytes };
   }
 
   /** Records a sandbox found in the Engine inventory at startup (never refused). */
@@ -266,6 +312,7 @@ export class SandboxAdmission {
       sandboxes: total.count,
       maxSandboxes: capacity.maxSandboxes,
       liveOwners: owners.length,
+      unended: this.unended(),
       owner: {
         sandboxes: mine.count,
         reservedBytes: mine.bytes,

@@ -209,6 +209,17 @@ export interface CellTitleProps {
 }
 
 // @public
+export const Checkbox: ComponentType<CheckboxProps>;
+
+// @public
+export interface CheckboxProps {
+    checked: boolean | "indeterminate";
+    disabled?: boolean;
+    label: string;
+    onChange: (next: boolean) => void;
+}
+
+// @public
 export const CLIENT_API_VERSION = 1;
 
 // @public
@@ -878,6 +889,23 @@ export interface QueryState<T = unknown> {
 }
 
 // @public
+export const RadioGroup: ComponentType<RadioGroupProps>;
+
+// @public
+export interface RadioGroupProps {
+    disabled?: boolean;
+    label: string;
+    onChange: (value: string) => void;
+    options: {
+        value: string;
+        label: string;
+        description?: string;
+        disabled?: boolean;
+    }[];
+    value: string;
+}
+
+// @public
 export type RunState = "idle" | "running" | "waiting" | "failed";
 
 // @public
@@ -1141,6 +1169,15 @@ export interface UiView {
     }>;
     data?: JsonValue;
     open?: unknown;
+}
+
+// @public
+export const UsageMeter: ComponentType<UsageMeterProps>;
+
+// @public
+export interface UsageMeterProps {
+    label: string;
+    pct: number;
 }
 
 // @public

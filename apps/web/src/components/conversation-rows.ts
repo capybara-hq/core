@@ -5,37 +5,90 @@ import type {
   ConversationListActions,
   ConversationListItem,
 } from "@capybara-hq/design";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useTranslations } from "next-intl";
 import { useRef } from "react";
 import { useRouter } from "../i18n/navigation";
 import { avatarValue } from "../lib/agents";
 import {
   archiveConversation,
+  type ConversationGroup,
   type ConversationListRow,
   deleteConversation,
 } from "../lib/conversations";
+import { retryOnMountOf } from "../lib/query/client";
 import { renameWithRow } from "../lib/query/conversation";
+import { devicesQuery } from "../lib/query/devices";
 import { keys } from "../lib/query/keys";
 import { useAppMutation } from "../lib/query/mutation";
+import { conversationTargetsQuery } from "../lib/query/targets";
 import { HOME_PATH } from "../lib/routes";
 import { activeIdFrom } from "./shell/conversations";
+import { useDeviceName } from "./use-device-name";
 
 /** An agent as a conversation row draws it. */
 export type RowAgent = { id: string; name: string; avatar: AvatarValue };
 
-/** A conversation as a by-time row; its agent comes with the row (null reads as the agent's id). */
-export function conversationRow(c: ConversationListRow, orgId: string): ConversationListItem {
-  return {
+type Target = NonNullable<ConversationGroup["target"]>;
+
+export function useTargetIdentity() {
+  const nameOf = useDeviceName();
+  const t = useTranslations("chat");
+  return (target: Pick<Target, "label" | "deviceName" | "deviceAvailable" | "icon">) => ({
+    name: `${target.label} · ${target.deviceAvailable ? nameOf({ name: target.deviceName }) : t("deviceDeleted")}`,
+    avatar: target.icon ? { kind: "image" as const, src: target.icon } : null,
+  });
+}
+
+/** Recent rows can outlive the first page of groups. Resolve missing identities from
+ * the same device and target lists as the picker, once per page rather than per row. */
+export function useConversationRows(
+  rows: ConversationListRow[],
+  orgId: string,
+  groups: ConversationGroup[] = [],
+): ConversationListItem[] {
+  const identity = useTargetIdentity();
+  const groupOf = (c: ConversationListRow) =>
+    groups.find(
+      (g) =>
+        g.target &&
+        g.target.extension === c.external?.extension &&
+        g.target.targetKey === c.external.targetKey &&
+        g.target.deviceId === c.deviceId,
+    )?.target;
+  const enabled = rows.some((c) => c.external && !groupOf(c));
+  const devices = devicesQuery(orgId);
+  const targets = conversationTargetsQuery(orgId);
+  const d = useQuery({ ...devices, enabled, retryOnMount: retryOnMountOf(devices.queryKey) }).data;
+  const t = useQuery({ ...targets, enabled, retryOnMount: retryOnMountOf(targets.queryKey) }).data;
+  function agentOf(c: ConversationListRow) {
+    if (c.agent) return { name: c.agent.name, avatar: avatarValue(c.agent, orgId) };
+    const ext = c.external;
+    if (!ext) return { name: c.agentId ?? "", avatar: null };
+    const target = groupOf(c);
+    if (target) return identity(target);
+    const device = d?.items.find((item) => item.id === c.deviceId);
+    const icon = t?.targets.find(
+      (item) => item.extension === ext.extension && item.target.key === ext.targetKey,
+    )?.target.icon;
+    return d
+      ? identity({
+          label: ext.label,
+          deviceName: device?.name ?? null,
+          deviceAvailable: !!device,
+          icon: icon ?? null,
+        })
+      : { name: ext.label, avatar: null };
+  }
+  return rows.map((c) => ({
     id: c.id,
     title: c.title,
     startedAt: new Date(c.createdAt),
     updatedAt: c.updatedAt,
     href: `/chat/${encodeURIComponent(c.id)}`,
-    agent: c.agent
-      ? { name: c.agent.name, avatar: avatarValue(c.agent, orgId) }
-      : { name: c.agentId ?? "", avatar: null },
+    agent: agentOf(c),
     activity: c.activity,
-  };
+  }));
 }
 
 /**

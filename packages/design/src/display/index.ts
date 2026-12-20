@@ -200,4 +200,5 @@ export {
 } from "./theme-swatch";
 export { Tooltip } from "./tooltip";
 export { TrendChart, type TrendChartPanel, type TrendChartProps } from "./trend-chart";
+export { UsageMeter } from "./usage-meter";
 export { formatSpanDuration, type Span, SpanWaterfall, type SpanWaterfallProps } from "./waterfall";
