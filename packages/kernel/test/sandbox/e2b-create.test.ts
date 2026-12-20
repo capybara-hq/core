@@ -40,7 +40,10 @@ import { E2bMarkerLock, E2bMarkerSet, E2bMarkers } from "../../src/sandbox/e2b-m
 import type { BoundDeviceCall } from "../../src/sandbox/provider-dispatch.js";
 import { e2bTransport } from "../../src/sandbox/provider-transports/e2b.js";
 import { AGENT_DIGEST } from "../../src/sandbox/provider-transports/e2b-agent.js";
-import { E2bEndpoint } from "../../src/sandbox/provider-transports/e2b-endpoint.js";
+import {
+  E2bEndpoint,
+  E2bEndpointError,
+} from "../../src/sandbox/provider-transports/e2b-endpoint.js";
 import { e2bRequestDigest } from "../../src/sandbox/provider-transports/e2b-profile.js";
 import { type DatabaseHandles, databaseHandles } from "../helpers/database.js";
 
@@ -119,9 +122,11 @@ beforeAll(async () => {
               ? { contract: 2, treeSha256: AGENT_DIGEST }
               : args[0] === "settle"
                 ? { incarnation: "one", swept: 0 }
-                : args[0] === "file.commit"
-                  ? {}
-                  : null;
+                : args[0] === "status"
+                  ? { state: "running" }
+                  : args[0] === "file.commit"
+                    ? {}
+                    : null;
         if (!value) throw new Error("bad verb");
         const data = Buffer.from(JSON.stringify({ ok: true, t: "result", value }));
         const header = Buffer.alloc(4);
@@ -229,7 +234,10 @@ function bound(deviceId: string, owner = org): BoundDeviceCall<"create"> {
     check: async () => {},
   };
 }
+const waitForOutput = vi.fn(async (_ms: number, _signal: AbortSignal) => {});
 const deps = () => ({
+  idleMinutes: () => 10,
+  waitForOutput,
   db: h.db,
   endpoint,
   deploymentId: () => DEPLOYMENT,
@@ -923,6 +931,203 @@ describe("isolated lifecycle", () => {
       }
     });
   }
+  async function instance() {
+    const c = bound(await device());
+    await create(c);
+    const id = (await row(c.generation))?.engine_resource_id as string;
+    const vm = fake.sandboxes.get(id);
+    if (!vm) throw new Error("Missing sandbox");
+    return { call: { ...c, instanceId: id }, h: { id, networkFence: { token: 4 } }, vm };
+  }
+  it("keeps the vendor timeout beyond idle suspend on create, connect and ordinary activity", async () => {
+    const { call, h, vm } = await instance();
+    expect(vm.timeout).toBeGreaterThan(600);
+    const spy = agent();
+    try {
+      await run(call, "resume", { h, rules });
+      expect(fake.calls.find((c) => c.path.endsWith("/connect"))?.body).toMatchObject({
+        timeout: vm.timeout,
+      });
+      vm.timeout = 1;
+      await run(call, "readFile", { h, rules, path: "/workspace/a", maxBytes: 2 });
+      expect(vm.timeout).toBeGreaterThan(600);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+  it("does not certify a vendor pause and closes immediately after cold connect before any other call", async () => {
+    const { call, h, vm } = await instance();
+    const spy = agent();
+    try {
+      await run(call, "resume", { h, rules });
+      expect(vm.network).toMatchObject({ allow_internet_access: true });
+      vm.state = "paused";
+      await run(call, "suspend", { h });
+      const { rows } =
+        await sql`SELECT policy FROM capybara.device_e2b_network WHERE org_id=${org}`.execute(pool);
+      expect(rows).toEqual([{ policy: null }]);
+      fake.calls.length = 0;
+      await run(call, "resume", { h, rules });
+      const i = fake.calls.findIndex((c) => c.path.endsWith("/connect"));
+      expect(i).toBeGreaterThanOrEqual(0);
+      expect(fake.calls[i + 1]).toMatchObject({
+        method: "PUT",
+        path: "/sandboxes/" + h.id + "/network",
+        body: { allow_internet_access: false },
+      });
+      await run(call, "suspend", { h });
+      await run(call, "suspend", { h });
+      expect(
+        (
+          await sql`SELECT policy FROM capybara.device_e2b_network WHERE org_id=${org}`.execute(
+            pool,
+          )
+        ).rows,
+      ).toEqual([{ policy: "closed:" + call.generation }]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+  it("refuses a cold boot that swept processes without opening the network", async () => {
+    const { call, h, vm } = await instance();
+    vm.state = "paused";
+    vm.network = { allow_internet_access: true };
+    const spy = agent().mockResolvedValueOnce({ incarnation: "one", swept: 1 });
+    try {
+      await expect(run(call, "resume", { h, rules })).rejects.toThrow();
+      expect(vm.network).toEqual({ allow_internet_access: false });
+      expect(spy.mock.calls.map((c) => c[2][0])).toEqual(["settle"]);
+      await expect(run(call, "resume", { h, rules })).rejects.toThrow();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+  it("preserves verified state on a transient version wire failure but rejects a definite mismatch", async () => {
+    const { call, h } = await instance();
+    const spy = agent();
+    const read = () => run(call, "readFile", { h, rules, path: "/workspace/a", maxBytes: 2 });
+    try {
+      await run(call, "resume", { h, rules });
+      spy.mockRejectedValueOnce(new E2bEndpointError("wire"));
+      await expect(read()).rejects.toThrow();
+      await expect(read()).resolves.toMatchObject({ data: Uint8Array.of(97) });
+      spy.mockResolvedValueOnce({ contract: 2, treeSha256: "other" });
+      await expect(read()).rejects.toThrow();
+      await expect(read()).rejects.toThrow();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+  it("checks the version and rejects incomplete kill receipts for known commands", async () => {
+    const { call, h } = await instance();
+    const spy = agent();
+    try {
+      await run(call, "resume", { h, rules });
+      await withOrgScope(org, () => intents.admitTag(call, tag));
+      spy.mockClear();
+      await expect(run(call, "kill", { h, tags: [tag] })).rejects.toThrow();
+      expect(spy.mock.calls.map((c) => c[2][0])).toEqual(["version", "kill"]);
+      spy
+        .mockResolvedValueOnce({ contract: 2, treeSha256: AGENT_DIGEST })
+        .mockResolvedValueOnce({ stopped: [tag], killed: [tag] });
+      await expect(run(call, "kill", { h, tags: [tag] })).resolves.toEqual({
+        stopped: [tag],
+        killed: [tag],
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+  it("does not store unknown command stops even in a full batch", async () => {
+    const { call, h } = await instance();
+    const tags = Array.from(
+      { length: 1000 },
+      (_, i) => "01800000-0000-7000-8000-" + String(i).padStart(12, "0"),
+    );
+    await expect(run(call, "kill", { h, tags })).rejects.toThrow();
+    expect(await withOrgScope(org, () => intents.stoppedTags(call))).toEqual([]);
+  });
+  it("bounds stop replay at settle and rejects a delayed command below the retained watermark", async () => {
+    const { call, h } = await instance();
+    await sql`INSERT INTO capybara.device_e2b_network(org_id,device_id) VALUES(${org},${call.deviceId})`.execute(
+      pool,
+    );
+    await sql`INSERT INTO capybara.device_e2b_tags(org_id,device_id,tag,stopped)
+      SELECT ${org},${call.deviceId},'01800000-' || lpad(to_hex(i),4,'0') || '-7000-8000-000000000000', true FROM generate_series(1,4100) i`.execute(
+      pool,
+    );
+    const spy = agent();
+    const send = spy.getMockImplementation();
+    if (!send) throw new Error("No agent");
+    spy.mockImplementation(async (...args) =>
+      args[2][0] === "kill" ? { stopped: args[2].slice(1), killed: [] } : send(...args),
+    );
+    try {
+      await run(call, "resume", { h, rules });
+      expect(
+        spy.mock.calls.filter((c) => c[2][0] === "kill").reduce((n, c) => n + c[2].length - 1, 0),
+      ).toBe(4096);
+      expect(await withOrgScope(org, () => intents.stoppedTags(call))).toHaveLength(4096);
+      await expect(
+        withOrgScope(org, () => intents.admitTag(call, "01800000-0001-7000-8000-000000000000")),
+      ).rejects.toThrow();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+  it("classifies a files endpoint 404 as a wire failure", async () => {
+    const { call, h } = await instance();
+    const spy = agent();
+    try {
+      await run(call, "resume", { h, rules });
+      rewrite = async (url) =>
+        new URL(url).pathname === "/files"
+          ? Response.json({ code: 404, message: "unsupported" }, { status: 404 })
+          : undefined;
+      await expect(
+        run(call, "writeFile", { h, rules, path: "/workspace/out", bytes: Uint8Array.of(1) }),
+      ).rejects.toMatchObject({ reason: "wire" });
+    } finally {
+      rewrite = undefined;
+      spy.mockRestore();
+    }
+  });
+  it("inspects the sandbox once per status poll after version verification", async () => {
+    const { call, h } = await instance();
+    await run(call, "resume", { h, rules });
+    fake.calls.length = 0;
+    await expect(run(call, "backgroundStatus", { h, tag })).resolves.toEqual({ state: "running" });
+    // Version retains three independent checks. Status reuses the access token
+    // within the poll and still checks the allocation before and after input.
+    expect(
+      fake.calls.filter((c) => c.method === "GET" && c.path === "/sandboxes/" + h.id),
+    ).toHaveLength(5);
+  });
+  it("backs off empty output polls, caps the delay and resets after progress", async () => {
+    const { call, h } = await instance();
+    const spy = agent();
+    const send = spy.getMockImplementation();
+    if (!send) throw new Error("No agent");
+    let polls = 0;
+    spy.mockImplementation(async (...args) => {
+      if (args[2][0] !== "tail") return send(...args);
+      polls++;
+      return { chunks: [], next: polls >= 8 ? 1 : 0, done: polls === 10, truncated: false };
+    });
+    try {
+      await run(call, "resume", { h, rules });
+      waitForOutput.mockClear();
+      await run(call, "exec", {
+        h,
+        req: { tag, command: "true", rules, maxOutputBytes: 100, timeoutMs: 30000 },
+      });
+      expect(waitForOutput.mock.calls.map((c) => c[0])).toEqual([
+        250, 500, 1000, 2000, 4000, 5000, 5000, 250,
+      ]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
   it("bounds host uploads independently of a local machine socket", async () => {
     const { deviceWriteLimit } = await import("../../src/extensions/isolated/revision.js");
     expect(deviceWriteLimit("device-local")).toBe(0);
@@ -984,6 +1189,7 @@ describe("isolated lifecycle", () => {
     const call = { ...c, instanceId: id };
     const spy = agent();
     try {
+      await withOrgScope(org, () => intents.admitTag(call, tag));
       await run(call, "suspend", { h });
       await run(call, "kill", { h, tags: [tag] });
       await expect(run(call, "resume", { h, rules })).rejects.toThrow();

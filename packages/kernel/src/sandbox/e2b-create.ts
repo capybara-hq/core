@@ -56,7 +56,7 @@ export interface E2bCreateBackend
     | "publishNetwork"
     | "stopTags"
     | "admitTag"
-    | "stoppedTags"
+    | "settleTags"
   > {
   begin(request: E2bCreateRequest): Promise<E2bCreateIntent>;
   /** The production read-only credential store the broker opens the allocation's pin from. */
@@ -198,11 +198,11 @@ export class E2bCreateIntents implements E2bCreateBackend {
   }
 
   @Transactional()
-  async publishNetwork(key: E2bKey, writer: string, policy: string | null) {
+  async publishNetwork(key: E2bKey, writer: string, policy: string | null, advance = true) {
     const scope = currentScope();
     if (scope?.kind !== "org" || scope.orgId !== key.orgId) throw new Error("Missing E2B scope");
     const { rows } = await sql`UPDATE capybara.device_e2b_network SET writer=NULL,expires_at=NULL,
-      fence=CASE WHEN ${policy}::text IS NULL THEN fence ELSE pending END, pending=NULL,
+      fence=CASE WHEN NOT ${advance} OR ${policy}::text IS NULL THEN fence ELSE pending END, pending=NULL,
       policy=CASE WHEN ${policy}::text IS NULL AND policy LIKE 'unusable:%' THEN policy ELSE ${policy} END
       WHERE org_id=${key.orgId} AND device_id=${key.deviceId} AND writer=${writer}
       AND expires_at>clock_timestamp() RETURNING fence`.execute(this.db.db);
@@ -212,9 +212,34 @@ export class E2bCreateIntents implements E2bCreateBackend {
   @Transactional()
   async stopTags(key: E2bKey, tags: readonly string[]) {
     await this.networkRow(key);
-    await sql`INSERT INTO capybara.device_e2b_tags(org_id,device_id,tag,stopped)
-      SELECT ${key.orgId},${key.deviceId},unnest(${[...tags]}::text[]),true
-      ON CONFLICT(org_id,device_id,tag) DO UPDATE SET stopped=true`.execute(this.db.db);
+    // A revoke can beat dispatch. Accept either the durable command intent or
+    // the local launch record, and roll the whole batch back on an unknown tag.
+    const { rows } = await sql`INSERT INTO capybara.device_e2b_tags(org_id,device_id,tag,stopped)
+      SELECT ${key.orgId},${key.deviceId},tag,true FROM (
+        SELECT tag FROM capybara.device_e2b_tags WHERE org_id=${key.orgId} AND device_id=${key.deviceId} AND tag=ANY(${[...tags]}::text[])
+        UNION SELECT tag FROM capybara.sandbox_operation_intents WHERE org_id=${key.orgId} AND device_id=${key.deviceId}
+          AND provider='device-e2b' AND NOT legacy AND method IN ('exec','background') AND tag=ANY(${[...tags]}::text[])
+      ) known ORDER BY tag
+      ON CONFLICT(org_id,device_id,tag) DO UPDATE SET stopped=true RETURNING tag`.execute(
+      this.db.db,
+    );
+    if (rows.length !== tags.length) throw new Error("Unknown E2B command");
+  }
+
+  /** P2 returns only swept and incarnation. Mirror its 4096-record horizon at
+   * settle, excluding future UUIDv7 timestamps. Keep the retained floor as a
+   * durable admission barrier even after removing the individual tombstones. */
+  @Transactional()
+  async settleTags(key: E2bKey, writer: string, now: number) {
+    await this.checkWriter(key, writer);
+    const hex = now.toString(16).padStart(12, "0");
+    const cutoff = hex.slice(0, 8) + "-" + hex.slice(8);
+    await sql`DELETE FROM capybara.device_e2b_tags WHERE org_id=${key.orgId} AND device_id=${key.deviceId}
+      AND tag IN (SELECT tag FROM capybara.device_e2b_tags WHERE org_id=${key.orgId} AND device_id=${key.deviceId}
+        AND left(tag,13) COLLATE "C" <= ${cutoff} ORDER BY tag COLLATE "C" DESC OFFSET 4096)`.execute(
+      this.db.db,
+    );
+    return this.stoppedTags(key);
   }
 
   async stoppedTags(key: E2bKey) {
@@ -227,7 +252,9 @@ export class E2bCreateIntents implements E2bCreateBackend {
       .where("device_id", "=", key.deviceId)
       .where("stopped", "=", true)
       .orderBy("tag")
+      .limit(4097)
       .execute();
+    if (tags.length > 4096) throw new Error("E2B stop replay limit exceeded");
     return tags.map((row) => row.tag);
   }
 
@@ -235,7 +262,9 @@ export class E2bCreateIntents implements E2bCreateBackend {
   async admitTag(key: E2bKey, tag: string) {
     await this.networkRow(key);
     const { rows } = await sql`INSERT INTO capybara.device_e2b_tags(org_id,device_id,tag,stopped)
-      VALUES(${key.orgId},${key.deviceId},${tag},false)
+      SELECT ${key.orgId},${key.deviceId},${tag},false WHERE ${tag}::text COLLATE "C" >= COALESCE((
+        SELECT tag FROM capybara.device_e2b_tags WHERE org_id=${key.orgId} AND device_id=${key.deviceId}
+        ORDER BY tag COLLATE "C" DESC OFFSET 4095 LIMIT 1),'')
       ON CONFLICT(org_id,device_id,tag) DO UPDATE SET stopped=false
       WHERE NOT device_e2b_tags.stopped RETURNING tag`.execute(this.db.db);
     if (!rows.length) throw new Error("Stopped E2B command");

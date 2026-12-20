@@ -17,11 +17,21 @@ import { IsolatedRpcError } from "./rpc-frame.js";
 export type E2bRowDeps = {
   db: Pick<KernelDb, "selectFrom">;
   endpoint: E2bEndpoint;
+  idleMinutes?: () => number;
+  waitForOutput?: (ms: number, signal: AbortSignal) => Promise<void>;
   /** `deployment.id`: unset refuses (spec §3.1). */
   deploymentId: () => string | undefined;
   /** The create intent, the credential store and the markers; unset refuses every create. */
   create?: E2bCreateBackend | undefined;
 };
+
+/** Allow two scheduler ticks beyond the idle cutoff and cover the command itself. */
+export function e2bTimeoutSeconds(deps: E2bRowDeps, config: ReviewedE2bConfig, commandMs = 0) {
+  const idle = deps.idleMinutes?.() ?? refuse();
+  const timeout = Math.max(config.timeoutSeconds, 60 * idle + 120 + Math.ceil(commandMs / 1000));
+  if (!Number.isSafeInteger(timeout) || timeout > 86400 || idle <= 0) refuse();
+  return timeout;
+}
 
 export type E2bHostRoute = Omit<E2bHost["route"], "apiKey" | "userAuth">;
 
@@ -133,7 +143,8 @@ export async function e2bCreateEngine(
   } catch {
     refuse();
   }
-  const profile = e2bProfile(config, reply) ?? refuse();
+  const profile =
+    e2bProfile({ ...config, timeoutSeconds: e2bTimeoutSeconds(deps, config) }, reply) ?? refuse();
   await bound.check();
   const intent = await create
     .begin({

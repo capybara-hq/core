@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   FileSystemGoneError,
   OPEN_PUBLIC_DENIED_CIDRS,
@@ -14,7 +15,7 @@ import { AGENT_DIGEST, decodeAgentBytes } from "../../sandbox/provider-transport
 import { E2bEndpointError } from "../../sandbox/provider-transports/e2b-endpoint.js";
 import { e2bProfileDigest } from "../../sandbox/provider-transports/e2b-profile.js";
 import type { DeviceCall } from "./codecs/device-provider.js";
-import { type E2bRowDeps, e2bCreateEngine } from "./device-e2b-host.js";
+import { type E2bRowDeps, e2bCreateEngine, e2bTimeoutSeconds } from "./device-e2b-host.js";
 import { resolveCloudCredentials } from "./device-provider-credentials.js";
 import type { ReviewedE2bConfig } from "./e2b-config.js";
 import { e2bInstance } from "./e2b-lifecycle.js";
@@ -41,6 +42,22 @@ function policy(rules: OperationRules, allowlist: boolean) {
   return { allowOut: hosts, denyOut: ["0.0.0.0/0", ...ipv6] };
 }
 
+async function verifiedKill(vm: VM, tags: readonly string[]) {
+  const receipt = z
+    .object({ stopped: z.array(z.string()), killed: z.array(z.string()) })
+    .parse(await vm.agent("kill", { tags }, [...tags]));
+  const expected = new Set(tags);
+  if (
+    expected.size !== tags.length ||
+    receipt.stopped.length !== expected.size ||
+    new Set(receipt.stopped).size !== expected.size ||
+    new Set(receipt.killed).size !== receipt.killed.length ||
+    [...receipt.stopped, ...receipt.killed].some((t) => !expected.has(t))
+  )
+    refuse();
+  return receipt;
+}
+const version = z.object({ contract: z.literal(2), treeSha256: z.literal(AGENT_DIGEST) });
 async function killAll(vm: VM) {
   z.object({ matched: z.int().nonnegative(), remaining: z.literal(0) }).parse(
     await vm.agent("kill.all"),
@@ -67,6 +84,7 @@ async function work(
   call: DeviceCall,
   credentials: ExecCredentials,
   launched: () => Promise<void>,
+  wait: (ms: number) => Promise<void>,
 ) {
   switch (call.method) {
     case "create":
@@ -133,14 +151,21 @@ async function work(
         stderr = "",
         offset = 0,
         truncated = false;
+      let backoff = 250;
       for (;;) {
         const next = await tail(vm, tag, offset, 65536);
         if (next.nextByte > maxOutputBytes) refuse();
         stdout += next.stdout;
         stderr += next.stderr;
+        const progress = next.nextByte > offset;
         offset = next.nextByte;
         truncated ||= next.truncated;
         if (next.done) break;
+        if (progress) backoff = 250;
+        else {
+          await wait(backoff);
+          backoff = Math.min(backoff * 2, 5000);
+        }
       }
       const status = z
         .object({
@@ -209,7 +234,20 @@ export async function e2bDispatch(
       const tags = call.args.tags;
       await backend.stopTags(bound, tags);
       if ((await vm.inspect()).state === "paused") return { stopped: [], killed: [] };
-      return vm.agent("kill", { tags }, tags);
+      const reservation = await backend.reserveNetwork(bound, null);
+      vm.setWriter(reservation.writer);
+      let policy = reservation.previous;
+      try {
+        if (!policy?.startsWith(vm.readyPrefix)) refuse();
+        if (!version.safeParse(await vm.agent("version")).success) {
+          policy = null;
+          await backend.guardVerification(bound, reservation.writer);
+          refuse();
+        }
+        return await verifiedKill(vm, tags);
+      } finally {
+        await backend.publishNetwork(bound, reservation.writer, policy);
+      }
     }
     if (remove) {
       await vm.inspect();
@@ -221,12 +259,14 @@ export async function e2bDispatch(
       const reservation = await backend.reserveNetwork(bound, fence);
       vm.setWriter(reservation.writer);
       try {
-        await vm.pause();
+        const closed = "closed:" + bound.generation;
+        const proven = (await vm.pause()) || reservation.previous === closed;
+        await backend.publishNetwork(bound, reservation.writer, proven ? closed : null);
       } catch (error) {
         await backend.publishNetwork(bound, reservation.writer, null);
         throw error;
       }
-      await backend.publishNetwork(bound, reservation.writer, "closed");
+
       return null;
     }
     const command = call.method === "exec" || call.method === "startBackground";
@@ -240,7 +280,7 @@ export async function e2bDispatch(
           ? args.h.networkFence?.token
           : undefined;
     if (desired && token === undefined) refuse();
-    if (command) await backend.admitTag(bound, call.args.req.tag);
+
     const { writer, previous, uncertain, blocked } = await backend.reserveNetwork(
       bound,
       desired ? (token ?? refuse()) : null,
@@ -249,13 +289,14 @@ export async function e2bDispatch(
     let released = false;
     let confirmed: string | null = null;
     try {
+      const timeout = e2bTimeoutSeconds(deps, config);
       const state = await vm.inspect();
       if (
         vm.profile !==
         e2bProfileDigest({
           alias: config.template,
           templateID: state.templateID,
-          timeout: config.timeoutSeconds,
+          timeout,
         })
       )
         refuse();
@@ -263,45 +304,44 @@ export async function e2bDispatch(
       const ready = vm.readyPrefix;
       if (state.state === "running" && blocked === bound.generation) refuse();
       if (!boot && (state.state !== "running" || !previous?.startsWith(ready))) refuse();
+      let settledAt: number | undefined;
       if (boot) {
+        await backend.guardVerification(bound, writer);
         const result = await vm.api("POST", "/v2" + vm.path + "/connect", {
-          timeout: config.timeoutSeconds,
+          timeout,
           ...(state.state === "paused" && { memory: false }),
         });
+        // Paused policy updates are unverified. Close before inspecting or running
+        // anything, even if the connect reply cannot be decoded as a sandbox.
+        await vm.network({ allow_internet_access: false });
         const connected = z
           .object({ sandboxID: z.literal(vm.id), envdAccessToken: z.string().min(1) })
           .parse(result);
         if ((await vm.inspect()).envdAccessToken !== connected.envdAccessToken) refuse();
-        await vm.network({ allow_internet_access: false });
-      }
-      await backend.guardVerification(bound, writer);
-      if (boot) {
+        settledAt = Date.now();
         const settled = z
           .object({ incarnation: z.string().min(1), swept: z.int().nonnegative() })
-          .parse(await vm.agent("settle", { now: Date.now(), live: [] }));
+          .parse(await vm.agent("settle", { now: settledAt, live: [] }));
+        if (settled.swept && (state.state === "paused" || !previous?.startsWith(ready))) refuse();
         z.object({ hardened: z.literal(true), incarnation: z.literal(settled.incarnation) }).parse(
           await vm.agent("harden"),
         );
+      } else {
+        // No change to the verified policy or fence on transient wire errors.
+        confirmed = previous;
+        const refresh = e2bTimeoutSeconds(deps, config, command ? call.args.req.timeoutMs : 0);
+        if ((await vm.api("POST", vm.path + "/timeout", { timeout: refresh })) !== null) refuse();
       }
-      z.object({ contract: z.literal(2), treeSha256: z.literal(AGENT_DIGEST) }).parse(
-        await vm.agent("version"),
-      );
-      if (boot) {
-        // A stop accepted while paused cannot touch the VM. Replay it before opening
-        // the network and require proof for every tag, including unseen tags.
-        const stops = await backend.stoppedTags(bound);
-        for (let i = 0; i < stops.length; i += 1000) {
-          const tags = stops.slice(i, i + 1000);
-          const receipt = z
-            .object({ stopped: z.array(z.string()), killed: z.array(z.string()) })
-            .parse(await vm.agent("kill", { tags }, tags));
-          if (
-            receipt.stopped.length !== tags.length ||
-            tags.some((t) => !receipt.stopped.includes(t)) ||
-            receipt.killed.some((t) => !tags.includes(t))
-          )
-            refuse();
-        }
+      if (!version.safeParse(await vm.agent("version")).success) {
+        confirmed = null;
+        if (!boot) await backend.guardVerification(bound, writer);
+        refuse();
+      }
+      confirmed = null;
+      if (settledAt !== undefined) {
+        const stops = await backend.settleTags(bound, writer, settledAt);
+        for (let i = 0; i < stops.length; i += 1000)
+          await verifiedKill(vm, stops.slice(i, i + 1000));
       }
       const next = desired ? ready + JSON.stringify(desired) : boot ? ready + "closed" : previous;
       if (desired && (boot || previous !== next)) {
@@ -318,11 +358,19 @@ export async function e2bDispatch(
         released = true;
         vm.setWriter();
       };
-      const result = await work(vm, call, credentials, release);
+      if (command) await backend.admitTag(bound, call.args.req.tag);
+      const result = await work(
+        vm,
+        call,
+        credentials,
+        release,
+        (ms) =>
+          deps.waitForOutput?.(ms, bound.signal) ?? delay(ms, undefined, { signal: bound.signal }),
+      );
       if (!released) await release();
       return result;
     } catch (error) {
-      if (!released) await backend.publishNetwork(bound, writer, confirmed);
+      if (!released) await backend.publishNetwork(bound, writer, confirmed, confirmed !== previous);
       throw error;
     }
   } catch (error) {

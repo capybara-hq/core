@@ -5701,6 +5701,7 @@ export class ExtensionHost {
             e2b: () => ({
               db: this.kernelDbHandle,
               endpoint: this.e2bEndpoint(),
+              idleMinutes: () => this.config.get().sandbox.limits.suspendAfterIdleMinutes,
               deploymentId: () => this.config.get().deployment.id,
               create: this.e2bCreate(),
             }),

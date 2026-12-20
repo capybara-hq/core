@@ -237,6 +237,8 @@ it("fences network publication and command tombstones across replicas", async ()
     expect(same.previous).toBe("closed");
     await a.intents.publishNetwork(key, same.writer, "closed");
     const tag = "01d1a949-e568-7000-8000-000000000007";
+    await expect(b.intents.stopTags(key, [tag])).rejects.toThrow();
+    await a.intents.admitTag(key, tag);
     await b.intents.stopTags(key, [tag]);
     await expect(a.intents.admitTag(key, tag)).rejects.toThrow();
   });

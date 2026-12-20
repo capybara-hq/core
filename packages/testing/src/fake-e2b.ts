@@ -428,6 +428,15 @@ export async function startFakeE2B(opts: FakeE2BOptions = {}): Promise<FakeE2BSe
       s.network = body;
       return sendJson(res, 204);
     }
+    m = /^\/sandboxes\/([^/]+)\/timeout$/.exec(path);
+    if (m && method === "POST") {
+      const s = sandboxes.get(m[1] as string);
+      if (!s) return notFound(res, m[1] as string);
+      if (s.state !== "running" || typeof body.timeout !== "number")
+        return sendJson(res, 409, { code: 409, message: "Invalid timeout" });
+      s.timeout = body.timeout;
+      return sendJson(res, 204);
+    }
     m = /^\/sandboxes\/([^/]+)\/pause$/.exec(path);
     if (m && method === "POST") {
       const s = sandboxes.get(m[1] as string);

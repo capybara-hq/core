@@ -159,10 +159,11 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
     }
   }
   async function pause() {
-    if ((await inspect()).state === "paused") return;
+    if ((await inspect()).state === "paused") return false;
     await network({ allow_internet_access: false });
     if ((await api("POST", path + "/pause", { memory: false })) !== null) refuse();
     if ((await inspect()).state !== "paused") refuse();
+    return true;
   }
   const pin = e2bEndpointDigest(route.apiOrigin, route.domain);
   const token = async () => {
@@ -190,7 +191,22 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
   async function sendAgent(verb: string, fields: Record<string, unknown>, ids: string[]) {
     const input = agentFrame(fields);
     attempt();
-    return deps.endpoint.runAgent(pin, id, [verb, ...ids], input, token, bound.signal);
+    // Read-only polls inspect once. Still check the allocation, grant and writer
+    // at both frame boundaries, and never reuse a token across polls.
+    let access: string | undefined;
+    const pollToken = async () => {
+      if (!access) access = await token();
+      else await check();
+      return access;
+    };
+    return deps.endpoint.runAgent(
+      pin,
+      id,
+      [verb, ...ids],
+      input,
+      verb === "tail" || verb === "status" ? pollToken : token,
+      bound.signal,
+    );
   }
   async function upload(staging: string, bytes: Uint8Array) {
     const access = await token();
