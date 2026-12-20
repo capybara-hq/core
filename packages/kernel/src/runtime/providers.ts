@@ -377,6 +377,7 @@ export async function prepareModelStream(
   signal: AbortSignal,
   log?: Pick<Logger, "warn">,
 ): Promise<(signal: AbortSignal) => AsyncIterable<ModelStreamEvent>> {
+  await RunExecution.assertClaim();
   const { hooks, scope, purpose, budgetSite, ...fields } = site;
   await authorizeModelRequest(
     hooks,
@@ -474,6 +475,7 @@ export async function prepareEmbedding(
   hooks: HookRunner | undefined,
   signal: AbortSignal,
 ): Promise<NonNullable<BoundProvider["embed"]>> {
+  await RunExecution.assertClaim();
   const embed = provider.embed?.bind(provider);
   if (!embed) throw new ApiError("model.unconfigured", "The model cannot embed");
   await authorizeModelRequest(hooks, () => payload, signal);
@@ -494,6 +496,7 @@ export async function prepareImageGeneration(
   ref: ModelRef,
   budgetSite?: ModelBudgetSite,
 ): Promise<NonNullable<BoundProvider["generateImage"]>> {
+  await RunExecution.assertClaim();
   const generate = provider.generateImage?.bind(provider);
   if (!generate) {
     throw new ApiError(

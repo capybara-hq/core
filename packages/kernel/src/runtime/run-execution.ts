@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { Inject, Injectable } from "@nestjs/common";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { withOrgScope } from "../infra/database/org-scope.js";
+import { ExecutionRevoked } from "../infra/database/run-write-fence.js";
 import { TransactionHost, withTransactionFence } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { XactLock } from "../infra/database/xact-lock.js";
@@ -62,12 +63,7 @@ export function inExclusiveAdmission(): boolean {
   return exclusiveScope.getStore() === true;
 }
 
-/** Internal interruption: a revoked execution must never write its own terminal failure. */
-export class ExecutionRevoked extends Error {
-  constructor() {
-    super("execution revoked");
-  }
-}
+export { ExecutionRevoked };
 
 /**
  * Claims serialize on the same conversation lock as the event log and all fenced writes.
@@ -109,7 +105,10 @@ export class RunExecution {
     @Inject(TransactionHost) readonly txHost: TransactionHost,
   ) {}
 
-  /** Provider and tool entry points are also used outside conversation runs. */
+  /**
+   * Provider and tool entry points also run outside conversations. The check releases its
+   * locks before external work, so takeover can still race one in-flight call or dispatch.
+   */
   static async assertClaim(): Promise<void> {
     const scope = modelSchedulingForRun();
     if (!scope) return;
@@ -168,8 +167,11 @@ export class RunExecution {
               claim: active,
               admission,
               live: () => open && live(),
-              // A writable transaction runs the same locked claim check as a fenced write.
-              validate: () => this.txHost.run(async () => {}),
+              validate: async () => {
+                // Joining would skip the fence. A nested transaction could wait on our own locks.
+                if (this.txHost.current()) throw new ExecutionRevoked();
+                await this.txHost.run(async () => {}, { admission: "shared" });
+              },
             }),
             fn,
           );

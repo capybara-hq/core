@@ -908,7 +908,7 @@ describe("sandbox lease authority after a run takeover", () => {
             .where("org_id", "=", ctx.orgId)
             .where("device_id", "=", ctx.deviceId)
             .execute())(),
-      ).rejects.toThrow("A fenced run must write inside a transaction");
+      ).rejects.toBeInstanceOf(ExecutionRevoked);
       expect((await service["readRow"](ctx))?.generation).toBe(row.generation);
     });
   });
