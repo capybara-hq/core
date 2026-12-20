@@ -659,7 +659,16 @@ describe("unattended runs", () => {
       approver: "task",
     });
     try {
-      await curlStep(s, run, taskId, [DB], false, "fail", `curl ${DB} && cd /home/me/reports`);
+      // the write after the cd is what proposes /home/me/reports (a cd alone writes nothing)
+      await curlStep(
+        s,
+        run,
+        taskId,
+        [DB],
+        false,
+        "fail",
+        `curl ${DB} && cd /home/me/reports && touch out.txt`,
+      );
       expect(review).toHaveBeenCalledWith(expect.objectContaining({ taskApproval: true }));
       expect(curlExecs(s.machine)).toEqual([]);
       const row = await db
