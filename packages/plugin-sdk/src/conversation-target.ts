@@ -433,7 +433,6 @@ export const EXTERNAL_NOTICE_CODES = Object.freeze([
   "settings_not_applied",
   "output_limit",
   "binary_changed",
-  "agent_stopped",
 ] as const);
 export type ExternalNoticeCode = (typeof EXTERNAL_NOTICE_CODES)[number];
 
@@ -453,6 +452,7 @@ export const EXTERNAL_TURN_FAILURE_CODES = Object.freeze([
   "outdated",
   "identity_mismatch",
   "process_exited",
+  "stopped",
   "target_unavailable",
   "start_failed",
 ] as const);

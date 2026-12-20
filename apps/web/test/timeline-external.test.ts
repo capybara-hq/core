@@ -147,6 +147,11 @@ describe("buildExternalTimeline", () => {
     });
   });
 
+  it("shows an unhandled message as a neutral stop", () => {
+    expect(
+      buildExternalTimeline([ev(1, "external_turn", { state: "failed", code: "stopped" })]),
+    ).toMatchObject([{ kind: "run", status: "stopped", unhandled: true }]);
+  });
   it("retains typed failure detail without interpreting it as the legacy stopped marker", () => {
     const diagnostic = "The agent process stopped. Please resend the message.";
     expect(

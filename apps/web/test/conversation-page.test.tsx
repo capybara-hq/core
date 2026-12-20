@@ -2425,6 +2425,14 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     );
   });
 
+  it.each([
+    ["zh", "已停止，这条消息没有处理。需要时请重新发送。"],
+    ["en", "Stopped. This message was not handled. Send it again if you still need it."],
+  ] as const)("explains a stopped message in %s", async (locale, text) => {
+    apiExternal("idle", [x(1, "external_turn", { state: "failed", code: "stopped" })]);
+    await renderChat(locale);
+    await screen.findByText(text);
+  });
   it("replaces a live row with the failure and shows a stopped turn", async () => {
     apiExternal("idle", [
       x(1, "external_activity", { activityId: "a1", title: "Run", status: "running" }),

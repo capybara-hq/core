@@ -135,19 +135,23 @@ export function buildExternalTimeline(
           durationMs: null,
           ...(e.payload.state === "ended"
             ? { status: "ok" as const }
-            : e.payload.code === undefined &&
-                e.payload.error === "The agent process stopped. Please resend the message."
-              ? { status: "stopped" as const, byAccountId: null }
-              : {
-                  status: "failed" as const,
-                  code: "conversation.target_failed",
-                  ...(e.payload.code && { failureCode: e.payload.code }),
-                  ...(localAgent && { localAgent }),
-                  message: e.payload.code ? (e.payload.diagnostic ?? "") : (e.payload.error ?? ""),
-                  hook: null,
-                  retry: null,
-                  retried: false,
-                }),
+            : e.payload.code === "stopped"
+              ? { status: "stopped" as const, byAccountId: null, unhandled: true as const }
+              : e.payload.code === undefined &&
+                  e.payload.error === "The agent process stopped. Please resend the message."
+                ? { status: "stopped" as const, byAccountId: null }
+                : {
+                    status: "failed" as const,
+                    code: "conversation.target_failed",
+                    ...(e.payload.code && { failureCode: e.payload.code }),
+                    ...(localAgent && { localAgent }),
+                    message: e.payload.code
+                      ? (e.payload.diagnostic ?? "")
+                      : (e.payload.error ?? ""),
+                    hook: null,
+                    retry: null,
+                    retried: false,
+                  }),
         });
         break;
       default:
