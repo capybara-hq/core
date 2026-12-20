@@ -75,14 +75,30 @@ const DeploymentConfig = z.object({
           noCache: z.boolean().optional().meta(label("禁用提示缓存", "Disable prompt cache")),
           cache: z
             .object({
-              mechanism: z.enum(["explicit", "implicit", "none"]),
-              ttlOptions: z.array(z.number().int().positive()),
-              defaultTtl: z.number().int().positive().optional(),
-              ttlIsMinimum: z.boolean(),
-              refreshOnHit: z.boolean(),
-              ttlClock: z.enum(["request_start", "unknown"]),
-              minTokens: z.number().int().positive().optional(),
-              guaranteed: z.boolean(),
+              mechanism: z
+                .enum(["explicit", "implicit", "none"])
+                .meta(label("缓存机制", "Cache mechanism")),
+              ttlOptions: z
+                .array(z.number().int().positive())
+                .meta(label("可选有效期（秒）", "TTL options (seconds)")),
+              defaultTtl: z
+                .number()
+                .int()
+                .positive()
+                .optional()
+                .meta(label("默认有效期（秒）", "Default TTL (seconds)")),
+              ttlIsMinimum: z.boolean().meta(label("有效期为最短时长", "TTL is a minimum")),
+              refreshOnHit: z.boolean().meta(label("命中时刷新有效期", "Refresh TTL on hit")),
+              ttlClock: z
+                .enum(["request_start", "unknown"])
+                .meta(label("有效期起算时间", "TTL start time")),
+              minTokens: z
+                .number()
+                .int()
+                .positive()
+                .optional()
+                .meta(label("最少词元数", "Minimum tokens")),
+              guaranteed: z.boolean().meta(label("保证缓存命中", "Guaranteed cache hit")),
             })
             .superRefine((cache, ctx) => {
               // an older host SDK has no validateModelCache: skip the check there
