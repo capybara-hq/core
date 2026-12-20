@@ -978,6 +978,12 @@ runtime:
   in PostgreSQL (the object store may itself be a bootstrap plugin). Each replica unpacks them into its local `extensionHost.dir`,
   which is a cache that can be emptied at any time. If you move to another bucket or endpoint, copy the
   `deployment/` prefix too.
+- **Object-store outages block extension starts:** every start, reload and migration of an installed
+  extension reads its package from where it is stored (object storage or PostgreSQL) and checks the
+  cached files against it; a replica never loads an extension from `extensionHost.dir` alone. While
+  the object store is unreachable, extensions whose packages live there do not start (their status
+  shows the failure) and those already running keep serving; they start once the store answers. The
+  unpacked files are read-only: empty the cache with a recursive delete, not by editing files in it.
 - **npm registry:** `packages.npmRegistry` (default `https://registry.npmjs.org`). For a private
   registry, set its token in `packages.npmToken`.
 - **Official marketplace:** the git repository `https://github.com/capybara-hq/plugins.git`
