@@ -357,6 +357,8 @@ export class E2bCreateReconcile {
     const dates = await this.db
       .insertInto("device_cleanup_recovery")
       .values({
+        e2b_allocation_id: claim.allocationId,
+        e2b_dispatch_until: sql<Date>`(SELECT dispatch_until FROM capybara.device_create_intents WHERE org_id=${claim.orgId} AND allocation_id=${claim.allocationId})`,
         ...key,
         route_version: claim.routeVersion,
         credential_origin: "platform",

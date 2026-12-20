@@ -5,6 +5,7 @@ import {
   type SandboxHandle,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Optional } from "@nestjs/common";
+import { ModuleRef } from "@nestjs/core";
 import { sql } from "kysely";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform, currentScope, withOrgScope } from "../infra/database/org-scope.js";
@@ -12,8 +13,13 @@ import { runOutsideTransaction, TransactionHost } from "../infra/database/transa
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
+import { linkSignals } from "../linked-signal.js";
 import type { KernelLogger } from "../log.js";
 import { untilAborted } from "../until-aborted.js";
+import { WORKER_AUTHORITY } from "./device-call-authority.js";
+import { E2B_WORKER } from "./e2b-create-token.js";
+import type { E2bMaintenance } from "./e2b-maintenance.js";
+import { SandboxLeases } from "./leases.js";
 import { PermissionCeilingWrites } from "./permission-ceiling-writes.js";
 
 import { type DeviceProviderEntry, DeviceProviders } from "./providers.js";
@@ -67,6 +73,7 @@ export class DeviceReports {
     @Optional()
     @Inject(DEVICE_REPORT_TIMEOUT)
     private readonly timeoutMs: number = DEVICE_REPORT_TIMEOUT_MS,
+    @Optional() @Inject(ModuleRef) private readonly modules?: ModuleRef,
   ) {}
 
   /**
@@ -86,6 +93,10 @@ export class DeviceReports {
   ): Promise<{ changed: boolean }> {
     let answer: DeviceReport;
     try {
+      if (entry.plugin === "device-e2b") {
+        const result = await this.boundReport(ref, signal);
+        if (result) return { changed: result.changed };
+      }
       answer = await this.ask(entry, ref, signal);
     } catch (err) {
       if (!signal.aborted) await this.noteFailure(entry, ref.deviceId, err);
@@ -143,6 +154,10 @@ export class DeviceReports {
           orgId: device.org_id,
           handle: (instance?.handle ?? null) as SandboxHandle | null,
         };
+        if (plugin === "device-e2b") {
+          const result = await this.boundReport(ref, signal);
+          if (result) return result.published ? "bumped" : "same";
+        }
         const answer = await this.ask(entry, ref, signal);
         return (await this.store(plugin, ref, answer)).published ? "bumped" : "same";
       });
@@ -163,6 +178,64 @@ export class DeviceReports {
       .where("deleted_at", "is", null)
       .executeTakeFirst();
     return storedReport(row?.report);
+  }
+
+  /** A ledger-backed device never delegates its report to a plugin. Resolve
+   * the worker lazily because the reporting store sits below the extension host. */
+  private async boundReport(ref: DeviceRef, signal: AbortSignal) {
+    const rows = await this.db
+      .selectFrom("device_provider_allocations")
+      .select(["allocation_id", "instance_generation", "state", "engine_resource_id"])
+      .where("org_id", "=", ref.orgId)
+      .where("device_id", "=", ref.deviceId)
+      .where("provider", "=", "device-e2b")
+      .where("resource_role", "=", "instance")
+      .where("state", "!=", "retired")
+      .limit(2)
+      .execute();
+    if (!rows.length) return;
+    const a = rows[0];
+    const worker = this.modules?.get<E2bMaintenance>(E2B_WORKER, { strict: false });
+    if (
+      !worker ||
+      !a ||
+      rows.length !== 1 ||
+      a.state !== "bound" ||
+      !a.engine_resource_id ||
+      ref.handle?.id !== a.engine_resource_id
+    )
+      throw new Error("E2B report unavailable");
+    const lease = await this.modules
+      ?.get(SandboxLeases, { strict: false })
+      .tryShared(ref.deviceId, worker.reportCap);
+    if (!lease) throw new Error("E2B report lease unavailable");
+    const call = linkSignals([signal, lease.signal]);
+    call.deadline(Math.min(this.timeoutMs, DEVICE_REPORT_TIMEOUT_MS));
+    try {
+      const check = async () => {
+        call.signal.throwIfAborted();
+        if (!(await lease.renew())) throw new Error("Lost E2B report lease");
+      };
+      const key = {
+        orgId: ref.orgId,
+        deviceId: ref.deviceId,
+        instanceId: a.engine_resource_id,
+        allocationId: a.allocation_id,
+      };
+      const report = await untilAborted(
+        worker.report(key, WORKER_AUTHORITY, call.signal, check),
+        call.signal,
+      );
+      call.signal.throwIfAborted();
+      return await this.store("device-e2b", ref, parseDeviceReport(report), {
+        id: a.allocation_id,
+        generation: a.instance_generation,
+        signal: call.signal,
+      });
+    } finally {
+      call.dispose();
+      await lease.release();
+    }
   }
 
   private async ask(
@@ -187,6 +260,7 @@ export class DeviceReports {
     plugin: string,
     ref: DeviceRef,
     answer: DeviceReport,
+    pin?: { id: string; generation: string; signal: AbortSignal },
   ): Promise<{ changed: boolean; published: boolean }> {
     const subject = { orgId: ref.orgId, deviceId: ref.deviceId };
     const row = await this.db
@@ -203,6 +277,22 @@ export class DeviceReports {
     // the device row first, then the device authority writer: the order of the device writers
     // (`DevicesService` removal and network)
     await this.ceilings.lock(subject, "device");
+    if (pin) {
+      pin.signal.throwIfAborted();
+      await this.db
+        .selectFrom("device_provider_allocations")
+        .select("allocation_id")
+        .where("org_id", "=", ref.orgId)
+        .where("device_id", "=", ref.deviceId)
+        .where("provider", "=", "device-e2b")
+        .where("state", "=", "bound")
+        .where("allocation_id", "=", pin.id)
+        .where("instance_generation", "=", pin.generation)
+        .where("engine_resource_id", "=", ref.handle?.id ?? "")
+        .forShare()
+        .executeTakeFirstOrThrow();
+      pin.signal.throwIfAborted();
+    }
     const report = answer;
     await this.db
       .updateTable("devices")

@@ -620,6 +620,8 @@ export class E2bInventory {
         const dates = await this.db
           .insertInto("device_cleanup_recovery")
           .values({
+            e2b_allocation_id: allocation.allocation_id,
+            e2b_dispatch_until: sql<Date>`(SELECT dispatch_until FROM capybara.device_create_intents WHERE org_id=${allocation.org_id} AND allocation_id=${allocation.allocation_id})`,
             ...key,
             route_version: action.route.routeVersion,
             credential_origin: "platform",

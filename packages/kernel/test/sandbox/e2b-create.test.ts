@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { DEVICE_PROVIDER_EXTENSION_POINT } from "@capybara-hq/plugin-sdk";
+import { DEVICE_PROVIDER_EXTENSION_POINT, deviceExecTag } from "@capybara-hq/plugin-sdk";
 import {
   type FakeE2BServer,
   prepareRlsTestDb,
@@ -12,23 +12,29 @@ import { KernelConfigSchema } from "../../src/config/schema.js";
 import { createKeyring } from "../../src/ctx/secrets.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
+import { stopBinding } from "../../src/devices/grant-lifecycle.js";
+import { GrantWorker } from "../../src/devices/grant-worker.js";
 import { CloudCredentials } from "../../src/erasure/cloud-credentials.js";
 import { CloudKeys } from "../../src/erasure/cloud-keys.js";
+import { CloudRecovery } from "../../src/erasure/cloud-recovery.js";
 import { CloudSchedule } from "../../src/erasure/cloud-schedule.js";
+import { CloudStaging } from "../../src/erasure/cloud-staging.js";
+import { E2bCloudErasure } from "../../src/erasure/e2b-cloud-erasure.js";
 import { E2bCreateReconcile } from "../../src/erasure/e2b-create-reconcile.js";
 import { E2bInventory, E2bInventoryHost } from "../../src/erasure/e2b-inventory.js";
 import type { DeviceCall } from "../../src/extensions/isolated/codecs/device-provider.js";
 import { e2bCreateEngine } from "../../src/extensions/isolated/device-e2b-host.js";
 import { resolveCloudCredentials } from "../../src/extensions/isolated/device-provider-credentials.js";
 import type { ReviewedE2bConfig } from "../../src/extensions/isolated/e2b-config.js";
-
 import { e2bDispatch } from "../../src/extensions/isolated/e2b-work.js";
+import { DeviceCleanupAllowance } from "../../src/extensions/isolated/lanes.js";
 import type { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import type { LockService } from "../../src/infra/lock/lock.service.js";
 import type { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
+import { DeviceReports } from "../../src/sandbox/device-reports.js";
 import {
   CREATE_FENCE_MS,
   E2bCreateIntents,
@@ -36,8 +42,14 @@ import {
   E2bCreateRefusedError,
   E2bRouteLock,
 } from "../../src/sandbox/e2b-create.js";
+import { E2bMaintenance } from "../../src/sandbox/e2b-maintenance.js";
 import { E2bMarkerLock, E2bMarkerSet, E2bMarkers } from "../../src/sandbox/e2b-markers.js";
+import { SandboxOperationIntents } from "../../src/sandbox/operation-intents.js";
 import type { BoundDeviceCall } from "../../src/sandbox/provider-dispatch.js";
+import {
+  DeviceStopHost,
+  ProviderEmergencyStop,
+} from "../../src/sandbox/provider-emergency-stop.js";
 import { e2bTransport } from "../../src/sandbox/provider-transports/e2b.js";
 import { AGENT_DIGEST } from "../../src/sandbox/provider-transports/e2b-agent.js";
 import {
@@ -116,17 +128,19 @@ beforeAll(async () => {
         )
           throw new Error("bad frame");
         const value =
-          args[0] === "harden"
-            ? { hardened: true, incarnation: "one" }
-            : args[0] === "version"
-              ? { contract: 2, treeSha256: AGENT_DIGEST }
-              : args[0] === "settle"
-                ? { incarnation: "one", swept: 0 }
-                : args[0] === "status"
-                  ? { state: "running" }
-                  : args[0] === "file.commit"
-                    ? {}
-                    : null;
+          args[0] === "kill"
+            ? { killed: [], stopped: args.slice(1) }
+            : args[0] === "harden"
+              ? { hardened: true, incarnation: "one" }
+              : args[0] === "version"
+                ? { contract: 2, treeSha256: AGENT_DIGEST }
+                : args[0] === "settle"
+                  ? { incarnation: "one", swept: 0 }
+                  : args[0] === "status"
+                    ? { state: "running" }
+                    : args[0] === "file.commit"
+                      ? {}
+                      : null;
         if (!value) throw new Error("bad verb");
         const data = Buffer.from(JSON.stringify({ ok: true, t: "result", value }));
         const header = Buffer.alloc(4);
@@ -1572,5 +1586,459 @@ describe("isolated lifecycle", () => {
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+describe("E2B terminal recovery", () => {
+  const worker = () =>
+    new CloudRecovery(
+      h.db,
+      h.txHost,
+      keys,
+      schedule as unknown as CloudSchedule,
+      new DeviceCleanupAllowance(),
+      new E2bCloudErasure(h.db, markers, { e2bEndpoint: () => endpoint }),
+    );
+  async function erase() {
+    await sql`UPDATE capybara.orgs SET deleted_at=now()-interval '60 days' WHERE id=${org}`.execute(
+      pool,
+    );
+    await sql`INSERT INTO capybara.data_erasure_requests(kind,target_id,org_id,stage) VALUES ('org',${org},${org},'objects')`.execute(
+      pool,
+    );
+    const stage = new CloudStaging(
+      h.db,
+      h.txHost,
+      {
+        get: () => ({ storage: { purgeDeletedOrgsAfterDays: 30 } }),
+      } as unknown as KernelConfigService,
+      keys,
+      schedule as unknown as CloudSchedule,
+      worker(),
+    );
+    for (let i = 0; i < 3; i++) {
+      const action = await withOrgScope(org, () => h.txHost.run(() => stage.step(org)));
+      if (!action) break;
+      await withOrgScope(org, () => action());
+    }
+  }
+  const debt = async (id: string) =>
+    (
+      await sql<{
+        key_version: string;
+        digest: Buffer;
+        phase: string;
+      }>`SELECT * FROM capybara.device_cleanup_resources JOIN capybara.device_cleanup_recovery USING(key_version,digest) WHERE engine_resource_id=${id}`.execute(
+        pool,
+      )
+    ).rows[0];
+  it.each(["pending", "running", "paused"])(
+    "takes %s through stopped and independently proven absent",
+    async (mode) => {
+      const call = bound(await device());
+      let id: string;
+      if (mode === "pending") {
+        await begin(call.deviceId, org, call);
+        id = sandboxFor(call.generation);
+      } else {
+        await create(call);
+        id = (await row(call.generation))?.engine_resource_id as string;
+        const vm = fake.sandboxes.get(id);
+        if (!vm) throw new Error("Missing VM");
+        if (mode === "paused") vm.state = "paused";
+      }
+      await pastFence(call.generation);
+      fake.calls.length = 0;
+      await erase();
+      expect(fake.sandboxes.has(id)).toBe(false);
+      expect(await debt(id)).toBeUndefined();
+      const writes = fake.calls.filter((c) => c.method !== "GET");
+      expect(writes.map((c) => c.method)).toEqual(
+        mode === "paused" ? ["DELETE"] : ["PUT", "POST", "DELETE"],
+      );
+      if (mode !== "paused") expect(writes[1]?.body).toEqual({ memory: false });
+      expect(fake.calls.at(-1)?.path).toBe("/v2/sandboxes");
+    },
+  );
+  it("keeps a pending lookup until the send fence expires even with a marker match", async () => {
+    const c = bound(await device());
+    await begin(c.deviceId, org, c);
+    const id = sandboxFor(c.generation);
+    await erase();
+    expect(fake.sandboxes.has(id)).toBe(true);
+    expect(
+      (
+        await sql`SELECT FROM capybara.device_cleanup_lookups WHERE allocation_id=${c.generation}`.execute(
+          pool,
+        )
+      ).rows,
+    ).toHaveLength(1);
+  });
+  it.each(["proxy", "duplicate", "incomplete"])(
+    "keeps deletion owed on %s absence evidence",
+    async (mode) => {
+      const c = bound(await device());
+      await create(c);
+      await pastFence(c.generation);
+      const id = (await row(c.generation))?.engine_resource_id as string;
+      fake.expire(id);
+      if (mode === "proxy")
+        fake.failNext(
+          { method: "GET", path: new RegExp("^/sandboxes/" + id + "$") },
+          404,
+          "missing",
+          { raw: true },
+        );
+      if (mode === "duplicate") sandboxFor(c.generation);
+      if (mode === "incomplete")
+        rewrite = async (url) =>
+          new URL(url).pathname === "/v2/sandboxes"
+            ? Response.json([], { headers: { "x-next-token": "bad token" } })
+            : undefined;
+      try {
+        await erase();
+        expect(await debt(id)).toBeDefined();
+      } finally {
+        rewrite = undefined;
+      }
+    },
+  );
+  it("does not infer absence before the create fence", async () => {
+    const c = bound(await device());
+    await create(c);
+    const id = (await row(c.generation))?.engine_resource_id as string;
+    fake.expire(id);
+    await erase();
+    expect(await debt(id)).toBeDefined();
+  });
+  it("refuses a mismatched marker without touching the sandbox", async () => {
+    const c = bound(await device());
+    await create(c);
+    await pastFence(c.generation);
+    const id = (await row(c.generation))?.engine_resource_id as string;
+    const vm = fake.sandboxes.get(id);
+    if (!vm) throw new Error();
+    vm.metadata["capybara-sandbox-name"] = "other";
+    fake.calls.length = 0;
+    await erase();
+    expect(fake.calls.some((c) => c.method === "GET")).toBe(true);
+    expect(fake.calls.every((c) => c.method === "GET")).toBe(true);
+    expect(await debt(id)).toBeDefined();
+  });
+  it("abandons an exhausted revoked key with its exact orphan and expiry", async () => {
+    const c = bound(await device());
+    await create(c);
+    await pastFence(c.generation);
+    const id = (await row(c.generation))?.engine_resource_id as string;
+    const revoke = () =>
+      fake.failNext({ method: "GET", path: new RegExp("^/sandboxes/" + id + "$") }, 401, "revoked");
+    revoke();
+    await erase();
+    const key = await debt(id);
+    if (!key) throw new Error();
+    await sql`UPDATE capybara.device_cleanup_recovery SET failures=19,retry_at=now() WHERE digest=${key.digest}`.execute(
+      pool,
+    );
+    revoke();
+    await worker().run(key);
+    expect(await debt(id)).toBeUndefined();
+    expect(
+      (
+        await sql`SELECT reason FROM capybara.device_orphan_records JOIN capybara.device_orphan_expiry USING(orphan_id) WHERE cleanup_resource_id=${id}`.execute(
+          pool,
+        )
+      ).rows,
+    ).toEqual([{ reason: "erasure_abandoned" }]);
+    expect(fake.sandboxes.has(id)).toBe(true);
+    expect(
+      fake.calls.filter((c) => c.path === "/sandboxes/" + id && c.method === "GET").length,
+    ).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe("E2B worker without a plugin", () => {
+  const providers = { forDevice: () => undefined } as never;
+  const ceilings = { lock: async () => {}, publishLocked: async () => {} } as never;
+  const locks = {
+    acquire: async () => ({ lost: new AbortController().signal, release: async () => {} }),
+    lease: async () => true,
+  } as never;
+  const revoked = () =>
+    new SandboxOperationIntents(
+      h.db,
+      h.txHost,
+      null as never,
+      null as never,
+      null as never,
+      outbox as never,
+      null as never,
+    );
+  const maintenance = () =>
+    new E2bMaintenance(h.db, intents, keys, { e2bEndpoint: () => endpoint }, {
+      get: () => ({ deployment: { id: DEPLOYMENT }, sandbox: { maxConcurrentCommands: 8 } }),
+    } as unknown as KernelConfigService);
+  const executor = () =>
+    new ProviderEmergencyStop(
+      h.db,
+      h.txHost,
+      outbox as never,
+      revoked(),
+      locks,
+      new DeviceCleanupAllowance(),
+      new DeviceStopHost(h.db, null as never, null as never, providers, maintenance()),
+    );
+  const scope = <T>(fn: () => Promise<T>) => withOrgScope(org, fn);
+  async function seed() {
+    const call = bound(await device());
+    await create(call);
+    const id = (await row(call.generation))?.engine_resource_id as string;
+    return { ...call, instanceId: id };
+  }
+  async function command() {
+    const c = await seed();
+    const journal = revoked();
+    const live = await scope(() =>
+      h.db
+        .insertInto("sandbox_operation_intents")
+        .values({
+          org_id: org,
+          device_id: c.deviceId,
+          account_id: admin,
+          operation_id: randomUUID(),
+          conversation_id: null,
+          root_conversation_id: null,
+          run_id: null,
+          call_id: null,
+          tag: deviceExecTag(Date.now(), randomUUID()),
+          ordinal: 0,
+          method: "exec",
+          input_hash: "a".repeat(64),
+          input: "{}",
+          rules: JSON.stringify({
+            publicNetwork: "open",
+            privateHosts: [],
+            writeRoots: "instance",
+          }),
+          epochs: JSON.stringify({ platform: 0, org: 0, device: 0, root: 0 }),
+          provider: "device-e2b",
+          provider_version: "1",
+          instance_created_at: new Date(),
+          instance_id: c.instanceId,
+          instance_handle: JSON.stringify({ id: c.instanceId }),
+          instance_machine_id: null,
+          deadline: new Date(),
+          retain_until: new Date(Date.now() + 60000),
+          state: "dispatching",
+          execution_id: randomUUID(),
+          holder_token: randomUUID(),
+        })
+        .returningAll()
+        .executeTakeFirstOrThrow(),
+    );
+    await scope(() => journal.abandon(live));
+    return scope(() => journal.read(live.operation_id));
+  }
+  it("records the original allocation with the job and settles the exact owed kill in five seconds without a plugin", async () => {
+    const op = await command();
+    expect(jobs.some((j) => j.jobId.endsWith(op.operation_id) && j.inTransaction)).toBe(true);
+    const read = () =>
+      scope(() =>
+        h.db
+          .selectFrom("device_provider_stop_evidence")
+          .selectAll()
+          .where("org_id", "=", org)
+          .where("source_id", "=", op.operation_id)
+          .executeTakeFirstOrThrow(),
+      );
+    const evidence = await read();
+    expect(evidence.allocation_id).toBeTruthy();
+    await scope(() => executor().recover(op, async () => {}));
+    const settled = await read();
+    expect(settled.settled_at).toBeInstanceOf(Date);
+    expect(Number(settled.settled_at) - Number(settled.stop_owed_at)).toBeLessThan(5000);
+    expect((await scope(() => revoked().read(op.operation_id))).revoke_acknowledged).toBe(true);
+  });
+  it("keeps a command owed after a forged kill receipt", async () => {
+    const op = await command();
+    const spy = vi
+      .spyOn(endpoint, "runAgent")
+      .mockResolvedValueOnce({ contract: 2, treeSha256: AGENT_DIGEST })
+      .mockResolvedValueOnce({ stopped: ["other"], killed: [] });
+    try {
+      await expect(scope(() => executor().recover(op, async () => {}))).rejects.toThrow();
+      expect(spy.mock.calls.at(-1)?.[2]).toEqual(["kill", op.tag]);
+      expect((await scope(() => revoked().read(op.operation_id))).revoke_acknowledged).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+  it("stops exactly one tree, keeping partial receipts owed and the other owner's tag running", async () => {
+    const c = await seed();
+    const tree = async () =>
+      scope(() =>
+        h.db
+          .insertInto("device_work_bindings")
+          .values({
+            id: randomUUID(),
+            org_id: org,
+            device_id: c.deviceId,
+            account_id: admin,
+            instance_id: c.instanceId,
+            e2b_allocation_id: c.generation,
+            service: "test.cmd",
+            placement_id: randomUUID(),
+            tree_id: randomUUID(),
+            status: "running",
+            required_scope: "{}",
+          })
+          .returningAll()
+          .executeTakeFirstOrThrow(),
+      );
+    const a = await tree(),
+      b = await tree();
+    const tags = [1, 2, 3].map(() => deviceExecTag(Date.now(), randomUUID()));
+    for (const [i, tag] of tags.entries())
+      await scope(() => intents.admitTag(c, tag, i === 2 ? b.id : a.id));
+    await scope(() => h.txHost.run(() => stopBinding(h.db.db, outbox as never, a, "test")));
+    const job = {
+      kind: "stop" as const,
+      orgId: org,
+      deviceId: c.deviceId,
+      id: a.id,
+      revision: a.revision,
+    };
+    const worker = new GrantWorker(
+      h.db,
+      h.txHost,
+      outbox as never,
+      ceilings,
+      providers,
+      null as never,
+      executor(),
+    );
+    let partial = true;
+    const spy = vi
+      .spyOn(endpoint, "runAgent")
+      .mockImplementation(async (_pin, _id, args) =>
+        args[0] === "version"
+          ? { contract: 2, treeSha256: AGENT_DIGEST }
+          : { stopped: args.slice(1, partial ? 2 : 3), killed: [] },
+      );
+    try {
+      await expect(scope(() => worker.process(job))).rejects.toThrow();
+      partial = false;
+      await scope(() => worker.process(job));
+      expect(spy.mock.calls.map((c) => c[2])).toEqual([
+        ["version"],
+        ["kill", ...tags.slice(0, 2).sort()],
+        ["version"],
+        ["kill", ...tags.slice(0, 2).sort()],
+      ]);
+      expect((await scope(() => intents.stoppedTags(c))).sort()).toEqual(tags.slice(0, 2).sort());
+      expect(
+        (await sql`SELECT status FROM capybara.device_work_bindings WHERE id=${b.id}`.execute(pool))
+          .rows,
+      ).toEqual([{ status: "running" }]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+  it("requires positive no-start proof for each host stop or destruction of the original allocation", async () => {
+    const c = await seed();
+    const host = async (dispatched: boolean) => {
+      const k = {
+        orgId: org,
+        deviceId: c.deviceId,
+        extension: "test",
+        service: randomUUID(),
+        placementId: randomUUID(),
+      };
+      await scope(() =>
+        h.txHost.run(async () => {
+          await sql`INSERT INTO capybara.device_service_placements(org_id,device_id,extension,service,account_id,machine_id,epoch,digest,placement_id,generation,status,spec,install_dispatched_at)
+     VALUES(${org},${c.deviceId},'test',${k.service},${admin},gen_random_uuid(),'epoch','x',${k.placementId},1,'installing','{}',${dispatched ? new Date() : null})`.execute(
+            h.db.db,
+          );
+        }),
+      );
+      const mark = await scope(() =>
+        h.txHost.run(async () => {
+          const {
+            rows: [r],
+          } = await sql<{
+            mark: string;
+          }>`INSERT INTO capybara.device_host_services(org_id,device_id,extension,service,placement_id,stop_owed_at) VALUES(${org},${c.deviceId},'test',${k.service},${k.placementId},now()) RETURNING (extract(epoch FROM stop_owed_at)*1000000)::bigint::text AS mark`.execute(
+            h.db.db,
+          );
+          if (!r) throw new Error();
+          return r.mark;
+        }),
+      );
+      return () => scope(() => executor().e2bHost(k, mark));
+    };
+    const unproven = await host(true);
+    const none = await host(false);
+    await expect(none()).resolves.toBe(true);
+    await expect(unproven()).rejects.toThrow();
+    const open = async () =>
+      (
+        await sql`SELECT * FROM capybara.device_provider_stop_evidence WHERE org_id=${org} AND settled_at IS NULL AND retired_at IS NULL`.execute(
+          pool,
+        )
+      ).rows;
+    expect(await open()).toHaveLength(1);
+    await sql`UPDATE capybara.device_provider_allocations SET state='retiring' WHERE allocation_id=${c.generation}`.execute(
+      pool,
+    );
+    await expect(unproven()).rejects.toThrow();
+    await sql`UPDATE capybara.device_provider_allocations SET state='retired' WHERE allocation_id=${c.generation}`.execute(
+      pool,
+    );
+    await sql`UPDATE capybara.device_create_intents SET phase='deleted' WHERE allocation_id=${c.generation}`.execute(
+      pool,
+    );
+    await expect(unproven()).resolves.toBe(true);
+    expect(await open()).toHaveLength(0);
+  });
+  it("writes the worker report only at the inspected bound generation", async () => {
+    const c = await seed();
+    const release = vi.fn(async () => {});
+    const modules = {
+      get: (token: unknown) =>
+        typeof token === "symbol"
+          ? maintenance()
+          : { tryShared: async () => ({ renew: async () => true, signal: c.signal, release }) },
+    };
+    const reports = new DeviceReports(
+      h.db,
+      h.txHost,
+      locks,
+      log,
+      ceilings,
+      providers,
+      10000,
+      modules as never,
+    );
+    const ref = { orgId: org, deviceId: c.deviceId, handle: { id: c.instanceId } };
+    const refresh = () =>
+      scope(() =>
+        reports.refresh({ plugin: "device-e2b", version: "1", impl: {} } as never, ref, c.signal),
+      );
+    await refresh();
+    const read = () => scope(() => reports.read(org, c.deviceId));
+    const original = await read();
+    expect(original?.description.en).toContain("running");
+    const vm = fake.sandboxes.get(c.instanceId);
+    if (!vm) throw new Error();
+    vm.state = "paused";
+    afterReply = async () => {
+      await sql`UPDATE capybara.device_provider_allocations SET state='retiring' WHERE allocation_id=${c.generation}`.execute(
+        pool,
+      );
+    };
+    await refresh();
+    expect(await read()).toEqual(original);
+    expect(afterReply).toBeUndefined();
+    expect(release).toHaveBeenCalledTimes(2);
   });
 });

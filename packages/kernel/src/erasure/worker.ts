@@ -14,6 +14,9 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OrgLockModule } from "../orgs/org-lock.js";
 import { RetentionReportObligationsModule } from "../retention/report-obligations.js";
+import { E2bCreateModule } from "../sandbox/e2b-create.module.js";
+import { E2B_WORKER } from "../sandbox/e2b-create-token.js";
+import { E2bMaintenance } from "../sandbox/e2b-maintenance.js";
 import { E2bMarkersModule } from "../sandbox/e2b-markers.module.js";
 import { StorageModule } from "../storage/storage.module.js";
 import { AccountErasure } from "./account-worker.js";
@@ -24,6 +27,7 @@ import { CloudSchedule } from "./cloud-schedule.js";
 import { CloudStaging } from "./cloud-staging.js";
 import { CloudSweep } from "./cloud-sweep.js";
 import { AccountDeviceCleanup } from "./device-cleanup.js";
+import { E2bCloudErasure } from "./e2b-cloud-erasure.js";
 import { E2bCreateReconcile } from "./e2b-create-reconcile.js";
 import { E2B_ENDPOINT_SOURCE, E2bInventory, E2bInventoryHost } from "./e2b-inventory.js";
 import { ErasureModule } from "./erasure.module.js";
@@ -92,15 +96,18 @@ export class ErasureWorker {
     StorageModule,
     CloudKeysModule,
     E2bMarkersModule,
+    E2bCreateModule,
     // the kernel-owned E2B endpoint (#2312 N7); DevicesModule already reaches it: no new cycle
     ExtensionsModule,
   ],
   providers: [
     CloudStaging,
+    E2bMaintenance,
+    { provide: E2B_WORKER, useExisting: E2bMaintenance },
     DeviceCleanupAllowance,
     CloudSchedule,
     CloudRecovery,
-    CloudErasureHost,
+    { provide: CloudErasureHost, useClass: E2bCloudErasure },
     CloudSweep,
     E2bInventory,
     E2bInventoryHost,
@@ -112,6 +119,6 @@ export class ErasureWorker {
     AccountErasure,
     AccountDeviceCleanup,
   ],
-  exports: [ErasureWorker, DeviceCleanupAllowance],
+  exports: [ErasureWorker, DeviceCleanupAllowance, E2bMaintenance],
 })
 export class ErasureWorkerModule {}

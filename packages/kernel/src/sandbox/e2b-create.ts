@@ -236,7 +236,7 @@ export class E2bCreateIntents implements E2bCreateBackend {
     const cutoff = hex.slice(0, 8) + "-" + hex.slice(8);
     await sql`DELETE FROM capybara.device_e2b_tags WHERE org_id=${key.orgId} AND device_id=${key.deviceId}
       AND tag IN (SELECT tag FROM capybara.device_e2b_tags WHERE org_id=${key.orgId} AND device_id=${key.deviceId}
-        AND left(tag,13) COLLATE "C" <= ${cutoff} ORDER BY tag COLLATE "C" DESC OFFSET 4096)`.execute(
+        AND (tree_binding_id IS NULL OR NOT EXISTS(SELECT FROM capybara.device_work_bindings b WHERE b.org_id=${key.orgId} AND b.id=tree_binding_id AND b.status<>'stopped')) AND left(tag,13) COLLATE "C" <= ${cutoff} ORDER BY tag COLLATE "C" DESC OFFSET 4096)`.execute(
       this.db.db,
     );
     return this.stoppedTags(key);
@@ -259,14 +259,31 @@ export class E2bCreateIntents implements E2bCreateBackend {
   }
 
   @Transactional()
-  async admitTag(key: E2bKey, tag: string) {
+  async admitTag(key: E2bKey & { generation?: string }, tag: string, treeBindingId?: string) {
+    if (treeBindingId !== undefined) {
+      if (!key.generation) throw new Error("Missing E2B tree origin");
+      await this.db
+        .selectFrom("device_work_bindings")
+        .select("id")
+        .where("org_id", "=", key.orgId)
+        .where("device_id", "=", key.deviceId)
+        .where("id", "=", treeBindingId)
+        .where("e2b_allocation_id", "=", key.generation)
+        .where("tree_id", "is not", null)
+        .where("status", "in", ["dispatching", "running"])
+        .forShare()
+        .executeTakeFirstOrThrow();
+    }
     await this.networkRow(key);
-    const { rows } = await sql`INSERT INTO capybara.device_e2b_tags(org_id,device_id,tag,stopped)
-      SELECT ${key.orgId},${key.deviceId},${tag},false WHERE ${tag}::text COLLATE "C" >= COALESCE((
+    const { rows } =
+      await sql`INSERT INTO capybara.device_e2b_tags(org_id,device_id,tag,stopped,tree_binding_id)
+      SELECT ${key.orgId},${key.deviceId},${tag},false,${treeBindingId ?? null} WHERE ${tag}::text COLLATE "C" >= COALESCE((
         SELECT tag FROM capybara.device_e2b_tags WHERE org_id=${key.orgId} AND device_id=${key.deviceId}
         ORDER BY tag COLLATE "C" DESC OFFSET 4095 LIMIT 1),'')
       ON CONFLICT(org_id,device_id,tag) DO UPDATE SET stopped=false
-      WHERE NOT device_e2b_tags.stopped RETURNING tag`.execute(this.db.db);
+      WHERE NOT device_e2b_tags.stopped AND device_e2b_tags.tree_binding_id IS NOT DISTINCT FROM excluded.tree_binding_id RETURNING tag`.execute(
+        this.db.db,
+      );
     if (!rows.length) throw new Error("Stopped E2B command");
   }
 

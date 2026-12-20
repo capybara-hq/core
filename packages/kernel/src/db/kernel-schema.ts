@@ -1590,6 +1590,7 @@ export interface DeviceWithdrawalsTable {
 
 /** 0268: dispatch identity and outstanding delivery survive deletion of the grant or target. */
 export interface DeviceWorkBindingsTable {
+  e2b_allocation_id: NullableText;
   machine_id: NullableText;
   epoch: NullableText;
   id: string;
@@ -1783,6 +1784,7 @@ export interface DeviceSiteGrantsTable {
  * confirms it.
  */
 export interface DeviceHostServicesTable {
+  e2b_allocation_id: ColumnType<string | null, never, never>;
   placement_id: NullableText;
   org_id: string;
   device_id: string;
@@ -1825,6 +1827,7 @@ export interface DeviceE2bNetworkTable {
 }
 
 export interface DeviceE2bTagsTable {
+  tree_binding_id: NullableText;
   org_id: string;
   device_id: string;
   tag: string;
@@ -4029,6 +4032,8 @@ export interface DeviceCleanupRetiredFingerprintsTable {
 }
 
 export interface DeviceCleanupRecoveryTable extends CleanupAttempt {
+  e2b_allocation_id: NullableText;
+  e2b_dispatch_until: TsNullable;
   credential_origin: CleanupOrigin;
   master_key_id: NullableText;
   ciphertext: Buffer | null;
@@ -4036,6 +4041,8 @@ export interface DeviceCleanupRecoveryTable extends CleanupAttempt {
 }
 
 export interface DeviceCleanupLookupsTable extends CleanupAttempt, CleanupIdentity {
+  e2b_dispatch_until: TsNullable;
+  e2b_request_digest: ColumnType<Buffer | null, Buffer | null | undefined, never>;
   credential_origin: "platform" | "keyless";
   phase: Generated<"lookup">;
 }

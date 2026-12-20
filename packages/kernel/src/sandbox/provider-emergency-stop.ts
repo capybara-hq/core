@@ -15,6 +15,7 @@ import { LockService } from "../infra/lock/lock.service.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { linkSignals } from "../linked-signal.js";
 import { untilAborted } from "../until-aborted.js";
+import { E2bMaintenance } from "./e2b-maintenance.js";
 import { type OperationIntent, SandboxOperationIntents } from "./operation-intents.js";
 import { OPERATION_REVOKE, verifiedTag } from "./operation-revoke.js";
 import { assertDockerStopIdentity, readCommandStop } from "./provider-dispatch.js";
@@ -32,6 +33,13 @@ import {
 } from "./provider-transports/local-stop.js";
 import { DeviceProviders, LOCAL_DEVICE_PROVIDER } from "./providers.js";
 
+type HostKey = {
+  orgId: string;
+  deviceId: string;
+  extension: string;
+  service: string;
+  placementId: string;
+};
 type Route = DockerStopIdentity & { profileDigest: string; cleanupCredentialRef: string };
 type Cause = "unavailable" | "disabled" | "revoked" | "deadline" | "capacity" | "refused" | "crash";
 type Event =
@@ -64,6 +72,7 @@ export class DeviceStopHost {
     @Inject(DeviceTargets) private readonly targets: DeviceTargets,
     @Inject(DialInRelay) private readonly relay: DialInRelay,
     @Inject(DeviceProviders) private readonly providers: DeviceProviders,
+    @Inject(E2bMaintenance) readonly e2b?: E2bMaintenance,
   ) {}
   missingLocal(provider: string) {
     return provider === LOCAL_DEVICE_PROVIDER && !this.providers.forDevice(provider);
@@ -501,13 +510,22 @@ export class ProviderEmergencyStop {
 
   /** Return false only for the ordinary, non-isolated worker path. */
   async recover(row: OperationIntent, finish: () => Promise<void>) {
-    if (!this.host.isolated?.(row.provider)) {
+    const production = row.provider === "device-e2b" && !this.host.isolated?.(row.provider);
+    if (!production && !this.host.isolated?.(row.provider)) {
       if (!this.host.missingLocal(row.provider)) return false;
       await this.localCommand(row, finish);
       return true;
     }
     const debt = await this.clock(row);
-    const selected = this.host.operation?.(row.operation_id);
+    const selected =
+      production && debt.allocation_id && row.instance_id
+        ? await this.host.e2b?.binding({
+            orgId: row.org_id,
+            deviceId: row.device_id,
+            allocationId: debt.allocation_id,
+            instanceId: row.instance_id,
+          })
+        : this.host.operation?.(row.operation_id);
     requireStop(selected);
     const host = {
       ...selected,
@@ -597,6 +615,186 @@ export class ProviderEmergencyStop {
       settle,
     );
     return true;
+  }
+
+  async e2bHost(key: HostKey, mark: string) {
+    const device = await this.db
+      .selectFrom("devices")
+      .select("provider")
+      .where("org_id", "=", key.orgId)
+      .where("id", "=", key.deviceId)
+      .executeTakeFirstOrThrow();
+    if (device.provider !== "device-e2b") return false;
+    const row = await this.db
+      .selectFrom("device_provider_stop_evidence")
+      .select(["obligation_id", "allocation_id"])
+      .where("org_id", "=", key.orgId)
+      .where("device_id", "=", key.deviceId)
+      .where("source_kind", "=", "host")
+      .where("source_id", "=", key.placementId)
+      .where("target_kind", "=", "service")
+      .where(
+        "target_id",
+        "=",
+        sql<string>`jsonb_build_array(${key.extension}::text,${key.service}::text)::text`,
+      )
+      .where("settled_at", "is", null)
+      .where("retired_at", "is", null)
+      .executeTakeFirstOrThrow();
+    const allocation = row.allocation_id;
+    requireStop(allocation);
+    await this.direct(
+      row.obligation_id,
+      async (_, active) => active(),
+      (_, active) => this.confirmHost(key, mark, row.obligation_id, allocation, active),
+    );
+    return true;
+  }
+
+  /** A service without a scoped stop verb needs positive ledger proof. A
+   * missing placement or a dispatched install never proves an empty owner. */
+  @Transactional()
+  private async confirmHost(
+    k: HostKey,
+    mark: string,
+    obligation: string,
+    id: string,
+    active: () => void,
+  ) {
+    active();
+    const a = await this.db
+      .selectFrom("device_provider_allocations")
+      .select(["engine_resource_id", "state"])
+      .where("org_id", "=", k.orgId)
+      .where("device_id", "=", k.deviceId)
+      .where("provider", "=", "device-e2b")
+      .where("allocation_id", "=", id)
+      .where("resource_role", "=", "instance")
+      .forShare()
+      .executeTakeFirstOrThrow();
+    requireStop(a.engine_resource_id);
+    const gone = await this.destroyed(k.orgId, k.deviceId, id, a.engine_resource_id);
+    if (!gone) {
+      requireStop(a.state === "bound" || a.state === "retiring");
+      const { rows } = await sql`SELECT p.placement_id FROM capybara.device_service_placements p
+       JOIN capybara.devices d ON d.id=p.device_id AND d.org_id=p.org_id AND d.owner_account_id=p.account_id AND d.provider='device-e2b'
+       WHERE p.org_id=${k.orgId} AND p.device_id=${k.deviceId} AND p.extension=${k.extension} AND p.service=${k.service}
+       AND p.placement_id=${k.placementId} AND p.install_dispatched_at IS NULL AND p.reservations=0 AND p.status IN ('installing','stopped')
+       AND NOT EXISTS(SELECT FROM capybara.device_host_service_starts WHERE org_id=p.org_id AND device_id=p.device_id AND placement_id=p.placement_id)
+       AND NOT EXISTS(SELECT FROM capybara.device_work_bindings WHERE org_id=p.org_id AND device_id=p.device_id AND placement_id=p.placement_id AND status<>'stopped')
+       FOR UPDATE OF p`.execute(this.db.db);
+      requireStop(rows.length === 1);
+    }
+    const { rows } =
+      await sql`DELETE FROM capybara.device_host_services WHERE org_id=${k.orgId} AND device_id=${k.deviceId}
+     AND extension=${k.extension} AND service=${k.service} AND placement_id=${k.placementId} AND e2b_allocation_id=${id}
+     AND (extract(epoch FROM stop_owed_at)*1000000)::bigint::text=${mark}
+     AND (${gone} OR (started_at IS NULL AND digest IS NULL)) RETURNING device_id`.execute(
+        this.db.db,
+      );
+    requireStop(rows.length === 1);
+    await this.db
+      .updateTable("device_service_placements")
+      .set({ status: "stopped", rotation_from: null, updated_at: sql`clock_timestamp()` })
+      .where("org_id", "=", k.orgId)
+      .where("device_id", "=", k.deviceId)
+      .where("placement_id", "=", k.placementId)
+      .execute();
+    await this.db
+      .updateTable("device_provider_stop_evidence")
+      .set({ settled_at: sql<Date>`clock_timestamp()` })
+      .where("org_id", "=", k.orgId)
+      .where("obligation_id", "=", obligation)
+      .where("allocation_id", "=", id)
+      .where("settled_at", "is", null)
+      .where("retired_at", "is", null)
+      .returning("obligation_id")
+      .executeTakeFirstOrThrow();
+    active();
+  }
+
+  async e2bTree(
+    b: import("../devices/grant-lifecycle.js").Binding,
+    settle: (active: () => void) => Promise<void>,
+  ) {
+    const worker = this.host.e2b;
+    const allocationId = b.e2b_allocation_id;
+    requireStop(worker && allocationId && b.tree_id && b.placement_id && b.service);
+    const key = { orgId: b.org_id, deviceId: b.device_id, instanceId: b.instance_id, allocationId };
+    const evidence = () =>
+      this.db
+        .selectFrom("device_provider_stop_evidence")
+        .select("obligation_id")
+        .where("org_id", "=", b.org_id)
+        .where("device_id", "=", b.device_id)
+        .where("source_kind", "=", "binding")
+        .where("source_id", "=", b.id)
+        .where("target_kind", "=", "tree")
+        .where("target_id", "=", JSON.stringify([b.placement_id, b.tree_id]))
+        .where("allocation_id", "=", allocationId)
+        .where("retired_at", "is", null)
+        .where("settled_at", "is", null)
+        .executeTakeFirstOrThrow();
+    const { obligation_id } = await evidence();
+    await this.direct(
+      obligation_id,
+      async (signal, active, track) => {
+        const check = async () => {
+          active();
+          requireStop((await evidence()).obligation_id === obligation_id);
+          const source = await this.db
+            .selectFrom("device_work_bindings")
+            .selectAll()
+            .where("org_id", "=", b.org_id)
+            .where("device_id", "=", b.device_id)
+            .where("id", "=", b.id)
+            .where("status", "=", "stopping")
+            .executeTakeFirstOrThrow();
+          requireStop(isDeepStrictEqual(source, b));
+          active();
+        };
+        await check();
+        if (await this.destroyed(key.orgId, key.deviceId, allocationId, key.instanceId)) return;
+        const tags = await this.db
+          .selectFrom("device_e2b_tags")
+          .select("tag")
+          .where("org_id", "=", b.org_id)
+          .where("device_id", "=", b.device_id)
+          .where("tree_binding_id", "=", b.id)
+          .orderBy("tag")
+          .limit(4097)
+          .execute();
+        const send = worker.kill(
+          key,
+          tags.map((t) => t.tag),
+          signal,
+          async () => {
+            await check();
+            await worker.route(key);
+          },
+        );
+        track(send);
+        await send;
+      },
+      (_, active) => settle(active),
+    );
+  }
+
+  private async destroyed(org: string, device: string, id: string, instance: string) {
+    return !!(await this.db
+      .selectFrom("device_create_intents as i")
+      .innerJoin("device_provider_allocations as a", "a.allocation_id", "i.allocation_id")
+      .select("a.allocation_id")
+      .where("i.org_id", "=", org)
+      .where("a.org_id", "=", org)
+      .where("a.device_id", "=", device)
+      .where("a.provider", "=", "device-e2b")
+      .where("a.state", "=", "retired")
+      .where("i.phase", "=", "deleted")
+      .where("i.allocation_id", "=", id)
+      .where("i.engine_resource_id", "=", instance)
+      .where("a.engine_resource_id", "=", instance)
+      .executeTakeFirst());
   }
 
   /** Shared attempt boundary for existing stop owners. The id only serializes

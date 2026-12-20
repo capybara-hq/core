@@ -320,6 +320,10 @@ export class CloudStaging {
         .values({
           ...key,
           ...wrap,
+          ...(i.provider === "device-e2b" && {
+            e2b_allocation_id: i.allocation_id,
+            e2b_dispatch_until: i.dispatch_until,
+          }),
           route_version: i.route_version,
           credential_origin: i.credential_origin,
           platform_version: i.platform_version,
@@ -331,8 +335,9 @@ export class CloudStaging {
       const {
         rows: [lookup],
       } = await sql<{ retry_at: Date; expiry: Date }>`INSERT INTO capybara.device_cleanup_lookups
-    (key_version,digest,allocation_id,provider,deployment_id,engine_id,instance_generation,resource_role,created_at,route_version,credential_origin,platform_version,fence)
-    SELECT ${key.key_version},${key.digest},allocation_id,provider,deployment_id,engine_id,instance_generation,resource_role,created_at,route_version,credential_origin,platform_version,fence
+    (key_version,digest,allocation_id,provider,deployment_id,engine_id,instance_generation,resource_role,created_at,route_version,credential_origin,platform_version,fence,e2b_dispatch_until,e2b_request_digest)
+    SELECT ${key.key_version},${key.digest},allocation_id,provider,deployment_id,engine_id,instance_generation,resource_role,created_at,route_version,credential_origin,platform_version,fence,
+    CASE WHEN provider='device-e2b' THEN dispatch_until END, CASE WHEN provider='device-e2b' THEN request_digest END
     FROM capybara.device_create_intents WHERE org_id=${i.org_id} AND allocation_id=${i.allocation_id} RETURNING ${timing}`.execute(
         this.db.db,
       );
