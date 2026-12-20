@@ -2027,8 +2027,45 @@
       "answerQueued": "Answer saved. Delivery pending.",
       "answered": "Answered",
       "notices": {
-        "mode_change_required": "This confirmation would change the permission mode. Switch modes in {product} to continue."
+        "mode_change_required": "This confirmation would change the permission mode. Switch modes in {product} to continue.",
+        "version_unverified": "This agent version is untested. Review permission requests carefully.",
+        "version_unknown": "The local agent did not report its version. Check the installation on your device.",
+        "version_newer": "This agent version is newer than the tested range. Review permission requests carefully.",
+        "no_usable_options": "No permission option is available. Check the permission mode before retrying.",
+        "approval_in_full_access": "The local agent still asks for approval in full access mode. Review the request before answering.",
+        "mode_changed": "The local agent changed permission modes and the session stopped. Confirm the mode before starting a new session.",
+        "settings_not_applied": "The local agent did not apply the selected settings. Check its supported options and try again.",
+        "output_limit": "The local agent exceeded the output or event limit. Split the task into smaller steps and try again.",
+        "binary_changed": "The local agent executable changed. The change takes effect the next time this agent starts."
       },
+      "failures": {
+        "mode_rejected": "The local agent rejected the permission mode. Choose a supported mode and try again.",
+        "invalid_config": "Check the local agent settings and try again.",
+        "not_logged_in": "Sign in to the local agent on your device and try again.",
+        "network": "The local agent could not connect. Check your network and try again.",
+        "quota": "The quota is exhausted. Check the remaining quota and reset time in Local agents.",
+        "rate_limit": "Requests are too frequent. Check the remaining quota in Local agents and try again later.",
+        "policy": "A policy blocked this request. Check the local agent policy with your administrator.",
+        "resume_failed": "The local agent could not resume this session. Start a new one.",
+        "invalid_cwd": "The project directory is unavailable. Check the project path and permissions on your device.",
+        "other": "The local agent could not complete this turn. Check its status and try again.",
+        "not_installed": "Install the local agent on your device and check that it is on PATH.",
+        "outdated": "Update the local agent on your device and try again.",
+        "identity_mismatch": "Check that the correct local agent is installed and try again.",
+        "stopped": "Stopped. This message was not handled. Send it again if you still need it.",
+        "process_exited": "The local agent stopped or disconnected. Restart it and try again.",
+        "target_unavailable": "The local agent is unavailable. Check the device connection and resend your message.",
+        "start_failed": "The local agent could not start this conversation. Check the device connection and agent settings, then start a new conversation."
+      },
+      "setup": {
+        "not_installed": "Install {agent} on your device by running {command} in a terminal. Then try again.",
+        "outdated": "Update {agent} on your device by running {command} in a terminal. Then try again.",
+        "not_logged_in": "Run {command} in a terminal on your device, sign in to {agent} and try again.",
+        "qwenLogin": "Run qwen in a terminal, enter /auth to sign in to Qwen Code and try again.",
+        "agyInstall": "Install Antigravity and make sure agy is on your terminal’s PATH. Then try again.",
+        "agyUpdate": "Update Antigravity and check that your terminal uses the updated agy. Then try again."
+      },
+      "viewQuota": "View remaining quota",
       "turnFailed": "The local agent's turn failed",
       "stopped": "Stopped"
     },

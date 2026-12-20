@@ -1,5 +1,5 @@
 {
-  "manifestSha256": "6ba3ea85df2cd5c67bc436bc2ed7106712af891f506840e489482f9368b79079",
+  "manifestSha256": "f3b0d7446f302794fdba82356a2b661ac9e78a260ca27c109ab94eb9b18d8b6f",
   "batchContract": 1,
   "reviewContract": 1,
   "catalog": 17,
@@ -30,7 +30,7 @@
     "dial-in": 17
   },
   "reviews": {
-    "not_configured": "bootstrap:v1:2f457aba61a90b559e1679e2b291d0f5e376227f00449fff2a78d63d8492f6c4",
-    "available": "bootstrap:v1:a44816beb1cf01854cdb7771c46bd194faecc0d641b5a5533892d780a5d8673e"
+    "not_configured": "bootstrap:v1:8347fda8d816642110f1ada501df987e1e30b92cdf5cdc3a3cfa403de839670a",
+    "available": "bootstrap:v1:ebe12183df9037fa116c2de89886636a103498b93927a044d9c19f17681e943c"
   }
 }

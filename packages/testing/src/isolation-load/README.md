@@ -1079,3 +1079,29 @@ unclassified serving refusals. Cancelled waiters do not count. These are callbac
 counts, so a single model invocation can contribute many reads. They do not change
 the rejection budget. The context@1 real-lane test logs admission-to-init milliseconds
 by lane kind and start reason separately from the whole Vitest duration.
+
+## T16 device control confirmation
+
+Run on the Linux isolation profile with a build containing the dial-in marking and reserved
+control preflight. The harness self-test job runs both commands and uploads the device directory.
+Use a fresh directory for each run.
+
+```bash
+export CAPYBARA_TEST_WORKERS=2 CAPYBARA_TEST_REQUIRE_ISOLATION_LOAD=1
+export CAPYBARA_TEST_DEVICE_REPORT="$(mktemp -d)"
+pnpm exec vitest run --maxWorkers=1 packages/kernel/test/extensions/isolated-device-admission.test.ts packages/kernel/test/extensions/isolated-device-broker.test.ts -t 'T16:'
+pnpm exec vitest run --maxWorkers=1 packages/kernel/test/extensions/isolated-device-capacity.container.test.ts
+```
+
+The two kernel replicas run in sequence with separate databases. Each installs a synthetic
+dial-in provider through the isolated harness. The simulated machine holds exec and stat.
+Additional quota holders fill the remaining stream and callback capacity. A stop obligation
+counts once even when it escalates to direct delivery. The forced cohort uses a sampled debt age
+over five seconds. Baseline and saturation require control delivery. The event order records
+receipt at the simulated device before ordinary permits return. A rejected send must release
+its slot for the next kill.
+
+Read `device.json` for each replica's peaks, stop fractions and abort-to-release samples, and
+`device.md` for the criterion table. Wall-clock latency is advisory. The independent virtual-clock
+RPC tests measure grace expiry and exercise the reserved pin. The real device child has no
+cancel callback. The kernel aborts the transport and owes a tagged kill.

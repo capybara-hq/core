@@ -5853,7 +5853,7 @@ export class ExtensionHost {
               )
               .catch(() => {});
           },
-          onStartFailure: ({ mode, orgId, failure, category, isolationCheck }) => {
+          onStartFailure: ({ mode, orgId, failure, category, reason, isolationCheck }) => {
             this.laneStartWarnings(name, (suppressed) =>
               this.log.warn("Isolated extension lane failed to start", {
                 plugin: name,
@@ -5861,6 +5861,7 @@ export class ExtensionHost {
                 ...(orgId !== undefined && { orgId }),
                 failure,
                 ...(category !== undefined && { category }),
+                ...(reason !== undefined && { reason }),
                 ...(isolationCheck !== undefined && { isolationCheck }),
                 suppressed,
               }),

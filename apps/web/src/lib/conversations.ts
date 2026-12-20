@@ -774,7 +774,7 @@ type EventBody =
       type: "external_user_message";
       payload: { messageId: string; text: string; interrupt: boolean; deliverySeq: number };
     }
-  | { type: "external_notice"; payload: { noticeId: string; code: "mode_change_required" } }
+  | { type: "external_notice"; payload: { noticeId: string; code: ExternalNoticeCode } }
   | { type: "external_message"; payload: { messageId: string; role: "assistant"; text: string } }
   | {
       type: "external_activity";
@@ -802,7 +802,45 @@ type EventBody =
       type: "external_request_closed";
       payload: { requestId: string; reason: ExternalRequestCloseReason };
     }
-  | { type: "external_turn"; payload: { state: "ended" | "failed"; error?: string } };
+  | {
+      type: "external_turn";
+      payload: {
+        state: "ended" | "failed";
+        code?: ExternalTurnFailureCode;
+        diagnostic?: string;
+        error?: string;
+      };
+    };
+
+export type ExternalNoticeCode =
+  | "mode_change_required"
+  | "version_unverified"
+  | "version_unknown"
+  | "version_newer"
+  | "no_usable_options"
+  | "approval_in_full_access"
+  | "mode_changed"
+  | "settings_not_applied"
+  | "output_limit"
+  | "binary_changed";
+export type ExternalTurnFailureCode =
+  | "mode_rejected"
+  | "invalid_config"
+  | "not_logged_in"
+  | "network"
+  | "quota"
+  | "rate_limit"
+  | "policy"
+  | "resume_failed"
+  | "invalid_cwd"
+  | "other"
+  | "not_installed"
+  | "outdated"
+  | "identity_mismatch"
+  | "process_exited"
+  | "stopped"
+  | "target_unavailable"
+  | "start_failed";
 
 export interface ExternalRequestOption {
   id: string;

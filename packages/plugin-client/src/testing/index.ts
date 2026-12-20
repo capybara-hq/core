@@ -21,13 +21,16 @@ import {
   type BoardCard,
   type BoardProps,
   type CardGridProps,
+  type CardProps,
   type CheckboxProps,
+  type CopyFieldProps,
   clientHost,
   type DataTableProps,
   DESIGN_NAMES,
   type DialogProps,
   type DisclosureProps,
   type InputProps,
+  type LinkButtonProps,
   type ObjectCardProps,
   type PrincipalPickerProps,
   type RadioGroupProps,
@@ -153,6 +156,20 @@ function fakeDesign(): Record<string, ComponentType<never>> {
       ),
     );
   out.Select = FakeSelect as ComponentType<never>;
+  const FakeCard = (p: CardProps) =>
+    createElement(
+      "section",
+      { "data-fake-design": "Card" },
+      p.action &&
+        createElement("button", { type: "button", onClick: p.action.onSelect }, p.action.label),
+      p.title,
+      p.actions,
+      p.children,
+    );
+  out.Card = FakeCard as ComponentType<never>;
+  const FakeCopy = (p: CopyFieldProps) => createElement("code", { "aria-label": p.label }, p.value);
+  out.CopyCode = FakeCopy as ComponentType<never>;
+  out.CopyField = FakeCopy as ComponentType<never>;
   const FakeCheckbox = (p: CheckboxProps) =>
     createElement(
       "label",
@@ -455,8 +472,11 @@ function fakeDesign(): Record<string, ComponentType<never>> {
       ),
     );
   out.ObjectCard = FakeObjectCard as ComponentType<never>;
+  const FakeLinkButton = (props: LinkButtonProps) =>
+    createElement("a", { href: props.href, "data-fake-design": "LinkButton" }, props.children);
   const FakeTextLink = (props: TextLinkProps) =>
     createElement("a", { href: props.href, "data-fake-design": "TextLink" }, props.children);
+  out.LinkButton = FakeLinkButton as ComponentType<never>;
   out.TextLink = FakeTextLink as ComponentType<never>;
   const FakeDisclosure = (props: DisclosureProps) => {
     const [own, setOwn] = useState(props.defaultOpen ?? false);

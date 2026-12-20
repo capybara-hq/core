@@ -46,3 +46,23 @@ describe("UsageMeter", () => {
     expect(screen.queryByRole("meter")).toBeNull();
   });
 });
+
+it.each([
+  [70, "ok"],
+  [20, "warn"],
+  [5, "fail"],
+  [0, "fail"],
+] as const)("colors %i percent left inclusively", (pct, tone) => {
+  wrap(<UsageMeter label="Remaining" pct={pct} remaining />);
+  expect(screen.getByRole("meter").getAttribute("data-tone")).toBe(tone);
+});
+it("accepts custom boundaries without coloring consumed usage", () => {
+  wrap(
+    <>
+      <UsageMeter label="Remaining" remaining={{ warning: 50, danger: 25 }} pct={25} />
+      <UsageMeter label="Used" pct={5} />
+    </>,
+  );
+  expect(screen.getByRole("meter", { name: "Remaining" }).getAttribute("data-tone")).toBe("fail");
+  expect(screen.getByRole("meter", { name: "Used" }).hasAttribute("data-tone")).toBe(false);
+});

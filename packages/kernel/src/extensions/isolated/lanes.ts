@@ -132,7 +132,7 @@ import {
   type RpcBudget,
   RpcByteChunk,
 } from "./rpc.js";
-import { LocalLaneDrain, SupersededBeforeAdmission } from "./rpc-frame.js";
+import { LocalLaneDrain, SupersededBeforeAdmission, setupGroupReason } from "./rpc-frame.js";
 import type { StreamConsumer } from "./rpc-stream.js";
 import {
   ExtensionSandboxCapacityError,
@@ -474,6 +474,7 @@ export interface IsolatedLaneOptions {
         orgId?: string;
         failure: LaneStartFailure;
         category?: "initialization_failed" | "setup_failed" | "contract_refused";
+        reason?: ReturnType<typeof setupGroupReason>;
         isolationCheck?: SandboxCheck;
       }) => void)
     | undefined;
@@ -3756,17 +3757,18 @@ export class IsolatedLanes {
       const report = () => {
         if (failure === "engine_capacity" || failure === "cancelled") return;
         const code = error instanceof IsolatedRpcError ? error.code : undefined;
+        const reason = setupGroupReason(code);
+        const category = reason === undefined ? code : "setup_failed";
         const isolationCheck = sandboxCheck?.();
         try {
           this.options.onStartFailure?.({
             mode,
             ...(orgId !== undefined && { orgId }),
             failure,
-            ...((code === "initialization_failed" ||
-              code === "setup_failed" ||
-              code === "contract_refused") && {
-              category: code,
-            }),
+            ...((category === "initialization_failed" ||
+              category === "setup_failed" ||
+              category === "contract_refused") && { category }),
+            ...(reason !== undefined && { reason }),
             ...(isolationCheck !== undefined && { isolationCheck }),
           });
         } catch {

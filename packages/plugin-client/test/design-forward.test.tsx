@@ -241,3 +241,19 @@ describe("forwarded design components", () => {
     expect(b).toHaveBeenCalledWith("y2");
   });
 });
+
+it("forwards card actions and copyable values", () => {
+  const open = vi.fn();
+  host(
+    <api.Card action={{ label: "Details", onSelect: open }}>
+      <api.LinkButton href="/new">Open</api.LinkButton>
+      <api.CopyCode label="Install" value="example" />
+      <api.CopyField label="Path" value="/example" />
+    </api.Card>,
+  );
+  expect(screen.getByRole("link", { name: "Open" }).getAttribute("href")).toBe("/new");
+  expect(screen.getByText("example")).toBeTruthy();
+  expect(screen.getByText("/example")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Details" }));
+  expect(open).toHaveBeenCalledOnce();
+});
