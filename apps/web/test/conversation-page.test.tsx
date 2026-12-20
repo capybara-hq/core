@@ -2328,14 +2328,17 @@ describe("automations on the conversation page", () => {
 });
 
 describe("an external conversation (a local agent's, local agents spec Part 2)", () => {
-  const external = (state: "running" | "waiting" | "idle" | "ended" = "running") =>
+  const external = (
+    state: "running" | "waiting" | "idle" | "ended" = "running",
+    targetKey = "claude-code",
+  ) =>
     CONV("c1", {
       kind: "external",
       agentId: null,
       deviceId: "d1",
       external: {
         extension: "local-agents",
-        targetKey: "claude-code",
+        targetKey,
         label: "Claude Code",
         state,
       },
@@ -2422,6 +2425,14 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     );
   });
 
+  it.each([
+    ["zh", "已停止，这条消息没有处理。需要时请重新发送。"],
+    ["en", "Stopped. This message was not handled. Send it again if you still need it."],
+  ] as const)("explains a stopped message in %s", async (locale, text) => {
+    apiExternal("idle", [x(1, "external_turn", { state: "failed", code: "stopped" })]);
+    await renderChat(locale);
+    await screen.findByText(text);
+  });
   it("replaces a live row with the failure and shows a stopped turn", async () => {
     apiExternal("idle", [
       x(1, "external_activity", { activityId: "a1", title: "Run", status: "running" }),
@@ -2662,6 +2673,64 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     ]);
     await renderChat(locale);
     expect(await screen.findByText(label)).toBeTruthy();
+  });
+  it.each(["en", "zh"] as const)(
+    "localizes new notices and failures and keeps diagnostics collapsed (%s)",
+    async (locale) => {
+      apiExternal("idle", [
+        log[0] as never,
+        x(2, "external_notice", { noticeId: "n2", code: "binary_changed" }),
+        x(3, "external_turn", { state: "failed", code: "network", diagnostic: "vendor detail" }),
+      ]);
+      const { container } = await renderChat(locale);
+      const copy = (locale === "en" ? en : zh).chat.external;
+      await screen.findByText("fix the bug");
+      expect(container.textContent).toContain(
+        locale === "en"
+          ? "takes effect the next time this agent starts"
+          : "将在下次启动此智能体时生效",
+      );
+      expect(container.textContent).toContain(copy.failures.network);
+      expect(container.textContent).not.toContain("vendor detail");
+      if (locale === "en") {
+        await userEvent.setup().click(screen.getByRole("button", { name: "Raw error" }));
+        expect(container.textContent).toContain("vendor detail");
+      }
+    },
+  );
+  it.each([
+    ["claude", "not_installed", "@anthropic-ai/claude-code"],
+    ["codex", "not_logged_in", "codex login"],
+    ["kimi", "outdated", "@moonshot-ai/kimi-code@latest"],
+    ["qwen", "not_logged_in", "/auth"],
+    ["copilot", "not_installed", "@github/copilot"],
+    ["agy", "outdated", "Antigravity"],
+  ] as const)(
+    "uses only the bound %s target for setup steps",
+    async (targetKey, code, expected) => {
+      apiExternal("idle", [log[0] as never, x(2, "external_turn", { state: "failed", code })], {
+        [`GET ${BASE}`]: () => json(200, external("idle", targetKey)),
+      });
+      const { container } = await renderChat("en");
+      await screen.findByText("fix the bug");
+      expect(container.textContent).toContain(expected);
+    },
+  );
+  it.each([
+    ["target_unavailable", "en", "Check the device connection and resend your message."],
+    ["start_failed", "zh", "请检查设备连接和智能体设置后新建会话。"],
+  ] as const)("localizes kernel failure %s", async (code, locale, expected) => {
+    apiExternal("idle", [log[0] as never, x(2, "external_turn", { state: "failed", code })]);
+    const { container } = await renderChat(locale);
+    await screen.findByText("fix the bug");
+    expect(container.textContent).toContain(expected);
+  });
+  it.each(["quota", "rate_limit"])("links %s to remaining quota", async (code) => {
+    apiExternal("idle", [log[0] as never, x(2, "external_turn", { state: "failed", code })]);
+    await renderChat("en");
+    expect(
+      (await screen.findByRole("link", { name: "View remaining quota" })).getAttribute("href"),
+    ).toContain("/p/local-agents/agents");
   });
   it("a failed turn is the error divider with the target's error text", async () => {
     apiExternal("idle", [

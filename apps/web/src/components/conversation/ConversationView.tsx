@@ -335,7 +335,10 @@ export function useConversationPage(
     () =>
       isExternal
         ? {
-            entries: buildExternalTimeline(conv.events),
+            entries: buildExternalTimeline(
+              conv.events,
+              external?.extension === "local-agents" ? external.targetKey : undefined,
+            ),
             modelOf: () => null,
             info,
             locale,
@@ -351,6 +354,8 @@ export function useConversationPage(
           }),
     [
       conv.events,
+      external?.extension,
+      external?.targetKey,
       info,
       locale,
       conv.state.progress,

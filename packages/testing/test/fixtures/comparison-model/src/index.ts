@@ -5,6 +5,20 @@ import {
   type ModelProvider,
 } from "@capybara-hq/plugin-sdk";
 
+import { z } from "zod";
+
+const deployment = z.object({
+  baseUrl: z
+    .string()
+    .default("https://comparison.example")
+    .meta({
+      purpose: {
+        en: "Select the fake model endpoint for tier comparison.",
+        zh: "选择用于跨执行层对比的模拟模型端点。",
+      },
+    }),
+});
+
 const common = {
   contextWindow: 4096,
   maxOutputTokens: 128,
@@ -25,6 +39,7 @@ export default defineExtension({
       },
     },
   ],
+  config: { deployment },
   permissions: {
     network: [
       {
@@ -37,10 +52,10 @@ export default defineExtension({
     ],
   },
   setup(ctx) {
-    async function call(path: string, signal: AbortSignal, orgId?: string) {
+    async function call(path: string, signal: AbortSignal, config: unknown, orgId?: string) {
       if (!orgId) throw new ModelError("invalid_request", "Expected org");
       const response = await ctx.net.fetch(
-        `https://comparison.example/${path}`,
+        `${deployment.parse(config ?? {}).baseUrl}/${path}`,
         { method: "POST", signal },
         { orgId },
       );
@@ -62,12 +77,13 @@ export default defineExtension({
           },
         ];
       },
-      async *stream(request, { signal, orgId }) {
+      async *stream(request, { signal, orgId, config }) {
         const first = request.messages[0];
         const part = first?.role === "user" ? first.content[0] : undefined;
         const text = await call(
           part?.type === "text" && part.text === "limit" ? "limit" : "chat",
           signal,
+          config,
           orgId,
         );
         if (typeof text !== "string") throw new ModelError("server", "Missing text");
@@ -79,8 +95,8 @@ export default defineExtension({
           usage: { inputTokens: 2, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 },
         };
       },
-      async embed(_request, { signal, orgId }) {
-        const vector = await call("embed", signal, orgId);
+      async embed(_request, { signal, orgId, config }) {
+        const vector = await call("embed", signal, config, orgId);
         if (!Array.isArray(vector)) throw new ModelError("server", "Missing vector");
         return { vectors: [vector], usage: { inputTokens: 1 } };
       },

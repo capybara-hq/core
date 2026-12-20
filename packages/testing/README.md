@@ -80,12 +80,16 @@ provider or an isolated target object. In a plugin's `test/isolated/*.isolated.t
 runModelProviderConformance({
   plugin: "example",
   dir: fileURLToPath(new URL("../../", import.meta.url)),
+  trustedOrigins: ["https://api.example.org"],
   config: { baseUrl: "https://api.example.org/v1", models: [{ id: "chat" }] },
   model: "chat",
   expect: { thinking: false, caching: true },
   upstream: { hosts: ["api.example.org"], routes: exampleRoutes() },
 });
 ```
+
+For configured endpoints, `trustedOrigins` grants each test org only the listed exact HTTPS origins
+before enablement on both tiers. Omit paths, trailing slashes, credentials, queries and wildcards.
 
 The harness packs the directory and grants only the named model fixture admission. It reads
 `credentialPlacements` from the archive. Leave secret fields out of `config`. The kernel supplies

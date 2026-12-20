@@ -33,7 +33,7 @@ import {
 import type { CodecInvocation, CodecScope } from "./codecs/index.js";
 import { MODEL_TRANSFERS, REVIEWED_SHA512 } from "./codecs/model-transfer.js";
 import { IsolatedLaneColdStart, LANE_COLD_START_BUDGET_MS } from "./cold-start.js";
-import type { CredentialConfig } from "./credential-broker.js";
+import type { CredentialConfig, WorkspaceBinding } from "./credential-broker.js";
 import {
   type LaneDemandSample,
   MINUTE_MS,
@@ -132,7 +132,7 @@ import {
   type RpcBudget,
   RpcByteChunk,
 } from "./rpc.js";
-import { LocalLaneDrain, SupersededBeforeAdmission } from "./rpc-frame.js";
+import { LocalLaneDrain, SupersededBeforeAdmission, setupGroupReason } from "./rpc-frame.js";
 import type { StreamConsumer } from "./rpc-stream.js";
 import {
   ExtensionSandboxCapacityError,
@@ -159,7 +159,7 @@ export interface ModelLaneCall {
   readonly stream?: StreamConsumer;
   /** A chat stream's idle watchdog (ms): the child's `ctx.net.fetch` inherits it (#2295). */
   readonly idleMs?: number;
-  confirm(): Promise<void>;
+  confirm(binding?: WorkspaceBinding): Promise<void>;
   read(payload: unknown): unknown;
   settle(reply: unknown, signal: AbortSignal): Promise<void>;
 }
@@ -474,6 +474,7 @@ export interface IsolatedLaneOptions {
         orgId?: string;
         failure: LaneStartFailure;
         category?: "initialization_failed" | "setup_failed" | "contract_refused";
+        reason?: ReturnType<typeof setupGroupReason>;
         isolationCheck?: SandboxCheck;
       }) => void)
     | undefined;
@@ -3756,17 +3757,18 @@ export class IsolatedLanes {
       const report = () => {
         if (failure === "engine_capacity" || failure === "cancelled") return;
         const code = error instanceof IsolatedRpcError ? error.code : undefined;
+        const reason = setupGroupReason(code);
+        const category = reason === undefined ? code : "setup_failed";
         const isolationCheck = sandboxCheck?.();
         try {
           this.options.onStartFailure?.({
             mode,
             ...(orgId !== undefined && { orgId }),
             failure,
-            ...((code === "initialization_failed" ||
-              code === "setup_failed" ||
-              code === "contract_refused") && {
-              category: code,
-            }),
+            ...((category === "initialization_failed" ||
+              category === "setup_failed" ||
+              category === "contract_refused") && { category }),
+            ...(reason !== undefined && { reason }),
             ...(isolationCheck !== undefined && { isolationCheck }),
           });
         } catch {

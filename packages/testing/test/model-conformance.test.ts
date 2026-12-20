@@ -27,6 +27,22 @@ import {
 } from "../src/index.js";
 import { observeModelCase } from "../src/model-comparison.js";
 
+import { openPackedModel } from "../src/packed-model.js";
+
+it.each([
+  "https://compatible.example.com/path",
+  "http://compatible.example.com",
+  "https://*.example.com",
+  "https://user@example.com",
+  "https://example.com?x",
+  "https://example.com/",
+  "https://example.com#x",
+])("rejects %s before starting packed model kernels", async (origin) => {
+  await expect(
+    openPackedModel({ plugin: "example", dir: ".", config: {}, trustedOrigins: [origin] }),
+  ).rejects.toThrow("Expected an exact HTTPS origin");
+});
+
 const usage = (cacheRead: number) => ({
   inputTokens: 10,
   outputTokens: 5,
