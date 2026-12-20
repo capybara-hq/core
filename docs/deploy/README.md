@@ -2102,6 +2102,34 @@ The Collab, Memory, Todo and Device Local plugin policies stay dark until their 
 enforce tests pass. Keep Device Local trusted and its policies dark until a release ships the
 [authenticated first-hello org binding fix](https://github.com/capybara-hq/plugins/pull/394).
 
+## E2B template
+
+Build a fresh **private** template in the deployment's E2B team before configuring
+`device-e2b`. Use Python 3.10+ and inject `E2B_API_KEY` into the builder process from
+your secret store. Run this from the repository root with an unused alias.
+
+```sh
+python3 docs/deploy/e2b-template/build.py capybara-sandbox-0-1-0-rc-45-h1
+```
+
+The [builder](e2b-template/build.py) requests 1 CPU, 2048 MiB and **no start command**.
+It pins the Linux amd64 image for 0.1.0-rc.45 to
+`ghcr.io/capybara-hq/capybara-sandbox@sha256:61dd0f2ee44b5a3a86f15fe0aa3ceb8c0d0e1abe5664621c4c9e48178ed72c83`.
+E2B adds two privileged helpers during base provisioning. The single [root build step](e2b-template/step.py)
+checks that `/usr/sbin/mount.nfs` and `/usr/bin/fusermount3` are root-owned regular files
+with mode 4755, owned by `nfs-common` and `fuse3` respectively according to `dpkg -S`.
+It clears only their setuid bits. The build fails on any unexpected or missing setid file.
+
+Before using the alias, confirm the reported template ID is private. In a disposable VM
+with networking closed, run `python3 -I step.py` as root without `--build` using the same
+script, then repeat after a pause and connect with `memory: false`. This read-only check
+requires `find / -xdev -perm /6000 -type f` to match exactly the 14 paths in `ALLOWED`.
+Require successful settle, harden and version on both boots with agent tree digest
+`589f5fdb82ab0db3dd84fbdf914a96c32f6da3ba77c55e84bea7581edbb6fd67`.
+Destroy the test VM and verify absence. Only then set the plugin's `template` to the
+verified alias and configure the [marker secret](#the-e2b-marker-secret). Keep old aliases
+intact for existing allocations.
+
 ## The E2B marker secret
 
 `devices.e2b.markerSecret` (`CAPYBARA_DEVICES__E2B__MARKER_SECRET`, 32 random bytes in base64,

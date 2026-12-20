@@ -460,8 +460,9 @@ agreed points:
     primary group. The `sudo`, `admin` and `wheel` groups have no members;
   - no setuid or setgid file exists outside a pinned allowlist, and no regular file carries a
     `security.capability` xattr (`getcap`, else the xattr itself; no allowlist, since the
-    template has none). The allowlist is the image's Debian set plus E2B's `sudo`, `fusermount3`
-    and `mount.nfs`. Both scans walk every mount in `/proc/self/mountinfo` that is not `nosuid`,
+    template has none). The allowlist contains 14 paths including `sudo`. The
+    [private template build](../../deploy/README.md#e2b-template) clears the setuid bits on
+    `fusermount3` and `mount.nfs` after base provisioning. Both scans walk every mount in `/proc/self/mountinfo` that is not `nosuid`,
     except kernel pseudo file systems (proc, sysfs, devtmpfs, cgroup, cgroup2, mqueue, autofs,
     binfmt_misc, rpc_pipefs, securityfs, debugfs, tracefs, bpf, pstore, fusectl, devpts,
     configfs, efivarfs). On E2B the only mounts without `nosuid` are `/`, `/dev`, binfmt_misc
