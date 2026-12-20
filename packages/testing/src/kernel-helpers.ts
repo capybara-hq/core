@@ -303,7 +303,7 @@ export async function startTestKernel(
 }
 
 /** The {@link TestKernel} view of a started kernel application. */
-function testKernelOf(app: KernelApp): TestKernel {
+export function testKernelOf(app: KernelApp): TestKernel {
   return {
     app,
     http: kernelAppHttp(app),

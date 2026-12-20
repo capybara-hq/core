@@ -3536,6 +3536,7 @@ export interface HostServiceStart {
     at: string;
     service: string;
     state: "waiting" | "denied" | "running";
+    version: string | null;
 }
 
 // @public
@@ -5597,6 +5598,7 @@ export interface PersonalDeviceView {
     deviceId: string;
     hostServices: boolean | null;
     hostServiceStarts: HostServiceStart[];
+    lastSeenAt: string | null;
     name: string;
     online: boolean;
     restartingHostServices: string[];
@@ -6341,7 +6343,7 @@ export const SCOPED_SECRET_DECLARATIONS_MAX = 64;
 export const SCOPED_SECRET_NAME_RE: RegExp;
 
 // @public
-export const SDK_VERSION = "0.1.0-rc.139";
+export const SDK_VERSION = "0.1.0-rc.140";
 
 // @public
 export function secret<T extends z.ZodTypeAny>(schema: T): T;

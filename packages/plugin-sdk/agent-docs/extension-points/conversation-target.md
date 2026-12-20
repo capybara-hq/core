@@ -66,6 +66,10 @@ or `hostRequest` may throw `DeviceAccessError` with code `host_service_restartin
 dispatch. Show “Restarting the local agent service…” and refresh status. Keep permission
 prompts for missing consent. Never replay turns or report `tree_gone` based on rotation.
 
+For display, `lastSeenAt` is the enrolled machine's last contact in UTC (ISO 8601).
+A running entry in `hostServiceStarts` reports the version of its starting revision.
+Both fields can be null. Never substitute the device program or current plugin version.
+
 Each `external_request` names its admitted `treeId` and `turnId` (the turn's message id).
 Use `TargetOption.answer` to distinguish `allow`, `allow-session`, `deny`, `cancel` and
 `choice`. Only the owner can answer a live request. IM permits denial only. Match the

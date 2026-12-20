@@ -1579,6 +1579,15 @@ span.cb-title-btn {
   border-radius: var(--cb-radius-sm);
   background: var(--cb-line);
 }
+.cb-meter[data-tone="ok"] > span {
+  background: var(--cb-ok);
+}
+.cb-meter[data-tone="warn"] > span {
+  background: var(--cb-warn);
+}
+.cb-meter[data-tone="fail"] > span {
+  background: var(--cb-fail);
+}
 .cb-meter > span {
   display: block;
   height: 100%;
