@@ -19,8 +19,10 @@ import type {
   CommandAsk,
   ContentBlock,
   ConversationEvent,
+  ExternalNoticeCode,
   ExternalRequestCloseReason,
   ExternalRequestOption,
+  ExternalTurnFailureCode,
   FormAnswer,
   HandoffTarget,
   InlineEntry,
@@ -424,6 +426,9 @@ export type RunEnd =
   | { status: "stopped"; byAccountId: string | null }
   | {
       status: "failed";
+      failureCode?: ExternalTurnFailureCode;
+      /** Bound by the conversation, never read from a vendor event. */
+      localAgent?: string;
       budget?: BudgetFailure;
       code: string;
       /** The kernel's raw message (English; the row keeps it behind 原始错误). */
@@ -625,7 +630,7 @@ export type TimelineEntry =
   | { kind: "connect"; key: string; item: ConnectItem }
   /** A local agent's request (an external conversation): its options as buttons. */
   | { kind: "external-request"; key: string; item: ExternalRequestItem }
-  | { kind: "external-notice"; key: string; code: "mode_change_required" }
+  | { kind: "external-notice"; key: string; code: ExternalNoticeCode }
   | {
       kind: "card";
       key: string;

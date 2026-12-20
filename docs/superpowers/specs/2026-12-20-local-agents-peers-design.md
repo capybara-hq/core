@@ -322,6 +322,7 @@ layouts go to the maintainer first with expanded, medium and compact shown.
 
 ## Amendments to earlier specs
 
+- **Plan 4.** Add a distinct failure code for refusing an agent-initiated start on an unverified version. Keep `version_unverified` as a notice for the person.
 - **External turn diagnostics.** Only people with conversation access may expand a diagnostic. Omit it from `peer_read`, mentions, other model inputs, push payloads, notifications and audit details.
 
 - **2026-12-13 remove signing, Local agents, line 141.** "Every agent-initiated start defaults to

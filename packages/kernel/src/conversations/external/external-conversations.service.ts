@@ -347,13 +347,15 @@ function projectExternal(
       return { type: e.type, payload: { requestId, reason } };
     }
     case "external_turn": {
-      const { state, error, treeId, turnId } = e.payload;
+      const { state, error, code, diagnostic, treeId, turnId } = e.payload;
       return {
         type: e.type,
         payload: {
           state,
           ...(treeId && { treeId }),
           ...(turnId && { turnId }),
+          ...(code !== undefined && { code }),
+          ...(diagnostic !== undefined && { diagnostic }),
           ...(error !== undefined && { error }),
         },
       };
@@ -1874,7 +1876,11 @@ export class ExternalConversationsService {
     const conversationId = conversationIdOf(args);
     let events: ExternalEvent[];
     try {
-      events = parseExternalEvents(structuredClone(args.events));
+      events = parseExternalEvents(structuredClone(args.events), {
+        redact: (text) => this.log.redact(text),
+        onOversize: (code, bytes) =>
+          this.log.warn("external turn diagnostic omitted", { code, bytes }),
+      });
     } catch (e) {
       throw new CtxReadError("invalid_args", errMsg(e));
     }

@@ -654,6 +654,44 @@ const clockMs = (clock: ProcessEntry["clock"], now: number): number | null =>
 
 const hasCards = (b: ProcessEntry) => b.pinned.length > 0 || b.steps.some((s) => s.kind === "card");
 
+// Commands are fixed display hints. Neither the device nor the event supplies a command.
+const localAgentSteps = {
+  claude: { agent: "Claude Code", login: "claude", package: "@anthropic-ai/claude-code" },
+  codex: { agent: "Codex", login: "codex login", package: "@openai/codex" },
+  copilot: { agent: "GitHub Copilot CLI", login: "copilot login", package: "@github/copilot" },
+  kimi: { agent: "Kimi Code CLI", login: "kimi login", package: "@moonshot-ai/kimi-code" },
+  qwen: { agent: "Qwen Code", login: "qwen", package: "@qwen-code/qwen-code" },
+  agy: { agent: "Antigravity", login: "agy", package: null },
+} as const;
+
+function externalFailure(e: FailedRun, t: ReturnType<typeof useTranslations<"chat">>): string {
+  const { failureCode: code, localAgent: kind } = e;
+  if (!code) return t("external.turnFailed");
+  if (
+    kind &&
+    Object.hasOwn(localAgentSteps, kind) &&
+    (code === "not_logged_in" || code === "not_installed" || code === "outdated")
+  ) {
+    const step = localAgentSteps[kind as keyof typeof localAgentSteps];
+    if (code === "not_logged_in")
+      return kind === "qwen"
+        ? t("external.setup.qwenLogin")
+        : t("external.setup.not_logged_in", { agent: step.agent, command: step.login });
+    if (!step.package)
+      return code === "not_installed"
+        ? t("external.setup.agyInstall")
+        : t("external.setup.agyUpdate");
+    const command =
+      code === "not_installed"
+        ? `npm install -g ${step.package}`
+        : kind === "claude"
+          ? "claude update"
+          : `npm install -g ${step.package}@latest`;
+    return t(`external.setup.${code}`, { agent: step.agent, command });
+  }
+  return t(`external.failures.${code}`);
+}
+
 function EntryNode({ e, c }: { e: ThreadEntry; c: EntryContext }): ReactNode {
   const t = useTranslations("chat");
   const tb = useTranslations("background");
@@ -769,13 +807,15 @@ function EntryNode({ e, c }: { e: ThreadEntry; c: EntryContext }): ReactNode {
     }
     const summary =
       e.origin === "target"
-        ? t("external.turnFailed")
+        ? externalFailure(e, t)
         : e.hook !== null
           ? e.hook.plugin !== null
             ? te("run.hook_denied", { plugin: e.hook.plugin })
             : te("run.hook_denied_unknown")
           : errorMessage(new ApiClientError(0, e.code, e.code, [], e.budget ? [e.budget] : []));
     const detail = e.hook?.reason ?? e.message;
+    if (e.localAgent && (e.failureCode === "quota" || e.failureCode === "rate_limit"))
+      links.push({ label: t("external.viewQuota"), href: "/p/local-agents/agents" });
     const canRetry =
       !e.retried && e.retry !== null && e.hook === null && e.key === lastFailed && onRetry;
     const fixHref =
