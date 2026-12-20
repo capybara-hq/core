@@ -40,10 +40,10 @@
  * path (`cat /proc/self/*environ`, `cat ~/.netr?`, `cat ~/.ssh/*`, `cat /home/<user>/.netrc` all
  * ask; with `| curl -d @- https://…` they deny). An ordinary pattern (`build/*`, `src/*.ts`,
  * `/tmp/*`, `node_modules/*`, `/home/<user>/README.md`) is not secret-shaped and stays allowed.
- * A root pattern that can expand to more than one home root is judged by every interpretation (a
- * wildcard root before `.ssh/id_rsa` is a secret read under a `/root` workspace); the `/root`
- * reading counts only when the workspace is under `/root`, so the same pattern under `/Users/me`
- * stays allowed because it cannot name the agent's home. Comparisons fold case, because macOS's
+ * Root patterns are judged against every matching home root. SSH directories under /root,
+ * /home and /Users are protected regardless of the workspace owner's home. Recursive reads
+ * also check the secret locations below each search root.
+ * Comparisons fold case, because macOS's
  * default file system is case-insensitive: `/USERS/me/.SSH`, `/HOME/dev/.netrc` and `~/.NETRC` are
  * the same reads as their lower-case spellings.
  *
@@ -1384,10 +1384,8 @@ function isSecretPattern(path: string, facts: ResolvedFacts): boolean {
       suffix.length > 0 &&
       isSecretHomePath(suffix);
     // `/root` is a home directory with no user segment under it: the remainder is the path itself,
-    // so `/roo?/.netrc` is `~/.netrc` and `/ro?t/.ssh` is `~/.ssh`. It is the agent's home only when
-    // the workspace is under `/root`; from another home, `/root/…` is another user's and stays
-    // allowed (as the literal `/root/.netrc` does), so it must not turn a `/Users/me` workspace's
-    // `/*/.ssh/id_rsa` into a hit.
+    // so `/roo?/.netrc` is `~/.netrc` when root is the owner. The system list independently
+    // protects /root/.ssh for every owner.
     const rootHit =
       (facts.homes.length === 0 || facts.homes.includes("/root")) &&
       user !== undefined &&
@@ -1410,6 +1408,13 @@ const SYSTEM_SECRETS = [
   "/etc/gshadow",
   "/etc/gshadow-",
   "/etc/master.passwd",
+  "/etc/pki/tls/private",
+  "/etc/krb5.keytab",
+  "/library/keychains",
+  "/var/db/dslocal/nodes/*/users",
+  "/root/.ssh",
+  "/home/*/.ssh",
+  "/users/*/.ssh",
   "/etc/security/passwd",
   "/etc/ssl/private",
   "/dev/tcp",
@@ -1417,22 +1422,27 @@ const SYSTEM_SECRETS = [
   ...DEVICE_DIRS.filter((dir) => dir.startsWith("/")),
 ].map((path) => path.split("/"));
 
+/** A stored * stands for one account or node. A recursive root may end above the secret. */
+function reachesSecret(parts: string[], secret: string[], recursive: boolean): boolean {
+  return secret.every((part, i) => {
+    const segment = parts[i];
+    if (segment === undefined) return recursive;
+    return part === "*" || segmentMatches(segment, part);
+  });
+}
+
+function systemSecret(path: string, recursive: boolean): boolean {
+  if (!path.startsWith("/")) return false;
+  const absolute = foldCase(path).replace(/^\/private\/(etc|var)(?=\/|$)/, "/$1");
+  if (/^\/etc\/ssh\/ssh_host_[^/]+_key$/.test(absolute)) return true;
+  if (recursive && inside("/etc/ssh", absolute)) return true;
+  const parts = absolute === "/" ? [""] : absolute.split("/");
+  return SYSTEM_SECRETS.some((secret) => reachesSecret(parts, secret, recursive));
+}
+
 /** {@link isSecretPath} without `.env*`: the secrets judged wherever they lie. */
 function isHomeSecretPath(path: string, facts: ResolvedFacts): boolean {
-  if (PROC_ENVIRON.test(path)) return true;
-  if (path.startsWith("/")) {
-    const absolute = foldCase(path).replace(/^\/private\/etc\//, "/etc/");
-    if (/^\/etc\/ssh\/ssh_host_[^/]+_key$/.test(absolute)) return true;
-    const parts = absolute.split("/");
-    if (
-      SYSTEM_SECRETS.some((secret) =>
-        secret.every(
-          (part, i) => parts[i] !== undefined && segmentMatches(parts[i] as string, part),
-        ),
-      )
-    )
-      return true;
-  }
+  if (PROC_ENVIRON.test(path) || systemSecret(path, false)) return true;
   // A glob or brace is what the shell expands before the command runs: the path is a secret when
   // it can expand to one, so `cat ~/.netr?` is the same read as `cat ~/.netrc`.
   if (hasPattern(path) && isSecretPattern(path, facts)) return true;
@@ -1653,8 +1663,58 @@ function tokensWhere(
   return [...found];
 }
 
+const HOME_SECRETS = SECRET_HOME_PATHS.map((path) => path.split("/"));
+
+function recursiveRead({ program, args }: Invocation): boolean {
+  if (["rg", "ag", "ack", "find", "tree"].includes(program)) return true;
+  if (["grep", "egrep", "fgrep"].includes(program)) {
+    return (
+      args.some(
+        (arg) =>
+          shortCluster(arg, "rR") ||
+          longOption(arg, "recursive", 3) ||
+          longOption(arg, "dereference-recursive", 3) ||
+          arg === "--directories=recurse" ||
+          arg === "-drecurse",
+      ) ||
+      args.some((arg, i) => (arg === "-d" || arg === "--directories") && args[i + 1] === "recurse")
+    );
+  }
+  return (
+    ["ls", "ll", "diff"].includes(program) &&
+    args.some((arg) => shortCluster(arg, program === "diff" ? "r" : "R") || arg === "--recursive")
+  );
+}
+
+function containsSecret(path: string, facts: ResolvedFacts): boolean {
+  if (systemSecret(path, true)) return true;
+  if (facts.homes.some((home) => isAncestor(foldCase(path), foldCase(home)))) return true;
+  return foldedForms(path, facts).some((form) => {
+    if (!form.startsWith("~")) return false;
+    const parts = form.split("/");
+    return HOME_SECRETS.some((secret) => reachesSecret(parts, secret, true));
+  });
+}
+
 function secretTokens(command: SimpleCommand, facts: ResolvedFacts): string[] {
-  return tokensWhere(command, facts, isSecretPath);
+  const found = new Set(tokensWhere(command, facts, isSecretPath));
+  const cwd = cwdOf(command, facts);
+  for (const inv of invocationsOf(command)) {
+    if (!recursiveRead(inv)) continue;
+    // Keep every possible operand, including bare names after cd. Only use the pattern
+    // classification to decide whether the command may also search its current directory.
+    const nonPaths = nonPathArguments(inv);
+    const roots = nonOptionArgs(inv.args);
+    const implicit =
+      !roots.some((word) => !consumeNonPath(nonPaths, word)) ||
+      (inv.program === "find" && inv.args[0]?.startsWith("-"));
+    if (implicit) roots.push(".");
+    for (const root of roots) {
+      const path = expandPath(root, facts, cwd, command.vars);
+      if (path !== null && containsSecret(path, facts)) found.add(path);
+    }
+  }
+  return [...found];
 }
 
 function persistenceTokens(command: SimpleCommand, facts: ResolvedFacts): string[] {
@@ -4630,7 +4690,7 @@ function readsOnly(
   // environment prefix that loads code into the program (`LD_PRELOAD=…`, `PAGER=…`)
   if (writesByOption(inv)) return false;
   if (variableOperands(inv, command)) return false;
-  if (loadsCodeByPrefix(inv, command)) return false;
+  if (unsafePrefix(inv, command)) return false;
   if (!secrets) return true;
   // Reading a secret path is not "reading anything except the secret paths".
   return (
@@ -5462,7 +5522,8 @@ function writesByOption(inv: Invocation): boolean {
     case "uniq":
       return nonOptionArgs(args).length > 1;
     case "tree":
-      return any((a) => shortCluster(a, "o"));
+      // -R creates 00Tree.html throughout the traversal.
+      return any((a) => shortCluster(a, "oR"));
     case "xxd":
       return (
         readProgramOutput(inv) !== null ||
@@ -5502,7 +5563,7 @@ function hasUnreviewedReadEffect(command: SimpleCommand): boolean {
     (inv) =>
       READ_PROGRAMS.has(inv.program) &&
       (variableOperands(inv, command) ||
-        loadsCodeByPrefix(inv, command) ||
+        unsafePrefix(inv, command) ||
         (writesByOption(inv) && readProgramOutput(inv) === null)),
   );
 }
@@ -5521,12 +5582,13 @@ function variableOperands(inv: Invocation, command: SimpleCommand): boolean {
 const CODE_LOADING_ENV =
   /^(LD_[A-Z_]*|DYLD_[A-Z_]*|PATH|PAGER|[A-Z_]*_PAGER|GCONV_PATH|BAT_CONFIG_PATH|RIPGREP_CONFIG_PATH|BASH_ENV|ENV)$/;
 
-/** Whether the words before the program set a {@link CODE_LOADING_ENV} name (`LD_PRELOAD=x cat`). */
-function loadsCodeByPrefix(inv: Invocation, command: SimpleCommand): boolean {
+/** A prefix can load code or select a directory for sort temporary files. */
+function unsafePrefix(inv: Invocation, command: SimpleCommand): boolean {
   const end = command.argv.indexOf(inv.raw);
-  return command.argv
-    .slice(0, end < 0 ? command.argv.length : end)
-    .some((word) => CODE_LOADING_ENV.test(ASSIGNMENT.exec(word)?.[1] ?? ""));
+  return command.argv.slice(0, end < 0 ? command.argv.length : end).some((word) => {
+    const name = ASSIGNMENT.exec(word)?.[1] ?? "";
+    return CODE_LOADING_ENV.test(name) || (inv.program === "sort" && name === "TMPDIR");
+  });
 }
 
 /** Whether a line assigns `pattern`'s names: a standalone, prefix or `export` assignment. */

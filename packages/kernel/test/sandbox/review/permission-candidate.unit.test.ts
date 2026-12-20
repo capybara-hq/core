@@ -255,6 +255,8 @@ describe("a cd outside the write roots", () => {
   it("still proposes the cd directory when a command after it may write", () => {
     for (const command of [
       `cd ${OUT} && touch x`,
+      `cd ${OUT} && tree -R`,
+      `cd ${OUT} && TMPDIR=/tmp sort a`,
       `cd ${OUT} && sort -T dir a`,
       `cd ${OUT} && ls | xargs sort`,
       `cd ${OUT} && rm -rf foo`,
