@@ -50,7 +50,13 @@ type E2bKey = { orgId: string; deviceId: string };
 export interface E2bCreateBackend
   extends Pick<
     E2bCreateIntents,
-    "checkWriter" | "reserveNetwork" | "publishNetwork" | "stopTags" | "admitTag" | "stoppedTags"
+    | "guardVerification"
+    | "checkWriter"
+    | "reserveNetwork"
+    | "publishNetwork"
+    | "stopTags"
+    | "admitTag"
+    | "stoppedTags"
   > {
   begin(request: E2bCreateRequest): Promise<E2bCreateIntent>;
   /** The production read-only credential store the broker opens the allocation's pin from. */
@@ -160,9 +166,25 @@ export class E2bCreateIntents implements E2bCreateBackend {
       WHERE org_id=${key.orgId} AND device_id=${key.deviceId}`.execute(this.db.db);
     return {
       writer,
+      blocked: current.policy?.startsWith("unusable:")
+        ? current.policy.slice("unusable:".length)
+        : undefined,
       previous: current.writer ? null : current.policy,
       uncertain: !!current.writer || (current.policy === null && high >= 0),
     };
+  }
+
+  /** Arm the refusal before hardening or checking the image. A lost writer cannot
+   * accidentally authorize work. Only verified publication or a cold pause clears it. */
+  @Transactional()
+  async guardVerification(key: E2bKey & { generation: string }, writer: string) {
+    const scope = currentScope();
+    if (scope?.kind !== "org" || scope.orgId !== key.orgId) throw new Error("Missing E2B scope");
+    const { rows } =
+      await sql`UPDATE capybara.device_e2b_network SET policy=${"unusable:" + key.generation}
+      WHERE org_id=${key.orgId} AND device_id=${key.deviceId} AND writer=${writer}
+      AND expires_at>clock_timestamp()+interval '15 seconds' RETURNING writer`.execute(this.db.db);
+    if (!rows.length) throw new Error("Lost E2B network writer");
   }
 
   /** Keep a full request budget between the last permitted send and any takeover. */
@@ -180,7 +202,8 @@ export class E2bCreateIntents implements E2bCreateBackend {
     const scope = currentScope();
     if (scope?.kind !== "org" || scope.orgId !== key.orgId) throw new Error("Missing E2B scope");
     const { rows } = await sql`UPDATE capybara.device_e2b_network SET writer=NULL,expires_at=NULL,
-      fence=CASE WHEN ${policy}::text IS NULL THEN fence ELSE pending END, pending=NULL,policy=${policy}
+      fence=CASE WHEN ${policy}::text IS NULL THEN fence ELSE pending END, pending=NULL,
+      policy=CASE WHEN ${policy}::text IS NULL AND policy LIKE 'unusable:%' THEN policy ELSE ${policy} END
       WHERE org_id=${key.orgId} AND device_id=${key.deviceId} AND writer=${writer}
       AND expires_at>clock_timestamp() RETURNING fence`.execute(this.db.db);
     if (!rows.length) throw new Error("Lost E2B network writer");

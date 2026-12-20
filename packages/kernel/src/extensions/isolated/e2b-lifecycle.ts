@@ -170,7 +170,24 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
     if (vm.state !== "running" || !vm.envdAccessToken) refuse();
     return vm.envdAccessToken;
   };
+  const readyPrefix = "ready:" + bound.generation + ":";
   async function agent(verb: string, fields: Record<string, unknown> = {}, ids: string[] = []) {
+    // Exec releases the launch writer before collecting output. A resume can have
+    // invalidated this incarnation in the gap. Serialize only the individual poll.
+    if (!writer && (verb === "tail" || verb === "status")) {
+      const poll = await backend.reserveNetwork(bound, null);
+      writer = poll.writer;
+      try {
+        if (!poll.previous?.startsWith(readyPrefix)) refuse();
+        return await sendAgent(verb, fields, ids);
+      } finally {
+        writer = undefined;
+        await backend.publishNetwork(bound, poll.writer, poll.previous);
+      }
+    }
+    return sendAgent(verb, fields, ids);
+  }
+  async function sendAgent(verb: string, fields: Record<string, unknown>, ids: string[]) {
     const input = agentFrame(fields);
     attempt();
     return deps.endpoint.runAgent(pin, id, [verb, ...ids], input, token, bound.signal);
@@ -210,6 +227,7 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
     check,
     agent,
     upload,
+    readyPrefix,
     profile: row.profile_digest,
     setWriter: (id?: string) => {
       writer = id;

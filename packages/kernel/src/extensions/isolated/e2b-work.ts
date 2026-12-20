@@ -241,12 +241,13 @@ export async function e2bDispatch(
           : undefined;
     if (desired && token === undefined) refuse();
     if (command) await backend.admitTag(bound, call.args.req.tag);
-    const { writer, previous, uncertain } = await backend.reserveNetwork(
+    const { writer, previous, uncertain, blocked } = await backend.reserveNetwork(
       bound,
       desired ? (token ?? refuse()) : null,
     );
     vm.setWriter(writer);
     let released = false;
+    let confirmed: string | null = null;
     try {
       const state = await vm.inspect();
       if (
@@ -258,8 +259,11 @@ export async function e2bDispatch(
         })
       )
         refuse();
-      const fresh = state.state === "paused" || previous === null || previous === "closed";
-      if (state.state === "paused" || call.method === "create" || call.method === "resume") {
+      const boot = call.method === "create" || call.method === "resume";
+      const ready = vm.readyPrefix;
+      if (state.state === "running" && blocked === bound.generation) refuse();
+      if (!boot && (state.state !== "running" || !previous?.startsWith(ready))) refuse();
+      if (boot) {
         const result = await vm.api("POST", "/v2" + vm.path + "/connect", {
           timeout: config.timeoutSeconds,
           ...(state.state === "paused" && { memory: false }),
@@ -268,18 +272,21 @@ export async function e2bDispatch(
           .object({ sandboxID: z.literal(vm.id), envdAccessToken: z.string().min(1) })
           .parse(result);
         if ((await vm.inspect()).envdAccessToken !== connected.envdAccessToken) refuse();
-      }
-      if (fresh) {
         await vm.network({ allow_internet_access: false });
-        const hard = z
-          .object({ hardened: z.literal(true), incarnation: z.string().min(1) })
-          .parse(await vm.agent("harden"));
-        z.object({ contract: z.literal(2), treeSha256: z.literal(AGENT_DIGEST) }).parse(
-          await vm.agent("version"),
+      }
+      await backend.guardVerification(bound, writer);
+      if (boot) {
+        const settled = z
+          .object({ incarnation: z.string().min(1), swept: z.int().nonnegative() })
+          .parse(await vm.agent("settle", { now: Date.now(), live: [] }));
+        z.object({ hardened: z.literal(true), incarnation: z.literal(settled.incarnation) }).parse(
+          await vm.agent("harden"),
         );
-        z.object({ incarnation: z.literal(hard.incarnation) }).parse(
-          await vm.agent("settle", { now: Date.now(), live: [] }),
-        );
+      }
+      z.object({ contract: z.literal(2), treeSha256: z.literal(AGENT_DIGEST) }).parse(
+        await vm.agent("version"),
+      );
+      if (boot) {
         // A stop accepted while paused cannot touch the VM. Replay it before opening
         // the network and require proof for every tag, including unseen tags.
         const stops = await backend.stoppedTags(bound);
@@ -295,16 +302,15 @@ export async function e2bDispatch(
           )
             refuse();
         }
-      } else
-        z.object({ contract: z.literal(2), treeSha256: z.literal(AGENT_DIGEST) }).parse(
-          await vm.agent("version"),
-        );
-      const next = desired ? JSON.stringify(desired) : fresh ? "closed" : previous;
-      if (desired && (fresh || previous !== next)) {
-        if (!fresh || uncertain) await killAll(vm);
-        await vm.network(desired);
-        if (!fresh || uncertain) await killAll(vm);
       }
+      const next = desired ? ready + JSON.stringify(desired) : boot ? ready + "closed" : previous;
+      if (desired && (boot || previous !== next)) {
+        if (!boot || uncertain) await killAll(vm);
+        await vm.network(desired);
+        if (!boot || uncertain) await killAll(vm);
+      }
+      // A work error after verification does not invalidate the confirmed network.
+      confirmed = next;
       // Keep ownership through launch. Tailing an accepted command must not block narrowing.
       const release = async () => {
         await backend.publishNetwork(bound, writer, next);
@@ -315,7 +321,7 @@ export async function e2bDispatch(
       if (!released) await release();
       return result;
     } catch (error) {
-      if (!released) await backend.publishNetwork(bound, writer, null);
+      if (!released) await backend.publishNetwork(bound, writer, confirmed);
       throw error;
     }
   } catch (error) {

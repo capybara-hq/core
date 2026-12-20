@@ -954,6 +954,7 @@ describe("isolated lifecycle", () => {
     const id = (await row(c.generation))?.engine_resource_id as string;
     const call = { ...c, instanceId: id };
     const h = { id, networkFence: { token: 1 } };
+    await run(call, "resume", { h, rules });
     await run(call, "writeFile", {
       h,
       path: "/workspace/private-file",
@@ -963,7 +964,7 @@ describe("isolated lifecycle", () => {
     const upload = fake.calls.find((c) => c.path === "/files");
     expect(upload?.query.username).toBe("root");
     expect(upload?.query.path).toMatch(/^\/var\/lib\/capybara\/root\/staging\/[a-f0-9-]{36}$/);
-    expect(fake.calls.filter((c) => c.path.endsWith("/StreamInput"))).toHaveLength(4);
+    expect(fake.calls.filter((c) => c.path.endsWith("/StreamInput"))).toHaveLength(5);
     expect(JSON.stringify(fake.calls)).not.toContain("private-file");
   });
   it("opens the instance credential for a file system reservation", async () => {
@@ -991,36 +992,114 @@ describe("isolated lifecycle", () => {
       spy.mockRestore();
     }
   });
-  it("creates one file system, hardens, settles and connects without memory", async () => {
+  // The pinned P2 sub_settle and its helpers start no non-root process. Review that
+  // property again when changing the tree, before accepting a new digest here.
+  it("pins the supervisor reviewed for root-only settle without a user process", () => {
+    expect(AGENT_DIGEST).toBe("2b95437ca41e91c0c9b0c45057e3dc8e2cbb28f2ee571691caadcc76062b3d57");
+  });
+  it("keeps the network closed through root-only settle, harden and version on create and every resume", async () => {
     const call = bound(await device());
+    const fs = (await run(call, "createFileSystem", { name: "cap-device-" + call.deviceId })) as {
+      id: string;
+    };
+    const h = { id: fs.id, networkFence: { token: 2 } };
+    const active = { ...call, instanceId: h.id };
+    for (const phase of ["create", "running resume", "cold resume"]) {
+      if (phase === "cold resume") await run(active, "suspend", { h });
+      const index = fake.calls.length;
+      if (phase === "create")
+        await expect(
+          run(active, "create", { fileSystem: fs, fence: { token: 1 }, rules }),
+        ).resolves.toEqual({ id: h.id });
+      else await expect(run(active, "resume", { h, rules })).resolves.toBe("resumed");
+      const events = fake.calls.slice(index).flatMap((c) => {
+        if (c.method === "PUT")
+          return [
+            (c.body as { allow_internet_access: boolean }).allow_internet_access
+              ? "open"
+              : "closed",
+          ];
+        if (c.path.endsWith("/Start")) {
+          const { process } = c.body as { process: { cmd: string; args: string[] } };
+          expect(process.cmd).toBe("/opt/cap/supervisor");
+          return [[c.user, ...process.args].join(" ")];
+        }
+        return [];
+      });
+      expect(events, phase).toEqual([
+        "closed",
+        "root settle",
+        "root harden",
+        "root version",
+        "open",
+      ]);
+    }
+    expect(fake.calls.filter((c) => c.path === "/v2/sandboxes")).toHaveLength(1);
+    expect(fake.calls.filter((c) => c.path.endsWith("/connect")).at(-1)?.body).toMatchObject({
+      memory: false,
+    });
+    await run(active, "destroyFileSystem", { fileSystem: fs });
+    expect(fake.sandboxes.has(h.id)).toBe(false);
+  });
+  it("refuses non-root exec before the first hardening without starting any process", async () => {
+    const c = bound(await device());
+    await create(c);
+    const id = (await row(c.generation))?.engine_resource_id as string;
+    const h = { id, networkFence: { token: 4 } };
     const spy = agent();
     try {
-      const fs = (await run(call, "createFileSystem", { name: "cap-device-" + call.deviceId })) as {
-        id: string;
-      };
-      const h = { id: fs.id, networkFence: { token: 2 } };
-      const active = { ...call, instanceId: h.id };
       await expect(
-        run(active, "create", { fileSystem: fs, fence: { token: 1 }, rules }),
-      ).resolves.toEqual({ id: h.id });
-      expect(spy.mock.calls.slice(0, 3).map((c) => c[2][0])).toEqual([
-        "harden",
-        "version",
-        "settle",
-      ]);
-      await run(active, "suspend", { h });
-      await expect(run(active, "resume", { h, rules })).resolves.toBe("resumed");
-      expect(fake.calls.filter((c) => c.path === "/v2/sandboxes")).toHaveLength(1);
-      expect(fake.calls.filter((c) => c.path.endsWith("/connect")).at(-1)?.body).toMatchObject({
-        memory: false,
-      });
-      await run(active, "destroyFileSystem", { fileSystem: fs });
-      expect(fake.sandboxes.has(h.id)).toBe(false);
+        run({ ...c, instanceId: id }, "exec", {
+          h,
+          req: { tag, command: "true", rules, maxOutputBytes: 100, timeoutMs: 1000 },
+        }),
+      ).rejects.toThrow();
+      expect(spy).not.toHaveBeenCalled();
     } finally {
       spy.mockRestore();
     }
   });
-  it("refuses bad hardening, wrong digest, private hosts, stale policies and restricted exec writes", async () => {
+  it.each(["harden", "version", "incarnation"])(
+    "keeps the incarnation unusable after failed %s even across dispatches",
+    async (failure) => {
+      const c = bound(await device());
+      await create(c);
+      const id = (await row(c.generation))?.engine_resource_id as string;
+      const call = { ...c, instanceId: id };
+      const h = { id, networkFence: { token: 4 } };
+      const spy = agent();
+      try {
+        const send = spy.getMockImplementation();
+        if (!send) throw new Error("Missing supervisor");
+        spy.mockImplementation(async (...args) => {
+          const verb = args[2][0];
+          if (verb === "harden" && failure === "incarnation")
+            return { hardened: true, incarnation: "other" };
+          if (verb === failure)
+            return verb === "harden"
+              ? { hardened: false, incarnation: "one" }
+              : { contract: 2, treeSha256: "wrong" };
+          return send(...args);
+        });
+        await expect(run(call, "resume", { h, rules })).rejects.toThrow();
+        expect(fake.sandboxes.get(id)?.network).toEqual({ allow_internet_access: false });
+        spy.mockImplementation(send).mockClear();
+        await expect(
+          run(call, "exec", {
+            h,
+            req: { tag, command: "true", rules, maxOutputBytes: 100, timeoutMs: 1000 },
+          }),
+        ).rejects.toThrow();
+        await expect(run(call, "resume", { h, rules })).rejects.toThrow();
+        expect(spy).not.toHaveBeenCalled();
+        await run(call, "suspend", { h });
+        await expect(run(call, "resume", { h, rules })).resolves.toBe("resumed");
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
+  it("does not mistake an ordinary file failure for an unusable incarnation", async () => {
     const c = bound(await device());
     await create(c);
     const id = (await row(c.generation))?.engine_resource_id as string;
@@ -1028,12 +1107,49 @@ describe("isolated lifecycle", () => {
     const h = { id, networkFence: { token: 4 } };
     const spy = agent();
     try {
-      spy.mockResolvedValueOnce({ hardened: false });
-      await expect(run(call, "resume", { h, rules })).rejects.toThrow();
+      await run(call, "resume", { h, rules });
+      const read = () => run(call, "readFile", { h, path: "/workspace/a", rules, maxBytes: 2 });
       spy
-        .mockResolvedValueOnce({ hardened: true, incarnation: "one" })
-        .mockResolvedValueOnce({ contract: 2, treeSha256: "bad" });
+        .mockResolvedValueOnce({ contract: 2, treeSha256: AGENT_DIGEST })
+        .mockRejectedValueOnce(new Error("File unavailable"));
+      await expect(read()).rejects.toThrow("File unavailable");
+      await expect(read()).resolves.toMatchObject({ data: Uint8Array.of(97) });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+  it("leaves a failed hardening blocked after writer expiry", async () => {
+    const c = bound(await device());
+    await create(c);
+    const id = (await row(c.generation))?.engine_resource_id as string;
+    const call = { ...c, instanceId: id };
+    const h = { id, networkFence: { token: 4 } };
+    const spy = agent();
+    try {
+      spy
+        .mockResolvedValueOnce({ incarnation: "one", swept: 0 })
+        .mockImplementationOnce(async () => {
+          await sql`UPDATE capybara.device_e2b_network SET expires_at=now() WHERE org_id=${org} AND device_id=${call.deviceId}`.execute(
+            pool,
+          );
+          return { hardened: false };
+        });
       await expect(run(call, "resume", { h, rules })).rejects.toThrow();
+      spy.mockClear();
+      await expect(run(call, "resume", { h, rules })).rejects.toThrow();
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+  it("refuses private hosts, stale policies and restricted exec writes", async () => {
+    const c = bound(await device());
+    await create(c);
+    const id = (await row(c.generation))?.engine_resource_id as string;
+    const call = { ...c, instanceId: id };
+    const h = { id, networkFence: { token: 4 } };
+    const spy = agent();
+    try {
       await run(call, "resume", { h, rules });
       await expect(
         run(call, "resume", { h: { ...h, networkFence: { token: 3 } }, rules }),
@@ -1115,12 +1231,14 @@ describe("isolated lifecycle", () => {
         await sql`UPDATE capybara.device_e2b_network SET expires_at=now() WHERE org_id=${org}`.execute(
           pool,
         );
-        return { contract: 2, treeSha256: AGENT_DIGEST };
+        return { incarnation: "one", swept: 0 };
       });
       await expect(
         run(call, "resume", { h, rules: { ...rules, publicNetwork: { allowlist: [] } } }),
       ).rejects.toThrow();
-      expect(fake.calls.some((c) => c.method === "PUT")).toBe(false);
+      expect(fake.calls.filter((c) => c.method === "PUT").map((c) => c.body)).toEqual([
+        { allow_internet_access: false },
+      ]);
     } finally {
       spy.mockRestore();
     }
@@ -1145,6 +1263,7 @@ describe("isolated lifecycle", () => {
           taskId: "bt_aaaaaa",
         },
       };
+      await run(call, "resume", { h, rules });
       await run(call, "startBackground", { h, req }, () => "");
       const start = spy.mock.calls.find((c) => c[2][0] === "background.start");
       expect(start?.[2]).toEqual(["background.start", tag]);
@@ -1153,6 +1272,34 @@ describe("isolated lifecycle", () => {
       expect(
         await run(call, "backgroundTail", { h, tag, fromByte: 0, maxBytes: 64 }),
       ).toMatchObject({ stdout: "ok", nextByte: 2 });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+  it("refuses non-root output polling after a concurrent resume fails verification", async () => {
+    const c = bound(await device());
+    await create(c);
+    const id = (await row(c.generation))?.engine_resource_id as string;
+    const call = { ...c, instanceId: id };
+    const h = { id, networkFence: { token: 4 } };
+    const spy = agent();
+    try {
+      await run(call, "resume", { h, rules });
+      const publish = intents.publishNetwork.bind(intents);
+      const hook = vi.spyOn(intents, "publishNetwork").mockImplementationOnce(async (...args) => {
+        await publish(...args);
+        spy
+          .mockResolvedValueOnce({ incarnation: "one", swept: 0 })
+          .mockResolvedValueOnce({ hardened: false });
+        await expect(run(call, "resume", { h, rules })).rejects.toThrow();
+      });
+      try {
+        const req = { tag, command: "true", rules, maxOutputBytes: 100, timeoutMs: 1000 };
+        await expect(run(call, "exec", { h, req })).rejects.toThrow();
+        expect(spy.mock.calls.some((c) => c[2][0] === "tail")).toBe(false);
+      } finally {
+        hook.mockRestore();
+      }
     } finally {
       spy.mockRestore();
     }
@@ -1176,12 +1323,8 @@ describe("isolated lifecycle", () => {
       const send = spy.getMockImplementation();
       if (!send) throw new Error("Missing supervisor adapter");
       spy.mockImplementation(async (...args) => {
-        if (args[2][0] === "exec")
+        if (args[2][0] === "exec" || args[2][0] === "tail")
           await expect(intents.reserveNetwork(call, 5)).rejects.toThrow("writer unavailable");
-        if (args[2][0] === "tail") {
-          const other = await intents.reserveNetwork(call, 4);
-          await intents.publishNetwork(call, other.writer, other.previous);
-        }
         return send(...args);
       });
       await expect(run(call, "exec", { h, req }, () => "secret")).resolves.toMatchObject({
