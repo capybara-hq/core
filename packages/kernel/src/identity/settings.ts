@@ -721,6 +721,31 @@ export class SettingsService {
     @Optional() @Inject(CacheService) private readonly budgetCache?: CacheService,
   ) {}
 
+  /**
+   * An org's sandbox size override stays within the platform maxima (`sandbox.limits.maxCpu`,
+   * `maxMemoryMb`), which the device-engine guard enforces on every Docker instance too: refused
+   * at save time, so no device is ever sized above what its Engine admits.
+   */
+  private assertWithinSandboxMaxima(
+    patch: Record<string, { cpu?: number | undefined; memoryMb?: number | undefined } | null>,
+  ) {
+    const { maxCpu, maxMemoryMb } = this.config.get().sandbox.limits;
+    for (const [orgId, override] of Object.entries(patch)) {
+      if (override?.cpu !== undefined && override.cpu > maxCpu)
+        throw new ApiError(
+          "deployment.sandbox_limit_above_maximum",
+          `The CPU override for org ${orgId} (${override.cpu}) is above sandbox.limits.maxCpu (${maxCpu}). Lower it, or raise the maximum in the startup config together with the device-engine guard's DEVICE_ENGINE_MAX_CPUS.`,
+          [{ path: `sandboxLimitOverrides.${orgId}.cpu` }],
+        );
+      if (override?.memoryMb !== undefined && override.memoryMb > maxMemoryMb)
+        throw new ApiError(
+          "deployment.sandbox_limit_above_maximum",
+          `The memory override for org ${orgId} (${override.memoryMb} MiB) is above sandbox.limits.maxMemoryMb (${maxMemoryMb}). Lower it, or raise the maximum in the startup config together with the device-engine guard's DEVICE_ENGINE_MAX_MEMORY_MB.`,
+          [{ path: `sandboxLimitOverrides.${orgId}.memoryMb` }],
+        );
+    }
+  }
+
   /** The settings with the platform's device sandbox settings and attribution defaults in effect. */
   async view(): Promise<DeploymentSettingsView> {
     return withOrderedLocks(
@@ -1189,6 +1214,7 @@ export class SettingsService {
         next.runConcurrencyOverrides = mergeByOrg(current.runConcurrencyOverrides, runPatch);
       }
       if (sandboxPatch !== undefined) {
+        this.assertWithinSandboxMaxima(sandboxPatch);
         next.sandboxLimitOverrides = mergeByOrg(current.sandboxLimitOverrides, sandboxPatch);
       }
       if (subagentPatch !== undefined) {

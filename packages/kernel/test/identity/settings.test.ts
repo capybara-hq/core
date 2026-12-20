@@ -237,6 +237,34 @@ describe("SettingsService", () => {
     expect(warns).toEqual([]);
   });
 
+  it("refuses an org's sandbox limits above the platform maxima at save time, naming the maximum", async () => {
+    await db.deleteFrom("deployment_settings").execute();
+    const s = settingsFor(db, undefined, { maxCpu: 2, maxMemoryMb: 2048 });
+    const admin = await accountsFor(db).createLocal({
+      login: "maxima-admin",
+      password: "correct horse battery",
+      displayName: "M",
+      superAdmin: true,
+    });
+    for (const [override, field] of [
+      [{ cpu: 4 }, "sandbox.limits.maxCpu"],
+      [{ memoryMb: 4096 }, "sandbox.limits.maxMemoryMb"],
+    ] as const) {
+      const error = await s.update({ sandboxLimitOverrides: { orgA: override } }, admin.id).then(
+        () => undefined,
+        (e: unknown) => e as { code?: string; message?: string },
+      );
+      expect(error?.code).toBe("deployment.sandbox_limit_above_maximum");
+      expect(error?.message).toContain(field);
+    }
+    expect((await s.get()).sandboxLimitOverrides).toEqual({});
+    const ok = await s.update(
+      { sandboxLimitOverrides: { orgA: { cpu: 2, memoryMb: 2048 } } },
+      admin.id,
+    );
+    expect(ok.sandboxLimitOverrides).toEqual({ orgA: { cpu: 2, memoryMb: 2048 } });
+  });
+
   it("sandboxLimitOverrides 按组织合并（整项替换，null 删除）；customConnectors / customSkills；审计", async () => {
     await db.deleteFrom("deployment_settings").execute();
     const s = settingsFor(db);

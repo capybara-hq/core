@@ -189,6 +189,35 @@ function provider() {
   };
 }
 describe("device-provider@2", () => {
+  it("replaces device-docker's declarations with the transport's and refuses a wider claim", () => {
+    const transport = {
+      owner: false,
+      outsideSandbox: false,
+      privateHosts: false,
+      egressAllowlist: true,
+      hostServices: false,
+    };
+    // Narrower than the transport, or equal: the host serves the transport's set.
+    for (const declared of [flags, transport]) {
+      const descriptor = describeDeviceProvider("device-docker", {
+        ...provider(),
+        declarations: { ...declared },
+      });
+      expect(parseDeviceDescriptor("device-docker", descriptor).declarations).toEqual(transport);
+    }
+    // Another plugin keeps its own declarations.
+    expect(parseDeviceDescriptor("test", describeDeviceProvider("test", provider()))).toMatchObject(
+      { declarations: flags },
+    );
+    // A revision cannot claim what the transport does not enforce.
+    for (const wider of ["privateHosts", "hostServices", "owner", "outsideSandbox"]) {
+      const declarations = { ...transport, [wider]: true };
+      if (wider === "outsideSandbox" || wider === "hostServices") declarations.owner = true;
+      const descriptor = { declarations, methods: [...mandatory, "report"] };
+      expect(() => parseDeviceDescriptor("device-docker", descriptor)).toThrow();
+    }
+  });
+
   it("snapshots declarations, optional presence and nested callbacks", () => {
     const p = provider();
     const descriptor = describeDeviceProvider("test", p);

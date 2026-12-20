@@ -106,6 +106,7 @@ export interface EngineFacts {
   seccomp: boolean;
   apparmor: boolean;
   cgroupV2: boolean;
+  /** runsc is registered with `--oci-seccomp`, so the container's seccomp profile applies. */
   runsc: boolean;
   userns: boolean;
 }
@@ -117,6 +118,23 @@ function securityOption(entry: string) {
       return at < 0 ? [part, ""] : [part.slice(0, at), part.slice(at + 1)];
     }),
   ) as Record<string, string>;
+}
+
+/**
+ * Whether runsc applies the container's seccomp profile: gVisor ignores it unless runsc runs with
+ * `--oci-seccomp` (Go flags: one or two dashes, a boolean value, the last occurrence wins). The
+ * daemon reports a runtime's arguments as `runtimeArgs`.
+ */
+function runscAppliesSeccomp(runsc: unknown): boolean {
+  if (!isStrictObject(runsc)) return false;
+  const args = runsc.runtimeArgs ?? [];
+  if (!Array.isArray(args) || args.some((arg) => typeof arg !== "string")) refuse("info_invalid");
+  let on = false;
+  for (const arg of args as string[]) {
+    const match = /^--?oci-seccomp(?:=(.*))?$/.exec(arg);
+    if (match) on = match[1] === undefined || match[1] === "true" || match[1] === "1";
+  }
+  return on;
 }
 
 /**
@@ -143,7 +161,7 @@ export function parseEngineInfo(body: Buffer): { id: string; facts: EngineFacts 
       seccomp: parsed.some((o) => o.name === "seccomp" && o.profile === "builtin"),
       apparmor: parsed.some((o) => o.name === "apparmor"),
       cgroupV2: cgroup === "2",
-      runsc: isStrictObject(runtimes.runsc),
+      runsc: runscAppliesSeccomp(runtimes.runsc),
       userns: parsed.some((o) => o.name === "userns"),
     },
   };

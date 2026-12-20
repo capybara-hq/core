@@ -260,7 +260,11 @@ function prepare(
   const id = randomUUID();
   const localIds = bound.method === "create" || bound.method === "createFileSystem" ? [] : [id];
   if (engine.kind === "device-docker") {
-    const route = { ...engine.route, send: attempting(engine.route.send, attempt) };
+    const route = {
+      ...engine.route,
+      send: attempting(engine.route.send, attempt),
+      attach: attempting(engine.route.attach, attempt),
+    };
     const profile = structuredClone(engine.profile);
     const work = { ...engine.work, ...credentials };
     const step = { step: work.method, localIds };
@@ -274,13 +278,13 @@ function prepare(
           store,
         );
         requireBound(auth.kind === "device-docker");
-        return dockerTransport(
-          { ...route, secret: auth.secret },
-          profile,
+        await dockerTransport({ ...route, secret: auth.secret }, profile, owner, work, id).dispatch(
           owner,
-          work,
-          id,
-        ).dispatch(owner, step);
+          step,
+        );
+        // The transport's value (file bytes included) stays host-side: the child learns only that
+        // the step was accepted, and settlement is the host's (C5).
+        return { accepted: true } as const;
       },
     };
   }

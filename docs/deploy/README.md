@@ -1823,10 +1823,25 @@ When trying the [Quickstart](../../README.md#quickstart), install `model-fake`, 
 Compose sets device-docker's `runtime` to `runc`: the plugin defaults to gVisor (`runsc`), which a
 stock Docker daemon does not have. Every device then shares the host kernel, which suits one
 organization or a trusted deployment. With gVisor installed and registered as the Docker runtime
-`runsc` (`docker info --format '{{json .Runtimes}}'` lists it), set
-`CAPYBARA_DEVICE_DOCKER_RUNTIME=runsc` in `.env` and run `docker compose up -d`. The setting comes
+`runsc` with `--oci-seccomp`, set `CAPYBARA_DEVICE_DOCKER_RUNTIME=runsc` in `.env` and run
+`docker compose up -d`. Register it in `/etc/docker/daemon.json` and restart Docker:
+
+```json
+{ "runtimes": { "runsc": { "path": "/usr/local/bin/runsc", "runtimeArgs": ["--oci-seccomp"] } } }
+```
+
+`docker info --format '{{json .Runtimes}}'` then lists `runsc` with that argument. Without it gVisor
+ignores the seccomp profile the kernel sets on each device, so the device-engine guard reports
+runsc as missing and isolated placement refuses. Under runsc that profile is defence in depth: the
+gVisor kernel is the boundary, and the profile filters what reaches it. The setting comes
 from the environment, so the admin console shows device-docker's runtime read-only; a value chosen
 there before is overridden.
+
+Every device instance stays within the platform's size maxima: 64 CPU cores and 262144 MiB of
+memory unless `.env` sets `CAPYBARA_SANDBOX_MAX_CPUS` and `CAPYBARA_SANDBOX_MAX_MEMORY_MB`. Compose
+gives both values to the kernel (`sandbox.limits.maxCpu`, `sandbox.limits.maxMemoryMb`), which
+refuses larger sandbox limits at save time, and to the device-engine guard, which refuses a larger
+Docker instance. Keep the two in step: set them only in `.env`.
 
 Set `CAPYBARA_DEVICE_DOCKER_ENDPOINT` in `.env` to override the default endpoint (for devices on
 another machine, see [Docker devices on a separate host](#docker-devices-on-a-separate-host)). To turn off
@@ -1977,8 +1992,9 @@ socket proxy running there.
 
 4. On the Docker host, pre-pull `ghcr.io/capybara-hq/capybara-sandbox` and
    `ghcr.io/capybara-hq/capybara-sandbox-egress` at the plugin's version, and install and register
-   gVisor there before setting `CAPYBARA_DEVICE_DOCKER_RUNTIME=runsc`: the images and the runtime
-   belong to the host that runs the containers.
+   gVisor there (registered as `runsc` with `--oci-seccomp`, as above) before setting
+   `CAPYBARA_DEVICE_DOCKER_RUNTIME=runsc`: the images and the runtime belong to the host that runs
+   the containers.
 5. List the Docker host's public addresses in the plugin's `deniedCidrs` (**Admin → Plugins →
    device-docker → Extension**). With a local endpoint the plugin denies the host's own addresses
    from inside devices by itself; with a remote one it cannot know them.

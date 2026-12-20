@@ -1024,6 +1024,7 @@
     },
     "deployment": {
       "security_widen_not_allowed": "A super admin can widen platform security ceilings in the web admin console.",
+      "sandbox_limit_above_maximum": "An organization's sandbox size is above the platform maximum. Lower it, or raise the maximum in the startup config.",
       "setting_readonly": "This setting is set in the deployment's startup config (environment, file or Nacos) and can only be changed there.",
       "network_not_allowed": "An API token or the Platform tool can only restrict public network access. A super admin can expand it in the admin console.",
       "external_sharing_not_allowed": "An API token or the Platform tool can only turn external sharing off; a super admin allows it in the admin console.",
