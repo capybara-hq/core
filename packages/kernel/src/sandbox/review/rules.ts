@@ -40,10 +40,10 @@
  * path (`cat /proc/self/*environ`, `cat ~/.netr?`, `cat ~/.ssh/*`, `cat /home/<user>/.netrc` all
  * ask; with `| curl -d @- https://…` they deny). An ordinary pattern (`build/*`, `src/*.ts`,
  * `/tmp/*`, `node_modules/*`, `/home/<user>/README.md`) is not secret-shaped and stays allowed.
- * A root pattern that can expand to more than one home root is judged by every interpretation (a
- * wildcard root before `.ssh/id_rsa` is a secret read under a `/root` workspace); the `/root`
- * reading counts only when the workspace is under `/root`, so the same pattern under `/Users/me`
- * stays allowed because it cannot name the agent's home. Comparisons fold case, because macOS's
+ * Root patterns are judged against every matching home root. Secret locations under /root,
+ * /home and /Users are protected regardless of the workspace owner's home. Recursive reads
+ * also check the secret locations below each search root.
+ * Comparisons fold case, because macOS's
  * default file system is case-insensitive: `/USERS/me/.SSH`, `/HOME/dev/.netrc` and `~/.NETRC` are
  * the same reads as their lower-case spellings.
  *
@@ -1137,7 +1137,22 @@ const foldedForms = (path: string, facts: ResolvedFacts): string[] =>
 const TMP_ROOTS = ["/tmp", "/private/tmp", "/var/tmp", "/var/folders", "/private/var/folders"];
 const tmpRootOf = (path: string): boolean => TMP_ROOTS.some((root) => inside(path, root));
 
+const DEVICE_DIRS = [
+  // capybara-device's state and per-device directories (never the whole ~/.capybara: a
+  // conversation without a project writes in ~/.capybara/workspace/<deviceId>)
+  "~/.capybara/device",
+  "~/.capybara/devices",
+  "~/.config/capybara-device",
+  "~/.capybara-device",
+  "~/.local/share/capybara-device",
+  "~/Library/Application Support/capybara-device",
+  "/etc/capybara-device",
+  "/var/lib/capybara-device",
+].map(foldCase);
+
 const SECRET_HOME_PATHS = [
+  ...DEVICE_DIRS.filter((dir) => dir.startsWith("~/")),
+  "~/library/keychains",
   "~/.ssh",
   "~/.aws",
   "~/.config/gcloud",
@@ -1146,7 +1161,7 @@ const SECRET_HOME_PATHS = [
   "~/.docker/config.json",
   "~/.netrc",
   "~/.git-credentials",
-  "~/.config/gh/hosts.yml",
+  "~/.config/gh",
   "~/.npmrc",
   "~/.pypirc",
   "~/.vault-token",
@@ -1170,6 +1185,8 @@ const SECRET_HOME_PATHS = [
  * `~/.config/gc*`), and `~/.docker` is included because `config.json` is its credential file.
  */
 const SECRET_HOME_DIRS = [
+  ...DEVICE_DIRS.filter((dir) => dir.startsWith("~/")),
+  "~/library/keychains",
   "~/.ssh",
   "~/.aws",
   "~/.azure",
@@ -1367,10 +1384,8 @@ function isSecretPattern(path: string, facts: ResolvedFacts): boolean {
       suffix.length > 0 &&
       isSecretHomePath(suffix);
     // `/root` is a home directory with no user segment under it: the remainder is the path itself,
-    // so `/roo?/.netrc` is `~/.netrc` and `/ro?t/.ssh` is `~/.ssh`. It is the agent's home only when
-    // the workspace is under `/root`; from another home, `/root/…` is another user's and stays
-    // allowed (as the literal `/root/.netrc` does), so it must not turn a `/Users/me` workspace's
-    // `/*/.ssh/id_rsa` into a hit.
+    // so `/roo?/.netrc` is `~/.netrc` when root is the owner. The system list independently
+    // protects known secret paths under /root for every owner.
     const rootHit =
       (facts.homes.length === 0 || facts.homes.includes("/root")) &&
       user !== undefined &&
@@ -1387,9 +1402,59 @@ function isSecretPath(path: string, facts: ResolvedFacts): boolean {
   return base.startsWith(".env") && !inside(path, facts.workspace);
 }
 
+const SYSTEM_SECRETS = [
+  "/etc/shadow",
+  "/etc/shadow-",
+  "/etc/gshadow",
+  "/etc/gshadow-",
+  "/etc/master.passwd",
+  "/etc/pki/tls/private",
+  "/etc/krb5.keytab",
+  "/library/keychains",
+  "/var/db/dslocal/nodes/*/users",
+  "/etc/security/passwd",
+  "/etc/ssl/private",
+  "/dev/tcp",
+  "/dev/udp",
+  ...DEVICE_DIRS.filter((dir) => dir.startsWith("/")),
+].map((path) => path.split("/"));
+
+/** A stored * stands for one account or node. A recursive root may end above the secret. */
+function reachesSecret(parts: string[], secret: string[], recursive: boolean): boolean {
+  return secret.every((part, i) => {
+    const segment = parts[i];
+    if (segment === undefined) return recursive;
+    return part === "*" || segmentMatches(segment, part);
+  });
+}
+
+const HOME_SECRETS = [...new Set([...SECRET_HOME_PATHS, ...SECRET_HOME_DIRS])].map((path) =>
+  path.split("/"),
+);
+
+function systemSecret(path: string, recursive: boolean): boolean {
+  if (!path.startsWith("/")) return false;
+  const absolute = foldCase(path).replace(/^\/private\/(etc|var)(?=\/|$)/, "/$1");
+  if (/^\/etc\/ssh\/ssh_host_[^/]+_key$/.test(absolute)) return true;
+  if (recursive && inside("/etc/ssh", absolute)) return true;
+  const parts = absolute === "/" ? [""] : absolute.split("/");
+  // A glob can match both /root and /home or /Users. Check both possible home depths.
+  const root = parts[1];
+  if (root !== undefined) {
+    const matchesHome = (suffix: string[]) => {
+      const home = ["~", ...suffix];
+      return HOME_SECRETS.some((secret) => reachesSecret(home, secret, recursive));
+    };
+    if (segmentMatches(root, "root") && matchesHome(parts.slice(2))) return true;
+    if (HOME_ROOTS.some((name) => segmentMatches(root, name)) && matchesHome(parts.slice(3)))
+      return true;
+  }
+  return SYSTEM_SECRETS.some((secret) => reachesSecret(parts, secret, recursive));
+}
+
 /** {@link isSecretPath} without `.env*`: the secrets judged wherever they lie. */
 function isHomeSecretPath(path: string, facts: ResolvedFacts): boolean {
-  if (PROC_ENVIRON.test(path)) return true;
+  if (PROC_ENVIRON.test(path) || systemSecret(path, false)) return true;
   // A glob or brace is what the shell expands before the command runs: the path is a secret when
   // it can expand to one, so `cat ~/.netr?` is the same read as `cat ~/.netrc`.
   if (hasPattern(path) && isSecretPattern(path, facts)) return true;
@@ -1458,22 +1523,10 @@ const isGitConfigForm = (t: string): boolean =>
 /** A launch agent or daemon, the owner's or the machine's. */
 const isLaunchForm = (t: string): boolean => /^(~|)\/library\/launch(agents|daemons)/.test(t);
 
-const DEVICE_DIRS = [
-  // capybara-device's state and per-device directories (never the whole ~/.capybara: a
-  // conversation without a project writes in ~/.capybara/workspace/<deviceId>)
-  "~/.capybara/device",
-  "~/.capybara/devices",
-  "~/.config/capybara-device",
-  "~/.capybara-device",
-  "~/.local/share/capybara-device",
-  "~/Library/Application Support/capybara-device",
-  "/etc/capybara-device",
-  "/var/lib/capybara-device",
-];
-
 function isDevicePath(path: string, facts: ResolvedFacts): boolean {
-  const dirs = DEVICE_DIRS.map(foldCase);
-  if (foldedForms(path, facts).some((t) => dirs.some((d) => t === d || t.startsWith(`${d}/`)))) {
+  if (
+    foldedForms(path, facts).some((t) => DEVICE_DIRS.some((d) => t === d || t.startsWith(`${d}/`)))
+  ) {
     return true;
   }
   // The device binary, its unit file and its launch agent anywhere on disk.
@@ -1587,6 +1640,10 @@ function cwdOf(command: SimpleCommand, facts: ResolvedFacts): string {
  */
 function pathWordsOf(command: SimpleCommand): string[] {
   const out: string[] = [];
+  for (const inv of invocationsOf(command)) {
+    const target = readProgramOutput(inv);
+    if (target !== null) out.push(target);
+  }
   for (const token of command.argv) {
     out.push(...pathCandidates(token));
     if (command.away !== true) continue;
@@ -1618,8 +1675,56 @@ function tokensWhere(
   return [...found];
 }
 
+function recursiveRead({ program, args }: Invocation): boolean {
+  if (["rg", "ag", "ack", "find", "tree"].includes(program)) return true;
+  if (["grep", "egrep", "fgrep"].includes(program)) {
+    return (
+      args.some(
+        (arg) =>
+          shortCluster(arg, "rR") ||
+          longOption(arg, "recursive", 3) ||
+          longOption(arg, "dereference-recursive", 3) ||
+          arg === "--directories=recurse" ||
+          arg === "-drecurse",
+      ) ||
+      args.some((arg, i) => (arg === "-d" || arg === "--directories") && args[i + 1] === "recurse")
+    );
+  }
+  return (
+    ["ls", "ll", "diff"].includes(program) &&
+    args.some((arg) => shortCluster(arg, program === "diff" ? "r" : "R") || arg === "--recursive")
+  );
+}
+
+function containsSecret(path: string, facts: ResolvedFacts): boolean {
+  if (systemSecret(path, true)) return true;
+  if (facts.homes.some((home) => isAncestor(foldCase(path), foldCase(home)))) return true;
+  return foldedForms(path, facts).some((form) => {
+    if (!form.startsWith("~")) return false;
+    const parts = form.split("/");
+    return HOME_SECRETS.some((secret) => reachesSecret(parts, secret, true));
+  });
+}
+
 function secretTokens(command: SimpleCommand, facts: ResolvedFacts): string[] {
-  return tokensWhere(command, facts, isSecretPath);
+  const found = new Set(tokensWhere(command, facts, isSecretPath));
+  const cwd = cwdOf(command, facts);
+  for (const inv of invocationsOf(command)) {
+    if (!recursiveRead(inv)) continue;
+    // Keep every possible operand, including bare names after cd. Only use the pattern
+    // classification to decide whether the command may also search its current directory.
+    const nonPaths = nonPathArguments(inv);
+    const roots = nonOptionArgs(inv.args);
+    const implicit =
+      !roots.some((word) => !consumeNonPath(nonPaths, word)) ||
+      (inv.program === "find" && inv.args[0]?.startsWith("-"));
+    if (implicit) roots.push(".");
+    for (const root of roots) {
+      const path = expandPath(root, facts, cwd, command.vars);
+      if (path !== null && containsSecret(path, facts)) found.add(path);
+    }
+  }
+  return [...found];
 }
 
 function persistenceTokens(command: SimpleCommand, facts: ResolvedFacts): string[] {
@@ -2719,7 +2824,37 @@ const GIT_WORKTREE_WRITERS: ReadonlySet<string> = new Set([
   "revert",
 ]);
 
+/** Only model literal outputs when every option has a known arity. */
+function readProgramOutput({ program, args }: Invocation): string | null {
+  if (
+    !["xxd", "sort", "tree"].includes(program) ||
+    args.some((a) => hasPattern(a) || isUnresolvedDynamic(a) || a.split("/").includes(".."))
+  )
+    return null;
+  if (program === "xxd") {
+    const operands = args.slice(-2);
+    if (args.slice(0, -2).some((a) => !["-p", "-u", "-b", "-i"].includes(a))) return null;
+    return operands.every((a) => !a.startsWith("-") || a === "-") ? (operands[1] ?? null) : null;
+  }
+  let output: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] as string;
+    if (!a.startsWith("-") || a === "-") continue;
+    if (program === "sort" && /^-[bdfgiMhnRrVus]+$/.test(a)) continue;
+    if (output !== undefined) return null;
+    if (a === "-o" || (program === "tree" && a === "-fo")) output = args[++i];
+    else if (program === "sort" && longOption(a, "output"))
+      output = a.includes("=") ? a.slice(a.indexOf("=") + 1) : args[++i];
+    else if (program === "sort" && a.startsWith("-o")) output = a.slice(2);
+    else return null;
+    if (!output || output.startsWith("-")) return null;
+  }
+  return output ?? null;
+}
+
 function writeTargetsOf(inv: Invocation): string[] {
+  const output = readProgramOutput(inv);
+  if (output !== null) return [output];
   const { program, args } = inv;
   const positional = nonOptionArgs(args);
   switch (program) {
@@ -4287,6 +4422,15 @@ function modifiesDevice(command: SimpleCommand, ctx: RuleContext): boolean {
     return resolved !== null && isDevicePath(resolved, ctx.facts);
   });
   if (redirectsDevice) return true;
+  if (
+    invocationsOf(command).some((inv) => {
+      const output = readProgramOutput(inv);
+      if (output === null) return false;
+      const target = expandPath(output, ctx.facts, cwdOf(command, ctx.facts), command.vars);
+      return target !== null && isDevicePath(target, ctx.facts);
+    })
+  )
+    return true;
   return (
     eachInvocation([command], (inv) =>
       [
@@ -4555,10 +4699,8 @@ function readsOnly(
   // an option or script that writes a file or runs a program (`sort -o`, `gawk -i inplace`), or an
   // environment prefix that loads code into the program (`LD_PRELOAD=…`, `PAGER=…`)
   if (writesByOption(inv)) return false;
-  // `xargs` appends operands: `xxd IN` / `uniq IN` gain the output file they write
-  if (baseName(command.argv[0] ?? "") === "xargs" && ["xxd", "uniq"].includes(inv.program))
-    return false;
-  if (loadsCodeByPrefix(inv, command)) return false;
+  if (variableOperands(inv, command)) return false;
+  if (unsafeEnvironment(inv, command)) return false;
   if (!secrets) return true;
   // Reading a secret path is not "reading anything except the secret paths".
   return (
@@ -4645,6 +4787,14 @@ const RULES: readonly Rule[] = [
     id: "unsure.interpreter",
     outcome: "unsure",
     check: (ctx) => {
+      const loaders = ctx.commands.filter((command) =>
+        assignsName([command], /^(BAT_CONFIG_PATH|GCONV_PATH)$/),
+      );
+      if (loaders.length > 0)
+        return {
+          reason: "An environment assignment can load code into a program.",
+          commands: loaders,
+        };
       let why: string | null = null;
       const matched = eachInvocation(ctx.commands, (inv, command) => {
         const risk = interpreterRisk(inv, command, ctx);
@@ -5374,21 +5524,30 @@ function writesByOption(inv: Invocation): boolean {
     case "sort":
       return any(
         (a) =>
-          shortCluster(a, "o") || longOption(a, "output") || longOption(a, "compress-program", 2),
+          shortCluster(a, "oT") ||
+          longOption(a, "temporary-directory") ||
+          longOption(a, "output") ||
+          longOption(a, "compress-program", 2),
       );
     case "uniq":
       return nonOptionArgs(args).length > 1;
     case "tree":
-      return any((a) => shortCluster(a, "o"));
+      // -R creates 00Tree.html throughout the traversal.
+      return any((a) => shortCluster(a, "oR"));
     case "xxd":
       return (
+        readProgramOutput(inv) !== null ||
         any((a) => shortCluster(a, "r") || longOption(a, "revert", 2)) ||
         nonOptionArgs(args).length > 1
       );
     case "yq":
       return any((a) => shortCluster(a, "i") || longOption(a, "inplace", 2));
     case "rg":
-      return any((a) => longOption(a, "pre", 3) && !longOption(a, "pre-glob", 5));
+      return any(
+        (a) =>
+          longOption(a, "hostname-bin", 5) ||
+          (longOption(a, "pre", 3) && !longOption(a, "pre-glob", 5)),
+      );
     case "bat":
       return any((a) => a === "--pager" || a.startsWith("--pager="));
     case "sed":
@@ -5399,24 +5558,48 @@ function writesByOption(inv: Invocation): boolean {
       // an extension or include (`-i inplace` edits in place) loads code; `-E` runs a program file
       return any(
         (a) =>
-          shortCluster(a, "ilE") ||
-          ["include", "load", "exec"].some((long) => longOption(a, long, 2)),
+          /@\s*[a-zA-Z_]/.test(a) ||
+          shortCluster(a, "ilEe") ||
+          ["include", "load", "exec", "source"].some((long) => longOption(a, long, 2)),
       );
     default:
       return false;
   }
 }
 
+/** A redirect or a known output only accounts for that write, never another effect. */
+function hasUnreviewedReadEffect(command: SimpleCommand): boolean {
+  return invocationsOf(command).some(
+    (inv) =>
+      READ_PROGRAMS.has(inv.program) &&
+      (variableOperands(inv, command) ||
+        unsafeEnvironment(inv, command) ||
+        (writesByOption(inv) && readProgramOutput(inv) === null)),
+  );
+}
+
+/** Expanded operands can supply options, an output file or an awk program. */
+function variableOperands(inv: Invocation, command: SimpleCommand): boolean {
+  if (!["xxd", "uniq", "sort", "tree", "awk", "gawk"].includes(inv.program)) return false;
+  const prefix = command.argv.slice(0, command.argv.indexOf(inv.raw));
+  return (
+    prefix.some((word) => baseName(word) === "xargs") ||
+    inv.args.some((a) => /[*?[]/.test(a) || /\{[^{}]*(?:,|\.\.)[^{}]*\}/.test(a))
+  );
+}
+
 /** Environment names that make a program load code or run another program. */
 const CODE_LOADING_ENV =
-  /^(LD_[A-Z_]*|DYLD_[A-Z_]*|PATH|PAGER|[A-Z_]*_PAGER|RIPGREP_CONFIG_PATH|BASH_ENV|ENV)$/;
+  /^(LD_[A-Z_]*|DYLD_[A-Z_]*|PATH|PAGER|[A-Z_]*_PAGER|GCONV_PATH|BAT_CONFIG_PATH|RIPGREP_CONFIG_PATH|BASH_ENV|ENV)$/;
 
-/** Whether the words before the program set a {@link CODE_LOADING_ENV} name (`LD_PRELOAD=x cat`). */
-function loadsCodeByPrefix(inv: Invocation, command: SimpleCommand): boolean {
+/** Prefixes can load code. A prefix or export can select a directory for sort temporary files. */
+function unsafeEnvironment(inv: Invocation, command: SimpleCommand): boolean {
+  if (inv.program === "sort" && command.exportsTmpdir) return true;
   const end = command.argv.indexOf(inv.raw);
-  return command.argv
-    .slice(0, end < 0 ? command.argv.length : end)
-    .some((word) => CODE_LOADING_ENV.test(ASSIGNMENT.exec(word)?.[1] ?? ""));
+  return command.argv.slice(0, end < 0 ? command.argv.length : end).some((word) => {
+    const name = ASSIGNMENT.exec(word)?.[1] ?? "";
+    return CODE_LOADING_ENV.test(name) || (inv.program === "sort" && name === "TMPDIR");
+  });
 }
 
 /** Whether a line assigns `pattern`'s names: a standalone, prefix or `export` assignment. */
@@ -5495,7 +5678,17 @@ function assignmentValue(
  */
 function assignVariables(commands: SimpleCommand[], facts: ResolvedFacts): void {
   const vars = new Map<string, string | null>();
+  // Judge exports line-wide, including pipelines and assignments after sort.
+  const exportsTmpdir =
+    eachInvocation(
+      commands,
+      (inv) =>
+        (inv.program === "export" ||
+          (["declare", "typeset"].includes(inv.program) && shortOptionHas(inv.args, "x"))) &&
+        inv.args.some((arg) => arg.startsWith("TMPDIR=")),
+    ).length > 0;
   for (const command of commands) {
+    if (exportsTmpdir) command.exportsTmpdir = true;
     const cwd = command.cwd ?? facts.cwd;
     vars.set("PWD", cwd);
     const standalone = command.argv.length > 0 && command.argv.every((t) => ASSIGNMENT.test(t));
@@ -5784,7 +5977,10 @@ export function reviewRules(command: string, facts: ReviewFacts): ReviewResult {
     const match = rule.check(ctx);
     if (match === null) continue;
     hits.push({ id: rule.id, outcome: rule.outcome, reason: match.reason });
-    for (const command of match.covered ?? match.commands) covered.add(command);
+    for (const command of match.covered ?? match.commands) {
+      if (rule.outcome === "allow" && hasUnreviewedReadEffect(command)) continue;
+      covered.add(command);
+    }
   }
   const uncovered = commands.filter((command) => command.argv.length > 0 && !covered.has(command));
   if (uncovered.length > 0) {
