@@ -372,6 +372,9 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
   const { ctx } = options;
   const now = options.secretClock ?? (() => performance.now());
   // A model invocation may stage one large request. Polls keep their normal inline budget.
+  // Setup checks have no codec. Bound signed calls in both lanes to the Ark listing
+  // loop's 50 pages, independently of any broader codec network budget.
+  const arkPages = new WeakMap<Invocation, { count: number; busy: boolean }>();
   const modelUploads = new WeakMap<Invocation, ModelUpload>();
   const references = new WeakMap<Invocation, Map<string, IssuedSecret>>();
   const sensitive = new WeakMap<Invocation, Set<string> | true>();
@@ -1369,16 +1372,27 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
           return refuse();
       }
       if (name === "ark.listEndpoints") {
+        const budget = arkPages.get(scope) ?? { count: 0, busy: false };
         if (
           !scope.arkDiscovery ||
           args.length !== 1 ||
+          budget.busy ||
+          budget.count >= 50 ||
           (scope.mode !== "setupCheck" &&
-            (scope.model?.method !== "model.listModels" || !scope.codec?.takeNetFetch()))
+            (scope.model?.method !== "model.listModels" || !scope.codec)) ||
+          (scope.codec && !scope.codec.takeNetFetch())
         )
           return refuse();
-        return scope.arkDiscovery.listEndpoints(
-          args[0] as import("@capybara-hq/plugin-sdk").ArkEndpointPage,
-        );
+        budget.count++;
+        budget.busy = true;
+        arkPages.set(scope, budget);
+        try {
+          return await scope.arkDiscovery.listEndpoints(
+            args[0] as import("@capybara-hq/plugin-sdk").ArkEndpointPage,
+          );
+        } finally {
+          budget.busy = false;
+        }
       }
       if (name === "net.upload" || name === "net.chunk" || name === "net.discard") {
         if (

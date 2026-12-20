@@ -489,3 +489,64 @@ it.each([200, 403])(
     }
   },
 );
+
+it.each(["setupCheck", "deployment"] as const)(
+  "limits signed %s discovery to one request in flight",
+  async (mode) => {
+    const { call, send, codec } = discoveryCalls(mode);
+    try {
+      const first = call();
+      await expect(call()).rejects.toThrow("refused");
+      await expect(first).resolves.toMatchObject({ ok: true });
+      await expect(call()).resolves.toMatchObject({ ok: true });
+      expect(send).toHaveBeenCalledTimes(2);
+    } finally {
+      codec.close();
+    }
+  },
+);
+
+it.each(["setupCheck", "deployment"] as const)(
+  "caps signed %s discovery at 50 pages per invocation",
+  async (mode) => {
+    const { call, send, codec } = discoveryCalls(mode);
+    try {
+      for (let i = 0; i < 50; i++) await expect(call()).resolves.toMatchObject({ ok: true });
+      await expect(call()).rejects.toThrow("refused");
+      expect(send).toHaveBeenCalledTimes(50);
+    } finally {
+      codec.close();
+    }
+  },
+);
+
+function discoveryCalls(mode: "setupCheck" | "deployment") {
+  const { discovery, send } = fixture();
+  const signal = new AbortController().signal;
+  const broker = createIsolatedBroker({
+    ctx: {},
+    plugin: "ark",
+    revision: "test",
+    current: () => true,
+  } as unknown as Parameters<typeof createIsolatedBroker>[0]);
+  const codec = new CodecInvocation(
+    { invocation: "list", mode: "deployment", revision: "test", role: "worker" },
+    { parentDeadline: performance.now() + 60000, maxTimeoutMs: 60000, maxReferences: 1 },
+  );
+  const scope: Invocation = {
+    mode,
+    signal,
+    arkDiscovery: discovery,
+    ...(mode === "deployment" && {
+      codec,
+      model: {
+        method: "model.listModels" as const,
+        sha512: "test",
+        confirm: vi.fn(),
+        settle: vi.fn(),
+        read: vi.fn(),
+      },
+    }),
+  };
+  return { send, codec, call: () => broker("broker.ark.listEndpoints", [page], scope, signal) };
+}
