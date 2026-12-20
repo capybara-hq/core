@@ -762,7 +762,7 @@ export function createExtensionNet(
           throw new Error(route.error);
         const path = (model?.binding.prefix ?? "") + policy.path;
         const url = new URL(path, origin);
-        if (url.origin !== origin || url.pathname !== path || url.search || url.hash)
+        if (url.origin !== origin || url.pathname + (model ? url.search : "") !== path || url.hash)
           throw new Error(route.error);
         return await request(
           model ? "ordinary" : "channel",

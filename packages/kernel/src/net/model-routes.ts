@@ -18,7 +18,8 @@ export type ModelIds = readonly string[];
 /** One model id path segment: Anthropic's id grammar, bounded. No `%`, `/` or dot segment. */
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const MODEL_SEGMENT = "/{model}";
-type Operation = readonly [string, string, string];
+// Literal optional queries are compared before decoding. Encoded aliases are not reviewed.
+type Operation = readonly [string, string, string, optionalQuery?: "beta=true"];
 export interface ModelRoute extends PlatformRoute {
   /** `catalog`: the config field listing the configured model ids, if the provider has one. */
   model: { key: string; placement: ModelPlacement; catalog?: string };
@@ -67,14 +68,18 @@ function row(
         .filter(
           ([op, v, path]) => op === operation && v === verb && declaredPrefix(path) === pathPrefix,
         )
-        .map(([, , path]) => path);
+        .map(([, , path, query]) => (query ? `${path} [?${query}]` : path));
     },
     declares(operation, verb, pathPrefix) {
       return route.paths(operation, verb, pathPrefix).length > 0;
     },
     policy(operation, method, _credential, verb, models) {
       const hit = operations.find(
-        ([op, v, path]) => op === operation && v === verb && matchesPath(path, method, models),
+        ([op, v, path, query]) =>
+          op === operation &&
+          v === verb &&
+          (matchesPath(path, method, models) ||
+            (query !== undefined && method === `${path}?${query}`)),
       );
       if (hit) return { path: method, placement, declared: declaredPrefix(hit[2]) };
     },
@@ -117,7 +122,7 @@ export const modelRoutes = [
       // The SDK's models.retrieve, from listModels and from stream on a cold model cache.
       ["model-provider.listModels", "GET", "/v1/models/{model}"],
       ["model-provider.stream", "GET", "/v1/models/{model}"],
-      ["model-provider.stream", "POST", "/v1/messages"],
+      ["model-provider.stream", "POST", "/v1/messages", "beta=true"],
     ],
     { kind: "named-header", name: "x-api-key" },
     false,

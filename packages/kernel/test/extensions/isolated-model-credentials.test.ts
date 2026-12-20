@@ -21,7 +21,7 @@ import {
   type ModelGateway,
 } from "../../src/extensions/isolated/model-gateway.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
-import { modelConsentKey } from "../../src/net/model-routes.js";
+import { modelConsentKey, reviewModelPath } from "../../src/net/model-routes.js";
 import { PinnedClientPool } from "../../src/net/pinned-client-pool.js";
 import { modelRoute } from "../../src/net/platform-routes.js";
 import { consumeModelStream } from "../../src/runtime/model-call.js";
@@ -839,32 +839,60 @@ describe("anthropic model retrieval", () => {
       }
     },
   );
-  it.each(["/batches", "/count_tokens", "?x=1"])(
-    "refuses undeclared message suffix %s",
-    async (suffix) => {
-      const schema = z.object({ baseUrl: z.string(), apiKey: secret(z.string()) });
-      const { scope, codec, call, sent } = setup(false, schema, undefined, "one", declarations[2]);
-      scope.credentialConfig = {
-        ...streaming,
-        source: "copy",
-        config: { ...snapshot, apiKey: "fixture" },
-      };
-      const post = async (tail: string) =>
-        call(
-          "net.fetch",
-          snapshot.baseUrl + "/v1/messages" + tail,
-          { method: "POST", headers: [] },
-          { secretRef: await call("secrets.configReference", "chat") },
-        );
-      try {
-        await post("");
+  it.each([
+    "?beta=true",
+    "/batches",
+    "/count_tokens",
+    "?x=1",
+    "?beta=false",
+    "?beta=true&x=1",
+    "?beta=true&beta=true",
+    "?Beta=true",
+    "?beta=%74rue",
+    "?%62eta=true",
+    "?beta=TRUE",
+    "?beta=true%00",
+    "?beta=true&",
+    "?beta=",
+    "?",
+  ])("enforces the public messages query rule for suffix %s", async (suffix) => {
+    const schema = z.object({ baseUrl: z.string(), apiKey: secret(z.string()) });
+    const { scope, codec, call, sent } = setup(false, schema, undefined, "one", declarations[2]);
+    scope.credentialConfig = {
+      ...streaming,
+      source: "copy",
+      config: { ...snapshot, apiKey: "fixture" },
+    };
+    const post = async (tail: string) =>
+      call(
+        "net.fetch",
+        snapshot.baseUrl + "/v1/messages" + tail,
+        { method: "POST", headers: [] },
+        { secretRef: await call("secrets.configReference", "chat") },
+      );
+    try {
+      await post("");
+      if (suffix === "?beta=true") {
+        await post(suffix);
+        expect(sent.mock.calls[1]?.[0]).toBe(snapshot.baseUrl + "/v1/messages?beta=true");
+      } else {
         await expect(post(suffix)).rejects.toThrow();
         expect(sent).toHaveBeenCalledOnce();
-      } finally {
-        codec.close();
       }
-    },
-  );
+    } finally {
+      codec.close();
+    }
+  });
+  it("reviews and sends the exact optional Anthropic beta query", async () => {
+    const chat = declarations[2];
+    if (!chat) throw new Error("missing declaration");
+    expect(reviewModelPath(chat)).toBe("/v1/messages [?beta=true]");
+    const { gate, sent } = gateway();
+    await fetchVia(gate, streaming, "/v1/messages?beta=true", "POST", "chat", [
+      ["anthropic-beta", "example"],
+    ]);
+    expect(sent).toEqual(["POST /anthropic/v1/messages?beta=true"]);
+  });
   function gateway(read: () => unknown = () => snapshot) {
     const sent: string[] = [];
     const gate = createModelGateway({
@@ -948,6 +976,7 @@ describe("anthropic model retrieval", () => {
     expect(sent).toEqual(["GET /anthropic/v1/models"]);
   });
   it.each([
+    ["a list query", listing, "/v1/models?beta=true", "GET"],
     ["another method", streaming, "/v1/models/claude-x", "POST"],
     ["a query", streaming, "/v1/models/claude-x?beta=true", "GET"],
     ["two segments", streaming, "/v1/models/claude-x/y", "GET"],
@@ -965,7 +994,7 @@ describe("anthropic model retrieval", () => {
   it.each(["Authorization", "Cookie", "X-Api-Key"])("refuses %s set by the child", async (name) => {
     const { gate, sent } = gateway();
     await expect(
-      fetchVia(gate, streaming, "/v1/messages", "POST", "chat", [[name, "child"]]),
+      fetchVia(gate, streaming, "/v1/messages?beta=true", "POST", "chat", [[name, "child"]]),
     ).rejects.toThrow(route.error);
     await fetchVia(gate, streaming, "/v1/messages", "POST", "chat", [["accept", "x"]]);
     expect(sent).toEqual(["POST /anthropic/v1/messages"]);

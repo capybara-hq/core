@@ -88,11 +88,12 @@ export function createModelGateway(host: Host) {
       if ((origin && url.origin === origin) || privateTarget(call)) return refuse("direct");
       return;
     }
-    if (url.href !== marker + url.pathname) return refuse("snapshot");
-    return open(call, url.pathname, () => {
+    const path = url.pathname + url.search;
+    if (url.href !== marker + path) return refuse("snapshot");
+    return open(call, path, () => {
       // The table matches the exact request path; the declaration must name the matched row.
       const ids = modelIds(route, call);
-      const policy = route.policy(call.operation, url.pathname, "", verb, ids);
+      const policy = route.policy(call.operation, path, "", verb, ids);
       if (!policy) return;
       return host.declarations.find(
         (d) =>

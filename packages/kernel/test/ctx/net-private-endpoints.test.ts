@@ -1699,12 +1699,17 @@ describe("host-only inherited model gateway", () => {
     const response = await run();
     expect(await response.text()).not.toMatch(/gw\.internal|private-fixture-value/);
     expect(header).toBe(credential);
-    expect(seen).toEqual([`POST gw.internal:${tlsPort}/private/v1/messages`]);
+    const beta = await run("platform", new URL(url.href + "?beta=true"));
+    await beta.text();
+    expect(seen).toEqual([
+      `POST gw.internal:${tlsPort}/private/v1/messages`,
+      `POST gw.internal:${tlsPort}/private/v1/messages?beta=true`,
+    ]);
     grant.abort();
     await expect(run()).rejects.toThrow("Model request refused");
     expect(approvals.length).toBeGreaterThan(0);
     expect(JSON.stringify(reasons)).not.toMatch(/gw\.internal|private-fixture-value|llm-gateway/);
-    expect(seen).toHaveLength(1);
+    expect(seen).toHaveLength(2);
     expect(net).not.toHaveProperty("bindPlatform");
   });
 });
