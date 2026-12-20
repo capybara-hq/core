@@ -371,10 +371,10 @@ export type IsolatedBroker = BrokerCall & {
 export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
   const { ctx } = options;
   const now = options.secretClock ?? (() => performance.now());
-  // A model invocation may stage one large request. Polls keep their normal inline budget.
   // Setup checks have no codec. Bound signed calls in both lanes to the Ark listing
   // loop's 50 pages, independently of any broader codec network budget.
   const arkPages = new WeakMap<Invocation, { count: number; busy: boolean }>();
+  // A model invocation may stage one large request. Polls keep their normal inline budget.
   const modelUploads = new WeakMap<Invocation, ModelUpload>();
   const references = new WeakMap<Invocation, Map<string, IssuedSecret>>();
   const sensitive = new WeakMap<Invocation, Set<string> | true>();
