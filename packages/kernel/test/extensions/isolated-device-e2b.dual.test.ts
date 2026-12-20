@@ -165,7 +165,6 @@ beforeAll(async () => {
   [pg, fake] = await Promise.all([
     startTestPostgres(),
     startFakeE2B({
-      domain: DOMAIN,
       templates: [TEMPLATE],
       supervisor: async (args: string[], input: Buffer) => {
         const body = JSON.parse(input.subarray(4).toString());
@@ -515,8 +514,27 @@ async function failure(pending: Promise<unknown>) {
 function checkCanaries(value: string) {
   for (const canary of [fake.apiKey, token]) {
     expect(canary.length).toBeGreaterThan(10);
-    if (value.includes(canary) || value.includes(Buffer.from(canary).toString("base64")))
+    if (
+      value.includes(canary) ||
+      value.includes(Buffer.from(canary).toString("base64")) ||
+      value.includes(Buffer.from(canary).toString("hex"))
+    )
       throw Error("E2B canary escaped");
+  }
+}
+// Inspect durable rows while the VM is live as well as after its retirement.
+// PostgreSQL renders bytea in hex. Never report a row or a credential on failure.
+async function checkStoredCanaries() {
+  const tables = await sql<{ tablename: string }>`SELECT tablename FROM pg_tables
+   WHERE schemaname='capybara' AND (tablename LIKE 'device%' OR tablename IN ('outbox','audit_events'))`.execute(
+    pool,
+  );
+  expect(tables.rows.some((t) => t.tablename === "device_create_intents")).toBe(true);
+  for (const { tablename } of tables.rows) {
+    const result = await sql`SELECT to_jsonb(t)::text FROM capybara.${sql.id(tablename)} t`.execute(
+      pool,
+    );
+    checkCanaries(JSON.stringify(result.rows));
   }
 }
 it("uses both isolated revisions for one allocation, aborts a revoked upload and confines both canaries", async () => {
@@ -604,6 +622,7 @@ it("uses both isolated revisions for one allocation, aborts a revoked upload and
   expect(second).toHaveLength(1);
   expect(new Set([...first, ...second, process.pid]).size).toBe(3);
   // Abort with an outstanding envd send, after authority checks and before file.commit.
+  await checkStoredCanaries();
   const before = verbs.filter((v) => v === "file.commit").length;
   let cancelled = false;
   fault = async (url, signal) => {
@@ -664,6 +683,7 @@ it("uses both isolated revisions for one allocation, aborts a revoked upload and
     expect(text.includes(req.command)).toBe(false);
   }
   checkCanaries(JSON.stringify({ errors, logs, attributes, audit: audit.rows }));
+  await checkStoredCanaries();
 });
 
 it("binds service launches, chunks requests, closes revoked viewers and enforces their cap", async () => {

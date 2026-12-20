@@ -124,7 +124,6 @@ beforeAll(async () => {
   [pg, fake] = await Promise.all([
     startTestPostgres(),
     startFakeE2B({
-      domain: DOMAIN,
       templates: [TEMPLATE],
       supervisor: async (args: string[], input: Buffer) => {
         const body = JSON.parse(input.subarray(4).toString());
@@ -867,6 +866,30 @@ describe("E2B destroyByName", () => {
         {},
       ),
     );
+  it("creates and inspects using the reviewed domain when E2B omits the field", async () => {
+    const call = bound(await device());
+    await create(call);
+    const id = (await row(call.generation))?.engine_resource_id as string;
+    await destroy(call);
+    expect(fake.sandboxes.get(id)?.state).toBe("paused");
+  });
+  it.each(["foreign.invalid", null, ""])(
+    "refuses an explicit unreviewed domain %s on create and inspect",
+    async (domain) => {
+      const call = bound(await device());
+      await create(call);
+      const id = (await row(call.generation))?.engine_resource_id as string;
+      const altered = async (r: Response) =>
+        Response.json({ ...((await r.json()) as object), domain }, { status: r.status });
+      rewrite = async (url, r) => (url.endsWith("/sandboxes/" + id) ? altered(r) : undefined);
+      await expect(destroy(call)).rejects.toThrow();
+      expect(fake.sandboxes.get(id)?.state).toBe("running");
+      rewrite = async (url, r) => (url.endsWith("/v2/sandboxes") ? altered(r) : undefined);
+      const other = bound(await device());
+      await expect(create(other)).rejects.toThrow();
+      expect((await row(other.generation))?.phase).toBe("pending");
+    },
+  );
   it("does nothing without a record, closes before cold pause and accepts repeat and absent calls", async () => {
     const call = bound(await device());
     await destroy(call);
@@ -1417,23 +1440,26 @@ describe("isolated lifecycle", () => {
       spy.mockRestore();
     }
   });
-  it("refuses a changed envd token after connect before any root verb", async () => {
-    const c = bound(await device());
-    await create(c);
-    const id = (await row(c.generation))?.engine_resource_id as string;
-    const h = { id, networkFence: { token: 1 } };
-    const spy = agent();
-    try {
-      rewrite = async (url, r) =>
-        url.endsWith("/connect")
-          ? Response.json({ ...((await r.json()) as object), envdAccessToken: "another" })
-          : undefined;
-      await expect(run({ ...c, instanceId: id }, "resume", { h, rules })).rejects.toThrow();
-      expect(spy).not.toHaveBeenCalled();
-    } finally {
-      spy.mockRestore();
-    }
-  });
+  it.each([{ domain: "foreign.invalid" }, { envdAccessToken: "another" }])(
+    "refuses changed connect evidence before any root verb (%j)",
+    async (override) => {
+      const c = bound(await device());
+      await create(c);
+      const id = (await row(c.generation))?.engine_resource_id as string;
+      const h = { id, networkFence: { token: 1 } };
+      const spy = agent();
+      try {
+        rewrite = async (url, r) =>
+          url.endsWith("/connect")
+            ? Response.json({ ...((await r.json()) as object), ...override })
+            : undefined;
+        await expect(run({ ...c, instanceId: id }, "resume", { h, rules })).rejects.toThrow();
+        expect(spy).not.toHaveBeenCalled();
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
   it("does not treat a network route 404 as proof the VM disappeared", async () => {
     const c = bound(await device());
     await create(c);

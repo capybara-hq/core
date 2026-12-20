@@ -19,7 +19,7 @@ import type {
 } from "./contracts.js";
 import { type ExecCredentials, pinCredentials } from "./credentials.js";
 import { E2bEndpointError } from "./e2b-endpoint.js";
-import { type E2bProfile, e2bTemplateReply } from "./e2b-profile.js";
+import { type E2bProfile, e2bResponseDomain, e2bTemplateReply } from "./e2b-profile.js";
 
 type Binding = CloudStopIdentity & { cleanupCredentialRef: string };
 
@@ -117,7 +117,6 @@ const metadata = z.record(z.string(), z.unknown());
 const listed = z.object({ sandboxID: sandbox, metadata });
 const inspected = listed.extend({
   templateID: z.string(),
-  domain: z.string(),
   state: z.enum(["running", "paused"]),
   envdAccessToken: z.string().min(1).optional(),
 });
@@ -260,7 +259,9 @@ function session(
   }
   const path = `/sandboxes/${resourceId}`;
   async function inspect() {
-    const result = inspected.parse((await exchange("GET", path)).body);
+    const result = inspected
+      .extend({ domain: e2bResponseDomain(domain) })
+      .parse((await exchange("GET", path)).body);
     const row = await check();
     attempt.stage = "marker";
     assertE2bStopIdentity(
@@ -279,7 +280,7 @@ function session(
       { engineId, deploymentId, sandboxID: result.sandboxID, metadata: result.metadata },
     );
     attempt.stage = "inspect";
-    requireMatch(result.templateID === profile.templateID && result.domain === domain);
+    requireMatch(result.templateID === profile.templateID);
     return result;
   }
   async function running(previous?: string) {
@@ -356,7 +357,7 @@ function session(
       .object({
         sandboxID: sandbox,
         templateID: z.literal(profile.templateID),
-        domain: z.literal(domain),
+        domain: e2bResponseDomain(domain),
         envdAccessToken: z.string().min(1),
       })
       .parse(response.body);
@@ -424,7 +425,11 @@ function session(
         timeout: profile.timeout,
         ...(state.state === "paused" && { memory: false }),
       });
-      z.object({ sandboxID: z.literal(resourceId), state: z.literal("running") }).parse(reply.body);
+      z.object({
+        sandboxID: z.literal(resourceId),
+        domain: e2bResponseDomain(domain),
+        state: z.literal("running"),
+      }).parse(reply.body);
       await running();
       requireMatch(
         (await exchange("PUT", `${path}/network`, { allow_internet_access: false, ...policy() }))

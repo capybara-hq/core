@@ -7,6 +7,7 @@ import {
   E2bEndpointError,
   e2bEndpointDigest,
 } from "../../sandbox/provider-transports/e2b-endpoint.js";
+import { e2bResponseDomain } from "../../sandbox/provider-transports/e2b-profile.js";
 import { type E2bRowDeps, e2bHostRoute } from "./device-e2b-host.js";
 import { IsolatedRpcError } from "./rpc-frame.js";
 
@@ -141,7 +142,7 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
       .object({
         sandboxID: z.literal(id),
         templateID: z.string(),
-        domain: z.literal(route.domain),
+        domain: e2bResponseDomain(route.domain),
         metadata: z.object({
           "capybara-sandbox-name": z.literal(markers.sandbox(allocationId)),
           "capybara-deployment": z.literal(markers.deployment(route.deploymentId)),

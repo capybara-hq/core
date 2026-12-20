@@ -9,6 +9,11 @@ import { z } from "zod";
  */
 export type E2bProfile = Readonly<{ alias: string; templateID: string; timeout: number }>;
 
+/** Only an omitted field inherits the pinned domain. A supplied value cannot retarget envd. */
+export function e2bResponseDomain(reviewed: string) {
+  return z.literal(reviewed).default(reviewed);
+}
+
 const alias = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,127}$/);
 const templateID = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
 /** `GET /templates/aliases/{alias}`: a public template refuses (spec §8 rule 2). */

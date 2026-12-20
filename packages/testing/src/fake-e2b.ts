@@ -11,12 +11,12 @@ import { dirname, join } from "node:path";
  * the `e2b` JS SDK 2.58.0 and the E2B docs (checked 2026-10-21):
  *
  * - **控制面 API**（请求头 `X-API-KEY`，不符 → 401 `{code, message}`）：
- *   `POST /v2/sandboxes`（建沙箱，回 201 `{sandboxID, templateID, envdVersion, envdAccessToken, domain}`）、
+ *   `POST /v2/sandboxes` creates a sandbox (201 with sandboxID, templateID, envdVersion, envdAccessToken and optional domain).
  *   `GET /v2/sandboxes?metadata=<urlencoded k=v>&state=running,paused&limit=&nextToken=`（按元数据列出，
  *   分页游标在响应头 `x-next-token`）、`POST /v2/sandboxes/{id}/connect`（运行中 200、暂停的恢复后 201、
  *   不存在 404；`timeout` 只延长不缩短）、`POST /sandboxes/{id}/pause`（204；已暂停 409；不存在 404）、
  *   `DELETE /sandboxes/{id}`（204；不存在 404）。
- * - Inspect: `GET /sandboxes/{id}` (200 `{sandboxID, templateID, domain, metadata, state,
+ * - Inspect: `GET /sandboxes/{id}` (200 `{sandboxID, templateID, domain?, metadata, state,
  *   envdAccessToken?}`, the token only while running; else 404).
  * - **envd**（同一个地址；按请求头 `E2b-Sandbox-Id` 路由，`X-Access-Token` 须与建沙箱时给的一致；沙箱不存在或
  *   已暂停时与 E2B 的边缘代理一样回 502）：`POST /files?path=&username=`（multipart 字段 `file`）、
@@ -58,7 +58,7 @@ export interface FakeE2BOptions {
   apiKey?: string;
   /** 列表接口每页条数（默认 100；测分页时调小）。 */
   pageSize?: number;
-  /** create / connect 返回的沙箱 `domain`（默认 null，即用客户端配置的域名）。 */
+  /** Override the optional domain on create, connect and inspect. Live E2B omits it. */
   domain?: string | null;
   /** Existing template aliases (treated as built). */
   templates?: string[];
@@ -361,7 +361,7 @@ export async function startFakeE2B(opts: FakeE2BOptions = {}): Promise<FakeE2BSe
         clientID: "fake",
         envdVersion: "0.4.2",
         envdAccessToken: tokenOf(s),
-        domain: opts.domain ?? null,
+        ...(opts.domain !== undefined && { domain: opts.domain }),
       });
       return;
     }
@@ -415,7 +415,7 @@ export async function startFakeE2B(opts: FakeE2BOptions = {}): Promise<FakeE2BSe
         clientID: "fake",
         envdVersion: "0.4.2",
         envdAccessToken: tokenOf(s),
-        domain: opts.domain ?? null,
+        ...(opts.domain !== undefined && { domain: opts.domain }),
       });
       return;
     }
@@ -535,7 +535,7 @@ export async function startFakeE2B(opts: FakeE2BOptions = {}): Promise<FakeE2BSe
       sendJson(res, 200, {
         sandboxID: s.id,
         templateID: s.templateID,
-        domain: opts.domain ?? null,
+        ...(opts.domain !== undefined && { domain: opts.domain }),
         metadata: s.metadata,
         state: s.state,
         ...(s.state === "running" && { envdAccessToken: tokenOf(s) }),

@@ -29,7 +29,7 @@ function controlPlane(live: boolean) {
           key = liveKey;
           return;
         }
-        fake = await startFakeE2B({ domain, templates: [template] });
+        fake = await startFakeE2B({ templates: [template] });
         key = fake.apiKey;
       });
       const domain = !live ? "e2b.invalid" : env.CAPYBARA_TEST_E2B_DOMAIN || "e2b.app";
@@ -175,7 +175,7 @@ function controlPlane(live: boolean) {
           z
             .object({
               templateID: z.literal(verified.templateID),
-              domain: z.literal(domain),
+              domain: z.literal(domain).optional(),
               envdAccessToken: z.string().min(1),
             })
             .safeParse(reply.body).success,
@@ -190,7 +190,11 @@ function controlPlane(live: boolean) {
           expect(reply.status).toBe(200);
           expect(
             owned
-              .extend({ sandboxID: z.literal(current), state: z.literal(state) })
+              .extend({
+                sandboxID: z.literal(current),
+                domain: z.literal(domain).optional(),
+                state: z.literal(state),
+              })
               .safeParse(reply.body).success,
           ).toBe(true);
         }
@@ -204,7 +208,11 @@ function controlPlane(live: boolean) {
         expect(connected.status).toBe(201);
         expect(
           z
-            .object({ sandboxID: z.literal(sandbox), envdAccessToken: z.string().min(1) })
+            .object({
+              sandboxID: z.literal(sandbox),
+              domain: z.literal(domain).optional(),
+              envdAccessToken: z.string().min(1),
+            })
             .safeParse(connected.body).success,
         ).toBe(true);
         await check("running");
