@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import {
+  DEVICE_SERVICE_ID_RE,
   FileSystemGoneError,
   OPEN_PUBLIC_DENIED_CIDRS,
   type OperationRules,
@@ -14,11 +15,13 @@ import { e2bTransport } from "../../sandbox/provider-transports/e2b.js";
 import { AGENT_DIGEST, decodeAgentBytes } from "../../sandbox/provider-transports/e2b-agent.js";
 import { E2bEndpointError } from "../../sandbox/provider-transports/e2b-endpoint.js";
 import { e2bProfileDigest } from "../../sandbox/provider-transports/e2b-profile.js";
+import { sandboxNameOf } from "./codecs/device-arguments.js";
 import type { DeviceCall } from "./codecs/device-provider.js";
 import { type E2bRowDeps, e2bCreateEngine, e2bTimeoutSeconds } from "./device-e2b-host.js";
 import { resolveCloudCredentials } from "./device-provider-credentials.js";
 import type { ReviewedE2bConfig } from "./e2b-config.js";
 import { e2bInstance } from "./e2b-lifecycle.js";
+import { checkViewer, serviceWork } from "./e2b-services.js";
 import { IsolatedRpcError } from "./rpc-frame.js";
 
 function refuse(): never {
@@ -200,7 +203,26 @@ export async function e2bDispatch(
   if (call.method === "report" || !E2B_DEVICE_METHODS.some((method) => method === call.method))
     refuse();
   const args = call.args;
-  if ("name" in args && args.name !== "cap-device-" + bound.deviceId) refuse();
+  const name = sandboxNameOf(call);
+  if (name !== undefined && name !== "cap-device-" + bound.deviceId) refuse();
+  const service =
+    call.method === "ensureService"
+      ? call.args.spec.name
+      : call.method === "openStream"
+        ? call.args.target.service
+        : call.method === "serviceRequest" ||
+            call.method === "stopService" ||
+            call.method === "serviceStatus"
+          ? call.args.name
+          : undefined;
+  if (service !== undefined && !DEVICE_SERVICE_ID_RE.test(service)) refuse();
+  if (
+    call.method === "ensureService" &&
+    (call.args.spec.host || call.args.placement || call.args.rules.writeRoots !== "instance")
+  )
+    refuse();
+  if (call.method === "serviceRequest" && (call.args.route || call.args.admission)) refuse();
+  if (call.method === "openStream") checkViewer(bound, call.args.target.service);
   if (call.method === "createFileSystem") {
     // The internal create ticket names the E2B API operation, not an SDK instance attach.
     const owner = { ...bound, method: "create" as const };
@@ -304,6 +326,8 @@ export async function e2bDispatch(
       const ready = vm.readyPrefix;
       if (state.state === "running" && blocked === bound.generation) refuse();
       if (!boot && (state.state !== "running" || !previous?.startsWith(ready))) refuse();
+      const incarnationSchema = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
+      let incarnation = previous?.slice(ready.length).split(":")[0];
       let settledAt: number | undefined;
       if (boot) {
         await backend.guardVerification(bound, writer);
@@ -320,8 +344,9 @@ export async function e2bDispatch(
         if ((await vm.inspect()).envdAccessToken !== connected.envdAccessToken) refuse();
         settledAt = Date.now();
         const settled = z
-          .object({ incarnation: z.string().min(1), swept: z.int().nonnegative() })
+          .object({ incarnation: incarnationSchema, swept: z.int().nonnegative() })
           .parse(await vm.agent("settle", { now: settledAt, live: [] }));
+        incarnation = settled.incarnation;
         if (settled.swept && (state.state === "paused" || !previous?.startsWith(ready))) refuse();
         z.object({ hardened: z.literal(true), incarnation: z.literal(settled.incarnation) }).parse(
           await vm.agent("harden"),
@@ -343,7 +368,8 @@ export async function e2bDispatch(
         for (let i = 0; i < stops.length; i += 1000)
           await verifiedKill(vm, stops.slice(i, i + 1000));
       }
-      const next = desired ? ready + JSON.stringify(desired) : boot ? ready + "closed" : previous;
+      const prefix = ready + incarnationSchema.parse(incarnation) + ":";
+      const next = desired ? prefix + JSON.stringify(desired) : boot ? prefix + "closed" : previous;
       if (desired && (boot || previous !== next)) {
         const changing = uncertain || (previous?.startsWith(ready) && previous !== next);
         if (changing) await killAll(vm);
@@ -359,14 +385,21 @@ export async function e2bDispatch(
         vm.setWriter();
       };
       if (command) await backend.admitTag(bound, call.args.req.tag);
-      const result = await work(
-        vm,
-        call,
-        credentials,
-        release,
-        (ms) =>
-          deps.waitForOutput?.(ms, bound.signal) ?? delay(ms, undefined, { signal: bound.signal }),
-      );
+      if (service !== undefined) vm.pinService(incarnationSchema.parse(incarnation), timeout);
+      // Let narrowing proceed while a request waits on its service.
+      if (call.method === "serviceRequest") await release();
+      const result =
+        service !== undefined
+          ? await serviceWork(vm, bound, backend, writer, call)
+          : await work(
+              vm,
+              call,
+              credentials,
+              release,
+              (ms) =>
+                deps.waitForOutput?.(ms, bound.signal) ??
+                delay(ms, undefined, { signal: bound.signal }),
+            );
       if (!released) await release();
       return result;
     } catch (error) {

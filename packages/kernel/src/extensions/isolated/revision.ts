@@ -2016,6 +2016,7 @@ async function bind(
                           engine: {
                             kind: "device-e2b",
                             call,
+                            budget: codecSinkBudget,
                             dispatch: (active, attempt, credentials) =>
                               e2bDispatch(e2b, active, call, reviewed, attempt, credentials),
                           },
