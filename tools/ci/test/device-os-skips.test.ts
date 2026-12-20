@@ -5,7 +5,7 @@ import { checkDeviceOsSkips, expectedSkips } from "../src/device-os-skips.ts";
 const cgroup =
   "host-exit.test.ts > lets a cgroup leader clean up on SIGTERM before confirming exit";
 
-function report(names: string[]) {
+function report(names: string[]): Parameters<typeof checkDeviceOsSkips>[1] {
   return {
     success: true,
     testResults: names.map((id) => {
@@ -16,7 +16,7 @@ function report(names: string[]) {
           {
             fullName: id.slice(split + 3),
             status: "skipped",
-            meta: { containment: id === cgroup ? "process-group" : undefined },
+            ...(id === cgroup && { meta: { containment: "process-group" } }),
           },
         ],
       };
@@ -64,7 +64,7 @@ it("allows the cgroup test to pass only on Linux and requires evidence for a Lin
     const results = report([cgroup, ...names]);
     const test = results.testResults[0]?.assertionResults[0];
     if (!test) throw Error("Missing cgroup test");
-    test.meta.containment = undefined;
+    delete test.meta;
     const check = () => checkDeviceOsSkips(os, results);
     if (os === "linux") expect(check).toThrow(/Unexpected skipped/);
     else expect(check()).toBe(names.length + 1);
