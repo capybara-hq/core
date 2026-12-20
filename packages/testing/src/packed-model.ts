@@ -29,7 +29,7 @@ import {
   type TestKernel,
   testKernelConfig,
 } from "./kernel-helpers.js";
-import { packedModelSecrets } from "./packed-model-secrets.js";
+import { livePackedModelNet, packedModelSecrets } from "./packed-model-secrets.js";
 
 export interface PackedModel {
   plugin: string;
@@ -177,7 +177,14 @@ export async function openPackedModel(
     const { plugin } = target;
     if (section.name !== plugin) throw new Error("Unexpected model archive");
     const settings = packedModelSecrets(section.manifest, target.config, live);
-    const config = { extensionConfig: { [plugin]: settings }, roles: ["api", "worker"] };
+    // A live run on a proxy-only host reaches the vendor through the same proxy on both tiers.
+    const egress = live ? livePackedModelNet(process.env) : undefined;
+    if (egress && upstream) throw new Error("A fake upstream takes no egress proxy");
+    const config = {
+      extensionConfig: { [plugin]: settings },
+      roles: ["api", "worker"],
+      ...(egress && { net: egress }),
+    };
     const extensions = [archive.file];
     const net: IsolationSeamsInput["net"] = upstream && (await fakeNet(work, upstream, cleanups));
     const stack = await startIsolationStack(profile);

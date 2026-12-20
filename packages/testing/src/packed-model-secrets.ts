@@ -50,7 +50,9 @@ export function packedModelSecrets(
   const settings: Record<string, unknown> = { ...config };
   const placements = manifest.permissions?.credentialPlacements ?? [];
   const discovery = manifest.permissions?.arkDiscovery;
-  const management = new Set<string>(discovery ? [discovery.accessKeyId, discovery.secretAccessKey] : []);
+  const management = new Set<string>(
+    discovery ? [discovery.accessKeyId, discovery.secretAccessKey] : [],
+  );
   const secrets = manifest.config.deployment.filter((f) => f.secret).map((f) => f.path);
   if (live && Object.keys(live).some((field) => !secrets.includes(field)))
     throw new Error("Unreviewed credential");
@@ -83,4 +85,21 @@ export function packedModelSecrets(
     setPath(settings, field, value);
   }
   return settings;
+}
+
+/**
+ * The kernel `net` settings of a live packed run on a host whose only egress is an HTTP(S) proxy:
+ * `CAPYBARA_TEST_NET_HTTPS_PROXY` (and an optional comma-separated `CAPYBARA_TEST_NET_NO_PROXY`).
+ * Both tiers get the same settings, so they compare over the same egress path. Undefined when unset.
+ */
+export function livePackedModelNet(
+  env: NodeJS.ProcessEnv,
+): { httpsProxy: string; noProxy?: string[] } | undefined {
+  const httpsProxy = env.CAPYBARA_TEST_NET_HTTPS_PROXY?.trim();
+  if (!httpsProxy) return undefined;
+  const noProxy = (env.CAPYBARA_TEST_NET_NO_PROXY ?? "")
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  return { httpsProxy, ...(noProxy.length > 0 && { noProxy }) };
 }

@@ -1,6 +1,10 @@
 import type { CredentialPlacementDeclaration } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it } from "vitest";
-import { type PackedModelManifest, packedModelSecrets } from "../src/packed-model-secrets.js";
+import {
+  livePackedModelNet,
+  type PackedModelManifest,
+  packedModelSecrets,
+} from "../src/packed-model-secrets.js";
 
 const bearer = (field: string): CredentialPlacementDeclaration => ({
   id: `${field}-stream`,
@@ -78,5 +82,20 @@ describe("packedModelSecrets", () => {
     expect(() => packedModelSecrets(ark, {}, { "management.accessKeyId": "ak" })).toThrow(
       "Missing model credential",
     );
+  });
+});
+
+describe("livePackedModelNet", () => {
+  it("is undefined without a proxy variable", () => {
+    expect(livePackedModelNet({})).toBeUndefined();
+  });
+
+  it("routes both tiers through the named egress proxy", () => {
+    expect(
+      livePackedModelNet({
+        CAPYBARA_TEST_NET_HTTPS_PROXY: "http://172.16.0.95:7890",
+        CAPYBARA_TEST_NET_NO_PROXY: " 10.0.0.0/8, .internal ,",
+      }),
+    ).toEqual({ httpsProxy: "http://172.16.0.95:7890", noProxy: ["10.0.0.0/8", ".internal"] });
   });
 });
