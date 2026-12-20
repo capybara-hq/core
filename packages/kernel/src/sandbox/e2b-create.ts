@@ -57,6 +57,8 @@ export interface E2bCreateBackend
     | "publishNetwork"
     | "stopTags"
     | "admitTag"
+    | "admitService"
+    | "serviceStopped"
     | "settleTags"
   > {
   begin(request: E2bCreateRequest): Promise<E2bCreateIntent>;
@@ -257,6 +259,98 @@ export class E2bCreateIntents implements E2bCreateBackend {
       .execute();
     if (tags.length > 4096) throw new Error("E2B stop replay limit exceeded");
     return tags.map((row) => row.tag);
+  }
+
+  /** One sandbox service tree per live placement on this allocation. Serialize
+   * creation with the network writer and lock the binding against stopBinding.
+   * A caller cannot choose an existing tree id or move a tag to another owner. */
+  @Transactional()
+  async admitService(
+    key: E2bKey & { generation: string; instanceId: string },
+    writer: string,
+    accountId: string,
+    service: string,
+    tag: string,
+  ) {
+    await this.checkWriter(key, writer);
+    await this.db
+      .selectFrom("devices as d")
+      .innerJoin("device_provider_allocations as a", (j) =>
+        j.onRef("a.org_id", "=", "d.org_id").onRef("a.device_id", "=", "d.id"),
+      )
+      .select("d.id")
+      .where("d.org_id", "=", key.orgId)
+      .where("d.id", "=", key.deviceId)
+      .where("d.owner_account_id", "=", accountId)
+      .where("d.provider", "=", "device-e2b")
+      .where("a.provider", "=", "device-e2b")
+      .where("a.allocation_id", "=", key.generation)
+      .where("a.engine_resource_id", "=", key.instanceId)
+      .where("a.resource_role", "=", "instance")
+      .where("a.state", "=", "bound")
+      .forUpdate()
+      .executeTakeFirstOrThrow();
+    const active = await this.db
+      .selectFrom("device_work_bindings")
+      .select(["id", "status", "account_id"])
+      .where("org_id", "=", key.orgId)
+      .where("device_id", "=", key.deviceId)
+      .where("e2b_allocation_id", "=", key.generation)
+      .where("instance_id", "=", key.instanceId)
+      .where("service", "=", service)
+      .where("status", "!=", "stopped")
+      .limit(2)
+      .forUpdate()
+      .execute();
+    const current = active[0];
+    if (
+      active.length > 1 ||
+      (current && (current.status !== "running" || current.account_id !== accountId))
+    )
+      throw new Error("E2B service tree unavailable");
+    const id = current?.id ?? randomUUID();
+    if (!current)
+      await this.db
+        .insertInto("device_work_bindings")
+        .values({
+          id,
+          org_id: key.orgId,
+          device_id: key.deviceId,
+          account_id: accountId,
+          instance_id: key.instanceId,
+          e2b_allocation_id: key.generation,
+          service,
+          placement_id: randomUUID(),
+          tree_id: randomUUID(),
+          status: "running",
+          required_scope: "{}",
+        })
+        .execute();
+    await this.admitTag(key, tag, id);
+    await this.checkWriter(key, writer);
+    return id;
+  }
+
+  /** A verified service.stop retires only the matching live tree. A competing
+   * stopBinding owns its own evidence and must settle through the stop worker. */
+  @Transactional()
+  async serviceStopped(
+    key: E2bKey & { generation: string; instanceId: string },
+    writer: string,
+    service: string,
+  ) {
+    await this.checkWriter(key, writer);
+    await this.db
+      .updateTable("device_work_bindings")
+      .set({ status: "stopped", stopped_at: sql<Date>`now()`, updated_at: sql<Date>`now()` })
+      .where("org_id", "=", key.orgId)
+      .where("device_id", "=", key.deviceId)
+      .where("e2b_allocation_id", "=", key.generation)
+      .where("instance_id", "=", key.instanceId)
+      .where("status", "=", "running")
+      .where("service", "=", service)
+      .execute();
+    await this.checkWriter(key, writer);
   }
 
   @Transactional()
