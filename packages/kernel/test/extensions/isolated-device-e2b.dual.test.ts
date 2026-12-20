@@ -395,6 +395,7 @@ async function replica(engine = true) {
       engineUrl: "http://engine-proxy",
       image: "sandbox",
       packageRoot: root,
+      packageFiles: new Map(),
     },
     runtimeUrl,
     socketDir: root,
