@@ -349,26 +349,47 @@ describe("targets and the first message", () => {
       label: { zh: "Codex", en: "Codex" },
       devices: [{ ...onDevice(device), modes }],
     } as const;
-    const project = (extension: string, restarting = false) =>
+    const project = (restarting = false) =>
       projectTargetModes(
-        extension,
         { ...target, devices: [...target.devices] },
         new Set(restarting ? [device] : []),
       ).devices[0]?.modes;
-    expect(project("local-agents")).toMatchObject(
+    expect(project()).toMatchObject(
       ["read-only", "edits", "full"].map((tier) => ({
         policy: { tier, requiresOwnerReview: tier === "full", canSwitch: true, restarts: true },
       })),
     );
-    expect(project("local-agents", true)?.[0]?.policy?.canSwitch).toBe(false);
-    expect(project("another")?.[0]?.policy).toBeUndefined();
-    expect(
-      projectTargetModes(
-        "local-agents",
-        { ...target, key: "claude", devices: [...target.devices] },
-        new Set(),
-      ).devices[0]?.modes,
-    ).toEqual([]);
+    expect(project(true)?.[0]?.policy?.canSwitch).toBe(false);
+  });
+
+  it("projects a recognized launch from a different provider without relying on target or option IDs", async () => {
+    const plain = { id: "custom", label: { zh: "自定义", en: "Custom" } };
+    const managed = {
+      id: "native",
+      label: { zh: "完全访问", en: "Full access" },
+      launch: { agent: "codex", mode: "full-access" } as const,
+    };
+    setFakeTargetDevices([{ ...onDevice(device), modes: [plain, managed] }]);
+    const r = await owner({ method: "GET", url: `/api/v1/orgs/${orgId}/conversation-targets` });
+    expect(r.statusCode, r.body).toBe(200);
+    const provider = r.json().targets[0];
+    expect(provider.extension).not.toBe("local-agents");
+    expect(provider.target.devices[0].modes).toEqual([
+      plain,
+      {
+        ...managed,
+        policy: { tier: "full", requiresOwnerReview: true, canSwitch: true, restarts: true },
+      },
+    ]);
+  });
+
+  it("passes through a target's ordinary modes without launch metadata", async () => {
+    const modes = [{ id: "plan", label: { zh: "普通", en: "Ordinary" } }];
+    const options = { ...onDevice(device), modes };
+    setFakeTargetDevices([options]);
+    const r = await owner({ method: "GET", url: `/api/v1/orgs/${orgId}/conversation-targets` });
+    expect(r.statusCode, r.body).toBe(200);
+    expect(r.json().targets[0].target.devices[0]).toEqual(options);
   });
 
   it("lists modes with valid launch metadata and rejects malformed metadata", async () => {
@@ -382,7 +403,12 @@ describe("targets and the first message", () => {
     const url = `/api/v1/orgs/${orgId}/conversation-targets`;
     const valid = await owner({ method: "GET", url });
     expect(valid.statusCode, valid.body).toBe(200);
-    expect(valid.json().targets[0].target.devices[0].modes).toEqual([mode]);
+    expect(valid.json().targets[0].target.devices[0].modes).toEqual([
+      {
+        ...mode,
+        policy: { tier: "read-only", requiresOwnerReview: false, canSwitch: true, restarts: true },
+      },
+    ]);
 
     for (const launch of [
       { scope: { roots: [1.5] }, text: "allow_plan" },

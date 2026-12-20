@@ -1778,16 +1778,16 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
     const options = deviceOptions("e2", true, {
       modes: [
         {
-          ...opt(mode, "Full access"),
+          ...opt("native", "Full access"),
           policy: { tier: "full", requiresOwnerReview: true, restarts: true, canSwitch: true },
           launch: { agent: "codex", mode },
         },
       ],
-      defaults: { mode },
+      defaults: { mode: "native" },
     });
     await renderRouteWithCache(
       "/",
-      withTargets([{ ...targetItem("codex", "Codex CLI", [options]), extension: "source" }]),
+      withTargets([{ ...targetItem("workspace", "Codex CLI", [options]), extension: "source" }]),
     );
     const user = userEvent.setup();
     await user.click(await within(row() as HTMLElement).findByRole("button", { name: "More +3" }));
@@ -1803,6 +1803,7 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
     await user.click(within(dialog).getByRole("button", { name: en.owner.confirm }));
     await vi.waitFor(() =>
       expect(bodyOf(calls.find((c) => c.method === "POST"))).toMatchObject({
+        mode: "native",
         confirmedLaunch: { deviceId: "e2", agent: "codex", mode, root: "~/.capybara/workspace/e2" },
       }),
     );

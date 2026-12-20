@@ -113,35 +113,32 @@ export interface ConversationTargetItem {
 
 /** Only the kernel can advertise a managed switch. Admission checks the actual choice again. */
 export function projectTargetModes(
-  extension: string,
   target: ConversationTargetInfo,
   restarting: ReadonlySet<string>,
 ): ConversationTargetItem["target"] {
-  if (extension !== "local-agents") return target;
   return {
     ...target,
     devices: target.devices.map((device) => {
+      if (!device.modes.some((option) => option.launch)) return device;
       const busy = restarting.has(device.deviceId);
-      const modes = device.modes.flatMap((option) => {
+      const modes = device.modes.map((option) => {
         const launch = option.launch;
-        if (!launch || launch.agent !== target.key || launch.mode !== option.id) return [];
+        if (!launch) return option;
         const { tier, requiresOwnerReview } = localAgentModePolicy(
           launch.agent,
           "person",
           launch.mode,
         );
         // confirmMode ends the previous work tree before the next send starts a new one.
-        return [
-          {
-            ...option,
-            policy: {
-              tier,
-              requiresOwnerReview,
-              canSwitch: device.ready !== false && !busy,
-              restarts: true,
-            },
+        return {
+          ...option,
+          policy: {
+            tier,
+            requiresOwnerReview,
+            canSwitch: device.ready !== false && !busy,
+            restarts: true,
           },
-        ];
+        };
       });
       return { ...device, restarting: busy, modes };
     }),
@@ -459,7 +456,11 @@ export class ExternalConversationsService {
           );
           const targets = this.validTargets(p.extension, raw);
           let restarting = new Set<string>();
-          if (p.extension === "local-agents") {
+          if (
+            targets.some((target) =>
+              target.devices.some((device) => device.modes.some((option) => option.launch)),
+            )
+          ) {
             const placements = await this.db
               .selectFrom("device_service_placements")
               .select(["device_id", "status", "generation"])
@@ -481,7 +482,7 @@ export class ExternalConversationsService {
           }
           return {
             p,
-            targets: targets.map((target) => projectTargetModes(p.extension, target, restarting)),
+            targets: targets.map((target) => projectTargetModes(target, restarting)),
           };
         } catch (err) {
           this.log.warn("conversation target provider left out of the list", {

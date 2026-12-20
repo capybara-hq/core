@@ -385,13 +385,7 @@ export function useNewConversationPage(
       const option = targetDevice?.modes.find((m) => m.id === mode);
       if (option?.policy?.requiresOwnerReview) {
         const launch = option.launch;
-        if (
-          targetDevice?.restarting ||
-          !launch ||
-          launch.agent !== pickedTarget.target.key ||
-          launch.mode !== mode ||
-          (device.project && !device.projectPath)
-        ) {
+        if (targetDevice?.restarting || !launch || (device.project && !device.projectPath)) {
           setError(t(targetDevice?.restarting ? "restarting" : "noLaunch"));
           return { ok: false, error: new Error("No matching local mode") };
         }
