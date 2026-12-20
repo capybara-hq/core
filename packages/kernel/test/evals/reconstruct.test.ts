@@ -4228,7 +4228,7 @@ describe("reconstructRequest：漂移原因", () => {
     const first = payload.request.toSeq + 1;
     for (const e of s.events) if (e.seq >= first) e.seq += 2;
     const device = "00000000-0000-4000-8000-0000000000d1";
-    const context = (outsideSandbox: boolean) => ({
+    const context = (outsideSandbox: boolean, withHint = true) => ({
       version: 2 as const,
       rootConversationId: s.conversationId,
       profileRevision: 1,
@@ -4251,6 +4251,7 @@ describe("reconstructRequest：漂移原因", () => {
         outerNetwork: { kind: "host-environment" as const },
       },
       sandbox: {
+        ...(withHint && { bashNetworkHintVersion: 1 as const }),
         boundary: "operation" as const,
         workingRoot: "/project",
         network: { kind: "none" as const, hostsCount: 0 },
@@ -4265,7 +4266,7 @@ describe("reconstructRequest：漂移原因", () => {
         seq: first,
         runId: "00000000-0000-4000-8000-0000000000e1",
         createdAt: call.createdAt,
-        payload: context(true),
+        payload: context(true, false),
       },
       {
         type: "permission_context",
@@ -4290,6 +4291,10 @@ describe("reconstructRequest：漂移原因", () => {
     const original = reconstructRequest(s, call.seq, candidate);
     expect(JSON.stringify(original.request.messages)).toContain("Bash: no network destinations");
     const offline = context(false);
+    secondContext.payload = context(false, false);
+    const old = reconstructRequest(s, call.seq, candidate);
+    expect(old.drift).toContain("device_sandbox_changed");
+    expect(JSON.stringify(old.request.messages)).not.toContain("Bash: no network destinations");
     secondContext.payload = {
       ...offline,
       scope: { ...offline.scope, network: { kind: "open-public" } },

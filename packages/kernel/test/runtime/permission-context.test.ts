@@ -1332,6 +1332,7 @@ describe("authority boundary normalization", () => {
 // sandbox, the same under every profile, and the profile only chooses who approves a crossing.
 describe("permission context v2: the device sandbox and the approver per crossing", () => {
   const localSandbox = (outsideSandbox: boolean): PermissionContextSandbox => ({
+    bashNetworkHintVersion: 1,
     boundary: "operation",
     workingRoot: "/project",
     network: { kind: "allowlist", hostsCount: 1 },
@@ -1375,6 +1376,15 @@ describe("permission context v2: the device sandbox and the approver per crossin
     };
     expect(permissionContextText(p)).toContain("Bash: use localhost");
     expect(permissionContextText(p)).not.toContain("proxy variables");
+  });
+
+  it("keeps pre-hint sandbox text and fingerprints distinct from new recordings", () => {
+    const p = sandboxed("request-approval", false);
+    if (!p.sandbox) throw new Error("Expected a recorded sandbox");
+    const current = permissionSandboxHash(p.sandbox);
+    delete p.sandbox.bashNetworkHintVersion;
+    expect(permissionContextText(p)).not.toContain("Bash:");
+    expect(permissionSandboxHash(p.sandbox)).not.toBe(current);
   });
 
   const allowedBash =
@@ -1484,6 +1494,7 @@ describe("permission context v2: the device sandbox and the approver per crossin
           outerNetwork: { kind: "open-public" },
         },
         sandbox: {
+          bashNetworkHintVersion: 1,
           boundary: "instance",
           workingRoot: "/project",
           network: { kind: "open-public", hostsCount: 0 },
@@ -1533,6 +1544,7 @@ describe("permission context v2: the device sandbox and the approver per crossin
           outerNetwork: { kind: "allowlist", hosts: ["api.example.com"] },
         },
         sandbox: {
+          bashNetworkHintVersion: 1,
           boundary: "instance",
           workingRoot: "/project",
           network: { kind: "allowlist", hostsCount: 1 },
@@ -1581,6 +1593,7 @@ describe("permission context v2: the device sandbox and the approver per crossin
               outerNetwork: { kind: "allowlist", hosts: ["api.example.com"] },
             },
             sandbox: {
+              bashNetworkHintVersion: 1,
               boundary: "instance",
               workingRoot: "/project",
               network: { kind: "allowlist", hostsCount: 1 },

@@ -191,7 +191,7 @@ function ownerLines(
     `Writable directories: ${arrayText(writable)}.`,
     "Readable files: the whole machine except secrets and credentials.",
     "Network: the internet and localhost are open; a private address (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, fc00::/7) is asked for when a command first reaches it; cloud metadata addresses are always closed.",
-    bashNetworkHint(box),
+    ...(box.bashNetworkHintVersion === 1 ? [bashNetworkHint(box)] : []),
   ];
   if (p.execution === "scheduled")
     return [
@@ -277,7 +277,8 @@ export function permissionContextText(payload: PermissionContextV2): string {
           : "Filesystem: the provisioned device environment as its existing OS user; no additional OS privileges.",
       );
     lines.push(networkLine(s), outerLine(s.outerNetwork));
-    if (box !== null) lines.push(bashNetworkHint(box), ...approverLines(p, box));
+    if (box?.bashNetworkHintVersion === 1) lines.push(bashNetworkHint(box));
+    if (box !== null) lines.push(...approverLines(p, box));
     else lines.push(unsandboxedPolicyLine(p));
   } else if (p.availability.state !== "supported") {
     lines.push(
