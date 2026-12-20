@@ -61,7 +61,7 @@
     "grant": "Grant access",
     "grantHint": "Save this task, then review device access before enabling unattended runs.",
     "none": "None",
-    "takeover": "Take over or switch mode",
+    "switchMode": "Switch mode",
     "launch": "Start a local agent session",
     "confirm": "Confirm",
     "launchScopeShort": "{agent} · {mode} · {root}",
