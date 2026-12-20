@@ -83,6 +83,7 @@ export interface PermissionSet {
     channelCredentials?: NonNullable<ExtensionPermissions["channelCredentials"]>;
     secretReferences?: SecretReferenceDeclaration[];
     pushDelivery?: NonNullable<ExtensionPermissions["pushDelivery"]>;
+    arkDiscovery?: NonNullable<ExtensionPermissions["arkDiscovery"]>;
     credentialPlacements?: CredentialPlacementDeclaration[];
     secretsRawRead?: SecretRawReadDeclaration[];
     storage: boolean;
@@ -310,6 +311,7 @@ export function buildPermissionSet(input: {
       ...(p.pushDelivery?.length && {
         pushDelivery: [...p.pushDelivery].sort((a, b) => cmp(a.id, b.id)),
       }),
+      ...(p.arkDiscovery && { arkDiscovery: p.arkDiscovery }),
       ...(p.credentialPlacements?.length && {
         credentialPlacements: [...p.credentialPlacements].sort((a, b) => cmp(a.id, b.id)),
       }),

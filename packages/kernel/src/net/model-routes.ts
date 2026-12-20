@@ -423,17 +423,32 @@ export function reviewModelPath(d: CredentialPlacementDeclaration): string {
           .paths(d.operation, d.method, d.pathPrefix)
           .map((path) => path.replace(MODEL_SEGMENT, "/{id}"))
           .join(" | ")
-      : d.pathPrefix;
+      : d.platformCredential
+        ? d.pathPrefix
+        : `${d.pathPrefix.replace(/\/$/, "")}/** (any subpath or query)`;
   }
-  const row = vendorRegionRoutes[d.destination.profile].rows.find(
+  const rows = vendorRegionRoutes[d.destination.profile].rows.filter(
     (r) =>
       r.operation === d.operation &&
       r.method === d.method &&
       vendorDeclared(r.path) === d.pathPrefix,
   );
-  if (!row) return d.pathPrefix;
+  return rows.map(reviewVendorRow).join(" | ") || d.pathPrefix;
+}
+
+function reviewVendorRow(row: VendorRow): string {
+  const headers = Object.entries(row.headers ?? {}).map(([name, value]) => {
+    const label =
+      name === "x-dashscope-sse"
+        ? "X-DashScope-SSE"
+        : name === "x-dashscope-async"
+          ? "X-DashScope-Async"
+          : name;
+    return `${label}: ${value}`;
+  });
+  const suffix = headers.length ? ` [${headers.join(", ")}]` : "";
   const path = row.path.replace(TASK_SEGMENT, "/{id}");
-  if (!row.query) return path;
+  if (!row.query) return path + suffix;
   const query = Object.entries(row.query).map(([key, rule]) => {
     const value =
       rule.kind === "model"
@@ -445,5 +460,5 @@ export function reviewModelPath(d: CredentialPlacementDeclaration): string {
             : `{${rule.values.join("|")}}`;
     return `${key}=${value}`;
   });
-  return `${path}?${query.join("&")}`;
+  return `${path}?${query.join("&")}${suffix}`;
 }

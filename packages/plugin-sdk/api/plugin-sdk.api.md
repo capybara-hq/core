@@ -153,16 +153,78 @@ export type AnswerDecision = "allow" | "allow-session" | "deny" | "cancel" | "ch
 export function appearanceIssues(manifest: PluginManifest, themeIds: readonly string[]): string[];
 
 // @public
+export const ARK_DISCOVERY_KEY = "permissions.net.credential-exchange:ark-v1:ListEndpoints";
+
+// @public
 export const ARK_REGION_PROFILE: Readonly<{
     readonly name: "ark-v1";
     readonly regionField: "region";
     readonly defaultRegion: "cn-beijing";
     readonly prefix: "/api/v3";
+    readonly listEndpoints: Readonly<{
+        readonly method: "POST";
+        readonly path: "/";
+        readonly query: "Action=ListEndpoints&Version=2024-01-01";
+        readonly origins: Readonly<{
+            "cn-beijing": "https://ark.cn-beijing.volcengineapi.com";
+            "cn-shanghai": "https://ark.cn-shanghai.volcengineapi.com";
+        }>;
+        readonly body: z.ZodType<ArkEndpointPage>;
+    }>;
     readonly origins: Readonly<{
         "cn-beijing": "https://ark.cn-beijing.volces.com";
         "cn-shanghai": "https://ark.cn-shanghai.volces.com";
     }>;
 }>;
+
+// @public
+export interface ArkDiscovery {
+    listEndpoints(body: ArkEndpointPage): Promise<ArkDiscoveryResult>;
+    readonly present: boolean;
+}
+
+// @public
+export type ArkDiscoveryDeclaration = z.infer<typeof arkDiscoverySchema>;
+
+// @public
+export type ArkDiscoveryResult = {
+    ok: true;
+    Result: {
+        TotalCount?: number;
+        Items: Array<{
+            Id: string;
+            Name: string;
+            Status: string;
+            ModelReference?: {
+                FoundationModel: {
+                    Name: string;
+                    ModelVersion: string;
+                };
+            };
+        }>;
+    };
+} | {
+    ok: false;
+    reason: "management_credentials_invalid" | "management_access_denied" | "management_unavailable" | "management_transport" | "management_vendor_error" | "management_invalid_response" | "management_refused";
+};
+
+// @public
+export const arkDiscoverySchema: z.ZodObject<{
+    profile: z.ZodLiteral<"ark-v1">;
+    action: z.ZodLiteral<"ListEndpoints">;
+    accessKeyId: z.ZodLiteral<"management.accessKeyId">;
+    secretAccessKey: z.ZodLiteral<"management.secretAccessKey">;
+    purpose: z.ZodObject<{
+        en: z.ZodString;
+        zh: z.ZodString;
+    }, z.core.$strict>;
+}, z.core.$strict>;
+
+// @public
+export interface ArkEndpointPage {
+    PageNumber: number;
+    PageSize: number;
+}
 
 // @public
 export function asCode(s: string): string;
@@ -2888,6 +2950,7 @@ export interface ExtensionPermissions {
     agents?: {
         read: true;
     };
+    arkDiscovery?: ArkDiscoveryDeclaration;
     bus?: boolean;
     channelCredentials?: ChannelCredentialDeclaration[];
     client?: boolean;
@@ -4400,6 +4463,7 @@ export type ModelCacheMechanism = "explicit" | "implicit" | "none";
 
 // @public
 export interface ModelCallOptions {
+    readonly arkDiscovery?: ArkDiscovery;
     config?: unknown;
     credentialPresent?: Readonly<Record<string, boolean>>;
     orgId?: string;
@@ -5420,7 +5484,7 @@ export const PERMISSION_CATALOG: {
 export const PERMISSION_CATALOG_VERSION = 15;
 
 // @public
-export const PERMISSION_DECLARATION_KEYS: readonly ["fullAccess", "net", "kv", "lock", "bus", "queue", "outbox", "secrets", "secretReferences", "credentialPlacements", "channelCredentials", "pushDelivery", "identityPolicy", "secretsRawRead", "http", "tools", "silentTools", "hooks", "policyHooks", "models", "storage", "network", "ui", "client", "setupChecks", "dialIn", "deviceAccess", "triggers", "inbox", "agents", "conversations", "people", "personalCredentials"];
+export const PERMISSION_DECLARATION_KEYS: readonly ["fullAccess", "net", "kv", "lock", "bus", "queue", "outbox", "secrets", "secretReferences", "arkDiscovery", "credentialPlacements", "channelCredentials", "pushDelivery", "identityPolicy", "secretsRawRead", "http", "tools", "silentTools", "hooks", "policyHooks", "models", "storage", "network", "ui", "client", "setupChecks", "dialIn", "deviceAccess", "triggers", "inbox", "agents", "conversations", "people", "personalCredentials"];
 
 // @public
 export const PERMISSION_FAMILIES: PermissionFamily[];
@@ -6487,6 +6551,7 @@ export const SETUP_GUIDE_PLACES: readonly ["channel-connection", "connector-temp
 
 // @public
 export interface SetupCheckArgs {
+    readonly arkDiscovery?: ArkDiscovery;
     readonly config: unknown;
     readonly locale: "en" | "zh";
     readonly mode: string | null;
