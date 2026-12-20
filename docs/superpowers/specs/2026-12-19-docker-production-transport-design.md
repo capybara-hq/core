@@ -591,9 +591,21 @@ new network destination or listener is authorized here.
   without links. Run exactly the reviewed entry, args and environment with the SDK socket
   and state variables. A matching running launch is idempotent. Reap a replaced launch and
   its relays first. `ifRunning` uses only `service.status` and never starts work.
+- **Service isolation.** Keep the socket, code and state directories below a private parent
+  owned by `capybara-svc` with mode 0700 and root-owned ancestors. Only root and
+  `capybara-svc` can traverse it. The `sandbox` user cannot connect to, read or replace the
+  socket or write code or state. Before connecting, root checks the socket type, owner
+  (`capybara-svc`) and mode (0600). Before sending any bytes, root checks `SO_PEERCRED`
+  on the connected descriptor for uid `capybara-svc` and a pid inside the exact supervised
+  launch. Refuse and close on any mismatch.
+- **Image conformance on both transports.** Start a service and verify a request succeeds.
+  Give a command running as `sandbox` the real socket and state paths. Require permission
+  denial both when it attempts to connect and when it tries to create a file in the state
+  directory. Verify the service received no connection, no file appeared and the kernel can
+  still make a request to that launch.
 - The kernel mints a fresh lowercase UUIDv4 relay id and binds it to the allocation generation
   (opaque string), service, incarnation and exact running launch. Root verifies the binding on
-  every step. Connect only to that launch's Unix socket and check peer identity. Use the SDK
+  every step. Connect only to that launch's Unix socket. Use the SDK
   service message codec. For `kind: "request"`, write the request envelope, one assembled body
   and read one answer within the caller's deadline. For `kind: "stream"`, write the stream
   envelope. The kernel supplies the first viewer context before any panel bytes. Neither
