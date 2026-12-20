@@ -121,6 +121,8 @@ export const AUDIT_ACTION_KEYS: Readonly<Record<string, string>> = {
   "device.cloud_orphan_found": "deviceOrphanFound",
   "device.cloud_orphan_deleted_with_head": "deviceOrphanDeletedWithHead",
   "device.e2b_marker_initialized": "deviceE2bMarkerInitialized",
+  "device.cloud_legacy_delete_requested": "deviceCloudLegacyDeleteRequested",
+  "device.cloud_legacy_deleted": "deviceCloudLegacyDeleted",
   "device_engine.enrolled": "deviceEngineEnrolled",
   "device_engine.mode_raised": "deviceEngineModeRaised",
   "device_engine.reenrolled": "deviceEngineReenrolled",

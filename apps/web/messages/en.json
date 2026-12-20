@@ -5675,6 +5675,8 @@
         "deviceOrphanFound": "Found a leftover device resource at the provider",
         "deviceOrphanDeletedWithHead": "Deleted a leftover device resource with the newest provider key",
         "deviceE2bMarkerInitialized": "Recorded the E2B marker secret check",
+        "deviceCloudLegacyDeleteRequested": "Requested deletion of a legacy E2B sandbox",
+        "deviceCloudLegacyDeleted": "Deleted a legacy E2B sandbox",
         "deviceEngineEnrolled": "Enrolled the device Engine",
         "deviceEngineModeRaised": "Raised the device Engine pairing to paired",
         "deviceEngineReenrolled": "Re-enrolled the device Engine",

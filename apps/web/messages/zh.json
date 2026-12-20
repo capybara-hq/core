@@ -5663,6 +5663,8 @@
         "deviceOrphanFound": "在服务商处发现了遗留的设备资源",
         "deviceOrphanDeletedWithHead": "用最新的服务商密钥删除了遗留的设备资源",
         "deviceE2bMarkerInitialized": "记录了 E2B 标记密钥的校验值",
+        "deviceCloudLegacyDeleteRequested": "请求删除旧版 E2B 沙箱",
+        "deviceCloudLegacyDeleted": "删除了旧版 E2B 沙箱",
         "deviceEngineEnrolled": "登记了设备 Engine",
         "deviceEngineModeRaised": "将设备 Engine 配对提升为双引擎校验",
         "deviceEngineReenrolled": "重新登记了设备 Engine",
