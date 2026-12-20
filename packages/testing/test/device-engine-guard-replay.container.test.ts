@@ -27,9 +27,9 @@ import { waitFor } from "../src/kernel-helpers.js";
 // docker-api.ts (fixtures/device-docker-requests.json; core imports no plugin), through the real
 // pinned HAProxy with docker/sandbox-proxy/haproxy.cfg and the real device-engine guard, against a
 // real Docker Engine. Each line has its expected outcome: forwarded with the Engine's status, or
-// refused by the guard with a fixed reason. Today's container and network create bodies do not
+// refused by HAProxy or the guard. The retired container and network create bodies do not
 // pass the guard's allowlist (#2315; C4 replaces them): those lines are expected refusals, and the
-// replay then creates the same names with full-profile bodies so the lines after them run on real
+// replay then creates the same names through the guard so the lines after them run on real
 // containers.
 //
 // Linux only. The guard refuses an Engine socket in group 0, and Docker Desktop's is root:root;
@@ -291,19 +291,40 @@ describe.skipIf(skip !== null)(
         });
       }
 
-      /** A hard refusal ends the guard connection: a new one attests for the lines after it. */
-      async function reattest() {
-        // The same client connection never reaches the attested guard connection again: HAProxy
-        // either closes it too, or dials a fresh guard connection that has not attested.
-        const after = await client.request("GET", "/v1.44/version").then(
-          (answer) => reasonOf(answer).reason ?? `forwarded ${answer.status}`,
-          () => "closed",
-        );
-        expect(["closed", "not_attested"]).toContain(after);
+      // The pinned ACL already requires inline seccomp. Check its refusal, then
+      // exercise the guard's independent policy on the same recorded body.
+      async function legacyCreate(line: Recorded, reason: string, profile: unknown) {
+        const denied = await send(line);
+        expect(denied.status, denied.text).toBe(403);
+        expect(denied.text).not.toContain("device_engine_guard");
         client.destroy();
         ({ client, answer } = await attested());
         expect(answer.status).toBe(200);
         attestedAt = Date.now();
+
+        const headers = { "x-capybara-src": "replay", "Content-Type": "application/json" };
+        async function throughGuard(body: unknown) {
+          const direct = await guard.connect();
+          try {
+            expect((await direct.attest(undefined, headers)).status).toBe(200);
+            const response = await direct.request(line.method, fill(line.target), {
+              headers,
+              body: JSON.stringify(body),
+            });
+            if (response.status === 403) {
+              // Hard refusals close the attested connection.
+              await expect(direct.request("GET", "/v1.44/version", { headers })).rejects.toThrow();
+            }
+            return response;
+          } finally {
+            direct.destroy();
+          }
+        }
+        const rejected = await throughGuard(JSON.parse(fill(JSON.stringify(line.body))));
+        expect(rejected.status).toBe(403);
+        expect(reasonOf(rejected)).toEqual({ code: "device_engine_guard", reason });
+        const created = await throughGuard(profile);
+        expect(created.status, created.text).toBe(201);
       }
 
       async function upgrade(line: Recorded) {
@@ -375,33 +396,21 @@ describe.skipIf(skip !== null)(
             await refused("network_refused");
             break;
           case "POST /v1.44/containers/create?name={name}-egress":
-            // No Runtime: in device-only mode only runc or runsc runs.
-            await refused("runtime_refused");
-            await reattest();
-            expect(
-              (
-                await send(
-                  line,
-                  profileCreate([{ Source: `${NAME}-egress-conf`, Target: "/config" }]),
-                )
-              ).status,
-            ).toBe(201);
+            await legacyCreate(
+              line,
+              "runtime_refused",
+              profileCreate([{ Source: `${NAME}-egress-conf`, Target: "/config" }]),
+            );
             break;
           case "POST /v1.44/containers/create?name={name}":
-            // `no-new-privileges:true` and tmpfs uid / gid / rw are off the profile's allowlist.
-            await refused("create_refused");
-            await reattest();
-            expect(
-              (
-                await send(
-                  line,
-                  profileCreate([
-                    { Source: `${FS}-workspace`, Target: "/workspace" },
-                    { Source: `${FS}-bg`, Target: "/var/lib/capybara/bg" },
-                  ]),
-                )
-              ).status,
-            ).toBe(201);
+            await legacyCreate(
+              line,
+              "create_refused",
+              profileCreate([
+                { Source: `${FS}-workspace`, Target: "/workspace" },
+                { Source: `${FS}-bg`, Target: "/var/lib/capybara/bg" },
+              ]),
+            );
             break;
           case "POST /v1.44/containers/{name}-egress/start":
           case "POST /v1.44/containers/{name}/start":
