@@ -11,6 +11,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
 import { configFields, unreachableSecrets } from "../../config/fields.js";
+import { declaresVendorRow } from "../../net/model-routes.js";
 import type { OfficialNpmRevision } from "../../packages/official-publisher.js";
 import { UNTRUSTED_SCHEMA_MAX_BYTES } from "../../tools/validate.js";
 import { identitySourceShapeFits } from "../execution-realm.js";
@@ -577,6 +578,10 @@ export function assertIsolatedSection(
           return { secret, platformOnly: level === "platform" };
         });
         if (error) throw new Error(error);
+        if (placement.destination.kind === "vendor-region" && !declaresVendorRow(placement))
+          throw new Error(
+            "A vendor-region credential placement must name a reviewed vendor request",
+          );
       }
     }
   } else if (manifest.config.deployment.length || permissions?.credentialPlacements?.length) {

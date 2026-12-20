@@ -25,12 +25,14 @@ import {
   SILENT_TOOL_KEY_PREFIX,
   secretReferenceKey,
   type UiDropReason,
+  vendorRegionOrigins,
 } from "@capybara-hq/plugin-sdk";
 import type { PluginScope } from "../catalog/scope.js";
 import type { ReportBodyInput } from "../client/client.schemas.js";
 import { pluginSchemaName } from "../ctx/create-ctx.js";
 import { EXTENSION_RLS_PREDICATE } from "../db/extension-rls-predicate.js";
 import { isDestructiveSql, splitSqlStatements } from "../db/sql-statements.js";
+import { vendorRegionPrefix } from "../net/model-routes.js";
 import {
   AGENTS_KEY,
   CLIENT_KEY,
@@ -422,8 +424,13 @@ export function permissionKeyItems(keys: string[]): PermissionItem[] {
   });
 }
 
+/** A vendor-region destination shows every origin its profile can choose, verbatim. */
 const destinationLabel = (destination: CredentialDestination) =>
-  destination.kind === "origin" ? destination.origin : `config:${destination.field}`;
+  destination.kind === "origin"
+    ? destination.origin
+    : destination.kind === "vendor-region"
+      ? `vendor-region:${destination.profile} {${vendorRegionOrigins(destination.profile).join(" | ")}}${vendorRegionPrefix(destination.profile)}`
+      : `config:${destination.field}`;
 
 /** Group declared permissions in display order, omitting empty groups. */
 export function permissionGroups(

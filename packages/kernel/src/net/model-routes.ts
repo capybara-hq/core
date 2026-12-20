@@ -1,5 +1,11 @@
 import { createHash } from "node:crypto";
-import type { CredentialPlacementDeclaration } from "@capybara-hq/plugin-sdk";
+import {
+  ARK_REGION_PROFILE,
+  BAILIAN_REGION_PROFILE,
+  type CredentialPlacementDeclaration,
+  type VendorRegionProfile,
+  vendorRegionBase,
+} from "@capybara-hq/plugin-sdk";
 import type { PlatformRoute } from "./platform-routes.js";
 
 export type ModelBinding = { origin: string; prefix: string; endpoint?: string };
@@ -189,4 +195,212 @@ export function modelConsentKey(route: ModelRoute, b: ModelBinding) {
       .update(JSON.stringify([route.plugin, route.alias, b.endpoint ?? null, b.origin, b.prefix]))
       .digest("hex")
   );
+}
+
+/** Headers only the host sets on a credentialed model request: the child setting one refuses. */
+const CHILD_AUTHORITY_HEADERS = ["authorization", "cookie", "x-api-key"] as const;
+export function childSetsAuthority(headers: RequestInit["headers"] | undefined): boolean {
+  const set = new Headers(headers);
+  return CHILD_AUTHORITY_HEADERS.some((name) => set.has(name));
+}
+
+/** One closed query value: an enumerated literal, a bounded decimal or the call's own model id. */
+type QueryRule =
+  | { kind: "enum"; values: readonly string[] }
+  | { kind: "int"; min: number; max: number }
+  | { kind: "model" };
+/** A closed query schema: every key is required, no other key is accepted. */
+type QuerySchema = Readonly<Record<string, QueryRule>>;
+/** One reviewed vendor-region request, its path relative to the profile's base prefix. */
+interface VendorRow {
+  operation: CredentialPlacementDeclaration["operation"];
+  method: "GET" | "POST";
+  /** A literal path, or ending in `/{task}`: one task id segment. */
+  path: string;
+  query?: QuerySchema;
+  /** The exact vendor headers (names lowercase) and values the child may pass. */
+  headers?: Readonly<Record<string, string>>;
+}
+const TASK_SEGMENT = "/{task}";
+/** A DashScope task id (a UUID in practice), one segment: no `%`, `/` or dot segment. */
+const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9-]{0,127}$/;
+const bailianList = {
+  page_no: { kind: "int", min: 1, max: 1000 },
+  page_size: { kind: "enum", values: ["200"] },
+  supports: { kind: "enum", values: ["inference"] },
+  language: { kind: "enum", values: ["zh-CN", "en-US"] },
+} as const satisfies QuerySchema;
+const sse = { "x-dashscope-sse": "enable" } as const;
+/**
+ * The reviewed requests of each vendor-region profile, exactly the calls the official plugins make
+ * (plugins/ark/src, plugins/bailian/src). Only listed rows may carry DashScope headers.
+ */
+export const vendorRegionRoutes: Readonly<
+  Record<VendorRegionProfile, { rows: readonly VendorRow[] }>
+> = {
+  "ark-v1": {
+    rows: [
+      { operation: "model-provider.listModels", method: "GET", path: "/models" },
+      { operation: "model-provider.stream", method: "POST", path: "/chat/completions" },
+      { operation: "model-provider.embed", method: "POST", path: "/embeddings/multimodal" },
+      { operation: "model-provider.generateImage", method: "POST", path: "/images/generations" },
+    ],
+  },
+  "bailian-v1": {
+    rows: [
+      {
+        operation: "model-provider.listModels",
+        method: "GET",
+        path: "/models",
+        query: bailianList,
+      },
+      // findModel: the stream's endpoint lookup lists only the call's own model.
+      {
+        operation: "model-provider.stream",
+        method: "GET",
+        path: "/models",
+        query: { ...bailianList, model: { kind: "model" } },
+      },
+      {
+        operation: "model-provider.stream",
+        method: "POST",
+        path: "/services/aigc/text-generation/generation",
+        headers: sse,
+      },
+      {
+        operation: "model-provider.stream",
+        method: "POST",
+        path: "/services/aigc/multimodal-generation/generation",
+        headers: sse,
+      },
+      {
+        operation: "model-provider.embed",
+        method: "POST",
+        path: "/services/embeddings/text-embedding/text-embedding",
+      },
+      {
+        operation: "model-provider.generateImage",
+        method: "POST",
+        path: "/services/aigc/multimodal-generation/generation",
+      },
+      {
+        operation: "model-provider.generateImage",
+        method: "POST",
+        path: "/services/aigc/text2image/image-synthesis",
+        headers: { "x-dashscope-async": "enable" },
+      },
+      { operation: "model-provider.generateImage", method: "GET", path: "/tasks/{task}" },
+    ],
+  },
+};
+/** The base prefix a profile owns; placement paths are relative to it. */
+export function vendorRegionPrefix(profile: VendorRegionProfile): string {
+  return profile === "ark-v1" ? ARK_REGION_PROFILE.prefix : BAILIAN_REGION_PROFILE.prefix;
+}
+function vendorDeclared(path: string) {
+  return path.endsWith(TASK_SEGMENT) ? path.slice(0, -TASK_SEGMENT.length) : path;
+}
+/** Whether a vendor-region placement names a reviewed row of its profile. */
+export function declaresVendorRow(d: CredentialPlacementDeclaration): boolean {
+  if (
+    d.destination.kind !== "vendor-region" ||
+    !Object.hasOwn(vendorRegionRoutes, d.destination.profile)
+  )
+    return false;
+  return vendorRegionRoutes[d.destination.profile].rows.some(
+    (row) =>
+      row.operation === d.operation &&
+      row.method === d.method &&
+      vendorDeclared(row.path) === d.pathPrefix,
+  );
+}
+/** One query component after exactly one decode; `+` and anything still escaped refuse. */
+function decodeOnce(raw: string): string | undefined {
+  if (raw.includes("+")) return;
+  let value: string;
+  try {
+    value = decodeURIComponent(raw);
+  } catch {
+    return;
+  }
+  return value.includes("%") ? undefined : value;
+}
+function queryMatches(url: URL, schema: QuerySchema | undefined, model: string | undefined) {
+  if (!schema) return url.search === "" && !url.href.includes("?");
+  if (!url.search.startsWith("?")) return false;
+  const seen = new Map<string, string>();
+  for (const part of url.search.slice(1).split("&")) {
+    const eq = part.indexOf("=");
+    if (eq < 1) return false;
+    const key = decodeOnce(part.slice(0, eq));
+    const value = decodeOnce(part.slice(eq + 1));
+    if (!key || !value || seen.has(key) || !Object.hasOwn(schema, key)) return false;
+    seen.set(key, value);
+  }
+  for (const [key, rule] of Object.entries(schema)) {
+    const value = seen.get(key);
+    if (value === undefined) return false;
+    if (rule.kind === "enum" && !rule.values.includes(value)) return false;
+    if (rule.kind === "model" && (model === undefined || value !== model)) return false;
+    if (rule.kind === "int") {
+      if (!/^[1-9][0-9]{0,9}$/.test(value)) return false;
+      const n = Number(value);
+      if (n < rule.min || n > rule.max) return false;
+    }
+  }
+  return true;
+}
+export function dashScopeHeadersAllowed(headers: Headers, allowed?: VendorRow["headers"]) {
+  for (const [name, value] of headers) {
+    if (!name.startsWith("x-dashscope-")) continue;
+    if (!allowed || !Object.hasOwn(allowed, name) || allowed[name] !== value) return false;
+  }
+  return true;
+}
+/**
+ * Whether one credentialed request is exactly a reviewed row of the placement's vendor-region
+ * profile: the origin and base prefix the profile derives from the same effective config, the
+ * declared operation and method, the exact path (one task id segment at most), the closed query
+ * schema (`model` bound to the call's own model id) and the vendor header allowlist. A child
+ * setting Authorization, Cookie or X-Api-Key refuses.
+ */
+export function vendorRequestAllowed(
+  d: CredentialPlacementDeclaration,
+  call: { config: unknown; model?: string | undefined },
+  url: URL,
+  method: string,
+  headers: RequestInit["headers"] | undefined,
+): boolean {
+  if (d.destination.kind !== "vendor-region" || method !== d.method) return false;
+  const profile = d.destination.profile;
+  const routes = Object.hasOwn(vendorRegionRoutes, profile)
+    ? vendorRegionRoutes[profile]
+    : undefined;
+  const base = vendorRegionBase(profile, call.config);
+  if (
+    !routes ||
+    !base ||
+    url.origin !== base.origin ||
+    url.username ||
+    url.password ||
+    url.href.includes("#")
+  )
+    return false;
+  if (!url.pathname.startsWith(base.prefix + "/")) return false;
+  const path = url.pathname.slice(base.prefix.length);
+  const set = new Headers(headers);
+  if (childSetsAuthority(set)) return false;
+  return routes.rows.some((row) => {
+    if (
+      row.operation !== d.operation ||
+      row.method !== method ||
+      vendorDeclared(row.path) !== d.pathPrefix
+    )
+      return false;
+    if (row.path.endsWith(TASK_SEGMENT)) {
+      const prefix = vendorDeclared(row.path) + "/";
+      if (!path.startsWith(prefix) || !TASK_ID.test(path.slice(prefix.length))) return false;
+    } else if (row.path !== path) return false;
+    return queryMatches(url, row.query, call.model) && dashScopeHeadersAllowed(set, row.headers);
+  });
 }

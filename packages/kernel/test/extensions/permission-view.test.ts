@@ -643,6 +643,36 @@ it("shows both exchange destinations and treats the exact operation key as sensi
   ).not.toBe(key);
 });
 
+it("shows every origin a vendor-region placement can reach, verbatim", () => {
+  const placement: CredentialPlacementDeclaration = {
+    id: "chat",
+    scheme: "bearer",
+    field: "apiKey",
+    operation: "model-provider.stream",
+    destination: { kind: "vendor-region", profile: "bailian-v1" },
+    pathPrefix: "/services/aigc/text-generation/generation",
+    method: "POST",
+    placement: { kind: "bearer" },
+    purpose: { en: "Chat", zh: "对话" },
+  };
+  expect(
+    permissionGroups({
+      ...base,
+      permissions: { ...base.permissions, credentialPlacements: [placement] },
+    }),
+  ).toMatchObject([
+    {
+      category: "secrets",
+      entries: [
+        {
+          value:
+            "placement:chat (bearer): POST vendor-region:bailian-v1 {https://dashscope-us.aliyuncs.com | https://dashscope.aliyuncs.com | https://{workspaceId}.cn-beijing.maas.aliyuncs.com | https://{workspaceId}.ap-southeast-1.maas.aliyuncs.com | https://{workspaceId}.cn-hongkong.maas.aliyuncs.com | https://{workspaceId}.ap-northeast-1.maas.aliyuncs.com | https://{workspaceId}.eu-central-1.maas.aliyuncs.com}/api/v1/services/aigc/text-generation/generation from config:apiKey",
+        },
+      ],
+    },
+  ]);
+});
+
 it("shows the reviewed emailVerified rule on the identity exchange entry", () => {
   const purpose = { en: "Sign in with Example.", zh: "使用示例登录。" };
   const policy = identityPolicySchema.parse({

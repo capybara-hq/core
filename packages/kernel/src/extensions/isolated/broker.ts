@@ -31,6 +31,7 @@ import { loggedHost } from "../../devices/public-suffix.js";
 import { asPlatform, withOrgScope } from "../../infra/database/org-scope.js";
 import { linkSignals } from "../../linked-signal.js";
 import { idleTimeoutRefusal, modelStreamTransportIdle } from "../../net/idle-bound.js";
+import { childSetsAuthority, dashScopeHeadersAllowed } from "../../net/model-routes.js";
 import {
   type ConnectorReferences,
   isConnectorReference,
@@ -682,10 +683,19 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
         : modelStreamTransportIdle(scope.model.idleMs));
     const init = requestInit.parse(initValue);
     const config = scope.credentialConfig;
-    const gateway =
-      config && "scope" in config
-        ? ctx.modelGateway?.select(config, requested, init.method)
-        : undefined;
+    const modelCall = config && "scope" in config;
+    if (
+      modelCall &&
+      (childSetsAuthority(init.headers) ||
+        (secretRef === undefined && !dashScopeHeadersAllowed(new Headers(init.headers))))
+    )
+      return refuse();
+    const gateway = modelCall
+      ? ctx.modelGateway?.select(config, requested, init.method)
+      : undefined;
+    // URL parsing removes dot segments before the route matcher can see them.
+    if (modelCall && (gateway || secretRef !== undefined) && requested.href !== urlValue)
+      return refuse();
     const url = gateway?.url ?? requested;
     if (
       gateway &&
@@ -716,6 +726,7 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
             },
             init.redirect,
             scope.model?.confirm,
+            { plugin: options.plugin, headers: init.headers },
           )
         : undefined;
     const credential =
@@ -775,12 +786,14 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
           idleTimeoutMs,
         );
       }
+      const imageResult =
+        config?.operation === "model-provider.generateImage" && credential === undefined;
       return await ctx.net.fetch(
         url.href,
         request,
         {
           ...(org !== undefined && { orgId: org }),
-          ...(org !== undefined && inherited && { publicOnly: true as const }),
+          ...(org !== undefined && (inherited || imageResult) && { publicOnly: true as const }),
           ...(idleTimeoutMs !== undefined && { idleTimeoutMs }),
         },
         // A platform setup probe must satisfy broker policy unless the host uses a live alias.

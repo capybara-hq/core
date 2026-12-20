@@ -6,6 +6,7 @@ import {
 import type { KernelNetCredential } from "../../ctx/net.js";
 import { currentScope } from "../../infra/database/org-scope.js";
 import {
+  childSetsAuthority,
   type ModelRoute,
   matchesModelDeclaration,
   modelBinding,
@@ -168,7 +169,8 @@ export function createModelGateway(host: Host) {
               !isDeepStrictEqual(placed.placement, route.model.placement)
         )
           return deny("placement");
-        if (new Headers(init.headers).has("x-api-key")) return deny("headers");
+        // Authorization, Cookie and X-Api-Key are the host's alone, on keyless calls too.
+        if (childSetsAuthority(init.headers)) return deny("headers");
         const sources: AbortSignal[] = [];
         const privateValues: string[] = binding.prefix ? [binding.prefix] : [];
         let reason = "consent";
