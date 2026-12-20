@@ -21,6 +21,7 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import { linkSignals } from "../linked-signal.js";
+import { estimateTextTokens } from "../runtime/context/tokens.js";
 import { embeddingDeniedAudit, type HookRunner } from "../runtime/hook-calls.js";
 import { modelDeniedText } from "../runtime/model-call.js";
 import {
@@ -55,6 +56,8 @@ export const EMBED_MAX_INPUTS = 2048;
  *   writes one `hook.denied` audit row and rejects with `ApiError("model.hook_denied")` (403) whose
  *   message is the one a denied run step fails with: no provider call, no usage row. A call with no input sends nothing
  *   and fires nothing;
+ * - refuses, with `ModelError("invalid_request")` before any hook or provider call, an input whose
+ *   kernel token estimate (`estimateTextTokens`) is over the model's `maxInputTokens`;
  * - splits the input into batches of the model's `maxBatch`, calls the provider's `embed` once per
  *   batch in order with the extension's signal (plus the request's own `signal`), each batch
  *   limited by `models.embedTimeoutMs` (`ModelError("timeout")`), checks each result ({@link validateEmbedResult}: a
@@ -204,6 +207,17 @@ export class ModelEmbeddings {
     }
     const model = { provider: t.ref.provider, id: t.ref.model };
     if (req.input.length === 0) return { vectors: [], model, dimensions };
+    // The kernel's estimate against the listing's limit, for every tier alike (an isolated
+    // provider checks it again before dispatch): no hook, no provider call for an input over it.
+    req.input.forEach((text, i) => {
+      const tokens = estimateTextTokens(text);
+      if (tokens > t.info.maxInputTokens) {
+        throw new ModelError(
+          "invalid_request",
+          `Input ${i} is about ${tokens} tokens, over the ${t.info.maxInputTokens} input tokens model ${model.provider}/${model.id} accepts`,
+        );
+      }
+    });
     const vectors: number[][] = [];
     /** Input tokens of the batches the provider answered (billed even if the call fails later). */
     let inputTokens = 0;

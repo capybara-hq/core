@@ -186,6 +186,20 @@ describe("ctx.models.embed", () => {
     expect(out.vectors.every((v) => v.length === 8)).toBe(true);
   });
 
+  it("refuses an input over the listing's maxInputTokens by the kernel estimate, before any call", async () => {
+    await map(PROBE);
+    // probe-embed accepts 512 input tokens: a CJK character counts one, four ASCII characters one
+    for (const input of [["中".repeat(513)], ["t0", "x".repeat(2049)], ["🌐".repeat(257)]]) {
+      const err = await rejection(ctx().models.embed({ orgId, purpose: PURPOSE, input }));
+      expect(err).toBeInstanceOf(ModelError);
+      expect(err).toMatchObject({ kind: "invalid_request" });
+    }
+    expect(embedProbe().calls).toEqual([]);
+    expect(await db.selectFrom("model_usage").select("id").execute()).toEqual([]);
+    const input = ["x".repeat(2048), "中".repeat(512)];
+    expect((await ctx().models.embed({ orgId, purpose: PURPOSE, input })).vectors).toHaveLength(2);
+  });
+
   it("passes dimensions and inputType through, and refuses dimensions the model lacks", async () => {
     await map(PROBE);
     const out = await ctx().models.embed({
