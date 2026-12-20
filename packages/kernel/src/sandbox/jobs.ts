@@ -1,6 +1,5 @@
-import { getQueueToken } from "@nestjs/bullmq";
 import { Inject, Injectable } from "@nestjs/common";
-import type { Job, Queue } from "bullmq";
+import type { Job } from "bullmq";
 import { LockService } from "../infra/lock/lock.service.js";
 import type { OutboxService } from "../infra/outbox/outbox.service.js";
 import { LockedCron } from "../infra/schedule/locked-cron.decorator.js";
@@ -53,7 +52,7 @@ export function oweDeviceDestroy(
 
 /**
  * One-off job: start a device over with empty files (`resetFileSystem`; data
- * `{ deviceId }`, job id {@link resetFilesJobId}).
+ * `{ deviceId, expectedResets }`, job id {@link resetFilesJobId}).
  */
 export const SANDBOX_RESET_FILES_JOB = "sandbox-reset-files";
 
@@ -64,34 +63,20 @@ export const SANDBOX_RESET_FILES_JOB = "sandbox-reset-files";
 export const resetFilesJobId = (deviceId: string): string =>
   `${SANDBOX_RESET_FILES_JOB}-${deviceId}`;
 
-/**
- * The producer of {@link SANDBOX_RESET_FILES_JOB} (destroys are owed through the outbox,
- * {@link oweDeviceDestroy}); `MaintenanceProcessor` consumes both.
- */
-@Injectable()
-export class SandboxJobs {
-  constructor(
-    @Inject(getQueueToken(MAINTENANCE_QUEUE_NAME)) private readonly queue: Pick<Queue, "add">,
-  ) {}
-
-  /**
-   * Enqueues the reset of a device's files (see {@link resetFilesJobId}): retried on failure
-   * (the exclusive lease not obtained in time, the provider failing); a job that failed all its
-   * attempts is removed, so the id never blocks a later request.
-   */
-  async resetFiles(deviceId: string): Promise<void> {
-    await this.queue.add(
-      SANDBOX_RESET_FILES_JOB,
-      { deviceId },
-      {
-        jobId: resetFilesJobId(deviceId),
-        attempts: 5,
-        backoff: { type: "exponential", delay: 30_000 },
-        removeOnComplete: true,
-        removeOnFail: true,
-      },
-    );
-  }
+/** Bind retries to the files admitted by the audit transaction, including after a new use. */
+export function oweFileReset(
+  outbox: Pick<OutboxService, "add">,
+  deviceId: string,
+  orgId: string,
+  expectedResets: number,
+): Promise<boolean> {
+  return outbox.add({
+    queue: MAINTENANCE_QUEUE_NAME,
+    name: SANDBOX_RESET_FILES_JOB,
+    jobId: resetFilesJobId(deviceId),
+    data: { deviceId, expectedResets },
+    orgId,
+  });
 }
 
 /**
@@ -102,9 +87,9 @@ export async function runSandboxResetFiles(
   sandbox: Pick<SandboxService, "resetFileSystem">,
   job: Pick<Job, "data">,
 ): Promise<void> {
-  const id = (job.data as { deviceId?: unknown }).deviceId;
-  if (typeof id !== "string") return;
-  await sandbox.resetFileSystem(id);
+  const { deviceId, expectedResets } = job.data as { deviceId: string; expectedResets: number };
+  if (typeof deviceId !== "string" || !Number.isSafeInteger(expectedResets)) return;
+  await sandbox.resetFileSystem(deviceId, expectedResets);
 }
 
 /**

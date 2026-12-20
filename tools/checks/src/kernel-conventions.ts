@@ -328,14 +328,6 @@ export const KC_EXCEPTIONS: readonly KcException[] = [
   },
   {
     rule: "kc-enqueue-via-outbox",
-    path: "packages/kernel/src/sandbox/jobs.ts",
-    within: "resetFiles",
-    reason:
-      "a files reset is a request-time action that no write owes (the audit row only records the " +
-      "request): the request fails when the add fails, so it is not owed work (ruling R28)",
-  },
-  {
-    rule: "kc-enqueue-via-outbox",
     path: "packages/kernel/src/channels/actions.ts",
     within: "handle",
     reason:

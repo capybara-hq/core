@@ -3304,7 +3304,7 @@ export class SandboxService {
    * creates a new one. Nothing to do without a row. Throws `device.unavailable` while the device's
    * provider is not loaded, or when its instance row names another provider.
    */
-  async resetFileSystem(deviceId: string): Promise<void> {
+  async resetFileSystem(deviceId: string, expectedResets?: number): Promise<void> {
     const loaded = await this.loadedFor(deviceId);
     const lease = await this.leases.acquireExclusive(
       deviceId,
@@ -3322,7 +3322,10 @@ export class SandboxService {
         .selectAll()
         .where("device_id", "=", deviceId)
         .executeTakeFirst();
-      if (!row) return;
+      // Under the exclusive lease, a completed reset has already advanced this counter.
+      // A late replay must leave even a newly provisioned workspace untouched.
+      if (!row || (expectedResets !== undefined && row.fs_resets !== expectedResets)) return;
+      if (row.fs_resets > 0 && row.fs_status === "none" && row.status === "none") return;
       if (row.provider !== null && row.provider !== p.plugin) {
         throw deviceInstanceForeign(p.plugin, row.provider);
       }

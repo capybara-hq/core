@@ -10,7 +10,6 @@ import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
 import { StepLogModule } from "../runtime/step-log.js";
 import { DeviceReportsModule } from "./device-reports.module.js";
 import { DeviceServices } from "./device-services.js";
-import { SandboxJobs } from "./jobs.js";
 import { SandboxLeases } from "./leases.js";
 import { LoopbackGrantLock, LoopbackGrants } from "./loopback-grants.js";
 import { LoopbackLivePorts } from "./loopback-live-ports.js";
@@ -56,7 +55,6 @@ import { NetworkLedger } from "./service-network-ledger.js";
   providers: [
     SandboxService,
     SandboxLeases,
-    SandboxJobs,
     CommandReviewService,
     ServiceNetworkAuthority,
     ServiceNetworkDelivery,
@@ -76,7 +74,6 @@ import { NetworkLedger } from "./service-network-ledger.js";
     LoopbackGrants,
     OperationIntentsModule,
     OperationAuthorityModule,
-    SandboxJobs,
     CommandReviewService,
     DeviceReportsModule,
   ],

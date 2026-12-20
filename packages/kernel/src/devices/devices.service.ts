@@ -39,7 +39,7 @@ import type { OrgRole } from "../orgs/roles.js";
 import { roleAtLeast } from "../orgs/roles.js";
 import { deviceHasOwner } from "../sandbox/device-owner.js";
 import { DeviceReports } from "../sandbox/device-reports.js";
-import { oweDeviceDestroy, SandboxJobs } from "../sandbox/jobs.js";
+import { oweDeviceDestroy, oweFileReset } from "../sandbox/jobs.js";
 import { revokeLoopbackGrantsOfDevice } from "../sandbox/loopback-grant-records.js";
 import type { DeviceLimits, DeviceNetwork, SandboxMode } from "../sandbox/modes.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
@@ -285,8 +285,7 @@ export class DevicesService {
     >,
     @Inject(SandboxService)
     private readonly sandbox: Pick<SandboxService, "devicePolicy" | "deviceLimits" | "limitsState">,
-    @Inject(SandboxJobs) private readonly sandboxJobs: Pick<SandboxJobs, "resetFiles">,
-    /** Owes a deleted device's destruction in the delete's transaction. */
+    /** Commits destruction and file reset obligations with the corresponding audit. */
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
     @Inject(DeviceAccess) private readonly access: Pick<DeviceAccess, "usable">,
     /** Whether a dial-in device's machine is connected now. */
@@ -998,12 +997,11 @@ export class DevicesService {
 
   /**
    * Starts one of the person's devices over with empty files (after
-   * `device.files_lost`): records the request (audit), then, after the commit, enqueues the
+   * `device.files_lost`): records the audit and owes the
    * `sandbox-reset-files` job (deterministic id per device), whose worker waits for running
    * commands and destroys any instance and the file system; the next use creates new ones. Its
    * provider must be on (`device.unavailable`) and offer a reset (its report's `reset`, else
-   * `device.files_on_device`). An enqueue failure is thrown
-   * (the request can be repeated: the reset is idempotent).
+   * `device.files_on_device`).
    */
   async resetFiles(
     orgId: string,
@@ -1013,10 +1011,9 @@ export class DevicesService {
     auditDetail?: Record<string, unknown>,
   ): Promise<void> {
     await this.recordReset(orgId, accountId, id, actorTokenId, auditDetail);
-    await this.sandboxJobs.resetFiles(id);
   }
 
-  /** The check and audit row of {@link resetFiles}, committed before the job is enqueued. */
+  /** The audit and reset obligation commit together, including under a run claim. */
   @Transactional()
   private async recordReset(
     orgId: string,
@@ -1035,6 +1032,17 @@ export class DevicesService {
       target: id,
       ...(auditDetail !== undefined && { detail: auditDetail }),
     });
+    const instance = await this.db
+      .selectFrom("device_instances")
+      .select(["fs_resets", "fs_status", "status"])
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", id)
+      .executeTakeFirst();
+    // A device with no instance yet has no files to wipe. Never target a future first use.
+    if (!instance) return;
+    if (instance.fs_resets > 0 && instance.fs_status === "none" && instance.status === "none")
+      return;
+    await oweFileReset(this.outbox, id, orgId, instance.fs_resets);
   }
 
   /**

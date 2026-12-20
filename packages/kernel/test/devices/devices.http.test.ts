@@ -22,9 +22,15 @@ import { SettingsService } from "../../src/identity/settings.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { OutboxDispatcher } from "../../src/infra/outbox/outbox.dispatcher.js";
 import * as orgSettings from "../../src/orgs/settings.service.js";
 import * as deviceSettings from "../../src/sandbox/device-sandbox-settings.js";
-import { deviceDestroyJobId } from "../../src/sandbox/jobs.js";
+import {
+  deviceDestroyJobId,
+  resetFilesJobId,
+  runSandboxResetFiles,
+  SANDBOX_RESET_FILES_JOB,
+} from "../../src/sandbox/jobs.js";
 import { PermissionConfigPublication } from "../../src/sandbox/permission-config-publication.js";
 import { PermissionFacts } from "../../src/sandbox/permission-facts.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
@@ -667,6 +673,68 @@ describe("devices API", () => {
         .where("job_id", "=", deviceDestroyJobId(id))
         .execute(),
     ).toEqual([]);
+  });
+
+  it("recovers a committed reset after a crash before enqueue and ignores redelivery", async () => {
+    const me = await member();
+    const { id } = await create(me.req, "Reset recovery");
+    const at = await useOf(me.id, id);
+    const write = (body: string) =>
+      use(at, (h, p, _i, sig) =>
+        p.writeFile(h, "/workspace/reset.txt", new TextEncoder().encode(body), sig),
+      );
+    await write("old");
+    const jobId = resetFilesJobId(id);
+    const dispatcher = k.app.get(OutboxDispatcher);
+    const fast = vi.spyOn(dispatcher, "dispatchOwn").mockResolvedValue(undefined);
+    const relay = vi
+      .spyOn(dispatcher, "dispatchDue")
+      .mockResolvedValue({ sent: 0, failed: 0, dead: 0 });
+    const pending = () =>
+      db
+        .selectFrom("outbox")
+        .select(["job_name", "data"])
+        .where("job_id", "=", jobId)
+        .where("org_id", "=", orgId)
+        .executeTakeFirst();
+    let owed: Awaited<ReturnType<typeof pending>>;
+    try {
+      // Stop at the transaction boundary, before any post-commit enqueue could run.
+      await withOrgScope(orgId, () =>
+        k.app.get(DevicesService)["recordReset"](orgId, me.id, id, undefined),
+      );
+      owed = await pending();
+      expect(owed).toMatchObject({ job_name: SANDBOX_RESET_FILES_JOB, data: { deviceId: id } });
+    } finally {
+      fast.mockRestore();
+      relay.mockRestore();
+    }
+    const instance = () =>
+      db
+        .selectFrom("device_instances")
+        .select(["fs_resets", "fs_status"])
+        .where("device_id", "=", id)
+        .executeTakeFirstOrThrow();
+    if (!owed) throw new Error("Missing reset obligation");
+    await drainOutbox(k.app, { jobId });
+    await waitFor(
+      async () => (await instance()).fs_status === "none",
+      20_000,
+      "the recovered wipe",
+    );
+    expect((await instance()).fs_resets).toBe(1);
+    const redeliver = () =>
+      withOrgScope(orgId, () => runSandboxResetFiles(sandbox, { data: owed.data }));
+    await redeliver();
+    await withOrgScope(orgId, () => sandbox.resetFileSystem(id));
+    expect((await instance()).fs_resets).toBe(1);
+    await write("replacement");
+    await redeliver();
+    expect((await instance()).fs_resets).toBe(1);
+    const read = await use(at, (h, p, _i, sig) =>
+      p.readFile(h, "/workspace/reset.txt", { maxBytes: 100, signal: sig }),
+    );
+    expect(new TextDecoder().decode(read?.data)).toBe("replacement");
   });
 
   it("reset files after files_lost", async () => {
