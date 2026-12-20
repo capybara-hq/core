@@ -36,20 +36,17 @@ const raw = {
   Result: { Items: [{ ...item, extra: canary }], TotalCount: 1, extra: canary },
   extra: canary,
 };
-function fixture(response: unknown = raw, status = 200, region = "cn-beijing") {
+function fixture(response: unknown = raw, status = 200, region = "cn-beijing", present = true) {
   const send = vi.fn(async (_url: string, _init: RequestInit) =>
     Response.json(response, { status }),
   );
   const grant = vi.fn(async () => true);
-  const discovery = arkDiscovery(
-    { ...config, region },
-    {
-      grant,
-      send,
-      signal: new AbortController().signal,
-      now: () => new Date("2026-11-08T01:02:03.456Z"),
-    },
-  );
+  const discovery = arkDiscovery(present ? { ...config, region } : { region }, {
+    grant,
+    send,
+    signal: new AbortController().signal,
+    now: () => new Date("2026-11-08T01:02:03.456Z"),
+  });
   return { send, grant, discovery };
 }
 it.each([
@@ -237,15 +234,41 @@ it.each([true, false])(
   },
 );
 
-it.each([200, 403])(
-  "sends the isolated setup callback only projected RPC data for HTTP %i",
-  async (status) => {
-    const { discovery } = fixture(
-      status === 200
-        ? raw
-        : { ResponseMetadata: { Error: { Code: "AccessDenied", Message: canary } } },
+it.each([
+  ["success", 200, raw, true],
+  [
+    "management_access_denied",
+    403,
+    { ResponseMetadata: { Error: { Code: "AccessDenied", Message: canary } } },
+    true,
+  ],
+  [
+    "management_access_denied",
+    200,
+    { ResponseMetadata: { Error: { Code: "PermissionDenied", Message: canary } } },
+    true,
+  ],
+  [
+    "management_vendor_error",
+    500,
+    { ResponseMetadata: { Error: { Code: "Busy", Message: canary } } },
+    true,
+  ],
+  ["management_invalid_response", 200, { Result: { Items: canary } }, true],
+  ["management_transport", 200, raw, true],
+  ["management_unavailable", 200, raw, false],
+  ["management_refused", 200, raw, false],
+] as const)(
+  "routes isolated setup through signed discovery for %s (HTTP %i)",
+  async (expected, status, body, sent) => {
+    const { discovery, send, grant } = fixture(
+      body,
       status,
+      config.region,
+      expected !== "management_unavailable",
     );
+    if (expected === "management_transport") send.mockRejectedValueOnce(new Error(canary));
+    if (expected === "management_refused") grant.mockResolvedValue(false);
     const signal = new AbortController().signal;
     const frames: unknown[] = [];
     const broker = createIsolatedBroker({
@@ -273,20 +296,39 @@ it.each([200, 403])(
       run: async (args: SetupCheckArgs) => {
         frames.push(args);
         const reply = await args.arkDiscovery?.listEndpoints(page);
-        expect(reply).toEqual(
-          status === 200
-            ? { ok: true, Result: { Items: [item], TotalCount: 1 } }
-            : { ok: false, reason: "management_access_denied" },
-        );
+        if (expected !== "success") {
+          expect(reply).toStrictEqual({ ok: false, reason: expected });
+          if (!reply || reply.ok) throw new Error("Expected a fixed reason");
+          return { status: "failing", reason: { en: reply.reason, zh: reply.reason } };
+        }
+        expect(reply).toEqual({ ok: true, Result: { Items: [item], TotalCount: 1 } });
         return { status: "ok" };
       },
     });
     ledger.seal();
-    await ledger.handler("setup.check:management")(
-      [{ target: { kind: "extension-deployment" }, arkDiscovery: { present: true } }],
+    const result = await ledger.handler("setup.check:management")(
+      [{ target: { kind: "extension-deployment" }, arkDiscovery: { present: discovery.present } }],
       signal,
       { region: config.region },
     );
+    expect(result).toEqual(
+      expected === "success"
+        ? { status: "ok" }
+        : { status: "failing", reason: { en: expected, zh: expected } },
+    );
+    expect(send).toHaveBeenCalledTimes(sent ? 1 : 0);
+    if (sent) {
+      expect(send).toHaveBeenCalledWith(
+        "https://ark.cn-beijing.volcengineapi.com/?Action=ListEndpoints&Version=2024-01-01",
+        expect.objectContaining({
+          method: "POST",
+          headers: expect.objectContaining({
+            authorization: expect.stringMatching(/^HMAC-SHA256 /),
+          }),
+        }),
+      );
+    }
+    frames.push(result);
     for (const value of [canary, ...Object.values(management), "Signature="])
       expect(JSON.stringify(frames)).not.toContain(value);
   },
