@@ -1416,6 +1416,7 @@ export function buildModelRequest(input: BuildModelRequestInput): {
       // no runs, so no request is ever built from these
       case "external_user_message":
       case "external_message":
+      case "external_notice":
       case "external_activity":
       case "external_request":
       case "external_request_answered":
