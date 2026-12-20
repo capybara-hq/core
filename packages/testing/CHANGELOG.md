@@ -1,5 +1,79 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.109
+
+### Minor Changes
+
+- a63abca: E2B create finality (#2312), behind the device provider fixture. An E2B create writes its intent
+  first: the reservation, a pending intent with its request digest and a reconcile job, capped at
+  one pending create per device and four per org. The send has a database-time budget; a definite
+  reply binds and a definite E2B refusal retires, and anything else stays pending. The
+  `device-create-reconcile` worker job waits for the database fence, claims the intent, looks the
+  allocation up by its marker with its own key version and adopts only this request's sandbox,
+  settles no effect when there is none, and hands several (or a foreign echo) to cloud erasure
+  recovery with a `create_multiple` orphan record. Failed lookups back off; 20 failures or 7 days
+  end the create unresolved. New metrics: `capybara.device.e2b_create_intents`,
+  `e2b_create_refused`, `e2b_create_settled{outcome,by}` and `e2b_create_reconcile_failures`.
+  
+  `startFakeE2B` gains `dropReplyNext(match)` (the effect happens, the reply is lost) and
+  `GET /sandboxes/{id}`.
+- c3b12b0: Add E2B lifecycle and v2 agent work behind the isolated device provider fixture. The kernel
+  pins each private envd destination, records network writers and stop requests, and resolves
+  name-based cleanup through the allocation ledger. The E2B fake supports streamed input,
+  network readback and an injectable supervisor for transport tests.
+
+### Patch Changes
+
+- 3a0f7de: Run CLI test children with enforced row-level security and report unscoped queries to the parent test.
+- a522140: Record `botId` (the numeric prefix before `:`) on fake Telegram `messages` and `edits`, and add `FakeTelegramServer.message(chatId, messageId, botId?)` for bot-scoped message lookup.
+- 837da49: Bind the model registration of any isolated revision that provides `model-provider@2`, keyed by
+  the reviewed archive sha512 its grant is bound to, with embedding inputs counted by the kernel's
+  token estimator against the host-resolved listing. The point stays unmarked: until 4.4a a model
+  provider runs isolated only under the isolation test seam, whose `modelProviderFixture` is now an
+  admission flag per plugin instead of an archive pin.
+- 837da49: An isolated lane start checks the package tree it stages for the child against the file digests
+  of the reviewed archive (a configured archive's snapshot, an install's verified package bytes),
+  held outside the cache, and refuses a tampered, planted or missing file before the guard sees it.
+- 102a954: Run Lark event discovery and the long connection in the gateway under a reviewed channel grant.
+- 173c26b: Run provider conformance against packed isolated plugins and compare model calls across tiers. Add a test-only dual-replica gate for holding a named plugin's KV writes.
+- 86e9025: Export the kernel's `assertIsolatedToolSchema` check from `@capybara-hq/kernel` and re-export it
+  from `@capybara-hq/testing`, so plugin test suites can validate their tool input schemas against
+  the exact isolated tool-schema subset without copying it.
+- Updated dependencies [bae5b73]
+- Updated dependencies [66d4803]
+- Updated dependencies [2d2586d]
+- Updated dependencies [30cec88]
+- Updated dependencies [b56acbc]
+- Updated dependencies [a63abca]
+- Updated dependencies [f59a447]
+- Updated dependencies [c3b12b0]
+- Updated dependencies [5437ca5]
+- Updated dependencies [68a5b0b]
+- Updated dependencies [837da49]
+- Updated dependencies [15cf01b]
+- Updated dependencies [7b9d452]
+- Updated dependencies [e42bfa0]
+- Updated dependencies [837da49]
+- Updated dependencies [837da49]
+- Updated dependencies [837da49]
+- Updated dependencies [ed61534]
+- Updated dependencies [102a954]
+- Updated dependencies [0938544]
+- Updated dependencies [837da49]
+- Updated dependencies [173c26b]
+- Updated dependencies [1a0b01c]
+- Updated dependencies [9e15968]
+- Updated dependencies [defe546]
+- Updated dependencies [a89ea0e]
+- Updated dependencies [6ccf683]
+- Updated dependencies [88620c1]
+- Updated dependencies [86e9025]
+- Updated dependencies [bae5b73]
+- Updated dependencies [bae5b73]
+  - @capybara-hq/kernel@0.1.0-rc.202
+  - @capybara-hq/plugin-sdk@0.1.0-rc.138
+  - @capybara-hq/plugin-tools@0.1.0-rc.47
+
 ## 0.1.0-rc.108
 
 ### Patch Changes
