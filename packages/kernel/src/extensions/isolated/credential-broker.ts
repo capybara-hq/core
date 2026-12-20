@@ -15,10 +15,9 @@ import type { KernelExtensionNet, KernelNetCredential } from "../../ctx/net.js";
 import { linkSignals } from "../../linked-signal.js";
 import {
   dashScopeHeadersAllowed,
+  declaredModelRoute,
   declaresVendorRow,
-  matchesModelDeclaration,
   modelIds,
-  modelRoutes,
   vendorRequestAllowed,
 } from "../../net/model-routes.js";
 import { isolatedConfigFingerprint } from "../effective-config.js";
@@ -384,7 +383,7 @@ export class ConfigCredentialBroker {
     rewritten: () => void,
     redirect: "follow" | "error" | "manual" = "error",
     confirmSnapshot?: () => Promise<void>,
-    request?: { plugin: string; headers: RequestInit["headers"] },
+    headers?: RequestInit["headers"],
   ): KernelNetCredential | undefined {
     const ref = invocation.resolveHandle(id, requester);
     if (!(ref instanceof ConfigReference)) return;
@@ -410,26 +409,24 @@ export class ConfigCredentialBroker {
             },
             url,
             method,
-            request?.headers,
+            headers,
           )))
     )
       return refuse();
     if (
       "scope" in ref.config &&
       ref.declaration.destination.kind !== "vendor-region" &&
-      !dashScopeHeadersAllowed(new Headers(request?.headers))
+      !dashScopeHeadersAllowed(new Headers(headers))
     )
       return refuse();
-    // The public Anthropic placement uses the same exact paths as the private gateway.
     const d = ref.declaration;
-    if ("scope" in ref.config && request?.plugin === "anthropic" && d.pathPrefix === "/v1/models") {
-      const route = modelRoutes.find((r) => r.plugin === "anthropic");
+    const route = declaredModelRoute(d);
+    if ("scope" in ref.config && route) {
       const path = url.pathname.slice(ref.prefix.length - d.pathPrefix.length);
       if (
-        !route ||
-        !matchesModelDeclaration(route, d) ||
         url.href !== url.origin + url.pathname ||
-        !route.policy(d.operation, path, "", method, modelIds(route, ref.config))
+        route.policy(d.operation, path, "", method, modelIds(route, ref.config))?.declared !==
+          d.pathPrefix
       )
         return refuse();
     }

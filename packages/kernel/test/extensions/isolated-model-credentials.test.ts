@@ -809,7 +809,7 @@ describe("anthropic model retrieval", () => {
         "one",
         declarations[1],
         undefined,
-        "anthropic",
+        "renamed",
       );
       scope.credentialConfig = {
         ...streaming,
@@ -828,6 +828,32 @@ describe("anthropic model retrieval", () => {
       try {
         await retrieve("/claude-x");
         await expect(retrieve(suffix)).rejects.toThrow();
+        expect(sent).toHaveBeenCalledOnce();
+      } finally {
+        codec.close();
+      }
+    },
+  );
+  it.each(["/batches", "/count_tokens", "?x=1"])(
+    "refuses undeclared message suffix %s",
+    async (suffix) => {
+      const schema = z.object({ baseUrl: z.string(), apiKey: secret(z.string()) });
+      const { scope, codec, call, sent } = setup(false, schema, undefined, "one", declarations[2]);
+      scope.credentialConfig = {
+        ...streaming,
+        source: "copy",
+        config: { ...snapshot, apiKey: "fixture" },
+      };
+      const post = async (tail: string) =>
+        call(
+          "net.fetch",
+          snapshot.baseUrl + "/v1/messages" + tail,
+          { method: "POST", headers: [] },
+          { secretRef: await call("secrets.configReference", "chat") },
+        );
+      try {
+        await post("");
+        await expect(post(suffix)).rejects.toThrow();
         expect(sent).toHaveBeenCalledOnce();
       } finally {
         codec.close();
@@ -908,11 +934,13 @@ describe("anthropic model retrieval", () => {
       "GET /anthropic/v1/models/claude-x",
     ]);
   });
-  it("retrieves any id in the grammar when the effective config shows no catalog", async () => {
+  it("allows only the list GET when the effective config has no catalog", async () => {
     const bare = { baseUrl: snapshot.baseUrl };
     const { gate, sent } = gateway(() => bare);
-    await fetchVia(gate, { ...listing, config: bare } as never, "/v1/models/claude-z");
-    expect(sent).toEqual(["GET /anthropic/v1/models/claude-z"]);
+    const call = { ...listing, config: bare } as never;
+    await expect(fetchVia(gate, call, "/v1/models/claude-z")).rejects.toThrow(route.error);
+    await fetchVia(gate, call, "/v1/models");
+    expect(sent).toEqual(["GET /anthropic/v1/models"]);
   });
   it.each([
     ["another method", streaming, "/v1/models/claude-x", "POST"],
@@ -1038,7 +1066,19 @@ describe("vendor-region credential placements", () => {
     ["a missing workspace", vendor("bailian-v1", "POST", generation), { region: "eu-central-1" }],
     ["an unreviewed path prefix", vendor("ark-v1", "POST", "/chat"), {}],
   ] as const)("refuses to issue a reference for %s", async (_name, declaration, config) => {
-    await expect(run(declaration, config, "https://ark.cn-beijing.volces.com/")).rejects.toThrow();
+    const { scope, codec, call } = setup(false, schema, undefined, "one", declaration);
+    scope.credentialConfig = {
+      ...org,
+      operation: "model-provider.stream",
+      model: "qwen-plus",
+      source: "copy",
+      config: { apiKey: "fixture", ...config },
+    };
+    try {
+      await expect(call("secrets.configReference", "chat")).rejects.toThrow();
+    } finally {
+      codec.close();
+    }
   });
   it.each([
     [

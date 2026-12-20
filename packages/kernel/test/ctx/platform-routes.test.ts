@@ -298,7 +298,9 @@ describe("model platform routes", () => {
         placement: { kind: "named-header", name: "x-api-key" },
         declared: "/v1/models",
       });
-      expect(get("listModels", "/v1/models/claude-x.1_a:b-2", "any")?.declared).toBe("/v1/models");
+      expect(get("listModels", "/v1/models/claude-x.1_a:b-2", ["claude-x.1_a:b-2"])?.declared).toBe(
+        "/v1/models",
+      );
       expect(get("stream", "/v1/models/claude-x", ["claude-x"])?.path).toBe("/v1/models/claude-x");
       expect(get("listModels", "/v1/models", undefined)?.path).toBe("/v1/models");
     });
@@ -306,14 +308,20 @@ describe("model platform routes", () => {
       ["another method", "stream", "/v1/models/claude-x", ["claude-x"], "POST"],
       ["a query", "stream", "/v1/models/claude-x?beta=true", ["claude-x"], "GET"],
       ["two segments", "stream", "/v1/models/claude-x/y", ["claude-x"], "GET"],
-      ["two segments in a listing", "listModels", "/v1/models/claude-x/y", "any", "GET"],
-      ["a dot segment", "listModels", "/v1/models/..", "any", "GET"],
-      ["an encoded slash", "listModels", "/v1/models/a%2Fb", "any", "GET"],
-      ["a percent escape", "listModels", "/v1/models/claude%2Dx", "any", "GET"],
-      ["an empty id", "listModels", "/v1/models/", "any", "GET"],
+      ["two segments in a listing", "listModels", "/v1/models/claude-x/y", ["claude-x/y"], "GET"],
+      ["a dot segment", "listModels", "/v1/models/..", [".."], "GET"],
+      ["an encoded slash", "listModels", "/v1/models/a%2Fb", ["a%2Fb"], "GET"],
+      ["a percent escape", "listModels", "/v1/models/claude%2Dx", ["claude%2Dx"], "GET"],
+      ["an empty id", "listModels", "/v1/models/", [""], "GET"],
       ["another model in stream", "stream", "/v1/models/claude-y", ["claude-x"], "GET"],
       ["an unconfigured listing id", "listModels", "/v1/models/claude-y", ["claude-x"], "GET"],
-      ["an overlong id", "listModels", `/v1/models/c${"x".repeat(128)}`, "any", "GET"],
+      [
+        "an overlong id",
+        "listModels",
+        `/v1/models/c${"x".repeat(128)}`,
+        [`c${"x".repeat(128)}`],
+        "GET",
+      ],
       ["the list path in stream", "stream", "/v1/models", ["claude-x"], "GET"],
       ["an id without its binding", "stream", "/v1/models/claude-x", undefined, "GET"],
     ] as const)("refuses %s", (_name, operation, path, ids, verb) => {
@@ -328,13 +336,13 @@ describe("model platform routes", () => {
       expect(
         matchesModelDeclaration(route, { ...retrieve, operation: "model-provider.listModels" }),
       ).toBe(true);
-      expect(get("stream", "/v1/models", "any")).toBeUndefined();
-      expect(get("stream", "/v1/models/x/y", "any")).toBeUndefined();
+      expect(get("stream", "/v1/models", ["claude-x"])).toBeUndefined();
+      expect(get("stream", "/v1/models/x/y", ["x/y"])).toBeUndefined();
     });
     it("binds a {model} segment to the call's model or the configured catalog", () => {
       expect(modelIds(route, { config: { models: ["a"] }, model: "b" })).toEqual(["b"]);
       expect(modelIds(route, { config: { models: ["a", "c"] } })).toEqual(["a", "c"]);
-      expect(modelIds(route, { config: {} })).toBe("any");
+      expect(modelIds(route, { config: {} })).toEqual([]);
       expect(modelIds(route, { config: { models: "a" } })).toEqual([]);
       expect(modelIds(route, { config: { models: [1] } })).toEqual([]);
       const other = modelRoute("deepseek");

@@ -32,7 +32,7 @@ import type { ReportBodyInput } from "../client/client.schemas.js";
 import { pluginSchemaName } from "../ctx/create-ctx.js";
 import { EXTENSION_RLS_PREDICATE } from "../db/extension-rls-predicate.js";
 import { isDestructiveSql, splitSqlStatements } from "../db/sql-statements.js";
-import { vendorRegionPrefix } from "../net/model-routes.js";
+import { reviewModelPath, vendorRegionPrefix } from "../net/model-routes.js";
 import {
   AGENTS_KEY,
   CLIENT_KEY,
@@ -479,7 +479,7 @@ export function permissionGroups(
     );
   }
   for (const item of p.credentialPlacements ?? []) {
-    const dest = `${item.method} ${destinationLabel(item.destination)}${item.pathPrefix}`;
+    const dest = `${item.method} ${destinationLabel(item.destination)}${reviewModelPath(item)}`;
     const source =
       item.scheme === "credential-exchange"
         ? ` via POST ${destinationLabel(item.exchange.destination)}${item.exchange.path}`

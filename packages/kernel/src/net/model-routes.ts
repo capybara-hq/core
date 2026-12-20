@@ -12,10 +12,9 @@ export type ModelBinding = { origin: string; prefix: string; endpoint?: string }
 export type ModelPlacement = { kind: "bearer" } | { kind: "named-header"; name: string };
 /**
  * The model ids a `{model}` path segment may name in one call: the call's own resolved model
- * (stream), the configured catalog (listModels), or any id in the grammar when the effective config
- * shows no catalog. Absent, a `{model}` row refuses.
+ * (stream) or the configured catalog (listModels). Absent, a `{model}` row refuses.
  */
-export type ModelIds = readonly string[] | "any";
+export type ModelIds = readonly string[];
 /** One model id path segment: Anthropic's id grammar, bounded. No `%`, `/` or dot segment. */
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const MODEL_SEGMENT = "/{model}";
@@ -24,6 +23,7 @@ export interface ModelRoute extends PlatformRoute {
   /** `catalog`: the config field listing the configured model ids, if the provider has one. */
   model: { key: string; placement: ModelPlacement; catalog?: string };
   /** Whether a declaration's operation, method and path prefix name a row of the table. */
+  paths(operation: string, verb: string, pathPrefix: string): string[];
   declares(operation: string, verb: string, pathPrefix: string): boolean;
 }
 const chat = ["model-provider.stream", "POST", "/chat/completions"] as const;
@@ -39,7 +39,7 @@ function matchesPath(row: string, path: string, models: ModelIds | undefined) {
   const prefix = declaredPrefix(row) + "/";
   if (models === undefined || !path.startsWith(prefix)) return false;
   const id = path.slice(prefix.length);
-  return MODEL_ID.test(id) && (models === "any" || models.includes(id));
+  return MODEL_ID.test(id) && models.includes(id);
 }
 function row(
   plugin: string,
@@ -62,10 +62,15 @@ function row(
     error: "Model request refused",
     declared: (p) =>
       p.credentialPlacements?.some((d) => matchesModelDeclaration(route, d)) === true,
+    paths(operation, verb, pathPrefix) {
+      return operations
+        .filter(
+          ([op, v, path]) => op === operation && v === verb && declaredPrefix(path) === pathPrefix,
+        )
+        .map(([, , path]) => path);
+    },
     declares(operation, verb, pathPrefix) {
-      return operations.some(
-        ([op, v, path]) => op === operation && v === verb && declaredPrefix(path) === pathPrefix,
-      );
+      return route.paths(operation, verb, pathPrefix).length > 0;
     },
     policy(operation, method, _credential, verb, models) {
       const hit = operations.find(
@@ -84,7 +89,7 @@ function row(
 }
 /**
  * The ids a `{model}` segment may name for one call: a model call names only its own model; a
- * listing names one of the configured catalog ids, or any id in the grammar without a catalog.
+ * listing names one of the configured catalog ids.
  * A catalog that is not a list of strings names none.
  */
 export function modelIds(
@@ -94,7 +99,6 @@ export function modelIds(
   if (call.model !== undefined) return [call.model];
   if (route.model.catalog === undefined) return [];
   const value = (call.config as Record<string, unknown> | undefined)?.[route.model.catalog];
-  if (value === undefined) return "any";
   return Array.isArray(value) && value.every((id) => typeof id === "string") ? value : [];
 }
 export const modelRoutes = [
@@ -403,4 +407,43 @@ export function vendorRequestAllowed(
     } else if (row.path !== path) return false;
     return queryMatches(url, row.query, call.model) && dashScopeHeadersAllowed(set, row.headers);
   });
+}
+
+/** Public placements matching a reviewed row follow that row regardless of package name. */
+export function declaredModelRoute(d: CredentialPlacementDeclaration) {
+  return modelRoutes.find((route) => matchesModelDeclaration(route, d));
+}
+
+/** Render the same path and query constraints the broker uses. */
+export function reviewModelPath(d: CredentialPlacementDeclaration): string {
+  if (d.destination.kind !== "vendor-region") {
+    const route = declaredModelRoute(d);
+    return route
+      ? route
+          .paths(d.operation, d.method, d.pathPrefix)
+          .map((path) => path.replace(MODEL_SEGMENT, "/{id}"))
+          .join(" | ")
+      : d.pathPrefix;
+  }
+  const row = vendorRegionRoutes[d.destination.profile].rows.find(
+    (r) =>
+      r.operation === d.operation &&
+      r.method === d.method &&
+      vendorDeclared(r.path) === d.pathPrefix,
+  );
+  if (!row) return d.pathPrefix;
+  const path = row.path.replace(TASK_SEGMENT, "/{id}");
+  if (!row.query) return path;
+  const query = Object.entries(row.query).map(([key, rule]) => {
+    const value =
+      rule.kind === "model"
+        ? "{id}"
+        : rule.kind === "int"
+          ? `${rule.min}..${rule.max}`
+          : rule.values.length === 1
+            ? rule.values[0]
+            : `{${rule.values.join("|")}}`;
+    return `${key}=${value}`;
+  });
+  return `${path}?${query.join("&")}`;
 }

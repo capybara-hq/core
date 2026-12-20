@@ -684,12 +684,7 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
     const init = requestInit.parse(initValue);
     const config = scope.credentialConfig;
     const modelCall = config && "scope" in config;
-    if (
-      modelCall &&
-      (childSetsAuthority(init.headers) ||
-        (secretRef === undefined && !dashScopeHeadersAllowed(new Headers(init.headers))))
-    )
-      return refuse();
+    if (modelCall && childSetsAuthority(init.headers)) return refuse();
     const gateway = modelCall
       ? ctx.modelGateway?.select(config, requested, init.method)
       : undefined;
@@ -726,9 +721,12 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
             },
             init.redirect,
             scope.model?.confirm,
-            { plugin: options.plugin, headers: init.headers },
+            init.headers,
           )
         : undefined;
+    // Placements already checked their row. No other credential kind passes DashScope headers.
+    if (modelCall && !placement && !dashScopeHeadersAllowed(new Headers(init.headers)))
+      return refuse();
     const credential =
       secretRef === undefined
         ? undefined
