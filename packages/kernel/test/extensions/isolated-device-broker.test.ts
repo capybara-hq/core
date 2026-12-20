@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { getEventListeners } from "node:events";
+import { PassThrough } from "node:stream";
 import * as sdk from "@capybara-hq/plugin-sdk";
 import { DEVICE_PROVIDER_EXTENSION_POINT } from "@capybara-hq/plugin-sdk";
 import { DEVICE_DIAL_IN_PROTOCOL } from "@capybara-hq/plugin-sdk/device-protocol";
@@ -15,12 +16,18 @@ import { CodecInvocation, CodecSinkBudget } from "../../src/extensions/isolated/
 import { inProcessDocker } from "../../src/extensions/isolated/device-docker-host.js";
 import { runDeviceBroker } from "../../src/extensions/isolated/device-provider-broker.js";
 import type { Invocation } from "../../src/extensions/isolated/lanes.js";
+import { CANCELLATION_GRACE_MS } from "../../src/extensions/isolated/lanes.js";
+import { IsolatedRpcPeer } from "../../src/extensions/isolated/rpc.js";
 import { decodeFrame, readFrameHeader, VERSION } from "../../src/extensions/isolated/rpc-frame.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { linkSignals } from "../../src/linked-signal.js";
 import { SANDBOX_SECCOMP_OPT } from "../../src/sandbox/device-engine-guard/seccomp-profile.js";
 import { NetworkRepublishRequiredError } from "../../src/sandbox/network-republish.js";
 import type { BoundDeviceCall } from "../../src/sandbox/provider-dispatch.js";
+import {
+  mapSandboxError,
+  OUTCOME_UNKNOWN_TOOL_TEXT,
+} from "../../src/tools/builtins/sandbox/common.js";
 import { capture } from "../fixtures/plugins/isolated-device-provider/capture.js";
 
 const lane = {
@@ -493,6 +500,107 @@ const req = {
   rules: { writeRoots: ["/workspace"], privateHosts: [], publicNetwork: "open" },
   authoritySource: "auto",
 };
+it("T16: a sibling grace teardown leaves an in-flight exec outcome unknown", async () => {
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  const f = fixture(true);
+  const pipe = new PassThrough();
+  const events: string[] = [];
+  const peer = new IsolatedRpcPeer(new PassThrough(), pipe, {
+    onClose: (_e, cause) => {
+      events.push(cause);
+    },
+  });
+  const sibling = new AbortController();
+  const cancelled = peer
+    .call("invoke", {}, { signal: sibling.signal, cancelGraceMs: CANCELLATION_GRACE_MS })
+    .catch((e) => e.code);
+  const machine = capture("local", ["exec"]);
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let callback: Promise<unknown> | undefined;
+  try {
+    const result = withOrgScope("o7", () =>
+      runDeviceBroker(
+        {
+          ...f.call,
+          ...localId,
+          connection,
+          method: "exec",
+          provider: "device-local",
+          principal: { kind: "account", accountId: "a7", conversationId: "conv7" },
+        },
+        {
+          codec: f.codec,
+          effective: async () => ({
+            engine: {
+              kind: "device-local",
+              descriptor,
+              protocol,
+              timeoutMs: 10000,
+              budget: new CodecSinkBudget(),
+              args: { h: { id: "i7" }, req },
+              gateway: {
+                ...localId,
+                current: async () => localId,
+                answerMarginMs: 1000,
+                queuedAt: 1999999984900,
+                now: () => 1999999985000,
+                requestId: () => "r5",
+                send: async (wire) => {
+                  const reply = machine.receiveJson(wire);
+                  events.push("sent");
+                  await pending;
+                  return reply;
+                },
+              },
+            },
+          }),
+          lanes: {
+            async invoke(_method, issue, scope) {
+              const args = typeof issue === "function" ? issue() : issue;
+              const waiting = peer.call("invoke", {});
+              callback = f.broker(
+                "broker.device.step",
+                [...args],
+                scope,
+                f.call.signal,
+                gatewayLane,
+              );
+              try {
+                return await waiting;
+              } catch (e) {
+                events.push((e as { code: string }).code);
+                throw e;
+              }
+            },
+          },
+        },
+      ),
+    ).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(events).toEqual(["sent"]);
+    sibling.abort();
+    await vi.advanceTimersByTimeAsync(CANCELLATION_GRACE_MS);
+    expect(await cancelled).toBe("cancelled");
+    expect(events).toEqual(["sent", "grace", "closed"]);
+    const error = await result;
+    expect(error).toBeInstanceOf(sdk.SandboxOperationOutcomeUnknownError);
+    expect(sdk.isDeviceRequestNotSent(error)).toBe(false);
+    expect(mapSandboxError(error, undefined)).toMatchObject({ message: OUTCOME_UNKNOWN_TOOL_TEXT });
+    release();
+    await callback;
+    expect(await result).toBe(error);
+    machine.done();
+    closed(f);
+  } finally {
+    release();
+    peer.close();
+    vi.useRealTimers();
+  }
+});
+
 it.each([
   "success",
   "abort",
