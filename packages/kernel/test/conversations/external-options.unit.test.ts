@@ -61,16 +61,16 @@ it("reserves the 8192 character allowance for inline SVG target images", () => {
   const prefix = "data:image/svg+xml,";
   const svg = prefix + encodeURIComponent("<svg/>").padEnd(8192 - prefix.length, "a");
   expect(acceptsIcon(svg)).toBe(true);
-  expect(acceptsIcon(svg + "a")).toBe(false);
+  expect(acceptsIcon(`${svg}a`)).toBe(false);
   expect(
     acceptsIcon(
       "data:image/svg+xml;base64," +
-        Buffer.from("<svg>" + " ".repeat(3000) + "</svg>").toString("base64"),
+        Buffer.from(`<svg>${" ".repeat(3000)}</svg>`).toString("base64"),
     ),
   ).toBe(true);
   const url = "https://example.org/icon.svg?".padEnd(2000, "x");
   expect(acceptsIcon(url)).toBe(true);
-  expect(acceptsIcon(url + "x")).toBe(false);
+  expect(acceptsIcon(`${url}x`)).toBe(false);
 });
 
 it("rejects other data URLs even when short", () => {
