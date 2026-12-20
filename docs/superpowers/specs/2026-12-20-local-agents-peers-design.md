@@ -322,6 +322,8 @@ layouts go to the maintainer first with expanded, medium and compact shown.
 
 ## Amendments to earlier specs
 
+- **External turn diagnostics.** Only people with conversation access may expand a diagnostic. Omit it from `peer_read`, mentions, other model inputs, push payloads, notifications and audit details.
+
 - **2026-12-13 remove signing, Local agents, line 141.** "Every agent-initiated start defaults to
   yolo and requires a live grant" becomes: an agent-initiated start needs the target device's
   switch and a mode within the caller's cap; the default is the owner's default within the cap.
