@@ -2296,7 +2296,11 @@ describe("E2B worker without a plugin", () => {
     const leases = {
       tryShared: async () => ({ renew: async () => true, signal: c.signal, release }),
     } as never;
-    const reports = new DeviceReports(h.db, h.txHost, locks, log, ceilings, providers, leases, 10000);
+    const reports = new DeviceReports(
+      h.db, h.txHost, locks, log, ceilings, providers, leases,
+      { get: () => ({ sandbox: { maxConcurrentCommands: 8 } }) as never },
+      10000,
+    );
     reports.registerE2bWorker(maintenance(), leases);
     const ref = { orgId: org, deviceId: c.deviceId, handle: { id: c.instanceId } };
     const refresh = () =>

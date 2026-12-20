@@ -2,17 +2,21 @@ import {
   DEVICE_PROVIDER_EXTENSION_POINT,
   type DeviceProvider,
   type DeviceProviderDeclarations,
+  type DeviceRef,
+  type DeviceReport,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { declaredProvider } from "../ctx/device-provider-check.js";
 import { ApiError } from "../errors.js";
 import { isIsolatedPoint } from "../extensions/isolated/cold-start.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
+import { WORKER_AUTHORITY } from "./device-call-authority.js";
 import {
   type DeviceCallScope,
   type IsolatedDeviceWrap,
   isIsolatedDeviceWrap,
 } from "./isolated-device-seam.js";
+import type { SandboxLease } from "./leases.js";
 import { guardProviderConnection } from "./unreachable.js";
 
 /**
@@ -58,6 +62,8 @@ export class DeviceProviders {
   private isolated: IsolatedDeviceWrap | undefined;
   /** The isolated device point behind each entry handed out (bound per lease point). */
   private readonly points = new WeakMap<DeviceProviderEntry, DeviceProvider>();
+  /** Bound entries cannot be bound again. Only a lifecycle report uses the original entry. */
+  private readonly reportSources = new WeakMap<DeviceProviderEntry, DeviceProviderEntry>();
 
   private boot: IsolatedDeviceWrap | undefined;
 
@@ -161,9 +167,27 @@ export class DeviceProviders {
       version: entry.version,
       impl: guardProviderConnection(wrap(entry.plugin, point, scope)),
     };
-    // A lifecycle report rebinds the same point under the worker on the existing lease.
-    this.points.set(bound, point);
+    this.reportSources.set(bound, entry);
     return bound;
+  }
+
+  /** Expose only the worker report call, never the underlying point or a new actor entry. */
+  isolatedReport(
+    entry: DeviceProviderEntry,
+  ):
+    | ((ref: DeviceRef, lease: SandboxLease, signal: AbortSignal) => Promise<DeviceReport>)
+    | undefined {
+    const source = this.reportSources.get(entry) ?? entry;
+    if (!this.isolatedLocal(source)) return undefined;
+    return (ref, lease, signal) => {
+      const bound = this.bound(source, {
+        deviceId: ref.deviceId,
+        lease,
+        authority: WORKER_AUTHORITY,
+      });
+      if (bound === source) throw new Error("Isolated device report requires a bound provider");
+      return bound.impl.report(ref, signal);
+    };
   }
 
   /**

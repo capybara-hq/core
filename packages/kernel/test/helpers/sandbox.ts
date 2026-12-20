@@ -122,8 +122,13 @@ export function deviceReportsFor(
     new LockService(redis, kl),
     kl,
     ceilingWritesOver(h),
-    { ...providers, isolatedLocal: () => false, bound: (entry) => entry },
+    { ...providers, isolatedReport: () => undefined },
     sandboxLeasesFor({ redis, log }),
+    {
+      get: () => {
+        throw new Error("Unexpected isolated report");
+      },
+    },
     timeoutMs,
   );
 }

@@ -6,6 +6,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import { sql } from "kysely";
+import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform, currentScope, withOrgScope } from "../infra/database/org-scope.js";
 import { runOutsideTransaction, TransactionHost } from "../infra/database/transaction-host.js";
@@ -68,8 +69,9 @@ export class DeviceReports {
     @Inject(PermissionCeilingWrites)
     private readonly ceilings: Pick<PermissionCeilingWrites, "lock" | "publishLocked">,
     @Inject(DeviceProviders)
-    private readonly providers: Pick<DeviceProviders, "forDevice" | "isolatedLocal" | "bound">,
+    private readonly providers: Pick<DeviceProviders, "forDevice" | "isolatedReport">,
     @Inject(SandboxLeases) private readonly leases: Pick<SandboxLeases, "tryShared" | "holderLive">,
+    @Inject(KernelConfigService) private readonly config: Pick<KernelConfigService, "get">,
     @Optional()
     @Inject(DEVICE_REPORT_TIMEOUT)
     private readonly timeoutMs: number = DEVICE_REPORT_TIMEOUT_MS,
@@ -101,11 +103,13 @@ export class DeviceReports {
   ): Promise<{ changed: boolean }> {
     let answer: DeviceReport;
     try {
-      if (entry.plugin === "device-e2b") {
-        const result = await this.boundReport(ref, signal);
-        if (result) return { changed: result.changed };
+      if (entry.plugin !== "device-e2b") {
+        const { changed } = await this.readAndStore(entry, ref, signal, held);
+        return { changed };
       }
-      answer = await this.ask(entry, ref, signal, held);
+      const result = await this.boundReport(ref, signal);
+      if (result) return { changed: result.changed };
+      answer = await this.ask(entry, ref, signal);
     } catch (err) {
       if (!signal.aborted) await this.noteFailure(entry, ref.deviceId, "fetch", err);
       return { changed: false };
@@ -150,24 +154,19 @@ export class DeviceReports {
       return withOrgScope(device.org_id, async () => {
         const entry = this.providers.forDevice(plugin);
         if (!entry) throw new Error(`Device provider ${plugin} is not loaded on this replica`);
-        const instance = await this.db
-          .selectFrom("device_instances")
-          .select("handle")
-          .where("device_id", "=", deviceId)
-          .where("org_id", "=", device.org_id)
-          .where("provider", "=", plugin)
-          .executeTakeFirst();
-        const ref: DeviceRef = {
-          deviceId,
-          orgId: device.org_id,
-          handle: (instance?.handle ?? null) as SandboxHandle | null,
-        };
         if (plugin === "device-e2b") {
+          const ref = await this.currentRef(plugin, device.org_id, deviceId);
           const result = await this.boundReport(ref, signal);
           if (result) return result.published ? "bumped" : "same";
+          const answer = await this.ask(entry, ref, signal);
+          return (await this.store(plugin, ref, answer)).published ? "bumped" : "same";
         }
-        const answer = await this.ask(entry, ref, signal);
-        return (await this.store(plugin, ref, answer)).published ? "bumped" : "same";
+        const { published } = await this.readAndStore(
+          entry,
+          { deviceId, orgId: device.org_id },
+          signal,
+        );
+        return published ? "bumped" : "same";
       });
     });
   }
@@ -248,32 +247,68 @@ export class DeviceReports {
     entry: DeviceProviderEntry,
     ref: DeviceRef,
     signal: AbortSignal,
-    held?: SandboxLease,
   ): Promise<DeviceReport> {
     // abort-any(rare): once per device report refresh at a lifecycle step
     const bounded = AbortSignal.any([signal, AbortSignal.timeout(this.timeoutMs)]);
-    if (!this.providers.isolatedLocal(entry))
-      return parseDeviceReport(await untilAborted(entry.impl.report(ref, bounded), bounded));
+    return parseDeviceReport(await untilAborted(entry.impl.report(ref, bounded), bounded));
+  }
 
-    // Create and resume already hold the exclusive lease. Standalone reports, like operation
-    // reconciliation, take a shared lease even at the command cap. Exclusive work still blocks them.
-    const { deviceId } = ref;
-    const lease = held ?? (await this.leases.tryShared(deviceId, Number.MAX_SAFE_INTEGER));
-    if (!lease) throw sandboxBusy();
+  /** Resolve the handle and commit the report before an exclusive lifecycle writer can enter. */
+  private async readAndStore(
+    entry: DeviceProviderEntry,
+    device: DeviceRef | Pick<DeviceRef, "deviceId" | "orgId">,
+    signal: AbortSignal,
+    held?: SandboxLease,
+  ): Promise<{ changed: boolean; published: boolean }> {
+    const { deviceId, orgId } = device;
+    const isolated = this.providers.isolatedReport(entry);
+    // Create and resume lend their exclusive lease. Standalone reports share the command cap.
+    const acquired =
+      isolated && !held
+        ? await this.leases.tryShared(deviceId, this.config.get().sandbox.maxConcurrentCommands)
+        : undefined;
+    const lease = held ?? acquired;
+    if (isolated && !lease) throw sandboxBusy();
     try {
-      // abort-any(rare): one isolated report under the device lease
-      const lifetime = AbortSignal.any([bounded, lease.signal]);
+      const ref =
+        "handle" in device ? device : await this.currentRef(entry.plugin, orgId, deviceId);
+      // abort-any(rare): one bounded provider call per device report
+      const lifetime = AbortSignal.any([
+        signal,
+        AbortSignal.timeout(this.timeoutMs),
+        ...(lease ? [lease.signal] : []),
+      ]);
       lifetime.throwIfAborted();
-      const bound = this.providers.bound(entry, { deviceId, lease, authority: WORKER_AUTHORITY });
-      if (bound === entry) throw new Error("Isolated device report requires a bound provider");
-      const answer = await untilAborted(bound.impl.report(ref, lifetime), lifetime);
-      if (!(await this.leases.holderLive(deviceId, lease.token)))
-        throw new SandboxLockLostError(deviceId);
+      let answer: DeviceReport;
+      if (isolated && lease) {
+        answer = await untilAborted(isolated(ref, lease, lifetime), lifetime);
+        if (!(await this.leases.holderLive(deviceId, lease.token)))
+          throw new SandboxLockLostError(deviceId);
+      } else {
+        answer = await untilAborted(entry.impl.report(ref, lifetime), lifetime);
+      }
       lifetime.throwIfAborted();
-      return parseDeviceReport(answer);
+      return await this.store(entry.plugin, ref, parseDeviceReport(answer));
     } finally {
-      if (!held) await lease.release();
+      if (acquired) {
+        try {
+          await acquired.release();
+        } catch (err) {
+          this.log.warn("cannot release the device report lease", { deviceId, err });
+        }
+      }
     }
+  }
+
+  private async currentRef(plugin: string, orgId: string, deviceId: string): Promise<DeviceRef> {
+    const instance = await this.db
+      .selectFrom("device_instances")
+      .select("handle")
+      .where("device_id", "=", deviceId)
+      .where("org_id", "=", orgId)
+      .where("provider", "=", plugin)
+      .executeTakeFirst();
+    return { deviceId, orgId, handle: (instance?.handle ?? null) as SandboxHandle | null };
   }
 
   /**

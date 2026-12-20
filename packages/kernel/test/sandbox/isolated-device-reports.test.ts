@@ -2,10 +2,12 @@ import { DEVICE_PROVIDER_EXTENSION_POINT, type DeviceProvider } from "@capybara-
 import { expect, it, vi } from "vitest";
 import { markIsolatedPoint } from "../../src/extensions/isolated/cold-start.js";
 import { invokeIsolatedDevice } from "../../src/extensions/isolated/revision.js";
-import { accountAuthority } from "../../src/sandbox/device-call-authority.js";
+import { IsolatedRpcError } from "../../src/extensions/isolated/rpc-frame.js";
+import { LockService } from "../../src/infra/lock/lock.service.js";
+import { accountAuthority, WORKER_AUTHORITY } from "../../src/sandbox/device-call-authority.js";
 import { DeviceReports } from "../../src/sandbox/device-reports.js";
 import { installIsolatedDeviceCalls } from "../../src/sandbox/isolated-device-calls.js";
-import type { SandboxLease } from "../../src/sandbox/leases.js";
+import { type SandboxLease, SandboxLeases } from "../../src/sandbox/leases.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 
 vi.mock("../../src/dial-in/relay.js", async (original) => ({
@@ -29,17 +31,21 @@ const narrow = {
 
 function fixture() {
   const signal = new AbortController().signal;
-  const release = vi.fn();
+  const lost = new AbortController();
+  const warn = vi.fn();
+  const release = vi.fn(async () => {});
   const lease = {
     deviceId: ref.deviceId,
     token: "holder",
-    signal,
+    signal: lost.signal,
     release,
     kind: "shared",
     renew: vi.fn(),
     downgrade: vi.fn(),
   } satisfies SandboxLease;
-  const tryShared = vi.fn<() => Promise<SandboxLease | null>>().mockResolvedValue(lease);
+  const tryShared = vi
+    .fn<(deviceId: string, cap: number) => Promise<SandboxLease | null>>()
+    .mockResolvedValue(lease);
   const holderLive = vi.fn(async () => true);
   const unbound = vi.fn(async () => {
     throw new Error("unbound report");
@@ -90,15 +96,18 @@ function fixture() {
     query as never,
     { run: (fn: () => unknown) => fn() } as never,
     { lease: vi.fn() },
-    { warn: vi.fn() },
+    { warn },
     { lock: vi.fn(), publishLocked },
     providers,
     { tryShared, holderLive },
+    { get: () => ({ sandbox: { maxConcurrentCommands: 3 } }) as never },
   );
   const entry = providers.forDevice(plugin);
   if (!entry) throw new Error("Missing device-local fixture");
   return {
     reports,
+    lost,
+    warn,
     providers,
     entry,
     signal,
@@ -112,22 +121,22 @@ function fixture() {
   };
 }
 
-it.each(["changed", "refresh", "lifecycle"])(
+// Use the production lease and watchdog, with only Redis commands stubbed.
+async function exclusive() {
+  const redis = { eval: vi.fn(async () => 1) } as never;
+  const log = { warn: vi.fn() } as never;
+  const leases = new SandboxLeases(new LockService(redis, log), redis, log);
+  const lease = await leases.tryExclusive(ref.deviceId);
+  if (!lease) throw new Error("Missing exclusive fixture lease");
+  return lease;
+}
+
+it.each(["changed", "refresh"])(
   "stores a narrower isolated report and publishes the device epoch on %s",
   async (path) => {
     const f = fixture();
     if (path === "changed") expect(await f.reports.changed(plugin, ref.deviceId)).toBe("bumped");
-    else if (path === "refresh")
-      expect(await f.reports.refresh(f.entry, ref, f.signal)).toEqual({ changed: true });
-    else {
-      const held = { ...f.lease, kind: "exclusive" as const };
-      const actor = f.providers.bound(f.entry, {
-        deviceId: ref.deviceId,
-        lease: held,
-        authority: accountAuthority({ accountId: "owner", conversationId: null }),
-      });
-      expect(await f.reports.refresh(actor, ref, f.signal, held)).toEqual({ changed: true });
-    }
+    else expect(await f.reports.refresh(f.entry, ref, f.signal)).toEqual({ changed: true });
     expect(f.invoke.mock.calls[0]?.[1]).toMatchObject({
       method: "report",
       holder: "holder",
@@ -140,19 +149,26 @@ it.each(["changed", "refresh", "lifecycle"])(
       false,
       false,
     );
-    expect(f.tryShared).toHaveBeenCalledTimes(path === "lifecycle" ? 0 : 1);
-    expect(f.release).toHaveBeenCalledTimes(path === "lifecycle" ? 0 : 1);
+    expect(f.tryShared).toHaveBeenCalledOnce();
+    expect(f.release).toHaveBeenCalledOnce();
   },
 );
 
-it("refuses a busy device without falling back to the unbound point", async () => {
-  const f = fixture();
-  f.tryShared.mockResolvedValue(null);
-  await expect(f.reports.changed(plugin, ref.deviceId)).rejects.toThrow("busy");
-  expect(f.unbound).not.toHaveBeenCalled();
-  expect(f.invoke).not.toHaveBeenCalled();
-  expect(f.publishLocked).not.toHaveBeenCalled();
-});
+it.each(["changed", "refresh"])(
+  "refuses a busy device on %s without an unbound fallback",
+  async (path) => {
+    const f = fixture();
+    f.tryShared.mockResolvedValue(null);
+    if (path === "changed")
+      await expect(f.reports.changed(plugin, ref.deviceId)).rejects.toThrow("busy");
+    else expect(await f.reports.refresh(f.entry, ref, f.signal)).toEqual({ changed: false });
+    expect(f.tryShared).toHaveBeenCalledOnce();
+    expect(f.release).not.toHaveBeenCalled();
+    expect(f.unbound).not.toHaveBeenCalled();
+    expect(f.invoke).not.toHaveBeenCalled();
+    expect(f.publishLocked).not.toHaveBeenCalled();
+  },
+);
 
 it("discards a reply if the holder was lost during the call", async () => {
   const f = fixture();
@@ -162,4 +178,113 @@ it("discards a reply if the holder was lost during the call", async () => {
   expect((await f.reports.read(ref.orgId, ref.deviceId))?.revision).toBe("wide");
   expect(f.publishLocked).not.toHaveBeenCalled();
   expect(f.release).toHaveBeenCalledOnce();
+});
+
+it("borrows an exclusive lifecycle lease only for the worker report", async () => {
+  const f = fixture();
+  const held = await exclusive();
+  const release = vi.spyOn(held, "release");
+  try {
+    const actor = f.providers.bound(f.entry, {
+      deviceId: ref.deviceId,
+      lease: held,
+      authority: accountAuthority({ accountId: "owner", conversationId: null }),
+    });
+    expect(await f.reports.refresh(actor, ref, f.signal, held)).toEqual({ changed: true });
+    expect(f.invoke.mock.calls[0]?.[1]).toMatchObject({
+      method: "report",
+      holder: held.token,
+      principal: { kind: "worker" },
+    });
+    expect(f.publishLocked).toHaveBeenCalledOnce();
+    expect(f.tryShared).not.toHaveBeenCalled();
+    expect(release).not.toHaveBeenCalled();
+    expect(
+      f.providers.bound(actor, {
+        deviceId: ref.deviceId,
+        lease: held,
+        authority: WORKER_AUTHORITY,
+      }),
+    ).toBe(actor);
+  } finally {
+    await held.release();
+  }
+});
+
+it.each(["changed", "refresh"])(
+  "commits %s before an exclusive refresh can replace its report",
+  async (path) => {
+    const f = fixture();
+    const resumed = { ...narrow, revision: "resumed" };
+    let beforeResume: string | undefined;
+    // Run the waiting lifecycle writer at the first instant the shared holder lets it in.
+    f.release.mockImplementationOnce(async () => {
+      beforeResume = (await f.reports.read(ref.orgId, ref.deviceId))?.revision;
+      const held = await exclusive();
+      try {
+        f.invoke.mockImplementationOnce(async (_point, bound) => {
+          await bound.check();
+          return resumed;
+        });
+        await f.reports.refresh(f.entry, ref, f.signal, held);
+      } finally {
+        await held.release();
+      }
+    });
+    if (path === "changed") await f.reports.changed(plugin, ref.deviceId);
+    else await f.reports.refresh(f.entry, ref, f.signal);
+    expect(beforeResume).toBe(narrow.revision);
+    expect(await f.reports.read(ref.orgId, ref.deviceId)).toEqual(resumed);
+    expect(f.publishLocked).toHaveBeenCalledTimes(2);
+  },
+);
+
+it("ends an in-flight report when the lease aborts even if the provider ignores cancellation", async () => {
+  const f = fixture();
+  const lost = new Error("lost lease");
+  f.invoke.mockImplementationOnce(async (_point, bound) => {
+    await bound.check();
+    f.lost.abort(lost);
+    return narrow;
+  });
+  await expect(f.reports.changed(plugin, ref.deviceId)).rejects.toBe(lost);
+  expect(f.invoke.mock.calls[0]?.[1].signal.aborted).toBe(true);
+  expect(f.publishLocked).not.toHaveBeenCalled();
+  expect(f.release).toHaveBeenCalledOnce();
+});
+
+it.each(["foreign lease", "unminted authority"])(
+  "refuses an isolated report with %s",
+  async (invalid) => {
+    const f = fixture();
+    const report = async () =>
+      f.providers
+        .bound(f.entry, {
+          deviceId: ref.deviceId,
+          lease: invalid === "foreign lease" ? { ...f.lease, deviceId: "other" } : f.lease,
+          authority: invalid === "unminted authority" ? { ...WORKER_AUTHORITY } : WORKER_AUTHORITY,
+        })
+        .impl.report(ref, f.signal);
+    await expect(report()).rejects.toBeInstanceOf(IsolatedRpcError);
+    expect(f.invoke).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps the report failure when releasing the shared lease also fails", async () => {
+  const f = fixture();
+  const original = new Error("report failed");
+  const err = new Error("release failed");
+  f.invoke.mockRejectedValueOnce(original);
+  f.release.mockRejectedValueOnce(err);
+  await expect(f.reports.changed(plugin, ref.deviceId)).rejects.toBe(original);
+  expect(f.warn).toHaveBeenCalledWith(
+    expect.any(String),
+    expect.objectContaining({ deviceId: ref.deviceId, err }),
+  );
+});
+
+it("uses the configured device concurrency cap for a standalone report", async () => {
+  const f = fixture();
+  await f.reports.changed(plugin, ref.deviceId);
+  expect(f.tryShared).toHaveBeenCalledWith(ref.deviceId, 3);
 });
