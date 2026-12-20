@@ -3208,6 +3208,12 @@ export type ExternalConversationState = "running" | "waiting" | "idle" | "ended"
 
 // @public
 export type ExternalEvent = {
+    type: "external_notice";
+    payload: {
+        noticeId: string;
+        code: ExternalNoticeCode;
+    };
+} | {
     type: "external_message";
     payload: {
         messageId: string;
@@ -3266,7 +3272,10 @@ export interface ExternalIdentity {
 }
 
 // @public
-export type ExternalRequestCloseReason = "cancelled" | "expired" | "superseded";
+export type ExternalNoticeCode = "mode_change_required";
+
+// @public
+export type ExternalRequestCloseReason = "cancelled" | "expired" | "superseded" | "restarted" | "stopped" | "turn_ended";
 
 // @public
 export function fieldExtensionPoints(schema: JsonSchema): Record<string, string[]>;
@@ -6318,7 +6327,7 @@ export const SCOPED_SECRET_DECLARATIONS_MAX = 64;
 export const SCOPED_SECRET_NAME_RE: RegExp;
 
 // @public
-export const SDK_VERSION = "0.1.0-rc.138";
+export const SDK_VERSION = "0.1.0-rc.139";
 
 // @public
 export function secret<T extends z.ZodTypeAny>(schema: T): T;

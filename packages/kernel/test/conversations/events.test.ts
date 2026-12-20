@@ -394,6 +394,7 @@ describe("external conversation events", () => {
       type: "external_message",
       payload: { messageId: "a1", role: "assistant", text: "Looking at the build." },
     },
+    { type: "external_notice", payload: { noticeId: "n1", code: "mode_change_required" } },
     {
       type: "external_activity",
       payload: { activityId: "t1", title: "Run pnpm build", detail: "exit 1", status: "failed" },
@@ -421,6 +422,11 @@ describe("external conversation events", () => {
       payload: { state: "failed", error: "The local agent is unavailable" },
     },
   ];
+
+  it.each(["restarted", "stopped", "turn_ended"])("records request closure on %s", (reason) => {
+    const event = { type: "external_request_closed", payload: { requestId: "r1", reason } };
+    expect(ConversationEventSchema.parse(event)).toEqual(event);
+  });
 
   it("each event parses as written", () => {
     for (const e of EXTERNAL) expect(ConversationEventSchema.parse(e)).toEqual(e);

@@ -39,6 +39,11 @@ export interface BoundDeviceCall<Method extends DeviceMethod = DeviceMethod> {
   /** Cloud allocation UUID or the local incarnation from commitHandle. */
   readonly generation: string;
   readonly holder: string;
+  /**
+   * Bound under the device's exclusive lease (#2312 C4b): only then may a transport republish
+   * the device's network, and `check` then also proves the lease is still held exclusively.
+   */
+  readonly exclusive?: true;
   readonly connection?: Connection;
   readonly method: Method;
   /** Absolute, on the same monotonic clock as CodecInvocation. */
@@ -65,7 +70,7 @@ interface Authority {
     instanceGeneration: string;
   }> | null>;
   db: Pick<KernelDb, "selectFrom">;
-  leases: Pick<SandboxLeases, "holderLive">;
+  leases: Pick<SandboxLeases, "holderLive" | "exclusiveLive">;
   selection: Pick<DeviceProviderSelection, "isOnInOrg">;
   /** The host checks its exact revision, effective grant and provides key synchronously. */
   grantLive: (
@@ -124,6 +129,7 @@ export async function bindDeviceCall<M extends HeldMethod | AllocationMethod>(
   const { provider, revision, method, generation, instanceId, parentDeadline, lease, gateway } =
     request;
   const { deviceId, token: holder } = lease;
+  const exclusive = lease.kind === "exclusive";
   const principal = Object.freeze({ ...request.principal });
   const connection = gateway && Object.freeze({ ...gateway.connection });
   const current = gateway?.current;
@@ -220,7 +226,8 @@ export async function bindDeviceCall<M extends HeldMethod | AllocationMethod>(
       row.created_at.getTime() !== firstCreated ||
       (provider === LOCAL_DEVICE_PROVIDER && String(firstCreated) !== generation) ||
       row.machine_id !== (connection?.machineId ?? null) ||
-      (await leases.holderLive(deviceId, holder)) !== true
+      (await leases.holderLive(deviceId, holder)) !== true ||
+      (exclusive && (await leases.exclusiveLive(deviceId, holder)) !== true)
     )
       refused();
     active();
@@ -241,6 +248,7 @@ export async function bindDeviceCall<M extends HeldMethod | AllocationMethod>(
     instanceId,
     generation,
     holder,
+    ...(exclusive && { exclusive: true as const }),
     ...(connection && { connection }),
     method,
     parentDeadline,

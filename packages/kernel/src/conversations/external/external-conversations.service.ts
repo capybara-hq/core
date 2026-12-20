@@ -242,6 +242,8 @@ function externalIdemKey(e: ExternalEvent): string | undefined {
   switch (e.type) {
     case "external_message":
       return `external-message:${e.payload.messageId}`;
+    case "external_notice":
+      return `external-notice:${e.payload.noticeId}:${e.payload.code}`;
     case "external_activity":
       return `external-activity:${e.payload.activityId}:${e.payload.status}`;
     case "external_request":
@@ -265,6 +267,10 @@ function projectExternal(
     case "external_message": {
       const { messageId, text } = e.payload;
       return { type: e.type, payload: { messageId, role: "assistant", text } };
+    }
+    case "external_notice": {
+      const { noticeId, code } = e.payload;
+      return { type: e.type, payload: { noticeId, code } };
     }
     case "external_activity": {
       const { activityId, title, detail, status } = e.payload;

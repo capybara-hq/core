@@ -183,6 +183,12 @@ it.each(["pending", "no_effect"])(
     await sql`INSERT INTO capybara.devices(id,org_id,owner_kind,owner_account_id,deleted_at,files_destroyed_at)
  VALUES (${device},${org},'personal',${owner},now(),now())`.execute(db);
     const id = await reserve(org, device);
+    const workspace = randomUUID();
+    await sql`INSERT INTO capybara.device_provider_allocations
+ (org_id,allocation_id,device_id,provider,deployment_id,engine_id,profile_digest,resource_role,instance_generation,fence,credential_origin,docker_disk_mb,state)
+ VALUES (${org},${workspace},${device},'device-docker',${deployment},${engine},repeat('a',64),'workspace',gen_random_uuid(),9,'keyless',2048,'retired')`.execute(
+      db,
+    );
     await intent(id, await route("keyless"));
     const h = handlesFor(db);
     const cleanup = new AccountDeviceCleanup(h.db, h.txHost, {
@@ -244,7 +250,7 @@ it.each(["pending", "no_effect"])(
     );
     expect(
       (
-        await sql`SELECT FROM capybara.device_provider_allocations WHERE allocation_id=${id}`.execute(
+        await sql`SELECT docker_disk_mb FROM capybara.device_provider_allocations WHERE allocation_id IN (${id},${workspace})`.execute(
           db,
         )
       ).rows,

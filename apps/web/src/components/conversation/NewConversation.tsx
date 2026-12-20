@@ -139,6 +139,7 @@ export function useNewConversationPage(
   draft: string | null,
   fileIds: readonly string[],
   draftSource: "onboarding" | null,
+  preferredDevice: string | null = null,
 ): ConversationPageProps {
   const t = useTranslations("chat");
   const locale = useLocale() === "zh" ? "zh" : "en";
@@ -163,13 +164,15 @@ export function useNewConversationPage(
   );
   // Until the recent agent is known, nothing is picked (the default would flip under the person).
   const targetsQ = conversationTargetsQuery(orgId);
-  const targets =
-    useQuery({ ...targetsQ, retryOnMount: retryOnMountOf(targetsQ.queryKey) }).data?.targets ?? [];
+  const targetsRead = useQuery({ ...targetsQ, retryOnMount: retryOnMountOf(targetsQ.queryKey) });
+  const targets = targetsRead.data?.targets ?? [];
   // A local agent picked in the row (its id never equals an agent's): no agent then.
   // (`/?agent=target:<extension>:<key>` starts with one picked, as a sidebar group's plus button does)
   const pickedTarget = targets.find((x) => targetRowId(x) === (picked ?? preferredAgent));
+  const fromGroup =
+    picked === null && preferredAgent?.startsWith("target:") && preferredDevice !== null;
   const agent =
-    pickedTarget !== undefined
+    pickedTarget !== undefined || fromGroup
       ? undefined
       : (usable.find((a) => a.id === picked) ??
         usable.find((a) => a.id === preferredAgent) ??
@@ -251,7 +254,12 @@ export function useNewConversationPage(
     retryOnMount: retryOnMountOf(devicesQ.queryKey),
   });
   const devices = devicesRead.data;
-  const device = useDeviceChoice(orgId, devicesRead, pickedTarget?.target.devices);
+  const device = useDeviceChoice(
+    orgId,
+    devicesRead,
+    pickedTarget?.target.devices,
+    fromGroup ? preferredDevice : null,
+  );
   const nameOf = useDeviceName();
   const chosenDevice = devices?.items.find((e) => e.id === device.deviceId);
   const ask = useEnableAsk(orgId);
@@ -627,6 +635,9 @@ export function useNewConversationPage(
         )}
         {pickedTarget?.target.devices.some((d) => d.restarting) && !device.deviceId && (
           <Text tone="warn">{t("restarting")}</Text>
+        )}
+        {fromGroup && !pickedTarget && !targetsRead.isPending && (
+          <Text tone="warn">{t("targetNotReady")}</Text>
         )}
         {permission.dialog}
         {device.create && devices ? (

@@ -2462,6 +2462,85 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     );
   });
 
+  it("uses the ordinary approval and returns opaque option IDs, including session grants", async () => {
+    const request = x(6, "external_request", {
+      requestId: "q1",
+      title: "Run tests?",
+      detail: "pnpm test",
+      options: [
+        { id: "o3", label: { zh: "拒绝", en: "Deny" }, answer: { decision: "deny" } },
+        {
+          id: "o2",
+          label: { zh: "本次会话允许", en: "Allow for session" },
+          answer: { decision: "allow-session" },
+        },
+        { id: "o1", label: { zh: "允许一次", en: "Allow once" }, answer: { decision: "allow" } },
+      ],
+    });
+    const calls = apiExternal("waiting", [...log.slice(0, -1), request], {
+      [`POST ${BASE}/external-requests/q1`]: () =>
+        json(202, {
+          event: x(7, "external_request_answered", {
+            requestId: "q1",
+            optionId: "o2",
+            byAccountId: "a1",
+          }),
+        }),
+    });
+    const { container } = await renderChat("zh");
+    const session = await screen.findByRole("button", { name: "本次会话允许" });
+    const card = session.closest('[data-part="approval-block"]');
+    expect(card?.textContent).toContain("pnpm test");
+    expect(card?.querySelectorAll("button")).toHaveLength(3);
+    expect(card?.querySelector('[data-stack="true"]')).toBeTruthy();
+    await userEvent.setup().click(session);
+    await vi.waitFor(() =>
+      expect(container.querySelector('[data-decision="approved"]')?.textContent).toContain(
+        "本次会话允许",
+      ),
+    );
+    expect(bodyOf(posts(calls, `${BASE}/external-requests/q1`)[0] as Call)).toEqual({
+      optionId: "o2",
+    });
+  });
+
+  it.each(["deny", "cancel"] as const)(
+    "renders a %s decision without inventing an allow action",
+    async (decision) => {
+      const request = x(6, "external_request", {
+        requestId: "q1",
+        title: "Review",
+        options: [{ id: "o7", label: { zh: "拒绝", en: "Decline" }, answer: { decision } }],
+      });
+      const calls = apiExternal("waiting", [...log.slice(0, -1), request], {
+        [`POST ${BASE}/external-requests/q1`]: () =>
+          json(202, {
+            event: x(7, "external_request_answered", {
+              requestId: "q1",
+              optionId: "o7",
+              byAccountId: "a1",
+            }),
+          }),
+      });
+      const { container } = await renderChat("en");
+      const button = await screen.findByRole("button", { name: "Decline" });
+      expect(
+        button.closest('[data-part="approval-block"]')?.querySelectorAll("button"),
+      ).toHaveLength(1);
+      await userEvent.setup().click(button);
+      await vi.waitFor(() =>
+        expect(
+          container.querySelector(
+            decision === "deny" ? '[data-decision="denied"]' : '[data-decision="cancelled"]',
+          ),
+        ).toBeTruthy(),
+      );
+      expect(bodyOf(posts(calls, `${BASE}/external-requests/q1`)[0] as Call)).toEqual({
+        optionId: "o7",
+      });
+    },
+  );
+
   it("answers a request through the route and then reads the chosen option", async () => {
     const calls = apiExternal("waiting", log, {
       [`POST ${BASE}/external-requests/q1`]: () =>
@@ -2534,6 +2613,29 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     expect(document.querySelector('[data-part="question-done"]')?.textContent).toContain("Expired");
   });
 
+  it.each([
+    ["restarted", "Agent service restarted", "智能体服务已重启"],
+    ["stopped", "Session stopped", "会话已停止"],
+    ["turn_ended", "Turn ended", "本轮已结束"],
+    ["superseded", "Request superseded", "请求已被替代"],
+  ] as const)(
+    "shows why the request closed (%s) in both languages",
+    async (reason, english, chinese) => {
+      for (const [locale, label] of [
+        ["en", english],
+        ["zh", chinese],
+      ] as const) {
+        apiExternal("idle", [...log, x(7, "external_request_closed", { requestId: "q1", reason })]);
+        await renderChat(locale);
+        await screen.findByText("Run rm -rf build?");
+        const done = document.querySelector('[data-part="question-done"]');
+        expect(done?.textContent).toContain(label);
+        expect(done?.querySelector("button")).toBeNull();
+        cleanup();
+      }
+    },
+  );
+
   it("a 409 conversation.request_closed shows the request closed", async () => {
     apiExternal("waiting", log, {
       [`POST ${BASE}/external-requests/q1`]: () =>
@@ -2547,6 +2649,20 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     );
   });
 
+  it.each([
+    [
+      "en",
+      "This confirmation would change the permission mode. Switch modes in Capybara to continue.",
+    ],
+    ["zh", "这个确认会改变权限模式，请在 Capybara 里切换模式后继续"],
+  ] as const)("shows external notices in the viewer's language (%s)", async (locale, label) => {
+    apiExternal("idle", [
+      log[0] as never,
+      x(2, "external_notice", { noticeId: "n1", code: "mode_change_required" }),
+    ]);
+    await renderChat(locale);
+    expect(await screen.findByText(label)).toBeTruthy();
+  });
   it("a failed turn is the error divider with the target's error text", async () => {
     apiExternal("idle", [
       log[0] as never,
@@ -2554,7 +2670,7 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     ]);
     const { container } = await renderChat("en");
     await screen.findByText("fix the bug");
-    const row = container.querySelector('[data-entry="external-turn"]') as HTMLElement;
+    const row = container.querySelector('[data-entry="run"]') as HTMLElement;
     expect(row.textContent).toContain(en.chat.external.turnFailed);
     // the target's own text stays behind the raw-error toggle, as every failure's does
     await userEvent.setup().click(within(row).getByRole("button", { name: "Raw error" }));

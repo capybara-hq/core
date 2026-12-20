@@ -774,6 +774,7 @@ type EventBody =
       type: "external_user_message";
       payload: { messageId: string; text: string; interrupt: boolean; deliverySeq: number };
     }
+  | { type: "external_notice"; payload: { noticeId: string; code: "mode_change_required" } }
   | { type: "external_message"; payload: { messageId: string; role: "assistant"; text: string } }
   | {
       type: "external_activity";
@@ -790,7 +791,7 @@ type EventBody =
         requestId: string;
         title: string;
         detail?: string;
-        options: { id: string; label: { zh: string; en: string } }[];
+        options: ExternalRequestOption[];
       };
     }
   | {
@@ -803,8 +804,20 @@ type EventBody =
     }
   | { type: "external_turn"; payload: { state: "ended" | "failed"; error?: string } };
 
+export interface ExternalRequestOption {
+  id: string;
+  label: { zh: string; en: string };
+  answer?: { decision: "allow" | "allow-session" | "deny" | "cancel" | "choice" };
+}
+
 /** Why a local agent closed its request without an answer (`external_request_closed`). */
-export type ExternalRequestCloseReason = "cancelled" | "expired" | "superseded";
+export type ExternalRequestCloseReason =
+  | "cancelled"
+  | "expired"
+  | "superseded"
+  | "restarted"
+  | "stopped"
+  | "turn_ended";
 
 /** The `skill` of a person''s invocation message (kernel `user_message.skill`, phase D). */
 export interface SkillInvocationRecord {
@@ -1314,7 +1327,16 @@ export interface ConversationGroup {
   key: string;
   agent: ConversationAgent | null;
   /** A local agent's group: its target; the label is its newest conversation's. */
-  target: { extension: string; targetKey: string; label: string } | null;
+  target: {
+    extension: string;
+    targetKey: string;
+    label: string;
+    deviceId: string | null;
+    deviceName: string | null;
+    deviceAvailable: boolean;
+    icon: string | null;
+    canNew: boolean;
+  } | null;
   /** The group's latest activity (ISO). */
   latestAt: string;
   /** At most `perGroup`, newest first. */
@@ -1391,6 +1413,7 @@ export const listConversations = (
     agentId?: string;
     /** Only a local agent's conversations: `<extension>/<targetKey>`. */
     target?: string;
+    deviceId?: string;
     after?: string;
     limit?: number;
     withTotal?: boolean;
@@ -1400,6 +1423,7 @@ export const listConversations = (
     `${base(orgId)}${query({
       agentId: opts.agentId,
       target: opts.target,
+      deviceId: opts.deviceId,
       after: opts.after,
       limit: opts.limit,
       withTotal: opts.withTotal === true && opts.after === undefined ? "true" : undefined,

@@ -292,3 +292,30 @@ it("serializes competing reloads and keeps the first committed fields if the nex
   expect(svc.get().log.level).toBe("debug");
   expect(svc.fieldSource("devices.network.mode")).toBe("file");
 });
+
+describe("the platform's sandbox size maxima", () => {
+  const limits = (value: Record<string, unknown>) =>
+    resolveConfig({ ...base, sandbox: { limits: value } }, {}).sandbox.limits;
+
+  it("default to 64 cores and 256 GiB, the device-engine guard's defaults", () => {
+    expect(limits({})).toMatchObject({ maxCpu: 64, maxMemoryMb: 262_144 });
+    expect(limits({ cpu: 8, memoryMb: 16_384, maxCpu: 8, maxMemoryMb: 16_384 })).toMatchObject({
+      cpu: 8,
+      memoryMb: 16_384,
+    });
+  });
+
+  it.each([
+    ["cpu", { cpu: 65 }, "sandbox.limits.maxCpu"],
+    ["memoryMb", { memoryMb: 262_145 }, "sandbox.limits.maxMemoryMb"],
+    ["cpu under a lower maximum", { cpu: 4, maxCpu: 2 }, "sandbox.limits.maxCpu"],
+    [
+      "memoryMb under a lower maximum",
+      { memoryMb: 4096, maxMemoryMb: 2048 },
+      "sandbox.limits.maxMemoryMb",
+    ],
+  ])("refuses a default %s above the platform maximum, naming it", (_name, value, field) => {
+    expect(() => limits(value)).toThrow(ConfigError);
+    expect(() => limits(value)).toThrow(field);
+  });
+});

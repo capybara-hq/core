@@ -683,6 +683,33 @@ device access. Every refusal happens before any capture, with no frame, and rais
   - `test/dial-in/device-tools.test.ts` checks that a seamless kernel has the boot wiring and
     keeps its fixture dial-in provider in process under the provider forcing key.
 
+### Device control admission as built (2026-12-20)
+
+Only the kernel-bound methods `kill`, `stopTree`, `stopHostService` and `stopService` take the
+stop reserve. The separate `cancel` class is for an execution pin held by the kernel. The broker
+passes only the pinned invocation ID if cancellation is wired. The isolated dial-in path has no
+provider cancel callback. The kernel owns the relay capture and owes the tagged kill because the
+device performs the work. A child RPC cannot confirm that the device stopped.
+
+On each replica, `IsolatedExtensionQuota.admitDevicePreflight` and `boundedPreflight` in
+`lanes.ts` allow up to C = `max(2, servingLanes)` simultaneous kernel preflights per class per revision.
+The two classes have separate counters. Pinned cancellation goes straight to the lane. A full
+counter fails immediately with `preflight_limit`. Each org holds at most `ceil(C / 2)` slots in that class and revision. Even at
+`servingLanes = 1`, one org can hold one preflight while another admits a kill. This adds one
+kernel permit per class at that setting, with no extra RPC slot or sandbox. Hot changes apply to
+new admissions as existing holders drain. A flood cannot consume another revision's control
+permits. Across R live revisions with the same limit C, the upper bound is 2 × R × C preflights,
+including overlapping revisions during upgrades.
+Administrators choose the installed revisions and node sizing (4.3) limits the active sandbox
+population. Preflights cost kernel work and memory even before a lane is available.
+
+The preflight ends before lane admission. `IsolatedLanes.admitDeviceControl` reserves one slot per
+class on an existing serving lane or opens one through `startServing`. Every start takes the
+shared serving process quota and goes through the sandbox guard. Scale-up also checks the node
+budget reading. First starts and crash replacements go directly to the guard. In `rpc.ts`,
+`IsolatedRpcPeer` tracks reserved incoming and outgoing work on the same peer. These slots add
+bounded concurrency within existing processes and allocate no extra sandbox beyond node sizing.
+
 ## PR split (each PR gets its own security review; all seam-gated until 5.3a)
 
 0. **Slice fix (L8).** `surfacePrefix` keeps a key without a colon whole, in `execution-realm.ts`

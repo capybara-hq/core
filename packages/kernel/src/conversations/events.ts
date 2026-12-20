@@ -2389,6 +2389,11 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
     "external_message",
     z.object({ messageId: externalId, role: z.literal("assistant"), text: externalText }),
   ),
+  /** Viewer-only external notice. No model input or DriftReason. */
+  ev(
+    "external_notice",
+    z.object({ noticeId: externalId, code: z.enum(["mode_change_required"]) }).strict(),
+  ),
   /**
    * What the target is doing or did (a command, an edit). Not model-visible; external
    * conversations have no runs, no DriftReason.
@@ -2454,7 +2459,7 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
     "external_request_closed",
     z.object({
       requestId: externalId,
-      reason: z.enum(["cancelled", "expired", "superseded"]),
+      reason: z.enum(["cancelled", "expired", "superseded", "restarted", "stopped", "turn_ended"]),
     }),
   ),
   /**

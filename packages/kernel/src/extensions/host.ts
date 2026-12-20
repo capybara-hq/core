@@ -194,6 +194,7 @@ import {
   stageConfiguredExtensionPackage,
 } from "./isolated/configured-package.js";
 import { type LaneDemandSample, LaneDemandStore, MINUTE_MS } from "./isolated/demand.js";
+import { takeDockerRow } from "./isolated/device-docker-host.js";
 import {
   IsolatedExtensionQuota,
   type IsolatedLanes,
@@ -219,7 +220,12 @@ import {
   sweepExtensionSandboxOrphans,
 } from "./isolated/sandbox.js";
 import type { ReplicaIsolationRecord } from "./isolated/status.js";
-import { loadStorageFirst, StorageReadiness } from "./isolated/storage-readiness.js";
+import {
+  loadStorageFirst,
+  StorageGrantEpochMoved,
+  StorageReadiness,
+  StorageReadinessError,
+} from "./isolated/storage-readiness.js";
 import {
   assertPlacementFits,
   BOOTSTRAP_PIN_MOVED,
@@ -348,6 +354,12 @@ const CUTOVER_LANE_WARMUP_MS = 120_000;
 /** 部署已知插件名（配置声明 / 安装记录）缓存的有效期：路由闸门 503 / 404 用，跨副本靠它收敛。 */
 const KNOWN_NAMES_TTL_MS = 5_000;
 const ISOLATION_DIAGNOSTIC_TTL_MS = 2_000;
+
+type StorageStartup = {
+  signal: AbortSignal;
+  preparing: boolean;
+  sameGrant: (identity: string) => boolean;
+};
 
 type HostAdmission = AdmissionGrant & {
   unavailable?: true;
@@ -1268,7 +1280,7 @@ export class ExtensionHost {
   private readonly isolatedLanes = new WeakMap<ExtensionInstance, IsolatedLanes>();
   private readonly isolatedWarmChecks = new WeakMap<
     ExtensionInstance,
-    (orgId?: string, startup?: AbortSignal) => Promise<boolean>
+    (orgId?: string, startup?: StorageStartup) => Promise<boolean>
   >();
   private readonly isolatedCutovers = new Map<string, IsolatedCutover>();
   private readonly withdrawnCutovers = new Map<string, ExtensionInstance>();
@@ -3657,6 +3669,8 @@ export class ExtensionHost {
         this.logFailure(name, a.sha256, reason, e, { version: manifest.version });
       }
       await this.writeStatus({ ...base, state: "failed", reason, detail, ...dbLoginFailureOf(e) });
+      if (e instanceof StorageReadinessError && this.requiredStorage?.name === name)
+        this.storageReason = `${reason}: ${detail}`;
       if (a.fatal && a.isolated && admission?.refuseDeclaration) {
         throw new Error(`Configured extension ${name} was refused: ${errMsg(e)}`, { cause: e });
       }
@@ -4570,11 +4584,20 @@ export class ExtensionHost {
       const check = this.isolatedWarmChecks.get(inst);
       if (!lanes || !check) throw new Error("Object storage registration is missing");
       this.grantEpoch.start();
+      const preparing = !recover && !this.workersOpen && !this.registry.current(inst.name);
+      let identity: string | undefined;
+      const sameGrant = (observed: string) => {
+        identity ??= observed;
+        return identity === observed;
+      };
       await gate.verify(
         lanes,
         async (signal) => {
           await this.grantEpoch.ensureFresh();
-          return check(undefined, startup ? signal : undefined);
+          return check(
+            undefined,
+            startup || preparing ? { signal, preparing, sameGrant } : undefined,
+          );
         },
         this.reloadSetupTimeoutMs(),
         // abort-any(rare): one per local storage verification
@@ -5495,7 +5518,7 @@ export class ExtensionHost {
     let active: ExtensionInstance | undefined;
     let startLease: (() => Promise<void>) | undefined;
     let lanes: IsolatedLanes | undefined;
-    let warmCheck: ((orgId?: string, startup?: AbortSignal) => Promise<boolean>) | undefined;
+    let warmCheck: ((orgId?: string, startup?: StorageStartup) => Promise<boolean>) | undefined;
     const authority = spec.isolated ? new AbortController() : undefined;
     const storageGate =
       authority && spec.manifest.provides.includes(OBJECT_STORE_EXTENSION_POINT)
@@ -5566,9 +5589,13 @@ export class ExtensionHost {
           declaredSha512 === null
             ? undefined
             : { version: declaredVersion, sha512: declaredSha512 };
-        const checkGrant = (orgId?: string): Promise<boolean> => {
+        const checkGrant = (
+          orgId?: string,
+          sameGrant?: StorageStartup["sameGrant"],
+        ): Promise<boolean> => {
           const read = () =>
             readIsolatedGrant(db, {
+              sameGrant,
               plugin: name,
               installedSha: spec.source === "install" ? spec.sha256 : undefined,
               ...(spec.source !== "install" && { revision: declaredRevision }),
@@ -5577,19 +5604,31 @@ export class ExtensionHost {
             });
           return orgId === undefined ? read() : withOrgScope(orgId, read);
         };
-        const checkWarmGrant = async (orgId?: string, startup?: AbortSignal): Promise<boolean> => {
+        const checkWarmGrant = async (
+          orgId?: string,
+          startup?: StorageStartup,
+        ): Promise<boolean> => {
           const epoch = this.grantEpoch.fresh();
           if (authority.signal.aborted || this.closed || epoch === undefined) return false;
           if (startup && storageGate && orgId === undefined) {
-            // A sibling publishing its status can advance the deployment epoch while
-            // the already published store is being checked before serving. Only a
-            // fresh, stable read of the same live store can confirm the new epoch.
-            const live = () => current() && !this.stopping && !startup.aborted;
-            if (!live() || !(await checkGrant()) || !live()) return false;
+            // Before publication only the candidate with an empty registry slot can
+            // recheck. After publication the same instance must still own the slot.
+            const live = () =>
+              active !== undefined &&
+              !authority.signal.aborted &&
+              !this.closed &&
+              !this.stopping &&
+              !startup.signal.aborted &&
+              (startup.preparing ? !this.workersOpen && !this.registry.current(name) : current());
+            const verify = () => checkGrant(undefined, startup.sameGrant);
+            if (!live() || !(await verify()) || !live()) return false;
             const observed = this.grantEpoch.fresh();
             if (observed === undefined) return false;
             if (observed === epoch) return true;
-            return (await checkGrant()) && live() && this.grantEpoch.fresh() === observed;
+            // Allow one sibling publication within the original readiness deadline.
+            if (!(await verify()) || !live()) return false;
+            if (this.grantEpoch.fresh() !== observed) throw new StorageGrantEpochMoved();
+            return true;
           }
           return (
             (await (stage && !active
@@ -5838,6 +5877,7 @@ export class ExtensionHost {
           webFetchMaxChars: () => this.config.get().web.fetch.maxPageChars,
           codecSinkBudget: this.codecSinkBudget,
           deviceEngines: {
+            ...(name === "device-docker" && { docker: takeDockerRow }),
             e2b: () => ({
               db: this.kernelDbHandle,
               endpoint: this.e2bEndpoint(),

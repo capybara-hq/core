@@ -84,9 +84,9 @@ const GroupsQuery = z.object({
   limit: z.coerce.number().int().min(1).max(50).default(20),
   /**
    * The last group's key from the previous page (`next`): an agent id, or
-   * `target/<extension>/<targetKey>`.
+   * `target/<extension>/<targetKey>/<deviceId>`.
    */
-  after: z.string().min(1).max(200).optional(),
+  after: z.string().min(1).max(300).optional(),
   ...searchFields,
 });
 
@@ -354,7 +354,7 @@ export class ConversationsController {
     @Inject(ExternalConversationsService)
     private readonly external: Pick<
       ExternalConversationsService,
-      "find" | "send" | "stop" | "answer" | "changeLocalMode"
+      "targets" | "find" | "send" | "stop" | "answer" | "changeLocalMode"
     >,
   ) {}
 
@@ -478,6 +478,7 @@ export class ConversationsController {
         total: q.withTotal === "true" && q.after === undefined,
         ...(q.after !== undefined && { after: q.after }),
         ...(q.agentId !== undefined && { agentId: q.agentId }),
+        ...(q.deviceId !== undefined ? { deviceId: q.deviceId } : {}),
         ...(q.target !== undefined && { target: targetRefOf(q.target) }),
         ...(q.q !== undefined && { q: q.q }),
         ...(q.state !== undefined && { state: q.state }),
@@ -503,7 +504,7 @@ export class ConversationsController {
     @ZQuery(ConversationGroupsQueryDto) q: z.infer<typeof GroupsQuery>,
   ): Promise<{ groups: ConversationGroup[]; next: string | null; archivedCount: number }> {
     const p = requireUser(principal);
-    return this.conversations.listGroups(org.orgId, p.account.id, {
+    const result = await this.conversations.listGroups(org.orgId, p.account.id, {
       perGroup: q.perGroup,
       limit: q.limit,
       ...(q.after !== undefined && { after: q.after }),
@@ -511,6 +512,25 @@ export class ConversationsController {
       ...(q.state !== undefined && { state: q.state }),
       ...(q.archived !== undefined && { archived: true }),
     });
+    // Only consult live capabilities for pages with external history. An absent
+    // target leaves the history readable without offering a new launch.
+    if (result.groups.some((g) => g.target !== null)) {
+      const targets = await this.external.targets(org.orgId, p.account.id);
+      for (const { target } of result.groups) {
+        if (!target) continue;
+        const info = targets.find(
+          (x) => x.extension === target.extension && x.target.key === target.targetKey,
+        )?.target;
+        const device = info?.devices.find((d) => d.deviceId === target.deviceId);
+        target.icon = info?.icon ?? null;
+        target.canNew =
+          target.deviceAvailable &&
+          device !== undefined &&
+          device.ready !== false &&
+          !device.restarting;
+      }
+    }
+    return result;
   }
 
   @Get(":id")

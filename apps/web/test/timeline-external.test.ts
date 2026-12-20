@@ -19,6 +19,14 @@ function ev(seq: number, type: string, payload: unknown, afterMs = 1000): Conver
     createdAt: new Date(at).toISOString(),
   } as ConversationEvent;
 }
+it("keeps one external notice in its original position across replay", () => {
+  const notice = (seq: number) =>
+    ev(seq, "external_notice", { noticeId: "n1", code: "mode_change_required" });
+  expect(buildExternalTimeline([notice(3), msg(2, "m", "later"), notice(1)])).toMatchObject([
+    { kind: "external-notice", key: "ext-notice:n1", code: "mode_change_required" },
+    { kind: "prose" },
+  ]);
+});
 const user = (seq: number, id: string, text: string) =>
   ev(seq, "external_user_message", { messageId: id, text, interrupt: false, deliverySeq: seq });
 const msg = (seq: number, id: string, text: string) =>
@@ -93,7 +101,7 @@ describe("buildExternalTimeline", () => {
       act(1, "a1", "Run tests", "running"),
       ev(2, "external_turn", { state: "ended" }),
     ]);
-    expect(entries).toHaveLength(1);
+    expect(entries).toHaveLength(2);
     expect(entries[0]).toMatchObject({ kind: "tools", rows: [{ row: { status: "cancelled" } }] });
   });
 
@@ -139,13 +147,19 @@ describe("buildExternalTimeline", () => {
     });
   });
 
-  it("maps a failed turn to the error divider and an ended turn to nothing", () => {
+  it("maps every terminal turn to a shared run row", () => {
     const entries = buildExternalTimeline([
       ev(1, "external_turn", { state: "failed", error: "agent crashed" }),
       ev(2, "external_turn", { state: "ended" }),
+      ev(3, "external_turn", {
+        state: "failed",
+        error: "The agent process stopped. Please resend the message.",
+      }),
     ]);
     expect(entries).toEqual([
-      expect.objectContaining({ kind: "external-turn", error: "agent crashed" }),
+      expect.objectContaining({ kind: "run", status: "failed", message: "agent crashed" }),
+      expect.objectContaining({ kind: "run", status: "ok", tokens: null }),
+      expect.objectContaining({ kind: "run", status: "stopped" }),
     ]);
   });
 });

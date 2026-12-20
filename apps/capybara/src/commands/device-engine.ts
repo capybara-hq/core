@@ -33,7 +33,11 @@ function describe(m: DeviceEngineMeasurement, state: DeviceEnginePairingState): 
     `  seccomp (builtin): ${present(m.seccomp, "on", "off")}`,
     `  AppArmor: ${present(m.apparmor, "on", "off")}`,
     `  cgroup v2: ${present(m.cgroupV2, "on", "off")}`,
-    `  runsc: ${present(m.runsc, "registered", "not registered (isolated placement refuses)")}`,
+    `  runsc: ${present(
+      m.runsc,
+      "registered with --oci-seccomp",
+      "not registered with --oci-seccomp (isolated placement refuses)",
+    )}`,
     ...(m.mode === "paired"
       ? [`  isolation Engine: ${present(m.peerDistinct, "distinct", "not verified")}`]
       : []),

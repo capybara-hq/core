@@ -21,6 +21,7 @@ import {
   waitUntilReady,
   writeReadableFile,
 } from "../isolation/readiness.js";
+import { waitForEngine } from "../isolation/stack.js";
 import type { LoadedSample, ProbeRequest } from "./calibration-entry.js";
 import { type Calibration, CHAIN_KINDS, type ChainKind, probeRate, RULES } from "./expectation.js";
 import { KERNEL_SLICE, LANES_SLICE, requireSlice } from "./slices.js";
@@ -143,6 +144,9 @@ export async function startCalibrationProbe(opts: {
   if (scale < 1 && opts.referenceHost)
     throw new Error("A reference-host calibration takes every rule's full sample count");
   const scaled = (count: number) => Math.max(1, Math.ceil(count * scale));
+  // A listening loopback proxy does not establish that the guard can reach the Engine.
+  // Check the full route outside measurement, before allocating any probe resources.
+  await waitForEngine(opts.engineUrl, 30_000, undefined, () => "calibration startup");
   await prepareCalibrationTable(opts.pgUrl);
   // Unix socket paths are short: keep them under the system temporary directory.
   const dir = await mkdtemp(join(tmpdir(), "cap-cal-"));

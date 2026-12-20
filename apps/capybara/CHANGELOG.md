@@ -1,5 +1,96 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.232
+
+### Minor Changes
+
+- 35667f4: Docker Compose routes Docker devices through the device-engine guard: `device-engine-guard` (the
+  kernel image, non-root, on no network) is the only service that mounts `/var/run/docker.sock`, and
+  `sandbox-proxy` (HAProxy uid 99, the device-docker ACL v2) reaches only the guard's Unix socket. New
+  required `.env` values: `CAPYBARA_DEPLOYMENT_ID`, `CAPYBARA_DEVICE_ENGINE_CALLER_SECRET` and `CAPYBARA_DOCKER_GID`, plus the
+  guard's copy of the caller secret in `secrets/device_engine_caller_secret` beside `compose.yaml`
+  (0400, owned by uid 10003; `CAPYBARA_DEVICE_ENGINE_CALLER_SECRET_FILE` names another file).
+  `sandbox-proxy` and the guard run read-only, and `sandbox-proxy` mounts
+  `sandbox-proxy/haproxy.cfg` from beside `compose.yaml` instead of an inline config, so copy that
+  file with it. The guard's key volume
+  `device-engine-key` must be excluded from backups. The isolation overlay wires the peer probe
+  (paired mode). `pnpm check:compose-sandbox` checks the rendered Compose models (now also `read_only`).
+  
+  The kernel's bootstrap marketplace pin moves to the plugins commit that ships the guard-route
+  `haproxy.cfg` (2a65171, the merge of capybara-hq/plugins#569), and device-docker to 0.1.0-rc.44,
+  the version that commit lists.
+
+### Patch Changes
+
+- 03db394: Route Docker device work through the kernel transport under the device lease. The kernel checks the
+  deployment configuration, requires runsc for isolated work and checks the live host.no-isolation
+  grant for device-only work. Each replica verifies the instance against its recorded CPU, memory and
+  disk limits. Migration 0300 retains the separate workspace quota across instance replacement.
+- 9be3c4a: The Docker production transport runs commands and owns each device's network (core#2312 C4b).
+  `exec`, `startBackground`, `backgroundStatus`, `backgroundTail` and `kill` go through the agent
+  supervisor, every agent exec as user `0`. Secure input travels in the v2 stdin frame.
+  The command uses the proxy IPv4 address from the current inspect.
+  Service methods answer `capability_missing`. `syncServiceNetwork` stays deny-all. The
+  stop and kill path still needs no image.
+  
+  Each instance joins only `cap-device-<device>-net`, an internal bridge without IPv6. Its only way
+  out is the device's egress proxy `cap-device-<device>-egress`: mount-free, user `1000` and fixed
+  limits, on the shared egress network and the device network. Its labels carry the network fence
+  and a digest of its rules, and it is checked by inspect and its health probe before use. Only a
+  call under the device's exclusive lease republishes the proxy: it refuses a higher published
+  fence, then deletes the inspected proxy by its Id, creates and starts the new one, checking the
+  lease before each step and removing what it created if anything fails. While the proxy is missing,
+  the instance has no egress path. Retiring a device removes its proxy too.
+  
+  A shared call that finds the proxy different is refused, typed, after inspects alone. The kernel
+  then makes one exclusive upgrade and republishes the confirmed publication. A read retries once.
+  `exec`, `startBackground` and `writeFile` record and answer one neutral text, live and on replay:
+  nothing ran, run the call again. A failed republication is logged and counted
+  (`capybara.device.network_republishes`). Nothing loops.
+  
+  The device-engine guard scopes networks the way it scopes mounts. An instance may join only its
+  own device's network, and the egress proxy only that network and the egress network. Network
+  creates are limited to those names, with the profile's one driver option and no IPAM choice. It
+  refuses an Engine older than 26.0.0, which forwards an internal-only container's DNS to external
+  servers (moby/moby#47589, CVE-2024-29018). It removes a container by Id only for a device's egress
+  proxy. The kernel route binds container and network names to the dispatch's device.
+- f4d2391: The Docker production transport serves profile v2 and its lifecycle and file methods
+  (core#2312 C4a). Names are deterministic (`cap-device-<device>` volumes `-ws`, `-skills` and
+  `-state`, the container `cap-device-<device>-g<generation>`). The container runs `/opt/cap/init` as
+  root with `Init`, a read-only root, every capability dropped, private namespaces, a root `/run/cap`
+  tmpfs, the state volume at `/var/lib/capybara`, and a seccomp profile sent inline: the Docker
+  default without `ptrace`, `process_vm_readv` and `process_vm_writev`, pinned by its SHA-256. Every
+  profile constant is checked by inspect before the start. The agent is reached only by short
+  attached execs of `/opt/cap/supervisor` as root, one v2 frame each; create and resume run `settle`,
+  `harden` and `version` against the pinned agent digest before any work. The guard and the
+  sandbox-proxy ACL admit exactly that `SecurityOpt` and that exec, and device-docker's declarations
+  are the transport's.
+  
+  While a pinned image is missing the route still sends the stop path (inspect, unpause, stop, kill
+  and remove) of the dispatch's own device. A started instance whose `settle`, `harden` or `version`
+  refuses is removed in the same dispatch. The inspect also fails closed on any HostConfig field
+  outside the profile that is not at Docker's default, on missing masked or read-only paths, on an
+  AppArmor profile other than the default and on foreign labels. The guard holds each image to its
+  exact profile: sandbox mounts only at `/workspace`, `/skills` (read-only) and `/var/lib/capybara`,
+  tmpfs only at `/tmp` and `/run/cap`, user `0`, `PidsLimit` 1024 and no swap; the egress proxy
+  mount-free as user `1000` with fixed limits. runsc counts as registered only with `--oci-seccomp`,
+  without which gVisor ignores the seccomp profile.
+  
+  A create whose instance was never recorded owes its destroy: the next create on the same files
+  destroys the name first, for every provider, and the every-minute sandbox sweep destroys it by
+  name once its `creating` row on a ready file system is two minutes old (twice the create deadline, in database time). New platform-only settings `sandbox.limits.maxCpu`
+  (64) and `sandbox.limits.maxMemoryMb` (262144) bound `sandbox.limits.cpu` / `memoryMb` and every
+  organization's override, refused at save time; Compose passes the same values to the
+  device-engine guard (`DEVICE_ENGINE_MAX_CPUS`, `DEVICE_ENGINE_MAX_MEMORY_MB`, from
+  `CAPYBARA_SANDBOX_MAX_CPUS` and `CAPYBARA_SANDBOX_MAX_MEMORY_MB`), which refuses a larger instance.
+- Updated dependencies [c66120c]
+- Updated dependencies [35667f4]
+- Updated dependencies [f1ff885]
+- Updated dependencies [03db394]
+- Updated dependencies [9be3c4a]
+- Updated dependencies [f4d2391]
+  - @capybara-hq/kernel@0.1.0-rc.203
+
 ## 0.1.0-rc.231
 
 ### Patch Changes

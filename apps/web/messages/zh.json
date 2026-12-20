@@ -1024,6 +1024,7 @@
     },
     "deployment": {
       "security_widen_not_allowed": "超级管理员可以在网页管理台放宽平台安全上限。",
+      "sandbox_limit_above_maximum": "组织的沙箱规格超过了平台上限。请调低，或在启动配置中提高上限。",
       "setting_readonly": "这项设置由部署的启动配置（环境变量、配置文件或 Nacos）设定，只能在那里修改。",
       "network_not_allowed": "通过 API 令牌或平台工具只能收窄公网范围。要扩大范围，请超级管理员在管理后台设置。",
       "external_sharing_not_allowed": "通过 API 令牌或平台工具只能关闭对外分享；要允许，请超级管理员在后台设置。",
@@ -2019,8 +2020,15 @@
     "external": {
       "ended": "已结束",
       "modelLocked": "本地智能体沿用自己的模型和强度",
+      "serviceRestarted": "智能体服务已重启",
+      "sessionStopped": "会话已停止",
+      "turnEnded": "本轮已结束",
+      "requestSuperseded": "请求已被替代",
       "answerQueued": "已保存回答，等待送达。",
       "answered": "已回答",
+      "notices": {
+        "mode_change_required": "这个确认会改变权限模式，请在 {product} 里切换模式后继续"
+      },
       "turnFailed": "本地智能体的这一轮失败了",
       "stopped": "已停止"
     },

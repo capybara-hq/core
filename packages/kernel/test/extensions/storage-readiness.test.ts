@@ -64,7 +64,7 @@ describe("replica storage readiness", () => {
     f.gate.transient();
     f.gate.lost();
     expect(f.gate.ready()).toBe(false);
-    await expect(f.recheck.mock.results[0]?.value).rejects.toThrow("generation");
+    await expect(f.recheck.mock.results[0]?.value).rejects.toThrow("gate_epoch_moved");
     expect(f.gate.ready()).toBe(false);
     expect(f.reconcile).toHaveBeenCalledOnce();
   });
@@ -130,7 +130,7 @@ describe("replica storage readiness", () => {
   it("rejects stale probe completions, coalesces recovery and fences a changed config", async () => {
     const f = fixture();
     f.probe.mockImplementationOnce(async () => f.gate.lost());
-    await expect(f.verify()).rejects.toThrow("generation");
+    await expect(f.verify()).rejects.toThrow("gate_epoch_moved");
     expect(f.gate.ready()).toBe(false);
     await Promise.all([f.verify(), f.verify()]);
     expect(f.probe).toHaveBeenCalledTimes(2);
@@ -147,10 +147,19 @@ describe("replica storage readiness", () => {
     await expect(f.verify()).rejects.toThrow("capacity");
     expect(f.probe).not.toHaveBeenCalled();
     f.check.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
-    await expect(f.verify()).rejects.toThrow("grant changed");
+    await expect(f.verify()).rejects.toThrow("grant_unverified");
     f.probe.mockRejectedValueOnce(new Error("SECRET-CANARY"));
     await expect(f.verify()).rejects.toThrow(/^Object storage readiness failed during backend$/);
     expect(f.gate.ready()).toBe(false);
+  });
+  it("identifies lane loss and configuration replacement separately", async () => {
+    const f = fixture();
+    f.lanes.warmStatus.mockReturnValueOnce(0);
+    await expect(f.verify()).rejects.toThrow("warm_lanes");
+    f.probe.mockImplementationOnce(async () => {
+      f.config.value = {};
+    });
+    await expect(f.verify()).rejects.toThrow("config_identity");
   });
   it("aborts a stalled probe at the deadline", async () => {
     vi.useFakeTimers();
