@@ -3536,6 +3536,7 @@ export interface HostServiceStart {
     at: string;
     service: string;
     state: "waiting" | "denied" | "running";
+    version: string | null;
 }
 
 // @public
@@ -5597,6 +5598,7 @@ export interface PersonalDeviceView {
     deviceId: string;
     hostServices: boolean | null;
     hostServiceStarts: HostServiceStart[];
+    lastSeenAt: string | null;
     name: string;
     online: boolean;
     restartingHostServices: string[];
