@@ -209,7 +209,7 @@ export class ModelImages {
           provider: prepared.ref.provider,
           model: prepared.ref.model,
         };
-        await audit(this.kdb.db, imageDeniedAudit(call, err.verdict));
+        await this.recordDenial(imageDeniedAudit(call, err.verdict));
         this.log.warn("image generation call blocked by a policy hook", {
           plugin,
           orgId,
@@ -262,6 +262,11 @@ export class ModelImages {
       if (e instanceof ApiError && e.code === "model.unconfigured") return null;
       throw e;
     }
+  }
+
+  @Transactional()
+  private async recordDenial(entry: ReturnType<typeof imageDeniedAudit>): Promise<void> {
+    await audit(this.kdb.db, entry);
   }
 
   /**

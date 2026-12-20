@@ -17,6 +17,7 @@ import { visibleTo } from "../agents/agent-lookup.js";
 import { configFields, getPath, secretScalars, secretValues } from "../config/fields.js";
 import { queryEnabledPlugins } from "../ctx/create-ctx.js";
 import { createSecrets, type Keyring } from "../ctx/secrets.js";
+import type { ConsumedEvents } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { CapabilityAvailability } from "../extensions/capability-availability.js";
 import { toIssues } from "../extensions/config-issues.js";
@@ -45,6 +46,7 @@ import { membersConnectChannels, readOrgSettings } from "../orgs/settings.servic
 import { bindChannelConfig } from "./broker.js";
 import { adaptTarget, adaptToFeatures, type ProcessDisplay } from "./features.js";
 import { ChannelJobs } from "./jobs.js";
+import type { EventRefusal } from "./lark-codec.js";
 import type { ChannelLocale } from "./phrases.js";
 import { webhookBase, webhookUrlOf } from "./webhook-url.js";
 
@@ -116,6 +118,8 @@ export interface ChannelConnectionView {
   lastError: string | null;
   /** The connection's last attempt failed (`lastError` is set), in every view. */
   hasError: boolean;
+  /** No message identifiers or payloads in the connection API. */
+  consumedEvents?: Omit<ConsumedEvents, "history">;
   botUserId: string | null;
   tenantId: string | null;
   /**
@@ -246,8 +250,9 @@ export function memberView(
   view: ChannelConnectionView,
   agentVisible: boolean,
 ): ChannelConnectionView {
+  const { consumedEvents: _private, ...visible } = view;
   return {
-    ...view,
+    ...visible,
     agentId: agentVisible ? view.agentId : null,
     lastError: null,
     config: {},
@@ -281,6 +286,7 @@ const COLUMNS = [
   "inbound_mode",
   "process_display",
   "last_error",
+  "consumed_events",
   "bot_user_id",
   "tenant_id",
   "guide_ack",
@@ -621,6 +627,7 @@ export class ChannelConnections implements OnApplicationShutdown {
       inbound_mode: InboundMode;
       process_display: ProcessDisplay | null;
       last_error: string | null;
+      consumed_events: ConsumedEvents | null;
       bot_user_id: string | null;
       tenant_id: string | null;
       guide_ack: GuideAck | null;
@@ -641,6 +648,9 @@ export class ChannelConnections implements OnApplicationShutdown {
       paths = [...setPaths];
     }
     const base = this.webhookBase();
+    const state = r.consumed_events;
+    const degraded = state?.degraded && r.inbound_mode === "long_connection";
+    const warning = state && degraded ? state.reason : null;
     return {
       id: r.id,
       orgId: r.org_id,
@@ -653,8 +663,16 @@ export class ChannelConnections implements OnApplicationShutdown {
       processDisplay: r.process_display,
       webhookSupported,
       webhookUrl: webhookSupported && base !== undefined ? webhookUrlOf(base, r.id) : null,
-      lastError: r.last_error,
-      hasError: r.last_error !== null,
+      lastError: r.last_error ?? warning,
+      hasError: r.last_error !== null || warning !== null,
+      ...(state && {
+        consumedEvents: {
+          count: state.count,
+          lastSeen: state.lastSeen,
+          reason: state.reason,
+          degraded: !!degraded,
+        },
+      }),
       botUserId: r.bot_user_id,
       tenantId: r.tenant_id,
       guideAck: r.guide_ack ?? null,
@@ -1314,8 +1332,48 @@ export class ChannelConnections implements OnApplicationShutdown {
     for (const [p, v] of Object.entries(await this.readSecrets(row.orgId, id))) setDeep(full, p, v);
     const config = this.parse(row.plugin, channel.connectionSchema, full);
     this.reportSecrets(channel.connectionSchema, config);
-    bindChannelConfig(config, id);
+    bindChannelConfig(config, id, (refusal) => this.recordInbound(row.orgId, id, refusal));
     return { row, channel, config, inflight: entry.inflight };
+  }
+
+  // One refusal since the last successful delivery degrades the connection.
+  // Keep the count across recoveries, but only the latest 32 body-free receipts.
+  @Transactional({ propagation: "requires_new" })
+  private async recordInbound(orgId: string, id: string, refusal?: EventRefusal) {
+    const update = this.db
+      .updateTable("channel_connections")
+      .where("id", "=", id)
+      .where("org_id", "=", orgId)
+      .where("deleted_at", "is", null);
+    if (!refusal) {
+      await update
+        .set({
+          consumed_events: sql<string>`jsonb_set(consumed_events, '{degraded}', 'false'::jsonb)`,
+        })
+        .where(sql<boolean>`consumed_events @> '{"degraded":true}'::jsonb`)
+        .execute();
+      return;
+    }
+    const { consumed_events: previous } = await this.db
+      .selectFrom("channel_connections")
+      .select("consumed_events")
+      .where("id", "=", id)
+      .where("org_id", "=", orgId)
+      .where("deleted_at", "is", null)
+      .forUpdate()
+      .executeTakeFirstOrThrow();
+    const time = new Date().toISOString();
+    const state: ConsumedEvents = {
+      count: (previous?.count ?? 0) + 1,
+      lastSeen: time,
+      reason: refusal.reason,
+      degraded: true,
+      history: [
+        ...(previous?.history ?? []).slice(-31),
+        { messageId: refusal.messageId, reason: refusal.reason, time },
+      ],
+    };
+    await update.set({ consumed_events: JSON.stringify(state) }).executeTakeFirstOrThrow();
   }
 
   /**

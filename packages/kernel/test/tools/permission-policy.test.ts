@@ -1,16 +1,23 @@
 import { randomUUID } from "node:crypto";
 import { DEFAULT_SANDBOX_ROOTS, type ExtensionContext } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import { CamelCasePlugin, sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { conversationTopic, EventLog } from "../../src/conversations/event-log.js";
 import { createDb } from "../../src/db/pool.js";
 import { DeviceGrant } from "../../src/devices/owner-decisions.dto.js";
 import { ApiError } from "../../src/errors.js";
+import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { ModelPurposesService } from "../../src/models/purposes.js";
-import { RunExecution } from "../../src/runtime/run-execution.js";
+import {
+  prepareEmbedding,
+  prepareImageGeneration,
+  prepareModelStream,
+} from "../../src/runtime/providers.js";
+import { ExecutionRevoked, RunExecution } from "../../src/runtime/run-execution.js";
 import { SCOPE_DENIED_TOOL_TEXT } from "../../src/tools/builtins/sandbox/common.js";
 import { permissionCheckFailedText, ToolPipeline } from "../../src/tools/pipeline.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
@@ -83,6 +90,159 @@ const commandForCall = ({
   runId: string;
   callId: string;
 }) => withOrgScope(orgId, () => k.app.get(ApprovalsService).commandForCall(runId, callId));
+
+it("refuses model and tool dispatch after another execution takes over", async () => {
+  const f = await fixture();
+  const execution = k.app.get(RunExecution);
+  const signal = new AbortController().signal;
+  const embed = vi.fn(async () => ({ vectors: [[1]], usage: { inputTokens: 1 } }));
+  const request = { model: "fixture", input: ["test"] };
+  const invoke = await prepareEmbedding(
+    { stream: vi.fn(), embed },
+    {
+      ...request,
+      purpose: "embedding",
+      provider: "fixture",
+      orgId: f.orgId,
+      extension: "fixture",
+      embeddingPurpose: "test",
+    },
+    undefined,
+    signal,
+  );
+  const replacement = await withOrgScope(f.orgId, () =>
+    execution.claim(f.conversationId, f.runId, randomUUID()),
+  );
+  expect(replacement).not.toBeNull();
+  await execution.withClaim(
+    f.claim,
+    () => true,
+    async () => {
+      await expect(invoke(request, { signal })).rejects.toBeInstanceOf(ExecutionRevoked);
+      await expect(k.app.get(ToolPipeline).runStep(f.ctx)).rejects.toBeInstanceOf(ExecutionRevoked);
+    },
+  );
+  expect(embed).not.toHaveBeenCalled();
+  expect(f.effects()).toBe(0);
+});
+
+it("refuses claim validation inside an existing transaction after takeover", async () => {
+  const f = await fixture();
+  const execution = k.app.get(RunExecution);
+  expect(
+    await withOrgScope(f.orgId, () => execution.claim(f.conversationId, f.runId, randomUUID())),
+  ).not.toBeNull();
+  await execution.txHost.run(() =>
+    execution.withClaim(
+      f.claim,
+      () => true,
+      async () => {
+        await expect(RunExecution.assertClaim()).rejects.toBeInstanceOf(ExecutionRevoked);
+      },
+    ),
+  );
+});
+
+it.each(["chat", "image", "embedding"])(
+  "keeps a replaced run's %s payload out of model request hooks",
+  async (kind) => {
+    const f = await fixture();
+    const execution = k.app.get(RunExecution);
+    const observed = vi.fn(async () => ({ allowed: true }));
+    const hooks = { has: () => true, run: observed } as never;
+    const signal = new AbortController().signal;
+    const provider = { stream: vi.fn(), embed: vi.fn(), generateImage: vi.fn() };
+    const site = { provider: "fixture", model: "fixture", orgId: f.orgId };
+    const prepare = () => {
+      if (kind === "chat")
+        return prepareModelStream(
+          provider,
+          {
+            model: site.model,
+            system: [],
+            messages: [],
+            tools: [],
+            maxOutputTokens: 10,
+            params: {},
+          },
+          { ...site, hooks, purpose: "compaction", step: 1, attempt: 1 },
+          signal,
+        );
+      if (kind === "image") return prepareImageGeneration(provider, vi.fn(), hooks, signal, site);
+      return prepareEmbedding(
+        provider,
+        {
+          ...site,
+          input: ["private"],
+          purpose: "embedding",
+          extension: "fixture",
+          embeddingPurpose: "test",
+        },
+        hooks,
+        signal,
+      );
+    };
+    expect(
+      await withOrgScope(f.orgId, () => execution.claim(f.conversationId, f.runId, randomUUID())),
+    ).not.toBeNull();
+    await execution.withClaim(
+      f.claim,
+      () => true,
+      async () => {
+        await expect(prepare()).rejects.toBeInstanceOf(ExecutionRevoked);
+      },
+    );
+    expect(observed).not.toHaveBeenCalled();
+  },
+);
+
+it("requires a transaction for fenced writes through derived and captured views", async () => {
+  const f = await fixture();
+  const db = k.app.get(KernelDb);
+  const captured = db.db;
+  const write = captured.updateTable("runs").set({ status: "running" }).where("id", "=", f.runId);
+  const compiled = write.compile();
+  const raw = sql`update capybara.runs set status = 'running' where id = ${f.runId}`;
+  const rawCompiled = raw.compile(captured);
+  await k.app.get(RunExecution).withClaim(
+    f.claim,
+    () => true,
+    async () => {
+      await db.selectFrom("runs").select("id").where("id", "=", f.runId).executeTakeFirstOrThrow();
+      await sql`select 1`.execute(db.db);
+      expect(() =>
+        db
+          .with("candidate", (q) => q.selectFrom("runs").select("id"))
+          .insertInto("runs")
+          .defaultValues()
+          .compile(),
+      ).toThrow(ExecutionRevoked);
+      expect(() =>
+        db
+          .withRecursive("candidate", (q) => q.selectFrom("runs").select("id"))
+          .deleteFrom("runs")
+          .compile(),
+      ).toThrow(ExecutionRevoked);
+      expect(() => captured.withPlugin(new CamelCasePlugin()).deleteFrom("runs").compile()).toThrow(
+        ExecutionRevoked,
+      );
+      expect(() =>
+        db
+          .with("removed", (q) => q.deleteFrom("runs").returning("id"))
+          .selectFrom("removed")
+          .selectAll()
+          .compile(),
+      ).toThrow(ExecutionRevoked);
+      expect(() => write.compile()).toThrow(ExecutionRevoked);
+      await expect(captured.executeQuery(compiled)).rejects.toBeInstanceOf(ExecutionRevoked);
+      await expect(db.executeQuery(rawCompiled)).rejects.toBeInstanceOf(ExecutionRevoked);
+      await expect(raw.execute(captured)).rejects.toBeInstanceOf(ExecutionRevoked);
+      await expect(
+        captured.connection().execute((conn) => conn.executeQuery(compiled)),
+      ).rejects.toBeInstanceOf(ExecutionRevoked);
+    },
+  );
+});
 
 it("actual pipeline started event admits staged native operation", async () => {
   const f = await fixture("Read", { file_path: "/work/a" }, true);

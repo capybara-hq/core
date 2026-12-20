@@ -791,15 +791,7 @@ export class AttachmentsService {
       throw notFound();
     }
     if (row.status === "pending") await this.finalize(orgId, accountId, id);
-    const live = await this.db
-      .updateTable("attachments")
-      .set({ expires_at: sql<Date>`now() + make_interval(hours => ${SKILL_PACKAGE_TTL_HOURS})` })
-      .where("id", "=", id)
-      .where("org_id", "=", orgId)
-      .where("status", "=", "ready")
-      .where("purpose", "=", "skill-package")
-      .returning(["object_key", "size", "etag"])
-      .executeTakeFirst();
+    const live = await this.extendSkillPackage(orgId, id);
     if (!live) throw notFound();
     const got = await this.storage.kernel(orgId).get(live.object_key);
     if (!got) throw notFound();
@@ -811,6 +803,19 @@ export class AttachmentsService {
       throw notFound();
     }
     return readAll(got.body);
+  }
+
+  @Transactional()
+  private async extendSkillPackage(orgId: string, id: string) {
+    return this.db
+      .updateTable("attachments")
+      .set({ expires_at: sql<Date>`now() + make_interval(hours => ${SKILL_PACKAGE_TTL_HOURS})` })
+      .where("id", "=", id)
+      .where("org_id", "=", orgId)
+      .where("status", "=", "ready")
+      .where("purpose", "=", "skill-package")
+      .returning(["object_key", "size", "etag"])
+      .executeTakeFirst();
   }
 
   /**
@@ -875,6 +880,11 @@ export class AttachmentsService {
       throw notFound();
     }
     if (row.status === "pending") await this.finalize(orgId, accountId, id);
+    await this.extendAgentAvatar(orgId, id);
+  }
+
+  @Transactional()
+  private async extendAgentAvatar(orgId: string, id: string): Promise<void> {
     await this.db
       .updateTable("attachments")
       .set({ expires_at: sql<Date>`now() + make_interval(hours => ${AGENT_AVATAR_TTL_HOURS})` })

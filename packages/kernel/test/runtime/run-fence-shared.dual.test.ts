@@ -12,7 +12,7 @@ import type { KyselyCheckpointSaver } from "../../src/runtime/checkpointer.js";
 import type { LoopDeps } from "../../src/runtime/langgraph-loop.js";
 import type { LoopContext, LoopOutcome } from "../../src/runtime/loop.js";
 import { STOP_DELETED_ORG_JOB } from "../../src/runtime/run-deletion.js";
-import { withExclusiveAdmission } from "../../src/runtime/run-execution.js";
+import { RunExecution, withExclusiveAdmission } from "../../src/runtime/run-execution.js";
 import { AGENT_LOOP_FACTORY, type AgentLoopFactory } from "../../src/runtime/run-steps.js";
 import { accountsFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
@@ -314,6 +314,56 @@ async function orgWithConvs(name: string, n: number) {
 }
 
 describe("hot-path writes of two runs in one org", () => {
+  it("validates two claims concurrently under shared org admission", async () => {
+    const { orgId, convs } = await orgWithConvs("Claim validation", 2);
+    const go = gate();
+    releasers.push(go.open);
+    const started = convs.map((conv) => {
+      const ready = gate();
+      scripts.set(conv, async () => {
+        ready.open();
+        await go.promise;
+        await RunExecution.assertClaim();
+        return "completed";
+      });
+      return ready.promise;
+    });
+    for (const conv of convs) await postMessage(req, orgId, conv, "hi");
+    await within(Promise.all(started), 15_000, "both claims acquired");
+    const ids = await Promise.all(convs.map(runIdOf));
+    // Pause both validators at their distinct conversation rows. An exclusive org
+    // admission would strand the second validator behind the first at the org row.
+    await db.transaction().execute(async (trx) => {
+      await trx
+        .selectFrom("conversations")
+        .select("id")
+        .where("id", "in", convs)
+        .forUpdate()
+        .execute();
+      const { rows } = await sql<{ pid: number }>`select pg_backend_pid() as pid`.execute(trx);
+      go.open();
+      await waitFor(
+        async () => {
+          const waiters = await sql<{ pid: number }>`
+          SELECT pid FROM pg_stat_activity WHERE datname = current_database()
+            AND ${rows[0]?.pid} = ANY(pg_blocking_pids(pid))`.execute(raw);
+          return (
+            waiters.rows.length === 2 ||
+            (await blockedBy(
+              waiters.rows.map((w) => w.pid),
+              "orgs",
+              "for no key update",
+            ))
+          );
+        },
+        15_000,
+        "both validators at their locks",
+      );
+      expect(await admissionHolders(orgId, "ShareLock")).toHaveLength(2);
+    });
+    for (const [i, conv] of convs.entries()) await waitStatus(conv, ids[i] as string, "completed");
+  });
+
   it("are admitted at once: both hold the admission lock shared on two replicas", async () => {
     const { orgId, convs } = await orgWithConvs("Parallel", 2);
     const hs = convs.map((c) => holdIn(c, { admission: "shared", afterwards: checkpoint }));

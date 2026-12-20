@@ -401,14 +401,29 @@ fixes, with no field a plugin, connection or config chooses:
   The profile narrows that to the observed `msg-frontier` hosts inside the documented domains. A
   host Lark adds outside the pattern refuses the connect (fail closed) until a new profile version
   admits it.
-- **Heartbeat and liveness** where the kernel owns them (Slack's native ping/pong). Lark's
-  application heartbeat, protobuf framing and fragment reassembly stay in the plugin, over the
-  socket it is handed.
+- **Transport.** Slack receives a sanitized socket with kernel-owned native ping/pong. The
+  gateway owns Lark's pbbp2 framing, bounded fragment reassembly, application heartbeat and
+  reconnect pacing. Invalid, oversized or expired fragments close the connection. The gateway
+  counts and ignores up to 32 unknown data or control types per socket, then reconnects. It
+  continues servicing pongs during ordered delivery. The ping interval must stay below the
+  network guard's idle limit. Loss of authority closes the socket without acknowledgement.
+  Discovery authenticates WSS, so plaintext is accepted even with a webhook key. Encrypted
+  events use the brokered key. A webhook configured with a key still requires encryption.
+  Both transports share credential stripping and durable deduplication keys. Delivery returns
+  200 only after acceptance, or 500 on failure.
+- **Refused events.** Invalid JSON or event shape, failed decryption and echoes of the connection's
+  secrets never reach the child. Before acknowledging these events with 200 the gateway persists
+  a body-free receipt (message ID, fixed reason, time). Each connection retains its latest 32
+  receipts, cumulative count and last-seen time. One refusal since the latest successful
+  delivery marks it degraded. A successful delivery clears degradation without losing the count.
+  The three Lark credentials are case-sensitive, compared after NFKC normalization and trimming.
+  Discovery credentials are also screened. Unrelated token-shaped text passes.
 
 **The discovered URL is a credential.** Its query carries a ticket, device id or access key. The
-kernel never logs, audits, meters by, returns or puts it in an error; the socket handed to the
-child reports only the origin as its `url`, and the child never sees the URL or the discovery
-response. Refusals carry a fixed reason code only.
+kernel never logs, audits, meters by, returns or puts it in an error. Slack's socket reports only
+the origin. The Lark child receives only sanitized events, never a socket, heartbeat parameters,
+the discovered URL or the discovery response. Refusals carry fixed reason codes. An unknown
+vendor host reports `socket_host_unrecognized` in connection status and channel metrics.
 
 **Grant binding and review.** The placement, with its profile, is part of the revision's
 permission keys, so it is bound in the revision grant and shown on the review page through the

@@ -4,6 +4,7 @@ import {
   createLogger,
   KERNEL_FIXTURE_TRUST,
   KERNEL_ISOLATION_TEST_SEAMS,
+  KERNEL_KV_WRITE_FIXTURE,
   KernelConfigSchema,
   kernelAppPort,
   setUnscopedQueryCheck,
@@ -28,6 +29,7 @@ if (reporter) setUnscopedQueryCheck(reporter);
 
 /** 由 dual-replica 通过 IPC 发来的启动配置（含密钥，所以不走 argv / env）。 */
 interface RunnerConfig {
+  kvWriteFixture?: string;
   dbUrl: string;
   redisUrl: string;
   masterKey: string;
@@ -60,7 +62,12 @@ interface RunnerConfig {
 type Incoming =
   | { type: "start"; config: RunnerConfig }
   | { type: "stop" }
-  | { type: "request"; id: number; op: ReplicaOp; args: unknown[] };
+  | {
+      type: "request";
+      id: number;
+      op: ReplicaOp | "holdKv" | "waitKv" | "releaseKv";
+      args: unknown[];
+    };
 
 /** The isolated replica's operations (`request` messages), once it started. */
 let ops: ReturnType<typeof replicaOps> | undefined;
@@ -142,6 +149,7 @@ async function startKernel(c: RunnerConfig): Promise<void> {
     net: { allowInsecureLoopback: true },
     log: { level: "error" },
   };
+  if (c.fixtureTrust !== false) kvPlugin = c.kvWriteFixture;
   const config = KernelConfigSchema.parse(deepMerge(base, c.overrides));
   const app = await startKernelApp(
     config,
@@ -149,6 +157,7 @@ async function startKernel(c: RunnerConfig): Promise<void> {
       resolveFrom: c.resolveFrom,
       ...(c.fixtureTrust !== false && {
         [KERNEL_FIXTURE_TRUST]: true,
+        ...(kvPlugin && { [KERNEL_KV_WRITE_FIXTURE]: beforeKvWrite }),
         ...(await sourceFixtureOptions(c.sourceFixtureGrant, c.extensions)),
         ...(await channelFixtureOptions(c.channelFixture, c.extensions)),
       }),
@@ -162,12 +171,32 @@ async function startKernel(c: RunnerConfig): Promise<void> {
   process.send?.({ type: "ready", port: kernelAppPort(app), stoppedCrons });
 }
 
+let kvPlugin: string | undefined;
+let sequence = 0;
+function latch() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+function gateFor(key: unknown) {
+  return { id: ++sequence, key, entered: latch(), released: latch() };
+}
+let gate: ReturnType<typeof gateFor> | undefined;
+function beforeKvWrite(plugin: string, key: string) {
+  if (plugin !== kvPlugin || !gate || (gate.key !== null && gate.key !== key)) return;
+  gate.entered.resolve();
+  return gate.released.promise;
+}
+
 let exiting = false;
 
 /** Stops the kernel, then exits; a stop stuck for 10 s exits with 1. */
 function shutdown(): void {
   if (exiting) return;
   exiting = true;
+  gate?.released.resolve();
   setTimeout(() => process.exit(1), 10_000).unref();
   // No kernel handlers yet (still building) or any more (the start failed): nothing to stop
   if (signals.listenerCount("SIGTERM") === 0) process.exit(0);
@@ -190,6 +219,22 @@ process.on("message", (msg: Incoming) => {
   } else if (msg.type === "request") {
     const reply = (body: { ok: true; value: unknown } | { ok: false; error: string }) =>
       process.send?.({ type: "response", id: msg.id, ...body });
+    if (msg.op === "holdKv") {
+      if (!kvPlugin || gate)
+        return reply({ ok: false, error: "KV fixture unavailable or already held" });
+      gate = gateFor(msg.args[0]);
+      return reply({ ok: true, value: gate.id });
+    }
+    if (msg.op === "waitKv" || msg.op === "releaseKv") {
+      if (!gate || gate.id !== msg.args[0]) return reply({ ok: false, error: "Inactive KV gate" });
+      if (msg.op === "waitKv") {
+        void gate.entered.promise.then(() => reply({ ok: true, value: null }));
+        return;
+      }
+      gate.released.resolve();
+      gate = undefined;
+      return reply({ ok: true, value: null });
+    }
     if (!ops) {
       reply({ ok: false, error: "this replica is not an isolated replica, or not started" });
       return;

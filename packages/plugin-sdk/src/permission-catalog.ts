@@ -5,6 +5,7 @@ import { identityExchangeKey, identityTenantExchangeKey } from "./identity.js";
 import type { ExtensionPermissions, PermissionPurpose } from "./permissions.js";
 import { pushDeliveryKey, pushExchangeKey } from "./push-delivery.js";
 import type { SecretReferenceUse } from "./secret-reference.js";
+import { ARK_DISCOVERY_KEY } from "./vendor-region.js";
 
 /** An artifact's normalized declarations and kernel-discovered migration metadata. */
 export interface PermissionKeyInput {
@@ -143,6 +144,7 @@ export function permissionKeys(set: PermissionKeyInput): string[] {
     keys.push(`config.deployment${f.secret ? ".secret" : ""}:${f.path || "<root>"}`);
   }
   for (const t of s.tables ?? []) keys.push(`table:${t}`);
+  if (p.arkDiscovery) keys.push(ARK_DISCOVERY_KEY);
   if (p.secrets) keys.push("permissions.secrets");
   for (const item of p.pushDelivery ?? []) {
     keys.push(pushDeliveryKey(item));
@@ -729,6 +731,8 @@ export function lintPermissionPurposes(
   for (const item of input.permissions?.credentialPlacements ?? []) {
     purposes.set(credentialPlacementKey(item), item.purpose);
   }
+  if (input.permissions?.arkDiscovery)
+    purposes.set(ARK_DISCOVERY_KEY, input.permissions.arkDiscovery.purpose);
   const identityPolicy = input.permissions?.identityPolicy;
   for (const item of input.permissions?.channelCredentials ?? []) {
     purposes.set(channelCredentialKey(item), item.purpose);

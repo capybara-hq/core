@@ -216,20 +216,38 @@ export class EffectiveConfigs {
    * extension not running on this replica -> `ok: false`, `notRunning`, with a root issue.
    */
   async get(orgId: string, plugin: string): Promise<EffectiveConfig> {
+    return this.resolveFor(orgId, plugin, false);
+  }
+
+  /** Kernel-only snapshot for the signed operation, never an extension call argument. */
+  async forArkDiscovery(orgId: string, plugin: string): Promise<EffectiveConfig> {
+    return this.resolveFor(orgId, plugin, true);
+  }
+
+  private async resolveFor(
+    orgId: string,
+    plugin: string,
+    signed: boolean,
+  ): Promise<EffectiveConfig> {
     const inst = this.registry.current(plugin);
-    if (!inst) return notRunning();
+    if (!inst || (signed && !inst.manifest.permissions?.arkDiscovery)) return notRunning();
     const schema = inst.manifest.config?.deployment as z.ZodTypeAny | undefined;
-    if (!schema) return { ok: true, config: inst.extensionConfig, source: "platform" };
+    if (!schema)
+      return { ok: true, config: signed ? inst.config : inst.extensionConfig, source: "platform" };
     const levels = fieldLevels(schema);
     // without an overridable field there is no copy to apply, and the loaded config is complete
     if (![...levels.values()].includes("override")) {
-      return { ok: true, config: inst.extensionConfig, source: "platform" };
+      return { ok: true, config: signed ? inst.config : inst.extensionConfig, source: "platform" };
     }
     const copy = await this.copyOf(orgId, plugin);
     if (!copy) {
       const missing = missingOverridable(schema, inst.config);
       if (missing.length === 0) {
-        return { ok: true, config: inst.extensionConfig, source: "platform" };
+        return {
+          ok: true,
+          config: signed ? inst.config : inst.extensionConfig,
+          source: "platform",
+        };
       }
       return {
         ok: false,
@@ -252,7 +270,7 @@ export class EffectiveConfigs {
     // parsed, so a refinement never sees an absent required field
     const r = schema.safeParse(mergeCopy(schema, raw, copy));
     return r.success
-      ? { ok: true, config: inst.extensionView(r.data), source: "copy" }
+      ? { ok: true, config: signed ? r.data : inst.extensionView(r.data), source: "copy" }
       : { ok: false, issues: toIssues(r.error) };
   }
 

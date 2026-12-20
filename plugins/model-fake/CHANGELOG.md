@@ -1,5 +1,18 @@
 # @capybara-hq/plugin-model-fake
 
+## 0.1.0-rc.140
+
+### Patch Changes
+
+- 173c26b: Use `noCache: true` instead of `cache: "none"` to omit a model's prompt cache declaration.
+  The stock deployment schema now supports isolated execution. Omit both fields for the default
+  cache or set `cache` to a full cache declaration.
+- Updated dependencies [66d4803]
+- Updated dependencies [102a954]
+- Updated dependencies [6ccf683]
+- Updated dependencies [bae5b73]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.138
+
 ## 0.1.0-rc.139
 
 ### Patch Changes

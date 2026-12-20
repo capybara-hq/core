@@ -1,4 +1,4 @@
-export const SDK_VERSION = "0.1.0-rc.137";
+export const SDK_VERSION = "0.1.0-rc.138";
 export * from "./agent-template.js";
 export * from "./agents-ctx.js";
 export * from "./automation-template.js";
@@ -13,6 +13,7 @@ export {
   type ChannelCredentialDeclaration,
   type ChannelUploadReference,
   channelCredentialKey,
+  LARK_SOCKET_PROFILE,
   SLACK_SOCKET_PROFILE,
 } from "./channel-credentials.js";
 export * from "./client-css.js";
@@ -164,7 +165,13 @@ export * from "./ui-resolve.js";
 export * from "./ui-slots.js";
 export * from "./usage-counter.js";
 export {
+  ARK_DISCOVERY_KEY,
   ARK_REGION_PROFILE,
+  type ArkDiscovery,
+  type ArkDiscoveryDeclaration,
+  type ArkDiscoveryResult,
+  type ArkEndpointPage,
+  arkDiscoverySchema,
   BAILIAN_REGION_PROFILE,
   VENDOR_REGION_PROFILES,
   type VendorRegionProfile,

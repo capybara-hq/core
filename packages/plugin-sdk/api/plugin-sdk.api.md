@@ -153,16 +153,78 @@ export type AnswerDecision = "allow" | "allow-session" | "deny" | "cancel" | "ch
 export function appearanceIssues(manifest: PluginManifest, themeIds: readonly string[]): string[];
 
 // @public
+export const ARK_DISCOVERY_KEY = "permissions.net.credential-exchange:ark-v1:ListEndpoints";
+
+// @public
 export const ARK_REGION_PROFILE: Readonly<{
     readonly name: "ark-v1";
     readonly regionField: "region";
     readonly defaultRegion: "cn-beijing";
     readonly prefix: "/api/v3";
+    readonly listEndpoints: Readonly<{
+        readonly method: "POST";
+        readonly path: "/";
+        readonly query: "Action=ListEndpoints&Version=2024-01-01";
+        readonly origins: Readonly<{
+            "cn-beijing": "https://ark.cn-beijing.volcengineapi.com";
+            "cn-shanghai": "https://ark.cn-shanghai.volcengineapi.com";
+        }>;
+        readonly body: z.ZodType<ArkEndpointPage>;
+    }>;
     readonly origins: Readonly<{
         "cn-beijing": "https://ark.cn-beijing.volces.com";
         "cn-shanghai": "https://ark.cn-shanghai.volces.com";
     }>;
 }>;
+
+// @public
+export interface ArkDiscovery {
+    listEndpoints(body: ArkEndpointPage): Promise<ArkDiscoveryResult>;
+    readonly present: boolean;
+}
+
+// @public
+export type ArkDiscoveryDeclaration = z.infer<typeof arkDiscoverySchema>;
+
+// @public
+export type ArkDiscoveryResult = {
+    ok: true;
+    Result: {
+        TotalCount?: number;
+        Items: Array<{
+            Id: string;
+            Name: string;
+            Status: string;
+            ModelReference?: {
+                FoundationModel: {
+                    Name: string;
+                    ModelVersion: string;
+                };
+            };
+        }>;
+    };
+} | {
+    ok: false;
+    reason: "management_credentials_invalid" | "management_access_denied" | "management_unavailable" | "management_transport" | "management_vendor_error" | "management_invalid_response" | "management_refused";
+};
+
+// @public
+export const arkDiscoverySchema: z.ZodObject<{
+    profile: z.ZodLiteral<"ark-v1">;
+    action: z.ZodLiteral<"ListEndpoints">;
+    accessKeyId: z.ZodLiteral<"management.accessKeyId">;
+    secretAccessKey: z.ZodLiteral<"management.secretAccessKey">;
+    purpose: z.ZodObject<{
+        en: z.ZodString;
+        zh: z.ZodString;
+    }, z.core.$strict>;
+}, z.core.$strict>;
+
+// @public
+export interface ArkEndpointPage {
+    PageNumber: number;
+    PageSize: number;
+}
 
 // @public
 export function asCode(s: string): string;
@@ -531,16 +593,6 @@ export interface ChannelBroker {
     openSocket(signal?: AbortSignal): Promise<{
         platform: "slack";
         socket: ExtensionWebSocket;
-    } | {
-        platform: "lark";
-        socket: ExtensionWebSocket;
-        serviceId: number;
-        clientConfig: {
-            pingInterval: number;
-            reconnectCount: number;
-            reconnectInterval: number;
-            reconnectNonce: number;
-        };
     }>;
     request(api: ChannelApiRequest, body?: Record<string, unknown> | FormData, signal?: AbortSignal): Promise<Response>;
     upload(reference: ChannelUploadReference, bytes: Uint8Array, signal?: AbortSignal): Promise<void>;
@@ -616,6 +668,13 @@ export type ChannelCredentialDeclaration = {
 } | {
     scheme: "slack-app-probe";
     operation: "channel.setup.app-token";
+    purpose: PermissionPurpose;
+} | {
+    scheme: "lark-socket";
+    operation: "channel.connect";
+    profile: {
+        -readonly [K in keyof typeof LARK_SOCKET_PROFILE]: (typeof LARK_SOCKET_PROFILE)[K];
+    };
     purpose: PermissionPurpose;
 } | {
     scheme: "slack-socket";
@@ -2891,6 +2950,7 @@ export interface ExtensionPermissions {
     agents?: {
         read: true;
     };
+    arkDiscovery?: ArkDiscoveryDeclaration;
     bus?: boolean;
     channelCredentials?: ChannelCredentialDeclaration[];
     client?: boolean;
@@ -4031,6 +4091,22 @@ export type JsonValue = string | number | boolean | null | JsonValue[] | {
 export type KernelCloseCode = 1001 | 1008 | 1009 | 1011;
 
 // @public
+export const LARK_SOCKET_PROFILE: Readonly<{
+    readonly version: 1;
+    readonly feishuOrigin: "https://open.feishu.cn";
+    readonly larkOrigin: "https://open.larksuite.com";
+    readonly discoveryPath: "/callback/ws/endpoint";
+    readonly method: "POST";
+    readonly selector: "data.URL";
+    readonly protocol: "wss:";
+    readonly port: 443;
+    readonly pathPrefix: "/ws/";
+    readonly feishuHostPattern: "^msg(?:[0-9]+)?-frontier\\.feishu\\.cn$";
+    readonly larkHostPattern: "^msg(?:[0-9]+)?-frontier\\.larksuite\\.com$";
+    readonly redirect: "error";
+}>;
+
+// @public
 export interface Lease {
     release(): Promise<void>;
     renew(): Promise<boolean>;
@@ -4387,6 +4463,7 @@ export type ModelCacheMechanism = "explicit" | "implicit" | "none";
 
 // @public
 export interface ModelCallOptions {
+    readonly arkDiscovery?: ArkDiscovery;
     config?: unknown;
     credentialPresent?: Readonly<Record<string, boolean>>;
     orgId?: string;
@@ -5407,7 +5484,7 @@ export const PERMISSION_CATALOG: {
 export const PERMISSION_CATALOG_VERSION = 15;
 
 // @public
-export const PERMISSION_DECLARATION_KEYS: readonly ["fullAccess", "net", "kv", "lock", "bus", "queue", "outbox", "secrets", "secretReferences", "credentialPlacements", "channelCredentials", "pushDelivery", "identityPolicy", "secretsRawRead", "http", "tools", "silentTools", "hooks", "policyHooks", "models", "storage", "network", "ui", "client", "setupChecks", "dialIn", "deviceAccess", "triggers", "inbox", "agents", "conversations", "people", "personalCredentials"];
+export const PERMISSION_DECLARATION_KEYS: readonly ["fullAccess", "net", "kv", "lock", "bus", "queue", "outbox", "secrets", "secretReferences", "arkDiscovery", "credentialPlacements", "channelCredentials", "pushDelivery", "identityPolicy", "secretsRawRead", "http", "tools", "silentTools", "hooks", "policyHooks", "models", "storage", "network", "ui", "client", "setupChecks", "dialIn", "deviceAccess", "triggers", "inbox", "agents", "conversations", "people", "personalCredentials"];
 
 // @public
 export const PERMISSION_FAMILIES: PermissionFamily[];
@@ -6241,7 +6318,7 @@ export const SCOPED_SECRET_DECLARATIONS_MAX = 64;
 export const SCOPED_SECRET_NAME_RE: RegExp;
 
 // @public
-export const SDK_VERSION = "0.1.0-rc.137";
+export const SDK_VERSION = "0.1.0-rc.138";
 
 // @public
 export function secret<T extends z.ZodTypeAny>(schema: T): T;
@@ -6474,6 +6551,7 @@ export const SETUP_GUIDE_PLACES: readonly ["channel-connection", "connector-temp
 
 // @public
 export interface SetupCheckArgs {
+    readonly arkDiscovery?: ArkDiscovery;
     readonly config: unknown;
     readonly locale: "en" | "zh";
     readonly mode: string | null;

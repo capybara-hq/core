@@ -58,6 +58,7 @@ import { ModelBudgetAdmission, type ModelBudgetSite } from "../models/budget-adm
 import { ModelEnablement, ModelEnablementModule, modelKey } from "../models/enablement.js";
 import { withModelStreamIdle } from "../net/idle-bound.js";
 import { type HookDenial, type HookRunner, hookRequestOf } from "./hook-calls.js";
+import { RunExecution } from "./run-execution.js";
 
 /** 供应商模型列表在 Redis 中的缓存时长（秒）。 */
 const MODELS_TTL_SECONDS = 600;
@@ -376,6 +377,7 @@ export async function prepareModelStream(
   signal: AbortSignal,
   log?: Pick<Logger, "warn">,
 ): Promise<(signal: AbortSignal) => AsyncIterable<ModelStreamEvent>> {
+  await RunExecution.assertClaim();
   const { hooks, scope, purpose, budgetSite, ...fields } = site;
   await authorizeModelRequest(
     hooks,
@@ -391,6 +393,8 @@ export async function prepareModelStream(
   await provider.checkBudget?.(budgetSite ?? scope ?? undefined);
   signal.throwIfAborted();
   const open = async function* (callSignal: AbortSignal) {
+    await RunExecution.assertClaim();
+    callSignal.throwIfAborted();
     const finish = startModelAttempt("chat", purpose, callSignal);
     let complete = false;
     try {
@@ -471,12 +475,14 @@ export async function prepareEmbedding(
   hooks: HookRunner | undefined,
   signal: AbortSignal,
 ): Promise<NonNullable<BoundProvider["embed"]>> {
+  await RunExecution.assertClaim();
   const embed = provider.embed?.bind(provider);
   if (!embed) throw new ApiError("model.unconfigured", "The model cannot embed");
   await authorizeModelRequest(hooks, () => payload, signal);
   return async (request, options) => {
     options.signal.throwIfAborted();
     await provider.checkBudget?.();
+    await RunExecution.assertClaim();
     options.signal.throwIfAborted();
     return measuredModelCall("embedding", options.signal, () => embed(request, options));
   };
@@ -490,6 +496,7 @@ export async function prepareImageGeneration(
   ref: ModelRef,
   budgetSite?: ModelBudgetSite,
 ): Promise<NonNullable<BoundProvider["generateImage"]>> {
+  await RunExecution.assertClaim();
   const generate = provider.generateImage?.bind(provider);
   if (!generate) {
     throw new ApiError(
@@ -500,8 +507,11 @@ export async function prepareImageGeneration(
   await authorizeModelRequest(hooks, payload, signal);
   await provider.checkBudget?.(budgetSite);
   signal.throwIfAborted();
-  return (request, options) =>
-    measuredModelCall("image_generation", options.signal, () => generate(request, options));
+  return async (request, options) => {
+    await RunExecution.assertClaim();
+    options.signal.throwIfAborted();
+    return measuredModelCall("image_generation", options.signal, () => generate(request, options));
+  };
 }
 
 export type PlatformProviderState = "ok" | "error" | "org_configured";

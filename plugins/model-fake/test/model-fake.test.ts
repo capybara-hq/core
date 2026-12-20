@@ -328,13 +328,13 @@ describe("model-fake", () => {
     expect(kv.ttls).toEqual([300]);
   });
 
-  it("declares FAKE_CACHE by default and no cache for a model scripted with none", async () => {
+  it("declares FAKE_CACHE by default and no cache for a noCache model", async () => {
     const [m] = await mk().listModels();
     expect(m?.cache).toEqual(FAKE_CACHE);
     const p = createFakeProvider({
       kv: memKv(),
       sleep: noSleep,
-      models: [{ id: "fake-1", cache: "none" }],
+      models: [{ id: "fake-1", noCache: true }],
     });
     const [n] = await p.listModels();
     expect(n).not.toHaveProperty("cache");
@@ -357,11 +357,11 @@ describe("model-fake", () => {
     expect(u3.cacheWriteByTtl).toEqual([{ ttl: 300, tokens: u3.cacheWriteTokens }]);
   });
 
-  it("a cache: none model reports no cache tokens", async () => {
+  it("a noCache model reports no cache tokens", async () => {
     const p = createFakeProvider({
       kv: memKv(),
       sleep: noSleep,
-      models: [{ id: "fake-1", cache: "none" }],
+      models: [{ id: "fake-1", noCache: true }],
     });
     const r = req("echo:a", { system: [{ text: "x".repeat(40), cache: true }] });
     for (let i = 0; i < 2; i++) {
@@ -604,7 +604,11 @@ describe("model-fake cache config", () => {
     const deployment = plugin.config?.deployment;
     const parse = (c: unknown) => deployment?.safeParse({ models: [{ id: "m", cache: c }] });
     expect(parse(cache)?.success).toBe(true);
-    expect(parse("none")?.success).toBe(true);
+    expect(parse("none")?.success).toBe(false);
+    expect(deployment?.safeParse({ models: [{ id: "m", noCache: true }] }).success).toBe(true);
+    expect(deployment?.safeParse({ models: [{ id: "m", noCache: true, cache }] }).success).toBe(
+      false,
+    );
     expect(parse({ ...cache, defaultTtl: 60 })?.success).toBe(false);
   });
 

@@ -680,88 +680,125 @@ it("keeps an identity source outside the sign-in slice in process: decision and 
   }
 });
 
-it("uses two live sign-in grants and the sign-in app tenant before returning Lark evidence", async () => {
-  const lark = identityPolicySchema.parse({
-    ...policy,
-    authorizeUrl: "https://accounts.example/open-apis/authen/v1/authorize",
-    tokenUrl: "https://open.example/open-apis/authen/v2/oauth/token",
-    body: "json",
-    clientIdField: "appId",
-    clientSecretField: "appSecret",
-    verification: {
-      kind: "lark-profile",
-      profileUrl: "https://open.example/open-apis/authen/v1/user_info",
-      envelope: "data",
-      requiredClaims: ["open_id", "tenant_key"],
-      tenantTokenUrl: "https://open.example/open-apis/auth/v3/tenant_access_token/internal",
-      tenantQueryUrl: "https://open.example/open-apis/tenant/v2/tenant/query",
-      purpose: policy.purpose,
-    },
-    mapping: { subject: "open_id", tenant: { kind: "claim", field: "tenant_key" } },
-  });
-  const tenantKey = identityTenantExchangeKey(lark);
-  const login = identityConfig(
-    z.object({
+it.each(["larksuite.com", "feishu.cn"])(
+  "pins both Lark sign-in grants and the tenant lookup to %s",
+  async (domain) => {
+    const other = domain === "feishu.cn" ? "larksuite.com" : "feishu.cn";
+    const apiUrl = `https://open.${domain}`;
+    const accountsUrl = `https://accounts.${domain}`;
+    const lark = identityPolicySchema.parse({
+      ...policy,
+      authorizeUrl: `${accountsUrl}/open-apis/authen/v1/authorize`,
+      tokenUrl: `${apiUrl}/open-apis/authen/v2/oauth/token`,
+      body: "json",
+      clientIdField: "appId",
+      clientSecretField: "appSecret",
+      verification: {
+        kind: "lark-profile",
+        profileUrl: `${apiUrl}/open-apis/authen/v1/user_info`,
+        envelope: "data",
+        requiredClaims: ["open_id", "tenant_key"],
+        tenantTokenUrl: `${apiUrl}/open-apis/auth/v3/tenant_access_token/internal`,
+        tenantQueryUrl: `${apiUrl}/open-apis/tenant/v2/tenant/query`,
+        purpose: policy.purpose,
+      },
+      mapping: { subject: "open_id", tenant: { kind: "claim", field: "tenant_key" } },
+    });
+    const tenantKey = identityTenantExchangeKey(lark);
+    const deployment = z.object({
       appId: z.string().meta(platformOnly),
       appSecret: secret(z.string()).meta({ ...platformOnly, secret: true }),
-    }),
-    { appId: "cli_login", appSecret: "login-secret" },
-    lark,
-  );
-  const check = async (tenant: string, abortAt: number) => {
-    const aux = new AbortController();
-    const grant = vi.fn(async (key: string) =>
-      key === tenantKey ? aux.signal : new AbortController().signal,
-    );
-    const responses = [
-      { code: 0, access_token: "user-access" },
-      { code: 0, data: { tenant_key: "org-a", open_id: "ou_1" } },
-      { code: 0, tenant_access_token: "login-tenant-token" },
-      { code: 0, data: { tenant: { tenant_key: tenant } } },
-    ];
-    let index = 0;
-    const fetch = vi.fn<KernelExtensionContext["net"]["fetch"]>(async () => {
-      if (index + 1 === abortAt) aux.abort();
-      return Response.json(responses[index++]);
     });
-    if (abortAt === 0) aux.abort();
-    const exchange = identityExchange(
-      {
-        net: { fetch },
-        identityExchangeGrant: grant,
-        log: { warn: vi.fn() } as unknown as KernelExtensionContext["log"],
-      },
-      "lark",
-      lark,
-      login,
-      oauth,
-      { network: async () => true, jwks: new IdentityJwks() },
-    );
-    const result = exchange.run(new AbortController().signal);
-    if (abortAt >= 0 || tenant !== "org-a") {
-      await expect(result).rejects.toMatchObject({ code: "refused" });
-      expect(fetch.mock.calls.length).toBe(abortAt < 0 ? 4 : abortAt);
-      return;
+    const config = { appId: "cli_login", appSecret: "login-secret", apiUrl, accountsUrl };
+    const login = identityConfig(deployment, config, lark);
+    for (const field of ["apiUrl", "accountsUrl"] as const) {
+      expect(() =>
+        identityConfig(
+          deployment,
+          { ...config, [field]: config[field].replace(domain, other) },
+          lark,
+        ),
+      ).toThrow();
     }
-    const proof = await result;
-    expect(proof.identity).toMatchObject({
-      source: "lark:org-a",
-      externalId: "ou_1",
-      emailVerified: false,
-    });
-    expect(grant).toHaveBeenCalledWith(tenantKey);
-    expect(fetch.mock.calls[2]?.[1]?.body).toBe(
-      JSON.stringify({ app_id: "cli_login", app_secret: "login-secret" }),
-    );
-    expect(fetch.mock.calls[3]?.[1]?.headers).toEqual({
-      authorization: "Bearer login-tenant-token",
-    });
-    expect(JSON.stringify(proof)).not.toContain("login-secret");
-  };
-  await check("org-a", -1);
-  await check("other", -1);
-  for (let i = 0; i <= 4; i++) await check("org-a", i);
-});
+    const challenge = createHash("sha256").update(verifier).digest("base64url");
+    const args = { state: "state", nonce, redirectUri, codeChallenge: challenge };
+    const browser = new URL(lark.authorizeUrl);
+    browser.search = new URLSearchParams({
+      client_id: config.appId,
+      response_type: "code",
+      state: args.state,
+      redirect_uri: redirectUri,
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+    }).toString();
+    expect(checkIdentityAuthorizeUrl(browser.href, lark, config.appId, args)).toBe(browser.href);
+    expect(() =>
+      checkIdentityAuthorizeUrl(browser.href.replace(domain, other), lark, config.appId, args),
+    ).toThrow();
+    const check = async (tenant: string, abortAt: number) => {
+      const aux = new AbortController();
+      const grant = vi.fn(async (key: string) =>
+        key === tenantKey ? aux.signal : new AbortController().signal,
+      );
+      const responses = [
+        { code: 0, access_token: "user-access" },
+        { code: 0, data: { tenant_key: "org-a", open_id: "ou_1" } },
+        { code: 0, tenant_access_token: "login-tenant-token" },
+        { code: 0, data: { tenant: { tenant_key: tenant } } },
+      ];
+      let index = 0;
+      const fetch = vi.fn<KernelExtensionContext["net"]["fetch"]>(async () => {
+        if (index + 1 === abortAt) aux.abort();
+        return Response.json(responses[index++]);
+      });
+      if (abortAt === 0) aux.abort();
+      const exchange = identityExchange(
+        {
+          net: { fetch },
+          identityExchangeGrant: grant,
+          log: { warn: vi.fn() } as unknown as KernelExtensionContext["log"],
+        },
+        "lark",
+        lark,
+        login,
+        oauth,
+        { network: async () => true, jwks: new IdentityJwks() },
+      );
+      const result = exchange.run(new AbortController().signal);
+      if (abortAt >= 0 || tenant !== "org-a") {
+        await expect(result).rejects.toMatchObject({ code: "refused" });
+        expect(fetch.mock.calls.length).toBe(abortAt < 0 ? 4 : abortAt);
+        return;
+      }
+      const proof = await result;
+      expect(proof.identity).toMatchObject({
+        source: "lark:org-a",
+        externalId: "ou_1",
+        emailVerified: false,
+      });
+      expect(grant).toHaveBeenCalledWith(tenantKey);
+      expect(grant).toHaveBeenCalledWith(identityExchangeKey(lark));
+      expect(fetch.mock.calls.map(([url]) => url)).toEqual(
+        [
+          "authen/v2/oauth/token",
+          "authen/v1/user_info",
+          "auth/v3/tenant_access_token/internal",
+          "tenant/v2/tenant/query",
+        ].map((path) => `${apiUrl}/open-apis/${path}`),
+      );
+      expect(fetch.mock.calls[2]?.[1]?.body).toBe(
+        JSON.stringify({ app_id: "cli_login", app_secret: "login-secret" }),
+      );
+      expect(fetch.mock.calls[3]?.[1]?.headers).toEqual({
+        authorization: "Bearer login-tenant-token",
+      });
+      expect(JSON.stringify(proof)).not.toContain("login-secret");
+    };
+    await check("org-a", -1);
+    await check("other", -1);
+    for (let i = 0; i <= 4; i++) await check("org-a", i);
+  },
+);
 
 it("permits KV and directory only beside a reviewed channel and keeps the production point closed", () => {
   const keys = permissionKeys({

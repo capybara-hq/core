@@ -17,6 +17,7 @@ import {
 import pg from "pg";
 import { currentScope, type OrgScope, scopeKey, unscopedQueryCheck } from "./org-scope.js";
 import { kernelWaitStart, publishKernelWait } from "./query-trace.js";
+import { checkStandaloneQuery } from "./run-write-fence.js";
 
 /**
  * `db.rls`: how the kernel pool carries the org scope to Postgres (RLS spec §5.2, §7).
@@ -287,7 +288,8 @@ class ScopedConnection implements DatabaseConnection {
 
   constructor(
     readonly inner: DatabaseConnection,
-    private readonly mode: SessionMode,
+    private readonly mode: SessionMode | undefined,
+    private readonly kernelPool: boolean,
     private readonly standaloneScope: StandaloneScope | undefined,
     private readonly orgTables: (conn: DatabaseConnection) => Promise<ReadonlySet<string>>,
   ) {}
@@ -310,6 +312,7 @@ class ScopedConnection implements DatabaseConnection {
   }
 
   private async ensure(scope: OrgScope | undefined): Promise<void> {
+    if (!this.mode) return;
     const key = scopeKey(scope);
     if (this.applied === key) return;
     this.applied = undefined;
@@ -330,6 +333,8 @@ class ScopedConnection implements DatabaseConnection {
   executeQuery<R>(query: CompiledQuery): Promise<QueryResult<R>> {
     const scope = currentScope();
     return this.serial(async () => {
+      if (!this.inTransaction && this.kernelPool) checkStandaloneQuery(query.sql);
+      if (!this.mode) return this.inner.executeQuery<R>(query);
       await this.check(scope, query);
       if (this.inTransaction) {
         await this.ensure(scope);
@@ -368,9 +373,10 @@ class ScopedConnection implements DatabaseConnection {
       rejected = reject;
     });
     const step = this.serial(async () => {
-      const standalone = !this.inTransaction;
+      const standalone = !this.inTransaction && !!this.mode;
       try {
-        await this.check(scope, query);
+        if (!this.inTransaction && this.kernelPool) checkStandaloneQuery(query.sql);
+        if (this.mode) await this.check(scope, query);
         if (standalone) await this.beginScoped(scope, {}, STANDALONE);
         else if (this.inTransaction) await this.ensure(scope);
       } catch (error) {
@@ -399,6 +405,7 @@ class ScopedConnection implements DatabaseConnection {
     settings: TransactionSettings,
     prefix = "",
   ): Promise<void> {
+    if (!this.mode) throw new Error("Scope disabled");
     const sql = prefix + beginSql(scope, this.mode, settings);
     try {
       await this.inner.executeQuery(CompiledQuery.raw(sql));
@@ -412,7 +419,12 @@ class ScopedConnection implements DatabaseConnection {
     this.applied = scopeKey(scope);
   }
 
-  begin(settings: TransactionSettings): Promise<void> {
+  begin(settings: TransactionSettings, unscoped: () => Promise<void>): Promise<void> {
+    if (!this.mode)
+      return this.serial(async () => {
+        await unscoped();
+        this.inTransaction = true;
+      });
     const scope = currentScope();
     return this.serial(() => this.beginScoped(scope, settings));
   }
@@ -455,7 +467,8 @@ class ScopedDriver implements Driver {
 
   constructor(
     private readonly inner: Driver,
-    private readonly mode: SessionMode,
+    private readonly mode: SessionMode | undefined,
+    private readonly kernelPool: boolean,
     private readonly standaloneScope: StandaloneScope | undefined,
   ) {}
 
@@ -479,11 +492,18 @@ class ScopedDriver implements Driver {
 
   async acquireConnection(): Promise<DatabaseConnection> {
     const inner = await this.inner.acquireConnection();
-    return new ScopedConnection(inner, this.mode, this.standaloneScope, this.orgTables);
+    return new ScopedConnection(
+      inner,
+      this.mode,
+      this.kernelPool,
+      this.standaloneScope,
+      this.orgTables,
+    );
   }
 
   beginTransaction(conn: DatabaseConnection, settings: TransactionSettings): Promise<void> {
-    return scoped(conn).begin(settings);
+    const c = scoped(conn);
+    return c.begin(settings, () => this.inner.beginTransaction(c.inner, settings));
   }
 
   commitTransaction(conn: DatabaseConnection): Promise<void> {
@@ -538,8 +558,8 @@ function scoped(conn: DatabaseConnection): ScopedConnection {
 }
 
 /**
- * The kernel pool's dialect: Kysely's Postgres dialect, with {@link ScopedDriver} unless `rls` is
- * `off`. With `off` nothing is sent for the scope, not even a round trip; recurring reads still
+ * The kernel pool's dialect: Kysely's Postgres dialect, with {@link ScopedDriver} for scoped sessions
+ * and for standalone write checks on the serving pool. With `off` nothing is sent for the scope, not even a round trip; recurring reads still
  * reuse their plans with the same per-connection bounds (#2316). Like the scoped modes, this
  * assumes direct PostgreSQL sessions (no transaction-mode pooler), as the kernel's session
  * advisory locks already do.
@@ -555,6 +575,7 @@ export class ScopedPostgresDialect extends PostgresDialect {
      * prelude, and recurring reads may be prepared (in every mode). Off for other pools.
      */
     extendedProtocol = false,
+    private readonly kernelPool = false,
   ) {
     const start =
       rls !== "off" && extendedProtocol
@@ -591,10 +612,11 @@ export class ScopedPostgresDialect extends PostgresDialect {
 
   override createDriver(): Driver {
     const inner = super.createDriver();
-    if (this.rls === "off") return inner;
+    if (this.rls === "off" && !this.kernelPool) return inner;
     return new ScopedDriver(
       inner,
-      this.rls === "enforce" ? "enforce" : "off",
+      this.rls === "off" ? undefined : this.rls === "enforce" ? "enforce" : "off",
+      this.kernelPool,
       this.standaloneScope,
     );
   }

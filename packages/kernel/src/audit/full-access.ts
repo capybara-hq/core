@@ -187,15 +187,16 @@ async function insertRow(
  * org's enablement of a full-access plugin, the derived enablement event), all through `db` so
  * they commit or roll back with the write they record.
  */
-export async function writeAuditEvent(db: KernelSchemaDb, e: AuditEventInput): Promise<void> {
+export async function writeAuditEvent(db: KernelSchemaDb, e: AuditEventInput): Promise<string> {
   const id = await insertRow(db, e, "caller");
   const detail = e.detail ?? {};
   const surfaced = REVISION_EVENTS[e.action];
   if (surfaced && e.orgId === undefined && surfaced(detail)) {
     await copyToAffectedOrgs(db, e, detail, id);
-    return;
+    return id;
   }
   if (e.orgId !== undefined) await deriveEnablement(db, e, detail);
+  return id;
 }
 
 /** Uses the reach captured before the kill changed the grant. */

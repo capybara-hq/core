@@ -51,6 +51,8 @@ export function createDb(
      * Unset uses a plain pool.
      */
     rls?: RlsMode | undefined;
+    /** Enforce run fences on precompiled standalone queries of the serving pool. */
+    kernelPool?: boolean;
     onConnect?: (client: pg.ClientBase) => Promise<void>;
     /** The owner has already drained callers and may close any connection they still hold. */
     closeActiveOnDestroy?: boolean;
@@ -58,7 +60,11 @@ export function createDb(
   // biome-ignore lint/suspicious/noExplicitAny: 内核不持有表结构类型，由调用方自行收窄
 ): Kysely<any> {
   const pool = createPgPool(url, poolMax, onError, opts);
-  return createDbOnPool(opts.closeActiveOnDestroy ? disposablePool(pool) : pool, opts.rls);
+  return createDbOnPool(
+    opts.closeActiveOnDestroy ? disposablePool(pool) : pool,
+    opts.rls,
+    opts.kernelPool,
+  );
 }
 
 /** Options of a node-postgres pool made by {@link createPgPool}. */
@@ -125,11 +131,12 @@ export function createPgPool(
 export function createDbOnPool(
   pool: PostgresPool,
   rls: RlsMode = "off",
+  kernelPool = false,
   // biome-ignore lint/suspicious/noExplicitAny: the kernel holds no table types; callers narrow it
 ): Kysely<any> {
   return new Kysely({
     // the kernel's pools reuse read plans in every mode (#2316)
-    dialect: new ScopedPostgresDialect({ pool }, rls, true),
+    dialect: new ScopedPostgresDialect({ pool }, rls, true, kernelPool),
     plugins: rls !== "off" && unscopedQueryCheck() ? [captureUnscopedQueryOrigins] : [],
   });
 }

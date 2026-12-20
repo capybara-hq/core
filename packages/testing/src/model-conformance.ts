@@ -23,6 +23,13 @@ import {
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { pdfBase64, redPngBase64 } from "./media-samples.js";
 
+import {
+  isolatedProfile,
+  type ModelUpstream,
+  openPackedModel,
+  type PackedModel,
+} from "./packed-model.js";
+
 interface TargetCommon {
   model: string;
   expect: {
@@ -208,8 +215,30 @@ const textOf = (content: ContentBlock[]): string =>
 /** The model-provider conformance suite (`@2`): every provider plugin should pass it. */
 export function describeModelProviderConformance(
   name: string,
-  setup: () => Promise<ConformanceTarget>,
+  setup: (() => Promise<ConformanceTarget>) | IsolatedModelConformance,
 ): void {
+  if (typeof setup !== "function") {
+    const profile = isolatedProfile();
+    if (
+      !profile &&
+      (process.env.CAPYBARA_TEST_REQUIRE_ISOLATION === "1" ||
+        process.env.CAPYBARA_TEST_REQUIRE_ISOLATION_LOAD === "1")
+    ) {
+      it(`${name} requires the Linux isolation tier`, () => {
+        throw new Error(
+          "Set CAPYBARA_TEST_ISOLATION_ENGINE_SOCKET and CAPYBARA_TEST_ISOLATION_STATE_DIRECTORY on Linux",
+        );
+      });
+      return;
+    }
+    describe.skipIf(!profile)(`isolated ${name}`, () => {
+      describeModelProviderConformance(name, async () => ({
+        ...setup,
+        ...(await openPackedModel(setup, setup.upstream)),
+      }));
+    });
+    return;
+  }
   describe(`model-provider conformance: ${name}`, () => {
     let t: ConformanceTarget;
     beforeAll(async () => {
@@ -550,4 +579,15 @@ export function describeModelProviderConformance(
       if (isModelError(err)) expect(err.kind).toBe("aborted");
     });
   });
+}
+
+export type IsolatedModelConformance = PackedModel &
+  Omit<TargetCommon, "teardown"> & {
+    /** Omit for a self-contained provider such as model-fake. */
+    upstream?: ModelUpstream;
+  };
+
+/** Register the entire conformance suite on the real isolated tier. */
+export function runModelProviderConformance(target: IsolatedModelConformance): void {
+  describeModelProviderConformance(target.plugin, target);
 }

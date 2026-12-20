@@ -22,7 +22,13 @@ import {
   readFakeSandboxOps,
 } from "../fixtures/plugins/device-fake/index.js";
 import { truncateTables } from "../helpers/db.js";
-import { deviceReportsFor, managedUse, sandboxServiceFor, seedDevice } from "../helpers/sandbox.js";
+import {
+  deviceReportsFor,
+  managedUse,
+  sandboxLeasesFor,
+  sandboxServiceFor,
+  seedDevice,
+} from "../helpers/sandbox.js";
 
 /**
  * The stored device report (device-provider spec §6.1, phase 1 Task 9): a create or a resume asks
@@ -176,7 +182,12 @@ const reportWarnings = () =>
 function watchRefreshes(): Promise<{ changed: boolean }>[] {
   const out: Promise<{ changed: boolean }>[] = [];
   const original = reports.refresh.bind(reports);
-  vi.spyOn(reports, "refresh").mockImplementation((...args) => {
+  const leases = sandboxLeasesFor({ redis, log: { warn } });
+  vi.spyOn(reports, "refresh").mockImplementation(async (...args) => {
+    const [, ref, , held] = args;
+    if (!held) throw new Error("Missing lifecycle report lease");
+    expect(held.kind).toBe("exclusive");
+    expect(await leases.holderLive(ref.deviceId, held.token)).toBe(true);
     const p = original(...args);
     out.push(p);
     return p;
