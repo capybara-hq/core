@@ -423,18 +423,24 @@ describe("run.lifecycle: runs", () => {
 describe("run.lifecycle: offer_declined", () => {
   /**
    * The setup's writes (the truncate, the org, the extension switches) each advance the grant
-   * epoch, so the source's permission lease may still be revalidating, and a dispatch that has to
-   * read the grant itself is refused while the read cannot be confirmed (fail closed; the
-   * maintenance job retries it). Wait until the source's grant is confirmed at the current epoch,
-   * so the dispatch decides from the lease without a read of its own (#2302).
+   * epoch, so the source's permission lease may still be revalidating when a test calls
+   * `TriggerSource.events()` (synchronously gated) through `PUT /automations/acceptance` or
+   * `TriggerDispatcher.dispatch`: after the previous test's retry backoff ages `checkedAt` past
+   * `SYNC_CONFIRMATION_MS`, an in-flight epoch revalidation fails `events()` closed (#2302, #1519).
+   * Refresh the epoch after the test's writes and wait until the source's grant is confirmed at
+   * that epoch so neither `setRule` nor `dispatch` races an epoch revalidation.
    */
-  const grantConfirmed = () =>
-    waitFor(
-      async () =>
-        (await k.app.get(ExtensionHost)["revisionLeases"].check(SOURCE, SOURCE_KEY)) || null,
+  const grantConfirmed = () => {
+    const host = k.app.get(ExtensionHost);
+    return waitFor(
+      async () => {
+        if ((await host["grantEpoch"].refreshAfterCommit()) === undefined) return null;
+        return (await host["revisionLeases"].check(SOURCE, SOURCE_KEY)) || null;
+      },
       20_000,
       "the trigger source's grant confirmed",
     );
+  };
   const dispatch = async (eventId: string) => {
     await grantConfirmed();
     return withOrgScope(orgId, () => k.app.get(TriggerDispatcher).dispatch({ orgId, eventId }));
@@ -494,6 +500,7 @@ describe("run.lifecycle: offer_declined", () => {
   };
 
   const setRule = async (mode: "auto" | "confirm" | "off") => {
+    await grantConfirmed();
     const res = await owner({
       method: "PUT",
       url: `/api/v1/orgs/${orgId}/automations/acceptance`,
