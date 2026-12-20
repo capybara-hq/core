@@ -20,8 +20,16 @@ beforeAll(async () => {
   expect(archive.section.manifest.permissions?.network).toEqual(
     fake.hosts.map((value) => expect.objectContaining({ value })),
   );
-  const net = await fakeNet(work, fake, cleanups);
-  provider = await openModelControl(archive, { roles: ["api", "worker"] }, work, cleanups, net);
+  const baseUrl = "https://compatible.example.com";
+  const net = await fakeNet(work, { ...fake, hosts: [new URL(baseUrl).hostname] }, cleanups);
+  provider = await openModelControl(
+    archive,
+    { roles: ["api", "worker"], extensionConfig: { "comparison-model": { baseUrl } } },
+    work,
+    cleanups,
+    net,
+    [baseUrl],
+  );
 });
 afterAll(async () => {
   for (const close of cleanups.reverse()) await close();

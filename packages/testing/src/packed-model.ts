@@ -51,6 +51,8 @@ import { livePackedModelNet, packedModelSecrets } from "./packed-model-secrets.j
 import { prepareRlsTestDb, registerTestExtensionNames } from "./rls-test-db.js";
 
 export interface PackedModel {
+  /** Exact HTTPS origins to trust in each test org before enabling the extension. */
+  trustedOrigins?: readonly string[];
   plugin: string;
   dir: string;
   /** Non-secret deployment settings. Credentials come from the archive's reviewed fields. */
@@ -76,20 +78,44 @@ export function isolatedProfile() {
     : undefined;
 }
 
+function checkedOrigins(entries: readonly string[] = []): string[] {
+  const origins = [...new Set(entries)];
+  for (const entry of origins) {
+    const url = URL.parse(entry);
+    if (url?.protocol !== "https:" || url.origin !== entry || entry.includes("*"))
+      throw new Error("Expected an exact HTTPS origin");
+  }
+  return origins;
+}
+
 // Resolve each operation separately so the host supplies the exact model's limits and kind.
 async function providerFor(
   kernel: TestKernel,
   adminUrl: string,
   plugin: string,
+  trustedOrigins: readonly string[],
 ): Promise<ModelProvider> {
   const raw = createDb(adminUrl, 1);
   try {
     await createLocalAccount(kernelDb(raw), "model-owner");
+    if (trustedOrigins.length)
+      await createLocalAccount(kernelDb(raw), "model-admin", "Model admin", { superAdmin: true });
   } finally {
     await raw.destroy();
   }
   const client = await login(kernel, "model-owner");
   const org = await createOrg(client, "Conformance");
+  if (trustedOrigins.length) {
+    const admin = await login(kernel, "model-admin");
+    for (const entry of trustedOrigins) {
+      const response = await admin({
+        method: "POST",
+        url: `/api/v1/admin/orgs/${org}/network-allowances`,
+        payload: { entry },
+      });
+      if (response.statusCode !== 201) throw new Error("Failed to trust model origin");
+    }
+  }
   await enableOrgExtension(client, org, plugin);
   const registry = kernel.app.get(ProviderRegistry);
   const scoped = <T>(fn: () => T) => withOrgScope(org, fn);
@@ -212,6 +238,7 @@ export async function openPackedModel(
   upstream?: ModelUpstream,
   live?: Record<string, string | Record<string, string>>,
 ) {
+  const origins = checkedOrigins(target.trustedOrigins);
   const profile = isolatedProfile();
   if (!profile) throw new Error("Missing Linux isolation profile");
   const cleanups: Cleanup[] = [];
@@ -248,8 +275,8 @@ export async function openPackedModel(
     cleanups.push(() => kernel.close());
     await expectIsolated(kernel, plugin);
     await checkRevision(kernel, archive, "config");
-    const provider = await providerFor(kernel, kernel.db.adminUrl, plugin);
-    const inProcess = () => openModelControl(archive, config, work, cleanups, net);
+    const provider = await providerFor(kernel, kernel.db.adminUrl, plugin, origins);
+    const inProcess = () => openModelControl(archive, config, work, cleanups, net, origins);
     return { provider, inProcess, teardown };
   } catch (error) {
     await teardown();
@@ -263,7 +290,9 @@ export async function openModelControl(
   work: string,
   cleanups: Cleanup[],
   net?: IsolationSeamsInput["net"],
+  trustedOrigins?: readonly string[],
 ) {
+  const origins = checkedOrigins(trustedOrigins);
   // Config extensions are always isolated sources. A required offline bootstrap pin installs
   // the same bytes through the normal reviewed in-process path on a host without isolation.
   const { name: plugin, version } = archive.section;
@@ -347,5 +376,5 @@ export async function openModelControl(
   cleanups.push(() => control.close());
   if (executionTierOf(control, plugin) !== "in_process") throw new Error("Unexpected control tier");
   await checkRevision(control, archive, "install");
-  return providerFor(control, pg.url, plugin);
+  return providerFor(control, pg.url, plugin, origins);
 }
