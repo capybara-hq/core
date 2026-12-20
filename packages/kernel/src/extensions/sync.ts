@@ -95,6 +95,10 @@ function hostPackageDirs(): Map<string, string> {
  * one host package link whose target is that host copy ({@link hostPackageDirs}); any other link
  * (a planted `node_modules/@capybara-hq/plugin-sdk`, a `migrations/9999_x.sql` pointing elsewhere)
  * and any FIFO, socket or device make the root not intact, so it is unpacked again.
+ *
+ * An intact root is still read again later: an in-process import loads the files after this
+ * check (hash, then import), so a write between the two is not caught here (see
+ * {@link freezeFiles} for the limit and the real fix, a cache the kernel's account cannot write).
  */
 async function intact(
   root: string,
@@ -184,11 +188,18 @@ async function readRegular(path: string, encoding?: "utf8"): Promise<Buffer | st
  * writable by the owner: a broken root is still moved aside and deleted ({@link clearBrokenRoot}),
  * and an operator or a test can remove the cache with a plain recursive delete.
  *
+ * Why 0444 files but writable directories: 0555 directories would make every recursive delete
+ * of the cache (an operator emptying `extensionHost.dir`, a test's cleanup, `rm -rf`) fail with
+ * EACCES, while adding nothing against the kernel's own account, which can chmod them back; a
+ * planted file in a writable directory is caught by {@link intact}, `stagePackage` and
+ * `readMigrationFiles`.
+ *
  * Limit: this is no boundary against code running as the kernel's own account, which can chmod
- * the files back. An in-process extension's import still reads the files after they were hashed
- * (the race is inherent to loading a module from disk); what reaches an isolated child or the
- * migrator is checked again against the reviewed digests at that point (`stagePackage`,
- * `readMigrationFiles`).
+ * the files back. An in-process extension's import still reads the files after they were hashed:
+ * the hash-then-import race is inherent to loading a module from a directory this account can
+ * write. The real fix is a package cache the kernel's account cannot write (unpacked by another
+ * account, or mounted read-only). What reaches an isolated child or the migrator is checked again
+ * against the reviewed digests at that point (`stagePackage`, `readMigrationFiles`).
  */
 async function freezeFiles(root: string): Promise<void> {
   for (const file of (await walkRoot(root)).files) await chmod(join(root, file), 0o444);

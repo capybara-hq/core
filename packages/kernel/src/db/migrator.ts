@@ -105,6 +105,12 @@ function reviewedNames({ path, files }: ReviewedMigrationFiles): string[] {
  * and its sha256 must match the reviewed digest; the returned content is decoded from exactly the
  * checked bytes, so a file swapped after the check is never what runs. `label` names the owner
  * in errors ({@link ReviewedMigrationError}).
+ *
+ * Only the directory itself (`lstat`) and each file's final path component (`O_NOFOLLOW`) are
+ * checked, not the components above `dir`. That is enough because of two invariants: the names
+ * read must equal the reviewed set exactly, and the bytes returned are the bytes that were hashed
+ * against the reviewed digests. Whatever path the bytes came through, only reviewed content under
+ * reviewed names is ever used.
  */
 export async function readMigrationFiles(
   dir: string,
@@ -184,6 +190,9 @@ const migrateHint =
 
 /** Verify the files expected by this binary without taking a migration lock or writing the journal.
  * Extra entries are valid when a newer release has already migrated a shared database.
+ * Core migrations only: it reads the files without reviewed digests, so it must never be used for
+ * an extension's migrations from a package cache (those go through {@link readMigrationFiles}
+ * with `reviewed`).
  */
 export async function verifyMigrations(db: QueryExecutorProvider, { schema, dir }: MigrationOwner) {
   const files = await migrationFiles(dir, schema);
