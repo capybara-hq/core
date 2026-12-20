@@ -70,7 +70,7 @@ export const VENDOR_REGION_PROFILES = Object.freeze([
 export type VendorRegionProfile = (typeof VENDOR_REGION_PROFILES)[number];
 
 /** A workspace id as one lowercase DNS label: no dot, port, userinfo or percent sign. */
-const WORKSPACE = /^[a-z0-9][a-z0-9-]{0,62}$/;
+const WORKSPACE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 
 /** The config fields a profile reads to choose its origin. */
 export function vendorRegionFields(profile: VendorRegionProfile): readonly string[] {
@@ -103,7 +103,7 @@ const own = (config: unknown, field: string): unknown =>
 /**
  * The origin and base prefix a profile chooses from one effective config, or undefined to refuse:
  * an unknown region, or a bad or missing workspace where one is required. A workspace must
- * already be one lowercase DNS label (`[a-z0-9][a-z0-9-]{0,62}`) not starting with `xn--`.
+ * already be one lowercase DNS label with no trailing hyphen or reserved third and fourth hyphens.
  */
 export function vendorRegionBase(
   profile: VendorRegionProfile,
@@ -111,6 +111,7 @@ export function vendorRegionBase(
 ): { origin: string; prefix: string } | undefined {
   if (profile === "ark-v1") {
     const p = ARK_REGION_PROFILE;
+    // Ark defaults both absent and null regions.
     const region = own(config, p.regionField) ?? p.defaultRegion;
     if (typeof region !== "string" || !Object.hasOwn(p.origins, region)) return;
     return { origin: p.origins[region as keyof typeof p.origins], prefix: p.prefix };
@@ -120,11 +121,12 @@ export function vendorRegionBase(
   const blank = (value: unknown) => typeof value === "string" && value.trim() === "";
   let region = own(config, p.regionField);
   let workspace = own(config, p.workspaceField);
+  // Bailian defaults absent and blank fields only. Null fails the string check.
   if (region === undefined || blank(region)) region = p.defaultRegion;
   if (workspace !== undefined && blank(workspace)) workspace = undefined;
   if (typeof region !== "string") return;
   if (workspace !== undefined) {
-    if (typeof workspace !== "string" || !WORKSPACE.test(workspace) || workspace.startsWith("xn--"))
+    if (typeof workspace !== "string" || !WORKSPACE.test(workspace) || /^..--/.test(workspace))
       return;
     workspace = workspace.toLowerCase();
   }

@@ -25,6 +25,7 @@ const valid = (item: object) =>
 
 describe("vendor region profiles", () => {
   it("derives the Ark data plane from the region alone", () => {
+    expect(vendorRegionBase("ark-v1", { region: null })).toEqual(vendorRegionBase("ark-v1", {}));
     expect(vendorRegionBase("ark-v1", {})).toEqual({
       origin: "https://ark.cn-beijing.volces.com",
       prefix: "/api/v3",
@@ -55,6 +56,9 @@ describe("vendor region profiles", () => {
     ["a non-string region", "ark-v1", { region: 1 }],
     ["an unlisted Bailian region", "bailian-v1", { region: "us-west-1", workspaceId: "ws" }],
     ["a region that needs a workspace", "bailian-v1", { region: "ap-southeast-1" }],
+    ["a trailing hyphen", "bailian-v1", { workspaceId: "ws-" }],
+    ["reserved hyphens", "bailian-v1", { workspaceId: "ab--ws" }],
+    ["null Bailian region", "bailian-v1", { region: null }],
     ["a workspace with a dot", "bailian-v1", { workspaceId: "ws.evil.com" }],
     ["a workspace with a port", "bailian-v1", { workspaceId: "ws:443" }],
     ["a workspace with userinfo", "bailian-v1", { workspaceId: "user@ws" }],
