@@ -11,8 +11,12 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
+import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
-import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import {
+  runOutsideTransaction,
+  TransactionHost,
+} from "../../src/infra/database/transaction-host.js";
 import { ExecutionRevoked, RunExecution } from "../../src/runtime/run-execution.js";
 import {
   PERMISSION_AUTO_GRANT_HOOKS,
@@ -838,6 +842,146 @@ describe("org ceilings leave a device with an owner alone", () => {
     const r = await approveThrough(s, conv, ask.id, 2);
     expect(r.payload.isError, r.payload.content).toBe(false);
     expectRanOnce(d, "directory", "pending");
+  });
+});
+
+describe("sandbox lease authority after a run takeover", () => {
+  async function started() {
+    const s = await scene();
+    const created = await ownerA({
+      method: "POST",
+      url: `/api/v1/orgs/${s.orgId}/devices`,
+      payload: { name: `Lease ${randomUUID().slice(0, 8)}`, provider: "device-fake" },
+    });
+    expect(created.statusCode, created.body).toBe(201);
+    const deviceId = (created.json() as { device: { id: string } }).device.id;
+    const conversationId = await conversation(s, deviceId);
+    const result = await call(
+      s,
+      conversationId,
+      "Bash",
+      { command: "echo ready", description: "Start" },
+      1,
+    );
+    expect(result.payload.isError, result.payload.content).toBe(false);
+    // No job is enqueued for this run. Only the two explicit claimants can own it.
+    const runId = randomUUID();
+    await db
+      .insertInto("runs")
+      .values({
+        id: runId,
+        conversation_id: conversationId,
+        trigger_account_id: ownerId,
+        status: "running",
+        agent_version: 1,
+        trigger_seq: 0,
+      })
+      .execute();
+    const claim = (k: TestKernel) =>
+      withOrgScope(s.orgId, () =>
+        k.app.get(RunExecution).claim(conversationId, runId, randomUUID()),
+      );
+    const first = await claim(kA);
+    if (!first) throw new Error("Replica A did not acquire the run");
+    const service = kA.app.get(SandboxService);
+    const provider = service["providers"].forDevice("device-fake");
+    if (!provider) throw new Error("Missing device provider");
+    const ctx = { deviceId, orgId: s.orgId };
+    const row = await withOrgScope(s.orgId, () => service["readRow"](ctx));
+    if (!row?.handle) throw new Error("Missing running device");
+    const stale = async (work: () => Promise<void>) => {
+      expect(await claim(kB)).not.toBeNull();
+      await kA.app.get(RunExecution).withClaim(first, () => true, work);
+    };
+    return { service, provider, ctx, row, handle: row.handle, stale };
+  }
+
+  it("refuses a bare KernelDb write by the replaced worker before executing SQL", async () => {
+    const { stale, ctx, row, service } = await started();
+    await stale(async () => {
+      await expect(
+        (async () =>
+          kA.app
+            .get(KernelDb)
+            .updateTable("device_instances")
+            .set({ generation: row.generation + 1 })
+            .where("org_id", "=", ctx.orgId)
+            .where("device_id", "=", ctx.deviceId)
+            .execute())(),
+      ).rejects.toThrow("A fenced run must write inside a transaction");
+      expect((await service["readRow"](ctx))?.generation).toBe(row.generation);
+    });
+  });
+
+  it("rejects stale shared admission, lifecycle publication and generation repair after lease transfer", async () => {
+    const { service, provider, ctx, row, stale } = await started();
+    const { deviceId } = ctx;
+    const lease = await service["leases"].tryShared(deviceId, 1);
+    if (!lease) throw new Error("Missing shared lease");
+    const other = kB.app.get(SandboxService);
+    const fence = { gen: row.generation };
+    // Transfer after A reads the generation. Simulate delayed notification of lease loss
+    // so the database comparisons themselves must reject the stale snapshot.
+    const delayed = { ...lease, signal: new AbortController().signal };
+    const snapshot = Object.create(service) as SandboxService;
+    snapshot["mustRetire"] = async () => {
+      await lease.release();
+      const next = await other["leases"].tryExclusive(deviceId);
+      if (!next) throw new Error("Replica B could not take over the lease");
+      try {
+        await other["fenced"](next, deviceId, { ...fence }, {});
+      } finally {
+        await next.release();
+      }
+      return false;
+    };
+    try {
+      await stale(async () => {
+        expect(
+          await snapshot["asShared"](
+            ctx,
+            provider,
+            delayed,
+            (r): r is typeof row & { handle: NonNullable<typeof row.handle> } =>
+              service["usable"](r, provider, null),
+            delayed.signal,
+          ),
+        ).toBeNull();
+        await expect(
+          service["fenced"](delayed, deviceId, fence, { status: "suspended" }),
+        ).rejects.toMatchObject({ reason: "generation" });
+        const raised = await runOutsideTransaction(() =>
+          service["raiseGeneration"](deviceId, fence.gen, fence.gen + 100),
+        );
+        expect(Number(raised.numUpdatedRows)).toBe(0);
+        expect(await service["readRow"](ctx)).toMatchObject({
+          generation: row.generation + 1,
+          status: "running",
+        });
+      });
+    } finally {
+      await lease.release();
+    }
+  });
+
+  it("allows the still leased worker to publish and stop the instance after run takeover", async () => {
+    const { service, provider, ctx, row, handle, stale } = await started();
+    const lease = await service["leases"].tryExclusive(ctx.deviceId);
+    if (!lease) throw new Error("Missing exclusive lease");
+    try {
+      const fence = await withOrgScope(ctx.orgId, () => service["lifecycleFence"](row, provider));
+      expect(fence.verifyNetworkLocked).toBeDefined();
+      await stale(async () => {
+        await service["networkWrite"](row, lease, fence, {});
+        await service["quarantine"](row, provider, lease, fence, handle, true);
+        expect(await service["readRow"](ctx)).toMatchObject({
+          status: "suspended",
+          generation: row.generation + 3,
+        });
+      });
+    } finally {
+      await lease.release();
+    }
   });
 });
 

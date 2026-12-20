@@ -254,18 +254,18 @@ describe("instance network authority order", () => {
   ];
   const ordered = ["org", ...locks, "conversation", "publication"];
 
-  it("orders the snapshot and each leased publication in separate run admissions", async () => {
+  it("admits the snapshot under the run and rechecks publication under the lease alone", async () => {
     const f = fixture();
     await f.run(async () => {
       const fence = await f.snapshot();
       expect(f.order).toEqual(ordered);
       f.vector.org++;
       await expect(f.write(fence)).rejects.toMatchObject({ reason: "generation" });
-      expect(f.order).toEqual([...ordered, ...ordered]);
+      expect(f.order).toEqual([...ordered, ...locks, "publication"]);
       expect(fence.gen).toBe(1);
       f.renew.mockResolvedValueOnce(false);
       await expect(f.write(fence)).rejects.toMatchObject({ reason: "lock" });
-      expect(f.order).toEqual([...ordered, ...ordered]);
+      expect(f.order).toEqual([...ordered, ...locks, "publication"]);
     });
   });
 

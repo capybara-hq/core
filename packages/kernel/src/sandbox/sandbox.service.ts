@@ -1446,6 +1446,7 @@ export class SandboxService {
     sig: AbortSignal,
   ): Promise<T> {
     const operation = async (path: string, signal: AbortSignal) => {
+      // Lease-fenced preparation reads the enrolled device and publication without dispatch.
       const authority = await runOutsideTransaction(() =>
         this.operationIntents.preparation(ctx, signal, this.verifyPublication(ctx, h, provider)),
       );
@@ -1537,6 +1538,7 @@ export class SandboxService {
         const check = async (path: string, signal: AbortSignal) => {
           // abort-any(short): one browse request under this hold
           const combined = AbortSignal.any([sig, signal]);
+          // Lease-fenced browsing checks the enrolled device and its publication.
           const { rules, readRoots } = await runOutsideTransaction(() =>
             this.operationIntents.browse(
               ctx,
@@ -2342,6 +2344,7 @@ export class SandboxService {
         sig.throwIfAborted();
         await this.register(env, e.lease.token);
         if (method !== "exec" && method !== "backgroundStart" && method !== "writeFile") {
+          // Claim-fenced by the locked invocation and execution check in readRules.
           const rules = await runOutsideTransaction(() =>
             this.operationIntents.readRules(
               ctx,
@@ -2354,6 +2357,7 @@ export class SandboxService {
           return invoke({ actor: ctx.actor, rules, tag: "" }, sig);
         }
         if (this.relay && servesDialIn(p)) await this.relay.connection(env);
+        // Claim-fenced by begin's execution check before admitting the intent.
         const { row, fresh, authoritySource } = await runOutsideTransaction(() =>
           this.operationIntents.begin(
             ctx,
@@ -2379,6 +2383,7 @@ export class SandboxService {
         let result: Awaited<ReturnType<typeof invoke>>;
         try {
           if (authoritySource)
+            // Claim-fenced by the locked execution check immediately before dispatch.
             await runOutsideTransaction(() =>
               this.operationIntents.checkCommandDispatch(ctx, identity, row, authoritySource, sig),
             );
@@ -2404,11 +2409,13 @@ export class SandboxService {
             const failure = isSandboxScopeDeniedError(error)
               ? { kind: failureKindOf(error), message: error.message }
               : { kind: "failed", message: error.message, toolKind: error.kind };
+            // Lease-fenced receipt preserves the exact admitted operation's failure after takeover.
             await runOutsideTransaction(() =>
               this.operationIntents.settle(row, { $failure: failure }),
             );
             throw error;
           }
+          // Lease-fenced receipt marks only the exact outstanding operation uncertain.
           await runOutsideTransaction(() =>
             sig.aborted ? this.operationIntents.abandon(row) : this.operationIntents.unknown(row),
           );
@@ -2421,16 +2428,19 @@ export class SandboxService {
         try {
           if (method === "backgroundStart") {
             const start = result as { startedAt: string };
+            // Lease-fenced receipt records the admitted background start even after takeover.
             await runOutsideTransaction(() =>
               this.operationIntents.acknowledgeBackground(row, start.startedAt),
             );
           } else {
             const presentation = present ? await present(result as ExecResult) : undefined;
+            // Lease-fenced receipt settles only the exact admitted operation after takeover.
             await runOutsideTransaction(() =>
               this.operationIntents.settle(row, result, presentation),
             );
           }
         } catch (error) {
+          // Lease-fenced recovery marks only the exact unresolved intent unknown.
           await runOutsideTransaction(() => this.operationIntents.unknown(row));
           throw new SandboxOperationOutcomeUnknownError(
             "The operation returned but its result could not be recorded.",
@@ -2482,6 +2492,7 @@ export class SandboxService {
       await this.register(env, e.lease.token);
       let rules: OperationRules;
       try {
+        // Claim-fenced by assertKernelReadRun in the read transaction.
         rules = await runOutsideTransaction(() =>
           this.operationIntents.kernelRead(
             ctx,
@@ -2707,6 +2718,7 @@ export class SandboxService {
       // expired unnoticed (a stalled sweep) then fails its next write instead of suspending or
       // destroying the instance under this holder. Retry on a race instead of attaching
       // the winning generation to an old snapshot.
+      // Lease-fenced admission compares the generation read under this shared lease.
       const committed = await runOutsideTransaction(() =>
         this.claimSharedGeneration(env, ctx.orgId, row.generation),
       );
@@ -2771,6 +2783,7 @@ export class SandboxService {
       // a resumed instance: the provider's report is stored again (a new one stored it at its
       // create), still under the exclusive lease and outside any transaction, before the support
       // whose identity names its revision; a failure keeps the stored one and never fails the use
+      // Lease-fenced report refresh checks the live device and provider under lock.
       if (s.resumed === true && p.plugin !== "device-e2b")
         await runOutsideTransaction(() =>
           this.reports.refresh(p, { deviceId: env, orgId: ctx.orgId, handle: s.handle }, sig),
@@ -2955,6 +2968,7 @@ export class SandboxService {
     const sig = AbortSignal.any([signal, lease.signal]);
     if (dead.length > 0) {
       try {
+        // Lease-fenced cleanup targets only outstanding operations of dead holder tokens.
         await runOutsideTransaction(() => this.operationIntents.revokeHolders(env, dead));
         this.log.info(
           "sandbox taken over from a holder that did not finish; its operations revoked",
@@ -2989,6 +3003,7 @@ export class SandboxService {
     }
     if (dead.length === 0) return [];
     try {
+      // Lease-fenced recovery owes revocation by device and dead token before forgetting it.
       await runOutsideTransaction(() => this.operationIntents.oweHolderRevocations(env, dead));
     } catch (err) {
       this.log.warn("cannot owe a crashed sandbox holder's revocation; the next acquirer will", {
@@ -3021,6 +3036,7 @@ export class SandboxService {
     strict: boolean,
   ): Promise<void> {
     try {
+      // Lease-fenced retirement matches the exact provider incarnation under exclusive use.
       await runOutsideTransaction(() => this.operationIntents.revokeIncarnation(env, instance));
     } catch (err) {
       if (strict || signal.aborted) throw err;
@@ -3055,6 +3071,7 @@ export class SandboxService {
         );
         await this.operationIntents.verifyReply(row);
         if (row.method === "exec")
+          // Lease-fenced stop proof acknowledges only the matching pending revocation.
           await runOutsideTransaction(() =>
             this.operationIntents.acknowledgeRevocation(row, "stopped"),
           );
@@ -3093,6 +3110,7 @@ export class SandboxService {
         await killTag(entry.impl, await this.operationIntents.originalHandle(row), row.tag, signal);
         await this.operationIntents.verifyReply(row);
         if (row.method === "exec")
+          // Lease-fenced stop proof survives takeover for the exact revoked operation.
           await runOutsideTransaction(() =>
             this.operationIntents.acknowledgeRevocation(row, "stopped"),
           );
@@ -3473,10 +3491,10 @@ export class SandboxService {
         return write();
       });
     };
-    const result =
-      typeof guard === "string" && verify
-        ? await guarded(guard, verify)
-        : await runOutsideTransaction(write);
+    // Lease-fenced lifecycle writes compare generation even when verifying network policy.
+    const result = await runOutsideTransaction(() =>
+      typeof guard === "string" && verify ? guarded(guard, verify) : write(),
+    );
     if (!result) throw new SandboxLockLostError(id, "generation");
     fence.gen++;
     return result.created_at;
@@ -3683,6 +3701,7 @@ export class SandboxService {
       let goneResumeGeneration: number | undefined;
       const r = await this.lifecycleStep("resume", id, p, signal, async () => {
         try {
+          // Lease-fenced cleanup cancels only operations of the incarnation being resumed.
           const next = await runOutsideTransaction(() =>
             this.cancelBeforeResume(row, handle, p, signal),
           );
@@ -3710,6 +3729,7 @@ export class SandboxService {
         // The remote instance is live until the running commit succeeds or an
         // independently budgeted stop confirms that the pause has been restored.
         try {
+          // Lease-fenced cleanup revokes the exact resumed incarnation before reuse.
           await runOutsideTransaction(() =>
             this.operationIntents.revokeIncarnation(id, incarnation),
           );
@@ -3995,6 +4015,7 @@ export class SandboxService {
       // the new instance's device report first, still under the lease and outside any
       // transaction: its revision is part of the identity the support below is recorded with (a
       // failure keeps the stored report and never fails the create)
+      // Lease-fenced report refresh checks the live device and provider under lock.
       if (p.plugin !== "device-e2b")
         await runOutsideTransaction(() =>
           this.reports.refresh(
@@ -4004,6 +4025,7 @@ export class SandboxService {
           ),
         );
       if (fence.verifyNetworkLocked && !(await held.renew())) throw new SandboxLockLostError(id);
+      // Lease-fenced publication checks the lease signal and locked generation.
       createdAt = await runOutsideTransaction(() =>
         this.instanceWrites.commitHandle(
           ctx.orgId,
@@ -4237,6 +4259,7 @@ export class SandboxService {
       return new SandboxLockLostError(id, "generation");
     }
     if (current !== undefined && Number.isSafeInteger(current) && current >= fence.gen) {
+      // Lease-fenced repair compares the generation just committed by this holder.
       const raised = await runOutsideTransaction(() =>
         this.raiseGeneration(id, fence.gen, current),
       );
@@ -4346,6 +4369,7 @@ export class SandboxService {
   /** A dial-in destroy can return while the machine is offline or already on another generation. */
   private async recordDestruction(row: Row, p: DeviceProviderEntry): Promise<void> {
     if (row.provider !== p.plugin || servesDialIn(p) || p.impl.declarations.owner) return;
+    // Lease-fenced destruction proof requeues only revocations of this incarnation.
     await runOutsideTransaction(() =>
       this.operationIntents.recordDestruction(row.org_id, row.device_id, {
         provider: p.plugin,
