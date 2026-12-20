@@ -316,6 +316,7 @@ type Callback = (
   step: unknown,
   signal: AbortSignal,
   current: () => boolean,
+  authoritySignal?: AbortSignal,
 ) => Promise<{ projection: unknown; accept: () => void }>;
 class Ticket {
   constructor(
@@ -378,7 +379,7 @@ export async function dispatchDeviceStep(
     try {
       const result = await withOrgScope(orgId, () =>
         untilAborted(
-          ticket.run(args[1], linked.signal, () => host.current()),
+          ticket.run(args[1], linked.signal, () => host.current(), scope.authoritySignal),
           linked.signal,
         ),
       );
@@ -468,6 +469,7 @@ async function invokeBound(
     let expected: unknown;
     let live: (() => boolean) | undefined;
     let stream: { tickets: unknown; controls: DeviceControls } | undefined;
+    let heldCurrent: (() => boolean) | undefined;
     const prepared = prepare(
       effectiveConfig.engine,
       bound,
@@ -491,7 +493,15 @@ async function invokeBound(
       (tickets, controls) => {
         stream = { tickets, controls };
       },
-      { ...bound, check, signal: lifetime.signal },
+      {
+        ...bound,
+        async check() {
+          requireBound(heldCurrent?.());
+          await check();
+          requireBound(heldCurrent?.());
+        },
+        signal: lifetime.signal,
+      },
     );
     await check();
     const callback = `device-provider.${bound.method}`;
@@ -511,7 +521,11 @@ async function invokeBound(
         lease: { hardMs: Math.min(limits.maxTimeoutMs, codec.remainingMs()) },
       }),
     };
-    const ticket = new Ticket(bound, async (step, signal, current) => {
+    const ticket = new Ticket(bound, async (step, signal, current, authoritySignal) => {
+      if (hold) {
+        heldCurrent = current;
+        lifetime.follow(authoritySignal);
+      }
       requireBound(
         !cancel?.aborted && step && typeof step === "object" && Reflect.ownKeys(step).length === 2,
       );

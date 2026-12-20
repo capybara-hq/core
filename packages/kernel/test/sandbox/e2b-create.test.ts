@@ -1473,6 +1473,19 @@ describe("isolated lifecycle", () => {
     try {
       fake.calls.length = 0;
       await expect(run(call, "serviceStatus", { h, name: "demo" })).rejects.toThrow();
+      for (const extra of [{ route: {} }, { admission: {} }])
+        await expect(
+          run(call, "serviceRequest", {
+            h,
+            name: "demo.echo",
+            body: new Uint8Array(),
+            timeoutMs: 100,
+            ...extra,
+          }),
+        ).rejects.toThrow();
+      await expect(
+        run(call, "ensureService", { h, spec: { name: "demo.echo" }, rules, placement: {} }),
+      ).rejects.toThrow();
       expect(fake.calls).toHaveLength(0);
       await run(call, "resume", { h, rules });
       fake.calls.length = 0;

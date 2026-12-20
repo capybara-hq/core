@@ -57,7 +57,7 @@ export function checkViewer(bound: BoundDeviceCall, service: string) {
 // The child never receives the relay id. Sequence numbers are independent in
 // each direction. There is no retry after an ambiguous send or poll.
 export async function serviceRelay(
-  vm: Pick<VM, "agent" | "closeRelay" | "check">,
+  vm: Pick<VM, "agent" | "closeRelay" | "check" | "renew" | "incarnation">,
   bound: BoundDeviceCall,
   name: string,
   timeoutMs?: number,
@@ -66,7 +66,12 @@ export async function serviceRelay(
   if (viewer && !takeStreamBinding(viewer)) refuse();
   const id = randomUUID(),
     generation = bound.generation;
-  const identity = { id: z.literal(id), generation: z.literal(generation) };
+  const incarnation = vm.incarnation;
+  const identity = {
+    incarnation: z.literal(incarnation),
+    id: z.literal(id),
+    generation: z.literal(generation),
+  };
   const deadline = Math.min(
     bound.parentDeadline,
     viewer?.expiresAt ?? Infinity,
@@ -82,7 +87,7 @@ export async function serviceRelay(
     reading = false,
     sending = false,
     ended = false;
-  let timer: ReturnType<typeof setInterval> | undefined;
+  let serving: Promise<void> | undefined;
   let finish!: (arg: { reason: string }) => void;
   const done = new Promise<{ reason: string }>((resolve) => {
     finish = resolve;
@@ -91,14 +96,13 @@ export async function serviceRelay(
   function close(reason = "closed") {
     if (ended) return;
     ended = true;
-    clearInterval(timer);
+
     lifetime.signal.removeEventListener("abort", abort);
     lifetime.abort();
     // Only a close for this exact id can outlive the invocation. The lease
     // reaps a lost close even when the replica disappears.
-    void vm
-      .closeRelay(id)
-      .then((value) => z.strictObject({ ...identity, closed: z.literal(true) }).parse(value))
+    void Promise.all([vm.closeRelay(id), serving])
+      .then(([value]) => z.strictObject({ ...identity, closed: z.literal(true) }).parse(value))
       .then(
         () => finish({ reason }),
         () => finish({ reason: "unconfirmed" }),
@@ -113,7 +117,7 @@ export async function serviceRelay(
   async function step(method: string, fields: Record<string, unknown>) {
     await check();
     const value = await untilAborted(
-      vm.agent(method, { generation, ...fields }, [id], lifetime.signal),
+      vm.agent(method, { generation, incarnation, ...fields }, [id], lifetime.signal),
       lifetime.signal,
     );
     await check();
@@ -150,6 +154,9 @@ export async function serviceRelay(
           let next: Awaited<ReturnType<typeof poll>>;
           try {
             next = await poll(1000);
+          } catch (error) {
+            if (ended) return;
+            throw error;
           } finally {
             reading = false;
           }
@@ -170,6 +177,32 @@ export async function serviceRelay(
     }
   }
   let idle: Promise<void> | undefined;
+  async function serve() {
+    const { signal } = lifetime;
+    while (!ended) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(wake, 2500);
+        function wake() {
+          clearTimeout(timer);
+          signal.removeEventListener("abort", wake);
+          resolve();
+        }
+        signal.addEventListener("abort", wake, { once: true });
+      });
+      if (ended) return;
+      await check();
+      await vm.renew(signal);
+      await check();
+      if (reading) continue;
+      reading = true;
+      try {
+        idle = poll(0).then(() => {});
+        await idle;
+      } finally {
+        reading = false;
+      }
+    }
+  }
   try {
     z.strictObject({ ...identity, ready: z.literal(true) }).parse(
       await step("service.open", {
@@ -181,19 +214,7 @@ export async function serviceRelay(
     );
     lifetime.signal.addEventListener("abort", abort, { once: true });
     if (viewer) {
-      // One renewal per idle, replica-owned relay. A reader already polls.
-      timer = setInterval(() => {
-        if (ended || reading) return;
-        reading = true;
-        idle = withOrgScope(bound.orgId, async () => {
-          await poll(0);
-        })
-          .catch(() => close("lost"))
-          .finally(() => {
-            reading = false;
-          });
-      }, 2500);
-      timer.unref();
+      serving = withOrgScope(bound.orgId, serve).catch(() => close("lost"));
     }
   } catch {
     close("failed");

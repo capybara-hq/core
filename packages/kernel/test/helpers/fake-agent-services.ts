@@ -31,6 +31,9 @@ export class FakeAgentServices {
   }
   run(verb: string, id: string, body: Record<string, unknown>) {
     this.sweep();
+    const incarnation = "one";
+    if (verb.startsWith("service.") && body.incarnation !== incarnation)
+      throw Error("Stale incarnation");
     if (verb === "kill.all" || verb === "settle") {
       this.launches.clear();
       this.relays.clear();
@@ -88,7 +91,7 @@ export class FakeAgentServices {
     if (r && generation !== r.generation) throw Error("Stale relay");
     if (verb === "service.close") {
       this.relays.delete(id);
-      return { closed: true, generation, id };
+      return { closed: true, generation, id, incarnation };
     }
     if (verb === "service.open") {
       if (r || !this.launches.has(name) || !generation || !id) throw Error("Cannot open relay");
@@ -106,7 +109,7 @@ export class FakeAgentServices {
         request: body.kind === "request",
         sent: false,
       });
-      return { generation, id, ready: true };
+      return { generation, id, incarnation, ready: true };
     }
     if (!r) throw Error("Missing relay");
     const seq = body.seq;
@@ -130,7 +133,7 @@ export class FakeAgentServices {
         r.sent = true;
       }
       r.lease = this.now() + 10000;
-      return { generation, id, seq };
+      return { generation, id, incarnation, seq };
     }
     if (
       verb === "service.poll" &&
@@ -149,6 +152,7 @@ export class FakeAgentServices {
         chunk: bytes ? { bytes: bytes.toString("base64"), end: !r.output.length } : null,
         generation,
         id,
+        incarnation,
         seq,
       };
     }

@@ -78,9 +78,20 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
     .strictObject({ apiKey: z.string().min(1) })
     .parse(await backend.store.open(orgId, allocationId, "kernel", "device-e2b", version));
   let writer: string | undefined;
+  let incarnation: string | undefined;
+  let timeout: number;
   const check = async () => {
     const live = await allocation(deps, bound);
     if (writer) await backend.checkWriter(bound, writer);
+    if (incarnation) {
+      const current = await deps.db
+        .selectFrom("device_e2b_network")
+        .select("policy")
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .executeTakeFirst();
+      if (!current?.policy?.startsWith(readyPrefix + incarnation + ":")) refuse();
+    }
     if (
       !live ||
       live.instance_generation !== row.instance_generation ||
@@ -92,7 +103,12 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
       refuse();
   };
   const path = "/sandboxes/" + id;
-  async function api(method: "GET" | "PUT" | "POST" | "DELETE", target: string, body?: unknown) {
+  async function api(
+    method: "GET" | "PUT" | "POST" | "DELETE",
+    target: string,
+    body?: unknown,
+    signal = bound.signal,
+  ) {
     await backend.markers();
     await check();
     attempt();
@@ -110,7 +126,7 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
             },
             body,
           }),
-          bound.signal,
+          signal,
         )
       ).body;
     } finally {
@@ -118,8 +134,8 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
     }
   }
   let pinnedToken: string | undefined;
-  async function inspect() {
-    const value = await api("GET", path);
+  async function inspect(signal = bound.signal) {
+    const value = await api("GET", path, undefined, signal);
     const markers = await backend.markers();
     const state = z
       .object({
@@ -166,8 +182,8 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
     return true;
   }
   const pin = e2bEndpointDigest(route.apiOrigin, route.domain);
-  const token = async () => {
-    const vm = await inspect();
+  const token = async (signal = bound.signal) => {
+    const vm = await inspect(signal);
     if (vm.state !== "running" || !vm.envdAccessToken) refuse();
     return vm.envdAccessToken;
   };
@@ -199,7 +215,9 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
     ids: string[],
     signal = bound.signal,
   ) {
-    const input = agentFrame(fields);
+    const input = agentFrame(
+      verb.startsWith("service.") ? { ...fields, incarnation: incarnation ?? refuse() } : fields,
+    );
     attempt();
     // Read-only polls inspect once. Still check the allocation, grant and writer
     // at both frame boundaries, and never reuse a token across polls.
@@ -214,7 +232,7 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
       id,
       [verb, ...ids],
       input,
-      verb === "tail" || verb === "status" ? pollToken : token,
+      verb === "tail" || verb === "status" ? pollToken : () => token(signal),
       signal,
     );
   }
@@ -226,7 +244,7 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
       pin,
       id,
       ["service.close", relay],
-      agentFrame({ generation: bound.generation }),
+      agentFrame({ generation: bound.generation, incarnation: incarnation ?? refuse() }),
       async () => access,
       AbortSignal.timeout(2500),
     );
@@ -267,6 +285,17 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
     agent,
     upload,
     closeRelay,
+    get incarnation() {
+      return incarnation ?? refuse();
+    },
+    pinService(value: string, seconds: number) {
+      incarnation = value;
+      timeout = seconds;
+    },
+    async renew(signal: AbortSignal) {
+      if (!incarnation || (await api("POST", path + "/timeout", { timeout }, signal)) !== null)
+        refuse();
+    },
     readyPrefix,
     profile: row.profile_digest,
     setWriter: (id?: string) => {

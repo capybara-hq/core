@@ -94,6 +94,8 @@ import { mintStreamBinding, type StreamBinding } from "../../src/sandbox/stream-
 import { FakeAgentServices } from "../helpers/fake-agent-services.js";
 
 const services = new FakeAgentServices();
+const serviceFrames: { verb: string; incarnation: unknown }[] = [];
+let requestHeldWriter = false;
 const API = "https://api.e2b.invalid";
 const DOMAIN = "e2b.invalid";
 const TEMPLATE = "capybara-v2";
@@ -174,6 +176,16 @@ beforeAll(async () => {
         )
           throw new Error("bad frame");
         verbs.push(args[0] as string);
+        if (args[0]?.startsWith("service.")) {
+          serviceFrames.push({ verb: args[0], incarnation: body.incarnation });
+          if (args[0] === "service.send" && services.relays.get(args[1] ?? "")?.request) {
+            const r =
+              await sql`SELECT writer FROM capybara.device_e2b_network WHERE writer IS NOT NULL`.execute(
+                pool,
+              );
+            requestHeldWriter ||= r.rows.length > 0;
+          }
+        }
         if (args[0] === "file.commit") {
           const vm = [...fake.sandboxes.values()][0];
           if (!vm || !args[1] || !/^[a-f0-9-]{36}$/.test(args[1]) || body.target !== "/workspace/a")
@@ -715,7 +727,7 @@ it("binds service launches, chunks requests, closes revoked viewers and enforces
   )) as Uint8Array;
   expect(Buffer.from(answer).equals(body)).toBe(true);
   expect(services.relays.size).toBe(0);
-  const open = async (maxBytes = 100) => {
+  const open = async (maxBytes = 100, host = a) => {
     const binding = mintStreamBinding({
       orgId: org,
       provider: "device-e2b",
@@ -732,7 +744,7 @@ it("binds service launches, chunks requests, closes revoked viewers and enforces
       expiresAt: performance.now() + 25000,
       maxBytes,
     });
-    return (await a.run(
+    return (await host.run(
       "openStream",
       { h, target: { service } },
       id,
@@ -749,10 +761,22 @@ it("binds service launches, chunks requests, closes revoked viewers and enforces
   await expect(viewer.send(Uint8Array.of(3))).rejects.toThrow();
   expect(await viewer.closed).toEqual({ reason: "cap" });
   await vi.waitFor(() => expect(services.relays.size).toBe(0));
+  const withdrawn = await open(100, b);
+  let revokedDuringSend = false;
+  fault = async (url, signal) => {
+    if (!url.pathname.endsWith("/StreamInput")) return;
+    fault = undefined;
+    await b.revoke();
+    revokedDuringSend = signal.aborted;
+    signal.throwIfAborted();
+  };
+  await expect(withdrawn.send(Uint8Array.of(9))).rejects.toThrow();
+  await withdrawn.closed;
+  expect.soft(revokedDuringSend).toBe(true);
   const stopped = await open();
-  await b.run("stopService", { h, name: service }, id, key);
+  await a.run("stopService", { h, name: service }, id, key);
   expect(services.relays.size).toBe(0);
-  expect(await b.run("serviceStatus", { h, name: service }, id, key)).toMatchObject({
+  expect(await a.run("serviceStatus", { h, name: service }, id, key)).toMatchObject({
     state: "stopped",
   });
   const binding =
@@ -763,6 +787,21 @@ it("binds service launches, chunks requests, closes revoked viewers and enforces
   stopped.close();
   await stopped.closed;
   await a.run("ensureService", { h, spec, rules }, id, key);
+  const blocked = await open();
+  const state = await sql<{
+    policy: string;
+  }>`SELECT policy FROM capybara.device_e2b_network WHERE device_id=${key.deviceId}`.execute(pool);
+  await sql`UPDATE capybara.device_e2b_network SET policy=${"unusable:" + key.generation} WHERE device_id=${key.deviceId}`.execute(
+    pool,
+  );
+  const sent = verbs.filter((v) => v === "service.send").length;
+  await expect.soft(blocked.send(Uint8Array.of(9))).rejects.toThrow();
+  expect.soft(verbs.filter((v) => v === "service.send")).toHaveLength(sent);
+  blocked.close();
+  await blocked.closed;
+  await sql`UPDATE capybara.device_e2b_network SET policy=${state.rows[0]?.policy} WHERE device_id=${key.deviceId}`.execute(
+    pool,
+  );
   const stream = await open();
   expect(services.relays.size).toBe(1);
   await sql`UPDATE capybara.device_provider_allocations SET state='retiring' WHERE allocation_id=${key.generation}`.execute(
@@ -772,6 +811,8 @@ it("binds service launches, chunks requests, closes revoked viewers and enforces
   await stream.closed;
   await vi.waitFor(() => expect(services.relays.size).toBe(0));
   expect(verbs.at(-1)).toBe("service.close");
+  expect.soft(requestHeldWriter).toBe(false);
+  expect.soft(serviceFrames.every((f) => f.incarnation === "one")).toBe(true);
   for (const chunks of pipes) {
     const frames = Buffer.concat(chunks);
     expect(frames.includes("service-private-canary")).toBe(false);
