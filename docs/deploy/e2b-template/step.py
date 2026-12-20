@@ -1,6 +1,7 @@
 """Run inside the private E2B template only. Without --build, verify without changes."""
 
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -26,9 +27,44 @@ ALLOWED = {
 HELPERS = {"/usr/sbin/mount.nfs": "nfs-common", "/usr/bin/fusermount3": "fuse3"}
 
 
+def mounts_from(lines):
+    mounts = {}
+    for line in lines:
+        fields = line.split()
+        path = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), fields[4])
+        mounts[path] = "nosuid" in fields[5].split(",")
+    return mounts
+
+
+def inventory(root="/", mounts=None):
+    # Mirror the supervisor's mount rules. Include the workspace here as well,
+    # since the supervisor checks it separately during settle and harden.
+    if mounts is None:
+        with open("/proc/self/mountinfo", encoding="utf-8", errors="surrogateescape") as stream:
+            mounts = mounts_from(stream)
+    pending = [(root, mounts[root])]
+    files = set()
+    while pending:
+        directory, nosuid = pending.pop()
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                path = entry.path
+                if path in ("/proc", "/sys", "/dev"):
+                    continue
+                mode = entry.stat(follow_symlinks=False).st_mode
+                if stat.S_ISDIR(mode):
+                    # A nested mount can re-enable setid even below a nosuid mount.
+                    pending.append((path, mounts.get(path, nosuid)))
+                elif not nosuid and stat.S_ISREG(mode):
+                    if "security.capability" in os.listxattr(path, follow_symlinks=False):
+                        raise RuntimeError(f"Unexpected file capability on {path}")
+                    if mode & (stat.S_ISUID | stat.S_ISGID):
+                        files.add(path)
+    return files
+
+
 def verify(expected=ALLOWED):
-    paths = subprocess.check_output(["find", "/", "-xdev", "-perm", "/6000", "-type", "f", "-print0"])
-    actual = {os.fsdecode(p) for p in paths.split(b"\0") if p}
+    actual = inventory()
     if actual != expected:
         raise RuntimeError(f"Unexpected {sorted(actual - expected)}, missing {sorted(expected - actual)}")
 

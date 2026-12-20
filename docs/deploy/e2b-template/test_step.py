@@ -1,11 +1,34 @@
 """Offline checks. Never chmod files on the test host."""
 
 import stat
+import tempfile
+from pathlib import Path
 import unittest
 from types import SimpleNamespace
 from unittest.mock import call, patch
 
 import step
+
+
+class InventoryTests(unittest.TestCase):
+    def test_mounts_and_capabilities(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            nested = root / "other" / "child"
+            nested.mkdir(parents=True)
+            for path in [root / "a", root / "other/b", nested / "c"]:
+                path.touch()
+                path.chmod(0o4755)
+            mounts = {tmp: False, str(root / "other"): True, str(nested): False}
+            with patch("step.os.listxattr", create=True, return_value=[]):
+                self.assertEqual(step.inventory(tmp, mounts), {str(root / "a"), str(nested / "c")})
+            (root / "a").chmod(0o755)
+            with patch("step.os.listxattr", create=True, return_value=["security.capability"]):
+                with self.assertRaisesRegex(RuntimeError, "capability"):
+                    step.inventory(tmp, mounts)
+
+    def test_escaped_mount(self):
+        self.assertEqual(step.mounts_from([r"1 2 3:4 / /a\040b rw,nosuid - tmpfs tmpfs rw"]), {"/a b": True})
 
 
 class TemplateStepTests(unittest.TestCase):
@@ -23,13 +46,13 @@ class TemplateStepTests(unittest.TestCase):
                                    st_gid=self.gid, st_nlink=1)
 
         def output(args):
-            if args[0] == "find":
-                paths = self.files if self.calls else self.files_before
-                return b"".join(p.encode() + b"\0" for p in paths)
             path = args[-1]
             package = self.package if path.endswith("fusermount3") else "nfs-common"
             return f"{package}: {path}\n".encode()
 
+        files = patch("step.inventory", side_effect=lambda: self.files if self.calls else self.files_before)
+        files.start()
+        self.addCleanup(files.stop)
         for name, action in [
             ("os.geteuid", lambda: 0), ("os.path.realpath", lambda p: p),
             ("os.open", lambda path, flags: path), ("os.close", lambda fd: None),
