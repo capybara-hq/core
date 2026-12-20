@@ -176,7 +176,14 @@ const SWEEP_OP_TIMEOUT_MS = 120_000;
 /** How long the suspension sweep holds the intent on a sandbox past `maxRunningMinutes` (ms). */
 const SWEEP_INTENT_WAIT_MS = 1000;
 /** Rows one sweep handles at most, and the provider calls it runs at once. */
-const SWEEP_BATCH = 200;
+export const SWEEP_BATCH = 200;
+/**
+ * The age (database time, from the `creating` write's `last_used_at`) past which a `creating` row
+ * without a handle is an interrupted create whose instance the every-minute pass destroys by
+ * name: twice an isolated provider's create deadline (its codec limit, 60 s). A create still
+ * running holds the device's exclusive lease, so the pass never reaches it whatever its age.
+ */
+export const INTERRUPTED_CREATE_AFTER_MS = 2 * 60_000;
 const SWEEP_CONCURRENCY = 4;
 /** How long `destroyDevice` / `resetFileSystem` wait for the exclusive lease (running commands). */
 const EXCLUSIVE_WAIT_MS = 10 * 60_000;
@@ -3228,6 +3235,38 @@ export class SandboxService {
     return n;
   }
 
+  /**
+   * The every-minute pass over interrupted creates (with {@link suspendIdle}, under its cron lock):
+   * a `creating` row without a handle on a ready file system, older than
+   * {@link INTERRUPTED_CREATE_AFTER_MS} in database time, may name an instance its create built but never recorded; it is destroyed by name and the
+   * row marked `destroyed` (files kept), as {@link destroyRow} does. One try per row per tick, at
+   * most {@link SWEEP_BATCH} rows; a device with any holder (a create still running) is skipped, a
+   * failed or outcome-unknown destroy is retried by the next tick, and a name the provider no
+   * longer has counts as destroyed. Returns how many it destroyed.
+   */
+  async destroyInterruptedCreates(): Promise<number> {
+    let n = 0;
+    for (const p of this.providers.all()) {
+      const due = (eb: ExpressionBuilder<KernelDatabase, "device_instances">) =>
+        eb.and([
+          eb("provider", "=", p.plugin),
+          eb("status", "=", "creating"),
+          eb("handle", "is", null),
+          // as the next create's destroy by name: a file system still being created is the
+          // file-system path's
+          eb("fs_status", "=", "ready"),
+          eb("fs_handle", "is not", null),
+          eb(
+            "last_used_at",
+            "<",
+            sql<Date>`now() - make_interval(secs => ${INTERRUPTED_CREATE_AFTER_MS / 1000})`,
+          ),
+        ]);
+      n += await this.sweepRows(p, due, "instance");
+    }
+    return n;
+  }
+
   /** Whether the device has a live stream hold; a Redis error counts as none (the sweep goes on). */
   private async streamHeld(deviceId: string): Promise<boolean> {
     try {
@@ -4062,6 +4101,19 @@ export class SandboxService {
     }
     let handle: SandboxHandle;
     if (!p.impl.declarations.owner) this.assertNetworkProvider(p);
+    // An earlier create on these files ended before its handle was recorded (a crash, or a
+    // provider that refused the started instance and could not remove it): that instance may
+    // exist under the name and is owed a destroy, which runs before the new create. A provider
+    // never replaces by name, so nothing ever works against the unrecorded instance.
+    if (row.status === "creating" && !row.handle && row.fs_status === "ready" && fs !== null) {
+      try {
+        await p.impl.destroyByName(name, signal, tokenOf(fence));
+      } catch (err) {
+        if (isStaleFenceError(err))
+          throw await this.staleHolder(held, id, p.plugin, fence, "destroy", err);
+        throw err;
+      }
+    }
     try {
       handle = bareHandle(
         await p.impl.create({

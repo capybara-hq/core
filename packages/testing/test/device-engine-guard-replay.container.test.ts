@@ -6,8 +6,10 @@ import type { Socket } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { SANDBOX_SECCOMP_OPT } from "@capybara-hq/kernel";
 import { GenericContainer, type StartedTestContainer } from "testcontainers";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { TEST_VALKEY_IMAGE } from "../src/containers.js";
 import {
   type DeviceEngineGuardHarness,
   type GuardClient,
@@ -45,8 +47,9 @@ if (linux && process.env.CI && !existsSync(DOCKER_SOCKET))
   throw new Error(`The replay needs ${DOCKER_SOCKET} on Linux CI`);
 const skip = linux && existsSync(DOCKER_SOCKET) ? null : "Linux with a Docker Engine socket only";
 
-/** The pinned reference both pins name: HAProxy's image, which the proxy container already pulled. */
+/** Both fixtures run sleep in the pinned HAProxy image. The guard requires distinct image roles. */
 const PINNED = `haproxy@${ENGINE_PROXY_IMAGE.slice(ENGINE_PROXY_IMAGE.indexOf("@") + 1)}`;
+const EGRESS = TEST_VALKEY_IMAGE.replace(/:[^@]+@/, "@");
 /** The guard socket's group, which only HAProxy joins (docker/compose.yaml's 10005). */
 const SOCKET_GROUP = 10005;
 const SANDBOX_PROXY_CONFIG = fileURLToPath(
@@ -73,11 +76,11 @@ const fill = (text: string, exec = "") =>
     .replaceAll("{fs}", FS)
     .replaceAll("{name}", NAME)
     .replaceAll("{sandboxImage}", PINNED)
-    .replaceAll("{egressImage}", PINNED)
+    .replaceAll("{egressImage}", EGRESS)
     .replaceAll("{exec}", exec);
 
 /** A create body that passes the guard's allowlist (spec §2.6, the profile #2315 admits). */
-function profileCreate(mounts: { Source: string; Target: string }[]) {
+function profileCreate() {
   return {
     Image: PINNED,
     User: "0",
@@ -87,17 +90,18 @@ function profileCreate(mounts: { Source: string; Target: string }[]) {
     HostConfig: {
       Privileged: false,
       CapDrop: ["ALL"],
+      CapAdd: ["CHOWN", "KILL", "SETGID", "SETUID"],
       NetworkMode: "none",
       IpcMode: "private",
-      SecurityOpt: ["no-new-privileges"],
-      Mounts: mounts.map((m) => ({ Type: "volume", ReadOnly: false, ...m })),
+      SecurityOpt: ["no-new-privileges", SANDBOX_SECCOMP_OPT],
+      NanoCpus: 500_000_000,
       ReadonlyRootfs: true,
       Tmpfs: { "/tmp": "size=16m,mode=1777,nosuid,nodev,noexec" },
       Runtime: "runc",
       Init: true,
       Memory: 64 * 1024 * 1024,
       MemorySwap: 64 * 1024 * 1024,
-      PidsLimit: 64,
+      PidsLimit: 1024,
     },
   };
 }
@@ -161,9 +165,10 @@ describe.skipIf(skip !== null)(
         "-c",
         `chgrp ${SOCKET_GROUP} /d && chmod 2710 /d`,
       ]);
+      await run("docker", ["pull", EGRESS]);
       guard = await startDeviceEngineGuardHarness({
         engineSocket: DOCKER_SOCKET,
-        images: { sandbox: PINNED, egress: PINNED },
+        images: { sandbox: PINNED, egress: EGRESS },
         socketDir,
       });
       port = await freeLoopbackPort();
@@ -293,7 +298,7 @@ describe.skipIf(skip !== null)(
 
       // The pinned ACL already requires inline seccomp. Check its refusal, then
       // exercise the guard's independent policy on the same recorded body.
-      async function legacyCreate(line: Recorded, reason: string, profile: unknown) {
+      async function legacyCreate(line: Recorded, reason: string) {
         const denied = await send(line);
         expect(denied.status, denied.text).toBe(403);
         expect(denied.text).not.toContain("device_engine_guard");
@@ -323,8 +328,33 @@ describe.skipIf(skip !== null)(
         const rejected = await throughGuard(JSON.parse(fill(JSON.stringify(line.body))));
         expect(rejected.status).toBe(403);
         expect(reasonOf(rejected)).toEqual({ code: "device_engine_guard", reason });
-        const created = await throughGuard(profile);
+        const created = await send(line, profileCreate());
         expect(created.status, created.text).toBe(201);
+      }
+
+      // The fixture image has no /opt/cap agent. Seed only inert exec IDs on
+      // this test's container for the separate start, stream and inspect replay.
+      async function fixtureExec(command: "true" | "echo") {
+        const { stdout } = await run("curl", [
+          "--fail",
+          "--silent",
+          "--show-error",
+          "--unix-socket",
+          DOCKER_SOCKET,
+          "-H",
+          "Content-Type: application/json",
+          "--data",
+          JSON.stringify({
+            AttachStdout: true,
+            AttachStderr: true,
+            Tty: false,
+            Cmd: command === "true" ? ["true"] : ["echo", "replayed"],
+          }),
+          `http://localhost/v1.44/containers/${NAME}-egress/exec`,
+        ]);
+        const id = (JSON.parse(stdout) as { Id: string }).Id;
+        expect(id).toMatch(/^[0-9a-f]{64}$/);
+        return id;
       }
 
       async function upgrade(line: Recorded) {
@@ -396,21 +426,10 @@ describe.skipIf(skip !== null)(
             await refused("network_refused");
             break;
           case "POST /v1.44/containers/create?name={name}-egress":
-            await legacyCreate(
-              line,
-              "runtime_refused",
-              profileCreate([{ Source: `${NAME}-egress-conf`, Target: "/config" }]),
-            );
+            await legacyCreate(line, "runtime_refused");
             break;
           case "POST /v1.44/containers/create?name={name}":
-            await legacyCreate(
-              line,
-              "create_refused",
-              profileCreate([
-                { Source: `${FS}-workspace`, Target: "/workspace" },
-                { Source: `${FS}-bg`, Target: "/var/lib/capybara/bg" },
-              ]),
-            );
+            await legacyCreate(line, "create_refused");
             break;
           case "POST /v1.44/containers/{name}-egress/start":
           case "POST /v1.44/containers/{name}/start":
@@ -419,23 +438,26 @@ describe.skipIf(skip !== null)(
             await status(204);
             break;
           case "POST /v1.44/containers/{name}-egress/exec": {
-            exec = (await status(201)).json<{ Id: string }>().Id;
-            expect(exec).toMatch(/^[0-9a-f]{64}$/);
+            await refused("create_refused");
+            client.destroy();
+            ({ client, answer } = await attested());
+            expect(answer.status).toBe(200);
+            attestedAt = Date.now();
+            const accepted = await send(line, {
+              AttachStdout: true,
+              AttachStderr: true,
+              User: "0",
+              Cmd: ["/opt/cap/supervisor", "version"],
+            });
+            expect(accepted.status, accepted.text).toBe(201);
+            exec = await fixtureExec("true");
             break;
           }
           case "POST /v1.44/exec/{exec}/start": {
-            // The recorded exec (the egress readiness probe) fails in this image: its stream and
-            // exit code are what the replay checks. Then an echo shows the output passes intact.
             await upgrade(line);
             const probe = await exited(lines[index + 1] as Recorded);
-            expect(typeof probe.ExitCode).toBe("number");
-            const echo = await send(lines[index - 1] as Recorded, {
-              AttachStdout: true,
-              AttachStderr: true,
-              Tty: false,
-              Cmd: ["echo", "replayed"],
-            });
-            exec = echo.json<{ Id: string }>().Id;
+            expect(probe.ExitCode).toBe(0);
+            exec = await fixtureExec("echo");
             expect(await upgrade(line)).toEqual([{ stream: 1, text: "replayed\n" }]);
             break;
           }
@@ -449,7 +471,7 @@ describe.skipIf(skip !== null)(
           }
           case "GET /v1.44/images/{egressImage}/json":
             expect((await status(200)).json<{ RepoDigests: string[] }>().RepoDigests).toContain(
-              PINNED,
+              EGRESS,
             );
             break;
           case "POST /v1.44/containers/{name}-egress/unpause": {

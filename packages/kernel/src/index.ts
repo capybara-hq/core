@@ -538,6 +538,7 @@ export {
   startDeviceEngineGuard,
 } from "./sandbox/device-engine-guard/guard.js";
 export type { GuardReason } from "./sandbox/device-engine-guard/reasons.js";
+export { SANDBOX_SECCOMP_OPT } from "./sandbox/device-engine-guard/seccomp-profile.js";
 export { deviceEngineEnrollRefusalMessage } from "./sandbox/device-engine-pairing/refusal.js";
 export {
   SANDBOX_DESTROY_JOB,

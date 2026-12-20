@@ -15,6 +15,7 @@ import {
   CONTAINER_CREATE,
   callerProof,
   connectRaw,
+  DEVICE_ID,
   EGRESS_IMAGE,
   type FakeEngine,
   jsonReply,
@@ -803,7 +804,11 @@ describe("the route allowlist", () => {
     ["POST", "/v1.44/containers/cap-a/stop?t=10", undefined],
     ["POST", "/v1.44/containers/cap-a/kill?signal=KILL", undefined],
     ["DELETE", "/v1.44/containers/cap-a?force=true&v=true", undefined],
-    ["POST", "/v1.44/containers/cap-a/exec", '{"Cmd":["/opt/cap/agent"],"AttachStdin":true}'],
+    [
+      "POST",
+      "/v1.44/containers/cap-a/exec",
+      '{"Cmd":["/opt/cap/supervisor","version"],"User":"0","AttachStdin":true}',
+    ],
     ["POST", "/v1.44/exec/abc123/start", '{"Detach":true}'],
     ["GET", "/v1.44/exec/abc123/json", undefined],
     ["POST", "/v1.44/volumes/create", '{"Name":"cap-device-1-ws","Labels":{}}'],
@@ -877,6 +882,43 @@ describe("the route allowlist", () => {
     );
     expect(answer.status).toBe(403);
     expect(answer.json().reason).toBe("request_refused");
+    expect(forwarded).toEqual([]);
+  });
+});
+
+describe("the stop path without the pinned images", () => {
+  // The guard gates nothing on images: the route's image gate (C3) admits the stop path of the
+  // dispatch's own device while they are missing, so the guard must forward it, and its name
+  // rule still refuses anything outside cap-.
+  const own = `cap-device-${DEVICE_ID}-g01941f29-7c00-4000-8000-000000000001`;
+  async function withoutImages(method: string, target: string) {
+    const env = await setup();
+    env.engine.images.clear();
+    const client = await attested(env);
+    const before = env.engine.requests.length;
+    const answer = await client.send(method, target, {});
+    return { answer, forwarded: env.engine.requests.slice(before) };
+  }
+
+  it.each([
+    ["GET", `/v1.44/containers/${own}/json`],
+    ["POST", `/v1.44/containers/${own}/unpause`],
+    ["POST", `/v1.44/containers/${own}/stop?t=5`],
+    ["POST", `/v1.44/containers/${own}/kill`],
+    ["DELETE", `/v1.44/containers/${own}?v=false`],
+  ])("forwards %s %s", async (method, target) => {
+    const { answer, forwarded } = await withoutImages(method, target);
+    expect(answer.status).toBe(200);
+    expect(forwarded.map((r) => `${r.method} ${r.path}`)).toEqual([`${method} ${target}`]);
+  });
+
+  it.each([
+    ["POST", "/v1.44/containers/postgres/stop?t=5"],
+    ["POST", "/v1.44/containers/capybara-kernel-1/kill"],
+    ["DELETE", "/v1.44/containers/docker-sandbox-proxy-1?v=false"],
+  ])("refuses a foreign %s %s", async (method, target) => {
+    const { answer, forwarded } = await withoutImages(method, target);
+    expect(answer.status).toBe(403);
     expect(forwarded).toEqual([]);
   });
 });
