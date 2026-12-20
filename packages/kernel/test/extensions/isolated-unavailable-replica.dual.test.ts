@@ -829,6 +829,14 @@ it("never starts an upgrade approved between its grant read and its activation i
     });
     expect(r.served).toHaveLength(0);
 
+    // Only the two manual convergences below may read the grant. A periodic reconcile
+    // could consume the one-shot grant hook and turn the first manual pass into the second.
+    const [app] = r.apps;
+    if (!app) throw new Error("Missing upgrade replica");
+    const lifecycle = app.get(ExtensionLifecycle);
+    await lifecycle.reconcile("periodic");
+    await lifecycle.stop();
+
     const v2 = await pkg("2.0.0", {});
     const v2Sha = await r.install(v2, false);
     // the super admin approves v2 right after this convergence read its (missing) grant

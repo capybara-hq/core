@@ -143,6 +143,12 @@ afterAll(async () => {
   for (const network of [names.network, shared]) await docker("DELETE", `/networks/${network}`);
 });
 
+if (!runtimes.includes("runsc")) {
+  it("T13 proxy by IP and DNS isolation (not run: no runsc)", ({ skip }) => {
+    console.info("T13 not run: no runsc");
+    skip("not run: no runsc");
+  });
+}
 it.each(runtimes)(
   "gives an instance under %s on its internal network alone no egress path while its proxy is absent",
   async (runtime) => {
@@ -172,6 +178,23 @@ it.each(runtimes)(
     for (let n = 0; reached.code !== 0 && n < 10; n++) reached = await fetch(url);
     expect(reached).toMatchObject({ code: 0 });
     expect(reached.out).toContain("ok");
+    // T13. An unresolvable destination requires the HTTP proxy. A direct request to
+    // the proxy itself would not exercise proxy selection in the sandbox.
+    const viaProxy = await inInstance(instanceName, [
+      "env",
+      `HTTP_PROXY=${url}`,
+      `HTTPS_PROXY=${url}`,
+      `http_proxy=${url}`,
+      "wget",
+      "-Y",
+      "on",
+      "-T",
+      "3",
+      "-qO-",
+      "http://unresolved.invalid/c7",
+    ]);
+    expect(viaProxy.code).toBe(0);
+    expect(viaProxy.out).toContain("ok");
     expect((await fetch(`http://${outsideIp}:3128/`)).code).not.toBe(0);
     // runsc cannot reach the embedded resolver even for a network member.
     if (runtime === "runsc") expect((await lookup(names.egress)).code).not.toBe(0);
