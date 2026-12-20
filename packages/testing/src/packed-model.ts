@@ -259,7 +259,7 @@ export async function openPackedModel(
 
 export async function openModelControl(
   archive: ModelArchive,
-  config: Record<string, unknown>,
+  config: Record<string, unknown> & { net?: ReturnType<typeof livePackedModelNet> },
   work: string,
   cleanups: Cleanup[],
   net?: IsolationSeamsInput["net"],
@@ -287,8 +287,8 @@ export async function openModelControl(
   const base = testKernelConfig(
     { pg: pg.url, redis: redis.url },
     {
-      net: { allowInsecureLoopback: false },
       ...config,
+      net: { allowInsecureLoopback: false, ...config.net },
       extensions: [],
       extensionHost: { dir: join(work, "control") },
       extensionPermissions: { autoApprove: false },

@@ -14,15 +14,14 @@ let provider: ModelProvider;
 beforeAll(async () => {
   const work = await mkdtemp(join(tmpdir(), "model-control-"));
   cleanups.push(() => rm(work, { recursive: true, force: true }));
-  const archive = await packPluginArchive(dir, work);
-  const net = await fakeNet(work, upstream(seen), cleanups);
-  provider = await openModelControl(
-    await modelArchive(archive),
-    { roles: ["api", "worker"] },
-    work,
-    cleanups,
-    net,
+  const archive = await modelArchive(await packPluginArchive(dir, work));
+  const fake = upstream(seen);
+  // The isolated broker checks declared destinations before the fake HTTPS route applies.
+  expect(archive.section.manifest.permissions?.network).toEqual(
+    fake.hosts.map((value) => expect.objectContaining({ value })),
   );
+  const net = await fakeNet(work, fake, cleanups);
+  provider = await openModelControl(archive, { roles: ["api", "worker"] }, work, cleanups, net);
 });
 afterAll(async () => {
   for (const close of cleanups.reverse()) await close();

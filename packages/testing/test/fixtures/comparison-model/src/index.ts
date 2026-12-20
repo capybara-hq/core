@@ -25,6 +25,17 @@ export default defineExtension({
       },
     },
   ],
+  permissions: {
+    network: [
+      {
+        value: "comparison.example",
+        purpose: {
+          en: "Send chat and embedding requests to the comparison test server.",
+          zh: "向对比测试服务器发送聊天和向量请求。",
+        },
+      },
+    ],
+  },
   setup(ctx) {
     async function call(path: string, signal: AbortSignal, orgId?: string) {
       if (!orgId) throw new ModelError("invalid_request", "Expected org");
