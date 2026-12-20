@@ -23,6 +23,8 @@ import type { SourceFixtureGrant } from "./source-fixture-grant.js";
 
 /** Options of the dual-replica test harness. */
 export interface DualReplicaOptions {
+  /** Permit holdKvWrites for this plugin only, on fixture-trusting replicas. */
+  kvWriteFixture?: string;
   /**
    * Extensions to load (absolute paths, file URLs, or package names resolved from `resolveFrom`).
    * A TypeScript entry (the plugin under test's `src/index.ts`, `fakeExtensionEntry(...)`) makes
@@ -144,6 +146,11 @@ export type ReplicaResponse = Response & { readonly replica: number };
 
 /** Two kernel replicas in separate processes, plus a round-robin request entry over the api replicas. */
 export interface Harness {
+  /** Arm one replica's gate. Wait for a matching write or release all held writes. */
+  holdKvWrites(
+    index: number,
+    key?: string,
+  ): Promise<{ wait(): Promise<void>; release(): Promise<void> }>;
   /**
    * Round-robin over the replicas that run the `api` role. With the default roles this strictly
    * alternates: calls 1, 3, 5… go to replica 0 and calls 2, 4, 6… to replica 1.
@@ -551,6 +558,7 @@ export async function createDualReplicaHarness(opts: DualReplicaOptions): Promis
       redisUrl,
       masterKey,
       extensions: opts.extensions,
+      kvWriteFixture: opts.kvWriteFixture,
       ...bootstrapConfig(opts.bootstrap),
       ...(opts.fixtureTrust === false && { fixtureTrust: false }),
       // 副本进程的 cwd 不是调用方的 cwd，相对路径必须先按调用方 cwd 绝对化再经 IPC 传过去
@@ -629,6 +637,18 @@ export async function createDualReplicaHarness(opts: DualReplicaOptions): Promis
     };
     return {
       replicas,
+      async holdKvWrites(index, key) {
+        const { runner } = runnerAt(index);
+        const id = await requestReplica(runner, "holdKv", [key ?? null]);
+        return {
+          async wait() {
+            await requestReplica(runner, "waitKv", [id]);
+          },
+          async release() {
+            await requestReplica(runner, "releaseKv", [id]);
+          },
+        };
+      },
       dbUrl: db.url,
       dbEnv: testDbRolesEnv(db.url),
       redisUrl,

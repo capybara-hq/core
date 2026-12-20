@@ -77,8 +77,8 @@ beforeAll(async () => {
           "model-fake": {
             models: [
               { id: "fake-1", contextWindow: 400_000 },
-              { id: "fake-v", contextWindow: 100_000, cache: "none" },
-              { id: "fake-r", contextWindow: 64_000, cache: "none" },
+              { id: "fake-v", contextWindow: 100_000, noCache: true },
+              { id: "fake-r", contextWindow: 64_000, noCache: true },
               { id: "fake-c", contextWindow: 200_000 },
               { id: "fake-small", contextWindow: 50_000 },
             ],

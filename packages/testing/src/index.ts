@@ -262,15 +262,23 @@ export {
   solidPngBase64,
 } from "./media-samples.js";
 export {
+  compareModelProviderTiers,
+  type ModelCase,
+  type ModelObservation,
+} from "./model-comparison.js";
+export {
   type ConformanceTarget,
   checkCacheDeclaration,
   checkCacheWriteTiers,
   checkDeclaredParameters,
   checkToolStream,
   describeModelProviderConformance,
+  type IsolatedModelConformance,
   MEDIA_SAMPLES,
+  runModelProviderConformance,
   thinkingReplayParams,
 } from "./model-conformance.js";
+export type { ModelUpstream, PackedModel } from "./packed-model.js";
 export {
   describePushProviderConformance,
   type PushConformanceTarget,

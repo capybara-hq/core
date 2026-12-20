@@ -24,6 +24,7 @@ import {
   redPngBase64,
   thinkingReplayParams,
 } from "../src/index.js";
+import { observeModelCase } from "../src/model-comparison.js";
 
 const usage = (cacheRead: number) => ({
   inputTokens: 10,
@@ -586,4 +587,23 @@ describe("usage cache write tiers", () => {
     expect(usageSeen).toBeDefined();
     if (usageSeen) expect(validateCacheWriteByTtl(usageSeen)).toMatch(/cacheWriteTokens/);
   });
+});
+
+it("returns usage and error kinds but never echoed credentials or provider diagnostics", async () => {
+  const request = { model: "m", input: ["hello"] };
+  const secret = "synthetic-secret";
+  const provider = makeProvider();
+  provider.embed = async () => ({ vectors: [[1]], usage: { inputTokens: 2 } });
+  const run = () => observeModelCase(provider, { kind: "embedding", request }, [secret]);
+  expect(await run()).toEqual({ vectors: [[1]], usage: { inputTokens: 2 } });
+  provider.embed = async () => {
+    throw new ModelError("auth", secret);
+  };
+  expect(await run()).toEqual({ errorKind: "auth" });
+  provider.embed = async () => ({
+    vectors: [[1]],
+    usage: { inputTokens: 2 },
+    extra: { [secret]: true },
+  });
+  expect(await run()).toEqual({ errorKind: "redacted" });
 });
