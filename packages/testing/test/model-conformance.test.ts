@@ -16,6 +16,7 @@ import {
   checkCacheWriteTiers,
   checkDeclaredParameters,
   checkToolStream,
+  compareModelProviderTiers,
   describeModelProviderConformance,
   isPngBase64,
   MEDIA_SAMPLES,
@@ -606,4 +607,13 @@ it("returns usage and error kinds but never echoed credentials or provider diagn
     extra: { [secret]: true },
   });
   expect(await run()).toEqual({ errorKind: "redacted" });
+});
+
+it("rejects live credential mappings before starting a comparison with a fake upstream", async () => {
+  await expect(
+    compareModelProviderTiers(
+      { plugin: "example", dir: ".", config: {}, cases: [], credentialEnv: { apiKey: "UNUSED" } },
+      { hosts: ["example.test"], routes: () => ({ status: 404, json: {} }) },
+    ),
+  ).rejects.toThrow("A fake upstream takes no live credentials");
 });

@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "name": "comparison-model",
+  "version": "0.1.0",
+  "publisher": "Capybara",
+  "description": "Chat and embedding provider for the packed model comparison tests"
+}
