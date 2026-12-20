@@ -214,7 +214,7 @@ import { searchReply, searchRequest, webSearchCodec } from "./codecs/web-search.
 import { isIsolatedPoint, LANE_COLD_START_BUDGET_MS, markIsolatedPoint } from "./cold-start.js";
 import { type ConnectorPin, type ConnectorSend, isolatedConnector } from "./connector-adapter.js";
 import { ConfigCredentialBroker, type CredentialConfig } from "./credential-broker.js";
-import { type E2bRowDeps, e2bHostRoute } from "./device-e2b-host.js";
+import { type E2bRowDeps, e2bCreateEngine, e2bHostRoute } from "./device-e2b-host.js";
 import {
   type DeviceEngine,
   dispatchDeviceStep,
@@ -237,6 +237,7 @@ import {
   traceKernelQueries,
   tracePreflight,
 } from "./diagnostics.js";
+import { reviewedE2bConfig } from "./e2b-config.js";
 import { type AdmissionIdentity, fairnessKey, type OrgAdmissionPolicy } from "./fair-queue.js";
 import { HttpExchange } from "./http-exchange.js";
 import {
@@ -1299,7 +1300,7 @@ export async function invokeIsolatedDevice(
       (device && (bound.deviceId !== device.deviceId || bound.orgId !== device.orgId)) ||
       (handle && bound.instanceId !== handle.id) ||
       (name !== undefined && name !== `cap-device-${bound.deviceId}`) ||
-      (call.method !== "report" && !io) ||
+      (call.method !== "report" && !io && bound.provider !== "device-e2b") ||
       (call.method === "lowerCeiling" && !io?.ceiling) ||
       ambient?.kind !== "org" ||
       ambient.orgId !== bound.orgId ||
@@ -1892,7 +1893,9 @@ async function bind(
             await check();
             return parseDeviceOutcome(call, result) as T;
           }
-          if (!io) throw new IsolatedRpcError("refused");
+          // A local device needs its gateway; a cloud engine is reached only from the host.
+          if (!io && bound.provider === "device-local") throw new IsolatedRpcError("refused");
+          const e2b = bound.provider === "device-e2b" ? deviceEngines?.e2b?.() : undefined;
           const hold = device.hold;
           // A held stream counts against the lane that opens it. The slot is reserved once the
           // lane is bound, before the child gets the open step, so an over-cap open never
@@ -1925,30 +1928,42 @@ async function bind(
                       { ...scope, ...invocation },
                     ),
                 },
+                ...(e2b?.create && { store: e2b.create.store }),
                 effective: async () => {
                   // F2 (#2312): one row per provider, keyed by the bound provider that prepare()
                   // matches against the engine kind. A provider without a row refuses.
                   const rows: Partial<Record<string, () => Promise<{ engine: DeviceEngine }>>> = {
-                    "device-local": async () => ({
-                      engine: {
-                        kind: "device-local",
-                        protocol: DEVICE_DIAL_IN_PROTOCOL,
-                        budget: codecSinkBudget,
-                        descriptor: device.descriptor,
-                        args: call.args,
-                        maxWriteBytes: Math.floor((io.gateway.maxFrameBytes * 3) / 4),
-                        gateway: io.gateway,
-                        ...(io.ceiling && { ceiling: io.ceiling }),
-                        timeoutMs: io.timeoutMs,
-                      },
-                    }),
+                    "device-local": async () => {
+                      if (!io) throw new IsolatedRpcError("refused");
+                      return {
+                        engine: {
+                          kind: "device-local",
+                          protocol: DEVICE_DIAL_IN_PROTOCOL,
+                          budget: codecSinkBudget,
+                          descriptor: device.descriptor,
+                          args: call.args,
+                          maxWriteBytes: Math.floor((io.gateway.maxFrameBytes * 3) / 4),
+                          gateway: io.gateway,
+                          ...(io.ceiling && { ceiling: io.ceiling }),
+                          timeoutMs: io.timeoutMs,
+                        },
+                      };
+                    },
                     ...(deviceEngines?.e2b && {
                       "device-e2b": async () => {
-                        const deps = deviceEngines.e2b?.();
-                        if (!deps) throw new IsolatedRpcError("refused");
-                        await e2bHostRoute(deps, bound);
-                        // Work and its profile come with create finality and the v2 agent
-                        // (spec §10, PRs 4 and 5); until then the reachable route refuses.
+                        if (!e2b) throw new IsolatedRpcError("refused");
+                        // Create finality (#2312 PR 4): the intent first, then the send.
+                        if (call.method === "create")
+                          return {
+                            engine: await e2bCreateEngine(
+                              e2b,
+                              bound,
+                              reviewedE2bConfig(deploymentSchema, config),
+                            ),
+                          };
+                        await e2bHostRoute(e2b, bound);
+                        // Work and its profile come with the v2 agent (spec §10, PR 5); until
+                        // then the reachable route refuses.
                         throw new IsolatedRpcError("refused");
                       },
                     }),

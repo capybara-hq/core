@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Inject, Injectable } from "@nestjs/common";
-import { type Selectable, sql } from "kysely";
+import type { Selectable } from "kysely";
 import type {
   CleanupIdentity,
   DeviceCleanupDigestsTable,
@@ -70,10 +70,10 @@ export async function recordOrphan(db: KernelSchemaDb, reason: OrphanReason, orp
           },
     )
     .onConflict((oc) => oc.doNothing())
-    .returning("orphan_id")
-    .executeTakeFirst();
-  if (!written) return;
-  await db.insertInto("device_orphan_expiry").values({ orphan_id: written.orphan_id }).execute();
+    // RETURNING would require the read policy before this insert's expiry row exists.
+    .executeTakeFirstOrThrow();
+  if (written.numInsertedOrUpdatedRows === 0n) return;
+  await db.insertInto("device_orphan_expiry").values({ orphan_id: engine.orphan_id }).execute();
 }
 
 /** Caller holds the exact deployment row lock. The registration digest survives the cascade.

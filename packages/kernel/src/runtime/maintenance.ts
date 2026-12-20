@@ -1,6 +1,7 @@
 import { OnWorkerEvent, WorkerHost } from "@nestjs/bullmq";
 import { Inject, Injectable, Module } from "@nestjs/common";
 import { DelayedError, type Job, type Worker } from "bullmq";
+import { z } from "zod";
 import { EventCoalescer } from "../automations/events/coalesce.js";
 import { TriggerDispatcher, TriggerDispatchModule } from "../automations/events/dispatcher.js";
 import { AutomationFireModule, AutomationFirer } from "../automations/fire.js";
@@ -82,6 +83,7 @@ import { Offboarding, RUN_STOP_JOB, type RunStopJobData } from "../orgs/offboard
 import { OrgsModule } from "../orgs/orgs.module.js";
 import { RETENTION_JOB } from "../retention/jobs.js";
 import { RetentionWorker, RetentionWorkerModule } from "../retention/worker.js";
+import { E2B_CREATE_RECONCILE } from "../sandbox/e2b-create.js";
 import {
   runSandboxDestroyFor,
   runSandboxResetFiles,
@@ -147,6 +149,9 @@ export { MAINTENANCE_QUEUE_NAME } from "./maintenance-queue.js";
 /** The maintenance worker's concurrency (as the hand-made worker had). */
 export const MAINTENANCE_CONCURRENCY = 5;
 
+/** A queued E2B create reconcile: the intent's org and allocation (`E2bCreateIntents`). */
+const createReconcileJob = z.object({ orgId: z.string().min(1), allocationId: z.uuid() });
+
 /**
  * The one consumer of `cap-kernel-maintenance` (decision R11 of the Nest kernel spec): dispatches
  * each one-off job by name to its domain (`wait-timeout` → {@link Waits}, `sandbox-destroy-for` and
@@ -210,7 +215,8 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
       "deliverOwedStops" | "announceProviderOff" | "retryHostIntent"
     >,
     @Inject(RetentionWorker) private readonly retention: Pick<RetentionWorker, "run">,
-    @Inject(ErasureWorker) private readonly erasure: Pick<ErasureWorker, "run" | "cloud">,
+    @Inject(ErasureWorker)
+    private readonly erasure: Pick<ErasureWorker, "run" | "cloud" | "createReconcile">,
     @Inject(GitRunEnd) private readonly gitRunEnd: Pick<GitRunEnd, "writeFetchSummaries">,
     @Inject(ClientKillJob) private readonly clientKill: Pick<ClientKillJob, "run">,
     @Inject(PrivateHostKills) private readonly privateHostKills: Pick<PrivateHostKills, "deliver">,
@@ -287,6 +293,14 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     switch (job.name) {
       case CLOUD_SWEEP:
         return this.erasure.cloud.run();
+      case E2B_CREATE_RECONCILE: {
+        const data = createReconcileJob.safeParse(job.data);
+        if (!data.success) return;
+        await this.inOwnerScope(job, Promise.resolve(data.data.orgId), () =>
+          this.erasure.createReconcile.run(data.data),
+        );
+        return;
+      }
       case DATA_ERASURE_JOB:
         await this.erasure.run(job.data.requestId, job.id);
         return;

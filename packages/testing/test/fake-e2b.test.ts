@@ -123,3 +123,33 @@ describe("fake E2B pause", () => {
     expect((await api(f, "POST", `/v2/sandboxes/${id}/connect`, { timeout: 60 })).status).toBe(404);
   });
 });
+
+describe("fake E2B create and inspect", () => {
+  it("drops the reply of a create but keeps its sandbox, once", async () => {
+    const f = await fake({ templates: ["base"] });
+    const templateID = f.templates.get("base")?.templateID as string;
+    f.dropReplyNext({ method: "POST", path: /^\/v2\/sandboxes$/ });
+    await expect(createSandbox(f, templateID)).rejects.toThrow();
+    expect(f.sandboxes.size).toBe(1);
+    const { res } = await createSandbox(f, templateID);
+    expect(res.status).toBe(201);
+    expect(f.sandboxes.size).toBe(2);
+  });
+
+  it("inspects one sandbox by id with its template, domain and metadata", async () => {
+    const f = await fake({ templates: ["base"], domain: "e2b.invalid" });
+    const templateID = f.templates.get("base")?.templateID as string;
+    const res = await api(f, "POST", "/v2/sandboxes", { templateID, metadata: { k: "v" } });
+    const { sandboxID } = (await res.json()) as { sandboxID: string };
+    const got = await api(f, "GET", `/sandboxes/${sandboxID}`);
+    expect(got.status).toBe(200);
+    expect(await got.json()).toMatchObject({
+      sandboxID,
+      templateID,
+      domain: "e2b.invalid",
+      metadata: { k: "v" },
+      state: "running",
+    });
+    expect((await api(f, "GET", "/sandboxes/missing")).status).toBe(404);
+  });
+});

@@ -16,6 +16,8 @@ import { dirname, join } from "node:path";
  *   分页游标在响应头 `x-next-token`）、`POST /v2/sandboxes/{id}/connect`（运行中 200、暂停的恢复后 201、
  *   不存在 404；`timeout` 只延长不缩短）、`POST /sandboxes/{id}/pause`（204；已暂停 409；不存在 404）、
  *   `DELETE /sandboxes/{id}`（204；不存在 404）。
+ * - Inspect: `GET /sandboxes/{id}` (200 `{sandboxID, templateID, domain, metadata, state,
+ *   envdAccessToken?}`, the token only while running; else 404).
  * - **envd**（同一个地址；按请求头 `E2b-Sandbox-Id` 路由，`X-Access-Token` 须与建沙箱时给的一致；沙箱不存在或
  *   已暂停时与 E2B 的边缘代理一样回 502）：`POST /files?path=&username=`（multipart 字段 `file`）、
  *   Connect 协议的 `POST /process.Process/Start`（`application/connect+json` 服务端流：start / data / end 事件，
@@ -127,6 +129,11 @@ export interface FakeE2BServer {
   reboots: Map<string, number>;
   /** 下一个匹配的请求一直不回，直到客户端断开。 */
   hangNext(match: FakeE2BMatch): void;
+  /**
+   * The next matching request takes effect (a create commits its sandbox) but its reply is lost:
+   * the connection is closed instead of answered.
+   */
+  dropReplyNext(match: FakeE2BMatch): void;
   /**
    * 为 true 时 create / connect 的响应不带 `envdAccessToken`（模拟没拿到令牌：测提供方是否 fail closed）；
    * envd 照样要求令牌。
@@ -252,6 +259,7 @@ export async function startFakeE2B(opts: FakeE2BOptions = {}): Promise<FakeE2BSe
   let withhold = false;
   const tokenOf = (s: FakeE2BSandbox) => (withhold ? null : s.envdAccessToken);
   const hangs: FakeE2BMatch[] = [];
+  const drops: FakeE2BMatch[] = [];
   const hanging = new Set<ServerResponse>();
 
   const matches = (m: FakeE2BMatch, call: FakeE2BCall) =>
@@ -500,6 +508,19 @@ export async function startFakeE2B(opts: FakeE2BOptions = {}): Promise<FakeE2BSe
       return;
     }
     m = /^\/sandboxes\/([^/]+)$/.exec(path);
+    if (m && method === "GET") {
+      const s = sandboxes.get(m[1] as string);
+      if (!s) return notFound(res, m[1] as string);
+      sendJson(res, 200, {
+        sandboxID: s.id,
+        templateID: s.templateID,
+        domain: opts.domain ?? null,
+        metadata: s.metadata,
+        state: s.state,
+        ...(s.state === "running" && { envdAccessToken: tokenOf(s) }),
+      });
+      return;
+    }
     if (m && method === "DELETE") {
       if (!sandboxes.has(m[1] as string)) return notFound(res, m[1] as string);
       await destroy(m[1] as string);
@@ -711,6 +732,16 @@ export async function startFakeE2B(opts: FakeE2BOptions = {}): Promise<FakeE2BSe
         res.on("close", () => hanging.delete(res));
         return;
       }
+      const di = drops.findIndex((d) => matches(d, call));
+      if (di >= 0) {
+        drops.splice(di, 1);
+        // Handle the request, then lose its reply: the effect stays, the answer never arrives.
+        res.writeHead = (() => res) as never;
+        res.end = (() => {
+          res.socket?.destroy();
+          return res;
+        }) as never;
+      }
       if (isEnvd) {
         await handleEnvd(req, res, sandboxId, u.pathname, query, raw, call);
       } else {
@@ -749,6 +780,9 @@ export async function startFakeE2B(opts: FakeE2BOptions = {}): Promise<FakeE2BSe
     },
     hangNext(match) {
       hangs.push(match);
+    },
+    dropReplyNext(match) {
+      drops.push(match);
     },
     expire: destroy,
     removeSandbox: destroy,

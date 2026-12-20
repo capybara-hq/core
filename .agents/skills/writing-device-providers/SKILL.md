@@ -187,6 +187,12 @@ Never use reported tags to select arbitrary server rows.
 - The inventory sweep (`E2bInventory`) deletes only on positive evidence: a dead allocation of the
   same route, seen twice 10 min apart in PG time, at most 20 per org per run; unknown markers are
   only counted. A head-key `DELETE` writes its attempt first and never replays an unclear outcome.
+- An E2B create is intent first (`E2bCreateIntents.begin`, in its own transaction, org caps under
+  `device-e2b-create:<orgId>`): `ensureInitialized` before the snapshot, the reservation, the
+  pending intent and its `device-create-reconcile` job. Only a request never sent or an
+  E2B-format 4xx (not 408/429) is a definite refusal; everything else stays pending for
+  `E2bCreateReconcile`, which settles only under its live claim (`claim_generation`) past the PG
+  fence, adopts only the exact request's echo (`request_digest`) and binds none of several.
 - Every host-side E2B request goes through the kernel `E2bEndpoint` (`ExtensionHost.e2bEndpoint()`).
   It holds the route's `endpoint_digest` pin and the wire check (API origin or
   `49983-<sandbox>.<domain>`, key and tokens each on their own host). It follows no redirects, and

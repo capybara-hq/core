@@ -3969,6 +3969,8 @@ export interface DeviceCreateIntentsTable extends CleanupIdentity {
   claim_generation: CleanupCounter;
   claim_until: TsNullable;
   retry_at: Ts;
+  /** 0296: failed lost-create lookups; the reconcile abandons at 20 (spec §5.2). */
+  reconcile_failures: Generated<number>;
 }
 
 export interface DeviceErasurePassesTable {

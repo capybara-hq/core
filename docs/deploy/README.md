@@ -1973,6 +1973,28 @@ intent exists yet (audited as `device.e2b_marker_initialized`). Every replica ne
   team: never run one. A staging copy gets its own secret or its own E2B team
   ([restoring a database](upgrade.md#restoring-or-cloning-a-database)).
 
+**Creating an E2B sandbox.** Each create first writes its intent, then sends one `POST`. A
+member's device may have one create pending, and an org at most four; a create past either cap
+refuses before anything is sent. The send has 60 s of database time. A definite reply binds the
+sandbox, and a definite refusal from E2B retires the allocation. Any other outcome (a timeout, a
+5xx or a lost reply) leaves the create pending. Two minutes after the send budget ends, a
+worker job looks the allocation up by its marker with the allocation's own key version:
+
+- exactly this request's sandbox: it is adopted;
+- none: the create took no effect;
+- several, or one this request did not make: all go to cloud erasure recovery, nothing is
+  adopted, and a `create_multiple` orphan record is written.
+
+A failed lookup backs off from 1 minute up to 6 hours. After 20 failures or 7 days, the create
+ends unresolved with a `create_unresolved` orphan record. A sandbox E2B commits after its create
+was settled is a `late_create` orphan for the inventory sweep below. Monitor:
+
+- `capybara.device.e2b_create_settled{outcome,by}`: `by="reconcile"` with `outcome="bound"`
+  counts lost replies. Alert on any `multiple` or `unresolved`.
+- `capybara.device.e2b_create_reconcile_failures`: a steady rate means E2B listing is failing for
+  the allocation's key; see `e2b_inventory_unavailable`.
+- `capybara.device.e2b_create_refused{reason="cap"}`: creates refused by the pending caps.
+
 **Inventory sweep.** Every 10 minutes the worker lists each E2B route's sandboxes by this
 deployment's marker, running and paused, 100 per page and at most 50 pages. It deletes only on
 positive evidence: a listed sandbox whose marker maps to a dead allocation of the same route

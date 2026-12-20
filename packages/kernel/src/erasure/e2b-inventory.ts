@@ -13,7 +13,11 @@ import { KERNEL_LOGGER } from "../infra/tokens.js";
 import { linkSignals } from "../linked-signal.js";
 import type { KernelLogger } from "../log.js";
 import { type E2bMarkerSet, E2bMarkers } from "../sandbox/e2b-markers.js";
-import { type E2bEndpoint, E2bEndpointError } from "../sandbox/provider-transports/e2b-endpoint.js";
+import {
+  type E2bEndpoint,
+  E2bEndpointError,
+  isE2bError,
+} from "../sandbox/provider-transports/e2b-endpoint.js";
 import { CloudKeys } from "./cloud-keys.js";
 import { CloudSchedule } from "./cloud-schedule.js";
 
@@ -113,14 +117,7 @@ function wire(
 const listedItem = z.object({ sandboxID: z.string(), metadata: z.record(z.string(), z.unknown()) });
 /** E2B's own 404 (`{ code: 404, message }`): a bare 404 from a proxy proves nothing. */
 function isE2bNotFound(reply: { status: number; body: unknown }): boolean {
-  const body = reply.body as { code?: unknown; message?: unknown } | null;
-  return (
-    reply.status === 404 &&
-    typeof body === "object" &&
-    body !== null &&
-    body.code === 404 &&
-    typeof body.message === "string"
-  );
+  return reply.status === 404 && isE2bError(reply);
 }
 
 const NAME = "capybara-sandbox-name";
@@ -218,8 +215,41 @@ export class E2bInventory {
   ) {}
 
   @LockedCron("*/10 * * * *", { name: "device-e2b-inventory" })
-  async sweep() {
-    await this.run();
+  async sweep(signal?: AbortSignal) {
+    const linked = linkSignals([signal]);
+    linked.deadline(RUN_MS);
+    const active = linked.signal;
+    try {
+      let cursor: string | undefined;
+      do {
+        active.throwIfAborted();
+        cursor = await this.recoverCreates(cursor);
+      } while (cursor);
+    } finally {
+      try {
+        if (!active.aborted) await this.run(active);
+      } finally {
+        linked.dispose();
+      }
+    }
+  }
+
+  /** A lost Redis job cannot keep a pending allocation alive indefinitely. The
+   * reconcile still checks the dispatch fence, claim and phase under row lock. */
+  @Transactional()
+  private async recoverCreates(cursor?: string): Promise<string | undefined> {
+    // org-filter: deployment-wide recover pending E2B create jobs across all orgs.
+    return asPlatform("restore missing E2B create reconciliation jobs", async () => {
+      const { rows } = await sql<{ org_id: string; allocation_id: string }>`
+        SELECT org_id,allocation_id FROM capybara.device_create_intents
+        WHERE provider='device-e2b' AND credential_origin='platform' AND phase='pending'
+          AND dispatch_until<=now() AND retry_at<=now()
+          AND (claim_until IS NULL OR claim_until<=now())
+          ${cursor ? sql`AND allocation_id>${cursor}` : sql``}
+        ORDER BY allocation_id LIMIT 256`.execute(this.db.db);
+      if (rows.length) await this.schedule.recoverCreates(rows);
+      return rows.length === 256 ? rows.at(-1)?.allocation_id : undefined;
+    });
   }
 
   async run(signal: AbortSignal = AbortSignal.timeout(RUN_MS)): Promise<InventoryReport> {

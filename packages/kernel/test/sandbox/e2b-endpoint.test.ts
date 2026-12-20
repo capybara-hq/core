@@ -162,6 +162,31 @@ describe("E2bEndpoint: the wire check", () => {
     }
   });
 
+  it("caps every request at 15 s, whatever the caller's signal (#2343 ruling)", async () => {
+    vi.useFakeTimers();
+    try {
+      let seen: AbortSignal | undefined;
+      const net = {
+        fetch: vi.fn(
+          (_url: string, init?: RequestInit) =>
+            new Promise<Response>((_resolve, reject) => {
+              seen = init?.signal ?? undefined;
+              seen?.addEventListener("abort", () => reject(seen?.reason), { once: true });
+            }),
+        ),
+      };
+      const e = new E2bEndpoint({ config: async () => config, net });
+      const pending = e.request(pin, api(), new AbortController().signal).catch((err) => err);
+      await vi.advanceTimersByTimeAsync(14_999);
+      expect(seen?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(seen?.aborted).toBe(true);
+      expect(await pending).toBeInstanceOf(Error);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("never follows a redirect", async () => {
     const { e } = endpoint(
       fakeNet(
@@ -410,5 +435,59 @@ describe("the inventory host and the retire probe through the endpoint", () => {
     expect(await new CloudKeyProbe(moved.source).probe(endpoint, "k", signal)).toBe("inconclusive");
     expect(moved.net.fetch).not.toHaveBeenCalled();
     expect(await new CloudKeyProbe().probe(endpoint, "k", signal)).toBe("inconclusive");
+  });
+});
+
+describe("E2bEndpoint: whether a refused request was sent (#2312 PR 4)", () => {
+  async function error(p: Promise<unknown>) {
+    const e = await p.then(
+      () => undefined,
+      (err: unknown) => err,
+    );
+    expect(e).toBeInstanceOf(E2bEndpointError);
+    return e as E2bEndpointError;
+  }
+
+  it("marks only refusals before the send as not sent", async () => {
+    const net = fakeNet(() => new Response("<html>proxy</html>", { status: 200 }));
+    const e = new E2bEndpoint({ config: async () => config, net });
+    // A changed endpoint and a malformed wire refuse before anything leaves.
+    const moved = new E2bEndpoint({
+      config: async () => ({ ...config, domain: "other.app" }),
+      net,
+    });
+    expect(await error(moved.request(pin, api(), signal))).toMatchObject({
+      reason: "endpoint",
+      sent: false,
+    });
+    expect(await error(e.request(pin, api({ path: "/../x" }), signal))).toMatchObject({
+      reason: "wire",
+      sent: false,
+    });
+    expect(net.fetch).not.toHaveBeenCalled();
+    // An unreadable reply after the send proves nothing about the effect.
+    expect(await error(e.request(pin, api(), signal))).toMatchObject({
+      reason: "wire",
+      sent: true,
+    });
+  });
+
+  it("tells E2B's own error format from a bare status", async () => {
+    const body = JSON.stringify({ code: 400, message: "bad template" });
+    const own = new E2bEndpoint({
+      config: async () => config,
+      net: fakeNet(() => new Response(body, { status: 400 })),
+    });
+    expect(await error(own.sender(pin)(api(), signal))).toMatchObject({
+      reason: "status",
+      status: 400,
+      e2bFormat: true,
+      sent: true,
+    });
+    const bare = new E2bEndpoint({
+      config: async () => config,
+      net: fakeNet(() => new Response(JSON.stringify({ code: 502 }), { status: 400 })),
+    });
+    expect(await error(bare.sender(pin)(api(), signal))).toMatchObject({ e2bFormat: false });
   });
 });
