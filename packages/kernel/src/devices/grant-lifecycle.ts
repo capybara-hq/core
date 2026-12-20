@@ -10,7 +10,7 @@ import type { OutboxService } from "../infra/outbox/outbox.service.js";
 import { OPERATION_REVOKE } from "../sandbox/operation-revoke.js";
 import { type LiveDelegation, liveDelegation } from "./live-delegation.js";
 import { readEnrollment } from "./owner-consent.js";
-import { recordStop, tagStopTarget, treeStopTarget } from "./stop-evidence.js";
+import { recordCloudCommand, recordStop, tagStopTarget, treeStopTarget } from "./stop-evidence.js";
 import { assertDeviceAvailable } from "./withdrawal-fence.js";
 
 type Db = KernelSchemaDb;
@@ -446,7 +446,20 @@ export async function stopBinding(db: Db, outbox: Owed, b: Binding, reason: stri
   if (!changed.numUpdatedRows) return;
   if (b.tag) await fenceCommand(db, outbox, b, reason);
   else if (b.tree_id) {
-    await recordStop(db, treeStopTarget(b));
+    await recordStop(
+      db,
+      b.e2b_allocation_id
+        ? {
+            org_id: orgId,
+            device_id: deviceId,
+            allocation_id: b.e2b_allocation_id,
+            source_kind: "binding",
+            source_id: b.id,
+            target_kind: "tree",
+            target_id: JSON.stringify([b.placement_id, b.tree_id]),
+          }
+        : treeStopTarget(b),
+    );
     await closeTreeRequests(db, orgId, b.tree_id);
     await owe(outbox, { kind: "stop", orgId, deviceId, id, revision });
   }
@@ -557,10 +570,20 @@ async function fenceCommand(db: Db, outbox: Owed, b: Binding, reason: string) {
     .where("tag", "=", b.tag)
     .where("legacy", "=", false)
     .where("state", "in", ["admitted", "dispatching", "started-or-unknown", "background-running"])
-    .returning(["operation_id", "method", "instance_machine_id", "tag"])
+    .returning([
+      "operation_id",
+      "org_id",
+      "device_id",
+      "provider",
+      "instance_id",
+      "method",
+      "instance_machine_id",
+      "tag",
+    ])
     .executeTakeFirst();
   // Task 4 owns all retry attempts. A prior revoker already owes the initial job.
   if (!changed) return;
+  await recordCloudCommand(db, changed);
   await recordStop(db, tagStopTarget(b, changed));
   await outbox.add({
     queue: "cap-kernel-maintenance",

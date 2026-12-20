@@ -27,6 +27,7 @@ export type InventoryRoute = {
   engineId: string;
   deploymentId: string;
   endpointDigest: Buffer;
+  cleanupPolicy?: string | null;
 };
 export type InventoryItem = { sandboxID: string; metadata: Record<string, unknown> };
 export type InventoryPage = { items: InventoryItem[]; nextToken?: string };
@@ -65,17 +66,20 @@ export class E2bInventoryHost {
     signal: AbortSignal,
   ): Promise<InventoryPage | undefined> {
     if (!this.source) return;
-    const reply = await this.source.e2bEndpoint().requestFor(
-      route.endpointDigest,
-      ({ apiOrigin }) =>
-        wire(apiOrigin, "GET", "/v2/sandboxes", apiKey, {
-          metadata: `${DEPLOYMENT}=${deploymentMarker}`,
-          state: "running,paused",
-          limit: "100",
-          ...(nextToken !== undefined && { nextToken }),
-        }),
-      signal,
-    );
+    const reply = await this.source
+      .e2bEndpoint()
+      .cleanup(route.endpointDigest, route.cleanupPolicy ?? null)
+      .requestFor(
+        route.endpointDigest,
+        ({ apiOrigin }) =>
+          wire(apiOrigin, "GET", "/v2/sandboxes", apiKey, {
+            metadata: `${DEPLOYMENT}=${deploymentMarker}`,
+            state: "running,paused",
+            limit: "100",
+            ...(nextToken !== undefined && { nextToken }),
+          }),
+        signal,
+      );
     if (reply.status !== 200) return;
     const items = z.array(listedItem).max(100).safeParse(reply.body);
     if (!items.success) return;
@@ -92,6 +96,7 @@ export class E2bInventoryHost {
     try {
       const reply = await this.source
         .e2bEndpoint()
+        .cleanup(route.endpointDigest, route.cleanupPolicy ?? null, sandboxId)
         .requestFor(
           route.endpointDigest,
           ({ apiOrigin }) => wire(apiOrigin, "DELETE", `/sandboxes/${sandboxId}`, apiKey, {}),
@@ -345,7 +350,13 @@ export class E2bInventory {
       (
         await this.db
           .selectFrom("device_cleanup_routes as r")
-          .select(["r.route_version", "r.engine_id", "r.deployment_id", "r.endpoint_digest"])
+          .select([
+            "r.route_version",
+            "r.engine_id",
+            "r.deployment_id",
+            "r.endpoint_digest",
+            "r.e2b_private_policy",
+          ])
           .where("r.provider", "=", "device-e2b")
           .where("r.credential_origin", "=", "platform")
           .where((eb) =>
@@ -363,6 +374,7 @@ export class E2bInventory {
         engineId: r.engine_id,
         deploymentId: r.deployment_id,
         endpointDigest: r.endpoint_digest,
+        cleanupPolicy: r.e2b_private_policy,
       })),
     );
   }
@@ -620,6 +632,8 @@ export class E2bInventory {
         const dates = await this.db
           .insertInto("device_cleanup_recovery")
           .values({
+            e2b_allocation_id: allocation.allocation_id,
+            e2b_dispatch_until: sql<Date>`(SELECT dispatch_until FROM capybara.device_create_intents WHERE org_id=${allocation.org_id} AND allocation_id=${allocation.allocation_id})`,
             ...key,
             route_version: action.route.routeVersion,
             credential_origin: "platform",

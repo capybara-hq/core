@@ -150,7 +150,7 @@ erasure. The plugin and its child never send to E2B.
     `net.httpsProxy` is set and the origin is not in `net.noProxy`, the proxy resolves the host
     and owns DNS and SSRF protection for that origin, as for every other kernel egress.
   - A private one is reached only through the `e2b` alias, while that alias lists `device-e2b` and
-    the decision still stands. The decision is read on every request
+    the decision still stands. For work, the decision is read on every request
     (`extensions/e2b-endpoint-host.ts`), and every step fails closed:
     1. The grant epoch must be fresh (the 5 s bound).
     2. Every `device-e2b` lease serving on this replica must allow
@@ -175,10 +175,12 @@ erasure. The plugin and its child never send to E2B.
     only to the kernel's own E2B endpoint, never to an extension's `ctx.net`.
   - Each envd host is resolved and pinned separately, and is refused when it resolves outside the
     addresses the alias may reach.
-- **After uninstall.** No version is dropped (§3.4). Stops, the sweep and erasure still reach a
-  public `apiOrigin`. A private one has no decision that stands, so that work stays owed and
-  visible (metrics, orphan records) and is never skipped. It resumes once `device-e2b` is
-  installed and its alias decision is granted again.
+- **After uninstall.** No version is dropped (§3.4). At creation the kernel records the
+  approved private alias policy digest on the immutable route. A different decision mints
+  a different route. Cleanup of recorded allocations (inventory, inspection, tagged stops,
+  closing the network, pause and removal) uses that decision only on the same endpoint
+  under the same alias policy. Each host still resolves and pins independently. A missing
+  record or changed policy refuses private cleanup. Work and reports require live grants.
 - **Production stays closed.** No production path writes a `device-e2b` route yet. The sweep and
   the retire probe act only on routes, so they act on nothing in production.
   `test/sandbox/e2b-production-closed.test.ts` pins the route writers; each new writer must be
@@ -723,8 +725,10 @@ No lock is taken inside a transaction. External calls write their intent first.
 
 `report` refreshes what the device page shows: running or paused, plus the residual note. It
 runs as the worker under a short **shared** lease (one call, ≤ 10 s), so it never blocks or
-waits behind work leases. It writes only `device_instances` report fields, in a transaction that
-re-checks that the allocation is still `bound` at the same generation. It never changes the
+waits behind work leases. The existing report store writes
+`devices.report` and `devices.report_at` in a transaction that rechecks the allocation id,
+sandbox id and generation while the allocation is still `bound`. A stale response leaves the
+stored report unchanged. It never changes the
 allocation, the network or the pin.
 
 ### 6.4 Stream-level binding (exec output)
@@ -751,8 +755,23 @@ A stream never migrates to another replica.
 - `DeviceStopHost` gets the production cloud resolver. It builds the route from
   `device_cleanup_routes` and the allocation, and the credential from the pinned version,
   without the plugin. It uses the single `DeviceCleanupAllowance` instance.
-- The tree and host-service stop owners route `device-e2b` to the executor, as `device-local`
-  does today.
+- A tree stop sends only the ledger tags admitted for that tree and allocation through the
+  executor. The agent version and every kill receipt must verify. A missing tag set or a
+  partial receipt leaves the stop owed. Only device-wide stops and network narrowing may use
+  `kill.all`.
+- Until service dispatch ships, a host-service stop can settle as empty only when the ledger
+  proves that the original placement on that allocation never launched a service. Without
+  proof, scoped stops remain owed and retry until verified or until the exact allocation is
+  confirmed destroyed.
+
+### 6.6 Terminal recovery
+
+Platform cleanup retains the allocation UUID and dispatch deadline so it can derive markers
+and check the create fence after org erasure. A pending lookup also carries the request
+digest. A running sandbox must close its network and pause without memory before removal.
+A paused sandbox already counts as stopped. Recovery confirms absence with a documented
+API 404 and a complete empty listing across running and paused sandboxes after the create
+fence. Exhausted retries leave an expiring orphan record.
 
 ## 7. Limits
 

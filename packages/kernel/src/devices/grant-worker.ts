@@ -6,6 +6,7 @@ import {
   type SandboxHandle,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
+import { sql } from "kysely";
 import { HostPlacements } from "../device-access/host-placements.js";
 import { assertDeviceSettled } from "../dial-in/settlement.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -105,6 +106,10 @@ export class GrantWorker {
         const result = await this.prepare(job);
         if (!result) return;
         const { b, handle, provider } = result;
+        if (provider === "device-e2b") {
+          if (!this.emergency || !b.e2b_allocation_id) throw deferred();
+          return this.emergency.e2bTree(b, async (active) => this.receipt(job, b, handle, active));
+        }
         const entry = this.providers.forDevice(provider);
         const impl = entry?.impl;
         if (!b.service || !b.placement_id || !b.tree_id) throw deferred();
@@ -269,6 +274,10 @@ export class GrantWorker {
       !b.placement_id
     )
       return;
+    if (device.provider === "device-e2b") {
+      if (!b.e2b_allocation_id || b.machine_id || b.epoch) throw deferred();
+      return { b, handle: { id: b.instance_id }, provider: device.provider };
+    }
     const m = await this.db
       .selectFrom("device_machines")
       .select(["id", "consent"])
@@ -329,6 +338,7 @@ export class GrantWorker {
       b.epoch !== sent.epoch ||
       b.service !== sent.service ||
       b.placement_id !== sent.placement_id ||
+      b.e2b_allocation_id !== sent.e2b_allocation_id ||
       b.tree_id !== sent.tree_id
     )
       return;
@@ -344,7 +354,22 @@ export class GrantWorker {
       .where("org_id", "=", job.orgId)
       .where("id", "=", b.id)
       .execute();
-    await settleStop(this.db.db, treeStopTarget(b));
+    if (b.e2b_allocation_id) {
+      await this.db
+        .updateTable("device_provider_stop_evidence")
+        .set({ settled_at: sql<Date>`clock_timestamp()` })
+        .where("org_id", "=", job.orgId)
+        .where("device_id", "=", b.device_id)
+        .where("source_kind", "=", "binding")
+        .where("source_id", "=", b.id)
+        .where("target_kind", "=", "tree")
+        .where("target_id", "=", JSON.stringify([b.placement_id, b.tree_id]))
+        .where("allocation_id", "=", b.e2b_allocation_id)
+        .where("retired_at", "is", null)
+        .where("settled_at", "is", null)
+        .returning("obligation_id")
+        .executeTakeFirstOrThrow();
+    } else await settleStop(this.db.db, treeStopTarget(b));
     await this.db
       .deleteFrom("device_work_dependencies")
       .where("org_id", "=", job.orgId)

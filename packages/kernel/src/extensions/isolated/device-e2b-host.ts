@@ -152,6 +152,7 @@ export async function e2bCreateEngine(
       deviceId: bound.deviceId,
       allocationId: bound.generation,
       deploymentId,
+      cleanupPolicy: await deps.endpoint.cleanupPolicy(digest),
       apiOrigin: config.apiOrigin,
       domain: config.domain,
       apiKey: config.apiKey,

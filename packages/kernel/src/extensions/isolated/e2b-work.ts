@@ -42,7 +42,7 @@ function policy(rules: OperationRules, allowlist: boolean) {
   return { allowOut: hosts, denyOut: ["0.0.0.0/0", ...ipv6] };
 }
 
-async function verifiedKill(vm: VM, tags: readonly string[]) {
+export async function verifiedKill(vm: Pick<VM, "agent">, tags: readonly string[]) {
   const receipt = z
     .object({ stopped: z.array(z.string()), killed: z.array(z.string()) })
     .parse(await vm.agent("kill", { tags }, [...tags]));

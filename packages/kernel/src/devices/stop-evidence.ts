@@ -44,7 +44,18 @@ export function tagStopTarget(
 
 // The locked source transition owns both this index entry and the outbox job.
 // Pre-cutover debt without an original enrollment stays on its existing path.
-export async function recordStop(db: KernelSchemaDb, target: Target | undefined) {
+type CloudTarget = {
+  org_id: string;
+  device_id: string;
+  allocation_id: string;
+  source_id: string;
+  target_id: string;
+} & (
+  | { source_kind: "operation"; target_kind: "tag" }
+  | { source_kind: "binding"; target_kind: "tree" }
+  | { source_kind: "host"; target_kind: "service" }
+);
+export async function recordStop(db: KernelSchemaDb, target: Target | CloudTarget | undefined) {
   if (!target) return;
   await db
     .insertInto("device_provider_stop_evidence")
@@ -84,4 +95,39 @@ export async function readStopClock(db: KernelSchemaDb, target: Target) {
     .where(openTarget(target))
     .executeTakeFirst();
   if (sample) return { ...sample, startedAt };
+}
+
+/** A command can have no delegated work binding. Its journal still owns the
+ * stop and names the original sandbox, even after plugin uninstall. */
+export async function recordCloudCommand(
+  db: KernelSchemaDb,
+  row: Pick<
+    import("../db/kernel-schema.js").SandboxOperationIntentsTable,
+    "org_id" | "device_id" | "operation_id" | "provider" | "tag"
+  > & { instance_id: string | null },
+) {
+  if (row.provider !== "device-e2b" || !row.instance_id) return;
+  const allocations = await db
+    .selectFrom("device_provider_allocations")
+    .select("allocation_id")
+    .where("org_id", "=", row.org_id)
+    .where("device_id", "=", row.device_id)
+    .where("provider", "=", row.provider)
+    .where("resource_role", "=", "instance")
+    .where("engine_resource_id", "=", row.instance_id)
+    .where("state", "in", ["bound", "retiring"])
+    .limit(2)
+    .forShare()
+    .execute();
+  // Absence cannot authorize delivery. Keep the journal owed for verified destruction.
+  if (allocations.length !== 1 || !allocations[0]) return;
+  await recordStop(db, {
+    org_id: row.org_id,
+    device_id: row.device_id,
+    source_kind: "operation",
+    source_id: row.operation_id,
+    target_kind: "tag",
+    target_id: row.tag,
+    allocation_id: allocations[0].allocation_id,
+  });
 }

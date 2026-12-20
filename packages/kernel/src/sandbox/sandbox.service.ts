@@ -2790,12 +2790,22 @@ export class SandboxService {
       // a resumed instance: the provider's report is stored again (a new one stored it at its
       // create), still under the exclusive lease and outside any transaction, before the support
       // whose identity names its revision; a failure keeps the stored one and never fails the use
-      if (s.resumed === true)
+      if (s.resumed === true && p.plugin !== "device-e2b")
         await runOutsideTransaction(() =>
           this.reports.refresh(p, { deviceId: env, orgId: ctx.orgId, handle: s.handle }, sig),
         );
       const shared = await lease.downgrade();
       await this.register(env, shared.token);
+      // A worker report takes its own shared lease only after the exclusive
+      // lifecycle lease has been downgraded.
+      if (p.plugin === "device-e2b" && (s.info.fresh || s.resumed))
+        await runOutsideTransaction(() =>
+          this.reports.refresh(
+            p,
+            { deviceId: env, orgId: ctx.orgId, handle: s.handle },
+            shared.signal,
+          ),
+        );
       return {
         lease: shared,
         handle: s.handle,
@@ -3939,13 +3949,14 @@ export class SandboxService {
       // the new instance's device report first, still under the lease and outside any
       // transaction: its revision is part of the identity the support below is recorded with (a
       // failure keeps the stored report and never fails the create)
-      await runOutsideTransaction(() =>
-        this.reports.refresh(
-          p,
-          { deviceId: id, orgId: ctx.orgId, handle: forDispatch(handle, fence.gen) },
-          signal,
-        ),
-      );
+      if (p.plugin !== "device-e2b")
+        await runOutsideTransaction(() =>
+          this.reports.refresh(
+            p,
+            { deviceId: id, orgId: ctx.orgId, handle: forDispatch(handle, fence.gen) },
+            signal,
+          ),
+        );
       if (fence.verifyNetworkLocked && !(await held.renew())) throw new SandboxLockLostError(id);
       createdAt = await runOutsideTransaction(() =>
         this.instanceWrites.commitHandle(
