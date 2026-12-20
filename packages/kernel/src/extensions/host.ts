@@ -558,7 +558,8 @@ async function permissionSets(
       source
         ? permissionSetOfSection(
             source.section,
-            source.migrationSql ?? (await readMigrationSql(source.root, source.section)),
+            source.migrationSql ??
+              (await readMigrationSql(source.root, source.section, source.files)),
           )
         : await computePermissionSet(m, dirs.get(m.name) as string),
     );
@@ -743,13 +744,14 @@ async function migratePlugin(
   migrationsDir: string | undefined,
   connectTimeoutMs: number | undefined,
   signal?: AbortSignal,
+  archive?: IsolatedSource,
 ): Promise<{ schema: string; applied: string[] } | undefined> {
   if (!migrationsDir) return undefined;
   const schema = pluginSchemaName(manifest.name);
   try {
     const { applied } = await migrate(
       connection.url,
-      { schema, dir: migrationsDir },
+      { schema, dir: migrationsDir, reviewed: reviewedMigrationsOf(archive) },
       {
         connectTimeoutMs,
         signal,
@@ -760,6 +762,18 @@ async function migratePlugin(
   } catch (e) {
     throw new Error(`plugin ${manifest.name}: migration failed: ${errMsg(e)}`, { cause: e });
   }
+}
+
+/**
+ * The reviewed migration files of a configured archive, whose migrations run from its unpacked
+ * cache: the SQL is checked against the digests of its reviewed snapshot. Throws when they are
+ * unknown; a module declared by path (no archive) has none.
+ */
+function reviewedMigrationsOf(archive: IsolatedSource | undefined) {
+  if (archive === undefined) return undefined;
+  if (archive.files === undefined)
+    throw new Error("the reviewed package files of its migrations are unknown");
+  return { path: packagePath(archive.section.migrations ?? ""), files: archive.files };
 }
 
 /**
@@ -1150,6 +1164,7 @@ export class ExtensionHost {
           : migrationsDirOf(manifest, dirs.get(name) as string),
         opts.connectTimeoutMs,
         source ? AbortSignal.timeout(opts.migrationTimeoutMs ?? 300_000) : undefined,
+        source,
       );
       if (r) out.push({ plugin: manifest.name, ...r });
     }
@@ -3257,7 +3272,10 @@ export class ExtensionHost {
     try {
       url = await loader.sync(d);
       root = packageRootOf(url, packagePath(d.section.entry));
-      set = permissionSetOfSection(d.section, await readMigrationSql(root, d.section));
+      // the permissions are computed from SQL checked against the verified package bytes
+      const reviewed =
+        d.section.migrations === undefined ? undefined : await loader.packageFiles(d);
+      set = permissionSetOfSection(d.section, await readMigrationSql(root, d.section, reviewed));
     } catch (e) {
       const mismatch =
         e instanceof ExtensionBlobIntegrityError || e instanceof PackageShaMismatchError;
@@ -3814,6 +3832,7 @@ export class ExtensionHost {
                 a.migrationsDir,
                 this.deps.connectTimeoutMs,
                 signal,
+                a.isolated,
               ),
             {
               connectTimeoutMs: this.deps.connectTimeoutMs,
@@ -4112,7 +4131,12 @@ export class ExtensionHost {
           migratedSha: null,
         });
         const root = packageRootOf(entryUrl, packagePath(section.entry));
-        const permissions = permissionSetOfSection(section, await readMigrationSql(root, section));
+        const reviewed =
+          section.migrations === undefined ? undefined : await loader.packageFiles(d);
+        const permissions = permissionSetOfSection(
+          section,
+          await readMigrationSql(root, section, reviewed),
+        );
         const permit = {
           plugin: name,
           attemptId: input.id,

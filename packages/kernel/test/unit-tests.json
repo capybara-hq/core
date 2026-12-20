@@ -66,6 +66,7 @@
   "ctx/object-store-check.test.ts",
   "ctx/platform-routes.test.ts",
   "db/extension-db-login.test.ts",
+  "db/reviewed-migrations.test.ts",
   "device-access/viewer-bound-stream.test.ts",
   "device-access/host-decisions.unit.test.ts",
   "device-access/listing-history-columns.unit.test.ts",

@@ -24,6 +24,7 @@ import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js"
 import { createLogger } from "../../src/log.js";
 import { databaseHandles, NO_OUTBOX } from "../helpers/database.js";
 import { prepareHostTestDb, testExtensionIdentity } from "../helpers/extensions.js";
+import { reviewedMigrationDir } from "../helpers/reviewed-migrations.js";
 
 let postgres: TestContainer;
 let raw: ReturnType<typeof createDb>;
@@ -216,7 +217,7 @@ it("binds migration, warm-only authority and the freeze to one reviewed attempt 
             },
             plugin,
             b,
-            dir,
+            await reviewedMigrationDir(dir),
             permit,
           ),
           statement,

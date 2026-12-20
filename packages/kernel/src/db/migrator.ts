@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
-import { readdir, readFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, open, readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type QueryExecutorProvider, sql } from "kysely";
 import pg from "pg";
@@ -11,10 +12,38 @@ import { isStagedExpansion } from "./sql-statements.js";
 /** 迁移文件名：`NNNN_<snake_desc>.sql`（其他文件忽略）。 */
 export const MIGRATION_FILE_RE = /^\d{4}_[a-z0-9_]+\.sql$/;
 
-/** 迁移器所有者：目标 schema 与迁移文件目录。 */
+/**
+ * The reviewed migration files of a package: the migrations directory relative to the package
+ * root (`/`-separated, as `packagePath` normalises it) and the package's file digests (path ->
+ * lowercase hex sha256), derived from bytes verified against the revision's recorded digest and
+ * held outside the unpacked cache (`reviewedPackageFiles`).
+ */
+export interface ReviewedMigrationFiles {
+  path: string;
+  files: ReadonlyMap<string, string>;
+}
+
+/**
+ * The migrator's owner: the target schema and the migrations directory. With `reviewed`, the
+ * directory is an unpacked package cache: each SQL file is read once, checked against the reviewed
+ * digests and those same bytes are executed; a file the review does not list, or one it lists that
+ * is missing, refuses the run.
+ */
 export interface MigrationOwner {
   schema: string;
   dir: string;
+  reviewed?: ReviewedMigrationFiles | undefined;
+}
+
+/** A migration file of an unpacked package does not match the reviewed package. */
+export class ReviewedMigrationError extends Error {
+  constructor(owner: string, detail: string, options?: ErrorOptions) {
+    super(
+      `Migrations of ${owner} do not match the reviewed package (${detail}); refusing to use them`,
+      options,
+    );
+    this.name = "ReviewedMigrationError";
+  }
 }
 
 const ident = (s: string) => `"${s.replaceAll('"', '""')}"`;
@@ -55,14 +84,75 @@ export async function assertSameMigrationDatabase(
   if (lock?.acquired !== false) throw new Error("The extension URL points to another database");
 }
 
-async function migrationFiles(dir: string) {
+const sha256 = (data: string | Uint8Array) => createHash("sha256").update(data).digest("hex");
+
+/** The names of the migration files `reviewed` lists directly under its migrations directory. */
+function reviewedNames({ path, files }: ReviewedMigrationFiles): string[] {
+  const prefix = path === "" ? "" : `${path}/`;
+  const names: string[] = [];
+  for (const file of files.keys()) {
+    if (!file.startsWith(prefix)) continue;
+    const name = file.slice(prefix.length);
+    if (MIGRATION_FILE_RE.test(name)) names.push(name);
+  }
+  return names.sort();
+}
+
+/**
+ * The migration files in `dir` (only migration names, sorted), each read once. With `reviewed`
+ * (an unpacked package cache), the directory must list exactly the reviewed migration names,
+ * every file must be a regular file (no symlink, FIFO or device; opened without following links)
+ * and its sha256 must match the reviewed digest; the returned content is decoded from exactly the
+ * checked bytes, so a file swapped after the check is never what runs. `label` names the owner
+ * in errors ({@link ReviewedMigrationError}).
+ */
+export async function readMigrationFiles(
+  dir: string,
+  label: string,
+  reviewed?: ReviewedMigrationFiles,
+): Promise<{ name: string; content: string }[]> {
+  if (reviewed && !(await lstat(dir)).isDirectory())
+    throw new ReviewedMigrationError(label, "the migrations directory is not a directory");
   const names = (await readdir(dir)).filter((file) => MIGRATION_FILE_RE.test(file)).sort();
+  if (reviewed) {
+    const expected = reviewedNames(reviewed);
+    const extra = names.find((name) => !expected.includes(name));
+    if (extra !== undefined) throw new ReviewedMigrationError(label, `${extra} is not reviewed`);
+    const missing = expected.find((name) => !names.includes(name));
+    if (missing !== undefined) throw new ReviewedMigrationError(label, `${missing} is missing`);
+  }
+  const prefix = reviewed?.path ? `${reviewed.path}/` : "";
   return Promise.all(
     names.map(async (name) => {
-      const content = await readFile(join(dir, name), "utf8");
-      return { name, content, checksum: createHash("sha256").update(content).digest("hex") };
+      if (!reviewed) return { name, content: await readFile(join(dir, name), "utf8") };
+      // Read once: the digest is checked on, and the caller uses, exactly these bytes.
+      const file = await open(
+        join(dir, name),
+        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+      ).catch((cause: unknown) => {
+        throw new ReviewedMigrationError(label, `${name} cannot be opened as a regular file`, {
+          cause,
+        });
+      });
+      try {
+        if (!(await file.stat()).isFile())
+          throw new ReviewedMigrationError(label, `${name} is not a regular file`);
+        const bytes = await file.readFile();
+        if (sha256(bytes) !== reviewed.files.get(`${prefix}${name}`))
+          throw new ReviewedMigrationError(label, `${name} was modified`);
+        return { name, content: bytes.toString("utf8") };
+      } finally {
+        await file.close();
+      }
     }),
   );
+}
+
+async function migrationFiles(dir: string, schema: string, reviewed?: ReviewedMigrationFiles) {
+  return (await readMigrationFiles(dir, schema, reviewed)).map((f) => ({
+    ...f,
+    checksum: sha256(f.content),
+  }));
 }
 
 // Use the effective login on the actual connection, including when a URL sets a role.
@@ -96,7 +186,7 @@ const migrateHint =
  * Extra entries are valid when a newer release has already migrated a shared database.
  */
 export async function verifyMigrations(db: QueryExecutorProvider, { schema, dir }: MigrationOwner) {
-  const files = await migrationFiles(dir);
+  const files = await migrationFiles(dir, schema);
   const journal = sql.id(schema, "_migrations");
   let rows: { name: string; checksum: string }[];
   try {
@@ -155,10 +245,10 @@ export async function migrate(
     lockTimeoutMs?: number | undefined;
   } = {},
 ): Promise<{ applied: string[] }> {
-  const { schema, dir } = owner;
+  const { schema, dir, reviewed } = owner;
   const { signal } = opts;
   if (signal?.aborted) throw new Error(`Migration ${schema} aborted`);
-  const files = await migrationFiles(dir);
+  const files = await migrationFiles(dir, schema, reviewed);
   const table = `${ident(schema)}._migrations`;
   // 读文件期间可能已中止（AbortSignal 不会对之后才挂上的监听器补发 abort）：连接前再查一次。
   // 从这里到 client.connect() 之间没有 await，监听器挂上前不会错过中止。

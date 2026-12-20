@@ -168,7 +168,7 @@ async function walkRoot(root: string): Promise<RootTree> {
 async function readRegular(path: string): Promise<Buffer>;
 async function readRegular(path: string, encoding: "utf8"): Promise<string>;
 async function readRegular(path: string, encoding?: "utf8"): Promise<Buffer | string> {
-  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     if (!(await file.stat()).isFile()) throw new Error(`${path} is not a regular file`);
     return encoding ? file.readFile(encoding) : file.readFile();

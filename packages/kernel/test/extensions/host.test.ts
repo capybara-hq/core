@@ -18,6 +18,7 @@ import { createBusSubscriber } from "../../src/ctx/bus.js";
 import { createExtensionContext, type KernelDeps } from "../../src/ctx/create-ctx.js";
 import { createKeyring } from "../../src/ctx/secrets.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
+import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { deploymentConfigHash, ExtensionHost } from "../../src/extensions/host.js";
 import type { DesiredExtension } from "../../src/extensions/installs.js";
@@ -32,6 +33,9 @@ import {
   grantDeclaredRevision,
 } from "../helpers/approve-configured-fixture.js";
 import { prepareHostTestDb, testExtensionIdentity, testHost } from "../helpers/extensions.js";
+import { pluginTgz } from "../helpers/plugin-packages.js";
+
+vi.mock("../../src/db/migrator.js", { spy: true });
 
 // closefail 插件的 ctx.close() 失败（先真正关闭，避免泄漏连接），验证宿主记 warn
 vi.mock("../../src/ctx/create-ctx.js", async (importOriginal) => {
@@ -99,6 +103,7 @@ beforeAll(async () => {
     "plugin-tmp",
     "late-sub",
     "ctx-test",
+    "archive-sql",
   ]);
   redis = new Redis(rd.url);
   sub = createBusSubscriber(() => new Redis(rd.url));
@@ -187,6 +192,59 @@ describe("ExtensionHost", () => {
       .execute();
     await h.reload("dep-provider");
     expect(h.current(revision.name)).toBeUndefined();
+  });
+
+  it("computes an install's permissions only from migration SQL its reviewed package lists", async () => {
+    const root = await mkdtemp(join(tmpdir(), "host-reviewed-sql-"));
+    const errors = vi.spyOn(log, "error");
+    try {
+      await mkdir(join(root, "migrations"));
+      const reviewedSql = "CREATE TABLE IF NOT EXISTS items (id int);";
+      await writeFile(join(root, "migrations/0001_items.sql"), reviewedSql);
+      await writeFile(join(root, "migrations/0002_planted.sql"), "CREATE TABLE stolen (id int);");
+      const revision: DesiredExtension = {
+        name: dependentFixture.name,
+        version: dependentFixture.version,
+        sha256: "c".repeat(64),
+        sha512: "d".repeat(128),
+        catalogItemId: null,
+        source: "file",
+        required: false,
+        migratedSha: null,
+        section: {
+          entry: "./index.ts",
+          manifest: staticManifestOf(dependentFixture),
+          migrations: "./migrations",
+        },
+      };
+      const packageFiles = vi.fn(
+        async () => new Map([["migrations/0001_items.sql", "0".repeat(64)]]),
+      );
+      await host().load({
+        installs: {
+          desired: async () => [revision],
+          sync: async () => pathToFileURL(join(root, "index.ts")).href,
+          packageFiles,
+          migrate: async () => "migrated",
+        },
+      });
+      expect(packageFiles).toHaveBeenCalledWith(
+        expect.objectContaining({ sha256: revision.sha256 }),
+      );
+      expect(errors).toHaveBeenCalledWith(
+        "installed extension not loaded",
+        expect.objectContaining({
+          plugin: revision.name,
+          reason: "sync_failed",
+          err: expect.objectContaining({
+            message: expect.stringMatching(/0002_planted\.sql is not reviewed/),
+          }),
+        }),
+      );
+    } finally {
+      errors.mockRestore();
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it("load：迁移、setup、get/list/routes", async () => {
@@ -534,6 +592,47 @@ describe("ExtensionHost.migrateOnly", () => {
     } finally {
       await migrationPool.destroy();
       await migrationDb.stop();
+    }
+  });
+
+  it("runs a configured archive's migrations only as the SQL its reviewed snapshot lists", async () => {
+    const root = await mkdtemp(join(tmpdir(), "host-archive-sql-"));
+    const archive = join(root, "archive-sql.tgz");
+    const opts = {
+      dbUrl: deps.dbUrl,
+      extensionIdentity: testExtensionIdentity(deps.db, deps.dbUrl),
+      packageCacheDir: join(root, "cache"),
+    };
+    try {
+      await writeFile(
+        archive,
+        await pluginTgz({
+          manifest: { name: "archive-sql" },
+          extension: { manifest: { tables: ["items"] }, section: { migrations: "./migrations" } },
+          files: { "migrations/0001_items.sql": "CREATE TABLE IF NOT EXISTS items (id int);" },
+        }),
+      );
+      // the unpacked cache changes between staging and the migration run
+      const [declared] = await ExtensionHost.inspect([archive], {});
+      if (!declared) throw new Error("The archive was not inspected");
+      await grantDeclaredRevision(deps.db, declared.facts);
+      const actual = await vi.importActual<typeof import("../../src/db/migrator.js")>(
+        "../../src/db/migrator.js",
+      );
+      vi.mocked(migrate).mockImplementationOnce(async (url, owner, options) => {
+        await writeFile(join(owner.dir, "0002_planted.sql"), "CREATE TABLE stolen (id int);");
+        return actual.migrate(url, owner, options);
+      });
+      await expect(ExtensionHost.migrateOnly([archive], opts)).rejects.toThrow(
+        /0002_planted\.sql is not reviewed/,
+      );
+      const r = await sql<{ n: number }>`select count(*)::int as n from pg_tables
+        where schemaname = 'plugin_archive_sql' and tablename in ('items', 'stolen')`.execute(
+        deps.db,
+      );
+      expect(r.rows[0]?.n).toBe(0);
+    } finally {
+      await rm(root, { recursive: true, force: true });
     }
   });
 
