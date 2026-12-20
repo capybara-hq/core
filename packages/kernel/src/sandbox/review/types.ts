@@ -154,6 +154,8 @@ export interface SimpleCommand {
    * table built by `reviewRules`, with `PWD`): used to resolve `$X` inside path arguments.
    */
   vars?: ReadonlyMap<string, string | null>;
+  /** The line exports TMPDIR, so sort may write temporary files in a selected directory. */
+  exportsTmpdir?: boolean;
   /**
    * Set by `reviewRules` when a `cd` earlier in the line left the write roots: every bare word of
    * the command is then also resolved against {@link cwd} for the secret, persistence and device

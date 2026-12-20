@@ -40,7 +40,7 @@
  * path (`cat /proc/self/*environ`, `cat ~/.netr?`, `cat ~/.ssh/*`, `cat /home/<user>/.netrc` all
  * ask; with `| curl -d @- https://…` they deny). An ordinary pattern (`build/*`, `src/*.ts`,
  * `/tmp/*`, `node_modules/*`, `/home/<user>/README.md`) is not secret-shaped and stays allowed.
- * Root patterns are judged against every matching home root. SSH directories under /root,
+ * Root patterns are judged against every matching home root. Secret locations under /root,
  * /home and /Users are protected regardless of the workspace owner's home. Recursive reads
  * also check the secret locations below each search root.
  * Comparisons fold case, because macOS's
@@ -1385,7 +1385,7 @@ function isSecretPattern(path: string, facts: ResolvedFacts): boolean {
       isSecretHomePath(suffix);
     // `/root` is a home directory with no user segment under it: the remainder is the path itself,
     // so `/roo?/.netrc` is `~/.netrc` when root is the owner. The system list independently
-    // protects /root/.ssh for every owner.
+    // protects known secret paths under /root for every owner.
     const rootHit =
       (facts.homes.length === 0 || facts.homes.includes("/root")) &&
       user !== undefined &&
@@ -1412,9 +1412,6 @@ const SYSTEM_SECRETS = [
   "/etc/krb5.keytab",
   "/library/keychains",
   "/var/db/dslocal/nodes/*/users",
-  "/root/.ssh",
-  "/home/*/.ssh",
-  "/users/*/.ssh",
   "/etc/security/passwd",
   "/etc/ssl/private",
   "/dev/tcp",
@@ -1431,12 +1428,27 @@ function reachesSecret(parts: string[], secret: string[], recursive: boolean): b
   });
 }
 
+const HOME_SECRETS = [...new Set([...SECRET_HOME_PATHS, ...SECRET_HOME_DIRS])].map((path) =>
+  path.split("/"),
+);
+
 function systemSecret(path: string, recursive: boolean): boolean {
   if (!path.startsWith("/")) return false;
   const absolute = foldCase(path).replace(/^\/private\/(etc|var)(?=\/|$)/, "/$1");
   if (/^\/etc\/ssh\/ssh_host_[^/]+_key$/.test(absolute)) return true;
   if (recursive && inside("/etc/ssh", absolute)) return true;
   const parts = absolute === "/" ? [""] : absolute.split("/");
+  // A glob can match both /root and /home or /Users. Check both possible home depths.
+  const root = parts[1];
+  if (root !== undefined) {
+    const matchesHome = (suffix: string[]) => {
+      const home = ["~", ...suffix];
+      return HOME_SECRETS.some((secret) => reachesSecret(home, secret, recursive));
+    };
+    if (segmentMatches(root, "root") && matchesHome(parts.slice(2))) return true;
+    if (HOME_ROOTS.some((name) => segmentMatches(root, name)) && matchesHome(parts.slice(3)))
+      return true;
+  }
   return SYSTEM_SECRETS.some((secret) => reachesSecret(parts, secret, recursive));
 }
 
@@ -1662,8 +1674,6 @@ function tokensWhere(
   }
   return [...found];
 }
-
-const HOME_SECRETS = SECRET_HOME_PATHS.map((path) => path.split("/"));
 
 function recursiveRead({ program, args }: Invocation): boolean {
   if (["rg", "ag", "ack", "find", "tree"].includes(program)) return true;
@@ -4690,7 +4700,7 @@ function readsOnly(
   // environment prefix that loads code into the program (`LD_PRELOAD=…`, `PAGER=…`)
   if (writesByOption(inv)) return false;
   if (variableOperands(inv, command)) return false;
-  if (unsafePrefix(inv, command)) return false;
+  if (unsafeEnvironment(inv, command)) return false;
   if (!secrets) return true;
   // Reading a secret path is not "reading anything except the secret paths".
   return (
@@ -5563,7 +5573,7 @@ function hasUnreviewedReadEffect(command: SimpleCommand): boolean {
     (inv) =>
       READ_PROGRAMS.has(inv.program) &&
       (variableOperands(inv, command) ||
-        unsafePrefix(inv, command) ||
+        unsafeEnvironment(inv, command) ||
         (writesByOption(inv) && readProgramOutput(inv) === null)),
   );
 }
@@ -5582,8 +5592,9 @@ function variableOperands(inv: Invocation, command: SimpleCommand): boolean {
 const CODE_LOADING_ENV =
   /^(LD_[A-Z_]*|DYLD_[A-Z_]*|PATH|PAGER|[A-Z_]*_PAGER|GCONV_PATH|BAT_CONFIG_PATH|RIPGREP_CONFIG_PATH|BASH_ENV|ENV)$/;
 
-/** A prefix can load code or select a directory for sort temporary files. */
-function unsafePrefix(inv: Invocation, command: SimpleCommand): boolean {
+/** Prefixes can load code. A prefix or export can select a directory for sort temporary files. */
+function unsafeEnvironment(inv: Invocation, command: SimpleCommand): boolean {
+  if (inv.program === "sort" && command.exportsTmpdir) return true;
   const end = command.argv.indexOf(inv.raw);
   return command.argv.slice(0, end < 0 ? command.argv.length : end).some((word) => {
     const name = ASSIGNMENT.exec(word)?.[1] ?? "";
@@ -5667,7 +5678,17 @@ function assignmentValue(
  */
 function assignVariables(commands: SimpleCommand[], facts: ResolvedFacts): void {
   const vars = new Map<string, string | null>();
+  // Judge exports line-wide, including pipelines and assignments after sort.
+  const exportsTmpdir =
+    eachInvocation(
+      commands,
+      (inv) =>
+        (inv.program === "export" ||
+          (["declare", "typeset"].includes(inv.program) && shortOptionHas(inv.args, "x"))) &&
+        inv.args.some((arg) => arg.startsWith("TMPDIR=")),
+    ).length > 0;
   for (const command of commands) {
+    if (exportsTmpdir) command.exportsTmpdir = true;
     const cwd = command.cwd ?? facts.cwd;
     vars.set("PWD", cwd);
     const standalone = command.argv.length > 0 && command.argv.every((t) => ASSIGNMENT.test(t));

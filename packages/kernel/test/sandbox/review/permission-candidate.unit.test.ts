@@ -256,6 +256,7 @@ describe("a cd outside the write roots", () => {
     for (const command of [
       `cd ${OUT} && touch x`,
       `cd ${OUT} && tree -R`,
+      `export TMPDIR=/tmp; cd ${OUT} && sort a`,
       `cd ${OUT} && TMPDIR=/tmp sort a`,
       `cd ${OUT} && sort -T dir a`,
       `cd ${OUT} && ls | xargs sort`,
