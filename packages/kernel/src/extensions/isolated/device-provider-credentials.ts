@@ -3,10 +3,11 @@ import { z } from "zod";
 import type { KernelDb } from "../../infra/database/kernel-db.js";
 import { currentScope } from "../../infra/database/org-scope.js";
 import type { BoundDeviceCall } from "../../sandbox/provider-dispatch.js";
-import type {
-  DockerRoute,
-  DockerWork,
-  dockerTransport,
+import {
+  type DockerRoute,
+  type DockerWork,
+  dockerNames,
+  type dockerTransport,
 } from "../../sandbox/provider-transports/docker.js";
 import {
   E2B_ENVD_USER_AUTH,
@@ -14,6 +15,7 @@ import {
   type E2bHost,
   e2bEndpointDigest,
 } from "../../sandbox/provider-transports/e2b.js";
+import type { DeviceCall } from "./codecs/device-provider.js";
 import { IsolatedRpcError } from "./rpc-frame.js";
 
 export type CloudEngine =
@@ -24,6 +26,7 @@ export type CloudEngine =
       work: DockerWork;
       /** Issued only by kernel skills preparation, outside the work payload. */
       skillsSync?: true;
+      call?: DeviceCall;
     }
   | {
       kind: "device-e2b";
@@ -76,6 +79,11 @@ export async function resolveCloudCredentials(
     .executeTakeFirst();
   await bound.check();
   const creation = bound.method === "create" || bound.method === "createFileSystem";
+  const workspace =
+    engine.kind === "device-docker" &&
+    (bound.method === "createFileSystem" ||
+      bound.method === "destroyFileSystem" ||
+      bound.method === "destroyFileSystemByName");
   const route = engine.kind === "device-e2b" ? engine.host.route : engine.route;
   requireMatch(
     row &&
@@ -83,15 +91,15 @@ export async function resolveCloudCredentials(
       row.allocation_id === bound.generation &&
       row.device_id === bound.deviceId &&
       row.provider === engine.kind &&
-      row.resource_role ===
-        (engine.kind === "device-docker" && bound.method === "createFileSystem"
-          ? "workspace"
-          : "instance") &&
+      row.resource_role === (workspace ? "workspace" : "instance") &&
       row.engine_id === route.engineId &&
       row.deployment_id === route.deploymentId &&
       (creation
         ? row.state === "reserved" && row.engine_resource_id === null
-        : row.state === "bound" && row.engine_resource_id === bound.instanceId),
+        : row.state === "bound" &&
+          (engine.kind === "device-docker" && bound.method === "destroyByName"
+            ? bound.instanceId === dockerNames(bound.deviceId, row.instance_generation).container
+            : row.engine_resource_id === bound.instanceId)),
   );
   const version = row.cleanup_credential_ref;
   if (engine.kind === "device-e2b") {
@@ -109,10 +117,11 @@ export async function resolveCloudCredentials(
         identity.provider === row.provider &&
         identity.engineId === row.engine_id &&
         identity.deploymentId === row.deployment_id &&
-        (bound.method === "createFileSystem"
-          ? engine.profile.fileSystem.allocationId
-          : identity.allocationId) === row.allocation_id &&
-        (creation || identity.resourceId === row.engine_resource_id) &&
+        (workspace ? engine.profile.fileSystem.allocationId : identity.allocationId) ===
+          row.allocation_id &&
+        (creation ||
+          (workspace ? `cap-device-${bound.deviceId}` : identity.resourceId) ===
+            row.engine_resource_id) &&
         identity.deviceId === row.device_id &&
         identity.fence === String(row.fence),
     );
@@ -139,6 +148,9 @@ export async function resolveCloudCredentials(
       : { origin: engine.route.origin }),
   };
   requireMatch(isDeepStrictEqual(retained, source));
+  // Docker accepts the base64 encoding of an empty auth object for public registries.
+  if (engine.kind === "device-docker" && row.credential_origin === "keyless" && version === null)
+    return { kind: engine.kind, secret: () => "e30=" };
   if (engine.kind === "device-docker" && bound.method !== "create")
     return {
       kind: engine.kind,

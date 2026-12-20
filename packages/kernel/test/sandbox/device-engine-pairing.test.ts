@@ -463,11 +463,11 @@ describe("the route's policy and identity checks", () => {
   });
 
   it("sends zero business bytes on a mode mismatch: a device-only attest against a paired record", async () => {
-    await seedRow({ mode: "paired" });
+    const paired = await seedRow({ mode: "paired" });
     relay.target(guards.deviceOnly);
     await expectRefused(suspendCall(await open(inProcess({ value: true }))), "mode_mismatch");
     expect(d.business()).toEqual([]);
-    expect((await row())?.mode).toBe("paired");
+    expect(await row()).toEqual(paired);
   });
 
   it("sends zero business bytes to a guard running with the test-only source opt-out, outside test config", async () => {
@@ -1325,13 +1325,13 @@ describe("enrollment", () => {
     );
     expect((await row())?.mode).toBe("device-only");
     await asPlatform("test", () => db().deleteFrom("device_engine_pairings").execute());
-    await seedRow({ mode: "paired" });
+    const paired = await seedRow({ mode: "paired" });
     relay.target(guards.deviceOnly);
     await expectRefused(
       open(inProcess({ value: true })).then((o) => suspendCall(o)),
       "mode_mismatch",
     );
-    expect((await row())?.mode).toBe("paired");
+    expect(await row()).toEqual(paired);
     expect(await audits()).toEqual([]);
     expect(d.business()).toEqual([]);
   });

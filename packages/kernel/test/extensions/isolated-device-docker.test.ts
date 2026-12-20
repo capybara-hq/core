@@ -739,6 +739,41 @@ describe("lifecycle", () => {
     }
   });
 
+  it.each(["suspend", "destroy", "destroyByName", "destroyFileSystem"] as const)(
+    "permits %s after image and runtime rotation",
+    async (method) => {
+      const changed = {
+        ...profile,
+        image: `new@sha256:${"b".repeat(64)}`,
+        runtime: "runsc" as const,
+      };
+      const { endpoint, work, route } = harness(
+        method === "suspend"
+          ? ["running", "pause", "paused"]
+          : method === "destroyFileSystem"
+            ? [
+                "volumeWorkspace",
+                "volumeDeleteWorkspace",
+                "volumeMissingWorkspace",
+                "volumeMissingSkills",
+                "volumeState",
+                "volumeDeleteState",
+                "volumeMissingState",
+              ]
+            : ["egressServing", "running", "remove", "removed", ...dropNetwork],
+      );
+      route.attest = async () => ({ ...proof, image: changed.image, runtime: changed.runtime });
+      const op: DockerWork =
+        method === "suspend" || method === "destroyFileSystem"
+          ? { method }
+          : method === "destroy"
+            ? { method, fence: "9" }
+            : { method, name: FS, fence: "9" };
+      await expect(work(op, changed).run()).resolves.toEqual({ value: null });
+      endpoint.done();
+    },
+  );
+
   it("destroys by name with force, keeps the volumes and confirms the removal", async () => {
     for (const op of [
       { method: "destroy", fence: "9" },
@@ -2001,4 +2036,25 @@ describe("a removal without the lease (C4b, coordinator condition)", () => {
     await expect(mine.s.removeOwn(target)).rejects.toThrow();
     expect(mine.sent.length).toBe(before);
   });
+});
+
+it("destroys a workspace without an instance allocation or instance limits", async () => {
+  const { endpoint, work } = harness([
+    "volumeMissingWorkspace",
+    "volumeMissingSkills",
+    "volumeMissingState",
+  ]);
+  const workspace = {
+    ...profile,
+    identity: { ...identity, role: "workspace", allocationId: uid(2), resourceId: "" },
+    memory: 0,
+    nanoCpus: 0,
+  };
+  await expect(work({ method: "destroyFileSystem" }, workspace).run()).resolves.toEqual({
+    value: null,
+  });
+  endpoint.done();
+  const other = harness();
+  await expect(other.work({ method: "suspend" }, workspace).run()).rejects.toThrow();
+  expect(other.endpoint.requests).toEqual([]);
 });

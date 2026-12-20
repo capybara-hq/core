@@ -30,6 +30,7 @@ import {
   EXECUTION_REALMS,
   type ExecutionRealm,
   effectiveKeys,
+  effectiveRealms,
   fullAccessKey,
   type RevisionGrant,
   type RevisionGrantState,
@@ -222,6 +223,7 @@ export function revocationView(grant: GrantSurface): RevocationView {
 
 /** A revision's grant state as one lease caches it. */
 export interface LeaseState {
+  readonly hostNoIsolation?: true;
   status: "no_grant" | RevisionGrantState;
   generation?: number;
   /** Grant keys that no longer serve: revoked or retired, every key once the grant is revoked. */
@@ -265,6 +267,10 @@ export function leaseStateOf(grant: GrantSurface | undefined): LeaseState {
   }
   return {
     status: grant.state,
+    ...(grant.state !== "revoked" &&
+      effectiveRealms(grant).server?.includes("host.no-isolation") && {
+        hostNoIsolation: true as const,
+      }),
     generation: grant.generation,
     refused: new Set(grant.keys.filter((key) => !serving.has(key))),
     serving,

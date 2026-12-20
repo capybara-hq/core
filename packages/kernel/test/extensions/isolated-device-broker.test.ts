@@ -12,6 +12,7 @@ import {
 import * as failures from "../../src/extensions/isolated/codecs/device-provider-errors.js";
 import { encodeCodecFrame } from "../../src/extensions/isolated/codecs/framing.js";
 import { CodecInvocation, CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
+import { inProcessDocker } from "../../src/extensions/isolated/device-docker-host.js";
 import { runDeviceBroker } from "../../src/extensions/isolated/device-provider-broker.js";
 import type { Invocation } from "../../src/extensions/isolated/lanes.js";
 import { decodeFrame, readFrameHeader, VERSION } from "../../src/extensions/isolated/rpc-frame.js";
@@ -1071,5 +1072,136 @@ it.each(["work", "child"] as const)(
     expect(f.route.send).not.toHaveBeenCalled();
     expect(f.route.attach).not.toHaveBeenCalled();
     closed(f);
+  },
+);
+describe("Docker host settlement", () => {
+  const call = {
+    method: "stat" as const,
+    args: {
+      h: { id: identity.resourceId, networkFence: { token: 9 } },
+      path: stat.path,
+      rules: {
+        publicNetwork: net.publicNetwork,
+        writeRoots: "instance" as const,
+        privateHosts: [],
+      },
+    },
+  };
+
+  it("settles the same captured stat in process and closes the device-only route", async () => {
+    const f = fixture();
+    const t = cloud(f, async () => {
+      throw new Error("Unexpected child");
+    });
+    const close = vi.fn();
+    const store = t.options.store;
+    if (!store) throw new Error("Missing store");
+    const deps = {
+      profile,
+      config: { runtime: profile.runtime },
+      live: [],
+      open: async () => ({ route: f.route, runtime: profile.runtime, close, isOpen: () => true }),
+      bind: f.route.bind,
+      store,
+    };
+    await expect(
+      withOrgScope(identity.orgId, () => inProcessDocker(deps, f.call, call, async () => true)),
+    ).resolves.toEqual({ size: 3, isDir: false });
+    expect(close).toHaveBeenCalledOnce();
+    f.endpoint.done();
+    f.call.dispose();
+  });
+
+  it.each([true, false])("requires the exact child receipt (echo=%s)", async (echo) => {
+    const f = fixture();
+    let reply: unknown;
+    const t = cloud(f, async (scope, args) => {
+      const result = (await f.broker("broker.device.step", args, scope, f.call.signal, lane)) as {
+        value: unknown;
+      };
+      reply = result.value;
+      return echo ? reply : { method: "stat", receipt: randomUUID() };
+    });
+    t.options.effective = async () => ({
+      engine: { kind: "device-docker", route: f.route, profile, work: stat, call },
+    });
+    if (echo)
+      await expect(t.run()).resolves.toMatchObject({
+        method: "stat",
+        ok: true,
+        value: { size: 3, isDir: false },
+      });
+    else await expect(t.run()).rejects.toThrow(unknown);
+    expect(reply).toEqual({ method: "stat", receipt: expect.any(String) });
+    f.endpoint.done();
+  });
+});
+
+it.each(["broker", "in-process"])(
+  "selects skills.sync only via host preparation on the %s path",
+  async (path) => {
+    const f = fixture(false, undefined, ["egressServing", "running", ...agent("skillsSync")]);
+    Object.assign(f.call, { method: "writeFile" });
+    const t = cloud(f, async (scope, args) => {
+      expect(JSON.stringify(args)).not.toContain("skillsSync");
+      const result = (await f.broker("broker.device.step", args, scope, f.call.signal, lane)) as {
+        value: unknown;
+      };
+      return result.value;
+    });
+    const call = {
+      method: "writeFile" as const,
+      args: {
+        h: { id: identity.resourceId, networkFence: { token: 9 } },
+        path: "/skills/demo/a.txt",
+        bytes: Buffer.from("ok\n"),
+        rules: {
+          publicNetwork: net.publicNetwork,
+          writeRoots: "instance" as const,
+          privateHosts: [],
+        },
+      },
+    };
+    const store = t.options.store;
+    if (!store) throw new Error("Missing store");
+    const deps = {
+      profile,
+      config: { runtime: profile.runtime },
+      live: [],
+      open: async () => ({
+        route: f.route,
+        runtime: profile.runtime,
+        close: vi.fn(),
+        isOpen: () => true,
+      }),
+      bind: f.route.bind,
+      store,
+      skillsSync: true as const,
+    };
+    if (path === "in-process") {
+      await expect(
+        withOrgScope(identity.orgId, () => inProcessDocker(deps, f.call, call, async () => true)),
+      ).resolves.toBeNull();
+      f.call.dispose();
+    } else {
+      t.options.effective = async () => ({
+        engine: {
+          kind: "device-docker",
+          route: f.route,
+          profile,
+          call,
+          skillsSync: true,
+          work: {
+            method: "writeFile",
+            path: call.args.path,
+            bytes: call.args.bytes,
+            writeRoots: "instance",
+            ...net,
+          },
+        },
+      });
+      await expect(t.run()).resolves.toMatchObject({ method: "writeFile", ok: true, value: null });
+    }
+    f.endpoint.done();
   },
 );

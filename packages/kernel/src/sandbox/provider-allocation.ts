@@ -4,6 +4,7 @@ import { asPlatform, currentScope } from "../infra/database/org-scope.js";
 import { currentStore } from "../infra/database/transaction-host.js";
 
 interface Reservation {
+  docker_disk_mb?: number;
   org_id: string;
   device_id: string;
   provider: string;
@@ -66,6 +67,7 @@ export async function reserveDeviceAllocation(db: KernelDb, input: Reservation) 
     .values({
       ...key,
       allocation_id: input.allocation_id ?? randomUUID(),
+      docker_disk_mb: input.docker_disk_mb ?? null,
       deployment_id,
       engine_id,
       profile_digest,
@@ -98,6 +100,7 @@ export async function reserveDeviceAllocation(db: KernelDb, input: Reservation) 
     row.deployment_id !== deployment_id ||
     row.engine_id !== engine_id ||
     row.profile_digest !== profile_digest ||
+    row.docker_disk_mb !== (input.docker_disk_mb ?? null) ||
     Number(row.fence) !== fence ||
     row.credential_origin !== credential_origin ||
     row.cleanup_credential_ref !== cleanup_credential_ref ||

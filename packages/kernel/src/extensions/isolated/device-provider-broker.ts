@@ -41,6 +41,7 @@ import {
 import { decodeDeviceError, encodeDeviceBrokerError } from "./codecs/device-provider-errors.js";
 import { CODEC_CONTROL_BYTES, checkControlReply } from "./codecs/framing.js";
 import type { CodecInvocation, CodecScope, CodecSinkBudget } from "./codecs/index.js";
+import { dockerOutcome } from "./device-docker-host.js";
 import {
   type CloudEngine,
   type DeviceCredentialStore,
@@ -284,7 +285,7 @@ function prepare(
           store,
         );
         requireBound(auth.kind === "device-docker");
-        await dockerTransport(
+        const result = await dockerTransport(
           { ...route, secret: auth.secret },
           profile,
           owner,
@@ -292,8 +293,11 @@ function prepare(
           id,
           engine.skillsSync,
         ).dispatch(owner, step);
-        // The transport's value (file bytes included) stays host-side: the child learns only that
-        // the step was accepted, and settlement is the host's (C5).
+        // Only a host-parsed call can settle. A raw capture fixture has no call.
+        if (engine.call) {
+          requireBound(engine.call.method === work.method);
+          observe({ call: engine.call, outcome: dockerOutcome(engine.call, result.value) });
+        }
         return { accepted: true } as const;
       },
     };

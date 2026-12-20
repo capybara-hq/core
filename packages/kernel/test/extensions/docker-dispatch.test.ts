@@ -1,0 +1,637 @@
+import { describe, expect, it, vi } from "vitest";
+import { fullAccessKey } from "../../src/extensions/execution-realm.js";
+import { ExtensionInstance } from "../../src/extensions/instance.js";
+import type { DeviceCall } from "../../src/extensions/isolated/codecs/device-provider.js";
+import {
+  parseDeviceCall,
+  parseDeviceDescriptor,
+} from "../../src/extensions/isolated/codecs/device-provider.js";
+import {
+  type DockerRowDeps,
+  deviceEngineRows,
+  dockerRow,
+  dockerWork,
+  takeDockerRow,
+  withDockerRow,
+} from "../../src/extensions/isolated/device-docker-host.js";
+import {
+  type CloudEngine,
+  type DeviceCredentialStore,
+  resolveCloudCredentials,
+} from "../../src/extensions/isolated/device-provider-credentials.js";
+import { reviewedDockerConfig } from "../../src/extensions/isolated/docker-config.js";
+import { deviceProviderRoles, isolatedRevision } from "../../src/extensions/isolated/revision.js";
+import { ExtensionRegistry } from "../../src/extensions/registry.js";
+import { leaseStateOf } from "../../src/extensions/revocation-leases.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { WORKER_AUTHORITY } from "../../src/sandbox/device-call-authority.js";
+import { dockerProfile, validateAllocation } from "../../src/sandbox/docker-allocations.js";
+import { DockerDispatch } from "../../src/sandbox/docker-dispatch.js";
+import { dockerResources, retainDockerResources } from "../../src/sandbox/docker-resources.js";
+import type { DeviceCallScope } from "../../src/sandbox/isolated-device-seam.js";
+import type { BoundDeviceCall } from "../../src/sandbox/provider-dispatch.js";
+import {
+  DOCKER_TRANSPORT_DECLARATIONS,
+  DOCKER_TRANSPORT_METHODS,
+} from "../../src/sandbox/provider-transports/docker.js";
+import { DeviceProviders } from "../../src/sandbox/providers.js";
+import { SandboxService } from "../../src/sandbox/sandbox.service.js";
+
+const image = `registry.invalid:5000/team/sandbox@sha256:${"a".repeat(64)}`;
+describe("reviewed Docker deployment config", () => {
+  it.each([
+    { network: "capybara" },
+    { network: "cap-device-abc" },
+    { network: `cap-${"a".repeat(64)}` },
+    { sandboxImage: "x".repeat(300) + image },
+    { sandboxImage: image.replace("@", ":tag@") },
+    { sandboxImage: "repo:latest" },
+    { deniedCidrs: ["999.2.1.1/24"] },
+    { deniedCidrs: ["::/129"] },
+    { runtime: "runc" },
+    { volumeDriver: "invalid driver" },
+    { endpoint: "http://other" },
+  ])("rejects %j under isolation", (config) => {
+    expect(() => reviewedDockerConfig(config, "isolated")).toThrow("Docker config");
+  });
+  it.each(["device-only", "isolated"] as const)(
+    "matches P2 driver and CIDR bounds in %s",
+    (placement) => {
+      const deniedCidrs = Array(64).fill("10.0.0.0/8");
+      expect(reviewedDockerConfig({ deniedCidrs, volumeDriver: "local" }, placement)).toEqual(
+        reviewedDockerConfig({ deniedCidrs }, placement),
+      );
+      expect(() =>
+        reviewedDockerConfig({ deniedCidrs: [...deniedCidrs, "::/0"] }, placement),
+      ).toThrow("Docker config");
+      expect(reviewedDockerConfig({ volumeDriver: "vendor:1" }, placement).volumeDriver).toBe(
+        "vendor:1",
+      );
+    },
+  );
+  it("defaults to runsc and permits explicit runc only for device-only", () => {
+    expect(reviewedDockerConfig({}, "isolated")).toMatchObject({
+      runtime: "runsc",
+      network: "cap-sandbox",
+      deniedCidrs: [],
+    });
+    expect(
+      reviewedDockerConfig(
+        { runtime: "runc", sandboxImage: image, deniedCidrs: ["10.0.0.0/8", "::/0"] },
+        "device-only",
+      ).runtime,
+    ).toBe("runc");
+  });
+});
+const deviceId = "0b7e9a52-3c41-4d8e-9f10-7a2b3c4d5e6f";
+const fs = `cap-device-${deviceId}`;
+const identity = {
+  orgId: "org",
+  provider: "device-docker",
+  deviceId,
+  allocationId: "instance",
+  resourceId: "container",
+  engineId: "e",
+  deploymentId: "d",
+  generation: "gen",
+  fence: "9",
+};
+function credentialFixture(
+  method: "destroyFileSystem" | "destroyFileSystemByName",
+  changes: object = {},
+) {
+  const row = {
+    org_id: "org",
+    provider: identity.provider,
+    device_id: deviceId,
+    allocation_id: "workspace",
+    resource_role: "workspace",
+    engine_resource_id: fs,
+    state: "bound",
+    instance_generation: "gen",
+    engine_id: "e",
+    deployment_id: "d",
+    fence: "9",
+    cleanup_credential_ref: null,
+    ...changes,
+  };
+  const q = { selectAll: () => q, where: () => q, executeTakeFirst: async () => row };
+  const store = {
+    db: { selectFrom: () => q },
+    describe: vi.fn(async () => ({
+      orgId: "org",
+      deviceId,
+      allocationId: "workspace",
+      provider: identity.provider,
+      engineId: "e",
+      deploymentId: "d",
+      version: null,
+      namespace: "kernel",
+      name: identity.provider,
+      origin: "http://engine.invalid",
+    })),
+    open: vi.fn(),
+  } as unknown as DeviceCredentialStore;
+  const bound = {
+    ...identity,
+    method,
+    generation: "workspace",
+    instanceId: fs,
+    check: async () => {},
+  } as unknown as BoundDeviceCall;
+  const engine = {
+    kind: identity.provider,
+    profile: { identity, fileSystem: { allocationId: "workspace" } },
+    route: { origin: "http://engine.invalid", engineId: "e", deploymentId: "d" },
+    work: { method, name: fs },
+  } as unknown as CloudEngine;
+  return {
+    store,
+    run: () => withOrgScope("org", () => resolveCloudCredentials(bound, engine, store)),
+  };
+}
+describe.each(["destroyFileSystem", "destroyFileSystemByName"] as const)(
+  "%s credentials",
+  (method) => {
+    it("uses the named workspace without opening a registry credential", async () => {
+      const { store, run } = credentialFixture(method);
+      await expect(run()).resolves.toMatchObject({ kind: "device-docker" });
+      expect(store.open).not.toHaveBeenCalled();
+    });
+    it.each([
+      { resource_role: "instance" },
+      { allocation_id: "instance" },
+      { engine_resource_id: "container" },
+      { state: "reserved" },
+      { device_id: "other" },
+      { engine_id: "other" },
+      { fence: "10" },
+      { cleanup_credential_ref: "rotated" },
+    ])("refuses %j before opening", async (change) => {
+      const { store, run } = credentialFixture(method, change);
+      await expect(run()).rejects.toThrow();
+      expect(store.open).not.toHaveBeenCalled();
+    });
+  },
+);
+
+const handle = { id: "container", networkFence: { token: 11 } };
+const rules = { writeRoots: "instance", privateHosts: [], publicNetwork: "open" };
+const stat = { method: "stat", args: { h: handle, path: "/workspace/a", rules } } as DeviceCall;
+const bound = {
+  ...identity,
+  instanceId: "container",
+  generation: "instance",
+  method: "stat",
+  signal: new AbortController().signal,
+  check: async () => {},
+} as unknown as BoundDeviceCall;
+function rowFixture() {
+  const close = vi.fn();
+  const open = vi.fn(async () => ({
+    route: { engineId: "e", deploymentId: "d" },
+    runtime: "runsc",
+    close,
+  }));
+  const deps = {
+    open,
+    bind: vi.fn(),
+    profile: {
+      identity,
+      fileSystem: { allocationId: "workspace" },
+      image,
+      egressImage: image,
+      runtime: "runsc",
+      egress: { network: "cap-private", deniedCidrs: [], refuseOpenNetwork: false },
+    },
+    config: { network: "cap-private" },
+    live: [],
+  } as unknown as DockerRowDeps;
+  return { deps, open, close };
+}
+describe("Docker row", () => {
+  it("allows worker and API dispatch only while the exact Docker binding is available", async () => {
+    const { deps } = rowFixture();
+    const roles = (call: BoundDeviceCall) => deviceProviderRoles(call, undefined, false);
+    await withDockerRow(bound, deps, async () => {
+      expect(roles({ ...bound })).toEqual(["gateway"]);
+      expect(roles(bound)).toEqual(["worker", "api", "gateway"]);
+      expect(takeDockerRow(bound)).toBe(deps);
+      expect(roles(bound)).toEqual(["gateway"]);
+    });
+    expect(roles(bound)).toEqual(["gateway"]);
+  });
+  it("opens paired with the allocation UUID and profile network", async () => {
+    const { deps, open } = rowFixture();
+    const result = await dockerRow(deps, bound, stat);
+    expect(open).toHaveBeenCalledWith(
+      expect.objectContaining({
+        placement: { kind: "isolated" },
+        deviceId,
+        egressNetwork: "cap-private",
+      }),
+    );
+    expect(result.engine.work).toEqual({
+      method: "stat",
+      path: "/workspace/a",
+      publicNetwork: "open",
+      networkFence: "11",
+    });
+  });
+  it.each([
+    { deviceId: "other" },
+    { provider: "device-local" },
+    { orgId: "other" },
+    { generation: "other" },
+    { instanceId: "other" },
+    { method: "exec" },
+  ])("refuses mismatched %j before dial", async (change) => {
+    const { deps, open } = rowFixture();
+    await expect(
+      dockerRow(deps, { ...bound, ...change } as BoundDeviceCall, stat),
+    ).rejects.toThrow();
+    expect(open).not.toHaveBeenCalled();
+  });
+  it("rejects unreviewed profile changes before dial", async () => {
+    const { deps, open } = rowFixture();
+    await expect(
+      dockerRow({ ...deps, config: { network: "cap-other" } }, bound, stat),
+    ).rejects.toThrow();
+    expect(open).not.toHaveBeenCalled();
+  });
+  it("checks live host grant before device-only dial and closes on mismatch", async () => {
+    const { deps, open, close } = rowFixture();
+    await expect(dockerRow(deps, bound, stat, async () => false)).rejects.toThrow();
+    expect(open).not.toHaveBeenCalled();
+    open.mockResolvedValueOnce({
+      route: { engineId: "other", deploymentId: "d" },
+      runtime: "runsc",
+      close,
+    });
+    await expect(dockerRow(deps, bound, stat, async () => true)).rejects.toThrow();
+    expect(open).toHaveBeenCalledWith(
+      expect.objectContaining({ placement: expect.objectContaining({ kind: "device-only" }) }),
+    );
+    expect(close).toHaveBeenCalledOnce();
+  });
+  it("requires explicit preparation for skills and denies a file-selected root verb", async () => {
+    const write = {
+      method: "writeFile",
+      args: { h: handle, rules, bytes: new Uint8Array(), path: "/skills/demo/a", skillsSync: true },
+    } as unknown as DeviceCall;
+    const { deps } = rowFixture();
+    const owner = { ...bound, method: "writeFile" as const };
+    expect(dockerWork(write, [])).not.toHaveProperty("skillsSync");
+    const ordinary = await dockerRow(deps, owner, write);
+    expect(ordinary.engine).not.toHaveProperty("skillsSync");
+    expect(ordinary.engine.work).not.toHaveProperty("skillsSync");
+    ordinary.close();
+    const prepared = await dockerRow({ ...deps, skillsSync: true }, owner, write);
+    expect(prepared.engine.work).not.toHaveProperty("skillsSync");
+    expect(prepared.engine).toHaveProperty("skillsSync", true);
+    prepared.close();
+  });
+});
+
+it("requires an actual live host.no-isolation reason on the current server grant", () => {
+  const grant = {
+    keys: [fullAccessKey("server")],
+    disabledKeys: [],
+    retiredKeys: [],
+    realms: { server: ["host.no-isolation", "other"] },
+    retiredForcing: {},
+    state: "approved" as const,
+    generation: 1,
+  };
+  expect(leaseStateOf(grant).hostNoIsolation).toBe(true);
+  for (const delta of [
+    { retiredForcing: { server: ["host.no-isolation"] } },
+    { state: "retired" as const },
+    { state: "revoked" as const },
+    { disabledKeys: grant.keys },
+    { realms: { server: ["other"] } },
+  ])
+    expect(leaseStateOf({ ...grant, ...delta }).hostNoIsolation).toBeFalsy();
+});
+it.each(["list", "scan"])("permits Docker %s under its branded non-owner descriptor", (method) => {
+  const descriptor = parseDeviceDescriptor("device-docker", {
+    declarations: DOCKER_TRANSPORT_DECLARATIONS,
+    methods: [...DOCKER_TRANSPORT_METHODS],
+  });
+  const args =
+    method === "list"
+      ? { h: handle, path: "/workspace", limit: 10 }
+      : { h: handle, base: "/workspace" };
+  expect(parseDeviceCall({ method, args }, { descriptor })).toMatchObject({ method });
+});
+it("never falls through to the local gateway for a missing Docker row or a foreign provider", async () => {
+  const local = vi.fn();
+  for (const provider of ["device-docker", "device-e2b", "other", "toString"])
+    await expect(
+      deviceEngineRows({ ...bound, provider }, stat, undefined, local),
+    ).rejects.toThrow();
+  expect(local).not.toHaveBeenCalled();
+});
+
+function facade(replace = false) {
+  const work = vi.fn(async () => ({ size: 0, isDir: false }));
+  const impl = Object.fromEntries([...DOCKER_TRANSPORT_METHODS].map((m) => [m, work]));
+  impl.declarations = DOCKER_TRANSPORT_DECLARATIONS as never;
+  const grant = vi.fn(async () => true);
+  const instance = {
+    signal: new AbortController().signal,
+    isolated: false,
+    revisionKey: "rev",
+    config: {},
+    confirmDockerProvider: grant,
+  };
+  const registry = new ExtensionRegistry();
+  const activate = () =>
+    registry.activate({
+      ...instance,
+      name: "device-docker",
+      version: "1",
+      provided: new Map([["device-provider@2", impl]]),
+      inflight: {
+        keyed: () => ({ run: (s: AbortSignal, fn: (s: AbortSignal) => unknown) => fn(s) }),
+      },
+    } as unknown as ExtensionInstance);
+  activate();
+  if (replace) {
+    const list = registry.list.bind(registry);
+    vi.spyOn(registry, "list").mockImplementation((name) => {
+      const entries = list(name);
+      activate();
+      return entries;
+    });
+  }
+  const prepare = vi.fn(async () => {
+    throw new Error("captured host invocation");
+  });
+  const settings = { extensionHost: { isolation: undefined as unknown }, sandbox: {} };
+  const dispatch = new DockerDispatch(
+    registry,
+    { get: () => settings } as never,
+    { prepare } as never,
+  );
+  const providers = new DeviceProviders(registry, dispatch);
+  const entry = providers.forDevice("device-docker");
+  if (!entry) throw new Error("missing provider");
+  const scope = {
+    deviceId,
+    authority: WORKER_AUTHORITY,
+    lease: {
+      deviceId,
+      signal: new AbortController().signal,
+      token: "held",
+      kind: "shared",
+      renew: async () => true,
+    },
+  } as unknown as DeviceCallScope;
+  const invoke = (s?: DeviceCallScope) =>
+    withOrgScope("org", () =>
+      (s ? providers.bound(entry, s) : entry).impl.stat(
+        handle,
+        { path: "/workspace/a", rules: rules as never },
+        new AbortController().signal,
+      ),
+    );
+  const report = () => entry.impl.report({ deviceId } as never, new AbortController().signal);
+  return { settings, prepare, work, scope, grant, invoke, report, activate };
+}
+it("never dispatches a Docker work method on an unbound plugin", async () => {
+  const t = facade();
+  await expect(t.invoke()).rejects.toThrow();
+  expect(t.work).not.toHaveBeenCalled();
+});
+it("enters the host under the lease without calling the plugin", async () => {
+  const t = facade();
+  await expect(t.invoke(t.scope)).rejects.toThrow("captured host invocation");
+  expect(t.grant).toHaveBeenCalled();
+  expect(t.work).not.toHaveBeenCalled();
+});
+it.each(["grant", "lease", "supervisor", "authority"] as const)(
+  "refuses lost %s before preparing a Docker route",
+  async (reason) => {
+    const t = facade();
+    if (reason === "grant") t.grant.mockResolvedValue(false);
+    if (reason === "lease") Object.assign(t.scope.lease, { renew: async () => false });
+    if (reason === "supervisor") t.settings.extensionHost.isolation = {};
+    if (reason === "authority") Object.assign(t.scope, { authority: undefined });
+    await expect(t.invoke(t.scope)).rejects.toThrow(
+      reason === "supervisor" ? "isolation_unavailable" : undefined,
+    );
+    expect(t.prepare).not.toHaveBeenCalled();
+    expect(t.work).not.toHaveBeenCalled();
+  },
+);
+
+const row = {
+  org_id: "org",
+  device_id: deviceId,
+  provider: "device-docker",
+  engine_id: "e",
+  deployment_id: "d",
+  allocation_id: "instance",
+  instance_generation: "gen",
+  fence: "9",
+  resource_role: "instance",
+  state: "bound",
+  engine_resource_id: "container",
+  parent_fs_allocation_id: "workspace",
+  credential_origin: "keyless",
+  cleanup_credential_ref: null,
+};
+it("builds a pinned profile with the instance allocation and its own filesystem", () => {
+  const p = dockerProfile(
+    row as never,
+    { cpu: 2, memoryMb: 256, diskMb: 400 },
+    reviewedDockerConfig({}, "isolated"),
+  );
+  expect(p).toMatchObject({
+    identity: { deviceId, allocationId: "instance", generation: "gen", resourceId: "container" },
+    fileSystem: { allocationId: "workspace" },
+    nanoCpus: 2000000000,
+    memory: 268435456,
+    diskMb: 400,
+  });
+});
+it.each([
+  { device_id: "alien" },
+  { org_id: "alien" },
+  { provider: "other" },
+  { resource_role: "workspace" },
+  { state: "retired" },
+  { credential_origin: "platform" },
+  { cleanup_credential_ref: "foreign" },
+  { engine_resource_id: "other" },
+  { parent_fs_allocation_id: null },
+])("refuses foreign or incomplete work allocation %j", (change) => {
+  expect(() => validateAllocation({ ...row, ...change } as never, bound, stat)).toThrow(
+    "Docker allocation",
+  );
+});
+it("accepts the active keyless instance", () => {
+  expect(() => validateAllocation(row as never, bound, stat)).not.toThrow();
+});
+
+it("allows an explicit keyless Docker create to pull public images anonymously", async () => {
+  const fixture = credentialFixture("destroyFileSystem", {
+    ...row,
+    state: "reserved",
+    engine_resource_id: null,
+  });
+  vi.mocked(fixture.store.describe).mockResolvedValue({
+    orgId: "org",
+    deviceId,
+    allocationId: "instance",
+    provider: identity.provider,
+    engineId: "e",
+    deploymentId: "d",
+    version: null,
+    namespace: "kernel",
+    name: identity.provider,
+    origin: "http://engine.invalid",
+  });
+  const engine = {
+    kind: "device-docker",
+    profile: {
+      identity: { ...identity, resourceId: "" },
+      fileSystem: { allocationId: "workspace" },
+    },
+    route: { origin: "http://engine.invalid", engineId: "e", deploymentId: "d" },
+    work: { method: "create", publicNetwork: "open" },
+  } as unknown as CloudEngine;
+  const resolved = await withOrgScope("org", () =>
+    resolveCloudCredentials({ ...bound, method: "create" }, engine, fixture.store),
+  );
+  expect(resolved.kind === "device-docker" && resolved.secret()).toBe("e30=");
+  expect(fixture.store.open).not.toHaveBeenCalled();
+});
+
+const original = { cpu: 2, memoryMb: 512, diskMb: 2048 };
+it.each([
+  null,
+  undefined,
+  {},
+  { ...original, cpu: 1.5 },
+  { ...original, cpu: 65 },
+  { ...original, memoryMb: 0 },
+  { ...original, memoryMb: 262145 },
+  { ...original, diskMb: 2 ** 31 },
+  { ...original, diskMb: 0 },
+  { ...original, cpu: "1" },
+])("fails closed for persisted resources %j", (docker) => {
+  expect(() => dockerResources({ docker }, { maxCpu: 64, maxMemoryMb: 262144 })).toThrow(
+    "Docker resource",
+  );
+});
+it("retains only the original Docker resources across policy publication", () => {
+  const next = retainDockerResources(
+    "device-docker",
+    { docker: original },
+    JSON.stringify({ networkGeneration: 19 }),
+  );
+  expect(JSON.parse(next ?? "null")).toEqual({ networkGeneration: 19, docker: original });
+  expect(retainDockerResources("device-local", {}, null)).toBeNull();
+});
+
+it("clears the pending network publication on quarantine without losing Docker dimensions", async () => {
+  const fenced = vi.fn(async (..._args: unknown[]) => {});
+  const service = Object.assign(Object.create(SandboxService.prototype), {
+    fenced,
+    assertNetworkProvider: () => {},
+  });
+  await service.quarantine(
+    {
+      device_id: deviceId,
+      provider: "device-docker",
+      instance_limits: { pending: {}, docker: original },
+    },
+    {
+      plugin: "device-docker",
+      impl: { declarations: DOCKER_TRANSPORT_DECLARATIONS, suspend: async () => {} },
+    },
+    { signal: new AbortController().signal, renew: async () => true },
+    { gen: 3 },
+    handle,
+  );
+  expect(fenced.mock.lastCall?.[3]).toMatchObject({
+    status: "suspended",
+    instance_limits: JSON.stringify({ docker: original }),
+  });
+});
+
+it("checks the live host grant before calling report", async () => {
+  const t = facade();
+  await t.report();
+  expect(t.work).toHaveBeenCalledTimes(1);
+  t.grant.mockResolvedValue(false);
+  await expect(t.report()).rejects.toThrow();
+  expect(t.work).toHaveBeenCalledTimes(1);
+});
+it("rejects a provider replaced between listing and binding even with the same revision key", async () => {
+  const t = facade(true);
+  await expect(t.invoke(t.scope)).rejects.toThrow("Docker device authority");
+  expect(t.prepare).not.toHaveBeenCalled();
+  await expect(t.report()).rejects.toThrow();
+  expect(t.work).not.toHaveBeenCalled();
+});
+it("rechecks the instance after awaiting permission confirmation", async () => {
+  const t = facade();
+  t.grant.mockImplementation(async () => {
+    t.activate();
+    return true;
+  });
+  await expect(t.report()).rejects.toThrow();
+  expect(t.work).not.toHaveBeenCalled();
+});
+it.each([
+  [false, false, true, false],
+  [false, true, true, true],
+  [true, false, true, true],
+  [true, false, false, false],
+  [false, true, false, false],
+])(
+  "checks placement isolated=%s host=%s serving=%s",
+  async (isolated, hostNoIsolation, serving, ok) => {
+    const key = "provides:device-provider@2";
+    const lease = {
+      confirm: vi.fn(async () => true),
+      current: () => ({
+        status: "approved",
+        serving: new Set(serving ? [key] : []),
+        hostNoIsolation,
+      }),
+    };
+    expect(
+      await ExtensionInstance.prototype.confirmDockerProvider.call({
+        name: "device-docker",
+        signal: new AbortController().signal,
+        permissionLease: lease,
+        isolated,
+      } as unknown as ExtensionInstance),
+    ).toBe(ok);
+    expect(lease.confirm).toHaveBeenCalledWith(key);
+  },
+);
+it("refuses isolated Docker without the device provider fixture flag", async () => {
+  const manifest = {
+    name: "device-docker",
+    version: "1.0.0",
+    permissions: {},
+    config: { deployment: [], org: [] },
+    requires: [],
+    optional: [],
+    provides: ["device-provider@2"],
+  };
+  await expect(
+    isolatedRevision({
+      manifest,
+      section: { entry: "./index.mjs", manifest },
+      roles: ["worker"],
+      broker: { plugin: manifest.name },
+      grant: {},
+    } as never),
+  ).rejects.toThrow(/trusted/);
+});

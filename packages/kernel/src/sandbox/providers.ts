@@ -5,12 +5,13 @@ import {
   type DeviceRef,
   type DeviceReport,
 } from "@capybara-hq/plugin-sdk";
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import { declaredProvider } from "../ctx/device-provider-check.js";
 import { ApiError } from "../errors.js";
 import { isIsolatedPoint } from "../extensions/isolated/cold-start.js";
-import { ExtensionRegistry } from "../extensions/registry.js";
+import { type ExtensionPointEntry, ExtensionRegistry } from "../extensions/registry.js";
 import { WORKER_AUTHORITY } from "./device-call-authority.js";
+import { DockerDispatch } from "./docker-dispatch.js";
 import {
   type DeviceCallScope,
   type IsolatedDeviceWrap,
@@ -59,6 +60,10 @@ export interface DeviceProviderEntry {
 @Injectable()
 export class DeviceProviders {
   private readonly inProcess = new Map<string, DeviceProviderEntry>();
+  private readonly dockerEntries = new WeakMap<
+    DeviceProviderEntry,
+    (scope: DeviceCallScope) => DeviceProvider
+  >();
   private isolated: IsolatedDeviceWrap | undefined;
   /** The isolated device point behind each entry handed out (bound per lease point). */
   private readonly points = new WeakMap<DeviceProviderEntry, DeviceProvider>();
@@ -96,6 +101,7 @@ export class DeviceProviders {
 
   constructor(
     @Inject(ExtensionRegistry) private readonly registry: Pick<ExtensionRegistry, "list">,
+    @Optional() @Inject(DockerDispatch) private readonly docker?: DockerDispatch,
   ) {}
 
   /** Registers an in-process provider (an `@…` name); a later registration replaces it. */
@@ -159,6 +165,8 @@ export class DeviceProviders {
    * other entry is returned as it is. An isolated point reached without a bound entry refuses.
    */
   bound(entry: DeviceProviderEntry, scope: DeviceCallScope): DeviceProviderEntry {
+    const docker = this.dockerEntries.get(entry);
+    if (docker) return { ...entry, impl: guardProviderConnection(docker(scope)) };
     const point = this.points.get(entry);
     const wrap = this.isolated;
     if (!point || !wrap) return entry;
@@ -198,8 +206,19 @@ export class DeviceProviders {
     return this.points.has(entry);
   }
 
-  private guarded(e: { plugin: string; version: string; impl: unknown }): DeviceProviderEntry {
+  private guarded(e: ExtensionPointEntry): DeviceProviderEntry {
     const impl = e.impl as DeviceProvider;
+    if (e.plugin === "device-docker") {
+      if (!this.docker) throw new Error("Docker dispatch is unavailable");
+      const facade = this.docker.facade(e);
+      const entry = {
+        plugin: e.plugin,
+        version: e.version,
+        impl: guardProviderConnection(facade()),
+      };
+      this.dockerEntries.set(entry, facade);
+      return entry;
+    }
     const entry = { plugin: e.plugin, version: e.version, impl: guardProviderConnection(impl) };
     if (isIsolatedPoint(impl) && e.plugin === LOCAL_DEVICE_PROVIDER) this.points.set(entry, impl);
     return entry;
