@@ -2019,6 +2019,10 @@
     "external": {
       "ended": "已结束",
       "modelLocked": "本地智能体沿用自己的模型和强度",
+      "serviceRestarted": "智能体服务已重启",
+      "sessionStopped": "会话已停止",
+      "turnEnded": "本轮已结束",
+      "requestSuperseded": "请求已被替代",
       "answerQueued": "已保存回答，等待送达。",
       "answered": "已回答",
       "turnFailed": "本地智能体的这一轮失败了",

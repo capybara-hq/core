@@ -3266,7 +3266,7 @@ export interface ExternalIdentity {
 }
 
 // @public
-export type ExternalRequestCloseReason = "cancelled" | "expired" | "superseded";
+export type ExternalRequestCloseReason = "cancelled" | "expired" | "superseded" | "restarted" | "stopped" | "turn_ended";
 
 // @public
 export function fieldExtensionPoints(schema: JsonSchema): Record<string, string[]>;
