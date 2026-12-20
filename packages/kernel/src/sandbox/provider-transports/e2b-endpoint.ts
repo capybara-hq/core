@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
-import type { Logger } from "@capybara-hq/plugin-sdk";
+import { type Logger, NetDeniedError } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
 import {
   createExtensionNet,
@@ -476,6 +476,18 @@ export class E2bEndpoint {
         response.headers.get("content-type")?.startsWith("application/connect+json");
       const decoded = streamed ? await firstMessage(response) : await json(response);
       return { status: response.status, body: decoded, ...(nextToken && { nextToken }) };
+    } catch (error) {
+      if (error instanceof E2bEndpointError) throw error;
+      if (error instanceof NetDeniedError)
+        throw new NetDeniedError(
+          error.code,
+          url.hostname,
+          "The E2B request was refused.",
+          error.status,
+        );
+      // A network failure can include request headers. Drop its message and cause.
+      // Once fetch starts, the create may have committed even without a reply.
+      throw new E2bEndpointError("wire", undefined, false, true);
     } finally {
       call.dispose();
     }

@@ -5,6 +5,7 @@ import { STANDARD_CAPACITY } from "../../src/config/capacity-presets.js";
 import {
   type ChildInvoke,
   childInvokeSchema,
+  e2bChildInvokeSchema,
 } from "../../src/extensions/isolated/child-protocol.js";
 import {
   DeviceCleanupAllowance,
@@ -542,4 +543,13 @@ it("limits erasure to one permit until the underlying work drains", async () => 
     return work;
   });
   expect(next).toBe(true);
+});
+
+it("forbids config on E2B tickets while other device execs still require it", () => {
+  const ticket = { callback: "device-provider.exec", invocation: "one", args: [] };
+  const configured = { ...ticket, configVersion: "v1" };
+  expect(e2bChildInvokeSchema.safeParse(ticket).success).toBe(true);
+  expect(e2bChildInvokeSchema.safeParse(configured).success).toBe(false);
+  expect(childInvokeSchema.safeParse(ticket).success).toBe(false);
+  expect(childInvokeSchema.safeParse(configured).success).toBe(true);
 });

@@ -49,6 +49,7 @@ import {
   childConfigRetireSchema,
   childInitSchema,
   childInvokeSchema,
+  e2bChildInvokeSchema,
   ISOLATED_CONFIG_BYTES,
   ISOLATED_CONFIG_VERSIONS,
   ISOLATED_DB_LEASE,
@@ -763,7 +764,8 @@ export function createChildSession(
   ): Promise<unknown> {
     if (!ready || mode === "registration")
       throw new Error("The isolated callback lane is unavailable");
-    const frame = childInvokeSchema.safeParse(value);
+    const schema = manifest?.name === "device-e2b" ? e2bChildInvokeSchema : childInvokeSchema;
+    const frame = schema.safeParse(value);
     if (!frame.success) throw new IsolatedRpcError("invalid");
     const call = frame.data;
     if (call.configVersion !== undefined && !configs.has(call.configVersion)) {

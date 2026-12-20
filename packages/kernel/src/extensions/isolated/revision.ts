@@ -1938,6 +1938,7 @@ async function bind(
                       { ...scope, ...invocation },
                     ),
                 },
+                cloudEngines: e2b !== undefined,
                 ...(e2b?.create && { store: e2b.create.store }),
                 execInputs: () => device.credentials ?? {},
                 effective: async () => {
