@@ -172,6 +172,7 @@ type Proof = Route & { image: string; runtime: "runsc" | "runc"; imagesReady: bo
  * created container by inspect before start (spec §2.3), never claimed by attest.
  * bind commits a new immutable engine identity before it can be used. */
 export interface DockerRoute extends Route {
+  verifiedIncarnation?: (value: string) => Promise<void>;
   attest: (signal: AbortSignal) => Promise<Proof>;
   send: (wire: string, signal: AbortSignal) => Promise<unknown>;
   /** One short attached exec start: the stdin frame in, the demultiplexed stdout out. */
@@ -1088,7 +1089,11 @@ function session(
     const resourceId = p.identity.resourceId;
     requireProof(route.attach && DOCKER_ID.test(resourceId));
     // argv carries only opaque IDs (command tags); everything else travels in the frame
-    requireProof(ids.every((id) => typeof id === "string" && TAG_V7.test(id)));
+    const relay = ["service.open", "service.send", "service.poll", "service.close"].includes(sub);
+    requireProof(
+      (!relay || ids.length === 1) &&
+        ids.every((id) => typeof id === "string" && (relay ? UUID_V4 : TAG_V7).test(id)),
+    );
     // A frame with credentials is serialized here, right before its exchange, and never kept.
     const frame = requestFrame({
       ...fields,
@@ -1173,6 +1178,7 @@ function session(
           (Number.isSafeInteger(version.ptraceScope) && (version.ptraceScope as number) >= 1)),
       "The sandbox agent does not match the pinned version.",
     );
+    return settled.incarnation;
   }
   return { n, request, removeOwn, inspect, verifyVolume, volumes, agent, prepare, guard };
 }
@@ -1776,7 +1782,8 @@ export function dockerTransport(
        */
       async function preparedOrRemoved(live: readonly string[]) {
         try {
-          await s.prepare(live);
+          const incarnation = await s.prepare(live);
+          await route.verifiedIncarnation?.(incarnation);
         } catch (error) {
           try {
             const path = `containers/${names.container}`;
@@ -2380,12 +2387,14 @@ export const DOCKER_TRANSPORT_DECLARATIONS = {
   hostServices: false,
 } as const;
 
-/**
- * The provider methods the transport serves (spec §2.7). A revision's other methods are dropped
- * from its descriptor, so services (`ensureService`, `stopService`, `serviceRequest`, `openStream`
- * and the rest) answer `capability_missing` until F1; `syncServiceNetwork` stays the child's
- * deny-all snapshot.
- */
+export const dockerServiceMethods: ReadonlySet<string> = new Set([
+  "ensureService",
+  "serviceStatus",
+  "stopService",
+  "serviceRequest",
+  "openStream",
+]);
+/** Host services and private networking remain unavailable. */
 export const DOCKER_TRANSPORT_METHODS: ReadonlySet<string> = new Set([
   "report",
   "lowerCeiling",
@@ -2407,5 +2416,84 @@ export const DOCKER_TRANSPORT_METHODS: ReadonlySet<string> = new Set([
   "stat",
   "list",
   "scan",
+  ...dockerServiceMethods,
   "syncServiceNetwork",
 ]);
+
+export function decodeDockerServiceBytes(value: unknown) {
+  return base64(value, 64 * 1024);
+}
+
+export async function dockerServiceFrame(
+  route: DockerRoute,
+  p: DockerProfile,
+  check: Check,
+  signal: AbortSignal,
+  incarnation: string,
+  verb: string,
+  fields: Record<string, unknown>,
+  ids: string[],
+) {
+  requireProof(
+    [
+      "service.ensure",
+      "service.status",
+      "service.stop",
+      "service.open",
+      "service.send",
+      "service.poll",
+      "service.close",
+    ].includes(verb),
+  );
+  requireProof(ids.length === (verb === "service.status" || verb === "service.stop" ? 0 : 1));
+  requireProof(
+    incarnation && (fields.incarnation === undefined || fields.incarnation === incarnation),
+  );
+  const s = checkedSession(route, p, check, signal);
+  const info = await s.inspect();
+  requireProof(info && checkContainer(info, p) === "running");
+  return s.agent(verb, { ...fields, incarnation }, ids);
+}
+
+function checkedSession(route: DockerRoute, p: DockerProfile, check: Check, signal: AbortSignal) {
+  validate(route, p);
+  requireProof(DOCKER_ID.test(p.identity.resourceId));
+  return session(
+    route,
+    p,
+    async () => {
+      await check();
+      const proof = await route.attest(signal);
+      requireProof(
+        proof.engineId === p.identity.engineId &&
+          proof.deploymentId === p.identity.deploymentId &&
+          proof.origin === route.origin &&
+          proof.runtime === p.runtime &&
+          proof.image === p.image,
+      );
+      await check();
+    },
+    signal,
+  );
+}
+
+/** The grant worker owns the debt. This operation cannot start or unpause the instance. */
+export async function stopDockerLaunches(
+  route: DockerRoute,
+  p: DockerProfile,
+  tags: readonly string[],
+  check: Check,
+  signal: AbortSignal,
+) {
+  requireProof(
+    tags.length > 0 &&
+      tags.length <= MAX_KILL_TAGS &&
+      new Set(tags).size === tags.length &&
+      tags.every((t) => TAG_V7.test(t)),
+  );
+  const s = checkedSession(route, p, check, signal);
+  const info = await s.inspect();
+  requireProof(info && checkContainer(info, p) === "running");
+  const result = killValue(await s.agent("kill", { tags }, tags), tags);
+  requireProof(tags.every((tag) => result.stopped.includes(tag)));
+}

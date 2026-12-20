@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { FakeAgentServices } from "../helpers/fake-agent-services.js";
 import { completeFrame, type FakeEngine, jsonReply, multiplexed } from "./device-engine-fakes.js";
 
 /** The agent's canonical JSON (image contract v2): keys sorted at every level, no whitespace. */
@@ -104,7 +105,7 @@ export function startDockerSim(engine: FakeEngine, agentDigest: string) {
   const files = new Map<string, Buffer>();
   const empty = (status = 204) => `HTTP/1.1 ${status} Status\r\nContent-Length: 0\r\n\r\n`;
   const missing = () => jsonReply(404, { message: "No such object" });
-  let incarnation = 0;
+  const services = new FakeAgentServices();
   /** A container's networks: its NetworkMode and its named endpoints. */
   const networksOf = (c: Container) => {
     const host = c.body.HostConfig as Record<string, unknown>;
@@ -365,7 +366,10 @@ export function startDockerSim(engine: FakeEngine, agentDigest: string) {
     const sub = exec?.cmd[1] ?? "";
     const f = JSON.parse(bytes.toString()) as Record<string, unknown>;
     sim.frames.push({ sub, frame: f });
-    const value = sim.agent?.(sub, answer(sub, f)) ?? answer(sub, f);
+    const result = sub.startsWith("service.")
+      ? { t: "result", ok: true, value: services.run(sub, exec?.cmd[2] ?? "", f) }
+      : answer(sub, f);
+    const value = sim.agent?.(sub, result) ?? result;
     return multiplexed([2, "diagnostics\n"], [1, frame(value)]);
   };
   const commands = sim.commands;
@@ -376,10 +380,9 @@ export function startDockerSim(engine: FakeEngine, agentDigest: string) {
     const path = String(f.path ?? "");
     switch (sub) {
       case "settle":
-        incarnation++;
-        return ok({ incarnation: `inc${incarnation}`, swept: 0 });
+        return ok({ incarnation: "one", swept: 0 });
       case "harden":
-        return ok({ hardened: true, incarnation: `inc${incarnation}` });
+        return ok({ hardened: true, incarnation: "one" });
       case "version":
         return ok({ contract: 2, treeSha256: agentDigest, ptraceScope: 1, workspaceChecked: true });
       case "file.write": {
@@ -418,7 +421,7 @@ export function startDockerSim(engine: FakeEngine, agentDigest: string) {
           pid: 42,
           startTime: 1234,
           bootId: "boot",
-          incarnation: `inc${incarnation}`,
+          incarnation: "one",
           startedAt: "2026-12-19T00:00:00.000Z",
         });
       case "status":
@@ -435,6 +438,7 @@ export function startDockerSim(engine: FakeEngine, agentDigest: string) {
             : { chunks: [], next: Number(f.offset), done: true, truncated: false },
         );
       case "kill":
+        services.run("kill", "", f);
         return ok({ killed: f.tags, stopped: f.tags });
       case "scan":
         return ok(

@@ -2,17 +2,20 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { DeviceProvider } from "@capybara-hq/plugin-sdk";
+import type { DeviceProvider, DeviceStream } from "@capybara-hq/plugin-sdk";
 import {
   DEVICE_PROVIDER_EXTENSION_POINT,
   deviceExecTag,
   isDeviceRequestNotSent,
 } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis } from "@capybara-hq/testing";
+import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { summarize } from "../../../testing/src/isolation-load/stats.js";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { stopBinding } from "../../src/devices/grant-lifecycle.js";
+import { GrantWorker } from "../../src/devices/grant-worker.js";
 import type { DeviceWorkCall } from "../../src/extensions/isolated/codecs/device-arguments.js";
 import { isolatedRevisionOf } from "../../src/extensions/isolated/cold-start.js";
 import {
@@ -25,6 +28,7 @@ import { invokeIsolatedDevice } from "../../src/extensions/isolated/revision.js"
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
+import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import * as createPolicy from "../../src/sandbox/device-engine-guard/create-body.js";
 import * as engineWire from "../../src/sandbox/device-engine-guard/engine-wire.js";
 import { startDeviceEngineGuard } from "../../src/sandbox/device-engine-guard/guard.js";
@@ -46,6 +50,7 @@ import {
   type OpenedDockerRoute,
 } from "../../src/sandbox/device-engine-pairing/routes.js";
 import { DockerAllocations } from "../../src/sandbox/docker-allocations.js";
+import { mintStreamBinding } from "../../src/sandbox/stream-binding.js";
 import { startKernel, type TestKernel } from "../helpers/runs.js";
 import { seedDevice } from "../helpers/sandbox.js";
 import { seedConversation } from "../helpers/tool-fixtures.js";
@@ -173,7 +178,7 @@ beforeAll(async () => {
       callerSecret: TEST_CALLER_SECRET,
       images: name === "fixture" ? { sandbox: SANDBOX_IMAGE, egress: EGRESS_IMAGE } : images,
       ...(probeEngine && { probeSocket }),
-      limits: { connections: 8, perSource: 4, attestBurst: 512 },
+      limits: { connections: 8, perSource: 4, attestBurst: 1024 },
       allowMissingSourceForTests: !real,
     });
     guards.set(name, guard);
@@ -646,7 +651,25 @@ for (const mode of ["device-only", "paired"] as const) {
               provider,
               point: DEVICE_PROVIDER_EXTENSION_POINT,
               method: call.method,
-              principal: { kind: "worker" },
+              principal: { kind: "account", accountId, conversationId },
+              ...(call.method === "openStream" && {
+                stream: mintStreamBinding({
+                  orgId,
+                  accountId,
+                  conversationId,
+                  rootConversationId: conversationId,
+                  deviceId,
+                  provider,
+                  service: call.args.target.service,
+                  holdToken: "c7",
+                  ticketHash: "a".repeat(64),
+                  connectionId: "c7",
+                  expiresAt: performance.now() + 30000,
+                  maxBytes: 1024,
+                  holdLive: async () => true,
+                  connectionLive: () => true,
+                }),
+              }),
               holder: "c7",
               exclusive: true,
               revision: "c7",
@@ -711,9 +734,188 @@ for (const mode of ["device-only", "paired"] as const) {
           })) as { id: string };
           const h = { id: handle.id, networkFence: fence };
           await update()
-            .set({ handle: JSON.stringify(handle), status: "running" })
+            .set({
+              handle: JSON.stringify(handle),
+              status: "running",
+              instance_limits: JSON.stringify({
+                mode: "sandbox",
+                network: { kind: "allowlist", hosts: ["example.com"] },
+                networkGeneration: 1,
+                docker: limits,
+              }),
+            })
             .execute();
           try {
+            const service = "demo.echo";
+            const source = `
+const path=process.env.CAPYBARA_SERVICE_SOCKET;
+require("node:net").createServer(s=>{
+ let b=Buffer.alloc(0),kind;
+ s.on("error",()=>{});
+ s.on("data",d=>{
+   b=Buffer.concat([b,d]);
+   while(b.length>=4 && b.length>=4+b.readUInt32BE()){
+     const n=4+b.readUInt32BE(), m=b.subarray(0,n); b=b.subarray(n);
+     if(!kind)kind=JSON.parse(m.subarray(4)).kind;
+     else if(kind==="request")s.end(m);else s.write(m);
+   }
+ });
+}).listen(path,()=>require("node:fs").chmodSync(path,0o600));`;
+            for (const index of [0, 1]) {
+              const spec = {
+                name: service,
+                entry: "main.js",
+                args: [],
+                runtime: "node" as const,
+                files: { "main.js": Buffer.from(`${source} // ${index}`) },
+              };
+              expect(
+                await dispatch(index, { method: "ensureService", args: { h, spec, rules } }),
+              ).toMatchObject({ state: "running" });
+            }
+            const serviceArgs = { h, name: service };
+            expect(await dispatch(0, { method: "serviceStatus", args: serviceArgs })).toMatchObject(
+              { state: "running" },
+            );
+            if (sim) {
+              const before = sim.frames.length;
+              await expect(
+                dispatch(0, {
+                  method: "serviceStatus",
+                  args: { ...serviceArgs, h: { ...h, networkFence: { token: 2 } } },
+                }),
+              ).rejects.toThrow();
+              expect(sim.frames).toHaveLength(before);
+            }
+            const echoed = await dispatch(1, {
+              method: "serviceRequest",
+              args: { ...serviceArgs, body: bytes, timeoutMs: 10000 },
+            });
+            expect(Buffer.from(echoed as Uint8Array)).toEqual(bytes);
+            const stream = (await dispatch(0, {
+              method: "openStream",
+              args: { h, target: { service } },
+            })) as DeviceStream;
+            try {
+              await stream.send(bytes);
+              expect(
+                Buffer.from((await stream.messages[Symbol.asyncIterator]().next()).value),
+              ).toEqual(bytes);
+            } finally {
+              stream.close();
+              await stream.closed;
+            }
+            if (sim) {
+              const frames = sim.frames.filter((f) => f.sub.startsWith("service."));
+              expect(frames.filter((f) => f.sub === "service.close")).toHaveLength(2);
+              for (const f of frames) expect(f.frame.incarnation).toBe("one");
+            }
+            const tags = await db()
+              .selectFrom("device_docker_service_tags")
+              .selectAll()
+              .where("org_id", "=", orgId)
+              .where("device_id", "=", deviceId)
+              .execute();
+            expect(tags).toHaveLength(2);
+            expect(tags[0]?.binding_id).toBe(tags[1]?.binding_id);
+            if (!paired) {
+              const bindingId = tags[0]?.binding_id;
+              if (!bindingId) throw Error("Missing Docker service binding");
+              const binding = await db()
+                .selectFrom("device_work_bindings")
+                .selectAll()
+                .where("org_id", "=", orgId)
+                .where("id", "=", bindingId)
+                .executeTakeFirstOrThrow();
+              await kernel(0)
+                .app.get(TransactionHost)
+                .run(async () => {
+                  await stopBinding(db(), { add: vi.fn() }, binding, "revoked");
+                });
+              const debt = () =>
+                db()
+                  .selectFrom("device_provider_stop_evidence")
+                  .select("settled_at")
+                  .where("org_id", "=", orgId)
+                  .where("source_id", "=", bindingId)
+                  .executeTakeFirstOrThrow();
+              expect((await debt()).settled_at).toBeNull();
+              const run = (index: number) =>
+                kernel(index).app.get(GrantWorker).process({
+                  kind: "stop",
+                  orgId,
+                  deviceId,
+                  id: bindingId,
+                  revision: binding.revision,
+                });
+              const kills = () =>
+                sim?.frames
+                  .filter((f) => f.sub === "kill")
+                  .flatMap((f) => f.frame.tags as string[]);
+              if (sim) {
+                const container = [...sim.containers.values()].find((c) => c.id === handle.id);
+                if (!container) throw Error("Missing Docker service container");
+                const labels = container.body.Labels as Record<string, string>;
+                const host = container.body.HostConfig as Record<string, unknown>;
+                for (const [target, key, invalid] of [
+                  [container, "id", "dc".repeat(32)],
+                  [container, "id", ""],
+                  [container, "status", "paused"],
+                  [labels, "binding", randomUUID()],
+                  [labels, "binding", undefined],
+                  [host, "Memory", 1234],
+                  [host, "Memory", undefined],
+                ] as const) {
+                  const original = Reflect.get(target, key);
+                  Reflect.set(target, key, invalid);
+                  try {
+                    await expect(run(0)).rejects.toThrow();
+                    expect((await debt()).settled_at).toBeNull();
+                    expect(kills()).toEqual([]);
+                  } finally {
+                    Reflect.set(target, key, original);
+                  }
+                }
+                const enrolled = await pairing(0).read();
+                if (!enrolled) throw Error("Missing pairing");
+                for (const invalid of [
+                  { engine_id: randomUUID() },
+                  { deployment_id: randomUUID() },
+                ]) {
+                  const read = vi
+                    .spyOn(pairing(0), "read")
+                    .mockResolvedValue({ ...enrolled, ...invalid });
+                  try {
+                    await expect(run(0)).rejects.toThrow();
+                    expect((await debt()).settled_at).toBeNull();
+                    expect(kills()).toEqual([]);
+                  } finally {
+                    read.mockRestore();
+                  }
+                }
+              }
+              const deliveries = await Promise.allSettled([run(0), run(1)]);
+              if (deliveries[0].status === "rejected" && deliveries[1].status === "rejected")
+                throw deliveries[0].reason;
+              expect((await debt()).settled_at).toBeInstanceOf(Date);
+              await run(1);
+              if (sim) {
+                expect(kills()?.sort()).toEqual(tags.map((t) => t.tag).sort());
+                expect(sim.frames.filter((f) => f.sub === "kill")).toHaveLength(1);
+              }
+              expect(
+                await dispatch(1, { method: "serviceStatus", args: serviceArgs }),
+              ).toMatchObject({ state: "stopped" });
+              expect(
+                await db()
+                  .selectFrom("audit_events")
+                  .selectAll()
+                  .where("org_id", "=", orgId)
+                  .where("action", "=", "device.docker_service_stop")
+                  .where("target", "=", bindingId)
+                  .execute(),
+              ).toHaveLength(2);
+            }
             const req = {
               actor: { accountId, conversationId },
               command: "echo ok",
@@ -763,7 +965,21 @@ for (const mode of ["device-only", "paired"] as const) {
             ).toContainEqual(expect.objectContaining({ path: "/workspace" }));
             await dispatch(0, { method: "suspend", args: { h } });
             expect(await dispatch(1, { method: "resume", args: { h, rules } })).toBe("resumed");
-            if (sim) expect(sim.frames.filter((f) => f.sub === "settle")).toHaveLength(2);
+            if (sim) {
+              const settled = sim.frames.filter((f) => f.sub === "settle");
+              expect(settled).toHaveLength(2);
+              const resumed = settled[1];
+              if (!resumed) throw Error("Missing resume frame");
+              expect((resumed.frame.live as string[]).sort()).toEqual(
+                paired ? tags.map((t) => t.tag).sort() : [],
+              );
+            }
+            if (paired) {
+              expect(
+                await dispatch(1, { method: "serviceStatus", args: serviceArgs }),
+              ).toMatchObject({ state: "running" });
+              await dispatch(1, { method: "stopService", args: serviceArgs });
+            }
             const guard = guards.get(paired ? "paired" : "local");
             if (!guard) throw Error("No guard");
             for (const reason of ["abort", "revoke"] as const) {
@@ -897,7 +1113,12 @@ for (const mode of ["device-only", "paired"] as const) {
           }
         });
       } finally {
-        await rawDb.destroy();
+        // Reset the insert-only ledger as the disposable test database owner.
+        try {
+          await sql`TRUNCATE capybara.device_docker_service_tags`.execute(rawDb);
+        } finally {
+          await rawDb.destroy();
+        }
       }
     });
   }

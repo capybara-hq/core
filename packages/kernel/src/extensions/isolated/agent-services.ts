@@ -139,6 +139,7 @@ export async function serviceRelay(
     if (ended || performance.now() >= deadline || lifetime.signal.aborted) refuse();
     if (viewer && !(await untilAborted(viewer.holdLive(), lifetime.signal))) refuse();
     await untilAborted(vm.check(), lifetime.signal);
+    if (vm.incarnation !== incarnation) refuse();
     if (ended || performance.now() >= deadline || lifetime.signal.aborted) refuse();
   }
   async function step(method: string, fields: Record<string, unknown>) {

@@ -124,6 +124,7 @@ export const AUDIT_ACTION_KEYS: Readonly<Record<string, string>> = {
   "device.cloud_legacy_delete_requested": "deviceCloudLegacyDeleteRequested",
   "device.cloud_legacy_deleted": "deviceCloudLegacyDeleted",
   "device_engine.enrolled": "deviceEngineEnrolled",
+  "device.docker_service_stop": "deviceDockerServiceStop",
   "device_engine.mode_raised": "deviceEngineModeRaised",
   "device_engine.reenrolled": "deviceEngineReenrolled",
   "device.command_allowed": "deviceCommandAllowed",

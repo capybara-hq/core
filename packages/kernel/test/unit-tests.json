@@ -88,6 +88,7 @@
   "evals/snapshot.unit.test.ts",
   "evals/trajectory.test.ts",
   "extensions/admission.test.ts",
+  "extensions/agent-services.test.ts",
   "extensions/ark-discovery.test.ts",
   "extensions/auto-grant.test.ts",
   "extensions/bootstrap-download-retry.test.ts",

@@ -4,7 +4,12 @@ import { AGENT_ENTRY } from "../device-engine-guard/create-body.js";
 import { DEVICE_ENGINE_API } from "../device-engine-guard/engine-wire.js";
 import { GuardRefusal } from "../device-engine-guard/reasons.js";
 import { isStrictObject, parseStrictJson } from "../device-engine-guard/strict-json.js";
-import type { DockerRoute } from "../provider-transports/docker.js";
+import {
+  type DockerProfile,
+  type DockerRoute,
+  dockerNames,
+  stopDockerLaunches,
+} from "../provider-transports/docker.js";
 import {
   type AttestAnswer,
   type EngineRequirement,
@@ -195,11 +200,18 @@ class Route {
   constructor(
     private readonly pairings: DeviceEnginePairings,
     private readonly config: KernelConfigService,
-    private readonly options: DockerRouteOptions,
+    private readonly options: Omit<DockerRouteOptions, "placement"> & {
+      placement: EnginePlacement | null;
+    },
     readonly origin: string,
     readonly deploymentId: string,
     readonly runtime: EngineRuntime,
     private readonly acceptTestSource: (() => boolean) | undefined,
+    private readonly ledger?: {
+      required: EngineRequirement;
+      name: string;
+      tags: readonly string[];
+    },
   ) {
     options.signal.addEventListener("abort", () => this.close(), { once: true });
   }
@@ -222,7 +234,9 @@ class Route {
     signal.throwIfAborted();
     this.attested = false;
     if (this.dead) this.fail("connection_lost");
-    const required = await requirementOf(this.options.placement);
+    const required =
+      this.ledger?.required ??
+      (this.options.placement && (await requirementOf(this.options.placement)));
     if (!required) this.fail("placement_refused");
     const settings = configured(this.config);
     if (!settings || settings.origin !== this.origin || settings.deploymentId !== this.deploymentId)
@@ -257,7 +271,11 @@ class Route {
     if (answer.deploymentId !== this.deploymentId) this.fail("deployment_mismatch");
     let row: Awaited<ReturnType<DeviceEnginePairings["forAttest"]>>;
     try {
-      row = await this.pairings.forAttest(answer, required.mode);
+      if (this.ledger) {
+        const enrolled = await this.pairings.read();
+        if (!enrolled) this.fail("engine_changed");
+        row = enrolled;
+      } else row = await this.pairings.forAttest(answer, required.mode);
     } catch (error) {
       this.close();
       throw error;
@@ -427,6 +445,15 @@ class Route {
     wire: Wire,
   ): "pull" | "create" | "inspect" | "start" | "exec" | "exec-inspect" | "plain" {
     const rest = wire.path.slice(DEVICE_ENGINE_API.length);
+    if (this.ledger) {
+      const id = /^\/exec\/([a-f0-9]{64})\/json$/.exec(rest)?.[1];
+      if (
+        Object.keys(wire.query).length ||
+        (!(id && this.execs.get(id)?.kill && wire.method === "GET") &&
+          !ledgerRequest(this.ledger.name, this.ledger.tags, wire.method, rest, wire.body))
+      )
+        this.fail("request_refused");
+    }
     const images = this.options.images;
     if (wire.method === "POST" && rest === "/images/create") {
       const keys = Object.keys(wire.query);
@@ -573,6 +600,25 @@ class Route {
     }
     return value;
   }
+}
+
+/** Only the two requests before the checked, route-local exec inspect and attach. */
+export function ledgerRequest(
+  name: string,
+  tags: readonly string[],
+  method: string,
+  path: string,
+  body: Wire["body"],
+) {
+  if (method === "GET") return path === `/containers/${name}/json` && body === undefined;
+  return (
+    method === "POST" &&
+    path === `/containers/${name}/exec` &&
+    killExec(body) &&
+    Array.isArray(body?.Cmd) &&
+    body.Cmd.length === tags.length + 2 &&
+    body.Cmd.slice(2).every((tag, index) => tag === tags[index])
+  );
 }
 
 /** The agent's `kill <tag…>` exec body: its one entry point, the verb and at least one tag. */
@@ -728,6 +774,71 @@ export class DeviceEngineRoutes {
       close: () => route.close(),
       isOpen: () => route.open,
     };
+  }
+
+  /** Never return this route to a caller. It cannot enroll, publish or unpause. */
+  async stopLaunches(
+    profile: DockerProfile,
+    tags: readonly string[],
+    signal: AbortSignal,
+    check: () => Promise<void>,
+  ) {
+    await check();
+    const settings = configured(this.config);
+    const pair = await this.pairings.read();
+    const i = profile.identity;
+    if (
+      !settings ||
+      !pair ||
+      pair.engine_id !== i.engineId ||
+      pair.deployment_id !== i.deploymentId ||
+      settings.deploymentId !== i.deploymentId
+    )
+      refuseRoute("engine_changed");
+    const deny = (): never => refuseRoute("request_refused");
+    const route = new Route(
+      this.pairings,
+      this.config,
+      {
+        placement: null,
+        images: { sandbox: profile.image, egress: profile.egressImage },
+        deviceId: i.deviceId,
+        egressNetwork: profile.egress.network,
+        bind: deny,
+        secret: deny,
+        signal,
+      },
+      settings.origin,
+      settings.deploymentId,
+      profile.runtime,
+      this.acceptTestSource,
+      {
+        required: { mode: pair.mode, runtime: profile.runtime },
+        name: dockerNames(i.deviceId, i.generation).container,
+        tags,
+      },
+    );
+    route.engineId = i.engineId;
+    try {
+      await stopDockerLaunches(
+        {
+          engineId: i.engineId,
+          deploymentId: i.deploymentId,
+          origin: settings.origin,
+          attest: (s) => route.attest(s),
+          send: (wire, s) => route.send(wire, s),
+          attach: (wire, stdin, s) => route.attach(wire, stdin, s),
+          bind: deny,
+          secret: deny,
+        },
+        profile,
+        tags,
+        check,
+        signal,
+      );
+    } finally {
+      route.close();
+    }
   }
 
   /**

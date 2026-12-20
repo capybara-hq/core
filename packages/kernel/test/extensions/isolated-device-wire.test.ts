@@ -189,7 +189,7 @@ function provider() {
   };
 }
 describe("device-provider@2", () => {
-  it("serves device-docker only the transport's methods: services answer capability_missing", () => {
+  it("serves only sandbox services on Docker", () => {
     const services = [
       "ensureService",
       "serviceStatus",
@@ -198,7 +198,7 @@ describe("device-provider@2", () => {
       "serviceRequest",
       "openStream",
       "stopTree",
-    ];
+    ] as const;
     const all = {
       ...provider(),
       ...Object.fromEntries(
@@ -212,7 +212,10 @@ describe("device-provider@2", () => {
       "device-docker",
       describeDeviceProvider("device-docker", all),
     );
-    for (const method of services) expect(docker.methods).not.toContain(method);
+    for (const method of services)
+      expect(docker.methods.includes(method)).toBe(
+        !["stopHostService", "stopTree"].includes(method),
+      );
     for (const method of ["syncServiceNetwork", "exec", "kill", "backgroundStatus", "readFile"])
       expect(docker.methods).toContain(method);
     // Another plugin keeps every method it has.

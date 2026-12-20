@@ -106,6 +106,12 @@ export class GrantWorker {
         const result = await this.prepare(job);
         if (!result) return;
         const { b, handle, provider } = result;
+        if (provider === "device-docker") {
+          if (!this.emergency || !b.docker_allocation_id) throw deferred();
+          return this.emergency.dockerTree(b, async (active) =>
+            this.receipt(job, b, handle, active),
+          );
+        }
         if (provider === "device-e2b") {
           if (!this.emergency || !b.e2b_allocation_id) throw deferred();
           return this.emergency.e2bTree(b, async (active) => this.receipt(job, b, handle, active));
@@ -274,6 +280,11 @@ export class GrantWorker {
       !b.placement_id
     )
       return;
+    if (device.provider === "device-docker") {
+      if (!b.docker_allocation_id || b.machine_id || b.epoch || b.e2b_allocation_id)
+        throw deferred();
+      return { b, handle: { id: b.instance_id }, provider: device.provider };
+    }
     if (device.provider === "device-e2b") {
       if (!b.e2b_allocation_id || b.machine_id || b.epoch) throw deferred();
       return { b, handle: { id: b.instance_id }, provider: device.provider };
@@ -339,6 +350,7 @@ export class GrantWorker {
       b.service !== sent.service ||
       b.placement_id !== sent.placement_id ||
       b.e2b_allocation_id !== sent.e2b_allocation_id ||
+      b.docker_allocation_id !== sent.docker_allocation_id ||
       b.tree_id !== sent.tree_id
     )
       return;
@@ -354,7 +366,8 @@ export class GrantWorker {
       .where("org_id", "=", job.orgId)
       .where("id", "=", b.id)
       .execute();
-    if (b.e2b_allocation_id) {
+    const allocationId = b.docker_allocation_id ?? b.e2b_allocation_id;
+    if (allocationId) {
       await this.db
         .updateTable("device_provider_stop_evidence")
         .set({ settled_at: sql<Date>`clock_timestamp()` })
@@ -364,7 +377,7 @@ export class GrantWorker {
         .where("source_id", "=", b.id)
         .where("target_kind", "=", "tree")
         .where("target_id", "=", JSON.stringify([b.placement_id, b.tree_id]))
-        .where("allocation_id", "=", b.e2b_allocation_id)
+        .where("allocation_id", "=", allocationId)
         .where("retired_at", "is", null)
         .where("settled_at", "is", null)
         .returning("obligation_id")

@@ -786,3 +786,52 @@ it("preserves owner and runtime execution on all seven split routines across rep
     expect(await cloudRoleProblem(tx)).toBeUndefined();
   });
 });
+
+it("keeps every Docker service launch immutable until terminal erasure", async () => {
+  const owner = randomUUID(),
+    device = randomUUID(),
+    binding = randomUUID();
+  await sql`INSERT INTO capybara.accounts(id,display_name,status) VALUES (${owner},'Owner','active')`.execute(
+    db,
+  );
+  await sql`INSERT INTO capybara.devices(id,org_id,owner_kind,owner_account_id,provider)
+    VALUES (${device},'one','personal',${owner},'device-docker')`.execute(db);
+  const allocation = await reserve("one", device);
+  await sql`UPDATE capybara.device_provider_allocations SET state='bound', engine_resource_id=repeat('a',64)
+    WHERE allocation_id=${allocation}`.execute(db);
+  await sql`UPDATE capybara.device_provider_allocations SET docker_incarnation=gen_random_uuid()::text WHERE allocation_id=${allocation}`.execute(
+    db,
+  );
+  await sql`INSERT INTO capybara.device_work_bindings
+    (id,org_id,device_id,account_id,instance_id,service,placement_id,tree_id,required_scope,status,docker_allocation_id)
+    VALUES (${binding},'one',${device},${owner},repeat('a',64),'demo.a','placement','tree','{}','running',${allocation})`.execute(
+    db,
+  );
+  const append = (tag: string) =>
+    sql`INSERT INTO capybara.device_docker_service_tags
+    (org_id,device_id,binding_id,tag) VALUES ('one',${device},${binding},${tag})`.execute(db);
+  await append("01900000-0000-7000-8000-000000000001");
+  await append("01900000-0000-7000-8000-000000000002");
+  const remove = () =>
+    sql`DELETE FROM capybara.device_docker_service_tags WHERE binding_id=${binding}`.execute(db);
+  await expect(
+    sql`UPDATE capybara.device_docker_service_tags SET tag=tag WHERE binding_id=${binding}`.execute(
+      db,
+    ),
+  ).rejects.toMatchObject({ code: "23514" });
+  await expect(remove()).rejects.toMatchObject({ code: "23514" });
+  await sql`UPDATE capybara.device_work_bindings SET status='stopping' WHERE id=${binding}`.execute(
+    db,
+  );
+  await expect(append("01900000-0000-7000-8000-000000000003")).rejects.toMatchObject({
+    code: "23514",
+  });
+  await sql`UPDATE capybara.accounts SET status='disabled', erasure_requested=true WHERE id=${owner}`.execute(
+    db,
+  );
+  await expect(remove()).rejects.toMatchObject({ code: "23514" });
+  await sql`UPDATE capybara.devices SET deleted_at=now(), files_destroyed_at=now() WHERE id=${device}`.execute(
+    db,
+  );
+  expect((await remove()).numAffectedRows).toBe(2n);
+});

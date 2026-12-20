@@ -1391,11 +1391,11 @@ export class SandboxService {
       await release();
       throw abortReason(sig);
     }
-    // An isolated device-local point opens only a bound stream: the viewer mints the binding for
+    // Docker and isolated device-local points open only a bound stream: the viewer mints the binding for
     // this hold (its marker written before the open), and the point is bound to it, acting for
     // the binding's account. Without a binder it is refused like any unbound call.
     let streamImpl: Pick<DeviceProvider, "openStream"> = impl;
-    if (this.providers.isolatedLocal?.(p)) {
+    if (p.plugin === "device-docker" || this.providers.isolatedLocal?.(p)) {
       try {
         if (!bind) throw streamUnavailable();
         const holdToken = lease.token;

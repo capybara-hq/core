@@ -17,6 +17,6 @@ export class SandboxProviderRegistryModule {}
 @Module({
   imports: [ExtensionRegistryModule, DeviceEnginePairingModule],
   providers: [DockerDispatch, DockerAllocations],
-  exports: [DockerDispatch],
+  exports: [DockerDispatch, DockerAllocations],
 })
 export class DockerDispatchModule {}

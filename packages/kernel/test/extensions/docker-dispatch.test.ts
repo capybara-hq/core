@@ -397,7 +397,7 @@ function facade(replace = false) {
       ),
     );
   const report = () => entry.impl.report({ deviceId } as never, new AbortController().signal);
-  return { settings, prepare, work, scope, grant, invoke, report, activate };
+  return { settings, prepare, work, scope, grant, invoke, report, activate, providers, entry };
 }
 it("never dispatches a Docker work method on an unbound plugin", async () => {
   const t = facade();
@@ -634,4 +634,14 @@ it("refuses isolated Docker without the device provider fixture flag", async () 
       grant: {},
     } as never),
   ).rejects.toThrow(/trusted/);
+});
+
+it("requires a viewer binding before a Docker stream can prepare a route", async () => {
+  const t = facade();
+  const open = t.providers.bound(t.entry, t.scope).impl.openStream;
+  if (!open) throw Error("Missing Docker stream method");
+  await expect(
+    withOrgScope("org", () => open(handle, { service: "demo.echo" }, new AbortController().signal)),
+  ).rejects.toThrow();
+  expect(t.prepare).not.toHaveBeenCalled();
 });

@@ -113,6 +113,7 @@ interface Harness {
 
 function harness(
   o: {
+    docker?: boolean;
     isolated?: boolean;
     openFails?: boolean;
     openError?: unknown;
@@ -158,7 +159,9 @@ function harness(
   const holderAddress = vi.fn(async () => "http://127.0.0.1:9");
   const viewers = new DeviceStreamViewers(
     {
-      takeTicket: vi.fn(async () => record) as never,
+      takeTicket: vi.fn(async () =>
+        o.docker ? { ...record, providerName: "device-docker" } : record,
+      ) as never,
       ticketCheck: ticketCheck as never,
     },
     { holdForStream: holdForStream as never },
@@ -171,7 +174,7 @@ function harness(
       holderAddress,
       servingConnectionId: () => ("servingConnection" in o ? o.servingConnection : "connection-1"),
     },
-    { forDevice: (async () => ({ plugin: "device-local" })) as never },
+    { forDevice: (async () => (o.docker ? {} : { plugin: "device-local" })) as never },
     { db: {} } as never,
     {
       lease: vi.fn(async (key: string, _v: string, ttl: number) => {
@@ -372,5 +375,19 @@ it("ends a bound view with 1012 when a send reaches the byte cap", async () => {
   v.client.send(Buffer.from("past the cap"));
   expect(await v.closed).toEqual({ code: VIEWER_CLOSE.restart, reason: "stream cap" });
   await v.served;
+  expect(x.release).toHaveBeenCalledOnce();
+});
+
+it("binds a Docker viewer to its hold without a machine connection", async () => {
+  const x = harness({ docker: true, servingConnection: undefined, openFails: true });
+  const v = await view(x, ticket());
+  await v.served;
+  expect(x.order).toEqual(["hold", "marker", "open"]);
+  expect(x.bindings[0]).toMatchObject({
+    provider: "device-docker",
+    holdToken: "hold-1",
+    service: "demo.echo",
+  });
+  expect(x.holderAddress).not.toHaveBeenCalled();
   expect(x.release).toHaveBeenCalledOnce();
 });

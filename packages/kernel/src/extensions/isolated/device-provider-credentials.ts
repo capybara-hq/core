@@ -63,7 +63,9 @@ const docker = z.strictObject({ registryAuth: value });
  * allocation and the independently retained destination. No caller-selected key. */
 export async function resolveCloudCredentials(
   bound: BoundDeviceCall,
-  engine: CloudEngine,
+  engine:
+    | CloudEngine
+    | Pick<Extract<CloudEngine, { kind: "device-docker" }>, "kind" | "route" | "profile">,
   store: DeviceCredentialStore,
 ) {
   const scope = currentScope();

@@ -15,6 +15,7 @@ import { LockService } from "../infra/lock/lock.service.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { linkSignals } from "../linked-signal.js";
 import { untilAborted } from "../until-aborted.js";
+import { DockerAllocations } from "./docker-allocations.js";
 import { E2bMaintenance } from "./e2b-maintenance.js";
 import { type OperationIntent, SandboxOperationIntents } from "./operation-intents.js";
 import { OPERATION_REVOKE, verifiedTag } from "./operation-revoke.js";
@@ -73,6 +74,7 @@ export class DeviceStopHost {
     @Inject(DialInRelay) private readonly relay: DialInRelay,
     @Inject(DeviceProviders) private readonly providers: DeviceProviders,
     @Inject(E2bMaintenance) readonly e2b?: E2bMaintenance,
+    @Inject(DockerAllocations) readonly docker?: DockerAllocations,
   ) {}
   missingLocal(provider: string) {
     return provider === LOCAL_DEVICE_PROVIDER && !this.providers.forDevice(provider);
@@ -715,6 +717,80 @@ export class ProviderEmergencyStop {
       .returning("obligation_id")
       .executeTakeFirstOrThrow();
     active();
+  }
+
+  async dockerTree(
+    b: import("../devices/grant-lifecycle.js").Binding,
+    settle: (active: () => void) => Promise<void>,
+  ) {
+    const worker = this.host.docker;
+    const allocationId = b.docker_allocation_id;
+    requireStop(worker && allocationId && b.tree_id && b.placement_id && b.service);
+    const evidence = () =>
+      this.db
+        .selectFrom("device_provider_stop_evidence")
+        .select("obligation_id")
+        .where("org_id", "=", b.org_id)
+        .where("device_id", "=", b.device_id)
+        .where("source_kind", "=", "binding")
+        .where("source_id", "=", b.id)
+        .where("target_kind", "=", "tree")
+        .where("target_id", "=", JSON.stringify([b.placement_id, b.tree_id]))
+        .where("allocation_id", "=", allocationId)
+        .where("retired_at", "is", null)
+        .where("settled_at", "is", null)
+        .executeTakeFirstOrThrow();
+    const { obligation_id } = await evidence();
+    await this.direct(
+      obligation_id,
+      async (signal, active, track) => {
+        const check = async () => {
+          active();
+          requireStop((await evidence()).obligation_id === obligation_id);
+          const source = await this.db
+            .selectFrom("device_work_bindings")
+            .selectAll()
+            .where("org_id", "=", b.org_id)
+            .where("device_id", "=", b.device_id)
+            .where("id", "=", b.id)
+            .where("status", "=", "stopping")
+            .executeTakeFirstOrThrow();
+          requireStop(isDeepStrictEqual(source, b));
+          active();
+        };
+        await check();
+        // The stopping binding fences further inserts. Include every replaced launch.
+        let after: string | undefined;
+        for (;;) {
+          await check();
+          const query = this.db
+            .selectFrom("device_docker_service_tags")
+            .select("tag")
+            .where("org_id", "=", b.org_id)
+            .where("device_id", "=", b.device_id)
+            .where("binding_id", "=", b.id);
+          const tags: { tag: string }[] = await (after ? query.where("tag", ">", after) : query)
+            .orderBy("tag")
+            .limit(1000)
+            .execute();
+          if (!tags.length) {
+            requireStop(after);
+            return;
+          }
+          const send = worker.stopLaunches(
+            b,
+            tags.map((t) => t.tag),
+            signal,
+            check,
+          );
+          track(send);
+          await send;
+          if (tags.length < 1000) return;
+          after = tags.at(-1)?.tag;
+        }
+      },
+      (_, active) => settle(active),
+    );
   }
 
   async e2bTree(

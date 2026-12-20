@@ -6,17 +6,24 @@ import type { DeviceProviderAllocationsTable } from "../db/kernel-schema.js";
 import type { DeviceCall } from "../extensions/isolated/codecs/device-provider.js";
 import type { DockerRowDeps } from "../extensions/isolated/device-docker-host.js";
 import { reviewedDockerConfig } from "../extensions/isolated/docker-config.js";
+import { audit } from "../identity/audit.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { currentScope } from "../infra/database/org-scope.js";
 import { currentStore, TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import { LockService } from "../infra/lock/lock.service.js";
 import { DeviceEnginePairings } from "./device-engine-pairing/pairings.js";
 import { DeviceEngineRoutes } from "./device-engine-pairing/routes.js";
 import { type DockerResources, dockerResources } from "./docker-resources.js";
+import { networkGeneration, readInstanceLimits } from "./modes.js";
 import { reserveDeviceAllocation } from "./provider-allocation.js";
 import type { BoundDeviceCall } from "./provider-dispatch.js";
-import { type DockerProfile, dockerNames } from "./provider-transports/docker.js";
+import {
+  type DockerProfile,
+  dockerNames,
+  dockerServiceMethods,
+} from "./provider-transports/docker.js";
 
 // Reviewed release pins. Update the two guard defaults and the P2 tree pin together.
 const sandbox =
@@ -126,6 +133,7 @@ export class DockerAllocations {
     @Inject(DeviceEnginePairings) private readonly pairings: DeviceEnginePairings,
     @Inject(DeviceEngineRoutes) private readonly routes: DeviceEngineRoutes,
     @Inject(KernelConfigService) private readonly settings: KernelConfigService,
+    @Inject(LockService) private readonly locks?: LockService,
   ) {}
   @Transactional()
   private async fenced<T>(base: Base, generation: number, write: () => Promise<T>) {
@@ -284,6 +292,22 @@ export class DockerAllocations {
             .limit(4097)
             .execute()
         : [];
+    if (call.method === "resume") {
+      const keep = await this.db
+        .selectFrom("device_docker_service_tags as t")
+        .innerJoin("device_work_bindings as b", (j) =>
+          j.onRef("b.org_id", "=", "t.org_id").onRef("b.id", "=", "t.binding_id"),
+        )
+        .select("t.tag")
+        .where("t.org_id", "=", orgId)
+        .where("t.device_id", "=", deviceId)
+        .where("b.instance_id", "=", binding.instanceId)
+        .where("b.docker_allocation_id", "=", allocationId)
+        .where("b.status", "=", "running")
+        .limit(4097)
+        .execute();
+      live.push(...keep);
+    }
     const change = async (
       action: { state: "bound"; engine_resource_id: string } | { state: "retired" },
     ) => {
@@ -316,7 +340,36 @@ export class DockerAllocations {
         }
       });
     };
+    const boundAllocation = () =>
+      allocation("instance")
+        .where("allocation_id", "=", allocationId)
+        .where("state", "=", "bound")
+        .where("engine_id", "=", pair.engine_id)
+        .where("deployment_id", "=", pair.deployment_id)
+        .where("profile_digest", "=", hash);
     const deps: DockerRowDeps = {
+      ...((call.method === "create" || call.method === "resume") && {
+        verifiedIncarnation: async (value: string) => {
+          await base.check();
+          await this.fenced(base, current.generation, async () => {
+            const existing = await boundAllocation().forUpdate().executeTakeFirstOrThrow();
+            if (existing.docker_incarnation !== null) {
+              requireRow(existing.docker_incarnation === value);
+              return;
+            }
+            await this.db
+              .updateTable("device_provider_allocations")
+              .set({ docker_incarnation: value, docker_config: JSON.stringify(config) })
+              .where("org_id", "=", orgId)
+              .where("device_id", "=", deviceId)
+              .where("allocation_id", "=", allocationId)
+              .where("state", "=", "bound")
+              .where("docker_incarnation", "is", null)
+              .returning("allocation_id")
+              .executeTakeFirstOrThrow();
+          });
+        },
+      }),
       profile,
       config,
       live: live.flatMap((r) => (r.tag ? [r.tag] : [])),
@@ -355,6 +408,49 @@ export class DockerAllocations {
         },
       },
     };
+    if (dockerServiceMethods.has(call.method)) {
+      const incarnation = row.docker_incarnation;
+      requireRow(incarnation && "h" in call.args && call.args.h.networkFence);
+      const token = call.args.h.networkFence.token;
+      const locks = this.locks;
+      requireRow(locks);
+      let lost: AbortSignal | undefined;
+      const check = async () => {
+        lost?.throwIfAborted();
+        const state = await instance().executeTakeFirstOrThrow();
+        const limits = readInstanceLimits(state.instance_limits);
+        requireRow(
+          state.provider === provider &&
+            state.status === "running" &&
+            state.handle?.id === binding.instanceId &&
+            !limits.pending &&
+            !limits.unapplied &&
+            networkGeneration(state) === token,
+        );
+        await boundAllocation()
+          .where("engine_resource_id", "=", binding.instanceId)
+          .where("docker_incarnation", "=", incarnation)
+          .executeTakeFirstOrThrow();
+        lost?.throwIfAborted();
+      };
+      deps.service = {
+        incarnation,
+        check,
+        admission: this,
+        run: async (fn) => {
+          if (call.method !== "ensureService" && call.method !== "stopService") return fn();
+          return locks.run(
+            `docker-service:${allocationId}`,
+            { ttlMs: 15000, waitMs: 5000, signal: base.signal },
+            async (handle) => {
+              lost = handle.lost;
+              await check();
+              return fn();
+            },
+          );
+        },
+      };
+    }
     return {
       deps,
       binding,
@@ -362,5 +458,171 @@ export class DockerAllocations {
         if (destroy) await change({ state: "retired" });
       },
     };
+  }
+  /** Resolve only a durable debt, without loading the revision or its live grant. */
+  async stopLaunches(
+    b: import("../devices/grant-lifecycle.js").Binding,
+    tags: readonly string[],
+    signal: AbortSignal,
+    check: () => Promise<void>,
+  ) {
+    const { org_id: org, device_id: device, docker_allocation_id: id } = b;
+    requireRow(id && b.status === "stopping" && b.tree_id && b.placement_id && b.service);
+    const resolve = async () => {
+      await check();
+      const owed = await this.db
+        .selectFrom("device_docker_service_tags as t")
+        .innerJoin("device_provider_stop_evidence as e", (j) =>
+          j
+            .onRef("e.org_id", "=", "t.org_id")
+            .onRef("e.device_id", "=", "t.device_id")
+            .onRef("e.source_id", "=", "t.binding_id"),
+        )
+        .select("t.tag")
+        .where("t.org_id", "=", org)
+        .where("t.device_id", "=", device)
+        .where("t.binding_id", "=", b.id)
+        .where("t.tag", "in", tags)
+        .where("e.source_kind", "=", "binding")
+        .where("e.target_kind", "=", "tree")
+        .where("e.target_id", "=", JSON.stringify([b.placement_id, b.tree_id]))
+        .where("e.allocation_id", "=", id)
+        .where("e.retired_at", "is", null)
+        .where("e.settled_at", "is", null)
+        .execute();
+      requireRow(owed.length === tags.length && tags.length > 0);
+      const row = await this.db
+        .selectFrom("device_provider_allocations")
+        .selectAll()
+        .where("org_id", "=", org)
+        .where("device_id", "=", device)
+        .where("allocation_id", "=", id)
+        .where("provider", "=", "device-docker")
+        .where("resource_role", "=", "instance")
+        .where("state", "=", "bound")
+        .where("engine_resource_id", "=", b.instance_id)
+        .executeTakeFirstOrThrow();
+      requireRow(
+        row.docker_incarnation &&
+          row.docker_config &&
+          row.parent_fs_allocation_id &&
+          row.credential_origin === "keyless" &&
+          row.cleanup_credential_ref === null,
+      );
+      const instance = await this.db
+        .selectFrom("device_instances")
+        .select(["instance_limits", "handle"])
+        .where("org_id", "=", org)
+        .where("device_id", "=", device)
+        .where("provider", "=", "device-docker")
+        .where("status", "=", "running")
+        .executeTakeFirstOrThrow();
+      requireRow(instance.handle?.id === b.instance_id);
+      const url = this.settings.get().sandbox.dockerEngine.url;
+      const config = reviewedDockerConfig(row.docker_config, "device-only");
+      const limits = dockerResources(instance.instance_limits);
+      requireRow(url && digest(new URL(url).origin, config, limits, false) === row.profile_digest);
+      return dockerProfile(row, limits, config);
+    };
+    const profile = await resolve();
+    await this.routes.stopLaunches(profile, tags, signal, async () => {
+      await resolve();
+      signal.throwIfAborted();
+    });
+    for (const tag of tags)
+      await audit(this.db.db, {
+        orgId: org,
+        action: "device.docker_service_stop",
+        target: b.id,
+        detail: { deviceId: device, allocationId: id, tag },
+      });
+  }
+
+  @Transactional()
+  async admitService(
+    key: BoundDeviceCall,
+    writer: string,
+    accountId: string,
+    service: string,
+    tag: string,
+  ) {
+    requireRow(key.provider === "device-docker" && key.holder === writer && !!writer);
+    await this.db
+      .selectFrom("devices as d")
+      .innerJoin("device_provider_allocations as a", (j) =>
+        j.onRef("a.org_id", "=", "d.org_id").onRef("a.device_id", "=", "d.id"),
+      )
+      .select("d.id")
+      .where("d.org_id", "=", key.orgId)
+      .where("d.id", "=", key.deviceId)
+      .where("d.owner_account_id", "=", accountId)
+      .where("d.provider", "=", "device-docker")
+      .where("a.provider", "=", "device-docker")
+      .where("a.allocation_id", "=", key.generation)
+      .where("a.engine_resource_id", "=", key.instanceId)
+      .where("a.resource_role", "=", "instance")
+      .where("a.state", "=", "bound")
+      .forUpdate()
+      .executeTakeFirstOrThrow();
+    const active = await this.db
+      .selectFrom("device_work_bindings")
+      .select(["id", "status", "account_id"])
+      .where("org_id", "=", key.orgId)
+      .where("device_id", "=", key.deviceId)
+      .where("docker_allocation_id", "=", key.generation)
+      .where("instance_id", "=", key.instanceId)
+      .where("service", "=", service)
+      .where("status", "!=", "stopped")
+      .limit(2)
+      .forUpdate()
+      .execute();
+    const current = active[0];
+    if (
+      active.length > 1 ||
+      (current && (current.status !== "running" || current.account_id !== accountId))
+    )
+      throw new Error("Docker service tree unavailable");
+    const id = current?.id ?? randomUUID();
+    if (!current)
+      await this.db
+        .insertInto("device_work_bindings")
+        .values({
+          id,
+          org_id: key.orgId,
+          device_id: key.deviceId,
+          account_id: accountId,
+          instance_id: key.instanceId,
+          docker_allocation_id: key.generation,
+          service,
+          placement_id: randomUUID(),
+          tree_id: randomUUID(),
+          status: "running",
+          required_scope: "{}",
+        })
+        .execute();
+    await this.db
+      .insertInto("device_docker_service_tags")
+      .values({ org_id: key.orgId, device_id: key.deviceId, binding_id: id, tag })
+      .execute();
+    requireRow(key.provider === "device-docker" && key.holder === writer && !!writer);
+    return id;
+  }
+
+  /** A verified service.stop retires only the matching live tree. A competing
+   * stopBinding owns its own evidence and must settle through the stop worker. */
+  @Transactional()
+  async serviceStopped(key: BoundDeviceCall, writer: string, service: string) {
+    requireRow(key.provider === "device-docker" && key.holder === writer && !!writer);
+    await this.db
+      .updateTable("device_work_bindings")
+      .set({ status: "stopped", stopped_at: sql<Date>`now()`, updated_at: sql<Date>`now()` })
+      .where("org_id", "=", key.orgId)
+      .where("device_id", "=", key.deviceId)
+      .where("docker_allocation_id", "=", key.generation)
+      .where("instance_id", "=", key.instanceId)
+      .where("status", "=", "running")
+      .where("service", "=", service)
+      .execute();
+    requireRow(key.provider === "device-docker" && key.holder === writer && !!writer);
   }
 }

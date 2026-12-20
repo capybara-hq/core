@@ -1789,3 +1789,31 @@ describe("the Docker transport over the guard", () => {
     expect(sim.frames.map((f) => f.sub)).toEqual(["settle"]);
   });
 });
+
+it.each([
+  ["POST", "/containers/create"],
+  ["POST", "/containers/name/unpause"],
+  ["POST", "/containers/name/start"],
+  ["POST", "/images/create"],
+  ["POST", "/containers/name/exec", ["/opt/cap/supervisor", "exec"]],
+  [
+    "POST",
+    "/containers/name/exec",
+    ["/opt/cap/supervisor", "kill", "01912345-0000-7000-8000-000000000002"],
+  ],
+  ["GET", "/containers/other/json"],
+] as const)(
+  "refuses non-ledger actions after revocation %s %s %j",
+  async (method, path, cmd = undefined as readonly string[] | undefined) => {
+    const { ledgerRequest } = await import("../../src/sandbox/device-engine-pairing/routes.js");
+    expect(
+      ledgerRequest(
+        "name",
+        ["01912345-0000-7000-8000-000000000001"],
+        method,
+        path,
+        cmd ? { Cmd: cmd } : undefined,
+      ),
+    ).toBe(false);
+  },
+);

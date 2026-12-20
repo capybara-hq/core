@@ -787,9 +787,10 @@ export class DeviceStreamViewers {
     // the provider knows the service by its id: the ticket's extension and service name
     const service = deviceServiceId(record.extension, record.service);
     let binding: StreamBinding | undefined;
-    // only an isolated device-local point asks for a binding (the in-process path never does)
+    // Docker uses the stream hold and allocation fence instead of a dial-in connection.
     const bind: StreamBinder = async (held) => {
-      const connectionId = this.gateway.servingConnectionId(record.deviceId);
+      const docker = record.providerName === "device-docker";
+      const connectionId = docker ? held.token : this.gateway.servingConnectionId(record.deviceId);
       if (connectionId === undefined) throw new StreamBindRefused(VIEWER_CLOSE.offline);
       const hash = ticketHash(boundTicketId);
       // intent first: the marker is written before the open is sent and never cleared, so one
@@ -815,7 +816,10 @@ export class DeviceStreamViewers {
         expiresAt: performance.now() + this.boundLifetimeMs,
         maxBytes: this.boundMaxBytes,
         holdLive: held.live,
-        connectionLive: () => this.gateway.servingConnectionId(deviceId) === connectionId,
+        connectionLive: () =>
+          docker
+            ? !life.signal.aborted
+            : this.gateway.servingConnectionId(deviceId) === connectionId,
       });
       return binding;
     };
