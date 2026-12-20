@@ -43,7 +43,11 @@ import { pullPreview } from "./codecs/file-preview.js";
 import { pullPolicy } from "./codecs/hooks.js";
 import { consumeIdentityExchange } from "./codecs/identity-source.js";
 import type { CodecScope, CodecSinkBudget } from "./codecs/index.js";
-import { type ConfigCredentialBroker, inheritedOrgModel } from "./credential-broker.js";
+import {
+  type ConfigCredentialBroker,
+  inheritedOrgModel,
+  type WorkspaceRefusal,
+} from "./credential-broker.js";
 import { deviceAccessDispatch } from "./device-access-broker.js";
 import { deviceCallback, dispatchDeviceStep } from "./device-provider-broker.js";
 import {
@@ -370,6 +374,10 @@ export type IsolatedBroker = BrokerCall & {
 
 export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
   const { ctx } = options;
+  const workspaceRefused =
+    (orgId: string | undefined): WorkspaceRefusal =>
+    (code) =>
+      ctx.log.warn("Workspace request refused", { code, plugin: options.plugin, orgId });
   const now = options.secretClock ?? (() => performance.now());
   // Setup checks have no codec. Bound signed calls in both lanes to the Ark listing
   // loop's 50 pages, independently of any broader codec network budget.
@@ -725,6 +733,7 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
             init.redirect,
             scope.model?.confirm,
             init.headers,
+            workspaceRefused(org),
           )
         : undefined;
     // Placements already checked their row. No other credential kind passes DashScope headers.
@@ -1466,7 +1475,14 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
           if (!scope.model) return refuse();
           await ctx.modelGateway.beforeIssue(scope.credentialConfig, args[0], scope.model.confirm);
         }
-        return options.credentials.issue(args[0], scope.credentialConfig, scope.codec, org, signal);
+        return options.credentials.issue(
+          args[0],
+          scope.credentialConfig,
+          scope.codec,
+          org,
+          signal,
+          workspaceRefused(org),
+        );
       }
       if (name === "objectStore.step") {
         if (!scope.codec || !requester || scope.mode !== "deployment" || org !== undefined)
@@ -1584,19 +1600,7 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
     };
     const result = await (org === undefined
       ? asPlatform("Dispatch an isolated deployment callback", dispatchCall)
-      : withOrgScope(org, dispatchCall)
-    ).catch((error: unknown) => {
-      const config = scope.credentialConfig;
-      if (
-        options.credentials?.hasBailianPlacement &&
-        config &&
-        "scope" in config &&
-        (name === "net.fetch" || name === "secrets.configReference")
-      ) {
-        ctx.log.warn(name === "net.fetch" ? "model_request_refused" : "model_placement_refused");
-      }
-      throw error;
-    });
+      : withOrgScope(org, dispatchCall));
     if (name === "net.fetch" || name === "channel.request") {
       const response = result as Response;
       const credentialLifetime = credentialResponseSignals.get(response);

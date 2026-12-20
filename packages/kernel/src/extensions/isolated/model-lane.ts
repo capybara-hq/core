@@ -34,6 +34,7 @@ import { bindModelProvider } from "./codecs/model-provider.js";
 import { chatRequest, resultRequest } from "./codecs/model-request.js";
 import { MODEL_TRANSFERS, REVIEWED_SHA512 } from "./codecs/model-transfer.js";
 import { LANE_COLD_START_BUDGET_MS } from "./cold-start.js";
+import type { WorkspaceBinding } from "./credential-broker.js";
 import { diagnosticCall, stageEnd, stageStart, timeStage } from "./diagnostics.js";
 import { fairnessKey, type OrgAdmissionPolicy } from "./fair-queue.js";
 import type { IsolatedExtensionQuota, IsolatedLanes, ServingRole } from "./lanes.js";
@@ -272,9 +273,9 @@ function dispatchCall(
   let authority: AbortSignal | undefined;
   let cutoff = deadline;
   let settlementError: unknown;
-  let verify: ((binding?: "sameEpoch") => Promise<void>) | undefined;
+  let verify: ((binding?: WorkspaceBinding) => Promise<void>) | undefined;
   let settled: Promise<void> | undefined;
-  const confirm = async (binding?: "sameEpoch") => {
+  const confirm = async (binding?: WorkspaceBinding) => {
     if (cancellation) checkModelCancellation(cancellation);
     if (!verify) throw modelError("aborted");
     await verify(binding);
@@ -357,12 +358,17 @@ function dispatchCall(
               check();
               const current = await untilAborted(config(), live);
               check();
-              if (
-                !isDeepStrictEqual(snapshot, current) ||
-                !original.confirm ||
-                !(await untilAborted(original.confirm(binding), live))
-              )
+              if (!isDeepStrictEqual(snapshot, current)) {
+                binding?.refused("workspace_config");
                 lifetime.abort(new IsolatedRpcError("cancelled"));
+              } else if (
+                !original.confirm ||
+                !(await untilAborted(original.confirm(binding?.epoch), live))
+              ) {
+                check();
+                binding?.refused("workspace_epoch");
+                lifetime.abort(new IsolatedRpcError("cancelled"));
+              }
               check();
             } catch (error) {
               if (!live.aborted) lifetime.abort(new IsolatedRpcError("cancelled"));

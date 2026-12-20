@@ -1004,6 +1004,8 @@ describe("vendor-region credential placements", () => {
       undefined,
       "one",
       vendor("bailian-v1", "POST", generation),
+      undefined,
+      "workspace-test",
     );
     fixture.network.mockResolvedValue(false);
     fixture.scope.credentialConfig = {
@@ -1036,7 +1038,7 @@ describe("vendor-region credential placements", () => {
     try {
       await f.fetch(target, await f.issue());
       expect(f.vendor).toHaveBeenCalledOnce();
-      expect(f.confirm).toHaveBeenCalledWith("sameEpoch");
+      expect(f.confirm).toHaveBeenCalledWith(expect.objectContaining({ epoch: "sameEpoch" }));
       await expect(f.fetch(target)).rejects.toThrow();
       await expect(f.fetch("https://undeclared.example/path")).rejects.toThrow();
       expect(f.sent).toHaveBeenCalledOnce();
@@ -1046,14 +1048,32 @@ describe("vendor-region credential placements", () => {
   });
   it.each([
     target.replace("ws-1", "ws-2"),
-    target.replace(".com/", ".com:444/"),
+    target.replace(".com/", ".com:8443/"),
     target.replace(".com/", ".com./"),
   ])("rejects a different origin %s", async (url) => {
     const f = workspaceCall();
     try {
       await expect(f.fetch(url, await f.issue())).rejects.toThrow();
       expect(f.sent).not.toHaveBeenCalled();
-      expect(f.warn).toHaveBeenCalledWith("model_request_refused");
+      expect(f.warn.mock.calls).toEqual([
+        [
+          "Workspace request refused",
+          { code: "workspace_origin", plugin: "workspace-test", orgId: "one" },
+        ],
+      ]);
+      expect(JSON.stringify(f.warn.mock.calls)).not.toContain("ws-1");
+      expect(JSON.stringify(f.warn.mock.calls)).not.toContain("fixture");
+    } finally {
+      f.codec.close();
+    }
+  });
+  it("does not report an aborted transport as a workspace refusal", async () => {
+    const f = workspaceCall();
+    try {
+      const abort = new DOMException("Aborted", "AbortError");
+      f.sent.mockRejectedValueOnce(abort);
+      await expect(f.fetch(target, await f.issue())).rejects.toBe(abort);
+      expect(f.warn).not.toHaveBeenCalled();
     } finally {
       f.codec.close();
     }
@@ -1100,7 +1120,7 @@ describe("vendor-region credential placements", () => {
     const net = createExtensionNet({
       config: { get: () => ({ net: {} }) as never },
       allowances: { policyFor: async () => ({ allowPrivateHosts: [], trustedOrigins: [] }) },
-      plugin: "fixture",
+      plugin: "workspace-test",
       isolated: true,
       signal: f.authority.signal,
       privateEndpointDeclared: () => false,
@@ -1119,10 +1139,11 @@ describe("vendor-region credential placements", () => {
       expect(f.sent).not.toHaveBeenCalled();
       await expect(f.fetch(target, await f.issue())).rejects.toThrow();
       agent.assertNoPendingInterceptors();
-      expect(f.warn).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({ code: "net.redirect" }),
-      );
+      const refusal = [
+        "Workspace request refused",
+        { code: "workspace_redirect", plugin: "workspace-test", orgId: "one" },
+      ];
+      expect(f.warn.mock.calls).toEqual([refusal, refusal]);
       expect(JSON.stringify(f.warn.mock.calls)).not.toContain("ws-1");
     } finally {
       f.codec.close();
@@ -1220,7 +1241,7 @@ describe("vendor-region credential placements", () => {
     ["a missing workspace", vendor("bailian-v1", "POST", generation), { region: "eu-central-1" }],
     ["an unreviewed path prefix", vendor("ark-v1", "POST", "/chat"), {}],
   ] as const)("refuses to issue a reference for %s", async (_name, declaration, config) => {
-    const { scope, codec, call } = setup(false, schema, undefined, "one", declaration);
+    const { scope, codec, call, warn } = setup(false, schema, undefined, "one", declaration);
     scope.credentialConfig = {
       ...org,
       operation: "model-provider.stream",
@@ -1230,6 +1251,17 @@ describe("vendor-region credential placements", () => {
     };
     try {
       await expect(call("secrets.configReference", "chat")).rejects.toThrow();
+      if (
+        declaration.destination.kind === "vendor-region" &&
+        declaration.destination.profile === "bailian-v1"
+      ) {
+        expect(warn.mock.calls).toEqual([
+          [
+            "Workspace request refused",
+            { code: "workspace_origin", plugin: "fixture", orgId: "one" },
+          ],
+        ]);
+      } else expect(warn).not.toHaveBeenCalled();
     } finally {
       codec.close();
     }

@@ -1128,7 +1128,7 @@ export function createExtensionNet(
     upgrade?: PrivateEndpointUpgrade,
     bound?: BoundDestination,
     publicOnly = false,
-    omitHost = false,
+    workspaceOrigin = false,
   ): Promise<{ policy: NetPolicy; match?: PrivateEndpointMatch; grantSignal?: AbortSignal }> {
     const cfg = deps.config.get();
     const net = cfg.net;
@@ -1207,7 +1207,7 @@ export function createExtensionNet(
         match?.alias ??
           (e instanceof UndeclaredPrivateEndpointError ? e.aliases.join(", ") : undefined),
         operation,
-        omitHost,
+        workspaceOrigin,
       );
     }
     // authorized, but the instance is gone: nothing may leave on its behalf
@@ -1977,16 +1977,24 @@ export function createExtensionNet(
     orgId: string | undefined,
     alias?: string,
     operation: NetOperation = "fetch",
-    omitHost = false,
+    workspaceOrigin = false,
   ): unknown {
     if (!(e instanceof NetDeniedError)) return e;
-    deps.log.warn(`ctx.net.${operation} refused a request`, {
-      plugin: deps.plugin,
-      orgId: orgId ?? null,
-      ...(!omitHost && { host: e.host }),
-      code: e.code,
-      ...(alias !== undefined && { privateEndpoint: alias }),
-    });
+    if (workspaceOrigin && e.code === "net.redirect") {
+      deps.log.warn("Workspace request refused", {
+        code: "workspace_redirect",
+        plugin: deps.plugin,
+        orgId,
+      });
+    } else {
+      deps.log.warn(`ctx.net.${operation} refused a request`, {
+        plugin: deps.plugin,
+        orgId: orgId ?? null,
+        ...(!workspaceOrigin && { host: e.host }),
+        code: e.code,
+        ...(!workspaceOrigin && alias !== undefined && { privateEndpoint: alias }),
+      });
+    }
     return new SdkNetDeniedError(e.code, e.host, e.message, e.status);
   }
 }
