@@ -5,6 +5,7 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 import { CREATE_FENCE_MS } from "../sandbox/e2b-create.js";
 import { E2bMarkers } from "../sandbox/e2b-markers.js";
+import { confirmsE2bNetwork } from "../sandbox/provider-transports/e2b-egress.js";
 import { isE2bError } from "../sandbox/provider-transports/e2b-endpoint.js";
 import { e2bRequestDigest, e2bResponseDomain } from "../sandbox/provider-transports/e2b-profile.js";
 import {
@@ -115,7 +116,7 @@ export class E2bCloudErasure extends CloudErasureHost {
       }
       return refuse();
     };
-    const inspect = async (resource: string) => {
+    const inspect = async (resource: string, requireClosed = false) => {
       const reply = await send("GET", "/sandboxes/" + sandboxId.parse(resource));
       if (reply.status === 404 && isE2bError(reply)) return;
       if (reply.status !== 200) refuse();
@@ -127,6 +128,8 @@ export class E2bCloudErasure extends CloudErasureHost {
           state: z.enum(["running", "paused"]),
         })
         .parse(reply.body);
+      if (requireClosed && !confirmsE2bNetwork(reply.body, { allow_internet_access: false }))
+        refuse();
       return {
         ...vm,
         digest: e2bRequestDigest({
@@ -214,19 +217,16 @@ export class E2bCloudErasure extends CloudErasureHost {
   override async stop(pin: Target, access: Access) {
     await this.evidence(pin);
     const route = await this.route(pin, access);
-    if ((await route.inspect(pin.engine_resource_id))?.state !== "running") refuse();
+    const before = await route.inspect(pin.engine_resource_id);
+    if (before?.state !== "running") refuse();
     const path = "/sandboxes/" + pin.engine_resource_id;
     if (
       (await route.send("PUT", path + "/network", {}, { allow_internet_access: false })).status !==
       204
     )
       refuse();
-    const network = await route.send("GET", path + "/network");
-    if (
-      network.status !== 200 ||
-      !z.strictObject({ allow_internet_access: z.literal(false) }).safeParse(network.body).success
-    )
-      refuse();
+    const after = await route.inspect(pin.engine_resource_id, true);
+    if (!after || !after.digest.equals(before.digest)) refuse();
     if ((await route.send("POST", path + "/pause", {}, { memory: false })).status !== 204) refuse();
   }
   protected override async remove({ target }: Stopped, access: Access) {

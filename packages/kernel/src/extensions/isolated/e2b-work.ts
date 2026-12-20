@@ -45,7 +45,12 @@ function policy(rules: OperationRules, allowlist: boolean) {
   const hosts = [...rules.publicNetwork.allowlist].sort();
   if (!hosts.length) return { allow_internet_access: false };
   if (!allowlist) refuse();
-  return { allowOut: hosts, denyOut: ["0.0.0.0/0", ...ipv6] };
+  return {
+    allow_internet_access: false,
+    allowOut: hosts,
+    denyOut: ["0.0.0.0/0", ...ipv6],
+    dnsServers: ["8.8.8.8"],
+  };
 }
 
 export async function verifiedKill(vm: Pick<VM, "agent">, tags: readonly string[]) {

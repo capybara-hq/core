@@ -1520,19 +1520,160 @@ describe("isolated lifecycle", () => {
       run(c, "destroyByName", { name: "cap-device-" + c.deviceId, fence: null }),
     ).rejects.toThrow();
   });
-  it("does not publish failed network readback or dispatch the command", async () => {
-    const c = bound(await device());
-    await create(c);
-    const id = (await row(c.generation))?.engine_resource_id as string;
-    const h = { id, networkFence: { token: 1 } };
+  it("refuses a network PUT conflict if the VM pauses immediately after connect", async () => {
+    const { call, h, vm } = await instance();
+    const spy = agent();
+    let status: number | undefined;
+    try {
+      rewrite = async (url, response) => {
+        if (url.endsWith("/connect")) vm.state = "paused";
+        if (url.endsWith("/network")) status = response.status;
+        return undefined;
+      };
+      await expect(run(call, "resume", { h, rules })).rejects.toThrow();
+      expect(status).toBe(409);
+      expect(fake.calls.at(-1)?.method).toBe("PUT");
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      rewrite = undefined;
+      spy.mockRestore();
+    }
+  });
+  it("checks sandbox details immediately after each PUT, never GET network", async () => {
+    const { call, h } = await instance();
+    const spy = agent();
+    try {
+      await run(call, "resume", { h, rules });
+      const writes = fake.calls.filter((c) => c.method === "PUT");
+      expect(writes).toHaveLength(2);
+      for (const write of writes)
+        expect(fake.calls[fake.calls.indexOf(write) + 1]).toMatchObject({
+          method: "GET",
+          path: "/sandboxes/" + h.id,
+        });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+  it.each([
+    ["wrong switch", { allowInternetAccess: true }],
+    ["missing switch", { allowInternetAccess: undefined }],
+    ["no network", { network: undefined }],
+    ["unexpected destinations", { network: { allowOut: ["example.com"] } }],
+    ["unexpected proxy", { network: { egressProxy: { address: "example.com" } } }],
+    ["unexpected rules", { network: { rules: { "example.com": [] } } }],
+    ["unknown field", { network: { newPolicy: true } }],
+    ["different sandbox", { sandboxID: "another" }],
+    ["different owner", { metadata: {} }],
+    ["paused", { state: "paused" }],
+  ] as const)("refuses %s on close readback before any root verb", async (_, change) => {
+    const { call, h } = await instance();
     const spy = agent();
     try {
       rewrite = async (url, r) =>
-        url.endsWith("/network") && r.status === 200
-          ? Response.json({ allow_internet_access: true })
+        url.endsWith("/sandboxes/" + h.id) && fake.calls.at(-2)?.method === "PUT"
+          ? Response.json({ ...((await r.json()) as object), ...change })
           : undefined;
-      await expect(run({ ...c, instanceId: id }, "resume", { h, rules })).rejects.toThrow();
+      await expect(run(call, "resume", { h, rules })).rejects.toThrow();
       expect(spy).not.toHaveBeenCalled();
+    } finally {
+      rewrite = undefined;
+      spy.mockRestore();
+    }
+  });
+  it("disables internet when narrowing open to an allowlist without a reboot", async () => {
+    const { call, h, vm } = await instance();
+    const spy = agent();
+    try {
+      await run(call, "resume", { h, rules });
+      expect(vm.allowInternetAccess).toBe(true);
+      fake.calls.length = 0;
+      const scoped = { ...rules, privateHosts: [], publicNetwork: { allowlist: ["example.com"] } };
+      await withOrgScope(org, () =>
+        e2bDispatch(
+          deps(),
+          { ...call, method: "readFile" },
+          { method: "readFile", args: { h, path: "/workspace/a", maxBytes: 2, rules: scoped } },
+          { ...config(), domainAllowlist: true },
+          () => {},
+          {},
+        ),
+      );
+      expect(fake.calls.some((c) => c.path.endsWith("/connect"))).toBe(false);
+      expect(vm.allowInternetAccess).toBe(false);
+      expect(fake.calls.find((c) => c.method === "PUT")?.body).toMatchObject({
+        allow_internet_access: false,
+        allowOut: ["example.com"],
+        dnsServers: ["8.8.8.8"],
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+  it.each([
+    ["exact", undefined],
+    ["extra destination", { allowOut: ["example.com", "other.invalid"] }],
+    ["changed switch", { allowInternetAccess: true }],
+    ["missing DNS", { dnsServers: undefined }],
+    ["extra DNS", { dnsServers: ["8.8.8.8", "8.8.4.4"] }],
+    ["different DNS", { dnsServers: ["8.8.4.4"] }],
+  ] as const)("matches exact allowlist evidence (%s)", async (_, override) => {
+    const { call, h, vm } = await instance();
+    const spy = agent();
+    const scopedRules = {
+      ...rules,
+      privateHosts: [],
+      publicNetwork: { allowlist: ["example.com"] },
+    };
+    try {
+      if (override)
+        rewrite = async (url, r) => {
+          if (
+            !url.endsWith("/sandboxes/" + h.id) ||
+            fake.calls.at(-2)?.method !== "PUT" ||
+            !(fake.calls.at(-2)?.body as { allowOut?: string[] } | undefined)?.allowOut
+          )
+            return;
+          const detail = (await r.json()) as { network: object };
+          return Response.json(
+            "allowInternetAccess" in override
+              ? { ...detail, ...override }
+              : { ...detail, network: { ...detail.network, ...override } },
+          );
+        };
+      const started = withOrgScope(org, () =>
+        e2bDispatch(
+          deps(),
+          { ...call, method: "resume" },
+          { method: "resume", args: { h, rules: scopedRules } },
+          { ...config(), domainAllowlist: true },
+          () => {},
+          {},
+        ),
+      );
+      if (override) await expect(started).rejects.toThrow();
+      else {
+        await expect(started).resolves.toBe("resumed");
+        expect(vm.network).toMatchObject({ dnsServers: ["8.8.8.8"] });
+      }
+    } finally {
+      rewrite = undefined;
+      spy.mockRestore();
+    }
+  });
+  it("refuses an open readback that lost the denied ranges", async () => {
+    const { call, h } = await instance();
+    const spy = agent();
+    try {
+      rewrite = async (url, r) =>
+        url.endsWith("/sandboxes/" + h.id) &&
+        fake.calls.at(-2)?.method === "PUT" &&
+        (fake.calls.at(-2)?.body as { allow_internet_access: boolean } | undefined)
+          ?.allow_internet_access
+          ? Response.json({ ...((await r.json()) as object), network: {} })
+          : undefined;
+      await expect(run(call, "resume", { h, rules })).rejects.toThrow();
+      expect(spy.mock.calls.some((c) => c[2][0] === "version")).toBe(true);
     } finally {
       rewrite = undefined;
       spy.mockRestore();
@@ -1727,6 +1868,21 @@ describe("E2B terminal recovery", () => {
         pool,
       )
     ).rows[0];
+  it("keeps cleanup owed without pausing when sandbox detail contradicts the close", async () => {
+    const c = bound(await device());
+    await create(c);
+    const id = (await row(c.generation))?.engine_resource_id as string;
+    await pastFence(c.generation);
+    fake.calls.length = 0;
+    rewrite = async (url, r) =>
+      url.endsWith("/sandboxes/" + id) && fake.calls.at(-2)?.method === "PUT"
+        ? Response.json({ ...((await r.json()) as object), allowInternetAccess: true })
+        : undefined;
+    await erase();
+    expect(fake.calls.filter((c) => c.method !== "GET").map((c) => c.method)).toEqual(["PUT"]);
+    expect(fake.sandboxes.get(id)?.state).toBe("running");
+    expect(await debt(id)).toBeDefined();
+  });
   it.each(["pending", "running", "paused"])(
     "takes %s through stopped and independently proven absent",
     async (mode) => {

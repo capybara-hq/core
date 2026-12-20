@@ -367,6 +367,7 @@ These cover `device-provider@2` as `SandboxService` calls it, with real callers 
     through envd `/files` into root-only staging, then `file.commit`.
 - **Network.** `OperationRules.publicNetwork` (`open` or an allowlist) through
   `PUT /sandboxes/{id}/network`.
+  - Domain allowlists permit DNS traffic to `8.8.8.8`. E2B allows all traffic to that resolver IP.
   - The plugin's cross-replica ordering moves into a kernel table `device_e2b_network`
     (org-scoped, RLS enabled and forced in its migration). It keeps the policy ticket, the
     writer reservation, narrowing as `kill.all` then update then `kill.all`, the closed network
