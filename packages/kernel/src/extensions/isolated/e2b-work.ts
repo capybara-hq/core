@@ -344,7 +344,7 @@ export async function e2bDispatch(
         const connected = z
           .object({
             sandboxID: z.literal(vm.id),
-            domain: e2bResponseDomain(config.domain),
+            domain: e2bResponseDomain(state.domain),
             envdAccessToken: z.string().min(1),
           })
           .parse(result);
