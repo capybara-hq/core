@@ -1,0 +1,10 @@
+{
+  "name": "@capybara-hq/test-plugin-comparison-model",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "dependencies": {
+    "@capybara-hq/plugin-sdk": "^0.1.0-rc.0"
+  }
+}
