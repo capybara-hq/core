@@ -16,5 +16,5 @@ file with it. The guard's key volume
 (paired mode). `pnpm check:compose-sandbox` checks the rendered Compose models (now also `read_only`).
 
 The kernel's bootstrap marketplace pin moves to the plugins commit that ships the guard-route
-`haproxy.cfg` (908eba1, the merge of capybara-hq/plugins#554), and device-docker to 0.1.0-rc.43,
+`haproxy.cfg` (7da0ae2, the merge of capybara-hq/plugins#559), and device-docker to 0.1.0-rc.44,
 the version that commit lists.
