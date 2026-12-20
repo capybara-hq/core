@@ -58,6 +58,9 @@ export interface IsolationSeamsInput {
    * isolated server. `deviceProviderFixture` admits a plugin that provides only
    * `device-provider@2` (P5.1); the isolated child serves the provider methods the kernel's
    * device codec opens so far. `channelFixture` admits `channel@1` before its catalog marking.
+   * `deviceAccessFixture` admits an isolated server whose host services run on devices with
+   * full access (5.1e): the harness records the device realm in the revision's grant, as a
+   * super admin's acknowledgement would, and the kernel derives the device access from that grant.
    */
   admission?: Record<string, IsolationTestAdmission>;
   /**
@@ -91,6 +94,7 @@ const ADMISSION_FLAGS = new Set([
   "connectorFixture",
   "webFetchFixture",
   "embedsFixture",
+  "deviceAccessFixture",
 ]);
 const HOSTNAME =
   /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/i;
@@ -269,12 +273,15 @@ export function admissionPoints(flags: IsolationTestAdmission | undefined): stri
   if (flags?.channelFixture === true) points.push("channel@1");
   if (flags?.pushProviderFixture === true) points.push("push-provider@1");
   if (flags?.deviceProviderFixture === true) points.push("device-provider@2");
+  // the kernel's DEVICE_ACCESS_SEAM_ENTRY
+  if (flags?.deviceAccessFixture === true) points.push("device-access");
   return points.length > 0 ? points : undefined;
 }
 
 /**
  * The full-access realms of a reviewed revision the harness does not grant: every realm except
- * `browser` when the plugin's admission says `browserFullAccess`. Empty when
+ * `browser` when the plugin's admission says `browserFullAccess`, and `device` when it says
+ * `deviceAccessFixture`. The server realm is never granted: the server stays isolated. Empty when
  * the revision can be granted for isolated placement.
  */
 export function ungrantedRealms(
@@ -282,7 +289,11 @@ export function ungrantedRealms(
   flags: IsolationTestAdmission | undefined,
 ): string[] {
   return Object.keys(realms)
-    .filter((realm) => !(realm === "browser" && flags?.browserFullAccess === true))
+    .filter(
+      (realm) =>
+        !(realm === "browser" && flags?.browserFullAccess === true) &&
+        !(realm === "device" && flags?.deviceAccessFixture === true),
+    )
     .sort();
 }
 

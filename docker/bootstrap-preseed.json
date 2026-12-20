@@ -19,9 +19,6 @@
   },
   "isolatedSurfaceSince": {
     "permissions.dialin": 17,
-    "permissions.deviceaccess": 17,
-    "permissions.deviceaccess.loopbackports": 17,
-    "permissions.deviceaccess.siteaccess": 17,
     "permissions.http.public": 12,
     "permissions.http.embed": 12,
     "permissions.http.member": 12,
@@ -29,8 +26,11 @@
     "ui.embed": 12,
     "permissions.hooks.policy": 14
   },
+  "isolatedDeviceTransportsSince": {
+    "dial-in": 17
+  },
   "reviews": {
-    "not_configured": "bootstrap:v1:39f340183c0e50e8ee118def8ea5ea4e4aa2a0b133f1b9b8aa2048f197a6f7d0",
-    "available": "bootstrap:v1:8951751535c6f123f21c4611ffde72ca2b86aa5e3c792e74d38f973c14f464ea"
+    "not_configured": "bootstrap:v1:2f457aba61a90b559e1679e2b291d0f5e376227f00449fff2a78d63d8492f6c4",
+    "available": "bootstrap:v1:a44816beb1cf01854cdb7771c46bd194faecc0d641b5a5533892d780a5d8673e"
   }
 }

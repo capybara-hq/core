@@ -161,7 +161,7 @@ import {
 import { ExtensionDbLogins } from "./db-logins.js";
 import { deployedE2bGrant, kernelE2bEndpoint } from "./e2b-endpoint-host.js";
 import { EffectiveConfigs } from "./effective-config.js";
-import type { HostIsolation } from "./execution-realm.js";
+import { type HostIsolation, UNQUALIFIED_DEVICE_PROVIDER } from "./execution-realm.js";
 import { GrantEpoch, grantEpochReader, grantEpochReadTimeoutMs } from "./grant-epoch.js";
 import { HookRegistry } from "./hooks.js";
 import { incompatibleExtensionPoint } from "./incompatible-extension-point.js";
@@ -266,7 +266,12 @@ import {
   type RevisionFacts,
   revisionDecision,
 } from "./revision-approvals.js";
-import { instanceRevision, type RevisionIdentity, readLiveGrant } from "./revision-grants.js";
+import {
+  ExtensionRevisionGrants,
+  instanceRevision,
+  type RevisionIdentity,
+  readLiveGrant,
+} from "./revision-grants.js";
 import { RevisionReviews } from "./revision-review.js";
 import {
   type AdmissionLeaseState,
@@ -1525,6 +1530,9 @@ export class ExtensionHost {
     @Optional()
     @Inject(ConnectorReferences)
     private readonly connectorReferences?: Pick<ConnectorReferences, "claim">,
+    @Optional()
+    @Inject(ExtensionRevisionGrants)
+    private readonly pendingGrants?: Pick<ExtensionRevisionGrants, "owePendingProviderStops">,
   ) {
     const c = config.get();
     this.hooks = new HookRegistry({
@@ -2826,6 +2834,12 @@ export class ExtensionHost {
           (grant.state === "approved" || grant.state === "partially_revoked");
         if (placement.placement === "pending_review" && live) {
           awaitingReview.set(d.name, pendingReviewDetail(placement));
+          if (d.sha512 && grant.realms.server?.includes(UNQUALIFIED_DEVICE_PROVIDER)) {
+            await this.pendingGrants?.owePendingProviderStops(
+              { plugin: d.name, version: d.version, sha512: d.sha512 },
+              grant.generation,
+            );
+          }
           continue;
         }
         if (placement.placement === "unavailable") {

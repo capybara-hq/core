@@ -33,6 +33,11 @@ export interface IsolationTestAdmission {
   objectStoreFixture?: true;
   /** Test-only admission of unmarked engine and cloud providers. */
   deviceProviderFixture?: true;
+  /**
+   * Test-only admission of `permissions.deviceAccess` until the device access marking.
+   * Host services still require a live device realm grant.
+   */
+  deviceAccessFixture?: true;
   /** Test-only admission pending channel isolation evidence. */
   channelFixture?: true;
   /**

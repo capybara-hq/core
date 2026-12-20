@@ -17,7 +17,11 @@ import { configFields, unreachableSecrets } from "../../config/fields.js";
 import { declaresVendorRow } from "../../net/model-routes.js";
 import type { OfficialNpmRevision } from "../../packages/official-publisher.js";
 import { UNTRUSTED_SCHEMA_MAX_BYTES } from "../../tools/validate.js";
-import { ISOLATED_DEVICE_TRANSPORTS, identitySourceShapeFits } from "../execution-realm.js";
+import {
+  dialInShapeFits,
+  ISOLATED_DEVICE_TRANSPORTS,
+  identitySourceShapeFits,
+} from "../execution-realm.js";
 import { fieldLevels, pathLevel } from "../org-levels.js";
 import { permissionSetOfSection } from "../package.js";
 import { permissionKeys } from "../permission-set.js";
@@ -469,6 +473,8 @@ export interface IsolatedSectionGrant {
   objectStoreFixture?: true;
   /** Test-only admission of unmarked engine and cloud providers. */
   deviceProviderFixture?: true;
+  /** Test-only until the device access marking. */
+  deviceAccessFixture?: true;
   /**
    * The live grant covers the device realm the host services force. Only then
    * may an isolated server declare `hostServices`. Only from the grant
@@ -506,7 +512,9 @@ export function isolatedDeviceProvider(
     manifest.optional.length
   )
     return false;
-  const transports = deviceProviderTransports(permissionKeys(permissionSetOfSection(section, [])));
+  const keys = permissionKeys(permissionSetOfSection(section, []));
+  if (!dialInShapeFits(keys)) return false;
+  const transports = deviceProviderTransports(keys);
   return transports.every((t) => marked.includes(t));
 }
 
@@ -586,7 +594,7 @@ export function assertIsolatedSection(
     ) ||
     (permissions?.dialIn && !deviceProvider) ||
     (permissions?.deviceAccess &&
-      (!Object.hasOwn(ISOLATED_SURFACE_SINCE, "permissions.deviceaccess") ||
+      (grant.deviceAccessFixture !== true ||
         ((permissions.deviceAccess.hostServices?.length ?? 0) > 0 &&
           grant.deviceFullAccess !== true))) ||
     // raw egress opens its own connections: only the server full-access realm carries it

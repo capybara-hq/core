@@ -19,10 +19,12 @@ import { canonicalJson } from "../tools/canonical-json.js";
 import { revisionKey } from "./approved-permissions.js";
 import { autoGrantRefusal } from "./auto-grant.js";
 import {
+  DEVICE_ACCESS_SEAM_ENTRY,
   EXECUTION_REALMS,
   type ExecutionRealm,
   executionDecision,
   fullAccessKey,
+  UNQUALIFIED_DEVICE_PROVIDER,
 } from "./execution-realm.js";
 import { testIsolatedPointsFor } from "./isolation-test-seam.js";
 
@@ -169,17 +171,41 @@ function hostServicesByKey(grant: HostKeyGrant): string[] {
 }
 
 /**
- * Host services require the device realm. A revoked server realm blocks them until all its forcing keys retire.
+ * Starting or keeping a service requires the device realm and a server running ctx.deviceAccess:
+ * the server realm (in process), or, tests only, an isolated server under the device access seam
+ * entry (`isolatedDeviceAccess`, from `testIsolatedPointsFor`; 5.1e PR 4), whose grant records the
+ * device realm alone. Until device access is marked: the hostServices placement rule makes
+ * every grant with host keys carry the server realm.
+ *
+ * Under the seam, a grant that records a server realm still in force (forcing keys not retired)
+ * whose acknowledgement is revoked keeps no host service: the server may then need full access it
+ * no longer has, and the revision goes pending, so its services stop as without the seam (#2278
+ * L2). Only a grant whose review never needed the server realm keeps them on the device realm.
  */
 export function grantHostServices(
   grant: HostKeyGrant & Pick<RevisionGrant, "realms" | "retiredForcing">,
+  opts: { isolatedDeviceAccess?: boolean } = {},
 ): string[] {
   const realms = effectiveRealms(grant);
-  if (!realms.device) return [];
+  if (!realms.device || grant.realms.server?.includes(UNQUALIFIED_DEVICE_PROVIDER)) return [];
   if (realms.server) return hostServicesByKey(grant);
+  if (opts.isolatedDeviceAccess !== true) return [];
   const retired = new Set(grant.retiredForcing.server ?? []);
   const serverForcing = (grant.realms.server ?? []).filter((key) => !retired.has(key));
   return serverForcing.length === 0 ? hostServicesByKey(grant) : [];
+}
+
+/** Tests only: the revision's server brokers ctx.deviceAccess isolated (the seam entry). */
+export function isolatedDeviceAccessFor(
+  options: KernelIsolationTestSeams | undefined,
+  revision: string | RevisionIdentity,
+): boolean {
+  return (
+    testIsolatedPointsFor(
+      options,
+      typeof revision === "string" ? revision : revision.plugin,
+    )?.includes(DEVICE_ACCESS_SEAM_ENTRY) === true
+  );
 }
 
 /**
@@ -216,6 +242,7 @@ export async function grantCoversHostServiceLocked(
   db: KernelSchemaDb,
   revision: RevisionIdentity,
   service: string,
+  opts: { isolatedDeviceAccess?: boolean } = {},
 ): Promise<boolean> {
   const read = () =>
     db
@@ -227,14 +254,17 @@ export async function grantCoversHostServiceLocked(
       .executeTakeFirst();
   const row = (await read()) ?? (await read());
   if (row === undefined) return false;
-  return grantHostServices({
-    state: row.state,
-    realms: row.realms,
-    retiredForcing: row.retired_forcing,
-    keys: row.keys as string[],
-    disabledKeys: row.disabled_keys,
-    retiredKeys: row.retired_keys,
-  }).includes(service);
+  return grantHostServices(
+    {
+      state: row.state,
+      realms: row.realms,
+      retiredForcing: row.retired_forcing,
+      keys: row.keys as string[],
+      disabledKeys: row.disabled_keys,
+      retiredKeys: row.retired_keys,
+    },
+    opts,
+  ).includes(service);
 }
 
 /** Whether `orgId` lies in an approval scope (an org opts in or out of `all` / `optional` itself). */
@@ -297,8 +327,6 @@ function checkRevision({ plugin, version, sha512 }: RevisionIdentity): void {
     );
   }
 }
-
-const UNQUALIFIED_DEVICE_PROVIDER = "execution.provider.unsupported:device-provider@2";
 
 /** Check the recorded surface, independent of today's supervisor and any later revocations.
  * Review metadata (full access acknowledgements, purpose text) is not a permission declaration.
@@ -564,6 +592,35 @@ export class ExtensionRevisionGrants {
 
   private get db(): KernelSchemaDb {
     return this.kdb.db;
+  }
+
+  /**
+   * Placement can become pending on upgrade without any grant write. Take the same install
+   * row lock as promotion, then the live grant. Only one replica owes previously unmarked
+   * placements. If a concurrent writer holds the install, periodic convergence checks again.
+   */
+  @Transactional()
+  async owePendingProviderStops(revision: RevisionIdentity, generation: number): Promise<void> {
+    const install = await this.db
+      .selectFrom("extension_installs")
+      .select("name")
+      .where("name", "=", revision.plugin)
+      .where("approved_version", "=", revision.version)
+      .where("approved_sha512", "=", revision.sha512)
+      .where("approved_generation", "=", generation)
+      .forUpdate()
+      .skipLocked()
+      .executeTakeFirst();
+    if (!install) return;
+    const row = await this.liveRow(revision, "update");
+    if (
+      !row ||
+      row.generation !== generation ||
+      !row.realms.server?.includes(UNQUALIFIED_DEVICE_PROVIDER)
+    )
+      return;
+    const live = await this.withOrgs(row);
+    await this.oweLostHostServices(live, live, "pending device provider transport review", true);
   }
 
   /**
@@ -1294,6 +1351,7 @@ export class ExtensionRevisionGrants {
     before: HostKeyGrant & Pick<RevisionGrant, "approvalScope">,
     after: RevisionGrant,
     reason: string,
+    unowedOnly = false,
   ): Promise<void> {
     const plugin = after.revision.plugin;
     const had = hostServicesByKey(before);
@@ -1304,10 +1362,22 @@ export class ExtensionRevisionGrants {
       return;
     await this.oweLostProvider(before, after, lostLive, reason);
     if (had.length === 0) return;
-    const kept = new Set(grantHostServices(after));
+    const kept = new Set(
+      grantHostServices(after, {
+        isolatedDeviceAccess: isolatedDeviceAccessFor(this.appOptions, after.revision.plugin),
+      }),
+    );
     const lost = had.filter((service) => !kept.has(service));
     if (lost.length > 0)
-      await oweHostServicesStopOfExtension(this.db, this.outbox, null, plugin, reason, lost);
+      await oweHostServicesStopOfExtension(
+        this.db,
+        this.outbox,
+        null,
+        plugin,
+        reason,
+        lost,
+        unowedOnly,
+      );
     if (kept.size === 0 || after.approvalScope.mode !== "named") return;
     // org-filter: deployment-wide: the orgs where the plugin runs host services, to stop them in
     // the orgs a grant's narrowed approval scope no longer names

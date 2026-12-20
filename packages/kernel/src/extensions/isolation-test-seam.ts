@@ -6,6 +6,7 @@ import {
   type KernelFixtureTrust,
   type KernelIsolationTestSeams,
 } from "../lifecycle/tokens.js";
+import { DEVICE_ACCESS_SEAM_ENTRY } from "./execution-realm.js";
 import type { IsolatedSectionGrant } from "./isolated/admission.js";
 
 type Revision = { plugin: string; version: string; sha512: string | null };
@@ -53,6 +54,8 @@ export function testModelLoadMemberFor(
  * `modelProviderFixture` gives `model-provider@2` (the binding's identity is the reviewed
  * revision's, never the seam's),
  * `identitySourceFixture` gives `identity-source@1`, `pushProviderFixture` gives `push-provider@1`,
+ * `deviceAccessFixture` gives the seam entry `device-access` (`DEVICE_ACCESS_SEAM_ENTRY`), which
+ * drops the server forcing keys of the device-access families but not the host family's
  * (`objectStoreFixture` gives nothing since catalog 15 marks `object-store@1`).
  * The execution decision ({@link ExecutionInput.testIsolatedPoints}) only drops those points'
  * provider forcing keys; it never adds a realm. Undefined when the plugin is not named in the seam
@@ -71,13 +74,14 @@ export function testIsolatedPointsFor(
   if (flags?.channelFixture === true) points.push("channel@1");
   if (flags?.pushProviderFixture === true) points.push("push-provider@1");
   if (flags?.deviceProviderFixture === true) points.push("device-provider@2");
+  if (flags?.deviceAccessFixture === true) points.push(DEVICE_ACCESS_SEAM_ENTRY);
   return points.length > 0 ? points : undefined;
 }
 
 /**
- * In-process `device-e2b` is refused by name (spec §2, D1). Until the 5.3a marking the refusal
+ * In-process `device-e2b` is refused by name (spec §2, D1). Until the E2B marking (#2312) the refusal
  * holds only while the seam isolates `device-e2b`'s provider, so the released in-process plugin
- * keeps working in production. 5.3a drops the seam condition.
+ * keeps working in production. The E2B marking in #2312 removes that condition.
  */
 export function inProcessE2bRefused(
   options: KernelIsolationTestSeams | undefined,

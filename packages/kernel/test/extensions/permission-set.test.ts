@@ -31,6 +31,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
   CONFIG_SCHEMA_UNSUPPORTED_KEY,
+  DIAL_IN_SHAPE_UNSUPPORTED_KEY,
   executionDecision,
   HOST_NO_ISOLATION_KEY,
   IDENTITY_SHAPE_UNSUPPORTED_KEY,
@@ -805,6 +806,7 @@ describe("versioned permission catalog", () => {
       "execution.full-access",
       HOST_NO_ISOLATION_KEY,
       CONFIG_SCHEMA_UNSUPPORTED_KEY,
+      DIAL_IN_SHAPE_UNSUPPORTED_KEY,
       IDENTITY_SHAPE_UNSUPPORTED_KEY,
       `${SECRET_UNBROKERED_KEY_PREFIX}key`,
       ...Object.values(PROVIDER_CONTRACTS).map(({ forcingKey }) => forcingKey),

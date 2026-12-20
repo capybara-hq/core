@@ -803,7 +803,7 @@ it("keeps a plugin with client code serving while its upgrade waits for a grant"
 
 it("never starts an upgrade approved between its grant read and its activation in a tier the grant did not decide", async () => {
   const name = "race-upgrade";
-  // Raw egress forces v1 into the kernel process. Dropping it leaves v2
+  // Device service access forces v1 into the kernel process. Dropping it leaves v2
   // isolatable, so reusing v1's tier for v2 would start it outside its reviewed realm.
   const pkg = (version: string, permissions: Record<string, unknown>) =>
     pluginTgz({
@@ -816,9 +816,7 @@ it("never starts an upgrade approved between its grant read and its activation i
         ].join("\n"),
       },
     });
-  const v1 = await pkg("1.0.0", {
-    fullAccess: { rawEgress: { purpose: { zh: "连接外部服务", en: "Open a direct connection" } } },
-  });
+  const v1 = await pkg("1.0.0", { deviceAccess: { services: ["browser"] } });
   const r = await startIsolatedReplicas({ readiness: [true], bytes: v1, name });
   try {
     const [host] = r.hosts as [ExtensionHost];
@@ -826,7 +824,7 @@ it("never starts an upgrade approved between its grant read and its activation i
     expect(host.replicaPlacements().find((p) => p.plugin === name)).toMatchObject({
       placement: "in_process",
       decision: {
-        server: { mode: "full-access", forcingKeys: ["permissions.fullaccess.rawegress"] },
+        server: { mode: "full-access", forcingKeys: ["permissions.deviceaccess:browser"] },
       },
     });
     expect(r.served).toHaveLength(0);

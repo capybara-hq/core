@@ -15,7 +15,7 @@ import {
 import { CODEC_CONTROL_BYTES } from "../../src/extensions/isolated/codecs/framing.js";
 import { IsolatedRpcError } from "../../src/extensions/isolated/rpc-frame.js";
 
-it("admits a service declaration with no host services", () => {
+it("requires trusted execution when an otherwise admissible section declares device access", () => {
   const section: PluginExtensionSection = {
     entry: "./dist/index.mjs",
     manifest: {
@@ -31,10 +31,12 @@ it("admits a service declaration with no host services", () => {
   };
   expect(() => assertIsolatedSection(section)).not.toThrow();
   section.manifest.permissions = { deviceAccess: { services: ["browser"] } };
-  expect(() => assertIsolatedSection(section)).not.toThrow();
+  expect(() => assertIsolatedSection(section)).toThrow(
+    /^This extension declares a capability that requires trusted execution$/,
+  );
 });
 
-it("admits declared device access without host services at catalog 17", () => {
+it("admits declared device access only under the test seam's deviceAccessFixture (5.1e)", () => {
   const section: PluginExtensionSection = {
     entry: "./dist/index.mjs",
     manifest: {
@@ -55,13 +57,18 @@ it("admits declared device access without host services at catalog 17", () => {
       config: { deployment: [] },
     },
   };
-  expect(() => assertIsolatedSection(section)).toThrow(
+  // host services stay refused until plan PR 4 lifts the placement rule with them
+  expect(() => assertIsolatedSection(section, { deviceAccessFixture: true })).toThrow(
     /^This extension declares a capability that requires trusted execution$/,
   );
   section.manifest.permissions = {
     deviceAccess: { services: ["browser"], loopbackPorts: true, siteAccess: true },
   };
-  expect(() => assertIsolatedSection(section)).not.toThrow();
+  expect(() => assertIsolatedSection(section, { deviceAccessFixture: true })).not.toThrow();
+  for (const grant of [{}, { deviceProviderFixture: true as const }, { browserFullAccess: true }])
+    expect(() => assertIsolatedSection(section, grant)).toThrow(
+      /^This extension declares a capability that requires trusted execution$/,
+    );
 });
 
 it("accounts for every SDK method, wrapper check, backend scope and SDK completion", () => {

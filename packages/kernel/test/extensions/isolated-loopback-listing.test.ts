@@ -190,7 +190,7 @@ it("refuses malformed references, identity fields from either source and invalid
   expect(count).toStrictEqual(counters());
 });
 
-it("admits loopback listing but still requires a device grant for host services", () => {
+it("keeps the matched admission control: device access still requires trusted execution", () => {
   const section: PluginExtensionSection = {
     entry: "./dist/index.mjs",
     manifest: {
@@ -206,8 +206,6 @@ it("admits loopback listing but still requires a device grant for host services"
   };
   expect(() => assertIsolatedSection(section)).not.toThrow();
   section.manifest.permissions = { deviceAccess: { services: [SERVICE], loopbackPorts: true } };
-  expect(() => assertIsolatedSection(section)).not.toThrow();
-  section.manifest.permissions = { deviceAccess: { services: [SERVICE], hostServices: [SERVICE] } };
   expect(() => assertIsolatedSection(section)).toThrow(
     /^This extension declares a capability that requires trusted execution$/,
   );

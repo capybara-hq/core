@@ -10,6 +10,7 @@ import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { OFFICIAL_MARKETPLACE_ID } from "../../src/catalog/publisher-policy.js";
 import {
+  DEVICE_ACCESS_SEAM_ENTRY,
   HOST_NO_ISOLATION_KEY,
   SECRET_UNBROKERED_KEY_PREFIX,
 } from "../../src/extensions/execution-realm.js";
@@ -494,7 +495,10 @@ describe("one placement check for the host and the install path (plan task 1.5a)
   });
 });
 
-describe("device access at catalog 17: admission and placement agree (5.1e)", () => {
+describe("device access under the isolation test seam: admission and placement agree (5.1e)", () => {
+  const SERVICE = "permissions.deviceaccess:browser";
+  const LOOPBACK = "permissions.deviceaccess.loopbackports";
+  const SITE = "permissions.deviceaccess.siteaccess";
   const HOST = "permissions.deviceaccess.host:agents";
   const deviceAccess = { services: ["browser"], loopbackPorts: true, siteAccess: true };
   const browserLike = sectionOf({ permissions: { kv: true, deviceAccess } });
@@ -504,6 +508,7 @@ describe("device access at catalog 17: admission and placement agree (5.1e)", ()
       deviceAccess: { ...deviceAccess, services: ["browser", "agents"], hostServices: ["agents"] },
     },
   });
+  const seam = [DEVICE_ACCESS_SEAM_ENTRY];
   const fits = (section: PluginExtensionSection, g: GrantSurface, points?: string[]) => {
     try {
       assertPlacementFits(install(section), "available", g, points);
@@ -513,25 +518,55 @@ describe("device access at catalog 17: admission and placement agree (5.1e)", ()
     }
   };
 
-  it("placed isolated, and admission accepts it", () => {
-    const placed = revisionPlacementOf(install(browserLike), "available", grant({}));
+  it("with the seam entry: placed isolated, and admission accepts it", () => {
+    const placed = revisionPlacementOf(install(browserLike), "available", grant({}), seam);
     expect(placed).toMatchObject({ placement: "isolated", uncovered: {} });
     expect(placed.decision.fullAccess).toEqual({});
-    expect(fits(browserLike, grant({}))).toBe(true);
+    expect(fits(browserLike, grant({}), seam)).toBe(true);
   });
 
-  it("requires only the device realm for host services", () => {
-    const pending = revisionPlacementOf(install(withHost), "available", grant({}));
+  it("without it: the server keys force full access, in process under a covering grant", () => {
+    const uncovered = revisionPlacementOf(install(browserLike), "available", grant({}));
+    expect(uncovered).toMatchObject({
+      placement: "pending_review",
+      uncovered: { server: [LOOPBACK, SITE, SERVICE] },
+    });
+    expect(fits(browserLike, grant({}))).toBe(false);
+    const covering = grant({ server: [LOOPBACK, SITE, SERVICE] });
+    expect(revisionPlacementOf(install(browserLike), "available", covering).placement).toBe(
+      "in_process",
+    );
+    expect(fits(browserLike, covering)).toBe(true);
+  });
+
+  it("host services stay in process without the seam; under it the server is isolated (5.1e PR 4)", () => {
+    // production: the hostServices rule forces the server in process
+    const plain = revisionPlacementOf(install(withHost), "available", grant({}));
+    expect(plain.placement).toBe("pending_review");
+    expect(plain.decision.server.mode).toBe("full-access");
+    expect(plain.decision.device).toEqual({ mode: "full-access", forcingKeys: [HOST] });
+    expect(fits(withHost, grant({}))).toBe(false);
+    const covering = grant({
+      server: [LOOPBACK, SITE, "permissions.deviceaccess:agents", SERVICE, HOST].filter(
+        (key, i, all) => all.indexOf(key) === i,
+      ),
+      device: [HOST],
+    });
+    expect(revisionPlacementOf(install(withHost), "available", covering).placement).toBe(
+      "in_process",
+    );
+    // the seam: the server is isolated and only the device realm needs the grant
+    const pending = revisionPlacementOf(install(withHost), "available", grant({}), seam);
     expect(pending).toMatchObject({ placement: "pending_review", uncovered: { device: [HOST] } });
     expect(pending.decision.server).toEqual({ mode: "isolated" });
-    expect(fits(withHost, grant({}))).toBe(false);
+    expect(fits(withHost, grant({}), seam)).toBe(false);
     const device = grant({ device: [HOST] });
-    expect(revisionPlacementOf(install(withHost), "available", device)).toMatchObject({
+    expect(revisionPlacementOf(install(withHost), "available", device, seam)).toMatchObject({
       placement: "isolated",
       uncovered: {},
     });
     // admission and placement agree: the device realm comes from the live grant
-    expect(fits(withHost, device)).toBe(true);
+    expect(fits(withHost, device, seam)).toBe(true);
     expect(isolatedSectionGrant(install(withHost), device)).toEqual({ deviceFullAccess: true });
     expect(isolatedSectionGrant(install(withHost), grant({}))).toEqual({
       deviceFullAccess: false,
@@ -539,21 +574,31 @@ describe("device access at catalog 17: admission and placement agree (5.1e)", ()
   });
 
   it("admission refuses host services without the device realm the live grant gives", () => {
-    expect(() => assertIsolatedSection(withHost, {})).toThrow(/requires trusted execution/);
-    expect(() => assertIsolatedSection(withHost, { deviceFullAccess: false })).toThrow(
+    expect(() => assertIsolatedSection(withHost, { deviceAccessFixture: true })).toThrow(
       /requires trusted execution/,
     );
-    expect(() => assertIsolatedSection(withHost, { deviceFullAccess: true })).not.toThrow();
-    expect(() => assertIsolatedSection(browserLike, {})).not.toThrow();
+    expect(() =>
+      assertIsolatedSection(withHost, { deviceAccessFixture: true, deviceFullAccess: false }),
+    ).toThrow(/requires trusted execution/);
+    // the device realm alone does not admit device access without the seam
+    expect(() => assertIsolatedSection(withHost, { deviceFullAccess: true })).toThrow(
+      /requires trusted execution/,
+    );
+    expect(() =>
+      assertIsolatedSection(withHost, { deviceAccessFixture: true, deviceFullAccess: true }),
+    ).not.toThrow();
+    expect(() => assertIsolatedSection(browserLike, { deviceAccessFixture: true })).not.toThrow();
   });
 
   it("never takes the device realm from a test admission flag", () => {
-    const forged = { deviceFullAccess: true } as IsolatedSectionGrant;
-    expect(withTestAdmission({}, forged)).toEqual({});
+    const forged = { deviceAccessFixture: true, deviceFullAccess: true } as IsolatedSectionGrant;
+    expect(withTestAdmission({}, forged)).toEqual({ deviceAccessFixture: true });
     expect(withTestAdmission({ deviceFullAccess: false }, forged)).toEqual({
+      deviceAccessFixture: true,
       deviceFullAccess: false,
     });
-    expect(withTestAdmission({ deviceFullAccess: true }, {})).toEqual({
+    expect(withTestAdmission({ deviceFullAccess: true }, { deviceAccessFixture: true })).toEqual({
+      deviceAccessFixture: true,
       deviceFullAccess: true,
     });
   });
@@ -562,19 +607,21 @@ describe("device access at catalog 17: admission and placement agree (5.1e)", ()
     const forged = {
       [KERNEL_ISOLATION_TEST_SEAMS]: {
         admission: {
-          realm: { deviceFullAccess: true },
+          realm: { deviceAccessFixture: true, deviceFullAccess: true },
         },
       },
       // a cast the typed seam would refuse: the kernel drops the flag all the same
     } as unknown as KernelIsolationTestSeams;
-    expect(testAdmissionFor(forged, "realm")).toEqual({});
+    expect(testAdmissionFor(forged, "realm")).toEqual({ deviceAccessFixture: true });
     expect(testAdmissionFor(forged, "other")).toBeUndefined();
     // what the migrate and config-declared boot checks admit with (host.ts)
     const declared = testAdmissionFor(forged, "realm");
-    expect(declared).toEqual({});
+    expect(declared).toEqual({ deviceAccessFixture: true });
     expect(() => assertIsolatedSection(withHost, declared)).toThrow(/requires trusted execution/);
     // and the merge with a live grant keeps only the grant's
-    expect(withTestAdmission({}, testAdmissionFor(forged, "realm"))).toEqual({});
+    expect(withTestAdmission({}, testAdmissionFor(forged, "realm"))).toEqual({
+      deviceAccessFixture: true,
+    });
   });
 
   it("takes deviceFullAccess only from a live grant that still covers the device realm (#2278 L4)", () => {
@@ -584,14 +631,14 @@ describe("device access at catalog 17: admission and placement agree (5.1e)", ()
     expect(isolatedSectionGrant(install(withHost), { ...device, state: "revoked" })).toEqual({});
     expect(isolatedSectionGrant(install(withHost), { ...device, state: "retired" })).toEqual({});
     // placement agrees: the revoked device realm sends the revision back to review
-    expect(() => assertPlacementFits(install(withHost), "available", disabled)).toThrow();
-    expect(revisionPlacementOf(install(withHost), "available", disabled)).toMatchObject({
+    expect(() => assertPlacementFits(install(withHost), "available", disabled, seam)).toThrow();
+    expect(revisionPlacementOf(install(withHost), "available", disabled, seam)).toMatchObject({
       placement: "pending_review",
       uncovered: { device: [HOST] },
     });
   });
 
-  it("keeps host services under a device-only grant for an isolated server", () => {
+  it("keeps host services under a device-only grant only for the seam's isolated server", () => {
     const g = {
       state: "approved" as const,
       keys: [HOST, fullAccessKey("device"), fullAccessKey("server")],
@@ -600,28 +647,31 @@ describe("device access at catalog 17: admission and placement agree (5.1e)", ()
       realms: { device: [HOST] },
       retiredForcing: {},
     };
-    expect(grantHostServices(g as never)).toEqual(["agents"]);
+    expect(grantHostServices(g as never)).toEqual([]);
+    expect(grantHostServices(g as never, { isolatedDeviceAccess: true })).toEqual(["agents"]);
     // the device realm stays required
-    expect(grantHostServices({ ...g, realms: {} } as never)).toEqual([]);
+    expect(
+      grantHostServices({ ...g, realms: {} } as never, { isolatedDeviceAccess: true }),
+    ).toEqual([]);
     expect(
       grantHostServices({ ...g, realms: { server: [HOST], device: [HOST] } } as never),
     ).toEqual(["agents"]);
-    // revoking the device realm's key ends them
+    // revoking the device realm's key ends them, seam or not
     const deviceRevoked = { ...g, disabledKeys: [fullAccessKey("device")] };
-    expect(grantHostServices(deviceRevoked as never)).toEqual([]);
+    expect(grantHostServices(deviceRevoked as never, { isolatedDeviceAccess: true })).toEqual([]);
     // a server realm the review recorded, then revoked: the server may need it, so they stop
-    // (#2278 L2). Once its forcing keys retired, the device realm alone keeps them
+    // under the seam too (#2278 L2); once its forcing keys retired, the device realm alone keeps them
     const serverRevoked = {
       ...g,
       realms: { server: ["permissions.secrets"], device: [HOST] },
       disabledKeys: [fullAccessKey("server")],
     };
-    expect(grantHostServices(serverRevoked as never)).toEqual([]);
+    expect(grantHostServices(serverRevoked as never, { isolatedDeviceAccess: true })).toEqual([]);
     expect(
-      grantHostServices({
-        ...serverRevoked,
-        retiredForcing: { server: ["permissions.secrets"] },
-      } as never),
+      grantHostServices(
+        { ...serverRevoked, retiredForcing: { server: ["permissions.secrets"] } } as never,
+        { isolatedDeviceAccess: true },
+      ),
     ).toEqual(["agents"]);
   });
 });
@@ -683,7 +733,7 @@ describe("identity sources and the sign-in slice at catalog 11 (2.5a, #1823 H1)"
     expect(result).toMatchObject({ placement: "in_process", uncovered: {} });
   });
 
-  it("isolates Browser with its reviewed surfaces", () => {
+  it("keeps Browser in process on the device keys before and after retiring every surface", () => {
     const routes = [
       ["public", "GET", "/ui/browser"],
       ["public", "GET", "/ui/panel.js"],
@@ -733,8 +783,8 @@ describe("identity sources and the sign-in slice at catalog 11 (2.5a, #1823 H1)"
         { retiredForcing: { server: retired } },
       );
       const result = revisionPlacementOf(install(section), "available", reviewed);
-      expect(result.decision.fullAccess).toEqual({});
-      expect(result).toMatchObject({ placement: "isolated", uncovered: {} });
+      expect(result.decision.fullAccess).toEqual({ server });
+      expect(result).toMatchObject({ placement: "in_process", uncovered: {} });
     }
   });
 
@@ -795,6 +845,47 @@ describe("device providers at catalog 17", () => {
     },
   });
   const provider = "execution.provider.unsupported:device-provider@2";
+  it("denies host services under an unqualified grant even with both realms", () => {
+    const host = "permissions.deviceaccess.host:agents";
+    const g = {
+      state: "approved" as const,
+      keys: [host, fullAccessKey("device"), fullAccessKey("server")],
+      disabledKeys: [],
+      retiredKeys: [],
+      retiredForcing: {},
+      realms: { device: [host], server: [provider] },
+    };
+    expect(grantHostServices(g)).toEqual([]);
+    expect(grantHostServices({ ...g, realms: { device: [host], server: [host] } })).toEqual([
+      "agents",
+    ]);
+  });
+  for (const [name, overrides] of [
+    ["optional", { optional: ["object-store@1"] }],
+    ["required", { requires: ["object-store@1"] }],
+    ["non-provider", { provides: [] }],
+    ["multiple points", { provides: ["device-provider@2", "conversation-target@1"] }],
+    ["unknown protocol", { permissions: { dialIn: { protocol: "another/1" } } }],
+  ] as const) {
+    it(`keeps unsupported dial-in in process after review (${name})`, () => {
+      // The SDK rejects new non-provider declarations. Exercise the stored section directly.
+      const section: PluginExtensionSection =
+        name === "non-provider"
+          ? { ...dialInSection, manifest: { ...dialInSection.manifest, provides: [] } }
+          : sectionOf({
+              provides: ["device-provider@2"],
+              permissions: { dialIn: { protocol: "capybara-device/10" } },
+              ...overrides,
+            });
+      const ext = install(section);
+      const decision = revisionPlacementOf(ext, "available", grant({})).decision;
+      expect(decision.fullAccess.server).toContain("execution.dialin.unsupported");
+      expect(revisionPlacementOf(ext, "available", grant(decision.fullAccess)).placement).toBe(
+        "in_process",
+      );
+      expect(() => assertIsolatedSection(section)).toThrow();
+    });
+  }
   it("blocks promotion of an unqualified grant despite its server acknowledgement", () => {
     const keys = [
       "provides:device-provider@2",
@@ -845,14 +936,19 @@ it("retires only marked device reasons at a replica floor of 17", () => {
   for (const k of [
     `${key}:dial-in`,
     "permissions.dialin:device",
-    "permissions.deviceaccess:browser",
-    "permissions.deviceaccess.loopbackports",
-    "permissions.deviceaccess.siteaccess",
     "execution.provider.unsupported:conversation-target@1",
   ]) {
     expect(retirableForcingKey(k, 16)).toBe(false);
     expect(retirableForcingKey(k, 17)).toBe(true);
   }
-  for (const k of [key, `${key}:engine`, `${key}:cloud`, "permissions.deviceaccess.host:agents"])
+  for (const k of [
+    "permissions.deviceaccess:browser",
+    "permissions.deviceaccess.loopbackports",
+    "permissions.deviceaccess.siteaccess",
+    key,
+    `${key}:engine`,
+    `${key}:cloud`,
+    "permissions.deviceaccess.host:agents",
+  ])
     expect(retirableForcingKey(k, 17)).toBe(false);
 });

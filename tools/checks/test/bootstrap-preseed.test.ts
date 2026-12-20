@@ -11,6 +11,7 @@ import {
   readBootstrapManifest,
 } from "@capybara-hq/kernel";
 import {
+  ISOLATED_DEVICE_TRANSPORTS_SINCE,
   ISOLATED_SINCE,
   ISOLATED_SURFACE_SINCE,
   PERMISSION_CATALOG_VERSION,
@@ -49,6 +50,7 @@ async function fixture(
       catalog: PERMISSION_CATALOG_VERSION,
       isolatedSince: ISOLATED_SINCE,
       isolatedSurfaceSince: ISOLATED_SURFACE_SINCE,
+      isolatedDeviceTransportsSince: ISOLATED_DEVICE_TRANSPORTS_SINCE,
       reviews: { not_configured: a, available: b },
       ...over.preseed,
     }),
@@ -104,6 +106,9 @@ describe("bootstrap-preseed", () => {
     // access) without a catalog bump: the offline half must see it
     expect(await rules(await fixture({ preseed: { isolatedSurfaceSince: {} } }))).toEqual([
       ["docker/bootstrap-preseed.json", expect.stringMatching(/isolatedSurfaceSince/)],
+    ]);
+    expect(await rules(await fixture({ preseed: { isolatedDeviceTransportsSince: {} } }))).toEqual([
+      ["docker/bootstrap-preseed.json", expect.stringMatching(/isolatedDeviceTransportsSince/)],
     ]);
     const { "trigger-source@1": _, ...fewer } = { ...ISOLATED_SINCE };
     expect(

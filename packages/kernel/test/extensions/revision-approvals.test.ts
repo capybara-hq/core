@@ -12,6 +12,7 @@ import {
   BootstrapReviewService,
   type BootstrapRevisionInput,
 } from "../../src/extensions/bootstrap-review.js";
+import { ExtensionHost } from "../../src/extensions/host.js";
 import { CUTOVER_PROTOCOL, InstallAttempts } from "../../src/extensions/install-attempts.js";
 import { ExtensionInstalls } from "../../src/extensions/installs.js";
 import { IsolationStatusReader } from "../../src/extensions/isolated/status.js";
@@ -562,7 +563,10 @@ describe("host service grant recording", () => {
     expect(recorded?.keys).toContain("permissions.deviceaccess.host:agents");
     expect(recorded?.realms).toEqual({
       device: ["permissions.deviceaccess.host:agents"],
-      ...(host === "not_configured" && { server: ["host.no-isolation"] }),
+      server:
+        host === "not_configured"
+          ? ["host.no-isolation", "permissions.deviceaccess:agents"]
+          : ["permissions.deviceaccess:agents"],
     });
   });
 });
@@ -578,7 +582,7 @@ describe("promotion", () => {
   });
 
   it.each([false, true])(
-    "requires a new full-access review only for host services (host service: %s)",
+    "keeps the approved revision pending a full-access review (host service: %s)",
     async (host) => {
       const name = host ? "local-agents-fixture" : "device-access-fixture";
       const device = host ? "host" : "service";
@@ -619,10 +623,6 @@ describe("promotion", () => {
       const plan = await k.app
         .get(TransactionHost)
         .run(() => approvals.prepareForCutover(b.revision, set, { publisher }, "upgrade"));
-      if (!host) {
-        expect(plan).toMatchObject({ status: "prepared", continued: true });
-        return;
-      }
       expect(plan).toMatchObject({
         status: "pending",
         reason: expect.stringMatching(/full access/i),
@@ -639,6 +639,41 @@ describe("promotion", () => {
       expect(await grants.live(b.revision)).toBeUndefined();
     },
   );
+
+  it("rechecks pending provider services during initial and periodic convergence", async () => {
+    const name = "pending-provider";
+    const { revision, sha256 } = await stored(name, "1.0.0");
+    await asPlatform("install the fixture", () =>
+      k.app.get(ExtensionAdminOps).install(name, sha256, null),
+    );
+    const grant = await grants.record({
+      revision,
+      purposes: [{ key: "execution.full-access:server", ...purpose }],
+      realms: { server: ["host.no-isolation"] },
+      reviewHash: "review-before-transport",
+      approvalScope: { mode: "all" },
+      source: "review",
+      publisher,
+      approvedBy: null,
+    });
+    await sql`UPDATE capybara.extension_revision_grants
+      SET realms = '{"server":["execution.provider.unsupported:device-provider@2"]}'::jsonb
+      WHERE plugin = ${name}`.execute(raw);
+    await sql`UPDATE capybara.extension_installs SET desired_state = 'enabled',
+      approved_version = ${revision.version}, approved_sha512 = ${revision.sha512},
+      approved_generation = ${grant.generation}
+      WHERE name = ${name}`.execute(raw);
+    const stops = vi.spyOn(grants, "owePendingProviderStops");
+    try {
+      for (const periodic of [false, true]) {
+        stops.mockClear();
+        await k.app.get(ExtensionHost).converge(periodic);
+        expect(stops).toHaveBeenCalledWith(revision, grant.generation);
+      }
+    } finally {
+      stops.mockRestore();
+    }
+  });
 
   it("leaves an unqualified device provider grant pending on promotion", async () => {
     const name = "legacy-device-provider";
@@ -691,7 +726,7 @@ describe("promotion", () => {
       WHERE plugin = ${name}`.execute(raw);
     expect(await approvals.promote(b.revision, { publisher })).toMatchObject({
       status: "pending",
-      reason: expect.stringMatching(/device/),
+      reason: expect.stringMatching(/server.*device/),
     });
   });
 
