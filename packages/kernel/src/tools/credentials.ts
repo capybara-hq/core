@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { Inject, Injectable } from "@nestjs/common";
 import type { Redis } from "ioredis";
 import { type Expression, type SqlBool, sql } from "kysely";
@@ -240,8 +241,12 @@ export class Credentials {
       readTokens: (orgId, connectorId, owner) => this.oauthTokens(orgId, connectorId, owner),
       // A rotation or definitive rejection belongs to the credential even after run takeover.
       // Only the refresh result detaches. The caller still needs its claim for further work.
-      compareAndSet: (orgId, connectorId, owner, expected, next) =>
-        runOutsideTransaction(() => this.commitRefresh(orgId, connectorId, owner, expected, next)),
+      // This opens a separate connection. No caller holds a lock on the secret row
+      // across provider I/O, so the receipt cannot wait on its own caller.
+      compareAndSet: (orgId, connectorId, owner, expected, next, client) =>
+        runOutsideTransaction(() =>
+          this.commitRefresh(orgId, connectorId, owner, expected, next, client),
+        ),
     };
     this.tokens = new OAuthTokens(
       store,
@@ -317,10 +322,34 @@ export class Credentials {
     owner: CredentialOwner,
     expected: OAuthTokenRecord | null,
     next: OAuthTokenRecord | null,
+    client: OAuthClientRecord,
   ): Promise<boolean> {
     const key = keyOf(connectorId, owner);
     if (!expected) {
-      if (!next) return false;
+      if (!next || owner.kind !== "org") return false;
+      // With no cached token to lock, serialize with connector edits and disconnects
+      // in their order: connector first, then its configured client, through insertion.
+      const connector = await this.db
+        .selectFrom("connectors")
+        .select("id")
+        .where("org_id", "=", orgId)
+        .where("id", "=", connectorId)
+        .where("deleted_at", "is", null)
+        .where("status", "=", "active")
+        .where(sql<string>`auth->>'type'`, "=", "oauth_client")
+        .forUpdate()
+        .executeTakeFirst();
+      if (!connector) return false;
+      const configured = await this.db
+        .selectFrom("secrets")
+        .select("key")
+        .where("org_id", "=", orgId)
+        .where("namespace", "=", NAMESPACE)
+        .where("key", "=", clientKey(connectorId))
+        .forUpdate()
+        .executeTakeFirst();
+      if (!configured || !isDeepStrictEqual(await this.oauthClient(orgId, connectorId), client))
+        return false;
       this.registerSecrets([next.access_token, next.refresh_token]);
       return this.secrets().insertIfAbsent(orgId, key, JSON.stringify(next));
     }

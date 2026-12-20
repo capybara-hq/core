@@ -73,7 +73,7 @@ beforeAll(async () => {
   const pool = createDb(pgc.url, 2);
   pools.push(pool);
   fixtures = kernelDb(pool);
-  await seedCredentialActors(fixtures, ORG, [ACCOUNT]);
+  await seedCredentialActors(fixtures, ORG, [ACCOUNT, "acct_2"]);
 });
 
 afterEach(async () => {
@@ -94,14 +94,25 @@ const config = KernelConfigSchema.parse({
 });
 
 /** 一个「副本」：独立连接池、Redis 连接、logger 与 Credentials。 */
-function replica(log = createLogger("info", { write: (l) => lines.push(l) })): Credentials {
+function replica(
+  log = createLogger("info", { write: (l) => lines.push(l) }),
+  beforeCommit?: () => Promise<void>,
+): Credentials {
   const pool = createDb(pgc.url, 5);
   pools.push(pool);
   const redis = new Redis(rdc.url);
   redises.push(redis);
+  const locks = new LockService(redis, log);
+  if (beforeCommit) {
+    const renew = locks.renew.bind(locks);
+    vi.spyOn(locks, "renew").mockImplementationOnce(async (...args) => {
+      await beforeCommit();
+      return renew(...args);
+    });
+  }
   return credentialsFor(kernelDb(pool), ring, log, {
     config: () => config,
-    locks: new LockService(redis, log),
+    locks,
     redis,
   });
 }
@@ -171,6 +182,104 @@ const refreshes = (as: FakeOAuthServer) =>
   as.tokenRequests.filter((r) => r.grantType === "refresh_token");
 
 describe("OAuth 刷新加锁（双副本）", () => {
+  it.each(["invalid_client", "unauthorized_client"])(
+    "keeps every member credential on %s and identifies the client settings",
+    async (code) => {
+      const as = await startFakeOAuthServer({
+        clients: [{ ...pub, clientSecret: "correct-fixture-secret" }],
+      });
+      stops.push(() => as.stop());
+      const id = `app_${code}`;
+      const a = replica();
+      const b = replica();
+      await seedCredentialConnector(fixtures, ORG, id, AUTH);
+      const client: OAuthClientRecord = {
+        ...pub,
+        clientSecret: "wrong-fixture-secret",
+        authMethod: "client_secret_post",
+        tokenEndpoint: `${as.issuer}/token`,
+      };
+      await a.setOAuthClient(ORG, id, client);
+      if (code === "unauthorized_client") as.failTokenRequests(2, 400, { error: code });
+      const accounts = [ACCOUNT, "acct_2"];
+      for (const accountId of accounts) {
+        await a.setOAuthTokens(
+          ORG,
+          id,
+          { kind: "user", accountId },
+          {
+            access_token: `fixture-access-${accountId}`,
+            refresh_token: `fixture-refresh-${accountId}`,
+            expires_at: 0,
+            token_type: "Bearer",
+            audience: oauthAudience(testGitAudience, client),
+          },
+        );
+      }
+      for (const accountId of accounts) {
+        const owner = { kind: "user" as const, accountId };
+        const before = await b.oauthTokens(ORG, id, owner);
+        const failure = await withOrgScope(ORG, () =>
+          a.injection(ORG, id, AUTH, accountId, testGitUse),
+        ).catch((e) => e);
+        expect(await b.oauthTokens(ORG, id, owner)).toEqual(before);
+        expect(failure).toBeInstanceOf(ToolError);
+        expect(failure).toMatchObject({
+          kind: "error",
+          code: "oauth_client_misconfigured",
+          message: expect.stringMatching(/connector.*client settings/i),
+        });
+        expect(failure.message).not.toContain(client.clientSecret);
+      }
+      expect(refreshes(as)).toHaveLength(2);
+      if (code === "invalid_client")
+        expect(refreshes(as).map((r) => r.error)).toEqual([code, code]);
+    },
+  );
+
+  it.each(["disconnect", "disable", "replace", "connected"])(
+    "checks the connection before caching an initial client grant after %s",
+    async (change) => {
+      const client = { clientId: "service", clientSecret: "fixture-client-secret" };
+      const as = await startFakeOAuthServer({ clients: [client] });
+      stops.push(() => as.stop());
+      const id = `app_initial_${change}`;
+      const auth: ConnectorAuth = {
+        type: "oauth_client",
+        ownership: "org",
+        tokenUrl: `${as.issuer}/token`,
+      };
+      const b = replica();
+      const app: OAuthClientRecord = {
+        ...client,
+        authMethod: "client_secret_post",
+        tokenEndpoint: auth.tokenUrl,
+      };
+      await seedCredentialConnector(fixtures, ORG, id, auth);
+      await b.setOAuthClient(ORG, id, app);
+      const a = replica(undefined, async () => {
+        if (change === "disconnect") await b.clearOAuthClient(ORG, id);
+        if (change === "replace")
+          await b.setOAuthClient(ORG, id, { ...app, clientId: "replacement" });
+        if (change === "disable")
+          await fixtures
+            .updateTable("connectors")
+            .set({ status: "disabled" })
+            .where("org_id", "=", ORG)
+            .where("id", "=", id)
+            .execute();
+      });
+      const result = withOrgScope(ORG, () => a.injection(ORG, id, auth, ACCOUNT));
+      if (change === "connected")
+        await expect(result).resolves.toMatchObject({
+          headers: { Authorization: expect.any(String) },
+        });
+      else await expect(result).rejects.toBeInstanceOf(CredentialMissing);
+      expect(as.tokenRequests).toMatchObject([{ grantType: "client_credentials", status: 200 }]);
+      expect(!!(await b.oauthTokens(ORG, id, { kind: "org" }))).toBe(change === "connected");
+    },
+  );
+
   it("stores a rotating refresh after the invoking run loses its claim", async () => {
     let current = true;
     const as = await startFakeOAuthServer({

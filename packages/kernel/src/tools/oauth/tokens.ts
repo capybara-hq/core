@@ -93,14 +93,20 @@ export class OAuthGrantError extends Error {
   }
 }
 
-/**
- * These codes say the credential itself is dead (refresh token / client); only they invalidate the
- * tokens. Besides RFC 6749's, Slack's `invalid_refresh_token`, `token_revoked` and `token_expired`.
- */
+/** The connector's shared client needs attention. Reconnecting a member cannot fix it. */
+export class OAuthClientMisconfigured extends ToolError {
+  readonly code = "oauth_client_misconfigured";
+  constructor() {
+    super(
+      "Ask an administrator to check the connector's OAuth client settings, including the client ID, secret and allowed grant types.",
+    );
+    this.name = "OAuthClientMisconfigured";
+  }
+}
+
+/** Definitive rejections only when the submitted grant was a refresh token. */
 export const INVALIDATING_ERRORS: ReadonlySet<string> = new Set([
   "invalid_grant",
-  "invalid_client",
-  "unauthorized_client",
   "invalid_refresh_token",
   "token_revoked",
   "token_expired",
@@ -293,6 +299,7 @@ export interface OAuthStore {
     owner: OAuthOwner,
     expected: OAuthTokenRecord | null,
     next: OAuthTokenRecord | null,
+    client: OAuthClientRecord,
   ): Promise<boolean>;
 }
 
@@ -469,7 +476,7 @@ export class OAuthTokens {
     // the credential during either, so the store compares the original record atomically.
     const commit = async (next: OAuthTokenRecord | null): Promise<string> => {
       if (!(await this.locks.renew(lockKey, lockId, lockTtlMs))) throw new OAuthUnavailable();
-      if (!(await this.store.compareAndSet(orgId, connectorId, owner, rec, next))) {
+      if (!(await this.store.compareAndSet(orgId, connectorId, owner, rec, next, client))) {
         const winner = await this.store.readTokens(orgId, connectorId, owner);
         checkAudience(winner, owner, audience);
         if (!winner) throw new OAuthReconnectRequired(owner);
@@ -507,7 +514,11 @@ export class OAuthTokens {
       }
     } catch (e) {
       if (e instanceof OAuthGrantError) {
-        if (INVALIDATING_ERRORS.has(e.error)) return commit(null);
+        if (e.error === "invalid_client" || e.error === "unauthorized_client")
+          throw new OAuthClientMisconfigured();
+        // Only this branch submitted a refresh token. Access-token expiry prompts renewal.
+        if (auth.type === "oauth_code" && INVALIDATING_ERRORS.has(e.error)) return commit(null);
+        if (e.error === "token_expired") throw new OAuthUnavailable();
         // invalid_scope / invalid_request 等：配置问题，凭据保留
         this.log.warn("oauth token request rejected", { connectorId, error: e.error });
         throw new OAuthUnavailable(

@@ -11,6 +11,8 @@ export class ExecutionRevoked extends Error {
 
 // Raw statements have no typed DML nodes. Only admit a single read, including read-only CTEs.
 // The compiled check also sees SQL assembled from nested raw fragments.
+// This lexical check can reject reads containing write keywords in comments or literals.
+// It cannot detect side effects inside functions called by a SELECT. Those need a transaction.
 function readSql(text: string): boolean {
   return (
     /^\s*(select|with|values|show)\b/i.test(text) &&
