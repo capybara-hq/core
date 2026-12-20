@@ -589,6 +589,44 @@ calls routed to the provider. The vendor receives the request.
 | `embed` | Unary control, credit-framed request/result vectors when large | Org lane, caller role | Effective org config; vendor API key by reference | `models.embedTimeoutMs` per batch and parent deadline | Model `maxBatch`, `maxInputTokens` and declared dimensions; Credit for large payloads |
 | `generateImage` | Unary control with credit-streamed media result or expiring kernel media handle | Org lane, caller role | Effective org config; vendor API key by reference | `models.imageTimeoutMs` and parent deadline | Model's declared image sizes and format, `MEDIA_LIMITS.imageBytes` each; Credit for bytes |
 
+#### Regional vendor origins and brokered request signing (4.4, rulings 2026-12-20)
+
+Some vendors derive their origin from a region instead of a URL field, and one needs a signed
+control-plane call. Both stay inside reviewed, kernel-owned profiles; no URL, signature or raw
+credential comes from config, the plugin or the child.
+
+- **Vendor-region destinations.** A credential placement may name `{ kind: "vendor-region",
+  profile }` instead of a config URL. The profile is a frozen, versioned SDK constant listing each
+  region's origin and base path with vendor citations (`ark-v1`: `region` → `ark.{region}.volces.com`,
+  `/api/v3`; `bailian-v1`: region and optional workspace label → the DashScope or Model Studio
+  origin, `/api/v1`). A workspace label is a single lowercase DNS label (`xn--` refused). The review
+  page shows the profile's full origin set. Route paths and declared path prefixes are relative to
+  the profile's base path, as for config-URL bindings.
+- **Closed request shape per operation.** Each model route row fixes method, path and a closed query
+  schema (one decode, no double encoding, no empty, duplicate or unknown keys); vendor headers pass
+  only by an exact name and value allowlist; an `Authorization`, `Cookie` or `X-Api-Key` set by the
+  child refuses the request. Credential-free result downloads (image URLs) stay under `ctx.net`'s
+  public-only checks and never carry a placement.
+- **Brokered signing (Ark endpoint discovery, maintainer ruling 4C).** Ark's endpoint discovery
+  needs a Volcengine control-plane call signed with an access key pair (AK/SK). The kernel signs it;
+  the pair is a secret field of the provider config that only the kernel reads. Neither the isolated
+  child nor an in-process revision receives it, and both use the same broker (no direct-signing
+  fallback). The `ark-v1` profile gains one signed operation:
+  - **Allowlist:** `ListEndpoints` only (`POST /?Action=ListEndpoints&Version=2024-01-01` on
+    `ark.{region}.volcengineapi.com`, body `{ PageNumber, PageSize }` with bounded integers). The
+    data-plane `/models` listing covers foundation models, so discovery needs nothing else.
+  - **Signing:** the kernel builds the canonical request and signs it (Volcengine signature V4,
+    HMAC-SHA256, service `ark`, region from the placement, `X-Date` from the kernel clock).
+  - **Refusals:** another action, version, host or region; extra or unknown query or body keys; any
+    caller-supplied `Authorization`, `X-Date`, `X-Content-Sha256`, signature or credential field.
+  - **Response:** size-bounded and parsed against a closed schema of the fields discovery reads
+    (endpoint id, name, status, foundation model name and version); vendor errors map to fixed
+    reasons carrying no request, signature or key material. No retries in the extension.
+  - **Why:** a raw AK/SK grants the whole account's read access (and more if mis-scoped), so it must
+    not sit in a child the kernel cannot inspect; an allowlisted, kernel-signed request limits the
+    plugin to the one read-only call the feature needs, and the grant check runs before each call
+    (a stale or revoked grant refuses mid-discovery).
+
 ### `channel@1`
 
 Kernel owns gateway role, connection identity, inbound dispatch, dedupe and acknowledgement
