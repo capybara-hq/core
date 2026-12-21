@@ -4,9 +4,11 @@ import {
   type StorageOperation,
   secret,
 } from "@capybara-hq/plugin-sdk";
+import { type Agent, MockAgent } from "undici";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
+import { createExtensionNet } from "../../src/ctx/net.js";
 import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
 import { invocationUsesConfig } from "../../src/extensions/isolated/child-protocol.js";
 import { ChildRegistrationLedger } from "../../src/extensions/isolated/child-registration.js";
@@ -66,6 +68,7 @@ function fixture(
   fetch = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 204 })),
   io: ConstructorParameters<typeof StorageBinding>[4] = {},
   budget = new CodecSinkBudget(),
+  owner?: ReturnType<StorageClients["acquire"]>,
 ) {
   let live = true;
   let current = true;
@@ -85,15 +88,15 @@ function fixture(
   const observer = { streamFrame: vi.fn(), streamOpened: vi.fn(), streamClosed: vi.fn() };
   const transient = vi.fn(),
     unavailable = vi.fn();
-  const transport = new S3Transport(config, { fetch });
+  const transport = owner?.transport ?? new S3Transport(config, { fetch });
   const binding = new StorageBinding(
     op,
     reviewedStorageConfig(platformOnly(z.object(fields)), config),
     transport,
-    () => current,
+    () => current && !owner?.stop.signal.aborted,
     io,
     { log, observer, transient, unavailable },
-    undefined,
+    owner?.stop.signal,
     budget,
   );
   const request = binding.request(codec, async () => live);
@@ -198,6 +201,169 @@ function assertControlOnly(f: ReturnType<typeof fixture>) {
   expect(encoded).not.toContain(Buffer.from("FILE-CANARY").toString("base64"));
   expect(encoded).not.toContain(JSON.stringify([...Buffer.from("FILE-CANARY")]));
 }
+
+// Use the production network policy, client pool, S3 serializer and response parser.
+// Only DNS and the final HTTP dispatcher are in memory. No socket can be opened.
+function heldMultipart() {
+  function gate() {
+    let resolve!: () => void;
+    const promise = new Promise<void>((done) => {
+      resolve = done;
+    });
+    return { promise, resolve };
+  }
+  const ctx = new AbortController();
+  const created = gate();
+  const deliver = gate();
+  const part = gate();
+  const secondPull = gate();
+  const blocked = gate();
+  const cancel = vi.fn(() => blocked.resolve());
+  const sent: string[] = [];
+  const agents: Array<() => Promise<void>> = [];
+  const net = createExtensionNet({
+    config: { get: () => ({ net: { allowInsecureLoopback: false, noProxy: [] } }) as never },
+    allowances: { policyFor: async () => ({ allowPrivateHosts: [], trustedOrigins: [] }) },
+    plugin: "object-store-s3",
+    isolated: true,
+    reuseConnections: true,
+    signal: ctx.signal,
+    privateEndpointDeclared: () => false,
+    privateEndpointGranted: () => ({ allowed: false, reason: "ungranted" }),
+    log: { warn: vi.fn() },
+    seams: {
+      lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+      dispatcherFor: () => {
+        const agent = new MockAgent();
+        // The production pool reads per-origin stats and calls destroy. MockAgent only provides close.
+        let closing: Promise<void> | undefined;
+        const destroy = () => {
+          closing ??= agent.close();
+          return closing;
+        };
+        Object.assign(agent, { destroy, stats: {} });
+        agents.push(destroy);
+        agent.disableNetConnect();
+        const store = agent.get(config.endpoint);
+        store
+          .intercept({ path: /.*/, method: /.*/ })
+          .reply(async ({ method, path }) => {
+            const target = new URL(path, config.endpoint);
+            if (target.pathname === "/test-bucket/deployment/held.bin") {
+              if (method === "POST" && target.searchParams.has("uploads")) {
+                sent.push("create");
+                created.resolve();
+                await deliver.promise;
+                return {
+                  statusCode: 200,
+                  data: "<InitiateMultipartUploadResult><UploadId>held+id</UploadId></InitiateMultipartUploadResult>",
+                };
+              }
+              if (method === "DELETE" && target.searchParams.get("uploadId") === "held+id") {
+                sent.push("abort");
+                return { statusCode: 204 };
+              }
+            }
+            sent.push("unexpected");
+            return { statusCode: 403 };
+          })
+          .persist();
+        return agent as unknown as Agent;
+      },
+    },
+  });
+  const owner = new StorageClients(net, ctx.signal).acquire(config, config);
+  const budget = new CodecSinkBudget();
+  const reserve = budget.reserve.bind(budget);
+  vi.spyOn(budget, "reserve").mockImplementation((bytes) => {
+    const ok = reserve(bytes);
+    if (ok && bytes === PART_SIZE) part.resolve();
+    return ok;
+  });
+  let pulls = 0;
+  const body = new ReadableStream<Uint8Array>(
+    {
+      pull(c) {
+        if (++pulls === 1) {
+          c.enqueue(new Uint8Array(16 * 1024));
+          return;
+        }
+        secondPull.resolve();
+        return blocked.promise;
+      },
+      cancel,
+    },
+    { highWaterMark: 0 },
+  );
+  const f = fixture(
+    { method: "put", key: "deployment/held.bin", contentType: "text/plain" },
+    undefined,
+    { body },
+    budget,
+    owner,
+  );
+  return {
+    f,
+    ctx,
+    net,
+    created,
+    deliver,
+    part,
+    secondPull,
+    cancel,
+    sent,
+    async dispose() {
+      deliver.resolve();
+      ctx.abort();
+      f.close();
+      await Promise.all(agents.map((close) => close()));
+    },
+  };
+}
+
+describe("revoked multipart cleanup", () => {
+  it("aborts a committed create whose UploadId arrives after invocation cancellation", async () => {
+    const t = heldMultipart();
+    try {
+      const begin = t.f.step("beginMultipart");
+      await Promise.race([Promise.all([t.secondPull.promise, t.created.promise]), begin]);
+      expect(t.sent).toEqual(["create"]);
+      const failed = expect(begin).rejects.toThrow();
+      t.f.revoke();
+      t.f.codec.close();
+      const closed = t.f.binding.close();
+      // Keep the generation alive. Only the call has been cancelled.
+      t.deliver.resolve();
+      await Promise.all([failed, closed]);
+      expect(t.ctx.signal.aborted).toBe(false);
+      expect(t.cancel).toHaveBeenCalledOnce();
+      expect(t.sent).toEqual(["create", "abort"]);
+    } finally {
+      await t.dispose();
+    }
+  });
+  it("aborts only the known upload after context retirement during a blocked part", async () => {
+    const t = heldMultipart();
+    try {
+      t.deliver.resolve();
+      await t.f.step("beginMultipart");
+      expect(t.f.traces).toContainEqual({ action: "beginMultipart", ok: true });
+      const upload = t.f.step("uploadPart");
+      await Promise.race([t.part.promise, upload]);
+      expect(t.sent).toEqual(["create"]);
+      const failed = expect(upload).rejects.toThrow();
+      t.f.revoke();
+      t.ctx.abort();
+      await t.f.binding.close();
+      await failed;
+      expect(t.cancel).toHaveBeenCalledOnce();
+      await expect(t.net.fetch(config.endpoint)).rejects.toThrow(/closed/);
+      expect(t.sent).toEqual(["create", "abort"]);
+    } finally {
+      await t.dispose();
+    }
+  });
+});
 
 describe("isolated object-store control", () => {
   it("requires a platform-only destination and both secret markers", () => {
