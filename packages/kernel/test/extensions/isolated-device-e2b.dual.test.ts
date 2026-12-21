@@ -905,7 +905,9 @@ it("binds service launches, chunks requests, closes revoked viewers and enforces
   await withdrawn.closed;
   expect.soft(revokedDuringSend).toBe(true);
   const stopped = await open();
+  const beforeStop = fake.calls.length;
   await a.run("stopService", { h, name: service }, key.deviceId);
+  expect(fake.calls.slice(beforeStop).some((c) => c.path.startsWith("/templates/"))).toBe(false);
   expect(services.relays.size).toBe(0);
   expect(await a.run("serviceStatus", { h, name: service }, key.deviceId)).toMatchObject({
     state: "stopped",
@@ -1311,7 +1313,8 @@ it.each(["DELETE", "404"])(
         try {
           return await send(wire, signal);
         } finally {
-          if (JSON.parse(wire).method === (kind === "404" ? "GET" : "DELETE")) {
+          const { path, method } = JSON.parse(wire);
+          if (path === `/sandboxes/${fs.id}` && method === (kind === "404" ? "GET" : "DELETE")) {
             revoked = true;
             await host.revoke();
           }
@@ -1384,8 +1387,11 @@ it("does not retire files on a proxy 404", async () => {
   await sql`UPDATE capybara.device_instances SET status='none',fs_handle=${JSON.stringify(fs)}::jsonb,fs_status='ready' WHERE device_id=${id}`.execute(
     pool,
   );
-  vi.spyOn(host.endpoint, "sender").mockReturnValue(async () => {
-    throw new E2bEndpointError("status", 404, false);
+  const sender = host.endpoint.sender.bind(host.endpoint);
+  vi.spyOn(host.endpoint, "sender").mockImplementation((digest) => async (wire, signal) => {
+    if (JSON.parse(wire).path === `/sandboxes/${fs.id}`)
+      throw new E2bEndpointError("status", 404, false);
+    return sender(digest)(wire, signal);
   });
   await expect(withOrgScope(org, () => app.sandbox.resetFileSystem(id))).rejects.toThrow();
   const result =

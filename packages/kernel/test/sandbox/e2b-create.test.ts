@@ -117,13 +117,15 @@ function conflict(id: string, domain: string | null) {
       : undefined;
 }
 const schedule = { due: async (_key: unknown, date: Date) => void dues.push(date) };
+let configuredTemplate = TEMPLATE;
+let configuredTimeout = 300;
 const config = (): ReviewedE2bConfig => ({
   apiKey: fake.apiKey,
   apiUrl: `${API}/`,
   apiOrigin: API,
   domain: DOMAIN,
-  template: TEMPLATE,
-  timeoutSeconds: 300,
+  template: configuredTemplate,
+  timeoutSeconds: configuredTimeout,
   domainAllowlist: false,
 });
 
@@ -131,7 +133,7 @@ beforeAll(async () => {
   [pg, fake] = await Promise.all([
     startTestPostgres(),
     startFakeE2B({
-      templates: [TEMPLATE],
+      templates: [TEMPLATE, "next"],
       supervisor: async (args: string[], input: Buffer) => {
         const body = JSON.parse(input.subarray(4).toString());
         if (
@@ -229,6 +231,8 @@ afterAll(async () => {
   await pg?.stop();
 });
 beforeEach(async () => {
+  configuredTemplate = TEMPLATE;
+  configuredTimeout = 300;
   jobs.length = 0;
   dues.length = 0;
   fake.calls.length = 0;
@@ -961,9 +965,13 @@ describe("E2B destroyByName", () => {
     fake.calls.length = 0;
     await expect(destroy({ ...call, generation: randomUUID() })).rejects.toThrow();
     await expect(destroy({ ...call, deviceId: await device() })).rejects.toThrow();
-    rewrite = async () => new Response(null, { status: 404 });
+    rewrite = async (url) =>
+      url.includes("/sandboxes/") ? new Response(null, { status: 404 }) : undefined;
     await expect(destroy(call)).rejects.toThrow();
-    rewrite = async (_, r) => Response.json({ ...((await r.json()) as object), metadata: {} });
+    rewrite = async (url, r) =>
+      url.includes("/sandboxes/")
+        ? Response.json({ ...((await r.json()) as object), metadata: {} })
+        : undefined;
     await expect(destroy(call)).rejects.toThrow();
     expect(fake.calls.every((c) => c.method === "GET")).toBe(true);
   });
@@ -1030,6 +1038,146 @@ describe("isolated lifecycle", () => {
     if (!vm) throw new Error("Missing sandbox");
     return { call: { ...c, instanceId: id }, h: { id, networkFence: { token: 4 } }, vm };
   }
+  it("pins the template across work, pause and restart while new creates switch", async () => {
+    const { call, h, vm } = await instance();
+    const spy = agent();
+    try {
+      await run(call, "resume", { h, rules });
+      configuredTemplate = "next";
+      await run(call, "readFile", { h, rules, path: "/workspace/a", maxBytes: 2 });
+      await run(call, "suspend", { h });
+      expect(vm.state).toBe("paused");
+      await run(call, "resume", { h, rules });
+      expect(vm.state).toBe("running");
+      expect(vm.templateID).toBe(templateID());
+      expect((await instance()).vm.templateID).toBe(fake.templates.get("next")?.templateID);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+  it("keeps working after the configured timeout changes", async () => {
+    const { call, h, vm } = await instance();
+    const spy = agent();
+    try {
+      configuredTimeout = 3600;
+      await run(call, "resume", { h, rules });
+      await run(call, "readFile", { h, rules, path: "/workspace/a", maxBytes: 2 });
+      expect(vm.timeout).toBe(3600);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+  it.each([
+    "missing",
+    "repointed",
+    "transient",
+    "public",
+    "building",
+    "unrecorded",
+    "mismatched VM",
+  ])("allows stops but refuses work and boot with a %s template pin", async (mode) => {
+    const { call, h, vm } = await instance();
+    const other = await instance();
+    const spy = agent();
+    try {
+      await run(call, "resume", { h, rules });
+      await withOrgScope(org, () => intents.admitTag(call, tag));
+      if (mode === "unrecorded") {
+        await pool.transaction().execute(async (tx) => {
+          await sql`ALTER TABLE capybara.device_provider_allocations DISABLE TRIGGER guard_device_provider_allocation`.execute(
+            tx,
+          );
+          await sql`UPDATE capybara.device_provider_allocations SET e2b_template_alias=NULL,e2b_template_id=NULL,e2b_timeout_seconds=NULL WHERE org_id=${org}`.execute(
+            tx,
+          );
+          await sql`ALTER TABLE capybara.device_provider_allocations ENABLE TRIGGER guard_device_provider_allocation`.execute(
+            tx,
+          );
+        });
+      }
+      if (mode === "mismatched VM") {
+        vm.templateID = "foreign";
+        other.vm.templateID = "foreign";
+      }
+      for (const method of ["resume", "readFile"] as const) {
+        if (mode === "missing" || mode === "transient")
+          fake.failNext(
+            { method: "GET", path: /^\/templates\/aliases\// },
+            mode === "missing" ? 404 : 503,
+            "unavailable",
+          );
+        if (["repointed", "public", "building"].includes(mode))
+          rewrite = async (url) =>
+            url.endsWith(`/templates/aliases/${TEMPLATE}`)
+              ? Response.json({
+                  templateID: mode === "repointed" ? "other" : templateID(),
+                  public: mode === "public",
+                  status: mode === "building" ? "building" : "ready",
+                })
+              : undefined;
+        await expect(
+          run(call, method, { h, rules, path: "/workspace/a", maxBytes: 2 }),
+        ).rejects.toMatchObject({
+          name: "E2bTemplatePinError",
+          code: "e2b_template_pin",
+        });
+      }
+      fake.calls.length = 0;
+      spy
+        .mockResolvedValueOnce({ contract: 2, treeSha256: AGENT_DIGEST })
+        .mockResolvedValueOnce({ stopped: [tag], killed: [tag] });
+      expect(await run(call, "kill", { h, tags: [tag] })).toEqual({
+        stopped: [tag],
+        killed: [tag],
+      });
+      await run(call, "suspend", { h });
+      expect(vm.state).toBe("paused");
+      await run(other.call, "destroy", { h: other.h, fence: null });
+      expect(other.vm.state).toBe("paused");
+      const name = `cap-device-${call.deviceId}`;
+      await run(call, "destroyByName", { name, fence: null });
+      await run(call, "destroyFileSystemByName", { name });
+      await run(other.call, "destroyFileSystem", { fileSystem: { id: other.h.id } });
+      expect(fake.sandboxes.has(h.id)).toBe(false);
+      expect(fake.sandboxes.has(other.h.id)).toBe(false);
+      expect(fake.calls.some((c) => c.path.startsWith("/templates/"))).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+  it("rejects incomplete, malformed or non-E2B template pins independently of the guard", async () => {
+    const { call } = await instance();
+    for (const change of [
+      sql`e2b_template_alias=NULL`,
+      sql`e2b_template_id=NULL`,
+      sql`e2b_timeout_seconds=NULL`,
+      sql`e2b_template_alias='../other'`,
+      sql`e2b_template_id='bad/id'`,
+      sql`e2b_timeout_seconds=59`,
+      sql`provider='device-docker'`,
+    ]) {
+      await expect(
+        pool.transaction().execute(async (tx) => {
+          await sql`ALTER TABLE capybara.device_provider_allocations DISABLE TRIGGER guard_device_provider_allocation`.execute(
+            tx,
+          );
+          await sql`UPDATE capybara.device_provider_allocations SET ${change} WHERE allocation_id=${call.generation}`.execute(
+            tx,
+          );
+          throw new Error("Invalid pin accepted");
+        }),
+      ).rejects.toMatchObject({ constraint: "device_provider_allocations_e2b_profile" });
+    }
+  });
+  it("pins the template columns immutably", async () => {
+    const { call } = await instance();
+    for (const column of ["e2b_template_alias", "e2b_template_id", "e2b_timeout_seconds"])
+      await expect(
+        sql`UPDATE capybara.device_provider_allocations SET ${sql.id(column)}=NULL WHERE allocation_id=${call.generation}`.execute(
+          pool,
+        ),
+      ).rejects.toThrow("Cannot rebind a device allocation");
+  });
   it("keeps the vendor timeout beyond idle suspend on create, connect and ordinary activity", async () => {
     const { call, h, vm } = await instance();
     expect(vm.timeout).toBeGreaterThan(600);

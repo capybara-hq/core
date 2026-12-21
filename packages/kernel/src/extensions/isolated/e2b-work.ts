@@ -14,16 +14,13 @@ import { type ExecCredentials, resolveEnv } from "../../sandbox/provider-transpo
 import { e2bTransport } from "../../sandbox/provider-transports/e2b.js";
 import { AGENT_DIGEST, decodeAgentBytes } from "../../sandbox/provider-transports/e2b-agent.js";
 import { E2bEndpointError } from "../../sandbox/provider-transports/e2b-endpoint.js";
-import {
-  e2bProfileDigest,
-  e2bResponseDomain,
-} from "../../sandbox/provider-transports/e2b-profile.js";
+import { e2bResponseDomain } from "../../sandbox/provider-transports/e2b-profile.js";
 import { sandboxNameOf } from "./codecs/device-arguments.js";
 import type { DeviceCall } from "./codecs/device-provider.js";
 import { type E2bRowDeps, e2bCreateEngine, e2bTimeoutSeconds } from "./device-e2b-host.js";
 import { resolveCloudCredentials } from "./device-provider-credentials.js";
 import type { ReviewedE2bConfig } from "./e2b-config.js";
-import { e2bInstance } from "./e2b-lifecycle.js";
+import { E2bTemplatePinError, e2bInstance } from "./e2b-lifecycle.js";
 import { checkViewer, serviceWork } from "./e2b-services.js";
 import { IsolatedRpcError } from "./rpc-frame.js";
 
@@ -299,6 +296,8 @@ export async function e2bDispatch(
 
       return null;
     }
+    if (call.method !== "stopService") await vm.verifyWorkTemplate();
+    const timeout = e2bTimeoutSeconds(deps, config);
     const command = call.method === "exec" || call.method === "startBackground";
     const rules = command ? call.args.req.rules : "rules" in args ? args.rules : undefined;
     if (command && rules?.writeRoots !== "instance") refuse();
@@ -319,17 +318,12 @@ export async function e2bDispatch(
     let released = false;
     let confirmed: string | null = null;
     try {
-      const timeout = e2bTimeoutSeconds(deps, config);
-      const state = await vm.inspect();
-      if (
-        vm.profile !==
-        e2bProfileDigest({
-          alias: config.template,
-          templateID: state.templateID,
-          timeout,
-        })
-      )
-        refuse();
+      const state = await vm.inspect().catch((error) => {
+        // A rejected initial inspection made no network change. Preserve the
+        // verified incarnation so a subsequent kill can still stop its tags.
+        if (error instanceof E2bTemplatePinError) confirmed = previous;
+        throw error;
+      });
       const boot = call.method === "create" || call.method === "resume";
       const ready = vm.readyPrefix;
       if (state.state === "running" && blocked === bound.generation) refuse();

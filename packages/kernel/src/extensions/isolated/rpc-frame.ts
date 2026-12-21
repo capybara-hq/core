@@ -26,6 +26,7 @@ const messages = {
   deadline: "Isolated RPC deadline exceeded",
   cancelled: "Isolated RPC call cancelled",
   refused: "Isolated RPC call refused",
+  e2b_template_pin: "Cannot verify the original E2B sandbox template",
   failed: "Isolated RPC handler failed",
   initialization_failed: "Isolated extension initialization failed",
   setup_failed: "Isolated extension setup failed",

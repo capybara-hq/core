@@ -14,10 +14,16 @@ export function e2bResponseDomain(reviewed: string) {
   return z.literal(reviewed).default(reviewed);
 }
 
-const alias = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,127}$/);
+export const e2bTemplateAlias = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,127}$/);
 const templateID = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
 /** `GET /templates/aliases/{alias}`: a public template refuses (spec §8 rule 2). */
-export const e2bTemplateReply = z.object({ templateID, public: z.literal(false) });
+export const e2bTemplateReply = z.object({
+  templateID,
+  public: z.literal(false),
+  // E2B OpenAPI TemplateAliasResponse and fake-e2b return only templateID and public.
+  // Creation proves the template was usable. Reject any explicit non-ready status.
+  status: z.literal("ready").optional(),
+});
 
 /** The profile of a configured alias and its alias reply; undefined on any deviation. */
 export function e2bProfile(
@@ -28,7 +34,7 @@ export function e2bProfile(
   const timeout = config.timeoutSeconds;
   if (
     !template.success ||
-    !alias.safeParse(config.template).success ||
+    !e2bTemplateAlias.safeParse(config.template).success ||
     !Number.isSafeInteger(timeout) ||
     timeout < 60 ||
     timeout > 86_400

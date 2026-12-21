@@ -11,9 +11,21 @@ import {
   E2bEndpointError,
   e2bEndpointDigest,
 } from "../../sandbox/provider-transports/e2b-endpoint.js";
-import { e2bResponseDomain } from "../../sandbox/provider-transports/e2b-profile.js";
+import {
+  e2bProfileDigest,
+  e2bResponseDomain,
+  e2bTemplateAlias,
+  e2bTemplateReply,
+} from "../../sandbox/provider-transports/e2b-profile.js";
 import { type E2bRowDeps, e2bHostRoute } from "./device-e2b-host.js";
 import { IsolatedRpcError } from "./rpc-frame.js";
+
+export class E2bTemplatePinError extends IsolatedRpcError {
+  constructor() {
+    super("e2b_template_pin");
+    this.name = "E2bTemplatePinError";
+  }
+}
 
 function refuse(): never {
   throw new IsolatedRpcError("refused");
@@ -59,6 +71,10 @@ async function allocation(deps: E2bRowDeps, bound: BoundDeviceCall) {
 export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, attempt: () => void) {
   const row = await allocation(deps, bound);
   if (!row) return;
+  const alias = row.e2b_template_alias;
+  const templateID = row.e2b_template_id;
+  const createTimeout = row.e2b_timeout_seconds;
+  const profileDigest = row.profile_digest;
   const backend = deps.create ?? refuse();
   const id = row.engine_resource_id ?? refuse();
   const route = await e2bHostRoute(deps, bound);
@@ -103,7 +119,10 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
       live.engine_resource_id !== id ||
       live.cleanup_credential_ref !== version ||
       live.engine_id !== route.engineId ||
-      live.profile_digest !== row.profile_digest
+      live.e2b_template_alias !== alias ||
+      live.e2b_template_id !== templateID ||
+      live.e2b_timeout_seconds !== createTimeout ||
+      live.profile_digest !== profileDigest
     )
       refuse();
   };
@@ -152,6 +171,28 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
       await check();
     }
   }
+  const readyPrefix = "ready:" + bound.generation + ":";
+  // Stops authenticate the sandbox by ID and markers even if its template is gone.
+  let workTemplateID: string | undefined;
+  async function verifyWorkTemplate() {
+    // Validate the stored alias before using it as a path segment.
+    if (
+      !createTimeout ||
+      !alias ||
+      !templateID ||
+      !e2bTemplateAlias.safeParse(alias).success ||
+      e2bProfileDigest({ alias, templateID, timeout: createTimeout }) !== profileDigest
+    )
+      throw new E2bTemplatePinError();
+    const reply = await api("GET", `/templates/aliases/${alias}`).catch((error) => {
+      if (error instanceof E2bEndpointError) throw new E2bTemplatePinError();
+      throw error;
+    });
+    const template = e2bTemplateReply.safeParse(reply);
+    if (!template.success || template.data.templateID !== templateID)
+      throw new E2bTemplatePinError();
+    workTemplateID = templateID;
+  }
   let pinnedToken: string | undefined;
   async function inspect(signal = bound.signal) {
     const value = await api("GET", path, undefined, signal);
@@ -171,6 +212,7 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
         envdAccessToken: z.string().min(1).optional(),
       })
       .parse(value);
+    if (workTemplateID && state.templateID !== workTemplateID) throw new E2bTemplatePinError();
     if (state.state === "running") {
       if (!state.envdAccessToken || (pinnedToken && pinnedToken !== state.envdAccessToken))
         refuse();
@@ -203,7 +245,6 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
     if (vm.state !== "running" || !vm.envdAccessToken) refuse();
     return vm.envdAccessToken;
   };
-  const readyPrefix = "ready:" + bound.generation + ":";
   async function agent(
     verb: string,
     fields: Record<string, unknown> = {},
@@ -295,6 +336,7 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
     path,
     api,
     inspect,
+    verifyWorkTemplate,
     pause,
     network,
     check,
@@ -313,7 +355,6 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
         refuse();
     },
     readyPrefix,
-    profile: row.profile_digest,
     setWriter: (id?: string) => {
       writer = id;
     },
