@@ -1,0 +1,140 @@
+[
+  {
+    "method": "GET",
+    "path": "/v1.44/info",
+    "headers": {
+      "x-capybara-extension-owner": "<owner>",
+      "connection": "close"
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/v1.44/images/sha256%3Aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/json",
+    "headers": {
+      "x-capybara-extension-owner": "<owner>",
+      "connection": "close"
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/v1.44/containers/json?all=true&filters=%7B%22label%22%3A%5B%22com.capybara.extension-sandbox%3D1%22%5D%2C%22status%22%3A%5B%22exited%22%2C%22dead%22%5D%7D",
+    "headers": {
+      "x-capybara-extension-owner": "<owner>",
+      "connection": "close"
+    }
+  },
+  {
+    "method": "DELETE",
+    "path": "/v1.44/containers/cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc?v=true",
+    "headers": {
+      "x-capybara-extension-owner": "<owner>",
+      "connection": "close"
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/v1.44/capybara/budget",
+    "headers": {
+      "x-capybara-extension-owner": "<owner>",
+      "connection": "close"
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/v1.44/info",
+    "headers": {
+      "x-capybara-extension-owner": "<owner>",
+      "connection": "close"
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/v1.44/images/sha256%3Aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/json",
+    "headers": {
+      "x-capybara-extension-owner": "<owner>",
+      "connection": "close"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/v1.44/containers/create?name=capybara-extension-11111111-1111-4111-8111-111111111111",
+    "headers": {
+      "x-capybara-extension-owner": "<owner>",
+      "content-type": "application/json",
+      "content-length": "189",
+      "connection": "close"
+    },
+    "body": "{\"digest\":\"<sha256>\",\"incarnation\":\"22222222-2222-4222-8222-222222222222\",\"class\":\"stream\",\"priority\":\"demand\",\"postgresPort\":\"5432\"}"
+  },
+  {
+    "method": "POST",
+    "path": "/v1.44/containers/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/attach?stream=true&stdin=true&stdout=false&stderr=true",
+    "headers": {
+      "x-capybara-extension-owner": "<owner>",
+      "content-length": "0",
+      "connection": "Upgrade",
+      "upgrade": "tcp"
+    }
+  },
+  {
+    "method": "DELETE",
+    "path": "/v1.44/containers/capybara-extension-11111111-1111-4111-8111-111111111111?force=true&v=true",
+    "headers": {
+      "x-capybara-extension-owner": "<owner>",
+      "connection": "close"
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/v1.44/info",
+    "headers": {
+      "x-capybara-extension-owner": "<owner>",
+      "connection": "close"
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/v1.44/images/sha256%3Aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/json",
+    "headers": {
+      "x-capybara-extension-owner": "<owner>",
+      "connection": "close"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/v1.44/containers/create?name=capybara-extension-11111111-1111-4111-8111-111111111111",
+    "headers": {
+      "x-capybara-extension-owner": "<owner>",
+      "content-type": "application/json",
+      "content-length": "169",
+      "connection": "close"
+    },
+    "body": "{\"digest\":\"<sha256>\",\"incarnation\":\"22222222-2222-4222-8222-222222222222\",\"class\":\"standard\",\"priority\":\"demand\"}"
+  },
+  {
+    "method": "POST",
+    "path": "/v1.44/containers/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/attach?stream=true&stdin=true&stdout=false&stderr=true",
+    "headers": {
+      "x-capybara-extension-owner": "<owner>",
+      "content-length": "0",
+      "connection": "Upgrade",
+      "upgrade": "tcp"
+    }
+  },
+  {
+    "method": "DELETE",
+    "path": "/v1.44/containers/capybara-extension-11111111-1111-4111-8111-111111111111?force=true&v=true",
+    "headers": {
+      "x-capybara-extension-owner": "<owner>",
+      "connection": "close"
+    }
+  },
+  {
+    "method": "DELETE",
+    "path": "/v1.44/capybara/sessions/22222222-2222-4222-8222-222222222222",
+    "headers": {
+      "x-capybara-extension-owner": "<owner>",
+      "connection": "close"
+    }
+  }
+]

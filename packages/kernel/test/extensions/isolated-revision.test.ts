@@ -78,6 +78,7 @@ import { createLogger } from "../../src/log.js";
 import { withJobContext, withLogContext } from "../../src/log-context.js";
 import { toolCallDeadlines } from "../../src/tools/call-deadline.js";
 import { attachCallScope } from "../../src/tools/call-scope.js";
+import { testEngineBackend } from "../helpers/engine-backend.js";
 
 const transport = vi.hoisted(() => ({
   invoke: vi.fn(async (_id: string, _args: readonly unknown[], _scope: Invocation) => ({
@@ -268,14 +269,10 @@ async function fixture(
       login: "extension_login",
       url: "postgresql://extension_login:dedicated-password@localhost/db",
     },
-    sandbox: {
-      postgresSocket: "/tmp/.s.PGSQL.5432",
-      engineUrl: "http://engine-proxy",
-      image: "sandbox",
-      packageRoot: "/package",
-      // a mocked sandbox stages nothing
-      packageFiles: new Map(),
-    },
+    backend: testEngineBackend({ image: "sandbox", socketDir: "/socket" }),
+    postgresSocket: "/tmp/.s.PGSQL.5432",
+    // a mocked sandbox stages nothing
+    package: { root: "/package", files: new Map() },
     runtimeUrl: "postgresql://runtime:runtime-password@localhost/db",
     credentials,
     socketDir: "/socket",

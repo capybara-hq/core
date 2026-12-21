@@ -80,7 +80,7 @@ vi.mock("../../src/extensions/isolated/pg-multiplexer.js", () => ({
   PgLeaseLimitError: class extends Error {},
   startPgMultiplexer: async () => ({
     openLane: async () => ({
-      socket: "/gate/.s.PGSQL.5432",
+      socketPath: "/gate/.s.PGSQL.5432",
       lease: () => "test",
       close: async () => {},
     }),
@@ -103,6 +103,7 @@ vi.mock("../../src/extensions/isolated/sandbox.js", async (original) => ({
 }));
 
 import { mintStreamBinding } from "../../src/sandbox/stream-binding.js";
+import { testEngineBackend } from "../helpers/engine-backend.js";
 import { FakeAgentServices } from "../helpers/fake-agent-services.js";
 
 const services = new FakeAgentServices();
@@ -433,13 +434,9 @@ async function replica(engine = true) {
     },
     revision: "rev",
     identity: { login: new URL(runtimeUrl).username, url: runtimeUrl },
-    sandbox: {
-      postgresSocket: "/tmp/.s.PGSQL.5432",
-      engineUrl: "http://engine-proxy",
-      image: "sandbox",
-      packageRoot: root,
-      packageFiles: new Map(),
-    },
+    backend: testEngineBackend({ image: "sandbox", socketDir: root }),
+    postgresSocket: "/tmp/.s.PGSQL.5432",
+    package: { root: root, files: new Map() },
     runtimeUrl,
     socketDir: root,
     signal: controller.signal,

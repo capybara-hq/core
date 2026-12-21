@@ -30,6 +30,7 @@ import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js"
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KernelEvents } from "../../src/infra/events/kernel-events.js";
 import { createLogger } from "../../src/log.js";
+import { testEngineBackend } from "../helpers/engine-backend.js";
 import { lifePkg } from "../helpers/plugin-packages.js";
 import { runConfig } from "../helpers/runs.js";
 
@@ -229,12 +230,8 @@ it("both replicas enforce an approved policy through startup, reclassification a
     });
     for (const _host of hosts) {
       const lane = new IsolatedLanes({
-        sandbox: {
-          engineUrl: "http://engine-proxy",
-          image: "test",
-          packageRoot: root,
-          packageFiles: new Map(),
-        },
+        backend: testEngineBackend({ image: "test", socketDir: root }),
+        package: { root: root, files: new Map() },
         entry: "index.mjs",
         manifest: staticManifest,
         credential: {

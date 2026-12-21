@@ -23,6 +23,7 @@ import { isolatedRevision } from "../../src/extensions/isolated/revision.js";
 import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
+import { testEngineBackend } from "../helpers/engine-backend.js";
 
 // #2195: a real grant fence, through a real child lane, reaches the real gateway connect loop.
 vi.mock("pg", async (importOriginal) => {
@@ -50,7 +51,7 @@ vi.mock("../../src/extensions/isolated/pg-multiplexer.js", () => ({
   PgLeaseLimitError: class extends Error {},
   startPgMultiplexer: async () => ({
     openLane: async () => ({
-      socket: "/gate/.s.PGSQL.5432",
+      socketPath: "/gate/.s.PGSQL.5432",
       lease: () => "lease-token",
       close: async () => {},
     }),
@@ -156,14 +157,10 @@ it("reopens a real gateway connection after a failed grant recheck and ends it o
       login: "ext_test_reopen",
       url: "postgresql://ext_test_reopen:dedicated-password@localhost/db",
     },
-    sandbox: {
-      postgresSocket: "/tmp/.s.PGSQL.5432",
-      engineUrl: "http://engine-proxy",
-      image: "sandbox",
-      packageRoot: "/package",
-      // a mocked sandbox stages nothing
-      packageFiles: new Map(),
-    },
+    backend: testEngineBackend({ image: "sandbox", socketDir: "/socket" }),
+    postgresSocket: "/tmp/.s.PGSQL.5432",
+    // a mocked sandbox stages nothing
+    package: { root: "/package", files: new Map() },
     runtimeUrl: "postgresql://runtime:runtime-password@localhost/db",
     socketDir: "/socket",
     signal: lifetime.signal,

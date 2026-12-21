@@ -146,6 +146,7 @@ import { proofDigest, viewerProtocol } from "../../src/ui/viewer-binding.js";
 import fixture from "../fixtures/plugins/isolated-device-provider/index.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { helloEnvelope } from "../helpers/dial-in-machine.js";
+import { testEngineBackend } from "../helpers/engine-backend.js";
 import { accountsFor } from "../helpers/identity.js";
 import { managedUseOn } from "../helpers/managed-calls.js";
 import { testMembers } from "../helpers/members.js";
@@ -1455,13 +1456,9 @@ async function childRevision(opts: { openGrant?: boolean; caller?: TestKernel } 
       login: url.username,
       url: url.href,
     },
-    sandbox: {
-      engineUrl: "http://engine-proxy",
-      image: "sandbox",
-      packageRoot: root,
-      // a mocked sandbox stages nothing
-      packageFiles: new Map(),
-    },
+    backend: testEngineBackend({ image: "sandbox", socketDir: root }),
+    // a mocked sandbox stages nothing
+    package: { root: root, files: new Map() },
     runtimeUrl: pg.url,
     socketDir: root,
     signal: controller.signal,

@@ -79,6 +79,7 @@ import {
 import { readSandboxCheck } from "../../src/extensions/isolated/sandbox-diagnostic.js";
 import { ExtensionUsageCounters } from "../../src/extensions/isolated/usage.js";
 import { createLogger } from "../../src/log.js";
+import { testEngineBackend } from "../helpers/engine-backend.js";
 
 vi.mock("../../src/extensions/isolated/pg-multiplexer.js", () => ({
   PgLeaseLimitError: class extends Error {},
@@ -95,7 +96,7 @@ vi.mock("../../src/extensions/isolated/pg-multiplexer.js", () => ({
         };
         dbLanes.push(lane);
         return {
-          socket: "/gate/.s.PGSQL.5432",
+          socketPath: "/gate/.s.PGSQL.5432",
           lease: (lease: PgLease) => {
             lane.leases.push(lease);
             return `lease-token-${++issued}`;
@@ -157,12 +158,8 @@ function supervisor(
   const lanes = new IsolatedLanes({
     entry: "index.js",
     manifest,
-    sandbox: {
-      engineUrl: "http://engine-proxy",
-      image: "test-image",
-      packageRoot: "/test-extension",
-      packageFiles: new Map(),
-    },
+    backend: testEngineBackend({ image: "test-image", socketDir: "/test-gates" }),
+    package: { root: "/test-extension", files: new Map() },
     postgres: { kind: "socket", path: "/db/.s.PGSQL.5432", port: 5432 },
     credential: {
       login: "test",

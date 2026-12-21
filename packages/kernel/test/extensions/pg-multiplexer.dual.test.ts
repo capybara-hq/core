@@ -204,7 +204,7 @@ describe.each(["socket", "tcp+tls"] as const)("over a %s upstream", (transport) 
         const lane = await mux.openLane(randomUUID());
         const dir = join(root, `${transport === "socket" ? "s" : "t"}-replica-${r}-lane-${l}`);
         await mkdir(dir);
-        await symlink(lane.socket, join(dir, `.s.PGSQL.${upstream.port}`));
+        await symlink(lane.socketPath, join(dir, `.s.PGSQL.${upstream.port}`));
         lanesOf.set(dir, { lane, port: upstream.port, login });
         lanes.push(dir);
       }
