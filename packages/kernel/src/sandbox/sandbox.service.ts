@@ -3970,6 +3970,13 @@ export class SandboxService {
     if (row.provider !== null && row.provider !== p.plugin) {
       throw deviceInstanceForeign(p.plugin, row.provider);
     }
+    // A creating row can owe Kubernetes cleanup by name only without a pod
+    // handle. Never let create clear contradictory evidence before the broker
+    // checks the current workspace and the retired cluster's allocations.
+    if (p.plugin === "device-kubernetes" && row.status === "creating" && row.handle !== null)
+      throw new SandboxOperationOutcomeUnknownError(
+        "Cannot verify the interrupted Kubernetes instance.",
+      );
     if (pending && (row.status === "none" || row.status === "creating" || !row.handle))
       throw new Error("Unconfirmed network instance state");
     // read under the lease, after the fence moved: a value read before the wait may be stale

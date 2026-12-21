@@ -808,8 +808,172 @@ describe("lost files", () => {
     );
     const device = () =>
       db.selectFrom("devices").selectAll().where("id", "=", id).executeTakeFirstOrThrow();
-    return { id, device, s: service(() => provider, plugin), allocation };
+    return { id, device, s: service(() => provider, plugin), allocation, engine, deployment };
   }
+
+  async function interruptedAfterReset() {
+    const { KubernetesAllocations } = await import("../../src/sandbox/kubernetes-allocations.js");
+    const { handlesFor } = await import("../helpers/identity.js");
+    const { withOrgScope } = await import("../../src/infra/database/org-scope.js");
+    await truncateTables(raw, "capybara.device_kubernetes_engines");
+    const { id, s, allocation, engine, deployment } = await lostCluster();
+    const oldPod = randomUUID(),
+      name = `cap-device-${id}`;
+    await sql`INSERT INTO capybara.device_provider_allocations(org_id,allocation_id,device_id,provider,deployment_id,engine_id,profile_digest,resource_role,instance_generation,fence,credential_origin,parent_fs_allocation_id,state,engine_resource_id,created_at)
+    VALUES(${orgId},gen_random_uuid(),${id},'device-kubernetes',${deployment},${engine},repeat('b',64),'instance',gen_random_uuid(),1,'keyless',${allocation},'retired',${oldPod},now()-interval '1 hour')`.execute(
+      raw,
+    );
+    await db
+      .updateTable("device_instances")
+      .set({ had_instance: true, generation: 2 })
+      .where("device_id", "=", id)
+      .execute();
+    await s.resetFileSystem(id, 0);
+    const engineId = randomUUID(),
+      namespace = "capybara-devices";
+    await sql`INSERT INTO capybara.device_kubernetes_engines(engine_id,deployment_id,cluster_uid,namespace,enrolled_by)
+     VALUES(${engineId},${deployment},${randomUUID()},${namespace},'operator')`.execute(raw);
+    const h = handlesFor(db);
+    const allocations = new KubernetesAllocations(
+      h.db,
+      h.txHost,
+      {
+        current: async () => ({ engineId, deploymentId: deployment }),
+      } as never,
+      {
+        get: () => ({
+          ...config,
+          deployment: { id: deployment },
+          devices: { kubernetes: { namespace, storageClass: "block" } },
+        }),
+      } as never,
+    );
+    const pins = {
+      sandboxImage: `example.org/device@sha256:${"a".repeat(64)}`,
+      egressImage: `example.org/egress@sha256:${"b".repeat(64)}`,
+      agentDigest: "c".repeat(64),
+    };
+    const prepare = (call: Parameters<typeof allocations.prepare>[1]) =>
+      withOrgScope(orgId, () =>
+        allocations.prepare(
+          {
+            orgId,
+            deviceId: id,
+            provider: "device-kubernetes",
+            method: call.method,
+            exclusive: true,
+            signal: signal(),
+            check: async () => {},
+          } as Parameters<typeof allocations.prepare>[0],
+          call,
+          {},
+          pins,
+          false,
+        ),
+      );
+    // The new workspace was committed, but the worker exited before reserving a pod.
+    await db
+      .updateTable("device_instances")
+      .set({ status: "creating", generation: 4 })
+      .where("device_id", "=", id)
+      .execute();
+    const workspace = await prepare({
+      method: "createFileSystem",
+      args: { name, limits: { cpu: 1, memoryMb: 512, diskMb: 2048, maxCommandSeconds: 60 } },
+    });
+    if (!workspace) throw new Error("Missing workspace reservation");
+    await workspace.deps.bind(workspace.binding.generation, name, signal());
+    await db
+      .updateTable("device_instances")
+      .set({ fs_status: "ready", fs_handle: JSON.stringify({ id: name }) })
+      .where("device_id", "=", id)
+      .execute();
+    const p = provider as DeviceProvider;
+    const byName = vi.spyOn(p, "destroyByName").mockImplementation(async (resource, _, fence) => {
+      const result = await prepare({ method: "destroyByName", args: { name: resource, fence } });
+      if (result) throw new Error("Unexpected instance transport");
+    });
+    const drop = vi.spyOn(p, "destroyFileSystem").mockImplementation(async (fileSystem) => {
+      const result = await prepare({ method: "destroyFileSystem", args: { fileSystem } });
+      if (!result || result.binding.generation !== workspace.binding.generation)
+        throw new Error("Wrong workspace");
+      await result.finish();
+    });
+    const create = vi
+      .spyOn(p, "create")
+      .mockImplementation(async ({ name, limits, fileSystem, rules, fence }) => {
+        const result = await prepare({
+          method: "create",
+          args: { name, limits, fileSystem, rules, fence },
+        });
+        if (!result || result.deps.profile.fileSystem.allocationId !== workspace.binding.generation)
+          throw new Error("Wrong parent");
+        const pod = randomUUID();
+        await result.deps.bind(result.binding.generation, pod, signal());
+        await result.deps.verifiedIncarnation("current");
+        return { id: pod };
+      });
+    return { s, id, name, oldPod, byName, create, drop, allocation };
+  }
+
+  it.each(["use", "reset", "delete"])(
+    "recovers a post-reset Kubernetes crash before instance reservation on %s",
+    async (action) => {
+      const { s, id, name, byName, create, drop } = await interruptedAfterReset();
+      if (action === "use") {
+        await use(s, id);
+        expect(await row(id)).toMatchObject({ status: "running", fs_handle: { id: name } });
+        expect(create).toHaveBeenCalledOnce();
+        expect(drop).not.toHaveBeenCalled();
+      } else {
+        if (action === "reset") {
+          await s.resetFileSystem(id, 1);
+          expect(await row(id)).toMatchObject({ status: "none", fs_status: "none", fs_resets: 2 });
+        } else {
+          await db
+            .updateTable("devices")
+            .set({ deleted_at: new Date() })
+            .where("id", "=", id)
+            .execute();
+          await s.destroyDevice(id);
+          expect(await row(id)).toBeUndefined();
+        }
+        expect(drop).toHaveBeenCalledOnce();
+        expect(create).not.toHaveBeenCalled();
+      }
+      expect(byName).toHaveBeenCalledExactlyOnceWith(
+        name,
+        expect.anything(),
+        expect.objectContaining({ token: expect.any(Number) }),
+      );
+    },
+  );
+
+  it.each(["handle", "unconsumed", "no reset"])(
+    "refuses a post-reset Kubernetes crash with contradictory evidence (%s)",
+    async (kind) => {
+      const { s, id, allocation, oldPod, byName, create, drop } = await interruptedAfterReset();
+      if (kind === "unconsumed")
+        await db
+          .updateTable("devices")
+          .set({ engine_unauthorized_at: new Date(), kubernetes_lost_allocation_id: allocation })
+          .where("id", "=", id)
+          .execute();
+      else
+        await db
+          .updateTable("device_instances")
+          .set(kind === "handle" ? { handle: JSON.stringify({ id: oldPod }) } : { fs_resets: 0 })
+          .where("device_id", "=", id)
+          .execute();
+      await expect(use(s, id)).rejects.toThrow();
+      if (kind === "handle") {
+        expect((await row(id))?.handle?.id).toBe(oldPod);
+        expect(byName).not.toHaveBeenCalled();
+      }
+      expect(create).not.toHaveBeenCalled();
+      expect(drop).not.toHaveBeenCalled();
+    },
+  );
 
   it("consumes the exact lost allocation once and retires an empty reset locally", async () => {
     const { id, s, device, allocation } = await lostCluster();
