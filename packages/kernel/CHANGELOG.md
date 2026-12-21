@@ -1,5 +1,27 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.206
+
+### Minor Changes
+
+- cfa242f: Add the operator command `capybara devices e2b cleanup-legacy` to list legacy E2B sandboxes
+  and audit confirmed deletions. Review the team-wide dry run and pass its digest with `--confirm <digest>`. Only devices attributed to this deployment qualify.
+
+### Patch Changes
+
+- ad40b31: Allow the optional literal beta=true query on reviewed Anthropic message requests.
+- ad40b31: Fix Ark model discovery failing when the in-flight tracker wraps a read-only provider method.
+- cc46c4f: Update the Docker sandbox agent digest to match the device-docker rc.45 source pinned by bootstrap.
+  Docker deployments need a sandbox image built with the matching agent tree.
+- 2ecb89d: Verify E2B network updates through sandbox details before continuing work or pausing for erasure.
+  The fake E2B server now reports the internet switch and egress rules on sandbox inspection.
+- e27b346: Use the reviewed E2B domain when sandbox responses omit it. Reject conflicting domains.
+  The fake E2B server now omits the field by default, matching the hosted API.
+- ad40b31: Report isolated model failures with fixed stage and reason codes without including provider text.
+- ad40b31: Accept zero token limits for non-chat models in isolated listings while keeping chat limits positive.
+- 758ea12: Keep in-flight drafts valid when an equivalent replica joins. Recheck permissions when a stale replica resumes serving a revision.
+- f5f478b: Extract the v2 service and relay client from the E2B transport without changing provider capabilities.
+
 ## 0.1.0-rc.205
 
 ### Patch Changes

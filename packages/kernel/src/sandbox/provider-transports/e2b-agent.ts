@@ -1,8 +1,8 @@
 import { z } from "zod";
+import { AGENT_DIGEST } from "./agent-digest.js";
 
-// Image contract v2, plugins a1226ff486922f893afa1ea17d0b9827ebe6c947, /opt/cap with
-// init and supervisor installed at 0755. The VM must independently compute this digest.
-export const AGENT_DIGEST = "2b95437ca41e91c0c9b0c45057e3dc8e2cbb28f2ee571691caadcc76062b3d57";
+export { AGENT_DIGEST };
+
 const limit = 8 * 1024 * 1024 + 64 * 1024;
 function invalid(): never {
   throw new Error("Invalid E2B supervisor frame");
