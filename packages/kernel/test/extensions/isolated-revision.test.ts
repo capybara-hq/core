@@ -9,6 +9,7 @@ import {
   type ExtensionPointRef,
   type IdentitySource,
   identityPolicySchema,
+  type ModelProvider,
   type PluginExtensionSection,
   type SetupCheckDefinition,
   secret,
@@ -30,6 +31,7 @@ import type { ExtensionDbCredentials } from "../../src/db/extension-db-pool.js";
 import { withServiceEventAttempt } from "../../src/device-access/service-event-attempt.js";
 import { ApiError } from "../../src/errors.js";
 import { isolatedConfigFingerprint } from "../../src/extensions/effective-config.js";
+import { isolatedModelStart } from "../../src/extensions/host.js";
 import { assertIsolatedSection } from "../../src/extensions/isolated/admission.js";
 import {
   IsolatedGrantUncertain,
@@ -60,6 +62,7 @@ import type {
 } from "../../src/extensions/isolated/lanes.js";
 import { IsolatedExtensionQuota } from "../../src/extensions/isolated/lanes.js";
 import { IsolationObserver } from "../../src/extensions/isolated/metrics.js";
+import { MODEL_RESOLUTION } from "../../src/extensions/isolated/model-resolution.js";
 import {
   gatewayReopenDelay,
   isolatedRevision,
@@ -1064,6 +1067,92 @@ describe("an isolated model provider's setup checks", () => {
       reviewed: { plugin: "isolated", version: "1.0.0", sha512: "a".repeat(128) },
       codecSinkBudget: new CodecSinkBudget(),
     });
+
+  const row = { plugin: "isolated", version: "1.0.0", sha512: "a".repeat(128) };
+  // extension_packages.section omits the duplicate name and version (ExtensionBlobs).
+  const stored = { entry: modelSection.entry, manifest: modelSection.manifest };
+  async function startModel(
+    section: PluginExtensionSection,
+    reviewed = row,
+    source: "install" | "config" = "install",
+  ) {
+    const start = await isolatedModelStart(
+      {
+        source,
+        sha256: source === "install" ? "package" : null,
+        manifest: section.manifest,
+        isolated: {
+          root: "/r",
+          section,
+          ...(source === "config" && { digest: "package", sha512: row.sha512 }),
+        },
+      },
+      "package",
+      async () => reviewed,
+      undefined,
+    );
+    transport.register.mockResolvedValue([descriptor]);
+    const adapter = await fixture(
+      ["worker"],
+      undefined,
+      async () => ({ signal: call.signal, release() {}, confirm: async () => true }),
+      undefined,
+      undefined,
+      {
+        section,
+        grant: {},
+        codecSinkBudget: new CodecSinkBudget(),
+        ...start,
+      },
+    );
+    await adapter.setup();
+    return adapter.providers.get(descriptor.point) as ModelProvider;
+  }
+
+  it("binds a stored install and lists models using the reviewed package identity", async () => {
+    const provider = await startModel(stored);
+    const info = {
+      id: "example",
+      displayName: "Example",
+      contextWindow: 2048,
+      maxOutputTokens: 512,
+      capabilities: { tools: false, vision: false, reasoning: false, midConversationSystem: false },
+    };
+    transport.invoke.mockImplementationOnce(async (id, _args, scope) => {
+      expect(id).toBe("model-provider.listModels");
+      const model = scope.model;
+      if (!model?.stream) throw new Error("Missing model stream");
+      expect(model.sha512).toBe(row.sha512);
+      const stream = model.stream;
+      await stream.consume(stream.decode({ type: "item", index: 0, value: info }).value);
+      await model.settle(stream.decode({ type: "complete", count: 1 }).value, call.signal);
+      return { content: [] };
+    });
+    await expect(
+      provider.listModels({
+        signal: call.signal,
+        [MODEL_RESOLUTION]: {
+          scope: "platform",
+          deadline: performance.now() + 60000,
+          limitMs: 30000,
+        },
+      } as never),
+    ).resolves.toEqual([info]);
+  });
+  it.each([
+    { ...row, plugin: "other" },
+    { ...row, version: "2.0.0" },
+  ])("refuses a stored manifest inconsistent with the reviewed revision %j", async (reviewed) => {
+    await expect(startModel(stored, reviewed)).rejects.toThrow();
+    expect(transport.register).not.toHaveBeenCalled();
+  });
+  it("never repairs conflicting identity copies or a stripped configured archive", async () => {
+    await expect(
+      startModel({ ...modelSection, name: "other" } as PluginExtensionSection),
+    ).rejects.toThrow();
+    await expect(startModel(stored, row, "config")).rejects.toThrow();
+    expect(await startModel(modelSection, row, "config")).toHaveProperty("listModels");
+  });
 
   it("binds the provider and its setup checks, and runs a check on the setup-check lane", async () => {
     transport.register.mockResolvedValue([descriptor, check]);
