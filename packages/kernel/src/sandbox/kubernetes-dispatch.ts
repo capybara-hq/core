@@ -1,4 +1,8 @@
-import { DEVICE_PROVIDER_EXTENSION_POINT, type DeviceProvider } from "@capybara-hq/plugin-sdk";
+import {
+  DEFAULT_SANDBOX_ROOTS,
+  DEVICE_PROVIDER_EXTENSION_POINT,
+  type DeviceProvider,
+} from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import {
   type DeviceHostMethod,
@@ -77,7 +81,13 @@ export class KubernetesDispatch {
             requireBinding(
               method === "report" ||
                 (scope.authority === WORKER_AUTHORITY &&
-                  (method === "backgroundStatus" || method === "backgroundTail")) ||
+                  (method === "backgroundStatus" ||
+                    method === "backgroundTail" ||
+                    (call.method === "stat" &&
+                      lease.kind === "exclusive" &&
+                      call.args.h.networkFence &&
+                      call.args.path ===
+                        (call.args.h.roots ?? DEFAULT_SANDBOX_ROOTS).workspace))) ||
                 WORKER_METHODS.some((m) => m === method) ||
                 (call.method === "syncServiceNetwork" && call.args.snapshot.scopes.length === 0),
             );

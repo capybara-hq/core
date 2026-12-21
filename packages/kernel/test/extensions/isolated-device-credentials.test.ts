@@ -676,7 +676,7 @@ it("recovers the original resource sizes on a second replica and fences allocati
   });
 });
 
-it("fences Kubernetes reservations against retirement and pins only the bound pod", async ({
+it("fences Kubernetes reservations, network repair, policy publication and cleanup", async ({
   onTestFinished,
 }) => {
   const { KubernetesAllocations } = await import("../../src/sandbox/kubernetes-allocations.js");
@@ -776,6 +776,160 @@ it("fences Kubernetes reservations against retirement and pins only the bound po
     await instance.deps.bind(instance.binding.generation, pod, signal);
     await instance.deps.verifiedIncarnation("first");
     await expect(instance.deps.verifiedIncarnation("replacement")).rejects.toThrow();
+    const { KubernetesDispatch } = await import("../../src/sandbox/kubernetes-dispatch.js");
+    const { markIsolatedPoint } = await import("../../src/extensions/isolated/cold-start.js");
+    const { WORKER_AUTHORITY, accountAuthority } = await import(
+      "../../src/sandbox/device-call-authority.js"
+    );
+    const { DOCKER_TRANSPORT_DECLARATIONS: declarations, DOCKER_TRANSPORT_METHODS } = await import(
+      "../../src/sandbox/provider-transports/docker.js"
+    );
+    const { baselineRules } = await import("../../src/sandbox/operation-rules.js");
+    const { sandboxLeasesFor, sandboxServiceFor } = await import("../helpers/sandbox.js");
+    const stat = vi.fn(async () => ({ size: 0, isDir: true }));
+    const point = markIsolatedPoint(
+      {
+        ...Object.fromEntries([...DOCKER_TRANSPORT_METHODS].map((m) => [m, vi.fn()])),
+        stat,
+        declarations,
+      },
+      "revision",
+      pins,
+    );
+    const current = {
+      isolated: true,
+      signal,
+      config: {},
+      confirmKubernetesProvider: async () => true,
+    };
+    const dispatch = new KubernetesDispatch(
+      { servingDeviceInstance: () => current } as never,
+      {} as never,
+      allocations,
+    );
+    const facade = dispatch.facade({
+      plugin: provider,
+      impl: point,
+      inflight: { run: (s: AbortSignal, fn: (s: AbortSignal) => unknown) => fn(s) },
+    } as never);
+    const entry = { plugin: provider, version: "1", impl: facade() };
+    const leases = sandboxLeasesFor({ redis, log: {} });
+    const service = sandboxServiceFor({
+      db,
+      redis,
+      leases,
+      log: {},
+      providers: () => [entry],
+      config: () => ({ sandbox: { lockWaitSeconds: 5 } }) as never,
+    });
+    Object.assign(service["providers"], {
+      bound: (_: unknown, scope: Parameters<typeof facade>[0]) => ({
+        ...entry,
+        impl: facade(scope),
+      }),
+    });
+    const applied = {
+      mode: "sandbox" as const,
+      network: { kind: "allowlist" as const, hosts: ["example.org"] },
+    };
+    const want = {
+      ...limits,
+      mode: "sandbox" as const,
+      network: { kind: "open-public" as const, hosts: [] },
+    };
+    const prior = baselineRules(declarations, applied.network);
+    const target = baselineRules(declarations, want.network);
+    vi.spyOn(service, "devicePolicy").mockResolvedValue({ ...applied, allowedMode: "sandbox" });
+    const handle = { id: pod };
+    const ctx = { orgId, deviceId };
+    const original = await db
+      .updateTable("device_instances")
+      .set({
+        handle: JSON.stringify(handle),
+        status: "running",
+        generation: 2,
+        instance_limits: JSON.stringify({ ...applied, docker: limits, networkGeneration: 1 }),
+      })
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+    // A confirmed publication keeps its token across unrelated generation increments.
+    expect(
+      await service["republishNetwork"](
+        ctx as never,
+        entry,
+        { handle, createdAt: original.created_at.getTime() },
+        signal,
+      ),
+    ).toBe(true);
+    expect(stat).toHaveBeenCalledWith(
+      { ...handle, networkFence: { token: 1 } },
+      { path: "/workspace", rules: prior },
+      expect.anything(),
+    );
+    let lease = await leases.acquireExclusive(deviceId, signal);
+    try {
+      let worker = facade({ deviceId, lease, authority: WORKER_AUTHORITY });
+
+      const read = (token: number, rules = target, path = "/workspace", impl = worker) =>
+        impl.stat({ ...handle, networkFence: { token } }, { path, rules }, signal);
+      await expect(read(1, target)).rejects.toThrow();
+      await expect(read(1, prior, "/workspace/file")).rejects.toThrow();
+      await expect(read(2, prior)).rejects.toThrow();
+
+      await expect(
+        worker.stat(handle, { path: "/workspace", rules: prior }, signal),
+      ).rejects.toThrow();
+      const fence = { gen: original.generation };
+      // Leave the first publication pending, as after an interrupted update.
+      await service["markPending"](original, lease, fence, want);
+      await expect(read(1, prior)).rejects.toThrow();
+      await expect(read(3, prior)).rejects.toThrow();
+      await expect(read(3, target, "/workspace/file")).rejects.toThrow();
+      await expect(read(3, { ...target, writeRoots: [] })).rejects.toThrow();
+      lease = await lease.downgrade();
+      const user = facade({
+        deviceId,
+        lease,
+        authority: accountAuthority({ accountId, conversationId: null }),
+      });
+      await expect(
+        read(3, target, "/workspace", facade({ deviceId, lease, authority: WORKER_AUTHORITY })),
+      ).rejects.toThrow();
+      await expect(read(3, target, "/workspace", user)).rejects.toThrow();
+      await expect(read(1, prior, "/workspace", user)).rejects.toThrow();
+      expect(stat).toHaveBeenCalledOnce();
+      await lease.release();
+      lease = await leases.acquireExclusive(deviceId, signal);
+      worker = facade({ deviceId, lease, authority: WORKER_AUTHORITY });
+      const pending = await service["readRow"](ctx);
+      if (!pending) throw Error("Missing pending instance");
+      await service["applyLimits"](
+        null,
+        { ...entry, impl: worker },
+        lease,
+        pending,
+        handle,
+        fence,
+        signal,
+        want,
+      );
+      expect(stat).toHaveBeenLastCalledWith(
+        { ...handle, networkFence: { token: 4 } },
+        { path: "/workspace", rules: target },
+        expect.anything(),
+      );
+      expect((await service["readRow"](ctx))?.instance_limits).toMatchObject({
+        networkGeneration: 5,
+        network: want.network,
+      });
+      await expect(read(4)).rejects.toThrow();
+      await expect(read(5)).resolves.toMatchObject({ isDir: true });
+      args.fence.token = fence.gen;
+    } finally {
+      await lease.release();
+    }
     const destroy = await allocations.prepare(
       { ...base, method: "destroyByName" },
       { method: "destroyByName", args: { name, fence: { token: 1 } } },

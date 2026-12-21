@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { StaleFenceError } from "@capybara-hq/plugin-sdk";
+import { isDeepStrictEqual } from "node:util";
+import { rootsOf, StaleFenceError } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import type { DeviceCall } from "../extensions/isolated/codecs/device-provider.js";
@@ -21,9 +22,10 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { dockerResources } from "./docker-resources.js";
 import { DeviceKubernetesEnrollment } from "./kubernetes/enrollment.js";
 import { networkGeneration, readInstanceLimits } from "./modes.js";
+import { baselineRules } from "./operation-rules.js";
 import { reserveDeviceAllocation } from "./provider-allocation.js";
 import type { BoundDeviceCall } from "./provider-dispatch.js";
-import { dockerNames } from "./provider-transports/docker.js";
+import { DOCKER_TRANSPORT_DECLARATIONS, dockerNames } from "./provider-transports/docker.js";
 
 type Base = Omit<BoundDeviceCall, "instanceId" | "generation">;
 type Engine = { engineId: string; deploymentId: string };
@@ -113,13 +115,29 @@ export class KubernetesAllocations {
       );
       if (!lifecycle && call.method !== "kill") {
         requireRow(current.status === "running");
+        if (call.method === "stat") requireRow(call.args.h.networkFence);
         if (call.args.h.networkFence) {
           const limits = readInstanceLimits(current.instance_limits);
-          requireRow(
-            !limits.pending &&
-              !limits.unapplied &&
-              networkGeneration(current) === call.args.h.networkFence.token,
-          );
+          const token = call.args.h.networkFence.token;
+          // markPending advances the row generation before applying the new baseline.
+          // A repair without a policy change uses the last confirmed network token.
+          if (limits.pending) requireRow(token === generation);
+          else requireRow(!limits.unapplied && networkGeneration(current) === token);
+          if (limits.pending || (call.method === "stat" && base.principal.kind === "worker")) {
+            const target = limits.pending ?? limits.applied;
+            requireRow(
+              base.exclusive &&
+                call.method === "stat" &&
+                current.handle &&
+                call.args.path === rootsOf(current.handle).workspace &&
+                isDeepStrictEqual(call.args.h.roots, current.handle.roots) &&
+                target &&
+                isDeepStrictEqual(
+                  call.args.rules,
+                  baselineRules(DOCKER_TRANSPORT_DECLARATIONS, target.network),
+                ),
+            );
+          }
         }
       }
     }
