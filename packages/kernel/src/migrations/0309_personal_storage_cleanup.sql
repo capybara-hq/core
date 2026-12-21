@@ -95,14 +95,24 @@ BEGIN
     IF TG_OP = 'UPDATE' AND OLD IS NOT DISTINCT FROM NEW THEN RETURN NULL; END IF;
   ELSIF TG_TABLE_NAME = 'extension_installs' THEN
     IF OLD.name IS DISTINCT FROM 'object-store-s3' AND NEW.name IS DISTINCT FROM 'object-store-s3' THEN RETURN NULL; END IF;
-    prior := to_jsonb(OLD) - ARRAY['updated_at','updated_by','installed_at','installed_by','install_generation','migrated_sha','enabled_at'];
-    next_row := to_jsonb(NEW) - ARRAY['updated_at','updated_by','installed_at','installed_by','install_generation','migrated_sha','enabled_at'];
+    prior := to_jsonb(OLD) - ARRAY['updated_at','updated_by','installed_at','installed_by'];
+    next_row := to_jsonb(NEW) - ARRAY['updated_at','updated_by','installed_at','installed_by'];
+    -- Observe every generation edge from 0266, even if a later write restores
+    -- the same metadata. Forward steps only preserve a pending first install.
     IF TG_OP = 'UPDATE' AND prior = next_row THEN RETURN NULL; END IF;
-    IF TG_OP = 'INSERT' AND NEW.source = 'bootstrap' AND NEW.candidate_version IS NULL THEN
+    IF TG_OP = 'INSERT' AND NEW.source = 'bootstrap' AND NEW.candidate_version IS NULL
+       AND (NEW.migrated_sha IS NULL OR NEW.migrated_sha=NEW.sha256)
+       AND (NEW.enabled_at IS NULL OR NEW.desired_state='enabled') THEN
       kind := 'install';
     ELSIF TG_OP = 'UPDATE' AND
-      prior - ARRAY['required','desired_state','approved_version','approved_sha512','approved_generation'] =
-      next_row - ARRAY['required','desired_state','approved_version','approved_sha512','approved_generation']
+      prior - ARRAY['required','desired_state','approved_version','approved_sha512','approved_generation','install_generation','migrated_sha','enabled_at'] =
+      next_row - ARRAY['required','desired_state','approved_version','approved_sha512','approved_generation','install_generation','migrated_sha','enabled_at']
+      AND NEW.install_generation=OLD.install_generation+1
+      AND (NEW.migrated_sha IS NOT DISTINCT FROM OLD.migrated_sha OR
+           (OLD.migrated_sha IS NULL AND NEW.migrated_sha=NEW.sha256))
+      AND (NEW.enabled_at IS NOT DISTINCT FROM OLD.enabled_at OR
+           (OLD.desired_state='disabled' AND NEW.desired_state='enabled'
+            AND OLD.enabled_at IS NULL AND NEW.enabled_at IS NOT NULL))
       AND (NOT OLD.required OR NEW.required)
       AND (OLD.desired_state = 'disabled' OR NEW.desired_state = 'enabled')
       AND (OLD.approved_version IS NULL OR (OLD.approved_version,OLD.approved_sha512,OLD.approved_generation) =

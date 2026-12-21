@@ -464,3 +464,145 @@ it("preserves global truncation semantics and withdraws cleanup on a bulk reset"
   expect(await f.policy()).toMatchObject({ state: "disabled", epoch: "2" });
   await expect(attempt.claim()).rejects.toThrow(CleanupFenceError);
 });
+it.each(["reserve", "check", "claim"] as const)(
+  "refuses %s when the locked lease expires behind another connection",
+  async (method) => {
+    await using f = await fixture();
+    const p = await f.live();
+    const attempt = method === "reserve" ? undefined : await f.store.reserve(p, 60000);
+    const holder = new Client({ connectionString: f.url });
+    await holder.connect();
+    try {
+      await holder.query("begin");
+      await holder.query(
+        method === "reserve"
+          ? "select * from capybara.extension_storage_cleanup_policy for update"
+          : "select * from capybara.extension_storage_cleanup_attempts for update",
+      );
+      await sql`update capybara.extension_profile_leases set expires_at=clock_timestamp()+interval '600 milliseconds'`.execute(
+        f.db,
+      );
+      const operation = (
+        attempt && method !== "reserve" ? attempt[method]() : f.store.reserve(p, 60000)
+      ).then(
+        () => null,
+        (error: unknown) => error,
+      );
+      await vi.waitFor(async () => {
+        const result = await holder.query(`select exists(select 1 from pg_stat_activity
+          where datname=current_database() and pg_backend_pid()=any(pg_blocking_pids(pid))) blocked,
+          clock_timestamp()<expires_at live from capybara.extension_profile_leases`);
+        expect(result.rows[0]).toEqual({ blocked: true, live: true });
+      });
+      await vi.waitFor(async () => {
+        const result = await holder.query(
+          "select clock_timestamp()>=expires_at expired from capybara.extension_profile_leases",
+        );
+        expect(result.rows[0]?.expired).toBe(true);
+      });
+      await holder.query("commit");
+      expect(await operation).toBeInstanceOf(CleanupFenceError);
+      expect(
+        await f.kdb.db.selectFrom("extension_storage_cleanup_attempts").select("spent").execute(),
+      ).toEqual(method === "reserve" ? [] : [{ spent: false }]);
+    } finally {
+      await holder.end();
+    }
+  },
+);
+
+it.each([
+  ["enabled_at", false],
+  ["enabled_at", true],
+  ["migrated_sha", false],
+  ["migrated_sha", true],
+] as const)(
+  "fences %s changes after enable (same-transaction restore %s)",
+  async (column, restore) => {
+    await using f = await fixture();
+    const p = await f.live();
+    const attempt = await f.store.reserve(p, 60000);
+    await f.txHost.run(async () => {
+      const db = f.kdb.db;
+      if (column === "enabled_at") {
+        await sql`update capybara.extension_installs set enabled_at=clock_timestamp()`.execute(db);
+        if (restore) await sql`update capybara.extension_installs set enabled_at=null`.execute(db);
+      } else {
+        await sql`update capybara.extension_installs set migrated_sha=sha256`.execute(db);
+        if (restore)
+          await sql`update capybara.extension_installs set migrated_sha=null`.execute(db);
+      }
+    });
+    expect(await f.policy()).toMatchObject({ state: "disabled", epoch: "2" });
+    await expect(attempt.claim()).rejects.toThrow(CleanupFenceError);
+  },
+);
+
+it("replays the same preseed at each interrupted forward installation step without early admission", async () => {
+  await using f = await fixture();
+  await f.approve();
+  const replay = async () => {
+    const p = await f.policy();
+    expect(p.state).toBe("installing");
+    expect(await f.approve()).toEqual(p);
+    await expect(f.approve(p.epoch)).rejects.toThrow(CleanupFenceError);
+    await expect(
+      f.txHost.run(() => f.store.approve({ ...f.binding, credential_tag: "d".repeat(64) })),
+    ).rejects.toThrow(CleanupFenceError);
+    await expect(
+      f.txHost.run(() => f.store.approve({ ...f.binding, sha256: "f".repeat(64) })),
+    ).rejects.toThrow(CleanupFenceError);
+    await expect(f.store.reserve({ ...p, incarnation: f.incarnation }, 60000)).rejects.toThrow(
+      CleanupFenceError,
+    );
+  };
+  await sql`insert into capybara.extension_installs(name,sha256,version,source,desired_state) values ('object-store-s3',${sha256},'1.0.0','bootstrap','disabled')`.execute(
+    f.db,
+  );
+  await replay();
+  await sql`update capybara.extension_installs set approved_version=version,approved_sha512=${revision.sha512},approved_generation=1`.execute(
+    f.db,
+  );
+  await replay();
+  await sql`update capybara.extension_installs set migrated_sha=sha256`.execute(f.db);
+  await replay();
+  await sql`update capybara.extension_installs set required=true`.execute(f.db);
+  await replay();
+  await sql`update capybara.extension_installs set desired_state='enabled',enabled_at=clock_timestamp()`.execute(
+    f.db,
+  );
+  expect((await f.approve()).state).toBe("enabled");
+});
+
+it("cannot resume an interrupted installation after explicit withdrawal", async () => {
+  await using f = await fixture();
+  await f.approve();
+  await sql`insert into capybara.extension_installs(name,sha256,version,source,desired_state) values ('object-store-s3',${sha256},'1.0.0','bootstrap','disabled')`.execute(
+    f.db,
+  );
+  const p = await f.policy();
+  await f.txHost.run(() => f.store.withdraw(p));
+  await expect(f.approve()).rejects.toThrow(CleanupFenceError);
+  expect((await f.policy()).state).toBe("disabled");
+});
+
+it("burns a real committed claim when the reply to the owner is lost", async () => {
+  await using f = await fixture();
+  const p = await f.live();
+  const attempt = await f.store.reserve(p, 60000);
+  const run = f.txHost.run.bind(f.txHost);
+  const intercepted = vi.spyOn(f.txHost, "run").mockImplementationOnce(async (fn, opts) => {
+    await run(fn, opts);
+    throw new Error("lost commit acknowledgement");
+  });
+  try {
+    await expect(attempt.claim()).rejects.toThrow("lost commit acknowledgement");
+    const read = await sql`select spent from capybara.extension_storage_cleanup_attempts`.execute(
+      f.db,
+    );
+    expect(read.rows).toEqual([{ spent: true }]);
+    await expect(attempt.claim()).rejects.toThrow(CleanupFenceError);
+  } finally {
+    intercepted.mockRestore();
+  }
+});

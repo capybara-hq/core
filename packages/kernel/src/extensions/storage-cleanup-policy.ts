@@ -105,17 +105,20 @@ export class StorageCleanupPolicy {
   /** The review transaction has locked all affected installs, grants and the profile. */
   @Transactional({ propagation: "mandatory" })
   async approve(binding: CleanupBinding, expectedEpoch?: string) {
-    const { pending, revoked } = await this.authority(binding);
+    const { pending, installing, revoked } = await this.authority(binding);
     requireProof(!revoked);
     const db = this.kdb.db;
     const previous = await this.settle();
     if (previous && expectedEpoch === undefined) {
       // A config preseed cannot restore or silently replace even an identical disabled grant.
       requireProof(
-        matches(previous, binding) && ["pending", "installing", "enabled"].includes(previous.state),
+        matches(previous, binding) &&
+          previous.state === (pending ? "pending" : installing ? "installing" : "enabled"),
       );
       return previous;
     }
+    // An incomplete row is only eligible for replay of the same pending consent.
+    requireProof(!installing);
     const state = pending ? "pending" : "enabled";
     if (!previous) {
       requireProof(expectedEpoch === undefined);
@@ -184,17 +187,24 @@ export class StorageCleanupPolicy {
       .where("name", "=", STORAGE_PLUGIN)
       .forShare()
       .executeTakeFirst();
+    let installing = false;
     if (install) {
+      const approved =
+        install.approved_generation === b.grant_generation &&
+        install.approved_sha512 === b.sha512 &&
+        install.approved_version === b.version;
+      installing = !install.required || install.desired_state !== "enabled" || !approved;
       requireProof(
-        install.required &&
-          install.source === "bootstrap" &&
-          install.desired_state === "enabled" &&
+        install.source === "bootstrap" &&
           install.sha256 === b.sha256 &&
           install.version === b.version &&
-          install.approved_generation === b.grant_generation &&
-          install.approved_sha512 === b.sha512 &&
-          install.approved_version === b.version &&
-          install.candidate_version === null,
+          install.candidate_version === null &&
+          (install.migrated_sha === null || install.migrated_sha === b.sha256) &&
+          (approved ||
+            (install.approved_generation === null &&
+              install.approved_version === null &&
+              install.approved_sha512 === null)) &&
+          (!incarnation || !installing),
       );
       requireProof(
         await db
@@ -255,7 +265,7 @@ export class StorageCleanupPolicy {
           .forShare()
           .executeTakeFirst(),
       );
-    return { pending: !install, revoked: grant.state === "revoked" };
+    return { pending: !install, installing, revoked: grant.state === "revoked" };
   }
 
   private async admitted(b: Admission, create: boolean) {
@@ -273,6 +283,26 @@ export class StorageCleanupPolicy {
         p.epoch === b.epoch &&
         p.credential_generation === b.credential_generation &&
         (revoked ? !create && p.state === "whole" && p.cause === "whole" : p.state === "enabled"),
+    );
+  }
+
+  // authority() already holds this lease FOR SHARE. Re-read the PG clock after
+  // downstream lock waits without acquiring a lock in reverse order.
+  private freshLease(b: Attempt) {
+    return sql<boolean>`exists(select 1 from capybara.extension_profile_leases
+      where incarnation=${b.incarnation} and generation=${b.profile_generation}
+        and expires_at>clock_timestamp())`;
+  }
+
+  private async confirmLockedAttempt(b: Attempt) {
+    requireProof(
+      await this.kdb.db
+        .selectFrom("extension_storage_cleanup_attempts")
+        .select("operation")
+        .where("operation", "=", b.operation)
+        .where("expires_at", ">", sql<Date>`clock_timestamp()`)
+        .where(this.freshLease(b))
+        .executeTakeFirst(),
     );
   }
 
@@ -298,15 +328,13 @@ export class StorageCleanupPolicy {
         .set({ unknown_through: sql`greatest(unknown_through,${String(high)}::bigint)` })
         .execute();
     }
-    await db
-      .insertInto("extension_storage_cleanup_attempts")
-      .values({
-        operation: b.operation,
-        incarnation: b.incarnation,
-        epoch: b.epoch,
-        expires_at: sql`clock_timestamp()+${Math.ceil(Math.min(60000, remainingMs)) + 5000}*interval '1 millisecond'`,
-      })
-      .execute();
+    const inserted =
+      await sql`insert into capybara.extension_storage_cleanup_attempts(operation,incarnation,epoch,expires_at)
+      select ${b.operation}::uuid,${b.incarnation}::uuid,${b.epoch}::bigint,
+        clock_timestamp()+${Math.ceil(Math.min(60000, remainingMs)) + 5000}*interval '1 millisecond'
+      where ${this.freshLease(b)} returning operation`.execute(db);
+    requireProof(inserted.rows.length === 1);
+    await this.confirmLockedAttempt(b);
     return new CleanupReservation(
       (claim) => this.verify(b, claim),
       () => this.finish(b),
@@ -334,11 +362,13 @@ export class StorageCleanupPolicy {
         .set({ spent: true })
         .where("operation", "=", b.operation)
         .where("spent", "=", false)
+        .where(this.freshLease(b))
         .where("expires_at", ">", sql<Date>`clock_timestamp()`)
         .returning("operation")
         .executeTakeFirst();
       requireProof(changed);
     }
+    await this.confirmLockedAttempt(b);
   }
 
   @Transactional({ propagation: "requires_new" })
