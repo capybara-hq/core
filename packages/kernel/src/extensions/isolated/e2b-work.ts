@@ -14,10 +14,7 @@ import { type ExecCredentials, resolveEnv } from "../../sandbox/provider-transpo
 import { e2bTransport } from "../../sandbox/provider-transports/e2b.js";
 import { AGENT_DIGEST, decodeAgentBytes } from "../../sandbox/provider-transports/e2b-agent.js";
 import { E2bEndpointError } from "../../sandbox/provider-transports/e2b-endpoint.js";
-import {
-  e2bProfileDigest,
-  e2bResponseDomain,
-} from "../../sandbox/provider-transports/e2b-profile.js";
+import { e2bResponseDomain } from "../../sandbox/provider-transports/e2b-profile.js";
 import { sandboxNameOf } from "./codecs/device-arguments.js";
 import type { DeviceCall } from "./codecs/device-provider.js";
 import { type E2bRowDeps, e2bCreateEngine, e2bTimeoutSeconds } from "./device-e2b-host.js";
@@ -231,6 +228,7 @@ export async function e2bDispatch(
     refuse();
   if (call.method === "serviceRequest" && (call.args.route || call.args.admission)) refuse();
   if (call.method === "openStream") checkViewer(bound, call.args.target.service);
+  const timeout = e2bTimeoutSeconds(deps, config);
   if (call.method === "createFileSystem") {
     // The internal create ticket names the E2B API operation, not an SDK instance attach.
     const owner = { ...bound, method: "create" as const };
@@ -243,10 +241,10 @@ export async function e2bDispatch(
       step: "create",
       localIds: [],
     });
-    const vm = (await e2bInstance(deps, bound, attempt)) ?? refuse();
+    const vm = (await e2bInstance(deps, bound, attempt, timeout)) ?? refuse();
     return { id: vm.id };
   }
-  const vm = await e2bInstance(deps, bound, attempt);
+  const vm = await e2bInstance(deps, bound, attempt, timeout);
   const pause =
     call.method === "destroyByName" || call.method === "destroy" || call.method === "suspend";
   const remove = call.method === "destroyFileSystem" || call.method === "destroyFileSystemByName";
@@ -319,17 +317,7 @@ export async function e2bDispatch(
     let released = false;
     let confirmed: string | null = null;
     try {
-      const timeout = e2bTimeoutSeconds(deps, config);
       const state = await vm.inspect();
-      if (
-        vm.profile !==
-        e2bProfileDigest({
-          alias: config.template,
-          templateID: state.templateID,
-          timeout,
-        })
-      )
-        refuse();
       const boot = call.method === "create" || call.method === "resume";
       const ready = vm.readyPrefix;
       if (state.state === "running" && blocked === bound.generation) refuse();

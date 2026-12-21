@@ -447,6 +447,8 @@ export class E2bCreateIntents implements E2bCreateBackend {
       deployment_id: request.deploymentId,
       engine_id: route.engine_id,
       profile_digest: profileDigest,
+      e2b_template_alias: request.profile.alias,
+      e2b_template_id: request.profile.templateID,
       resource_role: "instance",
       instance_generation: instanceGeneration,
       fence: 1,

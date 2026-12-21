@@ -117,12 +117,13 @@ function conflict(id: string, domain: string | null) {
       : undefined;
 }
 const schedule = { due: async (_key: unknown, date: Date) => void dues.push(date) };
+let configuredTemplate = TEMPLATE;
 const config = (): ReviewedE2bConfig => ({
   apiKey: fake.apiKey,
   apiUrl: `${API}/`,
   apiOrigin: API,
   domain: DOMAIN,
-  template: TEMPLATE,
+  template: configuredTemplate,
   timeoutSeconds: 300,
   domainAllowlist: false,
 });
@@ -131,7 +132,7 @@ beforeAll(async () => {
   [pg, fake] = await Promise.all([
     startTestPostgres(),
     startFakeE2B({
-      templates: [TEMPLATE],
+      templates: [TEMPLATE, "next"],
       supervisor: async (args: string[], input: Buffer) => {
         const body = JSON.parse(input.subarray(4).toString());
         if (
@@ -229,6 +230,7 @@ afterAll(async () => {
   await pg?.stop();
 });
 beforeEach(async () => {
+  configuredTemplate = TEMPLATE;
   jobs.length = 0;
   dues.length = 0;
   fake.calls.length = 0;
@@ -961,9 +963,13 @@ describe("E2B destroyByName", () => {
     fake.calls.length = 0;
     await expect(destroy({ ...call, generation: randomUUID() })).rejects.toThrow();
     await expect(destroy({ ...call, deviceId: await device() })).rejects.toThrow();
-    rewrite = async () => new Response(null, { status: 404 });
+    rewrite = async (url) =>
+      url.includes("/sandboxes/") ? new Response(null, { status: 404 }) : undefined;
     await expect(destroy(call)).rejects.toThrow();
-    rewrite = async (_, r) => Response.json({ ...((await r.json()) as object), metadata: {} });
+    rewrite = async (url, r) =>
+      url.includes("/sandboxes/")
+        ? Response.json({ ...((await r.json()) as object), metadata: {} })
+        : undefined;
     await expect(destroy(call)).rejects.toThrow();
     expect(fake.calls.every((c) => c.method === "GET")).toBe(true);
   });
@@ -1030,6 +1036,69 @@ describe("isolated lifecycle", () => {
     if (!vm) throw new Error("Missing sandbox");
     return { call: { ...c, instanceId: id }, h: { id, networkFence: { token: 4 } }, vm };
   }
+  it("pins the template across work, pause and restart while new creates switch", async () => {
+    const { call, h, vm } = await instance();
+    const spy = agent();
+    try {
+      await run(call, "resume", { h, rules });
+      configuredTemplate = "next";
+      await run(call, "readFile", { h, rules, path: "/workspace/a", maxBytes: 2 });
+      await run(call, "suspend", { h });
+      expect(vm.state).toBe("paused");
+      await run(call, "resume", { h, rules });
+      expect(vm.state).toBe("running");
+      expect(vm.templateID).toBe(templateID());
+      expect((await instance()).vm.templateID).toBe(fake.templates.get("next")?.templateID);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+  it.each(["missing", "repointed", "public", "building", "unrecorded"])(
+    "refuses a %s template pin",
+    async (mode) => {
+      const { call, h } = await instance();
+      if (mode === "unrecorded") {
+        await pool.transaction().execute(async (tx) => {
+          await sql`ALTER TABLE capybara.device_provider_allocations DISABLE TRIGGER guard_device_provider_allocation`.execute(
+            tx,
+          );
+          await sql`UPDATE capybara.device_provider_allocations SET e2b_template_alias=NULL,e2b_template_id=NULL WHERE allocation_id=${call.generation}`.execute(
+            tx,
+          );
+          await sql`ALTER TABLE capybara.device_provider_allocations ENABLE TRIGGER guard_device_provider_allocation`.execute(
+            tx,
+          );
+        });
+      }
+      fake.calls.length = 0;
+      for (const method of ["suspend", "resume"] as const) {
+        if (mode !== "unrecorded")
+          rewrite = async (url) =>
+            url.endsWith(`/templates/aliases/${TEMPLATE}`)
+              ? mode === "missing"
+                ? new Response(null, { status: 404 })
+                : Response.json({
+                    templateID: mode === "repointed" ? "other" : templateID(),
+                    public: mode === "public",
+                    status: mode === "building" ? "building" : "ready",
+                  })
+              : undefined;
+        await expect(run(call, method, { h, rules })).rejects.toMatchObject({
+          name: "E2bTemplatePinError",
+        });
+      }
+      expect(fake.calls.every((c) => c.path === `/templates/aliases/${TEMPLATE}`)).toBe(true);
+    },
+  );
+  it("pins the template columns immutably", async () => {
+    const { call } = await instance();
+    for (const column of ["e2b_template_alias", "e2b_template_id"])
+      await expect(
+        sql`UPDATE capybara.device_provider_allocations SET ${sql.id(column)}='other' WHERE allocation_id=${call.generation}`.execute(
+          pool,
+        ),
+      ).rejects.toThrow("Cannot rebind a device allocation");
+  });
   it("keeps the vendor timeout beyond idle suspend on create, connect and ordinary activity", async () => {
     const { call, h, vm } = await instance();
     expect(vm.timeout).toBeGreaterThan(600);

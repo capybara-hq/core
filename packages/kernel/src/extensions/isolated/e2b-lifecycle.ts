@@ -11,9 +11,21 @@ import {
   E2bEndpointError,
   e2bEndpointDigest,
 } from "../../sandbox/provider-transports/e2b-endpoint.js";
-import { e2bResponseDomain } from "../../sandbox/provider-transports/e2b-profile.js";
+import {
+  e2bProfileDigest,
+  e2bResponseDomain,
+  e2bTemplateAlias,
+  e2bTemplateReply,
+} from "../../sandbox/provider-transports/e2b-profile.js";
 import { type E2bRowDeps, e2bHostRoute } from "./device-e2b-host.js";
 import { IsolatedRpcError } from "./rpc-frame.js";
+
+class E2bTemplatePinError extends IsolatedRpcError {
+  constructor() {
+    super("refused");
+    this.name = "E2bTemplatePinError";
+  }
+}
 
 function refuse(): never {
   throw new IsolatedRpcError("refused");
@@ -56,9 +68,24 @@ async function allocation(deps: E2bRowDeps, bound: BoundDeviceCall) {
 }
 
 /** The sandbox name never goes to E2B. Resolve only the device's one live instance. */
-export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, attempt: () => void) {
+export async function e2bInstance(
+  deps: E2bRowDeps,
+  bound: BoundDeviceCall,
+  attempt: () => void,
+  timeoutSeconds: number,
+) {
   const row = await allocation(deps, bound);
   if (!row) return;
+  const alias = row.e2b_template_alias;
+  const templateID = row.e2b_template_id;
+  // Validate the stored alias before using it as a path segment.
+  if (
+    !alias ||
+    !templateID ||
+    !e2bTemplateAlias.safeParse(alias).success ||
+    e2bProfileDigest({ alias, templateID, timeout: timeoutSeconds }) !== row.profile_digest
+  )
+    throw new E2bTemplatePinError();
   const backend = deps.create ?? refuse();
   const id = row.engine_resource_id ?? refuse();
   const route = await e2bHostRoute(deps, bound);
@@ -103,6 +130,8 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
       live.engine_resource_id !== id ||
       live.cleanup_credential_ref !== version ||
       live.engine_id !== route.engineId ||
+      live.e2b_template_alias !== alias ||
+      live.e2b_template_id !== templateID ||
       live.profile_digest !== row.profile_digest
     )
       refuse();
@@ -152,6 +181,13 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
       await check();
     }
   }
+  const readyPrefix = "ready:" + bound.generation + ":";
+  const reply = await api("GET", `/templates/aliases/${alias}`).catch((error) => {
+    if (error instanceof E2bEndpointError) throw new E2bTemplatePinError();
+    throw error;
+  });
+  const template = e2bTemplateReply.safeParse(reply);
+  if (!template.success || template.data.templateID !== templateID) throw new E2bTemplatePinError();
   let pinnedToken: string | undefined;
   async function inspect(signal = bound.signal) {
     const value = await api("GET", path, undefined, signal);
@@ -159,7 +195,7 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
     const state = z
       .object({
         sandboxID: z.literal(id),
-        templateID: z.string(),
+        templateID: z.literal(templateID),
         domain: e2bResponseDomain(route.domain),
         metadata: z.object({
           "capybara-sandbox-name": z.literal(markers.sandbox(allocationId)),
@@ -203,7 +239,6 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
     if (vm.state !== "running" || !vm.envdAccessToken) refuse();
     return vm.envdAccessToken;
   };
-  const readyPrefix = "ready:" + bound.generation + ":";
   async function agent(
     verb: string,
     fields: Record<string, unknown> = {},
@@ -313,7 +348,6 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
         refuse();
     },
     readyPrefix,
-    profile: row.profile_digest,
     setWriter: (id?: string) => {
       writer = id;
     },
