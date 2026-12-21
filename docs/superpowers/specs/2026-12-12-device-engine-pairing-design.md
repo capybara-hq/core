@@ -32,6 +32,12 @@ container builder. A caller cannot select a profile through the probe.
   runsc and verifies the created container before starting it. Pairing still records D's tag,
   deployment, mode and generation under the existing enrollment rules.
 
+If a device-only deployment owes a stop on a running runc instance when another dispatch
+automatically raises its pairing to shared runsc, the private stop route verifies the current
+Engine under the shared runsc rule. It separately checks the historical container, including its
+original runtime, full ID, allocation labels and limits, before sending the exact owed kill tags.
+The route cannot create, start or unpause a container, publish an endpoint or execute other work.
+
 The original design below describes the dedicated layout. Real host qualification of the
 shared layout belongs to E4.
 

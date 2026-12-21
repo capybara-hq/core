@@ -1,15 +1,28 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { chmod, rm, stat, writeFile } from "node:fs/promises";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { startEnginePeerProbe } from "../../src/extensions/isolated/engine-peer-probe.js";
+import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { startDeviceEngineGuard } from "../../src/sandbox/device-engine-guard/guard.js";
 import { exchangePeerProbe } from "../../src/sandbox/device-engine-guard/peer.js";
 import {
+  DeviceEnginePairings,
+  type EnginePairing,
+} from "../../src/sandbox/device-engine-pairing/pairings.js";
+import { DeviceEngineRoutes } from "../../src/sandbox/device-engine-pairing/routes.js";
+import {
+  type DockerProfile,
+  dockerContainerBody,
+  dockerNames,
+} from "../../src/sandbox/provider-transports/docker.js";
+import {
   CONTAINER_CREATE,
   connectRaw,
+  DEVICE_ID,
   DEVICE_NETWORK,
   defaultInfo,
   EGRESS_CREATE,
@@ -19,8 +32,10 @@ import {
   SANDBOX_IMAGE,
   shortTmp,
   startFakeEngine,
+  startProxyRelay,
   TEST_CALLER_SECRET,
 } from "./device-engine-fakes.js";
+import { startDockerSim } from "./docker-engine-sim.js";
 
 const ID_D = "0d0d0d0d-1111-4222-8333-444455556666";
 const ID_I = "1a1a1a1a-1111-4222-8333-444455556666";
@@ -162,6 +177,109 @@ describe("the paired attest", () => {
     expect(create.status).toBe(403);
     expect(create.json().reason).toBe("runtime_refused");
     expect(env.d.business()).toHaveLength(1);
+  });
+
+  it("stops only the historical runc target after automatic promotion to shared pairing", async () => {
+    const env = await lab({ sameDaemon: true, runtime: "runsc" });
+    env.d.info = sharedInfo;
+    const relay = await startProxyRelay(join(env.tmp.dir, "g"));
+    cleanups.push(relay.close);
+    const signal = new AbortController().signal;
+    const { answer } = await attest(env);
+    const row: EnginePairing = {
+      singleton: true,
+      deployment_id: DEPLOYMENT,
+      engine_id: randomUUID(),
+      engine_tag: String(answer.json().engineTag),
+      mode: "device-only",
+      generation: 1,
+      enrolled_by: "system",
+      enrolled_at: new Date(),
+    };
+    // Stub the pairing store, keeping the production decision in forAttest.
+    const pairings: DeviceEnginePairings = Object.create(DeviceEnginePairings.prototype);
+    pairings.read = async () => ({ ...row });
+    pairings.raiseToPaired = async (measured) => {
+      expect(measured.engineTag).toBe(row.engine_tag);
+      row.mode = "paired";
+      return { ...row };
+    };
+    const config = Object.assign(Object.create(KernelConfigService.prototype), {
+      get: () => ({
+        deployment: { id: DEPLOYMENT },
+        sandbox: {
+          engineGuard: { callerSecret: TEST_CALLER_SECRET },
+          dockerEngine: { url: relay.url },
+        },
+      }),
+    });
+    const routes = new DeviceEngineRoutes(pairings, config, () => true);
+    const profile: DockerProfile = {
+      identity: {
+        orgId: "org",
+        deviceId: DEVICE_ID,
+        generation: randomUUID(),
+        provider: "device-docker",
+        deploymentId: DEPLOYMENT,
+        engineId: row.engine_id,
+        resourceId: "f".repeat(64),
+        allocationId: randomUUID(),
+        role: "instance",
+        fence: "9",
+      },
+      fileSystem: { allocationId: randomUUID() },
+      image: SANDBOX_IMAGE,
+      egressImage: EGRESS_IMAGE,
+      agentDigest: "d".repeat(64),
+      runtime: "runc",
+      memory: 536870912,
+      nanoCpus: 1_000_000_000,
+      diskMb: 1024,
+      egress: { network: "cap-sandbox", deniedCidrs: [], refuseOpenNetwork: false },
+    };
+    const sim = startDockerSim(env.d, profile.agentDigest);
+    const name = dockerNames(DEVICE_ID, profile.identity.generation).container;
+    const body = dockerContainerBody(profile);
+    sim.containers.set(name, { name, id: profile.identity.resourceId, body, status: "running" });
+    const opened = await routes.open({
+      placement: { kind: "isolated" },
+      images: { sandbox: SANDBOX_IMAGE, egress: EGRESS_IMAGE },
+      deviceId: DEVICE_ID,
+      egressNetwork: "cap-sandbox",
+      bind: async () => true,
+      secret: () => "",
+      signal,
+    });
+    try {
+      expect((await opened.route.attest(signal)).runtime).toBe("runsc");
+    } finally {
+      opened.close();
+    }
+    expect(row.mode).toBe("paired");
+    const tags = ["01912345-0000-7000-8000-000000000001"];
+    const stop = (target: DockerProfile) =>
+      withOrgScope("org", () => routes.stopLaunches(target, tags, signal, async () => {}));
+    await expect(stop(profile)).resolves.toBeUndefined();
+    const commands = env.d
+      .business()
+      .filter((r) => r.method === "POST" && r.path.endsWith("/exec"));
+    expect(commands.map((r) => JSON.parse(r.body.toString()).Cmd)).toEqual([
+      ["/opt/cap/supervisor", "kill", ...tags],
+    ]);
+    env.d.requests.length = 0;
+    for (const mismatch of [
+      { runtime: "runsc" as const },
+      { memory: profile.memory * 2 },
+      { identity: { ...profile.identity, allocationId: randomUUID() } },
+      { identity: { ...profile.identity, resourceId: "e".repeat(64) } },
+    ]) {
+      await expect(stop({ ...profile, ...mismatch })).rejects.toThrow();
+    }
+    expect(env.d.business().every((r) => r.method === "GET")).toBe(true);
+    env.d.requests.length = 0;
+    env.d.info = { ...sharedInfo, Runtimes: {} };
+    await expect(stop(profile)).rejects.toThrow();
+    expect(env.d.business()).toEqual([]);
   });
 
   it("requires fresh exact runsc evidence from each side independently", async () => {
