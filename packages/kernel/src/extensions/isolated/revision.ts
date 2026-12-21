@@ -1912,9 +1912,10 @@ async function bind(
               codecCall?.device ? grant.authoritySignal : undefined,
             ])
           : undefined;
+      const signal = caller?.signal ?? grant.signal;
+      const detachStorage = codecCall?.storage?.watchCancellation(signal);
       try {
         codec?.remainingMs();
-        const signal = caller?.signal ?? grant.signal;
         // Scheduling identity comes only from trusted tool dispatch metadata. Callback
         // arguments and child frames cannot choose the account or root conversation bucket.
         const scope: Invocation = {
@@ -2152,6 +2153,7 @@ async function bind(
         return (await lanes.invoke(id, args, scope)) as T;
       } finally {
         const end = () => {
+          detachStorage?.();
           caller?.dispose();
           admitted.release();
         };
@@ -2177,6 +2179,7 @@ async function bind(
         codec.complete();
         return value;
       } finally {
+        codecCall?.storage?.finishedCodec();
         if (codecCall?.device?.hold) codecCall.device.hold.release(() => codec.close());
         else codec.close();
         if (gatewaySettled) await settleGateway(gatewaySettled);

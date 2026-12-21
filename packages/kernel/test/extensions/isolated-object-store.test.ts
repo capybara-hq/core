@@ -25,7 +25,7 @@ import {
   storageDiagnostics,
   storageInvocation,
 } from "../../src/extensions/isolated/object-store-broker.js";
-import { STREAM_FRAME_BYTES } from "../../src/extensions/isolated/rpc-frame.js";
+import { IsolatedRpcError, STREAM_FRAME_BYTES } from "../../src/extensions/isolated/rpc-frame.js";
 import { STREAM_WINDOW_BYTES } from "../../src/extensions/isolated/rpc-stream.js";
 import {
   reviewedStorageConfig,
@@ -402,6 +402,76 @@ function expectUnconfirmedCleanup(f: ReturnType<typeof fixture>) {
 describe("revoked multipart cleanup", () => {
   // The generic constructor has no trusted personal admission proof. Never
   // authorize a post-revocation DELETE in these fixtures to satisfy cleanup.
+  it.each(["codec", "grant", "generation", "caller"] as const)(
+    "separates %s cancellation from public put teardown",
+    async (cause) => {
+      const t = heldMultipart(true);
+      const closing = vi.spyOn(t.f.binding, "close");
+      const caller = new AbortController();
+      const grant = new AbortController();
+      const detach = t.f.binding.watchCancellation(grant.signal);
+      const reason = new Error("caller cancellation");
+      const store = storageAdapter(false, <T>(_op: StorageOperation, signal?: AbortSignal) =>
+        storageInvocation(t.f.binding, signal, t.generation, () => t.f.invoke() as Promise<T>),
+      );
+      try {
+        t.deliver.resolve();
+        const call = store.put("deployment/held.bin", t.body, {
+          contentType: "text/plain",
+          signal: caller.signal,
+        });
+        const rejected = vi.fn();
+        const observed = call.then(() => {
+          throw new Error("Unexpected success");
+        }, rejected);
+        await Promise.race([t.part.promise, observed]);
+        if (cause === "codec") t.f.codec.close();
+        else if (cause === "grant") grant.abort();
+        else if (cause === "generation") t.ctx.abort();
+        else caller.abort(reason);
+        if (cause !== "generation") await t.deleting.promise;
+        await new Promise<void>((done) => setImmediate(done));
+        expect(rejected).toHaveBeenCalledOnce();
+        const error = rejected.mock.calls[0]?.[0];
+        if (cause === "caller") expect(error).toBe(reason);
+        else {
+          expect(error).toBeInstanceOf(IsolatedRpcError);
+          expect(error).toMatchObject({ code: "refused", message: "Isolated RPC call refused" });
+        }
+        expect(t.cancel).toHaveBeenCalledOnce();
+        expect(caller.signal.aborted).toBe(cause === "caller");
+        expect(t.generation.aborted).toBe(cause === "generation");
+        t.acknowledge.resolve();
+        await observed;
+        expect(closing).toHaveBeenCalledOnce();
+        await closing.mock.results[0]?.value;
+        if (cause === "generation") expectUnconfirmedCleanup(t.f);
+        else
+          expect(
+            t.f.log.warn.mock.calls.some(
+              ([msg]) => msg === "Object storage multipart cleanup failed",
+            ),
+          ).toBe(false);
+        expect(t.sent).toEqual(cause === "generation" ? ["create"] : ["create", "abort"]);
+      } finally {
+        detach();
+        await t.dispose();
+      }
+    },
+  );
+  it("preserves a successful invocation when the codec completes normally", async () => {
+    const f = fixture();
+    try {
+      await expect(
+        storageInvocation(f.binding, undefined, new AbortController().signal, async () => {
+          f.codec.complete();
+          return "ok";
+        }),
+      ).resolves.toBe("ok");
+    } finally {
+      f.close();
+    }
+  });
   it.each(["create", "delete"] as const)(
     "rejects the public put while the %s response is held",
     async (phase) => {

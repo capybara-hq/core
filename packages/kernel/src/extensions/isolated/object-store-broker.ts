@@ -74,13 +74,33 @@ export class StorageBinding {
     this.operation = storageOperation(value);
     this.lifetime.follow(generation);
   }
+  private readonly cancelled = new AbortController();
+  private detachCodec?: () => void;
+  get cancellation(): AbortSignal {
+    return this.cancelled.signal;
+  }
+  /** Observe only active work. Normal codec disposal after a result is not a withdrawal. */
+  watchCancellation(signal: AbortSignal, codec = false) {
+    const cancel = () => {
+      if (codec && signal.reason instanceof IsolatedRpcError && signal.reason.code === "closed")
+        return;
+      this.cancelled.abort();
+      this.lifetime.abort();
+    };
+    if (signal.aborted) cancel();
+    else signal.addEventListener("abort", cancel, { once: true });
+    return () => signal.removeEventListener("abort", cancel);
+  }
+  finishedCodec() {
+    this.detachCodec?.();
+  }
   followInvocation(signal: AbortSignal) {
     this.lifetime.follow(signal);
   }
   request(codec: Invocation, confirm: Confirm) {
     if (this.confirm || codec.laneScope().mode !== "deployment") return refuseStore();
     this.confirm = confirm;
-    this.lifetime.follow(codec.signal);
+    this.detachCodec = this.watchCancellation(codec.signal, true);
     this.labels = {
       mode: "deployment",
       role: codec.laneScope().role,
@@ -392,6 +412,7 @@ export class StorageBinding {
     }
   }
   async close() {
+    this.finishedCodec();
     this.failed = true;
     this.lifetime.abort();
     this.transfer?.fail();
@@ -426,7 +447,12 @@ export async function storageInvocation<T>(
   generation: AbortSignal,
   invoke: () => Promise<T>,
 ): Promise<T> {
-  const stop = linkSignals([signal, generation]);
+  const stop = linkSignals([signal]);
+  const internal = linkSignals([generation, storage.cancellation]);
+  const refuse = () =>
+    stop.abort(signal?.aborted ? signal.reason : new IsolatedRpcError("refused"));
+  if (internal.signal.aborted) refuse();
+  else internal.signal.addEventListener("abort", refuse, { once: true });
   storage.followInvocation(stop.signal);
   const run = async () => {
     try {
@@ -447,6 +473,8 @@ export async function storageInvocation<T>(
     // Keep observing teardown even when the caller has already left.
     return await untilAborted(run(), stop.signal);
   } finally {
+    internal.signal.removeEventListener("abort", refuse);
+    internal.dispose();
     stop.dispose();
   }
 }
