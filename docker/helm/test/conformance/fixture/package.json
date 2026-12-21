@@ -1,0 +1,11 @@
+{
+  "private": true,
+  "name": "@h3-test/plugin-h3-probe",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "@capybara-hq/plugin-sdk": "^0.1.0-rc.0",
+    "zod": "^4.6.7"
+  }
+}
