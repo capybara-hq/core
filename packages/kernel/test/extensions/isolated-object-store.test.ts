@@ -23,6 +23,7 @@ import {
   StorageBinding,
   storageAdapter,
   storageDiagnostics,
+  storageInvocation,
 } from "../../src/extensions/isolated/object-store-broker.js";
 import { STREAM_FRAME_BYTES } from "../../src/extensions/isolated/rpc-frame.js";
 import { STREAM_WINDOW_BYTES } from "../../src/extensions/isolated/rpc-stream.js";
@@ -353,6 +354,8 @@ function heldMultipart(privateStore = false) {
   );
   return {
     f,
+    body,
+    generation: owner.stop.signal,
     ctx,
     net,
     created,
@@ -399,6 +402,68 @@ function expectUnconfirmedCleanup(f: ReturnType<typeof fixture>) {
 describe("revoked multipart cleanup", () => {
   // The generic constructor has no trusted personal admission proof. Never
   // authorize a post-revocation DELETE in these fixtures to satisfy cleanup.
+  it.each(["create", "delete"] as const)(
+    "rejects the public put while the %s response is held",
+    async (phase) => {
+      const t = heldMultipart(true);
+      const stop = new AbortController();
+      const store = storageAdapter(
+        false,
+        <T>(op: StorageOperation, signal?: AbortSignal, io?: { body?: unknown }) => {
+          expect(op).toEqual(t.f.binding.operation);
+          expect(io?.body).toBe(t.body);
+          signal?.addEventListener("abort", () => t.f.codec.close(), { once: true });
+          return storageInvocation(
+            t.f.binding,
+            signal,
+            t.generation,
+            () => t.f.invoke() as Promise<T>,
+          );
+        },
+      );
+      try {
+        if (phase === "delete") t.deliver.resolve();
+        const call = store.put("deployment/held.bin", t.body, {
+          contentType: "text/plain",
+          signal: stop.signal,
+        });
+        const rejected = vi.fn();
+        const observed = call.then(() => {
+          throw new Error("Unexpected success");
+        }, rejected);
+        await Promise.race([
+          Promise.all([
+            t.secondPull.promise,
+            phase === "create" ? t.created.promise : t.part.promise,
+          ]),
+          observed,
+        ]);
+        const fetch = vi.spyOn(t.net, "fetch");
+        stop.abort();
+        if (phase === "create") {
+          t.ctx.abort();
+          await t.withdraw("revision");
+        } else await t.deleting.promise;
+        // Drain the current turn without allowing either network gate to settle.
+        await new Promise<void>((done) => setImmediate(done));
+        expect(rejected).toHaveBeenCalledOnce();
+        expect(t.cancel).toHaveBeenCalledOnce();
+        await expect(t.f.step("uploadPart")).rejects.toThrow();
+        expect(fetch.mock.calls.length).toBe(phase === "create" ? 0 : 1);
+        fetch.mockClear();
+        t.ctx.abort();
+        expect(t.newWork).toThrow();
+        t.deliver.resolve();
+        t.acknowledge.resolve();
+        await observed;
+        await t.f.binding.close();
+        expect(fetch).not.toHaveBeenCalled();
+        expect(t.sent).toEqual(phase === "create" ? ["create"] : ["create", "abort"]);
+      } finally {
+        await t.dispose();
+      }
+    },
+  );
   it.each(["call", "call and context"])(
     "reports a lost create response when cancelling the %s",
     async (mode) => {

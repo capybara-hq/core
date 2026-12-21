@@ -9,17 +9,22 @@ Keep production dispatch disabled until all authority checks are connected.
 
 ## 1. Freeze both failure windows
 
-- [ ] Run the baseline offline with
+- [x] Run the baseline offline with
   `pnpm exec vitest run --project kernel-unit --maxWorkers=1 packages/kernel/test/extensions/isolated-object-store.test.ts`.
   Reproduce the two missing warnings for cancelled pending Creates and the
   ordinary fetch attempted on retirement with a known ID. Keep the real
   private-lease, alias-removal and live controls. Preserve Linux run
   `157014318710` as the known-ID service baseline.
-- [ ] Add gated tests through the real public adapter in
+- [x] Add gated tests through the real public adapter in
   `extensions/isolated/revision.ts`. Independently block the Create response
   and DELETE acknowledgement. Assert public failure, stopped input, no new
   steps and zero post-retirement ordinary calls before releasing either gate.
   Use injected clocks and deferred signals. No fixed sleeps or retries.
+
+Baseline results on `f3dfbaa73` were 45 passing and three failing tests.
+The new public DELETE gate exposed a fourth failure before the call boundary
+was fixed. All 50 tests now pass with ordinary authority only. Exceptional
+dispatch remains disabled.
 
 ## 2. Establish a durable fence
 
