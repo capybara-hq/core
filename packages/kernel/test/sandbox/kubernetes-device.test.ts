@@ -507,3 +507,37 @@ it("reloads the durable plan on restart and retires it only after confirmed clea
     await pool.destroy();
   }
 });
+
+it.each([false, true])(
+  "disposes inventory and enrollment signals after completion (failure %s)",
+  async (fail) => {
+    const { DeviceKubernetesInventory } = await import("../../src/erasure/kubernetes-inventory.js");
+    const { LOCKED_JOB_BODY } = await import("../../src/infra/schedule/locked-tick.js");
+    const { DeviceKubernetesEnrollment } = await import(
+      "../../src/sandbox/kubernetes/enrollment.js"
+    );
+    const caller = new AbortController(),
+      lost = new AbortController();
+    const received: AbortSignal[] = [];
+    const work = async (signal: AbortSignal) => {
+      received.push(signal);
+      if (fail) throw new Error("interrupted");
+    };
+    const job = Reflect.getMetadata(LOCKED_JOB_BODY, DeviceKubernetesInventory.prototype.sweep);
+    const service = Object.assign(Object.create(DeviceKubernetesEnrollment.prototype), {
+      locks: {
+        run: (_key: string, _opts: unknown, fn: (lock: { lost: AbortSignal }) => Promise<void>) =>
+          fn({ lost: lost.signal }),
+      },
+      write: work,
+    });
+    await job.body.call({ run: work, log: { warn: vi.fn() } }, caller.signal);
+    const commit = service.commit(caller.signal, {});
+    if (fail) await expect(commit).rejects.toThrow("interrupted");
+    else await commit;
+    caller.abort();
+    lost.abort();
+    expect(received).toHaveLength(2);
+    expect(received.map((s) => s.aborted)).toEqual([false, false]);
+  },
+);

@@ -5461,6 +5461,7 @@
           "erasure_abandoned": "清除时放弃删除",
           "key_revoked": "其密钥已作为失效密钥停用",
           "create_multiple": "一次创建留下了多个资源",
+          "cluster_lost": "Kubernetes 集群已丢失",
           "create_unresolved": "一次创建无法确认结果"
         },
         "noMarker": "不可用：未配置 E2B 标记密钥或密钥不匹配"

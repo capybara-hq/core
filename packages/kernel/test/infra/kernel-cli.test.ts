@@ -8,6 +8,7 @@ import { resolveConfig } from "../../src/config/load.js";
 import { createDb } from "../../src/db/pool.js";
 import { AccountsModule, AccountsService } from "../../src/identity/accounts.js";
 import { KERNEL_MIGRATIONS_DIR, KERNEL_SCHEMA, migrate } from "../../src/index.js";
+import { openDeviceKubernetesCli } from "../../src/infra/cli/device-kubernetes.js";
 import { openKernelCli, openKernelCliOverPool } from "../../src/infra/cli/kernel-cli.module.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { QueueModule } from "../../src/infra/queue/queue.module.js";
@@ -40,6 +41,18 @@ const configOf = () =>
   );
 
 describe("openKernelCli", () => {
+  it("opens Kubernetes enrollment through the CLI without a cluster connection", async () => {
+    const cli = await openDeviceKubernetesCli(configOf(), { logger: quiet });
+    try {
+      expect(await cli.state()).toMatchObject({
+        engineId: null,
+        counts: { devices: 0, allocations: 0 },
+      });
+    } finally {
+      await cli.close();
+    }
+  });
+
   it("redis: false leaves Redis, the bus and LockService out; AccountsModule needs none of them", async () => {
     const app = await openKernelCli(configOf(), {
       logger: quiet,

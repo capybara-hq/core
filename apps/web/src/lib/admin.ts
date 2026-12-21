@@ -675,7 +675,8 @@ export type OrphanReason =
   | "erasure_abandoned"
   | "key_revoked"
   | "create_multiple"
-  | "create_unresolved";
+  | "create_unresolved"
+  | "cluster_lost";
 export const listOrphanCandidates = (page: number, signal: AbortSignal) =>
   apiFetch<{ items: OrphanCandidate[]; more: boolean }>(
     `/api/v1/admin/audit/orphan-candidates?page=${page}`,

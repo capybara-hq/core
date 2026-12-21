@@ -4,7 +4,7 @@ import { DeviceEnginePairingModule } from "./device-engine-pairing/device-engine
 import { DockerAllocations } from "./docker-allocations.js";
 import { DockerDispatch } from "./docker-dispatch.js";
 import { E2bDispatch } from "./e2b-dispatch.js";
-import { DeviceKubernetesEnrollment } from "./kubernetes/enrollment.js";
+import { DeviceKubernetesEnrollmentModule } from "./kubernetes/enrollment.module.js";
 import { KubernetesAllocations } from "./kubernetes-allocations.js";
 import { KubernetesDispatch } from "./kubernetes-dispatch.js";
 import { DeviceProviders } from "./providers.js";
@@ -14,14 +14,6 @@ import { DeviceProviders } from "./providers.js";
   exports: [DeviceProviders],
 })
 export class SandboxProviderRegistryModule {}
-
-// Enrollment is shared by device creation and dispatch. Neither needs to import
-// the other or depend on the server registering a global dispatch module.
-@Module({
-  providers: [DeviceKubernetesEnrollment],
-  exports: [DeviceKubernetesEnrollment],
-})
-export class DeviceKubernetesEnrollmentModule {}
 
 // Account administration and borrowed-pool CLI contexts also load the provider registry.
 // Only the server graph has the locks and configuration needed for Docker dispatch.

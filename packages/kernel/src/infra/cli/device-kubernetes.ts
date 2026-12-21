@@ -1,11 +1,8 @@
-import { Module } from "@nestjs/common";
 import type { KernelConfig } from "../../config/schema.js";
 import type { KernelLogger } from "../../log.js";
 import { DeviceKubernetesEnrollment } from "../../sandbox/kubernetes/enrollment.js";
+import { DeviceKubernetesEnrollmentModule } from "../../sandbox/kubernetes/enrollment.module.js";
 import { openKernelCli } from "./kernel-cli.module.js";
-
-@Module({ providers: [DeviceKubernetesEnrollment] })
-class DeviceKubernetesCliModule {}
 
 export async function openDeviceKubernetesCli(
   config: KernelConfig,
@@ -13,7 +10,7 @@ export async function openDeviceKubernetesCli(
 ) {
   const app = await openKernelCli(config, {
     logger: opts.logger,
-    modules: [DeviceKubernetesCliModule],
+    modules: [DeviceKubernetesEnrollmentModule],
   });
   const enrollment = app.get(DeviceKubernetesEnrollment);
   return {

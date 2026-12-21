@@ -8,6 +8,7 @@ import { LockService } from "../infra/lock/lock.service.js";
 import { kernelMeter } from "../infra/metrics/kernel-metrics.js";
 import { LockedCron } from "../infra/schedule/locked-cron.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
+import { linkSignals } from "../linked-signal.js";
 import type { KernelLogger } from "../log.js";
 import { type Cluster, identify, KubernetesObjects, type Listed } from "./kubernetes-objects.js";
 
@@ -22,10 +23,14 @@ export class DeviceKubernetesInventory {
   ) {}
   @LockedCron("*/10 * * * *", { name: "device-kubernetes-inventory" })
   async sweep(signal: AbortSignal) {
+    const linked = linkSignals([signal]);
     try {
-      await this.run(AbortSignal.any([signal, AbortSignal.timeout(300000)]));
+      linked.deadline(300000);
+      await this.run(linked.signal);
     } catch {
       this.log.warn("Device Kubernetes inventory incomplete");
+    } finally {
+      linked.dispose();
     }
   }
   async run(signal: AbortSignal) {
