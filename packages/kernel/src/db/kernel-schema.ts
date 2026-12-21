@@ -3553,6 +3553,8 @@ export interface ComponentOrgSwitchesTable {
  * rest (skills, connector and agent templates) under `object_prefix`.
  */
 export interface CatalogItemVersionsTable {
+  /** Named plugin display files, by content hash. */
+  icons: ColumnType<Record<string, { light: string; dark?: string }>, string | undefined, string>;
   item_id: string;
   version: string;
   manifest: Json<unknown>;

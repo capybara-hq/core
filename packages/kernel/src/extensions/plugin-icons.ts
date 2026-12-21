@@ -1,3 +1,4 @@
+import { PLUGIN_ICON_KEY_RE, type PluginManifest } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import {
@@ -183,6 +184,57 @@ export class PluginIcons {
     return scope.kind === "org"
       ? readCatalogIcon(this.db.db, s.id, scope.isAdmin, scope.orgId)
       : readCatalogIcon(this.db.db, s.id, true);
+  }
+
+  /** Resolve only this version's declared file. The digest alone cannot select a MIME type. */
+  async readNamedIcon(
+    itemId: string,
+    key: string,
+    query: { v?: string | undefined; scheme?: "light" | "dark" | undefined },
+    scope: PluginIconScope,
+  ): Promise<CatalogIcon> {
+    const missing = () => new ApiError("component.not_found", "This named icon does not exist");
+    if (!UUID_RE.test(itemId) || !PLUGIN_ICON_KEY_RE.test(key)) throw missing();
+    const row = await this.db
+      .selectFrom("catalog_items as i")
+      .innerJoin("catalog_item_versions as v", "v.item_id", "i.id")
+      .select([
+        "i.id",
+        "v.icons",
+        "v.files",
+        sql<PluginManifest["icons"]>`v.manifest->'icons'`.as("paths"),
+      ])
+      .where("i.id", "=", itemId)
+      .where("i.deleted_at", "is", null)
+      .where((eb) =>
+        query.v === undefined
+          ? eb("v.version", "=", eb.ref("i.latest_version"))
+          : eb("v.version", "=", query.v),
+      )
+      .executeTakeFirst();
+    if (
+      !row ||
+      (scope.kind === "org" &&
+        !(await visibleCatalogRows(this.db.db, [row], scope.orgId, scope.isAdmin)).length)
+    )
+      throw missing();
+    if (!Object.hasOwn(row.icons, key)) throw missing();
+    const hashes = row.icons[key];
+    const paths = row.paths?.[key];
+    if (!hashes || !paths) throw missing();
+    const dark = query.scheme === "dark" && hashes.dark !== undefined;
+    const path = typeof paths === "string" ? paths : dark ? paths.dark : paths.light;
+    const digest = dark ? hashes.dark : hashes.light;
+    const meta = path && row.files.find((f) => f.path === packagePath(path) && f.sha256 === digest);
+    if (!meta) throw missing();
+    const [file] = await readCatalogDisplayFiles(this.db, [meta]);
+    if (!file) throw missing();
+    const problem = iconProblem(meta.path, file.data);
+    if (problem) throw new ApiError("internal", `Stored icon is invalid: ${problem}`);
+    return {
+      data: file.data,
+      contentType: /\.svg$/i.test(meta.path) ? "image/svg+xml" : "image/png",
+    };
   }
 
   /**

@@ -898,6 +898,71 @@ describe("条目详情与图标（安装向导、网页只以 <img> 显示）", 
       }),
     );
 
+  it("serves named icons by version and scheme behind the catalog visibility gate", async () => {
+    const dark = '<svg xmlns="http://www.w3.org/2000/svg"><circle/></svg>';
+    const itemId = await importPlugin(
+      env,
+      await skillPlugin("named-logo", {
+        manifest: {
+          icons: { one: "./light.svg", two: { light: "./light.svg", dark: "./dark.svg" } },
+        },
+        files: { "light.svg": SVG_ICON, "dark.svg": dark },
+      }),
+    );
+    const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+    const row = await env.db
+      .selectFrom("catalog_item_versions")
+      .select(["icons", "version"])
+      .where("item_id", "=", itemId)
+      .executeTakeFirstOrThrow();
+    expect(row.icons).toEqual({
+      one: { light: sha(SVG_ICON) },
+      two: { light: sha(SVG_ICON), dark: sha(dark) },
+    });
+    const base = `/api/v1/orgs/${env.orgId}/catalog/${itemId}/icons`;
+    const version = encodeURIComponent(row.version);
+    for (const [req, url, body] of [
+      [env.mem, `${base}/two?v=${version}&scheme=dark`, dark],
+      [env.mem, `${base}/one?v=${version}&scheme=dark`, SVG_ICON],
+      [env.root, `/api/v1/admin/catalog/items/${itemId}/icons/two`, SVG_ICON],
+    ] as const) {
+      const r = await req({ method: "GET", url });
+      expect(r.statusCode, r.body).toBe(200);
+      expect(r.body).toBe(body);
+      expect(r.headers["content-type"]).toBe("image/svg+xml");
+      expect(r.headers["x-content-type-options"]).toBe("nosniff");
+      expect(r.headers["content-security-policy"]).toContain("sandbox");
+      expect(r.headers["cache-control"]).toContain("private");
+    }
+    const denied = async (path: string) => {
+      const r = await env.mem({ method: "GET", url: `${base}/${path}` });
+      expect(r.statusCode, r.body).toBe(404);
+      expect(r.json().error.code).toBe("component.not_found");
+    };
+    for (const key of ["unknown", "constructor", "one?v=0.0.0"]) await denied(key);
+    const newer = await importPlugin(
+      env,
+      await skillPlugin("named-logo", {
+        version: "2.0.0",
+        manifest: { icons: { one: "./changed.svg" } },
+        files: { "changed.svg": dark },
+      }),
+    );
+    expect(newer).toBe(itemId);
+    const get = (path: string) => env.mem({ method: "GET", url: `${base}/${path}` });
+    expect((await get("one")).body).toBe(dark);
+    expect((await get(`one?v=${version}`)).body).toBe(SVG_ICON);
+    await denied("two");
+    const owner = await createOrg(env.root, `Icons ${randomUUID().slice(0, 8)}`);
+    await env.db
+      .updateTable("catalog_items")
+      .set({ owner_org_id: owner, shareable: false })
+      .where("id", "=", itemId)
+      .execute();
+    await denied("one");
+    await denied(`two?v=${version}&scheme=dark`);
+  });
+
   it("图标经内核路由给出：svg 类型、nosniff、CSP sandbox；没有图标 404；成员看不到 disabled 的图标", async () => {
     const itemId = await importIconPlugin();
     for (const [req, url] of [

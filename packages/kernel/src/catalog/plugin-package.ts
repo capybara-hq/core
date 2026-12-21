@@ -9,6 +9,7 @@ import {
   type ConnectorTemplateFile,
   crossCheckAutomationTemplates,
   hostSdkProblem,
+  iconProblem,
   type ParsedTheme,
   PLUGIN_MANIFEST_FILE,
   PLUGIN_MANIFEST_LIMITS,
@@ -19,6 +20,7 @@ import {
   parsePluginManifest,
   parseSkillMd,
   parseThemeFile,
+  pluginIconPaths,
   SKILL_ENTRY_FILE,
   setupGuideDocPath,
   setupGuideDocProblem,
@@ -243,22 +245,7 @@ const decode = (data: Uint8Array): string | undefined => {
 /** Largest icon (plugin or connector template) in bytes. */
 export const PLUGIN_ICON_MAX_BYTES = CONNECTOR_TEMPLATE_LIMITS.iconBytes;
 
-/**
- * Whether an icon really is an svg / png (only the file header and UTF-8 text are looked at, nothing
- * is rendered) within {@link PLUGIN_ICON_MAX_BYTES}; undefined when it is.
- */
-export function iconProblem(path: string, data: Uint8Array): string | undefined {
-  if (data.byteLength > PLUGIN_ICON_MAX_BYTES) {
-    return `${path} is larger than ${PLUGIN_ICON_MAX_BYTES} bytes`;
-  }
-  if (/\.png$/i.test(path)) {
-    const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-    return sig.every((b, i) => data[i] === b) ? undefined : `${path} is not a PNG image`;
-  }
-  const text = decode(data);
-  if (text === undefined) return `${path} is not a UTF-8 SVG document`;
-  return /<svg[\s>/]/i.test(text) ? undefined : `${path} is not an SVG document`;
-}
+export { iconProblem };
 
 /**
  * Client code the extension manifest does not declare (an `extension.client` section without
@@ -580,12 +567,12 @@ export function readPluginFiles(
 
   const { themes, themePaths, themeProblems } = readThemes(files, manifest);
 
-  if (manifest.icon !== undefined) {
-    const icon = files.get(packagePath(manifest.icon));
+  const icons = pluginIconPaths(manifest);
+  if (manifest.icon !== undefined) icons.push(manifest.icon);
+  for (const path of new Set(icons)) {
+    const icon = files.get(packagePath(path));
     const problem =
-      icon === undefined
-        ? `${manifest.icon} not found in the package`
-        : iconProblem(manifest.icon, icon);
+      icon === undefined ? `${path} not found in the package` : iconProblem(path, icon);
     if (problem !== undefined) issues.push(`icon: ${problem}`);
   }
 

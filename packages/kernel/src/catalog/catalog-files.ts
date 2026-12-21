@@ -5,7 +5,7 @@
 // Skills, connector templates and agent templates stay in object storage under the version's
 // `object_prefix` (they are copied into platform components there).
 import { createHash } from "node:crypto";
-import { type PluginManifest, setupGuideDocPath } from "@capybara-hq/plugin-sdk";
+import { type PluginManifest, pluginIconPaths, setupGuideDocPath } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
@@ -28,12 +28,30 @@ interface FileMeta {
 export function displayFilePaths(m: PluginManifest, templateIcons: string[] = []): Set<string> {
   const out = new Set<string>();
   if (m.icon !== undefined) out.add(packagePath(m.icon));
+  for (const path of pluginIconPaths(m)) out.add(packagePath(path));
   for (const icon of templateIcons) out.add(packagePath(icon));
   for (const g of m.setupGuides ?? []) {
     out.add(setupGuideDocPath(g.id, "en"));
     out.add(setupGuideDocPath(g.id, "zh"));
   }
   return out;
+}
+
+/** Bind every declared variant to a file in this version, never a global hash lookup. */
+export function namedIconHashes(m: PluginManifest, files: FileMeta[]) {
+  if (!m.icons) return {};
+  const hashes = new Map(files.map((f) => [f.path, f.sha256]));
+  function hash(path: string) {
+    const digest = hashes.get(packagePath(path));
+    if (!digest) throw new ApiError("internal", "Named icon missing from staged files");
+    return digest;
+  }
+  return Object.fromEntries(
+    Object.entries(m.icons).map(([key, icon]) => {
+      const { light, dark } = typeof icon === "string" ? { light: icon, dark: undefined } : icon;
+      return [key, { light: hash(light), ...(dark !== undefined && { dark: hash(dark) }) }];
+    }),
+  );
 }
 
 /**
