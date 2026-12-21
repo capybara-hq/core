@@ -2,8 +2,9 @@
   "manifestSha256": "ab1da2f48d3238e39c73d6a4acba889ee1bc9bb0989428cd2325e55d63f666db",
   "batchContract": 1,
   "reviewContract": 1,
-  "catalog": 19,
+  "catalog": 20,
   "isolatedSince": {
+    "channel@1": 20,
     "connector@1": 12,
     "context@1": 10,
     "conversation-target@1": 17,
@@ -33,7 +34,7 @@
     "cloud": 19
   },
   "reviews": {
-    "not_configured": "bootstrap:v1:b1c3d762947c17411d645b46e38bccbeaa041e4fac6bc5c3c2f33ee44262cdda",
-    "available": "bootstrap:v1:877c331686e515b186563a2b90538da0e910a38f4e6711dc439388b26ac79df6"
+    "not_configured": "bootstrap:v1:f6f2bcc395028382bacee3efe52297a4f506e631c4c9d8447b4d2bd6d791e6e5",
+    "available": "bootstrap:v1:926d178945589e18071f04419428bfd579869433c41fafa8356a54ac8954f6c7"
   }
 }

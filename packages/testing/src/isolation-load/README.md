@@ -223,7 +223,6 @@ on 127.0.0.1. It runs from a core checkout only.
   and org network allowance when isolation is present. A control-only run uses loopback.
   The control loads fixture sources in process. Isolation uses packed archives, a dedicated
   Engine and the reviewed model archive's name, version and SHA-512.
-  Only the channel fixture receives the test-only channel admission flag.
   The replica checks the actual provider placements before accepting samples.
 - **Load** (§1 rules, `load-model.ts`): one closed-loop model stream per steady run (2% of
   members). Comparisons pin at most seven streams per replica to stay below the original

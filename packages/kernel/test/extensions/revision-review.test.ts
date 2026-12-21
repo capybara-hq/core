@@ -492,7 +492,7 @@ describe("revisionPlacement: where each realm runs on a host (#1512)", () => {
       device: "none",
     });
   });
-  it("isolates a member route while a channel and client still need their own realms", () => {
+  it("isolates member routes and channels while clients still require browser full access", () => {
     const route = buildPermissionSet({
       provides: [],
       config: { deployment: [] },
@@ -505,7 +505,7 @@ describe("revisionPlacement: where each realm runs on a host (#1512)", () => {
       config: { deployment: [] },
       tables: [],
     });
-    expect(revisionPlacement({ section }, channel, "available").server).toBe("full-access");
+    expect(revisionPlacement({ section }, channel, "available").server).toBe("isolated");
     expect(revisionPlacement({ section: withClient }, setOf(), "available").browser).toBe(
       "full-access",
     );

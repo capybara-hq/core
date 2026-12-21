@@ -155,8 +155,8 @@ describe("revisionReviewHash", () => {
       });
     const set = named("docker", "Run");
     const display = reviewDisplay(input({ set }));
-    expect(display.catalog).toBe(19);
-    expect(hash({ set })).not.toBe(revisionReviewHash({ ...display, catalog: 18 }));
+    expect(display.catalog).toBe(20);
+    expect(hash({ set })).not.toBe(revisionReviewHash({ ...display, catalog: 19 }));
     expect(hash({ set })).not.toBe(hash({ set: named("other", "Run") }));
     expect(hash({ set })).not.toBe(hash({ set: named("docker", "Execute") }));
   });

@@ -721,7 +721,7 @@ describe("identity sources and the sign-in slice at catalog 11 (2.5a, #1823 H1)"
   it.each([
     ["Slack", "botToken"],
     ["Lark", "appSecret"],
-  ])("keeps %s on its exact catalog 11 forcing set", (_plugin, field) => {
+  ])("keeps unsupported config and raw egress as forcing keys for %s", (_plugin, field) => {
     // Both channels carry a pattern outside the isolated config subset and raw egress.
     const deployment = z.object({ [field]: secret(z.string()), id: z.string().regex(/^id-/) });
     const section = sectionOf(
@@ -732,7 +732,7 @@ describe("identity sources and the sign-in slice at catalog 11 (2.5a, #1823 H1)"
       },
       { configSchemas: { deployment: configJsonSchema(deployment) } },
     );
-    const server = ["execution.config.unsupported", CHANNEL, "permissions.fullaccess.rawegress"];
+    const server = ["execution.config.unsupported", "permissions.fullaccess.rawegress"];
     const result = revisionPlacementOf(install(section), "available", grant({ server }));
     expect(result.decision.fullAccess).toEqual({ server });
     expect(result).toMatchObject({ placement: "in_process", uncovered: {} });
@@ -793,24 +793,38 @@ describe("identity sources and the sign-in slice at catalog 11 (2.5a, #1823 H1)"
     }
   });
 
-  it("adds no shape key where another key already forces the server", () => {
-    const placement = revisionPlacementOf(install(larkShaped), "available", undefined);
-    expect(placement.decision.fullAccess).toEqual({ server: [CHANNEL] });
+  it("isolates a mixed channel with matching Slack exchange policies", () => {
+    const section = sectionOf({
+      provides: larkShaped.manifest.provides,
+      permissions: {
+        identityPolicy: { ...policy, tokenUrl: "https://slack.com/api/openid.connect.token" },
+        channelCredentials: [{ scheme: "slack-bot", operation: "channel.verify", purpose }],
+      },
+    });
+    expect(revisionPlacementOf(install(section), "available", undefined).decision.server).toEqual({
+      mode: "isolated",
+    });
   });
 
-  it("keeps a Lark-shaped revision in process under its catalog 10 grant, before and after retirement", () => {
+  it("requires review for a mixed identity source without a matching channel policy", () => {
+    const placement = revisionPlacementOf(install(larkShaped), "available", undefined);
+    expect(placement.decision.fullAccess).toEqual({ server: [SHAPE] });
+  });
+
+  it("requires review of the unsupported identity shape before and after provider retirement", () => {
     // the grant a review on catalog 10 recorded: every provider key forced the server
     const old = grant({ server: [CHANNEL, DIRECTORY, IDENTITY] });
     const before = revisionPlacementOf(install(larkShaped), "available", old);
-    expect(before).toMatchObject({ placement: "in_process", uncovered: {} });
-    // ForcingKeyRetirement retires the marked points' keys; the channel's keeps the realm
+    expect(before).toMatchObject({ placement: "pending_review", uncovered: { server: [SHAPE] } });
     const retired = grant(
       { server: [CHANNEL, DIRECTORY, IDENTITY] },
-      { retiredForcing: { server: [DIRECTORY, IDENTITY] } },
+      {
+        retiredForcing: { server: [CHANNEL, DIRECTORY, IDENTITY] },
+        retiredKeys: [fullAccessKey("server")],
+      },
     );
     const after = revisionPlacementOf(install(larkShaped), "available", retired);
-    expect(after).toMatchObject({ placement: "in_process", uncovered: {} });
-    expect(after.decision.server).toEqual({ mode: "full-access", forcingKeys: [CHANNEL] });
+    expect(after).toMatchObject({ placement: "pending_review", uncovered: { server: [SHAPE] } });
   });
 
   it("sends an identity-only revision outside the slice back to review under its old grant", () => {

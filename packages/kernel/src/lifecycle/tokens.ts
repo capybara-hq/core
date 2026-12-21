@@ -38,8 +38,6 @@ export interface IsolationTestAdmission {
    * Host services still require a live device realm grant.
    */
   deviceAccessFixture?: true;
-  /** Test-only admission pending channel isolation evidence. */
-  channelFixture?: true;
   /** No-op since catalog 12. Kept for existing isolation harness callers. */
   httpRoutesFixture?: true;
   /** No-op since catalog 12. Kept for existing isolation harness callers. */

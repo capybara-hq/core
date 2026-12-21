@@ -93,6 +93,17 @@ describe("executionDecision: spec rows", () => {
     expect(d.fullAccess).toEqual({});
   });
 
+  it("isolates channels from catalog 20", () => {
+    expect(ISOLATED_SINCE["channel@1"]).toBe(20);
+    expect(
+      executionDecision({
+        keys: ["provides:channel@1", "requires:channel@1"],
+        server: true,
+        host: "available",
+      }).server,
+    ).toEqual({ mode: "isolated" });
+  });
+
   it("isolates model providers from catalog 18", () => {
     expect(ISOLATED_SINCE["model-provider@2"]).toBe(18);
     expect(
@@ -398,6 +409,12 @@ describe("parity with today's isolated admission", () => {
       configSchemaIsolatable: deploymentConfigIsolatable(section),
       unbrokeredSecrets: unbrokeredSecretFields(section),
     }).server.mode === "isolated";
+
+  it("admits a channel without a fixture grant", () => {
+    const section = sectionOf({ provides: ["channel@1"] });
+    expect(decided(section)).toBe(true);
+    expect(() => assertIsolatedSection(section)).not.toThrow();
+  });
 
   it.each<[string, Record<string, unknown>]>([
     ["kv", { permissions: { kv: true } }],
