@@ -2,7 +2,14 @@ import { expect, it } from "vitest";
 import { resolveUpstreamTarget } from "../../../kernel/src/extensions/isolated/pg-upstream-target.js";
 import { StorageTraffic } from "../storage-gateway.js";
 import { createOwned, roleMounts, slotMount } from "./containers.js";
-import { commandFailure, diagnostic, refusal, roleFailure, safeReport } from "./diagnostics.ts";
+import {
+  commandFailure,
+  diagnostic,
+  MultipartEvidence,
+  refusal,
+  roleFailure,
+  safeReport,
+} from "./diagnostics.ts";
 
 it("counts a bucket DeleteObjects request even though no key appears in its URL", () => {
   const traffic = new StorageTraffic();
@@ -103,4 +110,54 @@ it("rejects untrusted diagnostic suffixes and keeps gate refusals separate from 
   const wrapper = new Error("another issue", { cause: new Error(message) });
   expect(refusal(wrapper.message)).toBeUndefined();
   expect(roleFailure(wrapper, "startup")).not.toContain(message);
+});
+
+it("distinguishes an absent DELETE from an unanswered, rejected or mismatched abort", () => {
+  const traffic = new StorageTraffic();
+  const key = "https://store.test/bucket/kernel/org/revoke/partial.bin";
+  traffic.response("POST", new URL(`${key}?uploads`), 200, "<UploadId>private</UploadId>");
+  const target = new URL(`${key}?uploadId=private`);
+  expect(traffic.multipart()).toEqual({
+    initiated: 1,
+    deletes: 0,
+    lastStatus: null,
+    matched: 0,
+    invalid: false,
+  });
+  traffic.request("DELETE", target);
+  expect(traffic.multipart()).toMatchObject({ deletes: 1, lastStatus: null });
+  traffic.response("DELETE", target, 403);
+  expect(traffic.multipart()).toMatchObject({ lastStatus: 403, matched: 0 });
+  expect(traffic.complete()).toBe(false);
+  const other = new URL(`${key}?uploadId=other`);
+  traffic.request("DELETE", other);
+  traffic.response("DELETE", other, 204);
+  expect(traffic.multipart()).toEqual({
+    initiated: 1,
+    deletes: 2,
+    lastStatus: 204,
+    matched: 0,
+    invalid: true,
+  });
+  expect(traffic.complete()).toBe(false);
+});
+
+it("keeps begin outcomes at revocation separate from later outcomes and cleanup warnings", () => {
+  const evidence = new MultipartEvidence();
+  evidence.step({ action: "uploadPart", ok: true });
+  const before = evidence.snapshot();
+  evidence.step({ action: "beginMultipart", ok: true });
+  evidence.step({ action: "beginMultipart", ok: false });
+  const msg = "Object storage multipart cleanup failed";
+  evidence.log({ level: "warn", msg: "Object storage request failed", plugin: "object-store-s3" });
+  evidence.log({ level: "warn", msg, plugin: "other" });
+  evidence.log({ level: "info", msg, plugin: "object-store-s3" });
+  evidence.log({
+    level: "warn",
+    msg: "Object storage multipart cleanup failed",
+    plugin: "object-store-s3",
+    key: "private",
+  });
+  expect(before).toEqual({ begun: 0, beginFailed: 0, cleanupFailed: 0 });
+  expect(evidence.snapshot()).toEqual({ begun: 1, beginFailed: 1, cleanupFailed: 1 });
 });

@@ -20,9 +20,17 @@ export class StorageTraffic {
   denied = 0;
   unsupported = 0;
   private invalid = false;
+  private deletes = 0;
+  private lastStatus: number | null = null;
   private readonly started = new Set<string>();
   private readonly aborted = new Set<string>();
   request(method: string | undefined, url: URL) {
+    if (
+      method === "DELETE" &&
+      url.pathname.endsWith("/revoke/partial.bin") &&
+      url.searchParams.has("uploadId")
+    )
+      this.deletes++;
     if (
       url.pathname.endsWith("/deployment/unsupported") ||
       (method === "POST" && url.searchParams.has("delete"))
@@ -30,7 +38,9 @@ export class StorageTraffic {
       this.unsupported++;
   }
   response(method: string | undefined, url: URL, status: number, body = "") {
-    if (status < 200 || status >= 300 || !url.pathname.endsWith("/revoke/partial.bin")) return;
+    if (!url.pathname.endsWith("/revoke/partial.bin")) return;
+    if (method === "DELETE" && url.searchParams.has("uploadId")) this.lastStatus = status;
+    if (status < 200 || status >= 300) return;
     const creating = method === "POST" && url.searchParams.has("uploads");
     if (!creating && !(method === "DELETE" && url.searchParams.has("uploadId"))) return;
     const id = creating
@@ -46,11 +56,20 @@ export class StorageTraffic {
       this.started.add(key);
     } else {
       if (!this.started.has(key)) this.invalid = true;
-      this.aborted.add(key);
+      else this.aborted.add(key);
     }
   }
   get initiated() {
     return this.started.size;
+  }
+  multipart() {
+    return {
+      initiated: this.initiated,
+      deletes: this.deletes,
+      lastStatus: this.lastStatus,
+      matched: this.aborted.size,
+      invalid: this.invalid,
+    };
   }
   complete() {
     return !this.invalid && this.initiated > 0 && this.aborted.size === this.initiated;

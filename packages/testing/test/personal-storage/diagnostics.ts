@@ -105,3 +105,29 @@ export function commandFailure(error: unknown) {
     known?.[0] ?? (typeof error === "string" ? safeReport(error) : roleFailure(error, "command"))
   );
 }
+
+// Count only host observations for the held write. Never retain a log or RPC payload.
+export class MultipartEvidence {
+  private begun = 0;
+  private beginFailed = 0;
+  private cleanupFailed = 0;
+
+  step(event: { action: string; ok: boolean }) {
+    if (event.action !== "beginMultipart") return;
+    if (event.ok === true) this.begun++;
+    if (event.ok === false) this.beginFailed++;
+  }
+
+  log(record: Record<string, unknown>) {
+    if (
+      record.level === "warn" &&
+      record.plugin === "object-store-s3" &&
+      record.msg === "Object storage multipart cleanup failed"
+    )
+      this.cleanupFailed++;
+  }
+
+  snapshot() {
+    return { begun: this.begun, beginFailed: this.beginFailed, cleanupFailed: this.cleanupFailed };
+  }
+}

@@ -1,5 +1,6 @@
 // One real API kernel per container. The private stdin channel carries configuration
 // and commands so no extra network listener or environment credentials are needed.
+import { channel } from "node:diagnostics_channel";
 import { Server } from "node:http";
 import { createInterface } from "node:readline";
 import {
@@ -14,7 +15,7 @@ import {
 import { isolationTestSeams } from "../../dist/isolation/kernel.js";
 import { replicaOps } from "../../dist/isolation/replica-ops.js";
 import { login } from "../../dist/kernel-helpers.js";
-import { commandFailure, refusal, roleFailure } from "./diagnostics.ts";
+import { commandFailure, MultipartEvidence, refusal, roleFailure } from "./diagnostics.ts";
 
 const store = "object-store-s3";
 const reply = (value) => process.stdout.write(`PS6 ${JSON.stringify(value)}\n`);
@@ -26,6 +27,8 @@ Server.prototype.listen = function (...args) {
   return listen.apply(this, args);
 };
 let app, ops, admin;
+let multipart, atRevokeRequest;
+channel("capybara.isolation.storage").subscribe((event) => multipart?.step(event));
 for await (const line of lines) {
   const { op, arg } = JSON.parse(line);
   try {
@@ -39,10 +42,11 @@ for await (const line of lines) {
         phase = "startup";
         app = await startKernelApp(config, {
           env: {},
-          logger: createLogger("error", {
+          logger: createLogger("warn", {
             write(line) {
               // Activation failures can be folded into a generic startup refusal.
               const record = JSON.parse(line);
+              multipart?.log(record);
               if (record.msg === "installed extension not loaded" && record.plugin === store)
                 setup = roleFailure(record.err, "extension setup");
             },
@@ -71,13 +75,17 @@ for await (const line of lines) {
       admin = await login({ http: kernelAppHttp(app) }, "ps6-admin", arg);
       reply({ value: true });
     } else if (op === "revoke") {
+      atRevokeRequest = multipart?.snapshot();
       const response = await admin({
         method: "POST",
         url: "/api/v1/admin/extension-permissions/object-store-s3/revoke",
         payload: { revision: arg, reason: "PS6 mid-transfer revocation" },
       });
       reply({ value: response.statusCode });
+    } else if (op === "multipart") {
+      reply({ value: { atRevokeRequest, current: multipart.snapshot() } });
     } else if (op === "objects") {
+      if (arg.op === "holdPut") multipart = new MultipartEvidence();
       reply({ value: await ops.run("objects", [arg]) });
     } else throw new Error("Unexpected replica command");
   } catch (error) {

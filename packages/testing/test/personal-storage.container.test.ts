@@ -15,6 +15,7 @@ import {
 import { createLocalAccount, testKernelConfigInput, waitFor } from "../src/kernel-helpers.js";
 import { prepareRlsTestDb, registerTestExtensionNames } from "../src/rls-test-db.js";
 import { type Fault, images, type Replica } from "./personal-storage/containers.js";
+import type { MultipartEvidence } from "./personal-storage/diagnostics.ts";
 import { store } from "./personal-storage/fixture.js";
 import {
   browser,
@@ -80,6 +81,7 @@ async function setup(cleanup: AsyncDisposableStack) {
       db,
       extensions: [],
       roles: ["api"],
+      log: { level: "warn" },
       extensionHost: { personalStorage: true, dir: "/tmp/extensions" },
       extensionPermissions: { autoApprove: false },
       net: { allowInsecureLoopback: false },
@@ -277,12 +279,11 @@ describe.skipIf(process.env.CAPYBARA_TEST_PERSONAL_STORAGE !== "1")(
           await r.idle();
         }),
       );
-      await waitFor(
-        async () => gw.counts.released === 1 && gw.traffic.complete(),
-        10000,
-        "both backend transfers to close",
-      );
-      // Verify store state independently after both kernels have lost authority.
+      // Both deadlines start together. Inspect the store even if either deadline expires.
+      const [download, multipart] = await Promise.allSettled([
+        waitFor(async () => gw.counts.released === 1, 10000, "held GET to close"),
+        waitFor(async () => gw.traffic.complete(), 10000, "all multipart aborts to succeed"),
+      ]);
       const { s3 } = stack;
       const client = new S3Client({
         endpoint: s3.endpoint,
@@ -294,12 +295,40 @@ describe.skipIf(process.env.CAPYBARA_TEST_PERSONAL_STORAGE !== "1")(
         const target = { Bucket: s3.bucket, Prefix: `kernel/${scope.orgId}/${key}` };
         const objects = await client.send(new ListObjectsV2Command(target));
         const uploads = await client.send(new ListMultipartUploadsCommand(target));
-        expect(objects.$metadata.httpStatusCode).toBe(200);
-        expect(uploads.$metadata.httpStatusCode).toBe(200);
-        expect(objects.Contents?.length ?? 0).toBe(0);
-        expect(uploads.Uploads?.length ?? 0).toBe(0);
-        expect(objects.IsTruncated || uploads.IsTruncated).not.toBe(true);
-        expect(gw.traffic.complete()).toBe(true);
+        type Snapshot = ReturnType<MultipartEvidence["snapshot"]>;
+        const role = await a.ask<{ atRevokeRequest: Snapshot; current: Snapshot }>("multipart");
+        const counts = (s: Snapshot) => {
+          const values = [s.begun, s.beginFailed, s.cleanupFailed];
+          if (!values.every((n) => Number.isSafeInteger(n) && n >= 0))
+            throw new Error("Malformed multipart counters");
+          return { begun: s.begun, beginFailed: s.beginFailed, cleanupFailed: s.cleanupFailed };
+        };
+        const evidence = {
+          atRevokeRequest: counts(role.atRevokeRequest),
+          current: counts(role.current),
+          ...gw.counts,
+          ...gw.traffic.multipart(),
+          downloadClosedInTime: download.status === "fulfilled",
+          abortsConfirmedInTime: multipart.status === "fulfilled",
+          complete: gw.traffic.complete(),
+          objectsStatus: objects.$metadata.httpStatusCode,
+          uploadsStatus: uploads.$metadata.httpStatusCode,
+          objects: objects.Contents?.length ?? 0,
+          activeUploads: uploads.Uploads?.length ?? 0,
+          truncated: objects.IsTruncated === true || uploads.IsTruncated === true,
+        };
+        expect(evidence, JSON.stringify(evidence)).toMatchObject({
+          held: 1,
+          released: 1,
+          downloadClosedInTime: true,
+          abortsConfirmedInTime: true,
+          complete: true,
+          objectsStatus: 200,
+          uploadsStatus: 200,
+          objects: 0,
+          activeUploads: 0,
+          truncated: false,
+        });
       } finally {
         client.destroy();
       }
