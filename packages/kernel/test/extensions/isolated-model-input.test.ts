@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
-import type { ModelInfo, ModelRequest } from "@capybara-hq/plugin-sdk";
+import { ModelError, type ModelInfo, type ModelRequest } from "@capybara-hq/plugin-sdk";
 import { expect, it, vi } from "vitest";
 import { CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
+import { noteModelFailure } from "../../src/extensions/isolated/codecs/model-diagnostic.js";
 import { ModelInputs, readModelInput } from "../../src/extensions/isolated/codecs/model-input.js";
 import { chatRequest, resultRequest } from "../../src/extensions/isolated/codecs/model-request.js";
 import { RpcByteChunk } from "../../src/extensions/isolated/rpc-frame.js";
+import { checkEmbeddingInput } from "../../src/runtime/context/tokens.js";
 
 vi.mock("node:crypto", async (importOriginal) => {
   const crypto = await importOriginal<typeof import("node:crypto")>();
@@ -174,25 +176,12 @@ it.each(["ref", "budget", "vision", "encoding"])(
 );
 it.each([11, Number.NaN, -1, 0.5])(
   "checks every input before dispatch even if aggregate usage would fit (%s)",
-  async (tokens) => {
-    const target = dispatch();
-    const count = vi.fn((_model: string, text: string) => (text === "second" ? tokens : 1));
-    await expect(
-      resultRequest(
-        {
-          method: "embed",
-          request: { model: "emb", input: ["first", "second"] },
-          info: { maxBatch: 2, maxInputTokens: 10, dimensions: [2], defaultDimensions: 2 },
-        },
-        count,
-        target,
-      ),
-    ).rejects.toMatchObject({ kind: "invalid_request" });
-    expect(count.mock.calls).toEqual([
-      ["emb", "first"],
-      ["emb", "second"],
-    ]);
-    expect(target.send).not.toHaveBeenCalled();
+  (tokens) => {
+    const count = vi.fn((text: string) => (text === "second" ? tokens : 1));
+    expect(() =>
+      checkEmbeddingInput({ model: "emb", input: ["first", "second"] }, 10, count),
+    ).toThrow(expect.objectContaining({ kind: "invalid_request" }));
+    expect(count.mock.calls).toEqual([["first"], ["second"]]);
   },
 );
 
@@ -205,14 +194,18 @@ it("logs a malformed listing once without its contents", async () => {
     operation: "list",
   } as const;
   await expect(
-    resultRequest({ method: "listModels" }, () => 0, {
-      ...dispatch(),
-      diagnostic,
-      async send(_input, _signal, stream) {
-        return stream?.decode({ type: "item", index: 0, value: { id: "sk-private" } });
+    resultRequest(
+      { method: "listModels" },
+      {
+        ...dispatch(),
+        diagnostic,
+        async send(_input, _signal, stream) {
+          return stream?.decode({ type: "item", index: 0, value: { id: "sk-private" } });
+        },
       },
-    }),
+    ),
   ).rejects.toMatchObject({ kind: "server" });
+  noteModelFailure(diagnostic, new ModelError("aborted", "cancelled"));
   expect(warn.mock.calls).toStrictEqual([
     [
       "Isolated model call failed",

@@ -1,4 +1,3 @@
-import type { PluginExtensionSection } from "@capybara-hq/plugin-sdk";
 import {
   KERNEL_CHANNEL_FIXTURE,
   KERNEL_FIXTURE_TRUST,
@@ -30,7 +29,7 @@ export function testAdmissionFor(
 /**
  * The isolation-load driver's member reader for `plugin`'s model streams (TESTS ONLY): the seam's
  * own `readModelLoadMember`, only when the seam is set on the options themselves (never inherited)
- * and admits `model-provider@2` for that plugin. Undefined otherwise, so no manifest, config, CLI
+ * and only for the load fixture. Undefined otherwise, so no manifest, config, CLI
  * or HTTP input can reach it.
  */
 export function testModelLoadMemberFor(
@@ -40,7 +39,7 @@ export function testModelLoadMemberFor(
   if (!options || !Object.hasOwn(options, KERNEL_ISOLATION_TEST_SEAMS)) return undefined;
   const seam = options[KERNEL_ISOLATION_TEST_SEAMS];
   if (!seam || !Object.hasOwn(seam, "readModelLoadMember")) return undefined;
-  if (testAdmissionFor(options, plugin)?.modelProviderFixture !== true) return undefined;
+  if (!Object.hasOwn(seam, "modelLoadPlugin") || seam.modelLoadPlugin !== plugin) return undefined;
   const read = seam.readModelLoadMember;
   return typeof read === "function" ? read : undefined;
 }
@@ -51,8 +50,6 @@ export function testModelLoadMemberFor(
  * no manifest, config, catalog, CLI or HTTP input reaches it, and the kernel never sets it.
  *
  * The points are derived from the plugin's admission flags, never listed freely:
- * `modelProviderFixture` gives `model-provider@2` (the binding's identity is the reviewed
- * revision's, never the seam's),
  * `identitySourceFixture` gives `identity-source@1`, `pushProviderFixture` gives `push-provider@1`,
  * `deviceAccessFixture` gives the seam entry `device-access` (`DEVICE_ACCESS_SEAM_ENTRY`), which
  * drops the server forcing keys of the device-access families but not the host family's
@@ -69,7 +66,6 @@ export function testIsolatedPointsFor(
   const plugin = typeof identity === "string" ? identity : identity.plugin;
   const flags = admission && Object.hasOwn(admission, plugin) ? admission[plugin] : undefined;
   const points: string[] = [];
-  if (flags?.modelProviderFixture === true) points.push("model-provider@2");
   if (flags?.identitySourceFixture === true) points.push("identity-source@1");
   if (flags?.channelFixture === true) points.push("channel@1");
   if (flags?.pushProviderFixture === true) points.push("push-provider@1");

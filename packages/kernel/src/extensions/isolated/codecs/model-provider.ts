@@ -6,7 +6,6 @@ import {
   type ModelProvider,
 } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
-import { estimateTextTokens } from "../../../runtime/context/tokens.js";
 import type { ExtensionPackageSection } from "../../package.js";
 import { assertIsolatedSection, type IsolatedSectionGrant } from "../admission.js";
 import { IsolatedRpcError } from "../rpc-frame.js";
@@ -40,7 +39,7 @@ interface ModelTransport {
   embedding: (
     request: EmbedRequest,
     options: Parameters<NonNullable<ModelProvider["embed"]>>[1],
-  ) => { info: ModelEmbeddingInfo; dispatch: Parameters<typeof resultRequest>[2] };
+  ) => { info: ModelEmbeddingInfo; dispatch: Parameters<typeof resultRequest>[1] };
 }
 
 /**
@@ -70,11 +69,7 @@ export function bindModelProvider(
   const [methods] = parsed.data;
   const embed: NonNullable<ModelProvider["embed"]> = async (request, opts) => {
     const { info, dispatch } = transport.embedding(request, opts);
-    return (await resultRequest(
-      { method: "embed", request, info },
-      (_model, text) => estimateTextTokens(text),
-      dispatch,
-    )) as EmbedResult;
+    return (await resultRequest({ method: "embed", request, info }, dispatch)) as EmbedResult;
   };
   return Object.freeze({
     listModels: transport.list,

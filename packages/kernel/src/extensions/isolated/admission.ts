@@ -482,8 +482,6 @@ export interface IsolatedSectionGrant {
    */
   deviceFullAccess?: boolean;
   channelFixture?: true;
-  /** Test-only admission of `model-provider@2` before the 4.4a marking. */
-  modelProviderFixture?: true;
   /** No-op since catalog 12. Kept for existing isolation harness callers. */
   httpRoutesFixture?: true;
   /** No-op since catalog 12. Kept for existing isolation harness callers. */
@@ -576,11 +574,7 @@ export function assertIsolatedSection(
   const inPage = grant.browserFullAccess === true;
   if (
     (!inPage && (client !== undefined || permissions?.client)) ||
-    !provides.every(
-      (point) =>
-        isolatedPoint(point) ||
-        (grant.modelProviderFixture === true && point === MODEL_PROVIDER_EXTENSION_POINT_V2),
-    ) ||
+    !provides.every(isolatedPoint) ||
     !extensionPointRefs(manifest.requires ?? []).every(isolatedPoint) ||
     !extensionPointRefs(manifest.optional ?? []).every(isolatedPoint) ||
     manifest.ui?.some(

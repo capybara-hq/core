@@ -213,8 +213,9 @@ export function permissionKeys(set: PermissionKeyInput): string[] {
  * {@link ISOLATED_SINCE}). Version 12 marks connector@1, web-fetch@1, HTTP access levels and UI embeds.
  * Version 13 adds named device Engines. Version 14 isolates policy hooks. Version 15 marks
  * object-store@1. Version 17 marks dial-in device providers and conversation-target@1.
+ * Version 18 marks model-provider@2.
  */
-export const PERMISSION_CATALOG_VERSION = 17;
+export const PERMISSION_CATALOG_VERSION = 18;
 
 /** Risk levels shown during permission review. */
 export type PermissionRisk =
@@ -662,6 +663,7 @@ export const ISOLATED_SURFACE_SINCE: Readonly<Record<string, number>> = Object.f
  */
 export const ISOLATED_SINCE: Readonly<Record<string, number>> = Object.freeze({
   "conversation-target@1": 17,
+  "model-provider@2": 18,
   "connector@1": 12,
   "web-fetch@1": 12,
   "trigger-source@1": 2,

@@ -122,7 +122,7 @@ x-kernel-env: &kernel-env
   # needs no approval step. A deployment whose plugins were approved at an earlier revision has
   # another hash: the start logs it with the command to approve it (docs/deploy/upgrade.md). Set
   # CAPYBARA_BOOTSTRAP_APPROVED_REVIEWS='[]' in .env to approve the batch yourself instead.
-  CAPYBARA_BOOTSTRAP__APPROVED_REVIEWS: '${CAPYBARA_BOOTSTRAP_APPROVED_REVIEWS:-["bootstrap:v1:8347fda8d816642110f1ada501df987e1e30b92cdf5cdc3a3cfa403de839670a","bootstrap:v1:ebe12183df9037fa116c2de89886636a103498b93927a044d9c19f17681e943c"]}'
+  CAPYBARA_BOOTSTRAP__APPROVED_REVIEWS: '${CAPYBARA_BOOTSTRAP_APPROVED_REVIEWS:-["bootstrap:v1:450cd33cdd7e2dfecc7aaeea3154fe2f13dc01c2a7c94630432f4eece982cc0b","bootstrap:v1:890c0058cb2ed908b8c6850194cd5e31dff08e81ddea022a92b02efdaebfa432"]}'
 
 x-kernel: &kernel
   # An init process forwards signals to node and reaps zombies; the grace period outlasts the

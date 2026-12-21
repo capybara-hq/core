@@ -40,13 +40,6 @@ export interface IsolationTestAdmission {
   deviceAccessFixture?: true;
   /** Test-only admission pending channel isolation evidence. */
   channelFixture?: true;
-  /**
-   * Test-only admission of `model-provider@2` before the 4.4a marking: the execution decision
-   * drops the point's provider forcing key, so the revision may be placed isolated. It names no
-   * archive: the isolated binding takes its identity from the reviewed revision (plugin, version
-   * and the archive sha512 its grant is bound to), never from the seam.
-   */
-  modelProviderFixture?: true;
   /** No-op since catalog 12. Kept for existing isolation harness callers. */
   httpRoutesFixture?: true;
   /** No-op since catalog 12. Kept for existing isolation harness callers. */
@@ -74,9 +67,10 @@ export type KernelIsolationTestSeams = {
   readonly [KERNEL_ISOLATION_TEST_SEAMS]?: {
     /**
      * The isolation-load driver's member of a model stream outside a real run (its fairness
-     * principal). Read only for a plugin whose admission carries `modelProviderFixture`, and only
+     * principal). Read only for the isolation-load model fixture and only
      * on a `stream` call without a run claim (`testModelLoadMemberFor`).
      */
+    readonly modelLoadPlugin?: string;
     readonly readModelLoadMember?: () => Readonly<{ orgId: string; accountId: string }> | undefined;
     readonly admission?: Readonly<Record<string, IsolationTestAdmission>>;
     /**

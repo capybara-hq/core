@@ -770,7 +770,6 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
       .where("name", "=", candidate.plugin)
       .forNoKeyUpdate()
       .execute();
-    // Installed promotions use the name only. A configured model fixture pin never applies here.
     const points = testIsolatedPointsFor(this.appOptions, candidate.plugin);
     const own = await this.grants.live(candidate);
     if (own) {
