@@ -953,6 +953,16 @@ describe("条目详情与图标（安装向导、网页只以 <img> 显示）", 
     expect((await get("one")).body).toBe(dark);
     expect((await get(`one?v=${version}`)).body).toBe(SVG_ICON);
     await denied("two");
+    const rejected = await importPlugin(
+      env,
+      await skillPlugin("named-logo", {
+        version: "3.0.0",
+        manifest: { icons: { one: "./third.svg" } },
+        files: { "third.svg": SVG_ICON },
+      }),
+    );
+    expect(rejected).toBe(itemId);
+    expect((await get("one?v=3.0.0")).statusCode).toBe(200);
     const owner = await createOrg(env.root, `Icons ${randomUUID().slice(0, 8)}`);
     await env.db
       .updateTable("catalog_items")
@@ -964,9 +974,10 @@ describe("条目详情与图标（安装向导、网页只以 <img> 显示）", 
       .updateTable("catalog_item_versions")
       .set({ applied_at: null })
       .where("item_id", "=", itemId)
-      .where("version", "=", "2.0.0")
+      .where("version", "in", ["2.0.0", "3.0.0"])
       .execute();
-    await denied("one?v=2.0.0");
+    await denied("one?v=2.0.0"); // Pending.
+    await denied("one?v=3.0.0"); // Previously rejected (see migrations/0206.test.ts).
     expect((await get(`one?v=${version}`)).statusCode).toBe(200);
     await env.db
       .updateTable("catalog_items")
