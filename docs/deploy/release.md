@@ -143,6 +143,15 @@ Release `capybara-device` last.
 
 ### One commit pins what core takes from `capybara-hq/plugins`
 
+Before shipping catalog 18, verify published Docker and thin E2B archives (rc.46 or a
+reviewed successor) with their integrity and provenance. Check E2B separately as a marketplace
+install. Pin the matching sandbox and egress images, Compose contexts, proxy ACL and agent
+bytes together. Verify the same agent in the E2B template and require live network readback.
+Keep Docker service methods disabled until the release policy names the reviewed pair.
+Regenerate the SDK API and Compose approval preseed for the final pins. Roll out only after
+paired runsc and E2B checks pass. Engine and cloud grant reasons retire when every live
+replica reports catalog 18 or later. Unqualified legacy provider grants need fresh review.
+
 `marketplace.commit` in `packages/kernel/bootstrap.json` pins the npm versions and SHA-512 values
 in the marketplace, both Compose sandbox build contexts, the device-docker socket-proxy test
 config, and the digests of the runtime files staged into the sandbox image.

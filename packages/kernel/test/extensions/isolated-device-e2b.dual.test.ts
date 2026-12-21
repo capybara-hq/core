@@ -412,7 +412,6 @@ async function replica(engine = true) {
     await leases.fence(fixture.name);
   }
   const adapter = await isolatedRevision({
-    grant: { deviceProviderFixture: true },
     manifest: fixture,
     section: {
       entry: "./index.mjs",

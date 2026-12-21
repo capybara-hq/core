@@ -199,8 +199,7 @@ Never use reported tags to select arbitrary server rows.
   a private origin needs `device-e2b`'s standing `e2b` alias decision (`e2bPrivateDecision`: fresh
   epoch, every local lease, else the installed revision's grant).
   Never build another E2B client. `device-e2b` registers only `{ transport: "e2b", declarations }`,
-  bound to that name both ways; its resolver row lives in `revision.ts`, behind
-  `deviceProviderFixture`.
+  bound to that name both ways. The kernel resolves the E2B row in `revision.ts` after admission.
 
 ### Owner decisions and delegation
 
@@ -321,16 +320,19 @@ treats a dial-in device like any other through its provider, declarations and re
   authority epoch when the revision changed. Online state is `DialInRelay.online` (a replica holds
   the connection).
 
-## Isolated device-local provider (5.1b, test seam only)
+## Isolated device providers
 
-`device-provider@2` can run in an isolated child over the RPC codec
-(`extensions/isolated/codecs/device-provider.ts`, `device-provider-broker.ts`). **No production
-revision is eligible.** The revision needs `deviceProviderFixture`
-(`KernelIsolationTestSeams`), and every work call needs a host ticket that only the installed test
-wrap issues (`DeviceProviders.installIsolatedForTest`, `installIsolatedDeviceCalls`). Production
-enablement waits for P5.1 (Docker, E2B and device-local on the real transports) and the 5.3a
-gates (the `/10` admission last-read race, cloud create finality, fleet-wide CloudErasureHost
-readiness). Docker and E2B refuse before any effect in 5.1b.
+Catalog 17 marks dial-in for the supported protocol. Catalog 18 marks engine and cloud.
+Keep `device-provider@2` as the sole provided point without dependencies. Classification
+alone confers no authority. Keyless Docker and E2B both classify as cloud. Only
+`device-docker` (keyless or one Docker engine declaration) and `device-e2b` (the exact
+platform-only deployment schema and thin registration) use the respective kernel brokers.
+Reject mixed transports, renamed providers and missing host rows. Keep the E2B key on the
+host and require a single-use ticket for work. No fixture flag grants transport access.
+
+Isolated Docker requires a paired Engine with runsc. An explicit reviewed `host.no-isolation`
+grant allows device-only Docker on hosts without isolation. E2B always requires isolation.
+A failed supervisor never authorizes a switch to in-process execution.
 
 - **The child relays, it never sees the work.** The host builds each frame from the kernel's
   own call (`prepareLocal(call.args)`). The child gets only the method and a one-use

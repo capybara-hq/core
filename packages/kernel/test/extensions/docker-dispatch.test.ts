@@ -617,9 +617,9 @@ it.each([
     expect(lease.confirm).toHaveBeenCalledWith(key);
   },
 );
-it("refuses isolated Docker without the device provider fixture flag", async () => {
+it("refuses a renamed Docker provider before child setup", async () => {
   const manifest = {
-    name: "device-docker",
+    name: "renamed-docker",
     version: "1.0.0",
     permissions: {},
     config: { deployment: [], org: [] },

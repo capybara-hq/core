@@ -471,8 +471,6 @@ export interface IsolatedSectionGrant {
   pushProviderFixture?: true;
   /** No-op since catalog 15. Kept for existing isolation harness callers. */
   objectStoreFixture?: true;
-  /** Test-only admission of unmarked engine and cloud providers. */
-  deviceProviderFixture?: true;
   /** Test-only until the device access marking. */
   deviceAccessFixture?: true;
   /**
@@ -513,7 +511,15 @@ export function isolatedDeviceProvider(
   const keys = permissionKeys(permissionSetOfSection(section, []));
   if (!dialInShapeFits(keys)) return false;
   const transports = deviceProviderTransports(keys);
-  return transports.every((t) => marked.includes(t));
+  // A class mark removes a forcing reason. Only the corresponding host broker
+  // can serve work. In particular, every keyless provider classifies as cloud.
+  if (transports.length !== 1 || !transports.every((t) => marked.includes(t))) return false;
+  const engines = manifest.permissions?.net?.deviceEngine ?? [];
+  if (transports.includes("dial-in"))
+    return manifest.name !== "device-e2b" && manifest.name !== "device-docker";
+  if (manifest.name === "device-docker")
+    return engines.length === 0 || (engines.length === 1 && engines[0]?.name === "docker");
+  return transports.includes("cloud") && e2bKeyBrokered(section);
 }
 
 /**
@@ -546,14 +552,7 @@ export function assertIsolatedSection(
     throw new Error(
       "An isolated model provider provides only model-provider@2 and requires no other extension point",
     );
-  const deviceFixture =
-    grant.deviceProviderFixture === true &&
-    provides.length === 1 &&
-    provides[0] === "device-provider@2" &&
-    !manifest.requires.length &&
-    !manifest.optional.length;
-  // the production path: a device provider whose every transport is marked
-  const deviceProvider = deviceFixture || isolatedDeviceProvider(section, deviceTransports);
+  const deviceProvider = isolatedDeviceProvider(section, deviceTransports);
   const identitySource = provides.includes("identity-source@1");
   const isolatedPoint = (point: string) =>
     // device-provider@2 is marked per transport, never as a whole point
@@ -621,4 +620,9 @@ export function assertIsolatedSection(
   } else if (manifest.config.deployment.length || permissions?.credentialPlacements?.length) {
     throw new Error("Isolated extensions must include a declarative deployment config schema");
   }
+}
+
+/** The E2B key is usable only by the isolated transport's host row. */
+export function inProcessE2bRefused(plugin: string, isolated: boolean) {
+  return plugin === "device-e2b" && !isolated;
 }

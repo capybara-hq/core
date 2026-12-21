@@ -283,7 +283,6 @@ async function run(
       const config = {
         codec,
         // the E2B transport is unmarked (#2312): only the isolated test grant reaches it
-        cloudEngines: true,
         store: { db, describe, open },
         effective: async () => ({
           engine: {

@@ -26,7 +26,6 @@ import {
 import { closeKernelApp, kernelAppHttp, kernelAppPort, startKernelApp } from "../../src/app.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
-import { KERNEL_ISOLATION_TEST_SEAMS } from "../../src/lifecycle/tokens.js";
 import type { TestKernel } from "../helpers/runs.js";
 
 const docker = async (...args: string[]) =>
@@ -129,14 +128,11 @@ export async function liveKernels(
   const input = {
     stack,
     extensions: [archive.file],
-    admission: { [plugin]: { deviceProviderFixture: true as const } },
     config: { ...config, marketplaces: { official: { enabled: false } }, roles: ["api", "worker"] },
   };
   const prepared = await prepareIsolatedKernel(input, isolatedPostgresOf(input), cleanup);
   expect(prepared.refusal).toBe("");
-  const { seams } = prepared;
-  if (!seams) throw Error("Missing named Docker admission");
-  const options = { env: {}, logger: prepared.logger, [KERNEL_ISOLATION_TEST_SEAMS]: seams };
+  const options = { env: {}, logger: prepared.logger };
   const kernels: TestKernel[] = [];
   async function startReplica() {
     const app = await startKernelApp(prepared.config, options, { signals: new EventEmitter() });

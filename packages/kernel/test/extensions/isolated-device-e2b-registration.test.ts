@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { E2B_DEVICE_METHODS } from "../../src/ctx/device-provider-check.js";
+import { inProcessE2bRefused } from "../../src/extensions/isolated/admission.js";
 import { childE2bProvider } from "../../src/extensions/isolated/child-device-provider.js";
 import type { InvokeBroker } from "../../src/extensions/isolated/child-streams.js";
 import { parseDeviceDescriptor } from "../../src/extensions/isolated/codecs/device-provider.js";
-import { inProcessE2bRefused } from "../../src/extensions/isolation-test-seam.js";
 
 // A cloud device: no owner, so no calls outside the sandbox and no host services.
 const declarations = {
@@ -130,21 +130,8 @@ describe("the brokered E2B registration (host)", () => {
   });
 });
 
-describe("in-process device-e2b under the test seam", () => {
-  const seam = (options: object) => options as Parameters<typeof inProcessE2bRefused>[0];
-
-  it("is refused only for device-e2b in process while the seam isolates its provider", async () => {
-    const { KERNEL_ISOLATION_TEST_SEAMS } = await import("../../src/lifecycle/tokens.js");
-    const options = seam({
-      [KERNEL_ISOLATION_TEST_SEAMS]: {
-        admission: { "device-e2b": { deviceProviderFixture: true } },
-      },
-    });
-    expect(inProcessE2bRefused(options, "device-e2b", false)).toBe(true);
-    expect(inProcessE2bRefused(options, "device-e2b", true)).toBe(false);
-    expect(inProcessE2bRefused(options, "device-docker", false)).toBe(false);
-    // Production (no seam) keeps the released in-process plugin until 5.3a (spec §2).
-    expect(inProcessE2bRefused(undefined, "device-e2b", false)).toBe(false);
-    expect(inProcessE2bRefused(seam({}), "device-e2b", false)).toBe(false);
-  });
+it("refuses in-process E2B in production", () => {
+  expect(inProcessE2bRefused("device-e2b", false)).toBe(true);
+  expect(inProcessE2bRefused("device-e2b", true)).toBe(false);
+  expect(inProcessE2bRefused("device-docker", false)).toBe(false);
 });

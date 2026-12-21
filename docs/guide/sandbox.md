@@ -251,7 +251,11 @@ extensions, see [.agents/skills/writing-device-providers](../../.agents/skills/w
 
 ## Docker
 
-The Docker implementation is `@capybara-hq/plugin-device-docker` (preinstalled from the bootstrap pins): one container per device (runc, or gVisor's runsc), its files on volumes, suspended when idle and destroyed after long disuse. The extension reaches Docker only through the socket proxy (`docker/sandbox-proxy`), whose only backend is the device-engine guard, the one container that mounts `docker.sock` (it refuses a gid-0 socket, so Docker Desktop cannot run it). Until its endpoint is set it stays pending configuration. Locally ([docs/development.md](../development.md#docker-devices)):
+With catalog 18, isolated Docker work goes through a paired Engine with runsc and OCI
+seccomp. The device-only runc example requires an explicit server grant for a host without
+isolation. Failure of an isolated host never selects this mode.
+
+The Docker implementation is `@capybara-hq/plugin-device-docker` (preinstalled from the bootstrap pins): one container per device (runc, or gVisor's runsc), its files on volumes, suspended when idle and destroyed after long disuse. The kernel Docker transport reaches Docker only through the socket proxy (`docker/sandbox-proxy`), whose only backend is the device-engine guard, the one container that mounts `docker.sock` (it refuses a gid-0 socket, so Docker Desktop cannot run it). Until its endpoint is set it stays pending configuration. Locally ([docs/development.md](../development.md#docker-devices)):
 
 ```bash
 docker compose -p capybara-dev -f docker/compose.dev.yaml --profile sandbox up -d sandbox-proxy   # the socket proxy on 127.0.0.1:2375 (local development only)
@@ -274,11 +278,15 @@ For config options, the socket proxy and the image, see [the device-docker READM
 
 ## E2B
 
+Catalog 18 requires the thin `device-e2b` registration on an isolated host. The kernel
+holds the API key and checks the endpoint, agent and network state. A legacy provider,
+an incompatible template or missing network evidence blocks work.
+
 The other implementation is `@capybara-hq/plugin-device-e2b` (an alternative to Docker): one E2B sandbox per device (E2B cloud or self-hosted), whose files are kept by pausing it; suspension uses E2B's pause and resuming uses connect, pausing automatically on schedule instead of deleting. The template is built from the same [`image/Dockerfile` of device-docker](https://github.com/capybara-hq/plugins/blob/main/plugins/device-docker/image/Dockerfile):
 
 ```bash
 pnpm capybara extensions install npm:@capybara-hq/plugin-device-e2b --yes   # then approve and enable it
-export CAPYBARA_EXTENSION_CONFIG='{"device-e2b":{"apiKey":"e2b_…","template":"capybara-sandbox"}}'
+export CAPYBARA_EXTENSION_CONFIG='{"device-e2b":{"apiKey":"e2b_…","apiUrl":"https://api.e2b.app","domain":"e2b.app","template":"capybara-sandbox"}}'
 ```
 
 - **Template**: build it from the Dockerfile with E2B's Template SDK (`Template().fromDockerfile(...)`, with `cpuCount: 1` and `memoryMB: 2048` matching the kernel defaults), and put the template name into `template`; rebuild the template after changing the Dockerfile. E2B's CPU, memory and disk are determined by the template, so these three `sandbox.limits` settings have no effect on it, and the kernel config `sandbox.image` isn't used either.

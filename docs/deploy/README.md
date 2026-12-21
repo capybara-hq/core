@@ -1829,8 +1829,15 @@ Background jobs cannot accept the update for the owner.
 
 ## Conversation sandboxes
 
+Catalog 18 requires the reviewed Docker and E2B releases described in the
+[rollout order](release.md#one-commit-pins-what-core-takes-from-capybara-hqplugins).
+On an isolated host, enroll the paired Docker Engine and configure runsc with OCI seccomp.
+A device-only Engine requires a reviewed `host.no-isolation` deployment. The runc example
+below applies only to that deployment. E2B requires isolation and the reviewed template.
+A failed isolation supervisor leaves affected work unavailable.
+
 Compose starts `sandbox-proxy` and `device-engine-guard` by default and configures the preinstalled
-`device-docker` plugin with `tcp://sandbox-proxy:2375`. The plugin pulls the published images
+`device-docker` plugin with `tcp://sandbox-proxy:2375`. The kernel transport uses the published images
 `ghcr.io/capybara-hq/capybara-sandbox` and `ghcr.io/capybara-hq/capybara-sandbox-egress` on first use.
 
 When trying the [Quickstart](../../README.md#quickstart), install `model-fake`, then switch on

@@ -496,6 +496,18 @@ describe("ForcingKeyRetirement: extension points marked isolatable (2.5b)", () =
       heartbeat_at = now(), catalog_reported_at = now() WHERE replica_id = 'old'`.execute(raw);
     await retirement.retireIsolatedPoints();
     expect((await grants.live(rev))?.retiredForcing.server).toEqual([dial]);
+    await sql`UPDATE capybara.extension_replica_isolation SET catalog_version=18 WHERE replica_id='current'`.execute(
+      raw,
+    );
+    await retirement.retireIsolatedPoints();
+    expect((await grants.live(rev))?.retiredForcing.server).toEqual([dial]);
+    await sql`UPDATE capybara.extension_replica_isolation SET catalog_version=18 WHERE replica_id='old'`.execute(
+      raw,
+    );
+    await retirement.retireIsolatedPoints();
+    expect((await grants.live(rev))?.retiredForcing.server?.slice().sort()).toEqual(
+      [dial, `${base}:engine`, `${base}:cloud`].sort(),
+    );
   });
 
   it("retires the model provider reason only at catalog floor 18", async () => {

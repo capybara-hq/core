@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { PluginExtensionSection } from "@capybara-hq/plugin-sdk";
+import { extensionPointRefs, type PluginExtensionSection } from "@capybara-hq/plugin-sdk";
 import { OFFICIAL_MARKETPLACE_ID } from "../../catalog/publisher-policy.js";
 import type { ExtensionBlobs } from "../blobs.js";
 import type { LoadedBootstrapManifest } from "../bootstrap-extra.js";
@@ -29,6 +29,7 @@ import {
   assertIsolatedSection,
   deploymentConfigIsolatable,
   type IsolatedSectionGrant,
+  isolatedDeviceProvider,
   isTrustedPublisherRevision,
   unbrokeredSecretFields,
 } from "./admission.js";
@@ -476,7 +477,25 @@ export function decidePlacement(input: {
     serverForcing.includes(HOST_NO_ISOLATION_KEY) &&
     !retiredServer.includes(HOST_NO_ISOLATION_KEY);
   let placement: PlacementMode;
-  if (decision.kind === "declarative") placement = "declarative";
+  const { manifest } = section;
+  const device = extensionPointRefs(manifest.provides ?? []).includes("device-provider@2");
+  // Preserve catalog 17's review of unsupported dial-in protocols. Never
+  // promote an unbrokered cloud registration into an in-process fallback.
+  const brokerRequired =
+    device &&
+    (!manifest.permissions?.dialIn ||
+      manifest.permissions.net?.deviceEngine?.length ||
+      manifest.name === "device-e2b" ||
+      manifest.name === "device-docker");
+  if (
+    brokerRequired &&
+    (input.plugin !== manifest.name ||
+      input.version !== manifest.version ||
+      !isolatedDeviceProvider(section) ||
+      (manifest.name === "device-e2b" && decision.server.mode === "full-access"))
+  )
+    placement = "unavailable";
+  else if (decision.kind === "declarative") placement = "declarative";
   else if (decision.server.mode === "unavailable") placement = "unavailable";
   else if (Object.keys(uncovered).length > 0) placement = "pending_review";
   else if (decision.server.mode === "full-access") placement = "in_process";
@@ -535,6 +554,10 @@ export function assertPlacementFits(
   if (!grant || !isLive(grant.state)) return;
   const placement = revisionPlacementOf(extension, host, grant, testIsolatedPoints);
   if (placement.placement === "in_process") return;
+  if (placement.placement === "unavailable" && placement.decision.server.mode !== "unavailable")
+    throw new Error(
+      "This device provider requires a supported kernel broker and compatible isolation settings.",
+    );
   if (placement.placement === "pending_review") {
     // its live grant does not cover what this host forces: it would wait for a new review (and
     // the revision serving now would stop), so it does not fit until reviewed again
@@ -548,7 +571,6 @@ export function assertPlacementFits(
   if (placement.decision.server.mode === "isolated") {
     assertIsolatedSection(extension.section, {
       ...isolatedSectionGrant(extension, grant),
-      ...(testIsolatedPoints?.includes("device-provider@2") && { deviceProviderFixture: true }),
       ...(testIsolatedPoints?.includes(DEVICE_ACCESS_SEAM_ENTRY) && { deviceAccessFixture: true }),
     });
   }

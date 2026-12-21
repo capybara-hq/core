@@ -214,8 +214,9 @@ export function permissionKeys(set: PermissionKeyInput): string[] {
  * Version 13 adds named device Engines. Version 14 isolates policy hooks. Version 15 marks
  * object-store@1. Version 17 marks dial-in device providers and conversation-target@1.
  * Version 18 marks model-provider@2.
+ * Version 19 marks engine and cloud under the reviewed device brokers.
  */
-export const PERMISSION_CATALOG_VERSION = 18;
+export const PERMISSION_CATALOG_VERSION = 19;
 
 /** Risk levels shown during permission review. */
 export type PermissionRisk =
@@ -803,4 +804,4 @@ export function deviceProviderTransports(keys: readonly string[]): DeviceTranspo
 }
 
 export const ISOLATED_DEVICE_TRANSPORTS_SINCE: Readonly<Partial<Record<DeviceTransport, number>>> =
-  Object.freeze({ "dial-in": 17 });
+  Object.freeze({ "dial-in": 17, engine: 19, cloud: 19 });

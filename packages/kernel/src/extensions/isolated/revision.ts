@@ -853,7 +853,7 @@ interface RevisionOptions {
   policyInputBudget?: CodecSinkBudget | undefined;
   /**
    * The kernel dependencies of the cloud rows of the device resolver table (#2312 F2), resolved
-   * lazily from the Nest modules. A row is present only under `deviceProviderFixture`.
+   * lazily from the Nest modules. A row belongs only to its named host broker.
    */
   deviceEngines?:
     | {
@@ -919,14 +919,17 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
     options.roles,
   );
   const { identity, section, manifest } = options;
-  const deviceFixture = extensionPointRefs(section.manifest.provides).includes(
+  const deviceRegistration = extensionPointRefs(section.manifest.provides).includes(
     deviceProviderCodec.point,
   );
-  if (deviceFixture || manifest.provides.includes(deviceProviderCodec.point)) {
+  if (deviceRegistration || manifest.provides.includes(deviceProviderCodec.point)) {
+    const reviewedEngines = section.manifest.permissions?.net?.deviceEngine ?? [];
+    const runtimeEngines = manifest.permissions?.net?.deviceEngine ?? [];
     if (
-      !deviceFixture ||
-      // the isolated test grant, or a device provider whose every transport is marked (5.3a)
-      (options.grant?.deviceProviderFixture !== true && !isolatedDeviceProvider(section)) ||
+      !deviceRegistration ||
+      !isolatedDeviceProvider(section) ||
+      reviewedEngines.length !== runtimeEngines.length ||
+      reviewedEngines.some((engine, index) => engine.name !== runtimeEngines[index]?.name) ||
       manifest.provides.length !== 1 ||
       manifest.provides[0] !== deviceProviderCodec.point ||
       section.manifest.name !== manifest.name ||
@@ -1119,7 +1122,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
         nodeBudget: options.nodeBudget,
         // Device setup and display calls have no ticket. They must not fall through
         // to the generic broker, even if the child invents a callback name.
-        broker: deviceFixture
+        broker: deviceRegistration
           ? (((method, args, scope, signal, requester) =>
               dispatchDeviceStep(method, args, scope, signal, requester, {
                 plugin: manifest.name,
@@ -1155,9 +1158,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
             webFetchMaxChars: options.webFetchMaxChars,
             codecSinkBudget: options.codecSinkBudget,
             policyInputBudget: options.policyInputBudget,
-            // Cloud device rows exist only under the reviewed device fixture grant (§8 rule 1).
-            deviceEngines:
-              options.grant?.deviceProviderFixture === true ? options.deviceEngines : undefined,
+            deviceEngines: options.deviceEngines,
             network: options.broker.network,
             storageGate: options.storageGate,
             deploymentSchema: config?.deployment,
@@ -1233,7 +1234,10 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
         manifest.permissions?.policyHooks ?? [],
       );
       const devices = descriptors.filter((d) => d.kind === "device-provider");
-      if (devices.length !== (deviceFixture ? 1 : 0) || (deviceFixture && descriptors.length !== 1))
+      if (
+        devices.length !== (deviceRegistration ? 1 : 0) ||
+        (deviceRegistration && descriptors.length !== 1)
+      )
         throw new IsolatedRpcError("refused");
       for (const entry of devices)
         parseDeviceDescriptor(manifest.name, entry.descriptor, manifest.permissions?.dialIn);
@@ -2014,7 +2018,6 @@ async function bind(
                       { ...scope, ...invocation },
                     ),
                 },
-                cloudEngines: !!(docker || e2b),
                 ...(e2b?.create && { store: e2b.create.store }),
                 execInputs: () => device.credentials ?? {},
                 ...(docker && { store: docker.store }),

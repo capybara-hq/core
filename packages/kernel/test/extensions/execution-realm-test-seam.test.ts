@@ -211,17 +211,12 @@ describe("testIsolatedPointsFor", () => {
   const seams = (admission: Record<string, unknown>) =>
     ({ [KERNEL_ISOLATION_TEST_SEAMS]: { admission } }) as never;
 
-  it("keeps device-provider@2 out of production and unrelated revisions", () => {
-    const input = {
-      keys: ["provides:device-provider@2"],
-      server: true,
-      host: "available" as const,
-    };
-    const test = seams({ p: { deviceProviderFixture: true } });
-    expect(testIsolatedPointsFor(test, "other")).toBeUndefined();
-    expect(executionDecision(input)).toMatchObject({ server: { mode: "full-access" } });
+  it("classifies cloud without accepting a fixture override", () => {
     expect(
-      executionDecision({ ...input, testIsolatedPoints: testIsolatedPointsFor(test, "p") }),
+      testIsolatedPointsFor(seams({ p: { deviceProviderFixture: true } }), "p"),
+    ).toBeUndefined();
+    expect(
+      executionDecision({ keys: ["provides:device-provider@2"], server: true, host: "available" }),
     ).toMatchObject({ server: { mode: "isolated" } });
   });
 

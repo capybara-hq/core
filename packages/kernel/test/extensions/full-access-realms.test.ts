@@ -3,6 +3,7 @@ import {
   configJsonSchema,
   defineExtension,
   type PluginExtensionSection,
+  platformOnly,
   secret,
   staticManifestOf,
 } from "@capybara-hq/plugin-sdk";
@@ -830,7 +831,7 @@ describe("identity sources and the sign-in slice at catalog 11 (2.5a, #1823 H1)"
   });
 });
 
-describe("device providers at catalog 17", () => {
+describe("device providers at catalog 18", () => {
   const dialInSection = sectionOf({
     provides: ["device-provider@2"],
     permissions: { dialIn: { protocol: "capybara-device/10" } },
@@ -918,22 +919,98 @@ describe("device providers at catalog 17", () => {
       ).placement,
     ).toBe("pending_review");
   });
-  for (const [name, section, transport] of [
-    ["engine", engineSection, "engine"],
-    ["cloud", cloudSection, "cloud"],
-    ["mixed", mixedSection, "engine"],
-  ] as const) {
-    it(`requires server access for ${name}`, () => {
-      const ext = install(section);
-      expect(revisionPlacementOf(ext, "available", grant({})).decision.fullAccess).toEqual({
-        server: [`${provider}:${transport}`],
-      });
+  const named = (s: PluginExtensionSection, name: string) => ({
+    ...s,
+    manifest: { ...s.manifest, name },
+  });
+  const fields = {
+    apiKey: secret(z.string()),
+    apiUrl: z.string(),
+    domain: z.string(),
+    template: z.string(),
+    timeoutSeconds: z.number().int(),
+    domainAllowlist: z.boolean(),
+  };
+  const e2b = (name: string, deployment: z.ZodType = platformOnly(z.strictObject(fields))) =>
+    sectionOf(
+      { name, provides: ["device-provider@2"], config: { deployment } },
+      { configSchemas: { deployment: configJsonSchema(deployment) } },
+    );
+  it("admits only the reviewed E2B shape and requires isolation", () => {
+    const section = e2b("device-e2b");
+    const ext = { ...install(section), name: section.manifest.name };
+    expect(() => assertIsolatedSection(section)).not.toThrow();
+    expect(revisionPlacementOf(ext, "available", grant({})).placement).toBe("isolated");
+    expect(() =>
+      assertPlacementFits(ext, "not_configured", grant({ server: [HOST_NO_ISOLATION_KEY] })),
+    ).toThrow();
+  });
+  for (const section of [engineSection, cloudSection]) {
+    it(`admits reviewed Docker without a fixture ${JSON.stringify(section.manifest.permissions)}`, () => {
+      const docker = named(section, "device-docker");
+      const ext = { ...install(docker), name: "device-docker" };
+      expect(revisionPlacementOf(ext, "available", grant({})).placement).toBe("isolated");
+      expect(() => assertIsolatedSection(docker)).not.toThrow();
+      const hostGrant = grant({ server: [HOST_NO_ISOLATION_KEY] });
+      expect(revisionPlacementOf(ext, "not_configured", hostGrant).placement).toBe("in_process");
+      expect(revisionPlacementOf(ext, "failing", hostGrant).placement).toBe("unavailable");
+      expect(
+        revisionPlacementOf({ ...ext, name: "renamed" }, "available", grant({})).placement,
+      ).toBe("unavailable");
       expect(revisionPlacementOf(ext, "available", grant({ server: [provider] })).placement).toBe(
         "pending_review",
       );
-      expect(() => assertIsolatedSection(section)).toThrow("requires trusted execution");
     });
   }
+  for (const [name, section] of Object.entries({
+    unknown: cloudSection,
+    renamedE2b: e2b("renamed-e2b"),
+    alteredSchema: e2b(
+      "device-e2b",
+      platformOnly(z.strictObject({ ...fields, domain: z.string().default("example.org") })),
+    ),
+    extraPoint: sectionOf({
+      name: "device-docker",
+      provides: ["device-provider@2", "conversation-target@1"],
+    }),
+    dependency: sectionOf({
+      name: "device-docker",
+      provides: ["device-provider@2"],
+      requires: ["object-store@1"],
+    }),
+    renamed: engineSection,
+    mixed: named(mixedSection, "device-docker"),
+    missingSchema: named(cloudSection, "device-e2b"),
+    wrongClass: named(engineSection, "device-e2b"),
+    spoofedLocal: named(cloudSection, "device-local"),
+    reservedDial: named(dialInSection, "device-docker"),
+    foreign: sectionOf({
+      name: "device-docker",
+      provides: ["device-provider@2"],
+      permissions: { net: { deviceEngine: [{ name: "foreign", purpose }] } },
+    }),
+  }))
+    it(`rejects an unbrokered registration even with all marks and a stale fixture flag ${name}`, () => {
+      const ext = { ...install(section), name: section.manifest.name };
+      expect(() =>
+        assertPlacementFits(ext, "not_configured", grant({ server: [HOST_NO_ISOLATION_KEY] })),
+      ).toThrow();
+      for (const flags of [{}, { deviceProviderFixture: true }])
+        expect(() =>
+          assertIsolatedSection(section, flags as IsolatedSectionGrant, [
+            "dial-in",
+            "engine",
+            "cloud",
+          ]),
+        ).toThrow();
+      expect(
+        revisionPlacementOf(
+          { ...install(section), name: section.manifest.name },
+          "available",
+          grant({}),
+        ).placement,
+      ).toBe("unavailable");
+    });
 });
 it("retires only marked device reasons at a replica floor of 17", () => {
   const key = "execution.provider.unsupported:device-provider@2";

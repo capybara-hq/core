@@ -11,7 +11,6 @@
     "directory@1": 10,
     "file-preview@1": 10,
     "identity-source@1": 11,
-    "model-provider@2": 18,
     "object-store@1": 15,
     "push-provider@1": 10,
     "trigger-source@1": 2,
@@ -28,10 +27,12 @@
     "permissions.hooks.policy": 14
   },
   "isolatedDeviceTransportsSince": {
-    "dial-in": 17
+    "dial-in": 17,
+    "engine": 18,
+    "cloud": 18
   },
   "reviews": {
-    "not_configured": "bootstrap:v1:450cd33cdd7e2dfecc7aaeea3154fe2f13dc01c2a7c94630432f4eece982cc0b",
-    "available": "bootstrap:v1:890c0058cb2ed908b8c6850194cd5e31dff08e81ddea022a92b02efdaebfa432"
+    "not_configured": "bootstrap:v1:3ffd79e7397029b3e11c4cfe7d3d9e878b5faa60f0804cd17f76035e9467d354",
+    "available": "bootstrap:v1:29cf1df59897061f78661b4e35fe78ca3212c88ed7eda8e4031c98e0ffe4a336"
   }
 }

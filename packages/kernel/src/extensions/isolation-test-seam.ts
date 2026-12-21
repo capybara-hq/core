@@ -69,23 +69,8 @@ export function testIsolatedPointsFor(
   if (flags?.identitySourceFixture === true) points.push("identity-source@1");
   if (flags?.channelFixture === true) points.push("channel@1");
   if (flags?.pushProviderFixture === true) points.push("push-provider@1");
-  if (flags?.deviceProviderFixture === true) points.push("device-provider@2");
   if (flags?.deviceAccessFixture === true) points.push(DEVICE_ACCESS_SEAM_ENTRY);
   return points.length > 0 ? points : undefined;
-}
-
-/**
- * In-process `device-e2b` is refused by name (spec §2, D1). Until the E2B marking (#2312) the refusal
- * holds only while the seam isolates `device-e2b`'s provider, so the released in-process plugin
- * keeps working in production. The E2B marking in #2312 removes that condition.
- */
-export function inProcessE2bRefused(
-  options: KernelIsolationTestSeams | undefined,
-  plugin: string,
-  isolated: boolean,
-): boolean {
-  if (isolated || plugin !== "device-e2b") return false;
-  return testIsolatedPointsFor(options, plugin)?.includes("device-provider@2") === true;
 }
 
 /** Source fixtures have no archive digest. Pin the actual setup function and file URL
