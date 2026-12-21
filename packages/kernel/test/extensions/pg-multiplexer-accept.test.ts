@@ -29,7 +29,7 @@ beforeEach(async () => {
   fake = await startFakePgUpstream(upstream, LOGIN);
   fake.accepted.add(PASSWORD);
   mux = await startPgMultiplexer({
-    directory,
+    directory: undefined,
     upstream: { kind: "socket", path: upstream, port: 5432 },
     login: LOGIN,
     database: DB,
@@ -57,6 +57,7 @@ afterEach(async () => {
 });
 
 function leaseOn(lane: PgLaneSocket): string {
+  expect(lane.socketPath).toBe("");
   const controller = new AbortController();
   leases.push(controller);
   return lane.lease({ orgId: "org-a", principal: "service", signal: controller.signal });

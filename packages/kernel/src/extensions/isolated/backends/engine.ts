@@ -70,7 +70,7 @@ export class EngineBackend implements SandboxBackend {
       return Promise.reject(new ExtensionSandboxError("Sandbox session does not match the host"));
     const { postgres } = options;
     // the guard binds only a socket of the stage dir: a stream attachment cannot reach it
-    if (postgres && postgres.socketPath === undefined)
+    if (postgres && !postgres.socketPath)
       return Promise.reject(
         new ExtensionSandboxError("The Engine backend requires the lane's PostgreSQL socket"),
       );

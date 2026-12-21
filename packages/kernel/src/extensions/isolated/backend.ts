@@ -81,7 +81,7 @@ export interface SandboxBackend {
    */
   capacity(): CapacityView | undefined;
   /** Replica start: sweep what this deployment's dead replicas left (idempotent, multi-replica safe). */
-  sweep(): Promise<void>;
+  sweep(signal?: AbortSignal): Promise<void>;
   /** Replica shutdown begins: stop the background capacity reading. {@link endSession} follows. */
   stop(): void;
   /**

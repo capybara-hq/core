@@ -446,6 +446,127 @@ function httpOrigin() {
   );
 }
 
+const dnsLabel = z
+  .string()
+  .max(63)
+  .regex(/^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?$/);
+const objectName = z
+  .string()
+  .max(253)
+  .refine((s) => s.split(".").every((part) => dnsLabel.safeParse(part).success));
+const cidrs = z.array(z.union([z.cidrv4(), z.cidrv6()]));
+function clusterField<T extends z.ZodType>(schema: T, description: string) {
+  return platformOnly(schema.meta(meta({ description })));
+}
+const runtimeClass = clusterField(
+  objectName.default("capybara-gvisor"),
+  "Name of the sandbox RuntimeClass with the runsc handler.",
+);
+const deviceCluster = z
+  .strictObject({
+    namespace: clusterField(
+      dnsLabel.default("capybara-devices"),
+      "Dedicated namespace for Kubernetes devices.",
+    ),
+    runtimeClass,
+    storageClass: clusterField(
+      objectName.default("sandbox-block"),
+      "StorageClass for device block storage.",
+    ),
+    storageMinimumMb: clusterField(
+      z.int().nonnegative().default(0),
+      "Minimum device volume claim in MiB.",
+    ),
+    egressDeniedCidrs: clusterField(cidrs.default([]), "Additional CIDRs denied to device egress."),
+    apiServerPublicCidrs: clusterField(
+      cidrs.default([]),
+      "Public Kubernetes API server CIDRs always denied to devices.",
+    ),
+    imagePullSecret: clusterField(
+      z.union([z.literal(""), objectName]).default(""),
+      "Optional image pull Secret name in the device namespace.",
+    ),
+    launchWaitMs: clusterField(
+      z.int().positive().max(2147483647).default(120000),
+      "Device startup deadline in milliseconds including image pull and layout.",
+    ),
+    maxConcurrentExecs: clusterField(
+      z.int().positive().default(64),
+      "Maximum concurrent device exec streams per replica.",
+    ),
+    serviceAccount: clusterField(
+      objectName.default("capybara-device"),
+      "Unprivileged service account for device pods.",
+    ),
+  })
+  .prefault({});
+function resourceClass(memory: string, cpu: string) {
+  return z
+    .strictObject({
+      memory: clusterField(
+        z
+          .string()
+          .regex(/^[1-9]\d{0,7}Mi$/)
+          .refine((s) => Number(s.slice(0, -2)) >= 64)
+          .default(memory),
+        "Memory limit and request in MiB (Mi suffix, minimum 64Mi).",
+      ),
+      cpu: clusterField(
+        z
+          .string()
+          .regex(/^[1-9]\d{2,6}m$/)
+          .default(cpu),
+        "CPU limit and request in millicores (m suffix, minimum 100m).",
+      ),
+    })
+    .prefault({});
+}
+const sandboxCluster = z.strictObject({
+  namespace: clusterField(
+    dnsLabel.default("capybara-sandboxes"),
+    "Dedicated namespace for isolated extensions.",
+  ),
+  runtimeClass,
+  imageRepository: clusterField(
+    z
+      .string()
+      .max(255)
+      .regex(/^[a-z0-9][a-z0-9.-]*(?::[0-9]+)?(?:\/[a-z0-9][a-z0-9._-]*)+$/)
+      .default("ghcr.io/capybara-hq/capybara-extension-runtime"),
+    "Runtime image repository without tag or digest.",
+  ),
+  imagePullSecrets: clusterField(
+    z.array(objectName).default([]),
+    "Image pull Secret names in the sandbox namespace.",
+  ),
+  linkPort: clusterField(
+    z.int().min(1).max(65535).default(7443),
+    "Sandbox TLS listener port on this replica.",
+  ),
+  podIp: clusterField(
+    z
+      .string()
+      .refine((v) => isIP(v) !== 0 && !isLoopbackAddress(v) && v !== "0.0.0.0" && v !== "::"),
+    "This replica's pod IP from the downward API.",
+  ),
+  classes: z
+    .strictObject({
+      standard: resourceClass("192Mi", "500m"),
+      stream: resourceClass("384Mi", "1000m"),
+      control: resourceClass("192Mi", "500m"),
+    })
+    .prefault({}),
+  maxConcurrentLaunches: clusterField(
+    z.int().positive().max(64).default(8),
+    "Maximum concurrent sandbox launches per replica.",
+  ),
+  launchWaitMs: clusterField(
+    z.int().positive().max(2147483647).default(5000),
+    "Time in milliseconds to wait for a sandbox pod to run.",
+  ),
+});
+export type SandboxClusterConfig = z.infer<typeof sandboxCluster>;
+
 export const KernelConfigSchema = z.strictObject({
   platform: z
     .strictObject({
@@ -654,13 +775,18 @@ export const KernelConfigSchema = z.strictObject({
         ),
       isolation: z
         .strictObject({
+          backend: clusterField(
+            z.enum(["engine", "kubernetes"]).default("engine"),
+            "Isolation backend for this deployment.",
+          ),
+          kubernetes: sandboxCluster.optional(),
           runtime: z
             .enum(["userns", "runsc"])
-            .default("userns")
+            .optional()
             .meta(
               meta({
                 description:
-                  "Extension isolation runtime required from the guard. Use userns on the dedicated Engine or runsc with --oci-seccomp on the shared Engine.",
+                  "Extension isolation runtime required from the guard. Defaults to userns. Use userns on the dedicated Engine or runsc with --oci-seccomp on the shared Engine.",
               }),
             ),
           engineUrl: z
@@ -671,6 +797,7 @@ export const KernelConfigSchema = z.strictObject({
                 !url.username && !url.password && url.pathname === "/" && !url.search && !url.hash
               );
             }, "Use an HTTP origin without credentials, path, query, or fragment")
+            .optional()
             .meta(
               meta({
                 description: "Private HTTP origin of the restricted extension Engine API proxy.",
@@ -681,12 +808,13 @@ export const KernelConfigSchema = z.strictObject({
             .regex(/^sha256:[a-f0-9]{64}$/)
             .meta(
               meta({
-                description: "Local immutable image ID of the isolated extension runtime.",
+                description: "Immutable Engine image ID or Kubernetes runtime image digest.",
               }),
             ),
           socketDir: z
             .string()
             .min(1)
+            .optional()
             .meta(
               meta({
                 description:
@@ -704,6 +832,14 @@ export const KernelConfigSchema = z.strictObject({
               }),
             ),
         })
+        .refine(
+          (v) =>
+            v.backend === "engine"
+              ? !!v.engineUrl && !!v.socketDir && !v.kubernetes
+              : !!v.kubernetes && !v.engineUrl && !v.socketDir && !v.runtime && !v.postgresSocket,
+          "Configure exactly the selected backend: engineUrl and socketDir for engine, or kubernetes with podIp for kubernetes",
+        )
+        .overwrite((v) => (v.backend === "engine" ? { ...v, runtime: v.runtime ?? "userns" } : v))
         .optional(),
       capacity: capacitySchema,
       /**
@@ -3042,6 +3178,7 @@ export const KernelConfigSchema = z.strictObject({
     .prefault({} as never),
   devices: z
     .strictObject({
+      kubernetes: deviceCluster,
       /**
        * The device provider that makes a person's default device (several `device-provider@2`
        * extensions may coexist). Also a deployment setting the super admin changes in the admin

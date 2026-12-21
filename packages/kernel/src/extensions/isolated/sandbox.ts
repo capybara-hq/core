@@ -448,6 +448,12 @@ export async function stagePackage(
   destination: string,
   reviewed: PackageFileDigests,
 ) {
+  const archive = await reviewedArchive(root, reviewed);
+  await writeFileExact(destination, archive, 0o640);
+  return sha256Hex(archive);
+}
+
+export async function reviewedArchive(root: string, reviewed: PackageFileDigests) {
   const trustedLinks = new Set(HOST_PROVIDED_PACKAGES.map((name) => join("node_modules", name)));
   const directories = [""];
   const files = new Map<string, Uint8Array>();
@@ -482,8 +488,7 @@ export async function stagePackage(
     }
     const archive = await packPackageTgz(files);
     if (archive.byteLength > MAX_STAGED_ARCHIVE) throw new Error("package too large");
-    await writeFileExact(destination, archive, 0o640);
-    return createHash("sha256").update(archive).digest("hex");
+    return Buffer.from(archive);
   } catch {
     throw new ExtensionSandboxError(
       tampered

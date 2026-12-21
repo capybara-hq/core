@@ -422,7 +422,7 @@ export interface IsolatedLaneOptions {
   };
   /** The login's statement and idle-in-transaction timeouts, the multiplexer's watchdogs. */
   databaseTimeouts: { statementMs: number; idleInTransactionMs: number };
-  socketDir: string;
+  socketDir: string | undefined;
   rls: "off" | "scoped" | "enforce";
   signal: AbortSignal;
   broker: BrokerCall;

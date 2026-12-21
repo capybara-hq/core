@@ -1,0 +1,311 @@
+import { createHash } from "node:crypto";
+import type { SandboxClusterConfig } from "../../../config/schema.js";
+import { KubernetesClient } from "../../../kubernetes/client.js";
+import { KubernetesError } from "../../../kubernetes/errors.js";
+import { loadInClusterConnection } from "../../../kubernetes/in-cluster.js";
+import type { OwnerReference, Pod, PodManifest } from "../../../kubernetes/types.js";
+import type {
+  ExtensionSandbox,
+  SandboxBackend,
+  SandboxProbe,
+  SandboxStartOptions,
+} from "../backend.js";
+import { listenLink } from "../link/listener.js";
+import type { LaneLink } from "../link/streams.js";
+import {
+  ExtensionSandboxCapacityError,
+  ExtensionSandboxError,
+  ExtensionSandboxUnconfirmedCleanupError,
+  reviewedArchive,
+} from "../sandbox.js";
+import { ReplicaLease, removePod, sweepSandboxes, terminal } from "./ownership.js";
+import { assertSandboxPod, buildSandboxPod } from "./pod-builder.js";
+import { SandboxQuota } from "./quota.js";
+
+interface Options {
+  config: SandboxClusterConfig;
+  image: string;
+  session: string;
+  probe?: () => Promise<SandboxProbe>;
+  connect?: () => Promise<KubernetesClient>;
+  listen?: typeof listenLink;
+  archive?: typeof reviewedArchive;
+}
+type Listener = Awaited<ReturnType<typeof listenLink>>;
+interface Session {
+  listener: Listener;
+  lease: ReplicaLease;
+  owner: OwnerReference;
+}
+const unavailable = () => new ExtensionSandboxError("Kubernetes sandbox unavailable");
+const busy = () =>
+  new ExtensionSandboxCapacityError("Kubernetes sandbox launch capacity exhausted", "launches");
+function launchError(error: unknown) {
+  if (error instanceof ExtensionSandboxError) return error;
+  if (error instanceof KubernetesError && error.kind === "forbidden") {
+    const message = error.details?.message ?? error.message;
+    if (/exceeded quota:/i.test(message))
+      return new ExtensionSandboxCapacityError(
+        "Kubernetes sandbox quota exhausted",
+        /\bpods\s*[=:]/.test(message) ? "sandboxes" : "budget",
+      );
+  }
+  return unavailable();
+}
+
+export class KubernetesBackend implements SandboxBackend {
+  readonly kind = "kubernetes";
+  private clientPromise: Promise<KubernetesClient> | undefined;
+  private starting: Promise<Session> | undefined;
+  private shutdown = new AbortController();
+  private quota?: SandboxQuota;
+  private launches = 0;
+  private windowStart = 0;
+  private count = 0;
+  constructor(private options: Options) {}
+  private client() {
+    this.clientPromise ??= (
+      this.options.connect?.() ?? loadInClusterConnection().then((c) => new KubernetesClient(c))
+    ).catch((error) => {
+      this.clientPromise = undefined;
+      throw error;
+    });
+    return this.clientPromise;
+  }
+  async probe(): Promise<SandboxProbe> {
+    try {
+      if (!this.shutdown.signal.aborted && this.options.probe) return await this.options.probe();
+    } catch {
+      /* Report a fixed message without API credentials. */
+    }
+    return {
+      ok: false,
+      check: "engine_runtime",
+      message: "Kubernetes isolation readiness unavailable",
+    };
+  }
+  capacity() {
+    this.quota ??= new SandboxQuota(this.options.config, () => this.client());
+    return this.quota;
+  }
+  async sweep(signal?: AbortSignal) {
+    if (!this.shutdown.signal.aborted)
+      await sweepSandboxes(await this.client(), this.options.config.namespace, signal);
+  }
+  stop() {
+    this.quota?.stop();
+  }
+  async endSession() {
+    this.stop();
+    this.shutdown.abort();
+    try {
+      const session = await this.starting;
+      if (session)
+        try {
+          await session.listener.close();
+        } finally {
+          await session.lease.close();
+        }
+    } finally {
+      await (await this.clientPromise)?.close();
+    }
+  }
+  private async begin(client: KubernetesClient) {
+    const {
+      config: { namespace, podIp: host, linkPort: port },
+      session,
+    } = this.options;
+    const listener = await (this.options.listen ?? listenLink)({ client, namespace, host, port });
+    const lease = new ReplicaLease(client, namespace, session, () => {
+      this.shutdown.abort();
+      void listener.close();
+    });
+    try {
+      return { listener, lease, owner: await lease.acquire() };
+    } catch (error) {
+      await listener.close();
+      throw error;
+    }
+  }
+  async start(lane: SandboxStartOptions): Promise<ExtensionSandbox> {
+    const { config, session } = this.options;
+    if (session !== lane.session || this.shutdown.signal.aborted || lane.signal?.aborted)
+      throw unavailable();
+    // Bound both concurrent work (including staging) and bursts of quickly rejected creates.
+    const now = performance.now();
+    if (now - this.windowStart >= 1000) {
+      this.count = 0;
+      this.windowStart = now;
+    }
+    if (
+      this.launches >= config.maxConcurrentLaunches ||
+      this.count >= 2 * config.maxConcurrentLaunches
+    )
+      throw busy();
+    this.count++;
+    this.launches++;
+    try {
+      if (!(await this.probe()).ok || this.shutdown.signal.aborted || lane.signal?.aborted)
+        throw unavailable();
+      const client = await this.client();
+      const runtime = await client.runtimeClasses.get(config.runtimeClass, { signal: lane.signal });
+      if (this.shutdown.signal.aborted || lane.signal?.aborted || runtime.handler !== "runsc")
+        throw unavailable();
+      this.starting ??= this.begin(client).catch((error) => {
+        this.starting = undefined;
+        throw error;
+      });
+      const { listener, owner } = await this.starting;
+      const archive = await (this.options.archive ?? reviewedArchive)(
+        lane.package.root,
+        lane.package.files,
+      );
+      const digest = createHash("sha256").update(archive).digest("hex");
+      const pod = buildSandboxPod(
+        config,
+        this.options.image,
+        owner,
+        lane,
+        listener.fingerprint,
+        digest,
+      );
+      // abort-any(rare): one composite admission signal per sandbox launch.
+      const signal = AbortSignal.any([this.shutdown.signal, ...(lane.signal ? [lane.signal] : [])]);
+      signal.throwIfAborted();
+      return await this.launch(client, pod, listener, lane, archive, signal);
+    } catch (error) {
+      throw launchError(error);
+    } finally {
+      this.launches--;
+    }
+  }
+  private async launch(
+    client: KubernetesClient,
+    manifest: PodManifest,
+    listener: Listener,
+    lane: SandboxStartOptions,
+    archive: Buffer,
+    signal: AbortSignal,
+  ): Promise<ExtensionSandbox> {
+    const { namespace, launchWaitMs } = this.options.config;
+    const name = manifest.metadata.name;
+    let pod: Pod;
+    try {
+      pod = await client.pods.create(namespace, manifest, { signal });
+    } catch (error) {
+      // A lost response may leave a pod under a live Lease. Recover only this exact owner and lane.
+      if (error instanceof KubernetesError && error.status !== undefined && error.status < 500)
+        throw error;
+      const recover = async () => {
+        let found: Pod;
+        try {
+          found = await client.pods.get(namespace, name);
+        } catch (e) {
+          if (e instanceof KubernetesError && e.kind === "not_found") return;
+          throw e;
+        }
+        if (
+          found.metadata.ownerReferences?.some(
+            (o) => o.uid === manifest.metadata.ownerReferences?.[0]?.uid,
+          ) &&
+          found.metadata.labels?.["capybara.dev/lane"] === lane.sandboxId
+        )
+          await removePod(client, namespace, name, found.metadata.uid);
+      };
+      try {
+        await recover();
+      } catch {
+        throw new ExtensionSandboxUnconfirmedCleanupError(recover);
+      }
+      throw error;
+    }
+    const uid = pod.metadata.uid;
+    const watch = new AbortController();
+    let link: LaneLink | undefined;
+    let removal: Promise<void> | undefined;
+    const fence = () => {
+      if (!watch.signal.aborted) {
+        watch.abort();
+        link?.destroy();
+      }
+    };
+    const close = () => {
+      fence();
+      removal ??= removePod(client, namespace, name, uid).catch(() => {
+        removal = undefined;
+        throw new ExtensionSandboxUnconfirmedCleanupError(close);
+      });
+      return removal;
+    };
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      signal.throwIfAborted();
+      assertSandboxPod(manifest, pod);
+      link = listener.register({
+        lane: lane.sandboxId,
+        podName: name,
+        podUid: uid,
+        archive,
+        postgres: lane.postgres,
+      });
+      const active = link;
+      signal.addEventListener("abort", fence, { once: true });
+      let running!: () => void;
+      const scheduled = new Promise<void>((resolve) => {
+        running = resolve;
+      });
+      let fail!: (error: Error) => void;
+      const failed = new Promise<never>((_, reject) => {
+        fail = reject;
+      });
+      timer = setTimeout(() => fail(busy()), launchWaitMs);
+      const monitor = async () => {
+        for await (const event of client.pods.watch(namespace, {
+          signal: watch.signal,
+          labelSelector: `capybara.dev/lane=${lane.sandboxId}`,
+        })) {
+          if (event.type === "BOOKMARK") continue;
+          const current =
+            event.type === "RESET" ? event.items.find((p) => p.metadata.uid === uid) : event.object;
+          if (
+            !current ||
+            current.metadata.uid !== uid ||
+            event.type === "DELETED" ||
+            terminal(current)
+          )
+            break;
+          assertSandboxPod(manifest, current);
+          if (current.status?.phase === "Running" && current.spec.nodeName) running();
+        }
+      };
+      watch.signal.addEventListener("abort", () => fail(unavailable()), { once: true });
+      void active.exited.then(() => {
+        watch.abort();
+        fail(unavailable());
+      });
+      void monitor()
+        .catch(() => {})
+        .finally(() => {
+          if (!watch.signal.aborted) fence();
+        });
+      await Promise.race([scheduled, failed]);
+      clearTimeout(timer);
+      timer = setTimeout(() => fail(unavailable()), 30000);
+      const transport = await Promise.race([active.ready, failed]);
+      if (!transport || signal.aborted || watch.signal.aborted) throw unavailable();
+      return {
+        input: transport.rpc,
+        output: transport.rpc,
+        stderr: transport.stderr,
+        exited: active.exited,
+        close,
+      };
+    } catch (error) {
+      await close();
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", fence);
+    }
+  }
+}
