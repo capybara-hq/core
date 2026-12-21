@@ -133,3 +133,5 @@ regressions. A mock or successful enrollment alone cannot qualify the host.
 Keep provider binding, owner and org scope, per-call write and network rules, command review,
 abort cleanup and private socket proxy. Fail closed across replicas using live Engine evidence.
 No new process-local authority. No deployment, code or migration in this draft.
+
+- A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
