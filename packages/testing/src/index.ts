@@ -125,6 +125,23 @@ export {
   startFakeGitServer,
 } from "./fake-git-server.js";
 export {
+  type FakeAccessRule,
+  type FakeAdmission,
+  type FakeAdmissionRequest,
+  type FakeAdmissionResult,
+  type FakeExecHandler,
+  type FakeExecSession,
+  type FakeKubernetes,
+  type FakeKubernetesOptions,
+  type FakeKubernetesRequest,
+  type FakeKubernetesResource,
+  type FakeObject,
+  type FakeRawResponse,
+  type FakeTokenBinding,
+  type FakeWatchInfo,
+  startFakeKubernetes,
+} from "./fake-kubernetes/index.js";
+export {
   encryptLarkWebhook,
   type FakeLarkAck,
   type FakeLarkApi,

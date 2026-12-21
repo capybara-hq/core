@@ -246,6 +246,15 @@ export const KC_EXCEPTIONS: readonly KcException[] = [
       "no admin or remote party supplies it, so the public-address rules do not apply",
   },
   {
+    rule: "kc-global-fetch",
+    path: "packages/kernel/src/kubernetes/client.ts",
+    reason:
+      "the in-cluster Kubernetes API client reaches only the API server the kubelet names " +
+      "(`KUBERNETES_SERVICE_HOST`, a private cluster address) through its own undici Agent with " +
+      "the pinned cluster CA and no proxy; no admin or remote party supplies the address, and " +
+      "safeFetch's public-address rule and `net.httpsProxy` would refuse or reroute it",
+  },
+  {
     rule: "kc-lock",
     path: "packages/kernel/src/extensions/isolated/pg-sql-guard.ts",
     reason:

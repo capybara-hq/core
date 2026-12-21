@@ -1,0 +1,245 @@
+import { setTimeout as delay } from "node:timers/promises";
+import type { z } from "zod";
+import { errorFromStatus, KubernetesError, parseStatus } from "./errors.js";
+import type { ObjectList } from "./types.js";
+
+/**
+ * List-then-watch for one resource in one namespace, as an async generator the caller owns.
+ *
+ * - It lists first and yields `RESET` with the items and the list's resourceVersion, then watches
+ *   from that version with bookmarks allowed, yielding each change and each bookmark.
+ * - A stream that drops or ends (the server's `timeoutSeconds`) is reopened from the last
+ *   resourceVersion seen (event or bookmark), so nothing is missed and nothing is replayed.
+ * - 410 Gone, as the watch's HTTP status or as an ERROR event, means that version is compacted:
+ *   it lists again and yields a fresh `RESET`; the caller reconciles against it.
+ * - Lines are bounded (`maxLineBytes`); an oversized line, a malformed event or any non-retryable
+ *   error ends the generator with a {@link KubernetesError}. Transport errors and 5xx / 429 are
+ *   retried with a backoff (the first retry at once) until `maxFailures` consecutive failures.
+ * - Aborting the signal ends the generator quietly and releases the request; so does `return()`.
+ *   The only timer is the backoff wait, which the signal cancels.
+ */
+
+export type WatchEvent<T> =
+  | { type: "RESET"; items: T[]; resourceVersion: string }
+  | { type: "ADDED" | "MODIFIED" | "DELETED"; object: T }
+  | { type: "BOOKMARK"; resourceVersion: string };
+
+export interface WatchStream {
+  chunks: AsyncIterable<Buffer>;
+  close(): void;
+}
+
+export interface WatchSource<T> {
+  /** For messages: `pods in NAMESPACE`. */
+  what: string;
+  schema: z.ZodType<T>;
+  maxLineBytes: number;
+  list(signal: AbortSignal): Promise<ObjectList<T & { metadata: { resourceVersion: string } }>>;
+  open(resourceVersion: string, signal: AbortSignal): Promise<WatchStream>;
+}
+
+export interface WatchOptions {
+  signal: AbortSignal;
+  /** Wait before reconnecting after `failures` consecutive failures (default: 0, then doubling). */
+  retryDelayMs?: ((failures: number) => number) | undefined;
+  /** Consecutive failures after which the generator gives up (default 8). */
+  maxFailures?: number | undefined;
+}
+
+const DEFAULT_MAX_FAILURES = 8;
+/** A stream that ends sooner than this without an event counts as a failure (no hot loop). */
+const QUIET_END_MS = 1_000;
+
+export const defaultRetryDelay = (failures: number): number =>
+  failures <= 1 ? 0 : Math.min(250 * 2 ** (failures - 2), 5_000);
+
+function retryable(error: unknown): boolean {
+  if (!(error instanceof KubernetesError)) return true; // a stream error: the socket dropped
+  if (error.kind === "transport" || error.kind === "timeout") return true;
+  return (
+    error.kind === "status" &&
+    error.status !== undefined &&
+    (error.status === 429 || error.status >= 500)
+  );
+}
+
+async function* lines(chunks: AsyncIterable<Buffer>, max: number, what: string) {
+  let pending: Buffer[] = [];
+  let size = 0;
+  const tooLarge = () =>
+    new KubernetesError("too_large", `watch ${what}: an event is larger than ${max} bytes`);
+  for await (const chunk of chunks) {
+    let start = 0;
+    for (;;) {
+      const newline = chunk.indexOf(10, start);
+      const part = chunk.subarray(start, newline === -1 ? chunk.length : newline);
+      size += part.length;
+      if (size > max) throw tooLarge();
+      if (part.length > 0) pending.push(part);
+      if (newline === -1) break;
+      const line = pending.length === 1 ? (pending[0] as Buffer) : Buffer.concat(pending);
+      pending = [];
+      size = 0;
+      start = newline + 1;
+      if (line.length > 0) yield line;
+    }
+  }
+  // A partial last line means the stream was cut mid-event: dropped, the resume replays it.
+}
+
+export async function* watchResource<T extends { metadata: { resourceVersion: string } }>(
+  source: WatchSource<T>,
+  options: WatchOptions,
+): AsyncGenerator<WatchEvent<T>, void, undefined> {
+  const { signal } = options;
+  const retryDelay = options.retryDelayMs ?? defaultRetryDelay;
+  const maxFailures = options.maxFailures ?? DEFAULT_MAX_FAILURES;
+  let resourceVersion: string | undefined;
+  let failures = 0;
+
+  /** Counts a failure and waits; false when the watch should end (aborted). */
+  const backOff = async (error: unknown): Promise<boolean> => {
+    failures += 1;
+    if (failures > maxFailures) {
+      if (error instanceof KubernetesError) throw error;
+      throw new KubernetesError("transport", `watch ${source.what}: the stream keeps failing`, {
+        cause: error,
+      });
+    }
+    const ms = retryDelay(failures);
+    if (ms <= 0) return !signal.aborted;
+    try {
+      await delay(ms, undefined, { signal });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  while (!signal.aborted) {
+    if (resourceVersion === undefined) {
+      let list: ObjectList<T>;
+      try {
+        list = await source.list(signal);
+      } catch (error) {
+        if (signal.aborted) return;
+        if (!retryable(error) || !(await backOff(error))) {
+          if (signal.aborted) return;
+          throw error;
+        }
+        continue;
+      }
+      resourceVersion = list.metadata.resourceVersion;
+      failures = 0;
+      yield { type: "RESET", items: list.items, resourceVersion };
+      continue;
+    }
+
+    let stream: WatchStream;
+    try {
+      stream = await source.open(resourceVersion, signal);
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error instanceof KubernetesError && error.kind === "gone") {
+        resourceVersion = undefined;
+        continue;
+      }
+      if (!retryable(error) || !(await backOff(error))) {
+        if (signal.aborted) return;
+        throw error;
+      }
+      continue;
+    }
+
+    const opened = Date.now();
+    let delivered = false;
+    let dropped: unknown;
+    let gone = false;
+    try {
+      for await (const line of lines(stream.chunks, source.maxLineBytes, source.what)) {
+        const event = parseEvent(line, source.what);
+        if (event.type === "ERROR") {
+          const status = parseStatus(event.object);
+          if (status?.code === 410) {
+            gone = true;
+            break;
+          }
+          throw status
+            ? errorFromStatus(`watch ${source.what}`, status)
+            : new KubernetesError(
+                "malformed",
+                `watch ${source.what}: an ERROR event without a Status`,
+              );
+        }
+        if (event.type === "BOOKMARK") {
+          const version = bookmarkVersion(event.object);
+          if (version === undefined) {
+            throw new KubernetesError("malformed", `watch ${source.what}: a malformed bookmark`);
+          }
+          resourceVersion = version;
+          delivered = true;
+          failures = 0;
+          yield { type: "BOOKMARK", resourceVersion: version };
+          continue;
+        }
+        const parsed = source.schema.safeParse(event.object);
+        if (!parsed.success) {
+          throw new KubernetesError(
+            "malformed",
+            `watch ${source.what}: a malformed ${event.type} event`,
+          );
+        }
+        resourceVersion = parsed.data.metadata.resourceVersion;
+        delivered = true;
+        failures = 0;
+        yield { type: event.type, object: parsed.data };
+      }
+    } catch (error) {
+      if (signal.aborted) return;
+      if (!retryable(error)) throw error;
+      dropped = error;
+    } finally {
+      stream.close();
+    }
+    if (gone) {
+      resourceVersion = undefined;
+      continue;
+    }
+    const quiet = !delivered && Date.now() - opened < QUIET_END_MS;
+    if (dropped !== undefined || quiet) {
+      if (!(await backOff(dropped))) return;
+    }
+  }
+}
+
+type RawEvent = { type: "ADDED" | "MODIFIED" | "DELETED" | "BOOKMARK" | "ERROR"; object: unknown };
+
+function parseEvent(line: Buffer, what: string): RawEvent {
+  let value: unknown;
+  try {
+    value = JSON.parse(line.toString("utf8"));
+  } catch {
+    throw new KubernetesError("malformed", `watch ${what}: an event is not JSON`);
+  }
+  if (typeof value === "object" && value !== null) {
+    const { type, object } = value as { type?: unknown; object?: unknown };
+    if (
+      (type === "ADDED" ||
+        type === "MODIFIED" ||
+        type === "DELETED" ||
+        type === "BOOKMARK" ||
+        type === "ERROR") &&
+      typeof object === "object" &&
+      object !== null
+    ) {
+      return { type, object };
+    }
+  }
+  throw new KubernetesError("malformed", `watch ${what}: an event of an unknown shape`);
+}
+
+function bookmarkVersion(object: unknown): string | undefined {
+  const version = (object as { metadata?: { resourceVersion?: unknown } }).metadata
+    ?.resourceVersion;
+  return typeof version === "string" && version !== "" ? version : undefined;
+}
