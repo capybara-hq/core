@@ -9,6 +9,7 @@ import { checkComposeEnv } from "../compose-env.js";
 import { checkComposeHaproxyRepo } from "../compose-haproxy.js";
 import { checkComposeSandbox } from "../compose-sandbox.js";
 import { checkConfigDocs } from "../config-docs.js";
+import { checkConflictMarkers } from "../conflict-markers.js";
 import { checkSdkComments } from "../english-comments.js";
 import { checkDesignI18n, checkI18n, checkWebI18nKeys } from "../i18n.js";
 import { checkKernelConventions } from "../kernel-conventions.js";
@@ -89,6 +90,7 @@ export const RUNNERS: Record<string, NamedCheck> = {
   },
   "agent-docs": { name: "Agent docs", run: () => checkAgentDocs(root) },
   "agent-docs-budget": { name: "Agent docs budget", run: () => checkAgentDocsBudget(root) },
+  "conflict-markers": { name: "Conflict markers", run: () => checkConflictMarkers(root) },
   terms: { name: "Terms", run: () => checkTerms(root) },
   "kernel-conventions": { name: "Kernel conventions", run: () => checkKernelConventions(root) },
   "outbox-registry": { name: "Outbox registry", run: () => checkOutboxRegistry(root) },

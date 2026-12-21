@@ -33,7 +33,7 @@ their old names (`plugin_<name>` schemas, `/plugin-ui`, `/plugins/<name>/…` ro
 | `apps/web` | Next web app; talks to the kernel only over HTTP; pages built only from `@capybara-hq/design` |
 | `plugins/model-fake` | The only plugin in core (scripted model for tests and trials); all other official plugins live in [`capybara-hq/plugins`](https://github.com/capybara-hq/plugins) |
 | `tools/*` | Internal tools: `checks` (custom checks), `ci` (CI plan), `release`, `worktree`, `dev` |
-| `docker/` | Compose files, Dockerfiles, sandbox proxy config, smoke tests |
+| `docker/` | Compose files, `helm/` (the reference chart), Dockerfiles, sandbox proxy config, smoke tests |
 | `.agents/skills/` | Agent skills (`.claude/skills` links here); `onboarding`, `contributing`, `reviewing-prs` are synced from `capybara-hq/.github`: edit them there |
 
 ## Dependency direction

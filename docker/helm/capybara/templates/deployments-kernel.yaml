@@ -1,0 +1,125 @@
+{{- range $role := list "api" "worker" "gateway" }}
+{{- $cfg := index $.Values $role }}
+{{- $ctx := dict "root" $ "component" $role "role" $role }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "capybara.fullname" $ }}-{{ $role }}
+  labels:
+    {{- include "capybara.labels" $ctx | nindent 4 }}
+spec:
+  {{- if not (and $cfg.autoscaling $cfg.autoscaling.enabled) }}
+  replicas: {{ $cfg.replicas }}
+  {{- end }}
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      {{- include "capybara.selectorLabels" $ctx | nindent 6 }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ include "capybara.config" $ | sha256sum }}
+        {{- with $cfg.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- include "capybara.labels" $ctx | nindent 8 }}
+        {{- with $cfg.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "capybara.serviceAccountName" $ }}
+      automountServiceAccountToken: {{ $.Values.serviceAccount.automount }}
+      terminationGracePeriodSeconds: {{ $.Values.terminationGracePeriodSeconds }}
+      {{- with $.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml $.Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: {{ $role }}
+          image: {{ include "capybara.image" (dict "root" $ "image" $role) | quote }}
+          imagePullPolicy: {{ $.Values.imagePullPolicy }}
+          securityContext:
+            {{- toYaml $.Values.containerSecurityContext | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            - name: CAPYBARA_HTTP__PORT
+              value: "8080"
+            - name: CAPYBARA_HTTP__TRUST_PROXY
+              value: {{ $cfg.trustProxy | toString | quote }}
+            {{- if eq $role "gateway" }}
+            # Other gateway replicas reach this one for device stream hops: its own pod address.
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: CAPYBARA_GATEWAY__INTERNAL_URL
+              value: http://$(POD_IP):8080
+            {{- end }}
+            {{- include "capybara.kernelEnv" $ctx | nindent 12 }}
+            {{- with $cfg.env }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          startupProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: {{ $.Values.probes.startup.periodSeconds }}
+            failureThreshold: {{ $.Values.probes.startup.failureThreshold }}
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: {{ $.Values.probes.readiness.periodSeconds }}
+            failureThreshold: {{ $.Values.probes.readiness.failureThreshold }}
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: {{ $.Values.probes.liveness.periodSeconds }}
+            failureThreshold: {{ $.Values.probes.liveness.failureThreshold }}
+            timeoutSeconds: 5
+          resources:
+            {{- toYaml $cfg.resources | nindent 12 }}
+          volumeMounts:
+            - { name: config, mountPath: /etc/capybara/config, readOnly: true }
+            - { name: secrets, mountPath: /etc/capybara/secrets, readOnly: true }
+            # extensionHost.dir lives under it; an emptyDir cache, never shared between pods.
+            - { name: state, mountPath: /var/lib/capybara }
+            - { name: tmp, mountPath: /tmp }
+            {{- include "capybara.caMount" $ | nindent 12 }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "capybara.fullname" $ }}-config
+        {{- include "capybara.secretVolume" $ctx | nindent 8 }}
+        - name: state
+          emptyDir:
+            sizeLimit: {{ $.Values.extensionCache.sizeLimit }}
+        - name: tmp
+          emptyDir: {}
+        {{- include "capybara.caVolume" $ | nindent 8 }}
+      {{- with $cfg.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $cfg.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $cfg.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $cfg.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

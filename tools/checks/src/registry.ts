@@ -271,6 +271,14 @@ export const CHECKS: readonly CheckEntry[] = [
     inAll: true,
   },
   {
+    name: "conflict-markers",
+    cli: "conflict-markers",
+    ciMode: "full",
+    reason: "Cheap and merge conflicts can occur in any tracked file.",
+    description: "Tracked text must be free of unresolved merge conflicts.",
+    inAll: true,
+  },
+  {
     name: "terms",
     cli: "terms",
     ciMode: "full",

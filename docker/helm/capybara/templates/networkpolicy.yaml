@@ -1,0 +1,79 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $np := .Values.networkPolicy }}
+{{- $web := include "capybara.selectorLabels" (dict "root" . "component" "web") }}
+{{- $gw := include "capybara.selectorLabels" (dict "root" . "component" "gateway") }}
+{{- $egress := $np.egress }}
+---
+# api is reached by web only (and the peers listed in networkPolicy.api.extraFrom), so
+# api.trustProxy "1" is exact.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "capybara.fullname" . }}-api
+  labels:
+    {{- include "capybara.labels" (dict "root" . "component" "api") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "capybara.selectorLabels" (dict "root" . "component" "api") | nindent 6 }}
+  policyTypes:
+    - Ingress
+    {{- if $egress }}
+    - Egress
+    {{- end }}
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- $web | nindent 14 }}
+        {{- with $np.api.extraFrom }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      ports:
+        - { port: 8080, protocol: TCP }
+    {{- with $np.extraIngress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with $egress }}
+  egress:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+---
+# gateway: web (device connect and stream), other gateway replicas (stream hops) and the peers in
+# networkPolicy.gateway.ingressFrom (the ingress controller, for /channels/webhook/).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "capybara.fullname" . }}-gateway
+  labels:
+    {{- include "capybara.labels" (dict "root" . "component" "gateway") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "capybara.selectorLabels" (dict "root" . "component" "gateway") | nindent 6 }}
+  policyTypes:
+    - Ingress
+    {{- if $egress }}
+    - Egress
+    {{- end }}
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- $web | nindent 14 }}
+        - podSelector:
+            matchLabels:
+              {{- $gw | nindent 14 }}
+        {{- with $np.gateway.ingressFrom }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      ports:
+        - { port: 8080, protocol: TCP }
+    {{- with $np.gatewayExtraIngress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with $egress }}
+  egress:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end }}

@@ -1,0 +1,45 @@
+{{- if .Values.ingress.enabled }}
+{{- $ing := .Values.ingress }}
+{{- /* (kind, host, tls secret, path, backend role, port) per Ingress */}}
+{{- $items := list (dict "name" "web" "host" $ing.web.host "tls" $ing.web.tlsSecretName "path" "/" "role" "web" "port" 3000) }}
+{{- if $ing.extensionRoutes.enabled }}
+{{- $items = append $items (dict "name" "extension-routes" "host" $ing.extensionRoutes.host "tls" $ing.extensionRoutes.tlsSecretName "path" "/plugins/" "role" "api" "port" 8080) }}
+{{- end }}
+{{- if $ing.webhooks.enabled }}
+{{- $items = append $items (dict "name" "webhooks" "host" $ing.webhooks.host "tls" $ing.webhooks.tlsSecretName "path" "/channels/webhook/" "role" "gateway" "port" 8080) }}
+{{- end }}
+{{- range $i := $items }}
+{{- if not $i.host }}{{ fail (printf "ingress is enabled: set the host of the %s Ingress (ingress.web.host, ingress.extensionRoutes.host, ingress.webhooks.host)" $i.name) }}{{ end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "capybara.fullname" $ }}-{{ $i.name }}
+  labels:
+    {{- include "capybara.labels" (dict "root" $ "component" $i.role) | nindent 4 }}
+  {{- with $ing.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with $ing.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- if $i.tls }}
+  tls:
+    - hosts: [{{ $i.host | quote }}]
+      secretName: {{ $i.tls }}
+  {{- end }}
+  rules:
+    - host: {{ $i.host | quote }}
+      http:
+        paths:
+          - path: {{ $i.path }}
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "capybara.fullname" $ }}-{{ $i.role }}
+                port:
+                  number: {{ $i.port }}
+{{- end }}
+{{- end }}

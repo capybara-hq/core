@@ -34,6 +34,16 @@ describe("envOverrides 冲突检测的边界", () => {
     ).toEqual({ http: { port: 8080 } });
   });
 
+  it("CAPYBARA_GATEWAY__INTERNAL_URL is a config path; the compose-only CAPYBARA_GATEWAY_PORT stays ignored", () => {
+    expect(
+      envOverrides({
+        CAPYBARA_GATEWAY__INTERNAL_URL: "http://10.0.0.5:8080",
+        CAPYBARA_GATEWAY_PORT: "8081",
+        CAPYBARA_GATEWAY_TRUST_PROXY: "false",
+      }),
+    ).toEqual({ gateway: { internalUrl: "http://10.0.0.5:8080" } });
+  });
+
   it("整段 JSON 与逐字段同时设置判冲突", () => {
     expect(() =>
       envOverrides({ CAPYBARA_DB: '{"url":"postgres://x"}', CAPYBARA_DB__POOL_MAX: "5" }),
