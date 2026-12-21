@@ -43,6 +43,14 @@ it("serializes cold starts without Redis, fences expired incarnations and requir
     expect(() => winner.lease.assertFresh()).toThrow();
     await expect(replica().lease.start(other)).rejects.toThrow(/profile/);
     await winner.store.approve(other, "batch");
+    const blocked = replica();
+    await blocked.lease.start(other);
+    await blocked.lease.stop(false);
+    expect(blocked.lease.signal.aborted).toBe(true);
+    await expect(winner.store.approve("replacement", "batch")).rejects.toThrow(/drain/);
+    await sql`update capybara.extension_profile_leases set expires_at=clock_timestamp()`.execute(
+      raw,
+    );
     const fresh = replica();
     try {
       await fresh.lease.start(other);
@@ -51,10 +59,10 @@ it("serializes cold starts without Redis, fences expired incarnations and requir
       await expect(fresh.lease.renew()).rejects.toThrow();
       expect(fresh.lease.signal.aborted).toBe(true);
     } finally {
-      await fresh.lease.stop();
+      await fresh.lease.stop(true);
     }
   } finally {
-    await Promise.all([a.lease.stop(), b.lease.stop()]);
+    await Promise.all([a.lease.stop(true), b.lease.stop(true)]);
     await raw.destroy();
     await pg.stop();
   }

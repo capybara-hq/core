@@ -172,8 +172,10 @@ export class DeploymentProfileLease {
     clearTimeout(this.heartbeat);
     this.controller.abort();
   }
-  async stop() {
+  /** A failed drain or a lost fence leaves its row until database expiry. */
+  async stop(drained: boolean) {
+    if (this.signal.aborted) return;
     this.close();
-    if (this.current) await this.store.release(this.incarnation);
+    if (drained && this.current) await this.store.release(this.incarnation);
   }
 }

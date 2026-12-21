@@ -528,13 +528,16 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
         ? await this.grants.live({ plugin: revision.plugin, ...install.approved })
         : undefined;
     const itemScope = own ? await this.itemScope(install.catalogItemId ?? null) : undefined;
-    // Catalog views run between initial install and the bootstrap required flag.
-    // Show the unadmitted revision there, even when it already has a preseed.
-    if (
-      revision.plugin === STORAGE_PLUGIN &&
-      this.config.get().extensionHost.personalStorage &&
-      !facts.required
-    ) {
+    // Initial installation may still lack the required flag. During a cold upgrade
+    // the installed bytes may still belong to the old release. Neither can serve,
+    // but both must leave the incoming batch and the other installs reviewable.
+    const config = this.config.get();
+    const personal = revision.plugin === STORAGE_PLUGIN && config.extensionHost.personalStorage;
+    const storage =
+      personal && facts.required
+        ? await installedStorage(this.kdb, this.blobs, config, revision).catch(() => undefined)
+        : undefined;
+    if (personal && !storage) {
       return {
         decision: {
           revision,
@@ -548,7 +551,6 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
         grant: undefined,
       };
     }
-    const storage = await installedStorage(this.kdb, this.blobs, this.config.get(), revision);
     const covered =
       own?.personalStorage === storage?.treeDigest &&
       (!storage || (own?.state === "approved" && !Object.keys(own.realms).length));

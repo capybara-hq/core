@@ -1,5 +1,9 @@
 import { expect, it, vi } from "vitest";
 import { z } from "zod";
+import {
+  DeploymentProfileLease,
+  type ProfileStore,
+} from "../../src/extensions/deployment-profile.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { InflightTracker } from "../../src/extensions/inflight.js";
 import { markIsolatedPoint } from "../../src/extensions/isolated/cold-start.js";
@@ -258,6 +262,98 @@ it.each(["timeout", "read_failed", "shortfall"])(
   },
 );
 
+it.each(["lost", "starting", "timeout", "rejected", "sync", "tracked", "clean"])(
+  "stops the replica and releases only a fully drained profile (%s)",
+  async (mode) => {
+    vi.useFakeTimers();
+    try {
+      const log = { warn: vi.fn(), error: vi.fn() };
+      const shutdown = new GracefulShutdown(log as never);
+      const release = vi.fn(async () => {});
+      const renew = vi.fn(async () => {
+        if (mode === "lost" || mode === "starting") throw new Error("lost");
+      });
+      const profile = new DeploymentProfileLease({
+        acquire: async () => "1",
+        renew,
+        release,
+      } as unknown as ProfileStore);
+      await profile.start("not_configured");
+      const stop = async () => {};
+      const inflight = new InflightTracker(plugin);
+      const host = {
+        revokeIsolatedInvocations: vi.fn(),
+        drainReplica: vi.fn(stop),
+        close: vi.fn(() => {
+          if (mode === "timeout") return gate().promise;
+          if (mode === "rejected") return Promise.reject(new Error("close"));
+          if (mode === "sync") throw new Error("close");
+          return stop();
+        }),
+      };
+      const http = { abortPluginRequests: vi.fn(), finishPluginDrain: vi.fn(), close: vi.fn(stop) };
+      const worker = {
+        stopSchedules: vi.fn(stop),
+        drainRuns: stop,
+        drainEvals: stop,
+        closeMaintenance: stop,
+      };
+      const gateway = {
+        unwatch: vi.fn(),
+        unsubscribe: stop,
+        stopDevices: stop,
+        stopSupervisor: vi.fn(stop),
+      };
+      const lifecycle = Object.create(KernelLifecycle.prototype);
+      const closeApp = vi.fn(() => lifecycle.stop());
+      Object.assign(lifecycle, {
+        log,
+        shutdown,
+        profile,
+        host,
+        httpApp: http,
+        worker,
+        gateway,
+        closeApp,
+        registry: { all: () => [{ inflight }] },
+        presence: { stop },
+        extensionLifecycle: { stop },
+        revocations: { stop },
+        titles: { stop },
+        suggestions: { stop },
+        usageReport: { stop },
+        channelJobs: { close: stop },
+        channelOutbound: { close: stop },
+        replicaStatus: { removeAll: stop },
+      });
+      if (mode !== "starting") lifecycle.startupComplete = true;
+      if (mode === "tracked") shutdown.trackInFlight(gate().promise);
+      lifecycle.watchProfile();
+      if (mode === "lost" || mode === "starting") {
+        await expect(profile.renew()).rejects.toThrow("lost");
+        expect(shutdown.signal.aborted).toBe(true);
+        expect(inflight.signal.aborted).toBe(true);
+        expect(host.revokeIsolatedInvocations).toHaveBeenCalledWith({});
+        expect(host.drainReplica).toHaveBeenCalledWith(0);
+      } else void lifecycle.stop();
+      await vi.advanceTimersByTimeAsync(6000);
+      await lifecycle.stop();
+      expect(closeApp).toHaveBeenCalledTimes(mode === "lost" ? 1 : 0);
+      expect(worker.stopSchedules).toHaveBeenCalledOnce();
+      expect(gateway.stopSupervisor).toHaveBeenCalledOnce();
+      expect(http.close).toHaveBeenCalledOnce();
+      expect(host.close).toHaveBeenCalledOnce();
+      expect(profile.signal.aborted).toBe(true);
+      expect(release).toHaveBeenCalledTimes(mode === "clean" ? 1 : 0);
+      const count = renew.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(renew).toHaveBeenCalledTimes(count);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
 it("runs ordinary stop alongside leased requests and leaves two seconds for infra", async () => {
   vi.useFakeTimers();
   try {
@@ -298,7 +394,7 @@ it("runs ordinary stop alongside leased requests and leaves two seconds for infr
       gateway,
       listenStarted: true,
       presence: { stop },
-      profile: { stop },
+      profile: { stop, signal: new AbortController().signal },
       extensionLifecycle: { stop },
       revocations: { stop },
       titles: { stop },
