@@ -11,6 +11,23 @@ int main(void) {
   char boot[33], conn[33], next[33], digest[65];
   assert(sscanf(hello, "PS1 HELLO trial api control %64s %32s %32s", digest, boot, conn) == 3);
   assert(sscanf(retired, "PS1 HELLO trial api control %*s %*s %32s", next) == 1);
+  char ping[256], pong[256], reply[256];
+  assert(fgets(ping, sizeof ping, stdin) && fgets(pong, sizeof pong, stdin));
+  size_t size = strlen(ping);
+  assert(parse_ping(ping, size, "control", boot, next, reply));
+  assert(!strcmp(reply, pong));
+  assert(!parse_ping(ping, size, "standard", boot, next, reply));
+  assert(!parse_ping(ping, size, "control", boot, conn, reply));
+  assert(!parse_ping(ping, size, "control", conn, next, reply));
+  for (size_t i = 0; i < size; ++i) {
+    assert(!parse_ping(ping, i, "control", boot, next, reply));
+    char saved = ping[i];
+    ping[i] = 0;
+    assert(!parse_ping(ping, size, "control", boot, next, reply));
+    ping[i] = saved;
+  }
+  memcpy(ping + size, ping, size);
+  assert(!parse_ping(ping, 2 * size, "control", boot, next, reply));
   struct admission a;
   assert(parse_start(start, strlen(start), boot, conn, "-", &a));
   assert(!strcmp(a.reply, started));

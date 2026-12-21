@@ -165,15 +165,28 @@ static int admit(int s, long deadline, char **argv, const char *tree, const char
   while (!stopping && used < sizeof line - 1) {
     struct pollfd p = {s, POLLIN | POLLRDHUP, 0};
     long remaining = deadline - now();
-    if (remaining <= 0 || poll(&p, 1, remaining) != 1 || p.revents != POLLIN)
+    if (remaining <= 0 || poll(&p, 1, remaining) != 1 ||
+        (p.revents != POLLIN && p.revents != (POLLIN | POLLRDHUP)))
       return 0;
     ssize_t count = read(s, line + used, sizeof line - 1 - used);
     if (count <= 0)
       return 0;
     used += count;
     line[used] = 0;
-    if (memchr(line, '\n', used))
-      return now() < deadline && parse_start(line, used, boot, conn, last, a);
+    if (!memchr(line, '\n', used))
+      continue;
+    char reply[256];
+    if (!parse_ping(line, used, argv[3], boot, conn, reply))
+      return p.revents == POLLIN && now() < deadline &&
+             parse_start(line, used, boot, conn, last, a);
+    // Require the role's write EOF before answering, including for fragmented input.
+    // Returning zero closes this stream without executing run() or publishing a receipt.
+    remaining = deadline - now();
+    char extra;
+    if (remaining > 0 && poll(&p, 1, remaining) == 1 &&
+        !(p.revents & (POLLERR | POLLHUP | POLLNVAL)) && read(s, &extra, 1) == 0)
+      send_line(s, reply, deadline);
+    return 0;
   }
   return 0;
 }
@@ -240,7 +253,7 @@ int main(int argc, char **argv) {
   OK(f >= 3 && read(f, tree, sizeof tree) == 64 && lower_hex(tree, 64) && !close(f));
   empty();
   while (!stopping) {
-    // The kernel listener exists only during a bounded launch or reconciliation.
+    // The kernel listener exists only during a bounded launch, reconciliation or idle check.
     int s = dial();
     if (s < 0) {
       poll(NULL, 0, 50);
