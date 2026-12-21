@@ -99,6 +99,29 @@ describe("capybara device-engine enroll", () => {
     expect(() => parseCli(["device-engine", "enroll", "x"])).toThrow(/unexpected argument "x"/);
   });
 
+  it("shows AppArmor off and only accepts the verified shared exception", async () => {
+    const shared = { apparmor: false, peerDistinct: false, peerSharedRunsc: true as const };
+    const { cli, calls } = fakeCli(shared);
+    const session = io();
+    expect(await runDeviceEngineEnroll({ yes: true }, session.io, async () => cli)).toBe(0);
+    expect(session.out().stdout).toContain("AppArmor: off");
+    expect(calls).toContain("enroll");
+    const noProof = fakeCli({ apparmor: false, peerDistinct: false });
+    expect(await runDeviceEngineEnroll({ yes: true }, io().io, async () => noProof.cli)).toBe(1);
+    expect(noProof.calls).not.toContain("enroll");
+    for (const change of [
+      { runsc: false },
+      { peerDistinct: true },
+      { mode: "device-only" as const },
+      { seccomp: false },
+      { cgroupV2: false },
+    ]) {
+      const refused = fakeCli({ ...shared, ...change });
+      expect(await runDeviceEngineEnroll({ yes: true }, io().io, async () => refused.cli)).toBe(1);
+      expect(refused.calls).not.toContain("enroll");
+    }
+  });
+
   it("identifies a measured shared runsc Engine at enrollment", async () => {
     const { cli } = fakeCli({ peerDistinct: false, peerSharedRunsc: true });
     const { io: streams, out } = io("no");

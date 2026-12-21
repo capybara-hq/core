@@ -134,6 +134,20 @@ async function refusedWith(env: Awaited<ReturnType<typeof lab>>, reason: string)
   expect(env.d.business()).toEqual([]);
 }
 
+const sharedInfo = {
+  ...defaultInfo(ID_D),
+  OSType: "linux",
+  CpuCfsQuota: true,
+  CpuCfsPeriod: true,
+  MemoryLimit: true,
+  SwapLimit: true,
+  PidsLimit: true,
+};
+const withoutArmor = {
+  ...sharedInfo,
+  SecurityOptions: ["name=seccomp,profile=builtin", "name=cgroupns"],
+};
+
 describe("the paired attest", () => {
   it("attests when the probe proves the same key and a distinct Engine", async () => {
     const env = await lab();
@@ -145,156 +159,188 @@ describe("the paired attest", () => {
     expect(env.i.requests.map((r) => r.path)).toEqual(["/v1.44/info"]);
   });
 
-  const sharedInfo = {
-    ...defaultInfo(ID_D),
-    OSType: "linux",
-    CpuCfsQuota: true,
-    CpuCfsPeriod: true,
-    MemoryLimit: true,
-    SwapLimit: true,
-    PidsLimit: true,
-  };
-  it("attests the shared runsc Engine without changing its identity or admitting runc", async () => {
-    const env = await lab({ sameDaemon: true, runtime: "runsc" });
-    env.d.info = sharedInfo;
-    const { client, answer } = await attest(env);
-    expect(answer.status).toBe(200);
-    expect(answer.json()).toMatchObject({
-      mode: "paired",
-      peerDistinct: false,
-      peerSharedRunsc: true,
-      runsc: true,
-    });
-    expect(answer.text).not.toContain(ID_D);
-    expect((await attest(env)).answer.json().engineTag).toBe(answer.json().engineTag);
-    const accepted = await client.send("POST", CONTAINER_CREATE, {
-      body: JSON.stringify(profileCreate({ Runtime: "runsc" })),
-    });
-    expect(accepted.status).toBe(201);
-    const create = await client.send("POST", CONTAINER_CREATE, {
-      body: JSON.stringify(profileCreate({ Runtime: "runc" })),
-    });
-    expect(create.status).toBe(403);
-    expect(create.json().reason).toBe("runtime_refused");
-    expect(env.d.business()).toHaveLength(1);
+  it("refuses a distinct peer without AppArmor even with runsc on both Engines", async () => {
+    const env = await lab({ runtime: "runsc" });
+    env.d.info = withoutArmor;
+    env.i.info = { ...withoutArmor, ID: ID_I };
+    await refusedWith(env, "facts_missing");
   });
 
-  it("stops only the historical runc target after automatic promotion to shared pairing", async () => {
+  it("invalidates a shared connection when the peer loses exact proof", async () => {
     const env = await lab({ sameDaemon: true, runtime: "runsc" });
-    env.d.info = sharedInfo;
-    const relay = await startProxyRelay(join(env.tmp.dir, "g"));
-    cleanups.push(relay.close);
-    const signal = new AbortController().signal;
-    const { answer } = await attest(env);
-    const row: EnginePairing = {
-      singleton: true,
-      deployment_id: DEPLOYMENT,
-      engine_id: randomUUID(),
-      engine_tag: String(answer.json().engineTag),
-      mode: "device-only",
-      generation: 1,
-      enrolled_by: "system",
-      enrolled_at: new Date(),
-    };
-    // Stub the pairing store, keeping the production decision in forAttest.
-    const pairings: DeviceEnginePairings = Object.create(DeviceEnginePairings.prototype);
-    pairings.read = async () => ({ ...row });
-    pairings.raiseToPaired = async (measured) => {
-      expect(measured.engineTag).toBe(row.engine_tag);
-      row.mode = "paired";
-      return { ...row };
-    };
-    const config = Object.assign(Object.create(KernelConfigService.prototype), {
-      get: () => ({
-        deployment: { id: DEPLOYMENT },
-        sandbox: {
-          engineGuard: { callerSecret: TEST_CALLER_SECRET },
-          dockerEngine: { url: relay.url },
-        },
-      }),
-    });
-    const routes = new DeviceEngineRoutes(pairings, config, () => true);
-    const profile: DockerProfile = {
-      identity: {
-        orgId: "org",
-        deviceId: DEVICE_ID,
-        generation: randomUUID(),
-        provider: "device-docker",
-        deploymentId: DEPLOYMENT,
-        engineId: row.engine_id,
-        resourceId: "f".repeat(64),
-        allocationId: randomUUID(),
-        role: "instance",
-        fence: "9",
-      },
-      fileSystem: { allocationId: randomUUID() },
-      image: SANDBOX_IMAGE,
-      egressImage: EGRESS_IMAGE,
-      agentDigest: "d".repeat(64),
-      runtime: "runc",
-      memory: 536870912,
-      nanoCpus: 1_000_000_000,
-      diskMb: 1024,
-      egress: { network: "cap-sandbox", deniedCidrs: [], refuseOpenNetwork: false },
-    };
-    const sim = startDockerSim(env.d, profile.agentDigest);
-    const name = dockerNames(DEVICE_ID, profile.identity.generation).container;
-    const body = dockerContainerBody(profile);
-    sim.containers.set(name, { name, id: profile.identity.resourceId, body, status: "running" });
-    const opened = await routes.open({
-      placement: { kind: "isolated" },
-      images: { sandbox: SANDBOX_IMAGE, egress: EGRESS_IMAGE },
-      deviceId: DEVICE_ID,
-      egressNetwork: "cap-sandbox",
-      bind: async () => true,
-      secret: () => "",
-      signal,
-    });
-    try {
-      expect((await opened.route.attest(signal)).runtime).toBe("runsc");
-    } finally {
-      opened.close();
-    }
-    expect(row.mode).toBe("paired");
-    const tags = ["01912345-0000-7000-8000-000000000001"];
-    const stop = (target: DockerProfile) =>
-      withOrgScope("org", () => routes.stopLaunches(target, tags, signal, async () => {}));
-    await expect(stop(profile)).resolves.toBeUndefined();
-    const commands = env.d
-      .business()
-      .filter((r) => r.method === "POST" && r.path.endsWith("/exec"));
-    expect(commands.map((r) => JSON.parse(r.body.toString()).Cmd)).toEqual([
-      ["/opt/cap/supervisor", "kill", ...tags],
-    ]);
-    env.d.requests.length = 0;
-    for (const mismatch of [
-      { runtime: "runsc" as const },
-      { memory: profile.memory * 2 },
-      { identity: { ...profile.identity, allocationId: randomUUID() } },
-      { identity: { ...profile.identity, resourceId: "e".repeat(64) } },
-    ]) {
-      await expect(stop({ ...profile, ...mismatch })).rejects.toThrow();
-    }
-    expect(env.d.business().every((r) => r.method === "GET")).toBe(true);
-    env.d.requests.length = 0;
-    env.d.info = { ...sharedInfo, Runtimes: {} };
-    await expect(stop(profile)).rejects.toThrow();
+    env.d.info = withoutArmor;
+    const { client, answer } = await attest(env);
+    expect(answer.status).toBe(200);
+    env.d.info = { ...withoutArmor, MemoryLimit: false };
+    expect((await client.attest()).status).toBe(403);
+    await client.closed;
     expect(env.d.business()).toEqual([]);
   });
 
-  it("requires fresh exact runsc evidence from each side independently", async () => {
+  it.each([
+    { PidsLimit: false },
+    { CpuCfsPeriod: false },
+    { SwapLimit: false },
+    { CpuCfsQuota: false },
+    { SecurityOptions: ["name=seccomp,profile=builtin", "name=selinux"] },
+    { Runtimes: { runsc: { path: "runsc", runtimeArgs: ["--oci-seccomp", "--debug"] } } },
+  ])("refuses incomplete shared evidence without AppArmor: %j", async (change) => {
     const env = await lab({ sameDaemon: true, runtime: "runsc" });
-    const loose = {
-      ...sharedInfo,
-      Runtimes: { runsc: { path: "runsc", runtimeArgs: ["--oci-seccomp", "--debug"] } },
-    };
-    const readings = [loose, sharedInfo, sharedInfo, loose];
-    env.d.reply = (req) =>
-      req.path === "/v1.44/info" ? jsonReply(200, readings.shift()) : undefined;
-    await refusedWith(env, "peer_same_engine");
+    env.d.info = { ...withoutArmor, ...change };
     await refusedWith(env, "peer_invalid");
-    expect(readings).toHaveLength(0);
   });
+
+  it.each([true, false])(
+    "attests the shared runsc Engine without admitting runc (AppArmor %s)",
+    async (apparmor) => {
+      const env = await lab({ sameDaemon: true, runtime: "runsc" });
+      env.d.info = apparmor ? sharedInfo : withoutArmor;
+      const { client, answer } = await attest(env);
+      expect(answer.status).toBe(200);
+      expect(answer.json()).toMatchObject({
+        mode: "paired",
+        peerDistinct: false,
+        peerSharedRunsc: true,
+        apparmor,
+        runsc: true,
+      });
+      expect(answer.text).not.toContain(ID_D);
+      expect((await attest(env)).answer.json().engineTag).toBe(answer.json().engineTag);
+      const accepted = await client.send("POST", CONTAINER_CREATE, {
+        body: JSON.stringify(profileCreate({ Runtime: "runsc" })),
+      });
+      expect(accepted.status).toBe(201);
+      const create = await client.send("POST", CONTAINER_CREATE, {
+        body: JSON.stringify(profileCreate({ Runtime: "runc" })),
+      });
+      expect(create.status).toBe(403);
+      expect(create.json().reason).toBe("runtime_refused");
+      expect(env.d.business()).toHaveLength(1);
+    },
+  );
+
+  it.each([true, false])(
+    "stops only the historical runc target after shared promotion (AppArmor %s)",
+    async (apparmor) => {
+      const env = await lab({ sameDaemon: true, runtime: "runsc" });
+      env.d.info = apparmor ? sharedInfo : withoutArmor;
+      const relay = await startProxyRelay(join(env.tmp.dir, "g"));
+      cleanups.push(relay.close);
+      const signal = new AbortController().signal;
+      const { answer } = await attest(env);
+      const row: EnginePairing = {
+        singleton: true,
+        deployment_id: DEPLOYMENT,
+        engine_id: randomUUID(),
+        engine_tag: String(answer.json().engineTag),
+        mode: "device-only",
+        generation: 1,
+        enrolled_by: "system",
+        enrolled_at: new Date(),
+      };
+      // Stub the pairing store, keeping the production decision in forAttest.
+      const pairings: DeviceEnginePairings = Object.create(DeviceEnginePairings.prototype);
+      pairings.read = async () => ({ ...row });
+      pairings.raiseToPaired = async (measured) => {
+        expect(measured.engineTag).toBe(row.engine_tag);
+        row.mode = "paired";
+        return { ...row };
+      };
+      const config = Object.assign(Object.create(KernelConfigService.prototype), {
+        get: () => ({
+          deployment: { id: DEPLOYMENT },
+          sandbox: {
+            engineGuard: { callerSecret: TEST_CALLER_SECRET },
+            dockerEngine: { url: relay.url },
+          },
+        }),
+      });
+      const routes = new DeviceEngineRoutes(pairings, config, () => true);
+      const profile: DockerProfile = {
+        identity: {
+          orgId: "org",
+          deviceId: DEVICE_ID,
+          generation: randomUUID(),
+          provider: "device-docker",
+          deploymentId: DEPLOYMENT,
+          engineId: row.engine_id,
+          resourceId: "f".repeat(64),
+          allocationId: randomUUID(),
+          role: "instance",
+          fence: "9",
+        },
+        fileSystem: { allocationId: randomUUID() },
+        image: SANDBOX_IMAGE,
+        egressImage: EGRESS_IMAGE,
+        agentDigest: "d".repeat(64),
+        runtime: "runc",
+        memory: 536870912,
+        nanoCpus: 1_000_000_000,
+        diskMb: 1024,
+        egress: { network: "cap-sandbox", deniedCidrs: [], refuseOpenNetwork: false },
+      };
+      const sim = startDockerSim(env.d, profile.agentDigest);
+      const name = dockerNames(DEVICE_ID, profile.identity.generation).container;
+      const body = dockerContainerBody(profile);
+      sim.containers.set(name, { name, id: profile.identity.resourceId, body, status: "running" });
+      const opened = await routes.open({
+        placement: { kind: "isolated" },
+        images: { sandbox: SANDBOX_IMAGE, egress: EGRESS_IMAGE },
+        deviceId: DEVICE_ID,
+        egressNetwork: "cap-sandbox",
+        bind: async () => true,
+        secret: () => "",
+        signal,
+      });
+      try {
+        expect((await opened.route.attest(signal)).runtime).toBe("runsc");
+      } finally {
+        opened.close();
+      }
+      expect(row.mode).toBe("paired");
+      const tags = ["01912345-0000-7000-8000-000000000001"];
+      const stop = (target: DockerProfile) =>
+        withOrgScope("org", () => routes.stopLaunches(target, tags, signal, async () => {}));
+      await expect(stop(profile)).resolves.toBeUndefined();
+      const commands = env.d
+        .business()
+        .filter((r) => r.method === "POST" && r.path.endsWith("/exec"));
+      expect(commands.map((r) => JSON.parse(r.body.toString()).Cmd)).toEqual([
+        ["/opt/cap/supervisor", "kill", ...tags],
+      ]);
+      env.d.requests.length = 0;
+      for (const mismatch of [
+        { runtime: "runsc" as const },
+        { memory: profile.memory * 2 },
+        { identity: { ...profile.identity, allocationId: randomUUID() } },
+        { identity: { ...profile.identity, resourceId: "e".repeat(64) } },
+      ]) {
+        await expect(stop({ ...profile, ...mismatch })).rejects.toThrow();
+      }
+      expect(env.d.business().every((r) => r.method === "GET")).toBe(true);
+      env.d.requests.length = 0;
+      env.d.info = { ...(apparmor ? sharedInfo : withoutArmor), Runtimes: {} };
+      await expect(stop(profile)).rejects.toThrow();
+      expect(env.d.business()).toEqual([]);
+    },
+  );
+
+  it.each([sharedInfo, withoutArmor])(
+    "requires fresh exact runsc evidence from each side independently %#",
+    async (info) => {
+      const env = await lab({ sameDaemon: true, runtime: "runsc" });
+      const loose = {
+        ...info,
+        Runtimes: { runsc: { path: "runsc", runtimeArgs: ["--oci-seccomp", "--debug"] } },
+      };
+      const readings = [loose, info, info, loose];
+      env.d.reply = (req) =>
+        req.path === "/v1.44/info" ? jsonReply(200, readings.shift()) : undefined;
+      await refusedWith(env, "peer_same_engine");
+      await refusedWith(env, "peer_invalid");
+      expect(readings).toHaveLength(0);
+    },
+  );
 
   it("rejects a runsc proof signed with another key on the shared daemon", async () => {
     const env = await lab({ sameDaemon: true, runtime: "runsc", ownKey: true });
@@ -302,11 +348,14 @@ describe("the paired attest", () => {
     await refusedWith(env, "peer_key_mismatch");
   });
 
-  it("refuses a shared Engine on a userns guard even if runsc is registered", async () => {
-    const env = await lab({ sameDaemon: true });
-    env.d.info = sharedInfo;
-    await refusedWith(env, "peer_same_engine");
-  });
+  it.each([sharedInfo, withoutArmor])(
+    "refuses a shared Engine on a userns guard even if runsc is registered %#",
+    async (info) => {
+      const env = await lab({ sameDaemon: true });
+      env.d.info = info;
+      await refusedWith(env, "peer_same_engine");
+    },
+  );
 
   it("refuses with zero forwarded when D and I are one daemon", async () => {
     const env = await lab({ sameDaemon: true });
@@ -318,23 +367,28 @@ describe("the paired attest", () => {
     await refusedWith(env, "peer_key_mismatch");
   });
 
-  it("refuses a replayed answer recorded for another nonce", async () => {
-    const env = await lab({ probe: "custom" });
-    const real = join(env.tmp.dir, "real");
-    const probe = await startEnginePeerProbe({
-      ...ENGINE_OWNER,
-      listen: real,
-      engineSocket: env.i.path,
-      keyPath: env.keyPath,
-    });
-    cleanups.push(probe.close);
-    const recorded = await exchangePeerProbe(real, randomBytes(32), 1_000);
-    expect(recorded).toHaveLength(64);
-    await listen(env.probeSocket, (socket) => {
-      socket.once("data", () => socket.end(recorded));
-    });
-    await refusedWith(env, "peer_key_mismatch");
-  });
+  it.each([false, true])(
+    "refuses a replayed answer for another nonce (shared without AppArmor %s)",
+    async (shared) => {
+      const env = await lab({ probe: "custom", sameDaemon: shared });
+      if (shared) env.d.info = withoutArmor;
+      const real = join(env.tmp.dir, "real");
+      const probe = await startEnginePeerProbe({
+        ...ENGINE_OWNER,
+        listen: real,
+        runtime: shared ? "runsc" : "userns",
+        engineSocket: env.i.path,
+        keyPath: env.keyPath,
+      });
+      cleanups.push(probe.close);
+      const recorded = await exchangePeerProbe(real, randomBytes(32), 1_000);
+      expect(recorded).toHaveLength(64);
+      await listen(env.probeSocket, (socket) => {
+        socket.once("data", () => socket.end(recorded));
+      });
+      await refusedWith(env, "peer_key_mismatch");
+    },
+  );
 
   it("refuses when the configured probe socket has no listener", async () => {
     const env = await lab({ probe: "none" });
@@ -387,8 +441,9 @@ describe("container creates in paired mode", () => {
     Options: { "com.docker.network.bridge.inhibit_ipv4": "true" },
     Labels: { "dev.capybara.owner": "kernel" },
   };
-  async function create(hostConfig: Record<string, unknown>, image: string) {
-    const env = await lab();
+  async function create(hostConfig: Record<string, unknown>, image: string, shared = false) {
+    const env = await lab(shared ? { sameDaemon: true, runtime: "runsc" } : {});
+    if (shared) env.d.info = withoutArmor;
     // the device's internal network and the egress network (C4b): each create joins its own
     env.d.networks.set(DEVICE_NETWORK, network);
     env.d.networks.set("cap-sandbox", {
@@ -412,6 +467,17 @@ describe("container creates in paired mode", () => {
       creates: env.d.requests.filter((r) => r.path.startsWith("/v1.44/containers/create")),
     };
   }
+
+  it.each([SANDBOX_IMAGE, EGRESS_IMAGE])(
+    "forces runsc for %s on a shared Engine without AppArmor",
+    async (image) => {
+      const good = await create({ Runtime: "runsc" }, image, true);
+      expect(good.created.status).toBe(201);
+      const bad = await create({ Runtime: "runc" }, image, true);
+      expect(bad.created.status).toBe(403);
+      expect(bad.creates).toEqual([]);
+    },
+  );
 
   it.each([
     ["the sandbox image", SANDBOX_IMAGE],

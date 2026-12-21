@@ -170,18 +170,20 @@ beforeAll(async () => {
     ["same", engine],
     ["different", engine],
     ["fixture", peer.path],
+    ["enrollment", peer.path],
   ] as const) {
     const probeSocket = join(dir, `${name}-p`);
+    const fixture = name === "fixture" || name === "enrollment";
     const guard = await startDeviceEngineGuard({
-      ...(await owner(name === "fixture" ? d.path : engine)),
+      ...(await owner(fixture ? d.path : engine)),
       keyPath,
       listen: join(dir, name),
       deploymentId,
       callerSecret: TEST_CALLER_SECRET,
-      images: name === "fixture" ? { sandbox: SANDBOX_IMAGE, egress: EGRESS_IMAGE } : images,
+      images: fixture ? { sandbox: SANDBOX_IMAGE, egress: EGRESS_IMAGE } : images,
       ...(probeEngine && { probeSocket }),
       limits: { connections: 8, perSource: 4, attestBurst: 1024 },
-      allowMissingSourceForTests: !real,
+      allowMissingSourceForTests: !real && name !== "enrollment",
     });
     guards.set(name, guard);
     cleanup.push(guard.close);
@@ -398,8 +400,13 @@ it("T4 refuses a changed Engine until explicit enrollment, then proves the old r
       retry.close();
     }
     expect(d.business()).toEqual([]);
-    const measured = await routes(1).measure(signal);
-    await pairing(1).reenroll(measured, deploymentId);
+    if (!liveSocket) relay.target(join(dir, "enrollment"), true);
+    try {
+      const measured = await routes(1).measure(signal);
+      await pairing(1).reenroll(measured, deploymentId);
+    } finally {
+      target("fixture");
+    }
     const next = await open(0, isolated);
     try {
       await next.route.attest(signal);

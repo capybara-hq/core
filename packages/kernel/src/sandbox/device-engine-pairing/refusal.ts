@@ -16,7 +16,7 @@ export const ENGINE_ROUTE_REASONS = [
   "answer_invalid",
   /** The guard runs with the test-only source opt-out, outside the kernel's test config. */
   "test_source_flag",
-  /** seccomp, AppArmor or cgroup v2 is off or not reported. */
+  /** Missing builtin seccomp, cgroup v2 or the AppArmor protection required by this placement. */
   "facts_missing",
   "runsc_missing",
   "peer_unverified",

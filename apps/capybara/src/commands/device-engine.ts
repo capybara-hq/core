@@ -2,6 +2,7 @@ import {
   type DeviceEngineCli,
   type DeviceEngineMeasurement,
   type DeviceEnginePairingState,
+  deviceEngineEnrollmentRefusal,
   deviceEngineEnrollRefusalMessage,
 } from "@capybara-hq/kernel";
 import { readLine } from "./admin-create.js";
@@ -48,6 +49,7 @@ function describe(m: DeviceEngineMeasurement, state: DeviceEnginePairingState): 
     `  source header: ${present(m.allowMissingSourceForTests, "NOT required (DEVICE_ENGINE_ALLOW_MISSING_SOURCE_FOR_TESTS, tests only)", "required")}`,
     "",
     `Impact: ${impact}`,
+    "Confirmation triggers a fresh measurement. A changed Engine or proof cancels enrollment.",
     "Only the record's Engine tag, mode and generation change; no device, allocation or stop record is written.",
   ];
 }
@@ -78,6 +80,12 @@ export async function runDeviceEngineEnroll(
     if (measured.allowMissingSourceForTests) {
       io.stderr.write(
         "capybara: the guard runs with DEVICE_ENGINE_ALLOW_MISSING_SOURCE_FOR_TESTS, which only tests may set; remove it from the guard's environment and restart the guard first\n",
+      );
+      return 1;
+    }
+    if (deviceEngineEnrollmentRefusal(measured)) {
+      io.stderr.write(
+        "capybara: Engine proof refused. Require builtin seccomp and cgroup v2. Without AppArmor, both guards must verify a shared runsc Engine.\n",
       );
       return 1;
     }

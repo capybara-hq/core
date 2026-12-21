@@ -427,6 +427,7 @@ export async function startProxyRelay(guardSocket: string) {
   const live = new Set<Socket>();
   let dials = 0;
   let target = guardSocket;
+  let measurementOnly = false;
   let intercept: ((line: string) => "drop" | string | undefined) | undefined;
   const server = createServer((client) => {
     dials++;
@@ -437,7 +438,19 @@ export async function startProxyRelay(guardSocket: string) {
       socket.on("error", () => socket.destroy());
     }
     let replaced = false;
+    const addSource = measurementOnly;
+    let pending = "";
     client.on("data", (chunk: Buffer) => {
+      // Emulate HAProxy on dedicated measurement connections (two bodyless GETs only).
+      if (addSource) {
+        pending += chunk.toString("latin1");
+        if (!pending.endsWith("\r\n\r\n")) return;
+        if (!/^GET \/_capybara\/(challenge|attest) HTTP\/1\.1\r\n/.test(pending))
+          return client.destroy();
+        upstream.write(`${pending.slice(0, -2)}x-capybara-src: 127.0.0.1\r\n\r\n`, "latin1");
+        pending = "";
+        return;
+      }
       const action = replaced
         ? undefined
         : intercept?.(chunk.toString("latin1").split("\r\n", 1)[0] ?? "");
@@ -474,8 +487,9 @@ export async function startProxyRelay(guardSocket: string) {
       return dials;
     },
     /** Points later connections at another guard socket. */
-    target(path: string) {
+    target(path: string, withMeasurementSource = false) {
       target = path;
+      measurementOnly = withMeasurementSource;
     },
     /** Cuts every connection the relay holds (a proxy restart). */
     cut() {

@@ -6,6 +6,7 @@ import {
   createLogger,
   type DeviceEngineMeasurement,
   type DeviceEnginePairingState,
+  deviceEngineEnrollmentRefusal,
   KernelConfigSchema,
   loadConfig,
   OFFICIAL_IMAGE_MARKER,
@@ -123,9 +124,12 @@ export function describeGuardCheck(
     return `Device Engine guard: not reachable or refused (${typeof reason === "string" ? reason : e instanceof Error ? e.message : String(e)})`;
   }
   const m = result.measured;
-  return m.allowMissingSourceForTests
-    ? `Device Engine guard: runs with ${ALLOW_MISSING_SOURCE}: every kernel route refuses it (test_source_flag). Remove it and restart the guard.`
-    : `Device Engine guard: attested through sandbox-proxy (mode ${m.mode}); the source header is required`;
+  const armor = m.apparmor === true ? "on" : m.apparmor === false ? "off" : "unknown";
+  if (m.allowMissingSourceForTests)
+    return `Device Engine guard: runs with ${ALLOW_MISSING_SOURCE}: every kernel route refuses it (test_source_flag). Remove it and restart the guard. AppArmor: ${armor}`;
+  if (!m.deploymentMatches || deviceEngineEnrollmentRefusal(m))
+    return `Device Engine guard: proof refused (mode ${m.mode}). AppArmor: ${armor}`;
+  return `Device Engine guard: attested through sandbox-proxy (mode ${m.mode}); the source header is required. AppArmor: ${armor}${m.peerSharedRunsc ? ", shared runsc verified" : ""}`;
 }
 
 /** The guard's test-only switch (#2304): it accepts requests without the proxy's source header. */
@@ -163,17 +167,14 @@ export function describePairing(state: DeviceEnginePairingState): string[] {
   ];
 }
 
-/**
- * The fail-closed AppArmor rule (#2304 refuses every attest whose Engine reports no AppArmor) and
- * what it means on an SELinux host, with the fix. `selinux`: whether this host has SELinux active
- * (undefined: not known here, inside a container).
- */
+/** Local LSM status is diagnostic only. The two live guard measurements determine admission. */
 export function appArmorNote(selinux: boolean | undefined): string[] {
   return [
-    selinux === true
-      ? "Device Engine: SELinux is active on this host. The device-engine guard refuses every attest without AppArmor, so Docker devices here are refused: the attest fails closed (device.unavailable)."
-      : "Device Engine: the device-engine guard refuses every attest without AppArmor; on an SELinux host (Fedora, RHEL and derivatives) Docker reports no AppArmor, so Docker devices fail closed (device.unavailable).",
-    "  Fix: run the device Engine on a host with AppArmor enabled (Debian or Ubuntu: the apparmor service on, Docker restarted) and check that `docker info --format '{{.SecurityOptions}}'` lists name=apparmor and name=seccomp,profile=builtin.",
+    ...(selinux === true
+      ? ["Device Engine: SELinux is active on this host. Keep host protections enabled."]
+      : []),
+    "Device Engine: without AppArmor, admission fails closed unless both guards verify the same shared runsc Engine and extensions, devices and egress all use runsc. A local OS check cannot verify pairing.",
+    "  Fix: enable AppArmor for device-only or distinct Engines. Check Docker security options and run capybara doctor isolation inside a kernel container to measure the guard.",
   ];
 }
 

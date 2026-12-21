@@ -1,4 +1,5 @@
 import { createConnection, type Socket } from "node:net";
+import type { KernelConfigService } from "../../infra/config/kernel-config.service.js";
 import { CALLER_HEADER, CHALLENGE_PATH, callerProof } from "../device-engine-guard/caller.js";
 import {
   ByteReader,
@@ -305,4 +306,28 @@ async function demultiplex(reader: ByteReader, maxStdout: number): Promise<Buffe
 /** A gateway status: the proxy answered for a guard it could not reach. */
 function unreachable(status: number) {
   if (status === 502 || status === 503 || status === 504) refuseRoute("route_unreachable");
+}
+
+export function configured(config: KernelConfigService) {
+  const c = config.get();
+  const secret = c.sandbox.engineGuard.callerSecret;
+  const deploymentId = c.deployment.id;
+  const url = c.sandbox.dockerEngine.url;
+  if (!secret || !deploymentId || !url) return undefined;
+  return { secret, deploymentId, origin: new URL(url).origin };
+}
+
+/** Never reuse the connection that supplied an enrollment candidate. */
+export async function measureDeviceEngine(
+  config: KernelConfigService,
+  signal: AbortSignal,
+): Promise<AttestAnswer> {
+  const settings = configured(config);
+  if (!settings) refuseRoute("route_unconfigured");
+  const connection = await GuardConnection.open(settings.origin, signal);
+  try {
+    return await connection.attest(settings.secret, signal);
+  } finally {
+    connection.close();
+  }
 }

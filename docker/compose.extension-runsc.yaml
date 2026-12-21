@@ -2,7 +2,7 @@
 # Use with compose.yaml and --profile extension-isolation, without the dedicated host overlays.
 # Requires Compose volume.subpath support, bundled Postgres, CAPYBARA_VERSION,
 # CAPYBARA_EXTENSION_GUARD_DIGEST and CAPYBARA_EXTENSION_RUNTIME_IMAGE_ID.
-# Shared pairing requires both guards to verify runsc. Device AppArmor checks still apply.
+# Shared pairing requires both guards to verify runsc. Only this authenticated shared placement may report AppArmor off.
 x-isolation: &isolation
   CAPYBARA_EXTENSION_HOST__ISOLATION__ENGINE_URL: http://extension-engine-proxy:2375
   CAPYBARA_EXTENSION_HOST__ISOLATION__RUNTIME: runsc

@@ -1264,7 +1264,9 @@ details; the same list applies on [Kubernetes](#isolated-extensions-on-kubernete
 
 #### Host preflight
 
-Before enabling isolation, verify the host prerequisites.
+The precheck below covers the default dedicated userns Engine. For the opt-in
+[shared runsc overlay](../../docker/compose.extension-runsc.yaml), also verify
+[device pairing](#apparmor-and-shared-runsc) through both live guards.
 
 - Linux cgroup v2 with CPU quota and period, memory, swap and PID limits, and the built-in
   seccomp profile.
@@ -1930,14 +1932,35 @@ api / worker / gateway ── internal "sandbox" network ──► sandbox-proxy
   (`/device/stream`) and `api` for plugin UI routes. A role that cannot reach the proxy breaks its
   part (for example the live view never opens), so all three join the network; `web` never does.
 
-**Docker Desktop is not supported for Docker devices.** The guard checks the Docker socket on every
+#### AppArmor and shared runsc
+
+The device Engine requires AppArmor in device-only and dual-Engine deployments.
+The separate userns isolation Engine has no AppArmor requirement. If the device Engine
+lacks AppArmor, the only eligible layout uses
+the same authenticated Engine for extensions, device instances and egress proxies. All three
+must use runsc. Both guards must independently verify the runtime path with exactly
+`--oci-seccomp`, builtin seccomp, cgroup v2 and its controllers. Docker SELinux labelling is
+incompatible with this layout. Keep host protections enabled. Installing runsc or checking
+the host OS alone cannot establish the shared proof. Upgrade the kernel and both guards together.
+A missing or invalid AppArmor measurement fails closed. There is no fallback to runc.
+
+Run `capybara doctor isolation` inside a kernel container to see the measured AppArmor fact
+and pairing status. An explicit `off` with verified shared runsc still requires a fresh proof
+for each operation. A stop owed for an older runc instance verifies that exact instance under
+the current guard policy and cannot authorize new runc work.
+
+#### Docker Desktop
+
+Docker Desktop is not supported for Docker devices. The guard checks the Docker socket on every
 open: a socket, owned by root and by the configured non-zero docker group, not writable by others.
 Inside Docker Desktop's VM the socket is `root:root` (gid 0), so every attest is refused and Docker
 devices stay unavailable (the rest of the deployment works). A Linux host with the usual
 `root:docker` socket is fine. `capybara doctor isolation` on the host checks the socket the same
 way.
 
-**Backups and the device Engine key.** The guard's key K lives on the `device-engine-key` volume
+#### Backups and the device Engine key
+
+The guard's key K lives on the `device-engine-key` volume
 (labelled `dev.capybara.backup=exclude`). The guard creates it once and never regenerates it.
 **Exclude that volume from every backup** (with volume-level backups, skip
 `<project>_device-engine-key`; with host snapshots, exclude its mount point under
@@ -1945,18 +1968,20 @@ way.
 from K:
 
 - After a host or PostgreSQL restore, the restored record meets a new K. Every tag differs, and
-  every Docker device fails closed as `device.unavailable` until the super admin re-enrolls.
+  every Docker device fails closed as `device.unavailable`. Existing devices block re-enrollment.
 - Losing K has the same effect, and is the intended way to force it.
-- To recover, run inside a kernel container, after the restore:
+- After a restore, run the diagnostic inside a kernel container. Run enrollment only if there
+  are no Docker device records.
 
   ```bash
   docker compose exec api node /app/bin/capybara.mjs doctor isolation   # the guard and the record
   docker compose exec -it api node /app/bin/capybara.mjs device-engine enroll
   ```
 
-  `enroll` shows the measured facts and the impact, and writes only the record's tag, mode and
-  generation. If the daemon is the same one, every container is reachable again; if it changed,
-  the devices' instances are gone and are recreated on next use.
+  `enroll` shows the measured facts and impact. It measures again after confirmation, including
+  with `--yes`. A failed or changed measurement leaves the pairing and generation unchanged.
+  Enrollment requires zero Docker devices across all organizations, including deleted devices.
+  The command updates the pairing record and its audit only.
 
 Isolation (runc or gVisor), egress allowlists and limits are described in
 [the device-docker README](https://github.com/capybara-hq/plugins/blob/main/plugins/device-docker/README.md).

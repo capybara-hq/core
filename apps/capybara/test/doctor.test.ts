@@ -259,7 +259,7 @@ describe("doctor isolation: the device Engine", () => {
     }
   });
 
-  it("says that a missing AppArmor fails closed on SELinux hosts, with the fix", async () => {
+  it("explains the shared proof requirement without deriving readiness from SELinux", async () => {
     const { io, output } = captureIo();
     await runDoctorIsolation({ precheckArgs: [] }, io, {
       fileExists: () => false,
@@ -270,7 +270,9 @@ describe("doctor isolation: the device Engine", () => {
     });
     const text = output().stdout;
     expect(text).toContain("SELinux is active on this host");
-    expect(text).toContain("refuses every attest without AppArmor");
+    expect(text).toContain("shared runsc");
+    expect(text).toContain("both guards");
+    expect(text).toContain("cannot verify");
     expect(text).toContain("fails closed");
     expect(text).toContain("Fix:");
   });
@@ -349,6 +351,16 @@ describe("doctor isolation: the device Engine", () => {
       allowMissingSourceForTests: false,
     };
     for (const [guard, expected] of [
+      [
+        async () => ({
+          ...measured,
+          mode: "paired" as const,
+          apparmor: false,
+          peerSharedRunsc: true as const,
+          runsc: true,
+        }),
+        "AppArmor: off, shared runsc verified",
+      ],
       [
         async () => measured,
         "Device Engine guard: attested through sandbox-proxy (mode device-only); the source header is required",

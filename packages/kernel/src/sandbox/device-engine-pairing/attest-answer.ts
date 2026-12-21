@@ -44,8 +44,8 @@ const KEYS = new Set<string>([
 /**
  * The strict parse of the guard's answer: the guard's own JSON rules (bounded size, valid UTF-8,
  * no duplicate or case-conflicting key), an object with only the known keys, and a well-formed
- * tag, deployment ID and mode. A fact that is missing or not a boolean reads as false, so it can
- * only ever refuse (the coordinator's C3 rule).
+ * tag, deployment ID and mode. AppArmor must be explicit because false can qualify on a shared
+ * Engine. Other positive facts count only when explicitly true.
  */
 export function parseAttestAnswer(body: Buffer): AttestAnswer {
   let value: unknown;
@@ -66,6 +66,7 @@ export function parseAttestAnswer(body: Buffer): AttestAnswer {
     (value.peerSharedRunsc !== true || mode !== "paired" || value.peerDistinct !== false)
   )
     refuseRoute("answer_invalid");
+  if (typeof value.apparmor !== "boolean") refuseRoute("answer_invalid");
   const images = isStrictObject(value.images) ? value.images : {};
   const fact = (name: (typeof FACTS)[number]) => value[name] === true;
   return {
@@ -75,7 +76,7 @@ export function parseAttestAnswer(body: Buffer): AttestAnswer {
     peerDistinct: fact("peerDistinct"),
     ...(value.peerSharedRunsc === true && { peerSharedRunsc: true }),
     seccomp: fact("seccomp"),
-    apparmor: fact("apparmor"),
+    apparmor: value.apparmor,
     cgroupV2: fact("cgroupV2"),
     runsc: fact("runsc"),
     userns: fact("userns"),
@@ -102,25 +103,44 @@ export interface EngineRequirement {
   runtime: EngineRuntime;
 }
 
-/**
- * The facts every placement requires, refused when false (never "ok"): seccomp with the builtin
- * profile, AppArmor and cgroup v2 always; the mode the placement requires; in paired mode a
- * verified distinct peer or a shared runsc Engine; runsc registered when the placement forces it. The pinned images are
- * checked per request ({@link imagesReady}), because the image pull may run before they exist.
- */
+type PlacementFacts = Pick<
+  AttestAnswer,
+  "mode" | "seccomp" | "apparmor" | "cgroupV2" | "peerDistinct" | "peerSharedRunsc" | "runsc"
+>;
+
+/** Only a freshly authenticated shared runsc placement can use an explicit negative fact. */
 export function requiredFactsRefusal(
-  answer: AttestAnswer,
+  answer: PlacementFacts,
   required: EngineRequirement,
 ): EngineRouteReason | undefined {
-  if (!answer.seccomp || !answer.apparmor || !answer.cgroupV2) return "facts_missing";
+  if (answer.seccomp !== true || answer.cgroupV2 !== true) return "facts_missing";
+  const shared =
+    required.mode === "paired" &&
+    required.runtime === "runsc" &&
+    answer.mode === "paired" &&
+    answer.peerDistinct === false &&
+    answer.peerSharedRunsc === true;
+  if (answer.apparmor !== true && !(answer.apparmor === false && shared && answer.runsc === true))
+    return "facts_missing";
   if (answer.mode !== required.mode) return "mode_mismatch";
   if (
     required.mode === "paired" &&
-    !answer.peerDistinct &&
-    !(answer.peerSharedRunsc === true && required.runtime === "runsc")
+    !(shared || (answer.peerDistinct === true && answer.peerSharedRunsc === undefined))
   )
     return "peer_unverified";
-  if (required.runtime === "runsc" && !answer.runsc) return "runsc_missing";
+  if (required.runtime === "runsc" && answer.runsc !== true) return "runsc_missing";
+  return undefined;
+}
+
+/** Enrollment measures identity only. Never infer the minimum for the exception from the answer. */
+export function deviceEngineEnrollmentRefusal(
+  answer: PlacementFacts & Pick<AttestAnswer, "allowMissingSourceForTests">,
+): EngineRouteReason | undefined {
+  if (answer.allowMissingSourceForTests !== false) return "test_source_flag";
+  if (answer.apparmor !== true || answer.peerSharedRunsc !== undefined)
+    return requiredFactsRefusal(answer, { mode: "paired", runtime: "runsc" });
+  if (answer.seccomp !== true || answer.cgroupV2 !== true) return "facts_missing";
+  if (answer.mode === "paired" && answer.peerDistinct !== true) return "peer_unverified";
   return undefined;
 }
 

@@ -302,7 +302,7 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
     // The daemon defaults every placement needs refuse here, so they can never read as ok. The
     // runtime (runsc or userns, by S7 and placement) and the pinned images (pulled through this
     // guard) are reported for the kernel route, which must refuse on a false one (C3).
-    if (!facts.seccomp || !facts.apparmor || !facts.cgroupV2) refuse("facts_missing");
+    if (!facts.seccomp || !facts.cgroupV2) refuse("facts_missing");
     const present = async (ref: string) => {
       const image = await engineCall(engine, "GET", `${DEVICE_ENGINE_API}/images/${ref}/json`);
       if (image.status === 404) return false;
@@ -320,6 +320,8 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
       options.probeSocket === undefined
         ? undefined
         : await verifyEnginePeer(options.probeSocket, keys, tag, sharedRunsc, probeMs);
+    // Equal tags qualify only after both guards independently verify the forced runtime.
+    if (!facts.apparmor && !(peer === "shared-runsc" && facts.runsc)) refuse("facts_missing");
     return {
       engineTag: tag.toString("hex"),
       deploymentId: options.deploymentId,
