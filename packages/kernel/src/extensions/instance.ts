@@ -270,6 +270,15 @@ export class ExtensionInstance {
       : "unconfirmed";
   }
 
+  async confirmE2bProvider() {
+    return (
+      this.name === "device-e2b" &&
+      this.isolated &&
+      !this.signal.aborted &&
+      !!(await this.permissionLease?.confirm("provides:device-provider@2"))
+    );
+  }
+
   /** Requires a live provider key and, outside isolation, the explicit host grant. */
   async confirmDockerProvider() {
     const lease = this.permissionLease;

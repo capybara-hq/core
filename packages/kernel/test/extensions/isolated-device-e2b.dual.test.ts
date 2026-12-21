@@ -511,7 +511,15 @@ async function replica(engine = true) {
       invokeIsolatedDevice(provider, bound, { method, args } as never),
     );
   }
-  return { run, revoke, endpoint };
+  return {
+    run,
+    revoke,
+    endpoint,
+    provider,
+    h,
+    controller,
+    lease,
+  };
 }
 it("refuses an isolated registration without the E2B engine before any send", async () => {
   const closed = await replica(false);
@@ -888,4 +896,205 @@ it("binds service launches, chunks requests, closes revoked viewers and enforces
     expect(frames.includes(Buffer.from("service-private-canary").toString("base64"))).toBe(false);
     expect(frames.includes(relayId)).toBe(false);
   }
+});
+
+async function production(host: Awaited<ReturnType<typeof replica>>) {
+  const { ExtensionInstance } = await import("../../src/extensions/instance.js");
+  const { ExtensionRegistry } = await import("../../src/extensions/registry.js");
+  const { InflightTracker } = await import("../../src/extensions/inflight.js");
+  const { DeviceProviders } = await import("../../src/sandbox/providers.js");
+  const { SandboxService } = await import("../../src/sandbox/sandbox.service.js");
+  const { SandboxLeases } = await import("../../src/sandbox/leases.js");
+  const { LockService } = await import("../../src/infra/lock/lock.service.js");
+  const { E2bDispatch } = await import("../../src/sandbox/e2b-dispatch.js");
+  const registry = new ExtensionRegistry();
+  registry.activate({
+    name: "device-e2b",
+    version: "1.0.0",
+    isolated: true,
+    permissionLease: host.lease,
+    confirmE2bProvider: ExtensionInstance.prototype.confirmE2bProvider,
+    revisionKey: "rev",
+    signal: host.controller.signal,
+    provided: new Map([[DEVICE_PROVIDER_EXTENSION_POINT, host.provider]]),
+    inflight: new InflightTracker("device-e2b"),
+  } as never);
+  const providers = new DeviceProviders(
+    registry,
+    undefined,
+    new E2bDispatch(registry, host.h.db, host.h.txHost),
+  );
+
+  const leases = new SandboxLeases(new LockService(redis, log), redis, log);
+  const entry = providers.forDevice("device-e2b");
+  if (!entry) throw Error("Missing E2B entry");
+  const sandbox = Object.assign(Object.create(SandboxService.prototype), {
+    db: host.h.db,
+    txHost: host.h.txHost,
+    providers,
+    leases,
+    log,
+    require: async () => entry,
+    applyLimitsIfRunning: async () => "running",
+    operationIntents: { recordDestruction: vi.fn() },
+  }) as InstanceType<typeof SandboxService>;
+  return { sandbox, leases, providers, entry };
+}
+
+it("binds isolated E2B creation, viewer and reset through SandboxService across replicas", async () => {
+  fault = undefined;
+  const first = await replica();
+  const a = await production(first),
+    b = await production(await replica());
+  const id = randomUUID(),
+    name = `cap-device-${id}`;
+  const signal = AbortSignal.timeout(30000);
+  const { accountAuthority, WORKER_AUTHORITY } = await import(
+    "../../src/sandbox/device-call-authority.js"
+  );
+  const authority = accountAuthority({ accountId: admin, conversationId: "conversation" });
+  await sql`INSERT INTO capybara.devices(id,org_id,owner_kind,owner_account_id,provider) VALUES (${id},${org},'personal',${admin},'device-e2b')`.execute(
+    pool,
+  );
+  await sql`INSERT INTO capybara.device_instances(device_id,org_id,provider,status,generation) VALUES (${id},${org},'device-e2b','creating',1)`.execute(
+    pool,
+  );
+  await withOrgScope(org, async () => {
+    const lease = await a.leases.acquireExclusive(id, signal);
+    const scope = { deviceId: id, lease, authority };
+    const p = a.providers.bound(a.entry, scope).impl;
+    const create = { name, limits, signal };
+    const before = fake.calls.length;
+    await expect(a.entry.impl.createFileSystem(create)).rejects.toThrow();
+    await expect(
+      a.providers.bound(a.entry, { ...scope, authority: undefined }).impl.createFileSystem(create),
+    ).rejects.toThrow();
+    expect(fake.calls.length).toBe(before);
+    const service = "demo.production";
+    const baseline = { ...rules, writeRoots: "instance" as const, publicNetwork: "open" as const };
+    const spec = {
+      name: service,
+      runtime: "node" as const,
+      entry: "index.js",
+      args: [],
+      files: { "index.js": new TextEncoder().encode("production") },
+    };
+    const fs = await p.createFileSystem(create);
+    try {
+      const count = fake.calls.length;
+      const worker = a.providers.bound(a.entry, { ...scope, authority: WORKER_AUTHORITY }).impl;
+      await expect(worker.createFileSystem(create)).rejects.toThrow();
+      await expect(
+        p.createFileSystem({ ...create, name: `cap-device-${randomUUID()}` }),
+      ).rejects.toThrow();
+      expect(await p.createFileSystem(create)).toEqual(fs);
+      expect(fake.calls.length).toBe(count);
+      await sql`UPDATE capybara.device_instances SET fs_status='ready',fs_handle=${JSON.stringify(fs)}::jsonb WHERE device_id=${id}`.execute(
+        pool,
+      );
+      const handle = await p.create({
+        ...create,
+        fileSystem: fs,
+        rules: baseline,
+        fence: { token: 1 },
+      });
+      const installed = {
+        mode: "sandbox",
+        network: { kind: "open-public", hosts: [] },
+        networkGeneration: 2,
+      };
+      await sql`UPDATE capybara.device_instances SET status='running',handle=${JSON.stringify(handle)}::jsonb,generation=2,instance_limits=${JSON.stringify(installed)}::jsonb WHERE device_id=${id}`.execute(
+        pool,
+      );
+      const h = { ...handle, networkFence: { token: 2 } };
+      if (!p.ensureService) throw Error("Missing service method");
+      await expect(
+        p.ensureService({ ...h, networkFence: { token: 1 } }, spec, { rules: baseline }, signal),
+      ).rejects.toThrow();
+      expect(await p.ensureService(h, spec, { rules: baseline }, signal)).toMatchObject({
+        state: "running",
+      });
+    } finally {
+      await lease.release();
+    }
+    const held = await a.sandbox.holdForStream(id, org, signal, async ({ token, live }) =>
+      mintStreamBinding({
+        orgId: org,
+        provider: "device-e2b",
+        deviceId: id,
+        accountId: admin,
+        conversationId: "conversation",
+        rootConversationId: "conversation",
+        holdToken: token,
+        service,
+        ticketHash: randomUUID(),
+        connectionId: token,
+        holdLive: live,
+        connectionLive: () => true,
+        expiresAt: performance.now() + 25000,
+        maxBytes: 100,
+      }),
+    );
+    try {
+      if (!held.p.ensureService) throw Error("Missing reach method");
+      await expect(
+        held.p.ensureService(held.h, spec, { rules: baseline }, held.signal),
+      ).rejects.toThrow();
+      expect(
+        await held.p.ensureService(
+          held.h,
+          { ...spec, entry: "", files: {} },
+          { ifRunning: true, rules: baseline },
+          held.signal,
+        ),
+      ).toMatchObject({ state: "running" });
+      const stream = await held.p.openStream(held.h, { service }, held.signal);
+      await stream.send(Uint8Array.of(1));
+      await first.revoke();
+      await expect(stream.send(Uint8Array.of(2))).rejects.toThrow();
+      await stream.closed;
+    } finally {
+      await held.release();
+    }
+    // cancelBeforeResume must be able to revoke an original tag without waking the VM.
+    const maintenance = await b.leases.acquireExclusive(id, signal);
+    try {
+      const worker = b.providers.bound(b.entry, {
+        deviceId: id,
+        lease: maintenance,
+        authority: WORKER_AUTHORITY,
+      }).impl;
+      const tag = deviceExecTag(Date.now(), randomUUID());
+      await sql`INSERT INTO capybara.device_e2b_tags(org_id,device_id,tag,stopped) VALUES (${org},${id},${tag},false)`.execute(
+        pool,
+      );
+      await worker.suspend(held.h, signal);
+      await sql`UPDATE capybara.device_instances SET status='suspended',generation=3 WHERE device_id=${id}`.execute(
+        pool,
+      );
+      expect(await worker.kill({ id: fs.id }, { tags: [tag] }, signal)).toEqual({
+        killed: [],
+        stopped: [],
+      });
+    } finally {
+      await maintenance.release();
+    }
+    const bound = vi.spyOn(b.providers, "bound");
+    expect(fake.sandboxes.has(fs.id)).toBe(true);
+    await b.sandbox.resetFileSystem(id);
+    expect(bound).toHaveBeenCalledOnce();
+    expect(fake.sandboxes.has(fs.id)).toBe(false);
+    const retired =
+      await sql`SELECT a.state,i.phase FROM capybara.device_provider_allocations a JOIN capybara.device_create_intents i USING(org_id,allocation_id) WHERE a.device_id=${id}`.execute(
+        pool,
+      );
+    expect(retired.rows).toEqual([{ state: "retired", phase: "deleted" }]);
+    // A crash after retirement and before the final instance update must not strand reset.
+    await sql`UPDATE capybara.device_instances SET fs_status='ready',fs_handle=${JSON.stringify(fs)}::jsonb WHERE device_id=${id}`.execute(
+      pool,
+    );
+    const sent = fake.calls.length;
+    await b.sandbox.resetFileSystem(id);
+    expect(fake.calls.length).toBe(sent);
+  });
 });
