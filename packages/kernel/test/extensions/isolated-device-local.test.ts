@@ -1522,3 +1522,38 @@ it("prefers new consent over redelivery of the interrupted snapshot", async () =
     queue.dispose();
   }
 });
+
+it("charges a new snapshot when it replaces an already recorded consent retry", async () => {
+  const seen: Array<[string, boolean]> = [];
+  const waiting = gate(),
+    resume = gate();
+  const q = new CallbackQueue(
+    new CallbackBytes(),
+    async (text, recorded): Promise<undefined | "redeliver"> => {
+      seen.push([text, recorded]);
+      if (text === "first") return "redeliver";
+    },
+    vi.fn(),
+    () => {},
+    async () => {
+      if (seen.length) {
+        waiting.open();
+        await resume.promise;
+      }
+    },
+  );
+  try {
+    q.push("first", false, true);
+    await waiting.promise;
+    q.push("new", false, true);
+    resume.open();
+    await q.drained();
+    expect(seen).toEqual([
+      ["first", false],
+      ["new", false],
+    ]);
+  } finally {
+    resume.open();
+    q.dispose();
+  }
+});

@@ -427,7 +427,7 @@ it("aborts in-flight calls not confirmed at the current epoch by the settle dead
   state.epoch = "2";
   void grants.epochChanged();
   await vi.waitFor(() => expect(confirmed).toHaveBeenCalledTimes(3));
-  grants.fenceStale();
+  grants.fenceStale("1");
   expect(kept?.signal.aborted).toBe(false);
   expect(stuck?.signal.aborted).toBe(true);
   // Idle grants are not rechecked eagerly on an epoch change: only by their next admission.
@@ -553,7 +553,7 @@ it("names a fence that is not a revocation and reports it for in-flight calls on
   check.mockImplementation(() => new Promise(() => {}));
   state.epoch = "2";
   void grants.epochChanged();
-  grants.fenceStale();
+  grants.fenceStale("1");
   expect(reopened?.signal.reason).toMatchObject({
     reason: "recheck_deadline",
     phase: "in_flight",
@@ -686,36 +686,6 @@ it("refuses an epoch-bound confirmation even if the grant revalidates", async ()
   }
 });
 
-it.each(["fenceStale", "fenceAll"] as const)(
-  "scopes paused %s to org, revision and pause epoch",
-  async (method) => {
-    const { grants, state } = epochGrants();
-    const { a, b, revision } = await pauseSockets(grants);
-    async function pause(orgId: string, identity = revision) {
-      const grant = await grants.issue(
-        { plugin: "demo", orgId },
-        async () => true,
-        undefined,
-        identity,
-      );
-      const close = vi.fn();
-      grant?.watchFence?.(close);
-      grant?.release();
-      return close;
-    }
-    const other = await pause("a", instance().signal);
-    state.epoch = "2";
-    const later = await pause("a");
-    grants[method]({ orgId: "a", revision, epoch: "1" });
-    expect(a.close).toHaveBeenCalledWith(true);
-    expect(b.close).not.toHaveBeenCalled();
-    expect(other).not.toHaveBeenCalled();
-    expect(later).not.toHaveBeenCalled();
-    grants[method]({ orgId: "b", revision, epoch: "1" });
-    expect(b.close).toHaveBeenCalledWith(true);
-  },
-);
-
 async function pauseSockets(grants: IsolatedInvocationGrants, refused = false) {
   const revision = instance().signal;
   let down = false;
@@ -771,7 +741,7 @@ it("expires all paused orgs at the last successful read even when they paused la
     maxAgeMs: 3000,
     onChange: () => {},
     onExpired: () => grants.fenceAll(),
-    onSettleDeadline: () => grants.fenceStale(),
+    onSettleDeadline: (previous) => grants.fenceStale(previous),
   });
   const grants = new IsolatedInvocationGrants(epoch, 10);
   try {
@@ -793,22 +763,49 @@ it("expires all paused orgs at the last successful read even when they paused la
   }
 });
 
-it("keeps a later paused socket past an earlier epoch settle", async () => {
+it("settles only sockets still unconfirmed at the superseded epoch", async () => {
   const { grants, state } = epochGrants();
-  const { a, b, revision } = await pauseSockets(grants);
-  state.epoch = "2";
-  const grant = await grants.issue(
-    { plugin: "demo", orgId: "later" },
-    async () => true,
-    undefined,
-    revision,
-  );
-  const later = vi.fn();
-  const remove = grant?.watchFence?.(later);
-  grants.fenceStale("1");
-  expect(a.close).toHaveBeenCalledWith(true);
-  expect(b.close).toHaveBeenCalledWith(true);
-  expect(later).not.toHaveBeenCalled();
-  remove?.();
-  grant?.release();
+  const revision = instance().signal;
+  const fail = new Set<string>();
+  async function connect(orgId: string) {
+    const grant = await grants.issue(
+      { plugin: "demo", orgId },
+      async () => {
+        if (fail.has(orgId)) throw new Error("check unavailable");
+        return true;
+      },
+      undefined,
+      revision,
+    );
+    if (!grant) throw new Error("missing initial grant");
+    const close = vi.fn();
+    const held = holdGrant(
+      { signal: instance().signal, fence: close },
+      revision,
+      grant,
+      () => new Promise(() => {}),
+    );
+    return { close, held };
+  }
+  const a = await connect("a"),
+    b = await connect("b");
+  try {
+    state.epoch = "2";
+    fail.add("a");
+    await grants.epochChanged();
+    expect(a.held.paused()).toBe(true);
+    expect(b.held.paused()).toBe(false);
+    state.epoch = "3";
+    fail.add("b");
+    await grants.epochChanged();
+    expect(b.held.paused()).toBe(true);
+    grants.fenceStale("1");
+    expect(a.close).toHaveBeenCalledWith(true);
+    expect(b.close).not.toHaveBeenCalled();
+    grants.fenceStale("2");
+    expect(b.close).toHaveBeenCalledWith(true);
+  } finally {
+    a.held.release();
+    b.held.release();
+  }
 });

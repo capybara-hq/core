@@ -38,7 +38,10 @@ export class CallbackBytes {
 export class CallbackQueue {
   frames = 0;
   bytes = 0;
-  private pending?: { payload: Buffer } | undefined;
+  private pending?: { payload: Buffer; recorded: boolean } | undefined;
+  get pendingConsent() {
+    return this.pending !== undefined;
+  }
 
   private tail = Promise.resolve();
   private disposed = false;
@@ -48,7 +51,10 @@ export class CallbackQueue {
   private last = performance.now();
   constructor(
     private total: CallbackBytes,
-    private deliver: (text: string) => Promise<void> | Promise<undefined | "redeliver">,
+    private deliver: (
+      text: string,
+      recorded: boolean,
+    ) => Promise<void> | Promise<undefined | "redeliver">,
     private close: (code: number) => void,
     private readonly warn: () => void = () => {},
     private readonly resume: () => Promise<void> = async () => {},
@@ -93,6 +99,8 @@ export class CallbackQueue {
       this.bytes += delta;
       this.total.used += delta;
       this.pending.payload = Buffer.from(text);
+      // A replacement is a new device frame, even when it replaces a host retry.
+      this.pending.recorded = false;
       return;
     }
     if (!this.fits(size, replay, consent)) {
@@ -116,12 +124,12 @@ export class CallbackQueue {
     this.frames++;
     this.bytes += size;
     this.total.used += size;
-    const item = { payload: Buffer.from(text) };
+    const item = { payload: Buffer.from(text), recorded: false };
     if (consent) this.pending = item;
     else this.total.shared += size;
     this.enqueue(item, consent);
   }
-  private enqueue(item: { payload: Buffer }, consent: boolean) {
+  private enqueue(item: { payload: Buffer; recorded: boolean }, consent: boolean) {
     let executing = 0;
     this.tail = this.tail
       .then(async () => {
@@ -137,16 +145,17 @@ export class CallbackQueue {
             await this.resume();
             if (this.disposed) return;
             if (!consent) {
-              await this.deliver(item.payload.toString());
+              await this.deliver(item.payload.toString(), false);
               return;
             }
             this.pending = undefined;
             const text = item.payload.toString();
             executing = item.payload.length;
             item.payload = Buffer.alloc(0);
-            const outcome = await this.deliver(text);
+            const outcome = await this.deliver(text, item.recorded);
             if (outcome === "redeliver" && !this.disposed && !this.pending) {
               executing = 0;
+              item.recorded = true;
               item.payload = Buffer.from(text);
               this.pending = item;
               continue;

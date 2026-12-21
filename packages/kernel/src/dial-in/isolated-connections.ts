@@ -9,6 +9,8 @@ export interface CallbackConnection {
   maxFrameBytes: number;
   connection: NonNullable<DeviceBinding["connection"]>;
   signal: AbortSignal;
+  pendingConsent(): boolean;
+  deferReport(): void;
   ownsLease(): Promise<boolean>;
   current(): Promise<boolean>;
   released(): Promise<boolean>;

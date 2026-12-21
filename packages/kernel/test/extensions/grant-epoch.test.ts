@@ -89,7 +89,7 @@ it("reports a changed epoch and arms the settle deadline 4 s after the last old-
   await vi.advanceTimersByTimeAsync(2_999);
   expect(onSettleDeadline).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1);
-  expect(onSettleDeadline).toHaveBeenCalledOnce();
+  expect(onSettleDeadline).toHaveBeenCalledExactlyOnceWith("7");
   epoch.stop();
 });
 
@@ -127,7 +127,7 @@ it("fences by the deadline, with the slack left under the 5 s bound, when reads 
   expect(onChange).toHaveBeenCalledExactlyOnceWith("8");
   const commitAfter = start + 2_000;
   await vi.advanceTimersByTimeAsync(commitAfter + FENCE_DEADLINE_MS - Date.now());
-  expect(onSettleDeadline).toHaveBeenCalledOnce();
+  expect(onSettleDeadline).toHaveBeenCalledExactlyOnceWith("7");
   // fenced by commit + 4 s: the remaining second absorbs timer and event-loop lag
   expect(Date.now()).toBeLessThanOrEqual(commitAfter + REVOCATION_BOUND_MS - 1_000);
   epoch.stop();

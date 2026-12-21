@@ -331,13 +331,15 @@ class DeviceConnection {
   /** The provider whose `onHello` accepted this connection: it gets `onClose`. */
   private isolated?: ConnectedCallbacks;
   private callbackQueue?: CallbackQueue;
-  private async deliverCallback(text: string) {
+  private deferredReports = 0;
+  private async deliverCallback(text: string, recorded: boolean) {
     if (this.state !== "holding") return;
     const frame = parseDialInMachineFrame(text, this.effectiveCap ?? 0);
     if (frame.type !== "event") throw new Error("Expected event");
     return this.dispatchEvent(
       frame.body,
       isMachineSecurityEvent(frame.body) ? parseDeviceFrame(frame.body, "event") : undefined,
+      recorded,
     );
   }
   private accepted: DialInServing | undefined;
@@ -1047,6 +1049,10 @@ class DeviceConnection {
                 this.current(true)
               );
             }),
+          pendingConsent: () => this.callbackQueue?.pendingConsent === true,
+          deferReport: () => {
+            this.deferredReports++;
+          },
           ownsLease: () => this.ownsLease(),
           released: async () =>
             this.ended.signal.aborted &&
@@ -1069,7 +1075,7 @@ class DeviceConnection {
         const callbacks = this.isolated;
         const queue = new CallbackQueue(
           this.gw.callbackBytes,
-          (text) => this.inOrg(() => this.deliverCallback(text)),
+          (text, recorded) => this.inOrg(() => this.deliverCallback(text, recorded)),
           (code) => {
             void this.close(code, "provider callback capacity");
           },
@@ -1220,9 +1226,11 @@ class DeviceConnection {
   private async dispatchEvent(
     body: unknown,
     event: DeviceBodies["event"] | undefined,
+    recorded = false,
   ): Promise<undefined | "redeliver"> {
     const generation = this.isolated?.pauseGeneration();
-    if (event !== undefined && this.state === "holding") {
+    const deferred = this.deferredReports;
+    if (!recorded && event !== undefined && this.state === "holding") {
       try {
         if (!(await withinDeviceLimit(this.gw.redis, "report", this.deviceId, 10))) {
           await this.close(DEVICE_CLOSE.protocol, "too many device reports");
@@ -1267,12 +1275,12 @@ class DeviceConnection {
       if (!handler.onFrame) return lost();
       await handler.onFrame(this.deviceId, body, this.info());
     } catch (e) {
-      // A grant query failed during this invocation. Even if it already
-      // recovered, retry only the full consent snapshot on this connection.
+      // Only host observations can request redelivery: the grant check
+      // failed or a lifecycle writer blocked the connection report.
       if (
         event?.type === "consent" &&
         this.isolated &&
-        generation !== this.isolated.pauseGeneration()
+        (generation !== this.isolated.pauseGeneration() || deferred !== this.deferredReports)
       )
         return "redeliver";
       await lost();

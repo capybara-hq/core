@@ -778,9 +778,9 @@ A failed recheck evicts the grant and cancels admitted work. The idle socket pau
 the gateway seeks a fresh grant immediately, then with 25 ms exponential backoff capped
 at 250 ms. Revocation and the original stale or expired epoch fences still apply between
 admissions. A periodic check without a pending epoch deadline has a four-second backstop.
-A targeted fence matches the org, loaded revision (its instance abort signal) and epoch
-at pause. A deployment settle timer names the superseded epoch and fences paused sockets
-last confirmed there. Newer confirmations have their own deadlines. A global read outage
+The deployment settle timer passes the superseded epoch through the host. It fences
+only paused sockets last confirmed there, in any org. A socket already confirmed at a
+later epoch has its own deadline. A global read outage
 still fences every org four seconds from the last successful read, within the five-second
 authority bound, even for sockets paused later.
 If a recheck interrupts consent delivery, resume the latest full snapshot after admission.
@@ -800,7 +800,12 @@ successful hello or consent write, the host issues one private report ticket bou
 it. Ordinary `DeviceReports.changed`, tools and HTTP have no ticket. The result goes through
 the existing shared command lease, report parser, device row lock and authority writer.
 Only the connection ticket allows one extra shared holder above the device command cap.
-An exclusive lease or writer intent still blocks it. A stale grant cache under the locks
+An exclusive lease or writer intent still blocks it. Wait for a shared lease for up to one
+report timeout per attempt. A busy wait that expires returns consent to the same socket's
+queue. Repeat while authorized and connected. If a newer snapshot arrived while waiting,
+skip the obsolete report. Only the first delivery of each device snapshot consumes a Redis
+rate credit and records machine consent. A host retry repeats only the authorized callback.
+A stale grant cache under the locks
 rolls back the store. Confirm again outside the transaction and retry only the store with
 10–250 ms exponential backoff within the original report lifetime. Lost leases abort.
 Check the connection and grant before dispatch, after the reply and before the transaction.

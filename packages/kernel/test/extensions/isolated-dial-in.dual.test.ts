@@ -41,7 +41,7 @@ import { KernelConfigService } from "../../src/infra/config/kernel-config.servic
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { currentStore, TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { createLogger } from "../../src/log.js";
-import { DeviceReports } from "../../src/sandbox/device-reports.js";
+import { DEVICE_REPORT_TIMEOUT_MS, DeviceReports } from "../../src/sandbox/device-reports.js";
 import { SandboxLeases } from "../../src/sandbox/leases.js";
 import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
 import { helloEnvelope } from "../helpers/dial-in-machine.js";
@@ -173,15 +173,21 @@ beforeAll(async () => {
       new URL("../fixtures/plugins/isolated-device-provider/index.ts", import.meta.url),
       "utf8",
     )
-  ).replace(
-    "async onFrame(_id, frame) {",
-    `async onFrame(_id, frame) {
+  )
+    .replace(
+      "String(process.pid)",
+      "String(globalThis.consentRevisions?.get(device.deviceId) ?? process.pid)",
+    )
+    .replace(
+      "async onFrame(_id, frame) {",
+      `async onFrame(_id, frame) {
+    if(frame.consent)(globalThis.consentRevisions??=new Map()).set(_id,frame.consent.revision);
     if(frame.consent?.revision===91 && !globalThis.heldConsent){
       globalThis.heldConsent=true;
       process.send("consent-entered");
       await new Promise(resolve=>process.once("message",resolve));
     }`,
-  );
+    );
   const bytes = await pluginTgz({
     manifest: { name: PROVIDER },
     extension: {
@@ -536,6 +542,10 @@ it.each([true, false])(
     await conn.handled;
     // biome-ignore lint/complexity/useLiteralKeys: drive the actual epoch observer and its deadline independently.
     const grants = appB().get(ExtensionHost)["isolatedGrants"];
+    // biome-ignore lint/complexity/useLiteralKeys: exercise the production settle callback.
+    const epoch = appB().get(ExtensionHost)["grantEpoch"];
+    const previous = await epoch.ensureFresh();
+    if (!previous) throw Error("Expected confirmed epoch");
     let down = true,
       attempts = 0;
     const read = authorization.readIsolatedGrant;
@@ -568,7 +578,14 @@ it.each([true, false])(
         expect(reports).toHaveBeenCalledTimes(1);
         expect(conn.state).toBe("holding");
       } else {
-        grants.fenceStale();
+        const settle = vi.spyOn(grants, "fenceStale");
+        try {
+          // biome-ignore lint/complexity/useLiteralKeys: invoke the timer callback without waiting for a wall clock deadline.
+          epoch["options"].onSettleDeadline(previous);
+          expect(settle).toHaveBeenCalledWith(previous);
+        } finally {
+          settle.mockRestore();
+        }
         expect(await m.closed).toBe(1013);
         expect((await stored(m)).consent_revision).toBe(1);
       }
@@ -589,6 +606,7 @@ it("redelivers interrupted in-flight consent after a failed recheck", async () =
   let resume = () => {};
   const callbacks = conn.isolated as { resume(): Promise<void> };
   const resumed = vi.spyOn(callbacks, "resume");
+  const record = vi.spyOn(gateway().consents, "record");
   for (const worker of children)
     worker.once("message", (msg) => {
       if (msg === "consent-entered") {
@@ -617,10 +635,13 @@ it("redelivers interrupted in-flight consent after a failed recheck", async () =
     expect(reports).toHaveBeenCalledTimes(1);
     await reports.mock.results[0]?.value;
     expect((await stored(m)).consent_revision).toBe(91);
+    expect(record).toHaveBeenCalledTimes(1);
+    expect(await gateway().redis.get(`capk:device-rate:report:${m.deviceId}`)).toBe("1");
   } finally {
     down = false;
     spy.mockRestore();
     resumed.mockRestore();
+    record.mockRestore();
     resume();
   }
 });
@@ -655,6 +676,89 @@ it("reconfirms outside the transaction on an epoch crossing under the writer loc
   } finally {
     locks.mockRestore();
     fresh.mockRestore();
+  }
+});
+it("waits through writer intent and a full report lifetime, then refreshes only the newest consent", async () => {
+  const m = await connect(),
+    conn = connection(m.deviceId);
+  await conn.handled;
+  const leases = appB().get(SandboxLeases);
+  const command = await leases.tryShared(m.deviceId, 1);
+  if (!command) throw Error("missing long command lease");
+  const stop = new AbortController();
+  const intent = gate(),
+    blocked = gate(),
+    expired = gate();
+  const exclusive = leases.tryExclusive.bind(leases);
+  const acquire = vi.spyOn(leases, "tryExclusive").mockImplementation(async (id, options) => {
+    const result = await exclusive(id, options);
+    if (id === m.deviceId && options?.intent && !result) intent.open();
+    return result;
+  });
+  const writer = leases.acquireExclusive(m.deviceId, stop.signal, undefined, { intent: true });
+  const shared = leases.tryShared.bind(leases);
+  let waitingSince: number | undefined;
+  const poll = vi.spyOn(leases, "tryShared").mockImplementation(async (id, cap, token) => {
+    const result = await shared(id, cap, token);
+    if (id === m.deviceId && !result) {
+      waitingSince ??= performance.now();
+      blocked.open();
+      if (
+        reports.mock.calls.length >= 2 &&
+        performance.now() - waitingSince >= DEVICE_REPORT_TIMEOUT_MS
+      )
+        expired.open();
+    }
+    return result;
+  });
+  const invoke = vi.spyOn(IsolatedLanes.prototype, "invoke");
+  const reads = () => invoke.mock.calls.filter(([id]) => id === "device-provider.report");
+  const record = vi.spyOn(gateway().consents, "record");
+  let released = false;
+  let finished = false;
+  reports.mockClear();
+  try {
+    await intent.promise;
+    await conn.onFrame(update(m, 2));
+    await blocked.promise;
+    await command.release();
+    released = true;
+    const held = await writer;
+    expect(await Promise.race([expired.promise.then(() => true), m.closed])).toBe(true);
+    expect(conn.state).toBe("holding");
+    expect(reads()).toHaveLength(0);
+    expect(reports.mock.calls.length).toBeGreaterThanOrEqual(2);
+    await conn.onFrame(update(m, 3));
+    await conn.onFrame(update(m, 4));
+    await held.release();
+    finished = true;
+    await conn.callbackQueue?.drained();
+    expect(conn.state).toBe("holding");
+    expect((await stored(m)).consent_revision).toBe(4);
+    expect(reads()).toHaveLength(1);
+    const row = await withOrgScope(orgId, () =>
+      db
+        .selectFrom("devices")
+        .select("report")
+        .where("org_id", "=", orgId)
+        .where("id", "=", m.deviceId)
+        .executeTakeFirstOrThrow(),
+    );
+    expect(row.report).toMatchObject({ revision: "4" });
+    expect(record.mock.calls.map(([, consent]) => consent.revision)).toEqual([2, 4]);
+    expect(await gateway().redis.get(`capk:device-rate:report:${m.deviceId}`)).toBe("2");
+  } finally {
+    stop.abort();
+    if (!released) await command.release();
+    if (!finished)
+      await writer.then(
+        (l) => l.release(),
+        () => {},
+      );
+    acquire.mockRestore();
+    poll.mockRestore();
+    invoke.mockRestore();
+    record.mockRestore();
   }
 });
 it("refreshes consent with every ordinary command lease occupied", async () => {

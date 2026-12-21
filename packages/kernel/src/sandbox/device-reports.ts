@@ -8,6 +8,7 @@ import {
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import { sql } from "kysely";
 import { type ConnectionReport, takeConnectionReport } from "../dial-in/isolated-connections.js";
+import { ApiError } from "../errors.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform, currentScope, withOrgScope } from "../infra/database/org-scope.js";
@@ -73,7 +74,8 @@ export class DeviceReports {
     private readonly ceilings: Pick<PermissionCeilingWrites, "lock" | "publishLocked">,
     @Inject(DeviceProviders)
     private readonly providers: Pick<DeviceProviders, "forDevice" | "isolatedReport">,
-    @Inject(SandboxLeases) private readonly leases: Pick<SandboxLeases, "tryShared" | "holderLive">,
+    @Inject(SandboxLeases)
+    private readonly leases: Pick<SandboxLeases, "tryShared" | "holderLive" | "acquireShared">,
     @Inject(KernelConfigService) private readonly config: Pick<KernelConfigService, "get">,
     @Optional()
     @Inject(DEVICE_REPORT_TIMEOUT)
@@ -294,16 +296,28 @@ export class DeviceReports {
     // Create and resume lend their exclusive lease. Standalone reports share the command cap.
     // Only a host-minted connection report can borrow one slot above the
     // ordinary command cap. Exclusive leases and pending writers still win.
-    const acquired =
-      isolated && !held
-        ? await this.leases.tryShared(
-            deviceId,
-            this.config.get().sandbox.maxConcurrentCommands + Number(!!report),
-          )
-        : undefined;
+    let acquired: SandboxLease | null | undefined;
+    if (isolated && !held) {
+      const cap = this.config.get().sandbox.maxConcurrentCommands;
+      if (report) {
+        try {
+          acquired = await this.leases.acquireShared(deviceId, cap + 1, signal, this.timeoutMs);
+        } catch (error) {
+          // The host sees the cause before the control codec erases it.
+          // Keep a long writer ahead of readers, even across wait windows.
+          if (error instanceof ApiError && error.code === "sandbox.busy" && !signal.aborted)
+            report.socket.deferReport();
+          throw error;
+        }
+      } else acquired = await this.leases.tryShared(deviceId, cap);
+    }
     const lease = held ?? acquired;
     if (isolated && !lease) throw sandboxBusy();
     try {
+      if (report?.socket.pendingConsent()) {
+        report.socket.deferReport();
+        throw sandboxBusy();
+      }
       const ref =
         "handle" in device ? device : await this.currentRef(entry.plugin, orgId, deviceId);
       // abort-any(rare): one bounded provider call per device report
