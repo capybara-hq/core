@@ -205,10 +205,10 @@ reaches the row, logs, audit or the UI.
 4. plugins PR: README and field description.
 Each security-relevant PR gets an independent high-risk review before merge.
 
-A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
 
 ## AGENTS.md rules touched
 
+- A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
 - **Multi-replica discipline:** build state lives in PG; the job is a BullMQ job with deterministic
   ids, scheduled through the outbox in the request's transaction; the external create writes its
   intent first; polling is a delayed re-enqueue, never a timer.
