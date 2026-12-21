@@ -483,9 +483,11 @@ describe("ForcingKeyRetirement: extension points marked isolatable (2.5b)", () =
 
   it("waits for all live replicas before retiring only dial-in at catalog 17", async () => {
     await clearReplicas();
-    const rev = revision("device-rollout");
+    const rev = revision("device-docker");
+    const third = revision("third-party");
     const base = "execution.provider.unsupported:device-provider@2";
     const dial = `${base}:dial-in`;
+    await record(third, { server: [`${base}:engine`, `${base}:cloud`] });
     await record(rev, { server: [dial, `${base}:engine`, `${base}:cloud`] });
     await replica("old", { catalog: 16, status: true });
     await replica("current", { catalog: 17, status: true });
@@ -505,6 +507,7 @@ describe("ForcingKeyRetirement: extension points marked isolatable (2.5b)", () =
       raw,
     );
     await retirement.retireIsolatedPoints();
+    expect((await grants.live(third))?.retiredForcing.server ?? []).toEqual([]);
     expect((await grants.live(rev))?.retiredForcing.server?.slice().sort()).toEqual(
       [dial, `${base}:engine`, `${base}:cloud`].sort(),
     );

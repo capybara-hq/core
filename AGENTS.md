@@ -131,10 +131,7 @@ Each line is a rule you must not miss; a linked `Rules from AGENTS.md` skill sec
   contain no dots. [writing-tools](.agents/skills/writing-tools/SKILL.md)
 - **Model providers:** no retries inside the extension; only `chat`, `embedding` and
   `image_generation` are callable; disabled models are refused; usage captures price and currency. [writing-model-providers](.agents/skills/writing-model-providers/SKILL.md#rules-from-agentsmd)
-- **Device transports:** catalog 17 isolates supported dial-in. Catalog 18 admits isolated engine
-  and cloud providers only through the named kernel Docker and E2B brokers. Reject mixed and
-  unknown transports before setup. [writing-device-providers](.agents/skills/writing-device-providers/SKILL.md#isolated-device-providers)
-- **Sandboxes:** bind each device to its provider for life. Enforce per-call `OperationRules` for
+- **Sandboxes:** bind providers for life. Only verified Docker/E2B brokers isolate engine/cloud. Enforce per-call `OperationRules` for
   write roots and network access. Private hosts require grants. Sandbox loopback is open.
   Browser needs a loopback port grant. Review every command and outside write, fail closed, kill on abort
   and never publish the socket proxy on a host address. [writing-device-providers](.agents/skills/writing-device-providers/SKILL.md#rules-from-agentsmd)

@@ -412,6 +412,7 @@ async function replica(engine = true) {
     await leases.fence(fixture.name);
   }
   const adapter = await isolatedRevision({
+    devicePublisher: { plugin: fixture.name, version: fixture.version, revision: "rev" },
     manifest: fixture,
     section: {
       entry: "./index.mjs",

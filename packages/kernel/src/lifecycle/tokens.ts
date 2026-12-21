@@ -31,7 +31,7 @@ export interface IsolationTestAdmission {
   pushProviderFixture?: true;
   /** No-op since catalog 15. Kept for existing isolation harness callers. */
   objectStoreFixture?: true;
-  /** Test installation guard for the device-local gateway only. */
+  /** Fixture provenance for configured broker archives and the device-local test gateway. Never changes placement. */
   deviceProviderFixture?: true;
   /**
    * Test-only admission of `permissions.deviceAccess` until the device access marking.

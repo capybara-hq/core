@@ -55,7 +55,7 @@ export interface IsolationSeamsInput {
    * `identity-source@1` (catalog 11) and `push-provider@1` (catalog 10) isolatable, and so does
    * `objectStoreFixture` since catalog 15 marks `object-store@1`; they stay accepted until callers
    * stop passing them. `browserFullAccess` lets a plugin's client run in the page beside its
-   * isolated server. `deviceProviderFixture` only enables the device-local test gateway.
+   * isolated server. `deviceProviderFixture` substitutes test archive provenance or enables the device-local test gateway. It never changes placement.
    * `channelFixture` admits `channel@1` before its catalog marking.
    * `deviceAccessFixture` admits an isolated server whose host services run on devices with
    * full access (5.1e): the harness records the device realm in the revision's grant, as a

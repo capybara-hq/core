@@ -617,6 +617,69 @@ it.each([
     expect(lease.confirm).toHaveBeenCalledWith(key);
   },
 );
+it("keeps a third-party work implementation separate from both host rows", async () => {
+  const registry = new ExtensionRegistry();
+  const report = vi.fn(async () => ({ state: "third-party" }));
+  const impl = {
+    ...Object.fromEntries([...DOCKER_TRANSPORT_METHODS].map((m) => [m, vi.fn()])),
+    declarations: DOCKER_TRANSPORT_DECLARATIONS,
+    report,
+  };
+  registry.activate({
+    name: "third-party",
+    version: "1",
+    isolated: false,
+    inflight: {
+      keyed: () => ({ run: (s: AbortSignal, fn: (s: AbortSignal) => unknown) => fn(s) }),
+    },
+    provided: new Map([["device-provider@2", impl]]),
+  } as unknown as ExtensionInstance);
+  const docker = { facade: vi.fn() },
+    e2b = { facade: vi.fn() };
+  const providers = new DeviceProviders(registry, docker as never, e2b as never);
+  const entry = providers.forDevice("third-party");
+  if (!entry) throw Error("Missing third-party provider");
+  await (entry.impl.report as unknown as typeof report)();
+  expect(report).toHaveBeenCalledOnce();
+  expect(docker.facade).not.toHaveBeenCalled();
+  expect(e2b.facade).not.toHaveBeenCalled();
+});
+
+it("does not open a child for a reserved name without matching archive evidence", async () => {
+  const manifest = {
+    name: "device-docker",
+    version: "1.0.0",
+    permissions: {},
+    config: { deployment: [], org: [] },
+    requires: [],
+    optional: [],
+    provides: ["device-provider@2"],
+  };
+  const spawn = vi.fn(() => {
+    throw Error("entered child preparation");
+  });
+  for (const devicePublisher of [
+    undefined,
+    { plugin: "device-e2b", version: "1.0.0", revision: "rev" },
+    { plugin: "device-docker", version: "1.0.0", revision: "previous" },
+  ]) {
+    await expect(
+      isolatedRevision({
+        manifest,
+        section: { entry: "./index.mjs", manifest },
+        roles: ["worker"],
+        broker: { plugin: manifest.name },
+        revision: "rev",
+        devicePublisher,
+        get sandbox() {
+          return spawn();
+        },
+      } as never),
+    ).rejects.toThrow();
+    expect(spawn).not.toHaveBeenCalled();
+  }
+});
+
 it("refuses a renamed Docker provider before child setup", async () => {
   const manifest = {
     name: "renamed-docker",

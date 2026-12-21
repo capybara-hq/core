@@ -826,6 +826,7 @@ it("refuses a swapped engine before invoking the child", async () => {
   await expect(t.run()).rejects.toThrow("Device provider failed");
   expect(invoke).not.toHaveBeenCalled();
   expect(f.route.send).not.toHaveBeenCalled();
+  expect(t.readEnv).not.toHaveBeenCalled();
   closed(f);
 });
 
@@ -936,7 +937,6 @@ it.each(["success", "forged", "stale"])(
             return scenario === "forged" ? null : reply.value;
           },
         },
-        // the E2B transport is unmarked (#2312): only the isolated test grant reaches it
       }),
     );
     if (scenario === "forged") await expect(run).rejects.toThrow(unknown);

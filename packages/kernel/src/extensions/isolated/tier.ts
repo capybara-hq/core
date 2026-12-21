@@ -5,6 +5,7 @@ import type { ExtensionBlobs } from "../blobs.js";
 import type { LoadedBootstrapManifest } from "../bootstrap-extra.js";
 import {
   DEVICE_ACCESS_SEAM_ENTRY,
+  deviceBrokerName,
   type ExecutionDecision,
   executionDecision,
   HOST_NO_ISOLATION_KEY,
@@ -28,6 +29,7 @@ import type { GrantSurface } from "../revocation-leases.js";
 import {
   assertIsolatedSection,
   deploymentConfigIsolatable,
+  e2bDeploymentShape,
   type IsolatedSectionGrant,
   isolatedDeviceProvider,
   isTrustedPublisherRevision,
@@ -277,12 +279,28 @@ export async function installedExtensionTier(
   /** The latest completed bootstrap run's pins; absent: only the built-in pin is trusted. */
   recorded?: RecordedBootstrapPins,
 ): Promise<ExtensionTier> {
+  const broker = deviceBrokerName(extension.name);
+  if (
+    broker &&
+    (extension.section.manifest.name !== extension.name ||
+      extension.section.manifest.version !== extension.version ||
+      !isolatedDeviceProvider(extension.section))
+  )
+    return "refused";
   if (extension.source === "bootstrap") {
     const manifest = await builtin();
     const extra = new Set(manifest.extra?.plugins);
     const pin = manifest.plugins.find(
       (entry) => entry.name === extension.name && !extra.has(entry.name),
     );
+    // Only the built-in Docker pin is equivalent to verified publisher evidence.
+    if (
+      broker &&
+      (extension.name !== "device-docker" ||
+        pin?.source !== "npm" ||
+        pin.npm !== "@capybara-hq/plugin-device-docker")
+    )
+      return "refused";
     if (pin) {
       if (pin.source === "git") return "refused";
       let integrity = pin.integrity;
@@ -293,6 +311,8 @@ export async function installedExtensionTier(
         }
         integrity = pinned;
       }
+      if (broker && (!extension.sha512 || extension.sha512 !== sha512HexOfIntegrity(integrity)))
+        return "refused";
       if (!verifyBytes) return "trusted";
       return integrityOf(await blobs.get(extension.sha256)) === integrity ? "trusted" : "refused";
     }
@@ -304,10 +324,21 @@ export async function installedExtensionTier(
   }
   const evidence = extension.catalogEvidence;
   const marketplace = extension.marketplaceId ?? evidence?.marketplaceId;
+  if (
+    broker &&
+    (extension.source !== "catalog" ||
+      marketplace !== OFFICIAL_MARKETPLACE_ID ||
+      evidence?.npmName !== `@capybara-hq/plugin-${extension.name}` ||
+      !evidence.integrity ||
+      !extension.sha512 ||
+      sha512HexOfIntegrity(evidence.integrity) !== extension.sha512 ||
+      !evidence.proof)
+  )
+    return "refused";
   if (extension.source !== "catalog" || marketplace !== OFFICIAL_MARKETPLACE_ID) {
     return "isolated";
   }
-  if (pinOnly && publisherProofMissing(extension)) {
+  if (!broker && pinOnly && publisherProofMissing(extension)) {
     return pinOnlyTier(extension, pinOnly, blobs, verifyBytes);
   }
   if (
@@ -456,6 +487,7 @@ export function decidePlacement(input: {
 }): RevisionPlacement {
   const { section, grant, host } = input;
   const decision = executionDecision({
+    plugin: input.plugin,
     keys: input.keys,
     server: true,
     ...(section.client !== undefined && { client: {} }),
@@ -479,14 +511,15 @@ export function decidePlacement(input: {
   let placement: PlacementMode;
   const { manifest } = section;
   const device = extensionPointRefs(manifest.provides ?? []).includes("device-provider@2");
-  // Preserve catalog 17's review of unsupported dial-in protocols. Never
-  // promote an unbrokered cloud registration into an in-process fallback.
+  // Ordinary third-party providers retain their full-access requirement.
+  // A reserved identity or a mixed registration cannot take that path.
   const brokerRequired =
     device &&
-    (!manifest.permissions?.dialIn ||
-      manifest.permissions.net?.deviceEngine?.length ||
-      manifest.name === "device-e2b" ||
-      manifest.name === "device-docker");
+    (deviceBrokerName(manifest.name) ||
+      deviceBrokerName(input.plugin) ||
+      (manifest.permissions?.dialIn && manifest.permissions.net?.deviceEngine?.length) ||
+      (manifest.name === "device-local" && !manifest.permissions?.dialIn) ||
+      e2bDeploymentShape(section));
   if (
     brokerRequired &&
     (input.plugin !== manifest.name ||
@@ -535,6 +568,17 @@ export function revisionPlacementOf(
   });
 }
 
+/** Shared by preflight and the running replica's pending status. */
+export function deviceReviewDetail(placement: RevisionPlacement) {
+  const key = placement.uncovered.server?.find(
+    (k) =>
+      k === `${UNQUALIFIED_DEVICE_PROVIDER}:engine` || k === `${UNQUALIFIED_DEVICE_PROVIDER}:cloud`,
+  );
+  return key && !deviceBrokerName(placement.plugin)
+    ? `Third-party device providers require server full access (${key}). Review this revision and acknowledge server access before enabling it.`
+    : undefined;
+}
+
 /**
  * The one placement check of a revision under a live grant (plan task 1.5a), shared by the host's
  * convergence and the install / enable path so they never disagree: whatever the trust tier, a
@@ -559,6 +603,8 @@ export function assertPlacementFits(
       "This device provider requires a supported kernel broker and compatible isolation settings.",
     );
   if (placement.placement === "pending_review") {
+    const deviceDetail = deviceReviewDetail(placement);
+    if (deviceDetail) throw new Error(deviceDetail);
     // its live grant does not cover what this host forces: it would wait for a new review (and
     // the revision serving now would stop), so it does not fit until reviewed again
     const uncovered = Object.entries(placement.uncovered)

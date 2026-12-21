@@ -193,6 +193,7 @@ const sortedRealms = (realms: Partial<Record<ExecutionRealm, readonly string[]>>
 /** The canonical display of a review: what the approver sees, in a stable order. */
 export function reviewDisplay(input: ReviewInput): ReviewDisplay {
   const execution = executionDecision({
+    plugin: input.revision.plugin,
     keys: permissionKeys(input.set),
     server: input.server,
     client: input.client,

@@ -149,7 +149,7 @@ install. Pin the matching sandbox and egress images, Compose contexts, proxy ACL
 bytes together. Verify the same agent in the E2B template and require live network readback.
 Keep Docker service methods disabled until the release policy names the reviewed pair.
 Regenerate the SDK API and Compose approval preseed for the final pins. Roll out only after
-paired runsc and E2B checks pass. Engine and cloud grant reasons retire when every live
+paired runsc and E2B checks pass. Only the reserved Docker and E2B engine and cloud grant reasons retire when every live
 replica reports catalog 18 or later. Unqualified legacy provider grants need fresh review.
 
 `marketplace.commit` in `packages/kernel/bootstrap.json` pins the npm versions and SHA-512 values

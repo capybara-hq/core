@@ -216,7 +216,12 @@ describe("testIsolatedPointsFor", () => {
       testIsolatedPointsFor(seams({ p: { deviceProviderFixture: true } }), "p"),
     ).toBeUndefined();
     expect(
-      executionDecision({ keys: ["provides:device-provider@2"], server: true, host: "available" }),
+      executionDecision({
+        keys: ["provides:device-provider@2"],
+        server: true,
+        host: "available",
+        plugin: "device-docker",
+      }),
     ).toMatchObject({ server: { mode: "isolated" } });
   });
 

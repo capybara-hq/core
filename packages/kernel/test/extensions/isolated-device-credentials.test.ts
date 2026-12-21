@@ -282,7 +282,6 @@ async function run(
       let pending: Promise<unknown> | undefined;
       const config = {
         codec,
-        // the E2B transport is unmarked (#2312): only the isolated test grant reaches it
         store: { db, describe, open },
         effective: async () => ({
           engine: {

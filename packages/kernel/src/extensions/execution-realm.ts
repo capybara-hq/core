@@ -99,7 +99,13 @@ export type ClientRealm = "isolated" | "inPage";
 
 export const HOST_NO_ISOLATION_KEY = "host.no-isolation";
 
+export function deviceBrokerName(plugin: string | undefined) {
+  return plugin === "device-docker" || plugin === "device-e2b";
+}
+
 export interface ExecutionInput {
+  /** A transport mark applies only to the reviewed broker names. Unknown identity keeps full access. */
+  plugin?: string | undefined;
   /** The canonical permission keys of the reviewed revision (`permissionKeys`). */
   keys: readonly string[];
   /** The revision carries server code (an extension entry). */
@@ -205,7 +211,11 @@ function forcedRealm(
       // tests only (the isolation test seam): a fixture point treated as isolatable
       const provided = match.family === "provides" || match.family === "provides.standard";
       // the device access seam entry names no point, so it can never stand for one
-      if (point !== DEVICE_ACCESS_SEAM_ENTRY && testIsolatedPoints?.includes(point))
+      if (
+        point !== DEVICE_ACCESS_SEAM_ENTRY &&
+        point !== "device-provider@2" &&
+        testIsolatedPoints?.includes(point)
+      )
         return undefined;
       const contract = PROVIDER_CONTRACTS[point];
       return {
@@ -329,7 +339,10 @@ export function executionDecision(input: ExecutionInput): ExecutionDecision {
     } else if (forced) {
       if (forced.forcingKey === UNQUALIFIED_DEVICE_PROVIDER) {
         for (const transport of deviceProviderTransports(input.keys)) {
-          if (!ISOLATED_DEVICE_TRANSPORTS.includes(transport))
+          if (
+            !ISOLATED_DEVICE_TRANSPORTS.includes(transport) ||
+            (transport !== "dial-in" && !deviceBrokerName(input.plugin))
+          )
             forcing.server.push(`${forced.forcingKey}:${transport}`);
         }
       } else forcing[forced.realm].push(forced.forcingKey);

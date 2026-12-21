@@ -67,6 +67,7 @@ export function permissionReviewFindings(
   return [
     ...marks,
     ...reviewSetFindings(file, set, {
+      plugin: pkg.section.manifest.name,
       client: pkg.section.client !== undefined,
       configSchemaIsolatable: deploymentConfigIsolatable(pkg.section),
       unbrokeredSecrets: unbrokeredSecretFields(pkg.section),
@@ -80,6 +81,7 @@ export function reviewSetFindings(
   file: string,
   set: PermissionSet,
   opts: {
+    plugin?: string;
     client: boolean;
     configSchemaIsolatable: boolean;
     /** The secret config fields no reviewed broker names (`unbrokeredSecretFields`). */
@@ -102,6 +104,7 @@ export function reviewSetFindings(
   const out: Finding[] = [];
   const keys = permissionKeys(set);
   const decision = executionDecision({
+    plugin: opts.plugin,
     keys,
     server: true,
     client: opts.client ? {} : undefined,

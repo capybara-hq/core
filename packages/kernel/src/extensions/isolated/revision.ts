@@ -774,6 +774,8 @@ function reviewedSection(
 }
 
 interface RevisionOptions {
+  /** The host checked this exact archive against the official proof or built-in pin. */
+  devicePublisher?: { plugin: string; version: string; revision: string } | undefined;
   /**
    * The revision as reviewed: plugin, version and the archive sha512 its grant is bound to (a
    * config-declared archive's own digest, an install's package row). Required for a section that
@@ -927,6 +929,10 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
     const runtimeEngines = manifest.permissions?.net?.deviceEngine ?? [];
     if (
       !deviceRegistration ||
+      ((manifest.name === "device-e2b" || manifest.name === "device-docker") &&
+        (options.devicePublisher?.plugin !== manifest.name ||
+          options.devicePublisher.version !== manifest.version ||
+          options.devicePublisher.revision !== options.revision)) ||
       !isolatedDeviceProvider(section) ||
       reviewedEngines.length !== runtimeEngines.length ||
       reviewedEngines.some((engine, index) => engine.name !== runtimeEngines[index]?.name) ||

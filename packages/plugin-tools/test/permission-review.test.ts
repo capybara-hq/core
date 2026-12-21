@@ -44,6 +44,17 @@ const rules = (pkg: ExtensionPackage) =>
   permissionReviewFindings("plugin.json", pkg).map((f) => [f.rule, f.severity ?? "error"]);
 
 describe("permissionReviewFindings", () => {
+  it("reports server full access for a third-party device provider", () => {
+    const pkg = packageOf({}, { provides: ["device-provider@2"] });
+    expect(permissionReviewFindings("plugin.json", pkg)).toContainEqual(
+      expect.objectContaining({
+        rule: "perm-execution",
+        message: expect.stringContaining(
+          "server: full access (forced by execution.provider.unsupported:device-provider@2:cloud)",
+        ),
+      }),
+    );
+  });
   it("reports isolated placement for reviewed policy hooks", () => {
     const mounts = [{ value: "model.request", purpose }];
     expect(

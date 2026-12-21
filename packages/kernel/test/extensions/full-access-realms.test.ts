@@ -945,6 +945,89 @@ describe("device providers at catalog 18", () => {
       assertPlacementFits(ext, "not_configured", grant({ server: [HOST_NO_ISOLATION_KEY] })),
     ).toThrow();
   });
+  for (const [transport, section] of [
+    ["cloud", cloudSection],
+    ["engine", engineSection],
+  ] as const) {
+    it(`keeps third-party ${transport} in process only with reviewed server access`, () => {
+      const ext = install(section);
+      const reason = `${provider}:${transport}`;
+      expect(revisionPlacementOf(ext, "available", grant({}))).toMatchObject({
+        placement: "pending_review",
+        uncovered: { server: [reason] },
+      });
+      expect(() => assertPlacementFits(ext, "available", grant({}))).toThrow(
+        /Third-party device providers require server full access.*device-provider@2/,
+      );
+      expect(revisionPlacementOf(ext, "available", grant({ server: [reason] })).placement).toBe(
+        "in_process",
+      );
+      expect(() =>
+        assertPlacementFits(ext, "available", grant({ server: [reason] })),
+      ).not.toThrow();
+      expect(() => assertIsolatedSection(section)).toThrow();
+    });
+  }
+  for (const section of [named(cloudSection, "device-docker"), e2b("device-e2b")]) {
+    it(`checks the publisher, package and exact bytes for ${section.manifest.name}`, async () => {
+      const { name, version } = section.manifest;
+      const bytes = Buffer.from("reviewed archive");
+      const sha512 = createHash("sha512").update(bytes).digest("hex");
+      const integrity = `sha512-${Buffer.from(sha512, "hex").toString("base64")}`;
+      const npmName = `@capybara-hq/plugin-${name}`;
+      const proof = {
+        checked: true,
+        policyVersion: 1,
+        repository: "https://github.com/capybara-hq/plugins",
+        workflow: ".github/workflows/release.yml",
+        commit: "a".repeat(40),
+        evidenceDigest: "b".repeat(64),
+        revision: { name: npmName, version, integrity },
+      };
+      const catalogEvidence = {
+        marketplaceId: OFFICIAL_MARKETPLACE_ID,
+        npmName,
+        version,
+        source: "marketplace",
+        integrity,
+        proof,
+      };
+      const ext = { ...install(section), name, version, sha512, catalogEvidence };
+      const check = (d: DesiredExtension, body = bytes) =>
+        installedExtensionTier(d, vi.fn(), { get: async () => body }, true);
+      expect(await check(ext)).toBe("trusted");
+      expect(await check(ext, Buffer.from("different archive"))).toBe("refused");
+      expect(await check({ ...ext, sha512: "0".repeat(128) })).toBe("refused");
+      for (const change of [
+        { proof: null },
+        { proof: { ...proof, repository: "https://github.com/other/plugins" } },
+        {
+          npmName: "@capybara-hq/plugin-other",
+          proof: { ...proof, revision: { ...proof.revision, name: "@capybara-hq/plugin-other" } },
+        },
+      ]) {
+        expect(await check({ ...ext, catalogEvidence: { ...catalogEvidence, ...change } })).toBe(
+          "refused",
+        );
+      }
+      const builtin = async () =>
+        ({ plugins: [{ name, version, source: "npm", npm: npmName, integrity }] }) as never;
+      expect(
+        await installedExtensionTier(
+          { ...ext, source: "bootstrap" },
+          builtin,
+          { get: async () => bytes },
+          true,
+        ),
+      ).toBe(name === "device-docker" ? "trusted" : "refused");
+    });
+    it(`refuses an untrusted ${section.manifest.name} before activation`, async () => {
+      const ext = { ...install(section), name: section.manifest.name, source: "npm" as const };
+      const read = vi.fn();
+      expect(await installedExtensionTier(ext, read, { get: read }, true)).toBe("refused");
+      expect(read).not.toHaveBeenCalled();
+    });
+  }
   for (const section of [engineSection, cloudSection]) {
     it(`admits reviewed Docker without a fixture ${JSON.stringify(section.manifest.permissions)}`, () => {
       const docker = named(section, "device-docker");
@@ -963,7 +1046,6 @@ describe("device providers at catalog 18", () => {
     });
   }
   for (const [name, section] of Object.entries({
-    unknown: cloudSection,
     renamedE2b: e2b("renamed-e2b"),
     alteredSchema: e2b(
       "device-e2b",
@@ -978,7 +1060,7 @@ describe("device providers at catalog 18", () => {
       provides: ["device-provider@2"],
       requires: ["object-store@1"],
     }),
-    renamed: engineSection,
+
     mixed: named(mixedSection, "device-docker"),
     missingSchema: named(cloudSection, "device-e2b"),
     wrongClass: named(engineSection, "device-e2b"),

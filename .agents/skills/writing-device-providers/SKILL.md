@@ -327,7 +327,9 @@ Keep `device-provider@2` as the sole provided point without dependencies. Classi
 alone confers no authority. Keyless Docker and E2B both classify as cloud. Only
 `device-docker` (keyless or one Docker engine declaration) and `device-e2b` (the exact
 platform-only deployment schema and thin registration) use the respective kernel brokers.
-Reject mixed transports, renamed providers and missing host rows. Keep the E2B key on the
+Require the exact official publisher proof or the built-in Docker archive pin. Reject mixed
+transports, invalid reserved registrations and missing host rows. Other engine and cloud
+providers require reviewed server full access and never receive broker rows. Keep the E2B key on the
 host and require a single-use ticket for work. No fixture flag grants transport access.
 
 Isolated Docker requires a paired Engine with runsc. An explicit reviewed `host.no-isolation`

@@ -387,6 +387,9 @@ function e2bKeyBrokered(section: SecretSection): boolean {
     (manifest.optional ?? []).length
   )
     return false;
+  return e2bDeploymentShape(section);
+}
+export function e2bDeploymentShape(section: SecretSection) {
   const schema = section.configSchemas?.deployment;
   if (schema === undefined) return false;
   try {

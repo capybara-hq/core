@@ -1834,7 +1834,9 @@ Catalog 18 requires the reviewed Docker and E2B releases described in the
 On an isolated host, enroll the paired Docker Engine and configure runsc with OCI seccomp.
 A device-only Engine requires a reviewed `host.no-isolation` deployment. The runc example
 below applies only to that deployment. E2B requires isolation and the reviewed template.
-A failed isolation supervisor leaves affected work unavailable.
+A failed isolation supervisor leaves affected work unavailable. The kernel accepts the built-in
+Docker pin or an exact official marketplace publisher proof. Third-party engine and cloud
+providers run in process only after review of server full access. They receive no broker rows.
 
 Compose starts `sandbox-proxy` and `device-engine-guard` by default and configures the preinstalled
 `device-docker` plugin with `tcp://sandbox-proxy:2375`. The kernel transport uses the published images
