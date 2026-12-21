@@ -15,10 +15,30 @@ export const CONNECTION_BYTES = 12 * 1024 * 1024;
 export const REPLICA_BYTES = 64 * 1024 * 1024;
 export const OVERLOAD_MS = 5000;
 const RATE = 128;
-const CONSENT_RESERVE = 64 * 1024;
+// The canonical event has a 64-character ASCII epoch, safe integer and two flags.
+// 8192 sockets, at most half from any one org. Running buffers are charged
+// separately from the one pending slot. Neither can eat the 60 MiB replay pool.
+const CONSENT_BYTES = 256;
+const MAX_RESERVED = 2 * 1024 * 1024;
+const REPLAY_BYTES = REPLICA_BYTES - 2 * MAX_RESERVED;
 
 export class CallbackBytes {
   used = 0;
+  reserved = 0;
+  shared = 0;
+  private readonly orgs = new Map<string, number>();
+  reserve(org: string) {
+    const held = this.orgs.get(org) ?? 0;
+    if (held >= MAX_RESERVED / 2 || this.reserved >= MAX_RESERVED) return;
+    this.orgs.set(org, held + CONSENT_BYTES);
+    this.reserved += CONSENT_BYTES;
+    return () => {
+      const left = (this.orgs.get(org) ?? 0) - CONSENT_BYTES;
+      if (left) this.orgs.set(org, left);
+      else this.orgs.delete(org);
+      this.reserved -= CONSENT_BYTES;
+    };
+  }
   // Only sockets refused by the shared budget subscribe, once per pressure window.
   // A different socket can relieve the pressure even when this one holds no frame.
   readonly waiting = new Set<() => void>();
@@ -33,6 +53,8 @@ export class CallbackBytes {
 export class CallbackQueue {
   frames = 0;
   bytes = 0;
+  private pending?: { payload: Buffer } | undefined;
+  private readonly unreserve: (() => void) | undefined;
   private tail = Promise.resolve();
   private disposed = false;
   private pressure?: NodeJS.Timeout | undefined;
@@ -43,12 +65,18 @@ export class CallbackQueue {
     private total: CallbackBytes,
     private deliver: (text: string) => Promise<void>,
     private close: (code: number) => void,
-  ) {}
-  private fits(size: number, replay: boolean) {
+    org = "",
+    private readonly warn: () => void = () => {},
+    private readonly resume: () => Promise<void> = async () => {},
+  ) {
+    this.unreserve = total.reserve(org);
+    if (!this.unreserve) throw new Error("No device consent slot");
+  }
+  private fits(size: number, replay: boolean, consent = false) {
     return (
       this.frames < MAX_EVENTS_IN_FLIGHT - Number(replay) &&
-      this.bytes + size <= CONNECTION_BYTES - (replay ? CONSENT_RESERVE : 0) &&
-      this.total.used + size <= REPLICA_BYTES
+      this.bytes + size <= CONNECTION_BYTES - (replay ? CONSENT_BYTES : 0) &&
+      (consent ? size <= CONSENT_BYTES : this.total.shared + size <= REPLAY_BYTES)
     );
   }
   private readonly relief = () => {
@@ -60,28 +88,38 @@ export class CallbackQueue {
     this.pressure = undefined;
   }
   dispose() {
+    if (this.disposed) return;
     this.disposed = true;
+    void this.tail.then(this.unreserve);
     this.reset();
   }
   drained() {
     return this.tail;
   }
-  push(text: string, replay: boolean) {
+  push(text: string, replay: boolean, consent = false) {
     if (this.disposed) return;
     const size = Buffer.byteLength(text);
     if (size > CONNECTION_BYTES) {
       this.close(1009);
       return;
     }
-    if (!this.fits(size, replay)) {
+    if (consent && size <= CONSENT_BYTES && this.pending) {
+      const delta = size - this.pending.payload.length;
+      this.bytes += delta;
+      this.total.used += delta;
+      this.pending.payload = Buffer.from(text);
+      return;
+    }
+    if (!this.fits(size, replay, consent)) {
       // Only unacknowledged service events remain on the device for retransmission.
       if (!replay) {
         this.close(1013);
         return;
       }
       if (!this.pressure) {
+        this.warn();
         this.blocked = size;
-        if (this.total.used + size > REPLICA_BYTES) this.total.waiting.add(this.relief);
+        if (this.total.shared + size > REPLAY_BYTES) this.total.waiting.add(this.relief);
         this.pressure = setTimeout(() => {
           this.reset();
           if (!this.disposed && !this.fits(size, true)) this.close(1013);
@@ -93,9 +131,12 @@ export class CallbackQueue {
     this.frames++;
     this.bytes += size;
     this.total.used += size;
-    this.enqueue(Buffer.from(text));
+    const item = { payload: Buffer.from(text) };
+    if (consent) this.pending = item;
+    else this.total.shared += size;
+    this.enqueue(item, consent);
   }
-  private enqueue(payload: Buffer) {
+  private enqueue(item: { payload: Buffer }, consent: boolean) {
     this.tail = this.tail
       .then(async () => {
         while (!this.disposed) {
@@ -107,7 +148,10 @@ export class CallbackQueue {
           this.last = now;
           if (this.tokens >= 1) {
             this.tokens--;
-            await this.deliver(payload.toString());
+            await this.resume();
+            if (this.disposed) return;
+            if (consent) this.pending = undefined;
+            await this.deliver(item.payload.toString());
             return;
           }
           // Schedule only when a token is due, with one waiter per connection.
@@ -118,6 +162,8 @@ export class CallbackQueue {
       })
       .catch(() => this.close(1011))
       .finally(() => {
+        const { payload } = item;
+        if (!consent) this.total.shared -= payload.length;
         this.frames--;
         this.bytes -= payload.length;
         this.total.release(payload.length);

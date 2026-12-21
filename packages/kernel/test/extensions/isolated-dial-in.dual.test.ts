@@ -22,11 +22,15 @@ import { closeKernelApp, kernelAppHttp, kernelAppPort, startKernelApp } from "..
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
-import { DEVICE_CLOSE } from "../../src/dial-in/gateway.js";
+import { CallbackQueue } from "../../src/dial-in/callback-limits.js";
+import { DEVICE_CLOSE, DialInGateway } from "../../src/dial-in/gateway.js";
+import { isolatedConnections } from "../../src/dial-in/isolated-connections.js";
+import { deviceLeaseKey } from "../../src/dial-in/keys.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { DialInRelay } from "../../src/dial-in/relay.js";
 import { openExtensionCli } from "../../src/extensions/cli.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
+import * as authorization from "../../src/extensions/isolated/authorization.js";
 import { IsolatedLanes } from "../../src/extensions/isolated/lanes.js";
 import { NodeBudgetReader } from "../../src/extensions/isolated/node-budget.js";
 import { resolveUpstreamTarget } from "../../src/extensions/isolated/pg-upstream-target.js";
@@ -37,6 +41,7 @@ import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js"
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { createLogger } from "../../src/log.js";
 import { DeviceReports } from "../../src/sandbox/device-reports.js";
+import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
 import { helloEnvelope } from "../helpers/dial-in-machine.js";
 import { asUser, cookieJar } from "../helpers/http.js";
 import { accountsFor, legacyDbFor } from "../helpers/identity.js";
@@ -193,6 +198,7 @@ beforeAll(async () => {
     },
   );
   await registerTestExtensionNames([PROVIDER]);
+  config.devices.maxPersonal = 24;
   config.db = await prepareRlsTestDb(config.db);
   const log = createLogger("error");
   cli = await openExtensionCli(config, log);
@@ -237,7 +243,7 @@ async function sessionOn(app: (typeof apps)[number], login: string) {
   return req;
 }
 
-async function connect() {
+async function enroll() {
   const api = appA();
   const device = await withOrgScope(orgId, () =>
     api.get(TransactionHost).run(async () => {
@@ -256,6 +262,9 @@ async function connect() {
       return { deviceId, ...issued };
     }),
   );
+  return device;
+}
+async function open(device: Awaited<ReturnType<typeof enroll>>) {
   const ws = new WebSocket(`ws://127.0.0.1:${kernelAppPort(appB())}/device/connect`, {
     headers: {
       Authorization: `Bearer ${device.credential}`,
@@ -279,6 +288,10 @@ async function connect() {
       },
     }),
   );
+  return { first, closed, ws, consent, ...device };
+}
+async function connect() {
+  const { first, closed, ws, consent, ...device } = await open(await enroll());
   expect(await Promise.race([first, closed])).toMatchObject({
     type: "ready",
     machineId: device.machineId,
@@ -422,6 +435,233 @@ it("closes an oversized callback before dispatch", async () => {
     invoke.mockRestore();
   }
 });
+function gateway() {
+  return appB().get(DialInGateway);
+}
+function connection(id: string) {
+  // biome-ignore lint/complexity/useLiteralKeys: observe the server queue without socket timing assumptions.
+  const conn = [...gateway()["connections"]].find((c) => c.deviceId === id);
+  if (!conn) throw new Error("Missing connection");
+  return conn as unknown as {
+    handled: Promise<void>;
+    callbackQueue?: CallbackQueue;
+    isolated?: object;
+    state: string;
+    onFrame(text: string): Promise<void>;
+  };
+}
+type Machine = Awaited<ReturnType<typeof connect>>;
+function update(m: Machine, revision: number) {
+  return JSON.stringify({
+    type: "event",
+    body: { type: "consent", consent: { ...m.consent, revision } },
+  });
+}
+function stored(m: Machine) {
+  return withOrgScope(orgId, () =>
+    db
+      .selectFrom("device_machines")
+      .select("consent_revision")
+      .where("org_id", "=", orgId)
+      .where("id", "=", m.machineId)
+      .executeTakeFirstOrThrow(),
+  );
+}
+it("waits for welcome completion before dispatching isolated events", async () => {
+  const m = await connect(),
+    conn = connection(m.deviceId);
+  await conn.handled;
+  const finish = gate();
+  let observed = false;
+  const welcome = conn.handled;
+  Object.defineProperty(conn, "handled", {
+    configurable: true,
+    get() {
+      observed = true;
+      return finish.promise;
+    },
+  });
+  try {
+    await conn.onFrame(update(m, 2));
+    // Wait until the queue has actually awaited welcome or started delivery.
+    await waitFor(async () => observed || (await stored(m)).consent_revision === 2);
+    expect(observed).toBe(true);
+    expect((await stored(m)).consent_revision).toBe(1);
+  } finally {
+    finish.open();
+    Object.defineProperty(conn, "handled", { value: welcome, writable: true });
+    await conn.callbackQueue?.drained();
+  }
+  expect((await stored(m)).consent_revision).toBe(2);
+});
+it("keeps a consent slot when another org fills the replica replay budget", async () => {
+  const blocked = gate();
+  const queues = Array.from(
+    { length: 8 },
+    () => new CallbackQueue(gateway().callbackBytes, () => blocked.promise, vi.fn(), "other"),
+  );
+  try {
+    const m = await connect(),
+      conn = connection(m.deviceId);
+    await conn.handled;
+    const chunk = "x".repeat(1024 * 1024);
+    for (const q of queues) for (let n = 0; n < 10; n++) q.push(chunk, true);
+    await conn.onFrame(update(m, 2));
+    await conn.callbackQueue?.drained();
+    expect((await stored(m)).consent_revision).toBe(2);
+    expect(conn.state).toBe("holding");
+  } finally {
+    blocked.open();
+    for (const q of queues) q.dispose();
+    await Promise.all(queues.map((q) => q.drained()));
+  }
+});
+it.each([true, false])(
+  "pauses on failed grant rechecks until recovery or fence (recover=%s)",
+  async (recover) => {
+    const m = await connect(),
+      conn = connection(m.deviceId);
+    await conn.handled;
+    // biome-ignore lint/complexity/useLiteralKeys: drive the actual epoch observer and its deadline independently.
+    const grants = appB().get(ExtensionHost)["isolatedGrants"];
+    let down = true,
+      attempts = 0;
+    const read = authorization.readIsolatedGrant;
+    const spy = vi.spyOn(authorization, "readIsolatedGrant").mockImplementation(async (d, b) => {
+      if (down && b.orgId === orgId && b.plugin === PROVIDER) {
+        attempts++;
+        throw new Error("temporary outage");
+      }
+      return read(d, b);
+    });
+    try {
+      await grants.epochChanged();
+      await waitFor(async () => attempts >= 2 || conn.state === "closed");
+      expect(conn.state).toBe("holding");
+      reports.mockClear();
+      await conn.onFrame(
+        JSON.stringify({
+          type: "event",
+          body: { op: "service.event", name: "demo.echo", seq: 1, body: "YQ==" },
+        }),
+      );
+      expect(conn.callbackQueue?.frames).toBe(0);
+      for (const n of [2, 3, 4]) await conn.onFrame(update(m, n));
+      expect(conn.callbackQueue?.frames).toBe(1);
+      expect((await stored(m)).consent_revision).toBe(1);
+      if (recover) {
+        down = false;
+        await conn.callbackQueue?.drained();
+        expect((await stored(m)).consent_revision).toBe(4);
+        expect(reports).toHaveBeenCalledTimes(1);
+        expect(conn.state).toBe("holding");
+      } else {
+        grants.fenceStale();
+        expect(await m.closed).toBe(1013);
+        expect((await stored(m)).consent_revision).toBe(1);
+      }
+    } finally {
+      down = false;
+      spy.mockRestore();
+    }
+  },
+);
+it.each(["refresh", "unbound"])("closes on a lost consent callback (%s)", async (kind) => {
+  const m = await connect(),
+    conn = connection(m.deviceId);
+  await conn.handled;
+  if (kind === "refresh") reports.mockRejectedValueOnce(new Error("busy"));
+  else delete conn.isolated;
+  await withOrgScope(orgId, () => conn.onFrame(update(m, 2)));
+  await conn.callbackQueue?.drained();
+  expect(conn.state).toBe("closed");
+  expect(await m.closed).toBe(1013);
+});
+it("refuses direct callbacks and publishes nothing when confirmation fails before ready", async () => {
+  const device = await enroll();
+  const serving = await withOrgScope(orgId, () => gateway().handlers.forDevice(device.deviceId));
+  if ("unavailable" in serving) throw new Error("missing provider");
+  for (const h of [serving.handler, Object.getPrototypeOf(serving.handler)]) {
+    for (const method of ["onHello", "onFrame", "onClose"])
+      await expect(Promise.resolve().then(() => h[method]())).rejects.toMatchObject({
+        code: "refused",
+      });
+  }
+  const bind = isolatedConnections.get(serving.handler);
+  if (!bind) throw new Error("missing adapter");
+  const publish = vi.spyOn(gateway().redis, "set");
+  const confirm = vi.fn(async () => false);
+  isolatedConnections.set(serving.handler, async (socket) => ({
+    ...(await bind(socket)),
+    confirm,
+  }));
+  try {
+    const m = await open(device);
+    expect(await Promise.race([m.first, m.closed])).toBe(1011);
+    expect(confirm).toHaveBeenCalled();
+    expect(
+      publish.mock.calls.some(
+        (args) =>
+          String(args[1]).includes(device.machineId) && String(args[1]).includes("maxFrameBytes"),
+      ),
+    ).toBe(false);
+  } finally {
+    isolatedConnections.set(serving.handler, bind);
+    publish.mockRestore();
+  }
+});
+it.each(["read", "store"])(
+  "discards a report when a successor takes the lease during %s",
+  async (stage) => {
+    const m = await connect(),
+      conn = connection(m.deviceId);
+    await conn.handled;
+    const key = deviceLeaseKey(m.deviceId),
+      redis = gateway().redis;
+    const before = () =>
+      withOrgScope(orgId, () =>
+        db
+          .selectFrom("devices")
+          .select("report_at")
+          .where("org_id", "=", orgId)
+          .where("id", "=", m.deviceId)
+          .executeTakeFirstOrThrow(),
+      );
+    const initial = await before();
+    reports.mockClear();
+    const invoke = IsolatedLanes.prototype.invoke;
+    const successor = randomUUID();
+    const lock = PermissionCeilingWrites.prototype.lock;
+    const locks = vi
+      .spyOn(PermissionCeilingWrites.prototype, "lock")
+      .mockImplementation(async function (this: PermissionCeilingWrites, subject, level) {
+        await lock.call(this, subject, level);
+        if (stage === "store" && reports.mock.calls.length && subject.deviceId === m.deviceId)
+          await redis.set(key, successor, "PX", 30000);
+      });
+    const spy = vi.spyOn(IsolatedLanes.prototype, "invoke").mockImplementation(async function (
+      this: IsolatedLanes,
+      id,
+      args,
+      scope,
+    ) {
+      const result = await invoke.call(this, id, args, scope);
+      if (stage === "read" && id === "device-provider.report")
+        await redis.set(key, successor, "PX", 30000);
+      return result;
+    });
+    try {
+      await conn.onFrame(update(m, 2));
+      await conn.callbackQueue?.drained();
+      expect(await redis.get(key)).toBe(successor);
+      await expect(reports.mock.results[0]?.value).rejects.toBeDefined();
+      expect(await before()).toEqual(initial);
+    } finally {
+      locks.mockRestore();
+      spy.mockRestore();
+    }
+  },
+);
 it("fences an idle socket when its grant epoch expires", async () => {
   const m = await connect();
   await raw.connection().execute(async (conn) => {

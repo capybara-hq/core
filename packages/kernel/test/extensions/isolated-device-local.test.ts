@@ -1386,8 +1386,11 @@ it("bounds bytes on one connection and across a gateway and closes only sustaine
     await vi.advanceTimersByTimeAsync(1);
     expect(close).toHaveBeenCalledWith(1013);
     const full = vi.fn();
-    new CallbackQueue(bytes, () => blocked.promise, full).push(chunk, false);
-    expect(full).toHaveBeenCalledWith(1013);
+    const consent = new CallbackQueue(bytes, async () => {}, full, "other");
+    consent.push("update", false, true);
+    await consent.drained();
+    expect(full).not.toHaveBeenCalled();
+    consent.dispose();
   } finally {
     blocked.open();
     for (const q of queues) q.dispose();
@@ -1416,4 +1419,74 @@ it("paces the 33rd callback without closing the socket or blocking its replies",
     q.dispose();
     vi.useRealTimers();
   }
+});
+
+it("replaces only queued consent and releases bytes after disconnect during delivery", async () => {
+  const bytes = new CallbackBytes();
+  const started = gate(),
+    finish = gate();
+  const seen: string[] = [];
+  const close = vi.fn(),
+    warn = vi.fn();
+  const q = new CallbackQueue(
+    bytes,
+    async (text) => {
+      seen.push(text);
+      started.open();
+      await finish.promise;
+    },
+    close,
+    "a",
+    warn,
+  );
+  try {
+    q.push("first", false, true);
+    await started.promise;
+    q.push("second", false, true);
+    q.push("third", false, true);
+    expect(q.frames).toBe(2);
+    expect(bytes.used).toBe(10);
+    finish.open();
+    await q.drained();
+    expect(seen).toEqual(["first", "third"]);
+    for (let n = 0; n < 60; n++) q.push("service", true);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(close).not.toHaveBeenCalled();
+  } finally {
+    finish.open();
+    q.dispose();
+    await q.drained();
+  }
+  expect(bytes.used).toBe(0);
+  const running = gate(),
+    end = gate();
+  const active = new CallbackQueue(
+    bytes,
+    async () => {
+      running.open();
+      await end.promise;
+    },
+    close,
+    "a",
+  );
+  active.push("event", true);
+  await running.promise;
+  active.dispose();
+  end.open();
+  await active.drained();
+  expect(bytes.used).toBe(0);
+  expect(bytes.reserved).toBe(0);
+});
+
+it("limits consent reservations by org and returns them after disconnect", () => {
+  const total = new CallbackBytes();
+  const slots = Array.from({ length: 4096 }, () => total.reserve("a"));
+  expect(slots.every(Boolean)).toBe(true);
+  expect(total.reserve("a")).toBeUndefined();
+  const other = total.reserve("b");
+  expect(other).toBeDefined();
+  expect(total.reserved).toBe(4097 * 256);
+  for (const release of slots) release?.();
+  other?.();
+  expect(total.reserved).toBe(0);
 });

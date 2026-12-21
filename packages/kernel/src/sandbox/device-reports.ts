@@ -318,13 +318,15 @@ export class DeviceReports {
         answer = await untilAborted(entry.impl.report(ref, lifetime), lifetime);
       }
       lifetime.throwIfAborted();
+      // Reauthorization can borrow a DB connection. Never do it under the writer locks.
+      if (report && !(await report.confirm())) throw new Error("Connection refused");
       return await this.store(
         entry.plugin,
         ref,
         parseDeviceReport(answer),
         undefined,
         report ? lifetime : lease?.signal,
-        report?.confirm,
+        report?.canCommit,
       );
     } finally {
       if (acquired) {
@@ -362,7 +364,7 @@ export class DeviceReports {
     answer: DeviceReport,
     pin?: { id: string; generation: string; signal: AbortSignal },
     leaseSignal?: AbortSignal,
-    confirm?: () => Promise<boolean>,
+    canCommit?: () => Promise<boolean>,
   ): Promise<{ changed: boolean; published: boolean }> {
     const subject = { orgId: ref.orgId, deviceId: ref.deviceId };
     const row = await this.db
@@ -396,7 +398,7 @@ export class DeviceReports {
       pin.signal.throwIfAborted();
     }
     // The lease may have expired while waiting for the connection or either lock.
-    if (confirm && !(await confirm())) throw new Error("Connection refused");
+    if (canCommit && !(await canCommit())) throw new Error("Connection refused");
     leaseSignal?.throwIfAborted();
     const report = answer;
     await this.db

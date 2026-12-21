@@ -1,9 +1,11 @@
+import { setTimeout as delay } from "node:timers/promises";
 import type { KernelExtensionContext } from "../../ctx/create-ctx.js";
 import { localCallbacks } from "../../dial-in/control-callback.js";
 import {
   type CallbackConnection,
   refreshConnectionReport,
 } from "../../dial-in/isolated-connections.js";
+import { FENCE_DEADLINE_MS } from "../grant-epoch.js";
 import { IsolatedGrantUncertain, type IsolatedInvocationGrant } from "./authorization.js";
 import {
   parseDeviceCall,
@@ -50,31 +52,17 @@ export async function connectDevice(
 ) {
   if (!codecSinkBudget || !ctx.devices || !ctx.dialIn) throw new IsolatedRpcError("refused");
   const { orgId, connection, signal } = socket;
-  const live = await authorize(orgId);
-  if (!live) throw new IsolatedRpcError("refused");
-  // Keep an idle connection among the grants rechecked on epoch advances. An
-  // unrelated change that validates the grant does not disconnect the machine.
-  const fence = () => socket.fence(live.signal.reason instanceof IsolatedGrantUncertain);
-  const release = () => {
-    signal.removeEventListener("abort", release);
-    live.signal.removeEventListener("abort", fence);
-    ctx.signal.removeEventListener("abort", fence);
-    live.release();
-  };
+  const initial = await authorize(orgId);
+  if (!initial) return refuse();
+  const held = holdGrant(socket, ctx.signal, initial, () => authorize(orgId));
   try {
-    signal.throwIfAborted();
-    ctx.signal.throwIfAborted();
-    live.signal.throwIfAborted();
-    signal.addEventListener("abort", release, { once: true });
-    live.signal.addEventListener("abort", fence, { once: true });
-    ctx.signal.addEventListener("abort", fence, { once: true });
     const confirm = async () =>
-      !ctx.signal.aborted &&
       !signal.aborted &&
-      (await socket.current()) &&
-      (await live.confirm?.()) === true &&
       !ctx.signal.aborted &&
-      !signal.aborted;
+      (await socket.current()) &&
+      (await held.confirm()) &&
+      !signal.aborted &&
+      !ctx.signal.aborted;
     const handler = localCallbacks({
       protocol: socket.protocol,
       scope: {
@@ -110,6 +98,8 @@ export async function connectDevice(
             revision,
             provider,
             method: "report",
+            canCommit: async () =>
+              (await socket.ownsLease()) && !callbackSignal.aborted && held.valid(),
             confirm,
             async read(device, signal) {
               if (device.orgId !== orgId || device.deviceId !== deviceId || !(await confirm()))
@@ -159,9 +149,121 @@ export async function connectDevice(
         },
       }),
     });
-    return { handler, confirm };
+    return { handler, confirm, paused: held.paused, resume: held.resume };
   } catch (error) {
-    release();
+    held.release();
     throw error;
   }
+}
+
+/** Only renew authority. Never replay a provider call or let a paused socket do work. */
+function holdGrant(
+  socket: CallbackConnection,
+  instance: AbortSignal,
+  initial: IsolatedInvocationGrant,
+  authorize: () => Promise<IsolatedInvocationGrant | undefined>,
+) {
+  let live = initial;
+  const stop = new AbortController();
+  const { signal } = stop;
+  let waiting: Promise<void> | undefined;
+  let wake: (() => void) | undefined;
+  let unwatch: (() => void) | undefined;
+  let deadline: NodeJS.Timeout | undefined;
+  function clear() {
+    unwatch?.();
+    unwatch = undefined;
+    clearTimeout(deadline);
+    wake?.();
+    wake = undefined;
+    waiting = undefined;
+  }
+  function release() {
+    if (signal.aborted) return;
+    stop.abort();
+    clear();
+    instance.removeEventListener("abort", retire);
+    socket.signal.removeEventListener("abort", release);
+    live.signal.removeEventListener("abort", lost);
+    live.release();
+  }
+  function fence(uncertain: boolean) {
+    if (signal.aborted) return;
+    release();
+    socket.fence(uncertain);
+  }
+  function retire() {
+    fence(false);
+  }
+  async function recover() {
+    let backoff = 25;
+    while (!signal.aborted) {
+      try {
+        const next = await authorize();
+        if (signal.aborted) {
+          next?.release();
+          return;
+        }
+        if (!next) return retire();
+        live = next;
+        clear();
+        listen();
+        return;
+      } catch (error) {
+        if (
+          !(error instanceof IsolatedGrantUncertain) ||
+          error.reason === "recheck_deadline" ||
+          error.reason === "epoch_expired"
+        )
+          return fence(true);
+      }
+      await delay(backoff, undefined, { signal });
+      backoff = Math.min(250, backoff * 2);
+    }
+  }
+  function lost() {
+    const reason = live.signal.reason;
+    if (!(reason instanceof IsolatedGrantUncertain)) return retire();
+    if (reason.reason !== "recheck_failed" || !live.watchFence) return fence(true);
+    unwatch = live.watchFence(fence);
+    // Also bound a periodic recheck with no epoch change pending.
+    deadline = setTimeout(() => fence(true), FENCE_DEADLINE_MS);
+    live.release();
+    waiting = new Promise<void>((resolve) => {
+      wake = resolve;
+    });
+    void Promise.resolve()
+      .then(recover)
+      .catch(() => fence(true));
+  }
+  function listen() {
+    if (live.signal.aborted) lost();
+    else live.signal.addEventListener("abort", lost, { once: true });
+  }
+  socket.signal.addEventListener("abort", release, { once: true });
+  instance.addEventListener("abort", retire, { once: true });
+  if (instance.aborted || socket.signal.aborted) {
+    release();
+    return refuse();
+  }
+  listen();
+  async function resume() {
+    while (waiting) await waiting;
+  }
+  return {
+    release,
+    resume,
+    paused: () => !!waiting,
+    valid: () => !signal.aborted && !waiting && live.validNow?.() === true,
+    async confirm() {
+      while (!signal.aborted) {
+        if (waiting) await resume();
+        if (signal.aborted) return false;
+        const current = live;
+        const ok = await current.confirm?.();
+        if (current === live && !waiting) return ok === true;
+      }
+      return false;
+    },
+  };
 }

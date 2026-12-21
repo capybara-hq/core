@@ -25,6 +25,8 @@ export interface IsolatedInvocationGrant {
   signal: AbortSignal;
   /** The org grant outlives any individual invocation of this revision. */
   authoritySignal?: AbortSignal;
+  validNow?(): boolean;
+  watchFence?(notify: (uncertain: boolean) => void): () => void;
   /** Workspace destinations require the admission epoch even after a successful recheck. */
   confirm?(binding?: "sameEpoch"): Promise<boolean>;
   release(): void;
@@ -139,6 +141,13 @@ const IN_FLIGHT_RECHECK_BATCH = 64;
  * grants at once; the epoch covers hints that never arrive.
  */
 export class IsolatedInvocationGrants {
+  // Failed checks evict the ordinary grant immediately. A paused socket still
+  // observes the original epoch deadline and revocations between admissions.
+  private readonly paused = new Set<{
+    plugin: string | undefined;
+    orgId: string | undefined;
+    notify: (uncertain: boolean) => void;
+  }>();
   private readonly instances = new Map<AbortSignal, InstanceGrants>();
   private readonly rechecks = new Map<CachedGrant, RetainedGrant>();
   /** Every cached grant across instances, least recently used first. */
@@ -238,6 +247,21 @@ export class IsolatedInvocationGrants {
     entry.calls += 1;
     return {
       checked,
+      watchFence: (notify) => {
+        const watch = { plugin, orgId, notify };
+        this.paused.add(watch);
+        return () => this.paused.delete(watch);
+      },
+      validNow: () => {
+        const epoch = this.epochs.fresh();
+        return (
+          !released &&
+          !call.signal.aborted &&
+          orgs.get(orgId) === entry &&
+          epoch !== undefined &&
+          this.valid(entry, epoch)
+        );
+      },
       confirm: async (binding) => {
         if (released || call.signal.aborted || orgs.get(orgId) !== entry) return false;
         const epoch = this.epochs.fresh() ?? (await this.epochs.ensureFresh());
@@ -266,6 +290,13 @@ export class IsolatedInvocationGrants {
   }
 
   revoke({ plugin, orgId }: IsolatedRevocation): void {
+    for (const watch of this.paused) {
+      if (
+        (plugin === undefined || plugin === watch.plugin) &&
+        (orgId === undefined || orgId === watch.orgId)
+      )
+        watch.notify(false);
+    }
     for (const bucket of this.instances.values()) {
       if (plugin !== undefined && plugin !== bucket.plugin) continue;
       for (const [key, entry] of bucket.orgs) {
@@ -324,6 +355,7 @@ export class IsolatedInvocationGrants {
    * next admission checks PostgreSQL again.
    */
   fenceStale(): void {
+    for (const watch of this.paused) watch.notify(true);
     const epoch = this.epochs.fresh();
     for (const { orgs, orgId, entry } of [...this.retained()]) {
       if (entry.calls === 0 || (epoch !== undefined && this.valid(entry, epoch))) continue;
@@ -340,6 +372,7 @@ export class IsolatedInvocationGrants {
    * because nothing is known to be revoked.
    */
   fenceAll(): void {
+    for (const watch of this.paused) watch.notify(true);
     for (const { orgs, orgId, entry } of [...this.retained()]) {
       this.drop(orgs, orgId, entry);
       this.fenced(entry, "epoch_expired");

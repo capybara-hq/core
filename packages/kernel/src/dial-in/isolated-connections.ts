@@ -9,12 +9,15 @@ export interface CallbackConnection {
   maxFrameBytes: number;
   connection: NonNullable<DeviceBinding["connection"]>;
   signal: AbortSignal;
+  ownsLease(): Promise<boolean>;
   current(): Promise<boolean>;
   released(): Promise<boolean>;
   fence(uncertain: boolean): void;
 }
 export interface ConnectedCallbacks {
   handler: DialInHandler;
+  paused(): boolean;
+  resume(): Promise<void>;
   confirm(): Promise<boolean>;
 }
 export const isolatedConnections = new WeakMap<
@@ -29,6 +32,7 @@ export interface ConnectionReport {
   readonly socket: CallbackConnection;
   readonly callbackSignal: AbortSignal;
   confirm(): Promise<boolean>;
+  canCommit(): Promise<boolean>;
   read(ref: DeviceRef, signal: AbortSignal): Promise<DeviceReport>;
 }
 const reports = new WeakMap<object, ConnectionReport>();

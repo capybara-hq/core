@@ -789,7 +789,7 @@ class DeviceConnection {
   }
 
   private async onFrame(text: string): Promise<void> {
-    if (Buffer.byteLength(text) > (this.effectiveCap ?? this.gw.maxFrameBytes())) {
+    if (this.isolated && Buffer.byteLength(text) > (this.effectiveCap ?? this.gw.maxFrameBytes())) {
       await this.close(1009, "frame too large");
       return;
     }
@@ -909,14 +909,15 @@ class DeviceConnection {
         return this.accessWrites;
       }
       if (this.isolated) {
-        this.callbackQueue ??= new CallbackQueue(
-          this.gw.callbackBytes,
-          (text) => this.inOrg(() => this.deliverCallback(text)),
-          (code) => {
-            void this.close(code, "provider callback capacity");
-          },
+        const replay = event === undefined && isServiceEvent(frame.body);
+        if (replay && this.isolated.paused()) return;
+        const consent = event?.type === "consent";
+        if (!this.callbackQueue) return this.close(1013, "provider callback unavailable");
+        this.callbackQueue.push(
+          consent ? JSON.stringify({ type: "event", body: event }) : text,
+          replay,
+          consent,
         );
-        this.callbackQueue.push(text, event === undefined && isServiceEvent(frame.body));
         return;
       }
       if (this.eventsInFlight >= MAX_EVENTS_IN_FLIGHT) {
@@ -1044,6 +1045,7 @@ class DeviceConnection {
                 this.current(true)
               );
             }),
+          ownsLease: () => this.ownsLease(),
           released: async () =>
             this.ended.signal.aborted &&
             (await this.gw.redis.get(deviceLeaseKey(this.deviceId))) !== this.token,
@@ -1062,6 +1064,28 @@ class DeviceConnection {
               }).catch(() => this.close(1013, "provider unavailable"));
           },
         });
+        const callbacks = this.isolated;
+        const queue = new CallbackQueue(
+          this.gw.callbackBytes,
+          (text) => this.inOrg(() => this.deliverCallback(text)),
+          (code) => {
+            void this.close(code, "provider callback capacity");
+          },
+          this.identity.orgId,
+          () =>
+            this.gw.log.warn("device service event deferred until retransmission", {
+              deviceId: this.deviceId,
+            }),
+          async () => {
+            await this.handled;
+            await callbacks.resume();
+          },
+        );
+        if (this.ended.signal.aborted) {
+          queue.dispose();
+          return;
+        }
+        this.callbackQueue = queue;
         serving = { ...original, handler: this.isolated.handler };
       } catch {
         await this.close(1013, "provider unavailable");
@@ -1220,9 +1244,13 @@ class DeviceConnection {
       }
     }
     if (event?.type === "containment") return;
-    if (this.state === "closed" || this.accepted === undefined || !(await this.current(false)))
-      return;
+    if (this.state === "closed") return;
+    const lost = async (isolated = !!this.isolated) => {
+      if (isolated && !(event === undefined && isServiceEvent(body)))
+        await this.close(1013, "provider callback unavailable");
+    };
     try {
+      if (this.accepted === undefined || !(await this.current(false))) return lost();
       // read again: a provider switched off (or replaced) since the hello gets no more frames; one
       // switched off closes the machine (a backstop for a lost switch-off notice)
       const serving = await this.gw.handlers.forDevice(this.deviceId);
@@ -1230,10 +1258,14 @@ class DeviceConnection {
         await this.closeProviderOff();
         return;
       }
-      if ("unavailable" in serving || serving.plugin !== this.accepted.plugin) return;
-      if (!this.isolated && isolatedConnections.has(serving.handler)) return;
-      await (this.isolated?.handler ?? serving.handler).onFrame?.(this.deviceId, body, this.info());
+      if ("unavailable" in serving) return lost();
+      if (!this.isolated && isolatedConnections.has(serving.handler)) return lost(true);
+      if (serving.plugin !== this.accepted.plugin) return lost();
+      const handler = this.isolated?.handler ?? serving.handler;
+      if (!handler.onFrame) return lost();
+      await handler.onFrame(this.deviceId, body, this.info());
     } catch (e) {
+      await lost();
       this.gw.log.warn("device provider failed a frame", {
         deviceId: this.deviceId,
         error: errMsg(e),
@@ -1373,9 +1405,9 @@ class DeviceConnection {
       throw new Error("Check frame limits: ready cannot fit");
     // published before ready: a reader that sees the machine ready also finds its capacity
     if (!(await this.current(true))) throw new Error("Enrollment changed before ready");
-    await this.publishCapacity();
     if (this.isolated && !(await this.isolated.confirm()))
       throw new Error("Connection changed before ready");
+    await this.publishCapacity();
     if (this.state !== "holding") return;
     this.gw.log.info("device connected", {
       deviceId: this.deviceId,
