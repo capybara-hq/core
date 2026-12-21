@@ -322,7 +322,7 @@ treats a dial-in device like any other through its provider, declarations and re
 
 ## Isolated device providers
 
-Catalog 17 marks dial-in for the supported protocol. Catalog 18 marks engine and cloud.
+Catalog 17 marks dial-in for the supported protocol. Catalog 19 marks engine and cloud.
 Keep `device-provider@2` as the sole provided point without dependencies. Classification
 alone confers no authority. Keyless Docker and E2B both classify as cloud. Only
 `device-docker` (keyless or one Docker engine declaration) and `device-e2b` (the exact

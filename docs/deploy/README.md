@@ -1829,7 +1829,7 @@ Background jobs cannot accept the update for the owner.
 
 ## Conversation sandboxes
 
-Catalog 18 requires the reviewed Docker and E2B releases described in the
+Catalog 19 requires the reviewed Docker and E2B releases described in the
 [rollout order](release.md#one-commit-pins-what-core-takes-from-capybara-hqplugins).
 On an isolated host, enroll the paired Docker Engine and configure runsc with OCI seccomp.
 A device-only Engine requires a reviewed `host.no-isolation` deployment. The runc example
