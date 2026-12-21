@@ -49,6 +49,7 @@ services:
     # 10004: K's group (read-only); 10006: the probe socket directory's group.
     group_add: ["10001", "10004", "10006", "${CAPYBARA_EXTENSION_ENGINE_SOCKET_GID:?Set the dedicated Engine socket group}"]
     environment:
+      EXTENSION_ENGINE_RUNTIME: userns
       EXTENSION_ENGINE_SOCKET: /run/extension-engine/engine.sock
       EXTENSION_ENGINE_SOCKET_GID: ${CAPYBARA_EXTENSION_ENGINE_SOCKET_GID:?Set the dedicated Engine socket group}
       EXTENSION_RUNTIME_IMAGE_ID: ${CAPYBARA_EXTENSION_RUNTIME_IMAGE_ID:?Set the preloaded immutable runtime image ID}

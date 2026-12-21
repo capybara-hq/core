@@ -598,6 +598,45 @@ it("drops an org's pending warm authorization and waits for the other org", asyn
   expect(lanes.warmTargets()).toEqual([{ mode: "org", orgId: "b", count: 1 }]);
 });
 
+describe("sandbox entry diagnostics", () => {
+  function parse(name: string, observed: string) {
+    const stream = new PassThrough();
+    const check = readSandboxCheck(stream);
+    stream.end(
+      `The extension sandbox failed its mandatory Linux isolation check: ${name} (${observed}).\n`,
+    );
+    return check();
+  }
+
+  it.each([
+    ["sandbox_kernel", "pid=1 uid=10001 version=true sentry=false"],
+    ["sandbox_kernel", "pid=2 uid=0 version=false sentry=true"],
+    ["nproc", "nproc=32/unlimited"],
+    ["nproc", "nproc=absent"],
+    ["nproc", "nproc=invalid/33"],
+    ["network", "external addresses=2"],
+    ["network", "external interfaces=0"],
+  ])("accepts bounded %s observations (%s)", (name, observed) => {
+    expect(parse(name, observed)).toEqual({ name, observed });
+    expect(parse(name, `${observed} extra`)).toBeUndefined();
+    expect(parse(name, `prefix ${observed}`)).toBeUndefined();
+  });
+
+  it.each([
+    ["sandbox_kernel", "pid=1 uid=10001 version=true sentry=Starting gVisor..."],
+    ["sandbox_kernel", "pid=12345678901 uid=0 version=true sentry=false"],
+    ["sandbox_kernel", "pid=1 uid=10001 version=1 sentry=true"],
+    ["nproc", "nproc=32/123456789012345678901"],
+    ["nproc", "nproc=absent/32"],
+    ["nproc", "nproc=32/fixture-secret"],
+    ["network", "external interfaces=12345678901"],
+    ["network", "external interfaces=-1"],
+    ["network", "external interfaces=eth0"],
+  ])("rejects malformed or sensitive %s observations (%s)", (name, observed) => {
+    expect(parse(name, observed)).toBeUndefined();
+  });
+});
+
 it("accepts bounded CPU counter deltas and keeps startup checks separate", () => {
   const stream = new PassThrough();
   const record = vi.fn();
