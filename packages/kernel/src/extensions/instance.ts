@@ -270,6 +270,15 @@ export class ExtensionInstance {
       : "unconfirmed";
   }
 
+  async confirmKubernetesProvider() {
+    return (
+      this.name === "device-kubernetes" &&
+      this.isolated &&
+      !this.signal.aborted &&
+      !!(await this.permissionLease?.confirm("provides:device-provider@2"))
+    );
+  }
+
   async confirmE2bProvider() {
     return (
       this.name === "device-e2b" &&

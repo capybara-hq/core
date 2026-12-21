@@ -6,6 +6,7 @@ import { checkDeviceProvider, E2B_DEVICE_METHODS } from "../../../ctx/device-pro
 import {
   DOCKER_TRANSPORT_DECLARATIONS,
   DOCKER_TRANSPORT_METHODS,
+  dockerServiceMethods,
 } from "../../../sandbox/provider-transports/docker.js";
 import { IsolatedRpcError } from "../rpc-frame.js";
 import { deviceJson } from "./device-controls.js";
@@ -113,11 +114,13 @@ export function parseDeviceDescriptor(
     sdk.assertDeviceProviderDeclarations(raw.declarations),
   );
   if (new Set(raw.methods).size !== raw.methods.length) invalid();
-  // device-docker gets the transport's methods only (its declarations above, likewise).
+  // Only the host transport can supply work methods.
   const supported = new Set(
-    plugin === "device-docker"
-      ? raw.methods.filter((m) => DOCKER_TRANSPORT_METHODS.has(m))
-      : raw.methods,
+    plugin === "device-kubernetes"
+      ? raw.methods.filter((m) => DOCKER_TRANSPORT_METHODS.has(m) && !dockerServiceMethods.has(m))
+      : plugin === "device-docker"
+        ? raw.methods.filter((m) => DOCKER_TRANSPORT_METHODS.has(m))
+        : raw.methods,
   );
   const e2b = raw.transport === "e2b";
   if (e2b !== (plugin === E2B_PLUGIN)) invalid();
@@ -137,13 +140,13 @@ export function parseDeviceDescriptor(
   checkDeviceProvider(plugin, impl, dialIn);
   const snapshot = {
     [validated]: true as const,
-    docker: plugin === "device-docker",
+    brokeredFiles: plugin === "device-docker" || plugin === "device-kubernetes",
     declarations,
     methods: Object.freeze(methodNames.filter((key) => supported.has(key))),
     ...(e2b && { transport: "e2b" as const }),
   };
   Object.defineProperty(snapshot, validated, { enumerable: false });
-  Object.defineProperty(snapshot, "docker", { enumerable: false });
+  Object.defineProperty(snapshot, "brokeredFiles", { enumerable: false });
   return Object.freeze(snapshot);
 }
 
@@ -154,7 +157,7 @@ export function parseDeviceDescriptor(
  * refused, and one that claims less is given the transport's set.
  */
 function transportDeclarations(plugin: string, declared: sdk.DeviceProviderDeclarations) {
-  if (plugin !== "device-docker") return declared;
+  if (plugin !== "device-docker" && plugin !== "device-kubernetes") return declared;
   for (const key of Object.keys(declared) as (keyof sdk.DeviceProviderDeclarations)[])
     if (declared[key] && !DOCKER_TRANSPORT_DECLARATIONS[key]) invalid();
   return { ...DOCKER_TRANSPORT_DECLARATIONS };
@@ -356,7 +359,7 @@ function checkDeclaredCall(call: DeviceCall, descriptor: ReturnType<typeof parse
   if (!descriptor.methods.includes(call.method)) invalid();
   const d = descriptor.declarations;
   if (
-    (((call.method === "list" || call.method === "scan") && !descriptor.docker) ||
+    (((call.method === "list" || call.method === "scan") && !descriptor.brokeredFiles) ||
       call.method === "lowerCeiling") &&
     !d.owner
   )

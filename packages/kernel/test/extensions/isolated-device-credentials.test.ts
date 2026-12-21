@@ -672,3 +672,119 @@ it("recovers the original resource sizes on a second replica and fences allocati
     ).toEqual([{ state: "retired" }, { state: "retired" }]);
   });
 });
+
+it("fences Kubernetes reservations against retirement and pins only the bound pod", async () => {
+  const { KubernetesAllocations } = await import("../../src/sandbox/kubernetes-allocations.js");
+  const provider = "device-kubernetes";
+  const { orgId, accountId } = await seedConversation(raw);
+  const deviceId = await seedDevice(raw, orgId, accountId, provider);
+  const db = kernelDb(raw);
+  const name = `cap-device-${deviceId}`;
+  const signal = new AbortController().signal;
+  const engineId = randomUUID(),
+    deploymentId = randomUUID();
+  const namespace = "capybara-devices";
+  await sql`INSERT INTO capybara.device_kubernetes_engines(engine_id,deployment_id,cluster_uid,namespace,enrolled_by)
+    VALUES(${engineId},${deploymentId},${randomUUID()},${namespace},'system')`.execute(raw);
+  await db
+    .insertInto("device_instances")
+    .values({ org_id: orgId, device_id: deviceId, provider, generation: 1, status: "creating" })
+    .execute();
+  const limits = { cpu: 2, memoryMb: 512, diskMb: 2048, maxCommandSeconds: 60 };
+  const pins = {
+    sandboxImage: `example.org/sandbox@sha256:${"a".repeat(64)}`,
+    egressImage: `example.org/egress@sha256:${"b".repeat(64)}`,
+    agentDigest: "c".repeat(64),
+  };
+  const base = {
+    orgId,
+    deviceId,
+    provider,
+    exclusive: true,
+    check: async () => {},
+    signal,
+  } as unknown as BoundDeviceCall;
+  const allocations = new KubernetesAllocations(
+    h.db,
+    h.txHost,
+    { current: async () => ({ engineId, deploymentId }) } as never,
+    {
+      get: () => ({
+        devices: { kubernetes: { namespace, storageClass: "block" } },
+        deployment: { id: deploymentId },
+        sandbox: { limits: { maxCpu: 8, maxMemoryMb: 4096 } },
+      }),
+    } as never,
+  );
+  await withOrgScope(orgId, async () => {
+    const fs = await allocations.prepare(
+      { ...base, method: "createFileSystem" },
+      { method: "createFileSystem", args: { name, limits } },
+      {},
+      pins,
+      false,
+    );
+    if (!fs) throw Error("Missing workspace");
+    await expect(fs.deps.bind(fs.binding.generation, "foreign", signal)).rejects.toThrow();
+    await fs.deps.bind(fs.binding.generation, name, signal);
+    await db
+      .updateTable("device_instances")
+      .set({ fs_handle: JSON.stringify({ id: name }), fs_status: "ready" })
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .execute();
+    const args = {
+      name,
+      limits,
+      fileSystem: { id: name },
+      rules: { publicNetwork: "open" as const, writeRoots: "instance" as const, privateHosts: [] },
+      fence: { token: 1 },
+    };
+    const create = (check = base.check) =>
+      allocations.prepare(
+        { ...base, check, method: "create" },
+        { method: "create", args },
+        {},
+        pins,
+        false,
+      );
+    const instance = await create();
+    if (!instance) throw Error("Missing instance");
+    expect(instance.deps.profile.fileSystem.allocationId).toBe(fs.binding.generation);
+    await expect(instance.deps.verifiedIncarnation("early")).rejects.toThrow();
+    const pod = randomUUID();
+    await expect(
+      instance.deps.bind(instance.binding.generation, "not-a-uid", signal),
+    ).rejects.toThrow();
+    await instance.deps.bind(instance.binding.generation, pod, signal);
+    await instance.deps.verifiedIncarnation("first");
+    await expect(instance.deps.verifiedIncarnation("replacement")).rejects.toThrow();
+    const destroy = await allocations.prepare(
+      { ...base, method: "destroyByName" },
+      { method: "destroyByName", args: { name, fence: { token: 1 } } },
+      {},
+      pins,
+      false,
+    );
+    if (!destroy) throw Error("Missing cleanup");
+    expect(destroy.deps.profile.incarnation).toBe("first");
+    await destroy.finish();
+    // The measured engine retires after current() but before the reservation transaction.
+    const retire = vi.fn(async () => {
+      await sql`UPDATE capybara.device_kubernetes_engines SET retired_at=now(),retired_reason='cluster_lost' WHERE engine_id=${engineId}`.execute(
+        raw,
+      );
+    });
+    await expect(create(retire)).rejects.toThrow();
+    expect(retire).toHaveBeenCalledOnce();
+    expect(
+      await db
+        .selectFrom("device_provider_allocations")
+        .select("state")
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .where("resource_role", "=", "instance")
+        .execute(),
+    ).toEqual([{ state: "retired" }]);
+  });
+});

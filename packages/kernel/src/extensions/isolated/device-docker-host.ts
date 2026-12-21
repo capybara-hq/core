@@ -374,9 +374,14 @@ export async function deviceEngineRows<T>(
   deps: DockerRowDeps | undefined,
   local: () => Promise<T>,
   e2b?: () => Promise<T>,
+  kubernetes?: () => Promise<T>,
 ) {
   const rows = {
     "device-local": local,
+    "device-kubernetes": async () => {
+      insist(kubernetes);
+      return kubernetes();
+    },
     "device-e2b": async () => {
       insist(e2b);
       return e2b();

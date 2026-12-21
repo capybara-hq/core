@@ -82,7 +82,7 @@ export type ClientRealm = "isolated" | "inPage";
 export const HOST_NO_ISOLATION_KEY = "host.no-isolation";
 
 export function deviceBrokerName(plugin: string | undefined) {
-  return plugin === "device-docker" || plugin === "device-e2b";
+  return plugin === "device-docker" || plugin === "device-e2b" || plugin === "device-kubernetes";
 }
 
 export interface ExecutionInput {

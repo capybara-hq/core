@@ -326,9 +326,29 @@ it.each(["list", "scan"])("permits Docker %s under its branded non-owner descrip
       : { h: handle, base: "/workspace" };
   expect(parseDeviceCall({ method, args }, { descriptor })).toMatchObject({ method });
 });
+it("limits Kubernetes to brokered methods and rejects wider declarations", () => {
+  const descriptor = parseDeviceDescriptor("device-kubernetes", {
+    declarations: DOCKER_TRANSPORT_DECLARATIONS,
+    methods: [...DOCKER_TRANSPORT_METHODS],
+  });
+  expect(descriptor.methods).not.toContain("openStream");
+  expect(descriptor.methods).not.toContain("ensureService");
+  expect(
+    parseDeviceCall(
+      { method: "list", args: { h: handle, path: "/workspace", limit: 10 } },
+      { descriptor },
+    ),
+  ).toMatchObject({ method: "list" });
+  expect(() =>
+    parseDeviceDescriptor("device-kubernetes", {
+      declarations: { ...DOCKER_TRANSPORT_DECLARATIONS, privateHosts: true },
+      methods: [...DOCKER_TRANSPORT_METHODS],
+    }),
+  ).toThrow();
+});
 it("never falls through to the local gateway for a missing Docker row or a foreign provider", async () => {
   const local = vi.fn();
-  for (const provider of ["device-docker", "device-e2b", "other", "toString"])
+  for (const provider of ["device-docker", "device-kubernetes", "device-e2b", "other", "toString"])
     await expect(
       deviceEngineRows({ ...bound, provider }, stat, undefined, local),
     ).rejects.toThrow();
@@ -730,4 +750,104 @@ it("only exposes the five Docker service methods for the reviewed plugin and age
     expect(previous.entry.impl[key]).toBeUndefined();
   }
   expect(releasePolicy.dockerServicesReleased("0.1.0-rc.46", "0".repeat(64))).toBe(false);
+});
+
+it("accepts only the Kubernetes allocation's exact bound pod and keyless engine", async () => {
+  const provider = "device-kubernetes";
+  const pod = "511dd194-0b4e-4f4b-9cf2-3e3571953d48";
+  const input = { ...row, provider, engine_resource_id: pod, kubernetes_incarnation: "verified" };
+  const { validateKubernetesAllocation } = await import(
+    "../../src/extensions/isolated/kubernetes-allocation.js"
+  );
+  const owner = { ...bound, provider, instanceId: pod };
+  const call = { ...stat, args: { ...stat.args, h: { id: pod } } };
+  expect(() => validateKubernetesAllocation(input as never, owner, call as never)).not.toThrow();
+  for (const change of [
+    { engine_resource_id: pod.toUpperCase() },
+    { credential_origin: "org" },
+    { provider: "device-docker" },
+    { kubernetes_incarnation: null },
+    { state: "reserved" },
+    { parent_fs_allocation_id: null },
+  ])
+    expect(() =>
+      validateKubernetesAllocation({ ...input, ...change } as never, owner, call as never),
+    ).toThrow();
+});
+
+it("reads only reviewed Kubernetes image pins and preserves them through host wrappers", async () => {
+  const { createHash } = await import("node:crypto");
+  const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { reviewedKubernetesImages } = await import(
+    "../../src/extensions/isolated/device-kubernetes-host.js"
+  );
+  const { markIsolatedPoint, inheritIsolatedPoint, kubernetesImagesOf } = await import(
+    "../../src/extensions/isolated/cold-start.js"
+  );
+  const root = await mkdtemp(join(tmpdir(), "device-revision-"));
+  const path = join(root, "images.json");
+  const pins = { sandboxImage: image, egressImage: image, agentDigest: "f".repeat(64) };
+  const files = new Map<string, string>();
+  const review = async (value: unknown) => {
+    const bytes = JSON.stringify(value);
+    await writeFile(path, bytes);
+    files.set("images.json", createHash("sha256").update(bytes).digest("hex"));
+    return reviewedKubernetesImages({ root, files });
+  };
+  try {
+    const point = markIsolatedPoint({}, "revision", await review(pins));
+    const wrapper = {};
+    inheritIsolatedPoint(point, wrapper);
+    expect(kubernetesImagesOf(wrapper)).toEqual(pins);
+    expect(kubernetesImagesOf({ ...wrapper })).toBeUndefined();
+    await writeFile(path, JSON.stringify({ ...pins, agentDigest: "a".repeat(64) }));
+    await expect(reviewedKubernetesImages({ root, files })).rejects.toThrow();
+    for (const delta of [
+      { sandboxImage: "registry.invalid/sandbox:latest" },
+      { egressImage: "tag" },
+      { agentDigest: "invalid" },
+      { runtime: "runc" },
+    ])
+      await expect(review({ ...pins, ...delta })).rejects.toThrow();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("redeems a Kubernetes row once on its own call and refuses effective config drift", async () => {
+  const { takeKubernetesRow, withKubernetesRow } = await import(
+    "../../src/extensions/isolated/device-kubernetes-host.js"
+  );
+  const { kubernetesDeployment } = await import("../../src/extensions/isolated/docker-config.js");
+  const provider = "device-kubernetes";
+  const owner = { ...bound, provider };
+  const host = { deploymentId: "d" } as never;
+  const deps = {
+    config: kubernetesDeployment.parse({}),
+    live: [],
+    profile: {
+      identity: { ...identity, provider, role: "instance" },
+      runtime: "runsc",
+      egress: { network: "cap-sandbox", deniedCidrs: [], refuseOpenNetwork: false },
+    },
+  } as never;
+  const take = (config: unknown) => takeKubernetesRow(owner, stat, host, config);
+  expect(() => take({})).toThrow();
+  await withKubernetesRow(owner, deps, async () => {
+    expect(deviceProviderRoles(owner, undefined, false)).toContain("worker");
+    expect(() => takeKubernetesRow({ ...owner }, stat, host, {})).toThrow();
+    expect(take({}).work).toMatchObject({ method: "stat", networkFence: "11" });
+    expect(() => take({})).toThrow();
+  });
+  for (const config of [
+    { runtime: "runsc" },
+    { network: "cap-sandbox" },
+    { endpoint: "cluster" },
+    { refuseOpenNetwork: true },
+  ])
+    await withKubernetesRow(owner, deps, async () => {
+      expect(() => take(config)).toThrow();
+    });
 });

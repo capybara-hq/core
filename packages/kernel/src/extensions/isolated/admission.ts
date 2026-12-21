@@ -516,9 +516,16 @@ export function isolatedDeviceProvider(
   if (transports.length !== 1 || !transports.every((t) => marked.includes(t))) return false;
   if (manifest.permissions?.net && "deviceEngine" in manifest.permissions.net) return false;
   if (transports.includes("dial-in"))
-    return manifest.name !== "device-e2b" && manifest.name !== "device-docker";
+    return (
+      manifest.name !== "device-e2b" &&
+      manifest.name !== "device-docker" &&
+      manifest.name !== "device-kubernetes"
+    );
   return (
-    transports.includes("cloud") && (manifest.name === "device-docker" || e2bKeyBrokered(section))
+    transports.includes("cloud") &&
+    (manifest.name === "device-docker" ||
+      manifest.name === "device-kubernetes" ||
+      e2bKeyBrokered(section))
   );
 }
 
