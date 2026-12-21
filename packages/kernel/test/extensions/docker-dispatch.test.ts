@@ -851,3 +851,58 @@ it("redeems a Kubernetes row once on its own call and refuses effective config d
       expect(() => take(config)).toThrow();
     });
 });
+
+it.each(["backgroundStatus", "backgroundTail"] as const)(
+  "admits a scoped Kubernetes worker %s with the original pod and validated tag",
+  async (method) => {
+    const { KubernetesDispatch } = await import("../../src/sandbox/kubernetes-dispatch.js");
+    const { markIsolatedPoint } = await import("../../src/extensions/isolated/cold-start.js");
+    const impl = markIsolatedPoint(
+      {
+        ...Object.fromEntries([...DOCKER_TRANSPORT_METHODS].map((m) => [m, vi.fn()])),
+        declarations: DOCKER_TRANSPORT_DECLARATIONS,
+      },
+      "rev",
+      { sandboxImage: image, egressImage: image, agentDigest: "c".repeat(64) },
+    );
+    const { signal } = new AbortController();
+    const current = {
+      isolated: true,
+      signal,
+      config: {},
+      confirmKubernetesProvider: async () => true,
+    };
+    const prepare = vi.fn(async () => {
+      throw new Error("captured allocation");
+    });
+    const dispatch = new KubernetesDispatch(
+      { servingDeviceInstance: () => current } as never,
+      {} as never,
+      { prepare } as never,
+    );
+    const bind = dispatch.facade({
+      plugin: "device-kubernetes",
+      impl,
+      inflight: { run: (s: AbortSignal, run: (s: AbortSignal) => unknown) => run(s) },
+    } as never);
+    const scope = facade().scope;
+    const h = { id: "01941f29-7c00-4000-8000-000000000008" };
+    const tag = "01d1a949-e568-7000-8000-000000000007";
+    const invoke = (s: DeviceCallScope, value = tag) =>
+      withOrgScope("org", () =>
+        bind(s)[method](h, { tag: value, fromByte: 0, maxBytes: 256 }, signal),
+      );
+    await expect(invoke({ ...scope, deviceId: "foreign" })).rejects.toThrow();
+    await expect(invoke(scope, "invalid")).rejects.toThrow();
+    await expect(invoke({ ...scope, authority: {} as never })).rejects.toThrow();
+    expect(prepare).not.toHaveBeenCalled();
+    await expect(invoke(scope)).rejects.toThrow("captured allocation");
+    expect(prepare).toHaveBeenCalledWith(
+      expect.objectContaining({ deviceId, principal: { kind: "worker" }, method }),
+      expect.objectContaining({ method, args: expect.objectContaining({ h, tag }) }),
+      {},
+      expect.anything(),
+      false,
+    );
+  },
+);

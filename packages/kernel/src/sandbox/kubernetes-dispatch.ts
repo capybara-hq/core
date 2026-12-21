@@ -15,7 +15,7 @@ import { withKubernetesRow } from "../extensions/isolated/device-kubernetes-host
 import { type ExtensionPointEntry, ExtensionRegistry } from "../extensions/registry.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { currentScope } from "../infra/database/org-scope.js";
-import { authorityGrant } from "./device-call-authority.js";
+import { authorityGrant, WORKER_AUTHORITY } from "./device-call-authority.js";
 import { takeSkillsPreparation } from "./docker-dispatch.js";
 import type { DeviceCallScope } from "./isolated-device-seam.js";
 import { KubernetesAllocations } from "./kubernetes-allocations.js";
@@ -76,6 +76,8 @@ export class KubernetesDispatch {
           if (auth.base.kind === "worker" && !owner)
             requireBinding(
               method === "report" ||
+                (scope.authority === WORKER_AUTHORITY &&
+                  (method === "backgroundStatus" || method === "backgroundTail")) ||
                 WORKER_METHODS.some((m) => m === method) ||
                 (call.method === "syncServiceNetwork" && call.args.snapshot.scopes.length === 0),
             );

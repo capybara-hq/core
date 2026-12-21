@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { startTestPostgres } from "@capybara-hq/testing";
+import { startTestPostgres, startTestRedis } from "@capybara-hq/testing";
+import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { createKeyring } from "../../src/ctx/secrets.js";
@@ -14,7 +15,9 @@ import { CodecInvocation } from "../../src/extensions/isolated/codecs/index.js";
 import { runDeviceBroker } from "../../src/extensions/isolated/device-provider-broker.js";
 import { resolveCloudCredentials } from "../../src/extensions/isolated/device-provider-credentials.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { LockService } from "../../src/infra/lock/lock.service.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
+import { createLogger } from "../../src/log.js";
 import { DockerAllocations } from "../../src/sandbox/docker-allocations.js";
 import type { BoundDeviceCall } from "../../src/sandbox/provider-dispatch.js";
 import { bindDeviceCall, e2bAllocationMarker } from "../../src/sandbox/provider-dispatch.js";
@@ -673,19 +676,38 @@ it("recovers the original resource sizes on a second replica and fences allocati
   });
 });
 
-it("fences Kubernetes reservations against retirement and pins only the bound pod", async () => {
+it("fences Kubernetes reservations against retirement and pins only the bound pod", async ({
+  onTestFinished,
+}) => {
   const { KubernetesAllocations } = await import("../../src/sandbox/kubernetes-allocations.js");
   const provider = "device-kubernetes";
   const { orgId, accountId } = await seedConversation(raw);
+  const { DeviceKubernetesEnrollment } = await import("../../src/sandbox/kubernetes/enrollment.js");
+  const rd = await startTestRedis();
+  const redis = new Redis(rd.url);
+  onTestFinished(async () => {
+    redis.disconnect();
+    await rd.stop();
+  });
+  const enrollment = new DeviceKubernetesEnrollment(
+    h.db,
+    h.txHost,
+    new LockService(redis, createLogger("error")),
+    {} as never,
+  );
+  const signal = new AbortController().signal;
+  const namespace = "capybara-devices";
+  const deploymentId = randomUUID();
+  vi.spyOn(enrollment, "measure").mockResolvedValue({
+    clusterUid: randomUUID(),
+    deploymentId,
+    namespace,
+  });
+  // The first device is admitted after automatic enrollment, before any reservation.
+  const { engineId } = await enrollment.current(signal);
   const deviceId = await seedDevice(raw, orgId, accountId, provider);
   const db = kernelDb(raw);
   const name = `cap-device-${deviceId}`;
-  const signal = new AbortController().signal;
-  const engineId = randomUUID(),
-    deploymentId = randomUUID();
-  const namespace = "capybara-devices";
-  await sql`INSERT INTO capybara.device_kubernetes_engines(engine_id,deployment_id,cluster_uid,namespace,enrolled_by)
-    VALUES(${engineId},${deploymentId},${randomUUID()},${namespace},'system')`.execute(raw);
   await db
     .insertInto("device_instances")
     .values({ org_id: orgId, device_id: deviceId, provider, generation: 1, status: "creating" })
@@ -704,18 +726,13 @@ it("fences Kubernetes reservations against retirement and pins only the bound po
     check: async () => {},
     signal,
   } as unknown as BoundDeviceCall;
-  const allocations = new KubernetesAllocations(
-    h.db,
-    h.txHost,
-    { current: async () => ({ engineId, deploymentId }) } as never,
-    {
-      get: () => ({
-        devices: { kubernetes: { namespace, storageClass: "block" } },
-        deployment: { id: deploymentId },
-        sandbox: { limits: { maxCpu: 8, maxMemoryMb: 4096 } },
-      }),
-    } as never,
-  );
+  const allocations = new KubernetesAllocations(h.db, h.txHost, enrollment, {
+    get: () => ({
+      devices: { kubernetes: { namespace, storageClass: "block" } },
+      deployment: { id: deploymentId },
+      sandbox: { limits: { maxCpu: 8, maxMemoryMb: 4096 } },
+    }),
+  } as never);
   await withOrgScope(orgId, async () => {
     const fs = await allocations.prepare(
       { ...base, method: "createFileSystem" },
@@ -769,6 +786,62 @@ it("fences Kubernetes reservations against retirement and pins only the bound po
     if (!destroy) throw Error("Missing cleanup");
     expect(destroy.deps.profile.incarnation).toBe("first");
     await destroy.finish();
+    const setHandle = async (id: string | null) => {
+      await db
+        .updateTable("device_instances")
+        .set({
+          handle: id ? JSON.stringify({ id }) : null,
+          status: id ? "destroyed" : "creating",
+          instance_limits: null,
+        })
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .execute();
+    };
+    const retry = (id: string) =>
+      allocations.prepare(
+        { ...base, method: "destroy" },
+        { method: "destroy", args: { h: { id }, fence: { token: 1 } } },
+        {},
+        pins,
+        false,
+      );
+    const pvc = () =>
+      allocations.prepare(
+        { ...base, method: "destroyFileSystem" },
+        { method: "destroyFileSystem", args: { fileSystem: { id: name } } },
+        {},
+        pins,
+        false,
+      );
+    // Idle teardown retains the pod handle but clears the limits. Reset and delete replay it.
+    await setHandle(pod);
+    await expect(retry(pod)).resolves.toBeUndefined();
+    const foreign = randomUUID();
+    await setHandle(foreign);
+    await expect(retry(foreign)).rejects.toThrow();
+    await setHandle(pod);
+    // Failure before the PVC receipt leaves its allocation active. Retry both steps.
+    expect(await pvc()).toBeDefined();
+    await expect(retry(pod)).resolves.toBeUndefined();
+    const workspace = await pvc();
+    if (!workspace) throw Error("Missing workspace cleanup");
+    await workspace.finish();
+    await expect(retry(pod)).resolves.toBeUndefined();
+    await expect(pvc()).resolves.toBeUndefined();
+    await setHandle(null);
+    const next = await allocations.prepare(
+      { ...base, method: "createFileSystem" },
+      { method: "createFileSystem", args: { name, limits } },
+      {},
+      pins,
+      false,
+    );
+    if (!next) throw Error("Missing replacement workspace");
+    await next.deps.bind(next.binding.generation, name, signal);
+    await setHandle(pod);
+    await expect(retry(pod)).rejects.toThrow();
+    await setHandle(null);
     // The measured engine retires after current() but before the reservation transaction.
     const retire = vi.fn(async () => {
       await sql`UPDATE capybara.device_kubernetes_engines SET retired_at=now(),retired_reason='cluster_lost' WHERE engine_id=${engineId}`.execute(
@@ -777,6 +850,12 @@ it("fences Kubernetes reservations against retirement and pins only the bound po
     });
     await expect(create(retire)).rejects.toThrow();
     expect(retire).toHaveBeenCalledOnce();
+    await sql`UPDATE capybara.device_provider_allocations SET state='retired' WHERE allocation_id=${next.binding.generation}`.execute(
+      raw,
+    );
+    // Even a stale attestation cannot turn cluster loss into a PVC receipt.
+    vi.spyOn(enrollment, "current").mockResolvedValue({ engineId, deploymentId });
+    await expect(pvc()).rejects.toThrow();
     expect(
       await db
         .selectFrom("device_provider_allocations")

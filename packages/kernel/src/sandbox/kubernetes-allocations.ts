@@ -125,19 +125,70 @@ export class KubernetesAllocations {
     }
     const engine = await this.enrollment.current(base.signal);
     requireRow(engine.deploymentId === settings.deployment.id);
-    const allocation = (resource: string) =>
+    const history = (resource: string) =>
       this.db
         .selectFrom("device_provider_allocations")
         .selectAll()
         .where("org_id", "=", orgId)
         .where("device_id", "=", deviceId)
         .where("provider", "=", provider)
-        .where("resource_role", "=", resource)
-        .where("state", "in", ["reserved", "bound"]);
+        .where("resource_role", "=", resource);
+    const allocation = (resource: string) =>
+      history(resource).where("state", "in", ["reserved", "bound"]);
     const rows = await allocation(role).limit(2).execute();
     requireRow(rows.length <= 1);
     let row = rows[0];
-    if (!row && byName) return;
+    if (!row && destroy) {
+      // Idle teardown clears the limits but keeps the handle. A failed PVC cleanup
+      // can also replay both destroys. Only the current engine can prove retirement:
+      // cluster loss retires allocations without confirming destruction.
+      await base.check();
+      await this.fenced(base, engine, generation, async () => {
+        const latest = async (resource: string) => {
+          const record = await history(resource)
+            .orderBy(sql`state <> 'retired'`, "desc")
+            .orderBy("created_at", "desc")
+            .limit(1)
+            .forShare()
+            .executeTakeFirst();
+          if (record)
+            requireRow(
+              record.engine_id === engine.engineId &&
+                record.deployment_id === engine.deploymentId &&
+                record.credential_origin === "keyless" &&
+                record.cleanup_credential_ref === null,
+            );
+          return record;
+        };
+        const receipt = await latest(role);
+        if (!receipt && byName) return;
+        requireRow(receipt?.state === "retired");
+        const name = `cap-device-${deviceId}`;
+        if (byName) requireRow(call.args.name === name);
+        else if (call.method === "destroyFileSystem")
+          requireRow(
+            current.fs_handle?.id === name &&
+              call.args.fileSystem.id === name &&
+              receipt.engine_resource_id === name &&
+              receipt.parent_fs_allocation_id === null,
+          );
+        else {
+          requireRow(
+            call.method === "destroy" &&
+              podUid.test(call.args.h.id) &&
+              receipt.engine_resource_id === call.args.h.id,
+          );
+          const workspace = await latest("workspace");
+          requireRow(
+            workspace &&
+              (workspace.state === "bound" || workspace.state === "retired") &&
+              workspace.allocation_id === receipt.parent_fs_allocation_id &&
+              workspace.engine_resource_id === name,
+          );
+        }
+      });
+      return;
+    }
     const parent = fs
       ? undefined
       : await allocation("workspace").where("state", "=", "bound").executeTakeFirstOrThrow();

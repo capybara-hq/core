@@ -307,6 +307,8 @@ function prepare(
           observe({ call: engine.call, outcome: dockerOutcome(engine.call, result.value) });
           return { accepted: true } as const;
         } catch (error) {
+          // Preserve the host's exclusive-lease upgrade before generic not-sent handling.
+          if (republishRefusal(error)) throw error;
           if (
             !(
               error instanceof StaleFenceError ||

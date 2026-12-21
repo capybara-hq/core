@@ -1296,7 +1296,7 @@ it.each(["broker", "in-process"])(
   },
 );
 
-it.each(["success", "forged", "lost", "gone", "notSent"] as const)(
+it.each(["success", "forged", "lost", "gone", "notSent", "republish"] as const)(
   "brokers a Kubernetes step with host-only results and closes its route (%s)",
   async (scenario) => {
     const provider = "device-kubernetes";
@@ -1329,9 +1329,11 @@ it.each(["success", "forged", "lost", "gone", "notSent"] as const)(
       attest,
       close,
     }));
+    const refusal = new NetworkRepublishRequiredError(net.publicNetwork, net.networkFence);
     const kubernetesTransport = vi.fn((route: { attest: (s: AbortSignal) => Promise<void> }) => ({
       dispatch: async () => {
         await route.attest(call.signal);
+        if (scenario === "republish") throw refusal;
         if (scenario === "lost") throw new Error("connection closed");
         if (scenario === "gone") throw new sdk.SandboxGoneError("gone");
         if (scenario === "notSent") throw new sdk.DeviceRequestNotSentError("refused");
@@ -1378,7 +1380,9 @@ it.each(["success", "forged", "lost", "gone", "notSent"] as const)(
         },
       }),
     );
-    if (scenario === "lost" || scenario === "forged") await expect(run).rejects.toThrow(unknown);
+    if (scenario === "republish") await expect(run).rejects.toBe(refusal);
+    else if (scenario === "lost" || scenario === "forged")
+      await expect(run).rejects.toThrow(unknown);
     else if (scenario === "success")
       await expect(run).resolves.toMatchObject({ ok: true, value: { size: 17, isDir: false } });
     else await expect(run).resolves.toMatchObject({ ok: false, error: { kind: scenario } });
