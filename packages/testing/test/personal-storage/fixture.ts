@@ -76,7 +76,7 @@ export async function fixture(dir: string) {
     new Map([[store, bytes]]),
     limits.maxBytes,
   ).finally(() => read.mockRestore());
-  const review = freshBootstrapReview(inputs, "personal_storage");
+  const review = freshBootstrapReview(inputs, "personal_storage", { scope: "public" });
   if (!review.complete) throw new Error("Incomplete synthetic bootstrap review");
   const files = await reviewedPackageFiles(store, bytes, { sha256, sha512 }, limits);
   const identity = {

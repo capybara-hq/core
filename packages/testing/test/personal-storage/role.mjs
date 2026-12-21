@@ -90,6 +90,7 @@ for await (const line of lines) {
       const generation = entry?.grant?.generation;
       if (
         !Number.isSafeInteger(generation) ||
+        generation <= 0 ||
         entry.revision.version !== arg.version ||
         entry.revision.sha512 !== arg.sha512
       )
