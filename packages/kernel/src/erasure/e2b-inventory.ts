@@ -83,7 +83,10 @@ export class E2bInventoryHost {
     if (reply.status !== 200) return;
     const items = z.array(listedItem).max(100).safeParse(reply.body);
     if (!items.success) return;
-    return { items: items.data, ...(reply.nextToken && { nextToken: reply.nextToken }) };
+    return {
+      items: items.data,
+      ...(reply.nextToken !== undefined && { nextToken: reply.nextToken }),
+    };
   }
   /** The single confined `DELETE /sandboxes/{id}`: no other request, no envd use. */
   async deleteSandbox(
@@ -243,11 +246,11 @@ export class E2bInventory {
    * reconcile still checks the dispatch fence, claim and phase under row lock. */
   @Transactional()
   private async recoverCreates(cursor?: string): Promise<string | undefined> {
-    // org-filter: deployment-wide recover pending E2B create jobs across all orgs.
+    // org-filter: deployment-wide recover pending and frozen E2B creates across all orgs.
     return asPlatform("restore missing E2B create reconciliation jobs", async () => {
       const { rows } = await sql<{ org_id: string; allocation_id: string }>`
         SELECT org_id,allocation_id FROM capybara.device_create_intents
-        WHERE provider='device-e2b' AND credential_origin='platform' AND phase='pending'
+        WHERE provider='device-e2b' AND credential_origin='platform' AND phase IN ('pending','abandoned_unresolved','transferred')
           AND dispatch_until<=now() AND retry_at<=now()
           AND (claim_until IS NULL OR claim_until<=now())
           ${cursor ? sql`AND allocation_id>${cursor}` : sql``}
@@ -441,6 +444,8 @@ export class E2bInventory {
       }
       nextToken = reply.nextToken;
       if (nextToken === undefined) return { items, truncated: false };
+      // A malformed cursor cannot prove absence of a previously sighted VM.
+      if (!nextToken.trim() || !reply.items.length) return { items, truncated: true };
     }
     return { items, truncated: true };
   }

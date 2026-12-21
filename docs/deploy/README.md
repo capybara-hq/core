@@ -2240,6 +2240,19 @@ was settled is a `late_create` orphan for the inventory sweep below. Monitor:
   the allocation's key; see `e2b_inventory_unavailable`.
 - `capybara.device.e2b_create_refused{reason="cap"}`: creates refused by the pending caps.
 
+**Frozen E2B create cleanup.** If reset reports that an unresolved create may still hold
+files, restore access to the original E2B endpoint, pinned key version and marker secret.
+The ten-minute inventory job schedules a separate check of the original team's running and
+paused sandboxes. A complete listing by allocation name and one verified match allow the
+worker to remove that sandbox. With no match the worker also requires an E2B-format 404
+for any recorded transferred ID. Retry reset after the worker confirms cleanup.
+
+If the key has been retired or lost, use the original team's E2B console to check the orphan
+record against the exact ID, allocation name and deployment marker. Remove only a verified
+orphan. Escalate ambiguous matches or a permanently unavailable pin to the deployment owner.
+Manual deletion alone cannot release the database hold. A replacement key cannot supply
+this proof. Never edit the intent or include credentials in incident reports.
+
 **Inventory sweep.** Every 10 minutes the worker lists each E2B route's sandboxes by this
 deployment's marker, running and paused, 100 per page and at most 50 pages. It deletes only on
 positive evidence: a listed sandbox whose marker maps to a dead allocation of the same route

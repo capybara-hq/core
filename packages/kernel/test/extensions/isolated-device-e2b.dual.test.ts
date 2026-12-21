@@ -35,6 +35,7 @@ import { CloudCredentials } from "../../src/erasure/cloud-credentials.js";
 import { CloudKeys } from "../../src/erasure/cloud-keys.js";
 import { CloudSchedule } from "../../src/erasure/cloud-schedule.js";
 import { E2bCreateReconcile } from "../../src/erasure/e2b-create-reconcile.js";
+import { E2bInventoryHost } from "../../src/erasure/e2b-inventory.js";
 import {
   type DeviceHostMethod,
   invokeDeviceMethod,
@@ -546,6 +547,7 @@ async function replica(engine = true) {
       new CloudSchedule(outbox),
       markers,
       outbox,
+      new E2bInventoryHost({ e2bEndpoint: () => endpoint }),
       { e2bEndpoint: () => endpoint },
     ),
     revoke,
@@ -1064,6 +1066,15 @@ it("binds isolated E2B creation, viewer and reset through SandboxService across 
         pool,
       );
       const h = { ...handle, networkFence: { token: 2 } };
+      const sent = fake.calls.length;
+      await expect(
+        worker.writeFile(
+          h,
+          { path: "/workspace/a", bytes: new TextEncoder().encode("ok"), rules: baseline },
+          signal,
+        ),
+      ).rejects.toThrow("E2B device authority unavailable");
+      expect(fake.calls.length).toBe(sent);
       if (!p.ensureService) throw Error("Missing service method");
       await expect(
         p.ensureService({ ...h, networkFence: { token: 1 } }, spec, { rules: baseline }, signal),
@@ -1196,9 +1207,12 @@ it.each(["resetFileSystem", "destroyDevice"] as const)(
   async (operation) => {
     const { app, id, host, create } = await pendingFiles();
     fake.dropReplyNext({ method: "POST", path: /^\/v2\/sandboxes$/ });
+    const before = new Set(fake.sandboxes.keys());
     const count = fake.sandboxes.size;
     await expect(create()).rejects.toThrow();
     expect(fake.sandboxes.size).toBe(count + 1);
+    const vm = [...fake.sandboxes.keys()].find((key) => !before.has(key));
+    if (!vm) throw Error("Missing lost sandbox");
     const {
       rows: [row],
     } = await sql<{
@@ -1228,7 +1242,9 @@ it.each(["resetFileSystem", "destroyDevice"] as const)(
       await sql`UPDATE capybara.devices SET deleted_at=now() WHERE id=${id}`.execute(pool);
     await expect
       .soft(withOrgScope(org, () => app.sandbox[operation](id)))
-      .rejects.toThrow(/unresolved E2B create/i);
+      .rejects.toThrow(
+        /unresolved E2B create.*restore.*pinned.*cleanup.*retired or lost.*deployment owner.*manual deletion/i,
+      );
     expect(
       (
         await sql`SELECT files_destroyed_at IS NULL AS unconfirmed FROM capybara.devices WHERE id=${id}`.execute(
@@ -1243,6 +1259,37 @@ it.each(["resetFileSystem", "destroyDevice"] as const)(
         )
       ).rows,
     ).toEqual([{ fs_resets: 0, status: "creating" }]);
+    if (operation === "resetFileSystem") fake.sandboxes.delete(vm);
+    await withOrgScope(org, () => host.reconcile.run({ orgId: org, allocationId }));
+    expect(
+      (
+        await sql`SELECT phase,engine_resource_id FROM capybara.device_create_intents WHERE allocation_id=${allocationId}`.execute(
+          pool,
+        )
+      ).rows,
+    ).toEqual([
+      operation === "resetFileSystem"
+        ? { phase: "no_effect", engine_resource_id: null }
+        : { phase: "deleted", engine_resource_id: vm },
+    ]);
+    expect(fake.sandboxes.has(vm)).toBe(false);
+    await withOrgScope(org, () => app.sandbox[operation](id));
+    if (operation === "resetFileSystem")
+      expect(
+        (
+          await sql`SELECT fs_resets FROM capybara.device_instances WHERE device_id=${id}`.execute(
+            pool,
+          )
+        ).rows,
+      ).toEqual([{ fs_resets: 1 }]);
+    else
+      expect(
+        (
+          await sql`SELECT files_destroyed_at IS NOT NULL AS confirmed FROM capybara.devices WHERE id=${id}`.execute(
+            pool,
+          )
+        ).rows,
+      ).toEqual([{ confirmed: true }]);
   },
 );
 
