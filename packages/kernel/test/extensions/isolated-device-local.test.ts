@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import * as sdk from "@capybara-hq/plugin-sdk";
 import { DEVICE_DIAL_IN_PROTOCOL } from "@capybara-hq/plugin-sdk/device-protocol";
 import { expect, it, vi } from "vitest";
+import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
 import {
   CallbackBytes,
   CallbackQueue,
@@ -10,6 +11,7 @@ import {
   REPLICA_BYTES,
 } from "../../src/dial-in/callback-limits.js";
 import { localCallbacks, receiveDeviceCallback } from "../../src/dial-in/control-callback.js";
+import { takeConnectionReport } from "../../src/dial-in/isolated-connections.js";
 import { DialInStreams, isStreamFrame } from "../../src/dial-in/streams.js";
 import { CallbackScheduler } from "../../src/extensions/isolated/callback-scheduler.js";
 import {
@@ -18,9 +20,12 @@ import {
 } from "../../src/extensions/isolated/codecs/device-controls.js";
 import {
   deviceProviderCodec,
+  parseDeviceCall,
   parseDeviceDescriptor,
 } from "../../src/extensions/isolated/codecs/device-provider.js";
 import { CodecInvocation, CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
+import { connectDevice } from "../../src/extensions/isolated/connected-device.js";
+import { IsolatedExtensionQuota } from "../../src/extensions/isolated/lanes.js";
 import { deviceProviderRoles } from "../../src/extensions/isolated/revision.js";
 import { IsolatedRpcError, RpcByteChunk } from "../../src/extensions/isolated/rpc-frame.js";
 import type { BoundDeviceCall } from "../../src/sandbox/provider-dispatch.js";
@@ -1556,4 +1561,158 @@ it("charges a new snapshot when it replaces an already recorded consent retry", 
     resume.open();
     q.dispose();
   }
+});
+
+// StagedDevice.report on Darwin arm64, with synthetic paths and consent epoch.
+const home = "/Users/owner";
+const directory = `${home}/.capybara/devices/${machineId}`;
+const macHello = {
+  roots: {
+    workspace: `${home}/.capybara/workspace/${machineId}`,
+    skills: `${directory}/skills`,
+    tmp: `${directory}/tmp`,
+  },
+  sessionIsolation: false,
+  features: ["networkReport", "projects", "hostServices"],
+  home,
+  consent: {
+    epoch: "0123456789abcdefghijkl",
+    revision: 1,
+    outsideSandbox: true,
+    hostServices: false,
+  },
+};
+// A full-access device-local create persists its binding generation alongside the roots.
+// The same instance can be suspended when the provider moves to isolation.
+const storedHandle = { ...h, roots: macHello.roots, generation: "1797860000000" };
+
+it("refreshes the isolated report on a macOS hello with a stored local instance", async () => {
+  const { signal } = new AbortController();
+  const controller = new AbortController();
+  const body = macHello;
+  const handle = storedHandle;
+  const report = vi.fn();
+  const ctx = {
+    signal,
+    devices: { serviceEvent: vi.fn() },
+    dialIn: { request: vi.fn() },
+    async refreshConnectionReport(ticket: object) {
+      await takeConnectionReport(ticket).read({ ...device, handle }, signal);
+    },
+  } as unknown as KernelExtensionContext;
+  const { handler } = await connectDevice(
+    {
+      protocol,
+      orgId: "o7",
+      deviceId: "d7",
+      connection,
+      maxFrameBytes: 69632,
+      signal: controller.signal,
+      ready: () => false,
+      pendingConsent: () => false,
+      deferReport: vi.fn(),
+      ownsLease: async () => true,
+      current: async () => true,
+      released: async () => false,
+      fence: vi.fn(),
+    },
+    {
+      ctx,
+      provider: "device-local",
+      revision: "rev",
+      snapshot: descriptor,
+      quota: new IsolatedExtensionQuota(),
+      codecSinkBudget: new CodecSinkBudget(),
+      authorize: async () => ({ signal, confirm: async () => true, release: vi.fn() }),
+      async invoke(method, payload, lifetime, _confirm, _deadline, pull) {
+        if (method === "report") {
+          report(payload);
+          return {
+            method,
+            ok: true,
+            value: {
+              revision: "1",
+              home: body.home,
+              description: { en: "Mac", zh: "电脑" },
+              limits: [],
+              reset: false,
+            },
+          };
+        }
+        return receiveDeviceCallback(
+          payload,
+          lifetime ?? signal,
+          {
+            async onHello() {
+              return { ok: true };
+            },
+          },
+          (t) => pull?.(t.handle) ?? Promise.reject(new Error("Missing pull")),
+          method,
+        );
+      },
+    },
+  );
+  try {
+    await expect(handler.onHello("d7", body, signal, info)).resolves.toEqual({ ok: true });
+    expect(report).toHaveBeenCalledWith({
+      method: "report",
+      args: { device: { ...device, handle: { id: storedHandle.id, roots: body.roots } } },
+    });
+  } finally {
+    controller.abort();
+  }
+});
+
+it("resumes the same stored instance under the broker's generation after a placement change", async () => {
+  const endpoint = capture("local", ["resume"]);
+  const { call, options, send } = setup("resume", { h: storedHandle, rules: baseline }, 2, (w) =>
+    endpoint.receiveJson(w),
+  );
+  try {
+    const transport = prepareLocal(call, options);
+    await expect(transport.dispatch(call, transport.step)).resolves.toMatchObject({
+      ok: true,
+      method: "resume",
+    });
+    endpoint.done();
+    expect(send).toHaveBeenCalledOnce();
+    refused(() => prepareLocal({ ...call, generation: storedHandle.generation }, options));
+  } finally {
+    call.dispose();
+  }
+});
+
+it.each(["", "-1", "12345678901234567", 7])(
+  "rejects a malformed stored generation %j before resume",
+  (generation) => {
+    const { call, options, send } = setup("resume", {
+      h: { ...storedHandle, generation },
+      rules: baseline,
+    });
+    try {
+      expect(() => prepareLocal(call, options)).toThrow("Invalid isolated RPC frame");
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      call.dispose();
+    }
+  },
+);
+
+it("keeps stored binding generations specific to device-local inputs", () => {
+  const other = parseDeviceDescriptor("other", descriptor, { protocol });
+  const request = { method: "resume", args: { h: storedHandle, rules: baseline } };
+  expect(() => parseDeviceCall(request, { descriptor: other })).toThrow(
+    "Invalid isolated RPC frame",
+  );
+  const networkFence = { token: 17 };
+  const result = parseDeviceCall(
+    { method: "resume", args: { h: { ...storedHandle, networkFence }, rules: baseline } },
+    { descriptor },
+  );
+  expect(result.args).toEqual({
+    h: { ...h, roots: macHello.roots, networkFence },
+    rules: baseline,
+  });
+  expect(storedHandle.generation).toBe("1797860000000");
 });
