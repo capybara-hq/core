@@ -342,6 +342,7 @@ const reconcile = () =>
     schedule as unknown as CloudSchedule,
     markers,
     outbox as unknown as OutboxService,
+    new E2bInventoryHost({ e2bEndpoint: () => endpoint }),
     { e2bEndpoint: () => endpoint },
   );
 const run = (allocation: string, owner = org) =>
@@ -721,6 +722,9 @@ describe("the lost-create reconcile", () => {
 
   it("recovers a dropped reconcile job on the locked inventory tick and skips live claims", async () => {
     const lost = await begin(await device());
+    const frozen = await begin(await device());
+    await pastFence(frozen.allocationId, 169);
+    expect(await run(frozen.allocationId)).toBe("unresolved");
     const leased = await begin(await device());
     const early = await begin(await device());
     await pastFence(lost.allocationId);
@@ -745,6 +749,7 @@ describe("the lost-create reconcile", () => {
     try {
       await tick();
       const job = jobs.find((j) => j.jobId.endsWith(lost.allocationId));
+      expect(jobs.some((j) => j.jobId.endsWith(frozen.allocationId))).toBe(true);
       expect(job).toMatchObject({
         name: "device-create-reconcile",
         jobId: "device-create-reconcile-backstop-" + lost.allocationId,
@@ -2634,5 +2639,153 @@ describe("E2B worker without a plugin", () => {
     expect(await read()).toEqual(original);
     expect(afterReply).toBeUndefined();
     expect(release).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("frozen create recovery", () => {
+  async function transferred() {
+    const c = bound(await device());
+    await create(c);
+    const id = (await row(c.generation))?.engine_resource_id;
+    if (!id) throw Error("Missing sandbox");
+    await pastFence(c.generation);
+    await sql`UPDATE capybara.orgs SET deleted_at=now() WHERE id=${org}`.execute(pool);
+    await sql`INSERT INTO capybara.device_erasure_passes(org_id) VALUES (${org})`.execute(pool);
+    await sql`UPDATE capybara.device_erasure_passes SET phase='staging' WHERE org_id=${org}`.execute(
+      pool,
+    );
+    await sql`UPDATE capybara.device_provider_allocations SET state='retired' WHERE allocation_id=${c.generation}`.execute(
+      pool,
+    );
+    await sql`UPDATE capybara.device_create_intents SET phase='transferred' WHERE allocation_id=${c.generation}`.execute(
+      pool,
+    );
+    fake.calls.length = 0;
+    return { id, allocation: c.generation };
+  }
+  it.each([
+    "listed",
+    "gone",
+    "partial",
+    "empty-token",
+    "still-live",
+    "proxy",
+    "other-id",
+    "wrong-marker",
+    "failed-delete",
+  ])("requires exact evidence for a transferred ID (%s)", async (scenario) => {
+    const { id, allocation } = await transferred();
+    const vm = fake.sandboxes.get(id);
+    if (!vm) throw Error("Missing VM");
+    if (["gone", "partial", "proxy"].includes(scenario)) fake.sandboxes.delete(id);
+    if (scenario === "empty-token")
+      rewrite = async (_, r) => Response.json(await r.json(), { headers: { "x-next-token": "" } });
+    if (scenario === "partial")
+      rewrite = async () => Response.json([], { headers: { "x-next-token": "truncated" } });
+    if (scenario === "still-live") rewrite = async () => Response.json([]);
+    if (scenario === "proxy")
+      rewrite = async (url) =>
+        url.endsWith("/" + id) ? new Response(null, { status: 404 }) : undefined;
+    if (scenario === "other-id") {
+      fake.sandboxes.delete(id);
+      sandboxFor(allocation);
+    }
+    if (scenario === "wrong-marker") vm.metadata["capybara-deployment"] = "different";
+    if (scenario === "failed-delete")
+      fake.failNext({ method: "DELETE", path: new RegExp(id + "$") }, 500, "down");
+    try {
+      await run(allocation);
+      expect(fake.calls[0]?.path).toBe("/v2/sandboxes");
+      expect(fake.calls.filter((c) => c.method === "DELETE").map((c) => c.path)).toEqual(
+        ["listed", "failed-delete"].includes(scenario) ? [`/sandboxes/${id}`] : [],
+      );
+      if (["gone", "still-live", "proxy"].includes(scenario))
+        expect(fake.calls[1]?.path).toBe(`/sandboxes/${id}`);
+      expect(await row(allocation)).toMatchObject({
+        phase: ["listed", "gone"].includes(scenario) ? "deleted" : "transferred",
+        intent_resource: id,
+      });
+      if (scenario === "listed") expect(fake.sandboxes.has(id)).toBe(false);
+    } finally {
+      rewrite = undefined;
+    }
+  });
+  it("does not grant PUBLIC execution of the receipt trigger", async () => {
+    const { rows } =
+      await sql`SELECT 1 FROM pg_proc p, LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+    WHERE p.oid='capybara.apply_e2b_create_receipt()'::regprocedure AND a.grantee=0 AND a.privilege_type='EXECUTE'`.execute(
+        pool,
+      );
+    expect(rows).toEqual([]);
+  });
+  it("refuses a direct terminal rewrite without a receipt", async () => {
+    const { allocation } = await transferred();
+    await expect(
+      sql`UPDATE capybara.device_create_intents SET phase='deleted' WHERE allocation_id=${allocation}`.execute(
+        pool,
+      ),
+    ).rejects.toMatchObject({ code: "23514" });
+  });
+  it("rejects direct org receipts and stale or mismatched evidence", async () => {
+    const { allocation, id } = await transferred();
+    const receipt = (
+      key: string,
+      resource: string,
+    ) => sql`INSERT INTO capybara.device_e2b_create_receipts(allocation_id,platform_version,request_digest,proof,sandbox_id)
+     SELECT allocation_id,coalesce(${key || null}::uuid,platform_version),request_digest,'missing',${resource} FROM capybara.device_create_intents WHERE org_id=${org} AND allocation_id=${allocation}`;
+    await expect(withOrgScope(org, () => receipt("", id).execute(h.db.db))).rejects.toMatchObject({
+      code: "23514",
+    });
+    await receipt(randomUUID(), id).execute(pool);
+    await receipt("", "wrongid").execute(pool);
+    expect(await row(allocation)).toMatchObject({ phase: "transferred", intent_resource: id });
+  });
+  it("never substitutes a head key for a missing allocation pin", async () => {
+    const { allocation } = await transferred();
+    const open = vi.spyOn(keys, "openPlatform").mockRejectedValueOnce(Error("key unavailable"));
+    try {
+      await run(allocation);
+      expect(open).toHaveBeenCalledOnce();
+      expect(fake.calls).toEqual([]);
+      expect(await row(allocation)).toMatchObject({ phase: "transferred" });
+    } finally {
+      open.mockRestore();
+    }
+  });
+  it("keeps a transferred VM frozen after ten distinct continuation tokens", async () => {
+    const { allocation, id } = await transferred();
+    const metadata = fake.sandboxes.get(id)?.metadata;
+    let pages = 0;
+    const request = vi.spyOn(endpoint, "requestFor").mockImplementation(async () => ({
+      status: 200,
+      body: [{ sandboxID: id, metadata }],
+      nextToken: String(++pages),
+    }));
+    try {
+      await run(allocation);
+      expect(pages).toBe(10);
+      expect(await row(allocation)).toMatchObject({ phase: "transferred", intent_resource: id });
+      expect(fake.sandboxes.has(id)).toBe(true);
+    } finally {
+      request.mockRestore();
+    }
+  });
+
+  it("does not delete a first-page match when the next page fails", async () => {
+    const { allocation, id } = await transferred();
+    rewrite = async (_, response) =>
+      Response.json(await response.json(), { headers: { "x-next-token": "1" } });
+    afterReply = async () => {
+      fake.failNext({ method: "GET", path: /^\/v2\/sandboxes$/ }, 503, "down");
+    };
+    try {
+      await run(allocation);
+      expect(fake.calls.filter((c) => c.path === "/v2/sandboxes")).toHaveLength(2);
+      expect(fake.sandboxes.has(id)).toBe(true);
+      expect(await row(allocation)).toMatchObject({ phase: "transferred" });
+    } finally {
+      rewrite = undefined;
+      afterReply = undefined;
+    }
   });
 });

@@ -272,7 +272,6 @@ export async function openPackedModel(
       ...(target.log && { log: target.log }),
       extensions,
       config,
-      admission: { [plugin]: { modelProviderFixture: true } },
       ...(net && { net }),
     });
     cleanups.push(() => kernel.close());

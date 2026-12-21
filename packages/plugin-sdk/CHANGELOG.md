@@ -1,5 +1,11 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.142
+
+### Patch Changes
+
+- 2087f72: Require a recognized code on new failed external turns. Historical errors remain readable.
+
 ## 0.1.0-rc.141
 
 ### Patch Changes

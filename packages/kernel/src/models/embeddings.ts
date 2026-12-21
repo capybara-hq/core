@@ -62,7 +62,7 @@ export const EMBED_MAX_INPUTS = 2048;
  *   batch in order with the extension's signal (plus the request's own `signal`), each batch
  *   limited by `models.embedTimeoutMs` (`ModelError("timeout")`), checks each result ({@link validateEmbedResult}: a
  *   wrong count, dimension or a non-finite number is a `ModelError` of kind `server`), and
- *   concatenates the vectors; no retries (an extension retries itself if it wants to);
+ *   concatenates the vectors; neither the kernel nor the extension retries an embedding batch.
  * - writes one `model_usage` row (the sum of the batches' input tokens) and, in the same
  *   transaction, owes its `usage.report` delivery while some plugin subscribes (`UsageReportJobs`,
  *   transactional outbox spec §8.1). A call that fails after the
@@ -207,8 +207,8 @@ export class ModelEmbeddings {
     }
     const model = { provider: t.ref.provider, id: t.ref.model };
     if (req.input.length === 0) return { vectors: [], model, dimensions };
-    // The kernel's estimate against the listing's limit, for every tier alike (an isolated
-    // provider checks it again before dispatch): no hook, no provider call for an input over it.
+    // Check the entire input before hooks or batching. The shared provider binding applies
+    // the same estimator and listing limit to each batch and to direct calls.
     req.input.forEach((text, i) => {
       const tokens = estimateTextTokens(text);
       if (tokens > t.info.maxInputTokens) {

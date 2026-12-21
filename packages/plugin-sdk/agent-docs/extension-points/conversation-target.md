@@ -33,9 +33,9 @@ and the kernel also masks registered secrets. A diagnostic over 1024 UTF-8 bytes
 redaction is dropped without losing the terminal state or code. Keep diagnostics out of prompts,
 peer reads, notifications, push payloads, audit records and logs.
 
-The legacy `error` field is deprecated. Never combine it with `code` or `diagnostic`.
-Error-only writes are accepted during the transition and will be removed after P7c ships.
-Previously stored failures remain readable.
+The deprecated `error` field is for historical reads only. Both `parseExternalEvents` and
+`appendExternal` reject new failures without a recognized code and reject any turn carrying
+`error`. An ended turn carries neither a code nor a diagnostic. Stored failures remain readable.
 
 Publish one `tree_ended` notice per terminal tree through the durable epoch and cursor
 outbox after persisting the tombstone, cancelling queued turns, closing requests and

@@ -43,6 +43,9 @@ import {
 import type { GrantSurface } from "../../src/extensions/revocation-leases.js";
 import type { KernelIsolationTestSeams } from "../../src/lifecycle/tokens.js";
 import { KERNEL_ISOLATION_TEST_SEAMS } from "../../src/lifecycle/tokens.js";
+import { unmarkedProviders } from "../helpers/unmarked-provider.js";
+
+unmarkedProviders();
 
 /**
  * Full-access realm placement for each execution decision in the specification,
@@ -153,8 +156,8 @@ describe("revision placements by execution decision", () => {
   });
 
   it("an unsupported contract runs in process under its reviewed full access", () => {
-    const section = sectionOf({ provides: ["model-provider@2"] });
-    const forcing = "execution.provider.unsupported:model-provider@2";
+    const section = sectionOf({ provides: ["model-provider@999"] });
+    const forcing = "execution.provider.unsupported:model-provider@999";
     expect(
       revisionPlacementOf(install(section), "available", grant({ server: [forcing] })),
     ).toMatchObject({ placement: "in_process" });
@@ -221,10 +224,10 @@ describe("revision placements by execution decision", () => {
 
   it("another forcing key keeps the reviewed exception after the host reason retires", () => {
     const section = sectionOf({
-      provides: ["model-provider@2"],
+      provides: ["model-provider@999"],
     });
     const g = grant(
-      { server: ["execution.provider.unsupported:model-provider@2", HOST_NO_ISOLATION_KEY] },
+      { server: ["execution.provider.unsupported:model-provider@999", HOST_NO_ISOLATION_KEY] },
       { retiredForcing: { server: [HOST_NO_ISOLATION_KEY] } },
     );
     expect(revisionPlacementOf(install(section), "available", g)).toMatchObject({
@@ -248,7 +251,8 @@ describe("isolated admission", () => {
   it("reads the catalog's isolated points, purpose-carrying declarations included", () => {
     const purpose = { zh: "提供触发事件", en: "Provides trigger events" };
     expect(admitted(sectionOf({ provides: [{ value: "trigger-source@1", purpose }] }))).toBe(true);
-    expect(admitted(sectionOf({ provides: ["model-provider@2"] }))).toBe(false);
+    expect(admitted(sectionOf({ provides: ["model-provider@2"] }))).toBe(true);
+    expect(admitted(sectionOf({ provides: ["model-provider@999"] }))).toBe(false);
   });
 
   it("admits a client entry beside an isolated server only under a browser full-access grant", () => {
@@ -272,7 +276,7 @@ describe("isolated admission", () => {
     // a browser grant never admits server-realm capabilities
     const routes = sectionOf(
       {
-        provides: ["model-provider@2"],
+        provides: ["model-provider@999"],
         permissions: { client: true },
       },
       {

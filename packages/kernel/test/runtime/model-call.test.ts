@@ -564,6 +564,22 @@ describe("runModelStep", () => {
     expect(await ofType("model_call")).toHaveLength(1);
   });
 
+  it("ends an invalid request without retrying or using the configured fallback", async () => {
+    const provider = stub([stubInfo("main"), stubInfo("fb")], (req) => {
+      if (req.model === "main")
+        throw new ModelError("invalid_request", "Invalid embedding token limit");
+      return "unexpected fallback";
+    });
+    stubImpl = provider;
+    await say("hi");
+    const agent = agentWith({
+      model: { provider: "stub", model: "main" },
+      fallback: { provider: "stub", model: "fb" },
+    });
+    expect(await runErrorCode(step({ agent }))).toBe("model.invalid_request");
+    expect(provider.calls.map((call) => call.model)).toEqual(["main"]);
+  });
+
   it("fail:auth → 不重试，抛 RunError(model.auth)", async () => {
     await say("fail:auth");
     expect(await runErrorCode(step())).toBe("model.auth");

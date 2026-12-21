@@ -15,7 +15,7 @@ import { Server, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import threads from "node:worker_threads";
-import { resolveCapacity } from "@capybara-hq/kernel";
+import { KERNEL_ISOLATION_TEST_SEAMS, resolveCapacity } from "@capybara-hq/kernel";
 import type { Channel, ModelStreamEvent } from "@capybara-hq/plugin-sdk";
 import { DataPointType } from "@opentelemetry/sdk-metrics";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -58,7 +58,7 @@ import {
   reduceModelPool,
 } from "../src/isolation-load/host-metrics.js";
 import * as infrastructure from "../src/isolation-load/infra.js";
-import { modelLoadMembers } from "../src/isolation-load/infra.js";
+import { loadFixtureSeam, modelLoadMembers, WORKLOADS } from "../src/isolation-load/infra.js";
 import {
   comparisonReplicas,
   orgLoad,
@@ -2948,6 +2948,9 @@ describe("isolated host metrics (task 1.2c)", () => {
 
 it("keeps concurrent and repeated model load members local to each driver call", async () => {
   const members = modelLoadMembers();
+  const seam = loadFixtureSeam("digest", members)[KERNEL_ISOLATION_TEST_SEAMS];
+  expect(seam.modelLoadPlugin).toBe(WORKLOADS.model.plugin);
+  expect(seam.readModelLoadMember).toBe(members.read);
   const ids = ["one", "two", "one"];
   const observed = await Promise.all(
     ids.map((id) =>

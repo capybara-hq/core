@@ -195,12 +195,11 @@ async function launch(
     trace.frames.push(() => [Buffer.concat(incoming), Buffer.concat(outgoing)]);
     return { ...child, input: tap };
   });
-  // the test seam's admission of model-provider@2 (until the 4.4a marking); the identity is the
-  // packed archive's own digest, as a reviewed revision's
+  // The reviewed identity uses the packed archive's own digest.
   const reviewed = {
     section,
     sha512: archive.sha512,
-    grant: { modelProviderFixture: true as const },
+    grant: {},
   };
   const instance = new IsolatedLanes({
     manifest: section.manifest,

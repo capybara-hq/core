@@ -26,6 +26,19 @@ AGENTS.md keeps one line per rule below and points here; this is the full text a
   `image`). Capture the price and currency when writing `model_usage` or a conversation
   `usage` event. Historical reports use these snapshots. Missing snapshots mean unknown cost.
 
+## Isolated model providers
+
+Catalog 18 allows isolated `model-provider@2` revisions. Provide only this point with no
+required or optional dependencies. Only setup checks may accompany the provider. The child
+refuses tools and hooks. Declare `permissions.credentialPlacements` for brokered credentials.
+For a `vendor-region` destination, bind each operation to a reviewed method and path in the
+selected profile. The kernel resolves the region and applies credentials outside the child.
+Never retry inside the extension.
+
+On both tiers the kernel estimates each embedding input with `estimateTextTokens`. An estimate
+above the resolved listing's `embedding.maxInputTokens`, or a missing or invalid limit at
+dispatch, returns `invalid_request` before the provider runs.
+
 ## Contract: `model-provider@2`
 
 The types are in `@capybara-hq/plugin-sdk` (`packages/plugin-sdk/src/model.ts`). The extension manifest has `provides: [MODEL_PROVIDER_EXTENSION_POINT_V2]` (that is, `model-provider@2`), and `setup` calls `ctx.provide(MODEL_PROVIDER_EXTENSION_POINT_V2, provider)`:

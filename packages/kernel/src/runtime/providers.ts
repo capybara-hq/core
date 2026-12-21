@@ -57,6 +57,7 @@ import { linkSignals } from "../linked-signal.js";
 import { ModelBudgetAdmission, type ModelBudgetSite } from "../models/budget-admission.js";
 import { ModelEnablement, ModelEnablementModule, modelKey } from "../models/enablement.js";
 import { withModelStreamIdle } from "../net/idle-bound.js";
+import { checkEmbeddingInput } from "./context/tokens.js";
 import { type HookDenial, type HookRunner, hookRequestOf } from "./hook-calls.js";
 import { RunExecution } from "./run-execution.js";
 
@@ -273,6 +274,7 @@ function bindProvider(
   checkBudget: BoundProvider["checkBudget"],
   assertCallable: (model: string) => Promise<void>,
   idleMs: number,
+  embeddingLimit: number | undefined,
 ): BoundProvider {
   const bound: BoundProvider = {
     ...(checkBudget && { checkBudget }),
@@ -308,6 +310,7 @@ function bindProvider(
   if (typeof impl.embed === "function") {
     bound.embed = async (req, opts) => {
       await assertCallable(req.model);
+      checkEmbeddingInput(req, embeddingLimit);
       return (impl.embed as NonNullable<ModelProvider["embed"]>)(req, {
         signal: opts.signal,
         ...call,
@@ -1048,6 +1051,7 @@ export class ProviderRegistry {
           await this.assertModelEnabled(orgId, ref.provider, model);
         },
         info.streamIdleTimeoutMs ?? this.config.get().runtime.streamIdleMs,
+        info.embedding?.maxInputTokens,
       ),
       info,
     };

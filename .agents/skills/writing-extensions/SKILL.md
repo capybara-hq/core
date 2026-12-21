@@ -24,8 +24,7 @@ AGENTS.md keeps one line per rule below and points here; this is the full text a
   approval or development auto-approval. Isolated and in-process revisions can register
   policy hooks. Both fail closed. From this release (catalog 14), only a successful
   `undefined` allows the action. A strict `{ deny: string }` denies it with a reason.
-  Any other result or a verdict over 16 KiB fails closed. Only revisions running in process
-  under server full access can register model providers. Failed isolation refuses activation.
+  Any other result or a verdict over 16 KiB fails closed. Both tiers can register model providers. Failed isolation refuses activation.
   Lifecycle changes never restart. Migrations
   expand during replica overlap and contract in a later release after old readers and writers are
   fenced and queued work is drained or transferred. Split `ctx.db` pools authenticate directly as
@@ -144,6 +143,19 @@ Only truly read-only constants (such as regex tables or fixed lookup tables) are
 - Review only looks at the static manifest and migration SQL in the package and does not execute extension code; statements in a migration that write outside the extension's own schema, change permissions / roles, create functions / triggers or control transactions (`foreign_schema`), destructive statements (`destructive_migration`) and `DO` blocks (`dynamic_sql`) are listed as sensitive warnings (not rejected). **The digest of the warnings counts toward the revision review** (permission key `migration.warnings:<digest>`, Ruling P4): a new version whose permissions are unchanged but whose migration warnings changed (such as a newly added `GRANT`) also needs re-approval.
 - **Do not run `pnpm pack-plugin` on untrusted source**: packing uses esbuild, resolving against the extension's `node_modules` and bundling dependencies, and then `import`s the bundled entry module to generate the static manifest, so the extension's module top-level code executes on your machine.
 - Unpacking on the kernel side always goes through `extractExtensionPackage` (`packages/kernel/src/extensions/package.ts`, with the same path / type / entry count / unpacked size limits as `readExtensionPackage`; validate with the latter first); do not write your own `tar -x` or use a third-party unpacker.
+
+## Isolated model providers
+
+Catalog 18 allows isolated `model-provider@2` revisions. Provide only this point with no
+required or optional dependencies. Only setup checks may accompany the provider. The child
+refuses tools and hooks. Declare `permissions.credentialPlacements` for brokered credentials.
+For a `vendor-region` destination, bind each operation to a reviewed method and path in the
+selected profile. The kernel resolves the region and applies credentials outside the child.
+Never retry inside the extension.
+
+On both tiers the kernel estimates each embedding input with `estimateTextTokens`. An estimate
+above the resolved listing's `embedding.maxInputTokens`, or a missing or invalid limit at
+dispatch, returns `invalid_request` before the provider runs.
 
 ## Permission review, grants and revocation (enforced from 1.5a)
 

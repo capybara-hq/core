@@ -81,6 +81,8 @@ describe("parseExternalEvents", () => {
       { code: "network", diagnostic: 7 },
       { diagnostic: "no code" },
       { state: "ended", code: "other" },
+      { state: "ended", error: "legacy" },
+      { state: "ended", diagnostic: "orphan" },
     ]) {
       expect(() =>
         parseExternalEvents([{ type: "external_turn", payload: { state: "failed", ...data } }]),
@@ -138,7 +140,12 @@ describe("parseExternalEvents", () => {
   it("preserves bounded terminal tree and admitted message IDs, including queued failures", () => {
     const events = ["ended", "failed"].map((state, i) => ({
       type: "external_turn",
-      payload: { state, treeId: "tree", turnId: `message-${i}` },
+      payload: {
+        state,
+        treeId: "tree",
+        turnId: `message-${i}`,
+        ...(state === "failed" && { code: "stopped" }),
+      },
     }));
     expect(parseExternalEvents(events)).toEqual(events);
     for (const key of ["treeId", "turnId"])
@@ -153,9 +160,11 @@ describe("parseExternalEvents", () => {
       request,
       turn,
     ]);
-    expect(
-      parseExternalEvents([{ type: "external_turn", payload: { state: "failed", error: "x" } }]),
-    ).toHaveLength(1);
+  });
+  it("refuses failed writes without a code, including legacy error-only events", () => {
+    for (const payload of [{ state: "failed" }, { state: "failed", error: "legacy" }]) {
+      expect(() => parseExternalEvents([{ type: "external_turn", payload }])).toThrow(TypeError);
+    }
   });
 
   it("accepts a closed request with a known reason and drops unknown keys", () => {

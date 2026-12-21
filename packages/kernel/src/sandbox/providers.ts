@@ -12,6 +12,7 @@ import { isIsolatedPoint } from "../extensions/isolated/cold-start.js";
 import { type ExtensionPointEntry, ExtensionRegistry } from "../extensions/registry.js";
 import { WORKER_AUTHORITY } from "./device-call-authority.js";
 import { DockerDispatch } from "./docker-dispatch.js";
+import { E2bDispatch } from "./e2b-dispatch.js";
 import {
   type DeviceCallScope,
   type IsolatedDeviceWrap,
@@ -60,7 +61,7 @@ export interface DeviceProviderEntry {
 @Injectable()
 export class DeviceProviders {
   private readonly inProcess = new Map<string, DeviceProviderEntry>();
-  private readonly dockerEntries = new WeakMap<
+  private readonly cloudEntries = new WeakMap<
     DeviceProviderEntry,
     (scope: DeviceCallScope) => DeviceProvider
   >();
@@ -102,6 +103,7 @@ export class DeviceProviders {
   constructor(
     @Inject(ExtensionRegistry) private readonly registry: Pick<ExtensionRegistry, "list">,
     @Optional() @Inject(DockerDispatch) private readonly docker?: DockerDispatch,
+    @Optional() @Inject(E2bDispatch) private readonly e2b?: E2bDispatch,
   ) {}
 
   /** Registers an in-process provider (an `@…` name); a later registration replaces it. */
@@ -160,13 +162,13 @@ export class DeviceProviders {
   }
 
   /**
-   * The entry one lease point calls the provider through. For an isolated device point while the
-   * test entry is installed: bound to `scope` (its lease and authority, passed explicitly); any
-   * other entry is returned as it is. An isolated point reached without a bound entry refuses.
+   * The entry one lease point calls the provider through. Cloud dispatch and the local
+   * isolated wrap take the lease and authority explicitly. Other entries pass through.
+   * An isolated point reached without a bound entry refuses.
    */
   bound(entry: DeviceProviderEntry, scope: DeviceCallScope): DeviceProviderEntry {
-    const docker = this.dockerEntries.get(entry);
-    if (docker) return { ...entry, impl: guardProviderConnection(docker(scope)) };
+    const cloud = this.cloudEntries.get(entry);
+    if (cloud) return { ...entry, impl: guardProviderConnection(cloud(scope)) };
     const point = this.points.get(entry);
     const wrap = this.isolated;
     if (!point || !wrap) return entry;
@@ -198,6 +200,10 @@ export class DeviceProviders {
     };
   }
 
+  isolatedE2b(entry: DeviceProviderEntry) {
+    return entry.plugin === "device-e2b" && this.cloudEntries.has(entry);
+  }
+
   /**
    * Whether `entry` (from {@link forDevice}) is the isolated device-local point: it has no
    * lease-free binding, so the kernel's own direct paths serve what it cannot (an owed tree stop).
@@ -208,15 +214,16 @@ export class DeviceProviders {
 
   private guarded(e: ExtensionPointEntry): DeviceProviderEntry {
     const impl = e.impl as DeviceProvider;
-    if (e.plugin === "device-docker") {
-      if (!this.docker) throw new Error("Docker dispatch is unavailable");
-      const facade = this.docker.facade(e);
+    if (e.plugin === "device-docker" || (e.plugin === "device-e2b" && isIsolatedPoint(impl))) {
+      const dispatch = e.plugin === "device-docker" ? this.docker : this.e2b;
+      if (!dispatch) throw new Error("Cloud dispatch is unavailable");
+      const facade = dispatch.facade(e);
       const entry = {
         plugin: e.plugin,
         version: e.version,
         impl: guardProviderConnection(facade()),
       };
-      this.dockerEntries.set(entry, facade);
+      this.cloudEntries.set(entry, facade);
       return entry;
     }
     const entry = { plugin: e.plugin, version: e.version, impl: guardProviderConnection(impl) };

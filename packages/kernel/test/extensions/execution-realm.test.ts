@@ -31,6 +31,9 @@ import {
 } from "../../src/extensions/isolated/admission.js";
 import { permissionSetOfSection } from "../../src/extensions/package.js";
 import { permissionKeys } from "../../src/extensions/permission-set.js";
+import { unmarkedProviders } from "../helpers/unmarked-provider.js";
+
+unmarkedProviders();
 
 /**
  * The execution decision table of the extension permission model spec ("Purpose and boundary"),
@@ -90,12 +93,20 @@ describe("executionDecision: spec rows", () => {
     expect(d.fullAccess).toEqual({});
   });
 
+  it("isolates model providers from catalog 18", () => {
+    expect(ISOLATED_SINCE["model-provider@2"]).toBe(18);
+    expect(
+      executionDecision({ keys: ["provides:model-provider@2"], server: true, host: "available" })
+        .server,
+    ).toEqual({ mode: "isolated" });
+  });
+
   it("declarations without an isolated contract force server full access, each a forcing key", () => {
     const d = executionDecision({
       keys: [
         ...ISOLATED_KEYS,
-        "provides:model-provider@2",
-        "requires:channel@1",
+        "provides:model-provider@999",
+        "requires:model-provider@998",
         "permissions.secrets",
         "permissions.http.member:GET /x",
         "permissions.fullaccess.rawegress",
@@ -106,9 +117,9 @@ describe("executionDecision: spec rows", () => {
     expect(d.server).toEqual({
       mode: "full-access",
       forcingKeys: [
-        "execution.provider.unsupported:model-provider@2",
+        "execution.provider.unsupported:model-provider@999",
         "permissions.fullaccess.rawegress",
-        "requires:channel@1",
+        "requires:model-provider@998",
       ],
     });
   });
@@ -124,19 +135,19 @@ describe("executionDecision: spec rows", () => {
     // a point still outside the catalog keeps its provider forcing key
     expect(
       executionDecision({
-        keys: ["provides:model-provider@2"],
+        keys: ["provides:model-provider@999"],
         server: true,
         host: "available",
       }).server,
     ).toEqual({
       mode: "full-access",
-      forcingKeys: ["execution.provider.unsupported:model-provider@2"],
+      forcingKeys: ["execution.provider.unsupported:model-provider@999"],
     });
   });
 
   it("an unsupported contract runs in process even while the supervisor is failing", () => {
     const d = executionDecision({
-      keys: ["provides:model-provider@2"],
+      keys: ["provides:model-provider@999"],
       server: true,
       host: "failing",
     });
@@ -145,13 +156,13 @@ describe("executionDecision: spec rows", () => {
 
   it("an unsupported contract on a host without isolation also lists host.no-isolation", () => {
     const d = executionDecision({
-      keys: ["provides:model-provider@2"],
+      keys: ["provides:model-provider@999"],
       server: true,
       host: "not_configured",
     });
     expect(d.server).toEqual({
       mode: "full-access",
-      forcingKeys: ["execution.provider.unsupported:model-provider@2", HOST_NO_ISOLATION_KEY],
+      forcingKeys: ["execution.provider.unsupported:model-provider@999", HOST_NO_ISOLATION_KEY],
     });
   });
 
@@ -316,7 +327,7 @@ describe("PERMISSION_REALM_FIT", () => {
     });
   });
 
-  it("isolates policy mounts from catalog 14 while keeping model providers privileged", () => {
+  it("isolates policy mounts from catalog 14 while unmarked providers stay privileged", () => {
     const keys = ["permissions.hooks:tool.preExecute", "permissions.hooks.policy:tool.preExecute"];
     expect(PERMISSION_REALM_FIT["permissions.hooks.policy"]).toBe("surface");
     expect(ISOLATED_SURFACE_SINCE["permissions.hooks.policy"]).toBe(14);
@@ -325,7 +336,7 @@ describe("PERMISSION_REALM_FIT", () => {
     });
     expect(
       executionDecision({
-        keys: [...keys, "provides:model-provider@2"],
+        keys: [...keys, "provides:model-provider@999"],
         server: true,
         host: "available",
       }).server,
@@ -632,7 +643,7 @@ describe("parity with today's isolated admission", () => {
       },
     ],
     ["a required isolated point", { requires: ["trigger-source@1"] }],
-    ["an optional point without an isolated contract", { optional: ["channel@1"] }],
+    ["an optional point without an isolated contract", { optional: ["model-provider@999"] }],
   ])("isolated points come from the catalog: %s", (_name, manifest) => {
     const section = sectionOf(manifest);
     expect(decided(section)).toBe(admitted(section));
@@ -748,7 +759,7 @@ describe("secrets no broker names (3.3a prerequisite (b))", () => {
   });
 
   it("leave a revision another key already forces as it was reviewed (its review hash stays)", () => {
-    const forced = ["config.deployment.secret:apiKey", "provides:model-provider@2"];
+    const forced = ["config.deployment.secret:apiKey", "provides:model-provider@999"];
     const without = executionDecision({ keys: forced, server: true, host: "available" });
     const withSecrets = executionDecision({
       keys: forced,

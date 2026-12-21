@@ -18,11 +18,12 @@ import {
 } from "../sandbox/e2b-create.js";
 import { E2bMarkers } from "../sandbox/e2b-markers.js";
 import { e2bAllocationMarker } from "../sandbox/provider-dispatch.js";
+import { isE2bError } from "../sandbox/provider-transports/e2b-endpoint.js";
 import { e2bRequestDigest, e2bResponseDomain } from "../sandbox/provider-transports/e2b-profile.js";
 import { CloudKeys } from "./cloud-keys.js";
 import { type Orphan, recordOrphan } from "./cloud-outcomes.js";
 import { CloudSchedule } from "./cloud-schedule.js";
-import { E2B_ENDPOINT_SOURCE, type E2bEndpointSource } from "./e2b-inventory.js";
+import { E2B_ENDPOINT_SOURCE, type E2bEndpointSource, E2bInventoryHost } from "./e2b-inventory.js";
 
 const NAME = "capybara-sandbox-name";
 const DEPLOYMENT = "capybara-deployment";
@@ -59,6 +60,9 @@ type Claimed = Key & {
   createdAt: Date;
   requestDigest: Buffer;
 };
+type Identity = Key &
+  Pick<Claimed, "version" | "routeVersion" | "requestDigest" | "engineId" | "deploymentId">;
+type Frozen = Identity & { recorded: string | null };
 type Lookup = { kind: "none" } | { kind: "one"; id: string } | { kind: "many"; ids: string[] };
 
 const meter = () => kernelMeter();
@@ -84,6 +88,7 @@ export class E2bCreateReconcile {
     @Inject(CloudSchedule) private readonly schedule: CloudSchedule,
     @Inject(E2bMarkers) private readonly markers: Pick<E2bMarkers, "markers">,
     @Inject(OutboxService) private readonly outbox: OutboxService,
+    @Inject(E2bInventoryHost) private readonly host: E2bInventoryHost,
     @Optional() @Inject(E2B_ENDPOINT_SOURCE) private readonly source?: E2bEndpointSource,
   ) {}
 
@@ -92,6 +97,7 @@ export class E2bCreateReconcile {
     if (scope?.kind !== "org" || scope.orgId !== key.orgId)
       throw new Error("The create reconcile needs its org scope");
     const claimed = await this.claim(key);
+    if (claimed === "settled") await this.recoverFrozen(key, signal);
     if (typeof claimed === "string") return claimed;
     if (claimed.failures >= FAILURES || claimed.expired) return this.fail(claimed, true);
     let found: Lookup | undefined;
@@ -177,8 +183,66 @@ export class E2bCreateReconcile {
     });
   }
 
+  /** A frozen create is never adopted. Reuse the original route and key, then
+   * let the database recheck the immutable identity and terminal phase on receipt. */
+  private async frozen(key: Key) {
+    const {
+      rows: [row],
+    } = await sql<Frozen>`
+    SELECT i.org_id AS "orgId",i.allocation_id AS "allocationId",i.route_version AS "routeVersion",
+      i.platform_version AS version,i.engine_id AS "engineId",i.deployment_id AS "deploymentId",
+      i.request_digest AS "requestDigest",i.engine_resource_id AS recorded
+    FROM capybara.device_create_intents i
+    JOIN capybara.device_provider_allocations a ON a.org_id=i.org_id AND a.allocation_id=i.source_id
+    WHERE i.org_id=${key.orgId} AND i.allocation_id=${key.allocationId}
+      AND i.phase IN ('abandoned_unresolved','transferred') AND a.state='retired'
+      AND i.provider='device-e2b' AND i.credential_origin='platform' AND i.resource_role='instance'
+      AND i.dispatch_until+${CREATE_FENCE_MS}*interval '1 millisecond'<=clock_timestamp()
+      AND a.engine_resource_id IS NOT DISTINCT FROM i.engine_resource_id
+      AND a.cleanup_credential_ref=i.platform_version
+      AND a.engine_id=i.engine_id::text AND a.deployment_id=i.deployment_id::text
+      AND a.instance_generation=i.instance_generation AND a.provider=i.provider
+      AND a.fence=i.fence AND a.resource_role=i.resource_role
+    `.execute(this.db.db);
+    return row;
+  }
+
+  private async recoverFrozen(key: Key, signal: AbortSignal) {
+    const claim = await this.frozen(key);
+    if (!claim) return;
+    const found = await this.lookup(claim, signal).catch(() => undefined);
+    if (!found || found.kind === "many" || signal.aborted) return;
+    const resource = found.kind === "one" ? found.id : claim.recorded;
+    if (found.kind === "one") {
+      const pinned = await this.pinned(claim);
+      if (!pinned || !(await this.frozen(key))) return;
+      const outcome = await this.host.deleteSandbox(
+        {
+          engineId: claim.engineId,
+          deploymentId: claim.deploymentId,
+          routeVersion: claim.routeVersion,
+          endpointDigest: pinned.endpointDigest,
+          cleanupPolicy: pinned.policy,
+        },
+        pinned.apiKey,
+        found.id,
+        signal,
+      );
+      if (outcome !== "deleted") return;
+    }
+    const proof = found.kind === "one" ? "removed" : claim.recorded ? "missing" : "empty";
+    // org-filter: deployment-wide submit only the scoped intent's evidence under its platform pin.
+    await asPlatform("record a pinned E2B recovery receipt", async () => {
+      await sql`INSERT INTO capybara.device_e2b_create_receipts
+        (allocation_id,platform_version,request_digest,proof,sandbox_id)
+        VALUES (${key.allocationId},${claim.version},${claim.requestDigest},${proof},${resource})`.execute(
+        this.db.db,
+      );
+    });
+  }
+
   /** The allocation's sandboxes by its marker, with its own pinned key; undefined on failure. */
-  private async lookup(claim: Claimed, outer: AbortSignal): Promise<Lookup | undefined> {
+  private async lookup(claim: Identity | Frozen, outer: AbortSignal): Promise<Lookup | undefined> {
     const source = this.source?.e2bEndpoint();
     if (!source) return;
     const markers = await this.markers.markers();
@@ -187,6 +251,9 @@ export class E2bCreateReconcile {
     const { apiKey, endpointDigest } = pinned;
     const endpoint = source.cleanup(endpointDigest, pinned.policy);
     const own = e2bAllocationMarker(markers, claim.allocationId);
+    const frozen = "recorded" in claim;
+    const recorded = frozen ? claim.recorded : null;
+    if (recorded !== null && !SANDBOX.safeParse(recorded).success) return;
     const linked = linkSignals([outer]);
     linked.deadline(LOOKUP_MS);
     try {
@@ -218,21 +285,24 @@ export class E2bCreateReconcile {
         // The listing is filtered by the marker: anything else is not a listing to trust.
         for (const item of items.data) {
           if (item.metadata[NAME] !== own) return;
+          if (frozen && item.metadata[DEPLOYMENT] !== markers.deployment(claim.deploymentId))
+            return;
           ids.add(item.sandboxID);
         }
         nextToken = reply.nextToken;
         pages++;
         if (nextToken !== undefined) {
-          if (seen.has(nextToken)) return;
+          if (!nextToken.trim() || !items.data.length || seen.has(nextToken)) return;
           seen.add(nextToken);
         }
       } while (nextToken !== undefined && pages < PAGES);
       const list = [...ids];
       // Never stage a partial set or infer absence from an incomplete listing.
       if (nextToken !== undefined) return;
-      if (list.length === 0) return { kind: "none" };
+      if (list.length === 0 && !recorded) return { kind: "none" };
       if (list.length > 1) return { kind: "many", ids: list };
-      const [id] = list as [string];
+      const id = list[0] ?? recorded;
+      if (!id || (recorded && recorded !== id)) return;
       const reply = await endpoint.requestFor(
         endpointDigest,
         ({ apiOrigin }) =>
@@ -245,6 +315,10 @@ export class E2bCreateReconcile {
           }),
         linked.signal,
       );
+      // A transferred ID survives erasure handoff. Both an empty complete
+      // listing and the exact ID's authenticated absence are required.
+      if (!list.length)
+        return reply.status === 404 && isE2bError(reply) ? { kind: "none" } : undefined;
       if (reply.status !== 200) return;
       const { domain } = await endpoint.resolve(endpointDigest);
       const sandbox = inspected.extend({ domain: e2bResponseDomain(domain) }).safeParse(reply.body);
@@ -258,7 +332,7 @@ export class E2bCreateReconcile {
   }
 
   /** Only the exact request's echo adopts: its template, pinned domain and both markers (N6). */
-  private madeByThisRequest(claim: Claimed, sandbox: z.infer<typeof inspected>): boolean {
+  private madeByThisRequest(claim: Identity, sandbox: z.infer<typeof inspected>): boolean {
     const name = sandbox.metadata[NAME];
     const deployment = sandbox.metadata[DEPLOYMENT];
     if (typeof name !== "string" || typeof deployment !== "string") return false;
@@ -275,7 +349,7 @@ export class E2bCreateReconcile {
   }
 
   /** The allocation's own pinned key and its route's endpoint: never the head or a caller's. */
-  private pinned(claim: Claimed) {
+  private pinned(claim: Identity) {
     // org-filter: deployment-wide one retained version and its route; the intent named both.
     return asPlatform("open the E2B create intent's pinned key", async () => {
       const route = await this.db

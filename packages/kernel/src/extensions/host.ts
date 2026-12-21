@@ -251,7 +251,12 @@ import {
   testModelLoadMemberFor,
 } from "./isolation-test-seam.js";
 import { parseLoadGate } from "./org-levels.js";
-import { declaredDisplayName, permissionSetOfSection, readMigrationSql } from "./package.js";
+import {
+  declaredDisplayName,
+  type ExtensionPackageSection,
+  permissionSetOfSection,
+  readMigrationSql,
+} from "./package.js";
 import { type PackageFileDigests, reviewedPackageFiles } from "./package-files.js";
 import { computePermissionSet, type PermissionSet, permissionKeys } from "./permission-set.js";
 import { type ExtensionPointEntry, ExtensionRegistry } from "./registry.js";
@@ -671,13 +676,24 @@ export async function isolatedModelStart(
   readInstalled: Parameters<typeof reviewedIsolatedRevisionOf>[2],
   seams: KernelIsolationTestSeams | undefined,
 ): Promise<{
+  section?: ExtensionPackageSection;
   reviewed?: RevisionIdentity | undefined;
   testModelLoadMember?: ReturnType<typeof testModelLoadMemberFor>;
 }> {
   const provides = extensionPointRefs(spec.isolated.section.manifest.provides);
   if (!provides.includes(MODEL_PROVIDER_EXTENSION_POINT_V2)) return {};
+  const reviewed = await reviewedIsolatedRevisionOf(spec, revision, readInstalled);
+  const { section } = spec.isolated;
+  // ExtensionBlobs stores the two identity fields in the package row only. Restore them
+  // from that grant-bound revision. Never overwrite conflicting copies or repair config.
   return {
-    reviewed: await reviewedIsolatedRevisionOf(spec, revision, readInstalled),
+    ...(spec.source === "install" &&
+      reviewed &&
+      !("name" in section) &&
+      !("version" in section) && {
+        section: { ...section, name: reviewed.plugin, version: reviewed.version },
+      }),
+    reviewed,
     testModelLoadMember: testModelLoadMemberFor(seams, spec.manifest.name),
   };
 }

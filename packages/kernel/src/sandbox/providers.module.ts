@@ -3,6 +3,7 @@ import { ExtensionRegistryModule } from "../extensions/registry.js";
 import { DeviceEnginePairingModule } from "./device-engine-pairing/device-engine-pairing.module.js";
 import { DockerAllocations } from "./docker-allocations.js";
 import { DockerDispatch } from "./docker-dispatch.js";
+import { E2bDispatch } from "./e2b-dispatch.js";
 import { DeviceProviders } from "./providers.js";
 @Module({
   imports: [ExtensionRegistryModule],
@@ -16,7 +17,7 @@ export class SandboxProviderRegistryModule {}
 @Global()
 @Module({
   imports: [ExtensionRegistryModule, DeviceEnginePairingModule],
-  providers: [DockerDispatch, DockerAllocations],
-  exports: [DockerDispatch, DockerAllocations],
+  providers: [DockerDispatch, DockerAllocations, E2bDispatch],
+  exports: [DockerDispatch, DockerAllocations, E2bDispatch],
 })
 export class DockerDispatchModule {}

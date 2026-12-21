@@ -37,6 +37,7 @@ import {
 import type { StreamConsumer } from "../../src/extensions/isolated/rpc-stream.js";
 import { linkSignals } from "../../src/linked-signal.js";
 import { buildModelRequest } from "../../src/runtime/context/build.js";
+import { checkEmbeddingInput } from "../../src/runtime/context/tokens.js";
 import {
   prepareEmbedding,
   prepareImageGeneration,
@@ -190,12 +191,11 @@ async function spawnPeer() {
         },
       };
     };
-    const result = (call: ModelResultCall, parent: AbortSignal, ms = 90_000) =>
-      resultRequest(
-        call,
-        (_model, text) => Math.ceil(text.length / 4),
-        dispatch(call.method, parent, ms),
-      );
+    const result = async (call: ModelResultCall, parent: AbortSignal, ms = 90_000) => {
+      // This fixture constructs a provider directly, outside ProviderRegistry.resolve.
+      if (call.method === "embed") checkEmbeddingInput(call.request, call.info.maxInputTokens);
+      return resultRequest(call, dispatch(call.method, parent, ms));
+    };
     try {
       const methods = (await peer.call("fixture.reset", flags)) as {
         pid: number;

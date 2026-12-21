@@ -374,7 +374,10 @@ export class E2bEndpoint {
       const reply = await this.request(endpointDigest, request, signal);
       if (reply.status < 200 || reply.status > 299)
         throw new E2bEndpointError("status", reply.status, isE2bError(reply));
-      return { body: reply.body, ...(reply.nextToken && { nextToken: reply.nextToken }) };
+      return {
+        body: reply.body,
+        ...(reply.nextToken !== undefined && { nextToken: reply.nextToken }),
+      };
     };
   }
 
@@ -473,7 +476,11 @@ export class E2bEndpoint {
         type === "application/connect+json" &&
         response.headers.get("content-type")?.startsWith("application/connect+json");
       const decoded = streamed ? await firstMessage(response) : await json(response);
-      return { status: response.status, body: decoded, ...(nextToken && { nextToken }) };
+      return {
+        status: response.status,
+        body: decoded,
+        ...(nextToken !== undefined && { nextToken }),
+      };
     } catch (error) {
       if (error instanceof E2bEndpointError) throw error;
       if (error instanceof NetDeniedError)

@@ -222,7 +222,7 @@ on 127.0.0.1. It runs from a core checkout only.
   fixtures enabled through the org admin route. Both arms use the same model and channel URLs
   and org network allowance when isolation is present. A control-only run uses loopback.
   The control loads fixture sources in process. Isolation uses packed archives, a dedicated
-  Engine and a test-only pin for the model archive's exact name, version, point and SHA-512.
+  Engine and the reviewed model archive's name, version and SHA-512.
   Only the channel fixture receives the test-only channel admission flag.
   The replica checks the actual provider placements before accepting samples.
 - **Load** (§1 rules, `load-model.ts`): one closed-loop model stream per steady run (2% of
