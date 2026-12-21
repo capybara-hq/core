@@ -110,49 +110,169 @@ belong in this table.
   after verifying the exact grant and profile. Resolve the deployment binding
   from trusted startup configuration. Reapplying a preseed is idempotent and
   can never clear a tombstone, replace a different binding or advance consent.
-- Provide a narrow platform operator action in the bootstrap CLI to withdraw
-  cleanup by deployment and expected epoch even after whole revocation.
-  Show current epoch and descriptor in review. Require explicit CLI approval
-  of the current hash and expected epoch to replace or restore a binding,
-  including a new generation. Validate the live grant, route and profile again
-  in the transaction. Ordinary key restore, restart and config approval cannot
-  perform this action. Audit actor, reason, epoch and descriptor digest in the
-  same transaction. No extension, org or network-facing minting interface.
+  If approval precedes first installation, store a non-serving pending
+  consent for that exact required pin, grant and profile. The first matching
+  install and promotion still advance the epoch. Consume pending consent
+  once under lock after verifying the expected initial transition and all
+  final identities, before first admission. Allow no reservations while
+  pending. Any other mutation, withdrawal or mismatch cancels it permanently.
+- Show the current epoch and descriptor in operator review. Require explicit
+  CLI approval of the current hash and expected epoch for replacement or
+  restoration. Validate the live grant, route and profile under lock and
+  audit consent transactionally. Ordinary key restore, restart and config
+  approval cannot perform this action. No network-facing minting interface.
 - Require this binding for personal multipart Create. If it is absent, disabled
   or inconsistent, fail before Create. Preserve ordinary non-multipart behavior.
   A private route also requires the serving revision's live alias key and the
   real guarded route at Create. The separate permission gives no ordinary access.
 
-### Ordering withdrawals and route changes
+### Transaction order and mutation coverage
 
-Serialize mutations against the primary database. Writers take locks in one
-documented order (profile, relevant grant, policy, then attempt where needed),
-omitting unused rows. Use transactional row updates and compare-and-set on the
-expected identity and epoch. Read back the locked state after waiting. Apply
-these rules to every grant writer, including bootstrap replacement and restore.
+Use the primary and one lock order across writers and readers. Acquire any
+existing outer authorization and bootstrap batch locks first, in that order
+where applicable. Sort plugin locks by bytewise
+name. Never acquire those locks from a policy callback. Within that envelope
+take only the following required stages, always moving forward.
 
-| Committed event | Effect on an existing reservation |
+1. Take `PluginInstallLock` for every affected name in sorted order, including
+   missing installs and promotion targets. Take any single-provider locks in
+   point order after install rows are locked by name. Take sorted
+   `PluginDeploymentConfigLock` locks after installs as in admin cutover,
+   then config and secret rows in key order. Config-only writers skip
+   installs and never return for them.
+2. Lock grant rows by (plugin, version, sha512, numeric generation), including
+   predecessors, continuations and restore targets. Serialize new generations
+   under the install lock. Order associated scope rows by org ID. Use the
+   strongest required mode on first acquisition. Re-read after waits and
+   abort stale plans if a newly required predecessor was missed.
+3. Finish all install and grant writes using these locks, then lock the
+   profile singleton and lease rows by incarnation UUID. Prelock the sorted
+   set before expiry pruning. Renew takes profile then lease. Release takes
+   lease alone. Neither goes back for a grant.
+4. Lock policy then attempts by operation UUID. Read validation state from
+   the locked rows. Do no earlier-stage writes or locking reads from here.
+   A policy-only withdrawal needs no later lookup of a live grant.
+
+Split `ProfileStore.acquire`'s joined share lock into ordered install and grant
+locks, recheck the exact package match, then acquire profile and lease. Use
+the same sequence for reservation and final claim. In `BootstrapReviewService.approve`
+plan the entire batch including skipped-but-restorable entries before
+`grantAll`. Prelock the union across names and revisions, including rows
+needed by promotion. Run grant, reopen, restore and promotion under these
+locks. Move `profiles.approve` past the restore loop on a shared finalization
+path including the zero-restore return. Revalidate final serving identity,
+then finalize cleanup policy. Apply this order to every batch entry point.
+A restore cannot implicitly approve cleanup.
+
+Use row triggers in 0309 to append transaction-private change facts to a
+platform staging table keyed by transaction ID and event sequence. Capture
+old and new identity, kind and authority-field change flags only. Do not
+lock policy in these early triggers. A deferred constraint trigger consumes
+the transaction's facts at commit under the policy lock. Approval explicitly
+flushes them at stage 4 before deciding consent. Deferred callbacks find
+consumed facts empty. Rollback discards facts and decisions together.
+Prohibit further affected writes after explicit finalization. For unplanned
+writers, later facts must still invalidate at commit. Keep staging rows out
+of shared authority and forbid bypass via truncation or disabled triggers.
+
+| Fact affecting the personal store | Decision |
 | --- | --- |
-| Exact whole withdrawal through `RevisionGrants.revoke` alone | Record the exact grant generation and whole-withdrawal cause in the same transaction, preserving the enabled epoch. Stop ordinary access. Only operations already reserved can finish cleanup. |
-| `revokeKeys`, including the last key, alias retirement, a changed key set, restore, supersession, profile or credential replacement | Disable the affected binding and increment the epoch in the mutating transaction. Conservatively include unrelated changes on the bound grant. |
-| Independent operator withdrawal or route, alias or policy change | Disable and advance even if the extension is already revoked. Reapproval advances again. |
-| Missing cause, conflicting state or unrecognized transition | Deny. Whole withdrawal cannot enable a disabled record or overwrite invalidation. |
+| Sole exact live-to-revoked transition with unchanged keys and authority, no disabled alias and matching one-use intent from `RevisionGrants.revoke` | Consume the intent for that transaction and generation. Record whole withdrawal while preserving an enabled epoch solely for pre-existing reservations. |
+| Any grant INSERT for the plugin, including a new generation with identical identity, an authority UPDATE, scope or key change, or DELETE | Invalidate even if the bound historical row remains byte-identical. Last-key withdrawal always invalidates. |
+| Install INSERT, DELETE or change to package, source, required or desired state, candidate, approved tuple or generation | Invalidate on each transition, including a switch back within the transaction. |
+| Profile generation, batch, route, policy or credential change, independent withdrawal, unknown provenance or conflicting facts | Invalidate. Lease heartbeat alone has no such effect. |
 
-Use a migration trigger on the bound grant to fence mutations even from other
-write paths. Allow the whole exception only for the exact live-to-revoked
-transition with unchanged authority fields, no withdrawn alias, no key-based
-revocation and a matching transaction-local intent recorded by `revoke`
-under the policy lock. Consume that intent in the trigger. Every other change
-to authority or deletion invalidates the epoch. Validate the exact grant row
-and committed cause alongside policy at use. Never infer whole withdrawal from
-`state`, `revoked_by_keys` or an aborted signal alone. A failed transaction
-publishes nothing. Concurrent or same-transaction independent denial wins.
-If whole withdrawal wins first, a subsequent explicit alias withdrawal must
-still fence cleanup. Route that intent to the policy withdrawal in the same
-command transaction before the live-only key path, authorize against the
-exact historical binding and commit the fence even when no live key remains.
-Report that outcome distinctly. A rejected or unauthorized command cannot
-claim success or mutate the fence.
+Classify the full event set before applying the sole whole exception. Disable
+and advance the durable epoch on invalidation, including while disabled.
+Whole revoke followed by reopen or restore in one transaction always destroys
+old reservations. Only the initial reviewed binding or explicit fresh consent
+for the final state can enable a new epoch. Never overwrite an intervening
+denial with a stale approval. Validate the latest generation, current install
+pointer and recorded cause at use. A terminal flag alone proves no cause.
+
+### Independent withdrawal after whole revocation
+
+Use one withdrawal entry point, the existing super-admin
+`POST /api/v1/admin/extension-permissions/:name/revoke`. Extend inventory
+to expose the bound alias, deployment UUID, revision (version and sha512),
+grant generation, profile generation and decimal epoch even while the grant
+is terminal. Require that exact expected tuple for a bound alias withdrawal,
+with the single canonical alias key in `keys`. For an independent
+policy-only withdrawal (also usable on a public binding), accept an explicit
+`cleanupOnly` variant with the same expected tuple and no grant keys. Handle
+that variant before interpreting omitted keys as a whole revoke. It disables
+only the bound cleanup policy even if the grant is live. Reject missing or stale
+preconditions, mixed historical requests and requests targeting a successor.
+Require expected grant generation for personal revocations even after
+replacement. Never fill in missing expectations from the latest row.
+
+Carry the contract through `PermissionRevokeBody`, controller, inventory types,
+session and token clients, `extensions.revoke-permissions` input,
+result and error schemas, and `permissions.service.ts`. Preserve existing
+scope, step-up and transactional super-admin checks. Update the personal
+role fixture and isolation replica helper to pass observed generations.
+Cover the web browser-kill caller, which only revokes browser grants, and
+generic harness requests as unchanged controls. Under the ordered locks,
+branch in `revokeIn` before `ExtensionRevocations.lockLive` or
+`RevisionGrants.requireLive`. For a live alias match perform normal key
+revocation first under the locked grant, then validate expected policy
+and flush change facts at stage 4. Roll back both on CAS failure. Never
+take policy before a live mutation. For an exact whole-revoked match with the
+original enabled binding, perform only the policy CAS. No grant reactivation,
+key restore, second shutdown or live-only lookup. Other ordinary revocations
+keep their existing contract. Lower-level grant writers always invalidate
+through the same change facts and cannot authorize historical requests.
+For pending first-install consent allow the same guarded policy-only CAS
+to cancel it. An already disabled policy cannot block ordinary withdrawal
+of a live key. In that case verify its observed disabled epoch and grant
+generation, revoke normally and return the still-disabled state.
+
+Return HTTP 200 with the actual grant summary, actual withdrawn grant keys
+(empty on historical success) and a cleanup result containing `fenced`,
+new epoch and `pending`, `drained` or `unknown` drain state. Audit the actor,
+token reference when present, reason, exact binding, old and new epoch and
+outcome transactionally. Emit invalidation only on commit. Compare every
+identity field plus expected policy state under lock. Missing expectations, replay,
+stale generation or epoch and zero-row CAS return 409 with a reread-inventory
+action and no mutation or successful audit. Never silently retry against new
+inventory. Only explicit operator CLI reapproval can restore the policy.
+
+### Credential and route provenance
+
+At approval the kernel reads startup configuration (including resolved file
+secrets) and the stored overlay via `deployment-config-store.ts` with the
+same precedence and validation as the serving host. Derive a dedicated key
+from the deployment keyring using `deriveKey` with a versioned cleanup-only
+purpose. Store a private HMAC over a canonical length-delimited encoding of
+deployment, plugin, credential sources, access key, secret, session token if
+present, signing region, endpoint, bucket and effective transport settings.
+Bind keyring key ID and a monotonic PG credential generation to the policy
+and each reservation. Keep the tag out of artifacts, inventory, logs and
+audit. No caller-supplied version, plain secret digest or process-local
+counter establishes agreement.
+
+Serialize approval and activation with the plugin config lock. Recompute
+from actual validated inputs at startup and compare the signing snapshot
+before reservation and claim. Check generation and epoch against the primary
+throughout cleanup. On startup disagreement, missing key or unverifiable
+source, deny local admission and commit an independent invalidation before
+returning the startup error. A rolled-back acquire cannot carry that fence.
+If PG is unavailable keep the replica closed. Require coordinated withdrawal
+before activating changed startup files, environment or keyring on any role.
+External providers without a verifiable version and activation barrier are
+ineligible.
+
+Capture INSERT, UPDATE and DELETE of the plugin's
+`extension_deployment_configs` row and its `_deployment` / `kernel` secrets
+under the exact `plugin-deployment-config:object-store-s3:` prefix. Include
+both old and new selectors. Enqueue an explicit fact from authorized write,
+clear and rotation paths even for a no-row clear or shadowed setting. Fold
+these facts into the same transaction's invalidation, advancing credential
+generation on every affected transaction even when the effective value
+returns to A. A→B→A within one transaction still advances. Include secret
+rewrap and deletion before a config row exists. Publish after commit and
+cancel local holders before exposing changed configuration. Never re-sign
+an old reservation with replacement credentials.
 
 Make reviewed route inputs immutable during a serving profile incarnation.
 All supported changes to these inputs first withdraw centrally, then drain
@@ -181,11 +301,11 @@ Row absence alone never proves a successful drain. A crash grants no replay.
 
 At cancellation, before continuing a pending read and before abort dispatch,
 pause further consumption and use fresh primary reads, bypassing grant
-caches and replica lag. While cleanup
-I/O is outstanding, subscribe to transactional PG notifications on the deployment policy
-channel and recheck the
-primary at most 100 ms apart with a 100 ms maximum proof lifetime. Share the
-policy check across affected owners on a replica. Cancel on notification,
+caches and replica lag. Subscribe before the initial read. Refresh every
+50 ms while cleanup is outstanding. Proof expires 100 ms from the start
+of the last successful primary check, including query latency. Discard late
+results. Share checks only across owners with identical policy bindings.
+On notification pause and revalidate. Cancel on independent invalidation,
 lost subscription, stale proof, pool starvation, timeout, mismatch or loss of
 profile freshness. Schedule checks only while work exists. A missed event
 cannot authorize a new send. Recheck after every asynchronous preparation.
@@ -201,7 +321,12 @@ off synchronously with no queue, reconnect, asynchronous signing or extra
 resolution. If immediate handoff is unavailable, suppress the send. Hold no
 SQL transaction across HTTP. Apply equivalent live-only checks at Create.
 
-A later withdrawal cancels already admitted I/O. Database commit and physical
+A later withdrawal requests cancellation of already admitted I/O. If observed
+before handoff, suppress the write. If the notice races handoff, one committed
+claim can still produce one physical request after withdrawal commits. Record
+claim commit, local handoff, gateway arrival and acknowledgement separately.
+This ordering also applies to an already admitted Create. No further work
+may use a spent claim. Database commit and physical
 wire delivery cannot be atomic. Distinguish fenced from drained in operator
 results. Track outstanding handoffs by epoch in the attempt rows. Independent
 withdrawal closes admission at commit, signals holders and reports drained
@@ -247,6 +372,28 @@ a generic fetch. Only a fixed kernel abort signer can use the reserved exchange.
 Freeze the original signing scope and credential version. A credential rotation
 must pass the same withdrawal barrier. No provider callbacks after cancellation.
 
+### HTTP/1.1 connection continuity
+
+Use one guarded HTTP/1.1 connection per reservation, one permitted connect
+at Create, no pipelining or automatic replacement. Capture the actual
+connected socket object and its close/error state. Check reference equality
+at the final write. Disable transparent reconnect, queueing on a busy socket,
+automatic retries and dispatch on a different pooled socket. If the client
+cannot enforce these constraints refuse the exception. Keep the ordinary
+pool and its roughly four-second idle default unchanged.
+
+For this exclusive connection only, set the client idle timeout and maximum
+to 70 seconds to cover a 60-second upload and the five-second allowance.
+Bound retention by operation and cleanup deadlines. Honor shorter server
+limits, Connection close and actual EOF. Never send keepalive requests.
+After a valid ID, a lost socket permanently ends exceptional eligibility.
+Release its resources and retain the loss reason with the operation. A
+healthy authorized upload can still send parts and complete normally.
+If subsequently revoked, stop ordinary work, never reconnect or fall back
+and emit one unconfirmed outcome. A lost pending Create response leaves
+the ID unknown. Cancellation of a healthy upload after socket loss cannot
+claim cleanup success.
+
 ## Call settlement and cleanup lifetime
 
 At the baseline, `revision.ts` awaits `storage.close()` in the object-store
@@ -278,14 +425,19 @@ A bounded response reader must already own the original Create exchange at
 dispatch. Do not revive an aborted request. Before cancellation, the original
 request deadline bounds it. The first cancellation starts a single absolute
 monotonic deadline of at most five seconds, shortened by any earlier applicable
-transport, credential, profile or shutdown deadline. Start on the earliest
-cancellation, failure or teardown requiring cleanup. Pair monotonic elapsed
-time with a wall-clock ceiling to cover suspension. Fail closed on clock
+fixed transport, credential or shutdown deadline. Start on the earliest
+cancellation, failure or teardown requiring cleanup. The renewable profile
+watchdog is a separate live condition. Check `assertFresh()` and its signal
+at every continuation and cancel I/O immediately on loss. Healthy renewals
+advance the four-second freshness horizon without changing the five-second
+deadline. Never freeze that horizon at cancellation or extend the budget on
+renewal. The 100 ms primary proof also rolls independently and cannot bridge
+a lost profile. Pair monotonic elapsed time with a wall-clock ceiling to cover
+suspension. Fail closed on clock
 uncertainty. Include PG pool acquisition, verification and handoff. A local
 deadline aborts sockets even when a database operation stalls. Fence late
 callbacks and let durable intent expire if terminal persistence fails.
-Subtract elapsed time before every wait,
-including policy checks, response parsing, signing and DELETE. Never restart
+Subtract elapsed time before every wait, including policy checks, response parsing, signing and DELETE. Never restart
 the budget on a second close, a late ID or a new phase. Stop admission on
 shutdown, drain only within the remaining shutdown budget, then abort outstanding
 I/O, discard credentials, release charges and report uncertainty exactly once.
@@ -355,8 +507,11 @@ the cleanup owner's terminal result separately.
   Include a valid private lease at admission so these cases cannot pass merely
   because the original route was unreachable.
 - Independently revoke the alias key or change its policy before the ID arrives,
-  before DELETE dispatch and during DELETE. Require zero new sends after the
-  fence, cancellation of outstanding I/O, one unconfirmed result and no retry.
+  before claim commit and during DELETE. An earlier fence requires zero
+  claims and zero DELETEs. A prior claim allows at most one wire request,
+  including a late arrival. Require suppression on observed loss before
+  handoff, cancellation of outstanding I/O and no retry. Record uncertainty
+  whenever success cannot be established.
   Repeat with concurrent extension revocation and with removal followed by
   restoration. A matching configuration value cannot restore a spent authority.
 - Expire the budget while waiting for either response. Deliver an ID just before
@@ -384,13 +539,20 @@ cannot distinguish a closed context from other transport failures.
 Record one terminal cleanup outcome per cancelled upload with
 bounded reason codes such as `not_sent`, `abort_acknowledged`, `id_unavailable`,
 `route_refused`, `deadline_expired` or `abort_unconfirmed`. Include whether
-create was dispatched, whether an ID was bound, whether abort was dispatched,
+Create was dispatched, whether an ID was bound, claim and handoff state,
 elapsed time and a sanitized HTTP status. Never log keys, upload IDs, URLs,
 signatures, credentials, response bodies or raw vendor errors. Missing evidence
 and failed cleanup must remain visible independently of caller cancellation.
 
 In acceptance tests, track GET connection release separately from upload cleanup.
 Pair successful creates and aborts by exact path and ID inside the gateway.
+Require the identical incoming `req.socket` object. Track extra connection
+attempts separately from failed HTTP responses. Gate ID delivery and abort
+acknowledgement independently, using isolated deployments or two uploads
+under one revocation. Record revoke entry to public rejection and first
+cancellation to cleanup terminal on the same role clock per operation.
+Only the latter measures the five-second budget. A ten-second observation
+after exit establishes neither latency.
 Distinguish DELETE arrival from its successful response. Independently check
 the store for both unfinished uploads and committed objects using the test
 operator's own authority. Keep that inspection out of the production broker.

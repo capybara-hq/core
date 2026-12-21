@@ -26,8 +26,8 @@ Keep production dispatch disabled until all authority checks are connected.
 - [ ] First demonstrate the missing schema and failed denial cases on real
   PG in an allocated window. Add only migration
   `packages/kernel/src/migrations/0309_personal_storage_cleanup.sql` for the
-  platform policy, short-lived attempt rows, constraints, expiry index and
-  grant mutation trigger. Keep 0308 byte-identical. Leave unrelated migration
+  platform policy, short-lived attempts, staged change facts, constraints,
+  expiry index and deferred mutation triggers. Keep 0308 byte-identical. Leave unrelated migration
   numbering to integration. Update `kernel-schema.ts` and
   `erasure/org-catalog.ts` with ownership reasons and this branch's measured
   catalog fingerprint. No org data or object identity in the tables.
@@ -40,6 +40,12 @@ Keep production dispatch disabled until all authority checks are connected.
   restore. Test unmarked SQL updates, last-key withdrawal and independent
   alias denial after whole revoke. Ensure live-only rejection cannot roll
   back an authorized fence. Verify a stale actor cannot affect a new binding.
+- [ ] Test INSERT of a same-pin successor with the historical row unchanged,
+  install pointer promotion and reversal, whole revoke plus reopen, key
+  restoration and multiple writes in a single transaction. Assert that old
+  attempts fail even when final values match. Check trigger rollback and
+  empty staging after commit. Exercise approval before first install,
+  exact initial promotion, pending withdrawal and mismatched first pin.
 - [ ] Run `pnpm check:migrations`, `pnpm check:applied-migrations --base 40ef6851f`,
   `pnpm check:org-filter`
   and the real `packages/kernel/test/db/kernel-schema-drift.test.ts` plus
@@ -52,14 +58,26 @@ Keep production dispatch disabled until all authority checks are connected.
 - [ ] In `extensions/bootstrap-review.ts` demonstrate failure with an old
   preseed, mismatched policy or revoked epoch. Add the versioned clause to
   personal review display and batch calculation. Bind initial approval
-  transactionally. Implement audited withdrawal and explicit epoch-bound
-  reapproval in `apps/capybara/src/commands/bootstrap.ts`. Test private,
+  transactionally. Implement explicit
+  epoch-bound reapproval in `apps/capybara/src/commands/bootstrap.ts`. Test private,
   public-only, custom and generic reviews, CLI stale confirmations and
   config replay across restarts. Document the operator procedure.
+- [ ] Implement historical alias and policy-only withdrawal in the admin
+  revoke API, inventory, permission DTOs and platform operation. Carry
+  expectations through the service before live-only checks. Exercise session,
+  token, platform operation, isolation helper and personal role callers.
+  Preserve generic and browser-kill behavior. Check 200, audit, drain state,
+  stale or duplicate 409, unauthorized denial, successor safety and rollback.
+  Test omitted keys cannot accidentally revoke the grant for cleanup-only.
 - [ ] Align `tools/release/src/bootstrap-preseed.ts`, the preseed check and
   personal launcher fixtures with the canonical default descriptor. Verify
   generated approval against effective Compose configuration, including
   `OBJECT_STORE` normalization. Preserve generic hashes and reject drift.
+- [ ] Use actual startup secrets, keyring and deployment overlay. Test
+  independent replica disagreements, version changes, shadowed writes,
+  clear with and without rows, secret-only updates, rewrap, rotation then
+  restoration in one and separate transactions, and rollback. Verify
+  divergent startup commits the fence even though acquisition fails.
 - [ ] Test and implement activation barriers for route, credential, policy
   and profile changes. Connect `deployment-profile.ts`, `host.ts`,
   `personal-storage.ts` and the isolated descriptor binder to issue only
@@ -78,6 +96,11 @@ Keep production dispatch disabled until all authority checks are connected.
   opaque ID. Reject duplicate IDs, oversized XML, redirects, method or path
   changes, stale DNS, expired credentials, proxy drift, disconnected peers,
   missing proof and exhausted capacity. Assert zero fallback or retry.
+- [ ] Verify exclusive HTTP/1.1 idle settings with an injected clock beyond
+  four seconds and through a 60-second upload. Confirm the ordinary pool
+  remains unchanged. Test shorter peer timeout and forced EOF after ID.
+  Complete one healthy upload despite socket loss. Cancel another after
+  loss and require no new connection, no DELETE and one uncertain outcome.
 - [ ] In `revision.ts` separate synchronous sealing from tracked owner
   completion. Cover simultaneous cancel, ctx retirement and revision loss
   before ID delivery and during a blocked part. Test repeated close, pending
@@ -85,7 +108,10 @@ Keep production dispatch disabled until all authority checks are connected.
   the generic constructor unprivileged. Verify one sanitized unconfirmed
   warning for each uncertain outcome and none after confirmed cleanup.
 - [ ] Wire role shutdown and lease loss. With fake clocks spend 4.9 seconds
-  on the response and allow at most 0.1 seconds for everything remaining.
+  on the response while renewing the profile and refreshing primary proofs.
+  Allow at most 0.1 seconds for everything remaining. Separately expire the
+  four-second watchdog without renewal and stall a policy check past 100 ms.
+  Require immediate stop in each case and no revival by late results.
   Include PG stalls, suspended senders, profile expiry, early shutdown,
   repeated cancellation, and owner saturation. Require bounded memory,
   released charges and no early clean profile release on failed drain.
@@ -96,15 +122,24 @@ Keep production dispatch disabled until all authority checks are connected.
   alongside `packages/kernel/test/extensions/deployment-profile.dual.test.ts`
   and register it in `packages/kernel/test/container-tests.json`. Run with
   one worker and separate replica connections. Use commit and wire gates.
+- [ ] Gate real transactions at install, grant, profile, lease and policy.
+  Interleave acquire and renewal with bootstrap restore and promotion,
+  opposite input orders for overlapping batches, and claim versus revoke,
+  config clear and profile switch. Check sorted prelocks, zero deadlocks,
+  no lock upgrades, stale-plan rejection and post-wait identity. Exercise
+  zero-restore and restore paths with a just-opened generation.
 - [ ] Let A reserve and B withdraw the whole revision alone. In both timing
   windows verify ordinary shutdown before release and exactly one matched
   abort under the surviving policy. Repeat with B withdrawing the alias
   before, concurrently with and after whole revoke, including same-transaction
   denial and A→B→A restoration. Require epoch invalidation and zero claims
   following denial. Delay or drop notifications and stall the primary.
-- [ ] Pause A on either side of the claim commit. Verify refusal before
-  claim, bounded cancellation after claim and accurate pending versus
-  drained reporting. Repeat after A dies and B restarts. Prove no replay.
+- [ ] Pause A on either side of the claim commit. If withdrawal commits
+  first, require zero claims and zero wire sends.
+  If claim commits first, test observed loss suppressing handoff and delayed
+  notice allowing at most one late arrival. Require bounded cancellation,
+  distinct commit, handoff and wire counts, and truthful drain state.
+  Repeat after A dies and B restarts. Prove no replay.
   Capture red and green commands, replica roles, ordered commits, epoch
   deltas, claim and wire counts, terminal reason and expiry evidence without
   logging secrets, object keys or upload IDs.
@@ -114,12 +149,34 @@ Keep production dispatch disabled until all authority checks are connected.
 - [ ] Rerun the offline controls, bootstrap review, CLI and deployment
   profile tests, schema drift, migration and preseed checks, typecheck,
   lint and relevant package changesets. Coordinate every container window.
-- [ ] In the allocated Linux run, coordinate with the owner of
-  `packages/testing/test/personal-storage.container.test.ts`. Require
-  begin success before known-ID revoke, GET released, one paired DELETE
-  with successful response, zero cleanup failures, zero active uploads
-  and no committed object. Independently gate pending-ID delivery. Keep
-  gateway pairing and operator inspection outside production authority.
+- [ ] Build on integration `49803142e` in the coordinated Linux window.
+  Preserve per-request and response checks in `packages/testing/test/storage-gateway.ts`
+  and `personal-storage.container.test.ts`. Capture the incoming Create
+  `req.socket` object and require strict reference equality on the paired
+  DELETE. Keep separate counters for new connections, wrong-socket attempts,
+  wire requests, response failures and acknowledgements. Isolate other
+  traffic including GET, parts and operator probes. A failed extra connection
+  is still an attempted reconnect. Instrument the guarded connector as well
+  as gateway accepts to catch failures before HTTP.
+- [ ] Use independent deployments or two independently keyed uploads under
+  one revocation. For known ID require `beginMultipart` success before revoke.
+  For pending ID hold the successful upstream Create response before ID
+  delivery. In both cases withhold DELETE acknowledgement independently.
+  Before opening the relevant gates assert failed caller, cancelled input,
+  denied new work and released GET. Release the pending response within
+  budget, verify one matching same-socket DELETE per upload, then release
+  acknowledgements and require confirmed success, zero cleanup failures,
+  zero active uploads and no committed object. Keep the positive peer alive
+  beyond the ordinary four-second idle default. Separately force the peer
+  closed and verify the no-reconnect and healthy-upload controls in step 4.
+- [ ] Record monotonic timestamps per operation in the owning role for
+  revoke command entry, first observed cancellation, public rejection and
+  cleanup terminal state. Report revoke-to-rejection separately from first
+  cancellation-to-terminal. Require rejection before blocked I/O resolves
+  and terminal elapsed time at most 5000 ms, including policy waits.
+  Distinguish wire acknowledgement from owner completion. A ten-second
+  post-exit observation can detect residue or duplicates but cannot prove
+  the cleanup budget. Do not subtract clocks from different processes.
 - [ ] Report the exact SHA, commands, run ID, sanitized counts, failure
   cases and any missing evidence. Return the resource window and wait for
   independent review. No production rollout is part of this plan.
