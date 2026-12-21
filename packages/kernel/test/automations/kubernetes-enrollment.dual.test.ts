@@ -19,6 +19,7 @@ import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
 import { DeviceKubernetesEnrollment } from "../../src/sandbox/kubernetes/enrollment.js";
 import { databaseHandles } from "../helpers/database.js";
+import { gate } from "../helpers/runs.js";
 
 let pg: Awaited<ReturnType<typeof startTestPostgres>>,
   rd: Awaited<ReturnType<typeof startTestRedis>>,
@@ -88,11 +89,12 @@ function replica(pool: ReturnType<typeof createDb>) {
     prepareQueuedSkill: async () => undefined,
     bindIn: async () => [],
   });
+  const oweEnsureRun = vi.fn(async () => {});
   const queue = new ConversationQueue(
     db,
     { findByIdem: async () => undefined, publishChanged: async () => {} } as never,
     conversations,
-    { oweEnsureRun: async () => {}, ensureRunAfterCommit: async () => {} } as never,
+    { oweEnsureRun, ensureRunAfterCommit: async () => {} } as never,
     txHost,
   );
   const add = vi.spyOn(queue, "add");
@@ -106,7 +108,7 @@ function replica(pool: ReturnType<typeof createDb>) {
     tracker: { failStartIn: vi.fn() },
     log,
   });
-  return { firer, measure, add, agents };
+  return { firer, measure, add, agents, db, oweEnsureRun, conversations };
 }
 
 async function fixture(mode: string, scheduled = false) {
@@ -192,7 +194,8 @@ async function fixture(mode: string, scheduled = false) {
         trx,
       );
     });
-  return { start, state, pending, connection, taskState, send, run };
+  const bind = (r: ReturnType<typeof replica>) => withOrgScope(org, () => r.firer.openGroup(plan));
+  return { start, state, pending, connection, taskState, send, run, bind };
 }
 
 it.each(["chat", "group", "subject"])(
@@ -323,4 +326,69 @@ it("does not count a late queue refusal against a run already queued by another 
   await start(late);
   expect(late.firer.tracker.failStartIn).not.toHaveBeenCalled();
   expect(await state()).toEqual(pending);
+});
+
+it("makes a revoked replica wait for an inserted but uncommitted automation prompt", async () => {
+  const { bind, start, state, pending, taskState } = await fixture("group");
+  const writer = replica(first),
+    revoked = replica(second);
+  await bind(writer);
+  const checked = gate(),
+    inserted = gate();
+  revoked.agents.get.mockImplementationOnce(async () => {
+    checked.open();
+    await inserted.promise;
+    throw new ApiError("agent.not_found", "No longer shared");
+  });
+  let settled = false;
+  const rejecting = start(revoked).finally(() => {
+    settled = true;
+  });
+  await Promise.race([checked.promise, rejecting]);
+  writer.oweEnsureRun.mockImplementationOnce(async () => {
+    inserted.open();
+    await vi.waitFor(async () => {
+      const waiting =
+        await sql`SELECT FROM pg_stat_activity WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid))`.execute(
+          writer.db.db,
+        );
+      expect(settled || waiting.rows.length > 0).toBe(true);
+    });
+  });
+  try {
+    await start(writer);
+  } finally {
+    inserted.open();
+    await rejecting;
+  }
+  expect(await state()).toEqual(pending);
+  expect(await taskState()).toEqual({ status: "active", pause_reason: null });
+  expect(writer.oweEnsureRun).toHaveBeenCalledTimes(1);
+});
+
+it("drops a scheduled write admitted before a competing refusal committed", async () => {
+  const { bind, start, state, taskState } = await fixture("group", true);
+  const writer = replica(first),
+    revoked = replica(second);
+  await bind(writer);
+  const ready = gate(),
+    resume = gate();
+  vi.spyOn(writer.conversations, "checkPick").mockImplementationOnce(async () => {
+    ready.open();
+    await resume.promise;
+  });
+  revoked.agents.get.mockRejectedValue(new ApiError("agent.not_found", "No longer shared"));
+  const writing = start(writer);
+  try {
+    await Promise.race([ready.promise, writing]);
+    await start(revoked);
+  } finally {
+    resume.open();
+    await writing;
+  }
+  expect(await state()).toMatchObject([
+    { status: "skipped", skip_reason: "target_gone", fired_at: null, client_message_id: null },
+  ]);
+  expect(await taskState()).toEqual({ status: "paused", pause_reason: "target_gone" });
+  expect(writer.oweEnsureRun).not.toHaveBeenCalled();
 });

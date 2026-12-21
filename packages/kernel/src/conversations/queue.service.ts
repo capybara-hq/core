@@ -188,6 +188,27 @@ export class ConversationQueue {
       .executeTakeFirst();
     if (existing) return { row: existing, created: false };
     if (await alreadySent(t, conversationId, input.clientMessageId)) return null;
+    // Match dispatch's conversation -> run order. Never take the task lock here:
+    // rejection already holds it while waiting for this run. Deduplication above
+    // also covers a retry after the run has advanced beyond pending.
+    const { schedule, automationEvent } = internal;
+    if (schedule && automationEvent) return null;
+    const marker = schedule ?? automationEvent;
+    if (marker) {
+      const run = await t
+        .selectFrom("automation_runs")
+        .select("id")
+        .where("org_id", "=", orgId)
+        .where("id", "=", "taskRunId" in marker ? marker.taskRunId : marker.automationRunId)
+        .where("automation_id", "=", "taskId" in marker ? marker.taskId : marker.automationId)
+        .where("conversation_id", "=", conversationId)
+        .where("status", "=", "pending")
+        .where("fired_at", "is not", null)
+        .where("run_id", "is", null)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!run) return null;
+    }
     const { n, last } = await t
       .selectFrom("conversation_queue")
       .select((eb) => [
