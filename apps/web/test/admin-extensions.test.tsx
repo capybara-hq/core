@@ -2085,7 +2085,17 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
     await screen.findByText(running);
     failed = true;
     await act(async () => client.refetchQueries({ queryKey }));
-    await screen.findByText(/required object store is unavailable on this replica/i);
+    await screen.findByText(/could not verify the required object store on this replica/i);
+    const copy = en.catalog.admin.permissionReview;
+    expect(screen.getByText(copy.serverUnverified)).toBeTruthy();
+    for (const text of [
+      en.admin.overview.isolation.storageUnavailable,
+      copy.placement.server.unavailable,
+      copy.placement.server.isolated,
+      copy.isolatedMark,
+      copy.unavailableMark,
+    ])
+      expect(screen.queryByText(text)).toBeNull();
     expect(screen.queryByText(running)).toBeNull();
     await act(async () => {
       client.setQueryData(queryKey, verified);
@@ -2098,6 +2108,28 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
     expect(screen.queryByText(/required object store/i)).toBeNull();
     expect(screen.getByText(en.admin.overview.isolation.personalModeTitle)).toBeTruthy();
   });
+
+  it.each(["en", "zh"] as const)(
+    "explains the storage boundary on review in %s",
+    async (locale) => {
+      detailRoutes(plugin(), {
+        "GET /api/v1/admin/extensions/demo": () => json(200, plugin()),
+        [`GET ${PERMISSION_API}/review`]: () =>
+          json(200, {
+            ...permissionReview(),
+            isolation: "not_configured",
+            personalStorage: { state: "unavailable", plugin: "object-store-s3" },
+          }),
+      });
+      await renderRouteWithCache(APPROVE_PAGE, lastStubRoutes(), { locale });
+      const boundary = await screen.findByText(/gVisor/);
+      expect(boundary.textContent).toMatch(
+        locale === "en"
+          ? /restricted container shares the Docker Desktop VM kernel.*no gVisor.*control of Docker.*full access.*control the trial/i
+          : /受限容器.*共享 Docker Desktop 虚拟机的内核.*不提供 gVisor.*控制 Docker.*完全访问权限.*控制试用环境/,
+      );
+    },
+  );
 
   it.each(isolationCases)(
     "keeps general isolation $state separate from storage $personalStorage",
@@ -2130,6 +2162,8 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
       expect(
         scope.queryAllByText(/required object store is unavailable on this replica/i),
       ).toHaveLength(expected === "unavailable" ? 1 : 0);
+      expect(scope.queryByText(/could not verify the required object store/i)).toBeNull();
+      expect(scope.queryAllByText(/gVisor/)).toHaveLength(expected ? 1 : 0);
       const server = en.catalog.admin.permissionReview.placement.server;
       expect(
         scope.getByText(

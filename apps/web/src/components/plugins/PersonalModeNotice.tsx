@@ -2,7 +2,13 @@ import { Callout, Stack, Text, versionLabel } from "@capybara-hq/design";
 import { useTranslations } from "next-intl";
 import type { StorageObservation } from "../../lib/admin-isolation";
 
-export function PersonalModeNotice({ storage }: { storage: StorageObservation | undefined }) {
+export function PersonalModeNotice({
+  storage,
+  review = false,
+}: {
+  storage: StorageObservation | undefined;
+  review?: boolean;
+}) {
   const t = useTranslations("admin.overview.isolation");
   return (
     <Callout tone="warn">
@@ -10,12 +16,13 @@ export function PersonalModeNotice({ storage }: { storage: StorageObservation | 
         <Text>{t("personalModeTitle")}</Text>
         <Text variant="prose">{t("personalModeBody")}</Text>
         {storage && (
-          <Text variant="prose" tone={storage.state === "verified" ? "ink" : "fail"}>
+          <Text variant="prose" tone={storage.state === "unavailable" ? "fail" : "ink"}>
             {storage.state === "verified"
               ? t("storageVerified", { version: versionLabel(storage.version) })
-              : t("storageUnavailable")}
+              : t(storage.state === "unavailable" ? "storageUnavailable" : "storageUnverified")}
           </Text>
         )}
+        {review && storage && <Text variant="prose">{t("storageBoundary")}</Text>}
       </Stack>
     </Callout>
   );

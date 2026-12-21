@@ -25,7 +25,9 @@ export interface PersonalStorageStatus {
   version?: string;
 }
 
-export type StorageObservation = { state: "verified"; version: string } | { state: "unavailable" };
+export type StorageObservation =
+  | { state: "verified"; version: string }
+  | { state: "unavailable" | "unverified" };
 
 /** A failed refresh leaves the last response in the query cache, without fresh evidence. */
 export function storageObservation(
@@ -33,10 +35,11 @@ export function storageObservation(
   refreshFailed = false,
 ): StorageObservation | undefined {
   if (!status) return undefined;
-  const { version } = status;
-  return !refreshFailed && status.state === "verified" && version
-    ? { state: "verified", version }
-    : { state: "unavailable" };
+  if (refreshFailed) return { state: "unverified" };
+  if (status.state === "unavailable") return { state: "unavailable" };
+  return status.state === "verified" && status.version
+    ? { state: "verified", version: status.version }
+    : { state: "unverified" };
 }
 
 export type AdminIsolationStatus =

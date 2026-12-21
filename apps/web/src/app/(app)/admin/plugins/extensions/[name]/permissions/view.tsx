@@ -235,7 +235,7 @@ function Review({
       )}
       {data && review && (
         <Stack gap={16}>
-          {data.isolation === "not_configured" && <PersonalModeNotice storage={storage} />}
+          {data.isolation === "not_configured" && <PersonalModeNotice storage={storage} review />}
           {target !== undefined && (
             <Callout tone="info">
               <Stack gap={4}>
@@ -282,6 +282,7 @@ function Review({
           )}
           <PermissionReview
             review={review}
+            serverPlacementUnverified={storage?.state === "unverified"}
             placement={
               storage?.state === "unavailable"
                 ? { ...data.placement, server: "unavailable" }

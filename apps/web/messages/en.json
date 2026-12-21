@@ -5207,6 +5207,8 @@
         "personalModeTitle": "Personal mode: third-party extensions require full access",
         "personalModeBody": "This deployment has no general isolation backend. A third-party extension runs only after you approve full access, and full access lets it read everything this deployment holds: stored secrets, the database and every organization's data. Use personal mode only for trying {product} on your own machine.",
         "storageVerified": "The required object store {version} runs in a separate container on this replica. This container isolates only the storage plugin.",
+        "storageUnverified": "Could not verify the required object store on this replica. Refresh the page to check again.",
+        "storageBoundary": "The restricted container shares the Docker Desktop VM kernel and provides no gVisor protection. It cannot isolate untrusted extensions. Anyone with control of Docker can control the trial environment. A plugin with full access can also control the trial environment.",
         "storageUnavailable": "The required object store is unavailable on this replica. It can run only in its separate container.",
         "replicaNotConfigured": "Replica {replica} has no isolation supervisor",
         "lastChecked": "Last checked",
@@ -7263,6 +7265,7 @@
         "clientValue": "{files, plural, one {# file} other {# files}} · {kb} KB",
         "versionKey": "Version",
         "isolatedMark": "Isolated",
+        "serverUnverified": "The current server process status could not be verified.",
         "unavailableMark": "Unavailable",
         "placement": {
           "server": {

@@ -828,7 +828,8 @@ describe("/admin 概览（OverviewPage）", () => {
     await screen.findByText(running);
     failed = true;
     await act(async () => client.refetchQueries({ queryKey }));
-    await screen.findByText(zh.admin.overview.isolation.storageUnavailable);
+    await screen.findByText(/无法核验本副本的必需对象存储服务/);
+    expect(screen.queryByText(zh.admin.overview.isolation.storageUnavailable)).toBeNull();
     expect(screen.queryByText(running)).toBeNull();
     await act(async () => {
       client.setQueryData(queryKey, verified);
@@ -867,6 +868,7 @@ describe("/admin 概览（OverviewPage）", () => {
         expect(scope.queryAllByText(text)).toHaveLength(state === "not_configured" ? 1 : 0);
       }
 
+      expect(scope.queryByText(/无法核验本副本的必需对象存储服务/)).toBeNull();
       expect(scope.queryAllByText(/本副本.*独立容器.*v1\.0\.0/)).toHaveLength(
         expected === "verified" ? 1 : 0,
       );
