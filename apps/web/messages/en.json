@@ -5203,6 +5203,8 @@
           "postgres_socket": "The PostgreSQL connection check failed",
           "unknown": "The supervisor check failed"
         },
+        "personalModeTitle": "Personal mode: extensions are not isolated",
+        "personalModeBody": "This deployment has no isolation backend. A third-party extension runs only after you approve full access, and full access lets it read everything this deployment holds: stored secrets, the database and every organization's data. Use personal mode only for trying {product} on your own machine.",
         "replicaNotConfigured": "Replica {replica} has no isolation supervisor",
         "lastChecked": "Last checked",
         "replicaFailure": "Replica {replica} · {check}",

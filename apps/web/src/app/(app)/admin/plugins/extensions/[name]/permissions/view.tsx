@@ -84,6 +84,7 @@ function Review({
   returnTo: string | undefined;
 }) {
   const t = useTranslations("admin.extensions.approve");
+  const isolation = useTranslations("admin.overview.isolation");
   const tc = useTranslations("catalog.admin.permissionReview");
   const common = useTranslations("common");
   const extensions = useTranslations("extensions");
@@ -229,6 +230,14 @@ function Review({
       )}
       {data && review && (
         <Stack gap={16}>
+          {data.isolation === "not_configured" && (
+            <Callout tone="warn">
+              <Stack gap={4}>
+                <Text>{isolation("personalModeTitle")}</Text>
+                <Text variant="prose">{isolation("personalModeBody")}</Text>
+              </Stack>
+            </Callout>
+          )}
           {target !== undefined && (
             <Callout tone="info">
               <Stack gap={4}>
