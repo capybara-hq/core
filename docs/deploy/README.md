@@ -1264,9 +1264,12 @@ details; the same list applies on [Kubernetes](#isolated-extensions-on-kubernete
 
 #### Host preflight
 
-The precheck below covers the default dedicated userns Engine. For the opt-in
-[shared runsc overlay](../../docker/compose.extension-runsc.yaml), also verify
-[device pairing](#apparmor-and-shared-runsc) through both live guards.
+The precheck below covers the default dedicated userns Engine. The opt-in
+[shared runsc overlay](../../docker/compose.extension-runsc.yaml) is pending qualification.
+Its current named state volume can cause Docker to refuse sandbox creation. The
+[replacement design](shared-runsc-state.md) requires one administrator provisioning step
+outside Docker data roots. Wait for successful sandbox start, RPC and PG socket acceptance
+and [device pairing](#apparmor-and-shared-runsc) through both live guards before rollout.
 
 - Linux cgroup v2 with CPU quota and period, memory, swap and PID limits, and the built-in
   seccomp profile.
@@ -1880,6 +1883,10 @@ organization or a trusted deployment. With gVisor installed and registered as th
 ```json
 { "runtimes": { "runsc": { "path": "/usr/local/bin/runsc", "runtimeArgs": ["--oci-seccomp"] } } }
 ```
+
+For the shared runsc overlay, [install the complete runtime](shared-runsc-state.md#install-the-complete-runtime).
+Keep the matching executable `gvisor-bin/` helpers beside `runsc` and verify an actual
+restricted start and teardown. Version and features checks alone cannot qualify the bundle.
 
 `docker info --format '{{json .Runtimes}}'` then lists `runsc` with that argument. Without it gVisor
 ignores the seccomp profile the kernel sets on each device, so the device-engine guard reports

@@ -1,6 +1,6 @@
 # Runtime and Deployment: personal mode, Compose and Kubernetes
 
-Revision 4, 2026-12-21. This design supersedes the scope of revision 3 (#2462).
+Revision 4, amended 2026-12-22 for shared Engine state. This design supersedes the scope of revision 3 (#2462).
 See the [delivery plan](../plans/2026-12-21-kubernetes-isolation.md).
 
 | Deployment | Start | Extension execution | Conversation device |
@@ -191,20 +191,66 @@ separate data root, bridge or slice. The guard keeps its fixed request, labels, 
   shared-Engine pairing (E3) and successful runsc qualification on an Alibaba Cloud Linux 4
   test host (§10). There is no automatic runtime fallback.
 
-- **Single Engine is opt-in.** The shipped Compose files and `setup.sh` keep the two-Engine
-  layout (the isolation Engine plus the host Docker for device-docker) as the default until E3,
-  because paired device-docker (released in rc.239, catalog 19) runs on that layout today. E1's
-  release note says that on a single-Engine host paired device-docker refuses (fails closed).
+- **Single Engine is opt-in.** Keep the two-Engine layout as the default through E4.
+  Shared device pairing requires E3 and E3b. A successful pairing alone cannot qualify
+  extension startup. E5 remains gated on both hosts.
 - **No #2456 dependency.** #2456 (device-engine guard SELinux support) is parked by the
   maintainer. Extension isolation never used AppArmor or SELinux facts (today: seccomp + userns),
   so E1 needs none: it requires runsc with exact `--oci-seccomp` and refuses an Engine that applies
   SELinux labels (runsc rejects a nonempty OCI `SelinuxLabel`, `runsc/specutils/specutils.go`
   L183-192 at 55fa8001; parked design core#2458).
 
-The stage dir stays a host directory shared by the guard and the kernel roles at the same path
-(binds need host paths). On the Compose Engine it becomes a named volume mounted into both (the
-Engine resolves its mountpoint), which removes the state filesystem step of `setup.sh`; the
-volume's size is bounded by the guard's archive limits and the Docker data root's quota.
+#### Shared Engine state amendment (2026-12-22)
+
+The maintainer accepts one administrator provisioning step on the single Linux host.
+Follow the [shared runsc deployment design](../../deploy/shared-runsc-state.md) for the
+installation record, checks, storage budget, migration and rollback. This amendment applies
+only to the opt-in shared Compose Engine. Preserve the dedicated userns path, Kubernetes
+transport, personal mode, dual guards and exact runtime arguments.
+
+**Reason.** E4 on Ubuntu 24.04 with Docker 29.1.3 and the containerd snapshotter saw a
+proxy 502 on `5022cddae`. The daemon rejected explicit `rprivate` bind sources under
+DockerRootDir, including the local named volume mountpoint. The same synthetic v1.44
+request outside that root passed create. Neither diagnostic established start or socket
+access. A subsequent start returned HTTP 400 with cause still unknown. Keep it open.
+
+In Moby [29.1.3](https://github.com/moby/moby/tree/docker-v29.1.3),
+[Subpath requires API 1.45](https://github.com/moby/moby/blob/docker-v29.1.3/daemon/server/router/container/container_routes.go#L646-L650).
+Even there, the [volume parser](https://github.com/moby/moby/blob/docker-v29.1.3/daemon/volume/mounts/linux_parser.go#L97-L115)
+rejects BindOptions. The [temporary fd bind](https://github.com/moby/moby/blob/docker-v29.1.3/daemon/volume/safepath/join_linux.go#L23-L54)
+pins a selected entry, but [only binds set NonRecursive](https://github.com/moby/moby/blob/docker-v29.1.3/daemon/volumes_unix.go#L72-L92).
+The [final OCI mount](https://github.com/moby/moby/blob/docker-v29.1.3/daemon/oci_linux.go#L594-L621)
+uses rbind for that temporary view without explicit rprivate. ReadOnly and NoCopy cannot
+express the required policy. Keep the fixed bind contract and API version.
+
+- Precreate a protected, quota-bounded tree outside daemon data roots. Mount it once into
+  the guard at the same absolute path. Serving roles see only its stage child and read-only
+  installation evidence. Keep stage and vaults on one guard mount for socket rename.
+- Require fresh local identity checks before recovery, sweep, readiness and each mutation.
+  Verify the deployment generation and Engine identity. Fail closed on mismatch, including
+  after restart or scale changes. Prove UID and GID mapping, traversal and effective
+  modes before activation. Missing mandatory host sources prevent Docker from starting
+  the affected container at all. A local verification failure in a running role blocks
+  only that replica's isolation work. Keep its unrelated jobs and healthy replicas running.
+- **Maintainer ruling, 2026-12-22.** Retain automatic restart. The trusted administrator
+  keeps mounts stable during operation and stops affected consumers before changes.
+  The guard rechecks at startup and before operations. The maintainer accepts that a
+  container cannot continuously detect a privileged host remount. No new resident service.
+- Apply the [E1c contract](../../deploy/shared-runsc-contract.md) to readiness, startup
+  inventory, terminal lists, attachment, cross-owner cleanup, deletion and recovery.
+  Recheck deployment, generation and ownership at the operation. Use full IDs once
+  known and bind uncertain cancellation to the original grant and create intent.
+  Require two independent projects on one Engine to survive each other's restart and sweep.
+- Bind only the verified package directory, RPC socket and optional PG lane socket.
+  Require read-only, nonrecursive, explicit `rprivate` binds and stable inode identities.
+  No parent, volume, shared propagation, new runtime flag or broader write permission.
+- Budget both bytes and inodes for all staging replicas, retained vaults and simultaneous
+  extraction. Reserve both resources before the first stage write, including PG socket
+  creation. Bind private scratch names to durable grants. Sync namespace changes
+  before releasing or transferring credit. Bound work without a fixed replica limit.
+  Keep authenticated RPC and PG usability as release gates. A requirement for
+  continuous independent host monitoring, new trust or reduced deployment support goes
+  back to the maintainer before implementation.
 
 ### 4.2 In-sandbox checks under runsc
 
@@ -736,11 +782,14 @@ unapproved third-party revision and separate laptop consent. Stop and repeat the
 confirm the same deployment and conversation, then exercise port conflict and missing-key
 failures on a disposable copy. No startup step may widen a grant.
 
-**Dedicated server (E4).** Run on an Alibaba Cloud Linux 4 test host and a current Ubuntu
-host. The maintainer has reassigned load1 and load3 for E4 only. Never use load2,
-prod or dev for acceptance. Run `setup.sh precheck` and `preflight`, then steps 3–7
-below on Compose with runsc. Exercise paired Docker devices on the same Engine, including
-refusal when either path uses runc. Check the legacy two-Engine layout before E5.
+**Dedicated server (E4a and E4).** Run on an Alibaba Cloud Linux 4 test host and a current Ubuntu
+host. The maintainer has reassigned load1 and load3 for E4a and E4 only. Never use load2,
+prod or dev for acceptance. Before E1 implementation, [E4a](../plans/2026-12-21-kubernetes-isolation.md#e4a-runtime-feasibility-before-e1)
+must establish actual start and bidirectional synthetic RPC and PG with unchanged runtime
+arguments independently of the proposed changes. After implementation follow the [E4 plan](../plans/2026-12-21-kubernetes-isolation.md#e4-shared-engine-acceptance)
+on both hosts. Require actual start, synthetic socket exchanges and real RPC and PG lanes,
+then conformance, isolation, lifecycle, load and paired-device checks. Keep dedicated
+`setup.sh precheck` and `preflight` for the legacy two-Engine comparison on an AppArmor host.
 
 **Dev cluster: self-built k3s with gVisor** (a disposable VM on the Mac or a host the maintainer
 gives):
@@ -782,10 +831,12 @@ Grouped by scenario; the plan holds dependencies, waves, owners and risk tiers.
 | --- | --- | --- | --- |
 | T0 | all | Docs: fix README.md:2608 (§1.3; #2463) | docs |
 | B1 | A + B | `SandboxBackend` interface; `sandbox.ts` behind it as `EngineBackend`; `PgLaneAttachment`; no behaviour change | normal |
-| E1 | A | Guard `runsc` runtime next to the userns Engine (runtime check, `HostConfig.Runtime`, refuse SELinux labelling), single Engine opt-in, stage dir as a named volume | high |
+| E4a | A | Before E1, prove actual start and synthetic RPC and PG exchanges with fixed arguments | feasibility |
+| E1c | A | Independent review of shared guard identity, lifecycle and write-ahead storage contract before consumers | high |
+| E1 | A | After E4a and E1c, guard `runsc` runtime next to the userns Engine (runtime check, `HostConfig.Runtime`, refuse SELinux labelling), single Engine opt-in, one-time administrator provisioning outside DockerRootDir, verified private binds (§4.1) | high |
 | E2 | A | Entry profiles (`sandbox_kernel`, cgroup authority under runsc) | high |
 | E3 | A | Pairing probe delta for one Engine (device line co-owns) | high |
-| E4 | A | Dedicated-server acceptance on `runsc`, RHEL family included (§10) | acceptance |
+| E4 | A | Ubuntu and Alibaba Cloud Linux 4 runsc start, synthetic and real UDS, lifecycle and pairing (§10) | acceptance |
 | E5 | A | Remove the dedicated userns Engine after E3 and E4 | normal |
 | C1 | B | Minimal in-house Kubernetes API client (in-cluster auth, strict parsing, watch, WebSocket exec) and `startFakeKubernetes` in `@capybara-hq/testing` | high |
 | K1 | B | Link protocol: TLS listener, TokenReview auth, link secret, streams; entry bridge; `fetch` init mode | high |
@@ -817,7 +868,7 @@ All eight questions are closed. Implementation follows the plan.
 | Q3 | Fair share across replicas | **v1**: namespace quota with demand before prewarm. The per-replica guaranteed share is v2 task V1, kept. | coordinator |
 | Q4 | Docker Desktop socket | **Out of v1**: personal mode is not isolated (§6); deferred non-goal (§12). | maintainer direction |
 | Q5 | Latency | **Documented difference only after measurement** (cold start p50/p95, steady latency, same workload, against the Engine path); no threshold loosened (§10). | coordinator |
-| Q6 | Single-host runtime | Compose Engine with runsc for both workloads. Retire userns after E3 and E4 (§4.1). | maintainer |
+| Q6 | Single-host runtime | Compose Engine with runsc for both workloads and one administrator state provisioning step. Retire userns after E3 and E4 (§4.1). | maintainer |
 | Q7 | Admission policy | **Kubernetes ≥ 1.30 with ValidatingAdmissionPolicy**; no Kyverno/Gatekeeper in v1. | coordinator |
 | Q8 | ACK runtime | Deferred together with ACK acceptance (§5.13). | maintainer |
 
@@ -836,9 +887,10 @@ All eight questions are closed. Implementation follows the plan.
 Rulings recorded in the line's ledger after the spec merged; the sections above are amended to
 match.
 
+- **E1 implementation follows E4a and independent E1c review.** E4 verifies the complete chain.
 - **E5 follows E3 and E4** (§4.1). Qualify on Alibaba Cloud Linux 4 and Ubuntu.
 - **E1 is independent of #2456** (parked); it refuses SELinux-labelling Engines instead.
-- **Single shared runsc Engine is opt-in**; the two-Engine layout stays the default until E3.
+- **Single shared runsc Engine is opt-in**; the two-Engine layout stays the default through E4.
 - **E3 covers both workloads.** Preserve both guards and separate authorization.
 - **Device namespace PSA `baseline`** + the device VAP pinning the exact root + four-capability
   shape on gVisor only, with dry-run refusal and positive-control probes (upheld by
