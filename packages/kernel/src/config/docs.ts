@@ -30,7 +30,9 @@ export function renderConfigDocs(schema: core.$ZodType): string {
     const secret = f.meta?.secret === true;
     return `| ${[
       code(f.path),
-      code(envName(f.path)),
+      secret
+        ? [code(envName(f.path)), code(envName(f.path) + "_FILE")].join(" or ")
+        : code(envName(f.path)),
       code(d.type),
       defaultCell(secret, d),
       f.meta?.hot === true ? "yes" : "no",
@@ -45,6 +47,8 @@ export function renderConfigDocs(schema: core.$ZodType): string {
     "",
     "The config source is chosen by `CAPYBARA_CONFIG_SOURCE` (`file` or `nacos`); environment variables win.",
     "Nested keys use double underscores, e.g. `CAPYBARA_DB__URL` maps to `db.url`.",
+    "For a secret, set either its environment variable or its `_FILE` variant pointing to a mounted UTF-8 file. Both override the config source.",
+    "String secrets are literal. Use JSON for arrays and records. One final LF or CRLF is removed. Conflicting variables and unreadable, blank or invalid files prevent startup.",
     "The defaults of secret fields do not appear in this document.",
     "",
     "| Key | Env var | Type | Default | Hot | Secret | Description |",

@@ -1,8 +1,34 @@
+import { readFileSync } from "node:fs";
+import { z } from "zod";
+import { configFields, describeSchema } from "./fields.js";
+import { KernelConfigSchema } from "./schema.js";
 import { ConfigError } from "./types.js";
+
+const secrets = new Map(
+  configFields(KernelConfigSchema)
+    .filter((f) => f.meta?.secret)
+    .map((f) => [f.path, f.schema]),
+);
+
+function readSecret(key: string, file: string, schema: z.core.$ZodType): unknown {
+  let raw: string;
+  try {
+    raw = new TextDecoder("utf-8", { fatal: true })
+      .decode(readFileSync(file))
+      .replace(/\r?\n$/, "");
+  } catch {
+    throw new ConfigError(`cannot read secret file for ${key}`);
+  }
+  if (!raw.trim()) throw new ConfigError(`empty secret file for ${key}`);
+  const value = describeSchema(schema).type === "string" ? raw : parseValue(raw);
+  // Structured secrets can include private record keys in validation issue paths.
+  if (!z.safeParse(schema, value).success) throw new ConfigError(`invalid secret file for ${key}`);
+  return value;
+}
 
 const PREFIX = "CAPYBARA_";
 
-// Only permission leaves and JSON ancestors must reject duplicate normalized paths.
+// Permission inputs also reject duplicate normalized paths.
 const permissionInputs = new Set([
   "devices",
   "devices.allowedProfiles",
@@ -78,9 +104,12 @@ export function envOverrides(env: NodeJS.ProcessEnv): Record<string, unknown> {
   for (const [key, raw] of Object.entries(env)) {
     if (raw === undefined || !key.startsWith(PREFIX)) continue;
     if (IGNORED.some((p) => key.startsWith(p))) continue;
-    const path = toPath(key);
+    const base = key.endsWith("_FILE") ? toPath(key.slice(0, -5)) : undefined;
+    const secret =
+      base && !base.some((segment) => segment.includes(".")) && secrets.get(base.join("."));
+    const path = secret && base ? base : toPath(key);
     if (path.some((s) => s === "")) continue;
-    const value = parseValue(raw);
+    const value = secret ? readSecret(key, raw, secret) : parseValue(raw);
     rejectRetiredPaths(value, path);
     entries.push({ key, path, value });
   }
@@ -90,7 +119,7 @@ export function envOverrides(env: NodeJS.ProcessEnv): Record<string, unknown> {
         a !== b &&
         a.path.length === b.path.length &&
         a.path.every((s, i) => s === b.path[i]) &&
-        permissionInputs.has(a.path.join("."))
+        (permissionInputs.has(a.path.join(".")) || secrets.has(a.path.join(".")))
       )
         throw new ConfigError(`conflicting environment variables: ${a.key} and ${b.key}`);
       if (a.path.length < b.path.length && a.path.every((s, i) => s === b.path[i])) {
