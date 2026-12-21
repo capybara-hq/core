@@ -14,6 +14,7 @@ import {
 import { ConversationQueue } from "../conversations/queue.service.js";
 import { channelSource } from "../conversations/source.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
+import { WithDeviceEnrollment } from "../devices/kubernetes-enrollment.js";
 import { DialInRelay } from "../dial-in/relay.js";
 import { DialInRelayModule } from "../dial-in/relay.module.js";
 import { ApiError } from "../errors.js";
@@ -526,6 +527,7 @@ export class AutomationFirer {
    * a conversation it creates is the task's (`conversations.automation_id`). Null when the
    * live conversation's queue is paused (the run is skipped, `queue_paused`).
    */
+  @WithDeviceEnrollment()
   @Transactional()
   private async bindChat(plan: Extract<StartPlan, { mode: "chat" }>): Promise<string | null> {
     const { task, run } = plan;
@@ -576,6 +578,7 @@ export class AutomationFirer {
    * run's first post, thread key = that message's id, so replies in that thread continue the
    * conversation. One transaction; a retried start reuses the conversation it made before.
    */
+  @WithDeviceEnrollment()
   @Transactional()
   private async openGroup(plan: Extract<StartPlan, { mode: "group" }>): Promise<string | null> {
     const { task, run } = plan;
@@ -632,6 +635,7 @@ export class AutomationFirer {
    * yet, logged or queued by another run (just created, or created by a start that stopped
    * before its message), so this run's message carries the task's model and effort.
    */
+  @WithDeviceEnrollment()
   @Transactional()
   private async bindSubject(
     plan: Extract<StartPlan, { mode: "subject" }>,

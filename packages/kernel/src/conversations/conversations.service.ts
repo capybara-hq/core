@@ -28,6 +28,7 @@ import {
 } from "../devices/conversation-devices.js";
 import { DeviceProjectFilesService } from "../devices/device-project-files.service.js";
 import { DeviceProjectsService } from "../devices/device-projects.service.js";
+import { WithDeviceEnrollment } from "../devices/kubernetes-enrollment.js";
 import { projectFilePath } from "../devices/project-paths.js";
 import { clipped } from "../devices/project-rules.js";
 import { withdrawAuthority } from "../devices/withdraw-authority.js";
@@ -881,6 +882,7 @@ export class ConversationsService {
    * projects ({@link bindingFor}), refused as that says. `opts.source` records where the
    * conversation comes from.
    */
+  @WithDeviceEnrollment()
   @Transactional()
   async create(
     orgId: string,

@@ -30,7 +30,6 @@ import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import {
   assertNotSharedAdmission,
-  runOutsideTransaction,
   TransactionHost,
   withOrderedLocks,
 } from "../infra/database/transaction-host.js";
@@ -56,6 +55,7 @@ import {
 import { DeviceAccess } from "./access.js";
 import { DeviceProviderSelection } from "./device-provider-selection.js";
 import { deviceNotFound } from "./errors.js";
+import { requireDeviceEngine, WithDeviceEnrollment } from "./kubernetes-enrollment.js";
 
 /** A device as its owner sees it (`GET /orgs/:orgId/devices`). */
 /** The effective mode and network of a device, with its provider's boundary. */
@@ -320,6 +320,7 @@ export class DevicesService {
    * is only read, whatever its provider's state). `role` is the caller's role in the org: it
    * decides which setup guides the org's catalog shows them (none without it).
    */
+  @WithDeviceEnrollment()
   @Transactional()
   async list(orgId: string, accountId: string, role?: OrgRole): Promise<DeviceList> {
     const on = await this.selection.onInOrg(orgId);
@@ -404,6 +405,7 @@ export class DevicesService {
    * default counts) → `device.limit_reached`. Serialized per person by their membership row.
    * Nothing is written before every refusal is past.
    */
+  @WithDeviceEnrollment()
   @Transactional()
   async create(
     orgId: string,
@@ -480,13 +482,9 @@ export class DevicesService {
     return { id };
   }
 
-  // Enrollment takes a deployment lock and commits independently. Pin its result
-  // through this insert so a concurrent retirement cannot admit a stale engine.
-  private async lockKubernetesEngine(provider: string) {
+  private async lockKubernetesEngine(orgId: string, accountId: string, provider: string) {
     if (provider !== "device-kubernetes") return;
-    const engine = await runOutsideTransaction(() =>
-      this.kubernetes.current(AbortSignal.timeout(30000)),
-    );
+    const engine = requireDeviceEngine(orgId, accountId, this.kubernetes);
     const cfg = this.config.get();
     const namespace = cfg.devices.kubernetes?.namespace;
     if (
@@ -522,7 +520,6 @@ export class DevicesService {
     auditDetail: Record<string, unknown>,
     dialIn = false,
   ): Promise<string> {
-    await this.lockKubernetesEngine(provider);
     await this.lockMember(orgId, accountId);
     const { n } = await this.db
       .selectFrom("devices")
@@ -543,6 +540,7 @@ export class DevicesService {
     if (await this.selection.provisioningPaused(provider)) {
       throw dialIn ? dialInProviderUnavailable(provider, true) : providerNotOn(provider, [], true);
     }
+    await this.lockKubernetesEngine(orgId, accountId, provider);
     const id = randomUUID();
     try {
       await this.db
@@ -1099,18 +1097,27 @@ export class DevicesService {
     return this.insertDefault(orgId, accountId, provider.plugin);
   }
 
+  @WithDeviceEnrollment()
   @Transactional()
   private async insertDefault(
     orgId: string,
     accountId: string,
     provider: string,
   ): Promise<string | null> {
-    await this.lockKubernetesEngine(provider);
     await this.lockMember(orgId, accountId, "share");
     const live = await this.defaultOf(orgId, accountId);
     if (live) return live.id;
     if (await this.selection.provisioningPaused(provider)) return null;
     await this.publication.assertCurrent();
+    if (provider === "device-kubernetes") {
+      const current = await this.selection.defaultFor(orgId);
+      if (current?.plugin !== provider || servesDialIn(current))
+        throw new ApiError(
+          "device.unavailable",
+          "The default device provider changed. Retry the request.",
+        );
+      await this.lockKubernetesEngine(orgId, accountId, provider);
+    }
     await this.db
       .insertInto("devices")
       .values({

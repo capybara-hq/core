@@ -3,9 +3,13 @@ import { startTestPostgres, startTestRedis } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { AutomationFirer } from "../../src/automations/fire.js";
+import { AutomationStore } from "../../src/automations/store.js";
+import { ConversationsService } from "../../src/conversations/conversations.service.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
+import { ConversationDevices } from "../../src/devices/conversation-devices.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
 import { stopBinding } from "../../src/devices/grant-lifecycle.js";
 import { GrantRepair } from "../../src/devices/grant-repair.js";
@@ -58,8 +62,8 @@ afterAll(async () => {
   await rd?.stop();
 });
 
-function enrollment() {
-  const service = new DeviceKubernetesEnrollment(h.db, h.txHost, locks, {} as never);
+function enrollment(handles = h) {
+  const service = new DeviceKubernetesEnrollment(handles.db, handles.txHost, locks, {} as never);
   const measured = { clusterUid: randomUUID(), deploymentId, namespace };
   vi.spyOn(service, "measure").mockResolvedValue(measured);
   return { service, measured };
@@ -179,8 +183,8 @@ it.each(["orphan", "lookup", "recovery"])(
   },
 );
 
-it.each(["default", "named"])(
-  "enrolls before the first %s device and refuses a missing enrollment once devices exist",
+it.each(["default", "named", "list", "conversation", "chat", "group", "subject"])(
+  "enrolls on demand through %s with a single database connection and rechecks before insert",
   async (kind) => {
     const ownerOrg = randomUUID();
     await sql`INSERT INTO capybara.orgs(id,slug,name) VALUES(${ownerOrg},${ownerOrg},'owner')`.execute(
@@ -189,11 +193,15 @@ it.each(["default", "named"])(
     await sql`INSERT INTO capybara.memberships(org_id,account_id,role) VALUES(${ownerOrg},${account},'member')`.execute(
       pool,
     );
-    const { service } = enrollment();
+    const single = createDb(pg.url, 1, undefined, { connectTimeoutMs: 1500 });
+    const handles = databaseHandles(single, log);
+    const { service } = enrollment(handles);
     const entry = { plugin: provider, impl: {} };
     const devices: DevicesService = Object.assign(Object.create(DevicesService.prototype), {
-      db: h.db,
-      txHost: h.txHost,
+      db: handles.db,
+      txHost: handles.txHost,
+      displayNames: { many: async () => new Map() },
+      views: async () => [],
       kubernetes: service,
       config: {
         get: () => ({
@@ -209,15 +217,122 @@ it.each(["default", "named"])(
       publication: { assertCurrent: async () => {} },
       get: async (_org: string, _account: string, id: string) => ({ id }),
     });
+    const agent = randomUUID(),
+      task = randomUUID(),
+      run = randomUUID(),
+      connection = randomUUID();
+    const agents = { get: vi.fn(async () => ({})) };
+    const permissions = {
+      lockInitial: vi.fn(async () => {}),
+      defaultProfile: async () => "request-approval",
+    };
+    const binding = Object.assign(Object.create(ConversationDevices.prototype), {
+      db: handles.db,
+      txHost: handles.txHost,
+      devices,
+    });
+    const conversations: ConversationsService = Object.assign(
+      Object.create(ConversationsService.prototype),
+      { db: handles.db, txHost: handles.txHost, devices: binding, agents, permissions },
+    );
+    const firer = Object.assign(Object.create(AutomationFirer.prototype), {
+      kdb: handles.db,
+      txHost: handles.txHost,
+      conversations,
+      store: new AutomationStore(),
+    });
+    const automate = ["chat", "group", "subject"].includes(kind);
+    const plan = {
+      mode: kind,
+      task: {
+        id: task,
+        orgId: ownerOrg,
+        accountId: account,
+        agentId: agent,
+        trigger: { kind: "event", source: "fixture" },
+      },
+      run: { id: run },
+      thread: { connectionId: connection, chatId: "dm", threadKey: "", accountId: account },
+      target: { chatId: "dm", chatType: "direct" },
+      connectionId: connection,
+      chatId: "group",
+      subject: { kind: "item", id: "one", title: "Item" },
+    };
     const create = () =>
-      withOrgScope(ownerOrg, async () =>
-        kind === "named"
-          ? (await devices.create(ownerOrg, account, { name: "test", provider })).id
-          : devices.ensureDefault(ownerOrg, account),
-      );
+      withOrgScope(ownerOrg, async () => {
+        if (kind === "named")
+          return (await devices.create(ownerOrg, account, { name: "test", provider })).id;
+        if (kind === "list") return (await devices.list(ownerOrg, account)).defaultId;
+        if (kind === "conversation")
+          return (await conversations.create(ownerOrg, account, agent, {}, { source: "web" }))
+            .deviceId;
+        if (automate) {
+          const id =
+            kind === "chat"
+              ? await firer.bindChat(plan)
+              : kind === "group"
+                ? await firer.openGroup(plan)
+                : (await firer.bindSubject(plan)).conversationId;
+          return (
+            await sql<{
+              device_id: string;
+            }>`SELECT device_id FROM capybara.conversations WHERE id=${id}`.execute(pool)
+          ).rows[0]?.device_id;
+        }
+        return devices.ensureDefault(ownerOrg, account);
+      });
     try {
-      vi.mocked(service.measure).mockRejectedValueOnce(new Error("attestation failed"));
-      await expect(create()).rejects.toThrow("attestation failed");
+      if (automate || kind === "conversation") {
+        await sql`INSERT INTO capybara.agents(id,org_id,visibility,owner_account_id,current_version) VALUES(${agent},${ownerOrg},'members',${account},1)`.execute(
+          pool,
+        );
+        if (automate) {
+          await sql`INSERT INTO capybara.channel_connections(id,org_id,plugin,name,agent_id,created_by) VALUES(${connection},${ownerOrg},'fake-im','bot',${agent},${account})`.execute(
+            pool,
+          );
+          await sql`INSERT INTO capybara.automations(id,org_id,account_id,agent_id,name,prompt,trigger,mode) VALUES(${task},${ownerOrg},${account},${agent},'Task','Prompt','{"kind":"event"}','new')`.execute(
+            pool,
+          );
+          await sql`INSERT INTO capybara.automation_runs(id,org_id,automation_id,trigger_key,status) VALUES(${run},${ownerOrg},${task},'fixture','pending')`.execute(
+            pool,
+          );
+        }
+        if (kind === "conversation") {
+          await sql`INSERT INTO capybara.org_anonymous_accounts(org_id,account_id) VALUES(${ownerOrg},${account})`.execute(
+            pool,
+          );
+          await create();
+          await sql`DELETE FROM capybara.org_anonymous_accounts WHERE org_id=${ownerOrg}`.execute(
+            pool,
+          );
+          binding.access = { usable: async () => ({ id: "explicit" }) };
+          expect(await binding.forNew(ownerOrg, account, { deviceId: "explicit" })).toBe(
+            "explicit",
+          );
+        }
+        agents.get.mockRejectedValueOnce(new Error("agent denied"));
+        await expect(create()).rejects.toThrow("agent denied");
+        expect(service.measure).not.toHaveBeenCalled();
+      }
+      if (kind === "named") {
+        await expect(
+          withOrgScope(ownerOrg, () =>
+            devices.create(ownerOrg, randomUUID(), { name: "denied", provider }),
+          ),
+        ).rejects.toMatchObject({ code: "org.not_found" });
+        entry.plugin = "device-docker";
+        await withOrgScope(ownerOrg, () =>
+          devices.create(ownerOrg, account, { name: "docker", provider: entry.plugin }),
+        );
+        entry.plugin = provider;
+        expect(service.measure).not.toHaveBeenCalled();
+      }
+      vi.mocked(service.measure).mockRejectedValueOnce(new Error("private attestation detail"));
+      await expect(create()).rejects.toMatchObject({
+        code: "device.unavailable",
+        message: expect.not.stringContaining("private"),
+      });
+      expect(service.measure).toHaveBeenCalledTimes(1);
       expect((await service.state()).engineId).toBeNull();
       const current = service.current.bind(service);
       vi.spyOn(service, "current").mockImplementationOnce(async (signal) => {
@@ -229,7 +344,27 @@ it.each(["default", "named"])(
       });
       await expect(create()).rejects.toMatchObject({ code: "device.unavailable" });
       expect((await service.state()).counts.devices).toBe(0);
-      const id = await create();
+      if (kind === "conversation" || automate) {
+        permissions.lockInitial.mockRejectedValueOnce(new Error("rollback binding"));
+        await expect(create()).rejects.toThrow("rollback binding");
+        expect((await service.state()).counts.devices).toBe(0);
+      }
+      const [id, concurrent] = await Promise.all([create(), automate ? create() : undefined]);
+      if (automate) {
+        expect(concurrent).toBe(id);
+        const calls = vi.mocked(service.measure).mock.calls.length;
+        expect(await create()).toEqual(id);
+        expect(service.measure).toHaveBeenCalledTimes(calls);
+        expect(
+          (await sql`SELECT FROM capybara.conversations WHERE org_id=${ownerOrg}`.execute(pool))
+            .rows,
+        ).toHaveLength(1);
+      }
+      if (kind === "default" || kind === "list" || kind === "conversation") {
+        const before = vi.mocked(service.measure).mock.calls.length;
+        expect(await create()).toBe(id);
+        expect(service.measure).toHaveBeenCalledTimes(before);
+      }
       expect(id).toBeTruthy();
       const { engineId } = await service.state();
       expect(engineId).toBeTruthy();
@@ -241,6 +376,11 @@ it.each(["default", "named"])(
       );
       await expect(service.current(signal)).rejects.toThrow();
     } finally {
+      await single.destroy();
+      await sql`DELETE FROM capybara.conversations WHERE org_id=${ownerOrg}`.execute(pool);
+      await sql`UPDATE capybara.device_kubernetes_engines SET retired_at=now(),retired_reason='reenrolled' WHERE retired_at IS NULL`.execute(
+        pool,
+      );
       await sql`DELETE FROM capybara.devices WHERE org_id=${ownerOrg}`.execute(pool);
     }
   },
