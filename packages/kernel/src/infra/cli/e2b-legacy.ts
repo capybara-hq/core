@@ -2,13 +2,15 @@ import { createHash } from "node:crypto";
 import { PRIVATE_ENDPOINT_KEY_PREFIX } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
 import { z } from "zod";
+import { extensionFilePaths } from "../../config/env.js";
+import { resolvedExtensionFiles } from "../../config/extension-files.js";
 import type { KernelConfig } from "../../config/schema.js";
 import type { Keyring } from "../../ctx/secrets.js";
 import {
   mergeDeploymentConfig,
   readStoredDeploymentConfig,
 } from "../../extensions/deployment-config-store.js";
-import { deployedE2bGrant } from "../../extensions/e2b-endpoint-host.js";
+import { assertE2bFileFields, deployedE2bGrant } from "../../extensions/e2b-endpoint-host.js";
 import { e2bEndpointConfig } from "../../extensions/isolated/e2b-config.js";
 import { leaseAllows, leaseStateOf } from "../../extensions/revocation-leases.js";
 import { audit } from "../../identity/audit.js";
@@ -55,6 +57,10 @@ function refuse(): never {
 
 /** Operator-only team scan. No extension code runs and no legacy table has to survive the upgrade. */
 export async function cleanupLegacyE2b(config: KernelConfig, opts: Options): Promise<void> {
+  // Only path-based errors are safe to report outside the generic cleanup failure.
+  assertE2bFileFields(
+    resolvedExtensionFiles(config.extensionConfig) ?? extensionFilePaths(process.env),
+  );
   let stage = "startup";
   try {
     const app = await openKernelCli(config, { logger: opts.logger, modules: [], redis: false });

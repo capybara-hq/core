@@ -23,6 +23,11 @@ const schema = z.strictObject({
   timeoutSeconds: z.number().int().min(60).max(MAX_TIMEOUT_SECONDS),
   domainAllowlist: z.boolean(),
 });
+/** Shared by schema review and readers that must work after uninstall. */
+export const reviewedE2bFields = Object.keys(schema.shape).map((path) => ({
+  path,
+  secret: path === "apiKey",
+}));
 /** Where the kernel sends `device-e2b`'s key: chosen by the super admin, never by the plugin. */
 const REQUIRED = new Set(["apiUrl", "domain", "template"]);
 
@@ -56,13 +61,12 @@ export function e2bConfigShapeFits(deployment: z.core.$ZodType | undefined): boo
   if (!deployment) return false;
   const platform = platformField(deployment as z.ZodType);
   const fields = configFields(deployment);
-  const names = Object.keys(schema.shape);
-  if (fields.length !== names.length) return false;
+  if (fields.length !== reviewedE2bFields.length) return false;
   const byPath = new Map(fields.map((f) => [f.path, f]));
-  return names.every((name) => {
+  return reviewedE2bFields.every(({ path: name, secret }) => {
     const field = byPath.get(name);
     if (!field || !platform(name)) return false;
-    if (Boolean(field.meta?.secret) !== (name === "apiKey")) return false;
+    if (Boolean(field.meta?.secret) !== secret) return false;
     if (!REQUIRED.has(name)) return true;
     const shape = describeSchema(field.schema);
     return !shape.hasDefault && !shape.optional;

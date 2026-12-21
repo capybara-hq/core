@@ -26,6 +26,7 @@ function gate() {
 
 function fixture(source: "config" | "install") {
   const manifest = {
+    provides: [],
     name: plugin,
     config: { deployment: z.object({ endpoint: z.string() }) },
   };
@@ -606,4 +607,32 @@ it("publishes the registry before draining and resolves frozen routes and points
     config: { org: "org", version: "new" },
   });
   expect(stale).not.toHaveBeenCalled();
+});
+
+function unloadedWithPublicFile() {
+  const { host, registry, spec, rawConfigOf } = fixture("config");
+  registry.deactivate();
+  const value = { endpoint: "file-canary" };
+  rawConfigOf.mockResolvedValue(value);
+  Object.assign(host, {
+    config: {
+      extensionFiles: [plugin + ".endpoint"],
+      get: () => ({ extensionConfig: { [plugin]: value } }),
+    },
+    declaredInfo: new Map([[plugin, spec]]),
+    declaredDisplayNames: new Map(),
+  });
+  return { host, rawConfigOf };
+}
+
+it("reports invalid file input before the first activation attempt", () => {
+  const { host } = unloadedWithPublicFile();
+  expect(host.declaredPlugins()).toMatchObject([{ name: plugin, configValid: false }]);
+});
+
+it("keeps an unloaded plugin invalid on reapply with a public file field", async () => {
+  const { host, rawConfigOf } = unloadedWithPublicFile();
+  await expect(host.applyDeploymentConfig(plugin)).resolves.toBe("not_loaded");
+  expect(host.declaredPlugins()).toMatchObject([{ name: plugin, configValid: false }]);
+  expect(rawConfigOf).not.toHaveBeenCalled();
 });

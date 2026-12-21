@@ -163,7 +163,7 @@ import {
 } from "./db-login-state.js";
 import { ExtensionDbLogins } from "./db-logins.js";
 import { schemaFields } from "./deployment-config-store.js";
-import { deployedE2bGrant, kernelE2bEndpoint } from "./e2b-endpoint-host.js";
+import { assertE2bFileFields, deployedE2bGrant, kernelE2bEndpoint } from "./e2b-endpoint-host.js";
 import { EffectiveConfigs } from "./effective-config.js";
 import {
   deviceBrokerName,
@@ -2590,7 +2590,10 @@ export class ExtensionHost {
     this.e2b ??= kernelE2bEndpoint({
       services,
       log: this.log,
-      config: () => this.rawConfigOf(E2B_PLUGIN, undefined),
+      config: () => {
+        assertE2bFileFields(this.config.extensionFiles);
+        return this.rawConfigOf(E2B_PLUGIN, undefined);
+      },
       epochs: this.grantEpoch,
       leases: this.revisionLeases,
       // Deployment-wide install and grant rows carry no org (and no RLS).
@@ -5127,7 +5130,9 @@ export class ExtensionHost {
         configurable: schema !== undefined,
         configValid:
           this.configValidity.get(name) ??
-          (schema ? parseLoadGate(schema, this.extensionConfig[name] ?? {}).success : true),
+          (extensionFileIssues(this.config.extensionFiles, name, schemaFields(schema)).length ===
+            0 &&
+            (!schema || parseLoadGate(schema, this.extensionConfig[name] ?? {}).success)),
         displayName: this.declaredDisplayNames.get(name) ?? null,
         provides: extensionPointRefs(d.manifest.provides),
         facts: d.facts,
