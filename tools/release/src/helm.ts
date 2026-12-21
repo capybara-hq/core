@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, readFileSync, writeFileSync } from "node:fs";
@@ -38,11 +39,30 @@ function inspect(ref: string) {
 }
 const hash = (raw: Buffer) => `sha256:${createHash("sha256").update(raw).digest("hex")}`;
 
+interface Release {
+  version: string;
+  revision: string;
+  run: string;
+}
+
+export function publication(record: unknown, release: Release, image: string, observed: string) {
+  assert.match(release.revision, /^[0-9a-f]{40}$/);
+  assert.match(release.run, /^[1-9][0-9]*$/);
+  assert.match(observed, /^sha256:[0-9a-f]{64}$/);
+  assert.deepEqual(
+    record,
+    { ...release, image, digest: observed },
+    `Publication mismatch for ${image}`,
+  );
+  return observed;
+}
+
 export function packageChart(
-  version: string,
+  release: Release,
   out: string,
   read: (ref: string) => Buffer = inspect,
 ) {
+  const { version } = release;
   if (
     !version ||
     version !== JSON.parse(readFileSync("apps/capybara/package.json", "utf8")).version
@@ -53,8 +73,14 @@ export function packageChart(
   const file = join(chart, "values.yaml");
   const values = parse(readFileSync(file, "utf8"));
   for (const role of ["api", "worker", "gateway", "web", "extension-runtime"]) {
-    const repo = `ghcr.io/capybara-hq/capybara-${role}`;
-    const raw = read(`${repo}:${version}`);
+    const image = `capybara-${role}`;
+    const repo = `ghcr.io/capybara-hq/${image}`;
+    const proof = join(out, "published", `published-index-${image}`, `${image}.json`);
+    const record = JSON.parse(readFileSync(proof, "utf8"));
+    // The tag may veto the run's publication, but cannot substitute another index.
+    const pin = publication(record, release, image, hash(read(`${repo}:${version}`)));
+    const raw = read(`${repo}@${pin}`);
+    if (hash(raw) !== pin) throw Error(`Wrong published index for ${image}`);
     const index = JSON.parse(raw.toString());
     if (index.annotations?.["org.opencontainers.image.version"] !== version)
       throw Error(`Version mismatch for ${role}`);
@@ -67,10 +93,19 @@ export function packageChart(
     if (role === "extension-runtime") {
       if (values.isolation.kubernetes.imageRepository !== repo)
         throw Error("Unexpected runtime repository");
+      const metadata = join(chart, "Chart.yaml");
+      const manifest = parse(readFileSync(metadata, "utf8"));
+      manifest.annotations = {
+        ...manifest.annotations,
+        "capybara.dev/run": release.run,
+        "org.opencontainers.image.revision": release.revision,
+        "capybara.dev/extension-index": pin,
+      };
+      writeFileSync(metadata, stringify(manifest));
       values.isolation.platformDigests = children;
     } else {
       if (values.images[role].repository !== repo) throw Error("Unexpected role repository");
-      values.images[role].digest = hash(raw);
+      values.images[role].digest = pin;
     }
   }
   writeFileSync(file, stringify(values));

@@ -358,7 +358,11 @@ jobs:
 
   chart:
     needs: [images-plan, images-publish]
-    if: github.ref == 'refs/heads/main' && needs.images-plan.outputs.push == 'true'
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' && needs.images-plan.result == 'success' &&
+      ((needs.images-plan.outputs.push == 'true' && needs.images-publish.result == 'success') ||
+       (needs.images-plan.outputs.recover == 'true' &&
+        needs.images-publish.result == 'skipped'))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -384,6 +388,10 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: published-index-*
+          path: ${{ runner.temp }}/published
       - run: pnpm exec tsx tools/release/src/helm-cli.ts
       - name: Publish chart
         env:
@@ -391,7 +399,7 @@ jobs:
           HELM_REGISTRY_CONFIG: ${{ runner.temp }}/helm-auth.json
         run: |
           printf '%s' "$GH_TOKEN" | helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          helm push "$RUNNER_TEMP/capybara-$VERSION.tgz" oci://ghcr.io/capybara-hq/charts
+          python3 tools/release/src/helm-publish.py
 
   images-publish:
     name: images-publish (${{ matrix.target.image }})

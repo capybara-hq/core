@@ -135,8 +135,15 @@ network controls and image identities still need cluster acceptance.
 
 After the versioned images are published on main, the independent `chart` release job packages
 `oci://ghcr.io/capybara-hq/charts/capybara` with the CLI version (without the Git tag's `v`).
-It resolves the version tags and verifies both Linux manifests for each index. The four role
+It requires one Buildx publication record per chart image from the same workflow run and commit.
+Each version tag must still match the recorded digest. The job reads the index by digest and
+verifies both Linux manifests. The four role
 images use index digests. Read `isolation.platformDigests` from `helm show values` on the
 released chart and copy the digest of the selected architecture into `isolation.image`.
-Device references still come from the reviewed device package. For a failed chart job, rerun
-the failed job on the original release run. Dry runs never push charts.
+Device references still come from the reviewed device package.
+
+For recovery, rerun the original release before its publication artifacts expire. A missing
+record or a changed tag blocks packaging. The chart annotations bind the run, commit and
+extension index. An existing version must match every packaged file, including these annotations.
+The job skips a matching version, refuses a conflicting one and reads back each new push.
+Dry runs never push charts.

@@ -1,8 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import { parse } from "yaml";
-import { platforms } from "../src/helm.js";
+import { platforms, publication } from "../src/helm.js";
 
 const workflows = new URL("../../../.github/workflows/", import.meta.url);
 const workflow = (file: string) => parse(readFileSync(new URL(file, workflows), "utf8"));
@@ -28,38 +28,29 @@ it.each([
 ])("rejects missing, ambiguous or invalid platform pins %j", (...items) =>
   expect(() => platforms({ manifests: items })).toThrow(),
 );
-it("publishes charts only after successful image publication", () => {
+it("keeps chart publication independent during a normal push and same-run recovery", () => {
   const jobs = workflow("release.yml").jobs;
   const { chart } = jobs;
   expect(Object.keys(jobs).indexOf("chart") + 1).toBe(Object.keys(jobs).indexOf("images-publish"));
-  expect(jobs["images-publish"].needs).toEqual(["images-plan", "images-build"]);
-  expect(jobs["images-publish"].if).toBe("needs.images-plan.outputs.push == 'true'");
-  expect(jobs["images-plan"].needs).toBe("publish");
-  expect(jobs["images-build"].needs).toBe("images-plan");
-  expect(jobs["images-build"].if).toBe("needs.images-plan.outputs.build == 'true'");
-  if ("personal-manifest" in jobs) {
-    const personal = jobs["personal-manifest"];
-    expect(personal.needs).toEqual(["images-plan", "images-publish"]);
-    expect(personal.if.replace(/\s+/g, " ").trim()).toBe(
-      "!cancelled() && github.ref == 'refs/heads/main' && needs.images-plan.result == 'success' && " +
-        "((needs.images-plan.outputs.push == 'true' && needs.images-publish.result == 'success') || " +
-        "(needs.images-plan.outputs.all_tagged == 'true' && github.run_attempt > 1 && needs.images-publish.result == 'skipped'))",
-    );
-    expect(jobs["release-tag"].needs).toEqual(["images-plan", "personal-manifest"]);
-    expect(jobs["release-tag"].if).toBe(
-      "!cancelled() && needs.personal-manifest.result == 'success'",
-    );
-  }
   for (const [name, job] of Object.entries(jobs))
     if (name !== "chart") expect((job as { needs?: string[] }).needs ?? []).not.toContain("chart");
   expect(JSON.stringify(chart)).not.toMatch(/:latest|personal-manifest|personal\.json|release-tag/);
   expect(chart.needs).toEqual(["images-plan", "images-publish"]);
-  expect(chart.if).toBe(
-    "github.ref == 'refs/heads/main' && needs.images-plan.outputs.push == 'true'",
+  expect(chart.if.replace(/\s+/g, " ").trim()).toBe(
+    "!cancelled() && github.ref == 'refs/heads/main' && needs.images-plan.result == 'success' && " +
+      "((needs.images-plan.outputs.push == 'true' && needs.images-publish.result == 'success') || " +
+      "(needs.images-plan.outputs.recover == 'true' && needs.images-publish.result == 'skipped'))",
   );
+  const evidence = chart.steps.find((s: { uses?: string }) =>
+    s.uses?.startsWith("actions/download-artifact@"),
+  );
+  expect(evidence.with).toEqual({
+    pattern: "published-index-*",
+    path: `\${{ runner.temp }}/published`,
+  });
+  expect(JSON.stringify(chart)).toMatch(/published-index-.*helm-cli.ts.*helm-publish.py/);
   expect(chart.permissions).toEqual({ contents: "read", packages: "write" });
   expect(JSON.stringify(chart)).toContain("needs.images-plan.outputs.version");
-  expect(JSON.stringify(chart)).toContain("helm push");
 });
 it("gates ci-ok on the planned Helm job with H2 prerequisites", () => {
   const jobs = workflow("ci.yml").jobs;
@@ -85,4 +76,43 @@ it("reports every missing live input before any cluster operation", () => {
   expect(result.status).toBe(1);
   for (const input of ["SANDBOX_IMAGE", "EGRESS_IMAGE", "AGENT_DIGEST", "PUBLIC_IP", "PUBLIC_PORT"])
     expect(result.stderr).toContain(`HELM_SMOKE_${input}`);
+});
+
+const release = { version: "1.2.3", revision: "a".repeat(40), run: "1234" };
+const evidence = { ...release, image: "capybara-api", digest: amd.digest };
+it("requires publication evidence for the exact image, run, commit, version and tag", () => {
+  expect(publication(evidence, release, "capybara-api", amd.digest)).toBe(amd.digest);
+  for (const record of [
+    undefined,
+    {},
+    { ...evidence, run: "1235" },
+    { ...evidence, revision: "b".repeat(40) },
+    { ...evidence, image: "capybara-web" },
+    { ...evidence, version: "2.0.0" },
+    { ...evidence, digest: arm.digest },
+  ])
+    expect(() => publication(record, release, "capybara-api", amd.digest)).toThrow();
+});
+
+it("supplies the deployed conformance contract on the chart's web origin with four kernels", () => {
+  const script = (name: string) => readFileSync(`docker/helm/test/${name}.sh`, "utf8");
+  const smoke = script("smoke");
+  const caller = smoke
+    .replace("source docker/helm/test/model-turn.sh", () => script("model-turn"))
+    .split("bash docker/helm/test/conformance.sh");
+  expect(caller).toHaveLength(2);
+  const exports = caller[0]?.match(/^export .+$/gm)?.join(" ") ?? "";
+  const origin = parse(readFileSync("docker/helm/test/values-test.yaml", "utf8")).publicUrl;
+  expect(origin).toBe("http://localhost:3000");
+  expect(exports).toContain(`WEB=${origin}`);
+  expect(caller[0]).toContain('BASE="/api/v1/orgs/$ORG"');
+  expect(smoke).toContain("api:{replicas:1},worker:{replicas:1},gateway:{replicas:2}");
+  const keys = ["WEB", "JAR", "NS", "KUBECONFIG", "ROOT", "ORG", "BASE", "AGENT"];
+  for (const key of keys) expect(exports).toMatch(new RegExp(`\\b${key}\\b`));
+  if (existsSync("docker/helm/test/conformance.sh")) {
+    const callee = script("conformance");
+    expect(callee).toContain(origin);
+    expect(callee).toContain("/api/v1/orgs/$ORG");
+    for (const key of keys) expect(callee).toContain(`\${${key}:?`);
+  }
 });

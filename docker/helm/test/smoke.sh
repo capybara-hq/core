@@ -52,7 +52,7 @@ jq -n --arg id "$deployment" --arg review "$(jq -er .reviews.available docker/bo
   --arg public "$PUBLIC_IP" --arg port "$PUBLIC_PORT" \
   --arg sandbox "$SANDBOX_IMAGE" --arg egress "$EGRESS_IMAGE" --arg agent "$AGENT_DIGEST" '
   {deploymentId:$id, migrations:{approveBootstrap:true},config:{bootstrap:{approvedReviews:[$review]}},
-   api:{replicas:1},worker:{replicas:1},web:{replicas:1},
+   api:{replicas:1},worker:{replicas:1},gateway:{replicas:2},web:{replicas:1},
    isolation:{enabled:true,kubernetes:{launchWaitMs:90000}},
    devices:{enabled:true,sandboxImage:$sandbox,egressImage:$egress,agentDigest:$agent,
      kubernetes:{storageClass:"local-path"},probeTargets:{
