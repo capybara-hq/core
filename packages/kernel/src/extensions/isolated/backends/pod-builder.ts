@@ -70,6 +70,7 @@ export function buildSandboxPod(
     metadata: {
       name: `capybara-ext-${lane.sandboxId}`,
       labels: { ...sandboxLabels, "capybara.dev/lane": lane.sandboxId },
+      annotations: { "capybara.dev/launch-wait-ms": String(config.launchWaitMs) },
       ownerReferences: [owner],
     },
     spec: {

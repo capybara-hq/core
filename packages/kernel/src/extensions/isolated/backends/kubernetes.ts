@@ -201,24 +201,42 @@ export class KubernetesBackend implements SandboxBackend {
     const name = manifest.metadata.name;
     let pod: Pod;
     try {
-      pod = await client.pods.create(namespace, manifest, { signal });
+      // Once sent, let the client's bounded POST finish even after cancellation.
+      // A successful response supplies the exact UID to remove below.
+      pod = await client.pods.create(namespace, manifest);
     } catch (error) {
       // A lost response may leave a pod under a live Lease. Recover only this exact owner and lane.
       if (error instanceof KubernetesError && error.status !== undefined && error.status < 500)
         throw error;
+      // The existing removal queue retries with backoff. A 404 immediately after
+      // a lost response can precede persistence, even under a live owner.
+      const reconcileUntil = Date.now() + 60000;
+      const owner = manifest.metadata.ownerReferences?.[0];
+      const laneId = lane.sandboxId;
       const recover = async () => {
         let found: Pod;
         try {
           found = await client.pods.get(namespace, name);
         } catch (e) {
-          if (e instanceof KubernetesError && e.kind === "not_found") return;
+          if (
+            e instanceof KubernetesError &&
+            e.kind === "not_found" &&
+            Date.now() >= reconcileUntil
+          )
+            return;
           throw e;
         }
         if (
+          found.metadata.name === name &&
+          owner &&
           found.metadata.ownerReferences?.some(
-            (o) => o.uid === manifest.metadata.ownerReferences?.[0]?.uid,
+            (o) =>
+              o.uid === owner.uid &&
+              o.name === owner.name &&
+              o.kind === owner.kind &&
+              o.apiVersion === owner.apiVersion,
           ) &&
-          found.metadata.labels?.["capybara.dev/lane"] === lane.sandboxId
+          found.metadata.labels?.["capybara.dev/lane"] === laneId
         )
           await removePod(client, namespace, name, found.metadata.uid);
       };

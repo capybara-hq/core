@@ -43,7 +43,19 @@ export async function sweepSandboxes(client: KubernetesClient, ns: string, signa
     const owned = m.ownerReferences?.some(
       (o) => o.kind === "Lease" && o.apiVersion === leaseApi && owners.get(o.name) === o.uid,
     );
-    if (terminal(pod) || (!owned && expired(m.creationTimestamp))) {
+    // A lost create can land after reconciliation, under a still-renewing Lease.
+    // Use the owner's configured startup window, plus a minute for API latency.
+    const lane = m.labels?.["capybara.dev/lane"];
+    const wait = Number(m.annotations?.["capybara.dev/launch-wait-ms"]);
+    const abandoned =
+      owned &&
+      pod.status?.phase === "Pending" &&
+      lane &&
+      m.name === `capybara-ext-${lane}` &&
+      Number.isSafeInteger(wait) &&
+      wait > 0 &&
+      Date.parse(m.creationTimestamp ?? "") + wait + 60000 < Date.now();
+    if (terminal(pod) || abandoned || (!owned && expired(m.creationTimestamp))) {
       try {
         await removePod(client, ns, m.name, m.uid);
       } catch {

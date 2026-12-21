@@ -465,3 +465,55 @@ describe("Lease authority", () => {
     },
   );
 });
+it("reconciles a timed-out POST even when the first GET predates the pod", async () => {
+  const f = fixture();
+  const controller = new AbortController();
+  const create = vi.spyOn(f.client.pods, "create").mockImplementationOnce(async () => {
+    controller.abort();
+    throw new KubernetesError("timeout", "unknown");
+  });
+  const get = vi.fn().mockRejectedValueOnce(new KubernetesError("not_found", "missing"));
+  f.client.pods.get = get;
+  try {
+    const error = await f.start(controller.signal).catch((e) => e);
+    expect(error).toHaveProperty("retryRemove");
+    expect(get).toHaveBeenCalledOnce();
+    const manifest = create.mock.calls[0]?.[1];
+    get.mockResolvedValueOnce({ ...manifest, metadata: { ...manifest?.metadata, uid: "late" } });
+    await error.retryRemove();
+    expect(f.del).toHaveBeenCalledWith("capybara-sandboxes", `capybara-ext-${f.lane}`, {
+      uid: "late",
+      gracePeriodSeconds: 1,
+    });
+  } finally {
+    await f.backend.endSession();
+  }
+});
+it("reaps a late Pending launch under a live owner only after the startup window", async () => {
+  const f = fixture();
+  try {
+    await f.start();
+    const manifest = f.create.mock.calls[0]?.[1];
+    const owner = manifest?.metadata.ownerReferences?.[0];
+    const pod = (uid: string, created: number) => ({
+      metadata: { ...manifest?.metadata, uid, creationTimestamp: new Date(created).toISOString() },
+      status: { phase: "Pending" },
+    });
+    const pods = {
+      list: async () => ({ items: [pod("late", 0), pod("new", Date.now())] }),
+      delete: f.del,
+    };
+    const leases = {
+      list: async () => ({
+        items: [{ metadata: owner, spec: { renewTime: new Date().toISOString() } }],
+      }),
+    };
+    await sweepSandboxes({ pods, leases } as unknown as KubernetesClient, "ns");
+    expect(f.del).toHaveBeenCalledExactlyOnceWith("ns", manifest?.metadata.name, {
+      uid: "late",
+      gracePeriodSeconds: 1,
+    });
+  } finally {
+    await f.backend.endSession();
+  }
+});
