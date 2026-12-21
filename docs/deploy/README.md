@@ -67,13 +67,15 @@ sudo chown 10003:10003 secrets/device_engine_caller_secret
 sudo chmod 0400 secrets/device_engine_caller_secret
 ```
 
-Keep `.env` at mode 0600. Compose copies two values into the container writable layer at
+Keep `.env` at mode 0600. Compose copies three values into the container writable layer at
 creation. The master key goes to `/run/secrets/master_key` in init, api, worker and gateway.
 The caller secret goes to `/run/secrets/kernel_caller_secret` in api, worker and gateway.
+Only api receives the setup token at `/run/secrets/setup_token`.
 Each file has mode 0400 and belongs to the service user (uid 10001, or root for init).
-The web container gets neither. No extra host file is needed for these copies.
+The web container gets none of them. No extra host file is needed for these copies.
 Protect access to the Docker daemon and its storage, including stopped containers and exports.
-Database URLs still contain passwords visible in container metadata. Compose builds them from
+Database URLs and the S3 credentials (`CAPYBARA_S3_ACCESS_KEY` and `CAPYBARA_S3_SECRET_KEY`)
+remain visible through `docker inspect`. Extension deployment config has no file input yet. Compose builds the URLs from
 the database passwords and init checks them before migration.
 
 What the values are:
@@ -128,8 +130,7 @@ There are two ways to create the first super admin:
   super admin and, optionally, the first organization. It asks for the setup token:
   `CAPYBARA_SETUP_TOKEN` from `.env`, which compose passes to `api` as `auth.setupToken`. Without the
   right token, setup is refused (403 `setup.token_invalid`), so whoever reaches the port first can't
-  take the deployment over. If you leave `CAPYBARA_SETUP_TOKEN` empty, no token is needed and the
-  first visitor becomes the super admin.
+  take the deployment over. Compose requires a nonempty setup token even after setup.
 - **Password file.** `init` creates the admin before anything is reachable, so the setup page is
   already closed and the setup token is moot:
 
@@ -2343,10 +2344,11 @@ services:
 ```
 
 For Compose, recreate each replica after every change to either key. A restart reuses the
-old file. Use `docker compose up -d --no-deps --force-recreate <service>` one service at a time,
+old file. Run `docker compose up -d --no-deps --force-recreate init` first and check that it exits
+successfully. Then run `docker compose up -d --no-deps --force-recreate <service>` for
+`api`, `worker` and `gateway` one service at a time,
 preserving any worker scale options. The temporary previous-key environment variable above
-is visible to Docker inspection. To avoid this, supply its JSON through a private
-`CAPYBARA_MASTER_KEY_PREVIOUS_FILE` instead. Without downtime, in this order:
+is visible to Docker inspection. Without downtime, in this order:
 
 1. **Back up** the current key and the database. Generate the new key: `openssl rand -base64 32`.
 2. **Teach every replica the new key.** Keep `masterKey` unchanged and set
