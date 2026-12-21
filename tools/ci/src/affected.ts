@@ -588,6 +588,7 @@ export const ISOLATION_LOAD_INPUTS: readonly string[] = [
   "packages/testing/test/isolation-storage.container.test.ts",
   "packages/testing/test/isolation-storage-replicas.container.test.ts",
   "packages/testing/test/storage-gateway.ts",
+  "packages/testing/test/personal-storage/gates.ts",
   "packages/testing/test/isolation-load*.ts",
   "packages/testing/test/isolation-sandbox-entry.container.test.ts",
   "packages/testing/test/extension-engine-proxy.container.test.ts",

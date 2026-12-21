@@ -607,8 +607,10 @@ describe("isolationLoadPlan", () => {
     ).toMatchObject({ run: true, tier: "smoke" });
   });
 
-  it("runs both storage suites for a shared gateway change", () => {
-    const file = "packages/testing/test/storage-gateway.ts";
+  it.each([
+    "packages/testing/test/storage-gateway.ts",
+    "packages/testing/test/personal-storage/gates.ts",
+  ])("runs both storage suites for a shared gateway change in %s", (file) => {
     expect(plan(file).docker).toBe(true);
     expect(pr([file])).toMatchObject({ run: true, tier: "smoke" });
   });

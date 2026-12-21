@@ -149,8 +149,9 @@ grant. Losing only one supervisor must leave the other replica able to read and 
 The offline fixture imports `tools/release/src/personal-manifest.ts`, which binds
 `.github/workflows/release.yml`. Either file selects the Docker job on its own.
 Changes under `packages/testing/` and `docker/` already run the full plan.
-The shared `packages/testing/test/storage-gateway.ts` also selects the isolation-load
-smoke tier so the existing two-replica storage test runs alongside the personal suite.
+Changes to either `packages/testing/test/storage-gateway.ts` or its shared helper
+`packages/testing/test/personal-storage/gates.ts` also select the isolation-load smoke
+tier so the existing two-replica storage test runs alongside the personal suite.
 
 ## The isolation-load job (advisory)
 

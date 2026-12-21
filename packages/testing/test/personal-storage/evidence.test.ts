@@ -1,7 +1,9 @@
+import { once } from "node:events";
 import { createServer } from "node:http";
 import { Agent } from "node:https";
 import { Socket } from "node:net";
-import { expect, it } from "vitest";
+import { connect } from "node:tls";
+import { expect, it, vi } from "vitest";
 import { resolveUpstreamTarget } from "../../../kernel/src/extensions/isolated/pg-upstream-target.js";
 import { waitFor } from "../../src/kernel-helpers.js";
 import { browser, gateway, host, StorageTraffic } from "../storage-gateway.js";
@@ -14,7 +16,6 @@ import {
   roleFailure,
   safeReport,
 } from "./diagnostics.ts";
-import { MultipartGates } from "./gates.js";
 
 const socket = new Socket();
 
@@ -344,14 +345,36 @@ it("holds the ID and abort replies independently on persistent downstream TLS", 
   expect(acknowledged).toBe(2);
 });
 
-it("counts unclassified connections even when there is no HTTP request", () => {
-  const gates = new MultipartGates();
-  gates.arm("/known", "/pending");
-  gates.watchConnections();
-  gates.accept();
-  gates.accept();
-  const probe = new Socket();
-  gates.secure(probe);
-  gates.request(probe, "GET", new URL("https://store.test/probe"));
-  expect(gates.newConnections).toBe(1);
+it("does not let a pre-window TLS handshake hide a failed reconnect", async () => {
+  await using cleanup = new AsyncDisposableStack();
+  const gw = await tlsStore(cleanup);
+  gw.gates.arm("/known", "/pending");
+  const accepts = vi.spyOn(gw.gates, "accept");
+  async function open(count: number) {
+    const raw = new Socket();
+    cleanup.defer(() => {
+      raw.destroy();
+    });
+    raw.connect(gw.port, "127.0.0.1");
+    await once(raw, "connect");
+    await waitFor(async () => accepts.mock.calls.length === count, 1000);
+    return raw;
+  }
+  const earlier = await open(1);
+  gw.gates.watchConnections();
+  const failed = await open(2);
+  failed.destroy();
+  const tls = connect({ socket: earlier, servername: host, ca: gw.ca });
+  cleanup.defer(() => {
+    tls.destroy();
+  });
+  await once(tls, "secureConnect");
+  tls.write(`GET /probe HTTP/1.1\r\nHost: ${host}\r\n\r\n`);
+  await once(tls, "data");
+  expect(gw.gates.newConnections).toBe(1);
+  const probe = new Agent({ keepAlive: false });
+  cleanup.defer(() => probe.destroy());
+  await browser(gw, `https://${host}/probe`, { method: "GET", agent: probe });
+  expect(accepts).toHaveBeenCalledTimes(3);
+  expect(gw.gates.newConnections).toBe(1);
 });

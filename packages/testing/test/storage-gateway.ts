@@ -192,7 +192,7 @@ export async function gateway(
     req.pipe(upstream);
   });
   server.keepAliveTimeout = keepAliveMs;
-  server.on("connection", () => gates.accept());
+  server.on("connection", (socket) => gates.accept(socket));
   server.on("secureConnection", (socket) => gates.secure(socket));
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as AddressInfo;

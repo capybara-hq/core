@@ -26,6 +26,9 @@ export class MultipartGates {
   private known?: string;
   private pending?: string;
   private watching = false;
+  // The loopback listener has one address and port. A live peer port identifies
+  // the raw TCP connection until TLS wraps it. HTTP pairing uses socket identity.
+  private readonly opening = new Map<number, Socket>();
   private readonly peers = new WeakSet<Socket>();
   private readonly classified = new WeakSet<Socket>();
   private accepted = 0;
@@ -41,11 +44,19 @@ export class MultipartGates {
   watchConnections() {
     this.watching = true;
   }
-  accept() {
-    if (this.watching) this.accepted++;
+  accept(socket: Socket) {
+    if (!this.watching) return;
+    this.accepted++;
+    const port = socket.remotePort;
+    if (port === undefined) return;
+    this.opening.set(port, socket);
+    socket.once("close", () => {
+      if (this.opening.get(port) === socket) this.opening.delete(port);
+    });
   }
   secure(socket: Socket) {
-    if (this.watching) this.peers.add(socket);
+    if (socket.remotePort !== undefined && this.opening.delete(socket.remotePort))
+      this.peers.add(socket);
   }
   get newConnections() {
     return this.accepted - this.unrelated;
