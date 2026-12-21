@@ -28,18 +28,85 @@ it("requires a successful abort for each upload ID, even for the same key", () =
       `<InitiateMultipartUploadResult><UploadId>${id}</UploadId></InitiateMultipartUploadResult>`,
     );
   }
-  traffic.response("DELETE", new URL(`${url}?uploadId=first`), 204);
-  traffic.response("DELETE", new URL(`${url}?uploadId=second%2Bid`), 403);
+  const first = new URL(`${url}?uploadId=first`);
+  const second = new URL(`${url}?uploadId=second%2Bid`);
+  traffic.request("DELETE", first);
+  traffic.request("DELETE", second);
+  traffic.response("DELETE", second, 204);
   expect(traffic.complete()).toBe(false);
-  traffic.response("DELETE", new URL(`${url}?uploadId=second%2Bid`), 204);
+  traffic.response("DELETE", first, 204);
   expect(traffic.complete()).toBe(true);
 });
 
-it("rejects an unrelated successful abort even if the counts match", () => {
+const partial = "https://store.test/bucket/kernel/org/revoke/partial.bin";
+function initiatedUpload() {
   const traffic = new StorageTraffic();
-  const key = "https://store.test/bucket/kernel/org/revoke/partial.bin";
-  traffic.response("POST", new URL(`${key}?uploads`), 200, "<UploadId>first</UploadId>");
-  traffic.response("DELETE", new URL(`${key}?uploadId=other`), 204);
+  traffic.response("POST", new URL(`${partial}?uploads`), 200, "<UploadId>first</UploadId>");
+  return { traffic, target: new URL(`${partial}?uploadId=first`) };
+}
+
+it.each([
+  ["duplicate", `${partial}?uploadId=first`],
+  ["unknown ID", `${partial}?uploadId=other`],
+  ["different key", `${partial}.other?uploadId=first`],
+  ["missing ID", partial],
+  ["ambiguous ID", `${partial}?uploadId=first&uploadId=other`],
+])("rejects an extra DELETE even without a response (%s)", (_, url) => {
+  const { traffic, target } = initiatedUpload();
+  traffic.request("DELETE", target);
+  traffic.response("DELETE", target, 204);
+  expect(traffic.complete()).toBe(true);
+  traffic.request("DELETE", new URL(url));
+  expect(traffic.complete()).toBe(false);
+  traffic.response("DELETE", new URL(url), 204);
+  expect(traffic.complete()).toBe(false);
+});
+
+it.each([204, 403])("rejects a second response after HTTP %i", (status) => {
+  const { traffic, target } = initiatedUpload();
+  traffic.request("DELETE", target);
+  traffic.response("DELETE", target, status);
+  traffic.response("DELETE", target, 204);
+  expect(traffic.complete()).toBe(false);
+});
+
+it("rejects a successful response without a matching request", () => {
+  const { traffic, target } = initiatedUpload();
+  traffic.response("DELETE", target, 204);
+  expect(traffic.complete()).toBe(false);
+});
+
+it("rejects an unrelated successful abort even if the counts match", () => {
+  const { traffic, target } = initiatedUpload();
+  traffic.request("DELETE", target);
+  traffic.response("DELETE", new URL(`${partial}?uploadId=other`), 204);
+  expect(traffic.complete()).toBe(false);
+});
+
+it("rejects a repeated creation ID without resetting its abort history", () => {
+  const { traffic, target } = initiatedUpload();
+  traffic.request("DELETE", target);
+  traffic.response("DELETE", target, 204);
+  traffic.response("POST", new URL(`${partial}?uploads`), 200, "<UploadId>first</UploadId>");
+  expect(traffic.complete()).toBe(false);
+});
+
+it("rejects a retry after a rejected abort", () => {
+  const { traffic, target } = initiatedUpload();
+  traffic.request("DELETE", target);
+  traffic.response("DELETE", target, 403);
+  traffic.request("DELETE", target);
+  traffic.response("DELETE", target, 204);
+  expect(traffic.complete()).toBe(false);
+});
+
+it("rejects duplicate requests and missing requests even when totals match", () => {
+  const { traffic, target } = initiatedUpload();
+  traffic.response("POST", new URL(`${partial}?uploads`), 200, "<UploadId>second</UploadId>");
+  traffic.request("DELETE", target);
+  traffic.request("DELETE", target);
+  traffic.response("DELETE", target, 204);
+  traffic.response("DELETE", new URL(`${partial}?uploadId=second`), 204);
   expect(traffic.complete()).toBe(false);
 });
 
@@ -120,6 +187,7 @@ it("distinguishes an absent DELETE from an unanswered, rejected or mismatched ab
   expect(traffic.multipart()).toEqual({
     initiated: 1,
     deletes: 0,
+    responses: 0,
     lastStatus: null,
     matched: 0,
     invalid: false,
@@ -135,6 +203,7 @@ it("distinguishes an absent DELETE from an unanswered, rejected or mismatched ab
   expect(traffic.multipart()).toEqual({
     initiated: 1,
     deletes: 2,
+    responses: 2,
     lastStatus: 204,
     matched: 0,
     invalid: true,

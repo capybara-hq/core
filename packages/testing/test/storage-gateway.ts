@@ -14,23 +14,37 @@ export const REVOCATION_BOUND_MS = 5_000;
 
 export type Gateway = Awaited<ReturnType<typeof gateway>>;
 
-// Observe attempts before forwarding, including bucket-level DeleteObjects.
-// Multipart evidence is recorded only after successful S3 responses.
+// Observe every abort, including one sent to the wrong key. Ordinary deletes of
+// unrelated objects are part of the shared storage tests.
+function isAbort(method: string | undefined, url: URL) {
+  return (
+    method === "DELETE" &&
+    (url.searchParams.has("uploadId") || url.pathname.endsWith("/revoke/partial.bin"))
+  );
+}
+
+function abortKey(url: URL) {
+  const ids = url.searchParams.getAll("uploadId");
+  return ids.length === 1 && ids[0] ? JSON.stringify([url.pathname, ids[0]]) : undefined;
+}
+
 export class StorageTraffic {
   denied = 0;
   unsupported = 0;
   private invalid = false;
   private deletes = 0;
   private lastStatus: number | null = null;
-  private readonly started = new Set<string>();
-  private readonly aborted = new Set<string>();
+  private responses = 0;
+  private matched = 0;
+  private readonly uploads = new Map<string, "started" | "requested" | "answered">();
+  // Observe attempts before forwarding, including bucket-level DeleteObjects.
   request(method: string | undefined, url: URL) {
-    if (
-      method === "DELETE" &&
-      url.pathname.endsWith("/revoke/partial.bin") &&
-      url.searchParams.has("uploadId")
-    )
+    if (isAbort(method, url)) {
       this.deletes++;
+      const key = abortKey(url);
+      if (!key || this.uploads.get(key) !== "started") this.invalid = true;
+      else this.uploads.set(key, "requested");
+    }
     if (
       url.pathname.endsWith("/deployment/unsupported") ||
       (method === "POST" && url.searchParams.has("delete"))
@@ -38,41 +52,52 @@ export class StorageTraffic {
       this.unsupported++;
   }
   response(method: string | undefined, url: URL, status: number, body = "") {
-    if (!url.pathname.endsWith("/revoke/partial.bin")) return;
-    if (method === "DELETE" && url.searchParams.has("uploadId")) this.lastStatus = status;
-    if (status < 200 || status >= 300) return;
-    const creating = method === "POST" && url.searchParams.has("uploads");
-    if (!creating && !(method === "DELETE" && url.searchParams.has("uploadId"))) return;
-    const id = creating
-      ? /<UploadId>([^<]+)<\/UploadId>/.exec(body)?.[1]
-      : url.searchParams.get("uploadId");
-    if (!id) {
-      this.invalid = true;
+    const success = status >= 200 && status < 300;
+    if (isAbort(method, url)) {
+      this.responses++;
+      this.lastStatus = status;
+      const key = abortKey(url);
+      if (!key || this.uploads.get(key) !== "requested") {
+        this.invalid = true;
+        return;
+      }
+      this.uploads.set(key, "answered");
+      if (success) this.matched++;
       return;
     }
+    if (
+      !success ||
+      method !== "POST" ||
+      !url.pathname.endsWith("/revoke/partial.bin") ||
+      !url.searchParams.has("uploads")
+    )
+      return;
+    const id = /<UploadId>([^<]+)<\/UploadId>/.exec(body)?.[1];
     const key = JSON.stringify([url.pathname, id]);
-    if (creating) {
-      if (this.started.has(key)) this.invalid = true;
-      this.started.add(key);
-    } else {
-      if (!this.started.has(key)) this.invalid = true;
-      else this.aborted.add(key);
-    }
+    if (!id || this.uploads.has(key)) this.invalid = true;
+    else this.uploads.set(key, "started");
   }
   get initiated() {
-    return this.started.size;
+    return this.uploads.size;
   }
   multipart() {
     return {
       initiated: this.initiated,
       deletes: this.deletes,
+      responses: this.responses,
       lastStatus: this.lastStatus,
-      matched: this.aborted.size,
+      matched: this.matched,
       invalid: this.invalid,
     };
   }
   complete() {
-    return !this.invalid && this.initiated > 0 && this.aborted.size === this.initiated;
+    return (
+      !this.invalid &&
+      this.initiated > 0 &&
+      this.deletes === this.initiated &&
+      this.responses === this.initiated &&
+      this.matched === this.initiated
+    );
   }
 }
 
@@ -100,7 +125,7 @@ export async function gateway(s3: TestS3, rejectEndpoint = false) {
       s3.endpoint,
       { method: req.method, path, headers: req.headers },
       (response) => {
-        if (url.pathname.endsWith("/revoke/partial.bin")) {
+        if (url.pathname.endsWith("/revoke/partial.bin") || isAbort(req.method, url)) {
           let xml = "";
           if (req.method === "POST" && url.searchParams.has("uploads")) {
             // Only the small initiation response contains an UploadId.

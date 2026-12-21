@@ -279,7 +279,8 @@ describe.skipIf(process.env.CAPYBARA_TEST_PERSONAL_STORAGE !== "1")(
           await r.idle();
         }),
       );
-      // Both deadlines start together. Inspect the store even if either deadline expires.
+      // These concurrent 10 s windows observe the backend after worker exit. They
+      // grant no cleanup authority or extra time to use it. Check the store even on timeout.
       const [download, multipart] = await Promise.allSettled([
         waitFor(async () => gw.counts.released === 1, 10000, "held GET to close"),
         waitFor(async () => gw.traffic.complete(), 10000, "all multipart aborts to succeed"),
