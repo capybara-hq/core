@@ -1,17 +1,30 @@
-import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import { randomUUID } from "node:crypto";
+import {
+  type FakeKubernetes,
+  startFakeKubernetes,
+  startTestPostgres,
+  startTestRedis,
+  type TestContainer,
+} from "@capybara-hq/testing";
 import type { Job } from "bullmq";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { ExtensionHost } from "../../src/extensions/host.js";
+import { KubernetesBackend } from "../../src/extensions/isolated/backends/kubernetes.js";
 import { DeviceCleanupAllowance } from "../../src/extensions/isolated/lanes.js";
+import { SandboxSweepJob } from "../../src/extensions/sandbox-sweep.job.js";
 import { MaintenanceProcessor } from "../../src/runtime/maintenance.js";
 import { OPERATION_REVOKE, SandboxOperationIntents } from "../../src/sandbox/operation-intents.js";
 import type { StopTarget } from "../../src/sandbox/provider-transports/contracts.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { barrier } from "../helpers/managed-background.js";
 import { runConfig, startKernelUnscheduled, type TestKernel } from "../helpers/runs.js";
+import { clientFor, NS } from "../kubernetes/helpers.js";
 import { debt, verified } from "./provider-emergency-stop.fixture.js";
 
+const image = `sha256:${"a".repeat(64)}`;
+let fake: FakeKubernetes;
 let pg: TestContainer;
 let redis: TestContainer;
 let a: TestKernel;
@@ -19,15 +32,30 @@ let b: TestKernel;
 let raw: ReturnType<typeof createDb>;
 beforeAll(async () => {
   [pg, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
-  const config = runConfig({ pg: pg.url, redis: redis.url }, { roles: ["worker"] });
-  a = await startKernelUnscheduled(config, ["outbox-relay"]);
-  b = await startKernelUnscheduled(config, ["outbox-relay"]);
+  const config = runConfig(
+    { pg: pg.url, redis: redis.url },
+    {
+      roles: ["worker"],
+      extensions: [],
+      extensionHost: {
+        isolation: {
+          backend: "kubernetes",
+          image,
+          kubernetes: { podIp: "10.2.3.4", launchWaitMs: 120000 },
+        },
+      },
+    },
+  );
+  // Drive both cleanup paths explicitly on the same pair of workers.
+  const jobs = ["outbox-relay", "extension-kubernetes-sweep"];
+  a = await startKernelUnscheduled(config, jobs);
+  b = await startKernelUnscheduled(config, jobs);
   raw = createDb(pg.url, 4);
 });
 afterAll(async () => {
   await raw?.destroy();
   await Promise.all([a?.close(), b?.close()]);
-  await Promise.all([pg?.stop(), redis?.stop()]);
+  await Promise.all([pg?.stop(), redis?.stop(), fake?.close()]);
 });
 
 it("takes over through maintenance after a lost receipt, without the plugin or a stale retry counter", async () => {
@@ -194,5 +222,91 @@ it("lets a sibling recover an overdue stop when the first replica has no permit"
   } finally {
     second?.();
     first?.();
+  }
+});
+
+it("sweeps the disconnected replica's pending pod once while its peer renews", async () => {
+  const kernels = [a, b];
+  fake = await startFakeKubernetes();
+  fake.setClusterObject("runtimeclasses", {
+    metadata: { name: "capybara-gvisor" },
+    handler: "runsc",
+  });
+  const pending: Promise<unknown>[] = [];
+  const abort = new AbortController();
+  const clients = await Promise.all(kernels.map(() => clientFor(fake)));
+  const updates = clients.map((c) => vi.spyOn(c.leases, "update"));
+  const pods: string[] = [];
+  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+  try {
+    for (const [i, kernel] of kernels.entries()) {
+      const host = kernel.app.get(ExtensionHost);
+      const config = kernel.app.get(SandboxSweepJob).config.get().extensionHost
+        .isolation?.kubernetes;
+      const client = clients[i];
+      if (!config || !client) throw Error();
+      const session = randomUUID();
+      const backend = new KubernetesBackend({
+        config,
+        image,
+        session,
+        connect: async () => client,
+        probe: async () => ({ ok: true }),
+        archive: async () => Buffer.from("abc"),
+        listen: async () => ({
+          port: 7443,
+          fingerprint: "pin",
+          register: () => ({
+            ready: new Promise(() => {}),
+            exited: new Promise(() => {}),
+            destroy: () => {},
+          }),
+          close: async () => {},
+        }),
+      });
+      // Replace only the transport configuration. The worker resolves the real ExtensionHost.
+      Reflect.set(host, "backend", backend);
+      const sandboxId = randomUUID();
+      pods.push(`capybara-ext-${sandboxId}`);
+      pending.push(
+        backend
+          .start({
+            sandboxId,
+            session,
+            package: { root: "", files: new Map() },
+            laneClass: "standard",
+            priority: "demand",
+            signal: abort.signal,
+          })
+          .catch((e) => e),
+      );
+    }
+    await vi.waitFor(() => expect(fake.objects("pods", NS)).toHaveLength(2));
+    await vi.advanceTimersByTimeAsync(10000);
+    await Promise.all(updates.map((u) => u.mock.results[0]?.value));
+    for (const update of updates) expect(update).toHaveBeenCalledOnce();
+    // Partition one replica from the API. Its last successful renewal ages out.
+    updates[0]?.mockRejectedValue(Error("disconnected"));
+    const dead = clients[0];
+    if (!dead) throw Error();
+    vi.spyOn(dead.leases, "get").mockRejectedValue(Error("disconnected"));
+    vi.spyOn(dead.pods, "delete").mockRejectedValue(Error("disconnected"));
+    for (let i = 0; i < 7; i++) {
+      await vi.advanceTimersByTimeAsync(10000);
+      await updates[1]?.mock.results.at(-1)?.value;
+    }
+    expect(fake.objects("pods", NS)).toHaveLength(2);
+    expect(fake.objects("leases", NS)).toHaveLength(2);
+    const job = b.app.get(SandboxSweepJob);
+    const observed = vi.spyOn(b.app.get(ExtensionHost), "sweepKubernetesSandboxes");
+    await job.sweep();
+    await job.sweep();
+    expect(observed).toHaveBeenCalledOnce();
+    expect(fake.objects("pods", NS).map((p) => p.metadata.name)).toEqual([pods[1]]);
+    expect(fake.objects("leases", NS)).toHaveLength(1);
+  } finally {
+    abort.abort();
+    await Promise.all(pending);
+    vi.useRealTimers();
   }
 });
