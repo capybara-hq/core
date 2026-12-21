@@ -59,6 +59,7 @@ import {
 import { browserDestination } from "../sandbox/private-destination.js";
 import { DeviceProviders } from "../sandbox/providers.js";
 import { CommandReviewService, LOOPBACK_UNATTENDED_WHY } from "../sandbox/review/review.service.js";
+import { launchCommand } from "../sandbox/review/service-launch.js";
 import { BROWSER_SERVICE } from "../sandbox/service-networks.js";
 import { assertServiceSpec } from "../sandbox/service-spec.js";
 import type { SandboxUseContext } from "../sandbox/use-context.js";
@@ -216,10 +217,6 @@ function launchEntry(spec: DeviceServiceSpec, status: DeviceServiceStatus): stri
   const dir = status.codeDir ?? status.stateDir;
   return `${dir.replace(/\/+$/, "")}/${spec.entry}`;
 }
-
-/** A POSIX shell word for the review's command text (bare when it needs no quoting). */
-const shellWord = (s: string): string =>
-  /^[A-Za-z0-9_@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`;
 
 /**
  * `ctx.deviceAccess` (browser use spec §7): an extension's device services in the conversation's
@@ -430,16 +427,25 @@ export class DeviceAccessService {
     );
     if (reviewFacts === null || reviewFacts.deviceId !== use.deviceId)
       throw new DeviceAccessError("no_device", "The conversation has no device to run in.");
-    const argv = launchArgv(spec, found);
+    const argv = launchArgv(providerSpec, found);
     const verdict = await this.review.review({
       orgId: call.orgId,
       conversationId: facts.rootConversationId,
       runId: facts.runId,
       accountId: call.accountId,
       toolKey: "Bash",
-      input: { command: argv.map(shellWord).join(" ") },
+      input: { command: launchCommand(argv) },
       // the kernel's own fact: this command is the extension's declared service (`allow.service`)
-      serviceEntry: launchEntry(spec, found),
+      serviceEntry: launchEntry(providerSpec, found),
+      ...(reviewFacts.localDevice && {
+        serviceLaunch: {
+          deviceId: use.deviceId,
+          name: providerSpec.name,
+          entry: providerSpec.entry,
+          codeDir: found.codeDir,
+          argv,
+        },
+      }),
       mode: reviewFacts.mode,
       // the command runs in the service's state directory
       workspace: found.stateDir,

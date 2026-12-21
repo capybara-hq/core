@@ -112,6 +112,14 @@ export interface ReviewFacts {
    * service, allowed by `allow.service` instead of read as a development command.
    */
   serviceEntry?: string;
+  /** Bound by DeviceAccessService only for the local program. Never sourced from tool input. */
+  serviceLaunch?: {
+    deviceId: string;
+    name: string;
+    entry: string;
+    codeDir: string | undefined;
+    argv: readonly string[];
+  };
 }
 
 /** One shell redirection of a simple command. */

@@ -400,6 +400,15 @@ A failed supervisor never authorizes a switch to in-process execution.
   Use `ifRunning` to apply current service rules without launching a stopped service.
   A running status includes the digest of the files used at launch. Test the digest algorithm against
   `DEVICE_SERVICE_FILES_DIGEST_VECTOR`. Verify new files before replacing the old service.
+  For a sandboxed device-local launch, derive the device directory from the workspace home
+  and bound device id. Match both `svc/<extension>.<name>` and `svc-files/<extension>.<name>`
+  exactly. Under the service lock, after waiting for the install lease, check every component
+  from `svc-files` through the entry with lstat before launch. Check the stored digest marker
+  for digest-only requests. Network restarts and revivals must preserve the original digest
+  source. A missing or changed transfer marker refuses the restart. For an originally unmarked
+  transfer, recompute the SDK digest over the complete tree of regular files without following
+  links and compare it with the digest at launch.
+  Keep the code tree read-only to services and commands. The kernel cannot resolve remote links.
   Honor the busy roll check and never roll back to a draining revision.
 - **Host services.** Check live owner authority, personal device, platform plugin placement,
   extension grant and service declaration. Check the enrollment's local host services limit,

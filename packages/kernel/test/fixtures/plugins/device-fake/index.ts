@@ -106,6 +106,8 @@ export async function readFakeSandboxLimits(root: string): Promise<FakeSandboxLi
  * provider).
  */
 export interface FakeServiceMode {
+  /** Use root as a temporary device home with separate code and state. */
+  localDeviceId?: string;
   digest?: boolean;
   roll?: boolean;
 }
@@ -298,6 +300,11 @@ function serviceSurface(
 > {
   /** Starts in flight on this process, so concurrent `ensureService` calls start one process. */
   const starting = new Map<string, Promise<DeviceServiceStatus>>();
+  const directories = (h: SandboxHandle, name: string, mode: FakeServiceMode) => {
+    if (!mode.localDeviceId) return { stateDir: fakeServiceStateDir(root, h.id, name) };
+    const dir = join(root, ".capybara", "devices", mode.localDeviceId);
+    return { stateDir: join(dir, "svc", name), codeDir: join(dir, "svc-files", name) };
+  };
   const running = async (h: SandboxHandle, name: string): Promise<ServiceRecord> => {
     const rec = await readServiceRecord(root, h.id, name);
     if (rec === null || !alive(rec.pid)) throw new Error(`device service ${name} is not running`);
@@ -317,7 +324,7 @@ function serviceSurface(
           name: spec.name,
           state: "running",
           startedAt: rec.startedAt,
-          stateDir: fakeServiceStateDir(root, h.id, spec.name),
+          ...directories(h, spec.name, mode),
           ...(mode.digest !== false &&
             rec.filesDigest !== undefined && { filesDigest: rec.filesDigest }),
         };
@@ -325,12 +332,14 @@ function serviceSurface(
       await killService(root, h.id, spec.name);
       await log(`service-replace ${h.id} ${spec.name}`);
     }
-    const state = fakeServiceStateDir(root, h.id, spec.name);
+    const dirs = directories(h, spec.name, mode);
+    const state = dirs.stateDir;
+    if (dirs.codeDir) await mkdir(state, { recursive: true });
     const inside = (rel: string) => {
       const n = posix.normalize(rel);
       if (n.startsWith("/") || n === ".." || n.startsWith("../") || n === ".")
         throw new Error(`device service file ${rel} must be a relative path inside its state`);
-      return join(state, n);
+      return join(dirs.codeDir ?? state, n);
     };
     if (!(spec.entry in spec.files)) throw new Error(`entry ${spec.entry} is not in the files`);
     for (const [rel, data] of Object.entries(spec.files)) {
@@ -393,23 +402,23 @@ function serviceSurface(
       JSON.stringify({ pid, startedAt, filesDigest } satisfies ServiceRecord),
     );
     await log(`service-start ${h.id} ${spec.name} ${pid}`);
-    return { name: spec.name, state: "running", startedAt, stateDir: state, filesDigest };
+    return { name: spec.name, state: "running", startedAt, ...dirs, filesDigest };
   };
   /** The service's status now, without starting it. */
   const statusOf = async (h: SandboxHandle, name: string): Promise<DeviceServiceStatus> => {
     const rec = await readServiceRecord(root, h.id, name);
-    const stateDir = fakeServiceStateDir(root, h.id, name);
     const mode = await readServiceMode(root);
+    const dirs = directories(h, name, mode);
     return rec !== null && alive(rec.pid)
       ? {
           name,
           state: "running",
           startedAt: rec.startedAt,
-          stateDir,
+          ...dirs,
           ...(mode.digest !== false &&
             rec.filesDigest !== undefined && { filesDigest: rec.filesDigest }),
         }
-      : { name, state: "stopped", startedAt: null, stateDir };
+      : { name, state: "stopped", startedAt: null, ...dirs };
   };
   return {
     async ensureService(h, spec, opts, signal) {

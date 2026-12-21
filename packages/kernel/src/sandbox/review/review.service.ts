@@ -40,6 +40,7 @@ import { reviewRead, reviewRules, reviewWrite, writtenPaths } from "./rules.js";
 import {
   applySessionGrants,
   isSessionGrantableRule,
+  type ReviewFacts,
   type ReviewResult,
   type RuleHit,
   type RuleOutcome,
@@ -148,6 +149,7 @@ export interface ReviewInput {
    * runs, the kernel's own fact ({@link ReviewFacts.serviceEntry}). Absent for every tool call.
    */
   serviceEntry?: string | undefined;
+  serviceLaunch?: ReviewFacts["serviceLaunch"];
   /** Hook payload facts (optional: without enough of them no model hook fires). */
   agentId?: string | undefined;
   agentVersion?: number | undefined;
@@ -607,6 +609,7 @@ export class CommandReviewService implements CommandReview {
       mode: input.mode,
       attended: input.attended,
       ...(input.serviceEntry !== undefined && { serviceEntry: input.serviceEntry }),
+      ...(input.serviceLaunch && { serviceLaunch: input.serviceLaunch }),
       ...(input.writeRoots !== undefined && { writeRoots: input.writeRoots }),
     };
     // running a file this conversation wrote is not a development command (hardening spec R1)
