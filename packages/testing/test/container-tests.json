@@ -9,6 +9,7 @@
   "model-comparison.container.test.ts",
   "isolation-storage.container.test.ts",
   "isolation-storage-replicas.container.test.ts",
+  "personal-storage.container.test.ts",
   "isolation-expectation.container.test.ts",
   "isolation-revocation-step.container.test.ts",
   "device-engine-guard-replay.container.test.ts"
