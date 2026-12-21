@@ -29,8 +29,9 @@ rules:
     verbs: [get, list, watch]
   {{- if eq $key "devices" }}
   - apiGroups: [""]
+    # WebSocket GET and the additional create check on upgrade.
     resources: [pods/exec]
-    verbs: [create]
+    verbs: [get, create]
   - apiGroups: [""]
     resources: [persistentvolumeclaims]
     verbs: [create, get, list, delete]

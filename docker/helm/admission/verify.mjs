@@ -245,17 +245,19 @@ const common = [
   { apiGroups: [""], resources: ["pods"], verbs: ["create", "get", "list", "watch", "delete"] },
   { apiGroups: [""], resources: ["resourcequotas"], verbs: ["get", "list", "watch"] },
 ];
-assert.deepEqual(find("Role", "capybara-kernel", sandbox).rules, [
+const sandboxRules = find("Role", "capybara-kernel", sandbox).rules;
+const deviceRules = find("Role", "capybara-kernel", device).rules;
+const expectedSandbox = [
   ...common,
   {
     apiGroups: ["coordination.k8s.io"],
     resources: ["leases"],
     verbs: ["create", "get", "list", "update", "delete"],
   },
-]);
-assert.deepEqual(find("Role", "capybara-kernel", device).rules, [
+];
+const expectedDevice = [
   ...common,
-  { apiGroups: [""], resources: ["pods/exec"], verbs: ["create"] },
+  { apiGroups: [""], resources: ["pods/exec"], verbs: ["get", "create"] },
   {
     apiGroups: [""],
     resources: ["persistentvolumeclaims"],
@@ -272,7 +274,19 @@ assert.deepEqual(find("Role", "capybara-kernel", device).rules, [
     resourceNames: ["capybara-device-shape"],
     verbs: ["get"],
   },
-]);
+];
+function checkRoles(extension, devices) {
+  assert.deepEqual(extension, expectedSandbox);
+  assert.deepEqual(devices, expectedDevice);
+}
+checkRoles(sandboxRules, deviceRules);
+for (const verb of ["get", "create"]) {
+  const partial = structuredClone(deviceRules);
+  const exec = partial.find((rule) => rule.resources.includes("pods/exec"));
+  exec.verbs = [verb];
+  assert.throws(() => checkRoles(sandboxRules, partial), assert.AssertionError);
+  assert.throws(() => checkRoles([...sandboxRules, exec], deviceRules), assert.AssertionError);
+}
 assert.deepEqual(find("ClusterRole", "capybara-isolation").rules, [
   { apiGroups: ["authentication.k8s.io"], resources: ["tokenreviews"], verbs: ["create"] },
   {
@@ -390,6 +404,10 @@ assert.equal(
   values.devices.probeTargets.kernel.host,
 );
 const extOnly = render("--set", "devices.enabled=false");
+assert.deepEqual(
+  extOnly.filter((d) => d.kind === "Role").map((d) => d.rules),
+  [sandboxRules],
+);
 const clusterKinds = [
   "Namespace",
   "ClusterRole",

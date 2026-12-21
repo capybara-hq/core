@@ -89,6 +89,14 @@ three pins from **one reviewed device-kubernetes package**. Copy the complete
 API CIDRs in `devices.kubernetes.apiServerPublicCidrs` and any non-private pod or Service
 ranges in `devices.kubernetes.egressDeniedCidrs`. Provide pull Secrets in each target namespace.
 
+Only the device namespace grants the kernel ServiceAccount `get` and `create` on `pods/exec`.
+The WebSocket handshake uses GET. Clusters with `AuthorizePodWebsocketUpgradeCreatePermission`
+also check `create` on upgrade. During K4, use the deployed kernel ServiceAccount to check both
+verbs via SelfSubjectAccessReview in each namespace. Require both in the device namespace and
+neither in the extension namespace. Exercise a real device probe through the kernel's
+`v5.channel.k8s.io` WebSocket client and record the negotiated protocol and successful exit.
+An administrator's `kubectl exec` cannot verify the kernel identity or transport.
+
 For both backends, pin platform manifests for the target OS and architecture. Restrict the
 eligible node pool accordingly using `isolation.scheduling.nodeSelector` or the supplied
 RuntimeClass. The chart preserves the references verbatim and cannot infer the artifact type
