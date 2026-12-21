@@ -39,6 +39,40 @@ through plugins.
 
 ## Quickstart
 
+### Personal trial on a laptop
+
+From the root of a [published release checkout](https://github.com/capybara-hq/core/releases),
+with Docker Desktop running locally, a POSIX shell, OpenSSL, uuidgen and curl, run
+
+```sh
+./docker/personal.sh
+```
+
+The first start downloads images and can take a few minutes. Only the web app is published,
+on loopback. Use a laptop and Docker Engine you control. **Extensions are not isolated.**
+Approving full access lets that revision run inside the kernel, read the master key, stored
+credentials and every organization's data, and reach your network. Only approve authors you
+trust with the whole deployment. Use the [deployment guide](docs/deploy/README.md) for a shared server.
+
+1. Open <http://127.0.0.1:3080/setup>. Open `~/.capybara-personal/setup-token` privately and
+   enter its contents on the page. Create the super admin and first organization.
+2. As super admin, open [Admin → Plugins → Upload plugin package](http://127.0.0.1:3080/admin/plugins/import).
+   Choose npm and enter `@capybara-hq/plugin-model-fake` and the version from
+   `plugins/model-fake/package.json` in your checkout. Check the source, revision and
+   permissions. If you trust this revision, acknowledge server full access and confirm the
+   import with **Organizations choose**.
+3. As the organization admin, install or enable **Fake model** in **Plugins**. Create an agent
+   with `model-fake/fake-1`. Send `echo:hello` and expect `hello`. No API key or device is needed.
+   Connecting your laptop through `capybara-device` is optional and requires separate owner
+   consent. Docker devices on Docker Desktop are unsupported.
+
+Run `./docker/personal.sh stop` to stop and `./docker/personal.sh` to resume. Keep the
+`capybara-personal` Docker volumes and the private `~/.capybara-personal` directory together.
+Back up the directory securely. If a key is missing, restore the matching backup before
+restarting. Deleting volumes, pruning Docker data or resetting Docker Desktop can lose the trial.
+
+### Server deployment
+
 Run a complete deployment on one machine with Docker Compose: PostgreSQL, Valkey, S3 storage, the
 kernel, the web app and conversation sandbox support. You need Docker with Compose v2.23 or
 newer, git and openssl. The sandbox proxy uses the host Docker socket. The first sandbox use pulls
