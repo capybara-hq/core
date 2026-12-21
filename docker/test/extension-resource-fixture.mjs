@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { closeSync, openSync, readFileSync } from "node:fs";
+import { release } from "node:os";
 
 const mib = 1024 * 1024;
 const cgroup = (file) => readFileSync(`/sys/fs/cgroup/${file}`, "utf8").trim();
@@ -16,7 +17,7 @@ export default {
   version: "1.0.0",
   sdk: "*",
   provides: [],
-  permissions: { tools: ["echo", "cpu", "memory", "fds", "rpc"] },
+  permissions: { tools: ["echo", "cpu", "memory", "fds", "rpc", "limits"] },
   setup(ctx) {
     const tool = (name, handler) =>
       ctx.tools.register(
@@ -24,6 +25,12 @@ export default {
         handler,
       );
     tool("echo", (payload) => payload);
+    tool("limits", () => ({
+      release: release(),
+      limits: readFileSync("/proc/self/limits", "utf8"),
+      pids: cgroup("pids.max"),
+      cpu: cgroup("cpu.max"),
+    }));
     tool("cpu", async () => {
       await ctx.kv.get("cpu");
       const before = stats("cpu.stat");

@@ -90,7 +90,9 @@ RUN --mount=type=cache,id=capybara-pnpm-store,target=/pnpm/store,sharing=locked 
 FROM runtime-node AS extension-runtime
 COPY --from=extension-dependencies /extension-out /app
 COPY docker/extension-sandbox-entry.mjs /app/sandbox-entry.mjs
-RUN mkdir -p /app/extension /run/extension-postgres
+# The gVisor profiles re-exec through util-linux prlimit and probe the Sentry with dmesg.
+RUN test -x /usr/bin/prlimit && test -x /usr/bin/dmesg \
+    && mkdir -p /app/extension /run/extension-postgres
 USER 10001:10001
 WORKDIR /app/extension
 ENTRYPOINT ["/usr/local/bin/node", "/app/sandbox-entry.mjs"]

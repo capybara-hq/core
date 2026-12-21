@@ -5,7 +5,8 @@ import { join, resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
-const [isolatedRuntime, engineUrl, image, sharedDirectory] = process.argv.slice(2);
+const [isolatedRuntime, engineUrl, image, sharedDirectory, profile] = process.argv.slice(2);
+assert(profile === undefined || profile === "engine-runsc", "Unknown resource smoke profile");
 assert(
   isolatedRuntime && engineUrl && image && sharedDirectory && process.platform === "linux",
   "Run with the compiled isolated-runtime directory, private Engine proxy URL, image ID and guard staging directory on Linux",
@@ -42,7 +43,7 @@ async function launch(handle, entry = "index.mjs") {
     { timeoutMs: 8_000 },
   );
   assert.equal(ready.nonce, nonce);
-  assert.equal(ready.callbacks.length, 5);
+  assert.equal(ready.callbacks.length, 6);
   const configVersion = randomUUID();
   await peer.call(
     "config.prepare",
@@ -73,6 +74,17 @@ try {
     { mode: 0o644 },
   );
   const healthy = await launch(() => assert.fail("Unexpected sibling broker call"), "sibling.mjs");
+  if (profile === "engine-runsc") {
+    // Check the actual worker after PID 1 has verified /proc/version and the synthetic
+    // "Starting gVisor..." message. Sentry changed its release at ee08a593ac.
+    const { release, limits, pids, cpu } = await healthy("limits", null);
+    assert.ok(["4.4.0", "4.19.0-gvisor"].includes(release));
+    assert.match(limits, /^Max open files\s+128\s+128\s+files\s*$/m);
+    assert.match(limits, /^Max core file size\s+0\s+0\s+bytes\s*$/m);
+    assert.match(limits, /^Max processes\s+32\s+32\s+processes\s*$/m);
+    assert.equal(pids, "32");
+    assert.equal(cpu, "5000 10000");
+  }
   let phase;
   let duringPressure = 0;
   const probe = async () => {
