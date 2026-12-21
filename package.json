@@ -62,6 +62,7 @@
     "check:agent-docs": "tsx --tsconfig tsconfig.base.json --conditions=@capybara-hq/source tools/checks/src/cli/agent-docs.ts",
     "check:agent-docs-budget": "tsx --tsconfig tsconfig.base.json --conditions=@capybara-hq/source tools/checks/src/cli/agent-docs-budget.ts",
     "gen:agent-docs": "tsx --tsconfig tsconfig.base.json --conditions=@capybara-hq/source tools/checks/src/cli/gen-agent-docs.ts",
+    "check:conflict-markers": "tsx --tsconfig tsconfig.base.json --conditions=@capybara-hq/source tools/checks/src/cli/conflict-markers.ts",
     "check:terms": "tsx --tsconfig tsconfig.base.json --conditions=@capybara-hq/source tools/checks/src/cli/terms.ts",
     "check:platform-ops": "tsx --tsconfig tsconfig.base.json --conditions=@capybara-hq/source tools/checks/src/cli/platform-ops.ts",
     "check:web-api-parity": "tsx --tsconfig tsconfig.base.json --conditions=@capybara-hq/source tools/checks/src/cli/web-api-parity.ts",
