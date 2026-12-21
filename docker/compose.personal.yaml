@@ -1,0 +1,271 @@
+# Run via personal.sh. All secret sources name environment variables, never their values.
+name: capybara-personal
+x-labels: &labels
+  dev.capybara.personal: ${PERSONAL_ID:?run personal.sh}
+
+x-env: &env
+  CAPYBARA_DEPLOYMENT__ID: ${PERSONAL_ID}
+  CAPYBARA_DB__URL_FILE: /run/secrets/runtime_url
+  CAPYBARA_DB__RLS: enforce
+  CAPYBARA_REDIS__URL: redis://valkey:6379
+  CAPYBARA_MASTER_KEY_FILE: /run/secrets/master_key
+  CAPYBARA_HTTP__PUBLIC_URL: &origin http://127.0.0.1:3080
+  CAPYBARA_AUTH__COOKIE_SECURE: "false"
+  CAPYBARA_BOOTSTRAP__APPROVED_REVIEWS: '["${PERSONAL_REVIEW:?run personal.sh}"]'
+  CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__ENDPOINT: &s3 http://seaweedfs-s3:8333
+  CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__REGION: us-east-1
+  CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__BUCKET: capybara
+  CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__FORCE_PATH_STYLE: "true"
+  CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__ACCESS_KEY_ID_FILE: /run/secrets/s3_access_key
+  CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__SECRET_ACCESS_KEY_FILE: /run/secrets/s3_secret_key
+  CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__PUBLIC_ENDPOINT: *origin
+  CAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__ORIGIN: *s3
+  CAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__PLUGINS: '["object-store-s3"]'
+
+x-kernel: &kernel
+  labels: *labels
+  init: true
+  stop_grace_period: 40s
+  restart: unless-stopped
+  depends_on:
+    init: {condition: service_completed_successfully}
+    createbuckets: {condition: service_completed_successfully}
+    seaweedfs-s3: {condition: service_healthy}
+    valkey: {condition: service_healthy}
+
+# Environment-backed secrets are copied into the container for its own user.
+x-private: &private
+  uid: "10001"
+  gid: "10001"
+  mode: 0400
+
+services:
+  postgres:
+    labels: *labels
+    image: pgvector/pgvector:1.0.0-pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: capybara
+      POSTGRES_PASSWORD_FILE: /run/secrets/pg
+      POSTGRES_DB: capybara
+    secrets: [pg]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "capybara", "-d", "capybara"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+
+  db-roles:
+    labels: *labels
+    image: pgvector/pgvector:1.0.0-pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGDATABASE: capybara
+      PGUSER: capybara
+      CAPYBARA_DB_LEGACY_ROLE: capybara
+      CAPYBARA_DB_PROVISIONER_CONNECTION_LIMIT: ""
+    secrets: [pg, owner, runtime, provisioner]
+    volumes:
+      - ./db-roles.sql:/db-roles.sql:ro
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        export PGPASSWORD CAPYBARA_DB_OWNER_PASSWORD CAPYBARA_DB_RUNTIME_PASSWORD CAPYBARA_DB_PROVISIONER_PASSWORD
+        PGPASSWORD=$$(cat /run/secrets/pg)
+        CAPYBARA_DB_OWNER_PASSWORD=$$(cat /run/secrets/owner)
+        CAPYBARA_DB_RUNTIME_PASSWORD=$$(cat /run/secrets/runtime)
+        CAPYBARA_DB_PROVISIONER_PASSWORD=$$(cat /run/secrets/provisioner)
+        {
+          cat <<'PSQL'
+        \getenv legacy_role CAPYBARA_DB_LEGACY_ROLE
+        \getenv owner_pw CAPYBARA_DB_OWNER_PASSWORD
+        \getenv runtime_pw CAPYBARA_DB_RUNTIME_PASSWORD
+        \getenv provisioner_pw CAPYBARA_DB_PROVISIONER_PASSWORD
+        \getenv provisioner_limit CAPYBARA_DB_PROVISIONER_CONNECTION_LIMIT
+        BEGIN;
+        SELECT pg_catalog.set_config('capybara.bootstrap_legacy_role', :'legacy_role', true) IS NOT NULL AS configured \gset
+        SELECT pg_catalog.set_config('capybara.bootstrap_owner_password', :'owner_pw', true) IS NOT NULL AS configured \gset
+        SELECT pg_catalog.set_config('capybara.bootstrap_runtime_password', :'runtime_pw', true) IS NOT NULL AS configured \gset
+        SELECT pg_catalog.set_config('capybara.bootstrap_provisioner_password', :'provisioner_pw', true) IS NOT NULL AS configured \gset
+        SELECT pg_catalog.set_config('capybara.bootstrap_provisioner_connection_limit', :'provisioner_limit', true) IS NOT NULL AS configured \gset
+        PSQL
+          cat <<'PSQL'
+        DO $$bundled$$
+        BEGIN
+          IF EXISTS (SELECT FROM pg_catalog.pg_database WHERE datname = 'postgres')
+            AND pg_catalog.current_database() <> 'postgres' THEN
+            REVOKE CONNECT ON DATABASE postgres FROM PUBLIC;
+          END IF;
+        END
+        $$bundled$$;
+        PSQL
+          cat /db-roles.sql
+          printf '\nCOMMIT;\n'
+        } | psql -X -q -v ON_ERROR_STOP=1
+    restart: "no"
+
+  valkey:
+    labels: *labels
+    image: valkey/valkey:8.1.13@sha256:d7fbb828d41b0d6859be1f33d53f65b5f7c3f07a4052e6b83b3b3664d2f147cd
+    restart: unless-stopped
+    command: ["valkey-server", "--appendonly", "yes"]
+    volumes:
+      - valkeydata:/data
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  seaweedfs:
+    labels: *labels
+    image: chrislusf/seaweedfs:4.48@sha256:4e61d15fd35994cb1e43e1e553dff106794841fd9a99ade2fc8c8bfce4d7872d
+    restart: unless-stopped
+    command: ["server", "-filer", "-ip=seaweedfs", "-dir=/data"]
+    volumes:
+      - seaweedfsdata:/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8888/"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  seaweedfs-s3:
+    labels: *labels
+    image: chrislusf/seaweedfs:4.48@sha256:4e61d15fd35994cb1e43e1e553dff106794841fd9a99ade2fc8c8bfce4d7872d
+    restart: unless-stopped
+    command:
+      - s3
+      - -filer=seaweedfs:8888
+      - -config=/run/secrets/s3_json
+      - -port=8333
+      - -port.iceberg=0
+      - -port.lance=0
+    depends_on:
+      seaweedfs:
+        condition: service_healthy
+    secrets: [s3_json]
+    networks:
+      - default
+      - objectstore
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8333/healthz"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  createbuckets:
+    labels: *labels
+    image: chrislusf/seaweedfs:4.48@sha256:4e61d15fd35994cb1e43e1e553dff106794841fd9a99ade2fc8c8bfce4d7872d
+    depends_on:
+      seaweedfs:
+        condition: service_healthy
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        echo "s3.bucket.list" | weed shell -master=seaweedfs:9333 | grep -qw capybara
+        || echo "s3.bucket.create -name capybara" | weed shell -master=seaweedfs:9333
+    restart: "no"
+
+  init:
+    labels: *labels
+    image: &api ghcr.io/capybara-hq/capybara-api:${PERSONAL_VERSION:?run personal.sh}
+    init: true
+    healthcheck: {disable: true}
+    depends_on:
+      db-roles: {condition: service_completed_successfully}
+      valkey: {condition: service_healthy}
+      createbuckets: {condition: service_completed_successfully}
+      seaweedfs-s3: {condition: service_healthy}
+    environment:
+      <<: *env
+      CAPYBARA_DB__PROVISIONER_URL_FILE: /run/secrets/provisioner_url
+    secrets:
+      - &master {<<: *private, source: master_key}
+      - &access {<<: *private, source: s3_access_key}
+      - &secret {<<: *private, source: s3_secret_key}
+      - &db {<<: *private, source: runtime_url}
+      - &provision {<<: *private, source: provisioner_url}
+      - {<<: *private, source: owner_url}
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        CAPYBARA_DB__MIGRATION_URL_FILE=/run/secrets/owner_url node /app/bin/capybara.mjs migrate
+        node /app/bin/capybara.mjs bootstrap
+        node /app/bin/capybara.mjs extensions db-login reconcile
+
+  api:
+    <<: *kernel
+    image: *api
+    environment:
+      <<: *env
+      CAPYBARA_HTTP__TRUST_PROXY: "1"
+      CAPYBARA_AUTH__SETUP_TOKEN_FILE: /run/secrets/setup_token
+    secrets: [*master, *access, *secret, *db, {<<: *private, source: setup_token}]
+    networks: [default, frontend]
+
+  worker:
+    <<: *kernel
+    image: ghcr.io/capybara-hq/capybara-worker:${PERSONAL_VERSION}
+    environment:
+      <<: *env
+      CAPYBARA_DB__PROVISIONER_URL_FILE: /run/secrets/provisioner_url
+    secrets: [*master, *access, *secret, *db, *provision]
+
+  gateway:
+    <<: *kernel
+    image: ghcr.io/capybara-hq/capybara-gateway:${PERSONAL_VERSION}
+    environment: *env
+    secrets: [*master, *access, *secret, *db]
+    networks: [default, devices]
+
+  web:
+    labels: *labels
+    image: ghcr.io/capybara-hq/capybara-web:${PERSONAL_VERSION}
+    init: true
+    restart: unless-stopped
+    depends_on:
+      api: {condition: service_healthy}
+    environment:
+      CAPYBARA_KERNEL_URL: http://api:8080
+      CAPYBARA_HTTP__PUBLIC_URL: *origin
+      CAPYBARA_WEB_OBJECT_STORE_URL: *s3
+      CAPYBARA_WEB_OBJECT_STORE_BUCKET: capybara
+      CAPYBARA_WEB_OBJECT_STORE_PUBLIC_HOST: *origin
+      CAPYBARA_WEB_GATEWAY_URL: http://gateway:8080
+    networks: [frontend, objectstore, devices]
+    ports: ["127.0.0.1:3080:3000"]
+
+networks:
+  default: {labels: *labels}
+  frontend: {labels: *labels}
+  devices: {labels: *labels}
+  objectstore: {labels: *labels}
+
+volumes:
+  pgdata: {labels: *labels}
+  valkeydata: {labels: *labels}
+  seaweedfsdata: {labels: *labels}
+
+secrets:
+  pg: {environment: PERSONAL_PG}
+  owner: {environment: PERSONAL_OWNER}
+  runtime: {environment: PERSONAL_RUNTIME}
+  provisioner: {environment: PERSONAL_PROVISIONER}
+  runtime_url: {environment: PERSONAL_RUNTIME_URL}
+  owner_url: {environment: PERSONAL_OWNER_URL}
+  provisioner_url: {environment: PERSONAL_PROVISIONER_URL}
+  master_key: {environment: PERSONAL_MASTER}
+  setup_token: {environment: PERSONAL_TOKEN}
+  s3_access_key: {environment: PERSONAL_ACCESS}
+  s3_secret_key: {environment: PERSONAL_SECRET}
+  s3_json: {environment: PERSONAL_S3_JSON}
