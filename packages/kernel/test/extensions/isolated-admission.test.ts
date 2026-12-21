@@ -269,7 +269,10 @@ describe("a bootstrap install on another version than the kernel's pin", () => {
   } as DesiredExtension;
   const blobs = (bytes: Uint8Array) => ({ get: async () => bytes });
   const recorded = (pins: Record<string, string>) => ({
-    integrity: async (name: string, version: string) => pins[`${name}@${version}`],
+    pin: async (name: string, version: string) => {
+      const integrity = pins[`${name}@${version}`];
+      return integrity ? { integrity, npmName: null } : undefined;
+    },
   });
 
   it("is trusted when the latest bootstrap run pinned that version, checked by its bytes", async () => {

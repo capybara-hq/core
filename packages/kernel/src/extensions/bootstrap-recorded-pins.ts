@@ -22,7 +22,7 @@ import type { RecordedBootstrapPins } from "./isolated/tier.js";
  */
 export function recordedBootstrapPins(db: () => KernelSchemaDb): RecordedBootstrapPins {
   return {
-    async integrity(name, version) {
+    async pin(name, version) {
       // org-filter: deployment-wide: bootstrap runs and pins are the platform's.
       return asPlatform("read the latest bootstrap run's pin", async () => {
         const run = await db()
@@ -34,7 +34,8 @@ export function recordedBootstrapPins(db: () => KernelSchemaDb): RecordedBootstr
         const row = await db()
           .selectFrom("catalog_item_versions as v")
           .innerJoin("catalog_items as i", "i.id", "v.item_id")
-          .select(["v.integrity", "v.imported_at"])
+          .leftJoin("extension_packages as p", "p.sha256", "v.extension_sha256")
+          .select(["v.integrity", "v.imported_at", "p.package_name"])
           .where("i.name", "=", name)
           .where("i.owner_org_id", "is", null)
           .where("v.version", "=", version)
@@ -47,7 +48,7 @@ export function recordedBootstrapPins(db: () => KernelSchemaDb): RecordedBootstr
           (r) => r.name === name && r.version === version,
         );
         const newer = run === undefined || row.imported_at > run.completed_at;
-        return named || newer ? row.integrity : undefined;
+        return named || newer ? { integrity: row.integrity, npmName: row.package_name } : undefined;
       });
     },
   };

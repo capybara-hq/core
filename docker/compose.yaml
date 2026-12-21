@@ -54,7 +54,7 @@ name: capybara
 x-images:
   # ${CAPYBARA_IMAGE_PREFIX-...}: unset means ghcr.io; an empty value selects local tags
   # (capybara-api:<version>, as built by compose.build.yaml).
-  api: &api-image ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-api:${CAPYBARA_VERSION:-0.1.0-rc.236}
+  api: &api-image ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-api:${CAPYBARA_VERSION:-0.1.0-rc.239}
 
 # The caller secret api, worker and gateway prove to device-engine-guard before every attest (from
 # .env; the installer generates it). init never calls the guard, so it does not get it.
@@ -122,7 +122,7 @@ x-kernel-env: &kernel-env
   # needs no approval step. A deployment whose plugins were approved at an earlier revision has
   # another hash: the start logs it with the command to approve it (docs/deploy/upgrade.md). Set
   # CAPYBARA_BOOTSTRAP_APPROVED_REVIEWS='[]' in .env to approve the batch yourself instead.
-  CAPYBARA_BOOTSTRAP__APPROVED_REVIEWS: '${CAPYBARA_BOOTSTRAP_APPROVED_REVIEWS:-["bootstrap:v1:450cd33cdd7e2dfecc7aaeea3154fe2f13dc01c2a7c94630432f4eece982cc0b","bootstrap:v1:890c0058cb2ed908b8c6850194cd5e31dff08e81ddea022a92b02efdaebfa432"]}'
+  CAPYBARA_BOOTSTRAP__APPROVED_REVIEWS: '${CAPYBARA_BOOTSTRAP_APPROVED_REVIEWS:-["bootstrap:v1:b1c3d762947c17411d645b46e38bccbeaa041e4fac6bc5c3c2f33ee44262cdda","bootstrap:v1:877c331686e515b186563a2b90538da0e910a38f4e6711dc439388b26ac79df6"]}'
 
 x-kernel: &kernel
   # An init process forwards signals to node and reaps zombies; the grace period outlasts the
@@ -431,7 +431,7 @@ services:
 
   worker:
     <<: *kernel
-    image: ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-worker:${CAPYBARA_VERSION:-0.1.0-rc.236}
+    image: ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-worker:${CAPYBARA_VERSION:-0.1.0-rc.239}
     environment:
       <<: [*kernel-env, *engine-guard-env]
       # The worker creates, re-asserts, disables and purges extension logins; api and gateway
@@ -444,7 +444,7 @@ services:
 
   gateway:
     <<: *kernel
-    image: ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-gateway:${CAPYBARA_VERSION:-0.1.0-rc.236}
+    image: ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-gateway:${CAPYBARA_VERSION:-0.1.0-rc.239}
     environment:
       <<: [*kernel-env, *engine-guard-env]
       # The gateway holds IM long connections and serves channel webhooks. Nothing proxies to it
@@ -476,7 +476,7 @@ services:
       - sandbox
 
   web:
-    image: ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-web:${CAPYBARA_VERSION:-0.1.0-rc.236}
+    image: ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-web:${CAPYBARA_VERSION:-0.1.0-rc.239}
     init: true
     restart: unless-stopped
     depends_on:
@@ -584,8 +584,8 @@ services:
       # K: created once by this guard (O_EXCL) on its own volume, never regenerated while it exists.
       DEVICE_ENGINE_KEY: /var/lib/capybara-device-engine-key/k
       # The images device-docker's revision pins, by digest: the attest checks exactly these.
-      DEVICE_ENGINE_SANDBOX_IMAGE: ${CAPYBARA_DEVICE_ENGINE_SANDBOX_IMAGE:-ghcr.io/capybara-hq/capybara-sandbox@sha256:260175271444e313209ce5ed76f9067da584c847bc30d4689dae36668e22da4d}
-      DEVICE_ENGINE_EGRESS_IMAGE: ${CAPYBARA_DEVICE_ENGINE_EGRESS_IMAGE:-ghcr.io/capybara-hq/capybara-sandbox-egress@sha256:bc8b096d463eb4280dca8cdf597f2fa7e5dc3c418ed90e146e24e3ddc45f98ba}
+      DEVICE_ENGINE_SANDBOX_IMAGE: ${CAPYBARA_DEVICE_ENGINE_SANDBOX_IMAGE:-ghcr.io/capybara-hq/capybara-sandbox@sha256:1f6b9b9dff122335b2cbc0c80c2265816ee67d7f94f3b706b152d3d61db97185}
+      DEVICE_ENGINE_EGRESS_IMAGE: ${CAPYBARA_DEVICE_ENGINE_EGRESS_IMAGE:-ghcr.io/capybara-hq/capybara-sandbox-egress@sha256:2c36265e573534b77dde71890c634e5049fb17ec17e244374da4f2ad8f1df1fa}
       CAPYBARA_DEPLOYMENT_ID: ${CAPYBARA_DEPLOYMENT_ID:?set CAPYBARA_DEPLOYMENT_ID in .env (a UUID; docs/deploy/README.md)}
       # The same value as the kernel's caller secret, as a file: an env value shows in docker inspect.
       DEVICE_ENGINE_CALLER_SECRET_FILE: /run/secrets/device_engine_caller_secret
@@ -637,7 +637,7 @@ services:
   # CAPYBARA_SANDBOX__IMAGE and the plugin's egressProxyImage.
   sandbox-image:
     profiles: ["sandbox-build"]
-    build: https://github.com/capybara-hq/plugins.git#2bc3b9b617e4c3075433bdb27d27949b83f83825:plugins/device-docker/image
+    build: https://github.com/capybara-hq/plugins.git#ba146719db676de642c77ab8983c20c42f88f60e:plugins/device-docker/image
     image: capybara-sandbox:latest
     command: ["true"]
     restart: "no"
@@ -645,7 +645,7 @@ services:
 
   sandbox-egress-image:
     profiles: ["sandbox-build"]
-    build: https://github.com/capybara-hq/plugins.git#2bc3b9b617e4c3075433bdb27d27949b83f83825:plugins/device-docker/egress-proxy
+    build: https://github.com/capybara-hq/plugins.git#ba146719db676de642c77ab8983c20c42f88f60e:plugins/device-docker/egress-proxy
     image: capybara-sandbox-egress:latest
     command: ["node", "-e", "0"]
     restart: "no"

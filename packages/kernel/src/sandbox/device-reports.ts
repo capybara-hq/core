@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import {
   type DeviceRef,
   type DeviceReport,
@@ -6,6 +7,8 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import { sql } from "kysely";
+import { type ConnectionReport, takeConnectionReport } from "../dial-in/isolated-connections.js";
+import { ApiError } from "../errors.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform, currentScope, withOrgScope } from "../infra/database/org-scope.js";
@@ -25,6 +28,7 @@ import { type DeviceProviderEntry, DeviceProviders } from "./providers.js";
 
 /** How long a provider's `report` may take before the refresh gives up (keeps the stored one). */
 export const DEVICE_REPORT_TIMEOUT_MS = 10_000;
+class ReconfirmConnection extends Error {}
 
 /** Overrides {@link DEVICE_REPORT_TIMEOUT_MS} (ms; tests only). */
 export const DEVICE_REPORT_TIMEOUT = Symbol("DEVICE_REPORT_TIMEOUT");
@@ -70,7 +74,8 @@ export class DeviceReports {
     private readonly ceilings: Pick<PermissionCeilingWrites, "lock" | "publishLocked">,
     @Inject(DeviceProviders)
     private readonly providers: Pick<DeviceProviders, "forDevice" | "isolatedReport">,
-    @Inject(SandboxLeases) private readonly leases: Pick<SandboxLeases, "tryShared" | "holderLive">,
+    @Inject(SandboxLeases)
+    private readonly leases: Pick<SandboxLeases, "tryShared" | "holderLive" | "acquireShared">,
     @Inject(KernelConfigService) private readonly config: Pick<KernelConfigService, "get">,
     @Optional()
     @Inject(DEVICE_REPORT_TIMEOUT)
@@ -132,6 +137,28 @@ export class DeviceReports {
     deviceId: string,
     signal: AbortSignal = new AbortController().signal,
   ): Promise<DeviceReportChange> {
+    return this.refreshChanged(plugin, deviceId, signal);
+  }
+  async connected(ticket: object): Promise<void> {
+    const report = takeConnectionReport(ticket);
+    const { socket } = report;
+    const scope = currentScope();
+    if (scope?.kind !== "org" || scope.orgId !== socket.orgId || !(await report.confirm()))
+      throw new Error("Connection refused");
+    const outcome = await this.refreshChanged(
+      report.provider,
+      socket.deviceId,
+      report.callbackSignal,
+      report,
+    );
+    if (outcome === "not-served") throw new Error("Connection refused");
+  }
+  private async refreshChanged(
+    plugin: string,
+    deviceId: string,
+    signal: AbortSignal,
+    report?: ConnectionReport,
+  ): Promise<DeviceReportChange> {
     return runOutsideTransaction(async () => {
       const scope = currentScope();
       const lookup = () => {
@@ -165,6 +192,8 @@ export class DeviceReports {
           entry,
           { deviceId, orgId: device.org_id },
           signal,
+          undefined,
+          report,
         );
         return published ? "bumped" : "same";
       });
@@ -259,17 +288,45 @@ export class DeviceReports {
     device: DeviceRef | Pick<DeviceRef, "deviceId" | "orgId">,
     signal: AbortSignal,
     held?: SandboxLease,
+    report?: ConnectionReport,
   ): Promise<{ changed: boolean; published: boolean }> {
     const { deviceId, orgId } = device;
     const isolated = this.providers.isolatedReport(entry);
+    if (report && !isolated) throw new Error("Connection refused");
     // Create and resume lend their exclusive lease. Standalone reports share the command cap.
-    const acquired =
-      isolated && !held
-        ? await this.leases.tryShared(deviceId, this.config.get().sandbox.maxConcurrentCommands)
-        : undefined;
+    // Only a host-minted connection report can borrow one slot above the
+    // ordinary command cap. Exclusive leases and pending writers still win.
+    let acquired: SandboxLease | null | undefined;
+    if (isolated && !held) {
+      const cap = this.config.get().sandbox.maxConcurrentCommands;
+      if (report && !report.socket.ready()) {
+        // A lifecycle writer may itself need ready. Leave the stored report
+        // untouched and let the gateway perform this read after the handshake.
+        acquired = await this.leases.tryShared(deviceId, cap + 1);
+        if (!acquired) {
+          signal.throwIfAborted();
+          report.socket.deferReport();
+          return { changed: false, published: false };
+        }
+      } else if (report) {
+        try {
+          acquired = await this.leases.acquireShared(deviceId, cap + 1, signal, this.timeoutMs);
+        } catch (error) {
+          // The host sees the cause before the control codec erases it.
+          // Keep a long writer ahead of readers, even across wait windows.
+          if (error instanceof ApiError && error.code === "sandbox.busy" && !signal.aborted)
+            report.socket.deferReport();
+          throw error;
+        }
+      } else acquired = await this.leases.tryShared(deviceId, cap);
+    }
     const lease = held ?? acquired;
     if (isolated && !lease) throw sandboxBusy();
     try {
+      if (report?.socket.pendingConsent()) {
+        report.socket.deferReport();
+        throw sandboxBusy();
+      }
       const ref =
         "handle" in device ? device : await this.currentRef(entry.plugin, orgId, deviceId);
       // abort-any(rare): one bounded provider call per device report
@@ -281,20 +338,33 @@ export class DeviceReports {
       lifetime.throwIfAborted();
       let answer: DeviceReport;
       if (isolated && lease) {
-        answer = await untilAborted(isolated(ref, lease, lifetime), lifetime);
+        answer = await untilAborted(
+          report ? report.read(ref, lifetime) : isolated(ref, lease, lifetime),
+          lifetime,
+        );
         if (!(await this.leases.holderLive(deviceId, lease.token)))
           throw new SandboxLockLostError(deviceId);
       } else {
         answer = await untilAborted(entry.impl.report(ref, lifetime), lifetime);
       }
       lifetime.throwIfAborted();
-      return await this.store(
-        entry.plugin,
-        ref,
-        parseDeviceReport(answer),
-        undefined,
-        lease?.signal,
-      );
+      const parsed = parseDeviceReport(answer);
+      if (!report) return await this.store(entry.plugin, ref, parsed, undefined, lease?.signal);
+      // Retry only the transaction, never the report RPC. All attempts share
+      // the original lifetime. Reauthorization can borrow a DB connection.
+      let backoff = 10;
+      for (;;) {
+        lifetime.throwIfAborted();
+        if (!(await untilAborted(report.confirm(), lifetime)))
+          throw new Error("Connection refused");
+        try {
+          return await this.store(entry.plugin, ref, parsed, undefined, lifetime, report.canCommit);
+        } catch (error) {
+          if (!(error instanceof ReconfirmConnection)) throw error;
+          await delay(backoff, undefined, { signal: lifetime });
+          backoff = Math.min(250, backoff * 2);
+        }
+      }
     } finally {
       if (acquired) {
         try {
@@ -331,6 +401,7 @@ export class DeviceReports {
     answer: DeviceReport,
     pin?: { id: string; generation: string; signal: AbortSignal },
     leaseSignal?: AbortSignal,
+    canCommit?: ConnectionReport["canCommit"],
   ): Promise<{ changed: boolean; published: boolean }> {
     const subject = { orgId: ref.orgId, deviceId: ref.deviceId };
     const row = await this.db
@@ -364,6 +435,9 @@ export class DeviceReports {
       pin.signal.throwIfAborted();
     }
     // The lease may have expired while waiting for the connection or either lock.
+    const verdict = await canCommit?.();
+    if (verdict === "reconfirm") throw new ReconfirmConnection();
+    if (verdict === false) throw new Error("Connection refused");
     leaseSignal?.throwIfAborted();
     const report = answer;
     await this.db

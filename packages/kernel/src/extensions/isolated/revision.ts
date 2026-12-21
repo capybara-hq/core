@@ -65,6 +65,7 @@ import type { ExtensionDbCredentials } from "../../db/extension-db-pool.js";
 import { assertSameMigrationDatabase } from "../../db/migrator.js";
 import { personOf } from "../../device-access/person-handles.js";
 import { serviceEventAttemptSignal } from "../../device-access/service-event-attempt.js";
+import { isolatedConnections } from "../../dial-in/isolated-connections.js";
 import { ApiError } from "../../errors.js";
 import { asPlatform, currentScope, withOrgScope } from "../../infra/database/org-scope.js";
 import type { RlsMode } from "../../infra/database/scoped-dialect.js";
@@ -220,6 +221,7 @@ import {
 } from "./codecs/web-fetch.js";
 import { searchReply, searchRequest, webSearchCodec } from "./codecs/web-search.js";
 import { isIsolatedPoint, LANE_COLD_START_BUDGET_MS, markIsolatedPoint } from "./cold-start.js";
+import { connectDevice } from "./connected-device.js";
 import { type ConnectorPin, type ConnectorSend, isolatedConnector } from "./connector-adapter.js";
 import { ConfigCredentialBroker, type CredentialConfig } from "./credential-broker.js";
 import {
@@ -774,6 +776,8 @@ function reviewedSection(
 }
 
 interface RevisionOptions {
+  /** The host checked this exact archive against the official proof or built-in pin. */
+  devicePublisher?: { plugin: string; version: string; revision: string } | undefined;
   /**
    * The revision as reviewed: plugin, version and the archive sha512 its grant is bound to (a
    * config-declared archive's own digest, an install's package row). Required for a section that
@@ -853,7 +857,7 @@ interface RevisionOptions {
   policyInputBudget?: CodecSinkBudget | undefined;
   /**
    * The kernel dependencies of the cloud rows of the device resolver table (#2312 F2), resolved
-   * lazily from the Nest modules. A row is present only under `deviceProviderFixture`.
+   * lazily from the Nest modules. A row belongs only to its named host broker.
    */
   deviceEngines?:
     | {
@@ -919,14 +923,21 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
     options.roles,
   );
   const { identity, section, manifest } = options;
-  const deviceFixture = extensionPointRefs(section.manifest.provides).includes(
+  const deviceRegistration = extensionPointRefs(section.manifest.provides).includes(
     deviceProviderCodec.point,
   );
-  if (deviceFixture || manifest.provides.includes(deviceProviderCodec.point)) {
+  if (deviceRegistration || manifest.provides.includes(deviceProviderCodec.point)) {
+    const reviewedEngines = section.manifest.permissions?.net?.deviceEngine ?? [];
+    const runtimeEngines = manifest.permissions?.net?.deviceEngine ?? [];
     if (
-      !deviceFixture ||
-      // the isolated test grant, or a device provider whose every transport is marked (5.3a)
-      (options.grant?.deviceProviderFixture !== true && !isolatedDeviceProvider(section)) ||
+      !deviceRegistration ||
+      ((manifest.name === "device-e2b" || manifest.name === "device-docker") &&
+        (options.devicePublisher?.plugin !== manifest.name ||
+          options.devicePublisher.version !== manifest.version ||
+          options.devicePublisher.revision !== options.revision)) ||
+      !isolatedDeviceProvider(section) ||
+      reviewedEngines.length !== runtimeEngines.length ||
+      reviewedEngines.some((engine, index) => engine.name !== runtimeEngines[index]?.name) ||
       manifest.provides.length !== 1 ||
       manifest.provides[0] !== deviceProviderCodec.point ||
       section.manifest.name !== manifest.name ||
@@ -1119,7 +1130,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
         nodeBudget: options.nodeBudget,
         // Device setup and display calls have no ticket. They must not fall through
         // to the generic broker, even if the child invents a callback name.
-        broker: deviceFixture
+        broker: deviceRegistration
           ? (((method, args, scope, signal, requester) =>
               dispatchDeviceStep(method, args, scope, signal, requester, {
                 plugin: manifest.name,
@@ -1155,9 +1166,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
             webFetchMaxChars: options.webFetchMaxChars,
             codecSinkBudget: options.codecSinkBudget,
             policyInputBudget: options.policyInputBudget,
-            // Cloud device rows exist only under the reviewed device fixture grant (§8 rule 1).
-            deviceEngines:
-              options.grant?.deviceProviderFixture === true ? options.deviceEngines : undefined,
+            deviceEngines: options.deviceEngines,
             network: options.broker.network,
             storageGate: options.storageGate,
             deploymentSchema: config?.deployment,
@@ -1233,7 +1242,10 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
         manifest.permissions?.policyHooks ?? [],
       );
       const devices = descriptors.filter((d) => d.kind === "device-provider");
-      if (devices.length !== (deviceFixture ? 1 : 0) || (deviceFixture && descriptors.length !== 1))
+      if (
+        devices.length !== (deviceRegistration ? 1 : 0) ||
+        (deviceRegistration && descriptors.length !== 1)
+      )
         throw new IsolatedRpcError("refused");
       for (const entry of devices)
         parseDeviceDescriptor(manifest.name, entry.descriptor, manifest.permissions?.dialIn);
@@ -1636,7 +1648,16 @@ async function bind(
       /** An HTTP route invocation's exchange, and a lease for a stream or socket (3.2b). */
       exchange?: Pick<
         Invocation,
-        "http" | "lease" | "work" | "channel" | "channelProbe" | "arkDiscovery" | "route" | "person"
+        | "connectionCheck"
+        | "dialInPull"
+        | "http"
+        | "lease"
+        | "work"
+        | "channel"
+        | "channelProbe"
+        | "arkDiscovery"
+        | "route"
+        | "person"
       >;
       /** A connector session call: on its lease, or on a new one (plan task 3.2d). */
       pin?: ConnectorPin;
@@ -2014,7 +2035,6 @@ async function bind(
                       { ...scope, ...invocation },
                     ),
                 },
-                cloudEngines: !!(docker || e2b),
                 ...(e2b?.create && { store: e2b.create.store }),
                 execInputs: () => device.credentials ?? {},
                 ...(docker && { store: docker.store }),
@@ -2114,6 +2134,14 @@ async function bind(
             codec.remainingMs();
           }
           return result;
+        }
+        if (scope.connectionCheck) {
+          if (!(await scope.connectionCheck()) || !(await admitted.confirm?.()) || signal.aborted)
+            throw new IsolatedRpcError("refused");
+          const result = await lanes.invoke(id, args, scope);
+          if (!(await scope.connectionCheck()) || !(await admitted.confirm?.()) || signal.aborted)
+            throw new IsolatedRpcError("refused");
+          return result as T;
         }
         return (await lanes.invoke(id, args, scope)) as T;
       } finally {
@@ -2257,14 +2285,42 @@ async function bind(
         }
       };
       impl.report = (...args: unknown[]) => dispatch("report", args);
-      // Advertised work methods only. An absent optional method stays absent, and dial-in
-      // callbacks keep refusing until their own path exists.
+      // Direct callback invocation stays closed. The gateway binds a private adapter below.
       for (const method of snapshot.methods)
         if (isDeviceWorkMethod(method))
           impl[method] = (...args: unknown[]) => dispatch(method, args);
       // The manifest protocol was matched to the reviewed section before binding.
       const checked = checkDeviceProvider(manifest.name, impl, manifest.permissions?.dialIn);
       const dialIn = servesDialIn({ impl: checked });
+      if (checked.dialIn && roles.includes("gateway")) {
+        isolatedConnections.set(checked.dialIn, (socket) =>
+          connectDevice(socket, {
+            ctx,
+            provider: manifest.name,
+            revision,
+            codecSinkBudget,
+            authorize,
+            snapshot,
+            quota,
+            invoke: (method, payload, signal, confirm, deadline, pull) =>
+              send(
+                `device-provider.${method}`,
+                [payload],
+                { orgId: socket.orgId, signal },
+                {
+                  orgIngress: true,
+                  codecCall: {
+                    point: deviceProviderCodec.point,
+                    method,
+                    roles: ["gateway"],
+                    deadline,
+                  },
+                  exchange: { connectionCheck: confirm, ...(pull && { dialInPull: pull }) },
+                },
+              ),
+          }),
+        );
+      }
       ctx.provide(deviceProviderCodec.point, markIsolatedPoint(checked, revision));
       break;
     }

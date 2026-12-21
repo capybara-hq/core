@@ -1,5 +1,21 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.144
+
+### Patch Changes
+
+- 5e91f48: Mark the engine and cloud device transports at permission catalog 19. Require verified Docker and E2B brokers for isolated work. Keep third-party cloud providers on reviewed server full access in the kernel and plugin checks. Refresh Compose approvals and remove the device fixture placement override. Pin device-docker rc.46 and the matching sandbox and egress images. Enable the five Docker service methods for the reviewed plugin and agent pair. Use the rc.46 private h1 template when installing device-e2b from the marketplace.
+
+## 0.1.0-rc.143
+
+### Patch Changes
+
+- cd50bdf: Catalog 18 admits isolated model-provider@2 revisions. The kernel retires the provider forcing key once every live replica reaches catalog 18. Other full-access requirements still apply. Remove modelProviderFixture from test admissions before upgrading.
+  
+  Both tiers now reject embedding inputs over the listing's maxInputTokens or missing a valid limit with invalid_request before dispatch. Expected cancellations no longer emit isolated model failure warnings.
+  
+  Installed isolated model revisions now bind using the reviewed package identity even when the stored extension section omits the duplicate name and version.
+
 ## 0.1.0-rc.142
 
 ### Patch Changes

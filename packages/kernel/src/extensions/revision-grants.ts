@@ -335,8 +335,10 @@ export function missingGrantRealms(
   keys: readonly string[],
   realms: RevisionGrant["realms"],
   testIsolatedPoints?: readonly string[],
+  plugin?: string,
 ) {
   const required = executionDecision({
+    plugin,
     keys: keys.filter((key) => permissionCatalogMatches(key).length > 0),
     server: true,
     host: "available",
@@ -360,7 +362,7 @@ export async function checkGrantRealms(db: KernelSchemaDb) {
     .orderBy("sha512")
     .execute();
   return rows.flatMap(({ keys, realms, ...identity }) => {
-    const missing = missingGrantRealms(keys as string[], realms);
+    const missing = missingGrantRealms(keys as string[], realms, undefined, identity.plugin);
     return missing.length ? [{ ...identity, missing }] : [];
   });
 }
@@ -398,7 +400,7 @@ function normalize(input: NewRevisionGrant, testIsolatedPoints?: readonly string
       );
     }
   }
-  const missing = missingGrantRealms(keys, realms, testIsolatedPoints);
+  const missing = missingGrantRealms(keys, realms, testIsolatedPoints, input.revision.plugin);
   if (missing.length) {
     throw new RevisionGrantError(
       "invalid",

@@ -617,9 +617,72 @@ it.each([
     expect(lease.confirm).toHaveBeenCalledWith(key);
   },
 );
-it("refuses isolated Docker without the device provider fixture flag", async () => {
+it("keeps a third-party work implementation separate from both host rows", async () => {
+  const registry = new ExtensionRegistry();
+  const report = vi.fn(async () => ({ state: "third-party" }));
+  const impl = {
+    ...Object.fromEntries([...DOCKER_TRANSPORT_METHODS].map((m) => [m, vi.fn()])),
+    declarations: DOCKER_TRANSPORT_DECLARATIONS,
+    report,
+  };
+  registry.activate({
+    name: "third-party",
+    version: "1",
+    isolated: false,
+    inflight: {
+      keyed: () => ({ run: (s: AbortSignal, fn: (s: AbortSignal) => unknown) => fn(s) }),
+    },
+    provided: new Map([["device-provider@2", impl]]),
+  } as unknown as ExtensionInstance);
+  const docker = { facade: vi.fn() },
+    e2b = { facade: vi.fn() };
+  const providers = new DeviceProviders(registry, docker as never, e2b as never);
+  const entry = providers.forDevice("third-party");
+  if (!entry) throw Error("Missing third-party provider");
+  await (entry.impl.report as unknown as typeof report)();
+  expect(report).toHaveBeenCalledOnce();
+  expect(docker.facade).not.toHaveBeenCalled();
+  expect(e2b.facade).not.toHaveBeenCalled();
+});
+
+it("does not open a child for a reserved name without matching archive evidence", async () => {
   const manifest = {
     name: "device-docker",
+    version: "1.0.0",
+    permissions: {},
+    config: { deployment: [], org: [] },
+    requires: [],
+    optional: [],
+    provides: ["device-provider@2"],
+  };
+  const spawn = vi.fn(() => {
+    throw Error("entered child preparation");
+  });
+  for (const devicePublisher of [
+    undefined,
+    { plugin: "device-e2b", version: "1.0.0", revision: "rev" },
+    { plugin: "device-docker", version: "1.0.0", revision: "previous" },
+  ]) {
+    await expect(
+      isolatedRevision({
+        manifest,
+        section: { entry: "./index.mjs", manifest },
+        roles: ["worker"],
+        broker: { plugin: manifest.name },
+        revision: "rev",
+        devicePublisher,
+        get sandbox() {
+          return spawn();
+        },
+      } as never),
+    ).rejects.toThrow();
+    expect(spawn).not.toHaveBeenCalled();
+  }
+});
+
+it("refuses a renamed Docker provider before child setup", async () => {
+  const manifest = {
+    name: "renamed-docker",
     version: "1.0.0",
     permissions: {},
     config: { deployment: [], org: [] },
@@ -639,8 +702,7 @@ it("refuses isolated Docker without the device provider fixture flag", async () 
 });
 
 it("requires a viewer binding before a Docker stream can prepare a route", async () => {
-  using _policy = vi.spyOn(releasePolicy, "dockerServicesReleased").mockReturnValue(true);
-  const t = facade();
+  const t = facade(false, "0.1.0-rc.46");
   const open = t.providers.bound(t.entry, t.scope).impl.openStream;
   if (!open) throw Error("Missing Docker stream method");
   await expect(
@@ -649,16 +711,23 @@ it("requires a viewer binding before a Docker stream can prepare a route", async
   expect(t.prepare).not.toHaveBeenCalled();
 });
 
-it("keeps all five Docker service methods off at the rc.45 bootstrap pin even with advertised stubs", async () => {
+it("pins the reviewed Docker service release in bootstrap", async () => {
   const release = (await readBootstrapManifest()).plugins.find((p) => p.name === "device-docker");
-  expect(release).toMatchObject({ version: "0.1.0-rc.45" });
-  const t = facade(false, "0.1.0-rc.45");
+  expect(release).toMatchObject({ version: "0.1.0-rc.46" });
+});
+
+it("only exposes the five Docker service methods for the reviewed plugin and agent pair", () => {
+  const reviewed = facade(false, "0.1.0-rc.46");
+  const previous = facade(false, "0.1.0-rc.45");
   for (const key of [
     "serviceStatus",
     "ensureService",
     "stopService",
     "serviceRequest",
     "openStream",
-  ] as const)
-    expect(t.entry.impl[key]).toBeUndefined();
+  ] as const) {
+    expect(reviewed.entry.impl[key]).toBeTypeOf("function");
+    expect(previous.entry.impl[key]).toBeUndefined();
+  }
+  expect(releasePolicy.dockerServicesReleased("0.1.0-rc.46", "0".repeat(64))).toBe(false);
 });

@@ -318,12 +318,14 @@ export interface RevisionFacts {
 
 /** Admission and automatic promotion must make the same placement decision. */
 function revisionExecution(
+  plugin: string,
   keys: string[],
   section: RevisionFacts["section"],
   host: HostIsolation,
   testIsolatedPoints?: readonly string[],
 ) {
   return executionDecision({
+    plugin,
     keys,
     server: true,
     client: section.client !== undefined ? {} : undefined,
@@ -352,6 +354,7 @@ export function revisionDecision(
   testIsolatedPoints?: readonly string[],
 ): RevisionDecision {
   const decision = revisionExecution(
+    facts.revision.plugin,
     permissionKeys(facts.set),
     facts.section,
     host,
@@ -773,7 +776,7 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
     const points = testIsolatedPointsFor(this.appOptions, candidate.plugin);
     const own = await this.grants.live(candidate);
     if (own) {
-      const missing = missingGrantRealms(own.keys, own.realms, points);
+      const missing = missingGrantRealms(own.keys, own.realms, points, candidate.plugin);
       if (missing.length) return pending(`review missing full access for ${missing.join(", ")}`);
       return { status: "prepared" as const, grant: own, continued: false as const };
     }
@@ -805,7 +808,13 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
       .executeTakeFirst();
     const section = pkg?.section as PluginExtensionSection | undefined;
     if (!section?.manifest?.config) return pending("the package section is unavailable for review");
-    const decision = revisionExecution(purposes.keys, section, await this.host(), points);
+    const decision = revisionExecution(
+      candidate.plugin,
+      purposes.keys,
+      section,
+      await this.host(),
+      points,
+    );
     const required = Object.keys(decision.fullAccess);
     if (required.length) return pending(`full access requires review for ${required.join(", ")}`);
     const problem = continuityProblem(source, {

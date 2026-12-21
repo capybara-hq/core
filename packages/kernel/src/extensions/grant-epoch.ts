@@ -117,7 +117,7 @@ export interface GrantEpochOptions {
    * Called after a change was observed, at {@link FENCE_DEADLINE_MS} counted from the start of the
    * last read that saw the old epoch: in-flight work not revalidated at the new epoch must be fenced.
    */
-  onSettleDeadline: () => void;
+  onSettleDeadline: (previousEpoch: string) => void;
   /** Called once when no read has succeeded for {@link FENCE_DEADLINE_MS}. */
   onExpired: () => void;
   onFault?: (err: unknown) => void;
@@ -251,7 +251,7 @@ export class GrantEpoch {
     }
     if (previous !== undefined && previous !== epoch) {
       this.options.onChange(epoch);
-      this.armSettleDeadline(previousReadAt);
+      this.armSettleDeadline(previousReadAt, previous);
     } else if (previous !== undefined && previous === epoch) {
       this.options.onUnchanged?.(epoch, startedAt);
     }
@@ -278,12 +278,12 @@ export class GrantEpoch {
   }
 
   /** `oldEpochReadAt`: start of the last read that saw the old epoch, before the commit. */
-  private armSettleDeadline(oldEpochReadAt: number): void {
+  private armSettleDeadline(oldEpochReadAt: number, previousEpoch: string): void {
     if (!this.running) return;
     const delay = Math.max(0, oldEpochReadAt + FENCE_DEADLINE_MS - this.now());
     const timer = this.timer(() => {
       this.settleTimers.delete(timer);
-      this.options.onSettleDeadline();
+      this.options.onSettleDeadline(previousEpoch);
     }, delay);
     this.settleTimers.add(timer);
   }
