@@ -20,7 +20,7 @@ import { useLocale, useTranslations } from "next-intl";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useRouter } from "../../i18n/navigation";
 import { avatarValue, setupReady } from "../../lib/agents";
-import { targetRowId } from "../../lib/conversation-targets";
+import { targetAvatar, targetRowId } from "../../lib/conversation-targets";
 import {
   type FirstMessageRequest,
   type LocalLaunch,
@@ -499,7 +499,7 @@ export function useNewConversationPage(
       description:
         x.target.description?.[locale] ??
         extensionLabel({ name: x.extension, displayName: x.displayName }, locale),
-      avatar: x.target.icon !== undefined ? { kind: "image" as const, src: x.target.icon } : null,
+      avatar: targetAvatar(x.target.icon),
     })),
   ];
   const quickActions = agent?.profile.quickActions ?? [];

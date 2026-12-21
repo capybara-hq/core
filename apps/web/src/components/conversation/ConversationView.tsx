@@ -22,6 +22,7 @@ import { Link } from "../../i18n/navigation";
 import { avatarValue } from "../../lib/agents";
 import { COMPACTION_DEFAULTS } from "../../lib/compaction";
 import { connectorIconUrl } from "../../lib/connectors";
+import { targetAvatar } from "../../lib/conversation-targets";
 import { compactConversation, type ModelRef, type ProjectState } from "../../lib/conversations";
 import { canEditAgent } from "../../lib/org-settings";
 import { groupProcess } from "../../lib/process";
@@ -218,11 +219,14 @@ export function useConversationPage(
         : []),
   );
   // The agent's segment leads with its avatar (16, spec §6.30), from the cached agents.
-  const titlePath = agent
-    ? path.map((seg, i) =>
-        i === path.length - 1 ? { ...seg, avatar: avatarValue(agent, orgId) } : seg,
-      )
-    : path;
+  const avatar = agent
+    ? avatarValue(agent, orgId)
+    : external
+      ? targetAvatar(external.icon)
+      : undefined;
+  const titlePath = path.map((seg, i) =>
+    i === path.length - 1 && avatar !== undefined ? { ...seg, avatar } : seg,
+  );
   const modelsQ = modelsQuery(orgId);
   const providers = useQuery({ ...modelsQ, retryOnMount: retryOnMountOf(modelsQ.queryKey) }).data
     ?.providers;

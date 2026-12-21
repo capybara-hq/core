@@ -1,6 +1,7 @@
-import { type ChangeEvent, useId, useRef, useState } from "react";
+import { type ChangeEvent, useId, useRef, useState, useSyncExternalStore } from "react";
 import { Icon } from "../icons/icon";
 import { useDesignT } from "../provider";
+import { parseTheme } from "../theme";
 import { AVATAR_GRID, AVATAR_PRESET_IDS, AVATAR_PRESETS, type PresetId } from "./avatar-presets";
 import { initialOf } from "./initial";
 import { bitmapCells } from "./logo";
@@ -21,7 +22,10 @@ export type AvatarSize = (typeof AVATAR_SIZES)[number];
 export type AvatarShape = "square" | "circle";
 
 /** An agent's avatar: a preset animal, an uploaded image, or none (the initial). */
-export type AvatarValue = { kind: "preset"; id: PresetId } | { kind: "image"; src: string } | null;
+export type AvatarValue =
+  | { kind: "preset"; id: PresetId }
+  | { kind: "image"; src: string; darkSrc?: string }
+  | null;
 
 /** What the picker holds: an `AvatarValue`, or a theme's own preset (its `key` and image). */
 export type AvatarChoice = AvatarValue | { kind: "theme"; key: string; src: string };
@@ -63,6 +67,33 @@ function presetDrawing(id: PresetId, size: AvatarSize) {
   return { viewBox: `${-off} ${-off} ${size} ${size}`, paths: [...byToken] };
 }
 
+// The shell can override the system scheme, including while a page stays mounted.
+// Share one observer across every avatar that has a dark variant.
+const listeners = new Set<() => void>();
+let observer: MutationObserver | undefined;
+function subscribeScheme(notify: () => void) {
+  listeners.add(notify);
+  if (!observer) {
+    observer = new MutationObserver(() => {
+      for (const listener of listeners) listener();
+    });
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
+    });
+  }
+  return () => {
+    listeners.delete(notify);
+    if (listeners.size === 0) {
+      observer?.disconnect();
+      observer = undefined;
+    }
+  };
+}
+const noScheme = () => () => {};
+const darkScheme = () => parseTheme(document.documentElement.dataset.theme) === "dark";
+const lightSource = () => false;
+
 /**
  * Avatar (spec §6.30): an agent's preset animal on its ground, its uploaded image, or the initial
  * square (an image that fails to load falls back to the initial). Decorative: the name is always
@@ -84,6 +115,12 @@ export function Avatar({
   onImageError?: () => void;
 }) {
   const [failed, setFailed] = useState<string | null>(null);
+  const darkSrc = value?.kind === "image" ? value.darkSrc : undefined;
+  const dark = useSyncExternalStore(
+    darkSrc ? subscribeScheme : noScheme,
+    darkSrc ? darkScheme : lightSource,
+    lightSource,
+  );
   const common = {
     className: "cb-avatar",
     "data-part": "avatar",
@@ -118,8 +155,8 @@ export function Avatar({
       </span>
     );
   }
-  if (value?.kind === "image" && failed !== value.src) {
-    const src = value.src;
+  const src = value?.kind === "image" ? (dark && darkSrc ? darkSrc : value.src) : undefined;
+  if (src !== undefined && failed !== src) {
     return (
       <span {...common} data-kind="image">
         <img

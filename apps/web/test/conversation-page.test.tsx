@@ -2340,6 +2340,7 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
         extension: "local-agents",
         targetKey,
         label: "Claude Code",
+        icon: { light: "/claude.svg" },
         state,
       },
     });
@@ -2419,6 +2420,9 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     await screen.findByText("fix the bug");
     const bar = container.querySelector('[data-part="title-bar"]') as HTMLElement;
     expect(within(bar).getByText("Claude Code")).toBeTruthy();
+    expect(bar.querySelector('[data-part="title-path"] img')?.getAttribute("src")).toBe(
+      "/claude.svg",
+    );
     expect(screen.getByText(`Claude Code · ${en.chat.status.waiting}`)).toBeTruthy();
     expect(container.querySelector('[role="status"][data-part="run-announce"]')?.textContent).toBe(
       en.chat.status.waiting,
