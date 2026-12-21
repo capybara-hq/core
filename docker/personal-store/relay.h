@@ -10,12 +10,20 @@ struct buffer {
 struct relay {
   struct buffer request, response;
   size_t diagnostics, sent, echoed;
+  int established;
 };
 
 // The role sends one RPC credential and waits for the echo before initialization.
 enum { CREDENTIAL_BYTES = 32 };
 static int authenticated(const struct relay *r) {
-  return r->echoed == CREDENTIAL_BYTES && !r->response.pending;
+  return r->established;
+}
+
+static int relay_timeout(const struct relay *r, long deadline, long now) {
+  if (authenticated(r))
+    return 250;
+  long remaining = deadline - now;
+  return remaining <= 0 ? 0 : remaining > 250 ? 250 : (int)remaining;
 }
 
 static int move_bytes(struct buffer *b, struct pollfd source, struct pollfd destination) {
@@ -58,11 +66,10 @@ static int transfer(struct relay *r, int s, int in, int out, int err, int timeou
     if (count <= 0 || (r->diagnostics += count) > 16384)
       return 0;
   }
-  int starting = !authenticated(r);
   if (!move_bytes(&r->request, watch[0], watch[1]) ||
       !move_bytes(&r->response, watch[2], watch[0]))
     return 0;
-  if (starting) {
+  if (!authenticated(r)) {
     if (watch[0].revents & POLLIN)
       r->sent += r->request.pending;
     if (watch[2].revents & POLLIN)
@@ -70,6 +77,10 @@ static int transfer(struct relay *r, int s, int in, int out, int err, int timeou
     if (r->sent > CREDENTIAL_BYTES || r->echoed > CREDENTIAL_BYTES ||
         (r->echoed && r->sent != CREDENTIAL_BYTES))
       return 0;
+    // Latch once the final echo byte has left the relay. Ordinary RPC data
+    // subsequently reuses both buffers, even after the admission deadline.
+    if (r->echoed == CREDENTIAL_BYTES && !r->response.pending)
+      r->established = 1;
   }
   return 1;
 }

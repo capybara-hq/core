@@ -74,3 +74,20 @@ acceptance. Verify both architectures, including the effective cgroup values.
 On Docker Desktop the engine policy uses memory-swap 201326593 to preserve a
 nonempty systemd setting that rounds down to zero swap pages. The service
 requires memory.swap.max to read exactly zero.
+
+For the native Linux lifecycle check, start Docker with BuildKit and run these
+commands from the repository root with the frozen workspace dependencies installed.
+
+```sh
+pnpm --filter @capybara-hq/kernel build
+node docker/personal-store/lifecycle.mjs
+```
+
+This substitutes a synthetic isolation-object-store package for the package
+stage in a temporary build context. It uses the production supervisor, guard
+and worker. The fixture signals import with one byte and can exit after a
+successful registration. A disposable role checks that an invalid initialization
+produces no marker. It checks each new HELLO against the previous admission,
+including after role disconnect, worker exit and malformed RPC. The test also
+checks the process count and rejects 10 MiB of swap. It runs control and standard
+sequentially and removes its own containers, volumes and image.

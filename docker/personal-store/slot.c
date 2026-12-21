@@ -205,9 +205,8 @@ static void run(int s, long deadline, char *slot, struct admission *a) {
   struct pollfd pending = {s, POLLIN | POLLRDHUP, 0};
   if (!poll(&pending, 1, 0) && send_line(s, a->reply, deadline)) {
     while (!stopping) {
-      long remaining = authenticated(&r) ? 250 : deadline - now();
-      if (remaining <= 0 ||
-          !transfer(&r, s, fd[0], fd[1], fd[2], remaining > 250 ? 250 : remaining))
+      int timeout = relay_timeout(&r, deadline, now());
+      if (!timeout || !transfer(&r, s, fd[0], fd[1], fd[2], timeout))
         break;
     }
   }
