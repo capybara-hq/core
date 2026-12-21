@@ -1242,7 +1242,9 @@ it.each(["resetFileSystem", "destroyDevice"] as const)(
       await sql`UPDATE capybara.devices SET deleted_at=now() WHERE id=${id}`.execute(pool);
     await expect
       .soft(withOrgScope(org, () => app.sandbox[operation](id)))
-      .rejects.toThrow(/unresolved E2B create.*restore.*pinned.*cleanup/i);
+      .rejects.toThrow(
+        /unresolved E2B create.*restore.*pinned.*cleanup.*retired or lost.*deployment owner.*manual deletion/i,
+      );
     expect(
       (
         await sql`SELECT files_destroyed_at IS NULL AS unconfirmed FROM capybara.devices WHERE id=${id}`.execute(

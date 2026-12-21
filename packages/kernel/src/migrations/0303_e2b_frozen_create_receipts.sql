@@ -43,6 +43,7 @@ BEGIN
   RETURN NULL;
 END
 $$;
+REVOKE EXECUTE ON FUNCTION capybara.apply_e2b_create_receipt() FROM PUBLIC;
 CREATE OR REPLACE TRIGGER apply_e2b_create_receipt INSTEAD OF INSERT ON device_e2b_create_receipts
   FOR EACH ROW EXECUTE FUNCTION apply_e2b_create_receipt();
 

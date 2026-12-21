@@ -374,7 +374,10 @@ export class E2bEndpoint {
       const reply = await this.request(endpointDigest, request, signal);
       if (reply.status < 200 || reply.status > 299)
         throw new E2bEndpointError("status", reply.status, isE2bError(reply));
-      return { body: reply.body, ...(reply.nextToken && { nextToken: reply.nextToken }) };
+      return {
+        body: reply.body,
+        ...(reply.nextToken !== undefined && { nextToken: reply.nextToken }),
+      };
     };
   }
 

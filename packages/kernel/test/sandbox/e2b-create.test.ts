@@ -2710,6 +2710,14 @@ describe("frozen create recovery", () => {
       rewrite = undefined;
     }
   });
+  it("does not grant PUBLIC execution of the receipt trigger", async () => {
+    const { rows } =
+      await sql`SELECT 1 FROM pg_proc p, LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+    WHERE p.oid='capybara.apply_e2b_create_receipt()'::regprocedure AND a.grantee=0 AND a.privilege_type='EXECUTE'`.execute(
+        pool,
+      );
+    expect(rows).toEqual([]);
+  });
   it("refuses a direct terminal rewrite without a receipt", async () => {
     const { allocation } = await transferred();
     await expect(
@@ -2744,6 +2752,25 @@ describe("frozen create recovery", () => {
       open.mockRestore();
     }
   });
+  it("keeps a transferred VM frozen after ten distinct continuation tokens", async () => {
+    const { allocation, id } = await transferred();
+    const metadata = fake.sandboxes.get(id)?.metadata;
+    let pages = 0;
+    const request = vi.spyOn(endpoint, "requestFor").mockImplementation(async () => ({
+      status: 200,
+      body: [{ sandboxID: id, metadata }],
+      nextToken: String(++pages),
+    }));
+    try {
+      await run(allocation);
+      expect(pages).toBe(10);
+      expect(await row(allocation)).toMatchObject({ phase: "transferred", intent_resource: id });
+      expect(fake.sandboxes.has(id)).toBe(true);
+    } finally {
+      request.mockRestore();
+    }
+  });
+
   it("does not delete a first-page match when the next page fails", async () => {
     const { allocation, id } = await transferred();
     rewrite = async (_, response) =>

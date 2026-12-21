@@ -553,6 +553,37 @@ describe("E2B inventory sweep", () => {
     expect(fake.sandboxes.size).toBe(0);
   });
 
+  it.each(["", "   ", "empty-page"])(
+    "retains a page-two sighting on invalid continuation %j",
+    async (token) => {
+      const route = await newRoute();
+      const dead = await reserve(route, await snapshot(route, fake.apiKey));
+      await setState(dead, "retired");
+      const id = sandbox(route, dead);
+      await inventory().run();
+      const prior = [{ sandbox_id: id, phase: "seen" }];
+      expect(await sightings()).toEqual(prior);
+      const requestFor = vi
+        .fn()
+        .mockResolvedValueOnce({
+          status: 200,
+          body: token === "empty-page" ? [] : [{ sandboxID: "other", metadata: {} }],
+          nextToken: token === "empty-page" ? "2" : token,
+        })
+        .mockResolvedValueOnce({
+          status: 200,
+          body: [{ sandboxID: id, metadata: fake.sandboxes.get(id)?.metadata }],
+        });
+      const sender = new E2bInventoryHost({
+        e2bEndpoint: () => ({ cleanup: () => ({ requestFor }) }) as never,
+      });
+      const report = await inventory({ host: sender }).run();
+      expect(await sightings()).toEqual(prior);
+      expect(report.truncated).toBe(1);
+      expect(requestFor).toHaveBeenCalledOnce();
+    },
+  );
+
   it("counts a truncated listing and deletes nothing it did not list completely", async () => {
     const paged = await startFakeE2B({ apiKey: fake.apiKey, pageSize: 1 });
     const route = await newRoute();

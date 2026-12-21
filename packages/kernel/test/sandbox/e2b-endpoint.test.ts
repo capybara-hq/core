@@ -450,6 +450,14 @@ describe("the inventory host and the retire probe through the endpoint", () => {
     };
   };
 
+  it("preserves blank continuation evidence for inventory and transport", async () => {
+    const { source: s } = source(() => Response.json([], { headers: { "x-next-token": "" } }));
+    const page = await new E2bInventoryHost(s).list(route, "head", "d-mark", undefined, signal);
+    expect.soft(page?.nextToken).toBe("");
+    const reply = await s.e2bEndpoint().sender(pin)(api(), signal);
+    expect(reply.nextToken).toBe("");
+  });
+
   it("lists one page of this deployment's sandboxes with the head key", async () => {
     const { net, source: s } = source(
       () =>
