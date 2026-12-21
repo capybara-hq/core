@@ -1,7 +1,8 @@
 # Isolation backends: Kubernetes pods, a runtime-checked Engine, and a laptop path
 
 For the Kubernetes-native isolation line (coordinator 1847c618, #1519 follow-up), 2026-12-21.
-Revision 1, discovery and design only: no product code. Written against core `main` at
+Revision 1, discovery and design only: no product code. The coordinator ruled Q3, Q5 and Q7;
+Q1, Q2, Q4, Q6 and Q8 wait for the maintainer, and implementation waits with them. Written against core `main` at
 `121b3fa42`.
 
 The maintainer's goal: isolated extensions work on Kubernetes, managed clusters included (Alibaba
@@ -367,7 +368,7 @@ active probe in §5.11, which refuses isolation when the policy does not hold.
   and the scale-up skip.
 - **Demand before prewarm.** The `prewarm` quota caps prewarmed pods at ¾ of the total, as the
   guard does with slots. Per-replica fair share (the guard's `limit ÷ live supervisors`) is not
-  reproduced in v1 (Q3).
+  reproduced in v1 (Q3, ruled); it is v2 item V1 (§10).
 - **Launch concurrency.** Per replica, at most `maxConcurrentLaunches` pod creates in flight
   (default 8) and a client-side API rate limit, to protect the API server; the kubelet and
   scheduler bound the rest.
@@ -435,7 +436,7 @@ limit formula counts kernel pods as before.
 | --- | --- | --- | --- |
 | Sandbox runtime | Install runsc on a node pool, containerd handler `runsc` with `--oci-seccomp` | **No gVisor.** Sandboxed-Container node pools (RuntimeClass `runv`, a lightweight VM with its own kernel), Alibaba Cloud Linux 3, no custom images, separate node pool | Refuse isolation (no runc fallback) |
 | NetworkPolicy | k3s built in; Calico / Cilium | Terway shared ENI mode (eBPF from 1.9); Sandboxed-Container supports Terway with restrictions (no exclusive ENI, no DataPath V2) | `network_policy` probe fails → refuse |
-| ValidatingAdmissionPolicy | Kubernetes ≥ 1.30 | Supported on current versions | Refuse (`admission_policy`); Q7 asks whether an operator-run Kyverno/Gatekeeper may stand in |
+| ValidatingAdmissionPolicy | Kubernetes ≥ 1.30 | Supported on current versions | Refuse (`admission_policy`); no Kyverno/Gatekeeper alternative in v1 (Q7, ruled) |
 | TokenReview, projected tokens | Standard | Standard | — |
 | PSA labels | Standard | Standard | — |
 | Pod-level overhead, PIDs | kubelet config | Custom kubelet parameters on node pools | Entry rlimits still apply |
@@ -522,14 +523,15 @@ never load1/2/3, prod or dev):
 6. Lifecycle: revocation kills within one grant epoch (link destroyed, pod gone); kill -9 a
    kernel pod and see its pods gone within 70 s (Lease expiry + GC); scale kernel 1 → 3 → 1
    under load with no leaked pod; quota exhausted gives `budget` refusals, prewarm capped at ¾.
-7. Measure (reference only, per the 4.3 ruling): cold start p50/p95, warm call latency with the
-   100 ms CFS period vs the Engine's 10 ms.
+7. Measure, on the same workload on both backends: cold start p50/p95 and steady call latency
+   of the Kubernetes backend (100 ms CFS period) against the Engine path (10 ms). The difference
+   is documented only after this measurement (Q5, ruled); no threshold or timeout is loosened.
 
 **Final: ACK** (a cluster the maintainer provides; no cluster creation here):
 
 1. ACK managed, Kubernetes ≥ 1.30, Terway shared ENI with NetworkPolicy, a Sandboxed-Container
    node pool (`runv`), images mirrored to ACR, PostgreSQL on RDS with its CA.
-2. Steps 2–6 above with `runtimeClass: runv`; step 5 additionally checks `100.100.100.200`.
+2. Steps 2–7 above with `runtimeClass: runv`; step 5 additionally checks `100.100.100.200`.
 3. HPA on api to its maximum; recompute `db.extensionConnectionLimit` from that maximum.
 4. Sign-off: the status card all `ok`, the adversarial list passes, no leaked pods after a
    rollout of the kernel Deployment.
@@ -549,6 +551,9 @@ never load1/2/3, prod or dev):
 | K4 | k3s + gVisor acceptance (§9 dev); docs "Isolated extensions on Kubernetes" rewritten | medium |
 | K5 | ACK acceptance (§9 final) | medium |
 | D1 | `device-kubernetes` spec (device line) | — |
+| V1 | v2: per-replica guaranteed share of the sandbox quota (a Redis-held reservation per live replica, the guard's `limit ÷ live supervisors`), Q3 | medium |
+
+Implementation waits for the maintainer's answers to Q1, Q2, Q4, Q6 and Q8.
 
 Tests: unit tests for the pod spec builder, VAP CEL (evaluated with the upstream CEL library
 against fixture pods), quota error mapping, Lease sweep decisions; integration tests against a
@@ -566,22 +571,25 @@ TokenReview); live tests on k3s only when `CAPYBARA_TEST_K8S_KUBECONFIG` is set.
    (audience `capybara-sandbox`) checked by TokenReview, so no secret is ever written to the API
    server. Alternative: a one-time credential over `pods/attach` stdin, closest to today, but one
    API server stream per lane start and `pods/attach` RBAC. Which?
-3. **Q3. Fair share across replicas.** The Engine guard guarantees each live replica
-   `limit ÷ live replicas`. v1 on Kubernetes has a namespace quota with demand-before-prewarm only
-   (one busy replica can take the whole quota). Acceptable for v1, or must fair share ship (a
-   Redis-held per-replica reservation)?
+3. **Q3. Fair share across replicas. Ruled (coordinator, 2026-12-21): yes for v1.** The Engine
+   guard guarantees each live replica `limit ÷ live replicas`. v1 on Kubernetes ships the
+   namespace quota with demand-before-prewarm only (one busy replica can take the whole quota).
+   The per-replica guaranteed share (a Redis-held per-replica reservation) is v2 item V1 (§10),
+   kept, not dropped.
 4. **Q4. Laptops.** Admit Docker Desktop's `root:root` socket under an explicit
    `host.singleUser` acknowledgement (for isolation with `runsc` and for Docker conversation
    sandboxes), or keep refusing it and tell laptop users to use full-access grants, E2B and their
    own device?
-5. **Q5. Latency.** Kubernetes nodes run a 100 ms CFS period (the Engine path moved to 10 ms for
-   tail latency in #1519), and pod cold starts take seconds. Accept as a measured, documented
-   difference, or require a node-pool setting where the platform allows it?
+5. **Q5. Latency. Ruled (coordinator, 2026-12-21):** accepted as a documented difference **only
+   after it is measured** in the acceptance (§9 dev step 7 and final step 2): cold start p50/p95
+   and steady call latency against the Engine path on the same workload. Kubernetes nodes run a
+   100 ms CFS period (the Engine path moved to 10 ms in #1519) and pod cold starts take seconds.
+   No threshold or timeout is loosened for the Kubernetes backend.
 6. **Q6. Engine default profile.** Make `runsc` on the existing Compose Engine the recommended
    single-host setup and keep the dedicated userns Engine as the alternative, or drop the
    dedicated Engine entirely before 0.1.0 (simpler, but RHEL 8 hosts then need gVisor)?
-7. **Q7. Admission policy.** Require Kubernetes ≥ 1.30 with ValidatingAdmissionPolicy, or allow an
-   operator-run Kyverno/Gatekeeper policy instead (the dry-run check would verify either)?
+7. **Q7. Admission policy. Ruled (coordinator, 2026-12-21):** require Kubernetes ≥ 1.30 with
+   ValidatingAdmissionPolicy. No Kyverno/Gatekeeper alternative in v1.
 8. **Q8. ACK runtime.** ACK has no gVisor; its sandbox runtime is `runv` (VM). Is `runv` an
    accepted boundary for the final acceptance (recommended: yes, a VM boundary is stronger than
    gVisor's), and is a dedicated Sandboxed-Container node pool an acceptable operator requirement?
