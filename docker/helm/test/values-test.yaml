@@ -1,0 +1,33 @@
+# Wires the chart to the test-only PostgreSQL, Valkey and SeaweedFS of docker/helm/test
+# (namespace capybara). Secrets are the ones docker/helm/test/README.md creates.
+publicUrl: http://localhost:3000
+cookieSecure: false
+secrets:
+  masterKey: { existingSecret: capybara-master-key, key: master-key }
+  dbUrl: { existingSecret: capybara-db, key: url }
+  dbProvisionerUrl: { existingSecret: capybara-db, key: provisioner-url }
+  dbMigrationUrl: { existingSecret: capybara-db, key: migration-url }
+  redisUrl: { existingSecret: capybara-redis, key: url }
+  extensionEnv:
+    - { name: CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__ACCESS_KEY_ID, existingSecret: capybara-s3, key: access-key }
+    - { name: CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__SECRET_ACCESS_KEY, existingSecret: capybara-s3, key: secret-key }
+postgresCA: { existingConfigMap: postgres-ca, key: ca.crt }
+config:
+  extensionConfig:
+    object-store-s3:
+      endpoint: http://seaweedfs-s3:8333
+      region: us-east-1
+      bucket: capybara
+      forcePathStyle: true
+      publicEndpoint: http://localhost:3000
+  net:
+    privateEndpoints:
+      object-store:
+        origin: http://seaweedfs-s3:8333
+        plugins: [object-store-s3]
+web:
+  objectStore: { url: "http://seaweedfs-s3:8333", bucket: capybara }
+migrations:
+  admin:
+    enabled: true
+    passwordSecret: { existingSecret: capybara-admin, key: password }

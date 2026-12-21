@@ -1,0 +1,5 @@
+# Not part of the packaged chart: lint and render inputs, and the checked-in snapshots.
+ci/
+tests/
+README.md
+.DS_Store
