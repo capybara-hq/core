@@ -1,5 +1,5 @@
 import { PLUGIN_ICON_KEY_RE, type PluginManifest } from "@capybara-hq/plugin-sdk";
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Module } from "@nestjs/common";
 import { sql } from "kysely";
 import {
   type CatalogIcon,
@@ -459,3 +459,6 @@ export class PluginIcons {
     return out;
   }
 }
+
+@Module({ providers: [PluginIcons], exports: [PluginIcons] })
+export class PluginIconsModule {}

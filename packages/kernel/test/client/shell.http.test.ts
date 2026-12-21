@@ -1,4 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { PluginIcons } from "../../src/extensions/plugin-icons.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { type OrgEnv, startOrgEnv } from "../catalog/org-env.js";
 import { accountsFor } from "../helpers/identity.js";
 import { createOrg, enableExtensions, PW, type Req } from "../helpers/runs.js";
@@ -116,6 +118,30 @@ const componentsOf = (s: Shell) =>
   Object.fromEntries(s.items.map((i) => [i.plugin, i.components.map((c) => c.id)]));
 
 describe("client shell reads", () => {
+  it("pairs each plugin with its serving digest even when two valid builds are swapped", async () => {
+    const icons = env.k.app.get(PluginIcons);
+    const viewer = { kind: "viewer" as const, orgId: env.orgId, accountId: env.memId };
+    await withOrgScope(env.orgId, async () => {
+      const correct = await icons.named(
+        new Map([
+          [PAGE, pageSha],
+          [PLAIN, plainSha],
+        ]),
+        viewer,
+      );
+      expect(correct.get(PAGE)?.brand?.light).toContain("/icons/brand?v=1.0.0&scheme=light");
+      expect(correct.get(PLAIN)).toEqual({});
+      const swapped = await icons.named(
+        new Map([
+          [PAGE, plainSha],
+          [PLAIN, pageSha],
+        ]),
+        viewer,
+      );
+      expect(swapped.size).toBe(0);
+    });
+  });
+
   it("restricts named icons to the selected build and catalog readers", async () => {
     const org = await orgRead(env.mem);
     expect(org.items.find((x) => x.plugin === PAGE)).toMatchObject({

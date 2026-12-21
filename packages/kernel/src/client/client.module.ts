@@ -1,5 +1,5 @@
 import { Module } from "@nestjs/common";
-import { PluginIcons } from "../extensions/plugin-icons.js";
+import { PluginIconsModule } from "../extensions/plugin-icons.js";
 import { StorageModule } from "../storage/storage.module.js";
 import { ClientKillJob } from "./browser-kill.js";
 import { ClientAccess } from "./client-access.service.js";
@@ -15,9 +15,8 @@ import { BrowserKillExposures } from "./kill-exposures.service.js";
  * the per-plugin sign-in ids of those reads; {@link ClientKillJob}: the browser kill's fan-out).
  */
 @Module({
-  imports: [StorageModule],
+  imports: [PluginIconsModule, StorageModule],
   providers: [
-    PluginIcons,
     ClientBuilds,
     ClientAccess,
     ClientReports,
