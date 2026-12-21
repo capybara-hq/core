@@ -9,6 +9,7 @@ export interface CallbackConnection {
   maxFrameBytes: number;
   connection: NonNullable<DeviceBinding["connection"]>;
   signal: AbortSignal;
+  ready(): boolean;
   pendingConsent(): boolean;
   deferReport(): void;
   ownsLease(): Promise<boolean>;
@@ -18,6 +19,7 @@ export interface CallbackConnection {
 }
 export interface ConnectedCallbacks {
   handler: DialInHandler;
+  refreshReport(): Promise<void>;
   pauseGeneration(): number;
   paused(): boolean;
   resume(): Promise<void>;

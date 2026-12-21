@@ -790,7 +790,7 @@ Before effects, transport publication and ready, check the original handler, own
 credential, Redis lease and grant again. A replacement cannot inherit a verdict. Close uses
 the original connection identity after hand-back, under an independent stop deadline and a
 fresh admission of the same revision. A missing confirmation refuses the callback.
-Only a fully accepted hello earns close. If the child accepts but the host refresh fails,
+Only a fully accepted hello earns close. If the child accepts but a report read or store fails,
 the socket closes before acceptance. The next hello replaces that child state.
 Event callbacks await completion of welcome, including obligations after ready.
 
@@ -800,8 +800,17 @@ successful hello or consent write, the host issues one private report ticket bou
 it. Ordinary `DeviceReports.changed`, tools and HTTP have no ticket. The result goes through
 the existing shared command lease, report parser, device row lock and authority writer.
 Only the connection ticket allows one extra shared holder above the device command cap.
-An exclusive lease or writer intent still blocks it. Wait for a shared lease for up to one
-report timeout per attempt. A busy wait that expires returns consent to the same socket's
+An exclusive lease or writer intent still blocks it. During hello the host tries once for
+a shared lease. A writer may need the device online to finish. If busy, the host owes a
+read on this connection and performs all the usual checks before capacity and ready.
+Online reflects the live lease and transport. Device views and admission continue to use
+only the last committed report, or none. Neither the hello body nor its verdict supplies
+a report. After ready, serialize the read with callbacks under the same admission limits.
+Each attempt uses a fresh private ticket. A queued consent supersedes that read. A new
+connection starts its own hello and cannot inherit a pending read.
+
+After ready, wait for a shared lease for up to one
+report timeout per attempt. A busy wait that expires returns the read or consent to the same socket's
 queue. Repeat while authorized and connected. If a newer snapshot arrived while waiting,
 skip the obsolete report. Only the first delivery of each device snapshot consumes a Redis
 rate credit and records machine consent. A host retry repeats only the authorized callback.

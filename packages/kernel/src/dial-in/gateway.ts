@@ -1049,6 +1049,7 @@ class DeviceConnection {
                 this.current(true)
               );
             }),
+          ready: () => this.serving,
           pendingConsent: () => this.callbackQueue?.pendingConsent === true,
           deferReport: () => {
             this.deferredReports++;
@@ -1117,6 +1118,12 @@ class DeviceConnection {
       // A clean connection should never enter device-wide drain for a later single stop.
       await this.current(false);
       await this.sendReady();
+      const callbacks = this.isolated;
+      if (this.serving && callbacks && this.deferredReports > 0) {
+        this.callbackQueue?.queueHelloReport(() =>
+          this.inOrg(() => this.retryHelloReport(callbacks)),
+        );
+      }
       if (this.serving)
         await this.whileHolding(() =>
           this.gw.machines.oweConnectedStops(this.identity, this.connectionId),
@@ -1405,6 +1412,20 @@ class DeviceConnection {
       });
       this.close(DEVICE_CLOSE.internal, "internal error");
       return false;
+    }
+  }
+
+  private async retryHelloReport(callbacks: ConnectedCallbacks): Promise<"redeliver" | undefined> {
+    if (!this.serving) return;
+    const generation = callbacks.pauseGeneration();
+    const deferred = this.deferredReports;
+    try {
+      await callbacks.refreshReport();
+    } catch {
+      if (!this.serving) return;
+      if (generation !== callbacks.pauseGeneration() || deferred !== this.deferredReports)
+        return "redeliver";
+      await this.close(1013, "provider report unavailable");
     }
   }
 

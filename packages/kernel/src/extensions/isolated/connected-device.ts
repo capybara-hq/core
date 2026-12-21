@@ -12,7 +12,7 @@ import {
   type parseDeviceDescriptor,
   parseDeviceOutcome,
 } from "./codecs/device-provider.js";
-import type { CodecSinkBudget } from "./codecs/index.js";
+import { CODEC_RPC_CEILING_MS, type CodecSinkBudget } from "./codecs/index.js";
 import type { IsolatedExtensionQuota } from "./lanes.js";
 import { IsolatedRpcError } from "./rpc-frame.js";
 
@@ -63,6 +63,44 @@ export async function connectDevice(
       (await held.confirm()) &&
       !signal.aborted &&
       !ctx.signal.aborted;
+    const reportChanged = async (deviceId: string, callbackSignal: AbortSignal) => {
+      if (
+        !ctx.refreshConnectionReport ||
+        deviceId !== socket.deviceId ||
+        provider !== "device-local"
+      )
+        return refuse();
+      await refreshConnectionReport(ctx.refreshConnectionReport, {
+        socket,
+        callbackSignal,
+        revision,
+        provider,
+        method: "report",
+        canCommit: async () => {
+          if (
+            !(await socket.ownsLease()) ||
+            callbackSignal.aborted ||
+            signal.aborted ||
+            ctx.signal.aborted
+          )
+            return false;
+          return held.valid() || "reconfirm";
+        },
+        confirm,
+        async read(device, signal) {
+          if (device.orgId !== orgId || device.deviceId !== deviceId || !(await confirm()))
+            return refuse();
+          const call = parseDeviceCall(
+            { method: "report", args: { device } },
+            { descriptor: snapshot, maxWriteBytes: 0 },
+          );
+          const raw = await invoke("report", call, signal, confirm);
+          const answer = parseDeviceOutcome(call, raw);
+          if (!answer.ok || answer.method !== "report" || !(await confirm())) return refuse();
+          return answer.value;
+        },
+      });
+    };
     const handler = localCallbacks({
       protocol: socket.protocol,
       scope: {
@@ -85,44 +123,7 @@ export async function connectDevice(
       released: socket.released,
       devices: {
         serviceEvent: ctx.devices.serviceEvent.bind(ctx.devices),
-        reportChanged: async (deviceId, callbackSignal) => {
-          if (
-            !ctx.refreshConnectionReport ||
-            deviceId !== socket.deviceId ||
-            provider !== "device-local"
-          )
-            return refuse();
-          await refreshConnectionReport(ctx.refreshConnectionReport, {
-            socket,
-            callbackSignal,
-            revision,
-            provider,
-            method: "report",
-            canCommit: async () => {
-              if (
-                !(await socket.ownsLease()) ||
-                callbackSignal.aborted ||
-                signal.aborted ||
-                ctx.signal.aborted
-              )
-                return false;
-              return held.valid() || "reconfirm";
-            },
-            confirm,
-            async read(device, signal) {
-              if (device.orgId !== orgId || device.deviceId !== deviceId || !(await confirm()))
-                return refuse();
-              const call = parseDeviceCall(
-                { method: "report", args: { device } },
-                { descriptor: snapshot, maxWriteBytes: 0 },
-              );
-              const raw = await invoke("report", call, signal, confirm);
-              const answer = parseDeviceOutcome(call, raw);
-              if (!answer.ok || answer.method !== "report" || !(await confirm())) return refuse();
-              return answer.value;
-            },
-          });
-        },
+        reportChanged,
       },
       acknowledge: ctx.dialIn.request.bind(ctx.dialIn),
       scheduler: {
@@ -160,6 +161,19 @@ export async function connectDevice(
     return {
       handler,
       confirm,
+      async refreshReport() {
+        const admission = await quota.servingCallback(
+          orgId,
+          [signal, ctx.signal],
+          performance.now() + CODEC_RPC_CEILING_MS,
+          { permit: false },
+        );
+        try {
+          await reportChanged(socket.deviceId, signal);
+        } finally {
+          admission.release();
+        }
+      },
       pauseGeneration: held.pauseGeneration,
       paused: held.paused,
       resume: held.resume,

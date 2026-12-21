@@ -299,7 +299,16 @@ export class DeviceReports {
     let acquired: SandboxLease | null | undefined;
     if (isolated && !held) {
       const cap = this.config.get().sandbox.maxConcurrentCommands;
-      if (report) {
+      if (report && !report.socket.ready()) {
+        // A lifecycle writer may itself need ready. Leave the stored report
+        // untouched and let the gateway perform this read after the handshake.
+        acquired = await this.leases.tryShared(deviceId, cap + 1);
+        if (!acquired) {
+          signal.throwIfAborted();
+          report.socket.deferReport();
+          return { changed: false, published: false };
+        }
+      } else if (report) {
         try {
           acquired = await this.leases.acquireShared(deviceId, cap + 1, signal, this.timeoutMs);
         } catch (error) {

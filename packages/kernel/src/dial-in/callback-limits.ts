@@ -129,7 +129,17 @@ export class CallbackQueue {
     else this.total.shared += size;
     this.enqueue(item, consent);
   }
-  private enqueue(item: { payload: Buffer; recorded: boolean }, consent: boolean) {
+  // One host-only read after ready. A newer consent already owes the same refresh.
+  queueHelloReport(refresh: () => Promise<undefined | "redeliver">) {
+    if (this.disposed || this.pending) return;
+    this.frames++;
+    this.enqueue({ payload: Buffer.alloc(0), recorded: false }, false, refresh);
+  }
+  private enqueue(
+    item: { payload: Buffer; recorded: boolean },
+    consent: boolean,
+    refresh?: () => Promise<undefined | "redeliver">,
+  ) {
     let executing = 0;
     this.tail = this.tail
       .then(async () => {
@@ -144,6 +154,10 @@ export class CallbackQueue {
             this.tokens--;
             await this.resume();
             if (this.disposed) return;
+            if (refresh) {
+              if (!this.pending && (await refresh()) === "redeliver") continue;
+              return;
+            }
             if (!consent) {
               await this.deliver(item.payload.toString(), false);
               return;

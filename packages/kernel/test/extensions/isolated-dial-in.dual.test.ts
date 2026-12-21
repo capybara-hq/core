@@ -44,6 +44,7 @@ import { createLogger } from "../../src/log.js";
 import { DEVICE_REPORT_TIMEOUT_MS, DeviceReports } from "../../src/sandbox/device-reports.js";
 import { SandboxLeases } from "../../src/sandbox/leases.js";
 import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
+import { PermissionFacts } from "../../src/sandbox/permission-facts.js";
 import { helloEnvelope } from "../helpers/dial-in-machine.js";
 import { asUser, cookieJar } from "../helpers/http.js";
 import { accountsFor, legacyDbFor } from "../helpers/identity.js";
@@ -678,6 +679,106 @@ it("reconfirms outside the transaction on an epoch crossing under the writer loc
     fresh.mockRestore();
   }
 });
+it.each([false, true])(
+  "publishes ready during writer intent and retains the stored report (existing=%s)",
+  async (existing) => {
+    const device = await enroll();
+    const { deviceId } = device;
+    const api = appA();
+    const old = existing
+      ? {
+          revision: "previous",
+          description: { en: "persisted" },
+          home: "/previous",
+          limits: [],
+          reset: false,
+        }
+      : null;
+    if (old)
+      await withOrgScope(orgId, () =>
+        db
+          .updateTable("devices")
+          .set({ report: JSON.stringify(old) })
+          .where("org_id", "=", orgId)
+          .where("id", "=", deviceId)
+          .execute(),
+      );
+    const leases = appB().get(SandboxLeases);
+    const command = await leases.tryShared(deviceId, 1);
+    if (!command) throw Error("missing command lease");
+    const stop = new AbortController();
+    const intent = gate();
+    const exclusive = leases.tryExclusive.bind(leases);
+    const acquire = vi.spyOn(leases, "tryExclusive").mockImplementation(async (id, options) => {
+      const lease = await exclusive(id, options);
+      if (id === deviceId && options?.intent && !lease) intent.open();
+      return lease;
+    });
+    const writer = leases.acquireExclusive(deviceId, stop.signal, undefined, { intent: true });
+    const calls = vi.spyOn(IsolatedLanes.prototype, "invoke");
+    const reads = () => calls.mock.calls.filter(([id]) => id === "device-provider.report");
+    const publish = vi.spyOn(PermissionCeilingWrites.prototype, "publishLocked");
+    const changes = () =>
+      publish.mock.calls.filter(
+        ([subject, level]) => subject.deviceId === deviceId && level === "device",
+      );
+    const view = () =>
+      withOrgScope(orgId, () => api.get(DevicesService).get(orgId, ownerId, deviceId));
+    const admission = () =>
+      withOrgScope(orgId, () => api.get(PermissionFacts).readDevice(orgId, deviceId));
+    let released = false;
+    let finished = false;
+    let machine: Awaited<ReturnType<typeof open>> | undefined;
+    try {
+      await intent.promise;
+      const m = await open(device);
+      machine = m;
+      expect(await Promise.race([m.first, m.closed])).toMatchObject({
+        type: "ready",
+        machineId: m.machineId,
+      });
+      const conn = connection(deviceId);
+      await command.release();
+      released = true;
+      const held = await writer;
+      expect(conn.state).toBe("holding");
+      expect(reads()).toHaveLength(0);
+      await conn.handled;
+      const initial = await view();
+      expect(initial.online).toBe(true);
+      expect(initial.report).toEqual(old);
+      expect((await admission()).description).toBe(old?.description.en ?? null);
+      const before = changes().length;
+      await held.release();
+      finished = true;
+      await conn.callbackQueue?.drained();
+      expect(conn.state).toBe("holding");
+      expect(reads()).toHaveLength(1);
+      const current = await view();
+      expect(current.online).toBe(true);
+      expect(current.report?.description.en).toBe(deviceId);
+      expect(current.report?.revision).not.toBe("previous");
+      expect((await admission()).description).toBe(deviceId);
+      // The first report establishes a baseline. Changing an existing revision publishes once.
+      expect(changes().length - before).toBe(existing ? 1 : 0);
+    } finally {
+      if (machine) {
+        machine.ws.close();
+        await machine.closed;
+      }
+      stop.abort();
+      if (!released) await command.release();
+      if (!finished)
+        await writer.then(
+          (l) => l.release(),
+          () => {},
+        );
+      acquire.mockRestore();
+      calls.mockRestore();
+      publish.mockRestore();
+    }
+  },
+);
 it("waits through writer intent and a full report lifetime, then refreshes only the newest consent", async () => {
   const m = await connect(),
     conn = connection(m.deviceId);
@@ -815,39 +916,45 @@ it.each(["refresh", "unbound", "quota", "confirm"])(
     }
   },
 );
-it("refuses direct callbacks and publishes nothing when confirmation fails before ready", async () => {
-  const device = await enroll();
-  const serving = await withOrgScope(orgId, () => gateway().handlers.forDevice(device.deviceId));
-  if ("unavailable" in serving) throw new Error("missing provider");
-  for (const h of [serving.handler, Object.getPrototypeOf(serving.handler)]) {
-    for (const method of ["onHello", "onFrame", "onClose"])
-      await expect(Promise.resolve().then(() => h[method]())).rejects.toMatchObject({
-        code: "refused",
-      });
-  }
-  const bind = isolatedConnections.get(serving.handler);
-  if (!bind) throw new Error("missing adapter");
-  const publish = vi.spyOn(gateway().redis, "set");
-  const confirm = vi.fn(async () => false);
-  isolatedConnections.set(serving.handler, async (socket) => ({
-    ...(await bind(socket)),
-    confirm,
-  }));
-  try {
-    const m = await open(device);
-    expect(await Promise.race([m.first, m.closed])).toBe(1011);
-    expect(confirm).toHaveBeenCalled();
-    expect(
-      publish.mock.calls.some(
-        (args) =>
-          String(args[1]).includes(device.machineId) && String(args[1]).includes("maxFrameBytes"),
-      ),
-    ).toBe(false);
-  } finally {
-    isolatedConnections.set(serving.handler, bind);
-    publish.mockRestore();
-  }
-});
+it.each([false, true])(
+  "refuses direct callbacks and publishes nothing when confirmation fails before ready (writer=%s)",
+  async (writer) => {
+    const device = await enroll();
+    const serving = await withOrgScope(orgId, () => gateway().handlers.forDevice(device.deviceId));
+    if ("unavailable" in serving) throw new Error("missing provider");
+    for (const h of [serving.handler, Object.getPrototypeOf(serving.handler)]) {
+      for (const method of ["onHello", "onFrame", "onClose"])
+        await expect(Promise.resolve().then(() => h[method]())).rejects.toMatchObject({
+          code: "refused",
+        });
+    }
+    const bind = isolatedConnections.get(serving.handler);
+    if (!bind) throw new Error("missing adapter");
+    const lease = writer ? await appB().get(SandboxLeases).tryExclusive(device.deviceId) : null;
+    if (writer && !lease) throw Error("missing exclusive lease");
+    const publish = vi.spyOn(gateway().redis, "set");
+    const confirm = vi.fn(async () => false);
+    isolatedConnections.set(serving.handler, async (socket) => ({
+      ...(await bind(socket)),
+      confirm,
+    }));
+    try {
+      const m = await open(device);
+      expect(await Promise.race([m.first, m.closed])).toBe(1011);
+      expect(confirm).toHaveBeenCalled();
+      expect(
+        publish.mock.calls.some(
+          (args) =>
+            String(args[1]).includes(device.machineId) && String(args[1]).includes("maxFrameBytes"),
+        ),
+      ).toBe(false);
+    } finally {
+      isolatedConnections.set(serving.handler, bind);
+      publish.mockRestore();
+      await lease?.release();
+    }
+  },
+);
 it.each(["read", "store"])(
   "discards a report when a successor takes the lease during %s",
   async (stage) => {
