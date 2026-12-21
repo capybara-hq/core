@@ -238,6 +238,24 @@ Phase 1 qualifies B1 and E1–E3 together in E4 before retiring the dedicated En
 
 ### K3: readiness probes (high)
 
+DK1 exports `runDeviceProbe({ db, config, deploymentId, targets }, signal): Promise<boolean>`
+and `DeviceProbeTargets` from `sandbox/kubernetes/device-probe.ts`. DK1 owns device results
+in the platform table `device_kubernetes_probe`. K3 owns separate extension results, injects
+`() => Promise<SandboxProbe>` into K2 (closed when absent) and calls the device probe at
+startup and from the ten-minute locked job. Verify cluster UID, namespace and policy digest
+including normalized targets at every device attest. Require a matching success no older
+than 20 minutes. Failure supersedes prior success. Reject absent or unverifiable records.
+
+H2 mounts a separate read-only target file. K3 validates it at startup as platform-only,
+restart-only configuration. K3 exports `loadDeviceProbeTargets(): Promise<DeviceProbeTargets>`
+from `packages/kernel/src/kubernetes/device-probe-targets.ts`. Use that loader for probe
+and attest, with the type exported by DK1. Each of `kernel`,
+`private`, `dns` and `public` has a literal IP `host` and integer `port` from 1 through
+65535. Use the kernel Service, a dedicated private TCP responder, cluster DNS (UDP and TCP
+53) and an operator-controlled public test endpoint without credentials or a third-party
+default. Require positive reachability controls from an authorized path before accepting
+denials. Missing or unverifiable controls fail closed. Keep the additional §4.2 device tests.
+
 - **Files:** `isolated/backends/kubernetes-probe.ts`, `status.ts`, and the probe pod mode of the
   entry (shared with K1b's file, so this runs in wave 3, after K1b).
 - **Tests:**
@@ -260,6 +278,11 @@ Phase 1 qualifies B1 and E1–E3 together in E4 before retiring the dedicated En
   - Exec frames respect the Docker limits.
   - Container tests against the fake API server.
 
+DK1 owns minimal C1 additions in `client.ts` and `types.ts`. Get the named parameter
+ConfigMap, dry-run PVCs and both NetworkPolicies, retain the full NetworkPolicy spec and
+support paginated inventory with limit and opaque continuation. Test multiple pages and
+expired or repeated tokens. Never treat an incomplete inventory as evidence of absence.
+
 ### E3: pairing for one Engine (high)
 
 - **Files:** the device-engine guard's peer probe and the pairing design delta
@@ -269,14 +292,26 @@ Phase 1 qualifies B1 and E1–E3 together in E4 before retiring the dedicated En
 
 ### H2: chart isolation and device objects (high)
 
+Generate the `capybara-device-shape` ConfigMap with exactly `sandboxImage`, `egressImage`,
+`agentDigest`, `imagePullSecret`, `runtimeClass`, `storageClass` and `serviceAccount` data
+keys. Grant get by name only. Use the DK1 rules label encoding, the unpadded base64url
+SHA-256 digest with a lowercase `r` at each end. Provide the K3 target file described above.
+
 - **Files:** `docker/helm/capybara/templates/isolation/` and `templates/devices/`.
 - **Tests:**
   - Rendered VAPs run against shared fixture pods: K2's and DK1's builder outputs are admitted, and
     every spec fixture violation is denied.
+  - Test both per-device policies against DK1 fixtures, including swapped roles and extra rules.
   - The Roles hold exactly the verbs of spec §5.1 and §7.6.
   - The NetworkPolicies match §5.7 and §7.4.
 
 ### DK2: the plugin (high, plugins repo)
+
+Ship `images.json` at the reviewed package root. Require exactly `sandboxImage` and
+`egressImage` as complete digest-pinned image references and `agentDigest` as 64 lowercase
+hex characters. DK1 reads only the verified revision. Test the packed archive with the broker.
+Keep the instance image contract for `/usr/bin/python3 -I` with the socket module.
+Verify the pinned image through exec in K4. A missing interpreter fails the device probe.
 
 - **Scope:** `@capybara-hq/plugin-device-kubernetes`, the same shape as device-docker's isolated
   placement: declarations, config fields, and the catalog marking.

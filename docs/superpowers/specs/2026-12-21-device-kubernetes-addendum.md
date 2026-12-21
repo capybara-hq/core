@@ -43,7 +43,7 @@ Names follow Docker's (§2.5), so stops, logs and fixtures read the same:
 | PVC (the file system) | `cap-device-<deviceId>` | `createFileSystem` → `destroyFileSystem` |
 | Device pod (the instance) | `cap-device-<deviceId>-g<generation>` | `create` → `suspend` / `destroy` |
 | Egress proxy pod | `cap-device-<deviceId>-egress` | with the device pod; recreated on republication |
-| NetworkPolicy | `cap-device-<deviceId>` | with the device pod |
+| Instance and proxy NetworkPolicies | `cap-device-<deviceId>` and `cap-device-<deviceId>-egress` | with the device pod |
 
 Every object carries these labels:
 - `capybara.dev/owner=kernel`;
@@ -158,10 +158,12 @@ controls, and on ACK this doubles the VMs per device; `runc` is not offered.
 
 - `capybara-devices` has `default-deny` (Ingress and Egress, `podSelector: {}`), installed by
   the chart (H2).
-- The per-device policy `cap-device-<deviceId>` (created with the pods, deleted with them):
-  - selects the device pod (`capybara.dev/device=<id>`, `role=instance`): egress only to pods
+- Create two policies with the pods and delete both with them. Each policy has one selector.
+  Check the device id, role and exact rules independently. A partial create cannot admit a
+  device. Reconcile both objects by allocation, fence and UID on retry, cleanup and sweep.
+  - `cap-device-<deviceId>` selects the device pod (`capybara.dev/device=<id>`, `role=instance`): egress only to pods
     with `capybara.dev/device=<id>`, `role=egress`, on TCP `PORT` and `SOCKS_PORT`;
-  - selects the egress pod: ingress only from that device pod on those ports. Egress goes to the
+  - `cap-device-<deviceId>-egress` selects the same device’s egress pod: ingress only from that device pod on those ports. Egress goes to the
     cluster DNS pods (namespace `kube-system`, `k8s-app=kube-dns`) on UDP and TCP 53, and to an
     `ipBlock` `0.0.0.0/0` (and `::/0` where the cluster has IPv6) with `except` = the closed
     classes (loopback, RFC 1918, CGNAT `100.64.0.0/10`, link-local, `169.254.169.254` and
@@ -209,7 +211,7 @@ guard's create allowlist (Docker §2.2) moved into the API server:
 | No ports, no host namespaces | No `hostPort`, `hostNetwork`, `hostPID` or `hostIPC`; `shareProcessNamespace` false; no `hostAliases` |
 | Labels | The `capybara.dev/*` labels of §2.1 are present, and the name's device id equals the label |
 | (no counterpart) | `automountServiceAccountToken: false`, the `capybara-device` SA, `enableServiceLinks: false`, `dnsPolicy: None` on device pods, `requests == limits` |
-| Network create rules | The VAP also binds `NetworkPolicy` objects: a policy named `cap-device-<id>` may select only pods with `capybara.dev/device=<id>` and may only add the shape of §2.4 (no namespace selector except `kube-system` DNS, the fixed `ipBlock` `except` superset) |
+| Network create rules | The VAP also binds `NetworkPolicy` objects: the base name selects only the matching instance and the `-egress` name only its proxy. Each must select the exact device and role and may only add the shape of §2.4 (no namespace selector except `kube-system` DNS, the fixed `ipBlock` `except` superset) |
 | PVC create rules | PVC: the configured StorageClass, `ReadWriteOnce`, no `dataSource` / `dataSourceRef` (no cloning another device's disk), the labels |
 | Registry auth only on pulls (`X-Registry-Auth`) | `imagePullSecrets` is absent, or exactly `[{name: <devices.kubernetes.imagePullSecret>}]` from the parameter |
 | Every create body, and no later change | `matchConstraints` covers `CREATE` **and** `UPDATE` of `pods`, `pods/ephemeralcontainers`, `persistentvolumeclaims` and `networkpolicies` in `capybara-devices`. An `UPDATE` may not change any field the rules above pin, and adding an ephemeral container is always denied. |
@@ -323,8 +325,10 @@ start and every 10 min, and stores its result in PG:
   too. Each VAP row is also proven against the VAP alone, offline, by H2's CEL fixtures, so a
   PSA refusal cannot hide a VAP gap.
 
+  Repeat the wrong-device case for both policies and reject swapped roles and rules.
+
   **Positive controls** (each must be **admitted** in dry-run, or the probe fails): DK1's
-  builder output for a probe device's device pod, egress pod, PVC and NetworkPolicy. This proves
+  builder output for a probe device's device pod, egress pod, PVC and both NetworkPolicies. This proves
   the refusals come from the rules, not from a namespace that refuses everything (a missing
   PriorityClass, SA or quota);
 - **network:** a probe device and its egress pod (the same builders, a probe device id). From the
@@ -477,8 +481,8 @@ on every incarnation and refuses on any success.
 ### 6.1 Suspend and resume on a PVC
 
 Kubernetes cannot freeze a pod, so suspend is a stop that keeps the files:
-- **`suspend`** (exclusive lease) deletes the device pod, the egress pod and the device's
-  NetworkPolicy, gracefully with UID preconditions (§6.3). It answers once the device pod reads
+- **`suspend`** (exclusive lease) deletes the device pod, the egress pod and both
+  NetworkPolicies, gracefully with UID preconditions (§6.3). It answers once the device pod reads
   404 or carries a different UID. The PVC stays.
 - **`resume`** never creates a pod. It reads the device pod by name. A 404 or a different UID
   answers `"gone"`, and `SandboxService`'s existing recovery (a suspended instance resumed to
@@ -500,7 +504,7 @@ Kubernetes cannot freeze a pod, so suspend is a stop that keeps the files:
 | `createFileSystem` | three volumes, labelled, `DriverOpts.size` only with a driver | PVC `cap-device-<id>` on `storageClass`, request = `diskMb` rounded up to the class minimum, labels. It waits for `Bound` only when the class binds `Immediate`; with `WaitForFirstConsumer`, binding happens at the first `create`. The disk limit is always enforced (the PVC size). |
 | `destroyFileSystem` | delete three volumes | `DELETE` the PVC, with the UID precondition from the read that checked its labels; 404 is done. It refuses while any device pod mounts it (the kernel only destroys after the instance). |
 | `destroyFileSystemByName` | by name, labels checked | the same, by the deterministic name, labels checked first |
-| `create` | internal network, egress container, instance container, inspect, start, agent `settle`, `harden`, `version` | Read the PVC: missing → `FileSystemGoneError`, never an empty one. Then the egress pod (§2.3) under `identity.fence` and the NetworkPolicy, then the device pod (§2.2), then §5.2. A `create` that finds its own name already present adopts it only when the labels carry this allocation and fence (the lost-reply adopt); otherwise it refuses. |
+| `create` | internal network, egress container, instance container, inspect, start, agent `settle`, `harden`, `version` | Read the PVC: missing → `FileSystemGoneError`, never an empty one. Then the egress pod (§2.3) under `identity.fence` and both NetworkPolicies, then the device pod (§2.2), then §5.2. A `create` that finds its own name already present adopts it only when the labels carry this allocation and fence (the lost-reply adopt); otherwise it refuses. |
 | `suspend` | `pause` | §6.1 |
 | `resume` | `unpause`, `harden`, `settle(live)` | §6.1: `"gone"`, or `"resumed"` only for a pod that was never suspended (bound UID, Running), and then `harden` and `settle(live)` as Docker |
 | `exec` | agent `exec <tag>` (detached), then `status` / `tail` | Same verbs over §5.1. The proxy address comes from the egress pod's `podIP` (§2.4). Republication first, if needed (§6.4). |
@@ -511,7 +515,7 @@ Kubernetes cannot freeze a pod, so suspend is a stop that keeps the files:
 | `readFile` | agent `file.read` | same over §5.1 |
 | `writeFile` | agent `file.write` (bytes in the frame) | same over §5.1 |
 | `stat` / `list` / `scan` | agent `file.stat` / `list` / `scan` | same over §5.1 |
-| `destroy` | egress container (by ID), instance container, network, by name | device pod, egress pod, NetworkPolicy, each by name with the UID precondition from the read that checked its labels and fence; graceful (§6.3); 404 is done |
+| `destroy` | egress container (by ID), instance container, network, by name | device pod, egress pod, both NetworkPolicies, each by name with the UID precondition from the read that checked its labels and fence; graceful (§6.3); 404 is done |
 | `destroyByName` | the same, from a name | the same; the name must parse as this device's deterministic name |
 | skills sync | agent `skills.sync` (root, after hardening) | same over §5.1; `/skills` and `/opt/capybara/skills` are two sub-path mounts of one directory, which the agent's same-directory check verifies |
 | `report`, `lowerCeiling` | child | child (unchanged) |

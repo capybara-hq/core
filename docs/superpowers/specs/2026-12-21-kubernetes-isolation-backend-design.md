@@ -572,7 +572,7 @@ it keeps.
 | `exec`, `startBackground`, `backgroundStatus`, `backgroundTail`, `kill` | one short attached exec of the agent with a stdin frame | one short `pods/exec` of the agent over the API server's WebSocket exec protocol (`v5.channel.k8s.io`), same frame and size limits |
 | `readFile`, `writeFile`, `stat`, `list`, `scan` | agent exec | agent `pods/exec`, same |
 | network republication (`publicNetwork`, `networkFence`) | recreate the egress proxy | recreate the egress proxy pod with the new rules; the device pod has no path out while it is absent |
-| `destroy(ByName)` | container + network delete | device pod, egress pod and the device's NetworkPolicy delete |
+| `destroy(ByName)` | container + network delete | device pod, egress pod and both device NetworkPolicies deleted |
 
 Every send re-reads the namespace's facts (RuntimeClass handler, VAP binding present, the probe
 result in PG) through the transport's `attest`, the counterpart of the device guard's attest:
@@ -592,8 +592,8 @@ same dry-run probes as §5.11 verify the policy is in force.
 ### 7.4 Network
 
 - Default deny in `capybara-devices`.
-- A per-device NetworkPolicy: the device pod may reach only its own egress proxy pod (by the
-  `deviceId` label), on the proxy port.
+- Use two NetworkPolicies per device as specified in the device addendum §2.4. The instance
+  may reach only its own proxy on the proxy ports. The proxy admits only its own instance.
 - Egress proxy pods may reach the internet except the closed classes and `deniedCidrs` (an
   `ipBlock` with `except`, the metadata addresses included); the proxy itself still enforces the
   rules, as on Docker. Private hosts still need grants, and sandbox loopback stays open (inside the
@@ -690,17 +690,24 @@ The chart is released with core (same version), as an OCI chart to GHCR, in
 
 ## 9. Config
 
-Before 0.1.0, so the shape changes directly:
+Keep the E1 Engine fields flat. Default backend to `engine`. Reject unknown backends,
+mixed fields and missing required fields. Never switch backends on failure. The two
+alternatives below are mutually exclusive.
 
 ```yaml
 extensionHost:
   isolation:
-    backend: engine | kubernetes
+    backend: engine
     image: "sha256:…"            # engine: local image ID; kubernetes: digest of the pinned reference
-    engine:                       # today's fields, moved
-      url: http://extension-engine-proxy:2375
-      socketDir: /srv/capybara-engine/stage
-      postgresSocket: /var/run/postgresql/.s.PGSQL.5432   # optional, unchanged meaning
+    runtime: userns               # or runsc
+    engineUrl: http://extension-engine-proxy:2375
+    socketDir: /srv/capybara-engine/stage
+    postgresSocket: /var/run/postgresql/.s.PGSQL.5432   # optional, unchanged meaning
+---
+extensionHost:
+  isolation:
+    backend: kubernetes
+    image: "sha256:…"
     kubernetes:
       namespace: capybara-sandboxes
       runtimeClass: capybara-gvisor
@@ -791,7 +798,7 @@ Grouped by scenario; the plan holds dependencies, waves, owners and risk tiers.
 | H1 | B | Helm chart: roles, migrations hook Job, config, file-mounted secrets, probes, NetworkPolicies, HPAs, PDBs | normal |
 | H2 | B | Chart isolation and device objects (§5.1, §7): namespaces, PSA, VAPs, quotas, RBAC, NetworkPolicies | high |
 | H3 | B | CI: `helm` job, `check:helm-chart` (red first), `helm-smoke` on main/nightly, chart release | normal |
-| DK1 | B | `kubernetesTransport` device steps over `pods/exec`, egress proxy pod, PVC, per-device NetworkPolicy, stops and sweep (co-owned with the device line) | high |
+| DK1 | B | `kubernetesTransport` device steps over `pods/exec`, egress proxy pod, PVC, two per-device NetworkPolicies, stops and sweep (co-owned with the device line) | high |
 | DK2 | B | `@capybara-hq/plugin-device-kubernetes` in `capybara-hq/plugins`, isolated placement, catalog marking | high |
 | K4 | B1 | k3s + gVisor acceptance (§10); docs "Isolated extensions on Kubernetes" and "Kubernetes" rewritten around the chart | acceptance |
 | P2 | personal | One-command launcher and laptop acceptance (§6, §10) | high |
