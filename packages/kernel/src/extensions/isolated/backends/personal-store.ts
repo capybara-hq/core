@@ -68,6 +68,58 @@ function receive(s: Socket, signal: AbortSignal): Promise<string> {
 
 class PrivateSlot {
   private boot?: string;
+  private proof?: { wall: number; mono: number };
+  private retiredTree?: string;
+  private checking: AbortController | undefined;
+  private readonly observations = new Set<bigint>();
+  private reportLoss: (() => void) | undefined;
+  watch(lost: () => void) {
+    this.reportLoss = lost;
+  }
+  private invalidate() {
+    if (!this.proof) return;
+    delete this.proof;
+    this.reportLoss?.();
+  }
+  live() {
+    const p = this.proof;
+    if (
+      p &&
+      (Date.now() < p.wall || Date.now() - p.wall >= 5000 || performance.now() - p.mono >= 5000)
+    )
+      this.invalidate();
+    return !!this.proof && this.confirmed();
+  }
+  private observe() {
+    this.live();
+    this.proof = { wall: Date.now(), mono: performance.now() };
+  }
+  // Idle PID 1 reconnects with its last receipt. Close after HELLO without
+  // issuing START. A real control launch has priority over this listener.
+  async check() {
+    const tree = this.retiredTree;
+    this.live();
+    if (!this.idle() || this.checking || !tree) return;
+    const checking = new AbortController();
+    this.checking = checking;
+    // abort-any(rare): one bounded idle control handshake per role
+    const signal = AbortSignal.any([checking.signal, AbortSignal.timeout(1000)]);
+    let s: Socket | undefined;
+    try {
+      s = await this.accept(signal);
+      await this.hello(s, tree, signal, true);
+      signal.throwIfAborted();
+      this.observe();
+    } catch {
+      if (!checking.signal.aborted) this.invalidate();
+    } finally {
+      s?.destroy();
+      this.checking = undefined;
+    }
+  }
+  stopChecking() {
+    this.checking?.abort();
+  }
   private receipt = "-";
   private readonly connections = new Set<string>();
   private readonly owner: string;
@@ -153,7 +205,7 @@ class PrivateSlot {
       signal.addEventListener("abort", fail, { once: true });
     });
   }
-  private async hello(s: Socket, tree: string, signal: AbortSignal) {
+  private async hello(s: Socket, tree: string, signal: AbortSignal, observation = false) {
     const line = await receive(s, signal);
     const [, , , , , , boot, connection] = line.split(" ");
     if (
@@ -162,13 +214,15 @@ class PrivateSlot {
       !hex.test(boot) ||
       !hex.test(connection) ||
       (this.boot && this.boot !== boot) ||
-      this.connections.size >= 65536 ||
+      (observation ? this.observations.size >= 4194304 : this.connections.size >= 65536) ||
+      this.observations.has(BigInt(`0x${connection}`)) ||
       this.connections.has(connection) ||
       line !== [this.prefix, tree, boot, connection, this.debt ?? this.receipt].join(" ")
     )
       refused();
     this.boot = boot;
-    this.connections.add(connection);
+    if (observation) this.observations.add(BigInt(`0x${connection}`));
+    else this.connections.add(connection);
     return `${boot} ${connection}`;
   }
   private retire(debt: string, tree: string): Promise<void> {
@@ -181,15 +235,24 @@ class PrivateSlot {
       const s = await this.accept(signal);
       try {
         await this.hello(s, tree, signal);
+        // The new unpredictable receipt invalidates every idle HELLO for the old receipt.
+        this.observations.clear();
         this.receipt = debt;
+        this.retiredTree = tree;
+        this.observe();
         this.debt = undefined;
         this.channel = undefined;
       } finally {
         s.destroy();
       }
-    })().finally(() => {
-      this.verifying = undefined;
-    });
+    })()
+      .catch((error: unknown) => {
+        this.invalidate();
+        throw error;
+      })
+      .finally(() => {
+        this.verifying = undefined;
+      });
     return this.verifying;
   }
   async launch(
@@ -201,6 +264,7 @@ class PrivateSlot {
   ): Promise<ExtensionSandbox> {
     if (!this.idle())
       throw new ExtensionSandboxCapacityError("Personal storage slot occupied", "sandboxes");
+    this.stopChecking();
     this.pending = true;
     let s: Socket | undefined;
     let debt: string | undefined;
@@ -268,6 +332,7 @@ class PrivateSlot {
       };
     } catch (err) {
       s?.destroy();
+      this.invalidate();
       if (debt) {
         const receipt = debt;
         throw new ExtensionSandboxUnconfirmedCleanupError(() => this.retire(receipt, tree));
@@ -316,6 +381,31 @@ export class PersonalStoreSlots {
       throw err;
     }
   }
+  private monitor: NodeJS.Timeout | undefined;
+  private losses = 0;
+  controlEpoch() {
+    return this.losses;
+  }
+  private readonly stop = () => {
+    clearInterval(this.monitor);
+    this.slots.control.stopChecking();
+    this.fence.signal.removeEventListener("abort", this.stop);
+  };
+  watchControl(lost: () => void) {
+    this.fence.signal.throwIfAborted();
+    this.slots.control.watch(() => {
+      this.losses++;
+      lost();
+    });
+    this.monitor ??= setInterval(() => void this.checkControl(), 3000).unref();
+    this.fence.signal.addEventListener("abort", this.stop, { once: true });
+  }
+  async checkControl() {
+    if (!this.fence.signal.aborted) await this.slots.control.check();
+  }
+  assertRetired() {
+    if (!this.slots.standard.idle() || !this.slots.control.idle()) refused();
+  }
   bind(identity: PersonalStorageIdentity, authorize: () => Promise<string>): LaneBackend {
     const view = {
       admits: (kind: SandboxStartOptions["laneClass"]) =>
@@ -356,12 +446,11 @@ export class PersonalStoreSlots {
   }
   confirmed() {
     return (
-      !this.fence.signal.aborted &&
-      this.slots.control.confirmed() &&
-      this.slots.standard.confirmed()
+      !this.fence.signal.aborted && this.slots.control.live() && this.slots.standard.confirmed()
     );
   }
   async endSession() {
+    this.stop();
     try {
       this.slots.control.end();
     } finally {

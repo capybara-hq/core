@@ -1377,6 +1377,16 @@ export class ExtensionHost {
    */
   private backend: SandboxBackend | undefined;
   private personalSlots?: PersonalStoreSlots;
+  private createPersonalSlots(deployment: string, role: string, profile: DeploymentProfileLease) {
+    return new PersonalStoreSlots(
+      "/run/capybara/personal-store",
+      10001,
+      deployment,
+      role,
+      this.sandboxSession,
+      profile,
+    );
+  }
   private assertProfile() {
     this.profile?.assertFresh();
   }
@@ -2157,14 +2167,11 @@ export class ExtensionHost {
         this.fixtureTrust()
       )
         throw new Error("Personal storage requires one identified role and a deployment lease");
-      this.personalSlots = new PersonalStoreSlots(
-        "/run/capybara/personal-store",
-        10001,
-        cfg.deployment.id,
-        role,
-        this.sandboxSession,
-        this.profile,
-      );
+      this.personalSlots = this.createPersonalSlots(cfg.deployment.id, role, this.profile);
+      this.personalSlots.watchControl(() => {
+        const inst = this.registry.current(STORAGE_PLUGIN);
+        if (inst?.personalStorage) this.storageGates.get(inst)?.lost();
+      });
     }
     const isolation = this.config.get().extensionHost.isolation;
     if (isolation) {
@@ -4738,7 +4745,14 @@ export class ExtensionHost {
       const check = this.isolatedWarmChecks.get(inst);
       if (!lanes || !check) throw new Error("Object storage registration is missing");
       this.grantEpoch.start();
-      const preparing = !recover && !this.workersOpen && !this.registry.current(inst.name);
+      const preparing =
+        !recover &&
+        (!this.workersOpen || !!inst.personalStorage) &&
+        !this.registry.current(inst.name);
+      const controlEpoch = this.personalSlots?.controlEpoch();
+      const controlLive = () =>
+        !inst.personalStorage ||
+        (this.personalSlots?.confirmed() && this.personalSlots.controlEpoch() === controlEpoch);
       let identity: string | undefined;
       const sameGrant = (observed: string) => {
         identity ??= observed;
@@ -4748,6 +4762,7 @@ export class ExtensionHost {
         lanes,
         async (signal) => {
           await this.grantEpoch.ensureFresh();
+          if (!controlLive()) return false;
           return check(
             undefined,
             startup || preparing ? { signal, preparing, sameGrant } : undefined,
@@ -4763,7 +4778,7 @@ export class ExtensionHost {
         ]),
       );
       this.assertProfile();
-      if (!gate.ready() || this.closed || this.stopping)
+      if (!gate.ready() || !controlLive() || this.closed || this.stopping)
         throw new Error("Object storage generation is unavailable");
     } catch (error) {
       this.log.error("Object storage readiness failed", {
@@ -5035,8 +5050,35 @@ export class ExtensionHost {
     spec: InstanceSpec,
     timeoutMs?: number,
     admission?: AdmissionLeaseState,
+    drainMs?: number,
   ): Promise<ExtensionInstance> {
     const previous = this.registry.current(spec.manifest.name);
+    if (spec.isolated?.personalStorage) {
+      // The pair has exactly one serving slot. Withdraw before draining and never
+      // publish a fallback if disposal, re-registration or the new probe fails.
+      if (!this.personalSlots) throw new Error("Missing personal storage slots");
+      if (previous) {
+        const lanes = this.isolatedLanes.get(previous);
+        const graceful = previous.sha256 === spec.sha256 && previous.confirmedForCutover();
+        this.registry.deactivate(previous.name);
+        this.storageGates.get(previous)?.lost();
+        try {
+          if (graceful && lanes)
+            await this.drainIsolated(
+              previous,
+              lanes,
+              performance.now() + (drainMs ?? this.drainMs()),
+            );
+        } finally {
+          this.isolatedAuthority.get(previous)?.abort();
+          await this.disposeQuietly(previous, 0);
+        }
+      }
+      this.personalSlots.assertRetired();
+      this.assertProfile();
+      if (this.closed || this.stopping) throw new Error("plugin host is closed");
+      return this.setup(spec, timeoutMs, admission);
+    }
     // The install pointer has already moved. The old SHA has no warm-up grace.
     if (
       previous?.isolated &&
@@ -5889,7 +5931,9 @@ export class ExtensionHost {
               !this.closed &&
               !this.stopping &&
               !startup.signal.aborted &&
-              (startup.preparing ? !this.workersOpen && !this.registry.current(name) : current());
+              (startup.preparing
+                ? (!this.workersOpen || !!pin) && !this.registry.current(name)
+                : current());
             const verify = () => checkGrant(undefined, startup.sameGrant);
             if (!live() || !(await verify()) || !live()) return false;
             const observed = this.grantEpoch.fresh();
@@ -6378,9 +6422,9 @@ export class ExtensionHost {
    *   /api/v1/admin/extensions/:name/config`）、剩下的来源（启动配置、默认值）又不够时 → `unloaded`：卸下实例、
    *   记为待配置（pending / config），依赖方连锁；重新配好后由 reconcile 加载；
    * - 没变 → `unchanged`；只改了 hot 字段 → `hot`：就地替换，插件经 `ctx.config` 读到新值，不重新 setup；
-   * - 改了非 hot 字段 → `reload`：用新配置重新加载实例（先新后旧，排空在途调用），依赖方连锁；
+   * - Cold fields reload the instance and its dependants. Personal storage retires first.
    *   A newer lifecycle operation can interrupt a staged reload (`reload_interrupted`). A setup
-   *   failure keeps the old instance (`reload_failed`, logged as an error).
+   *   failure keeps the old instance except for single-slot personal storage, which stays unavailable.
    */
   async applyDeploymentConfig(
     plugin: string,
@@ -6490,7 +6534,7 @@ export class ExtensionHost {
         return "reload_failed" as const;
       };
       try {
-        const reload = await this.prepareReload(plugin, replacement, true);
+        const reload = await this.prepareReload(plugin, replacement, true, drainMs);
         if (reload.cutover) {
           const cutover = reload.cutover;
           return () => this.finishWarmReload(reload, cutover, drainMs).then(success, failure);
@@ -6861,15 +6905,16 @@ export class ExtensionHost {
 
   /**
    * 用同一份加载参数（同一模块入口、部署配置与权限）新建一个实例并原子替换（同进程重新加载 / 撤销后重新启用）：
-   * 新实例 setup 成功后才登记（setup 最多 `extensionHost.reloadSetupTimeoutSeconds`），旧实例随后撤销（排空在途调用）；
-   * setup 失败或超时时旧实例保持不变并抛错。依赖它的插件在本副本按拓扑序各重新加载一次；此前因它卸下的依赖方重新加载。
+   * Publish only after setup succeeds within extensionHost.reloadSetupTimeoutSeconds. Normally the
+   * old instance survives failure. Single-slot personal storage must drain and retire first and
+   * stays withdrawn on failure. Reload dependants in topological order after publication.
    * 同一入口的重新加载不新增模块代码；升级到新入口（T14）的模块代码留在内存直到进程重启，不同入口数超过阈值时告警。
    * 宿主关闭后拒绝。
    */
   async reload(plugin: string, opts: { drainMs?: number } = {}): Promise<ExtensionInstance> {
     const drainMs = opts.drainMs ?? this.drainMs();
     const result = await this.serial(async () => {
-      const reload = await this.prepareReload(plugin, undefined, true);
+      const reload = await this.prepareReload(plugin, undefined, true, drainMs);
       if (reload.cutover) return { kind: "staged" as const, reload, cutover: reload.cutover };
       const instance = await this.publishReload(reload, drainMs);
       await this.cascade(instance.manifest.provides, drainMs);
@@ -7052,13 +7097,14 @@ export class ExtensionHost {
 
   /** 新建实例并原子替换、撤销旧实例（不做连锁）。 */
   private async doReload(plugin: string, drainMs: number): Promise<ExtensionInstance> {
-    return this.publishReload(await this.prepareReload(plugin), drainMs);
+    return this.publishReload(await this.prepareReload(plugin, undefined, false, drainMs), drainMs);
   }
 
   private async prepareReload(
     plugin: string,
     replacement?: InstanceSpec,
     prewarm = false,
+    drainMs?: number,
   ): Promise<PreparedReload> {
     if (this.closed) throw new Error("plugin host is closed");
     const original = this.specs.get(plugin);
@@ -7070,9 +7116,15 @@ export class ExtensionHost {
         ? await this.assertCurrentInstall(spec)
         : await this.assertDeclaredAdmitted(spec);
     this.assertReloadDependencies(spec);
-    const cutover = prewarm ? await this.beginWarmCutover(spec) : undefined;
+    const cutover =
+      prewarm && !spec.isolated?.personalStorage ? await this.beginWarmCutover(spec) : undefined;
     try {
-      const instance = await this.setupReplacement(spec, this.reloadSetupTimeoutMs(), admission);
+      const instance = await this.setupReplacement(
+        spec,
+        this.reloadSetupTimeoutMs(),
+        admission,
+        drainMs,
+      );
       if (cutover) cutover.candidate = instance;
       return { instance, spec, original, cutover };
     } catch (err) {

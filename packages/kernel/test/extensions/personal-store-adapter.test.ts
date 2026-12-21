@@ -5,13 +5,16 @@ import { createConnection, type Socket } from "node:net";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { ExtensionHost, storageCandidates } from "../../src/extensions/host.js";
 import { PersonalStoreSlots } from "../../src/extensions/isolated/backends/personal-store.js";
 import { personalStorageTreeDigest } from "../../src/extensions/isolated/personal-store/identity.js";
 import { IsolatedRpcPeer, readRpcCredential } from "../../src/extensions/isolated/rpc.js";
 import { ExtensionSandboxUnconfirmedCleanupError } from "../../src/extensions/isolated/sandbox.js";
 import { personalStorageStatus } from "../../src/extensions/isolated/status.js";
+import { StorageReadiness } from "../../src/extensions/isolated/storage-readiness.js";
 import { ExtensionPermissions } from "../../src/extensions/permissions.service.js";
+import { ExtensionRegistry } from "../../src/extensions/registry.js";
 
 const files = new Map([["index.js", "1".repeat(64)]]);
 const treeDigest = personalStorageTreeDigest(files);
@@ -370,4 +373,243 @@ it("requires the same live grant after authentication before exposure to RPC", a
   const closing = refused.retryRemove();
   (await dial()).end(hello(debt));
   await closing;
+});
+
+const name = "object-store-s3";
+function storageHost(failProbe = false, wrongReceipt = false) {
+  const host = Object.create(ExtensionHost.prototype);
+  const registry = new ExtensionRegistry();
+  const events: string[] = [];
+  const manifest = {
+    name,
+    provides: ["object-store@1"],
+    config: { deployment: z.object({ bucket: z.string() }) },
+  };
+  const spec = {
+    manifest,
+    isolated: { personalStorage: identity },
+    source: "install",
+    sha256: identity.sha256,
+    config: { bucket: "old" },
+  };
+  const desired = [
+    {
+      ...spec,
+      name,
+      required: true,
+      personalStorage: identity,
+      migratedSha: null,
+      blobStore: "pg",
+      section: { manifest: { name, provides: manifest.provides, config: { deployment: [] } } },
+    },
+  ];
+  let receipt = "-";
+  let control = "-";
+  let count = 0;
+  const setup = async (next: typeof spec) => {
+    const id = ++count;
+    events.push(`register${id}`);
+    const b = backend();
+    const registering = b.start(start(), context);
+    control = (await admit("control", control)).debt;
+    const registered = (await registering).close();
+    (await dial()).end(hello(control));
+    await registered;
+    let close: (() => Promise<void>) | undefined;
+    const gate = new StorageReadiness(controller.signal);
+    gate.bind(
+      async () => {
+        events.push(`probe${id}`);
+        if (failProbe) throw new Error("backend unreachable");
+      },
+      () => next.config,
+    );
+    const inst = {
+      ...next,
+      name,
+      personalStorage: identity,
+      confirmedForCutover: () => true,
+      routes: [],
+      beginIsolatedDrain: () => {},
+      inflight: { drain: async () => {}, abort: () => {} },
+      dispose: async () => {
+        await close?.();
+      },
+    };
+    host.storageGates.set(inst, gate);
+    host.isolatedWarmChecks.set(
+      inst,
+      async (_: unknown, check?: { preparing: boolean }) =>
+        Object.is(registry.current(name), inst) || !!check?.preparing,
+    );
+    host.isolatedLanes.set(inst, {
+      activate: () => {},
+      warmStatus: () => Number(!!close),
+      warmTargets: () => [],
+      beginDrain: async () => {
+        expect(() => host.assertStorageReady()).toThrow();
+        events.push(`drain${id}`);
+      },
+      prewarm: async () => {
+        if (close) return true;
+        if (!b.capacity()?.admits("standard")) return false;
+        const launch = b.start(
+          { ...start(), laneClass: "standard" },
+          { mode: "deployment", orgId: undefined },
+        );
+        receipt = (await admit("standard", receipt)).debt;
+        const lane = await launch;
+        close = async () => {
+          const retired = lane.close();
+          (await dial("standard")).end(hello(wrongReceipt ? "-" : receipt, boot, "standard"));
+          await retired;
+          events.push(`retire${id}`);
+        };
+        return true;
+      },
+    });
+    return inst;
+  };
+  Object.assign(host, {
+    registry,
+    setup,
+    options: {},
+    profile: { signal: controller.signal, assertFresh: () => controller.signal.throwIfAborted() },
+    createPersonalSlots: () => slots,
+    config: {
+      get: () => ({
+        roles: ["api"],
+        deployment: { id: "trial" },
+        extensionHost: { personalStorage: true },
+        packages: {},
+        extensionPermissions: {},
+        extensionConfig: {},
+      }),
+    },
+    sources: new Map(),
+    declaredIsolation: new Map(),
+    specs: new Map(),
+    storageGates: new WeakMap(),
+    isolatedLanes: new WeakMap(),
+    isolatedWarmChecks: new WeakMap(),
+    isolatedAuthority: new WeakMap(),
+    withdrawnCutovers: new Map(),
+    unloadedForDependency: new Set(),
+    silentToolWarnings: new Set(),
+    drainingInstances: new Set(),
+    drainingRoutes: new Set(),
+    grantEpoch: { start: () => {}, fresh: () => 1, ensureFresh: async () => {} },
+    abort: controller,
+    stopStorageProbes: controller,
+    status: {},
+    log: { info: vi.fn(), error: vi.fn(), warn: vi.fn() },
+    claimNames: vi.fn(),
+    noteDisplayNames: vi.fn(),
+    noteDeclared: vi.fn(),
+    declaredAdmission: async () => new Map(),
+    refreshPolicyExpectations: vi.fn(),
+    reloadSetupTimeoutMs: () => 3000,
+    disposeTimeoutMs: () => 1000,
+    drainMs: () => 1000,
+    serial: (fn: () => unknown) => fn(),
+    cancelWarmCutover: vi.fn(),
+    assertCurrentInstall: vi.fn(),
+    cascade: vi.fn(),
+    writeStatus: vi.fn(),
+    checkConfigUi: vi.fn(),
+    reportSecrets: vi.fn(),
+    rawConfigOf: async () => ({ bucket: "new" }),
+    applyInstalls: async () => {
+      const inst = await host.setupReplacement(spec);
+      await host.prepareStorage(inst);
+      host.specs.set(name, spec);
+      host.switchGeneration(inst);
+      return new Map();
+    },
+  });
+  return {
+    host,
+    events,
+    control: () => control,
+    load: async () => {
+      await host.load({ installs: { desired: async () => desired } });
+      host.workersOpen = true;
+    },
+  };
+}
+it("requires an actual first probe even with an empty object library", async () => {
+  const { load, events, host } = storageHost(true);
+  await expect(load()).rejects.toThrow(/backend/);
+  expect(events).toEqual(["register1", "probe1", "retire1"]);
+  expect(() => host.assertStorageReady()).toThrow();
+});
+it.each(["reload", "applyDeploymentConfig"])(
+  "retires before single-slot %s and reprobes",
+  async (method) => {
+    const { load, host, events } = storageHost();
+    await load();
+    host.assertStorageReady();
+    await host[method](name);
+    expect(events).toEqual(["register1", "probe1", "drain1", "retire1", "register2", "probe2"]);
+    host.assertStorageReady();
+  },
+);
+it("leaves the role unavailable on unconfirmed retirement", async () => {
+  const { load, host, events } = storageHost(false, true);
+  await load();
+  await expect(host.reload(name)).rejects.toThrow();
+  expect(events).toEqual(["register1", "probe1", "drain1"]);
+  expect(() => host.assertStorageReady()).toThrow();
+});
+it("expires idle control evidence and requires a new probe after same-boot recovery", async () => {
+  expect(slots.confirmed()).toBe(false);
+  const { load, host, control } = storageHost();
+  await load();
+  host.assertStorageReady();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 6000);
+  try {
+    expect(() => host.assertStorageReady()).toThrow();
+  } finally {
+    clock.mockRestore();
+  }
+  for (const id of ["b".repeat(32), boot]) {
+    const checking = slots.checkControl();
+    (await dial()).end(hello(control(), id));
+    await checking;
+    expect(slots.confirmed()).toBe(id === boot);
+    expect(() => host.assertStorageReady()).toThrow();
+  }
+  await host.prepareStorage(host.registry.current(name), true);
+  host.assertStorageReady();
+  const checking = slots.checkControl();
+  (await dial()).destroy();
+  await checking;
+  expect(() => host.assertStorageReady()).toThrow();
+});
+
+it("checks idle control automatically, yields to setup and stops on lease loss", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    const { load, host, control } = storageHost();
+    await load();
+    const tick = vi.spyOn(slots, "checkControl");
+    vi.advanceTimersByTime(3000);
+    const idle = await dial();
+    const pending = backend().start(start(), { ...context, mode: "setupCheck" });
+    const next = await admit("control", control());
+    idle.destroy();
+    const close = (await pending).close();
+    (await dial()).end(hello(next.debt));
+    await close;
+    host.assertStorageReady();
+    vi.advanceTimersByTime(3000);
+    (await dial()).end(hello(next.debt, "c".repeat(32)));
+    await tick.mock.results.at(-1)?.value;
+    expect(() => host.assertStorageReady()).toThrow();
+    controller.abort();
+    vi.advanceTimersByTime(6000);
+    expect(tick).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
 });
