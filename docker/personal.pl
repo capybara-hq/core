@@ -215,7 +215,7 @@ sub check_model {
 # Compare Docker's resolved image IDs and actual mounts, not tags or Compose's
 # configuration hash. The expected entrypoint and defaults come from the pinned image.
 sub check_container {
-    my ($model,$name,$c,$image) = @_;
+    my ($model,$name,$c,$image,$seen) = @_;
     local $failure = "Unexpected $name image, command, mounts or privileges. Restore the matching release.";
     my $s = $model->{services}{$name};
     my ($cfg,$host,$base) = ($c->{Config},$c->{HostConfig},$image->{Config});
@@ -233,6 +233,18 @@ sub check_container {
     check(($cfg->{User}//'') eq ($s->{user}//$base->{User}//''));
     check(!@{$host->{CapAdd}//[]} || ($name eq 'ipc-init' && same($host->{CapAdd},['CHOWN'])));
     my %mounts = map {($_->{target}=>$_)} @{$s->{volumes}//[]};
+    # The pinned kernel image declares one VOLUME inherited by both init jobs.
+    my $plugins = '/var/lib/capybara/plugins';
+    my $kernel = $name =~ /^(api|worker|gateway|init|ipc-init)$/;
+    if ($kernel) {
+        my $role = $name =~ /^(init|ipc-init)$/ ? 'api' : $name;
+        my $digest = $ENV{'PERSONAL_'.uc($role).'_DIGEST'};
+        check($cfg->{Image} eq "ghcr.io/capybara-hq/capybara-$role\@$digest");
+        check(exists $base->{Volumes}{$plugins} && !exists $mounts{$plugins});
+        check(!grep {$_->{Target} eq $plugins} @{$host->{Mounts}//[]});
+        check(!grep {/(?:^|:)\Q$plugins\E(?:$|:)/} @{$host->{Binds}//[]});
+        $mounts{$plugins} = {type=>'volume',anonymous=>1};
+    }
     for my $m (@{$c->{Mounts}}) {
         my $v = delete $mounts{$m->{Destination}};
         if (!$v) {
@@ -242,7 +254,9 @@ sub check_container {
             next;
         }
         check($v->{type} eq $m->{Type} && !!$m->{RW} != !!$v->{read_only});
-        if ($m->{Type} eq 'volume') {
+        if ($v->{anonymous}) {
+            check($m->{Driver} eq 'local' && $m->{Name} =~ /^[0-9a-f]{64}\z/ && !$seen->{$m->{Name}}++);
+        } elsif ($m->{Type} eq 'volume') {
             check($m->{Name} eq "${project}_$v->{source}" && $m->{Driver} eq 'local');
         } else { check($m->{Source} eq $v->{source}) }
     }
@@ -330,32 +344,39 @@ sub private_path {
 }
 
 sub fingerprint {
-    my ($engine) = @_;
-    return sha256_hex("$engine\n",map {read_file("$state/$_")} @files);
+    my ($dir,$engine) = @_;
+    return sha256_hex("$engine\n",map {read_file("$dir/$_")} @files);
 }
 
 sub existing {
-    my ($engine) = @_;
-    local $failure = "Missing or inconsistent private state. Restore $state and its original Docker volumes together.";
-    private_path($state,0040700);
-    private_path("$state/$_",0100600) for @files,'fingerprint';
-    check(fingerprint($engine) eq read_file("$state/fingerprint"));
-    my $id = read_file("$state/deployment-id");
+    my ($dir,$engine) = @_;
+    local $failure = "Missing or inconsistent private state. Restore $dir and its original Docker volumes together.";
+    private_path($dir,0040700);
+    private_path("$dir/$_",0100600) for @files,'fingerprint';
+    check(fingerprint($dir,$engine) eq read_file("$dir/fingerprint"));
+    my $id = read_file("$dir/deployment-id");
     check($id =~ $uuid);
     return $id;
 }
 
 sub provision {
-    my ($id,$engine) = @_;
+    my ($id,$engine,$revision) = @_;
     local $failure = "Cannot create private files under $state. Check local permissions.";
-    mkdir $state or refuse($failure);
-    write_new("$state/deployment-id",$id);
-    write_new("$state/master-key",run(5,qw(openssl rand -base64 32)));
+    # Publish all private files and the recovery marker together under the launch lock.
+    my $stage = File::Temp->newdir(".$project.new-XXXXXXXX",DIR=>$ENV{HOME});
+    my $dir = $stage->dirname;
+    private_path($dir,0040700);
+    write_new("$dir/deployment-id",$id);
+    write_new("$dir/master-key",run(5,qw(openssl rand -base64 32)));
     for my $key (@files[2..$#files]) {
-        write_new("$state/$key",run(5,qw(openssl rand -hex 24)));
+        write_new("$dir/$key",run(5,qw(openssl rand -hex 24)));
     }
-    write_new("$state/fingerprint",fingerprint($engine));
-    existing($engine);
+    write_new("$dir/fingerprint",fingerprint($dir,$engine));
+    write_new("$dir/pending",$revision);
+    private_path("$dir/pending",0100600);
+    check(existing($dir,$engine) eq $id && read_file("$dir/pending") eq $revision);
+    check(!-e $state && !-l $state);
+    rename $dir,$state or refuse($failure);
 }
 
 sub create_project {
@@ -384,11 +405,11 @@ sub check_project {
     if ($complete) {
         check(names($containers,@services) && names($volumes,@data,@ipc) && names($networks,@networks));
     }
-    my %images;
+    my (%images,%seen);
     for my $name (keys %$containers) {
         my $image = $model->{services}{$name}{image};
         $images{$image} //= inspect('image',$image)->[0];
-        check_container($model,$name,$containers->{$name},$images{$image});
+        check_container($model,$name,$containers->{$name},$images{$image},\%seen);
     }
 }
 
@@ -515,7 +536,7 @@ sub main {
     check(length $engine);
     mkdir "$state.lock" or refuse("Another launch may be active. Check $state.lock.");
     $lock="$state.lock";
-    my $id = (-e $state || -l $state) ? existing($engine) : undef;
+    my $id = (-e $state || -l $state) ? existing($state,$engine) : undef;
     my ($containers,$volumes,$networks)=inventory($id);
     if (@ARGV) {
         check($id);
@@ -548,10 +569,7 @@ sub main {
         private_path($pending,0100600);
         check(read_file($pending) eq $revision);
     }
-    if ($fresh) {
-        provision($id,$engine);
-        write_new($pending,$revision);
-    }
+    provision($id,$engine,$revision) if $fresh;
     print "Starting personal mode. The required store runs separately. Full access trusts an extension with this whole deployment.\n";
     my @live=grep {exists $containers->{$_} && $containers->{$_}{State}{Running}} ('web',@roles,@slots,@base);
     if (@live == 1 + @roles + @slots + @base && -e $stamp) {
@@ -566,7 +584,10 @@ sub main {
         if (-e $stamp) {
             check(same(file_json($stamp),$record));
         } else {
-            write_new($stamp,encode_json($record));
+            my ($fh,$tmp) = tempfile('started-XXXXXXXX',DIR=>$state);
+            print $fh encode_json($record) or refuse($failure);
+            close $fh or refuse($failure);
+            rename $tmp,$stamp or refuse($failure);
             unlink $pending or refuse($failure);
         }
         # Only these inspected, newly created IDs are eligible for rollback.

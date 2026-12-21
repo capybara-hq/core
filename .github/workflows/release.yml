@@ -59,8 +59,9 @@ name: Release
 #   OCI source label (links the package to this repository). Layers are cached in the GitHub Actions
 #   cache per Dockerfile and architecture (shared with ci.yml's docker job on main).
 # - images-publish: per image, joins the two digests into one multi-arch tag set with `docker buildx
-#   imagetools create`. Runs only when every build succeeded, so a release never tags half the images
-#   from one run; the next run builds whatever is still missing.
+#   imagetools create` and saves its immutable index descriptor for this run.
+# - personal-manifest checks the published indexes and their children, then signs with OIDC.
+#   Recovery requires the same run's evidence as described in docs/deploy/release.md.
 #
 # - release-tag: after images-publish pushed the version tag of every image it built, tags the commit
 #   `v<version>` (a GitHub release, marked prerelease / not latest like the images), so the
@@ -252,6 +253,7 @@ jobs:
     outputs:
       version: ${{ steps.plan.outputs.version }}
       push: ${{ steps.plan.outputs.push }}
+      all_tagged: ${{ steps.plan.outputs.all_tagged }}
       latest: ${{ steps.plan.outputs.latest }}
       build: ${{ steps.plan.outputs.build }}
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -282,7 +284,7 @@ jobs:
           fi
           pnpm release:images --mode "$mode"
       - name: Check the release preseed against all pinned archives before pushing images
-        if: steps.plan.outputs.push == 'true'
+        if: steps.plan.outputs.push == 'true' || (steps.plan.outputs.all_tagged == 'true' && github.run_attempt > 1)
         run: pnpm --silent release:bootstrap-preseed | diff -u docker/bootstrap-preseed.json -
 
   images-build:
@@ -409,17 +411,36 @@ jobs:
             tags+=(--tag "$IMAGE:latest")
           fi
           tags+=(--tag "$IMAGE:$VERSION")
-          docker buildx imagetools create "${tags[@]}" \
+          docker buildx imagetools create --metadata-file "$RUNNER_TEMP/index.json" "${tags[@]}" \
             --annotation "index:org.opencontainers.image.source=https://github.com/capybara-hq/core" \
             --annotation "index:org.opencontainers.image.description=Capybara ${IMAGE##*/} $VERSION" \
             --annotation "index:org.opencontainers.image.licenses=Apache-2.0" \
             --annotation "index:org.opencontainers.image.version=$VERSION" \
             "${sources[@]}"
-          docker buildx imagetools inspect "$IMAGE:$VERSION"
+          # Record Buildx's actual index descriptor, never a digest looked up by tag.
+          jq -e --arg image "${IMAGE##*/}" --arg version "$VERSION" --arg revision "$GITHUB_SHA" \
+            --arg run "$GITHUB_RUN_ID" '
+              ."containerimage.descriptor".digest as $digest
+              | select($digest | test("^sha256:[0-9a-f]{64}$"))
+              | {image:$image,version:$version,revision:$revision,run:$run,digest:$digest}
+            ' "$RUNNER_TEMP/index.json" >"$RUNNER_TEMP/${IMAGE##*/}.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: published-index-${{ matrix.target.image }}
+          path: ${{ runner.temp }}/${{ matrix.target.image }}.json
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
 
   personal-manifest:
     needs: [images-plan, images-publish]
-    if: github.ref == 'refs/heads/main' && needs.images-plan.outputs.push == 'true'
+    # Re-run all jobs on the original run to repair a missing signature or asset.
+    # A new run (even for the same SHA) has no access to that run's publications.
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' && needs.images-plan.result == 'success' &&
+      ((needs.images-plan.outputs.push == 'true' && needs.images-publish.result == 'success') ||
+       (needs.images-plan.outputs.all_tagged == 'true' && github.run_attempt > 1 &&
+        needs.images-publish.result == 'skipped'))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -439,6 +460,11 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: published-index-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/published
       - name: Verify both published platforms against this release
         env:
           VERSION: ${{ needs.images-plan.outputs.version }}
@@ -447,8 +473,27 @@ jobs:
         with:
           cosign-release: v3.1.7
       - name: Sign and check the offline release bundle
+        env:
+          VERSION: ${{ needs.images-plan.outputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          cosign sign-blob --yes --bundle personal.sigstore.json personal.json
+          set -euo pipefail
+          tag="v$VERSION"
+          gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" | jq -e \
+            --arg ref "refs/tags/$tag" --arg sha "$GITHUB_SHA" \
+            'all(.[]; .ref != $ref or (.object.type == "commit" and .object.sha == $sha))'
+          if assets=$(gh release view "$tag" --json assets --jq '.assets[].name'); then
+            if grep -Fxq personal.json <<<"$assets"; then
+              gh release download "$tag" -p personal.json --dir existing
+              cmp personal.json existing/personal.json
+            fi
+            if grep -Fxq personal.sigstore.json <<<"$assets"; then
+              gh release download "$tag" -p personal.sigstore.json
+            fi
+          fi
+          if [ ! -f personal.sigstore.json ]; then
+            cosign sign-blob --yes --bundle personal.sigstore.json personal.json
+          fi
           cosign verify-blob --trusted-root packages/kernel/src/packages/sigstore-trusted-root.json \
             --certificate-identity https://github.com/capybara-hq/core/.github/workflows/release.yml@refs/heads/main \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com \
@@ -463,7 +508,7 @@ jobs:
             personal.json
             personal.sigstore.json
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 30
           overwrite: true
 
   release-tag:
@@ -472,7 +517,7 @@ jobs:
     # the run that pushed images tags (a later push with the same version would point the tag at a
     # newer tree); it is idempotent, so "Re-run failed jobs" retries it at the same commit.
     needs: [images-plan, personal-manifest]
-    if: needs.images-plan.outputs.push == 'true'
+    if: "!cancelled() && needs.personal-manifest.result == 'success'"
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -489,11 +534,16 @@ jobs:
           VERSION: ${{ needs.images-plan.outputs.version }}
           LATEST: ${{ needs.images-plan.outputs.latest }}
         run: |
+          set -euo pipefail
           tag="v$VERSION"
-          if gh release view "$tag" --repo "$REPO" >/dev/null 2>&1; then
-            echo "release $tag already exists"
-            exit 0
-          fi
+          check_tag() {
+            gh api "repos/$REPO/git/matching-refs/tags/$tag" | jq -e \
+              --arg ref "refs/tags/$tag" --arg sha "$SHA" --argjson required "$1" '
+                map(select(.ref == $ref)) |
+                (length == 0 and ($required | not)) or
+                (length == 1 and .[0].object.type == "commit" and .[0].object.sha == $sha)'
+          }
+          check_tag false
           args=(--repo "$REPO" --target "$SHA" --title "$tag")
           case "$VERSION" in *-*) args+=(--prerelease) ;; esac
           if [ "$LATEST" != "true" ]; then
@@ -513,4 +563,24 @@ jobs:
           Isolation proxy configuration: https://github.com/$REPO/blob/$tag/docker/extension-engine-proxy/haproxy.cfg
           $preseed
           Changes: see the CHANGELOG.md of each package at this tag."
-          gh release create "$tag" personal.json personal.sigstore.json "${args[@]}" --notes "$notes"
+          if ! gh release view "$tag" --repo "$REPO" >/dev/null; then
+            gh release create "$tag" "${args[@]}" --notes "$notes"
+          fi
+          check_tag true
+          assets=$(gh release view "$tag" --repo "$REPO" --json assets --jq '.assets[].name')
+          missing=()
+          for asset in personal.json personal.sigstore.json; do
+            if grep -Fxq "$asset" <<<"$assets"; then
+              gh release download "$tag" --repo "$REPO" -p "$asset" --dir existing
+              cmp "$asset" "existing/$asset"
+            else
+              missing+=("$asset")
+            fi
+          done
+          if (( ${#missing[@]} )); then
+            gh release upload "$tag" --repo "$REPO" "${missing[@]}"
+          fi
+          check_tag true
+          gh release download "$tag" --repo "$REPO" -p personal.json -p personal.sigstore.json --dir final
+          cmp personal.json final/personal.json
+          cmp personal.sigstore.json final/personal.sigstore.json

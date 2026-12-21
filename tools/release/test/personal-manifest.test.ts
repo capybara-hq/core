@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { personalManifest } from "../src/personal-manifest.js";
+import { personalManifest, publishedIndex } from "../src/personal-manifest.js";
 
 const revision = "a".repeat(40),
   version = "0.1.0-rc.2";
@@ -35,4 +35,22 @@ describe("personal release", () => {
     { digest: `sha256:${"1".padStart(64, "0")}` },
     { os: "darwin" },
   ])("refuses inconsistent release evidence %j", (change) => expect(() => build(change)).toThrow());
+});
+
+it("requires same-run immutable index evidence matching the current version tag", () => {
+  const digest = `sha256:${"a".repeat(64)}`;
+  const record = { version, revision, digest, run: "42", image: "capybara-api" };
+  const resolve = (record: unknown, observed: string) =>
+    publishedIndex(record, { version, revision, run: "42", image: "capybara-api" }, observed);
+  expect(resolve(record, digest)).toBe(digest);
+  for (const change of [
+    { version: "wrong" },
+    { revision: "b".repeat(40) },
+    { image: "capybara-web" },
+    { run: "41" },
+    { digest: "latest" },
+  ])
+    expect(() => resolve({ ...record, ...change }, digest)).toThrow();
+  expect(() => resolve(record, `sha256:${"f".repeat(64)}`)).toThrow();
+  expect(() => resolve(undefined, digest)).toThrow();
 });

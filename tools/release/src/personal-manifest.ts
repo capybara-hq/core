@@ -86,13 +86,32 @@ function docker(...args: string[]) {
   return execFileSync("docker", args, { encoding: "utf8" }).trim();
 }
 
-// The push-by-digest output can itself be an index with SBOM and provenance.
-// Pin the unique runnable child of the published multi-arch index instead.
+interface Publication {
+  image: string;
+  version: string;
+  revision: string;
+  run: string;
+}
+
+// Only the publishing job's Buildx result authorizes an index. A mutable version tag
+// can veto a release if it moved, but cannot select the bytes that get signed.
+export function publishedIndex(record: unknown, expected: Publication, observed: string) {
+  assert.match(observed, /^sha256:[0-9a-f]{64}$/);
+  assert.deepEqual(record, { ...expected, digest: observed });
+  return (record as Publication & { digest: string }).digest;
+}
+
 function inspectPublished(version: string, role: Role, arch: Arch): Evidence {
-  const repo = `ghcr.io/capybara-hq/capybara-${role}`;
-  const index = JSON.parse(
-    docker("buildx", "imagetools", "inspect", "--raw", `${repo}:${version}`),
-  );
+  const name = `capybara-${role}`;
+  const repo = `ghcr.io/capybara-hq/${name}`;
+  const { GITHUB_SHA: revision, GITHUB_RUN_ID: run, RUNNER_TEMP: temp } = process.env;
+  assert(revision && run && temp);
+  const published = JSON.parse(readFileSync(join(temp, "published", `${name}.json`), "utf8"));
+  const description = docker("buildx", "imagetools", "inspect", `${repo}:${version}`);
+  const observed = description.match(/^Digest:\s+(sha256:[0-9a-f]{64})\s*$/m)?.[1];
+  assert(observed);
+  const pinned = publishedIndex(published, { image: name, version, revision, run }, observed);
+  const index = JSON.parse(docker("buildx", "imagetools", "inspect", "--raw", `${repo}@${pinned}`));
   const matches = index.manifests.filter(
     (m: { platform?: { os: string; architecture: string } }) =>
       m.platform?.os === "linux" && m.platform.architecture === arch,

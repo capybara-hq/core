@@ -324,7 +324,7 @@ describe("release.yml", () => {
 
     it("runs only after the images of this run were pushed and tagged", () => {
       expect(job.needs).toEqual(["images-plan", "personal-manifest"]);
-      expect(job.if).toBe("needs.images-plan.outputs.push == 'true'");
+      expect(job.if).toContain("needs.personal-manifest.result == 'success'");
     });
 
     it("can only write contents: no packages, npm token or id-token, nothing checked out", () => {
@@ -340,7 +340,10 @@ describe("release.yml", () => {
       });
       const r = run?.run ?? "";
       expect(r).toContain('tag="v$VERSION"');
-      expect(r).toMatch(/if gh release view "\$tag"[^\n]*; then\s+echo[^\n]*\s+exit 0/);
+      expect(r).toContain("git/matching-refs/tags/");
+      expect(r).toContain("gh release upload");
+      expect(r).toContain("cmp");
+      expect(r).not.toContain("--clobber");
       expect(r).toContain('--target "$SHA"');
     });
 
@@ -502,4 +505,15 @@ it("signs the personal manifest only on main after publication of the architectu
   expect(verify).toContain("--certificate-github-workflow-ref refs/heads/main");
   expect(verify).not.toContain("--offline");
   expect(jobText(wf.jobs["release-tag"] as Job)).toContain("personal.sigstore.json");
+});
+
+it("recovers only on reruns with same-run index evidence and checks existing signatures", () => {
+  const publish = jobText(wf.jobs["images-publish"] as Job);
+  expect(publish).toContain("--metadata-file");
+  expect(publish).toContain("published-index-");
+  const manifest = wf.jobs["personal-manifest"] as Job;
+  expect(manifest.if).toContain("github.run_attempt > 1");
+  expect(manifest.if).toContain("all_tagged");
+  expect(jobText(manifest)).toContain("published-index-*");
+  expect(jobText(manifest)).toContain("gh release download");
 });

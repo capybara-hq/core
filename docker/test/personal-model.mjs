@@ -43,6 +43,8 @@ assert.deepEqual(
 );
 
 // Build an inspect fixture independent of the host Docker context.
+const plugins = "/var/lib/capybara/plugins";
+assert(readFileSync("docker/kernel.Dockerfile", "utf8").split("\n").includes(`VOLUME ${plugins}`));
 const containers = {},
   images = {},
   resources = {};
@@ -52,7 +54,11 @@ for (const [name, s] of Object.entries(model.services)) {
   const entry = slot ? ["/slot"] : ["/fixture"];
   images[s.image] ??= {
     Id: `sha256:${hash(s.image)}`,
-    Config: { Entrypoint: entry, Env: role ? [`CAPYBARA_ROLES=${name}`] : [] },
+    Config: {
+      Volumes: [...roles, "init", "ipc-init"].includes(name) ? { [plugins]: {} } : {},
+      Entrypoint: entry,
+      Env: role ? [`CAPYBARA_ROLES=${name}`] : [],
+    },
   };
   const image = images[s.image];
   const args = [...(s.entrypoint ?? entry), ...(s.command ?? [])].map((a) =>
@@ -115,6 +121,15 @@ for (const [name, s] of Object.entries(model.services)) {
       RW: !v.read_only,
     })),
   };
+  for (const Destination of Object.keys(image.Config.Volumes)) {
+    containers[id].Mounts.push({
+      Name: hash(name + Destination),
+      Driver: "local",
+      Type: "volume",
+      Destination,
+      RW: true,
+    });
+  }
 }
 for (const kind of ["volume", "network"]) {
   resources[kind] = {};

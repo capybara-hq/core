@@ -42,4 +42,30 @@ for my $change (
  $change->($copy);
  ok(!eval {check_container($m,$slot,$copy,$image);1},'refuses unsafe inspected slot');
 }
+my $plugins='/var/lib/capybara/plugins';
+for my $name (qw(api worker gateway init ipc-init)) {
+ my ($kernel)=grep {$_->{Config}{Labels}{'com.docker.compose.service'} eq $name} values %{$fixture->{container}};
+ my $base=$fixture->{image}{$kernel->{Config}{Image}};
+ ok(eval {check_container($m,$name,$kernel,$base);1},"accepts $name with inherited plugin volume");
+ next unless $name eq 'api';
+ for my $change (
+  sub {pop @{$_[0]{Mounts}}},
+  sub {push @{$_[0]{Mounts}}, $_[0]{Mounts}[-1]},
+  sub {delete $_[1]{Config}{Volumes}{$plugins}},
+  sub {$_[1]{Config}{Volumes}{'/other'}={}; $_[0]{Mounts}[-1]{Destination}='/other'},
+  sub {$_[0]{Mounts}[-1]{Name}='named'},
+  sub {$_[0]{Mounts}[-1]{Driver}='other'},
+  sub {$_[0]{Mounts}[-1]{RW}=0},
+  sub {$_[0]{HostConfig}{Mounts}=[{Target=>$plugins}]},
+  sub {$_[0]{HostConfig}{Binds}=["other:$plugins:rw"]},
+ ) {
+  my ($copy,$img)=@{decode_json(encode_json([$kernel,$base]))};
+  $change->($copy,$img);
+  ok(!eval {check_container($m,$name,$copy,$img);1},'rejects missing or substituted plugin volume');
+ }
+ my $other=decode_json(encode_json($c));
+ push @{$other->{Mounts}},$kernel->{Mounts}[-1];
+ local $image->{Config}{Volumes}={$plugins=>{}};
+ ok(!eval {check_container($m,$slot,$other,$image);1},'slot cannot inherit kernel volume');
+}
 done_testing();

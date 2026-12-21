@@ -39,6 +39,15 @@ echo '-- tampered' >>docker/db-roles.sql
 refuse tampered
 mv "$home/original" docker/db-roles.sql
 test ! -e "$state"
+# A failed second key must leave a fresh launch possible.
+for fault in provision provision-interrupt; do
+  refuse "$fault"
+  test -f "$home/keygen-failed"
+  rm "$home/keygen-failed"
+  test ! -e "$state"
+  test ! -e "$home/up"
+  test -z "$(find "$home" -name '.capybara-personal.new-*' -print)"
+done
 # Resume a partial first create without replacing any existing private file.
 refuse partial
 test -f "$state/pending"
@@ -51,7 +60,7 @@ test ! -e "$state/pending"
 cmp "$state/fingerprint" "$home/fingerprint"
 cp -R "$state" "$home/snapshot"
 launch
-for fault in engine foreign missing command; do refuse "$fault"; done
+for fault in engine foreign missing command shared substituted; do refuse "$fault"; done
 test ! -e "$home/stopped"
 if grep -q synthetic-private-value "$home/log" "$home/output" "$home/model"; then exit 1; fi
 : >"$home/log"

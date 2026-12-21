@@ -34,6 +34,11 @@ if ($tool eq 'curl') {
     exit 0;
 }
 if ($tool eq 'uuidgen') {print "00000000-0000-4000-8000-000000000000";exit}
+if ($tool eq 'openssl' && $failure =~ /^provision(-interrupt)?$/ && $action eq 'rand -hex 24') {
+    mark('keygen-failed');
+    kill 'TERM',getppid() if $failure eq 'provision-interrupt';
+    exit 1;
+}
 if ($tool eq 'openssl') {print "synthetic-private-value";exit}
 if ($tool eq 'git') {print '2'x40;exit}
 die unless $tool eq 'docker';
@@ -60,6 +65,12 @@ my $stopped=-f "$home/stopped";
 for my $c (values %{$fixture->{container}}) {
     $c->{State}{Running}=JSON::PP::false if $stopped;
     $c->{Config}{Labels}{'dev.capybara.personal'}='foreign' if $failure eq 'foreign';
+    if ($failure eq 'shared' || $failure eq 'substituted') {
+        for my $mount (@{$c->{Mounts}}) {
+            next unless $mount->{Destination} eq '/var/lib/capybara/plugins';
+            $mount->{Name} = $failure eq 'shared' ? 'a' x 64 : 'other';
+        }
+    }
     next unless $c->{Name} =~ /store-api-control/;
     $c->{Config}{Cmd}[0]='bad' if $failure eq 'command';
 

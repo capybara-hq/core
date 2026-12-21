@@ -125,6 +125,11 @@ describe("planImages", () => {
       expect(latestOf(p)).toBe(false);
     });
 
+    it("permits evidence-based recovery only when all tags are present and real publishing is allowed", () => {
+      expect(planImages({ ...base, mode: "auto", tags: all("present") }).allTagged).toBe(true);
+      expect(planImages({ ...base, mode: "dry-run", tags: all("present") }).allTagged).toBeFalsy();
+      expect(planImages({ ...base, mode: "manual", tags: all("missing") }).allTagged).toBeFalsy();
+    });
     it("does nothing when every image already has the version tag", () => {
       const p = planImages({ ...base, mode: "auto", tags: all("present") });
       expect(p).toMatchObject({ push: false, build: [] });
