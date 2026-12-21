@@ -306,7 +306,7 @@ start and every 10 min, and stores its result in PG:
   | `runtime-foreign` | `runtimeClassName` is `capybara-probe-foreign`, an existing class with handler `runsc` outside the configured set | VAP |
   | `runtime-missing` | no `runtimeClassName` | VAP |
   | `cap-extra` | `add` gains `SYS_ADMIN` (outside baseline) | PSA and VAP |
-  | `cap-baseline-extra` | `add` gains `NET_RAW` (inside baseline, outside the four) | VAP |
+  | `cap-baseline-extra` | `add` gains `NET_BIND_SERVICE` (allowed by [Baseline](https://kubernetes.io/docs/concepts/security/pod-security-standards/#baseline), outside the four) | VAP |
   | `privilege-escalation` | `allowPrivilegeEscalation: true` | VAP |
   | `privileged` | `privileged: true` | PSA and VAP |
   | `host-path` | an added `hostPath` volume | PSA and VAP |
