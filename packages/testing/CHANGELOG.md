@@ -1,5 +1,23 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.120
+
+### Patch Changes
+
+- 960cb88: Allow isolated extensions to use declared device services, loopback grants and site access
+  in catalog 22. Host services still require device full access. Remove the deviceAccessFixture
+  test switch and use the reviewed revision grant in the isolation harness.
+  
+  During a rolling upgrade, catalog 21 replicas can stop or refuse host services approved
+  under catalog 22 with device full access alone. They fail closed until upgraded. This
+  temporary availability impact does not grant additional authority.
+- Updated dependencies [960cb88]
+- Updated dependencies [e0b8834]
+- Updated dependencies [32f27f8]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.147
+  - @capybara-hq/kernel@0.1.0-rc.213
+  - @capybara-hq/plugin-tools@0.1.0-rc.49
+
 ## 0.1.0-rc.119
 
 ### Patch Changes
