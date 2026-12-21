@@ -1,0 +1,12 @@
+{
+  "integrity": "sha512-V9n2/Ah8RwJj1mIP9zgafrKTS84KOGEmcZgCjdJSNzDeRM/gkCUeYwi8ecpe0XUx8NGKbNLffke0vbrmFfcOwA==",
+  "sha256": "9b9e27b8d0ebb7892bd0fb88b63f5ee97ceb0faef9f73e00a701ec29dda0d2d9",
+  "hashes": {
+    ".capybara-plugin/plugin.json": "a04248ae441780441bcc771fe09f3f89fa018caa7f64a371a29e3c5a3404275f",
+    "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "NOTICE": "6ccedbd361c1c3edf12334955c7b72a58f6696a0ed16435cfe414a21b0060822",
+    "dist/index.mjs": "75d645fe77eb87496959dab2e51bcace614ec9801a4d7e60804ba21ca592b72a",
+    "icon.svg": "ae5ff5c57510902f61713beb4681ce27460d689b1d8fa50f2e9ff045cf1d58fb",
+    "package.json": "0d3c539419e0d24b2b785ba6ae7de2eb822d99327039faa4dbb4d6d407acbcf9"
+  }
+}
