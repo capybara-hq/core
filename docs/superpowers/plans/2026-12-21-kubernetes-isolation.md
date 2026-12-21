@@ -238,9 +238,12 @@ Phase 1 qualifies B1 and E1–E3 together in E4 before retiring the dedicated En
 
 ### K3: readiness probes (high)
 
-DK1 exports `runDeviceProbe({ db, config, deploymentId, targets }, signal): Promise<boolean>`
+DK1 exports `runDeviceProbe({ db, txHost, config, deploymentId, targets }, signal): Promise<boolean>`
 and `DeviceProbeTargets` from `sandbox/kubernetes/device-probe.ts`. DK1 owns device results
-in the platform table `device_kubernetes_probe`. K3 owns separate extension results, injects
+in the platform table `device_kubernetes_probe`. K3 passes a `TransactionHost` for the
+result writer only. Perform network checks outside transactions. Commit success or
+failure in a separate `requires_new` transaction. The read-only `attestDeviceCluster`
+does not take a transaction host. K3 owns separate extension results, injects
 `() => Promise<SandboxProbe>` into K2 (closed when absent) and calls the device probe at
 startup and from the ten-minute locked job. Verify cluster UID, namespace and policy digest
 including normalized targets at every device attest. Require a matching success no older
