@@ -459,7 +459,12 @@ function clusterField<T extends z.ZodType>(schema: T, description: string) {
   return platformOnly(schema.meta(meta({ description })));
 }
 const runtimeClass = clusterField(
-  objectName.default("capybara-gvisor"),
+  objectName
+    .refine(
+      (name) => name !== "capybara-probe-foreign" && name !== "capybara-probe-runc",
+      "Probe RuntimeClasses are reserved for dry-run admission checks",
+    )
+    .default("capybara-gvisor"),
   "Name of the sandbox RuntimeClass with the runsc handler.",
 );
 const deviceCluster = z
