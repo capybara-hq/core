@@ -213,6 +213,11 @@ describe("planFromFiles: by diff", () => {
     ]) {
       expect(plan(file).docker, file).toBe(true);
     }
+    expect(plan("tools/release/src/personal-manifest.ts")).toMatchObject({
+      all: false,
+      docker: true,
+    });
+    expect(plan("tools/release/src/unrelated.ts").docker).toBe(false);
     const workflow = readFileSync(
       new URL("../../../.github/workflows/ci.yml", import.meta.url),
       "utf8",
@@ -423,11 +428,11 @@ describe("planFromFiles: by diff", () => {
     expect(plan("docs/config.md").testDirs).toEqual(["tools/checks"]);
   });
 
-  it("release.yml runs only tools/release, whose workflow tests read it", () => {
+  it("release.yml selects release tests and the personal launcher smoke", () => {
     expect(plan(".github/workflows/release.yml")).toMatchObject({
       all: false,
       testDirs: ["tools/checks", "tools/release"],
-      docker: false,
+      docker: true,
       e2e: false,
     });
   });

@@ -146,8 +146,9 @@ The test uses a locally built image and a synthetic brokered provider. It requir
 BuildKit, host networking, bind mounts, default seccomp and cgroup v2 swap limits.
 Missing prerequisites fail the enabled test. Both replicas must stop serving a revoked
 grant. Losing only one supervisor must leave the other replica able to read and write.
-Changes under `packages/testing` directly select the Docker job because it owns the
-fixture and launch test. Changes under `docker/` already run the full plan.
+The offline fixture imports `tools/release/src/personal-manifest.ts`, which binds
+`.github/workflows/release.yml`. Either file selects the Docker job on its own.
+Changes under `packages/testing/` and `docker/` already run the full plan.
 
 ## The isolation-load job (advisory)
 

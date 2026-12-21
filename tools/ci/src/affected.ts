@@ -160,13 +160,13 @@ const ALWAYS_WITH_TESTS = "tools/checks";
  * (`pnpm pack-plugin`) and installs it into the running stack. Everything under docker/ (Dockerfiles, compose files, the
  * smoke script) and the root .dockerignore belong to no package, so they already run everything.
  */
-// The personal storage test builds its synthetic plugin and runs the deployed slot protocol.
-const DOCKER_ROOTS = [
-  "apps/capybara",
-  "plugins/model-fake",
-  "packages/plugin-tools",
-  "packages/testing",
-];
+const DOCKER_ROOTS = ["apps/capybara", "plugins/model-fake", "packages/plugin-tools"];
+
+// The offline launcher fixture imports the manifest generator, which binds the workflow.
+const PERSONAL_SMOKE_INPUTS = new Set([
+  "tools/release/src/personal-manifest.ts",
+  ".github/workflows/release.yml",
+]);
 
 /**
  * The web image's side of the docker job. A change to the web app's or the design system's sources
@@ -403,7 +403,11 @@ export function planFromFiles(files: string[], ws: Workspace): Plan {
     web,
     visual: web,
     e2e: manifestChanged || hits(["apps/web", "apps/capybara", ...e2ePlugins]),
-    docker: manifestChanged || hits(DOCKER_ROOTS) || webImageChanged(files, ws, depsOf),
+    docker:
+      manifestChanged ||
+      files.some((f) => PERSONAL_SMOKE_INPUTS.has(f.trim())) ||
+      hits(DOCKER_ROOTS) ||
+      webImageChanged(files, ws, depsOf),
     bootstrapNetwork: files.some(isBootstrapNetworkInput),
     deviceOs: files.some(isDeviceOsInput),
   };
