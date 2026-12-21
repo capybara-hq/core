@@ -1,9 +1,10 @@
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
-import { envOverrides } from "../../src/config/env.js";
+import { envForProvenance, envOverrides } from "../../src/config/env.js";
 import { ConfigError } from "../../src/config/types.js";
 
 describe("envOverrides 冲突检测的边界", () => {
@@ -119,6 +120,30 @@ it("loads only schema secrets from files and refuses ambiguous or unavailable va
     expect(envOverrides({ CAPYBARA_MASTER_KEY_PREVIOUS_FILE: file })).toEqual({
       masterKeyPrevious: ["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="],
     });
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+it("bounds secret files and rejects invalid UTF-8 and non-regular sources", () => {
+  const dir = mkdtempSync(join(tmpdir(), "secret-reader-"));
+  try {
+    const file = join(dir, "file");
+    const read = (path: string) => envOverrides({ CAPYBARA_DB__URL_FILE: path });
+    expect(() => read(file)).toThrow(/ENOENT/);
+    expect(envForProvenance({ CAPYBARA_DB__URL_FILE: file })).toEqual({ db: { url: true } });
+    expect(() => read(dir)).toThrow(/regular file/);
+    writeFileSync(file, Buffer.from([0xff]));
+    expect(() => read(file)).toThrow(ConfigError);
+    writeFileSync(file, "x\n\n");
+    expect(read(file)).toEqual({ db: { url: "x\n" } });
+    writeFileSync(file, "a".repeat(65537));
+    expect(() => read(file)).toThrow(/64 KiB/);
+    if (process.platform !== "win32") {
+      const fifo = join(dir, "fifo");
+      execFileSync("mkfifo", [fifo]);
+      expect(() => read(fifo)).toThrow(/regular file/);
+    }
   } finally {
     rmSync(dir, { recursive: true });
   }

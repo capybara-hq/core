@@ -1,4 +1,4 @@
-import { envOverrides } from "./env.js";
+import { envForProvenance } from "./env.js";
 
 /**
  * 部署级插件配置某个字段的来源（D8 / C10）：启动配置文件、Nacos，或环境变量（优先级最高）。
@@ -46,7 +46,7 @@ export function extensionConfigSources(
 ): Record<string, Record<string, ConfigSourceKind>> {
   const out: Record<string, Record<string, ConfigSourceKind>> = {};
   if (isPlainObject(raw)) mark(out, raw.extensionConfig, kind);
-  mark(out, envOverrides(env).extensionConfig, "env");
+  mark(out, envForProvenance(env).extensionConfig, "env");
   return out;
 }
 
