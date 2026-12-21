@@ -149,9 +149,32 @@ take only the following required stages, always moving forward.
    profile singleton and lease rows by incarnation UUID. Prelock the sorted
    set before expiry pruning. Renew takes profile then lease. Release takes
    lease alone. Neither goes back for a grant.
-4. Lock policy then attempts by operation UUID. Read validation state from
-   the locked rows. Do no earlier-stage writes or locking reads from here.
-   A policy-only withdrawal needs no later lookup of a live grant.
+4. Finish with **global grant epoch → cleanup policy → cleanup attempts**
+   (attempts in operation UUID order). Any transaction that can touch both
+   fences must first lock `extension_grant_epoch` at `id = 1` with
+   `SELECT ... FOR UPDATE`, then lock or insert the policy singleton, then
+   lock attempts. Fail closed on a missing global row. A pure attempt or
+   policy path may skip the global lock only if it cannot cause a grant
+   epoch bump, including via deferred work. Never acquire a skipped lock
+   later. A policy-only withdrawal needs no later live grant lookup.
+
+Use one finalization routine for explicit settlement and the 0309 deferred
+constraint trigger. Both take the global row first, even when the current
+fact appears unrelated to a grant. An earlier deferred bump already owns
+that row. If finalization runs first, its lock lasts through commit, so
+the existing bump updates a row already held. This protocol is independent
+of table write order, event queue order and trigger names. Leave 0234 and
+0235 unchanged. Prelocking neither increments the counter nor sets the
+transaction-local bump marker. Preserve the existing once-per-transaction
+bump and audit-only exclusions.
+
+After entering stage 4 forbid new upstream locks, writes to monitored
+tables, early constraint firing during business writes and deferred work
+that would acquire an earlier lock. Finish all required upstream locking
+for audit and foreign keys beforehand. A later callback may reuse an
+already held lock or return on empty facts. It cannot discover new rows
+to lock out of order. Reject late mutations and roll back the transaction.
+Keep this final section short, with no network work.
 
 Split `ProfileStore.acquire`'s joined share lock into ordered install and grant
 locks, recheck the exact package match, then acquire profile and lease. Use
@@ -167,13 +190,12 @@ A restore cannot implicitly approve cleanup.
 Use row triggers in 0309 to append transaction-private change facts to a
 platform staging table keyed by transaction ID and event sequence. Capture
 old and new identity, kind and authority-field change flags only. Do not
-lock policy in these early triggers. A deferred constraint trigger consumes
-the transaction's facts at commit under the policy lock. Approval explicitly
-flushes them at stage 4 before deciding consent. Deferred callbacks find
-consumed facts empty. Rollback discards facts and decisions together.
-Prohibit further affected writes after explicit finalization. For unplanned
-writers, later facts must still invalidate at commit. Keep staging rows out
-of shared authority and forbid bypass via truncation or disabled triggers.
+lock either fence in these early triggers. The shared stage 4 routine
+consumes the transaction's facts at commit for implicit writers or during
+explicit settlement before deciding consent. Deferred callbacks find
+explicitly consumed facts empty. Rollback discards facts and decisions
+together. Keep staging rows out of shared authority and forbid bypass via
+truncation or disabled triggers.
 
 | Fact affecting the personal store | Decision |
 | --- | --- |
@@ -311,7 +333,7 @@ profile freshness. Schedule checks only while work exists. A missed event
 cannot authorize a new send. Recheck after every asynchronous preparation.
 
 Prepare the exact signed request and guarded connection first. Serialize the
-final one-use claim with withdrawal by locking the policy and checking the
+final one-use claim with withdrawal using stage 4 and checking the
 attempt, binding, cause, deadline and live profile in a short transaction.
 Atomically change reserved to spent and record dispatch intent before external
 I/O. Commit is the logical dispatch point. An earlier withdrawal prevents the
@@ -546,8 +568,14 @@ and failed cleanup must remain visible independently of caller cancellation.
 
 In acceptance tests, track GET connection release separately from upload cleanup.
 Pair successful creates and aborts by exact path and ID inside the gateway.
-Require the identical incoming `req.socket` object. Track extra connection
-attempts separately from failed HTTP responses. Gate ID delivery and abort
+Set the positive gateway's `keepAliveTimeout` to 70,000 ms before accepting
+connections. Check the actual client-facing HTTP/1.1 Create response for
+persistent connection semantics and a `Keep-Alive` timeout of at least
+70 seconds. Remove upstream hop-by-hop connection headers on this test
+response so the gateway advertises its own lifetime. Client settings alone
+cannot prove the peer will retain the socket. Require the identical incoming
+`req.socket` object. Track extra connection attempts separately from failed
+HTTP responses. Gate ID delivery and abort
 acknowledgement independently, using isolated deployments or two uploads
 under one revocation. Record revoke entry to public rejection and first
 cancellation to cleanup terminal on the same role clock per operation.

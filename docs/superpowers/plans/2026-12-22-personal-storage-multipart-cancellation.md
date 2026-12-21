@@ -128,6 +128,24 @@ Keep production dispatch disabled until all authority checks are connected.
   config clear and profile switch. Check sorted prelocks, zero deadlocks,
   no lock upgrades, stale-plan rejection and post-wait identity. Exercise
   zero-restore and restore paths with a just-opened generation.
+- [ ] Test the stage 4 order with two independent PG connections. Use
+  disjoint rows so only the global epoch and cleanup policy contend.
+  A changes a storage grant then a monitored catalog row. B changes a
+  different monitored catalog row first, then a different storage grant.
+  Run explicit versus deferred settlement, swap roles, then run both
+  deferred. Keep migrations 0234 and 0235 unchanged.
+- [ ] After both write sets are complete, gate B with the global row held
+  before policy acquisition (in the test only, fire the queued
+  `grant_epoch` constraints at this final boundary). Run A's explicit
+  flush followed by commit, or commit directly for the deferred path.
+  Use `pg_blocking_pids` from B to establish that A waits for B.
+  Verify B can lock policy with `FOR UPDATE NOWAIT` and commit, releasing A.
+  With reversed order A already holds policy while waiting for the global
+  row, so B fails immediately. Bound the wait for blocking evidence. Repeat with
+  the natural deferred queue and both commit orders. Assert no deadlock,
+  timeout or retry, two committed global bumps for two qualifying writers,
+  invalidated old reservations and empty staging. Roll back one writer
+  separately and require only the survivor's bump and policy effects.
 - [ ] Let A reserve and B withdraw the whole revision alone. In both timing
   windows verify ordinary shutdown before release and exactly one matched
   abort under the surviving policy. Repeat with B withdrawing the alias
@@ -158,6 +176,14 @@ Keep production dispatch disabled until all authority checks are connected.
   traffic including GET, parts and operator probes. A failed extra connection
   is still an attempted reconnect. Instrument the guarded connector as well
   as gateway accepts to catch failures before HTTP.
+- [ ] Set the positive HTTPS gateway's `server.keepAliveTimeout = 70_000`
+  before accepting sockets. Strip upstream hop-by-hop `Connection` and
+  `Keep-Alive` headers on the test response. Assert at the actual downstream
+  client that Create returns a persistent HTTP/1.1 connection and a parsed
+  `Keep-Alive: timeout=70` or longer. Fail on missing, malformed, shorter
+  or closing responses even when the client idle limit is 70 seconds.
+  Verify socket identity again after the idle interval. Keep the shorter
+  peer and forced-close negative controls separate.
 - [ ] Use independent deployments or two independently keyed uploads under
   one revocation. For known ID require `beginMultipart` success before revoke.
   For pending ID hold the successful upstream Create response before ID
