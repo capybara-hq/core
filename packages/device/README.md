@@ -324,8 +324,10 @@ again from the desired shell. If the command is missing, the launcher logs a war
 the recorded Node and package paths when both are available. Otherwise it exits with a repair
 hint in the macOS service log or Linux user journal.
 
-`capybara-device doctor [-c <connection>] [--json]` runs the same read-only check as
-`service status`. A matching live PID record supplies the running Node path and version.
+The launcher and its directory must belong to the current user and deny write access to
+group and others. Installation rejects symlinks and replaces the script atomically.
+
+For `capybara-device service status`, a matching live PID record supplies the running Node path and version.
 Warnings indicate a difference from the CLI's Node or a version outside the package's
 `engines.node` requirement. Older records without runtime details report unknown.
 

@@ -64,8 +64,6 @@ export const USAGE = `Usage:
                                   Run at login as a user service, or remove it
   capybara-device service start|stop|restart [-c <connection>]
                                   Start, stop or restart the login service
-  capybara-device doctor [--json] [-c <connection>]
-                                  Diagnose the login service and its Node runtime
   capybara-device service status [--json] [-c <connection>]
                                   Report whether the login service is loaded, what is running,
                                   and whether it is older than the installed program
@@ -163,8 +161,6 @@ export function parseCommandLine(argv: string[]): Command {
       }
       return { command: "drain", wait: true, timeoutSeconds: seconds, ...connection };
     }
-    case "doctor":
-      return parseCommandLine(["service", "status", ...rest]);
     case "service": {
       const { values, positionals } = parse(rest, {
         json: { type: "boolean" },

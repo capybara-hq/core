@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 import { type ProcessChecks, type RunningProgram, readRunning } from "../pid.js";
 import { hasLoginService, pendingUninstallPath } from "../service/installed.js";
 import { plistContent, plistPath, type ServiceSpec } from "../service/launchd.js";
-import { SERVICE_LAUNCHER } from "../service/launcher.js";
+import { installLauncher } from "../service/launcher.js";
 import {
   confirmedUnloaded,
   defaultRunSystem,
@@ -103,6 +103,7 @@ export async function serviceCommand(
     const jsonStatus = action === "status" && options.json === true;
     if (deps.platform === "darwin" || deps.platform === "linux") {
       if (jsonStatus) return statusJson(deps, run);
+      if (action === "install") installLauncher(spec.launcherPath);
     }
     if (deps.platform === "darwin") return await launchd(action, spec, deps, run);
     if (deps.platform === "linux") return await systemd(action, spec, deps, run);
@@ -432,7 +433,6 @@ async function launchd(
     mkdirSync(dirname(file), { recursive: true });
     mkdirSync(spec.stateDir, { recursive: true });
     if (existsSync(file) || loaded()) await bootout();
-    writePrivate(spec.launcherPath, SERVICE_LAUNCHER);
     writeFileSync(file, plistContent(spec));
     if (!(await bootstrap())) return 1;
     deps.out(`Installed ${file}; capybara-device now starts at login.`);
@@ -517,7 +517,6 @@ async function systemd(
   }
   if (action === "install") {
     mkdirSync(dirname(file), { recursive: true });
-    writePrivate(spec.launcherPath, SERVICE_LAUNCHER);
     writeFileSync(file, unitContent(spec));
     run("systemctl", ["--user", "daemon-reload"]);
     run("systemctl", ["--user", "enable", unit]);

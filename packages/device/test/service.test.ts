@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -191,6 +192,31 @@ describe("service command", () => {
     };
   }
 
+  it.each(["writable directory", "writable script", "linked directory", "linked script"])(
+    "refuses a %s before notifying the manager",
+    async (kind) => {
+      const dir = join(home, ".capybara", "device");
+      const file = join(dir, "service.sh");
+      const target = join(home, "target");
+      mkdirSync(dirname(dir), { recursive: true });
+      if (kind === "linked directory") {
+        mkdirSync(target);
+        symlinkSync(target, dir);
+      } else {
+        mkdirSync(dir);
+        if (kind === "writable directory") chmodSync(dir, 0o770);
+        if (kind === "linked script") symlinkSync(target, file);
+        if (kind === "writable script") {
+          writeFileSync(file, "old");
+          chmodSync(file, 0o602);
+        }
+      }
+      expect(await serviceCommand("install", { ...base(), platform: "linux" })).toBe(1);
+      expect(lines.join(" ")).toContain("Unsafe service launcher");
+      expect(calls).toEqual([]);
+    },
+  );
+
   it.each(["linux", "darwin"] as const)(
     "resolves PATH at every %s start, then falls back or explains how to repair",
     async (platform) => {
@@ -220,6 +246,13 @@ printf '%s|%s|%s' '${tag}' "$$" "$*"
       };
       expect(await serviceCommand("install", deps)).toBe(0);
       expect(statSync(launcher).mode & 0o777).toBe(0o600);
+      for (const file of [dirname(launcher), launcher]) {
+        expect(statSync(file).uid).toBe(process.getuid?.());
+        expect(statSync(file).mode & 0o022).toBe(0);
+      }
+      const inode = statSync(launcher).ino;
+      expect(await serviceCommand("install", deps)).toBe(0);
+      expect(statSync(launcher).ino).not.toBe(inode);
       expect(readFileSync(launcher, "utf8")).not.toContain(home);
       const unit = readFileSync(
         platform === "linux" ? unitPath(home) : plistPath(home, id),
@@ -774,14 +807,12 @@ printf '%s|%s|%s' '${tag}' "$$" "$*"
       kill: (() => true) as typeof process.kill,
       ps: () => ({ command: "node capybara-device start" }),
     };
-    for (const cmd of [["doctor"], ["service", "status"]]) {
-      out.length = 0;
-      expect(await runCli(cmd, io)).toBe(0);
-      expect(out.join(" ")).toContain("/old/node");
-      expect(out.join(" ")).toContain("v22.11.0");
-      expect(out.join(" ")).toContain("shell");
-      expect(out.join(" ")).toContain(">=22.12");
-    }
+    out.length = 0;
+    expect(await runCli(["service", "status"], io)).toBe(0);
+    expect(out.join(" ")).toContain("/old/node");
+    expect(out.join(" ")).toContain("v22.11.0");
+    expect(out.join(" ")).toContain("shell");
+    expect(out.join(" ")).toContain(">=22.12");
     out.length = 0;
     const bin = join(home, "current", "bin", "capybara-device.mjs");
     mkdirSync(dirname(bin), { recursive: true });
@@ -791,7 +822,7 @@ printf '%s|%s|%s' '${tag}' "$$" "$*"
       join(dir, "pid"),
       JSON.stringify({ pid: 4000, nodePath: "/other/node", nodeVersion: "v22.12.0", binPath: bin }),
     );
-    expect(await runCli(["doctor", "--json", "-c", id], io)).toBe(0);
+    expect(await runCli(["service", "status", "--json", "-c", id], io)).toBe(0);
     const report = JSON.parse(out[0] ?? "");
     expect(report).toMatchObject({
       nodePath: "/other/node",
@@ -811,7 +842,7 @@ printf '%s|%s|%s' '${tag}' "$$" "$*"
         binPath: bin,
       }),
     );
-    expect(await runCli(["doctor", "--json"], io)).toBe(0);
+    expect(await runCli(["service", "status", "--json"], io)).toBe(0);
     expect(out[0]).not.toContain("/unrelated/node");
     expect(JSON.parse(out[0] ?? "")).not.toHaveProperty("nodeVersion");
   });
