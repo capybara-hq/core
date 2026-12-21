@@ -10,6 +10,7 @@ import { useTranslations } from "next-intl";
 import { useRef } from "react";
 import { useRouter } from "../i18n/navigation";
 import { avatarValue } from "../lib/agents";
+import { targetAvatar } from "../lib/conversation-targets";
 import {
   archiveConversation,
   type ConversationGroup,
@@ -21,7 +22,6 @@ import { renameWithRow } from "../lib/query/conversation";
 import { devicesQuery } from "../lib/query/devices";
 import { keys } from "../lib/query/keys";
 import { useAppMutation } from "../lib/query/mutation";
-import { conversationTargetsQuery } from "../lib/query/targets";
 import { HOME_PATH } from "../lib/routes";
 import { activeIdFrom } from "./shell/conversations";
 import { useDeviceName } from "./use-device-name";
@@ -36,12 +36,12 @@ export function useTargetIdentity() {
   const t = useTranslations("chat");
   return (target: Pick<Target, "label" | "deviceName" | "deviceAvailable" | "icon">) => ({
     name: `${target.label} · ${target.deviceAvailable ? nameOf({ name: target.deviceName }) : t("deviceDeleted")}`,
-    avatar: target.icon ? { kind: "image" as const, src: target.icon } : null,
+    avatar: targetAvatar(target.icon),
   });
 }
 
-/** Recent rows can outlive the first page of groups. Resolve missing identities from
- * the same device and target lists as the picker, once per page rather than per row. */
+/** Recent rows can outlive the first page of groups. Resolve missing device names
+ * once per page. Icons always belong to the conversation, even after a plugin upgrade. */
 export function useConversationRows(
   rows: ConversationListRow[],
   orgId: string,
@@ -58,27 +58,22 @@ export function useConversationRows(
     )?.target;
   const enabled = rows.some((c) => c.external && !groupOf(c));
   const devices = devicesQuery(orgId);
-  const targets = conversationTargetsQuery(orgId);
   const d = useQuery({ ...devices, enabled, retryOnMount: retryOnMountOf(devices.queryKey) }).data;
-  const t = useQuery({ ...targets, enabled, retryOnMount: retryOnMountOf(targets.queryKey) }).data;
   function agentOf(c: ConversationListRow) {
     if (c.agent) return { name: c.agent.name, avatar: avatarValue(c.agent, orgId) };
     const ext = c.external;
     if (!ext) return { name: c.agentId ?? "", avatar: null };
     const target = groupOf(c);
-    if (target) return identity(target);
+    if (target) return identity({ ...target, icon: ext.icon });
     const device = d?.items.find((item) => item.id === c.deviceId);
-    const icon = t?.targets.find(
-      (item) => item.extension === ext.extension && item.target.key === ext.targetKey,
-    )?.target.icon;
     return d
       ? identity({
           label: ext.label,
           deviceName: device?.name ?? null,
           deviceAvailable: !!device,
-          icon: icon ?? null,
+          icon: ext.icon,
         })
-      : { name: ext.label, avatar: null };
+      : { name: ext.label, avatar: targetAvatar(ext.icon) };
   }
   return rows.map((c) => ({
     id: c.id,

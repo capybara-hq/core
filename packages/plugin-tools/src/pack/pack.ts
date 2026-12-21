@@ -27,6 +27,7 @@ import {
   defineExtension,
   type ExtensionManifest,
   HOST_PROVIDED_PACKAGES,
+  iconProblem,
   PLUGIN_MANIFEST_FILE,
   PLUGIN_MANIFEST_LIMITS,
   type PluginClientSection,
@@ -38,6 +39,7 @@ import {
   parsePluginManifest,
   parseSetupGuide,
   parseThemeFile,
+  pluginIconPaths,
   SDK_VERSION,
   SETUP_GUIDE_PLACE_INFO,
   type StaticExtensionManifest,
@@ -411,7 +413,7 @@ export async function readSourceManifest(
 /**
  * The skills, connector templates, agent templates and icons of a plugin: every file under
  * `skills/`, every `connectors/*.json` and every `agents/*.md` when present, plus the paths
- * `plugin.json` lists (`skills`, `connectorTemplates`, `agents`, `icon`) and the template icons.
+ * `plugin.json` lists (`skills`, `connectorTemplates`, `agents`, `icon`, `icons`) and the template icons.
  * Listed paths must exist, connector template files must parse ({@link parseConnectorTemplateFile})
  * and agent templates too ({@link parseAgentTemplate}), so a package that lies about its content
  * fails here instead of at import. `skills` / `templates` / `agents` count what the kernel will see
@@ -474,6 +476,7 @@ async function contentFiles(
     if (t.icon !== undefined) await addFile(stripDot(t.icon), `${rel} icon`);
   }
   if (m.icon !== undefined) await addFile(stripDot(m.icon), "icon");
+  for (const path of new Set(pluginIconPaths(m))) await addFile(stripDot(path), "named icon");
 
   // Agent templates: listed, else scanned from agents/*.md (sub-agents spec §16.2)
   const agents: string[] = [];
@@ -956,6 +959,14 @@ export async function packPlugin(pluginDir: string, outDir: string): Promise<Pac
     );
   }
   files.set(PLUGIN_MANIFEST_FILE, Buffer.from(manifestText));
+
+  // Validate the exact bytes that will ship, including any package.json file overlaps.
+  for (const path of new Set(pluginIconPaths(parsed))) {
+    const data = files.get(stripDot(path));
+    if (!data) throw new Error(`${label}: missing named icon ${path}`);
+    const problem = iconProblem(path, data);
+    if (problem) throw new Error(`${label}: ${problem}`);
+  }
 
   const tgz = await makeTgz(files);
   await mkdir(outDir, { recursive: true });

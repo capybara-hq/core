@@ -28,6 +28,7 @@ import type {
   PermissionsMismatch,
   SourceDetail,
 } from "./catalog.service.js";
+import { namedIconHashes } from "./catalog-files.js";
 import { gitLocationIdentity } from "./git-source.js";
 import {
   entryCompatible,
@@ -459,6 +460,7 @@ export async function writeCatalogVersion(
       item_id: id,
       version,
       manifest: JSON.stringify(w.manifest),
+      icons: JSON.stringify(namedIconHashes(w.manifest, w.files)),
       appearance_order: w.appearanceOrder,
       source: w.source.source,
       source_ref: w.source.ref,

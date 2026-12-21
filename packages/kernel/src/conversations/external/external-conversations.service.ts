@@ -48,6 +48,7 @@ import {
 } from "../../extensions/capability-availability.js";
 import { ExtensionDisplayNames } from "../../extensions/display-name.js";
 import { ExtensionsModule } from "../../extensions/extensions.module.js";
+import type { NamedIcon } from "../../extensions/plugin-icons.js";
 import { ExtensionPointDefaults, type PointProvider } from "../../extensions/point-defaults.js";
 import { audit } from "../../identity/audit.js";
 import { decisionSessionAccountId, type Principal } from "../../identity/principal.js";
@@ -70,7 +71,7 @@ import {
 import { PermissionCeilingWritesModule } from "../../sandbox/permission-authority.module.js";
 import { PermissionAuthorityLock } from "../../sandbox/permission-authority-lock.js";
 import { untilAborted } from "../../until-aborted.js";
-import { type ConversationView, toView, viewColumns } from "../conversations.service.js";
+import { type ConversationView, toTargetView, viewColumns } from "../conversations.service.js";
 import { type AppendEvent, EventLog, EventLogModule } from "../event-log.js";
 import type { ConversationEvent } from "../events.js";
 import { userMessageIdemKey } from "../idem-keys.js";
@@ -86,6 +87,7 @@ import {
   TARGET_POINT,
 } from "./external-calls.js";
 import { mirrorScope } from "./mirror-scope.js";
+import { TargetIcons } from "./target-icons.js";
 import { EXTERNAL_CONVERSATIONS_BACKEND } from "./token.js";
 
 /** One target the new conversation page lists (`GET …/conversation-targets`). */
@@ -96,7 +98,8 @@ export interface ConversationTargetItem {
   label: string;
   /** The extension's display name, for `lib/extension-label.ts`; null when it has none. */
   displayName: LocalizedName | null;
-  target: Omit<ConversationTargetInfo, "devices"> & {
+  target: Omit<ConversationTargetInfo, "devices" | "icon"> & {
+    icon: NamedIcon | null;
     devices: (Omit<ConversationTargetInfo["devices"][number], "modes"> & {
       restarting?: boolean;
       modes: (TargetOption & {
@@ -115,9 +118,11 @@ export interface ConversationTargetItem {
 export function projectTargetModes(
   target: ConversationTargetInfo,
   restarting: ReadonlySet<string>,
+  icon: NamedIcon | null = null,
 ): ConversationTargetItem["target"] {
   return {
     ...target,
+    icon,
     devices: target.devices.map((device) => {
       if (!device.modes.some((option) => option.launch)) return device;
       const busy = restarting.has(device.deviceId);
@@ -394,6 +399,7 @@ const titleOf = (text: string): string | null => {
 @Injectable()
 export class ExternalConversationsService {
   constructor(
+    @Inject(TargetIcons) private readonly targetIcons: Pick<TargetIcons, "resolve">,
     @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(EventLog)
@@ -480,7 +486,8 @@ export class ExternalConversationsService {
           }
           return {
             p,
-            targets: targets.map((target) => projectTargetModes(target, restarting)),
+            targets,
+            restarting,
           };
         } catch (err) {
           this.log.warn("conversation target provider left out of the list", {
@@ -492,7 +499,7 @@ export class ExternalConversationsService {
         }
       }),
     );
-    return lists.flatMap((l) => {
+    const rows = lists.flatMap((l) => {
       if (l === null) return [];
       const displayName = names.get(l.p.extension) ?? null;
       return l.targets.map((target) => ({
@@ -500,8 +507,18 @@ export class ExternalConversationsService {
         label: displayName?.en || l.p.extension,
         displayName,
         target,
+        restarting: l.restarting,
       }));
     });
+    const icons = await this.targetIcons.resolve(
+      orgId,
+      accountId,
+      rows.map((x) => ({ extension: x.extension, iconKey: x.target.icon })),
+    );
+    return rows.map(({ target, restarting, ...rest }, i) => ({
+      ...rest,
+      target: projectTargetModes(target, restarting, icons[i] ?? null),
+    }));
   }
 
   /** The targets of one provider's answer that parse, each key once. */
@@ -645,7 +662,11 @@ export class ExternalConversationsService {
     const id = randomUUID();
     let event: ConversationEvent | undefined;
     try {
-      event = await this.createIn({ id, orgId, accountId, deviceId, label }, req, choice);
+      event = await this.createIn(
+        { id, orgId, accountId, deviceId, label, ...(target.icon && { iconKey: target.icon }) },
+        req,
+        choice,
+      );
     } catch (e) {
       // a concurrent first send with this id created it while this one resolved the binding
       if (!(e instanceof ApiError)) throw e;
@@ -704,7 +725,14 @@ export class ExternalConversationsService {
   /** The row, its first message and the owed `start` (undefined: a concurrent retry was first). */
   @Transactional({ propagation: "requires_new" })
   private async createIn(
-    conv: { id: string; orgId: string; accountId: string; deviceId: string; label: string },
+    conv: {
+      id: string;
+      orgId: string;
+      accountId: string;
+      deviceId: string;
+      label: string;
+      iconKey?: string;
+    },
     req: ExternalFirstMessage,
     option?: TargetOption,
   ): Promise<ConversationEvent | undefined> {
@@ -765,6 +793,7 @@ export class ExternalConversationsService {
           extension: req.extension,
           targetKey: req.targetKey,
           label: conv.label,
+          ...(conv.iconKey && { iconKey: conv.iconKey }),
           ...(launch && { launch }),
           options,
         } satisfies ExternalRef),
@@ -855,11 +884,17 @@ export class ExternalConversationsService {
       );
     const event = await this.eventLog.findByIdem(row.id, userMessageIdemKey(req.clientMessageId));
     if (!event) return null;
-    return { conversation: toView(row), event, events: [event], created: false };
+    return {
+      conversation: await toTargetView(this.targetIcons, row),
+      event,
+      events: [event],
+      created: false,
+    };
   }
 
   private async view(orgId: string, id: string): Promise<ConversationView> {
-    return toView(
+    return toTargetView(
+      this.targetIcons,
       await this.db
         .selectFrom("conversations")
         .select(viewColumns())
@@ -2244,10 +2279,12 @@ const EXTERNAL_CALLS_QUEUE_MODULE = QueueModule.registerQueue(EXTERNAL_CALLS_QUE
     EXTERNAL_CALLS_QUEUE_MODULE,
   ],
   providers: [
+    TargetIcons,
     ExternalConversationsService,
     { provide: EXTERNAL_CONVERSATIONS_BACKEND, useExisting: ExternalConversationsService },
   ],
   exports: [
+    TargetIcons,
     ExternalConversationsService,
     EXTERNAL_CONVERSATIONS_BACKEND,
     EXTERNAL_CALLS_QUEUE_MODULE,

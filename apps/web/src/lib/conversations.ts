@@ -1,5 +1,6 @@
 import type { AgentProfile, Effort } from "./agents";
 import { apiFetch } from "./api";
+import type { TargetIcon } from "./conversation-targets";
 import type { OrgRole } from "./members";
 import type { BudgetFailure } from "./model-budgets";
 import type { PersonRef } from "./people";
@@ -967,6 +968,7 @@ export interface ExternalConversationView {
   targetKey: string;
   /** The target's name for people (its newest label). */
   label: string;
+  icon: TargetIcon;
   state: ExternalConversationState;
   /** Latest person-mode revision for local agents, including revoked decisions. */
   modeRevision?: number;
@@ -1372,7 +1374,7 @@ export interface ConversationGroup {
     deviceId: string | null;
     deviceName: string | null;
     deviceAvailable: boolean;
-    icon: string | null;
+    icon: TargetIcon;
     canNew: boolean;
   } | null;
   /** The group's latest activity (ISO). */

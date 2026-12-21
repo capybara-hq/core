@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ExternalEvent } from "@capybara-hq/plugin-sdk";
+import type { ConversationTarget, ExternalEvent } from "@capybara-hq/plugin-sdk";
 import {
   fakeExtensionEntry,
   openSse,
@@ -23,6 +23,7 @@ import {
   EXTERNAL_CALLS_QUEUE,
   TARGET_POINT,
 } from "../../src/conversations/external/external-calls.js";
+import { TargetIcons } from "../../src/conversations/external/target-icons.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ConversationDevices } from "../../src/devices/conversation-devices.js";
@@ -778,5 +779,53 @@ it("keeps target devices separate through search, both cursors and loss of a tar
     });
   } finally {
     setFakeTargetDevices([option(device)]);
+  }
+});
+
+it("keeps the creation key across list, group and detail reads without matching old rows to live targets", async () => {
+  const old = await external("An older conversation without a key");
+  const { providers } = await withOrgScope(orgId, () =>
+    k.app.get(ExtensionPointDefaults).providersFor<ConversationTarget>(orgId, TARGET_POINT),
+  );
+  const provider = providers.find((p) => p.extension === EXT);
+  if (!provider) throw new Error("missing test provider");
+  const original = provider.impl.targets.bind(provider.impl);
+  const targets = vi
+    .spyOn(provider.impl, "targets")
+    .mockImplementation(async (args) =>
+      (await original(args)).map((t) => ({ ...t, icon: "brand" })),
+    );
+  const icon = { light: "/test/brand" };
+  const resolve = vi
+    .spyOn(k.app.get(TargetIcons), "resolve")
+    .mockImplementation(async (_org, _account, refs) =>
+      refs.map((r) => (r?.iconKey === "brand" ? icon : null)),
+    );
+  try {
+    const id = await external("New conversation with a key");
+    const stored = await db
+      .selectFrom("conversations")
+      .select("external")
+      .where("id", "=", id)
+      .executeTakeFirstOrThrow();
+    expect(stored.external).toMatchObject({ iconKey: "brand" });
+    targets.mockClear();
+    resolve.mockClear();
+    const rows = await list(owner);
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(rows.find((r) => r.id === id)?.external).toMatchObject({ icon });
+    expect(rows.find((r) => r.id === old)?.external).toMatchObject({ icon: null });
+    const read = await owner({ method: "GET", url: `/api/v1/orgs/${orgId}/conversations/${id}` });
+    expect(read.json()).toMatchObject({ conversation: { external: { icon } } });
+    expect(targets).not.toHaveBeenCalled();
+    const group = (await groups(owner)).groups.find((g) =>
+      g.conversations.some((c) => c.id === id),
+    );
+    expect(group?.target).toMatchObject({ icon });
+    expect(group?.conversations.find((c) => c.id === old)?.external).toMatchObject({ icon: null });
+    expect(targets).toHaveBeenCalledTimes(1);
+  } finally {
+    resolve.mockRestore();
+    targets.mockRestore();
   }
 });

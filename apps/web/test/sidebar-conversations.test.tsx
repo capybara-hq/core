@@ -253,6 +253,7 @@ describe("useConversationGroups", () => {
         extension: "local-agents",
         targetKey: "claude-code",
         label: "Claude Code",
+        icon: null,
         state: "running" as const,
       },
       activity: "running" as "running" | "waiting" | null,
@@ -267,7 +268,7 @@ describe("useConversationGroups", () => {
         deviceId: "d2",
         deviceName: "MacBook",
         deviceAvailable: true,
-        icon: "/logo.svg",
+        icon: { light: "/logo.svg" },
         canNew: true,
       },
       latestAt: "2026-10-20T06:32:00.000Z",
@@ -291,7 +292,12 @@ describe("useConversationGroups", () => {
       const row = await screen.findByRole("link", { name: "修复构建" });
       expect(row.getAttribute("href")).toBe("/chat/e1");
       expect(row.getAttribute("aria-current")).toBe("page");
-      expect(screen.getByRole("button", { name: "Claude Code · MacBook" })).toBeTruthy();
+      expect(
+        screen
+          .getByRole("button", { name: "Claude Code · MacBook" })
+          .querySelector("img")
+          ?.getAttribute("src"),
+      ).toBe("/logo.svg");
       expect(screen.getByRole("button", { name: "研究助手" })).toBeTruthy();
     });
 

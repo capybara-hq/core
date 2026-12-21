@@ -1597,9 +1597,10 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
     screen.queryByRole("button", { name: new RegExp(`^${label}: `) });
 
   it("lists targets after agents", async () => {
+    const item = targetItem("codex", "Codex CLI", [deviceOptions("e1", true)]);
     await renderRouteWithCache(
       "/",
-      withTargets([targetItem("codex", "Codex CLI", [deviceOptions("e1", true)])]),
+      withTargets([{ ...item, target: { ...item.target, icon: { light: "/codex.svg" } } }]),
     );
     await screen.findByRole("heading", {
       name: String(en.chat.greeting.morning[0]).replace("{name}", "Grant"),
@@ -1611,6 +1612,9 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
     const options = (await screen.findAllByRole("option")).map((o) => o.textContent);
     expect(options.findIndex((t) => t?.includes("Codex CLI"))).toBe(options.length - 1);
     expect(options.at(-1)).toContain("Codex local");
+    expect(screen.getAllByRole("option").at(-1)?.querySelector("img")?.getAttribute("src")).toBe(
+      "/codex.svg",
+    );
   });
 
   it("choosing a target with one device locks the device", async () => {

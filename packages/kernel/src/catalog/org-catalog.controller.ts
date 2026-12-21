@@ -74,6 +74,13 @@ function catalogDecider(principal: Principal, decision: z.infer<typeof DecideBod
   return user;
 }
 
+export const NamedIconQuery = z
+  .object({
+    v: z.string().min(1).max(256).optional(),
+    scheme: z.enum(["light", "dark"]).optional(),
+  })
+  .strict();
+export class NamedIconQueryDto extends createZodDto(NamedIconQuery, "NamedIconQuery") {}
 class CatalogGuideQueryDto extends createZodDto(CatalogGuideQuery, "CatalogGuideQuery") {}
 class CatalogRequestsQuery extends createZodDto(CatalogRequestsListQuery, "CatalogRequestsQuery") {}
 class CatalogDecideBody extends createZodDto(DecideBody, "CatalogDecideBody") {}
@@ -169,6 +176,21 @@ export class OrgCatalogController {
   ): Promise<void> {
     const icon = await this.catalog.icon(itemId, roleAtLeast(org.role, "admin"), org.orgId);
     await sendCatalogIcon(reply, icon);
+  }
+
+  @Get("catalog/:itemId/icons/:key")
+  @OrgAction("catalog.read")
+  async namedIcon(
+    @CurrentOrg() org: OrgContext,
+    @Param("itemId") itemId: string,
+    @Param("key") key: string,
+    @ZQuery(NamedIconQueryDto) query: z.infer<typeof NamedIconQuery>,
+    @Res() reply: FastifyReply,
+  ): Promise<void> {
+    await sendCatalogIcon(
+      reply,
+      await this.icons.readNamedIcon(itemId, key, query, orgIconScope(org)),
+    );
   }
 
   /**

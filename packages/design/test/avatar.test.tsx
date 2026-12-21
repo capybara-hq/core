@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AVATAR_PRESET_IDS,
@@ -60,6 +60,32 @@ describe("Avatar (spec §6.30)", () => {
       );
       expect(box.textContent).toBe("");
       cleanup();
+    }
+  });
+
+  it("uses the active shell scheme and updates a mounted image when it changes", async () => {
+    const root = document.documentElement;
+    const previous = root.dataset.theme;
+    try {
+      root.dataset.theme = "dark";
+      const { container } = wrap(
+        <Avatar
+          name="Agent"
+          size={28}
+          value={{ kind: "image", src: "/light.svg", darkSrc: "/dark.svg" }}
+        />,
+      );
+      const source = () => container.querySelector("img")?.getAttribute("src");
+      expect(source()).toBe("/dark.svg");
+      root.dataset.theme = "light";
+      await waitFor(() => expect(source()).toBe("/light.svg"));
+      fireEvent.error(container.querySelector("img") as HTMLImageElement);
+      expect(container.textContent).toBe("A");
+      root.dataset.theme = "dark";
+      await waitFor(() => expect(source()).toBe("/dark.svg"));
+    } finally {
+      if (previous === undefined) delete root.dataset.theme;
+      else root.dataset.theme = previous;
     }
   });
 

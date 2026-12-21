@@ -1,4 +1,5 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { PLUGIN_ICON_KEY_RE, type PluginManifest } from "@capybara-hq/plugin-sdk";
+import { Inject, Injectable, Module } from "@nestjs/common";
 import { sql } from "kysely";
 import {
   type CatalogIcon,
@@ -10,7 +11,7 @@ import { iconProblem } from "../catalog/plugin-package.js";
 import { type TemplateDescription, templateDescription } from "../catalog/template-description.js";
 import { ApiError } from "../errors.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
-import { type OrgRole, roleAtLeast } from "../orgs/roles.js";
+import { can, type OrgRole, roleAtLeast } from "../orgs/roles.js";
 import { packagePath } from "../packages/tgz.js";
 import { UUID_RE } from "../ui/registry.js";
 
@@ -27,7 +28,17 @@ export const orgIconScope = (org: {
   isAdmin: roleAtLeast(org.role, "admin"),
 });
 
+export type NamedIcon = { light: string; dark?: string };
+
 const enc = encodeURIComponent;
+
+// P3-52. Migration 0206 also marks previously rejected versions as unapplied.
+// The item visibility gate still applies independently of this version check.
+function visibleIconVersion(scope: PluginIconScope) {
+  return scope.kind === "admin"
+    ? sql<boolean>`true`
+    : sql<boolean>`(i.owner_org_id = ${scope.orgId} or v.applied_at is not null)`;
+}
 
 /** What a connector or connector template shows an icon for: its platform template and plugin. */
 export interface IconRef {
@@ -183,6 +194,110 @@ export class PluginIcons {
     return scope.kind === "org"
       ? readCatalogIcon(this.db.db, s.id, scope.isAdmin, scope.orgId)
       : readCatalogIcon(this.db.db, s.id, true);
+  }
+
+  /** Resolve the builds actually selected by the shell or serving on this replica. */
+  async named(
+    builds: ReadonlyMap<string, string>,
+    scope: PluginIconScope | { kind: "viewer"; orgId: string; accountId: string },
+  ): Promise<Map<string, Record<string, NamedIcon>>> {
+    const result = new Map<string, Record<string, NamedIcon>>();
+    if (!builds.size) return result;
+    if (scope.kind === "viewer") {
+      const member = await this.db
+        .selectFrom("memberships")
+        .select("role")
+        .where("account_id", "=", scope.accountId)
+        .where("org_id", "=", scope.orgId)
+        .executeTakeFirst();
+      if (!member || !can(member.role, "catalog.read")) return result;
+      scope = orgIconScope({ orgId: scope.orgId, role: member.role });
+    }
+    const rows = await this.db
+      .selectFrom("extension_installs as x")
+      .innerJoin("catalog_items as i", "i.id", "x.catalog_item_id")
+      .innerJoin("catalog_item_versions as v", (join) =>
+        join.onRef("v.item_id", "=", "i.id").onRef("v.version", "=", "x.version"),
+      )
+      .where(visibleIconVersion(scope))
+      .select(["i.id", "x.name as plugin", "v.extension_sha256 as build", "v.version", "v.icons"])
+      .where("x.name", "in", [...builds.keys()])
+      .where("v.extension_sha256", "in", [...builds.values()])
+      .where("i.deleted_at", "is", null)
+      .execute();
+    const visible =
+      scope.kind === "admin"
+        ? rows
+        : await visibleCatalogRows(this.db.db, rows, scope.orgId, scope.isAdmin);
+    const base =
+      scope.kind === "admin"
+        ? "/api/v1/admin/catalog/items"
+        : `/api/v1/orgs/${enc(scope.orgId)}/catalog`;
+    for (const row of visible) {
+      if (builds.get(row.plugin) !== row.build) continue;
+      result.set(
+        row.plugin,
+        Object.fromEntries(
+          Object.entries(row.icons).map(([key, hashes]) => {
+            const url = `${base}/${enc(row.id)}/icons/${enc(key)}?v=${enc(row.version)}&scheme=`;
+            return [key, { light: `${url}light`, ...(hashes.dark && { dark: `${url}dark` }) }];
+          }),
+        ),
+      );
+    }
+    return result;
+  }
+
+  /** Resolve only this version's declared file. The digest alone cannot select a MIME type. */
+  async readNamedIcon(
+    itemId: string,
+    key: string,
+    query: { v?: string | undefined; scheme?: "light" | "dark" | undefined },
+    scope: PluginIconScope,
+  ): Promise<CatalogIcon> {
+    const missing = () => new ApiError("component.not_found", "This named icon does not exist");
+    if (!UUID_RE.test(itemId) || !PLUGIN_ICON_KEY_RE.test(key)) throw missing();
+    const row = await this.db
+      .selectFrom("catalog_items as i")
+      .innerJoin("catalog_item_versions as v", "v.item_id", "i.id")
+      .where(visibleIconVersion(scope))
+      .select([
+        "i.id",
+        "v.icons",
+        "v.files",
+        sql<PluginManifest["icons"]>`v.manifest->'icons'`.as("paths"),
+      ])
+      .where("i.id", "=", itemId)
+      .where("i.deleted_at", "is", null)
+      .where((eb) =>
+        query.v === undefined
+          ? eb("v.version", "=", eb.ref("i.latest_version"))
+          : eb("v.version", "=", query.v),
+      )
+      .executeTakeFirst();
+    if (
+      !row ||
+      (scope.kind === "org" &&
+        !(await visibleCatalogRows(this.db.db, [row], scope.orgId, scope.isAdmin)).length)
+    )
+      throw missing();
+    if (!Object.hasOwn(row.icons, key)) throw missing();
+    const hashes = row.icons[key];
+    const paths = row.paths?.[key];
+    if (!hashes || !paths) throw missing();
+    const dark = query.scheme === "dark" && hashes.dark !== undefined;
+    const path = typeof paths === "string" ? paths : dark ? paths.dark : paths.light;
+    const digest = dark ? hashes.dark : hashes.light;
+    const meta = path && row.files.find((f) => f.path === packagePath(path) && f.sha256 === digest);
+    if (!meta) throw missing();
+    const [file] = await readCatalogDisplayFiles(this.db, [meta]);
+    if (!file) throw missing();
+    const problem = iconProblem(meta.path, file.data);
+    if (problem) throw new ApiError("internal", `Stored icon is invalid: ${problem}`);
+    return {
+      data: file.data,
+      contentType: /\.svg$/i.test(meta.path) ? "image/svg+xml" : "image/png",
+    };
   }
 
   /**
@@ -356,3 +471,6 @@ export class PluginIcons {
     return out;
   }
 }
+
+@Module({ providers: [PluginIcons], exports: [PluginIcons] })
+export class PluginIconsModule {}

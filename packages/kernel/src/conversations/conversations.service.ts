@@ -32,6 +32,7 @@ import { projectFilePath } from "../devices/project-paths.js";
 import { clipped } from "../devices/project-rules.js";
 import { withdrawAuthority } from "../devices/withdraw-authority.js";
 import { ApiError } from "../errors.js";
+import type { NamedIcon } from "../extensions/plugin-icons.js";
 import { ExtensionPointDefaults } from "../extensions/point-defaults.js";
 import { LibraryFilesService } from "../files/library-files.service.js";
 import { loadPeople, type PersonRef } from "../identity/account-avatar.js";
@@ -78,6 +79,7 @@ import { type AppendEvent, EventLog } from "./event-log.js";
 import { peopleOfEvents } from "./event-people.js";
 import { type ConversationEvent, type LogContentBlock, refFileId } from "./events.js";
 import { externalCallJob, requestItemKey, TARGET_POINT } from "./external/external-calls.js";
+import { TargetIcons } from "./external/target-icons.js";
 import { userMessageIdemKey } from "./idem-keys.js";
 import {
   connectorMentionText,
@@ -171,6 +173,7 @@ export interface ConversationView {
 
 /** An external conversation's target and state ({@link ConversationView.external}). */
 export interface ExternalConversationView {
+  icon: NamedIcon | null;
   modeRevision?: number;
   mode?: string;
   extension: string;
@@ -322,7 +325,7 @@ export interface ConversationGroup {
     deviceId: string | null;
     deviceName: string | null;
     deviceAvailable: boolean;
-    icon: string | null;
+    icon: NamedIcon | null;
     canNew: boolean;
   } | null;
   /** max(updated_at) of the group's conversations. */
@@ -618,31 +621,34 @@ const COLUMNS = [
 ] as const;
 
 /** A conversation row (its {@link COLUMNS}) as the {@link ConversationView} the routes answer. */
-export function toView(r: {
-  id: string;
-  org_id: string;
-  kind: ConversationKind;
-  agent_id: string | null;
-  external: ExternalRef | null;
-  external_state: ExternalConversationState;
-  account_id: string;
-  title: string | null;
-  title_source: TitleSource | null;
-  selection: unknown;
-  last_seq: string;
-  created_at: Date;
-  updated_at: Date;
-  parent_conversation_id: string | null;
-  subagent_type: string | null;
-  archived_at: Date | null;
-  device_id: string | null;
-  automation_id: string | null;
-  subject: ConversationSubject | null;
-  project_name: string | null;
-  project_path: string | null;
-  activity?: "running" | "waiting" | null;
-  project_state?: ProjectState | null;
-}): ConversationView {
+export function toView(
+  r: {
+    id: string;
+    org_id: string;
+    kind: ConversationKind;
+    agent_id: string | null;
+    external: ExternalRef | null;
+    external_state: ExternalConversationState;
+    account_id: string;
+    title: string | null;
+    title_source: TitleSource | null;
+    selection: unknown;
+    last_seq: string;
+    created_at: Date;
+    updated_at: Date;
+    parent_conversation_id: string | null;
+    subagent_type: string | null;
+    archived_at: Date | null;
+    device_id: string | null;
+    automation_id: string | null;
+    subject: ConversationSubject | null;
+    project_name: string | null;
+    project_path: string | null;
+    activity?: "running" | "waiting" | null;
+    project_state?: ProjectState | null;
+  },
+  icon: NamedIcon | null = null,
+): ConversationView {
   return {
     id: r.id,
     orgId: r.org_id,
@@ -652,6 +658,7 @@ export function toView(r: {
       r.external === null
         ? null
         : {
+            icon,
             extension: r.external.extension,
             targetKey: r.external.targetKey,
             label: r.external.label,
@@ -871,6 +878,7 @@ export class ConversationsService {
     /** A deleted external conversation's open request items are resolved with it. */
     @Inject(InboxItemsService)
     private readonly inbox: Pick<InboxItemsService, "resolveKernelItems">,
+    @Inject(TargetIcons) private readonly targetIcons: Pick<TargetIcons, "resolve">,
   ) {}
 
   /**
@@ -911,7 +919,7 @@ export class ConversationsService {
       })
       .returning(COLUMNS)
       .executeTakeFirstOrThrow();
-    return toView(row);
+    return toTargetView(this.targetIcons, row);
   }
 
   /**
@@ -1188,7 +1196,12 @@ export class ConversationsService {
       (e) => e.seq <= event.seq,
     );
     await this.startRun(row.id);
-    return { conversation: toView(row), event, events, created: false };
+    return {
+      conversation: await toTargetView(this.targetIcons, row),
+      event,
+      events,
+      created: false,
+    };
   }
 
   /**
@@ -1200,7 +1213,8 @@ export class ConversationsService {
   }
 
   private async rowView(orgId: string, id: string): Promise<ConversationView> {
-    return toView(
+    return toTargetView(
+      this.targetIcons,
       await this.db
         .selectFrom("conversations")
         .select(viewColumns())
@@ -1229,7 +1243,7 @@ export class ConversationsService {
       .returning(viewColumns())
       .executeTakeFirstOrThrow();
     await this.eventLog.publishChanged(conversationId, "title");
-    return toView(row);
+    return toTargetView(this.targetIcons, row);
   }
 
   /**
@@ -1311,7 +1325,7 @@ export class ConversationsService {
       await this.ceilings.publishLocked({ orgId, deviceId }, "device", false);
       await this.grantNetworks.invalidate(orgId, deviceId, conversationId);
     }
-    return toView(row);
+    return toTargetView(this.targetIcons, row);
   }
 
   /**
@@ -1607,7 +1621,7 @@ export class ConversationsService {
     viewerAccountId: string,
   ): Promise<ConversationView> {
     const row = await this.readable(orgId, conversationId, viewerAccountId);
-    const view = toView(row);
+    const view = await toTargetView(this.targetIcons, row);
     if (view.external?.extension === "local-agents") {
       const latest = await this.db
         .selectFrom("device_person_modes")
@@ -1633,7 +1647,7 @@ export class ConversationsService {
     if (row.kind === "subagent") {
       throw new ApiError("conversation.read_only", "A sub-agent's conversation takes no messages");
     }
-    return toView(row);
+    return toTargetView(this.targetIcons, row);
   }
 
   @Transactional({ accessMode: "read only" })
@@ -1815,8 +1829,13 @@ export class ConversationsService {
     const agents = await this.listAgents(orgId, accountId, [
       ...new Set(rows.flatMap((r) => (r.agent_id === null ? [] : [r.agent_id]))),
     ]);
-    const conversations = rows.map((r) => ({
-      ...toView(r),
+    const icons = await this.targetIcons.resolve(
+      orgId,
+      accountId,
+      rows.map((r) => r.external),
+    );
+    const conversations = rows.map((r, i) => ({
+      ...toView(r, icons[i] ?? null),
       agent: r.agent_id === null ? null : (agents.get(r.agent_id) ?? null),
     }));
     if (opts.total !== true) return { conversations };
@@ -1975,7 +1994,12 @@ export class ConversationsService {
     `.execute(this.db.db);
     const groups: ConversationGroup[] = [];
     let current: ConversationGroup | undefined;
-    for (const r of rows) {
+    const icons = await this.targetIcons.resolve(
+      orgId,
+      accountId,
+      rows.map((r) => r.external),
+    );
+    for (const [i, r] of rows.entries()) {
       if (current?.key !== r.group_key) {
         current = {
           key: r.group_key,
@@ -1998,7 +2022,7 @@ export class ConversationsService {
                   deviceId: r.device_id,
                   deviceName: r.device_name,
                   deviceAvailable: r.device_available,
-                  icon: null,
+                  icon: icons[i] ?? null,
                   canNew: false,
                 }
               : null,
@@ -2009,7 +2033,7 @@ export class ConversationsService {
         groups.push(current);
       }
       if (current.conversations.length < opts.perGroup) {
-        current.conversations.push(toView(r));
+        current.conversations.push(toView(r, icons[i] ?? null));
       } else current.more = true;
     }
     const page = groups.slice(0, opts.limit);
@@ -3328,4 +3352,13 @@ export class ConversationsService {
     }
     return run.id;
   }
+}
+
+export async function toTargetView(
+  icons: Pick<TargetIcons, "resolve">,
+  row: Parameters<typeof toView>[0],
+) {
+  if (!row.external?.iconKey) return toView(row);
+  const [icon] = await icons.resolve(row.org_id, row.account_id, [row.external]);
+  return toView(row, icon ?? null);
 }

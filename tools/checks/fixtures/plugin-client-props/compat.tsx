@@ -126,7 +126,11 @@ export const accepts = <A, B>(_ok: [A] extends [B] ? true : false) => {};
 export const known = <A, B>(_ok: [Exclude<keyof A, keyof B>] extends [never] ? true : false) => {};
 
 accepts<Narrow<ActionRowProps, DP<typeof ActionRow>>, DP<typeof ActionRow>>(true);
-accepts<Narrow<AvatarProps, DP<typeof Avatar>>, DP<typeof Avatar>>(true);
+// The host resolves the plugin-only branch before forwarding to design.
+type HostedAvatar = Omit<AvatarProps,"value"> & {
+  value: Exclude<AvatarProps["value"],{pluginIcon:string}>;
+};
+accepts<Narrow<HostedAvatar, DP<typeof Avatar>>, DP<typeof Avatar>>(true);
 accepts<Narrow<BadgeProps, DP<typeof Badge>>, DP<typeof Badge>>(true);
 accepts<Narrow<BoardProps<{ id: string; columnId: string }>, DP<typeof Board>>, DP<typeof Board>>(true);
 accepts<Narrow<ButtonProps, DP<typeof Button>>, DP<typeof Button>>(true);

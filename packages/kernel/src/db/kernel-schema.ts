@@ -564,6 +564,8 @@ export interface ConversationsTable {
 
 /** `conversations.external` (0227): the `conversation-target@1` target of an external conversation. */
 export interface ExternalRef {
+  /** Validated plugin icon key at creation. Older rows have no icon. */
+  iconKey?: string;
   launch?: import("@capybara-hq/plugin-sdk").TargetLaunch;
   /** The extension that provides the target. */
   extension: string;
@@ -3553,6 +3555,8 @@ export interface ComponentOrgSwitchesTable {
  * rest (skills, connector and agent templates) under `object_prefix`.
  */
 export interface CatalogItemVersionsTable {
+  /** Named plugin display files, by content hash. */
+  icons: ColumnType<Record<string, { light: string; dark?: string }>, string | undefined, string>;
   item_id: string;
   version: string;
   manifest: Json<unknown>;
