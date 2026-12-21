@@ -2,7 +2,7 @@
 # Offline only. Exercise the same artifact and SDK resolution as the deployment script.
 set -euo pipefail
 cd "$(dirname "$0")/../../../.."
-node --test docker/helm/test/conformance/offline.test.mjs
+node --test docker/helm/test/conformance/*.test.mjs
 tmp=$(mktemp -d "$PWD/packages/testing/.h3.XXXXXXXX")
 trap 'find "$tmp" -depth -delete' EXIT
 cp -R docker/helm/test/conformance/fixture "$tmp/"

@@ -94,18 +94,27 @@ async function simulate(missing) {
     }
     throw Error(route);
   };
+  let checks = 0;
   await run(env, {
     api,
     replied: async (value) => value === nonce && missing !== "gateway",
-    ready: async () => missing !== "placement",
+    ready: async () => {
+      checks++;
+      if (missing === "final") return checks === 1;
+      if (missing === "recover") return checks !== 2;
+      return missing !== "placement";
+    },
     storage: async (value) => (missing === "storage" ? "" : value),
-    timeout: missing === "approve" ? 10000 : 0,
+    timeout: ["approve", "recover"].includes(missing) ? 10000 : 0,
   });
+  if (missing === "recover") assert.equal(checks, 3);
 }
 
 test("all deployed protocol responses required", () => simulate());
 test("approve only the requested tool", () => simulate("approve"));
+test("wait for final placement to recover", () => simulate("recover"));
 for (const key of [
+  "final",
   "isolation",
   "channel",
   "gateway",

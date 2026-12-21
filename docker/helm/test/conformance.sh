@@ -4,7 +4,7 @@ set +x
 set -euo pipefail
 umask 077
 : "${WEB:?}" "${JAR:?}" "${NS:?}" "${KUBECONFIG:?}" "${ROOT:?}" "${ORG:?}" "${BASE:?}" "${AGENT:?}"
-[[ "$WEB" == http://127.0.0.1:3000 && "$BASE" == "/api/v1/orgs/$ORG" && -s "$JAR" ]]
+[[ "$WEB" == http://localhost:3000 && "$BASE" == "/api/v1/orgs/$ORG" && -s "$JAR" ]]
 cd "$ROOT"
 # Stage alongside the testing package for its workspace SDK and zod resolution.
 tmp=$(mktemp -d "$ROOT/packages/testing/.h3.XXXXXXXX")

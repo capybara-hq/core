@@ -128,5 +128,6 @@ export async function run(
   );
   stage("policy hook");
   await tool("WebFetch", { url, prompt: "h3-deny" }, true);
-  assert(await ready());
+  stage("final isolated placement");
+  await until(timeout, ready);
 }
