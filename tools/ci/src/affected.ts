@@ -49,7 +49,7 @@ export interface Plan {
   web: boolean;
   visual: boolean;
   e2e: boolean;
-  /** Build the amd64 images and run docker/test/compose-smoke.sh. */
+  /** Run the personal storage and launcher tests, build the amd64 images and smoke-test Compose. */
   docker: boolean;
   /**
    * Run the network half of check:bootstrap (`pnpm check:bootstrap --network`: npm entries against
@@ -160,7 +160,13 @@ const ALWAYS_WITH_TESTS = "tools/checks";
  * (`pnpm pack-plugin`) and installs it into the running stack. Everything under docker/ (Dockerfiles, compose files, the
  * smoke script) and the root .dockerignore belong to no package, so they already run everything.
  */
-const DOCKER_ROOTS = ["apps/capybara", "plugins/model-fake", "packages/plugin-tools"];
+// The personal storage test builds its synthetic plugin and runs the deployed slot protocol.
+const DOCKER_ROOTS = [
+  "apps/capybara",
+  "plugins/model-fake",
+  "packages/plugin-tools",
+  "packages/testing",
+];
 
 /**
  * The web image's side of the docker job. A change to the web app's or the design system's sources
