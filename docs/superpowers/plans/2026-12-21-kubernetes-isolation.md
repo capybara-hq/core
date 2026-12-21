@@ -297,6 +297,25 @@ Generate the `capybara-device-shape` ConfigMap with exactly `sandboxImage`, `egr
 keys. Grant get by name only. Use the DK1 rules label encoding, the unpadded base64url
 SHA-256 digest with a lowercase `r` at each end. Provide the K3 target file described above.
 
+Use these sources under `packages/kernel/src/` for the H2 fixtures and chart generation.
+Compare rendered resources against the integrated builders before publishing.
+
+- K2 `extensions/isolated/backends/pod-builder.ts` exports
+  `buildSandboxPod(config, image, owner, lane, fingerprint, digest)`. Expect labels
+  `capybara.dev/sandbox=true` and `capybara.dev/lane=<uuid>`, init container `fetch`,
+  main container `extension`, one second termination grace and the main token mount
+  after the parent `/run` mount.
+- DK1 `sandbox/kubernetes/device-shape-policy.ts` exports
+  `deviceShapePolicy(config: DeviceKubernetesConfig)` returning `{ policy, binding }`.
+  Generate the proxy IP block exceptions from the mandatory closed classes plus
+  `config.egressDeniedCidrs` and `config.apiServerPublicCidrs`. Test both inputs.
+- DK1 `sandbox/kubernetes/device-probe.ts` exports
+  `deviceFixtures(config: DeviceKubernetesConfig, pins, deploymentId: string)`.
+  Pass the three string pins `sandboxImage`, `egressImage` and `agentDigest`. Test
+  `objects.instance`, `objects.egress`, `objects.pvc` and both `objects.policies`.
+  Each `negative` entry supplies `name`, `kind` (pod, policy or pvc), `body` and a boolean
+  `psa`. Check the intended denial source for every case.
+
 - **Files:** `docker/helm/capybara/templates/isolation/` and `templates/devices/`.
 - **Tests:**
   - Rendered VAPs run against shared fixture pods: K2's and DK1's builder outputs are admitted, and
