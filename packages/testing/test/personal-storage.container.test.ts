@@ -1,8 +1,8 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { chmod, lstat, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ListMultipartUploadsCommand, ListObjectsV2Command, S3Client } from "@aws-sdk/client-s3";
+
 import { createDb, KernelConfigSchema, kernelDb } from "@capybara-hq/kernel";
 import type { PresignedUpload } from "@capybara-hq/plugin-sdk";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -14,9 +14,11 @@ import {
 } from "../src/containers.js";
 import { createLocalAccount, testKernelConfigInput, waitFor } from "../src/kernel-helpers.js";
 import { prepareRlsTestDb, registerTestExtensionNames } from "../src/rls-test-db.js";
+import { operator, verifyOwners } from "./personal-storage/acceptance.js";
 import { type Fault, images, type Replica } from "./personal-storage/containers.js";
-import type { MultipartEvidence } from "./personal-storage/diagnostics.ts";
 import { store } from "./personal-storage/fixture.js";
+import { healthyKey, knownKey, lostKey, pendingKey } from "./personal-storage/gates.js";
+import { readReport } from "./personal-storage/observations.ts";
 import {
   browser,
   gateway,
@@ -235,104 +237,244 @@ describe.skipIf(process.env.CAPYBARA_TEST_PERSONAL_STORAGE !== "1")(
     });
 
     // Last because this invalidates the shared revision for every serving replica.
-    it("cancels both transfers on revocation, aborts multipart and denies work and cold starts", async () => {
-      const { a, b, gw, authorize, revision } = stack;
+    it("cancels reads and writes before gated cleanup and refuses work and cold starts", async () => {
+      const { a, b, gw, authorize, revision, s3 } = stack;
       await authorize();
-      const key = "revoke/partial.bin";
-      await a.objects({ op: "put", key: HELD_KEY, scope, pattern: 256 * 1024, contentType });
-      await b.objects({ op: "holdGet", scope, key: HELD_KEY, hold: "read" });
-      await a.objects({ op: "holdPut", scope, key, contentType, hold: "write" });
-      expect(gw.counts).toEqual({ held: 1, released: 0 });
-      await waitFor(
-        async () => gw.traffic.initiated > 0,
-        5000,
-        "multipart initiation at the store",
-      );
-      const transfers = [
-        [a, "write"],
-        [b, "read"],
-      ] as const;
-      for (const [r, hold] of transfers)
-        expect(await r.objects({ op: "hold", hold })).toEqual({ state: "pending" });
-      expect(gw.traffic.multipart()).toMatchObject({ deletes: 0, responses: 0, invalid: false });
-      const sent = performance.now();
-      expect(await a.ask("revoke", revision)).toBe(200);
-      await Promise.all(
-        transfers.map(async ([r, hold]) => {
-          await waitFor(
-            async () => {
-              const outcome = (await r.objects({ op: "hold", hold })) as { state: string };
-              if (outcome.state === "pending") return false;
-              expect(outcome).toMatchObject({
-                state: "failed",
-                error: expect.stringMatching(/^Isolated RPC (handler failed|call refused)$/),
-              });
-              return true;
-            },
-            REVOCATION_BOUND_MS,
-            `${hold} to abort`,
-          );
+      const { gates, traffic } = gw;
+      const inspector = operator(s3, scope.orgId, gates);
+      const { path } = inspector;
+      gates.arm(path(knownKey), path(pendingKey));
+      const report = async (r: Replica) => readReport(await r.ask("multipart"));
+      const held = (r: Replica, hold: string) =>
+        r.objects({ op: "hold", hold }) as Promise<{ state: string }>;
+      async function begin(
+        r: Replica,
+        key: string,
+        hold: "healthy" | "known" | "pending" | "lost",
+      ) {
+        await r.objects({ op: "holdPut", scope, key, contentType, hold });
+        await waitFor(
+          async () => {
+            const snapshot = await report(r);
+            expect(snapshot.invalid).toBe(false);
+            const upload = snapshot.uploads[hold];
+            if (hold === "pending") return gates.pendingHeld && upload?.reservedAt !== undefined;
+            return upload?.begun === 1;
+          },
+          5000,
+          `${hold} Create`,
+        );
+        const upload = (await report(r)).uploads[hold];
+        expect(upload).toMatchObject({
+          connects: 1,
+          beginFailed: 0,
+          begun: hold === "pending" ? 0 : 1,
+        });
+        if (hold === "pending") expect(upload?.responseAt).toBeUndefined();
+        else {
+          expect(upload?.http11).toBe(true);
+          expect(upload?.keepAliveSeconds).toBeGreaterThanOrEqual(70);
+        }
+        expect(gates.live(path(key))).toBe(true);
+        expect(await held(r, hold)).toEqual({ state: "pending" });
+      }
+      try {
+        // Lose just the reserved socket. Ordinary part and completion requests
+        // must still work. Finish the read-back before measuring reconnects.
+        await begin(b, healthyKey, "healthy");
+        await gates.disconnect(path(healthyKey));
+        expect(gates.live(path(healthyKey))).toBe(false);
+        expect(await b.objects({ op: "finishPut", hold: "healthy" })).toBe(true);
+        await waitFor(
+          async () => {
+            const { state } = await held(b, "healthy");
+            if (state === "pending") return false;
+            expect(state).toBe("completed");
+            return true;
+          },
+          5000,
+          "healthy write after socket loss",
+        );
+        const bytes = Buffer.alloc(16 * 1024);
+        for (let i = 0; i < bytes.length; i++) bytes[i] = (i * 31 + 7) & 255;
+        const item = (await read(a, healthyKey)) as { length: number; sha256: string };
+        expect(item.length).toBe(bytes.length);
+        expect(item.sha256).toBe(createHash("sha256").update(bytes).digest("hex"));
+        expect((await report(b)).current).toEqual({ begun: 1, beginFailed: 0, cleanupFailed: 0 });
+
+        await a.objects({ op: "put", key: HELD_KEY, scope, pattern: 256 * 1024, contentType });
+        await b.objects({ op: "holdGet", scope, key: HELD_KEY, hold: "read" });
+        await begin(a, knownKey, "known");
+        const idleSince = performance.now();
+        await begin(a, pendingKey, "pending");
+        await begin(b, lostKey, "lost");
+        expect((await report(b)).uploads.healthy).toMatchObject({ begun: 1, connects: 1 });
+        expect(await held(b, "lost")).toEqual({ state: "pending" });
+        gates.watchConnections();
+        await gates.disconnect(path(lostKey));
+        expect(gates.live(path(lostKey))).toBe(false);
+        const open = { objects: 0, active: 1, matched: true };
+        expect(await inspector.inspect()).toEqual({ known: open, pending: open, lost: open });
+        await waitFor(
+          async () => {
+            expect(gates.live(path(knownKey))).toBe(true);
+            return performance.now() - idleSince > 4000;
+          },
+          5000,
+          "persistent Create socket beyond ordinary pool idle",
+        );
+        for (const [r, hold] of [
+          [a, "known"],
+          [a, "pending"],
+          [b, "read"],
+          [b, "lost"],
+        ] as const)
+          expect(await held(r, hold)).toEqual({ state: "pending" });
+        expect(gw.counts).toEqual({ held: 1, released: 0 });
+        expect(traffic.multipart()).toMatchObject({
+          initiated: 2,
+          deletes: 0,
+          responses: 0,
+          invalid: false,
+        });
+        expect(gates.pendingHeld).toBe(true);
+        expect(gates.invalid).toBe(false);
+
+        const cancelled = async (r: Replica, holds: string[]) => {
+          for (const hold of holds) {
+            await waitFor(
+              async () => {
+                const outcome = await held(r, hold);
+                if (outcome.state === "pending") return false;
+                expect(outcome).toMatchObject({
+                  state: "failed",
+                  error: expect.stringMatching(/^Isolated RPC (handler failed|call refused)$/),
+                });
+                return true;
+              },
+              REVOCATION_BOUND_MS,
+              `${hold} to abort`,
+            );
+          }
           await expect(r.objects({ op: "head", scope, key: HELD_KEY })).rejects.toThrow(
             /storage\.unavailable|Isolated RPC call refused|not served by this revision/,
           );
+          await waitFor(
+            async () => {
+              const snapshot = await report(r);
+              expect(snapshot.invalid).toBe(false);
+              const uploads =
+                r === a
+                  ? [snapshot.uploads.known, snapshot.uploads.pending]
+                  : [snapshot.uploads.lost];
+              return uploads.every(
+                (u) =>
+                  u?.inputCancelledAt !== undefined &&
+                  u.rejectedAt !== undefined &&
+                  u.cancelAt !== undefined,
+              );
+            },
+            REVOCATION_BOUND_MS,
+            "public rejection and input cancellation",
+          );
           expect(performance.now() - sent).toBeLessThanOrEqual(REVOCATION_BOUND_MS);
-          await unavailable(r);
-          await r.idle();
-        }),
-      );
-      // These concurrent 10 s windows observe the backend after worker exit. They
-      // grant no cleanup authority or extra time to use it. Check the store even on timeout.
-      const [download, multipart] = await Promise.allSettled([
-        waitFor(async () => gw.counts.released === 1, 10000, "held GET to close"),
-        waitFor(async () => gw.traffic.complete(), 10000, "all multipart aborts to succeed"),
-      ]);
-      const { s3 } = stack;
-      const client = new S3Client({
-        endpoint: s3.endpoint,
-        region: s3.region,
-        forcePathStyle: true,
-        credentials: { accessKeyId: s3.accessKey, secretAccessKey: s3.secretKey },
-      });
-      try {
-        const target = { Bucket: s3.bucket, Prefix: `kernel/${scope.orgId}/${key}` };
-        const objects = await client.send(new ListObjectsV2Command(target));
-        const uploads = await client.send(new ListMultipartUploadsCommand(target));
-        type Snapshot = ReturnType<MultipartEvidence["snapshot"]>;
-        const role = await a.ask<{ atRevokeRequest: Snapshot; current: Snapshot }>("multipart");
-        const counts = (s: Snapshot) => {
-          const values = [s.begun, s.beginFailed, s.cleanupFailed];
-          if (!values.every((n) => Number.isSafeInteger(n) && n >= 0))
-            throw new Error("Malformed multipart counters");
-          return { begun: s.begun, beginFailed: s.beginFailed, cleanupFailed: s.cleanupFailed };
         };
+        expect(await b.ask("mark")).toBe(true);
+        const sent = performance.now();
+        expect(await a.ask("revoke", revision)).toBe(200);
+        let gateFailure: unknown;
+        try {
+          // IPC commands are sequential within a replica. Do not unblock
+          // either transport until both callers and the download have stopped.
+          const results = await Promise.allSettled([
+            cancelled(a, ["known", "pending"]),
+            cancelled(b, ["read", "lost"]),
+            waitFor(async () => gw.counts.released === 1, REVOCATION_BOUND_MS, "held GET to close"),
+          ]);
+          for (const result of results) if (result.status === "rejected") throw result.reason;
+          const before = await report(a);
+          expect(before.uploads.pending?.responseAt).toBeUndefined();
+          expect(before.uploads.known?.terminal).toBeUndefined();
+          expect(before.uploads.pending?.terminal).toBeUndefined();
+          expect(gates.pendingHeld).toBe(true);
+          expect(gates.live(path(pendingKey))).toBe(true);
+          gates.deliverId();
+          await waitFor(async () => gates.heldReplies === 2, 5000, "two DELETE replies held");
+          expect(traffic.complete(), JSON.stringify(traffic.multipart())).toBe(true);
+          const blocked = await report(a);
+          expect(blocked.uploads.known?.terminal).toBeUndefined();
+          expect(blocked.uploads.pending?.terminal).toBeUndefined();
+        } catch (err) {
+          gateFailure = err ?? new Error("Multipart gate failed");
+        } finally {
+          gates.deliverId();
+          gates.acknowledge();
+        }
+        await Promise.all(
+          [a, b].map(async (r) => {
+            await unavailable(r);
+            await r.idle();
+          }),
+        );
+        // Post-exit observation only. It grants no cleanup time or authority.
+        // Deadlines come exclusively from the owning role's monotonic stamps.
+        const [download, multipart, owners] = await Promise.allSettled([
+          waitFor(async () => gw.counts.released === 1, 10000, "held GET to close"),
+          waitFor(async () => traffic.complete(), 10000, "all multipart aborts to succeed"),
+          waitFor(
+            async () => {
+              const [left, right] = await Promise.all([report(a), report(b)]);
+              return (
+                left.uploads.known?.terminal &&
+                left.uploads.pending?.terminal &&
+                right.uploads.lost?.terminal
+              );
+            },
+            10000,
+            "owner terminal events",
+          ),
+        ]);
+        const storeState = await inspector.inspect();
+        const [left, right] = await Promise.all([report(a), report(b)]);
         const evidence = {
-          atRevokeRequest: counts(role.atRevokeRequest),
-          current: counts(role.current),
           ...gw.counts,
-          ...gw.traffic.multipart(),
+          ...traffic.multipart(),
+          complete: traffic.complete(),
           downloadClosedInTime: download.status === "fulfilled",
           abortsConfirmedInTime: multipart.status === "fulfilled",
-          complete: gw.traffic.complete(),
-          objectsStatus: objects.$metadata.httpStatusCode,
-          uploadsStatus: uploads.$metadata.httpStatusCode,
-          objects: objects.Contents?.length ?? 0,
-          activeUploads: uploads.Uploads?.length ?? 0,
-          truncated: objects.IsTruncated === true || uploads.IsTruncated === true,
+          ownersObserved: owners.status === "fulfilled",
+          newConnections: gates.newConnections,
+          gateInvalid: gates.invalid,
+          lostDeletes: gates.lostDeletes,
+          storeState,
+          left,
+          right,
         };
+        const empty = { objects: 0, active: 0, matched: false };
         expect(evidence, JSON.stringify(evidence)).toMatchObject({
           held: 1,
           released: 1,
+          initiated: 2,
+          deletes: 2,
+          responses: 2,
+          matched: 2,
+          wrongSocket: 0,
+          responseFailures: 0,
+          complete: true,
           downloadClosedInTime: true,
           abortsConfirmedInTime: true,
-          complete: true,
-          objectsStatus: 200,
-          uploadsStatus: 200,
-          objects: 0,
-          activeUploads: 0,
-          truncated: false,
+          ownersObserved: true,
+          newConnections: 0,
+          gateInvalid: false,
+          lostDeletes: 0,
+          storeState: { known: empty, pending: empty, lost: open },
         });
+        if (gateFailure !== undefined) throw gateFailure;
+        verifyOwners(left, right);
       } finally {
-        client.destroy();
+        gates.deliverId();
+        gates.acknowledge();
+        await inspector.dispose();
       }
 
       await using resources = new AsyncDisposableStack();

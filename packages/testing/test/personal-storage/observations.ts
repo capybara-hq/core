@@ -14,6 +14,8 @@ const terminal = z.object({
     "abort_unconfirmed",
     "connection_lost",
   ]),
+  createDispatched: z.boolean(),
+  httpStatus: z.union([z.literal(0), z.number().int().min(100).max(599)]),
   idBound: z.boolean(),
   claimed: z.boolean(),
   handedOff: z.boolean(),
@@ -58,6 +60,7 @@ export function readReport(value: unknown) {
 export function checkTiming(report: Report, label: z.infer<typeof labels>) {
   const u = report.uploads[label];
   if (
+    report.invalid ||
     !u ||
     report.markedAt === undefined ||
     u.cancelAt === undefined ||
@@ -71,16 +74,23 @@ export function checkTiming(report: Report, label: z.infer<typeof labels>) {
     (u.keepAliveSeconds ?? 0) >= 70 &&
     u.connects === 1 &&
     u.terminal?.connectAttempts === 1 &&
+    u.terminal.createDispatched &&
+    u.terminal.httpStatus === (label === "lost" ? 0 : 204) &&
     u.terminal.cancelledAtMs === u.cancelAt &&
     u.rejectionMs !== undefined &&
     u.rejectionMs <= 5000 &&
     u.cleanupMs !== undefined &&
     u.cleanupMs <= 5000 &&
     u.cancelAt >= report.markedAt &&
-    u.inputCancelledAt >= report.markedAt &&
+    u.cancelAt <= u.inputCancelledAt &&
+    u.cancelAt <= u.rejectedAt &&
     u.responseAt !== undefined &&
     u.reservedAt !== undefined &&
+    u.reservedAt < report.markedAt &&
     u.responseAt >= u.reservedAt &&
+    (label === "pending"
+      ? u.responseAt > Math.max(u.inputCancelledAt, u.rejectedAt) && u.responseAt < u.terminalAt
+      : u.responseAt < report.markedAt) &&
     u.rejectedAt - report.markedAt === u.rejectionMs &&
     u.terminalAt - u.cancelAt === u.cleanupMs
   );

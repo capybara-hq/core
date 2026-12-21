@@ -15,7 +15,7 @@ import {
 import { isolationTestSeams } from "../../dist/isolation/kernel.js";
 import { replicaOps } from "../../dist/isolation/replica-ops.js";
 import { login } from "../../dist/kernel-helpers.js";
-import { commandFailure, refusal, roleFailure } from "./diagnostics.ts";
+import { commandFailure, holdReply, refusal, roleFailure } from "./diagnostics.ts";
 
 import { RoleEvidence } from "./observations.ts";
 
@@ -108,7 +108,8 @@ for await (const line of lines) {
         observing = true;
         multipart.start(arg.hold);
       }
-      reply({ value: await ops.run("objects", [arg]) });
+      const result = await ops.run("objects", [arg]);
+      reply({ value: arg.op === "hold" ? holdReply(result) : result });
     } else throw new Error("Unexpected replica command");
   } catch (error) {
     reply({ error: commandFailure(error) });
