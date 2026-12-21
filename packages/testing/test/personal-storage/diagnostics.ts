@@ -131,3 +131,18 @@ export class MultipartEvidence {
     return { begun: this.begun, beginFailed: this.beginFailed, cleanupFailed: this.cleanupFailed };
   }
 }
+
+// Held operations resolve to a status object even on failure. Do not let a
+// returned vendor message or a completed object's metadata bypass IPC filtering.
+export function holdReply(value: { state: unknown; error?: unknown }) {
+  if (value.state === "pending" || value.state === "completed") return { state: value.state };
+  if (value.state !== "failed") throw new Error("Invalid held operation state");
+  const error = value.error;
+  return {
+    state: "failed",
+    error:
+      error === "Isolated RPC handler failed" || error === "Isolated RPC call refused"
+        ? error
+        : "unknown failure",
+  };
+}

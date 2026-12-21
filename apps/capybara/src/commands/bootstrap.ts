@@ -307,6 +307,16 @@ export function reviewLines(review: BootstrapReview, gate: BootstrapStartGate): 
     `Bootstrap review (host profile: ${review.host === "personal_storage" ? "personal storage isolated, no general isolation supervisor" : review.host === "available" ? "isolation supervisor configured" : "no isolation supervisor: every server extension needs full access (host.no-isolation)"})`,
     "",
   ];
+  if (review.cleanup) {
+    out.push(
+      "Personal storage allows the kernel to finish the original Create response and abort that upload once on the same guarded connection within five seconds of cancellation.",
+    );
+    if (review.cleanup.scope === "private")
+      out.push(
+        "The independent private route grant can be withdrawn even after the extension is revoked.",
+      );
+    out.push(JSON.stringify(review.cleanup), "");
+  }
   for (const e of review.entries) {
     const role =
       e.origin === "config"

@@ -15,7 +15,9 @@ import {
 import { isolationTestSeams } from "../../dist/isolation/kernel.js";
 import { replicaOps } from "../../dist/isolation/replica-ops.js";
 import { login } from "../../dist/kernel-helpers.js";
-import { commandFailure, MultipartEvidence, refusal, roleFailure } from "./diagnostics.ts";
+import { commandFailure, holdReply, refusal, roleFailure } from "./diagnostics.ts";
+
+import { RoleEvidence } from "./observations.ts";
 
 const store = "object-store-s3";
 const reply = (value) => process.stdout.write(`PS6 ${JSON.stringify(value)}\n`);
@@ -27,8 +29,11 @@ Server.prototype.listen = function (...args) {
   return listen.apply(this, args);
 };
 let app, ops, admin;
-let multipart, atRevokeRequest;
-channel("capybara.isolation.storage").subscribe((event) => multipart?.step(event));
+const multipart = new RoleEvidence();
+let observing = false;
+channel("capybara.isolation.storage").subscribe((event) => {
+  if (observing) multipart.step(event);
+});
 for await (const line of lines) {
   const { op, arg } = JSON.parse(line);
   try {
@@ -46,7 +51,7 @@ for await (const line of lines) {
             write(line) {
               // Activation failures can be folded into a generic startup refusal.
               const record = JSON.parse(line);
-              multipart?.log(record);
+              if (observing) multipart.log(record);
               if (record.msg === "installed extension not loaded" && record.plugin === store)
                 setup = roleFailure(record.err, "extension setup");
             },
@@ -60,7 +65,7 @@ for await (const line of lines) {
         });
         break;
       }
-      ops = replicaOps(app);
+      ops = replicaOps(app, undefined, (hold, kind, at) => multipart.observe(hold, kind, at));
       reply({ value: { port: kernelAppPort(app), listened } });
     } else if (op === "admission") {
       const instance = app.get(ExtensionRegistry).current(store);
@@ -74,19 +79,38 @@ for await (const line of lines) {
     } else if (op === "login") {
       admin = await login({ http: kernelAppHttp(app) }, "ps6-admin", arg);
       reply({ value: true });
+    } else if (op === "mark") {
+      multipart.revoke(performance.now());
+      reply({ value: true });
     } else if (op === "revoke") {
-      atRevokeRequest = multipart?.snapshot();
+      multipart.revoke(performance.now());
+      const inventory = await admin({ method: "GET", url: "/api/v1/admin/extension-permissions" });
+      if (inventory.statusCode !== 200) throw new Error("Cannot read permission inventory");
+      const entry = inventory.json().entries.find((item) => item.plugin === store);
+      const generation = entry?.grant?.generation;
+      if (
+        !Number.isSafeInteger(generation) ||
+        generation <= 0 ||
+        entry.revision.version !== arg.version ||
+        entry.revision.sha512 !== arg.sha512
+      )
+        throw new Error("Unexpected permission inventory");
+
       const response = await admin({
         method: "POST",
         url: "/api/v1/admin/extension-permissions/object-store-s3/revoke",
-        payload: { revision: arg, reason: "PS6 mid-transfer revocation" },
+        payload: { revision: entry.revision, generation, reason: "PS6 mid-transfer revocation" },
       });
       reply({ value: response.statusCode });
     } else if (op === "multipart") {
-      reply({ value: { atRevokeRequest, current: multipart.snapshot() } });
+      reply({ value: multipart.report() });
     } else if (op === "objects") {
-      if (arg.op === "holdPut") multipart = new MultipartEvidence();
-      reply({ value: await ops.run("objects", [arg]) });
+      if (arg.op === "holdPut") {
+        observing = true;
+        multipart.start(arg.hold);
+      }
+      const result = await ops.run("objects", [arg]);
+      reply({ value: arg.op === "hold" ? holdReply(result) : result });
     } else throw new Error("Unexpected replica command");
   } catch (error) {
     reply({ error: commandFailure(error) });

@@ -419,6 +419,11 @@ export {
   type PendingReason,
   ReplicaStatusStore,
 } from "./extensions/sources.js";
+export {
+  personalComposeCleanup,
+  type StorageCleanupReview,
+  type StorageCleanupScope,
+} from "./extensions/storage-cleanup-review.js";
 export { syncPackage } from "./extensions/sync.js";
 export type { KernelHttp, KernelHttpApp } from "./http/app.js";
 export { type Account, AccountsModule, AccountsService } from "./identity/accounts.js";

@@ -15,10 +15,16 @@ import {
 } from "../../src/extensions/deployment-profile.js";
 import { personalStorageTreeDigest } from "../../src/extensions/isolated/personal-store/identity.js";
 import { revisionPlacementOf } from "../../src/extensions/isolated/tier.js";
+import { PermissionRevokeBody } from "../../src/extensions/permissions.schemas.js";
 import {
   personalStoragePlacement,
   type StorageCandidate,
 } from "../../src/extensions/personal-storage.js";
+import {
+  deploymentCleanupScope,
+  personalComposeCleanup,
+  storageCleanupReview,
+} from "../../src/extensions/storage-cleanup-review.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
 
 const name = "object-store-s3";
@@ -58,6 +64,31 @@ const candidate = {
   files,
 } as unknown as StorageCandidate;
 describe("personal storage", () => {
+  it("accepts the exact positive inventory generation for a whole revoke", () => {
+    const body = { revision: { version, sha512 }, reason: "stop", generation: 12 };
+    expect(PermissionRevokeBody.parse(body)).toEqual(body);
+    for (const generation of [0, -1, 0.5, "12", Number.MAX_SAFE_INTEGER + 1])
+      expect(PermissionRevokeBody.safeParse({ ...body, generation }).success).toBe(false);
+  });
+  it("derives the release descriptor from the actual private endpoint environment", () => {
+    const config = resolveConfig(
+      {
+        db: { url: "postgres://u:p@localhost/db" },
+        redis: { url: "redis://localhost:6379" },
+        masterKey: Buffer.alloc(32, 1).toString("base64"),
+      },
+      {
+        CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__ENDPOINT: "http://seaweedfs-s3:8333",
+        CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__PUBLIC_ENDPOINT: "https://example.test",
+        CAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__ORIGIN: "http://seaweedfs-s3:8333",
+        CAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__PLUGINS: '["object-store-s3"]',
+      },
+    );
+    expect(storageCleanupReview(deploymentCleanupScope(config))).toEqual(
+      storageCleanupReview(personalComposeCleanup()),
+    );
+    expect(() => deploymentCleanupScope({ ...config, extensionConfig: {} })).toThrow();
+  });
   it("defaults to off and keeps general hosts unchanged", () => {
     expect(envOverrides({ CAPYBARA_EXTENSION_HOST__PERSONAL_STORAGE: "true" })).toEqual({
       extensionHost: { personalStorage: true },
@@ -74,7 +105,7 @@ describe("personal storage", () => {
             .digest("hex"),
       );
     }
-    expect(freshBootstrapReview([], "personal_storage").complete).toBe(false);
+    expect(freshBootstrapReview([], "personal_storage", { scope: "public" }).complete).toBe(false);
   });
   it("requires the exact archive, entry, reviewed tree, contract and bootstrap source", () => {
     expect(personalStoragePlacement(candidate, identity)).toEqual(identity);
@@ -162,12 +193,55 @@ it("binds a different review to a verified synthetic pin, with no general isolat
   const manifest = { ...(await manifests.readBootstrapManifest()), plugins: [pin] };
   const archives = new Map([[name, bytes]]);
   const inputs = () => bootstrapPinInputs(manifest, archives, 1e6);
-  expect(freshBootstrapReview(await inputs(), "personal_storage").complete).toBe(false);
+  expect(
+    freshBootstrapReview(await inputs(), "personal_storage", { scope: "public" }).complete,
+  ).toBe(false);
   const mock = vi.spyOn(manifests, "readBootstrapManifest").mockResolvedValue(manifest);
   try {
     const pins = await inputs();
-    const personal = freshBootstrapReview(pins, "personal_storage");
+    const personal = freshBootstrapReview(pins, "personal_storage", { scope: "public" });
     expect(personal.complete).toBe(true);
+    const route = {
+      scope: "private" as const,
+      alias: "object-store",
+      endpoint: {
+        origin: "http://seaweedfs-s3:8333",
+        pathPrefix: "/",
+        allowLoopback: false,
+        plugins: [name],
+      },
+    };
+    const privateReview = freshBootstrapReview(pins, "personal_storage", route);
+    expect(privateReview.hash).not.toBe(personal.hash);
+    expect(privateReview.cleanup).toMatchObject({
+      version: 1,
+      scope: "private",
+      alias: "object-store",
+      origin: route.endpoint.origin,
+      attempts: 1,
+      budgetMs: 5000,
+    });
+    for (const endpoint of [
+      { allowLoopback: true },
+      { pathPrefix: "/other" },
+      { origin: "http://other:8333" },
+      { methods: ["DELETE", "POST"] },
+    ]) {
+      expect(
+        freshBootstrapReview(pins, "personal_storage", {
+          ...route,
+          endpoint: { ...route.endpoint, ...endpoint },
+        }).hash,
+      ).not.toBe(privateReview.hash);
+    }
+    expect(() =>
+      freshBootstrapReview(pins, "personal_storage", {
+        ...route,
+        endpoint: { ...route.endpoint, methods: ["POST"] },
+      }),
+    ).toThrow();
+    expect(() => freshBootstrapReview(pins, "personal_storage")).toThrow();
+    expect(() => freshBootstrapReview(pins, "available", route)).toThrow();
     const first = personal.entries[0];
     expect(first?.display?.execution.server).toBe("isolated");
     expect(first?.display?.personalStorage?.entry).toBe("./dist/index.mjs");
@@ -189,7 +263,9 @@ it("binds a different review to a verified synthetic pin, with no general isolat
       new Map([[otherName, other]]),
       1e6,
     );
-    const batch = freshBootstrapReview([...pins, ...extra], "personal_storage");
+    const batch = freshBootstrapReview([...pins, ...extra], "personal_storage", {
+      scope: "public",
+    });
     expect(batch.complete).toBe(true);
     expect(batch.entries[1]?.display?.execution.server).toBe("full-access");
     expect(batch.entries[1]?.reviewHash).toBe(
@@ -199,6 +275,7 @@ it("binds a different review to a verified synthetic pin, with no general isolat
       freshBootstrapReview(
         pins.map((p) => ({ ...p, sha512: "0".repeat(128) })),
         "personal_storage",
+        { scope: "public" },
       ).complete,
     ).toBe(false);
     for (const mode of ["available", "not_configured"] as const) {
@@ -211,11 +288,14 @@ it("binds a different review to a verified synthetic pin, with no general isolat
         freshBootstrapReview(
           pins.map((p) => ({ ...p, origin })),
           "personal_storage",
+          { scope: "public" },
         ).complete,
       ).toBe(false);
     }
     archives.set(name, Buffer.concat([bytes, Buffer.from("changed")]));
-    expect(freshBootstrapReview(await inputs(), "personal_storage").complete).toBe(false);
+    expect(
+      freshBootstrapReview(await inputs(), "personal_storage", { scope: "public" }).complete,
+    ).toBe(false);
   } finally {
     mock.mockRestore();
   }

@@ -55,6 +55,12 @@ import {
   RevisionGrantError,
   type RevisionIdentity,
 } from "./revision-grants.js";
+import {
+  deploymentCleanupScope,
+  type StorageCleanupReview,
+  type StorageCleanupScope,
+  storageCleanupReview,
+} from "./storage-cleanup-review.js";
 
 /**
  * The bootstrap review (extension permission model spec, "Bootstrap and offline installs"; plan
@@ -174,6 +180,7 @@ export interface BootstrapReviewEntry {
 }
 
 export interface BootstrapReview {
+  cleanup?: StorageCleanupReview;
   /** `bootstrap:v<contract>:<sha256 hex>`. */
   hash: string;
   host: BootstrapProfile;
@@ -407,11 +414,13 @@ export async function bootstrapPinInputs(
  * The review of a fresh deployment (no grants, no previous approval), without a database: its
  * hash is the one {@link BootstrapReviewService.review} computes for the same inputs and host on
  * a deployment where no pinned plugin has a live grant on another revision. The
+ * personal_storage profile requires the explicit cleanup scope of the deployment. The
  * release publishes it as the quickstart's `bootstrap.approvedReviews` preseed (plan task 1.3f).
  */
 export function freshBootstrapReview(
   inputs: readonly BootstrapRevisionInput[],
   host: BootstrapProfile,
+  scope?: StorageCleanupScope,
 ): BootstrapReview {
   const entries: BootstrapReviewEntry[] = inputs.map((input) => {
     const base = {
@@ -435,10 +444,20 @@ export function freshBootstrapReview(
     const status = ungrantedStatus(display);
     return { ...base, status, display, reviewHash: revisionReviewHash(display) };
   });
+  return reviewedBatch(host, entries, scope);
+}
+
+function reviewedBatch(
+  host: BootstrapProfile,
+  entries: BootstrapReviewEntry[],
+  scope?: StorageCleanupScope,
+): BootstrapReview {
+  const cleanup = scope && storageCleanupReview(scope);
   return {
-    hash: bootstrapBatchHash(host, entries),
+    hash: bootstrapBatchHash(host, entries, cleanup),
     host,
     entries,
+    ...(cleanup && { cleanup }),
     complete: validProfile(host, entries) && entries.every((e) => e.status !== "unavailable"),
   };
 }
@@ -486,7 +505,10 @@ export function bootstrapBatchHash(
     | "replaces"
     | "revocations"
   >[],
+  cleanup?: StorageCleanupReview,
 ): string {
+  if ((host === "personal_storage") !== !!cleanup)
+    throw new Error("Only personal storage requires an explicit cleanup scope");
   const body = canonicalJson({
     contract: BOOTSTRAP_REVIEW_CONTRACT,
     host,
@@ -513,7 +535,11 @@ export function bootstrapBatchHash(
       revocations: e.revocations ?? null,
     })),
   });
-  return `bootstrap:v${BOOTSTRAP_REVIEW_CONTRACT}:${createHash("sha256").update(body).digest("hex")}`;
+  const digest = (text: string) =>
+    `bootstrap:v${BOOTSTRAP_REVIEW_CONTRACT}:${createHash("sha256").update(text).digest("hex")}`;
+  const batch = digest(body);
+  // Domain-separate personal consent while keeping the ordinary batch contract unchanged.
+  return cleanup ? digest(canonicalJson({ batch, cleanup })) : batch;
 }
 
 /** The pin's archive read as an extension, a declarative plugin, or unavailable. */
@@ -750,12 +776,11 @@ export class BootstrapReviewService {
     const host = await this.host();
     const entries: BootstrapReviewEntry[] = [];
     for (const input of inputs) entries.push(await this.entry(input, host, "operator"));
-    return {
-      hash: bootstrapBatchHash(host, entries),
+    return reviewedBatch(
       host,
       entries,
-      complete: validProfile(host, entries) && entries.every((e) => e.status !== "unavailable"),
-    };
+      host === "personal_storage" ? deploymentCleanupScope(this.config.get()) : undefined,
+    );
   }
 
   private async entry(
@@ -1089,6 +1114,8 @@ export class BootstrapReviewService {
     const host = await this.host();
     const entries: BootstrapReviewEntry[] = [];
     for (const input of inputs) entries.push(await this.entry(input, host, "auto"));
+    if (host === "personal_storage")
+      throw new BootstrapReviewError("incomplete", "Personal storage requires operator approval");
     const review = { hash: bootstrapBatchHash(host, entries), host, entries, complete: true };
     const { reopened: _reopened, ...done } = await this.grantAll(review, inputs, "auto");
     return done;

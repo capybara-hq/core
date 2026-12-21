@@ -204,8 +204,7 @@ export async function gateway(
     traffic,
     gates,
     close() {
-      gates.deliverId();
-      gates.acknowledge();
+      gates.releaseAll();
       server.close();
       server.closeAllConnections();
     },

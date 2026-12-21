@@ -1,5 +1,10 @@
 import { createHash } from "node:crypto";
-import type { MergedBootstrapManifest } from "@capybara-hq/kernel";
+import {
+  bootstrapPinInputs,
+  freshBootstrapReview,
+  type MergedBootstrapManifest,
+  personalComposeCleanup,
+} from "@capybara-hq/kernel";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as manifests from "../../../packages/kernel/src/extensions/bootstrap-manifest.js";
 import { pluginTgz } from "../../../packages/kernel/test/helpers/plugin-packages.js";
@@ -60,6 +65,13 @@ describe("bootstrap preseed", () => {
     expect(preseed.reviews.not_configured).toMatch(/^bootstrap:v1:[0-9a-f]{64}$/);
     expect(preseed.reviews.available).toMatch(/^bootstrap:v1:[0-9a-f]{64}$/);
     expect(preseed.reviews.personal_storage).toMatch(/^bootstrap:v1:[0-9a-f]{64}$/);
+    const inputs = await bootstrapPinInputs(manifest, archives, 1 << 26);
+    expect(preseed.reviews.personal_storage).toBe(
+      freshBootstrapReview(inputs, "personal_storage", personalComposeCleanup()).hash,
+    );
+    expect(preseed.reviews.personal_storage).not.toBe(
+      freshBootstrapReview(inputs, "personal_storage", { scope: "public" }).hash,
+    );
     expect(new Set(Object.values(preseed.reviews)).size).toBe(3);
     expect(preseed.personalStorage.entry).toBe("./dist/index.mjs");
     // isolation changes the reviewed realms (host.no-isolation), so the hashes differ

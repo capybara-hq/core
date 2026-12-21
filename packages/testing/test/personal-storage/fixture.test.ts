@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadBootstrapManifest } from "@capybara-hq/kernel";
+import { bootstrapBatchHash, loadBootstrapManifest } from "@capybara-hq/kernel";
 import { expect, it } from "vitest";
 import { checkTree } from "../../../kernel/src/extensions/isolated/personal-store/admission.js";
 import { personalStoragePlacement } from "../../../kernel/src/extensions/personal-storage.js";
@@ -25,6 +25,16 @@ it("binds the synthetic npm pin to a complete personal review and the exact slot
     checkTree(join(dir, "app/extension"), identity.treeDigest);
     expect(review.entries[0]?.display?.personalStorage?.treeDigest).toBe(identity.treeDigest);
     expect(review.complete).toBe(true);
+    expect(review.cleanup).toMatchObject({
+      scope: "public",
+      plugin: "object-store-s3",
+      attempts: 1,
+      budgetMs: 5000,
+      connection: "same-pinned-http11",
+    });
+    expect(review.hash).toBe(
+      bootstrapBatchHash("personal_storage", review.entries, review.cleanup),
+    );
     expect(personalStoragePlacement(candidate, identity)).toEqual(identity);
     expect(
       personalStoragePlacement(candidate, { ...identity, treeDigest: "0".repeat(64) }),

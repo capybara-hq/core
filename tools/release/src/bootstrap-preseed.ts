@@ -20,6 +20,7 @@ import {
   bootstrapPinInputs,
   freshBootstrapReview,
   type MergedBootstrapManifest,
+  personalComposeCleanup,
   REVIEW_CONTRACT_VERSION,
 } from "@capybara-hq/kernel";
 import {
@@ -93,7 +94,7 @@ export async function computePreseed(o: {
     }
     reviews[host] = review.hash;
   }
-  const personal = freshBootstrapReview(inputs, "personal_storage");
+  const personal = freshBootstrapReview(inputs, "personal_storage", personalComposeCleanup());
   const identity = personal.entries.find((e) => e.name === "object-store-s3")?.display
     ?.personalStorage;
   if (!personal.complete || !identity)
