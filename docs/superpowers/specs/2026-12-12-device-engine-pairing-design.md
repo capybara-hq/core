@@ -2,6 +2,39 @@
 
 Draft for independent security review · [#1519](https://github.com/capybara-hq/core/issues/1519) · 3.1c PR2 · [Implementation plan](../plans/2026-12-12-device-engine-pairing.md)
 
+## 2026-12-21 amendment for a shared runsc Engine
+
+[Runtime and deployment §4.3](2026-12-21-kubernetes-isolation-backend-design.md#43-pairing-with-device-docker)
+amends the distinct-daemon requirement below and the
+[production transport peer probe](2026-12-19-docker-production-transport-design.md).
+The dedicated userns layout remains the default. The opt-in single-host overlay points both
+guards at one Linux Engine. It keeps the two ACLs, caller authorization, private probe socket,
+key ownership, separate resource namespaces and all device enforcement. Only the two guards
+mount the Engine socket. Sharing does not authorize a second daemon, a different deployment,
+unverified routing or a fallback runtime.
+
+Every paired attest measures D over its business connection and I over a fresh socket. Both use
+the strict Engine info parser. The Engine tag and enrollment remain unchanged. The device guard
+sends the same 32-byte nonce and receives the same 64-byte tag and key confirmation. A userns
+guard keeps the original confirmation. A runsc guard first rechecks the extension runtime
+requirements, then appends the ASCII bytes `cap extension runsc v1` to the confirmation input
+after the nonce and tag. The guard takes its profile from the same startup setting as its
+container builder. A caller cannot select a profile through the probe.
+
+- Different authenticated tags retain the distinct-peer path.
+- Equal tags require the runsc confirmation and an independent check of the extension runsc
+  requirements on D, including a path registration with exactly `["--oci-seccomp"]`, no SELinux
+  labelling and all cgroup controllers. Device AppArmor and all other device checks still apply.
+  Registration alone never authorizes a userns guard to share. A stale nonce or wrong key refuses.
+- The shared answer has `mode: "paired"`, `peerDistinct: false` and `peerSharedRunsc: true`.
+  The kernel requires the explicit shared proof and forced runsc placement. The device guard
+  continues to require runsc on both sandbox and egress creates. The extension guard pins
+  runsc and verifies the created container before starting it. Pairing still records D's tag,
+  deployment, mode and generation under the existing enrollment rules.
+
+The original design below describes the dedicated layout. Real host qualification of the
+shared layout belongs to E4.
+
 ## 1. Decision and scope
 
 A device request can manage containers. Sending it to an Engine that runs isolated extensions

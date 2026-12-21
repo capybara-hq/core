@@ -59,18 +59,23 @@ const invalidError = () => new GuardRefusal("peer_invalid");
 
 /**
  * The peer comparison (spec §2.3): verifies `kc` for a fresh nonce, which proves the peer holds the
- * same K and binds the nonce and its tag, then refuses when the peer's Engine is ours.
+ * same K and binds the nonce and its tag, then requires fresh runsc evidence on both sides for equal tags.
  */
-export async function verifyDistinctPeer(
+export async function verifyEnginePeer(
   path: string,
   keys: EngineKeys,
   ownTag: Buffer,
+  sharedRunsc: boolean,
   deadlineMs: number,
-): Promise<void> {
+): Promise<"distinct" | "shared-runsc"> {
   const nonce = randomBytes(PROBE_NONCE_BYTES);
   const answer = await exchangePeerProbe(path, nonce, deadlineMs);
   const peerTag = answer.subarray(0, 32);
   const kc = answer.subarray(32, 64);
-  if (!timingSafeEqual(kc, keyConfirm(keys.kc, nonce, peerTag))) refuse("peer_key_mismatch");
-  if (timingSafeEqual(peerTag, ownTag)) refuse("peer_same_engine");
+  const runsc = timingSafeEqual(kc, keyConfirm(keys.kc, nonce, peerTag, "runsc"));
+  if (!runsc && !timingSafeEqual(kc, keyConfirm(keys.kc, nonce, peerTag)))
+    refuse("peer_key_mismatch");
+  if (!timingSafeEqual(peerTag, ownTag)) return "distinct";
+  if (!runsc || !sharedRunsc) refuse("peer_same_engine");
+  return "shared-runsc";
 }

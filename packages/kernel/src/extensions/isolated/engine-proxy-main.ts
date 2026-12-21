@@ -73,6 +73,7 @@ else proxy.listen(2376, listenHost);
 if (probeSocket !== undefined && probeKey !== undefined) {
   await startEnginePeerProbe({
     listen: probeSocket,
+    runtime,
     engineSocket: socket,
     engineGid: gid,
     keyPath: probeKey,

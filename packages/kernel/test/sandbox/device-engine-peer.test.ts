@@ -11,6 +11,7 @@ import {
   CONTAINER_CREATE,
   connectRaw,
   DEVICE_NETWORK,
+  defaultInfo,
   EGRESS_CREATE,
   EGRESS_IMAGE,
   jsonReply,
@@ -59,7 +60,12 @@ async function listen(path: string, onSocket: (socket: Socket) => void) {
  * `sameDaemon` points the probe at D; `ownKey` gives the probe its own key file.
  */
 async function lab(
-  options: { sameDaemon?: boolean; ownKey?: boolean; probe?: "none" | "custom" } = {},
+  options: {
+    runtime?: "runsc";
+    sameDaemon?: boolean;
+    ownKey?: boolean;
+    probe?: "none" | "custom";
+  } = {},
 ) {
   const tmp = await shortTmp();
   cleanups.push(tmp.remove);
@@ -91,6 +97,7 @@ async function lab(
       listen: probeSocket,
       engineSocket: i.path,
       keyPath: probeKey,
+      runtime: options.runtime ?? "userns",
     });
     cleanups.push(probe.close);
   }
@@ -121,6 +128,66 @@ describe("the paired attest", () => {
     expect(answer.text).not.toContain(ID_I);
     expect((await client.send("GET", "/v1.44/version")).status).toBe(200);
     expect(env.i.requests.map((r) => r.path)).toEqual(["/v1.44/info"]);
+  });
+
+  const sharedInfo = {
+    ...defaultInfo(ID_D),
+    OSType: "linux",
+    CpuCfsQuota: true,
+    CpuCfsPeriod: true,
+    MemoryLimit: true,
+    SwapLimit: true,
+    PidsLimit: true,
+  };
+  it("attests the shared runsc Engine without changing its identity or admitting runc", async () => {
+    const env = await lab({ sameDaemon: true, runtime: "runsc" });
+    env.d.info = sharedInfo;
+    const { client, answer } = await attest(env);
+    expect(answer.status).toBe(200);
+    expect(answer.json()).toMatchObject({
+      mode: "paired",
+      peerDistinct: false,
+      peerSharedRunsc: true,
+      runsc: true,
+    });
+    expect(answer.text).not.toContain(ID_D);
+    expect((await attest(env)).answer.json().engineTag).toBe(answer.json().engineTag);
+    const accepted = await client.send("POST", CONTAINER_CREATE, {
+      body: JSON.stringify(profileCreate({ Runtime: "runsc" })),
+    });
+    expect(accepted.status).toBe(201);
+    const create = await client.send("POST", CONTAINER_CREATE, {
+      body: JSON.stringify(profileCreate({ Runtime: "runc" })),
+    });
+    expect(create.status).toBe(403);
+    expect(create.json().reason).toBe("runtime_refused");
+    expect(env.d.business()).toHaveLength(1);
+  });
+
+  it("requires fresh exact runsc evidence from each side independently", async () => {
+    const env = await lab({ sameDaemon: true, runtime: "runsc" });
+    const loose = {
+      ...sharedInfo,
+      Runtimes: { runsc: { path: "runsc", runtimeArgs: ["--oci-seccomp", "--debug"] } },
+    };
+    const readings = [loose, sharedInfo, sharedInfo, loose];
+    env.d.reply = (req) =>
+      req.path === "/v1.44/info" ? jsonReply(200, readings.shift()) : undefined;
+    await refusedWith(env, "peer_same_engine");
+    await refusedWith(env, "peer_invalid");
+    expect(readings).toHaveLength(0);
+  });
+
+  it("rejects a runsc proof signed with another key on the shared daemon", async () => {
+    const env = await lab({ sameDaemon: true, runtime: "runsc", ownKey: true });
+    env.d.info = sharedInfo;
+    await refusedWith(env, "peer_key_mismatch");
+  });
+
+  it("refuses a shared Engine on a userns guard even if runsc is registered", async () => {
+    const env = await lab({ sameDaemon: true });
+    env.d.info = sharedInfo;
+    await refusedWith(env, "peer_same_engine");
   });
 
   it("refuses with zero forwarded when D and I are one daemon", async () => {

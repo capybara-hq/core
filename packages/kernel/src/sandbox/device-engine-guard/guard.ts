@@ -38,7 +38,7 @@ import {
   requestHead,
 } from "./engine-wire.js";
 import { DEFAULT_EGRESS_NETWORK, hasKernelProfile } from "./networks.js";
-import { verifyDistinctPeer } from "./peer.js";
+import { verifyEnginePeer } from "./peer.js";
 import { TokenBuckets } from "./rate.js";
 import { type GuardReason, GuardRefusal, reasonOf, refuse } from "./reasons.js";
 import { CAP_NAME, CONTAINER_ID, matchRoute } from "./routes.js";
@@ -296,7 +296,7 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
     const keys = deriveEngineKeys(await readEngineKey(options.keyPath));
     const info = await engineCall(engine, "GET", `${DEVICE_ENGINE_API}/info`);
     if (info.status !== 200) refuse("info_invalid");
-    const { id, facts, version } = parseEngineInfo(info.body);
+    const { id, facts, version, sharedRunsc } = parseEngineInfo(info.body);
     // An older Engine forwards an internal-only container's DNS past the egress proxy (C4b).
     if (!engineVersionSupported(version)) refuse("engine_too_old");
     // The daemon defaults every placement needs refuse here, so they can never read as ok. The
@@ -316,13 +316,16 @@ export async function startDeviceEngineGuard(options: DeviceEngineGuardOptions) 
       egress: await present(options.images.egress),
     };
     const tag = engineTag(keys.cmp, id);
-    if (options.probeSocket !== undefined)
-      await verifyDistinctPeer(options.probeSocket, keys, tag, probeMs);
+    const peer =
+      options.probeSocket === undefined
+        ? undefined
+        : await verifyEnginePeer(options.probeSocket, keys, tag, sharedRunsc, probeMs);
     return {
       engineTag: tag.toString("hex"),
       deploymentId: options.deploymentId,
       mode: options.probeSocket === undefined ? "device-only" : "paired",
-      ...(options.probeSocket !== undefined && { peerDistinct: true }),
+      ...(peer === "distinct" && { peerDistinct: true }),
+      ...(peer === "shared-runsc" && { peerDistinct: false, peerSharedRunsc: true }),
       ...facts,
       images,
       // The kernel refuses a guard with the test-only opt-out outside its test config.
