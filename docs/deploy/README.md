@@ -1830,7 +1830,7 @@ Background jobs cannot accept the update for the owner.
 
 ## Conversation sandboxes
 
-Catalog 19 requires the reviewed Docker and E2B releases described in the
+Catalog 21 requires the reviewed Docker and E2B releases described in the
 [rollout order](release.md#one-commit-pins-what-core-takes-from-capybara-hqplugins).
 On an isolated host, enroll the paired Docker Engine and configure runsc with OCI seccomp.
 A device-only Engine requires a reviewed `host.no-isolation` deployment. The runc example
@@ -1841,8 +1841,8 @@ the latest recorded bootstrap pin can differ from the running kernel's built-in 
 **An operator manifest run with `capybara bootstrap --manifest` is a Docker trust root.**
 Use only a reviewed release manifest. The kernel checks the recorded archive's npm name
 (`@capybara-hq/plugin-device-docker`) and integrity against the package bytes.
-Third-party engine and cloud providers run in process only after review of server full
-access, including providers that combine dial-in and engine access. They receive no broker rows.
+Third-party cloud providers require reviewed server full access and receive no broker rows.
+Revisions declaring named Engine access cannot run. See the [upgrade steps](upgrade.md#remove-named-engine-access).
 
 Compose starts `sandbox-proxy` and `device-engine-guard` by default and configures the preinstalled
 `device-docker` plugin with `tcp://sandbox-proxy:2375`. The kernel transport uses the published images

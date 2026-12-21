@@ -1,9 +1,4 @@
-import {
-  type ExtensionContext,
-  type ModelStreamEvent,
-  NetDeniedError,
-  type ObjectHead,
-} from "@capybara-hq/plugin-sdk";
+import type { ExtensionContext, ModelStreamEvent, ObjectHead } from "@capybara-hq/plugin-sdk";
 import { linkSignals } from "../../linked-signal.js";
 import { idleTimeoutRefusal } from "../../net/idle-bound.js";
 import { dialSocket, dialUpgrade } from "./child-net-handle.js";
@@ -165,22 +160,6 @@ export function childNet(
 ): ExtensionContext["net"] {
   return {
     exchangeIdentity: (exchange) => call("net", "exchangeIdentity", [exchange], currentSignal()),
-    deviceEngine: () => ({
-      async fetch() {
-        throw new NetDeniedError(
-          "net.private_address",
-          "device-engine",
-          "Isolated extensions cannot use device Engines.",
-        );
-      },
-      async upgrade() {
-        throw new NetDeniedError(
-          "egress.upgrade_isolated_unsupported",
-          "device-engine",
-          "Isolated extensions cannot use device Engines.",
-        );
-      },
-    }),
     websocket: (url, opts) => dialSocket(call, currentSignal(), url, opts),
     upgrade: (url, opts) => dialUpgrade(call, currentSignal(), url, opts),
     probeIdentityPolicy: () => call("net", "probeIdentityPolicy", [], currentSignal()),

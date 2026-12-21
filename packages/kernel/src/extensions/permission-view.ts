@@ -7,7 +7,6 @@ import {
   type CredentialDestination,
   channelCredentialKey,
   credentialPlacementKey,
-  DEVICE_ENGINE_KEY_PREFIX,
   type HttpAccess,
   IDENTITY_EXCHANGE_KEY_PREFIX,
   type IdentityPolicy,
@@ -140,7 +139,6 @@ export interface PermissionGroup {
     | "hooks"
     | "models"
     | "network"
-    | "deviceEngine"
     | "privateEndpoints"
     | "ui"
     | "components"
@@ -198,7 +196,6 @@ export type SensitiveReason =
   | "device_site_access"
   | "device_host_service"
   | "raw_egress"
-  | "device_engine"
   | "private_endpoint"
   | "people_field"
   | "personal_credential"
@@ -294,7 +291,6 @@ const ALWAYS_SENSITIVE: ReadonlySet<Category> = new Set<Category>([
   "components",
   "client",
   "deviceAccess",
-  "deviceEngine",
   "privateEndpoints",
   "peopleFields",
   "personalCredentials",
@@ -311,7 +307,6 @@ const CATEGORY_REASON: Partial<Record<Category, SensitiveReason>> = {
   components: "ui_component",
   client: "client_code",
   deviceAccess: "device_access",
-  deviceEngine: "device_engine",
   privateEndpoints: "private_endpoint",
   peopleFields: "people_field",
   personalCredentials: "personal_credential",
@@ -399,7 +394,6 @@ function keyItem(key: string): { category: Category; item: string } | null {
     [DEVICE_ACCESS_KEY_PREFIX, "deviceAccess", ""],
     [DEVICE_HOST_KEY_PREFIX, "deviceAccess", HOST_ITEM_PREFIX],
     [TRIGGERS_KEY_PREFIX, "triggers", ""],
-    [DEVICE_ENGINE_KEY_PREFIX, "deviceEngine", ""],
     [PRIVATE_ENDPOINT_KEY_PREFIX, "privateEndpoints", ""],
     [PEOPLE_FIELD_KEY_PREFIX, "peopleFields", ""],
   ];
@@ -571,10 +565,6 @@ export function permissionGroups(
     { category: "network", items: p.network },
     // private origins an operator's alias grants (sensitive; enforced from plan task 1.5a)
     {
-      category: "deviceEngine",
-      items: (p.net?.deviceEngine ?? []).map((e) => e.name),
-    },
-    {
       category: "privateEndpoints",
       items: (p.net?.privateEndpoints ?? []).map((e) => e.alias),
     },
@@ -667,10 +657,6 @@ export function permissionGroups(
         }
         const route = ROUTE_CATEGORIES.has(g.category) ? routes.get(i) : undefined;
         if (route) return { ...item, route };
-        if (g.category === "deviceEngine") {
-          const purpose = p.net?.deviceEngine?.find((e) => e.name === i)?.purpose;
-          return purpose ? { ...item, purpose } : item;
-        }
         const aliasPurpose = g.category === "privateEndpoints" ? aliasPurposes.get(i) : undefined;
         return g.category === "fullAccess" && rawEgressPurpose
           ? { ...item, purpose: rawEgressPurpose }

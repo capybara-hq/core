@@ -58,8 +58,6 @@ export interface ExtensionPermissions {
    */
   net?: {
     privateEndpoints?: { alias: string; purpose: PermissionPurpose }[];
-    /** At most ten named device Engine brokers, each with its own sensitive permission. */
-    deviceEngine?: { name: string; purpose: PermissionPurpose }[];
   };
   /** Reviewed policy for the identity-source OAuth exchange. */
   identityPolicy?: IdentityPolicy;
@@ -291,27 +289,13 @@ const isObj = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
 function netErrors(net: unknown): string[] {
-  if (
-    !isObj(net) ||
-    Object.keys(net).some((key) => key !== "privateEndpoints" && key !== "deviceEngine")
-  ) {
-    return ["permissions.net accepts only privateEndpoints and deviceEngine"];
+  if (!isObj(net) || Object.keys(net).some((key) => key !== "privateEndpoints")) {
+    return ["permissions.net accepts only privateEndpoints"];
   }
-  if (net.privateEndpoints === undefined && net.deviceEngine === undefined)
-    return ["permissions.net needs privateEndpoints or deviceEngine"];
-  return [
-    ...netListErrors(net.privateEndpoints, "privateEndpoints", "alias"),
-    ...netListErrors(net.deviceEngine, "deviceEngine", "name"),
-  ];
-}
-
-function netListErrors(
-  list: unknown,
-  family: "privateEndpoints" | "deviceEngine",
-  field: "alias" | "name",
-): string[] {
-  if (list === undefined) return [];
-  const label = `permissions.net.${family}`;
+  if (net.privateEndpoints === undefined) return ["permissions.net needs privateEndpoints"];
+  const list = net.privateEndpoints;
+  const field = "alias";
+  const label = "permissions.net.privateEndpoints";
   if (!Array.isArray(list) || list.length === 0) return [`${label} must be a nonempty array`];
   if (list.length > PRIVATE_ENDPOINT_DECLARATIONS_MAX) {
     return [`${label} has more than ${PRIVATE_ENDPOINT_DECLARATIONS_MAX} entries`];

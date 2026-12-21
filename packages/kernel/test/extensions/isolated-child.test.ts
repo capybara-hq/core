@@ -1098,10 +1098,9 @@ it("brokers upgrades while keeping device Engines unavailable", async () => {
       setup(ctx) {
         ctx.tools.register({name: "connect", description: "Connect", inputSchema: {}},
           async () => {
+            if ("deviceEngine" in ctx.net) throw Error("obsolete API");
             const outcomes = [];
             for (const open of [
-              () => ctx.net.deviceEngine("docker").fetch("/v1.44/version"),
-              () => ctx.net.deviceEngine("docker").upgrade("/v1.44/exec/test/start",{body:"{}"}),
               () => ctx.net.websocket("wss://socket.example/feed"),
               () => ctx.net.upgrade("https://engine.example/attach", { protocol: "tcp" }),
             ]) {
@@ -1134,15 +1133,6 @@ it("brokers upgrades while keeping device Engines unavailable", async () => {
     signal,
   );
   expect(outcomes).toEqual([
-    expect.objectContaining({
-      name: "NetDeniedError",
-      code: "net.private_address",
-      host: "device-engine",
-    }),
-    expect.objectContaining({
-      name: "NetDeniedError",
-      code: "egress.upgrade_isolated_unsupported",
-    }),
     expect.objectContaining({ message: "broker denied" }),
     expect.objectContaining({ message: "broker denied" }),
   ]);

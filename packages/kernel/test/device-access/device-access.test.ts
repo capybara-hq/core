@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,6 +15,7 @@ import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { type AutomationInsert, AutomationStore } from "../../src/automations/store.js";
+import { EventLog } from "../../src/conversations/event-log.js";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type LoopbackListingSupport, setRouteDeviceAccess } from "../../src/ctx/create-ctx.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
@@ -25,6 +26,8 @@ import {
   type DeviceAccessCaller,
   DeviceAccessService,
 } from "../../src/device-access/device-access.service.js";
+import { ConversationDevices } from "../../src/devices/conversation-devices.js";
+import { DeviceProviderSelection } from "../../src/devices/device-provider-selection.js";
 import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
 import { DEVICE_ACCESS_ROUTE_BUDGET_MS } from "../../src/extensions/isolated/codecs/device-access.js";
 import { CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
@@ -393,6 +396,97 @@ describe("ctx.deviceAccess", () => {
       });
     },
   );
+
+  it.each(["device-local", "device-fake"])(
+    "derives the private launch facts from the bound %s provider and recorded workspace",
+    async (provider) => {
+      const deviceId = randomUUID();
+      const workspace = `/Users/u/.capybara/workspace/${deviceId}`;
+      await db
+        .insertInto("devices")
+        .values({
+          id: deviceId,
+          org_id: orgId,
+          owner_kind: "personal",
+          owner_account_id: s.accountId,
+          name: "Facts",
+          provider,
+        })
+        .execute();
+      const conversationId = await createConv(s.req, orgId, s.agentId);
+      await db
+        .updateTable("conversations")
+        .set({ device_id: deviceId })
+        .where("id", "=", conversationId)
+        .execute();
+      // Registration is outside this test. Keep the real device lookup, owner and workspace.
+      vi.spyOn(k.app.get(DeviceProviderSelection), "isOnInOrg").mockResolvedValue(true);
+      const providers = k.app.get(DeviceProviders);
+      const lookup = providers.forDevice.bind(providers);
+      const fake = lookup("device-fake");
+      if (!fake) throw Error("Missing fake device provider");
+      vi.spyOn(providers, "forDevice").mockImplementation((id) =>
+        id === "device-local" ? { ...fake, plugin: id } : lookup(id),
+      );
+      const facts = await withOrgScope(orgId, async () => {
+        await k.app.get(EventLog).append(conversationId, [
+          {
+            type: "device_paths",
+            payload: {
+              permissionContextVersion: 1,
+              deviceId,
+              roots: { workspace, skills: "/skills", tmp: "/tmp" },
+              workingRoot: workspace,
+            },
+          },
+        ]);
+        return k.app.get(ConversationDevices).reviewFacts(orgId, conversationId);
+      });
+      expect(facts).toMatchObject({ deviceId, workspace, deviceHome: "/Users/u" });
+      if (provider === "device-local") expect(facts).toHaveProperty("localDevice", true);
+      else expect(facts).not.toHaveProperty("localDevice");
+    },
+  );
+
+  it("reviews a real-layout fake device launch under the device home", async () => {
+    const home = await realpath(sandboxRoot);
+    await setFakeServiceMode(sandboxRoot, { localDeviceId: s.deviceId });
+    const devices = k.app.get(ConversationDevices);
+    const facts = devices.reviewFacts.bind(devices);
+    vi.spyOn(devices, "reviewFacts").mockImplementation(async (...args) => {
+      const result = await facts(...args);
+      return result && { ...result, deviceHome: home, home, localDevice: true, mode: "auto" };
+    });
+    const call = callOf();
+    const result = await ensureServiceInOrg(CALLER, call, echoServiceSpec());
+    const root = join(home, ".capybara", "devices", s.deviceId);
+    expect(result).toMatchObject({
+      state: "running",
+      stateDir: join(root, "svc", ID),
+      codeDir: join(root, "svc-files", ID),
+    });
+    expect(callScopeOf(call)?.review).toMatchObject({
+      decision: "allow",
+      by: "rule",
+      rule: "allow.service",
+    });
+  });
+
+  it("refuses malformed service entries before review or launch", async () => {
+    const review = allowReview();
+    const starts = await fakeServiceStarts(sandboxRoot);
+    for (const entry of ["/tmp/x", "../x", "lib/../../x", "lib//x", "lib/./x", "x\0.js"]) {
+      await expect(
+        ensureServiceInOrg(CALLER, callOf(), {
+          ...echoServiceSpec(),
+          entry,
+          files: { [entry]: new Uint8Array(1) },
+        }),
+      ).rejects.toThrow(/Invalid device service spec/);
+    }
+    expect(review).not.toHaveBeenCalled();
+    expect(await fakeServiceStarts(sandboxRoot)).toBe(starts);
+  });
 
   it("ensureService runs the command review once per start and starts the service", async () => {
     const review = allowReview();
