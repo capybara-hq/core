@@ -660,6 +660,7 @@ describe("ExtensionHost.migrateOnly", () => {
       const base = h["config"].get();
       Object.assign(h, {
         config: {
+          extensionFiles: [],
           get: () => ({
             ...base,
             extensionHost: { ...base.extensionHost, isolation: {}, migrationTimeoutSeconds: 60 },
