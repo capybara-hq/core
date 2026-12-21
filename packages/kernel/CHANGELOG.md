@@ -1,5 +1,18 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.211
+
+### Minor Changes
+
+- 121b3fa: Read secret kernel settings from mounted files with the _FILE environment variable suffix.
+
+### Patch Changes
+
+- b09dd23: Catalog 20 admits channel@1 in isolation. Once every live replica reaches catalog 20, the kernel retires the channel forcing key. Other full-access requirements still apply. The isolation test harness rejects the removed `channelFixture` admission flag.
+- 24de5c2: Restrict frozen E2B transitions to receipt processing, skip retired credentials and retry unresolved frozen creates at most daily on inventory sweeps.
+- Updated dependencies [b09dd23]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.145
+
 ## 0.1.0-rc.210
 
 ### Patch Changes
