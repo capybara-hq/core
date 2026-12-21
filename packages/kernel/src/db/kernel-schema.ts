@@ -3054,6 +3054,11 @@ export interface KernelDatabase {
   device_e2b_network: DeviceE2bNetworkTable;
   device_docker_service_tags: DeviceDockerServiceTagsTable;
   device_e2b_tags: DeviceE2bTagsTable;
+  device_e2b_backstop: {
+    org_id: ColumnType<string, string, never>;
+    allocation_id: ColumnType<string, string, never>;
+    retry_at: Date;
+  };
   device_e2b_inventory_sightings: DeviceE2bInventorySightingsTable;
   device_service_events: DeviceServiceEventsTable;
   device_service_event_cursors: DeviceServiceEventCursorsTable;
