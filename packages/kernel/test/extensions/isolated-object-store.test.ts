@@ -389,6 +389,13 @@ function heldMultipart(privateStore = false) {
   };
 }
 
+function expectUnconfirmedCleanup(f: ReturnType<typeof fixture>) {
+  // Match the entire record so an upload ID, key or vendor error cannot slip through.
+  const message = "Object storage multipart cleanup failed";
+  const records = f.log.warn.mock.calls.filter(([msg]) => msg === message);
+  expect(records).toStrictEqual([[message, { httpStatus: 0, s3Code: "Unknown" }]]);
+}
+
 describe("revoked multipart cleanup", () => {
   // The generic constructor has no trusted personal admission proof. Never
   // authorize a post-revocation DELETE in these fixtures to satisfy cleanup.
@@ -441,14 +448,16 @@ describe("revoked multipart cleanup", () => {
       const upload = t.f.step("uploadPart");
       await Promise.race([t.part.promise, upload]);
       const failed = expect(upload).rejects.toThrow();
+      const retired = vi.spyOn(t.net, "fetch");
       t.f.revoke();
       t.ctx.abort();
-      const retired = vi.spyOn(t.net, "fetch");
       t.acknowledge.resolve();
       await t.f.binding.close();
       await failed;
+      await t.f.binding.close();
       expect(t.cancel).toHaveBeenCalledOnce();
       expect(t.sent).toEqual(["create"]);
+      expectUnconfirmedCleanup(t.f);
       expect(retired.mock.calls.length).toBe(0);
     } finally {
       await t.dispose();
@@ -468,6 +477,8 @@ describe("revoked multipart cleanup", () => {
         expect(t.ctx.signal.aborted).toBe(false);
         t.acknowledge.resolve();
         await t.f.binding.close();
+        await t.f.binding.close();
+        expectUnconfirmedCleanup(t.f);
         await expect(t.net.fetch(t.endpoint)).rejects.toThrow();
         expect(t.sent).toEqual(["create"]);
       } finally {
