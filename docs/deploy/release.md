@@ -143,7 +143,7 @@ Release `capybara-device` last.
 
 ### One commit pins what core takes from `capybara-hq/plugins`
 
-Before shipping catalog 20, verify published Docker and thin E2B archives (rc.46 or a
+Before shipping catalog 21, verify published Docker and thin E2B archives (rc.46 or a
 reviewed successor) with their integrity and provenance. Check E2B separately as a marketplace
 install. Pin the matching sandbox and egress images, Compose contexts, proxy ACL and agent
 bytes together. Verify the same agent in the E2B template and require live network readback.

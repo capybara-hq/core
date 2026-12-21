@@ -322,7 +322,7 @@ treats a dial-in device like any other through its provider, declarations and re
 
 ## Isolated device providers
 
-Catalog 17 marks dial-in for the supported protocol. Catalog 20 removes named Engine access.
+Catalog 17 marks dial-in for the supported protocol. Catalog 21 removes named Engine access.
 Keep `device-provider@2` as the sole provided point without dependencies. Classification
 alone confers no authority. Docker and E2B both classify as cloud. Only
 `device-docker` (no named Engine declaration) and `device-e2b` (the exact

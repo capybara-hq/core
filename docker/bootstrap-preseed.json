@@ -2,7 +2,7 @@
   "manifestSha256": "ab1da2f48d3238e39c73d6a4acba889ee1bc9bb0989428cd2325e55d63f666db",
   "batchContract": 1,
   "reviewContract": 1,
-  "catalog": 20,
+  "catalog": 21,
   "isolatedSince": {
     "channel@1": 20,
     "connector@1": 12,
@@ -33,7 +33,7 @@
     "cloud": 19
   },
   "reviews": {
-    "not_configured": "bootstrap:v1:f6f2bcc395028382bacee3efe52297a4f506e631c4c9d8447b4d2bd6d791e6e5",
-    "available": "bootstrap:v1:926d178945589e18071f04419428bfd579869433c41fafa8356a54ac8954f6c7"
+    "not_configured": "bootstrap:v1:3787f4cc6895d7754fd6a8138731469f274a15c98b2e49ddcd70e9b122c001b5",
+    "available": "bootstrap:v1:295cfc66b78b0baec66c41ccd641c03f7e50aabb05f95a91033d881467d27a25"
   }
 }

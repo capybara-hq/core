@@ -521,7 +521,7 @@ export function decidePlacement(input: {
   const net = manifest.permissions?.net;
   const unavailableReason =
     net && "deviceEngine" in net
-      ? "This revision declares the removed permissions.net.deviceEngine permission. Install a revision without named Engine access."
+      ? "This revision declares the removed permissions.net.deviceEngine permission. Repack without it and install the updated revision."
       : undefined;
   // Ordinary third-party providers retain their full-access requirement.
   // Mixed transports cannot use a reserved broker identity.

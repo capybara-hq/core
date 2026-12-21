@@ -845,7 +845,7 @@ describe("identity sources and the sign-in slice at catalog 11 (2.5a, #1823 H1)"
   });
 });
 
-describe("device providers at catalog 20", () => {
+describe("device providers at catalog 21", () => {
   const dialInSection = sectionOf({
     provides: ["device-provider@2"],
     permissions: { dialIn: { protocol: "capybara-device/10" } },

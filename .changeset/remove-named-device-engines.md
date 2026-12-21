@@ -4,4 +4,7 @@
 "@capybara-hq/capybara": patch
 ---
 
-Remove ctx.net.deviceEngine, permissions.net.deviceEngine and net.deviceEngines. Remove legacy settings and update device-docker to a release with no named Engine declaration before upgrading. Catalog 20 refuses stored revisions with this permission even under full access. Remove CAPYBARA_NET__DEVICE_ENGINES and its nested variables before startup. Docker and E2B use the reviewed host brokers.
+Breaking change for operators: the kernel refuses to start with `net.deviceEngines` set.
+Remove it, `CAPYBARA_NET__DEVICE_ENGINES` and `CAPYBARA_NET__DEVICE_ENGINES__*` before upgrading.
+Catalog 21 removes `ctx.net.deviceEngine` and refuses revisions declaring `permissions.net.deviceEngine`
+even under full access. Upgrade device-docker to a revision using the kernel broker.

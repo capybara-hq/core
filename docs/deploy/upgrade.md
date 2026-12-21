@@ -9,8 +9,9 @@ migrate.
 Upgrade the kernel and the thin `device-e2b` plugin together at the #2312 cutover.
 Back up any files you need from old devices. Drain **every** replica running the
 in-process provider and stop new device creation before switching providers.
-The thin plugin leaves `commands`, `stop_receipts` and `instances` unused for one release.
-A separate migration can remove them after the drain is documented. The upgrade leaves
+The release containing [plugins#600](https://github.com/capybara-hq/plugins/pull/600)
+drops `commands`, `stop_receipts` and `instances` in migration 0004. Complete the legacy
+cleanup below **before upgrading device-e2b to that release**. Dropping the tables leaves
 the sandboxes in place. Old devices become unavailable and must be recreated.
 
 Use the new CLI with the original team's API key. Explicitly configure the platform's
@@ -48,9 +49,13 @@ can mean a lost response or an already absent VM. Check the team inventory and a
 after an interruption. Repeat the dry run to review what remains. Repeating cleanup leaves
 absent sandboxes alone.
 
+After the dry run and confirmed cleanup, disable `device-e2b`, upgrade it without staging,
+then enable it again. A staged upgrade refuses with
+`Staged migration plugin_device_e2b/0004_drop_legacy_tables.sql must be expand-only`.
+
 ## Remove named Engine access
 
-Permission catalog 20 removes `ctx.net.deviceEngine` and `permissions.net.deviceEngine`.
+Permission catalog 21 removes `ctx.net.deviceEngine` and `permissions.net.deviceEngine`.
 Before upgrading, replace any revision declaring that permission, including third-party
 extensions with server full access or dial-in. A saved revision with the declaration
 is unavailable even if its grant was approved. Update Docker to the reviewed
@@ -59,7 +64,7 @@ The official Docker and E2B providers use kernel brokers. Keep the existing guar
 and Engine pairing settings.
 
 Remove `net.deviceEngines` from YAML, Nacos and JSON overrides. Remove
-`CAPYBARA_NET__DEVICE_ENGINES`, its nested variables and its file variant from
+`CAPYBARA_NET__DEVICE_ENGINES`, `CAPYBARA_NET__DEVICE_ENGINES__*` and its file variant from
 every kernel role before starting it. These settings now fail configuration validation.
 Run `capybara config check` with the new image and deployment settings. Use the release's
 Compose bootstrap hashes or review the new catalog before approving custom pins.
@@ -575,9 +580,7 @@ kernel ping every 30 s, 1 MiB messages, 16 concurrent per extension instance and
 32 per extension and 64 per organization on each replica, 64 MiB per minute per extension). They
 apply to upgraded connections only, never to plain `ctx.net.fetch`. A super admin may lower one
 extension's share for one organization with its capacity override `maxUpgrades` (never above
-`net.upgrades.perOrg`). A refused connection says `egress.upgrade_limit`. Isolated extensions
-cannot open upgraded connections yet (`egress.upgrade_isolated_unsupported`); run such a plugin in
-process. A handshake redirect is followed only on request and only within the same origin (at
+`net.upgrades.perOrg`). A refused connection says `egress.upgrade_limit`. Isolated extensions use the kernel broker for upgraded connections. A handshake redirect is followed only on request and only within the same origin (at
 most 3 hops, each authorized and checked); a cross-origin redirect is refused.
 
 **In-process egress is metered.** From the same release, the bytes an in-process extension moves
