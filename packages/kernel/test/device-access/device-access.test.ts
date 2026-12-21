@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,6 +25,7 @@ import {
   type DeviceAccessCaller,
   DeviceAccessService,
 } from "../../src/device-access/device-access.service.js";
+import { ConversationDevices } from "../../src/devices/conversation-devices.js";
 import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
 import { DEVICE_ACCESS_ROUTE_BUDGET_MS } from "../../src/extensions/isolated/codecs/device-access.js";
 import { CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
@@ -393,6 +394,46 @@ describe("ctx.deviceAccess", () => {
       });
     },
   );
+
+  it("reviews a real-layout fake device launch under the device home", async () => {
+    const home = await realpath(sandboxRoot);
+    await setFakeServiceMode(sandboxRoot, { localDeviceId: s.deviceId });
+    const devices = k.app.get(ConversationDevices);
+    const facts = devices.reviewFacts.bind(devices);
+    vi.spyOn(devices, "reviewFacts").mockImplementation(async (...args) => {
+      const result = await facts(...args);
+      return result && { ...result, deviceHome: home, home, localDevice: true, mode: "auto" };
+    });
+    const call = callOf();
+    const result = await ensureServiceInOrg(CALLER, call, echoServiceSpec());
+    const root = join(home, ".capybara", "devices", s.deviceId);
+    expect(result).toMatchObject({
+      state: "running",
+      stateDir: join(root, "svc", ID),
+      codeDir: join(root, "svc-files", ID),
+    });
+    expect(callScopeOf(call)?.review).toMatchObject({
+      decision: "allow",
+      by: "rule",
+      rule: "allow.service",
+    });
+  });
+
+  it("refuses malformed service entries before review or launch", async () => {
+    const review = allowReview();
+    const starts = await fakeServiceStarts(sandboxRoot);
+    for (const entry of ["/tmp/x", "../x", "lib/../../x", "lib//x", "lib/./x", "x\0.js"]) {
+      await expect(
+        ensureServiceInOrg(CALLER, callOf(), {
+          ...echoServiceSpec(),
+          entry,
+          files: { [entry]: new Uint8Array(1) },
+        }),
+      ).rejects.toThrow(/Invalid device service spec/);
+    }
+    expect(review).not.toHaveBeenCalled();
+    expect(await fakeServiceStarts(sandboxRoot)).toBe(starts);
+  });
 
   it("ensureService runs the command review once per start and starts the service", async () => {
     const review = allowReview();

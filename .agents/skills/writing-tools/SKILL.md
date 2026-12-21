@@ -146,6 +146,11 @@ fails closed.
   deny at once with a note the model reads (no approval, no missing grant), and a command over the
   display ceiling is refused rather than approved unseen. A review error, timeout or unreadable
   classifier answer is an ask, never an allow.
+- **Local service launches.** Only the kernel supplies structured launch facts. Match the
+  canonical command, complete argv, exact Node interpreter, private state and code directories
+  and declared relative entry. Only the entry operand can pass the device-directory secret
+  check. Keep every other operand and every other rule. Model commands never receive that
+  exception, even for identical command text. An unanswered ask prevents launch.
 - **Resume.** A decided `command` approval is the whole truth for that call: a resumed call is
   never reviewed twice. 「本会话允许同类」 is a `session` grant written as a conversation tool grant
   (`command:<ruleId>`); a deny rule is never grantable, nor are `unsure.*`, `ask.credential-print`,

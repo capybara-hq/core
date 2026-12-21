@@ -1871,7 +1871,8 @@ export class ServiceSupervisor {
     // files are (re)written on start only; the state directory is the service's own and kept (a
     // browser profile)
     if (o.storedCode) {
-      // only this program writes the code directory, and nothing since this service's launch
+      // Reuse the running generation without requiring a wire digest.
+      // launchWith checks the entry again, even for an internal restart.
     } else if (spec.files === undefined) {
       // checked again at the start itself (after a stop, or a concurrent writer)
       const stored = await readStoredDigest(codeDir);
@@ -2045,6 +2046,13 @@ export class ServiceSupervisor {
         const current = this.placements.read(spec.name);
         if (!current) throw Error("Missing placement");
         env[DEVICE_SERVICE_PLACEMENT_ENV] = current.placementId;
+      }
+      // Cached launches and network restarts use the existing code tree.
+      // Recheck its components under the service lock immediately before launch.
+      if (!spec.host && (o.storedCode || spec.files === undefined)) {
+        if (!o.storedCode) await this.checkStoredDigest(spec.name, filesDigest);
+        await this.checkStoredEntry(spec.name, spec.entry);
+        signal.throwIfAborted();
       }
       o.launchSignal?.throwIfAborted();
       proc = await launcher.launch(

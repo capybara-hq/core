@@ -6,6 +6,7 @@ import {
   mkdtemp,
   readFile,
   realpath,
+  rename,
   rm,
   stat,
   symlink,
@@ -561,6 +562,61 @@ async function plantedFixture() {
   await mkdir(codeDir, { recursive: true });
   return { ...f, outside, codeDir };
 }
+
+it.each(["regular", "entry", "parent", "directory", "restart"])(
+  "validates a cached service before launch (%s)",
+  async (kind) => {
+    const { supervisor, echo, codeDir, outside } = await plantedFixture();
+    const { files, ...cached } = { ...spec({ "lib/main.js": "// main" }), entry: "lib/main.js" };
+    const ensure = (body: typeof cached & { files?: typeof files }) =>
+      serveServiceOp(
+        supervisor,
+        {
+          op: "service.ensure",
+          rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+          spec: body,
+          filesDigest: "sha256:v1",
+        },
+        signal(),
+      );
+    expect(await ensure({ ...cached, files })).toMatchObject({ ok: true });
+    if (kind !== "restart") await supervisor.stop(cached.name, signal());
+    echo.calls.length = 0;
+    if (kind !== "regular") {
+      const target =
+        kind === "directory"
+          ? codeDir
+          : kind === "parent"
+            ? join(codeDir, "lib")
+            : join(codeDir, cached.entry);
+      const moved = join(outside, "moved");
+      await rename(target, moved);
+      await symlink(moved, target);
+    }
+    if (kind === "restart") {
+      await expect(
+        supervisor.ensure(cached, { allowlist: [] }, signal(), { ifRunning: true }),
+      ).rejects.toThrow(/not one of its stored files/);
+      expect(echo.calls).toHaveLength(0);
+      return;
+    }
+    const answer = await ensure(cached);
+    if (kind === "regular") {
+      expect(answer).toMatchObject({ ok: true, result: { state: "running" } });
+      expect(echo.calls).toHaveLength(1);
+    } else {
+      expect(answer).toMatchObject({ ok: false });
+      if (kind !== "directory")
+        expect(answer).toMatchObject({
+          error: {
+            kind: "invalid",
+            message: expect.stringContaining("not one of its stored files"),
+          },
+        });
+      expect(echo.calls).toHaveLength(0);
+    }
+  },
+);
 
 it("a link planted as a code file is replaced, never followed", async () => {
   const f = await plantedFixture();
