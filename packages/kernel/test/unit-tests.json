@@ -225,6 +225,7 @@
   "kubernetes/bound-identity.test.ts",
   "kubernetes/client.test.ts",
   "kubernetes/cluster-reads.test.ts",
+  "kubernetes/device-probe-targets.test.ts",
   "kubernetes/errors.test.ts",
   "kubernetes/exec.test.ts",
   "kubernetes/watch-backoff.test.ts",
