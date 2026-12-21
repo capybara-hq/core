@@ -6,7 +6,8 @@ Revision 3, design only: no product code. Every open question is resolved (see
 direction, the coordinator ruled Q3, Q5 and Q7, and Q4 is out of v1. Revision 3 adds
 conversation sandboxes on Kubernetes (§7) and a reference deployment for Kubernetes (§8) to v1.
 The plan is [2026-12-21-kubernetes-isolation](../plans/2026-12-21-kubernetes-isolation.md).
-Written against core `main` at `121b3fa42`.
+Written against core `main` at `121b3fa42`. **Planning notes (errata after rev 3)** at the end
+amend §4, §5.9, §7 and §10; where they differ, the notes win.
 
 The maintainer's goal: isolated extensions work on Kubernetes, managed clusters included (Alibaba
 ACK is the final acceptance), under the same security model as today. Widened the same day:
@@ -37,7 +38,7 @@ and works in every scenario. **Today** is what `main` ships; **v1** is this spec
 
 | Scenario | Extension isolation today | Extension isolation v1 | Conversation sandboxes today | Conversation sandboxes v1 |
 | --- | --- | --- | --- | --- |
-| **A. Dedicated server** (one Linux machine) | **Yes**, with the dedicated userns Engine, guard + HAProxy, hostPath stage dir, `MemTotal` budget, `setup.sh` (RHEL 8 family tested). | Engine backend on **`runsc` on the Compose Engine**: no second daemon, no userns Engine. The dedicated userns Engine is removed once the dedicated-server acceptance E4 passes, RHEL family included (Q6, §4). | Yes: device-docker through device-engine-guard (`runc` by default, `runsc` with `--oci-seccomp`); E2B; own device. | Unchanged; with one Engine the device Engine and the isolation Engine are the same daemon, which the pairing probe must then allow (§4.3). |
+| **A. Dedicated server** (one Linux machine) | **Yes**, with the dedicated userns Engine, guard + HAProxy, hostPath stage dir, `MemTotal` budget, `setup.sh` (RHEL 8 family tested). | Engine backend with **both runtimes** for now: `runsc` on the Compose Engine (opt-in single Engine; EL9-class and current Debian/Ubuntu hosts) and today's dedicated userns Engine (the default, and the only path on EL8, which cannot run runsc). Removing the userns Engine (E5) is on hold until the maintainer rules on the supported OS matrix (§4.1, planning notes). | Yes: device-docker through device-engine-guard (`runc` by default, `runsc` with `--oci-seccomp`); E2B; own device. | Unchanged; with one Engine the device Engine and the isolation Engine are the same daemon, which the pairing probe must then allow (§4.3). |
 | **B1. Kubernetes, self-managed** | **Only by bolting a Docker host onto each node**: a dedicated Engine per kernel node outside the kubelet, a DaemonSet guard with `hostPath` socket and stage dir, a budget hand-computed from allocatable memory, slice weights the kubelet does not know (README.md:2574-2613). | **Kubernetes backend**: one pod per lane in a dedicated namespace, RuntimeClass `gvisor` (or Kata), created by the kernel through the API server; no Docker, no hostPath (§5). | **No in-cluster provider.** device-docker needs a Docker Engine (Docker-in-Docker is privileged); E2B works with internet egress. | **`device-kubernetes`**: conversation sandboxes as pods on the same launcher, with a per-device egress proxy pod and a PVC file system (§7). E2B and own device unchanged. |
 | **B2. Kubernetes, managed (ACK)** | **No.** Managed node pools forbid a second container runtime daemon and custom host setup. | **Kubernetes backend** on an ACK Sandboxed-Container node pool (RuntimeClass `runv`, VM-based) with Terway NetworkPolicy (§5.13). | **No** in-cluster; E2B only where it is reachable (mainland China regions: usually not); own device. | **`device-kubernetes` on `runv`** (§7): the server-side sandbox where E2B is unreachable and own devices are per-user laptops. |
 
@@ -125,7 +126,7 @@ Its costs:
 
 | Backend | Where | Boundary | Who enforces the shape |
 | --- | --- | --- | --- |
-| `engine` | A dedicated server (scenario A) | `runsc` on the Compose Engine (the dedicated runc + userns Engine is removed after E4, §4.1) | The guard (unchanged role), now also checking the runtime |
+| `engine` | A dedicated server (scenario A) | `runsc` on the Compose Engine, or runc + userns on a dedicated Engine (kept while E5 is on hold, §4.1) | The guard (unchanged role), now also checking the runtime |
 | `kubernetes` | Any cluster, self-managed or managed (scenarios B1, B2) | RuntimeClass `gvisor` (runsc) or a VM runtime (Kata, ACK `runv`) | The API server: Pod Security Admission `restricted` + a ValidatingAdmissionPolicy, plus the kernel's own checks |
 
 Both keep: the kernel builds every request, the sandbox holds no secret it did not get from the
@@ -179,26 +180,31 @@ moved behind the interface, byte-for-byte the same requests.
 
 ## 4. The engine backend (scenario A: a dedicated server)
 
-### 4.1 One runtime: runsc on the Compose Engine
+### 4.1 Runtimes on a dedicated server
 
-**Decided (Q6, maintainer with the coordinator's amendment):** `runsc` on the Engine Compose
-already uses is **the** single-host path. The guard creates sandboxes with
-`HostConfig.Runtime: "runsc"` and requires the Engine's `/info` `Runtimes.runsc` to carry
-`--oci-seccomp` (the same test the device guard runs, README.md:1864). No userns requirement, so
-no second daemon, no `daemon.json` userns, no separate data root, bridge or slice. The guard
-keeps its fixed request, labels, budget and sweep.
+**Decided (Q6, maintainer with the coordinator's amendment), then amended (2026-12-21, after
+#2456 was parked):** `runsc` on the Engine Compose already uses is the target single-host path.
+The guard creates sandboxes with `HostConfig.Runtime: "runsc"` and requires the Engine's `/info`
+`Runtimes.runsc` with `runtimeArgs` exactly `["--oci-seccomp"]` (path-registered; Moby refuses a
+path combined with `runtimeType` or options), the same test the device guard runs
+(README.md:1864). No userns requirement, so no second daemon, no `daemon.json` userns, no
+separate data root, bridge or slice. The guard keeps its fixed request, labels, budget and sweep.
 
-The dedicated userns Engine is **removed**, not kept as an alternative (no compatibility before
-0.1.0): task E5 deletes the `userns` checks, the dedicated-Engine phases of `setup.sh`, the
-second socket and its GID, and the README sections, once E4 (the dedicated-server acceptance on
-`runsc`, RHEL family included) passes. Until E4 passes, `main` keeps today's path so no release
-is left without a working single-host isolation.
-
-RHEL-family hosts have SELinux, not AppArmor. #2456 (device-engine guard SELinux support, design
-first, for the device line) answers what SELinux state counts for device containers under
-`runsc`; the isolation guard takes the same answer for its own host facts. E4 runs on the same
-SELinux host as #2456's acceptance, and E1 does not merge a host-fact rule that #2456's design
-contradicts. Owner of the shared rule: #2456; this line consumes it.
+- **EL8 cannot run runsc.** On Anolis 8.10 / RHCK 4.18 (prod's OS) systemd 239 (< 244) breaks the
+  systemd cgroup path, and with cgroupfs the gofer fails because `pidfd_open` is ENOSYS (kernel
+  < 5.3); core#2456 comment 7905411601. So the dedicated userns Engine stays: E1 supports **both**
+  runtimes, selected by config, and **E5 (removing the userns Engine) is on hold** until the
+  maintainer rules on the supported OS matrix. The runsc path targets EL9-class hosts (kernel
+  5.14+, systemd 244+) and current Debian/Ubuntu.
+- **Single Engine is opt-in.** The shipped Compose files and `setup.sh` keep the two-Engine
+  layout (the isolation Engine plus the host Docker for device-docker) as the default until E3,
+  because paired device-docker (released in rc.239, catalog 19) runs on that layout today. E1's
+  release note says that on a single-Engine host paired device-docker refuses (fails closed).
+- **No #2456 dependency.** #2456 (device-engine guard SELinux support) is parked by the
+  maintainer. Extension isolation never used AppArmor or SELinux facts (today: seccomp + userns),
+  so E1 needs none: it requires runsc with exact `--oci-seccomp` and refuses an Engine that applies
+  SELinux labels (runsc rejects a nonempty OCI `SelinuxLabel`, `runsc/specutils/specutils.go`
+  L183-192 at 55fa8001; parked design core#2458).
 
 The stage dir stays a host directory shared by the guard and the kernel roles at the same path
 (binds need host paths). On the Compose Engine it becomes a named volume mounted into both (the
@@ -210,7 +216,8 @@ volume's size is bounded by the guard's archive limits and the Docker data root'
 The entry's `user_namespace` check (remapped `uid_map`) does not hold under gVisor with
 `hostUsers` default. The guard passes the profile in PID 1's argv (it already passes the limits);
 under `runsc` the entry replaces `user_namespace` with `sandbox_kernel` (a positive gVisor
-signal, pinned during task E2: gVisor's `/proc/version` and the Sentry's synthetic `dmesg`) and
+signal, pinned during task E2: gVisor's `/proc/version` and the Sentry's synthetic `dmesg`, with a
+gVisor release → uname table: `4.4.0` before gVisor ee08a593ac, `4.19.0-gvisor` after) and
 keeps every other check. Cgroup reads under gVisor come from its emulated cgroupfs; task E2
 verifies the limits it reports equal the host's and, where they do not, the guard's own
 post-create `inspect` of `HostConfig` is the authority (the guard already refuses an Engine
@@ -223,7 +230,9 @@ when they are the same daemon (paired mode, compose overlay comment). With one E
 **are** the same daemon by design. The probe must then require that both run `runsc`
 (isolation sandboxes and devices) rather than distinct daemons; the pairing record keeps the
 Engine identity. Owner: the device line; task E3 writes the delta to
-[Engine pairing](2026-12-12-device-engine-pairing-design.md).
+[Engine pairing](2026-12-12-device-engine-pairing-design.md). **E3 is deferred** while the
+maintainer has Docker device work paused; until it lands a single-Engine host refuses paired
+device-docker, and the two-Engine layout stays the default (§4.1).
 
 ## 5. The Kubernetes backend (scenarios B1 and B2: a cluster)
 
@@ -407,7 +416,8 @@ active probe in §5.11, which refuses isolation when the policy does not hold.
 - **Stop / kill / revocation:** `close()` first **destroys the link** (the entry SIGKILLs the
   worker and exits on link loss, as it does on stdin EOF today, so the extension loses every
   brokered capability at once, before any API call), then `DELETE pod` with `gracePeriodSeconds:
-  0` and a UID precondition. A failed delete raises `ExtensionSandboxUnconfirmedCleanupError`
+  1` (graceful, never a force delete: with 0 the API object can vanish while containers still
+  run) and a UID precondition. A failed delete raises `ExtensionSandboxUnconfirmedCleanupError`
   (existing retry path); the sweep is the backstop. Revocation, grant epoch and replacement keep
   their current fences; they end in `close()`.
 - **Link loss:** TCP keepalive (10 s) and an application ping on the link; the entry exits when the
@@ -521,8 +531,11 @@ it keeps.
   device under the org scope.
 - **The namespace.** A second sandbox namespace, `capybara-devices`, separate from extension
   sandboxes (different RBAC: devices need `pods/exec`, `persistentvolumeclaims`; extension lanes
-  never do). PSA `restricted`, its own ValidatingAdmissionPolicy (§7.3), ResourceQuota and
-  default-deny NetworkPolicy.
+  never do). PSA `baseline` enforced, with `restricted` as warn and audit (the device image
+  contract v2 runs the device container as root inside the sandbox with exactly CHOWN, KILL,
+  SETGID and SETUID, which `restricted` forbids); its own ValidatingAdmissionPolicy (§7.3) pins
+  the exact shape; ResourceQuota and default-deny NetworkPolicy. Details:
+  [device-kubernetes addendum](2026-12-21-device-kubernetes-addendum.md).
 - **The device pod** `cap-device-<deviceId>-<generation>`: the reviewed `capybara-sandbox` image by
   digest, the device RuntimeClass (`gvisor`, ACK `runv`; never runc), the profile's CPU and memory
   as Guaranteed limits, the device's PVC at the workspace path, the agent tree pinned by digest
@@ -557,7 +570,10 @@ fail closed on any missing fact.
 
 The device namespace's ValidatingAdmissionPolicy enforces, for device pods: the device runtime
 class, the sandbox image digest, no token, the PVC as the only persistent volume and the agent
-mount read-only, the security context of `restricted`, requests equal to limits, the
+mount read-only, the exact security context (root only on the device container; drop ALL plus
+CHOWN, KILL, SETGID, SETUID; no privilege escalation; read-only root; seccomp RuntimeDefault; no
+host access), runtime class gvisor or runv only (refused on runc, on any class outside the
+configured set and when missing, even if everything else matches), requests equal to limits, the
 `capybara.dev/device` labels; for egress pods: the egress image digest and its fixed shape. The
 same dry-run probes as §5.11 verify the policy is in force.
 
@@ -698,12 +714,12 @@ SA token); no kubeconfig field. The Helm chart (§8) renders all of them from it
 
 ## 10. Acceptance plan
 
-**Dedicated server (E4).** On a RHEL-family host with SELinux (the same host as #2456's
-acceptance) and one current Debian/Ubuntu host, provided by the maintainer (never load1/2/3, prod
+**Dedicated server (E4).** On an EL9-family host (kernel 5.14+, SELinux) and one current Ubuntu
+host, provided by the maintainer (never load1/2/3, prod
 or dev): `setup.sh precheck` / `preflight` for the `runsc` path, Compose with the isolation overlay
 on the one Engine, then steps 3–7 below on the Engine backend (status checks, conformance,
-adversarial, lifecycle, measurement baseline). Removal of the dedicated userns Engine (E5) starts
-only after this passes.
+adversarial, lifecycle, measurement baseline), plus the same steps on the dedicated userns
+Engine, which stays (E5 on hold, §4.1).
 
 **Dev cluster: self-built k3s with gVisor** (a disposable VM on the Mac or a host the maintainer
 gives):
@@ -757,11 +773,11 @@ Grouped by scenario; the plan holds dependencies, waves, owners and risk tiers.
 | --- | --- | --- | --- |
 | T0 | all | Docs: fix README.md:2608 (§1.3; #2463) | docs |
 | B1 | A + B | `SandboxBackend` interface; `sandbox.ts` behind it as `EngineBackend`; `PgLaneAttachment`; no behaviour change | normal |
-| E1 | A | Guard `runsc` runtime (runtime check, `HostConfig.Runtime`), stage dir as a named volume, consuming #2456's host-fact rule | high |
+| E1 | A | Guard `runsc` runtime next to the userns Engine (runtime check, `HostConfig.Runtime`, refuse SELinux labelling), single Engine opt-in, stage dir as a named volume | high |
 | E2 | A | Entry profiles (`sandbox_kernel`, cgroup authority under runsc) | high |
-| E3 | A | Pairing probe delta for one Engine (device line co-owns) | high |
+| E3 | A | Pairing probe delta for one Engine (device line co-owns); **deferred** while Docker device work is paused | high |
 | E4 | A | Dedicated-server acceptance on `runsc`, RHEL family included (§10) | acceptance |
-| E5 | A | Remove the dedicated userns Engine (checks, `setup.sh` phases, overlay, docs) after E4 | normal |
+| E5 | A | Remove the dedicated userns Engine; **on hold** until the maintainer rules on the OS matrix | normal |
 | C1 | B | Minimal in-house Kubernetes API client (in-cluster auth, strict parsing, watch, WebSocket exec) and `startFakeKubernetes` in `@capybara-hq/testing` | high |
 | K1 | B | Link protocol: TLS listener, TokenReview auth, link secret, streams; entry bridge; `fetch` init mode | high |
 | K2 | B | `KubernetesBackend`: pod builder, create/watch/delete, capacity from quota, Lease ownership, sweep job; entry rlimits and the `kubernetes` profile checks | high |
@@ -792,7 +808,7 @@ All eight questions are closed. Implementation follows the plan.
 | Q3 | Fair share across replicas | **v1**: namespace quota with demand before prewarm. The per-replica guaranteed share is v2 task V1, kept. | coordinator |
 | Q4 | Docker Desktop socket | **Out of v1**: personal mode is not isolated (§6); deferred non-goal (§12). | maintainer direction |
 | Q5 | Latency | **Documented difference only after measurement** (cold start p50/p95, steady latency, same workload, against the Engine path); no threshold loosened (§10). | coordinator |
-| Q6 | Single-host runtime | **runsc on the Compose Engine is the single-host path**; the dedicated userns Engine is removed after E4 passes, not kept (§4.1). | maintainer, coordinator's amendment |
+| Q6 | Single-host runtime | **runsc on the Compose Engine is the target single-host path.** Amended: EL8 cannot run runsc, so the dedicated userns Engine stays and its removal (E5) waits for the maintainer's OS-matrix ruling (§4.1). | maintainer, coordinator's amendment; amended by 1847c618 |
 | Q7 | Admission policy | **Kubernetes ≥ 1.30 with ValidatingAdmissionPolicy**; no Kyverno/Gatekeeper in v1. | coordinator |
 | Q8 | ACK runtime | **Accepted**: ACK `runv` on a dedicated Sandboxed-Container node pool (§5.13). | maintainer |
 
@@ -805,6 +821,23 @@ All eight questions are closed. Implementation follows the plan.
   support or testing beyond what scenario A already gives.
 - **ACK serverless pods (ECI).** Their NetworkPolicy path was not confirmed (§5.13).
 - **Per-replica guaranteed quota share.** v2 task V1 (Q3).
+
+## Planning notes (errata after rev 3, 2026-12-21)
+
+Rulings recorded in the line's ledger after the spec merged; the sections above are amended to
+match.
+
+- **E5 on hold; both runtimes in E1** (§4.1): EL8 cannot run runsc; E4 targets EL9 and Ubuntu.
+- **E1 is independent of #2456** (parked); it refuses SELinux-labelling Engines instead.
+- **Single shared runsc Engine is opt-in**; the two-Engine layout stays the default until E3.
+- **E3 deferred** while Docker device work is paused.
+- **Device namespace PSA `baseline`** + the device VAP pinning the exact root + four-capability
+  shape on gvisor/runv only, with dry-run refusal and positive-control probes (upheld by
+  1847c618). The [device-kubernetes addendum](2026-12-21-device-kubernetes-addendum.md) is the
+  authority for the device protocol on pods.
+- **No force delete** of sandbox pods (§5.9: grace 1; devices: graceful delete, kubelet-confirmed).
+- **Extension-config credentials** use `secretKeyRef` env vars in the chart until K2 adds their
+  `_FILE` form; H2 then mounts them as files.
 
 ## AGENTS.md rules touched
 

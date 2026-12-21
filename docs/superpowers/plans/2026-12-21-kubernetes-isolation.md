@@ -29,9 +29,15 @@ Helm chart, under today's security model. Personal mode only gets a plain notice
   - `config/schema.ts` belongs to E1 in phase 1 and to K2 in phase 2. DK1 hands its `devices.kubernetes`
     fields to K2's schema edit.
   - `errors.ts` and the i18n catalogues belong to the task that owns `host.ts` in that wave.
-- **E1 merges only after #2456's design has been accepted.** E1 consumes the SELinux host-fact
-  rule from #2456; until then it is reviewed but not merged. E4 runs on the SELinux host of
-  #2456's acceptance, coordinated with that line through the coordinator.
+- **E1 does not depend on #2456** (parked by the maintainer). E1 keeps the userns Engine,
+  adds runsc next to it (exact `["--oci-seccomp"]`, refusing SELinux-labelling Engines), makes the
+  single shared Engine opt-in and keeps the two-Engine layout the default. Its release note says
+  what happens to paired device-docker on a single Engine. E4 runs on an EL9 host and an Ubuntu
+  host requested through 1847c618.
+- **E3 is deferred** while Docker device work is paused; **E5 is on hold** until the maintainer
+  rules on the supported OS matrix (EL8 cannot run runsc).
+- **DK1a is merged as its own addendum** (reviewed by the #2312 coordinator); DK1 implements it.
+  The Kubernetes erasure host reuses E2B's `clear` predicate, pinned by a test.
 - **`helm-smoke` does not run on PRs.** It runs on `main` and nightly, because it needs a VM-sized
   runner with k3s and runsc. On PRs, `helm lint`, `kubeconform` and `check:helm-chart` gate the chart.
 - **The device-kubernetes protocol details** (agent frames over `pods/exec`, stop evidence,
@@ -64,26 +70,24 @@ worktree. It is moved to the phase 2 integration worktree when phase 2 opens.
 | 0 | C1 Kubernetes client + fake API server | none | high | platform |
 | 0 | H1 chart: roles, migrations, config, secrets, probes | none | normal | platform |
 | 0 | P1 personal-mode notice | none | normal | web |
-| 1 | E1 guard `runsc` + stage volume | B1, #2456 rule (merge gate) | high | isolation kernel |
+| 1 | E1 guard `runsc` next to userns, stage volume | B1 | high | isolation kernel |
 | 1 | E2 entry profiles (`runsc`, `kubernetes`), rlimits | B1 | high | isolation kernel (separate implementer from E1) |
 | 1 | K1 link, kernel side | B1, C1 | high | isolation kernel (third implementer) |
 | 1 | DK1a device addendum (device line) | C1 | docs | device |
-| 2 | E3 pairing probe for one Engine | E1 | high | device |
+| — | E3 pairing probe for one Engine (deferred) | E1 | high | device |
 | 2 | K1b link, entry bridge and `fetch` | K1, E2 | high | isolation kernel |
 | 2 | K2 `KubernetesBackend` | B1, C1, K1 | high | isolation kernel |
 | 2 | DK1 `kubernetesTransport` | C1, DK1a | high | device |
 | 3 | K3 readiness probes | K2 | high | isolation kernel |
 | 3 | H2 chart isolation and device objects | H1, K2, DK1 | high | platform |
 | 3 | DK2 plugin `device-kubernetes` (plugins repo) | DK1 | high | device |
-| 3 | E4 dedicated-server acceptance | E1, E2, E3 | acceptance | platform + coordinator |
+| 3 | E4 dedicated-server acceptance (EL9 + Ubuntu) | E1, E2 | acceptance | platform + coordinator |
 | 4 | H3 CI: `helm`, `check:helm-chart`, `helm-smoke`, chart release | H1, H2 | normal | platform |
-| 4 | E5 remove the dedicated userns Engine | E4 passed | normal | isolation kernel |
+| — | E5 remove the dedicated userns Engine (on hold: OS matrix) | E4, maintainer ruling | normal | isolation kernel |
 | 5 | K4 k3s + gVisor acceptance; docs rewrite | K1b, K2, K3, H2, H3, DK2 | acceptance | platform + coordinator |
 | 6 | K5 ACK acceptance | K4 | acceptance | platform + coordinator |
 
-Phase 1's PR (B1, E1, E2, E3, then E5) opens once E4 passes. E5 may ride in the same PR or follow
-as a second PR, whichever is ready first after E4. Phase 2's PR opens after K4. K5 runs on the
-released rc, and its fixes ship as follow-up PRs.
+Phase 1's PR (B1, E1, E2) opens once E4 passes. E3 and E5 stay out of it (deferred and on hold).
 
 ## Tasks
 
@@ -151,11 +155,11 @@ released rc, and its fixes ship as follow-up PRs.
 
 - **Files:**
   - `isolated/engine-proxy.ts` and `engine-policy.ts` (`HostConfig.Runtime: "runsc"`);
-  - `isolated/backends/engine.ts`, where `assertEngineRuntime` requires
-    `Runtimes.runsc` with `--oci-seccomp` and the #2456 host-fact rule, and the userns check is no
-    longer required;
-  - `docker/compose.extension-isolation.yaml` (the guard on the Compose Engine socket, the stage
-    as a named volume);
+  - `isolated/backends/engine.ts`, where `assertEngineRuntime` takes the configured runtime:
+    `runsc` requires `Runtimes.runsc` with `runtimeArgs` exactly `["--oci-seccomp"]` and no SELinux
+    labelling; `userns` keeps today's checks;
+  - `docker/compose.extension-isolation.yaml` and an opt-in single-Engine overlay (the guard on the
+    Compose Engine socket, the stage as a named volume). The two-Engine layout stays the default;
   - `config/schema.ts`.
 - **Tests:**
   - The guard refuses an Engine without `runsc`, or with `runsc` but no `--oci-seccomp`.
