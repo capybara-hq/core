@@ -75,6 +75,9 @@ A new optional field `icons` maps an icon key to a file:
   target's identity is projected (conversation rows, the conversation's target info).
 - A key the version does not declare → no icon and one warning per extension revision, never a
   refused target list.
+- A new external conversation stores the validated `iconKey` with its `targetKey`; lists and
+  details resolve stored keys in one batch against the current serving revision. Conversations
+  created before this change have no key and show the neutral avatar (no fallback matching).
 - An extension with no catalog item (tests, config-loaded fixtures) gets no icon.
 - Resolution is a batched read (`PluginIcons`); no per-target query and no extra `targets()` call.
 
@@ -82,7 +85,7 @@ A new optional field `icons` maps an icon key to a file:
 
 - Every place that shows a target's identity uses the resolved icon: the sidebar group header,
   conversation rows (desktop and mobile), the new conversation picker, the conversation header
-  segment, the inbox/notification rows that name the target.
+  segment. Inbox and push rows do not name the target today and stay unchanged.
 - The design `Avatar` image value gains an optional dark source; the shell picks by the active
   scheme. No styles in `apps/web`.
 - No icon → the existing neutral avatar (initial or device mark).
@@ -91,8 +94,8 @@ A new optional field `icons` maps an icon key to a file:
 
 - The plugin's own pages (the local agents management page) show the same files: page data
   carries the key, and `@capybara-hq/plugin-client` `Avatar` accepts `{ pluginIcon: key }`,
-  resolved by the host to the calling plugin's own icon route only (a plugin cannot name
-  another plugin's icons). This replaces copies of logo bytes in the plugin's client bundle.
+  resolved by the host from the calling plugin's own icons of its selected build (a plugin
+  cannot name another plugin's icons; a negative test covers it). This replaces copies of logo bytes in the plugin's client bundle.
 - `pnpm gen:plugin-client` plus a changeset (`check:plugin-client-api`).
 
 ### 7. The local agents plugin
