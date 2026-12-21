@@ -517,3 +517,56 @@ it("reaps a late Pending launch under a live owner only after the startup window
     await f.backend.endSession();
   }
 });
+it.each(["success", "failure"])(
+  "discards a stale quota GET %s after a watch event",
+  async (outcome) => {
+    const config = schema.parse(input)?.kubernetes;
+    if (!config) throw Error();
+    let finish!: () => void;
+    let publish!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      publish = resolve;
+    });
+    const resourceQuotas = {
+      get: vi.fn(
+        () =>
+          new Promise((resolve, reject) => {
+            finish = () =>
+              outcome === "success"
+                ? resolve({ status: { hard: { pods: "1" }, used: { pods: "1" } } })
+                : reject(Error("offline"));
+          }),
+      ),
+      watch: async function* (_: string, { signal }: { signal: AbortSignal }) {
+        await gate;
+        yield {
+          type: "MODIFIED",
+          object: {
+            metadata: { name: "sandboxes" },
+            status: { hard: { "limits.memory": "1Gi" }, used: { "limits.memory": "768Mi" } },
+          },
+        };
+        if (!signal.aborted)
+          await new Promise<void>((resolve) =>
+            signal.addEventListener("abort", () => resolve(), { once: true }),
+          );
+      },
+    };
+    const quota = new SandboxQuota(
+      config,
+      async () => ({ resourceQuotas }) as unknown as KubernetesClient,
+    );
+    try {
+      const reading = quota.refresh();
+      await vi.waitFor(() => expect(resourceQuotas.get).toHaveBeenCalledOnce());
+      publish();
+      await vi.waitFor(() => expect(quota.admits("stream")).toBe(false));
+      finish();
+      await reading;
+      expect(quota.admits("stream")).toBe(false);
+      expect(quota.admits("standard")).toBe(true);
+    } finally {
+      quota.stop();
+    }
+  },
+);

@@ -25,6 +25,7 @@ function quantity(value: string | undefined) {
 }
 
 export class SandboxQuota implements CapacityView {
+  private watchSequence = 0;
   private current: ResourceQuota["status"];
   private controller = new AbortController();
   private unobserve = observeNodeSandboxBytes(() => {
@@ -46,19 +47,23 @@ export class SandboxQuota implements CapacityView {
         const api = (await this.client()).resourceQuotas;
         for await (const event of api.watch(this.config.namespace, { signal })) {
           if (event.type === "BOOKMARK") continue;
+          if (event.type !== "RESET" && event.object.metadata.name !== "sandboxes") continue;
+          this.watchSequence++;
           if (event.type === "RESET")
             this.current = event.items.find((q) => q.metadata.name === "sandboxes")?.status;
-          else if (event.object.metadata.name === "sandboxes")
-            this.current = event.type === "DELETED" ? undefined : event.object.status;
+          else this.current = event.type === "DELETED" ? undefined : event.object.status;
         }
       } catch {
         /* Admission remains authoritative while the watch reconnects. */
       }
+      this.watchSequence++;
       this.current = undefined;
       await delay(5000, undefined, { signal }).catch(() => {});
     }
   }
   refresh() {
+    // A watch update supersedes both success and failure of an outstanding GET.
+    const sequence = this.watchSequence;
     this.reading ??= this.client()
       .then((c) =>
         c.resourceQuotas.get(this.config.namespace, "sandboxes", {
@@ -66,10 +71,10 @@ export class SandboxQuota implements CapacityView {
         }),
       )
       .then((q) => {
-        this.current = q.status;
+        if (sequence === this.watchSequence) this.current = q.status;
       })
       .catch(() => {
-        this.current = undefined;
+        if (sequence === this.watchSequence) this.current = undefined;
       })
       .finally(() => {
         this.reading = undefined;
