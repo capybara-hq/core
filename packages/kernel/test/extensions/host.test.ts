@@ -104,6 +104,7 @@ beforeAll(async () => {
     "late-sub",
     "ctx-test",
     "archive-sql",
+    "archive-host",
   ]);
   redis = new Redis(rd.url);
   sub = createBusSubscriber(() => new Redis(rd.url));
@@ -592,6 +593,62 @@ describe("ExtensionHost.migrateOnly", () => {
     } finally {
       await migrationPool.destroy();
       await migrationDb.stop();
+    }
+  });
+
+  it("rechecks the device grant before migrating a configured host service", async () => {
+    const root = await mkdtemp(join(tmpdir(), "host-archive-grant-"));
+    const archive = join(root, "archive-host.tgz");
+    const name = "archive-host";
+    const identity = testExtensionIdentity(deps.db, deps.dbUrl);
+    try {
+      await writeFile(
+        archive,
+        await pluginTgz({
+          manifest: { name },
+          extension: {
+            manifest: {
+              tables: ["items"],
+              permissions: { deviceAccess: { services: ["echo"], hostServices: ["echo"] } },
+            },
+            section: { migrations: "./migrations" },
+          },
+          files: { "migrations/0001_items.sql": "CREATE TABLE IF NOT EXISTS items (id int);" },
+        }),
+      );
+      const [declared] = await ExtensionHost.inspect([archive], {});
+      if (!declared) throw new Error("The archive was not inspected");
+      const grant = await grantDeclaredRevision(deps.db, declared.facts, { host: "available" });
+      expect(grant.realms).toEqual({ device: ["permissions.deviceaccess.host:echo"] });
+      const resolve = identity.resolve.bind(identity);
+      const login = vi.spyOn(identity, "resolve").mockImplementationOnce(async (plugin) => {
+        const target = await resolve(plugin);
+        // Withdraw just the device realm between initial admission and the SQL boundary.
+        await sql`UPDATE capybara.extension_revision_grants
+          SET disabled_keys = '["execution.full-access:device"]'::jsonb, state = 'partially_revoked'
+          WHERE plugin = ${name} AND sha512 = ${grant.revision.sha512}`.execute(deps.db);
+        return target;
+      });
+      const opts = {
+        dbUrl: deps.dbUrl,
+        extensionIdentity: identity,
+        isolationConfigured: true,
+        packageCacheDir: join(root, "cache"),
+      };
+      const calls = vi.mocked(migrate).mock.calls.length;
+      await expect(ExtensionHost.migrateOnly([archive], opts)).rejects.toThrow(
+        /requires device full access/,
+      );
+      expect(login).toHaveBeenCalledWith(name);
+      expect(migrate).toHaveBeenCalledTimes(calls);
+      await sql`UPDATE capybara.extension_revision_grants
+        SET disabled_keys = '[]'::jsonb, state = 'approved'
+        WHERE plugin = ${name} AND sha512 = ${grant.revision.sha512}`.execute(deps.db);
+      expect(await ExtensionHost.migrateOnly([archive], opts)).toMatchObject([
+        { plugin: name, applied: ["0001_items.sql"] },
+      ]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
     }
   });
 

@@ -736,7 +736,10 @@ A host service continues to force full access on the device for that service. It
 server reason. Other forcing keys and the fallback for a deployment without isolation remain.
 
 Structural checks before review can inspect a config archive without granting authority.
-Activation checks the live device grant. The harness uses the same path and has no device
+For host services, both migration paths recheck the live device grant after login resolution
+and before running SQL. Activation and reload also require live authority. A configured
+archive must supply its revision SHA-512 even if a package SHA-256 exists. Only an install
+uses its package digest for that lookup. The harness uses the same path and has no device
 access switch. Only platform plugins can launch host services. The owner check, consent,
 signed launch, loopback and site grants, viewer tickets and stream binding remain in the
 kernel. Losing device authority or a still-required server acknowledgement owes the

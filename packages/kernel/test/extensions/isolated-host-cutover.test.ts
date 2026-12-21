@@ -636,3 +636,41 @@ it("keeps an unloaded plugin invalid on reapply with a public file field", async
   expect(host.declaredPlugins()).toMatchObject([{ name: plugin, configValid: false }]);
   expect(rawConfigOf).not.toHaveBeenCalled();
 });
+
+it.each([null, "a".repeat(64)])(
+  "refuses an unkeyed host archive before activation and reload (package digest %s)",
+  async (sha256) => {
+    const { host, rawConfigOf } = fixture("config");
+    const manifest = {
+      name: plugin,
+      version: "1.0.0",
+      sdk: "^0.1.0-rc.0",
+      provides: [],
+      requires: [],
+      optional: [],
+      config: { deployment: [] },
+      permissions: { deviceAccess: { services: ["echo"], hostServices: ["echo"] } },
+    };
+    const isolated = {
+      root: "/fixture",
+      section: { manifest, entry: "./index.mjs" },
+      grant: { deviceFullAccess: true },
+    };
+    Object.assign(host, {
+      writeStatus: vi.fn(),
+      logFailure: vi.fn(),
+      reportAdmissionRefusal: vi.fn(),
+      pendingActivations: new Map(),
+    });
+    rawConfigOf.mockRejectedValue(new Error("Admission must precede config reads"));
+    const spec = { manifest, isolated, source: "config" as const, sha256 };
+    // Simulate a forged declaration flag even if the harness has already stripped it.
+    // biome-ignore lint/complexity/useLiteralKeys: exercise the private reload gate with incomplete archive facts.
+    await expect(host["isolatedGrantFor"](spec)).rejects.toThrow(/requires a revision sha512/);
+    await expect(
+      // biome-ignore lint/complexity/useLiteralKeys: exercise activation before configuration or setup.
+      host["activate"]({ ...spec, decision: { action: "load" }, fatal: true } as never),
+    ).rejects.toThrow(/requires a revision sha512/);
+    expect(rawConfigOf).not.toHaveBeenCalled();
+  },
+);
