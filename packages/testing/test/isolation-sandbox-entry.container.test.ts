@@ -91,6 +91,10 @@ function runEntry(
         if (path !== "/usr/bin/dmesg" || args.join(" ") !== "--syslog --notime") throw Error();
         return { status: options.status ?? 0, stdout: options.dmesg ?? "Starting gVisor...\n" };
       },
+      startLinked: (args, spawnWorker) => {
+        if (args.length !== 6 || args[5] !== "0") throw Error();
+        spawnWorker();
+      },
       spawn: (_path, args) => {
         process.stdout.write(JSON.stringify(args));
         process.exit(0);
@@ -156,6 +160,7 @@ it.each([
   { args: [...standard, "runsc"] },
   { args: [...standard, "engine-runsc", "kubernetes"] },
   { args: [...standard, "kubernetes "] },
+  { args: [...standard, "kubernetes"] },
   { args: ["0", ...standard.slice(1), "engine-runsc"] },
   { args: [...standard, "1"] },
   { args: ["0", ...standard.slice(1)] },
@@ -261,6 +266,16 @@ const sentry = {
 describe.each(["userns", "engine-runsc", "kubernetes"])("%s profile", (profile) => {
   const legacy = profile === "userns";
   const args = legacy ? standard : [...standard, profile];
+  if (profile === "kubernetes") {
+    args.push(
+      "127.0.0.1",
+      "7443",
+      Array(32).fill("AA").join(":"),
+      randomUUID(),
+      "0".repeat(64),
+      "0",
+    );
+  }
   const interfaces = profile === "kubernetes" ? 1 : 0;
   const files = legacy ? validProcFiles : { ...validProcFiles, ...sentry };
   const identity = legacy ? "user_namespace" : "sandbox_kernel";

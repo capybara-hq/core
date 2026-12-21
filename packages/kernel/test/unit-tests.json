@@ -139,6 +139,7 @@
   "extensions/isolated-device-wire.test.ts",
   "extensions/isolated-engine-admission.test.ts",
   "extensions/isolated-engine-backend.test.ts",
+  "extensions/isolated-entry-link.test.ts",
   "extensions/isolated-fair-queue.test.ts",
   "extensions/isolated-host-cutover.test.ts",
   "extensions/isolated-http-route.test.ts",

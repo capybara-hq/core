@@ -6,6 +6,14 @@ uppercase colon-separated SHA-256 of DER) in argv. K1b must require TLS 1.3,
 compare the peer certificate pin before sending anything, and never reuse sessions
 across connections. Use TCP keepalive with 10 s initial delay.
 
+The shared argv suffix is the literal pod IP, decimal link port, fingerprint,
+lane UUID and lowercase hex archive SHA-256, in that order. Fetch takes
+`fetch` followed by the suffix. PID 1 takes the four Engine resource arguments,
+`kubernetes`, the suffix and the decimal PostgreSQL port (0 disables PG).
+Both read the projected token at `/var/run/capybara/token`. The worker must
+present its 32-byte stdin credential on the local RPC socket within 5 s.
+The entry consumes the credential locally before bridging raw RPC bytes.
+
 Register immediately after pod creation, before waiting for Running (fetch is an
 init container). Use `register({lane, podName, podUid, archive, postgres})` with
 a fresh sandboxId, name and UID from the create response, the reviewed staged
