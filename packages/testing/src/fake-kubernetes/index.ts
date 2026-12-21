@@ -35,8 +35,12 @@ import { formatQuantity, parseQuantity } from "./quantity.js";
  * - TokenReview (`authentication.k8s.io/v1`) for tokens minted by
  *   {@link FakeKubernetes.mintToken}, bound to a pod like a projected service account token: the
  *   user is `system:serviceaccount:NS:SA` with the `authentication.kubernetes.io/pod-name` /
- *   `pod-uid` extras, and the token stops authenticating once its pod is gone.
+ *   `pod-uid` extras. A review without audiences checks the API server's own audience; a token
+ *   with no audience in common, past its expiry or whose pod is gone does not authenticate.
  * - SelfSubjectAccessReview (`authorization.k8s.io/v1`) answered from an allow list.
+ * - Cluster-scoped `get` by name only (no list, no watch): namespaces (`kube-system` is seeded),
+ *   RuntimeClasses (`node.k8s.io/v1`) and ValidatingAdmissionPolicies and their bindings
+ *   (`admissionregistration.k8s.io/v1`), seeded with {@link FakeKubernetes.setClusterObject}.
  * - `pods/exec` over WebSocket speaking `v5.channel.k8s.io`, scripted by
  *   {@link FakeKubernetes.onExec}.
  *
@@ -71,6 +75,9 @@ export type FakeAdmissionResult =
       message: string;
       /** The Status reason; its HTTP code follows it (default `Invalid`, 422). */
       reason?: "Invalid" | "Forbidden" | "BadRequest";
+      /** Named in the message like a real denial (default `capybara-sandbox-shape`). */
+      policy?: string;
+      binding?: string;
     };
 
 export type FakeAdmission = (request: FakeAdmissionRequest) => FakeAdmissionResult;
@@ -99,8 +106,18 @@ export interface FakeTokenBinding {
   serviceAccount: string;
   podName?: string;
   podUid?: string;
+  /** The token's audiences (default the API server's, `https://kubernetes.default.svc`). */
   audiences?: string[];
+  /** After this the token no longer authenticates (default: never). */
+  expiresAt?: Date;
 }
+
+/** Cluster-scoped objects the fake serves by name only (no list, no watch). */
+export type FakeClusterResource =
+  | "namespaces"
+  | "runtimeclasses"
+  | "validatingadmissionpolicies"
+  | "validatingadmissionpolicybindings";
 
 export interface FakeExecSession {
   namespace: string;
@@ -175,6 +192,12 @@ export interface FakeKubernetes {
     hard: Record<string, string>,
     scope?: { priorityClass: string },
   ): void;
+  /**
+   * Creates or replaces a cluster-scoped object (namespace, RuntimeClass, admission policy or
+   * binding), served by name only; returns it as stored (uid, resourceVersion filled in).
+   */
+  setClusterObject(resource: FakeClusterResource, object: FakeObject): FakeObject;
+  clusterObject(resource: FakeClusterResource, name: string): FakeObject | undefined;
   /** Mints a token TokenReview accepts, bound as given. */
   mintToken(binding: FakeTokenBinding): string;
   object(resource: FakeKubernetesResource, namespace: string, name: string): FakeObject | undefined;
@@ -253,6 +276,31 @@ const RESOURCES: Record<FakeKubernetesResource, ResourceDef> = {
 const ROUTE =
   /^(\/api\/v1|\/apis\/coordination\.k8s\.io\/v1|\/apis\/networking\.k8s\.io\/v1)\/namespaces\/([a-z0-9-]+)\/([a-z]+)(?:\/([a-z0-9.-]+))?(?:\/(exec))?$/;
 const EXEC_PROTOCOL = "v5.channel.k8s.io";
+const API_AUDIENCE = "https://kubernetes.default.svc";
+const DEFAULT_POLICY = "capybara-sandbox-shape";
+const CLUSTER_ROUTE =
+  /^(\/api\/v1|\/apis\/node\.k8s\.io\/v1|\/apis\/admissionregistration\.k8s\.io\/v1)\/(namespaces|runtimeclasses|validatingadmissionpolicies|validatingadmissionpolicybindings)(?:\/([a-z0-9.-]+))?$/;
+const CLUSTER_RESOURCES: Record<
+  FakeClusterResource,
+  { prefix: string; apiVersion: string; kind: string }
+> = {
+  namespaces: { prefix: "/api/v1", apiVersion: "v1", kind: "Namespace" },
+  runtimeclasses: {
+    prefix: "/apis/node.k8s.io/v1",
+    apiVersion: "node.k8s.io/v1",
+    kind: "RuntimeClass",
+  },
+  validatingadmissionpolicies: {
+    prefix: "/apis/admissionregistration.k8s.io/v1",
+    apiVersion: "admissionregistration.k8s.io/v1",
+    kind: "ValidatingAdmissionPolicy",
+  },
+  validatingadmissionpolicybindings: {
+    prefix: "/apis/admissionregistration.k8s.io/v1",
+    apiVersion: "admissionregistration.k8s.io/v1",
+    kind: "ValidatingAdmissionPolicyBinding",
+  },
+};
 const MAX_REQUEST_BODY = 4 * 1024 * 1024;
 const POD_NAME_EXTRA = "authentication.kubernetes.io/pod-name";
 const POD_UID_EXTRA = "authentication.kubernetes.io/pod-uid";
@@ -374,6 +422,28 @@ export async function startFakeKubernetes(
     response: FakeRawResponse;
   }> = [];
   const minted = new Map<string, FakeTokenBinding>();
+  const clusterStore = new Map<string, FakeObject>();
+  const putCluster = (resource: FakeClusterResource, object: FakeObject): FakeObject => {
+    const def = CLUSTER_RESOURCES[resource];
+    const name = object.metadata?.name;
+    if (typeof name !== "string" || name === "") throw new Error("metadata.name is required");
+    const existing = clusterStore.get(`${resource}/${name}`);
+    const stored: FakeObject = {
+      ...clone(object),
+      apiVersion: def.apiVersion,
+      kind: def.kind,
+      metadata: {
+        ...clone(object.metadata),
+        uid: object.metadata.uid ?? existing?.metadata.uid ?? randomUUID(),
+        resourceVersion: String(++resourceVersion),
+        creationTimestamp: existing?.metadata.creationTimestamp ?? new Date().toISOString(),
+      },
+    };
+    clusterStore.set(`${resource}/${name}`, stored);
+    return clone(stored);
+  };
+  // A cluster always has kube-system; its UID is the cluster identity (spec §7.5).
+  putCluster("namespaces", { metadata: { name: "kube-system" } });
   const requests: Array<FakeKubernetesRequest & { serverName: string | undefined }> = [];
   const sockets = new Set<Socket>();
 
@@ -508,10 +578,13 @@ export async function startFakeKubernetes(
     const verdict = admission?.(request);
     if (verdict === undefined || verdict.allowed) return undefined;
     const reason = verdict.reason ?? "Invalid";
-    return status(reason, `${def.qualified} "${name}" is forbidden: ${verdict.message}`, {
-      name,
-      kind: request.resource,
-    });
+    const policy = verdict.policy ?? DEFAULT_POLICY;
+    const binding = verdict.binding ?? DEFAULT_POLICY;
+    return status(
+      reason,
+      `${def.qualified} "${name}" is forbidden: ValidatingAdmissionPolicy '${policy}' with binding '${binding}' denied request: ${verdict.message}`,
+      { name, kind: request.resource },
+    );
   };
 
   const removeObject = (
@@ -748,7 +821,10 @@ export async function startFakeKubernetes(
     const body = await readBody(req);
     const reviewed = body?.spec?.token;
     if (typeof reviewed !== "string") return fail(res, status("BadRequest", "spec.token required"));
-    const wanted: string[] | undefined = body?.spec?.audiences;
+    // No audiences in the review means the API server's own, as on a real server.
+    const requested: unknown = body?.spec?.audiences;
+    const wanted: string[] =
+      Array.isArray(requested) && requested.length > 0 ? requested : [API_AUDIENCE];
     const binding = minted.get(reviewed);
     const answer = (st: FakeObject) =>
       send(res, 201, {
@@ -759,9 +835,12 @@ export async function startFakeKubernetes(
         status: st,
       });
     if (!binding) return answer({ authenticated: false, error: "invalid bearer token" });
-    const tokenAudiences = binding.audiences ?? ["https://kubernetes.default.svc"];
-    const audiences = wanted ? tokenAudiences.filter((a) => wanted.includes(a)) : tokenAudiences;
-    if (wanted && audiences.length === 0) {
+    if (binding.expiresAt !== undefined && binding.expiresAt.getTime() <= Date.now()) {
+      return answer({ authenticated: false, error: "[invalid bearer token, token is expired]" });
+    }
+    const tokenAudiences = binding.audiences ?? [API_AUDIENCE];
+    const audiences = tokenAudiences.filter((a) => wanted.includes(a));
+    if (audiences.length === 0) {
       return answer({
         authenticated: false,
         error: `[invalid bearer token, token audiences ${JSON.stringify(tokenAudiences)} is invalid for the target audiences ${JSON.stringify(wanted)}]`,
@@ -841,6 +920,22 @@ export async function startFakeKubernetes(
         url.pathname === "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews"
       ) {
         return handleAccessReview(req, res);
+      }
+      const cluster = CLUSTER_ROUTE.exec(url.pathname);
+      const clusterKind = cluster?.[2] as FakeClusterResource | undefined;
+      if (cluster && clusterKind && CLUSTER_RESOURCES[clusterKind].prefix === cluster[1]) {
+        // Cluster-scoped objects: get by name, nothing else (the kernel is granted no more).
+        const name = cluster[3];
+        if (req.method !== "GET" || name === undefined) {
+          return fail(res, status("MethodNotAllowed", "the server does not allow this method"));
+        }
+        const object = clusterStore.get(`${clusterKind}/${name}`);
+        return object
+          ? send(res, 200, object)
+          : fail(
+              res,
+              status("NotFound", `${clusterKind} "${name}" not found`, { name, kind: clusterKind }),
+            );
       }
       const match = ROUTE.exec(url.pathname);
       const resource = match?.[3] as FakeKubernetesResource | undefined;
@@ -1050,6 +1145,13 @@ export async function startFakeKubernetes(
       quota.metadata.resourceVersion = nextRv();
       map.set(name, quota);
       emit("resourcequotas", namespace, existing ? "MODIFIED" : "ADDED", quota);
+    },
+    setClusterObject(resource, object) {
+      return putCluster(resource, object);
+    },
+    clusterObject(resource, name) {
+      const object = clusterStore.get(`${resource}/${name}`);
+      return object ? clone(object) : undefined;
     },
     mintToken(binding) {
       const minted_ = `fake-sa.${randomBytes(18).toString("base64url")}`;

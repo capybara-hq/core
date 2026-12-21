@@ -88,10 +88,16 @@ const KIND_OF_STATUS: Record<number, KubernetesErrorKind> = {
   422: "invalid",
 };
 
-/** Printable text of a Status message: control characters dropped, length capped. */
+/**
+ * Printable text of a Status message, length capped. Dropped: C0 and C1 controls (terminal
+ * escapes), the line and paragraph separators (log line splitting) and the bidi embedding,
+ * override and isolate controls (text that reads differently from what it is).
+ */
 function cleanMessage(raw: string): string {
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: stripping them is the point
-  const text = raw.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
+  const text = raw
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: stripping them is the point
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/g, " ")
+    .trim();
   return text.length > MAX_STATUS_MESSAGE ? `${text.slice(0, MAX_STATUS_MESSAGE)}…` : text;
 }
 

@@ -1,14 +1,15 @@
 import { mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
-import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import tls from "node:tls";
+import { inspect } from "node:util";
 import { type FakeKubernetes, startFakeKubernetes } from "@capybara-hq/testing";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { KubernetesClient } from "../../src/kubernetes/client.js";
 import { KubernetesClient as Client } from "../../src/kubernetes/client.js";
 import { KubernetesError } from "../../src/kubernetes/errors.js";
 import { loadInClusterConnection } from "../../src/kubernetes/in-cluster.js";
-import { clientFor, NS, podManifest } from "./helpers.js";
+import { clientFor, installRecordingProxy, NS, podManifest } from "./helpers.js";
 
 let fake: FakeKubernetes;
 const clients: KubernetesClient[] = [];
@@ -73,7 +74,10 @@ describe("resources", () => {
     const refused = await caught(client.pods.dryRunCreate(NS, podManifest("dry")));
     expect(refused.kind).toBe("invalid");
     expect(refused.status).toBe(422);
-    expect(refused.message).toContain("runtimeClassName must be capybara-gvisor");
+    expect(refused.message).toContain(
+      "ValidatingAdmissionPolicy 'capybara-sandbox-shape' with binding 'capybara-sandbox-shape' " +
+        "denied request: runtimeClassName must be capybara-gvisor",
+    );
 
     const manifest = podManifest("dry");
     manifest.spec.runtimeClassName = "capybara-gvisor";
@@ -197,9 +201,24 @@ describe("resources", () => {
 
     const foreign = await client.createTokenReview({ token, audiences: ["other"] });
     expect(foreign.authenticated).toBe(false);
+    // Without audiences the review checks the API server's own audience, which this token lacks.
+    expect((await client.createTokenReview({ token })).authenticated).toBe(false);
     await client.pods.delete(NS, "reviewed");
     const stale = await client.createTokenReview({ token, audiences: ["capybara-sandbox"] });
     expect(stale.authenticated).toBe(false);
+
+    const expired = fake.mintToken({
+      namespace: NS,
+      serviceAccount: "capybara-sandbox",
+      audiences: ["capybara-sandbox"],
+      expiresAt: new Date(Date.now() - 1000),
+    });
+    expect(
+      (await client.createTokenReview({ token: expired, audiences: ["capybara-sandbox"] }))
+        .authenticated,
+    ).toBe(false);
+    const apiToken = fake.mintToken({ namespace: NS, serviceAccount: "default" });
+    expect((await client.createTokenReview({ token: apiToken })).authenticated).toBe(true);
   });
 
   it("answers SelfSubjectAccessReview per verb", async () => {
@@ -407,46 +426,51 @@ describe("in-cluster authentication", () => {
     }
   });
 
-  describe("proxies", () => {
-    let proxy: Server;
-    let proxied = 0;
-    const saved: Record<string, string | undefined> = {};
-    const names = [
-      "HTTPS_PROXY",
-      "HTTP_PROXY",
-      "https_proxy",
-      "http_proxy",
-      "ALL_PROXY",
-      "NO_PROXY",
-      "no_proxy",
-    ];
-
-    beforeAll(async () => {
-      proxy = createServer((socket) => {
-        proxied += 1;
-        socket.destroy();
-      });
-      await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
-      const port = (proxy.address() as { port: number }).port;
-      for (const name of names) saved[name] = process.env[name];
-      for (const name of ["HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy", "ALL_PROXY"]) {
-        process.env[name] = `http://127.0.0.1:${port}`;
-      }
-      delete process.env.NO_PROXY;
-      delete process.env.no_proxy;
-    });
-    afterAll(async () => {
-      for (const name of names) {
-        if (saved[name] === undefined) delete process.env[name];
-        else process.env[name] = saved[name];
-      }
-      await new Promise<void>((resolve) => proxy.close(() => resolve()));
-    });
-
-    it("ignores HTTP(S)_PROXY", async () => {
+  it("ignores HTTP(S)_PROXY and the global dispatcher", async () => {
+    const proxy = await installRecordingProxy();
+    try {
       const client = track(await clientFor(fake));
       await client.pods.list(NS);
-      expect(proxied).toBe(0);
-    });
+      expect(proxy.connections()).toBe(0);
+      // The recording proxy is live: a request through the globals reaches it.
+      await fetch(`${fake.url}/api/v1/namespaces/${NS}/pods`).catch(() => undefined);
+      expect(proxy.connections()).toBeGreaterThan(0);
+    } finally {
+      await proxy.restore();
+    }
+  });
+
+  it("keeps the pinned CA when the process trusts more roots", async () => {
+    // What NODE_EXTRA_CA_CERTS does at startup, done in-process: add the other server's CA to
+    // the default store. The client must still refuse it, since it passes `ca` explicitly.
+    const other = await startFakeKubernetes();
+    const defaults = tls.getCACertificates("default");
+    tls.setDefaultCACertificates([...defaults, other.caPem]);
+    try {
+      const connection = await loadInClusterConnection({
+        serviceAccountDir: fake.serviceAccountDir,
+        env: other.env,
+      });
+      const pinned = track(new Client(connection));
+      expect((await caught(pinned.pods.list(NS))).kind).toBe("transport");
+      expect(other.requests).toHaveLength(0);
+    } finally {
+      tls.setDefaultCACertificates(defaults);
+      await other.close();
+    }
+  });
+
+  it("never exposes the token through the client or its connection", async () => {
+    const client = track(await clientFor(fake));
+    await client.pods.list(NS);
+    const token = fake.token;
+    expect(JSON.stringify(client.connection)).not.toContain(token);
+    expect(
+      inspect(client.connection, { depth: Number.POSITIVE_INFINITY, showHidden: true }),
+    ).not.toContain(token);
+    expect(inspect(client, { depth: Number.POSITIVE_INFINITY, showHidden: true })).not.toContain(
+      token,
+    );
+    expect(JSON.stringify(client.connection.token)).not.toContain(token);
   });
 });

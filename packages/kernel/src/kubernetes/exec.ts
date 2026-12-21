@@ -50,6 +50,12 @@ export interface ExecOptions {
   stdin?: boolean | undefined;
   signal?: AbortSignal | undefined;
   handshakeTimeoutMs?: number | undefined;
+  /**
+   * After the handshake, end the session with a `timeout` error when nothing arrives from the
+   * server for this long (one timer, re-armed by each incoming frame, cleared on close). Unset,
+   * the session has no deadline of its own: pass a `signal` with one.
+   */
+  idleTimeoutMs?: number | undefined;
   maxOutgoingFrameBytes?: number | undefined;
   maxIncomingFrameBytes?: number | undefined;
 }
@@ -230,8 +236,17 @@ function session(
   const onAbort = () => fail(new KubernetesError("aborted", `${what}: aborted`));
   if (signal?.aborted) onAbort();
   else signal?.addEventListener("abort", onAbort, { once: true });
+  const idleMs = options.idleTimeoutMs;
+  const idle =
+    idleMs === undefined
+      ? undefined
+      : setTimeout(
+          () => fail(new KubernetesError("timeout", `${what}: no data for ${idleMs} ms`)),
+          idleMs,
+        );
 
   ws.on("message", (data: Buffer, isBinary: boolean) => {
+    idle?.refresh();
     if (!isBinary || data.length === 0) {
       fail(new KubernetesError("protocol", `${what}: a message that is not a channel frame`));
       return;
@@ -264,6 +279,7 @@ function session(
     }
   });
   ws.on("close", () => {
+    clearTimeout(idle);
     signal?.removeEventListener("abort", onAbort);
     stdout.push(null);
     stderr.push(null);
@@ -358,7 +374,11 @@ export interface RunExecResult extends ExecResult {
   stderr: Buffer;
 }
 
-/** One exec to completion, output buffered within `maxOutputBytes`. */
+/**
+ * One exec to completion, output buffered within `maxOutputBytes`. The session itself has no
+ * deadline: callers must bound it, with a `signal` that carries one (`linkSignals().deadline`)
+ * and / or `idleTimeoutMs`.
+ */
 export async function runExec(
   connection: KubernetesConnection,
   options: RunExecOptions,

@@ -1,11 +1,12 @@
 import { randomBytes } from "node:crypto";
-import { createServer, type Server } from "node:net";
+import tls from "node:tls";
 import { type FakeKubernetes, startFakeKubernetes } from "@capybara-hq/testing";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import type { KubernetesClient } from "../../src/kubernetes/client.js";
 import { KubernetesError } from "../../src/kubernetes/errors.js";
 import { EXEC_PROTOCOL, openExec, runExec } from "../../src/kubernetes/exec.js";
-import { clientFor, podManifest } from "./helpers.js";
+import { loadInClusterConnection } from "../../src/kubernetes/in-cluster.js";
+import { clientFor, installRecordingProxy, podManifest } from "./helpers.js";
 
 const NS = "capybara-devices";
 let fake: FakeKubernetes;
@@ -63,9 +64,21 @@ it("splits stdin at the frame limit and joins stdout across frames", async () =>
   expect(fake.requests.at(-1)?.serverName).toBe("kubernetes.default.svc");
 });
 
-it("refuses an incoming frame over the limit", async () => {
+it("accepts an incoming frame at the limit and refuses one byte more", async () => {
+  // 1 channel byte + 1023 payload bytes = exactly 1024.
   fake.onExec((session) => {
-    session.stdout(Buffer.alloc(2000, 1));
+    session.stdout(Buffer.alloc(1023, 1));
+  });
+  const atLimit = await runExec(client.connection, {
+    namespace: NS,
+    pod: "device",
+    command: ["cat"],
+    maxIncomingFrameBytes: 1024,
+  });
+  expect(atLimit.stdout.length).toBe(1023);
+
+  fake.onExec((session) => {
+    session.stdout(Buffer.alloc(1024, 1));
   });
   const refused = await caught(
     runExec(client.connection, {
@@ -202,26 +215,77 @@ it("aborts on signal", async () => {
   expect((await caught(running)).kind).toBe("aborted");
 });
 
-it("ignores HTTP(S)_PROXY", async () => {
-  let proxied = 0;
-  const proxy: Server = createServer((socket) => {
-    proxied += 1;
-    socket.destroy();
+it("aborts mid-session: the socket closes and the result rejects as aborted", async () => {
+  let serverSawEnd!: () => void;
+  const ended = new Promise<void>((resolve) => {
+    serverSawEnd = resolve;
   });
-  await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
-  const url = `http://127.0.0.1:${(proxy.address() as { port: number }).port}`;
-  const saved = { https: process.env.HTTPS_PROXY, http: process.env.HTTP_PROXY };
-  process.env.HTTPS_PROXY = url;
-  process.env.HTTP_PROXY = url;
+  fake.onExec(async (session) => {
+    session.stdout("started");
+    for await (const _ of session.stdin) {
+      // Held open until the client goes away.
+    }
+    serverSawEnd();
+  });
+  const stop = new AbortController();
+  const exec = await openExec(client.connection, {
+    namespace: NS,
+    pod: "device",
+    command: ["sleep"],
+    stdin: true,
+    signal: stop.signal,
+  });
+  await new Promise((resolve) => exec.stdout.once("data", resolve));
+  stop.abort();
+  expect((await caught(exec.result)).kind).toBe("aborted");
+  await ended;
+});
+
+it("ends an idle session with a timeout when asked to", async () => {
+  fake.onExec(async (session) => {
+    for await (const _ of session.stdin) {
+      // Sends nothing at all.
+    }
+  });
+  const refused = await caught(
+    runExec(client.connection, {
+      namespace: NS,
+      pod: "device",
+      command: ["sleep"],
+      idleTimeoutMs: 50,
+    }),
+  );
+  expect(refused.kind).toBe("timeout");
+});
+
+it("pins the cluster CA on the exec path too, whatever the process trusts", async () => {
+  const other = await startFakeKubernetes();
+  const defaults = tls.getCACertificates("default");
+  // As NODE_EXTRA_CA_CERTS would at startup: the default store also trusts the other server.
+  tls.setDefaultCACertificates([...defaults, other.caPem]);
+  try {
+    const connection = await loadInClusterConnection({
+      serviceAccountDir: fake.serviceAccountDir,
+      env: other.env,
+    });
+    const refused = await caught(
+      runExec(connection, { namespace: NS, pod: "device", command: ["true"] }),
+    );
+    expect(refused.kind).toBe("transport");
+    expect(other.requests).toHaveLength(0);
+  } finally {
+    tls.setDefaultCACertificates(defaults);
+    await other.close();
+  }
+});
+
+it("ignores HTTP(S)_PROXY and the global agents", async () => {
+  const proxy = await installRecordingProxy();
   try {
     fake.onExec((session) => session.exit(0));
     await runExec(client.connection, { namespace: NS, pod: "device", command: ["true"] });
-    expect(proxied).toBe(0);
+    expect(proxy.connections()).toBe(0);
   } finally {
-    if (saved.https === undefined) delete process.env.HTTPS_PROXY;
-    else process.env.HTTPS_PROXY = saved.https;
-    if (saved.http === undefined) delete process.env.HTTP_PROXY;
-    else process.env.HTTP_PROXY = saved.http;
-    await new Promise<void>((resolve) => proxy.close(() => resolve()));
+    await proxy.restore();
   }
 });

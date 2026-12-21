@@ -15,7 +15,9 @@
  * - **Verbs**: pods create (also `dryRun=All`) / get / list / watch / delete, pods/exec
  *   (`exec.ts`), leases create / get / list / update / delete, persistentvolumeclaims and
  *   networkpolicies create / get / list / delete, resourcequotas get / list / watch, TokenReview
- *   and SelfSubjectAccessReview create. Delete is by name only, never a collection.
+ *   and SelfSubjectAccessReview create. Delete is by name only, never a collection. Cluster-scoped
+ *   reads are `get` by name only, never list or watch (the ClusterRole grants them by
+ *   `resourceNames`): runtimeclasses, namespaces, validatingadmissionpolicies and their bindings.
  * - **Bounds**: a single object or review at most `maxObjectBytes` (default 2 MiB: etcd refuses
  *   objects over ~1.5 MiB), a list at most `maxListBytes` (default 16 MiB: the namespaces hold
  *   what their ResourceQuota allows, a few hundred objects of a few KiB), a watch line at most
@@ -37,8 +39,10 @@ import {
   type LeaseManifest,
   leaseSchema,
   listMetaSchema,
+  type Namespace,
   type NetworkPolicy,
   type NetworkPolicyManifest,
+  namespaceSchema,
   networkPolicySchema,
   type ObjectList,
   type PersistentVolumeClaim,
@@ -49,10 +53,16 @@ import {
   podSchema,
   type ResourceAttributes,
   type ResourceQuota,
+  type RuntimeClass,
   resourceQuotaSchema,
+  runtimeClassSchema,
   type TokenReviewSpec,
   type TokenReviewStatus,
   tokenReviewSchema,
+  type ValidatingAdmissionPolicy,
+  type ValidatingAdmissionPolicyBinding,
+  validatingAdmissionPolicyBindingSchema,
+  validatingAdmissionPolicySchema,
 } from "./types.js";
 import { type WatchEvent, type WatchOptions, type WatchStream, watchResource } from "./watch.js";
 
@@ -134,6 +144,35 @@ const RESOURCE_QUOTA: ResourceType<ResourceQuota> = {
   schema: resourceQuotaSchema,
 };
 
+const RUNTIME_CLASS: ResourceType<RuntimeClass> = {
+  group: "node.k8s.io",
+  version: "v1",
+  plural: "runtimeclasses",
+  kind: "RuntimeClass",
+  schema: runtimeClassSchema,
+};
+const NAMESPACE: ResourceType<Namespace> = {
+  group: "",
+  version: "v1",
+  plural: "namespaces",
+  kind: "Namespace",
+  schema: namespaceSchema,
+};
+const ADMISSION_POLICY: ResourceType<ValidatingAdmissionPolicy> = {
+  group: "admissionregistration.k8s.io",
+  version: "v1",
+  plural: "validatingadmissionpolicies",
+  kind: "ValidatingAdmissionPolicy",
+  schema: validatingAdmissionPolicySchema,
+};
+const ADMISSION_POLICY_BINDING: ResourceType<ValidatingAdmissionPolicyBinding> = {
+  group: "admissionregistration.k8s.io",
+  version: "v1",
+  plural: "validatingadmissionpolicybindings",
+  kind: "ValidatingAdmissionPolicyBinding",
+  schema: validatingAdmissionPolicyBindingSchema,
+};
+
 const apiVersionOf = (type: ResourceType<unknown>) =>
   type.group === "" ? type.version : `${type.group}/${type.version}`;
 
@@ -206,6 +245,18 @@ export class KubernetesClient {
       options: ResourceWatchOptions,
     ): AsyncGenerator<WatchEvent<ResourceQuota>, void>;
   };
+  readonly runtimeClasses: {
+    get(name: string, options?: ReadOptions): Promise<RuntimeClass>;
+  };
+  readonly namespaces: {
+    get(name: string, options?: ReadOptions): Promise<Namespace>;
+  };
+  readonly validatingAdmissionPolicies: {
+    get(name: string, options?: ReadOptions): Promise<ValidatingAdmissionPolicy>;
+  };
+  readonly validatingAdmissionPolicyBindings: {
+    get(name: string, options?: ReadOptions): Promise<ValidatingAdmissionPolicyBinding>;
+  };
 
   constructor(connection: KubernetesConnection, options: KubernetesClientOptions = {}) {
     this.connection = connection;
@@ -258,6 +309,14 @@ export class KubernetesClient {
       get: (ns, name, o) => this.get(RESOURCE_QUOTA, ns, name, o),
       list: (ns, o) => this.list(RESOURCE_QUOTA, ns, o),
       watch: (ns, o) => this.watch(RESOURCE_QUOTA, ns, o),
+    };
+    this.runtimeClasses = { get: (name, o) => this.getCluster(RUNTIME_CLASS, name, o) };
+    this.namespaces = { get: (name, o) => this.getCluster(NAMESPACE, name, o) };
+    this.validatingAdmissionPolicies = {
+      get: (name, o) => this.getCluster(ADMISSION_POLICY, name, o),
+    };
+    this.validatingAdmissionPolicyBindings = {
+      get: (name, o) => this.getCluster(ADMISSION_POLICY_BINDING, name, o),
     };
   }
 
@@ -315,6 +374,20 @@ export class KubernetesClient {
     const ns = checkName("the namespace", namespace);
     const suffix = name === undefined ? "" : `/${checkName(`the ${type.kind} name`, name)}`;
     return `${base}/namespaces/${ns}/${type.plural}${suffix}`;
+  }
+
+  /** A cluster-scoped object by name: the only cluster-scoped verb this client has. */
+  private getCluster<R>(
+    type: ResourceType<R>,
+    name: string,
+    options: ReadOptions = {},
+  ): Promise<R> {
+    const base = type.group === "" ? `/api/${type.version}` : `/apis/${type.group}/${type.version}`;
+    const path = `${base}/${type.plural}/${checkName(`the ${type.kind} name`, name)}`;
+    return this.json("GET", path, type.kind, type.schema, {
+      maxBytes: this.maxObjectBytes,
+      signal: options.signal,
+    });
   }
 
   private create<R>(

@@ -14,7 +14,12 @@ import type { ObjectList } from "./types.js";
  *   it lists again and yields a fresh `RESET`; the caller reconciles against it.
  * - Lines are bounded (`maxLineBytes`); an oversized line, a malformed event or any non-retryable
  *   error ends the generator with a {@link KubernetesError}. Transport errors and 5xx / 429 are
- *   retried with a backoff (the first retry at once) until `maxFailures` consecutive failures.
+ *   retried until `maxFailures` consecutive failures.
+ * - Churn backs off: every relist (410) and every reopen after a stream that did not stay up
+ *   counts, and the next list or watch waits `retryDelayMs(count)` (the first at once, then
+ *   doubling up to 5 s). Only a stream that delivered an event or bookmark and stayed up
+ *   {@link STABLE_STREAM_MS} resets the count, so a server answering 410 forever, or dropping
+ *   every stream after one event, cannot drive a tight list / watch loop.
  * - Aborting the signal ends the generator quietly and releases the request; so does `return()`.
  *   The only timer is the backoff wait, which the signal cancels.
  */
@@ -44,11 +49,15 @@ export interface WatchOptions {
   retryDelayMs?: ((failures: number) => number) | undefined;
   /** Consecutive failures after which the generator gives up (default 8). */
   maxFailures?: number | undefined;
+  /** Test seam: the backoff wait (default `timers/promises` setTimeout with the signal). */
+  sleep?: ((ms: number, signal: AbortSignal) => Promise<void>) | undefined;
+  /** Test seam: the clock for {@link STABLE_STREAM_MS} (default `Date.now`). */
+  now?: (() => number) | undefined;
 }
 
 const DEFAULT_MAX_FAILURES = 8;
-/** A stream that ends sooner than this without an event counts as a failure (no hot loop). */
-const QUIET_END_MS = 1_000;
+/** How long a stream that delivered something must stay up before the backoff resets. */
+export const STABLE_STREAM_MS = 10_000;
 
 export const defaultRetryDelay = (failures: number): number =>
   failures <= 1 ? 0 : Math.min(250 * 2 ** (failures - 2), 5_000);
@@ -94,43 +103,56 @@ export async function* watchResource<T extends { metadata: { resourceVersion: st
   const { signal } = options;
   const retryDelay = options.retryDelayMs ?? defaultRetryDelay;
   const maxFailures = options.maxFailures ?? DEFAULT_MAX_FAILURES;
+  const sleep =
+    options.sleep ?? ((ms: number, s: AbortSignal) => delay(ms, undefined, { signal: s }));
+  const now = options.now ?? Date.now;
   let resourceVersion: string | undefined;
+  /** Consecutive retryable errors: past `maxFailures` the generator gives up. */
   let failures = 0;
+  /** Consecutive relists and short-lived streams: the backoff before the next list or watch. */
+  let churn = 0;
+  /** A watch right after its list does not wait again: one pause per list / watch cycle. */
+  let listed = false;
 
-  /** Counts a failure and waits; false when the watch should end (aborted). */
-  const backOff = async (error: unknown): Promise<boolean> => {
+  /** Waits the backoff for the current churn; false when the watch should end (aborted). */
+  const pause = async (): Promise<boolean> => {
+    const ms = churn > 0 ? retryDelay(churn) : 0;
+    if (ms <= 0) return !signal.aborted;
+    try {
+      await sleep(ms, signal);
+    } catch {
+      return false;
+    }
+    return !signal.aborted;
+  };
+  /** Counts a retryable error; throws past `maxFailures`. */
+  const fail = (error: unknown) => {
     failures += 1;
+    churn += 1;
     if (failures > maxFailures) {
       if (error instanceof KubernetesError) throw error;
       throw new KubernetesError("transport", `watch ${source.what}: the stream keeps failing`, {
         cause: error,
       });
     }
-    const ms = retryDelay(failures);
-    if (ms <= 0) return !signal.aborted;
-    try {
-      await delay(ms, undefined, { signal });
-      return true;
-    } catch {
-      return false;
-    }
   };
 
   while (!signal.aborted) {
+    if (!listed && !(await pause())) return;
+    listed = false;
     if (resourceVersion === undefined) {
       let list: ObjectList<T>;
       try {
         list = await source.list(signal);
       } catch (error) {
         if (signal.aborted) return;
-        if (!retryable(error) || !(await backOff(error))) {
-          if (signal.aborted) return;
-          throw error;
-        }
+        if (!retryable(error)) throw error;
+        fail(error);
         continue;
       }
       resourceVersion = list.metadata.resourceVersion;
       failures = 0;
+      listed = true;
       yield { type: "RESET", items: list.items, resourceVersion };
       continue;
     }
@@ -142,16 +164,15 @@ export async function* watchResource<T extends { metadata: { resourceVersion: st
       if (signal.aborted) return;
       if (error instanceof KubernetesError && error.kind === "gone") {
         resourceVersion = undefined;
+        churn += 1;
         continue;
       }
-      if (!retryable(error) || !(await backOff(error))) {
-        if (signal.aborted) return;
-        throw error;
-      }
+      if (!retryable(error)) throw error;
+      fail(error);
       continue;
     }
 
-    const opened = Date.now();
+    const opened = now();
     let delivered = false;
     let dropped: unknown;
     let gone = false;
@@ -203,12 +224,19 @@ export async function* watchResource<T extends { metadata: { resourceVersion: st
     }
     if (gone) {
       resourceVersion = undefined;
+      churn += 1;
       continue;
     }
-    const quiet = !delivered && Date.now() - opened < QUIET_END_MS;
-    if (dropped !== undefined || quiet) {
-      if (!(await backOff(dropped))) return;
+    const stable = now() - opened >= STABLE_STREAM_MS;
+    if (dropped !== undefined && !delivered) {
+      fail(dropped);
+    } else if (delivered && stable) {
+      churn = 0;
+    } else if (!stable) {
+      // Short-lived, with or without events: a server that drops streams at once backs off.
+      churn += 1;
     }
+    // A quiet stream that stayed up (the server's timeoutSeconds) reopens without a change.
   }
 }
 

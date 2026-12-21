@@ -46,8 +46,10 @@ async function readBounded(path: string, max: number, what: string): Promise<str
  * only on change; {@link invalidate} forces a read for the request retried after a 401.
  */
 export class ServiceAccountToken {
-  private cached: { key: string; token: string } | undefined;
-  private forced = false;
+  // ECMAScript private fields: never enumerated, so JSON.stringify, util.inspect and loggers that
+  // walk the connection cannot reach the token.
+  #cached: { key: string; token: string } | undefined;
+  #forced = false;
 
   constructor(readonly path: string) {}
 
@@ -61,21 +63,21 @@ export class ServiceAccountToken {
         cause: error,
       });
     }
-    if (this.cached && this.cached.key === key && !this.forced) return this.cached.token;
+    if (this.#cached && this.#cached.key === key && !this.#forced) return this.#cached.token;
     const token = (
       await readBounded(this.path, MAX_TOKEN_BYTES, "the service account token")
     ).trim();
     if (token === "" || /\s/.test(token)) {
       throw new KubernetesError("config", "the service account token is empty or malformed");
     }
-    this.cached = { key, token };
-    this.forced = false;
+    this.#cached = { key, token };
+    this.#forced = false;
     return token;
   }
 
   /** The next {@link token} call reads the file even when it looks unchanged. */
   invalidate(): void {
-    this.forced = true;
+    this.#forced = true;
   }
 }
 

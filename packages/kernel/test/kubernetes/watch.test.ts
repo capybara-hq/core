@@ -36,6 +36,8 @@ it("resumes from the last resourceVersion after a dropped stream and relists on 
   const events = client.pods.watch(ns, {
     labelSelector: "capybara.dev/sandbox=1",
     signal: stop.signal,
+    // The backoff itself is watch-backoff.test.ts's subject: no waits here.
+    retryDelayMs: () => 0,
   });
 
   const reset = await events.next();
@@ -89,7 +91,7 @@ it("resumes from the last resourceVersion after a dropped stream and relists on 
 it("advances its resourceVersion on bookmarks", async () => {
   const ns = "watch-bookmark";
   const stop = new AbortController();
-  const events = client.pods.watch(ns, { signal: stop.signal });
+  const events = client.pods.watch(ns, { signal: stop.signal, retryDelayMs: () => 0 });
   await events.next();
   const opened = fake.nextWatch((w) => w.namespace === ns);
   const pending = events.next();

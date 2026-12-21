@@ -129,6 +129,7 @@ export {
   type FakeAdmission,
   type FakeAdmissionRequest,
   type FakeAdmissionResult,
+  type FakeClusterResource,
   type FakeExecHandler,
   type FakeExecSession,
   type FakeKubernetes,

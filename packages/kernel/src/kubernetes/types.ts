@@ -365,3 +365,118 @@ export const accessReviewSchema = z.object({
   kind: z.literal("SelfSubjectAccessReview"),
   status: accessReviewStatusSchema,
 });
+
+// --- cluster-scoped reads by name (readiness checks, cluster identity; never list or watch) ---
+
+/** Metadata of a cluster-scoped object: no namespace. */
+const clusterMetaSchema = objectMetaSchema.omit({ namespace: true });
+
+const tolerationSchema = z.object({
+  key: z.string().optional(),
+  operator: z.string().optional(),
+  value: z.string().optional(),
+  effect: z.string().optional(),
+});
+
+/** `node.k8s.io/v1` RuntimeClass: the handler says which runtime the class runs pods in. */
+export const runtimeClassSchema = z.object({
+  metadata: clusterMetaSchema,
+  handler: z.string().min(1),
+  scheduling: z
+    .object({
+      nodeSelector: z.record(z.string(), z.string()).optional(),
+      tolerations: z.array(tolerationSchema).max(64).optional(),
+    })
+    .nullish(),
+  overhead: z.object({ podFixed: z.record(z.string(), z.string()).optional() }).nullish(),
+});
+export type RuntimeClass = z.infer<typeof runtimeClassSchema>;
+
+export const namespaceSchema = z.object({
+  metadata: clusterMetaSchema,
+  status: z.object({ phase: z.enum(["Active", "Terminating"]).optional() }).optional(),
+});
+export type Namespace = z.infer<typeof namespaceSchema>;
+
+const labelSelectorSchema = z.object({
+  matchLabels: z.record(z.string(), z.string()).optional(),
+  matchExpressions: z
+    .array(
+      z.object({
+        key: z.string(),
+        operator: z.string(),
+        values: z.array(z.string()).max(256).optional(),
+      }),
+    )
+    .max(64)
+    .optional(),
+});
+
+/**
+ * `admissionregistration.k8s.io/v1` ValidatingAdmissionPolicy, as far as the `admission_policy`
+ * readiness check (§5.11) reads it: it exists, fails closed and has validations. The CEL itself
+ * is not interpreted here (the dry-run probes prove it holds); expressions are read as strings.
+ */
+export const validatingAdmissionPolicySchema = z.object({
+  metadata: clusterMetaSchema,
+  spec: z.object({
+    failurePolicy: z.enum(["Fail", "Ignore"]).optional(),
+    paramKind: z.object({ apiVersion: z.string(), kind: z.string() }).nullish(),
+    matchConstraints: z
+      .object({
+        resourceRules: z
+          .array(
+            z.object({
+              apiGroups: z.array(z.string()).optional(),
+              apiVersions: z.array(z.string()).optional(),
+              operations: z.array(z.string()).optional(),
+              resources: z.array(z.string()).optional(),
+            }),
+          )
+          .max(64)
+          .optional(),
+        namespaceSelector: labelSelectorSchema.nullish(),
+      })
+      .nullish(),
+    validations: z
+      .array(
+        z.object({
+          expression: z.string(),
+          message: z.string().optional(),
+          messageExpression: z.string().optional(),
+          reason: z.string().optional(),
+        }),
+      )
+      .max(256)
+      .optional(),
+  }),
+});
+export type ValidatingAdmissionPolicy = z.infer<typeof validatingAdmissionPolicySchema>;
+
+/**
+ * `admissionregistration.k8s.io/v1` ValidatingAdmissionPolicyBinding: which policy it binds, with
+ * which actions (readiness needs `Deny`), to which namespaces and with which parameters.
+ */
+export const validatingAdmissionPolicyBindingSchema = z.object({
+  metadata: clusterMetaSchema,
+  spec: z.object({
+    policyName: z.string().min(1),
+    validationActions: z.array(z.enum(["Deny", "Warn", "Audit"])).min(1),
+    paramRef: z
+      .object({
+        name: z.string().optional(),
+        namespace: z.string().optional(),
+        parameterNotFoundAction: z.enum(["Allow", "Deny"]).optional(),
+      })
+      .nullish(),
+    matchResources: z
+      .object({
+        namespaceSelector: labelSelectorSchema.nullish(),
+        objectSelector: labelSelectorSchema.nullish(),
+      })
+      .nullish(),
+  }),
+});
+export type ValidatingAdmissionPolicyBinding = z.infer<
+  typeof validatingAdmissionPolicyBindingSchema
+>;
