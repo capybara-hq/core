@@ -44,6 +44,7 @@ describe("release.yml", () => {
       "images-build",
       "images-plan",
       "images-publish",
+      "personal-manifest",
       "publish",
       "release-tag",
       "version-pr",
@@ -322,7 +323,7 @@ describe("release.yml", () => {
     const run = job.steps.find((s) => s.run?.includes("gh release create"));
 
     it("runs only after the images of this run were pushed and tagged", () => {
-      expect(job.needs).toEqual(["images-plan", "images-publish"]);
+      expect(job.needs).toEqual(["images-plan", "personal-manifest"]);
       expect(job.if).toBe("needs.images-plan.outputs.push == 'true'");
     });
 
@@ -484,4 +485,21 @@ describe("changesets pre mode", () => {
     expect(pre.tag).toBe("rc");
     expect(["pre", "exit"]).toContain(pre.mode);
   });
+});
+
+it("signs the personal manifest only on main after publication of the architecture indexes", () => {
+  const job = wf.jobs["personal-manifest"] as Job;
+  expect(job.needs).toEqual(["images-plan", "images-publish"]);
+  expect(job.permissions).toEqual({ contents: "read", packages: "read", "id-token": "write" });
+  expect(job.if).toContain("github.ref == 'refs/heads/main'");
+  expect(jobText(wf.jobs["images-plan"] as Job)).toContain(
+    "pnpm --silent release:bootstrap-preseed | diff -u docker/bootstrap-preseed.json -",
+  );
+  expect(jobText(job)).toContain("cosign sign-blob");
+  const verify = job.steps.find((s) => s.run?.includes("cosign verify-blob"))?.run;
+  expect(verify).toContain("--certificate-github-workflow-sha");
+  expect(verify).toContain("--certificate-github-workflow-repository capybara-hq/core");
+  expect(verify).toContain("--certificate-github-workflow-ref refs/heads/main");
+  expect(verify).not.toContain("--offline");
+  expect(jobText(wf.jobs["release-tag"] as Job)).toContain("personal.sigstore.json");
 });

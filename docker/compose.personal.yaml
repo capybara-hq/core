@@ -4,6 +4,7 @@ x-labels: &labels
   dev.capybara.personal: ${PERSONAL_ID:?run personal.sh}
 
 x-env: &env
+  CAPYBARA_EXTENSION_HOST__PERSONAL_STORAGE: "true"
   CAPYBARA_DEPLOYMENT__ID: ${PERSONAL_ID}
   CAPYBARA_DB__URL_FILE: /run/secrets/runtime_url
   CAPYBARA_DB__RLS: enforce
@@ -26,7 +27,7 @@ x-kernel: &kernel
   labels: *labels
   init: true
   stop_grace_period: 40s
-  restart: unless-stopped
+  restart: "no"
   depends_on:
     init: {condition: service_completed_successfully}
     createbuckets: {condition: service_completed_successfully}
@@ -39,11 +40,33 @@ x-private: &private
   gid: "10001"
   mode: 0400
 
+x-slot: &slot
+  labels: *labels
+  image: ghcr.io/capybara-hq/capybara-personal-store@${PERSONAL_STORE_DIGEST:?run personal.sh}
+  user: "10001:10001"
+  restart: "no"
+  network_mode: none
+  ipc: none
+  read_only: true
+  init: false
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  cpu_period: 10000
+  cpu_quota: 5000
+  mem_limit: 201326592
+  memswap_limit: 201326593
+  pids_limit: 32
+  ulimits:
+    nofile: {soft: 128, hard: 128}
+    core: {soft: 0, hard: 0}
+  depends_on:
+    ipc-init: {condition: service_completed_successfully}
+
 services:
   postgres:
     labels: *labels
     image: pgvector/pgvector:1.0.0-pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
-    restart: unless-stopped
+    restart: "no"
     environment:
       POSTGRES_USER: capybara
       POSTGRES_PASSWORD_FILE: /run/secrets/pg
@@ -51,6 +74,11 @@ services:
     secrets: [pg]
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - pg-socket:/var/run/postgresql
+    command: ["postgres", "-c", "hba_file=/etc/capybara-local.conf"]
+    configs:
+      - source: personal-local-auth
+        target: /etc/capybara-local.conf
     healthcheck:
       test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "capybara", "-d", "capybara"]
       interval: 2s
@@ -114,7 +142,7 @@ services:
   valkey:
     labels: *labels
     image: valkey/valkey:8.1.13@sha256:d7fbb828d41b0d6859be1f33d53f65b5f7c3f07a4052e6b83b3b3664d2f147cd
-    restart: unless-stopped
+    restart: "no"
     command: ["valkey-server", "--appendonly", "yes"]
     volumes:
       - valkeydata:/data
@@ -127,7 +155,7 @@ services:
   seaweedfs:
     labels: *labels
     image: chrislusf/seaweedfs:4.48@sha256:4e61d15fd35994cb1e43e1e553dff106794841fd9a99ade2fc8c8bfce4d7872d
-    restart: unless-stopped
+    restart: "no"
     command: ["server", "-filer", "-ip=seaweedfs", "-dir=/data"]
     volumes:
       - seaweedfsdata:/data
@@ -140,7 +168,7 @@ services:
   seaweedfs-s3:
     labels: *labels
     image: chrislusf/seaweedfs:4.48@sha256:4e61d15fd35994cb1e43e1e553dff106794841fd9a99ade2fc8c8bfce4d7872d
-    restart: unless-stopped
+    restart: "no"
     command:
       - s3
       - -filer=seaweedfs:8888
@@ -177,7 +205,7 @@ services:
 
   init:
     labels: *labels
-    image: &api ghcr.io/capybara-hq/capybara-api:${PERSONAL_VERSION:?run personal.sh}
+    image: &api ghcr.io/capybara-hq/capybara-api@${PERSONAL_API_DIGEST:?run personal.sh}
     init: true
     healthcheck: {disable: true}
     depends_on:
@@ -199,6 +227,9 @@ services:
       - /bin/sh
       - -ec
       - |
+        for file in /run/secrets/*; do
+          test ! -L "$$file" && test -s "$$file" && test "$$(stat -c %u:%g:%a "$$file")" = 10001:10001:400 || exit 1
+        done
         CAPYBARA_DB__MIGRATION_URL_FILE=/run/secrets/owner_url node /app/bin/capybara.mjs migrate
         node /app/bin/capybara.mjs bootstrap
         node /app/bin/capybara.mjs extensions db-login reconcile
@@ -206,6 +237,10 @@ services:
   api:
     <<: *kernel
     image: *api
+    volumes:
+      - pg-socket:/var/run/postgresql:ro
+      - store-api-control:/run/capybara/personal-store/control
+      - store-api-standard:/run/capybara/personal-store/standard
     environment:
       <<: *env
       CAPYBARA_HTTP__TRUST_PROXY: "1"
@@ -215,7 +250,11 @@ services:
 
   worker:
     <<: *kernel
-    image: ghcr.io/capybara-hq/capybara-worker:${PERSONAL_VERSION}
+    image: ghcr.io/capybara-hq/capybara-worker@${PERSONAL_WORKER_DIGEST:?run personal.sh}
+    volumes:
+      - pg-socket:/var/run/postgresql:ro
+      - store-worker-control:/run/capybara/personal-store/control
+      - store-worker-standard:/run/capybara/personal-store/standard
     environment:
       <<: *env
       CAPYBARA_DB__PROVISIONER_URL_FILE: /run/secrets/provisioner_url
@@ -223,16 +262,69 @@ services:
 
   gateway:
     <<: *kernel
-    image: ghcr.io/capybara-hq/capybara-gateway:${PERSONAL_VERSION}
+    image: ghcr.io/capybara-hq/capybara-gateway@${PERSONAL_GATEWAY_DIGEST:?run personal.sh}
+    volumes:
+      - pg-socket:/var/run/postgresql:ro
+      - store-gateway-control:/run/capybara/personal-store/control
+      - store-gateway-standard:/run/capybara/personal-store/standard
     environment: *env
     secrets: [*master, *access, *secret, *db]
     networks: [default, devices]
 
+  ipc-init:
+    labels: *labels
+    image: *api
+    user: "0:0"
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    security_opt: ["no-new-privileges:true"]
+    entrypoint: ["/bin/sh", "-ec"]
+    command: ['for d in /slots/*; do chmod 0700 "$$d"; chown 10001:10001 "$$d"; done']
+    volumes:
+      - store-api-control:/slots/store-api-control
+      - store-api-standard:/slots/store-api-standard
+      - store-worker-control:/slots/store-worker-control
+      - store-worker-standard:/slots/store-worker-standard
+      - store-gateway-control:/slots/store-gateway-control
+      - store-gateway-standard:/slots/store-gateway-standard
+
+  store-api-control:
+    <<: *slot
+    command: ["${PERSONAL_ID}", "api", "control"]
+    volumes: ["store-api-control:/ipc:ro"]
+
+  store-api-standard:
+    <<: *slot
+    command: ["${PERSONAL_ID}", "api", "standard"]
+    volumes: ["store-api-standard:/ipc:ro"]
+
+  store-worker-control:
+    <<: *slot
+    command: ["${PERSONAL_ID}", "worker", "control"]
+    volumes: ["store-worker-control:/ipc:ro"]
+
+  store-worker-standard:
+    <<: *slot
+    command: ["${PERSONAL_ID}", "worker", "standard"]
+    volumes: ["store-worker-standard:/ipc:ro"]
+
+  store-gateway-control:
+    <<: *slot
+    command: ["${PERSONAL_ID}", "gateway", "control"]
+    volumes: ["store-gateway-control:/ipc:ro"]
+
+  store-gateway-standard:
+    <<: *slot
+    command: ["${PERSONAL_ID}", "gateway", "standard"]
+    volumes: ["store-gateway-standard:/ipc:ro"]
+
   web:
     labels: *labels
-    image: ghcr.io/capybara-hq/capybara-web:${PERSONAL_VERSION}
+    image: ghcr.io/capybara-hq/capybara-web@${PERSONAL_WEB_DIGEST:?run personal.sh}
     init: true
-    restart: unless-stopped
+    restart: "no"
     depends_on:
       api: {condition: service_healthy}
     environment:
@@ -255,6 +347,21 @@ volumes:
   pgdata: {labels: *labels}
   valkeydata: {labels: *labels}
   seaweedfsdata: {labels: *labels}
+
+  pg-socket: {labels: *labels}
+  store-api-control: {labels: *labels}
+  store-api-standard: {labels: *labels}
+  store-worker-control: {labels: *labels}
+  store-worker-standard: {labels: *labels}
+  store-gateway-control: {labels: *labels}
+  store-gateway-standard: {labels: *labels}
+
+configs:
+  personal-local-auth:
+    content: |
+      local all all scram-sha-256
+      local replication all scram-sha-256
+      include /var/lib/postgresql/data/pg_hba.conf
 
 secrets:
   pg: {environment: PERSONAL_PG}

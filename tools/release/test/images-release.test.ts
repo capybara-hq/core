@@ -172,6 +172,7 @@ describe("planImageRelease", () => {
       "capybara-gateway": true,
       "capybara-web": false,
       "capybara-extension-runtime": true,
+      "capybara-personal-store": true,
     });
   });
 

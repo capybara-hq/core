@@ -69,6 +69,13 @@ export const IMAGES: readonly ImageTarget[] = [
     target: "extension-runtime",
     cache: "kernel",
   },
+  {
+    image: "capybara-personal-store",
+    dockerfile: "docker/kernel.Dockerfile",
+    roles: "",
+    target: "personal-store",
+    cache: "kernel",
+  },
 ];
 
 export const imageRef = (image: string) => `${REGISTRY}/${NAMESPACE}/${image}`;

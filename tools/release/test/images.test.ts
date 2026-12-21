@@ -73,6 +73,13 @@ describe("IMAGES", () => {
         target: "extension-runtime",
         cache: "kernel",
       },
+      {
+        image: "capybara-personal-store",
+        dockerfile: "docker/kernel.Dockerfile",
+        roles: "",
+        target: "personal-store",
+        cache: "kernel",
+      },
     ]);
     expect(imageRef("capybara-api")).toBe("ghcr.io/capybara-hq/capybara-api");
   });
@@ -161,6 +168,7 @@ describe("planImages", () => {
         "capybara-gateway": true,
         "capybara-web": false,
         "capybara-extension-runtime": true,
+        "capybara-personal-store": true,
       });
       // The first release: denied means "doesn't exist yet", so latest stays.
       const first = planImages({

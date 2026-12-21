@@ -33,7 +33,7 @@ name: Release
 # `--auto` requires HEAD == GITHUB_SHA with no uncommitted package.json changes.
 # tools/release/test/workflow.test.ts asserts this layout.
 #
-# Container images (T10): ghcr.io/capybara-hq/capybara-{api,worker,gateway,web,extension-runtime},
+# Container images (T10): ghcr.io/capybara-hq/capybara-{api,worker,gateway,web,extension-runtime,personal-store},
 #   linux/amd64 + arm64,
 # tagged with the version of apps/capybara (private, versioned by changesets) plus `latest` when that
 # version has no prerelease part and no higher stable semver tag exists (re-running an old release
@@ -281,6 +281,9 @@ jobs:
             mode=manual
           fi
           pnpm release:images --mode "$mode"
+      - name: Check the release preseed against all pinned archives before pushing images
+        if: steps.plan.outputs.push == 'true'
+        run: pnpm --silent release:bootstrap-preseed | diff -u docker/bootstrap-preseed.json -
 
   images-build:
     name: images-build (${{ matrix.target.image }}, ${{ matrix.arch }})
@@ -414,18 +417,70 @@ jobs:
             "${sources[@]}"
           docker buildx imagetools inspect "$IMAGE:$VERSION"
 
+  personal-manifest:
+    needs: [images-plan, images-publish]
+    if: github.ref == 'refs/heads/main' && needs.images-plan.outputs.push == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .node-version
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify both published platforms against this release
+        env:
+          VERSION: ${{ needs.images-plan.outputs.version }}
+        run: node tools/release/src/personal-manifest.ts
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.7
+      - name: Sign and check the offline release bundle
+        run: |
+          cosign sign-blob --yes --bundle personal.sigstore.json personal.json
+          cosign verify-blob --trusted-root packages/kernel/src/packages/sigstore-trusted-root.json \
+            --certificate-identity https://github.com/capybara-hq/core/.github/workflows/release.yml@refs/heads/main \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-github-workflow-repository capybara-hq/core \
+            --certificate-github-workflow-ref refs/heads/main \
+            --certificate-github-workflow-sha "$GITHUB_SHA" \
+            --bundle personal.sigstore.json personal.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: personal-release
+          path: |
+            personal.json
+            personal.sigstore.json
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
   release-tag:
     # After the images of a version were pushed: tag the commit they were built from `v<version>` and
     # create a GitHub release, so operators can fetch the compose.yaml (and docs) of a release. Only
     # the run that pushed images tags (a later push with the same version would point the tag at a
     # newer tree); it is idempotent, so "Re-run failed jobs" retries it at the same commit.
-    needs: [images-plan, images-publish]
+    needs: [images-plan, personal-manifest]
     if: needs.images-plan.outputs.push == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: write # create the tag and the release
     steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: personal-release
       - name: Tag v<version> and create the GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -458,4 +513,4 @@ jobs:
           Isolation proxy configuration: https://github.com/$REPO/blob/$tag/docker/extension-engine-proxy/haproxy.cfg
           $preseed
           Changes: see the CHANGELOG.md of each package at this tag."
-          gh release create "$tag" "${args[@]}" --notes "$notes"
+          gh release create "$tag" personal.json personal.sigstore.json "${args[@]}" --notes "$notes"

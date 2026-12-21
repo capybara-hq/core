@@ -41,18 +41,28 @@ through plugins.
 
 ### Personal trial on a laptop
 
-From the root of a [published release checkout](https://github.com/capybara-hq/core/releases),
-with Docker Desktop running locally, a POSIX shell, Perl, OpenSSL, uuidgen and curl, run
+Choose a [published release](https://github.com/capybara-hq/core/releases) with both
+`personal.json` and `personal.sigstore.json`. Download its source archive or check out its
+exact tag. From its root on a Mac with Docker Desktop running and the system shell, Perl,
+OpenSSL, uuidgen and curl, run
 
 ```sh
 ./docker/personal.sh
 ```
 
-The first start downloads images and can take a few minutes. Only the web app is published,
-on loopback. Stick to `127.0.0.1` throughout setup and sign-in. This trial uses plain HTTP
-and sets `auth.cookieSecure=false` locally. Use a laptop and Docker Engine you control.
+Startup needs internet access and can take several minutes. Before creating local state,
+the launcher checks the signed release, its source files and the image digests for your
+architecture. It runs a separate, digest-pinned Sigstore Cosign verifier in Docker. The
+verifier has no network or Docker socket and sees only public verification files.
+Only the web app publishes a port. Stick to `127.0.0.1` throughout setup and sign-in.
+This trial uses plain HTTP and sets `auth.cookieSecure=false` locally. Use a laptop
+and Docker Engine you control.
 
-**Extensions are not isolated.**
+**Only the required storage provider runs in restricted containers.** Each kernel role
+has two private slots for that pinned provider. It shares the Docker Desktop VM kernel
+and receives no storage credentials or network access. This provides no gVisor guarantee
+or general isolation for other extensions. An operator with Docker access controls the trial.
+
 Approving full access lets that revision run inside the kernel, read the master key, stored
 credentials and every organization's data, and reach your network. Only approve authors you
 trust with the whole deployment. Use the [deployment guide](docs/deploy/README.md) for a shared server.
@@ -69,7 +79,11 @@ trust with the whole deployment. Use the [deployment guide](docs/deploy/README.m
    Connecting your laptop through `capybara-device` is optional and requires separate owner
    consent. Docker devices on Docker Desktop are unsupported.
 
-Run `./docker/personal.sh stop` to stop and `./docker/personal.sh` to resume. Keep the
+Run `./docker/personal.sh stop` to stop, even offline. Run `./docker/personal.sh` from the
+same release to resume. The launcher retires old containers before replacing their private
+socket volumes. A failure leaves private files and data in place. Free port 3080 or check
+Docker Desktop resources, then retry. After a forced interruption, confirm that no launcher
+is active before removing the empty `~/.capybara-personal.lock` directory. Keep the
 `capybara-personal` Docker volumes and the private `~/.capybara-personal` directory together.
 Back up the directory securely. If a key is missing, restore the matching backup before
 restarting. Deleting volumes, pruning Docker data or resetting Docker Desktop can lose the trial.
