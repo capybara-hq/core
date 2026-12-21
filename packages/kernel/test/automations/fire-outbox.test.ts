@@ -197,7 +197,7 @@ describe("scheduled fires through the outbox", () => {
       return update(...args);
     });
     try {
-      await scanner().scanAt(new Date());
+      await scanner().scanAt(t.nextRunAt as Date);
       expect(scopedUpdate).toHaveBeenCalled();
     } finally {
       scopedUpdate.mockRestore();
@@ -239,9 +239,9 @@ describe("scheduled fires through the outbox", () => {
     const t = await dueTask();
     const tick = t.nextRunAt as Date;
     // two replicas' scans at once, then a scan that sees the same tick due again
-    await Promise.all([scanner().scanAt(new Date()), scanner().scanAt(new Date())]);
+    await Promise.all([scanner().scanAt(tick), scanner().scanAt(tick)]);
     await store.updateTask(db, t.id, { nextRunAt: tick });
-    await scanner().scanAt(new Date());
+    await scanner().scanAt(tick);
     const runs = await store.listRuns(db, t.id, 10);
     expect(runs).toHaveLength(1);
     const run = runs[0] as TaskRun;
@@ -254,7 +254,7 @@ describe("scheduled fires through the outbox", () => {
 
   it("a fire delivered after the catch-up window marks its tick missed", async () => {
     const t = await dueTask();
-    await scanner().scanAt(new Date());
+    await scanner().scanAt(t.nextRunAt as Date);
     const [run] = await store.listRuns(db, t.id, 10);
     if (!run) throw new Error("the scan wrote no task run");
     // the fire is delivered long after its tick (the default window is 60 minutes, plus slack)
@@ -431,7 +431,7 @@ describe("scheduled fires through the outbox", () => {
 
     it("a claimed run whose start fails for good is released by its settle check", async () => {
       const t = await dueTask();
-      await scanner().scanAt(new Date());
+      await scanner().scanAt(t.nextRunAt as Date);
       const [run] = await store.listRuns(db, t.id, 10);
       if (!run) throw new Error("the scan wrote no task run");
       const restore = await failStarts(t.id);
@@ -471,7 +471,7 @@ describe("scheduled fires through the outbox", () => {
 
     it("a run that started normally is left as it is by its settle check", async () => {
       const t = await dueTask();
-      await scanner().scanAt(new Date());
+      await scanner().scanAt(t.nextRunAt as Date);
       const [run] = await store.listRuns(db, t.id, 10);
       if (!run) throw new Error("the scan wrote no task run");
       await k.app.get(AutomationFirer).fire(run.id);
@@ -491,7 +491,7 @@ describe("scheduled fires through the outbox", () => {
     it("a tick whose fire job fails for good before its claim is missed, and the next tick fires", async () => {
       const t = await dueTask();
       const tick = t.nextRunAt as Date;
-      await scanner().scanAt(new Date());
+      await scanner().scanAt(tick);
       const [run] = await store.listRuns(db, t.id, 10);
       if (!run) throw new Error("the scan wrote no task run");
       // owed with the tick, due when the fire job would call the tick missed itself (default
@@ -517,7 +517,7 @@ describe("scheduled fires through the outbox", () => {
 
       // the next tick is not held back as an overlap
       failing = true;
-      await scanner().scanAt(new Date(Date.now() + FIVE_MIN));
+      await scanner().scanAt(new Date(tick.getTime() + FIVE_MIN));
       const next = (await store.listRuns(db, t.id, 10)).find((r) => r.id !== run.id);
       if (!next) throw new Error("the scan wrote no next task run");
       await relay();
@@ -578,7 +578,7 @@ describe("scheduled fires through the outbox", () => {
 
     it("a run still in flight at its check owes the next one an hour on", async () => {
       const t = await dueTask();
-      await scanner().scanAt(new Date());
+      await scanner().scanAt(t.nextRunAt as Date);
       const [run] = await store.listRuns(db, t.id, 10);
       if (!run) throw new Error("the scan wrote no task run");
       // claimed, its message posted and not yet taken by a run (as `inFlightIn` sees it)

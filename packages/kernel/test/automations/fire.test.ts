@@ -289,20 +289,23 @@ describe("scanning and firing", () => {
   it("new mode creates one conversation per tick", async () => {
     const t = await task();
     const tick1 = tickAt(Date.now());
+    const tick2 = new Date(tick1.getTime() + FIVE_MIN);
     await store.updateTask(db, t.id, { nextRunAt: tick1 });
-    await scanner().scanAt(new Date());
+    // Scan at the exact tick instants so crossing a 5-minute wall-clock boundary cannot make
+    // scanStep emit a missed run alongside the next tick.
+    await scanner().scanAt(tick1);
     const [r1] = await store.listRuns(db, t.id, 10);
     expect(r1?.scheduledFor?.getTime()).toBe(tick1.getTime());
     const done1 = await settled(r1?.id as string);
     expect(done1).toMatchObject({ status: "completed" });
-    expect((await taskOf(t.id)).nextRunAt?.getTime()).toBe(tick1.getTime() + FIVE_MIN);
+    expect((await taskOf(t.id)).nextRunAt?.getTime()).toBe(tick2.getTime());
 
     // the next tick, scanned as if five minutes later
-    await scanner().scanAt(new Date(Date.now() + FIVE_MIN));
+    await scanner().scanAt(tick2);
     const runs = await store.listRuns(db, t.id, 10);
     expect(runs).toHaveLength(2);
     const r2 = runs[0] as TaskRun;
-    expect(r2.scheduledFor?.getTime()).toBe(tick1.getTime() + FIVE_MIN);
+    expect(r2.scheduledFor?.getTime()).toBe(tick2.getTime());
     const done2 = await settled(r2.id);
     expect(done2).toMatchObject({ status: "completed" });
 
@@ -793,12 +796,13 @@ describe("scanning and firing", () => {
   });
 
   it("a task the scan cannot advance is paused and does not hold the others back", async () => {
-    const bad = await task({ nextRunAt: new Date(Date.now() - 60_000) });
+    const tick = tickAt(Date.now());
+    const bad = await task({ nextRunAt: new Date(tick.getTime() - 60_000) });
     // a stored trigger the schedule math cannot read
     await sql`UPDATE capybara.automations SET trigger = '{"what": 1}'::jsonb
       WHERE id = ${bad.id}`.execute(raw);
-    const good = await task({ nextRunAt: tickAt(Date.now()) });
-    await scanner().scanAt(new Date());
+    const good = await task({ nextRunAt: tick });
+    await scanner().scanAt(tick);
     expect(await taskOf(bad.id)).toMatchObject({
       status: "paused",
       pauseReason: "invalid_schedule",
@@ -810,7 +814,8 @@ describe("scanning and firing", () => {
   });
 
   it("a database error fails the scan pass and pauses nothing", async () => {
-    const t = await task({ nextRunAt: tickAt(Date.now()) });
+    const tick = tickAt(Date.now());
+    const t = await task({ nextRunAt: tick });
     // a simulated database failure while the scan writes the task's run
     await sql
       .raw(`CREATE OR REPLACE FUNCTION capybara.fail_sched_insert() RETURNS trigger AS $$
@@ -822,7 +827,7 @@ describe("scanning and firing", () => {
           FOR EACH ROW EXECUTE FUNCTION capybara.fail_sched_insert();`)
       .execute(raw);
     try {
-      await expect(scanner().scanAt(new Date())).rejects.toThrow(/simulated database error/);
+      await expect(scanner().scanAt(tick)).rejects.toThrow(/simulated database error/);
       expect(await taskOf(t.id)).toMatchObject({ status: "active", pauseReason: null });
       expect(await store.listRuns(db, t.id, 10)).toEqual([]);
     } finally {
@@ -832,7 +837,7 @@ describe("scanning and firing", () => {
         .execute(raw);
     }
     // the next pass fires it
-    await scanner().scanAt(new Date());
+    await scanner().scanAt(tick);
     const [run] = await store.listRuns(db, t.id, 10);
     expect((await settled(run?.id as string)).status).toBe("completed");
   });
