@@ -6,7 +6,9 @@ import type {
   StorageOperation,
   StorageStep,
 } from "@capybara-hq/plugin-sdk";
+import { ExtensionPointUnavailableError } from "@capybara-hq/plugin-sdk";
 import { linkSignals } from "../../linked-signal.js";
+import { untilAborted } from "../../until-aborted.js";
 import type { CodecInvocation, CodecScope, CodecSinkBudget } from "./codecs/index.js";
 import {
   refuseStore,
@@ -72,10 +74,33 @@ export class StorageBinding {
     this.operation = storageOperation(value);
     this.lifetime.follow(generation);
   }
+  private readonly cancelled = new AbortController();
+  private detachCodec?: () => void;
+  get cancellation(): AbortSignal {
+    return this.cancelled.signal;
+  }
+  /** Observe only active work. Normal codec disposal after a result is not a withdrawal. */
+  watchCancellation(signal: AbortSignal, codec = false) {
+    const cancel = () => {
+      if (codec && signal.reason instanceof IsolatedRpcError && signal.reason.code === "closed")
+        return;
+      this.cancelled.abort();
+      this.lifetime.abort();
+    };
+    if (signal.aborted) cancel();
+    else signal.addEventListener("abort", cancel, { once: true });
+    return () => signal.removeEventListener("abort", cancel);
+  }
+  finishedCodec() {
+    this.detachCodec?.();
+  }
+  followInvocation(signal: AbortSignal) {
+    this.lifetime.follow(signal);
+  }
   request(codec: Invocation, confirm: Confirm) {
     if (this.confirm || codec.laneScope().mode !== "deployment") return refuseStore();
     this.confirm = confirm;
-    this.lifetime.follow(codec.signal);
+    this.detachCodec = this.watchCancellation(codec.signal, true);
     this.labels = {
       mode: "deployment",
       role: codec.laneScope().role,
@@ -224,7 +249,17 @@ export class StorageBinding {
         return;
       }
       this.source = new MultipartSource(input.stream);
-      this.uploadId = await this.transport.begin(key, contentType, signal);
+      try {
+        this.uploadId = await this.transport.begin(key, contentType, signal);
+      } catch (error) {
+        // A cancelled Create may have reached the store without returning its ID.
+        if (signal.aborted || this.lifetime.signal.aborted)
+          this.telemetry?.log.warn(
+            "Object storage multipart cleanup failed",
+            storageFailure(error),
+          );
+        throw error;
+      }
       if (this.lifetime.signal.aborted) {
         await this.abortUpload();
         return refuseStore();
@@ -276,6 +311,11 @@ export class StorageBinding {
     if (id && this.operation.method === "put") {
       this.uploadId = undefined;
       try {
+        if (!this.current())
+          return this.telemetry?.log.warn(
+            "Object storage multipart cleanup failed",
+            storageFailure(undefined),
+          );
         await this.transport.abort(this.operation.key, id);
       } catch (error) {
         this.telemetry?.log.warn("Object storage multipart cleanup failed", storageFailure(error));
@@ -372,6 +412,7 @@ export class StorageBinding {
     }
   }
   async close() {
+    this.finishedCodec();
     this.failed = true;
     this.lifetime.abort();
     this.transfer?.fail();
@@ -397,6 +438,45 @@ export async function dispatchStorageStep(
   const binding = codec.resolveHandle(id, scope);
   if (!(binding instanceof StorageBinding)) return refuseStore();
   return binding.step(codec, scope, id, storageStep(args[1]), signal);
+}
+
+/** Public revision call boundary, including teardown after the codec exits. */
+export async function storageInvocation<T>(
+  storage: StorageBinding,
+  signal: AbortSignal | undefined,
+  generation: AbortSignal,
+  invoke: () => Promise<T>,
+): Promise<T> {
+  const stop = linkSignals([signal]);
+  const internal = linkSignals([generation, storage.cancellation]);
+  const refuse = () =>
+    stop.abort(signal?.aborted ? signal.reason : new IsolatedRpcError("refused"));
+  if (internal.signal.aborted) refuse();
+  else internal.signal.addEventListener("abort", refuse, { once: true });
+  storage.followInvocation(stop.signal);
+  const run = async () => {
+    try {
+      stop.signal.throwIfAborted();
+      return await invoke();
+    } catch (error) {
+      // Only host-observed backend failures can request a retry.
+      if (storage.retryable)
+        throw new ExtensionPointUnavailableError(
+          "storage.unavailable: temporary object storage failure",
+        );
+      throw error;
+    } finally {
+      await storage.close();
+    }
+  };
+  try {
+    // Keep observing teardown even when the caller has already left.
+    return await untilAborted(run(), stop.signal);
+  } finally {
+    internal.signal.removeEventListener("abort", refuse);
+    internal.dispose();
+    stop.dispose();
+  }
 }
 
 export function storageAdapter(

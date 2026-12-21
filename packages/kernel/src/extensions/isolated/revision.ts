@@ -16,7 +16,6 @@ import {
   type Directory,
   type ExtensionManifest,
   type ExtensionPointRef,
-  ExtensionPointUnavailableError,
   extensionPointRefs,
   type FilePreviewProvider,
   HOOKS_AVAILABLE,
@@ -270,7 +269,7 @@ import {
 } from "./lanes.js";
 import type { IsolationObserver } from "./metrics.js";
 import { bindIsolatedModelProvider, isolatedModelLanes } from "./model-lane.js";
-import { StorageBinding, storageAdapter } from "./object-store-broker.js";
+import { StorageBinding, storageAdapter, storageInvocation } from "./object-store-broker.js";
 import { IsolatedDbCredential, refusalWarnings } from "./pg-credential.js";
 import {
   PgUpstreamAuthError,
@@ -1913,9 +1912,10 @@ async function bind(
               codecCall?.device ? grant.authoritySignal : undefined,
             ])
           : undefined;
+      const signal = caller?.signal ?? grant.signal;
+      const detachStorage = codecCall?.storage?.watchCancellation(signal);
       try {
         codec?.remainingMs();
-        const signal = caller?.signal ?? grant.signal;
         // Scheduling identity comes only from trusted tool dispatch metadata. Callback
         // arguments and child frames cannot choose the account or root conversation bucket.
         const scope: Invocation = {
@@ -2153,6 +2153,7 @@ async function bind(
         return (await lanes.invoke(id, args, scope)) as T;
       } finally {
         const end = () => {
+          detachStorage?.();
           caller?.dispose();
           admitted.release();
         };
@@ -2178,6 +2179,7 @@ async function bind(
         codec.complete();
         return value;
       } finally {
+        codecCall?.storage?.finishedCodec();
         if (codecCall?.device?.hold) codecCall.device.hold.release(() => codec.close());
         else codec.close();
         if (gatewaySettled) await settleGateway(gatewaySettled);
@@ -3287,8 +3289,8 @@ async function bind(
           owner.stop.signal,
           codecSinkBudget,
         );
-        try {
-          return await send(
+        return storageInvocation(storage, signal, owner.stop.signal, () =>
+          send(
             id,
             [],
             { config: {}, signal },
@@ -3301,18 +3303,8 @@ async function bind(
                 storage,
               },
             },
-          );
-        } catch (error) {
-          // Only host-observed backend failures can request a retry. The child
-          // sees the same opaque RPC failure for every vendor error.
-          if (storage.retryable)
-            throw new ExtensionPointUnavailableError(
-              "storage.unavailable: temporary object storage failure",
-            );
-          throw error;
-        } finally {
-          await storage.close();
-        }
+          ),
+        );
       };
       storageGate?.bind(
         (signal) => call({ method: "list", prefix: "deployment/.readiness/", limit: 1 }, signal),
