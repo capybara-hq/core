@@ -68,6 +68,10 @@ describe("public network publication", () => {
       expected,
     );
   });
+  it("revokes an unparseable legacy scope even when the new policy is open", () => {
+    const legacy = { ...scope, publicNetwork: { allowlist: ["*.github.io"] } };
+    expect(networkRevokes(legacy, epochs, { mode: "open", hosts: [] }, false)).toBe(true);
+  });
   it("revokes open and uncertain rules and treats conversion as a loss even for a subset", () => {
     for (const input of [
       scope,

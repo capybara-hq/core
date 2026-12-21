@@ -21,6 +21,17 @@ async function check(yaml: string) {
 }
 
 describe("compose-env", () => {
+  it("checks file secret paths without reading files from the host", () => {
+    const env = { CAPYBARA_MASTER_KEY_FILE: "/run/secrets/master_key" };
+    expect(unknownKernelEnv(env)).toEqual([]);
+    expect(unknownKernelEnv({ ...env, CAPYBARA_MASTER_KEY: "direct" })).toEqual([
+      expect.stringMatching(/conflicting environment variables/),
+    ]);
+    expect(unknownKernelEnv({ CAPYBARA_HTTP__PORT_FILE: "/run/secrets/port" })).toEqual([
+      "unknown config key http.portFile",
+    ]);
+  });
+
   it("passes for the repository's compose files and overlays", async () => {
     expect(await checkComposeEnv(repo)).toEqual([]);
   });

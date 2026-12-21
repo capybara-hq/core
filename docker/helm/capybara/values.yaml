@@ -1,0 +1,266 @@
+# Capybara reference chart. Everything here is a default; the required inputs are `publicUrl` and the
+# names of existing Secrets under `secrets`. The chart never creates a Secret and never stores a
+# secret value: it mounts your Secrets read-only as files and points the kernel's `*_FILE`
+# variables at them (docs/config.md). PostgreSQL, Valkey and object storage are not part of it.
+
+# The origin browsers use to reach the web app, e.g. https://capybara.example.com (http.publicUrl).
+publicUrl: ""
+# Secure cookies; false only for a trial over plain http.
+cookieSecure: true
+# The deployment's identity (a UUID; deployment.id). Needed by the Docker and Kubernetes device routes.
+deploymentId: ""
+
+# ---- Images, pinned by digest. Templates render `repository@digest` and fail when a digest is not
+# `sha256:` plus 64 hex characters. The all-zero digests below are PLACEHOLDERS: the release workflow
+# (docker/helm, H3) writes the real digests of a release into the packaged chart. For a trial from a
+# checkout, set your own with --set images.api.digest=sha256:...
+imagePullSecrets: []
+imagePullPolicy: IfNotPresent
+images:
+  api:
+    repository: ghcr.io/capybara-hq/capybara-api
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000 # placeholder
+  worker:
+    repository: ghcr.io/capybara-hq/capybara-worker
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000 # placeholder
+  gateway:
+    repository: ghcr.io/capybara-hq/capybara-gateway
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000 # placeholder
+  web:
+    repository: ghcr.io/capybara-hq/capybara-web
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000 # placeholder
+
+# ---- Kernel configuration (non-secret). Rendered into a ConfigMap as the kernel's YAML config
+# file (CAPYBARA_CONFIG_FILE); environment variables win over it. Keys are the kernel's config
+# paths (docs/config.md), e.g. extensionConfig, net.privateEndpoints, packages.npmRegistry.
+# `http.publicUrl`, `auth.cookieSecure` and `deployment.id` come from the values above.
+config:
+  db:
+    rls: enforce
+  marketplaces:
+    official:
+      enabled: true
+
+# ---- Secrets: names of EXISTING Secrets in the release namespace. Each is mounted read-only as a
+# file under /etc/capybara/secrets and read through the matching `<NAME>_FILE` variable. Create them
+# yourself (docker/helm/test/README.md has examples); the chart renders no Secret.
+secrets:
+  # Base64 master key, 32 bytes (CAPYBARA_MASTER_KEY_FILE). Required.
+  masterKey: { existingSecret: "", key: master-key }
+  # Runtime PostgreSQL URL of the serving login (db.url). Required.
+  dbUrl: { existingSecret: "", key: url }
+  # URL of the capybara_provisioner login (db.provisionerUrl): the worker and the migrations Job.
+  # Required (the worker role needs it).
+  dbProvisionerUrl: { existingSecret: "", key: provisioner-url }
+  # Valkey / Redis URL (redis.url; it may carry a password). Required.
+  redisUrl: { existingSecret: "", key: url }
+  # Schema owner URL (db.migrationUrl). Mounted ONLY into the migrations Job, never into a
+  # Deployment. Optional: without it `capybara migrate` uses db.url.
+  dbMigrationUrl: { existingSecret: "", key: migration-url }
+  # Optional. Setup token of the web setup page (auth.setupToken); api only.
+  setupToken: { existingSecret: "", key: token }
+  # Optional. Caller secret the kernel proves to a device-engine guard
+  # (sandbox.engineGuard.callerSecret); api, worker and gateway.
+  engineGuardCallerSecret: { existingSecret: "", key: caller-secret }
+  # More kernel secrets read from a file. `env` is the variable WITHOUT the `_FILE` suffix, and the
+  # field must support `_FILE` (docs/config.md), e.g. CAPYBARA_MASTER_KEY_PREVIOUS,
+  # CAPYBARA_PACKAGES__NPM_TOKEN, CAPYBARA_MARKETPLACES__TOKENS.
+  #   - name: npm-token            # file name under /etc/capybara/secrets
+  #     env: CAPYBARA_PACKAGES__NPM_TOKEN
+  #     existingSecret: my-npm
+  #     key: token
+  #     roles: [api, worker, gateway, migrate]   # optional; default is all of them
+  extra: []
+  # Extension credentials (extensionConfig.<plugin>.<field>). The kernel has no `_FILE` form for
+  # extensionConfig, so these are the ONE exception to "mounted files": an env var from a
+  # secretKeyRef. Still an existing Secret; the chart stores nothing.
+  #   - name: CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__SECRET_ACCESS_KEY
+  #     existingSecret: my-s3
+  #     key: secret-key
+  #     roles: [api, worker, gateway, migrate]   # optional; default is all of them
+  extensionEnv: []
+
+# The CA file of the PostgreSQL server (a ConfigMap or a Secret; not secret itself), mounted at
+# /etc/capybara/tls/postgres/<key> in api, worker, gateway and the migrations Job. Reference it in
+# the database URLs: ?sslmode=verify-full&sslrootcert=/etc/capybara/tls/postgres/ca.crt. Required
+# for isolated extensions with database access (their multiplexer verifies the server).
+postgresCA: { existingConfigMap: "", existingSecret: "", key: ca.crt }
+
+# ---- Roles. Each kernel role: replicas, resources, optional HPA and PDB, extra env, scheduling.
+# `trustProxy` is http.trustProxy of the role, exported as CAPYBARA_HTTP__TRUST_PROXY: a hop count
+# ("1"), a comma-separated list of addresses / CIDRs, or "false". Never a hop count on a service
+# that is reachable other than through exactly one proxy.
+api:
+  replicas: 2
+  # Reachable only from web pods (NetworkPolicy), so the client is exactly one proxy hop away. If
+  # you expose /plugins/ through an ingress (ingress.extensionRoutes), list the ingress
+  # controller's pod CIDR together with the web pods' instead, never a hop count.
+  trustProxy: "1"
+  resources:
+    requests: { cpu: 500m, memory: 1Gi }
+    limits: { memory: 1Gi }
+  autoscaling: { enabled: false, minReplicas: 2, maxReplicas: 6, targetCPUUtilizationPercentage: 70 }
+  podDisruptionBudget: { enabled: true, minAvailable: 1 }
+  env: []
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  topologySpreadConstraints: []
+  podAnnotations: {}
+  podLabels: {}
+worker:
+  replicas: 2
+  trustProxy: "false" # the worker serves only /healthz and /readyz
+  resources:
+    requests: { cpu: 500m, memory: 1Gi }
+    limits: { memory: 1Gi }
+  # CPU is a first approximation; scale on queue backlog (e.g. KEDA on Redis) for a real load.
+  autoscaling: { enabled: false, minReplicas: 2, maxReplicas: 8, targetCPUUtilizationPercentage: 70 }
+  podDisruptionBudget: { enabled: true, minAvailable: 1 }
+  env: []
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  topologySpreadConstraints: []
+  podAnnotations: {}
+  podLabels: {}
+gateway:
+  # A fixed count, two or more (the schema enforces it): the replicas are for availability and
+  # fair share of the IM long connections, not throughput. No HPA.
+  replicas: 2
+  # Reached through web (device connect and stream, forwarded with X-Forwarded-For) and, for
+  # webhooks, the ingress controller. Never a hop count: set the web pods' or the ingress
+  # controller's CIDR, or leave "false" (the per-client viewer limit is then off).
+  trustProxy: "false"
+  resources:
+    requests: { cpu: 250m, memory: 512Mi }
+    limits: { memory: 512Mi }
+  podDisruptionBudget: { enabled: true, minAvailable: 1 }
+  env: []
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  topologySpreadConstraints: []
+  podAnnotations: {}
+  podLabels: {}
+web:
+  replicas: 2
+  # CAPYBARA_WEB_TRUST_PROXY: "0" trusts no X-Forwarded-For. Behind an ingress controller every
+  # client looks like the controller, so set its pod CIDR (or "1" if exactly one proxy fronts it).
+  trustProxy: "0"
+  # Object storage on the web origin (web proxies /capybara/** to the S3 endpoint with Host set to
+  # the public origin). Leave `url` empty when presigned URLs point at an endpoint browsers reach.
+  objectStore: { url: "", bucket: capybara }
+  resources:
+    requests: { cpu: 250m, memory: 512Mi }
+    limits: { memory: 512Mi }
+  autoscaling: { enabled: false, minReplicas: 2, maxReplicas: 6, targetCPUUtilizationPercentage: 70 }
+  podDisruptionBudget: { enabled: true, minAvailable: 1 }
+  env: []
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  topologySpreadConstraints: []
+  podAnnotations: {}
+  podLabels: {}
+
+# The kernel pods' extension cache (extensionHost.dir, /var/lib/capybara/plugins) is rebuilt from
+# object storage / PostgreSQL, so an emptyDir is enough. Never share a volume between pods.
+extensionCache:
+  sizeLimit: 2Gi
+
+# The kernel service account. The kernel needs no Kubernetes API access in this chart, so the token
+# is not mounted (H2 turns it on for the isolation objects).
+serviceAccount:
+  create: true
+  automount: false
+  annotations: {}
+
+# Pod security: non-root (image user 10001), read-only root file system, no capabilities, the
+# runtime's default seccomp profile. Writable paths are emptyDirs: /var/lib/capybara and /tmp for
+# the kernel, /tmp and /app/.next/cache for web.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile: { type: RuntimeDefault }
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities: { drop: [ALL] }
+
+# Rollout and shutdown. The kernel drains for extensionHost.drainSeconds (default 30) and answers
+# /readyz 503 from the first SIGTERM; the grace period must outlast it.
+terminationGracePeriodSeconds: 45
+probes:
+  # Kernel pods may find pending migrations at start and do not listen until they finish: the
+  # startup probe allows failureThreshold x periodSeconds (10 minutes) before liveness takes over.
+  startup: { periodSeconds: 5, failureThreshold: 120 }
+  readiness: { periodSeconds: 10, failureThreshold: 3 }
+  liveness: { periodSeconds: 10, failureThreshold: 6 }
+
+# ---- Migrations: a Helm hook Job (pre-install, pre-upgrade) from the api image running
+# `capybara migrate`, `capybara bootstrap` and `capybara extensions db-login reconcile`, and
+# optionally `capybara admin create --if-none`. Only this Job gets secrets.dbMigrationUrl. It reads
+# a hook copy of the kernel ConfigMap, because on a first install the release's own ConfigMap does
+# not exist yet when the hook runs.
+migrations:
+  enabled: true
+  backoffLimit: 1
+  activeDeadlineSeconds: 1800
+  # Run the pre-approved bootstrap review (bootstrap.approvedReviews in `config`) with
+  # `capybara bootstrap approve`.
+  approveBootstrap: false
+  resources:
+    requests: { cpu: 250m, memory: 512Mi }
+    limits: { memory: 1Gi }
+  env: []
+  admin:
+    # Creates the super admin on the first install and skips afterwards (--if-none).
+    enabled: false
+    login: admin
+    displayName: Administrator
+    passwordSecret: { existingSecret: "", key: password }
+
+# ---- Network. Needs a CNI that enforces NetworkPolicy. Kubelet probes are not affected by the
+# policies on the common CNIs.
+networkPolicy:
+  enabled: true
+  api:
+    # Peers allowed to reach api besides web pods, e.g. the ingress controller when
+    # ingress.extensionRoutes is on (then also set api.trustProxy to the controller's CIDR).
+    extraFrom: []
+  gateway:
+    # Peers allowed to reach the gateway's port from outside the release: the ingress controller
+    # for /channels/webhook/. Empty: only web pods and other gateway pods reach it.
+    ingressFrom: []
+  # Raw `ingress` rules appended to the api policy (and, in `gatewayExtraIngress`, to the gateway's),
+  # for example the link port rule from the sandbox namespace that the isolation objects add.
+  extraIngress: []
+  gatewayExtraIngress: []
+  # Raw `egress` rules. Empty: egress stays open (PostgreSQL, Valkey, object storage, model
+  # providers, npm and marketplaces all need it). When set, it applies to api and gateway (the
+  # worker has no NetworkPolicy and stays open) and must therefore also allow DNS and every
+  # dependency above.
+  egress: []
+
+# ---- Ingress, off by default. Terminate TLS here and set the controller's own annotations
+# (timeouts and WebSocket upgrades for /device/connect) in `annotations`.
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  # The web app (everything, including /api and /device/connect).
+  web: { host: "", tlsSecretName: "" }
+  # A second host that routes only /plugins/ to api (extension routes on their own origin).
+  extensionRoutes: { enabled: false, host: "", tlsSecretName: "" }
+  # A host that routes only /channels/webhook/ to the gateway (IM webhook inbound). Also set
+  # config.channels.webhookBaseUrl.
+  webhooks: { enabled: false, host: "", tlsSecretName: "" }
+
+# Isolation and device objects are added to this chart later (templates/isolation, templates/devices).
+isolation:
+  enabled: false
+devices:
+  enabled: false

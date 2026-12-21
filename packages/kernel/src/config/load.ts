@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { webhookBaseUrlProblem } from "../channels/webhook-url.js";
 import { AllowedProfilesSchema } from "../conversations/permission-profiles.schemas.js";
-import { collidesWithIsolation } from "../net/device-engine-policy.js";
 import { privateEndpointEngineProblem } from "../net/private-endpoints.js";
 import { NetworkModeSchema, PlatformNetworkHostsSchema } from "../orgs/device-network-setting.js";
 import { autoApproveRefusal, isOfficialImage } from "./auto-approve.js";
@@ -104,7 +103,11 @@ export function resolveConfig(raw: unknown, env: NodeJS.ProcessEnv): KernelConfi
       const paths = parsed.error.issues.flatMap((issue) =>
         issue.code === "unrecognized_keys"
           ? issue.keys.map((key) => [...issue.path, key].join("."))
-          : [issue.path.join(".")],
+          : [
+              issue.code === "custom" && issue.params?.publicSuffixWildcard
+                ? `${issue.path.join(".")}: ${issue.message}`
+                : issue.path.join("."),
+            ],
       );
       throw new ConfigError(`invalid configuration: ${paths.join(", ")}`);
     }
@@ -126,10 +129,6 @@ export function resolveConfig(raw: unknown, env: NodeJS.ProcessEnv): KernelConfi
   const webhookProblem = webhookBaseUrlProblem(result.data);
   if (webhookProblem !== null) {
     throw new ConfigError(`invalid configuration:\n  - channels.webhookBaseUrl: ${webhookProblem}`);
-  }
-  for (const [name, engine] of Object.entries(result.data.net.deviceEngines)) {
-    if (collidesWithIsolation(engine.endpoint, result.data.extensionHost.isolation?.engineUrl))
-      throw new ConfigError(`net.deviceEngines.${name} must not use the isolation Engine address`);
   }
   const engineProblem = privateEndpointEngineProblem(result.data);
   if (engineProblem !== null) throw new ConfigError(`invalid configuration:\n  - ${engineProblem}`);

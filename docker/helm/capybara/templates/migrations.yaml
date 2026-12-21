@@ -1,0 +1,109 @@
+{{- if .Values.migrations.enabled }}
+{{- $m := .Values.migrations }}
+{{- $ctx := dict "root" . "component" "migrate" "role" "migrate" }}
+{{- $hookLabels := include "capybara.labels" $ctx }}
+---
+# A hook copy of the kernel ConfigMap. On a first install the release's own ConfigMap is created
+# after the pre-install hooks, so the Job cannot mount it; this copy (weight -10, before the Job)
+# has the same content and is deleted once the Job succeeded.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "capybara.fullname" . }}-config-hook
+  labels:
+    {{- $hookLabels | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+data:
+  {{- include "capybara.configMapData" . | nindent 2 }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "capybara.fullname" . }}-migrate
+  labels:
+    {{- $hookLabels | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: {{ $m.backoffLimit }}
+  activeDeadlineSeconds: {{ $m.activeDeadlineSeconds }}
+  template:
+    metadata:
+      labels:
+        {{- $hookLabels | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      # The Job needs no Kubernetes API token, and a hook runs before the chart's ServiceAccount exists.
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: migrate
+          image: {{ include "capybara.image" (dict "root" . "image" "api") | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -e
+              capybara() { node /app/bin/capybara.mjs "$@"; }
+              capybara migrate
+              # Only migrate runs as the schema owner; the later steps use the runtime login.
+              unset CAPYBARA_DB__MIGRATION_URL_FILE
+              # The plugins packages/kernel/bootstrap.json pins, once per manifest (holds the
+              # Redis lock lock:bootstrap that starting replicas share).
+              capybara bootstrap
+              {{- if $m.approveBootstrap }}
+              capybara bootstrap approve || echo "migrate: the bootstrap approval preseed was not applied; approve the batch with capybara bootstrap review and capybara bootstrap approve --review-hash <hash>"
+              {{- end }}
+              # A login that is not ready is a warning: the exit code is returned after the admin step.
+              logins=0
+              capybara extensions db-login reconcile || logins=$?
+              {{- if $m.admin.enabled }}
+              capybara admin create --if-none --login "$CAPYBARA_INIT_ADMIN_LOGIN" --display-name "$CAPYBARA_INIT_ADMIN_NAME" --password-file /etc/capybara/secrets/admin-password
+              {{- end }}
+              exit "$logins"
+          env:
+            - name: CAPYBARA_HTTP__PORT
+              value: "8080"
+            {{- if $m.admin.enabled }}
+            - name: CAPYBARA_INIT_ADMIN_LOGIN
+              value: {{ $m.admin.login | quote }}
+            - name: CAPYBARA_INIT_ADMIN_NAME
+              value: {{ $m.admin.displayName | quote }}
+            {{- end }}
+            {{- include "capybara.kernelEnv" $ctx | nindent 12 }}
+            {{- with $m.env }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          resources:
+            {{- toYaml $m.resources | nindent 12 }}
+          volumeMounts:
+            - { name: config, mountPath: /etc/capybara/config, readOnly: true }
+            - { name: secrets, mountPath: /etc/capybara/secrets, readOnly: true }
+            - { name: state, mountPath: /var/lib/capybara }
+            - { name: tmp, mountPath: /tmp }
+            {{- include "capybara.caMount" . | nindent 12 }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "capybara.fullname" . }}-config-hook
+        {{- include "capybara.secretVolume" $ctx | nindent 8 }}
+        - name: state
+          emptyDir:
+            sizeLimit: {{ .Values.extensionCache.sizeLimit }}
+        - name: tmp
+          emptyDir: {}
+        {{- include "capybara.caVolume" . | nindent 8 }}
+{{- end }}

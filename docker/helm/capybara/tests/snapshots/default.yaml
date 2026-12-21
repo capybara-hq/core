@@ -1,0 +1,942 @@
+---
+# Source: capybara/templates/networkpolicy.yaml
+# api is reached by web only (and the peers listed in networkPolicy.api.extraFrom), so
+# api.trustProxy "1" is exact.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: capybara-api
+  labels:
+    app.kubernetes.io/name: capybara
+    app.kubernetes.io/instance: capybara
+    app.kubernetes.io/component: api
+    helm.sh/chart: capybara-0.1.0-rc.240
+    app.kubernetes.io/version: "0.1.0-rc.240"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: capybara
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: capybara
+      app.kubernetes.io/instance: capybara
+      app.kubernetes.io/component: api
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: capybara
+              app.kubernetes.io/instance: capybara
+              app.kubernetes.io/component: web
+      ports:
+        - { port: 8080, protocol: TCP }
+---
+# Source: capybara/templates/networkpolicy.yaml
+# gateway: web (device connect and stream), other gateway replicas (stream hops) and the peers in
+# networkPolicy.gateway.ingressFrom (the ingress controller, for /channels/webhook/).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: capybara-gateway
+  labels:
+    app.kubernetes.io/name: capybara
+    app.kubernetes.io/instance: capybara
+    app.kubernetes.io/component: gateway
+    helm.sh/chart: capybara-0.1.0-rc.240
+    app.kubernetes.io/version: "0.1.0-rc.240"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: capybara
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: capybara
+      app.kubernetes.io/instance: capybara
+      app.kubernetes.io/component: gateway
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: capybara
+              app.kubernetes.io/instance: capybara
+              app.kubernetes.io/component: web
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: capybara
+              app.kubernetes.io/instance: capybara
+              app.kubernetes.io/component: gateway
+      ports:
+        - { port: 8080, protocol: TCP }
+---
+# Source: capybara/templates/pdb.yaml
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: capybara-api
+  labels:
+    app.kubernetes.io/name: capybara
+    app.kubernetes.io/instance: capybara
+    app.kubernetes.io/component: api
+    helm.sh/chart: capybara-0.1.0-rc.240
+    app.kubernetes.io/version: "0.1.0-rc.240"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: capybara
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: capybara
+      app.kubernetes.io/instance: capybara
+      app.kubernetes.io/component: api
+---
+# Source: capybara/templates/pdb.yaml
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: capybara-worker
+  labels:
+    app.kubernetes.io/name: capybara
+    app.kubernetes.io/instance: capybara
+    app.kubernetes.io/component: worker
+    helm.sh/chart: capybara-0.1.0-rc.240
+    app.kubernetes.io/version: "0.1.0-rc.240"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: capybara
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: capybara
+      app.kubernetes.io/instance: capybara
+      app.kubernetes.io/component: worker
+---
+# Source: capybara/templates/pdb.yaml
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: capybara-gateway
+  labels:
+    app.kubernetes.io/name: capybara
+    app.kubernetes.io/instance: capybara
+    app.kubernetes.io/component: gateway
+    helm.sh/chart: capybara-0.1.0-rc.240
+    app.kubernetes.io/version: "0.1.0-rc.240"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: capybara
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: capybara
+      app.kubernetes.io/instance: capybara
+      app.kubernetes.io/component: gateway
+---
+# Source: capybara/templates/pdb.yaml
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: capybara-web
+  labels:
+    app.kubernetes.io/name: capybara
+    app.kubernetes.io/instance: capybara
+    app.kubernetes.io/component: web
+    helm.sh/chart: capybara-0.1.0-rc.240
+    app.kubernetes.io/version: "0.1.0-rc.240"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: capybara
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: capybara
+      app.kubernetes.io/instance: capybara
+      app.kubernetes.io/component: web
+---
+# Source: capybara/templates/serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: capybara
+  labels:
+    app.kubernetes.io/name: capybara
+    app.kubernetes.io/instance: capybara
+    helm.sh/chart: capybara-0.1.0-rc.240
+    app.kubernetes.io/version: "0.1.0-rc.240"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: capybara
+automountServiceAccountToken: false
+---
+# Source: capybara/templates/configmap.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: capybara-config
+  labels:
+    app.kubernetes.io/name: capybara
+    app.kubernetes.io/instance: capybara
+    helm.sh/chart: capybara-0.1.0-rc.240
+    app.kubernetes.io/version: "0.1.0-rc.240"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: capybara
+data:
+  config.yaml: |
+    auth:
+      cookieSecure: true
+    db:
+      rls: enforce
+    http:
+      publicUrl: https://capybara.example.com
+    marketplaces:
+      official:
+        enabled: true
+---
+# Source: capybara/templates/services.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: capybara-api
+  labels:
+    app.kubernetes.io/name: capybara
+    app.kubernetes.io/instance: capybara
+    app.kubernetes.io/component: api
+    helm.sh/chart: capybara-0.1.0-rc.240
+    app.kubernetes.io/version: "0.1.0-rc.240"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: capybara
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP
+  selector:
+    app.kubernetes.io/name: capybara
+    app.kubernetes.io/instance: capybara
+    app.kubernetes.io/component: api
+---
+# Source: capybara/templates/services.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: capybara-gateway
+  labels:
+    app.kubernetes.io/name: capybara
+    app.kubernetes.io/instance: capybara
+    app.kubernetes.io/component: gateway
+    helm.sh/chart: capybara-0.1.0-rc.240
+    app.kubernetes.io/version: "0.1.0-rc.240"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: capybara
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP
+  selector:
+    app.kubernetes.io/name: capybara
+    app.kubernetes.io/instance: capybara
+    app.kubernetes.io/component: gateway
+---
+# Source: capybara/templates/services.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: capybara-web
+  labels:
+    app.kubernetes.io/name: capybara
+    app.kubernetes.io/instance: capybara
+    app.kubernetes.io/component: web
+    helm.sh/chart: capybara-0.1.0-rc.240
+    app.kubernetes.io/version: "0.1.0-rc.240"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: capybara
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http
+      protocol: TCP
+  selector:
+    app.kubernetes.io/name: capybara
+    app.kubernetes.io/instance: capybara
+    app.kubernetes.io/component: web
+---
+# Source: capybara/templates/deployment-web.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: capybara-web
+  labels:
+    app.kubernetes.io/name: capybara
+    app.kubernetes.io/instance: capybara
+    app.kubernetes.io/component: web
+    helm.sh/chart: capybara-0.1.0-rc.240
+    app.kubernetes.io/version: "0.1.0-rc.240"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: capybara
+spec:
+  replicas: 2
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: capybara
+      app.kubernetes.io/instance: capybara
+      app.kubernetes.io/component: web
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: capybara
+        app.kubernetes.io/instance: capybara
+        app.kubernetes.io/component: web
+        helm.sh/chart: capybara-0.1.0-rc.240
+        app.kubernetes.io/version: "0.1.0-rc.240"
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/part-of: capybara
+    spec:
+      # The web app never calls the Kubernetes API and holds no secret.
+      serviceAccountName: capybara
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        fsGroup: 10001
+        runAsGroup: 10001
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: web
+          image: "ghcr.io/capybara-hq/capybara-web@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          ports:
+            - name: http
+              containerPort: 3000
+              protocol: TCP
+          env:
+            - name: CAPYBARA_KERNEL_URL
+              value: http://capybara-api:8080
+            - name: CAPYBARA_WEB_GATEWAY_URL
+              value: http://capybara-gateway:8080
+            - name: CAPYBARA_HTTP__PUBLIC_URL
+              value: "https://capybara.example.com"
+            - name: CAPYBARA_WEB_TRUST_PROXY
+              value: "0"
+          startupProbe:
+            httpGet: { path: /login, port: http }
+            periodSeconds: 5
+            failureThreshold: 120
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet: { path: /login, port: http }
+            periodSeconds: 10
+            failureThreshold: 3
+            timeoutSeconds: 5
+          # The image's own health check path: it answers 200 without calling the kernel, so a
+          # kernel outage does not restart web.
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+            failureThreshold: 6
+            timeoutSeconds: 5
+          resources:
+            limits:
+              memory: 512Mi
+            requests:
+              cpu: 250m
+              memory: 512Mi
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+            - { name: next-cache, mountPath: /app/.next/cache }
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: next-cache
+          emptyDir: {}
+---
+# Source: capybara/templates/deployments-kernel.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: capybara-api
+  labels:
+    app.kubernetes.io/name: capybara
+    app.kubernetes.io/instance: capybara
+    app.kubernetes.io/component: api
+    helm.sh/chart: capybara-0.1.0-rc.240
+    app.kubernetes.io/version: "0.1.0-rc.240"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: capybara
+spec:
+  replicas: 2
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: capybara
+      app.kubernetes.io/instance: capybara
+      app.kubernetes.io/component: api
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      annotations:
+        checksum/config: b8b560d762741eb491e7333c674243eb9eb1303c8d9fb6ba0eb1d78d37443363
+      labels:
+        app.kubernetes.io/name: capybara
+        app.kubernetes.io/instance: capybara
+        app.kubernetes.io/component: api
+        helm.sh/chart: capybara-0.1.0-rc.240
+        app.kubernetes.io/version: "0.1.0-rc.240"
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/part-of: capybara
+    spec:
+      serviceAccountName: capybara
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        fsGroup: 10001
+        runAsGroup: 10001
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: api
+          image: "ghcr.io/capybara-hq/capybara-api@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            - name: CAPYBARA_HTTP__PORT
+              value: "8080"
+            - name: CAPYBARA_HTTP__TRUST_PROXY
+              value: "1"
+            - name: CAPYBARA_CONFIG_FILE
+              value: /etc/capybara/config/config.yaml
+            - name: CAPYBARA_MASTER_KEY_FILE
+              value: "/etc/capybara/secrets/master-key"
+            - name: CAPYBARA_DB__URL_FILE
+              value: "/etc/capybara/secrets/db-url"
+            - name: CAPYBARA_REDIS__URL_FILE
+              value: "/etc/capybara/secrets/redis-url"
+          startupProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 5
+            failureThreshold: 120
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 10
+            failureThreshold: 3
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+            failureThreshold: 6
+            timeoutSeconds: 5
+          resources:
+            limits:
+              memory: 1Gi
+            requests:
+              cpu: 500m
+              memory: 1Gi
+          volumeMounts:
+            - { name: config, mountPath: /etc/capybara/config, readOnly: true }
+            - { name: secrets, mountPath: /etc/capybara/secrets, readOnly: true }
+            # extensionHost.dir lives under it; an emptyDir cache, never shared between pods.
+            - { name: state, mountPath: /var/lib/capybara }
+            - { name: tmp, mountPath: /tmp }
+            
+      volumes:
+        - name: config
+          configMap:
+            name: capybara-config
+        - name: secrets
+          projected:
+            defaultMode: 0440
+            sources:
+              - secret:
+                  name: capybara-master-key
+                  items:
+                    - key: master-key
+                      path: master-key
+              - secret:
+                  name: capybara-db
+                  items:
+                    - key: url
+                      path: db-url
+              - secret:
+                  name: capybara-redis
+                  items:
+                    - key: url
+                      path: redis-url
+        - name: state
+          emptyDir:
+            sizeLimit: 2Gi
+        - name: tmp
+          emptyDir: {}
+---
+# Source: capybara/templates/deployments-kernel.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: capybara-worker
+  labels:
+    app.kubernetes.io/name: capybara
+    app.kubernetes.io/instance: capybara
+    app.kubernetes.io/component: worker
+    helm.sh/chart: capybara-0.1.0-rc.240
+    app.kubernetes.io/version: "0.1.0-rc.240"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: capybara
+spec:
+  replicas: 2
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: capybara
+      app.kubernetes.io/instance: capybara
+      app.kubernetes.io/component: worker
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      annotations:
+        checksum/config: b8b560d762741eb491e7333c674243eb9eb1303c8d9fb6ba0eb1d78d37443363
+      labels:
+        app.kubernetes.io/name: capybara
+        app.kubernetes.io/instance: capybara
+        app.kubernetes.io/component: worker
+        helm.sh/chart: capybara-0.1.0-rc.240
+        app.kubernetes.io/version: "0.1.0-rc.240"
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/part-of: capybara
+    spec:
+      serviceAccountName: capybara
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        fsGroup: 10001
+        runAsGroup: 10001
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: worker
+          image: "ghcr.io/capybara-hq/capybara-worker@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            - name: CAPYBARA_HTTP__PORT
+              value: "8080"
+            - name: CAPYBARA_HTTP__TRUST_PROXY
+              value: "false"
+            - name: CAPYBARA_CONFIG_FILE
+              value: /etc/capybara/config/config.yaml
+            - name: CAPYBARA_MASTER_KEY_FILE
+              value: "/etc/capybara/secrets/master-key"
+            - name: CAPYBARA_DB__URL_FILE
+              value: "/etc/capybara/secrets/db-url"
+            - name: CAPYBARA_DB__PROVISIONER_URL_FILE
+              value: "/etc/capybara/secrets/db-provisioner-url"
+            - name: CAPYBARA_REDIS__URL_FILE
+              value: "/etc/capybara/secrets/redis-url"
+          startupProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 5
+            failureThreshold: 120
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 10
+            failureThreshold: 3
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+            failureThreshold: 6
+            timeoutSeconds: 5
+          resources:
+            limits:
+              memory: 1Gi
+            requests:
+              cpu: 500m
+              memory: 1Gi
+          volumeMounts:
+            - { name: config, mountPath: /etc/capybara/config, readOnly: true }
+            - { name: secrets, mountPath: /etc/capybara/secrets, readOnly: true }
+            # extensionHost.dir lives under it; an emptyDir cache, never shared between pods.
+            - { name: state, mountPath: /var/lib/capybara }
+            - { name: tmp, mountPath: /tmp }
+            
+      volumes:
+        - name: config
+          configMap:
+            name: capybara-config
+        - name: secrets
+          projected:
+            defaultMode: 0440
+            sources:
+              - secret:
+                  name: capybara-master-key
+                  items:
+                    - key: master-key
+                      path: master-key
+              - secret:
+                  name: capybara-db
+                  items:
+                    - key: url
+                      path: db-url
+              - secret:
+                  name: capybara-db
+                  items:
+                    - key: provisioner-url
+                      path: db-provisioner-url
+              - secret:
+                  name: capybara-redis
+                  items:
+                    - key: url
+                      path: redis-url
+        - name: state
+          emptyDir:
+            sizeLimit: 2Gi
+        - name: tmp
+          emptyDir: {}
+---
+# Source: capybara/templates/deployments-kernel.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: capybara-gateway
+  labels:
+    app.kubernetes.io/name: capybara
+    app.kubernetes.io/instance: capybara
+    app.kubernetes.io/component: gateway
+    helm.sh/chart: capybara-0.1.0-rc.240
+    app.kubernetes.io/version: "0.1.0-rc.240"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: capybara
+spec:
+  replicas: 2
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: capybara
+      app.kubernetes.io/instance: capybara
+      app.kubernetes.io/component: gateway
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      annotations:
+        checksum/config: b8b560d762741eb491e7333c674243eb9eb1303c8d9fb6ba0eb1d78d37443363
+      labels:
+        app.kubernetes.io/name: capybara
+        app.kubernetes.io/instance: capybara
+        app.kubernetes.io/component: gateway
+        helm.sh/chart: capybara-0.1.0-rc.240
+        app.kubernetes.io/version: "0.1.0-rc.240"
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/part-of: capybara
+    spec:
+      serviceAccountName: capybara
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        fsGroup: 10001
+        runAsGroup: 10001
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: gateway
+          image: "ghcr.io/capybara-hq/capybara-gateway@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            - name: CAPYBARA_HTTP__PORT
+              value: "8080"
+            - name: CAPYBARA_HTTP__TRUST_PROXY
+              value: "false"
+            # Other gateway replicas reach this one for device stream hops: its own pod address.
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: CAPYBARA_GATEWAY__INTERNAL_URL
+              value: http://$(POD_IP):8080
+            - name: CAPYBARA_CONFIG_FILE
+              value: /etc/capybara/config/config.yaml
+            - name: CAPYBARA_MASTER_KEY_FILE
+              value: "/etc/capybara/secrets/master-key"
+            - name: CAPYBARA_DB__URL_FILE
+              value: "/etc/capybara/secrets/db-url"
+            - name: CAPYBARA_REDIS__URL_FILE
+              value: "/etc/capybara/secrets/redis-url"
+          startupProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 5
+            failureThreshold: 120
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 10
+            failureThreshold: 3
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+            failureThreshold: 6
+            timeoutSeconds: 5
+          resources:
+            limits:
+              memory: 512Mi
+            requests:
+              cpu: 250m
+              memory: 512Mi
+          volumeMounts:
+            - { name: config, mountPath: /etc/capybara/config, readOnly: true }
+            - { name: secrets, mountPath: /etc/capybara/secrets, readOnly: true }
+            # extensionHost.dir lives under it; an emptyDir cache, never shared between pods.
+            - { name: state, mountPath: /var/lib/capybara }
+            - { name: tmp, mountPath: /tmp }
+            
+      volumes:
+        - name: config
+          configMap:
+            name: capybara-config
+        - name: secrets
+          projected:
+            defaultMode: 0440
+            sources:
+              - secret:
+                  name: capybara-master-key
+                  items:
+                    - key: master-key
+                      path: master-key
+              - secret:
+                  name: capybara-db
+                  items:
+                    - key: url
+                      path: db-url
+              - secret:
+                  name: capybara-redis
+                  items:
+                    - key: url
+                      path: redis-url
+        - name: state
+          emptyDir:
+            sizeLimit: 2Gi
+        - name: tmp
+          emptyDir: {}
+---
+# Source: capybara/templates/migrations.yaml
+# A hook copy of the kernel ConfigMap. On a first install the release's own ConfigMap is created
+# after the pre-install hooks, so the Job cannot mount it; this copy (weight -10, before the Job)
+# has the same content and is deleted once the Job succeeded.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: capybara-config-hook
+  labels:
+    app.kubernetes.io/name: capybara
+    app.kubernetes.io/instance: capybara
+    app.kubernetes.io/component: migrate
+    helm.sh/chart: capybara-0.1.0-rc.240
+    app.kubernetes.io/version: "0.1.0-rc.240"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: capybara
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+data:
+  config.yaml: |
+    auth:
+      cookieSecure: true
+    db:
+      rls: enforce
+    http:
+      publicUrl: https://capybara.example.com
+    marketplaces:
+      official:
+        enabled: true
+---
+# Source: capybara/templates/migrations.yaml
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: capybara-migrate
+  labels:
+    app.kubernetes.io/name: capybara
+    app.kubernetes.io/instance: capybara
+    app.kubernetes.io/component: migrate
+    helm.sh/chart: capybara-0.1.0-rc.240
+    app.kubernetes.io/version: "0.1.0-rc.240"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: capybara
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 1
+  activeDeadlineSeconds: 1800
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: capybara
+        app.kubernetes.io/instance: capybara
+        app.kubernetes.io/component: migrate
+        helm.sh/chart: capybara-0.1.0-rc.240
+        app.kubernetes.io/version: "0.1.0-rc.240"
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/part-of: capybara
+    spec:
+      restartPolicy: Never
+      # The Job needs no Kubernetes API token, and a hook runs before the chart's ServiceAccount exists.
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        fsGroup: 10001
+        runAsGroup: 10001
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: "ghcr.io/capybara-hq/capybara-api@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -e
+              capybara() { node /app/bin/capybara.mjs "$@"; }
+              capybara migrate
+              # Only migrate runs as the schema owner; the later steps use the runtime login.
+              unset CAPYBARA_DB__MIGRATION_URL_FILE
+              # The plugins packages/kernel/bootstrap.json pins, once per manifest (holds the
+              # Redis lock lock:bootstrap that starting replicas share).
+              capybara bootstrap
+              # A login that is not ready is a warning: the exit code is returned after the admin step.
+              logins=0
+              capybara extensions db-login reconcile || logins=$?
+              exit "$logins"
+          env:
+            - name: CAPYBARA_HTTP__PORT
+              value: "8080"
+            - name: CAPYBARA_CONFIG_FILE
+              value: /etc/capybara/config/config.yaml
+            - name: CAPYBARA_MASTER_KEY_FILE
+              value: "/etc/capybara/secrets/master-key"
+            - name: CAPYBARA_DB__URL_FILE
+              value: "/etc/capybara/secrets/db-url"
+            - name: CAPYBARA_DB__PROVISIONER_URL_FILE
+              value: "/etc/capybara/secrets/db-provisioner-url"
+            - name: CAPYBARA_REDIS__URL_FILE
+              value: "/etc/capybara/secrets/redis-url"
+          resources:
+            limits:
+              memory: 1Gi
+            requests:
+              cpu: 250m
+              memory: 512Mi
+          volumeMounts:
+            - { name: config, mountPath: /etc/capybara/config, readOnly: true }
+            - { name: secrets, mountPath: /etc/capybara/secrets, readOnly: true }
+            - { name: state, mountPath: /var/lib/capybara }
+            - { name: tmp, mountPath: /tmp }
+            
+      volumes:
+        - name: config
+          configMap:
+            name: capybara-config-hook
+        - name: secrets
+          projected:
+            defaultMode: 0440
+            sources:
+              - secret:
+                  name: capybara-master-key
+                  items:
+                    - key: master-key
+                      path: master-key
+              - secret:
+                  name: capybara-db
+                  items:
+                    - key: url
+                      path: db-url
+              - secret:
+                  name: capybara-db
+                  items:
+                    - key: provisioner-url
+                      path: db-provisioner-url
+              - secret:
+                  name: capybara-redis
+                  items:
+                    - key: url
+                      path: redis-url
+        - name: state
+          emptyDir:
+            sizeLimit: 2Gi
+        - name: tmp
+          emptyDir: {}

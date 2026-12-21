@@ -2,9 +2,6 @@ import { createHmac, randomBytes } from "node:crypto";
 import type { Socket } from "node:net";
 import type {
   CredentialPlacementDeclaration,
-  DeviceEngineClient,
-  DeviceEngineRequest,
-  DeviceEngineUpgrade,
   ExtensionUpgradeInit,
   ExtensionUpgradeResult,
   ExtensionWebSocket,
@@ -13,7 +10,6 @@ import type {
 import {
   type ExtensionNet,
   type Logger,
-  PRIVATE_ENDPOINT_ALIAS_RE,
   NetDeniedError as SdkNetDeniedError,
 } from "@capybara-hq/plugin-sdk";
 import type { Agent } from "undici";
@@ -28,13 +24,6 @@ import {
   type UpgradeKind,
 } from "../infra/metrics/kernel-metrics.js";
 import { type LinkedSignal, linkSignals } from "../linked-signal.js";
-import {
-  ENGINE_DEADLINES_MS,
-  engineDenied,
-  engineExchange,
-  type FakeEngineBinding,
-} from "../net/device-engine.js";
-import { checkEngineRequest, collidesWithIsolation } from "../net/device-engine-policy.js";
 import { effectiveIdleTimeout, idleTimeoutRefusal } from "../net/idle-bound.js";
 import { PinnedClientPool } from "../net/pinned-client-pool.js";
 import {
@@ -106,7 +95,6 @@ import {
 
 /** Tests only: `safeFetch`'s DNS and dispatcher seams for `ctx.net`. */
 export type ExtensionNetSeams = {
-  fakeEngine?: FakeEngineBinding;
   /** The isolation test harness's resolution (`KERNEL_ISOLATION_TEST_SEAMS`; never config). */
   testResolution?: TestResolution;
   lookup?: LookupFn;
@@ -152,10 +140,6 @@ export type ExtensionNetServices = {
 
 /** A `ctx.net` operation (logs, refusals and the private endpoint operation). */
 type NetOperation = "fetch" | "websocket" | "upgrade";
-
-/** The separate device Engine boundary stays closed to isolated extensions. */
-export const ISOLATED_UPGRADE_MESSAGE =
-  "Isolated extensions cannot upgrade device Engine connections.";
 
 /** Handshake headers the kernel owns. */
 const KERNEL_HANDSHAKE_HEADERS = new Set([
@@ -332,7 +316,6 @@ type KernelFetchOptions = NonNullable<Parameters<ExtensionNet["fetch"]>[2]> & {
 
 /** The host can require its broker policy and supply a credential without exposing it to the SDK. */
 export type KernelExtensionNet = {
-  deviceEngine?(name: string): DeviceEngineClient;
   fetch(
     ...args: [
       url: string,
@@ -584,7 +567,6 @@ export function createExtensionNet(
   deps: ExtensionNetServices & {
     log: Pick<Logger, "warn">;
     plugin: string;
-    deviceEngineGrant?(name: string): Promise<AbortSignal | undefined>;
     /** Delivered to the host broker only. Never a member of ctx.net. */
     bindPlatform?(send: PlatformTransport): void;
     /** Only the host channel broker receives this closure. No SDK or RPC switch. */
@@ -650,12 +632,6 @@ export function createExtensionNet(
   /** Open or opening upgraded connections per org key (`""`: none), for `perInstancePerOrg`. */
   const perOrg = new Map<string, number>();
   const api: Required<KernelExtensionNet> = {
-    deviceEngine(name) {
-      return {
-        fetch: (path, init = {}) => deviceRequest(name, path, init, false),
-        upgrade: (path, init) => deviceRequest(name, path, init, true),
-      };
-    },
     fetch(...args) {
       return request("ordinary", undefined, ...args);
     },
@@ -1242,21 +1218,6 @@ export function createExtensionNet(
     if (owner !== undefined) deps.usage?.(owner, deps.plugin, direction, bytes);
   }
 
-  function refuseIsolated(url: string, operation: NetOperation): never {
-    let host = "";
-    try {
-      host = normalizeHost(new URL(url).hostname);
-    } catch {
-      // the URL is not even valid: the refusal still applies
-    }
-    throw refusal(
-      new NetDeniedError("egress.upgrade_isolated_unsupported", host, ISOLATED_UPGRADE_MESSAGE),
-      undefined,
-      undefined,
-      operation,
-    );
-  }
-
   async function openWebSocket(
     url: string,
     opts: ExtensionWebSocketOptions & { publicOnly?: true },
@@ -1773,166 +1734,6 @@ export function createExtensionNet(
       if (left <= 0) perOrg.delete(orgKey);
       else perOrg.set(orgKey, left);
     };
-  }
-
-  function deviceRequest(
-    name: string,
-    path: string,
-    init: DeviceEngineRequest,
-    upgrade: false,
-  ): Promise<Response>;
-  function deviceRequest(
-    name: string,
-    path: string,
-    init: DeviceEngineUpgrade,
-    upgrade: true,
-  ): Promise<ExtensionUpgradeResult>;
-  async function deviceRequest(
-    name: string,
-    path: string,
-    init: DeviceEngineRequest | DeviceEngineUpgrade,
-    upgrade: boolean,
-  ): Promise<Response | ExtensionUpgradeResult> {
-    const ambient = currentScope();
-    const owner = ambient?.kind === "org" ? ambient.orgId : undefined;
-    const guard = new AbortController();
-    pending.set(guard, [owner]);
-    const link = linkSignals([deps.signal, guard.signal]);
-    let releaseInstance: (() => void) | undefined;
-    let releaseLimit: (() => void) | undefined;
-    const release = () => {
-      releaseInstance?.();
-      releaseLimit?.();
-      releaseLimit = undefined;
-    };
-    let retained = false;
-    try {
-      if (deps.isolated && upgrade) refuseIsolated("", "upgrade");
-      const config = deps.config.get();
-      const engines = config.net.deviceEngines;
-      if (
-        deps.isolated ||
-        typeof name !== "string" ||
-        !PRIVATE_ENDPOINT_ALIAS_RE.test(name) ||
-        !engines ||
-        !Object.hasOwn(engines, name)
-      )
-        throw engineDenied();
-      const engine = engines[name];
-      const isolation = config.extensionHost.isolation;
-      if (
-        !engine?.plugins.includes(deps.plugin) ||
-        collidesWithIsolation(engine.endpoint, isolation?.engineUrl)
-      )
-        throw engineDenied();
-      if (
-        !init ||
-        typeof init !== "object" ||
-        Object.keys(init).some((k) => k !== "signal" && k !== "body" && (upgrade || k !== "method"))
-      )
-        throw engineDenied();
-      const { body, signal } = init;
-      const method = upgrade ? "POST" : ((init as DeviceEngineRequest).method ?? "GET");
-      const op = checkEngineRequest(engine, path, method, body, upgrade);
-      if (!op) throw engineDenied();
-      link.follow(signal);
-      link.signal.throwIfAborted();
-      const grant = await deps.deviceEngineGrant?.(name);
-      if (!grant) throw engineDenied();
-      link.follow(grant);
-      link.signal.throwIfAborted();
-      const cfg = upgradeConfig(deps.config);
-      if (upgrade) {
-        releaseInstance = reserveInstance(owner, cfg, "device-engine", owner, "upgrade");
-        const orgOverride =
-          owner === undefined ? undefined : await deps.upgradeOverride?.(deps.plugin, owner);
-        releaseLimit = limiter.reserve(
-          { plugin: deps.plugin, orgId: owner, orgOverride, host: "device-engine" },
-          cfg,
-        );
-      }
-      const answer = await engineExchange(
-        deps.seams?.fakeEngine,
-        engine,
-        isolation !== undefined,
-        op,
-        path,
-        body,
-        link,
-        cfg.handshakeTimeoutMs,
-      );
-      if (link.signal.aborted) {
-        answer.socket?.destroy();
-        throw engineDenied();
-      }
-      meter(owner, "out", Buffer.byteLength(body ?? ""));
-      meter(owner, "in", answer.bytes.length);
-      const status = answer.status;
-      if (upgrade) {
-        const headers = new Headers();
-        if (!answer.socket) return { status, headers };
-        const opened = connection({
-          kind: "upgrade",
-          cfg,
-          orgs: [owner],
-          owner,
-          signal,
-          release,
-          grants: [grant, guard.signal],
-        });
-        const { duplex, kernelClose } = upgradeDuplex(
-          answer.socket,
-          (close) => new ConnectionGuard(opened.policy, close),
-          ({ why }) => opened.closed(why),
-        );
-        opened.track(kernelClose);
-        retained = true;
-        return { status, headers, socket: duplex };
-      }
-      if (!answer.bytes.length) return new Response(null, { status });
-      link.deadline(ENGINE_DEADLINES_MS.unread);
-      // The body was validated in full. Retain the fence until consumed, cancelled
-      // or expired, so revocation also removes pending reads.
-      const finish = () => {
-        pending.delete(guard);
-        link.dispose();
-      };
-      const stream = new ReadableStream<Uint8Array>(
-        {
-          start(controller) {
-            link.signal.addEventListener(
-              "abort",
-              () => {
-                controller.error(engineDenied());
-                finish();
-              },
-              { once: true },
-            );
-          },
-          pull(controller) {
-            controller.enqueue(new Uint8Array(answer.bytes));
-            controller.close();
-            finish();
-          },
-          cancel: finish,
-        },
-        { highWaterMark: 0 },
-      );
-      const response = new Response(stream, {
-        status,
-        headers: { "content-type": "application/json" },
-      });
-      retained = true;
-      return response;
-    } catch (error) {
-      throw refusal(error, owner, undefined, upgrade ? "upgrade" : "fetch");
-    } finally {
-      if (!retained || upgrade) {
-        pending.delete(guard);
-        link.dispose();
-      }
-      if (!retained) release();
-    }
   }
 
   /** The URL of an upgrade as given, with its scheme checked for the operation. */

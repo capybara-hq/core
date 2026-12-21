@@ -1,0 +1,15 @@
+apiVersion: v2
+name: capybara
+description: Reference Helm chart for Capybara (kernel roles api, worker and gateway, plus the web app). PostgreSQL, Valkey and object storage are not included.
+type: application
+# Same version as @capybara-hq/capybara (apps/capybara/package.json); the release workflow keeps
+# them in step and writes the image digests of the release into values.yaml.
+version: 0.1.0-rc.240
+appVersion: 0.1.0-rc.240
+kubeVersion: ">=1.27.0-0"
+home: https://github.com/capybara-hq/core
+sources:
+  - https://github.com/capybara-hq/core
+keywords:
+  - capybara
+  - agent

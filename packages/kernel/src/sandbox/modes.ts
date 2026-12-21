@@ -1,5 +1,5 @@
 import { OPERATION_RULES_MAX_ALLOWLIST, type SandboxLimits } from "@capybara-hq/plugin-sdk";
-import { PlatformNetworkHostsSchema } from "../orgs/device-network-setting.js";
+import { StoredPlatformNetworkHostsSchema } from "../orgs/device-network-setting.js";
 import { type PublicNetwork, sameCoverage, within } from "./public-network.js";
 
 export { coversHost } from "./public-network.js";
@@ -161,7 +161,7 @@ function readNetwork(value: unknown, source: "installed" | "target"): DeviceNetw
     net.hosts.length > OPERATION_RULES_MAX_ALLOWLIST
   )
     return null;
-  const hosts = PlatformNetworkHostsSchema.safeParse(net.hosts);
+  const hosts = StoredPlatformNetworkHostsSchema.safeParse(net.hosts);
   if (!hosts.success || (net.kind === "open-public" && hosts.data.length)) return null;
   return { kind: net.kind, hosts: hosts.data };
 }

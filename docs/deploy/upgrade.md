@@ -4,13 +4,40 @@ Read the release notes of every version between yours and the target first. Whil
 0.x, the plugin SDK and the HTTP API may change in breaking ways, and the release notes say how to
 migrate.
 
+## Move Compose kernel secrets to files
+
+For an existing split-role deployment, back up the database and `.env`. Keep the current
+`CAPYBARA_MASTER_KEY` and `CAPYBARA_DEVICE_ENGINE_CALLER_SECRET` values in `.env` (mode 0600).
+Keep `CAPYBARA_SETUP_TOKEN` nonempty. If it was missing or blank, generate a value with
+`openssl rand -hex 16` and set it in `.env` before upgrading, even if setup already completed.
+While a super admin exists, even a valid token cannot run setup again. Outside Compose,
+the kernel still treats the setup token as optional.
+Keep the guard’s separate `secrets/device_engine_caller_secret` unchanged, mode 0400 and
+owned by uid 10003. No setup script or new host secret files are required.
+
+1. Copy the target release’s `docker/compose.yaml` and `docker/db-roles.sql` beside `.env`.
+   Update any isolation overlays from the same release. Update or remove a pinned
+   `CAPYBARA_VERSION` so every kernel image understands the file inputs.
+2. Remove direct `CAPYBARA_MASTER_KEY`, `CAPYBARA_AUTH__SETUP_TOKEN` and `CAPYBARA_SANDBOX__ENGINE_GUARD__CALLER_SECRET`
+   entries from service environment overrides. A direct value plus its file variable refuses
+   startup. Keep the database variables unchanged. Init still checks the assembled URLs.
+3. From the deployment directory, use the same Compose project, overlays and scaling options
+   as before. Run `docker compose pull`, then `docker compose run --rm init`. Only after it
+   succeeds, run `docker compose up -d`. The changed service definitions recreate the roles.
+   Remove any obsolete stopped containers holding the previous environment after rollback
+   is no longer needed.
+
+Compose copies the keys into private files at container creation. Later changes to the values
+require recreation. See [master key rotation](README.md#rotating-the-master-key).
+
 ## Move E2B devices to the isolated kernel transport
 
 Upgrade the kernel and the thin `device-e2b` plugin together at the #2312 cutover.
 Back up any files you need from old devices. Drain **every** replica running the
 in-process provider and stop new device creation before switching providers.
-The thin plugin leaves `commands`, `stop_receipts` and `instances` unused for one release.
-A separate migration can remove them after the drain is documented. The upgrade leaves
+The release containing [plugins#600](https://github.com/capybara-hq/plugins/pull/600)
+drops `commands`, `stop_receipts` and `instances` in migration 0004. Complete the legacy
+cleanup below **before upgrading device-e2b to that release**. Dropping the tables leaves
 the sandboxes in place. Old devices become unavailable and must be recreated.
 
 Use the new CLI with the original team's API key. Explicitly configure the platform's
@@ -47,6 +74,26 @@ The command records `device.cloud_legacy_delete_requested` before each deletion 
 can mean a lost response or an already absent VM. Check the team inventory and audit trail
 after an interruption. Repeat the dry run to review what remains. Repeating cleanup leaves
 absent sandboxes alone.
+
+After the dry run and confirmed cleanup, disable `device-e2b`, upgrade it without staging,
+then enable it again. A staged upgrade refuses with
+`Staged migration plugin_device_e2b/0004_drop_legacy_tables.sql must be expand-only`.
+
+## Remove named Engine access
+
+Permission catalog 21 removes `ctx.net.deviceEngine` and `permissions.net.deviceEngine`.
+Before upgrading, replace any revision declaring that permission, including third-party
+extensions with server full access or dial-in. A saved revision with the declaration
+is unavailable even if its grant was approved. Update Docker to the reviewed
+`device-docker` rc.46 or a reviewed successor with no named Engine declaration.
+The official Docker and E2B providers use kernel brokers. Keep the existing guard
+and Engine pairing settings.
+
+Remove `net.deviceEngines` from YAML, Nacos and JSON overrides. Remove
+`CAPYBARA_NET__DEVICE_ENGINES`, `CAPYBARA_NET__DEVICE_ENGINES__*` and its file variant from
+every kernel role before starting it. These settings now fail configuration validation.
+Run `capybara config check` with the new image and deployment settings. Use the release's
+Compose bootstrap hashes or review the new catalog before approving custom pins.
 
 ## Breaking: object storage runs only isolated
 
@@ -559,9 +606,7 @@ kernel ping every 30 s, 1 MiB messages, 16 concurrent per extension instance and
 32 per extension and 64 per organization on each replica, 64 MiB per minute per extension). They
 apply to upgraded connections only, never to plain `ctx.net.fetch`. A super admin may lower one
 extension's share for one organization with its capacity override `maxUpgrades` (never above
-`net.upgrades.perOrg`). A refused connection says `egress.upgrade_limit`. Isolated extensions
-cannot open upgraded connections yet (`egress.upgrade_isolated_unsupported`); run such a plugin in
-process. A handshake redirect is followed only on request and only within the same origin (at
+`net.upgrades.perOrg`). A refused connection says `egress.upgrade_limit`. Isolated extensions use the kernel broker for upgraded connections. A handshake redirect is followed only on request and only within the same origin (at
 most 3 hops, each authorized and checked); a cross-origin redirect is refused.
 
 **In-process egress is metered.** From the same release, the bytes an in-process extension moves
