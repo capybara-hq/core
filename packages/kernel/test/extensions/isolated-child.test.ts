@@ -1574,7 +1574,7 @@ it("uploads large device access bodies and files and reads a large answer back (
     { method: "broker.deviceAccess.read", args: [response, CHUNK] },
     { method: "broker.deviceAccess.read", args: [response, 2 * CHUNK] },
     // service files: an ordered manifest, the bytes concatenated in that order
-    { method: "broker.deviceAccess.openUpload", args: [{ call, size: 3 }] },
+    { method: "broker.deviceAccess.openUpload", args: [{ call, size: 3, files: true }] },
     { method: "broker.deviceAccess.write", args: [upload, 0], bytes: 3 },
     {
       method: "broker.deviceAccess.ensureService",

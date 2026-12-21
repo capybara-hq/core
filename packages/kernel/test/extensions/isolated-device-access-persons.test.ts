@@ -569,8 +569,23 @@ describe("the child's host service methods (5.1e PR 4p)", () => {
     files,
   });
 
+  it("rejects oversized service file totals before opening a host upload", async () => {
+    const half = new Uint8Array(5 * 1024 * 1024);
+    await expect(
+      access.ensureHostService(
+        { person: facade, deviceId: "dev-1" },
+        fileSpec({ "main.js": half, "lib.js": half, extra: new Uint8Array(1) }),
+      ),
+    ).rejects.toMatchObject({
+      code: "invalid_request",
+      message:
+        "Service files total 10485761 bytes. Reduce the combined file size to 10485760 bytes or less.",
+    });
+    expect(sent).toHaveLength(0);
+  });
+
   it("sends the mapped reference and the files in path order, through an upload when large", async () => {
-    const big = new Uint8Array(DEVICE_TRANSFER_CHUNK + 1).fill(2);
+    const big = new Uint8Array(8 * 1024 * 1024 + 2048).fill(2);
     await expect(
       access.ensureHostService(
         { person: facade, deviceId: "dev-1" },
@@ -579,7 +594,9 @@ describe("the child's host service methods (5.1e PR 4p)", () => {
     ).resolves.toEqual(status);
     expect(sent[0]).toEqual({
       method: "openUpload",
-      args: [{ at: { person: INVOCATION_PERSON, deviceId: "dev-1" }, size: big.length + 1 }],
+      args: [
+        { at: { person: INVOCATION_PERSON, deviceId: "dev-1" }, size: big.length + 1, files: true },
+      ],
     });
     const ensure = sent.find((frame) => frame.method === "ensureHostService");
     expect(ensure?.args[0]).toMatchObject({

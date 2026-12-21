@@ -1,4 +1,9 @@
-import { DEVICE_SERVICE_ID_RE, type DeviceServiceSpec } from "@capybara-hq/plugin-sdk";
+import {
+  DEVICE_SERVICE_FILES_MAX_BYTES,
+  DEVICE_SERVICE_ID_RE,
+  DeviceAccessError,
+  type DeviceServiceSpec,
+} from "@capybara-hq/plugin-sdk";
 
 /**
  * The service spec rules (browser use spec §5), kept apart from DeviceServices so the dial-in
@@ -68,8 +73,25 @@ export function serviceSpecIssue(spec: CheckedServiceSpec): string | null {
   return null;
 }
 
-/** Throws a TypeError naming what breaks {@link serviceSpecIssue}. */
+/** Check raw file bytes before the child allocates an upload or the host dispatches the service. */
+export function serviceFileBytes(files: DeviceServiceSpec["files"]): number {
+  let total = 0;
+  for (const bytes of Object.values(files)) {
+    if (!(bytes instanceof Uint8Array))
+      throw new DeviceAccessError("invalid_request", "Every service file must be a Uint8Array");
+    total += bytes.byteLength;
+  }
+  if (total > DEVICE_SERVICE_FILES_MAX_BYTES)
+    throw new DeviceAccessError(
+      "invalid_request",
+      `Service files total ${total} bytes. Reduce the combined file size to ${DEVICE_SERVICE_FILES_MAX_BYTES} bytes or less.`,
+    );
+  return total;
+}
+
+/** Validate the spec shape and the combined size of the service files. */
 export function assertServiceSpec(spec: DeviceServiceSpec): void {
   const why = serviceSpecIssue(spec);
   if (why !== null) throw new TypeError(`Invalid device service spec: ${why}.`);
+  serviceFileBytes(spec.files);
 }

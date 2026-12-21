@@ -1,6 +1,7 @@
 import { types } from "node:util";
 import {
   type AddressClass,
+  DEVICE_SERVICE_FILES_MAX_BYTES,
   DEVICE_SERVICE_MAX_MESSAGE,
   DEVICE_SERVICE_NAME_RE,
   type DeviceAccessCtx,
@@ -324,9 +325,8 @@ export function deviceAccessReplyValue(reply: unknown): unknown {
   throw decodeDeviceAccessError((reply as { error?: unknown }).error);
 }
 
-// Byte methods (5.1e PR 2b): `request` and `ensureService` carry up to
-// `DEVICE_SERVICE_MAX_MESSAGE` bytes. Up to one chunk travels beside the frame; more goes through
-// an upload bound to the invocation, and a larger answer is read back in chunks.
+// Requests and answers use the message limit. Service files share a separate aggregate limit.
+// Both travel in chunks through handles bound to the invocation.
 
 /** One upload or answer chunk, the codec sink chunk size. */
 export const DEVICE_TRANSFER_CHUNK = CODEC_SINK_CHUNK_BYTES;
@@ -338,11 +338,12 @@ export const DEVICE_SERVICE_FILES_MAX = 1024;
 const transferHandle = z.uuid();
 const messageSize = z.int().min(0).max(DEVICE_SERVICE_MAX_MESSAGE);
 
-const uploadSize = z.int().min(1).max(DEVICE_SERVICE_MAX_MESSAGE);
+const fileSize = z.int().min(0).max(DEVICE_SERVICE_FILES_MAX_BYTES);
 const uploadOpen = z.union([
-  z.strictObject({ call: callIdentity, size: uploadSize }),
-  // a host service call's body or files, in a person invocation (5.1e PR 4p)
-  z.strictObject({ at: personAt, size: uploadSize }),
+  z.strictObject({ call: callIdentity, size: messageSize.min(1) }),
+  z.strictObject({ at: personAt, size: messageSize.min(1) }),
+  z.strictObject({ call: callIdentity, files: z.literal(true), size: fileSize.min(1) }),
+  z.strictObject({ at: personAt, files: z.literal(true), size: fileSize.min(1) }),
 ]);
 export function parseUploadOpen(value: unknown): z.infer<typeof uploadOpen> {
   checkFields(value, 0, CALL_BOUNDS);
@@ -354,8 +355,8 @@ export function parseTransferHandle(value: unknown): string {
   return codecValue(transferHandle, value);
 }
 
-export function parseTransferOffset(value: unknown): number {
-  return codecValue(messageSize, value);
+export function parseTransferOffset(value: unknown, files = false): number {
+  return codecValue(files ? fileSize : messageSize, value);
 }
 
 const serviceRequest = z.strictObject({
@@ -390,7 +391,7 @@ const specFields = {
   env: z.record(envName, plain).optional(),
   // [path, size] in strictly ascending path order; the bytes follow in that order
   files: z
-    .array(z.tuple([relative, messageSize]))
+    .array(z.tuple([relative, fileSize]))
     .min(1)
     .max(DEVICE_SERVICE_FILES_MAX),
 };
@@ -430,7 +431,7 @@ function checkedSpec(
     previous = path;
     total += size;
   }
-  if (total > DEVICE_SERVICE_MAX_MESSAGE || !spec.files.some(([path]) => path === spec.entry))
+  if (total > DEVICE_SERVICE_FILES_MAX_BYTES || !spec.files.some(([path]) => path === spec.entry))
     throw new IsolatedRpcError("invalid");
   const { env, ...fields } = spec;
   return {

@@ -1627,6 +1627,9 @@ export const DEVICE_SERVICE_FILES_DIGEST_VECTOR: {
 };
 
 // @public
+export const DEVICE_SERVICE_FILES_MAX_BYTES: number;
+
+// @public
 export const DEVICE_SERVICE_ID_RE: RegExp;
 
 // @public

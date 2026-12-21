@@ -233,7 +233,7 @@ const reported = new WeakMap<Invocation, { frames: number; hosts: number }>();
  * until its own timeout (clamped to the same deadline): a bounded overlap.
  */
 interface Transfer {
-  kind: "upload" | "answer";
+  kind: "files" | "message" | "answer";
   data: Uint8Array;
   offset: number;
   /** Taken by a call: no longer writable or takeable, still counted and reserved. */
@@ -245,9 +245,8 @@ const transfers = new WeakMap<Invocation, Map<string, Transfer>>();
 
 /**
  * The bytes one lane's device access uploads and answers may hold together: a quarter of the
- * replica's codec sink budget, four invocations' worth at the per-call cap (two transfers of up to
- * {@link DEVICE_SERVICE_MAX_MESSAGE} each). One lane's calls cannot spend the replica's budget that
- * every other lane's codec results share, as the lane budget of `DeviceProviderExchange` does.
+ * replica's codec sink budget. One maximum-size file upload can fill this share, or it can
+ * hold eight maximum-size messages. Other lanes still have room in the replica budget.
  */
 export const DEVICE_ACCESS_LANE_BYTES = 64 * 1024 * 1024;
 
@@ -308,22 +307,30 @@ function openTransfer(
   if (!budget.reserve(scope, size)) throw new IsolatedRpcError("overloaded");
   const id = randomUUID();
   const held = entries;
+  // A paused child cannot close its upload through an aborted invocation. Return the reservation
+  // immediately, unless the backend has already taken the files and may still hold their views.
+  const waiting = kind === "files" ? scope.signal : undefined;
+  const onAbort = () => {
+    if (!held.get(id)?.taken) release();
+  };
   let released = false;
   const release = (): undefined => {
     if (released) return;
     released = true;
+    waiting?.removeEventListener("abort", onAbort);
     held.delete(id);
     scope.cleanup?.delete(release);
     budget.release(scope, size);
   };
   held.set(id, { kind, data: data(), offset: 0, taken: false, release });
   scope.cleanup?.add(release);
+  waiting?.addEventListener("abort", onAbort, { once: true });
   return id;
 }
 
-function transfer(scope: Invocation, id: unknown, kind: Transfer["kind"]): Transfer {
+function transfer(scope: Invocation, id: unknown, kind: "upload" | "answer"): Transfer {
   const entry = transfers.get(scope)?.get(parseTransferHandle(id));
-  if (!entry || entry.kind !== kind || entry.taken) return refuse();
+  if (!entry || (entry.kind === "answer") !== (kind === "answer") || entry.taken) return refuse();
   return entry;
 }
 
@@ -342,6 +349,7 @@ function roomBesides(scope: Invocation, own: Transfer | undefined): boolean {
 function takeUpload(scope: Invocation, id: string, size?: number): Transfer {
   const upload = transfer(scope, id, "upload");
   if (
+    upload.kind !== (size === undefined ? "message" : "files") ||
     upload.offset !== upload.data.byteLength ||
     (size !== undefined && upload.data.byteLength !== size)
   ) {
@@ -571,13 +579,19 @@ export function deviceAccessDispatch(
       if ("call" in open) liveCall(scope, org, open.call, "accept");
       // a host service call's body or files: the invocation's person, resolved again at use
       else personUse(scope, org, requester, open.at);
-      return openTransfer(scope, "upload", open.size, () => new Uint8Array(open.size), budget);
+      return openTransfer(
+        scope,
+        "files" in open ? "files" : "message",
+        open.size,
+        () => new Uint8Array(open.size),
+        budget,
+      );
     },
     // One chunk at the upload's next offset: full chunks, the last one may be shorter.
     "deviceAccess.write": (args, _org, scope) => {
       if (args.length !== 3) return refuse();
       const upload = transfer(scope, args[0], "upload");
-      const offset = parseTransferOffset(args[1]);
+      const offset = parseTransferOffset(args[1], upload.kind === "files");
       const chunk = args[2];
       const end = offset + (chunk instanceof Uint8Array ? chunk.byteLength : 0);
       if (
