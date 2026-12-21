@@ -126,7 +126,7 @@ function integrity(bytes: Uint8Array) {
   return `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
 }
 
-async function packStore(extraPoint = false) {
+async function packStore(withDeviceProvider = false) {
   const dir = await mkdtemp(join(work, "source-"));
   await cp(fakeExtensionDir("isolation-object-store"), dir, {
     recursive: true,
@@ -141,10 +141,10 @@ async function packStore(extraPoint = false) {
     let source = (await readFile(path, "utf8"))
       .replace("isolation-object-store", identity.name)
       .replace('"0.1.0"', JSON.stringify(identity.version));
-    if (extraPoint && relative === "src/index.ts") {
+    if (withDeviceProvider && relative === "src/index.ts") {
       source = source.replace(
         "provides: [",
-        'provides: [{ value: "channel@1", purpose: { en: "Test channel", zh: "测试渠道" } },',
+        'provides: [{ value: "device-provider@2", purpose: { en: "Test device provider", zh: "测试设备提供方" } },',
       );
     }
     await writeFile(path, source);
@@ -319,7 +319,11 @@ describe("supplied required store preparation", () => {
       const batch = await firstResult(review);
       expect(batch.complete).toBe(fault !== "missing archive");
       expect(batch.entries[0]?.name).toBe(identity.name);
-      if (batch.complete) expect(batch.entries[0]?.display?.execution.realms.server).toBeDefined();
+      // The supplied store is a third-party provider without a dial-in or engine declaration.
+      if (batch.complete)
+        expect(batch.entries[0]?.display?.execution.realms.server).toContain(
+          "execution.provider.unsupported:device-provider@2:cloud",
+        );
       expect(approve).not.toHaveBeenCalled();
       expect(replicas.startReplica).not.toHaveBeenCalled();
     },

@@ -27,7 +27,7 @@ describe("channel credential grants", () => {
     expectTypeOf<ChannelCredentialDeclaration>().toEqualTypeOf<Parsed>();
   });
 
-  it("binds each reviewed operation to a separate sensitive key without marking channel", () => {
+  it("binds each reviewed operation to a separate sensitive key", () => {
     const send = { ...bot, operation: "channel.send" } as const;
     const input = { permissions: { channelCredentials: [bot, send] } };
     expect(validate(input.permissions.channelCredentials)).toEqual([]);
@@ -39,7 +39,7 @@ describe("channel credential grants", () => {
       expect(permissionCatalogMatches(key)).toMatchObject([{ risk: "sensitive" }]);
       expect(lintPermissionPurposes(input).purposes.get(key)).toEqual(purpose);
     }
-    expect(ISOLATED_EXTENSION_POINTS).not.toContain("channel@1");
+    expect(ISOLATED_EXTENSION_POINTS).toContain("channel@1");
   });
 
   it.each(["slack-signature", "lark-event", "telegram-secret-header"])(
