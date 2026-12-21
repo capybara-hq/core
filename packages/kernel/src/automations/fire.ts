@@ -447,6 +447,7 @@ export class AutomationFirer {
   private async start(plan: StartPlan): Promise<void> {
     const { task, run } = plan;
     const internal = this.markerOf(plan);
+    let binding = plan.mode === "chat" || plan.mode === "group" || plan.mode === "subject";
     try {
       if (plan.mode === "new") {
         // model and effort are a new-conversation or subject task's only (spec §4, collaboration
@@ -490,6 +491,7 @@ export class AutomationFirer {
       } else {
         conversationId = plan.conversationId;
       }
+      binding = false;
       await this.queue.add(
         task.orgId,
         conversationId,
@@ -510,7 +512,7 @@ export class AutomationFirer {
               ? "device_offline"
               : undefined;
       if (reason !== undefined) {
-        await this.unstart(run.id, task.id, reason);
+        await this.unstart(run.id, task.id, reason, binding);
         return;
       }
       this.log.warn("automation run could not start", {
@@ -536,11 +538,13 @@ export class AutomationFirer {
     await lockTaskRow(t, task.id);
     const locked = await t
       .selectFrom("automation_runs")
-      .select("status")
+      .select(["status", "conversation_id"])
       .where("id", "=", run.id)
       .forUpdate()
       .executeTakeFirst();
     if (locked?.status !== "pending") return null;
+    // A retried run must keep the same queue key even after a DM thread changes.
+    if (locked.conversation_id !== null) return locked.conversation_id;
     const { conversationId, created } = await findOrBindThread(
       t,
       plan.thread,
@@ -808,10 +812,17 @@ export class AutomationFirer {
 
   /** The start found the target gone: `fired_at` back to null, skipped with `reason`. */
   @Transactional()
-  private async unstart(runId: string, taskId: string, reason: TaskRunSkipReason): Promise<void> {
+  private async unstart(
+    runId: string,
+    taskId: string,
+    reason: TaskRunSkipReason,
+    binding: boolean,
+  ): Promise<void> {
     // the one lock order: task row (paused for a lasting reason), then the task run
     await lockTaskRow(this.db, taskId);
-    await this.skipIn(this.db, runId, taskId, reason);
+    // A failed binding releases its transaction before unstart. Another
+    // replica may already have queued the prompt while the run is pending.
+    await this.skipIn(this.db, runId, taskId, reason, binding);
   }
 
   /**
@@ -841,12 +852,14 @@ export class AutomationFirer {
     runId: string,
     taskId: string,
     reason: TaskRunSkipReason,
+    onlyIfUnbound = false,
   ): Promise<void> {
     const r = await t
       .updateTable("automation_runs")
       .set({ status: "skipped", skip_reason: reason, fired_at: null })
       .where("id", "=", runId)
       .where("status", "=", "pending")
+      .$if(onlyIfUnbound, (q) => q.where("conversation_id", "is", null))
       .executeTakeFirst();
     if (Number(r.numUpdatedRows) === 0) return;
     if (LASTING.has(reason))

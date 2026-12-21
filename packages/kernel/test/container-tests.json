@@ -1,6 +1,7 @@
 [
   "admin/m6-segment2.dual.test.ts",
   "automations/dispatch.dual.test.ts",
+  "automations/kubernetes-enrollment.dual.test.ts",
   "automations/scan.dual.test.ts",
   "background/permission-lifetime.dual.test.ts",
   "background/poll.dual.test.ts",

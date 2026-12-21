@@ -6,10 +6,11 @@ import type { DeviceKubernetesEnrollment } from "../sandbox/kubernetes/enrollmen
 const unavailable = "Verify the current Kubernetes device enrollment before retrying.";
 
 // A single binding attempt only. The database remains authoritative on reentry.
+type Engine = Awaited<ReturnType<DeviceKubernetesEnrollment["current"]>>;
 const prepared = new AsyncLocalStorage<{
   orgId: string;
   accountId: string;
-  engine: Awaited<ReturnType<DeviceKubernetesEnrollment["current"]>>;
+  engine: Engine | null;
 }>();
 
 class EnrollmentRequired extends ApiError {
@@ -29,7 +30,7 @@ export function requireDeviceEngine(
 ) {
   const proof = prepared.getStore();
   if (!proof) throw new EnrollmentRequired(orgId, accountId, enrollment);
-  if (proof.orgId !== orgId || proof.accountId !== accountId)
+  if (!proof.engine || proof.orgId !== orgId || proof.accountId !== accountId)
     throw new ApiError("device.unavailable", unavailable);
   return proof.engine;
 }
@@ -46,11 +47,13 @@ export function WithDeviceEnrollment() {
       } catch (error) {
         if (!(error instanceof EnrollmentRequired)) throw error;
         const { orgId, accountId, enrollment } = error;
-        let engine: Awaited<ReturnType<DeviceKubernetesEnrollment["current"]>>;
+        let engine: Engine | null;
         try {
           engine = await enrollment.current(AbortSignal.timeout(30000));
         } catch {
-          throw new ApiError("device.unavailable", unavailable);
+          // A peer may have bound the run while this replica was outside
+          // the transaction. Refuse only if the locked retry still needs us.
+          engine = null;
         }
         return prepared.run({ orgId, accountId, engine }, () => write.apply(this, args));
       }
