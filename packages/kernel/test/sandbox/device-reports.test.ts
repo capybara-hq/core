@@ -3,7 +3,13 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { DeviceProvider, DeviceRef, DeviceReport } from "@capybara-hq/plugin-sdk";
+import {
+  DEFAULT_SANDBOX_ROOTS,
+  type DeviceProvider,
+  type DeviceRef,
+  type DeviceReport,
+} from "@capybara-hq/plugin-sdk";
+import { DEVICE_DIAL_IN_PROTOCOL } from "@capybara-hq/plugin-sdk/device-protocol";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
@@ -12,6 +18,11 @@ import { type KernelConfig, KernelConfigSchema } from "../../src/config/schema.j
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
+import {
+  deviceProviderCodec,
+  parseDeviceCall,
+  parseDeviceDescriptor,
+} from "../../src/extensions/isolated/codecs/device-provider.js";
 import type { DeviceReports } from "../../src/sandbox/device-reports.js";
 import type { DeviceProviderEntry } from "../../src/sandbox/providers.js";
 import type { SandboxService } from "../../src/sandbox/sandbox.service.js";
@@ -196,6 +207,50 @@ function watchRefreshes(): Promise<{ changed: boolean }>[] {
 }
 
 describe("the stored device report", () => {
+  it("keeps dispatch fences out of isolated local reports on create and resume", async () => {
+    const descriptor = parseDeviceDescriptor(
+      "device-local",
+      {
+        declarations: {
+          owner: true,
+          privateHosts: true,
+          outsideSandbox: true,
+          hostServices: true,
+          egressAllowlist: false,
+        },
+        methods: Object.keys(deviceProviderCodec.methods).filter((m) => !m.endsWith(".leased")),
+      },
+      { protocol: DEVICE_DIAL_IN_PROTOCOL },
+    );
+    const s = service();
+    const id = await seedDevice(raw, orgId, accountId);
+    const create = fake.create.bind(fake);
+    vi.spyOn(entry.impl, "create").mockImplementation(async (args) => ({
+      ...(await create(args)),
+      roots: DEFAULT_SANDBOX_ROOTS,
+    }));
+    const refs: DeviceRef[] = [];
+    answer = async (device) => {
+      refs.push(device);
+      return report(String(refs.length));
+    };
+    await run(s, id);
+    expect(await s.suspendIdle(later(DAY))).toBe(1);
+    await run(s, id);
+    expect(refs).toHaveLength(2);
+    const parse = (device: DeviceRef) =>
+      parseDeviceCall({ method: "report", args: { device } }, { descriptor });
+    for (const ref of refs) {
+      expect(parse(ref).args).toEqual({ device: ref });
+      const { handle } = ref;
+      if (!handle) throw new Error("Missing instance handle");
+      expect(handle).toStrictEqual({ id: expect.any(String), roots: DEFAULT_SANDBOX_ROOTS });
+      expect(() => parse({ ...ref, handle: { ...handle, networkFence: { token: 1 } } })).toThrow(
+        "Invalid isolated RPC frame",
+      );
+    }
+  });
+
   it("a first use stores the provider's report; read returns it without calling the provider", async () => {
     const s = service();
     const id = await seedDevice(raw, orgId, accountId);
