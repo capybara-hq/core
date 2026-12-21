@@ -22,7 +22,8 @@ function gate() {
 export class MultipartGates {
   private readonly creates = new Map<string, { socket: Socket; id: string }>();
   private readonly delivery = gate();
-  private readonly replies = gate();
+  private readonly replies = { known: gate(), pending: gate() };
+  private readonly blocked = new Set<"known" | "pending">();
   private known?: string;
   private pending?: string;
   private watching = false;
@@ -34,7 +35,9 @@ export class MultipartGates {
   private accepted = 0;
   private unrelated = 0;
   pendingHeld = false;
-  heldReplies = 0;
+  get heldReplies() {
+    return this.blocked.size;
+  }
   invalid = false;
   lostDeletes = 0;
   arm(known: string, pending: string) {
@@ -113,15 +116,26 @@ export class MultipartGates {
     await closed;
   }
   async holdReply(url: URL) {
-    if (url.pathname !== this.known && url.pathname !== this.pending) return;
-    this.heldReplies++;
-    await this.replies.promise;
-    this.heldReplies--;
+    const label =
+      url.pathname === this.known ? "known" : url.pathname === this.pending ? "pending" : undefined;
+    if (!label) return;
+    if (this.blocked.has(label)) this.invalid = true;
+    this.blocked.add(label);
+    await this.replies[label].promise;
+    this.blocked.delete(label);
+  }
+  waiting(label: "known" | "pending") {
+    return this.blocked.has(label);
   }
   deliverId() {
     this.delivery.resolve();
   }
-  acknowledge() {
-    this.replies.resolve();
+  acknowledge(label: "known" | "pending") {
+    this.replies[label].resolve();
+  }
+  releaseAll() {
+    this.deliverId();
+    this.acknowledge("known");
+    this.acknowledge("pending");
   }
 }

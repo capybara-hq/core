@@ -7,7 +7,7 @@ import { expect, it, vi } from "vitest";
 import { resolveUpstreamTarget } from "../../../kernel/src/extensions/isolated/pg-upstream-target.js";
 import { waitFor } from "../../src/kernel-helpers.js";
 import { browser, gateway, host, StorageTraffic } from "../storage-gateway.js";
-import { lostUpload, verifyOwners } from "./acceptance.js";
+import { collectEvidence, knownConfirmed, lostUpload, verifyOwners } from "./acceptance.js";
 import { createOwned, roleMounts, slotMount } from "./containers.js";
 import {
   commandFailure,
@@ -344,7 +344,11 @@ it("holds the ID and abort replies independently on persistent downstream TLS", 
   expect(acknowledged).toBe(0);
   expect(gw.traffic.complete()).toBe(true);
   expect(gw.gates.newConnections).toBe(0);
-  gw.gates.acknowledge();
+  gw.gates.acknowledge("known");
+  await abort;
+  expect(acknowledged).toBe(1);
+  expect(gw.gates.waiting("pending")).toBe(true);
+  gw.gates.acknowledge("pending");
   await Promise.all([abort, other]);
   expect(acknowledged).toBe(2);
 });
@@ -589,4 +593,138 @@ it("never forwards hold errors, echoed suffixes or object metadata", () => {
     state: "failed",
     error: "Isolated RPC call refused",
   });
+});
+
+it.each([0, 2])("rejects %i pending begin failures", (count) => {
+  const { a, b } = owners();
+  if (!a.uploads.pending) throw new Error("Missing pending evidence");
+  a.current.beginFailed = a.uploads.pending.beginFailed = count;
+  expect(() => verifyOwners(a, b)).toThrow();
+});
+
+it("refuses a pending terminal while only the known reply is released", () => {
+  const { a } = owners();
+  expect(() => knownConfirmed(a)).toThrow();
+  const { role, emit } = trace();
+  emit(9, "response", 130, response);
+  emit(9, "terminal", 140, { ...terminal, cancelledAtMs: 112 });
+  expect(() => knownConfirmed(role.report())).toThrow();
+  const known = trace();
+  expect(knownConfirmed(known.role.report())).toBe(false);
+  known.emit(7, "terminal", 150, terminal);
+  expect(knownConfirmed(known.role.report())).toBe(true);
+});
+
+function observation() {
+  const { a, b } = owners();
+  const traffic = new StorageTraffic();
+  for (const id of ["first", "second"]) {
+    const url = new URL(`${partial}?uploadId=${id}`);
+    traffic.response(
+      "POST",
+      new URL(`${partial}?uploads`),
+      200,
+      `<UploadId>${id}</UploadId>`,
+      socket,
+    );
+    traffic.request("DELETE", url, socket);
+    traffic.response("DELETE", url, 204);
+  }
+  const empty = { objects: 0, active: 0, matched: false };
+  return {
+    gw: { traffic, gates: new MultipartGates(), counts: { held: 1, released: 1 } },
+    prepare: vi.fn(async () => {}),
+    gate: vi.fn(async () => {}),
+    unavailable: vi.fn(async () => {}),
+    idle: vi.fn(async () => {}),
+    read: vi.fn(async (replica: "A" | "B") => (replica === "A" ? a : b)),
+    inspect: vi.fn(async () => ({
+      known: empty,
+      pending: empty,
+      lost: { objects: 0, active: 1, matched: true },
+    })),
+    dispose: vi.fn(async () => {}),
+  };
+}
+
+it("collects independent failures and always attempts disposal without echoing exceptions", async () => {
+  const steps = observation();
+  const fail = new Error("private path and storage details");
+  steps.gate.mockRejectedValue(fail);
+  steps.unavailable.mockRejectedValue(fail);
+  steps.idle.mockRejectedValue(fail);
+  steps.inspect.mockRejectedValue(fail);
+  steps.dispose.mockRejectedValue(fail);
+  const { b } = owners();
+  b.current.cleanupFailed = 0;
+  steps.read.mockImplementation(async (replica) => {
+    if (replica === "A") throw fail;
+    return b;
+  });
+  const failure = await collectEvidence(steps).then(
+    () => "",
+    (e) => e.message,
+  );
+  for (const label of [
+    "gate",
+    "unavailable A",
+    "idle B",
+    "read A",
+    "terminal B",
+    "operator inspection",
+    "operator dispose",
+  ])
+    expect(failure).toContain(label);
+  expect(failure).not.toContain("private");
+  expect(steps.dispose).toHaveBeenCalledTimes(1);
+  expect(steps.idle).toHaveBeenCalledTimes(2);
+});
+
+it("emits only whitelisted counts and elapsed times on success", async () => {
+  const summary = await collectEvidence(observation());
+  expect(summary).toEqual({
+    A: { known: { rejectionMs: 25, cleanupMs: 40 }, pending: { rejectionMs: 28, cleanupMs: 28 } },
+    B: { markIsConservativeUpperBound: true, lost: { rejectionMs: 25, cleanupMs: 40 } },
+    wire: {
+      initiated: 2,
+      deletes: 2,
+      responses: 2,
+      matched: 2,
+      responseFailures: 0,
+      wrongSocket: 0,
+      newConnections: 0,
+      lostDeletes: 0,
+      released: 1,
+    },
+    residual: { known: 0, pending: 0, lost: 1, objects: 0 },
+  });
+});
+
+it("inspects before disposing even after a preparation failure", async () => {
+  const steps = observation();
+  steps.prepare.mockRejectedValue(new Error("secret"));
+  steps.dispose.mockRejectedValue(new Error("sensitive"));
+  await expect(collectEvidence(steps)).rejects.toThrow(
+    /^Multipart acceptance failed \(operator dispose, preparation\)$/,
+  );
+  expect(steps.gate).not.toHaveBeenCalled();
+  expect(steps.read).toHaveBeenCalledTimes(2);
+  expect(steps.inspect).toHaveBeenCalledBefore(steps.dispose);
+});
+
+it("preserves concurrent wire, owner and residue failures when disposal also fails", async () => {
+  const steps = observation();
+  steps.gw.gates.invalid = true;
+  const { a, b } = owners();
+  a.current.beginFailed = 0;
+  steps.read.mockImplementation(async (role) => (role === "A" ? a : b));
+  const inspect = steps.inspect.getMockImplementation();
+  if (!inspect) throw new Error("Missing inspection");
+  const state = await inspect();
+  state.known.active = 1;
+  steps.inspect.mockResolvedValue(state);
+  steps.dispose.mockRejectedValue(new Error("private"));
+  await expect(collectEvidence(steps)).rejects.toThrow(
+    /^Multipart acceptance failed \(operator dispose, residue, terminal A, wire\)$/,
+  );
 });

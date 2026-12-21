@@ -14,7 +14,7 @@ import {
 } from "../src/containers.js";
 import { createLocalAccount, testKernelConfigInput, waitFor } from "../src/kernel-helpers.js";
 import { prepareRlsTestDb, registerTestExtensionNames } from "../src/rls-test-db.js";
-import { operator, verifyOwners } from "./personal-storage/acceptance.js";
+import { collectEvidence, knownConfirmed, operator } from "./personal-storage/acceptance.js";
 import { type Fault, images, type Replica } from "./personal-storage/containers.js";
 import { store } from "./personal-storage/fixture.js";
 import { healthyKey, knownKey, lostKey, pendingKey } from "./personal-storage/gates.js";
@@ -278,7 +278,7 @@ describe.skipIf(process.env.CAPYBARA_TEST_PERSONAL_STORAGE !== "1")(
         expect(gates.live(path(key))).toBe(true);
         expect(await held(r, hold)).toEqual({ state: "pending" });
       }
-      try {
+      const prepare = async () => {
         // Lose just the reserved socket. Ordinary part and completion requests
         // must still work. Finish the read-back before measuring reconnects.
         await begin(b, healthyKey, "healthy");
@@ -339,7 +339,8 @@ describe.skipIf(process.env.CAPYBARA_TEST_PERSONAL_STORAGE !== "1")(
         });
         expect(gates.pendingHeld).toBe(true);
         expect(gates.invalid).toBe(false);
-
+      };
+      const gate = async () => {
         const cancelled = async (r: Replica, holds: string[]) => {
           for (const hold of holds) {
             await waitFor(
@@ -382,103 +383,60 @@ describe.skipIf(process.env.CAPYBARA_TEST_PERSONAL_STORAGE !== "1")(
         expect(await b.ask("mark")).toBe(true);
         const sent = performance.now();
         expect(await a.ask("revoke", revision)).toBe(200);
-        let gateFailure: unknown;
-        try {
-          // IPC commands are sequential within a replica. Do not unblock
-          // either transport until both callers and the download have stopped.
-          const results = await Promise.allSettled([
-            cancelled(a, ["known", "pending"]),
-            cancelled(b, ["read", "lost"]),
-            waitFor(async () => gw.counts.released === 1, REVOCATION_BOUND_MS, "held GET to close"),
-          ]);
-          for (const result of results) if (result.status === "rejected") throw result.reason;
-          const before = await report(a);
-          expect(before.uploads.pending?.responseAt).toBeUndefined();
-          expect(before.uploads.known?.terminal).toBeUndefined();
-          expect(before.uploads.pending?.terminal).toBeUndefined();
-          expect(gates.pendingHeld).toBe(true);
-          expect(gates.live(path(pendingKey))).toBe(true);
-          gates.deliverId();
-          await waitFor(async () => gates.heldReplies === 2, 5000, "two DELETE replies held");
-          expect(traffic.complete(), JSON.stringify(traffic.multipart())).toBe(true);
-          const blocked = await report(a);
-          expect(blocked.uploads.known?.terminal).toBeUndefined();
-          expect(blocked.uploads.pending?.terminal).toBeUndefined();
-        } catch (err) {
-          gateFailure = err ?? new Error("Multipart gate failed");
-        } finally {
-          gates.deliverId();
-          gates.acknowledge();
-        }
-        await Promise.all(
-          [a, b].map(async (r) => {
-            await unavailable(r);
-            await r.idle();
-          }),
-        );
-        // Post-exit observation only. It grants no cleanup time or authority.
-        // Deadlines come exclusively from the owning role's monotonic stamps.
-        const [download, multipart, owners] = await Promise.allSettled([
-          waitFor(async () => gw.counts.released === 1, 10000, "held GET to close"),
-          waitFor(async () => traffic.complete(), 10000, "all multipart aborts to succeed"),
-          waitFor(
-            async () => {
-              const [left, right] = await Promise.all([report(a), report(b)]);
-              return (
-                left.uploads.known?.terminal &&
-                left.uploads.pending?.terminal &&
-                right.uploads.lost?.terminal
-              );
-            },
-            10000,
-            "owner terminal events",
-          ),
-        ]);
-        const storeState = await inspector.inspect();
-        const [left, right] = await Promise.all([report(a), report(b)]);
-        const evidence = {
-          ...gw.counts,
-          ...traffic.multipart(),
-          complete: traffic.complete(),
-          downloadClosedInTime: download.status === "fulfilled",
-          abortsConfirmedInTime: multipart.status === "fulfilled",
-          ownersObserved: owners.status === "fulfilled",
-          newConnections: gates.newConnections,
-          gateInvalid: gates.invalid,
-          lostDeletes: gates.lostDeletes,
-          storeState,
-          left,
-          right,
-        };
-        const empty = { objects: 0, active: 0, matched: false };
-        expect(evidence, JSON.stringify(evidence)).toMatchObject({
-          held: 1,
-          released: 1,
-          initiated: 2,
-          deletes: 2,
-          responses: 2,
-          matched: 2,
-          wrongSocket: 0,
-          responseFailures: 0,
-          complete: true,
-          downloadClosedInTime: true,
-          abortsConfirmedInTime: true,
-          ownersObserved: true,
-          newConnections: 0,
-          gateInvalid: false,
-          lostDeletes: 0,
-          storeState: { known: empty, pending: empty, lost: open },
-        });
-        if (gateFailure !== undefined) throw gateFailure;
-        verifyOwners(left, right);
-      } finally {
-        gates.deliverId();
-        gates.acknowledge();
-        await inspector.dispose();
-      }
 
+        // IPC commands are sequential within a replica. Do not unblock
+        // either transport until both callers and the download have stopped.
+        const results = await Promise.allSettled([
+          cancelled(a, ["known", "pending"]),
+          cancelled(b, ["read", "lost"]),
+          waitFor(async () => gw.counts.released === 1, REVOCATION_BOUND_MS, "held GET to close"),
+        ]);
+        for (const result of results) if (result.status === "rejected") throw result.reason;
+        const before = await report(a);
+        expect(before.uploads.pending?.responseAt).toBeUndefined();
+        expect(before.uploads.known?.terminal).toBeUndefined();
+        expect(before.uploads.pending?.terminal).toBeUndefined();
+        expect(gates.pendingHeld).toBe(true);
+        expect(gates.live(path(pendingKey))).toBe(true);
+        gates.deliverId();
+        // Both acknowledgement checks share one deadline. The owner also
+        // enforces the earlier deadline measured from its first cancellation.
+        const until = performance.now() + REVOCATION_BOUND_MS;
+        await waitFor(
+          async () => gates.waiting("known") && gates.waiting("pending"),
+          until - performance.now(),
+          "two DELETE replies held",
+        );
+        expect(traffic.complete()).toBe(true);
+        const blocked = await report(a);
+        expect(blocked.uploads.known?.terminal).toBeUndefined();
+        expect(blocked.uploads.pending?.terminal).toBeUndefined();
+        expect(gates.waiting("known") && gates.waiting("pending")).toBe(true);
+        gates.acknowledge("known");
+        await waitFor(
+          async () => knownConfirmed(await report(a)),
+          until - performance.now(),
+          "only the known owner confirmed",
+        );
+        expect(performance.now()).toBeLessThanOrEqual(until);
+        expect(gates.waiting("known")).toBe(false);
+        expect(gates.waiting("pending")).toBe(true);
+        gates.acknowledge("pending");
+      };
+      const replicas = { A: a, B: b };
+      const summary = await collectEvidence({
+        gw,
+        prepare,
+        gate,
+        unavailable: (role) => unavailable(replicas[role]),
+        idle: (role) => replicas[role].idle(),
+        read: (role) => report(replicas[role]),
+        inspect: inspector.inspect,
+        dispose: inspector.dispose,
+      });
       await using resources = new AsyncDisposableStack();
       await stack.start(resources, "revoked");
+      console.log("Personal storage cancellation", JSON.stringify(summary));
     });
   },
 );
