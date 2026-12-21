@@ -73,5 +73,5 @@ it("accepts only named plugin icons on conversation targets", () => {
     "data:image/svg+xml,%3Csvg/%3E",
     "data:image/png;base64,AAAA",
   ])
-    expect(parsedIcon(value), value).toBeUndefined();
+    expect(parsedIcon(value), JSON.stringify(value)).toBeUndefined();
 });
