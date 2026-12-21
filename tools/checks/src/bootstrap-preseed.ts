@@ -5,6 +5,7 @@ import {
   bootstrapManifestSha256,
   bootstrapPinInputs,
   freshBootstrapReview,
+  personalComposeCleanup,
   REVIEW_CONTRACT_VERSION,
   readBootstrapManifest,
 } from "@capybara-hq/kernel";
@@ -103,6 +104,13 @@ export async function checkBootstrapPreseed(root: string): Promise<Finding[]> {
     );
     return findings;
   }
+  const personal = preseed.reviews?.personal_storage;
+  if (
+    manifest.plugins.some((p) => p.name === "object-store-s3" && p.required) &&
+    (typeof personal !== "string" || !HASH.test(personal) || hashes.includes(personal))
+  ) {
+    findings.push(at(PRESEED_FILE, 1, `needs a separate personal_storage review; ${FIX}`));
+  }
   const want = `'\${CAPYBARA_BOOTSTRAP_APPROVED_REVIEWS:-${JSON.stringify(hashes)}}'`;
   const lines = (await readFile(join(root, COMPOSE_FILE), "utf8")).split("\n");
   const index = lines.findIndex((l) => /^\s*CAPYBARA_BOOTSTRAP__APPROVED_REVIEWS:/.test(l));
@@ -135,8 +143,14 @@ export async function checkBootstrapPreseedHashes(
   const manifest = await readBootstrapManifest(join(root, MANIFEST_FILE));
   const inputs = await bootstrapPinInputs(manifest, archives, maxBytes);
   const findings: Finding[] = [];
-  for (const host of HOSTS) {
-    const review = freshBootstrapReview(inputs, host);
+  const hosts = manifest.plugins.some((p) => p.name === "object-store-s3" && p.required)
+    ? ([...HOSTS, "personal_storage"] as const)
+    : HOSTS;
+  for (const host of hosts) {
+    const review =
+      host === "personal_storage"
+        ? freshBootstrapReview(inputs, host, personalComposeCleanup())
+        : freshBootstrapReview(inputs, host);
     if (!review.complete) {
       const missing = review.entries.filter((e) => e.status === "unavailable");
       findings.push({

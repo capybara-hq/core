@@ -51,7 +51,11 @@ async function fixture(
       isolatedSince: ISOLATED_SINCE,
       isolatedSurfaceSince: ISOLATED_SURFACE_SINCE,
       isolatedDeviceTransportsSince: ISOLATED_DEVICE_TRANSPORTS_SINCE,
-      reviews: { not_configured: a, available: b },
+      reviews: {
+        not_configured: a,
+        available: b,
+        personal_storage: `bootstrap:v1:${"c".repeat(64)}`,
+      },
       ...over.preseed,
     }),
   );
@@ -76,6 +80,17 @@ describe("bootstrap-preseed", () => {
     expect(await checkBootstrapPreseed(repo)).toEqual([]);
   });
 
+  it("requires a distinct review for the required personal store", async () => {
+    for (const personal_storage of [undefined, "old", a, b]) {
+      expect(
+        await rules(
+          await fixture({
+            preseed: { reviews: { not_configured: a, available: b, personal_storage } },
+          }),
+        ),
+      ).toEqual([["docker/bootstrap-preseed.json", expect.stringMatching(/personal_storage/)]]);
+    }
+  });
   it("passes for a consistent fixture", async () => {
     expect(await rules(await fixture())).toEqual([]);
   });

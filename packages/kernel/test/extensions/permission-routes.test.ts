@@ -851,6 +851,11 @@ describe("inventory and revocation", () => {
         payload,
       });
     const revision = { version: "1.0.0", sha512: digest };
+    const generation = (await entryOf()).grant.generation;
+    const successor = await revoke({ revision, generation: generation + 1 });
+    expect(successor.statusCode, successor.body).toBe(409);
+    expect(successor.json().error.code).toBe("extension.permission_review_stale");
+    expect((await entryOf()).grant).toMatchObject({ generation, state: "approved" });
     const unknown = await revoke({ revision, keys: ["permissions.secrets"] });
     expect(unknown.statusCode, unknown.body).toBe(409);
     expect(unknown.json()).toMatchObject({ error: { code: "extension.permission_keys_unknown" } });
@@ -877,7 +882,7 @@ describe("inventory and revocation", () => {
     const whole = await k.http.inject({
       method: "POST",
       url: "/api/v1/admin/extension-permissions/pr-revoke/revoke",
-      payload: { revision },
+      payload: { revision, generation },
       headers: { authorization: `Bearer ${pat.token}` },
     });
     expect(whole.statusCode, whole.body).toBe(200);

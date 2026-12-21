@@ -56,7 +56,7 @@ it("preflights the first bootstrap enable but admits only its persisted required
           [other, unrelated],
         ]);
         const pins = await bootstrapPinInputs(manifest, packages, config.packages.maxBytes);
-        const personal = freshBootstrapReview(pins, "personal_storage");
+        const personal = freshBootstrapReview(pins, "personal_storage", { scope: "public" });
         expect(personal.complete).toBe(true);
         const enable = cli.ops.enableUnlessOccupied.bind(cli.ops);
         const first = vi
@@ -84,6 +84,19 @@ it("preflights the first bootstrap enable but admits only its persisted required
         const inputs = await service.collect({ manifest, network: false, declared: false });
         const review = await service.review(inputs);
         expect(review.hash).toBe(personal.hash);
+        const wrong = freshBootstrapReview(pins, "personal_storage", {
+          scope: "private",
+          alias: "object-store",
+          endpoint: {
+            origin: "http://seaweedfs-s3:8333",
+            pathPrefix: "/",
+            allowLoopback: false,
+            plugins: [name],
+          },
+        });
+        await expect(service.approve(inputs, wrong.hash, "config")).rejects.toMatchObject({
+          code: "stale",
+        });
         expect((await service.gate(review)).missingRequired.length).toBeGreaterThan(0);
         for (const host of ["available", "not_configured"] as const) {
           await expect(
@@ -93,6 +106,12 @@ it("preflights the first bootstrap enable but admits only its persisted required
         const profile = await profileKey("personal_storage");
         await expect(lease.start(profile)).rejects.toThrow(/profile/);
         expect((await service.approve(inputs, personal.hash, "config")).granted).toHaveLength(2);
+        expect(
+          await db
+            .selectFrom("extension_profile")
+            .select(["batch", "profile"])
+            .executeTakeFirstOrThrow(),
+        ).toEqual({ profile, batch: personal.hash });
         expect((await service.approve(inputs, personal.hash, "config")).granted).toHaveLength(0);
         expect((await service.gate(await service.review(inputs))).missingRequired).toEqual([]);
         expect((await cli.permissions.review(name)).placement.server).toBe("isolated");

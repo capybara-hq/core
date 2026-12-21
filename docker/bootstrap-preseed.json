@@ -47,6 +47,6 @@
   "reviews": {
     "not_configured": "bootstrap:v1:9f91dbc35dfcec3aecc12b8282df18ce0dd8651e2eeeffcdcb6d703b5ef3f6b3",
     "available": "bootstrap:v1:8f31104200ca239b128b10020c2c13eb14d9da278f29a78059610bf37074ea6f",
-    "personal_storage": "bootstrap:v1:f93f1c8854811529412a6e3f02eed6344182ec96cffef63a564c0c6df3f8dc82"
+    "personal_storage": "bootstrap:v1:0d0f2025bd4ce1a1f85b108872322d0dc52bc69602314a57428142409aeaaed6"
   }
 }

@@ -48,9 +48,10 @@ import type {
   PermissionRestoreInput,
   PermissionRestoreResult,
   PermissionReviewView,
+  PermissionRevokeInput,
   PermissionRevokeResult,
 } from "./permissions.schemas.js";
-import { installedStorage } from "./personal-storage.js";
+import { installedStorage, STORAGE_PLUGIN } from "./personal-storage.js";
 import { ExtensionRegistry } from "./registry.js";
 import { ExtensionRevisionApprovals, scopeWider } from "./revision-approvals.js";
 import {
@@ -59,6 +60,7 @@ import {
   ExtensionRevisionGrants,
   effectiveKeys,
   effectiveRealms,
+  isLive,
   type RevisionGrant,
   RevisionGrantError,
   type RevisionIdentity,
@@ -117,6 +119,45 @@ const stale = (name: string) =>
     "extension.permission_review_stale",
     `The permission review of extension ${name} is out of date (its revision, the approved grant, the host isolation or the scope changed); review it again`,
   );
+
+/** Called within the authorized transaction before the revoke reads the live grant. */
+export async function lockRevocationGeneration(
+  kdb: KernelDb,
+  installLock: PluginInstallLock,
+  revision: RevisionIdentity,
+  generation: number | undefined,
+  personalHost: boolean,
+) {
+  if (revision.plugin !== STORAGE_PLUGIN && generation === undefined) return;
+  // Serialize a reopen with this comparison. A replacement may have removed
+  // the personal marker, so an omitted generation must also check history.
+  await installLock.lock(revision.plugin);
+  const grants = kdb.db
+    .selectFrom("extension_revision_grants")
+    .where("plugin", "=", revision.plugin)
+    .where("version", "=", revision.version)
+    .where("sha512", "=", revision.sha512);
+  if (
+    generation === undefined &&
+    !personalHost &&
+    !(await grants
+      .select("generation")
+      .where("personal_storage", "is not", null)
+      .executeTakeFirst())
+  )
+    return;
+  const current = await grants
+    .select(["generation", "state"])
+    .orderBy("generation", "desc")
+    .limit(1)
+    .forNoKeyUpdate()
+    .executeTakeFirst();
+  if (!current || generation !== current.generation || !isLive(current.state))
+    throw new ApiError(
+      "extension.permission_review_stale",
+      "Read the current grant generation from the extension permission inventory before revoking.",
+    );
+}
 
 function restoreBlocked(name: string, reason: string): ApiError {
   return new ApiError(
@@ -609,12 +650,7 @@ export class ExtensionPermissions {
   async revoke(
     actor: string,
     name: string,
-    body: {
-      revision: { version: string; sha512: string };
-      keys?: string[] | undefined;
-      reason?: string | undefined;
-      suspectedCompromise?: boolean | undefined;
-    },
+    body: PermissionRevokeInput,
     opts: { actorTokenId?: string } = {},
   ): Promise<PermissionRevokeResult> {
     const revision = { plugin: name, ...body.revision };
@@ -628,7 +664,7 @@ export class ExtensionPermissions {
     };
     let outcome: Awaited<ReturnType<ExtensionRevocations["revoke"]>>;
     try {
-      outcome = await this.revokeIn(actor, revision, body.keys, by);
+      outcome = await this.revokeIn(actor, revision, body, by);
     } catch (err) {
       if (err instanceof RevisionGrantError) {
         if (err.code === "unknown_keys") {
@@ -662,10 +698,17 @@ export class ExtensionPermissions {
   private async revokeIn(
     actor: string,
     revision: RevisionIdentity,
-    keys: string[] | undefined,
+    { keys, generation }: PermissionRevokeInput,
     by: Parameters<ExtensionRevocations["revoke"]>[1],
   ): Promise<Awaited<ReturnType<ExtensionRevocations["revoke"]>>> {
     await this.adminLock.lockAndAuthorize(actor);
+    await lockRevocationGeneration(
+      this.kdb,
+      this.installLock,
+      revision,
+      generation,
+      this.config.get().extensionHost.personalStorage,
+    );
     return keys
       ? this.revocations.revokeKeys(revision, keys, by)
       : this.revocations.revoke(revision, by);

@@ -98,7 +98,7 @@ export class ExtensionPermissionOperations implements OnModuleInit {
       defineOperation({
         id: "extensions.revoke-permissions",
         description:
-          "Revoke permissions of an installed extension revision's grant on the platform (super admin): listed keys (a realm's full access is its execution.full-access:<realm> key) or the whole grant. Revoking only narrows; restoring needs a new review by a person. Each replica refuses the revoked keys within 5 seconds; a revoked whole grant, or a revoked server full access the remaining grant cannot run without, unloads the extension until a new review.",
+          "Revoke permissions of an installed extension revision's grant on the platform (super admin): listed keys (a realm's full access is its execution.full-access:<realm> key) or the whole grant. Pass the inventory grant generation for personal storage. Revoking only narrows; restoring needs a new review by a person. Each replica refuses the revoked keys within 5 seconds; a revoked whole grant, or a revoked server full access the remaining grant cannot run without, unloads the extension until a new review.",
         input: z.object({ name: NameInput.shape.name, ...PermissionRevokeBody.shape }).strict(),
         example: {
           name: "model-anthropic",
@@ -117,6 +117,10 @@ export class ExtensionPermissionOperations implements OnModuleInit {
             : `Revoke the whole grant of extension ${i.name} ${i.revision.version}`,
         }),
         errors: [
+          {
+            code: "extension.permission_review_stale",
+            next: "Read extensions.permission-inventory and confirm the current grant generation.",
+          },
           {
             code: "extension.permission_keys_unknown",
             next: "Read extensions.permission-inventory for the revision's serving keys.",

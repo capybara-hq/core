@@ -10,6 +10,7 @@ import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { PluginInstallLock } from "../../src/extensions/locks.js";
 import { ensureMigrated } from "../../src/extensions/migrate-lock.js";
+import { lockRevocationGeneration } from "../../src/extensions/permissions.service.js";
 import { ExtensionRevisionGrants } from "../../src/extensions/revision-grants.js";
 import {
   CleanupFenceError,
@@ -52,11 +53,12 @@ async function fixture(upgrade = false) {
     resources.defer(() => db.destroy());
     const { db: kdb, txHost, xactLock } = databaseHandles(db, createLogger("error"));
     const grants = new ExtensionRevisionGrants(kdb, txHost, NO_OUTBOX);
-    const store = new StorageCleanupPolicy(kdb, txHost, new PluginInstallLock(xactLock, txHost));
-    const addGrant = () =>
+    const installLock = new PluginInstallLock(xactLock, txHost);
+    const store = new StorageCleanupPolicy(kdb, txHost, installLock);
+    const addGrant = (personal = true) =>
       grants.record({
         revision,
-        personalStorage: tree,
+        personalStorage: personal ? tree : undefined,
         purposes: [{ key: aliasKey, zh: "存储", en: "Store" }],
         realms: {},
         reviewHash: "test",
@@ -131,6 +133,7 @@ async function fixture(upgrade = false) {
     return {
       db,
       store,
+      installLock,
       kdb,
       txHost,
       grants,
@@ -150,6 +153,23 @@ async function fixture(upgrade = false) {
     throw error;
   }
 }
+
+it("requires the observed personal generation even after a generic reopen", async () => {
+  await using f = await fixture();
+  const check = (generation?: number) =>
+    f.txHost.run(() => lockRevocationGeneration(f.kdb, f.installLock, revision, generation, false));
+  const stale = { code: "extension.permission_review_stale", status: 409 };
+  await expect(check()).rejects.toMatchObject(stale);
+  await expect(check(1)).resolves.toBeUndefined();
+  await f.grants.revoke(revision, null);
+  await expect(check(1)).rejects.toMatchObject(stale);
+  await f.addGrant(false);
+  expect((await f.grants.live(revision))?.personalStorage).toBeUndefined();
+  await expect(check()).rejects.toMatchObject(stale);
+  await expect(check(1)).rejects.toMatchObject(stale);
+  await expect(check(2)).resolves.toBeUndefined();
+  expect(await f.grants.live(revision)).toMatchObject({ state: "approved", generation: 2 });
+});
 
 it("upgrades 0308 twice, admits only after first promotion and spends a pre-existing reservation once", async () => {
   await using f = await fixture(true);

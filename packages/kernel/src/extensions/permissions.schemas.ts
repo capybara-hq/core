@@ -122,12 +122,16 @@ export const PermissionApproveBody = PermissionConfirmBody.extend({
 export const PermissionRevokeBody = z
   .object({
     revision: PermissionRevisionBody,
+    /** Inventory grant generation. Required for personal storage, including replacements. */
+    generation: z.int().positive().optional(),
     keys: z.array(z.string().min(1).max(512)).min(1).max(200).optional(),
     /** Shown in the audit. */
     reason: z.string().min(1).max(500).optional(),
     suspectedCompromise: z.boolean().optional(),
   })
   .strict();
+
+export type PermissionRevokeInput = z.infer<typeof PermissionRevokeBody>;
 
 const ContainmentIds = z.array(z.string().min(1).max(256));
 export const BrowserKillContainmentBody = z
