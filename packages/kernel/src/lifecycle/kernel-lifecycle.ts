@@ -49,7 +49,7 @@ import {
   type ReviewedGrants,
 } from "../extensions/isolated/tier.js";
 import { ExtensionLifecycle } from "../extensions/lifecycle.js";
-import { ensureMigrated } from "../extensions/migrate-lock.js";
+import { ensureMigrated, migrationHostServices } from "../extensions/migrate-lock.js";
 import { reviewedPackageFiles } from "../extensions/package-files.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
 import { ExtensionRevocations } from "../extensions/revocation.js";
@@ -409,6 +409,7 @@ export class KernelLifecycle
                   ? undefined
                   : {
                       dir,
+                      hostServices: migrationHostServices(d.section),
                       reviewed: {
                         path: packagePath(d.section.migrations ?? ""),
                         files: await packageFiles(d),

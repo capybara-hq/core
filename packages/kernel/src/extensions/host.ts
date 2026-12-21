@@ -259,6 +259,7 @@ import {
   testIsolatedPointsFor,
   testModelLoadMemberFor,
 } from "./isolation-test-seam.js";
+import { assertHostMigrationGrant, migrationHostServices } from "./migrate-lock.js";
 import { parseLoadGate } from "./org-levels.js";
 import {
   declaredDisplayName,
@@ -806,16 +807,12 @@ async function migratePlugin(
   // The initial admission predates login resolution. Recheck the exact archive before SQL
   // on both the migration command and activation, including credential changes.
   if (archive && hasHostServices(archive)) {
-    const key = archiveKey(manifest, archive);
-    const live = (await readGrantSurfacesByLeaseKey(db, [key])).get(key);
-    const granted = isolatedSectionGrant(
-      { name: manifest.name, version: manifest.version, section: archive.section },
-      live,
+    await assertHostMigrationGrant(
+      db,
+      manifest.name,
+      archiveKey(manifest, archive),
+      migrationHostServices(archive.section),
     );
-    if (!granted.deviceFullAccess)
-      throw new Error(
-        `plugin ${manifest.name}: migrating host services requires device full access`,
-      );
   }
   const schema = pluginSchemaName(manifest.name);
   try {

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import {
   configJsonSchema,
   defineExtension,
+  SDK_VERSION,
   staticManifestOf,
   type ToolHandler,
   type ToolSpec,
@@ -26,25 +27,36 @@ import { z } from "zod";
 import { closeKernelApp, startKernelApp } from "../../src/app.js";
 import { TRIGGER_DISPATCH_JOB, triggerDispatchJobId } from "../../src/automations/job-ids.js";
 import { ClientBuilds } from "../../src/client/client-builds.service.js";
+import { ConfiguredExtensionDbIdentity } from "../../src/db/extension-db.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { DeviceAccessService } from "../../src/device-access/device-access.service.js";
 import { ExtensionAdmin } from "../../src/extensions/admin-view.js";
 import { approvedInstallForDiagnostic } from "../../src/extensions/approved-permissions.js";
 import { openExtensionCli } from "../../src/extensions/cli.js";
 import { EffectiveConfigs } from "../../src/extensions/effective-config.js";
 import { GrantEpoch } from "../../src/extensions/grant-epoch.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
-import { isolatedDeploymentSchema } from "../../src/extensions/isolated/admission.js";
+import { InstallAttempts } from "../../src/extensions/install-attempts.js";
+import { ExtensionInstalls } from "../../src/extensions/installs.js";
+import {
+  assertIsolatedSection,
+  isolatedDeploymentSchema,
+} from "../../src/extensions/isolated/admission.js";
 import { createChildSession } from "../../src/extensions/isolated/child-session.js";
 import { IsolatedLaneConfig } from "../../src/extensions/isolated/lane-config.js";
 import { isolatedRevision } from "../../src/extensions/isolated/revision.js";
 import { IsolationStatusReader } from "../../src/extensions/isolated/status.js";
 import { ExtensionLifecycle } from "../../src/extensions/lifecycle.js";
+import { ensureMigrated, migrationHostServices } from "../../src/extensions/migrate-lock.js";
 import { OrgOverrides } from "../../src/extensions/org-overrides.js";
+import { permissionSetOfPackage, readExtensionPackage } from "../../src/extensions/package.js";
 import { ExtensionRevisionGrants } from "../../src/extensions/revision-grants.js";
+import { buildRevisionReview } from "../../src/extensions/revision-review.js";
 import { ExtensionRevocations } from "../../src/extensions/revocation.js";
 import { ISOLATION_UNAVAILABLE, ReplicaStatusStore } from "../../src/extensions/sources.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
+import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { createLogger } from "../../src/log.js";
 import { MaintenanceProcessor } from "../../src/runtime/maintenance.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
@@ -54,6 +66,7 @@ import { clientPlugin } from "../client/client-env.js";
 import { expectSilentCallbackFenced, seedTwoToolCalls } from "../helpers/extension-tool-step.js";
 import { accountsFor } from "../helpers/identity.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
+import { reviewedMigrationDir } from "../helpers/reviewed-migrations.js";
 import { eventsOf, PW, runConfig } from "../helpers/runs.js";
 import { MemoryObjectStore } from "../storage/memory-store.js";
 
@@ -227,7 +240,21 @@ async function startIsolatedReplicas(o: {
     asPlatform("grant the revision", () =>
       grantPackageRevision(cli.app as never, bytes, { host: "available" }),
     );
-  return { apps, hosts, served, errors, name, orgId, db, install, grant, statusRows, close };
+  return {
+    apps,
+    hosts,
+    served,
+    errors,
+    name,
+    orgId,
+    db,
+    install,
+    grant,
+    statusRows,
+    close,
+    root,
+    dbUrl: postgres.url,
+  };
 }
 
 it("refreshes a warm isolated config on both replicas without changing the other org's version", async () => {
@@ -1120,6 +1147,162 @@ it("delays a trigger event only for a confirmed isolation refusal of an authoriz
     );
     await settleWithoutDelay();
     expect(events).toHaveBeenCalledTimes(1);
+  } finally {
+    await r.close();
+  }
+});
+
+it("expands a host service schema under review intent without starting the target", async () => {
+  const name = "host-stage";
+  const a = await pluginTgz({
+    manifest: { name, version: "1.0.0" },
+    extension: { entry: "export default {}" },
+  });
+  const r = await startIsolatedReplicas({ readiness: [true], name, bytes: a });
+  try {
+    const app = r.apps[0],
+      host = r.hosts[0];
+    if (!app || !host) throw new Error("Missing source replica");
+    await app.get(ExtensionLifecycle).stop();
+    const grants = app.get(ExtensionRevisionGrants);
+    const attempts = app.get(InstallAttempts);
+    const previous = {
+      plugin: name,
+      version: "1.0.0",
+      sha512: createHash("sha512").update(a).digest("hex"),
+    };
+    await asPlatform("promote the serving revision", () => grants.promote(previous));
+    const old = host.current(name);
+    expect(old?.version).toBe("1.0.0");
+    const reviewer = (
+      await accountsFor(r.db).createLocal({
+        login: "stage-reviewer",
+        password: PW,
+        displayName: "Reviewer",
+        superAdmin: true,
+      })
+    ).id;
+    const ddl = "CREATE TABLE IF NOT EXISTS echo_state (id bigint PRIMARY KEY);";
+    const version = "2.0.0";
+    const bytes = await pluginTgz({
+      manifest: { name, version },
+      extension: {
+        manifest: {
+          tables: ["echo_state"],
+          permissions: { deviceAccess: { services: ["echo"], hostServices: ["echo"] } },
+        },
+        section: { migrations: "./migrations" },
+      },
+      files: { "migrations/0001_echo.sql": ddl },
+    });
+    const pkg = await readExtensionPackage(bytes, {
+      maxBytes: 64 * 1024 * 1024,
+      hostSdkVersion: SDK_VERSION,
+    });
+    const revision = {
+      plugin: name,
+      version,
+      sha512: createHash("sha512").update(bytes).digest("hex"),
+    };
+    const set = permissionSetOfPackage(pkg);
+    const review = buildRevisionReview({
+      revision,
+      pkg,
+      set,
+      host: "available",
+      approvalScope: { mode: "all" },
+      publisher: { evidence: "none" },
+    });
+    expect(review.acknowledge).toEqual(["device"]);
+    const { sha256 } = await asPlatform("store the reviewed target", () =>
+      app.get(ExtensionInstalls).ingest(null, bytes, { source: "file", ref: "host-stage" }),
+    );
+    const source = await r.db
+      .selectFrom("extension_installs")
+      .selectAll()
+      .where("name", "=", name)
+      .executeTakeFirstOrThrow();
+    const permit = await app.get(TransactionHost).run(async () =>
+      attempts.prepare({
+        plugin: name,
+        previousSha: source.sha256,
+        sha256,
+        installGeneration: source.install_generation,
+        permissions: set,
+        configHash: await attempts.configHash(name),
+        drainSeconds: 30,
+        reviewer,
+        review,
+        ack: { reviewHash: review.hash, realms: ["device"] },
+      }),
+    );
+    const starts = vi.spyOn(DeviceAccessService.prototype, "ensureHostService");
+    const dir = await mkdtemp(join(r.root, "expand-"));
+    await writeFile(join(dir, "0001_echo.sql"), ddl);
+    const identity = app.get(ConfiguredExtensionDbIdentity);
+    const migration = {
+      ...(await reviewedMigrationDir(dir)),
+      hostServices: migrationHostServices(pkg.section),
+    };
+    expect(migration.hostServices).toEqual(["echo"]);
+    expect(
+      await ensureMigrated(
+        {
+          db: r.db,
+          dbUrl: r.dbUrl,
+          extensionDb: () => identity.resolve(name),
+          bus: { publish: async () => {} },
+        },
+        name,
+        sha256,
+        migration,
+        permit,
+      ),
+    ).toBe("migrated");
+    const attempt = await r.db
+      .selectFrom("extension_install_attempts")
+      .selectAll()
+      .select(sql<number>`extract(epoch from (expires_at-clock_timestamp()))*1000`.as("remaining"))
+      .where("id", "=", permit.attemptId)
+      .executeTakeFirstOrThrow();
+    expect(attempt.migrated_at).not.toBeNull();
+    expect(attempt.review_intent?.realms).toEqual({
+      device: ["permissions.deviceaccess.host:echo"],
+    });
+    expect(await grants.live(revision)).toBeUndefined();
+    // Keep the adapter stub below the real isolated admission gate. No engine runs here.
+    const stub = vi.mocked(isolatedRevision);
+    const ready = stub.getMockImplementation();
+    if (!ready) throw new Error("Missing sandbox adapter");
+    stub.mockImplementation(async (options) => {
+      assertIsolatedSection(options.section, options.grant);
+      return ready(options);
+    });
+    const count = r.served.length;
+    const stage = host.stageInstall({ ...attempt, section: pkg.section }, false);
+    const refusal = await stage.then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(stub.mock.calls.at(-1)?.[0].grant?.deviceFullAccess).not.toBe(true);
+    expect(refusal).toBeInstanceOf(Error);
+    expect((refusal as Error).message).toMatch(/requires trusted execution/);
+    expect(host.current(name)).toBe(old);
+    expect(r.served).toHaveLength(count);
+    expect(starts).not.toHaveBeenCalled();
+    // A new approval invalidates the old warm permit. Hand the approved target to normal convergence.
+    await attempts.abort(name, permit.attemptId);
+    await r.grant(bytes);
+    await r.db
+      .updateTable("extension_installs")
+      .set({ sha256, version, migrated_sha: sha256 })
+      .where("name", "=", name)
+      .execute();
+    await asPlatform("publish the approved revision", () => grants.promote(revision));
+    await host.converge();
+    expect(host.current(name)?.version).toBe(version);
+    expect(stub.mock.calls.at(-1)?.[0].grant?.deviceFullAccess).toBe(true);
+    expect(r.served).toHaveLength(count + 1);
   } finally {
     await r.close();
   }
