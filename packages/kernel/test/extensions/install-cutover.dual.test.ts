@@ -260,20 +260,26 @@ async function cutover(
           .execute(),
       );
     };
-    const failures: string[] = [];
+    const failures: string[][] = [];
     for (const [index, app] of apps.entries()) {
       if (mode === "file") {
         // Introduce a bad startup input after the old revision has started serving.
         const settings = app.get(KernelConfigService);
         Object.assign(settings, { extensionFiles: [name + ".unknown"] });
         settings.get().extensionConfig[name] = { unknown: "file-canary" };
+        const local: string[] = [];
+        failures.push(local);
         const host = app.get(ExtensionHost);
         const stage = host.stageInstall.bind(host);
         vi.spyOn(host, "stageInstall").mockImplementation(async (...args) => {
           try {
             return await stage(...args);
           } catch (err) {
-            failures.push((err as Error).message);
+            local.push((err as Error).message);
+            // The first rejection aborts the shared attempt. Let both hosts finish
+            // validation before either lifecycle can withdraw the other's authority.
+            if (failures.every((errors) => errors.length > 0)) both.open();
+            await both.promise;
             throw err;
           }
         });
@@ -354,11 +360,9 @@ async function cutover(
       ).toEqual([]);
       if (mode === "file") {
         expect(prepared).toBe(0);
-        expect(new Set(failures)).toEqual(
-          new Set([
-            "extensionConfig.revocation-fixture.unknown is supplied from a file but is not a secret field. Set it in configuration instead.",
-          ]),
-        );
+        const expected =
+          "extensionConfig.revocation-fixture.unknown is supplied from a file but is not a secret field. Set it in configuration instead.";
+        expect(failures).toEqual([[expected], [expected]]);
         expect([...serving.values()]).toEqual(["1.0.0", "1.0.0"]);
       }
       if (mode === "churn") expect(Math.max(...checks)).toBe(2);
