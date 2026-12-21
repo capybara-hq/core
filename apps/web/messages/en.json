@@ -5609,6 +5609,7 @@
         "extensionPackageUploaded": "Uploaded an extension package",
         "extensionPermissionsApproved": "Confirmed an extension's permissions",
         "extensionGrantRevoked": "Revoked an extension revision's grant",
+        "extensionStorageCleanupRevoked": "Revoked permission to clean up multipart uploads in personal storage",
         "extensionDbLoginProvisioned": "Provisioned an extension's database login",
         "extensionDbLoginDisabled": "Disabled an extension's database login",
         "extensionDbLoginPurged": "Deleted an extension's database login and data",

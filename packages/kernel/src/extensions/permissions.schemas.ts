@@ -151,8 +151,9 @@ export const PermissionRevokeBody = z
     revision: PermissionRevisionBody,
     /** Inventory grant generation. Required for personal storage, including replacements. */
     generation: z.int().positive().optional(),
-    /** Echo storageCleanup from inventory to withdraw the exact alias or policy. */
-    cleanup: CleanupExpectation.optional(),
+    // Missing fields reach the transaction as stale preconditions (409).
+    // Supplied values and unknown fields still undergo strict validation (400).
+    cleanup: CleanupExpectation.partial().optional(),
     cleanupOnly: z.literal(true).optional(),
     keys: z.array(z.string().min(1).max(512)).min(1).max(200).optional(),
     /** Shown in the audit. */

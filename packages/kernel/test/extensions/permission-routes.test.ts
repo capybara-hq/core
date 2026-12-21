@@ -3097,6 +3097,77 @@ it("withdraws only the observed storage authority across session, platform and t
   expect(await auditRows()).toHaveLength(0);
   const op = k.app.get(PlatformOperations).get("extensions.revoke-permissions");
   if (!op) throw new Error("Missing revocation operation");
+  const token = await k.app
+    .get(ApiTokenService)
+    .createPersonal(rootId, { name: "cleanup preconditions" });
+  const viaToken = (payload: Record<string, unknown>) =>
+    k.http.inject({
+      method: "POST",
+      url,
+      payload,
+      headers: { authorization: `Bearer ${token.token}` },
+    });
+  const snapshot = async () => ({
+    policy: await db.selectFrom("extension_storage_cleanup_policy").selectAll().execute(),
+    grants: await db
+      .selectFrom("extension_revision_grants")
+      .selectAll()
+      .where("plugin", "=", name)
+      .orderBy("generation")
+      .execute(),
+    events: await db
+      .selectFrom("audit_events")
+      .select("id")
+      .where("target", "=", name)
+      .orderBy("id")
+      .execute(),
+  });
+  const missingPreconditions = async (
+    observed: typeof pending,
+    intent: Record<string, unknown>,
+  ) => {
+    const before = await snapshot();
+    for (const field of ["epoch", "alias", "profileGeneration", "state", "deployment"]) {
+      const cleanup = { ...observed.cleanup };
+      delete cleanup[field];
+      const request = { ...observed, ...intent, cleanup };
+      for (const send of [post, viaToken]) {
+        const refused = await send(request);
+        expect(refused.statusCode, refused.body).toBe(409);
+        expect(refused.json().error).toMatchObject({
+          code: "extension.permission_review_stale",
+          message: expect.stringMatching(/inventory/),
+        });
+      }
+      const parsed = op.input.parse({ name, ...request });
+      await expect(
+        asPlatform("check incomplete storage preconditions", () =>
+          op.run(parsed as never, { actorAccountId: rootId, orgId: orgA } as never),
+        ),
+      ).rejects.toMatchObject({
+        code: "extension.permission_review_stale",
+        status: 409,
+        message: expect.stringMatching(/inventory/),
+      });
+    }
+    expect(await snapshot()).toEqual(before);
+  };
+  await missingPreconditions(pending, { cleanupOnly: true });
+  for (const patch of [
+    { epoch: 1 },
+    { epoch: "00" },
+    { alias: 42 },
+    { state: "expired" },
+    { deployment: "bad" },
+    { profileGeneration: null },
+    { extra: true },
+  ]) {
+    const request = { ...policyOnly, cleanup: { ...pending.cleanup, ...patch } };
+    expect((await post(request)).statusCode).toBe(400);
+    expect((await viaToken(request)).statusCode).toBe(400);
+    expect(op.input.safeParse({ name, ...request }).success).toBe(false);
+  }
+  expect(await auditRows()).toHaveLength(0);
   const input = op.input.parse({ name, ...policyOnly });
   const result = await asPlatform("withdraw a pending consent", () =>
     op.run(input as never, { actorAccountId: rootId, orgId: orgA } as never),
@@ -3141,6 +3212,7 @@ it("withdraws only the observed storage authority across session, platform and t
   expect((await post({ revision, generation: 2 })).statusCode).toBe(200);
   const historical = await inventory();
   expect(historical.cleanup).toMatchObject({ state: "whole", epoch: "10" });
+  await missingPreconditions(historical, { keys: [key] });
   expect((await post({ ...live, keys: [key] })).statusCode).toBe(409);
   const pat = await k.app.get(ApiTokenService).createPersonal(rootId, { name: "historical" });
   const payload = { ...historical, keys: [key], reason: "close original alias" };
