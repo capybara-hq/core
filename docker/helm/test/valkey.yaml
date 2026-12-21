@@ -1,0 +1,31 @@
+apiVersion: v1
+kind: Service
+metadata: { name: valkey }
+spec:
+  selector: { app: valkey }
+  ports: [{ name: redis, port: 6379, targetPort: redis }]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: valkey }
+spec:
+  serviceName: valkey
+  replicas: 1
+  selector: { matchLabels: { app: valkey } }
+  template:
+    metadata: { labels: { app: valkey } }
+    spec:
+      containers:
+        - name: valkey
+          image: valkey/valkey:8.1.13@sha256:d7fbb828d41b0d6859be1f33d53f65b5f7c3f07a4052e6b83b3b3664d2f147cd
+          args: [valkey-server, --appendonly, "yes"]
+          ports: [{ name: redis, containerPort: 6379 }]
+          readinessProbe:
+            exec: { command: [valkey-cli, ping] }
+            periodSeconds: 3
+          volumeMounts: [{ name: data, mountPath: /data }]
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: { requests: { storage: 1Gi } }

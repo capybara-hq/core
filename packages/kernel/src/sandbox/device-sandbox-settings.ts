@@ -9,10 +9,11 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import type { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import type { KernelLogger } from "../log.js";
 import {
-  DeviceNetworkSettingSchema,
   invalidDeviceNetwork,
   NetworkModeSchema,
   PlatformNetworkHostsSchema,
+  StoredDeviceNetworkSettingSchema,
+  StoredPlatformNetworkHostsSchema,
 } from "../orgs/device-network-setting.js";
 import type { DeviceNetworkMode } from "./device-sandbox.js";
 
@@ -33,7 +34,7 @@ export const DEVICE_SANDBOX_DEFAULTS = {
 /** A stored policy must contain both leaves, even when a configured winner masks one. */
 export const DevicesNetworkStoredSchema = z.strictObject({
   mode: NetworkModeSchema,
-  hosts: PlatformNetworkHostsSchema,
+  hosts: StoredPlatformNetworkHostsSchema,
 });
 export type DevicesNetworkStored = z.infer<typeof DevicesNetworkStoredSchema>;
 
@@ -44,10 +45,13 @@ export interface StoredDeviceSandbox {
   allowedProfiles?: PermissionProfile[] | undefined;
 }
 
-export const DEVICES_NETWORK_PATCH = DevicesNetworkStoredSchema.partial().refine(
-  (p) => p.mode !== undefined || p.hosts !== undefined,
-  { message: "Give mode, hosts or both" },
-);
+export const DEVICES_NETWORK_PATCH = DevicesNetworkStoredSchema.extend({
+  hosts: PlatformNetworkHostsSchema,
+})
+  .partial()
+  .refine((p) => p.mode !== undefined || p.hosts !== undefined, {
+    message: "Give mode, hosts or both",
+  });
 export type DevicesNetworkPatch = z.infer<typeof DEVICES_NETWORK_PATCH>;
 
 /** Where an effective value comes from. */
@@ -100,7 +104,7 @@ export function applyDevicesNetworkPatch(
 ): DevicesNetworkStored {
   return DevicesNetworkStoredSchema.parse({
     ...(stored ?? DEVICE_SANDBOX_DEFAULTS.network),
-    ...patch,
+    ...DEVICES_NETWORK_PATCH.parse(patch),
   });
 }
 
@@ -233,7 +237,7 @@ export async function readDeviceSandboxSettings(
 
 export const OrgDeviceSandboxStoredSchema = z.object({
   allowedProfiles: AllowedProfilesSchema.optional().catch(["request-approval"]),
-  deviceNetwork: DeviceNetworkSettingSchema.nullish()
+  deviceNetwork: StoredDeviceNetworkSettingSchema.nullish()
     .transform((v) => v ?? undefined)
     .catch(invalidDeviceNetwork)
     .optional(),

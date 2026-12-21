@@ -1,0 +1,11 @@
+# TEST ONLY. PostgreSQL (TLS), Valkey and SeaweedFS (S3) for trying the chart and for the
+# acceptance runs; single replicas, no backups, not a reference for production. The chart never
+# includes any of this. Secrets and the db-roles ConfigMap are created by README.md first.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: capybara
+resources:
+  - postgres.yaml
+  - db-roles-job.yaml
+  - valkey.yaml
+  - seaweedfs.yaml

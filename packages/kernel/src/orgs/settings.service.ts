@@ -78,7 +78,11 @@ import {
   OrgUiArrangementPatchSchema,
   UiArrangementSchema,
 } from "../ui/arrangement.js";
-import { type DeviceNetworkSetting, DeviceNetworkSettingSchema } from "./device-network-setting.js";
+import {
+  type DeviceNetworkSetting,
+  DeviceNetworkSettingSchema,
+  StoredDeviceNetworkSettingSchema,
+} from "./device-network-setting.js";
 import { OrgLock, OrgLockModule } from "./org-lock.js";
 import { can, type OrgRole } from "./roles.js";
 
@@ -527,7 +531,7 @@ export function invalidStoredPromptSuggestions(raw: unknown): boolean {
 export function invalidStoredDeviceNetwork(raw: unknown): boolean {
   if (!isSettingsObject(raw)) return raw !== undefined;
   const v = raw.deviceNetwork;
-  return v != null && !DeviceNetworkSettingSchema.safeParse(v).success;
+  return v != null && !StoredDeviceNetworkSettingSchema.safeParse(v).success;
 }
 
 /** Validate stored coverage as well as current reach. A platform restriction can hide a

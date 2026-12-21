@@ -7,7 +7,7 @@ Nested keys use double underscores, e.g. `CAPYBARA_DB__URL` maps to `db.url`.
 For a secret, set either its environment variable or its `_FILE` variant pointing to a mounted regular UTF-8 file (at most 64 KiB). Use an absolute path inside the container. Both override the config source.
 String secrets are literal. Use JSON for arrays and records. One final LF or CRLF is removed. Conflicting variables and unreadable, blank or invalid files prevent startup.
 Only the listed fields support `_FILE`. For a secret record, mount the entire JSON record. Individual entries and `extensionConfig.*` do not support this suffix.
-When overriding Compose, remove the inherited value with `CAPYBARA_MASTER_KEY: !reset null` or `CAPYBARA_DB__URL: !reset null` before setting the corresponding `_FILE` variable. Keep init’s database URL checks in mind.
+Compose already sets `CAPYBARA_MASTER_KEY_FILE`. To use a custom file, override this variable and the `master_key` secret for init and the serving roles. Remove any inherited direct value (for example, `CAPYBARA_DB__URL: !reset null`) before adding a file variable. Init checks database URLs directly.
 The defaults of secret fields do not appear in this document.
 
 | Key | Env var | Type | Default | Hot | Secret | Description |

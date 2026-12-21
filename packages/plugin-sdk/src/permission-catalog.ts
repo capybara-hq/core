@@ -211,11 +211,8 @@ export function permissionKeys(set: PermissionKeyInput): string[] {
  * object-store@1. Version 17 marks dial-in device providers and conversation-target@1.
  * Version 18 marks model-provider@2.
  * Version 19 marks engine and cloud under the reviewed device brokers.
-<<<<<<< HEAD
  * Version 20 marks channel@1.
-=======
  * Version 21 removes named device Engine permissions.
->>>>>>> 849ef689b (refactor(sdk)!: remove named device Engine access from extensions)
  */
 export const PERMISSION_CATALOG_VERSION = 21;
 

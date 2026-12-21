@@ -1,0 +1,28 @@
+{{- /* Optional; the gateway has a fixed replica count and no HPA. */}}
+{{- range $role := list "api" "worker" "web" }}
+{{- $cfg := index $.Values $role }}
+{{- if $cfg.autoscaling.enabled }}
+{{- $ctx := dict "root" $ "component" $role }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ include "capybara.fullname" $ }}-{{ $role }}
+  labels:
+    {{- include "capybara.labels" $ctx | nindent 4 }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ include "capybara.fullname" $ }}-{{ $role }}
+  minReplicas: {{ $cfg.autoscaling.minReplicas }}
+  maxReplicas: {{ $cfg.autoscaling.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ $cfg.autoscaling.targetCPUUtilizationPercentage }}
+{{- end }}
+{{- end }}

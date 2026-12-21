@@ -407,6 +407,7 @@
     "network": "Cannot reach the server. Check your network connection.",
     "http_error": "The server returned an unexpected response.",
     "upstream_unavailable": "The backend service is unavailable.",
+    "publicSuffixWildcard": "{host} covers a whole public suffix. Use a narrower domain.",
     "validation_failed": "Some of the input is invalid.",
     "rate_limited": "Too many requests. Please try again later.",
     "forbidden": "You do not have permission to do this.",
