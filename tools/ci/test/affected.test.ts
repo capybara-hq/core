@@ -607,6 +607,12 @@ describe("isolationLoadPlan", () => {
     ).toMatchObject({ run: true, tier: "smoke" });
   });
 
+  it("runs both storage suites for a shared gateway change", () => {
+    const file = "packages/testing/test/storage-gateway.ts";
+    expect(plan(file).docker).toBe(true);
+    expect(pr([file])).toMatchObject({ run: true, tier: "smoke" });
+  });
+
   it.each(FULL_LOAD_INPUTS)("runs the full ci profile on a PR that touches %s", (glob) => {
     const file = exampleOf(glob);
     expect(pr(["packages/kernel/src/extensions/isolated/child.ts", file])).toMatchObject({
