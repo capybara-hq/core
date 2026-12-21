@@ -113,6 +113,12 @@ export class GrantWorker {
             this.receipt(job, b, handle, active, delivered),
           );
         }
+        if (provider === "device-kubernetes") {
+          if (!this.emergency || !b.kubernetes_allocation_id) throw deferred();
+          return this.emergency.kubernetesTree(b, async (active) =>
+            this.receipt(job, b, handle, active),
+          );
+        }
         if (provider === "device-e2b") {
           if (!this.emergency || !b.e2b_allocation_id) throw deferred();
           return this.emergency.e2bTree(b, async (active) => this.receipt(job, b, handle, active));
@@ -281,6 +287,18 @@ export class GrantWorker {
       !b.placement_id
     )
       return;
+    if (device.provider === "device-kubernetes") {
+      if (
+        !b.kubernetes_allocation_id ||
+        b.machine_id ||
+        b.epoch ||
+        b.docker_allocation_id ||
+        b.e2b_allocation_id
+      )
+        throw deferred();
+      return { b, handle: { id: b.instance_id }, provider: device.provider };
+    }
+    if (b.kubernetes_allocation_id) throw deferred();
     if (device.provider === "device-docker") {
       if (!b.docker_allocation_id || b.machine_id || b.epoch || b.e2b_allocation_id)
         throw deferred();
@@ -352,6 +370,7 @@ export class GrantWorker {
       b.service !== sent.service ||
       b.placement_id !== sent.placement_id ||
       b.e2b_allocation_id !== sent.e2b_allocation_id ||
+      b.kubernetes_allocation_id !== sent.kubernetes_allocation_id ||
       b.docker_allocation_id !== sent.docker_allocation_id ||
       b.tree_id !== sent.tree_id
     )
@@ -368,7 +387,8 @@ export class GrantWorker {
       .where("org_id", "=", job.orgId)
       .where("id", "=", b.id)
       .execute();
-    const allocationId = b.docker_allocation_id ?? b.e2b_allocation_id;
+    const allocationId =
+      b.docker_allocation_id ?? b.e2b_allocation_id ?? b.kubernetes_allocation_id;
     if (allocationId) {
       await this.db
         .updateTable("device_provider_stop_evidence")

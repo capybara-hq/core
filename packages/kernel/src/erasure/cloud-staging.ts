@@ -136,7 +136,7 @@ export class CloudStaging {
   WITH locked AS (
     SELECT d.id,d.provider,d.created_at FROM capybara.devices d
     JOIN capybara.device_instances x ON x.device_id=d.id AND x.org_id=d.org_id AND x.provider=d.provider
-    WHERE d.org_id=${org} AND d.provider IN ('device-docker','device-e2b')
+    WHERE d.org_id=${org} AND d.provider IN ('device-docker','device-e2b','device-kubernetes')
     AND NOT EXISTS (SELECT FROM capybara.device_machines m WHERE m.device_id=d.id)
     AND NOT EXISTS (
       SELECT FROM capybara.device_provider_allocations a
@@ -320,6 +320,7 @@ export class CloudStaging {
         .values({
           ...key,
           ...wrap,
+          ...(i.provider === "device-kubernetes" && { kubernetes_allocation_id: i.allocation_id }),
           ...(i.provider === "device-e2b" && {
             e2b_allocation_id: i.allocation_id,
             e2b_dispatch_until: i.dispatch_until,

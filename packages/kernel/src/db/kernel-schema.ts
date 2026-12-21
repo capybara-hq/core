@@ -1607,6 +1607,7 @@ export interface DeviceDockerServiceTagsTable {
 /** 0268: dispatch identity and outstanding delivery survive deletion of the grant or target. */
 export interface DeviceWorkBindingsTable {
   docker_allocation_id: NullableText;
+  kubernetes_allocation_id: NullableText;
   e2b_allocation_id: NullableText;
   machine_id: NullableText;
   epoch: NullableText;
@@ -3055,6 +3056,8 @@ export interface KernelDatabase {
   device_host_decisions: DeviceHostDecisionsTable;
   device_host_services: DeviceHostServicesTable;
   device_host_service_starts: DeviceHostServiceStartsTable;
+  device_kubernetes_engines: DeviceKubernetesEnginesTable;
+  device_kubernetes_inventory_sightings: DeviceKubernetesInventorySightingsTable;
   device_engine_pairings: DeviceEnginePairingsTable;
   device_e2b_marker_check: DeviceE2bMarkerCheckTable;
   device_e2b_network: DeviceE2bNetworkTable;
@@ -3928,7 +3931,7 @@ type CleanupCounter = ColumnType<string, number | string | undefined, number | s
 type CleanupFence = ColumnType<string, number | string, never>;
 
 interface CleanupEngine {
-  provider: "device-docker" | "device-e2b";
+  provider: "device-docker" | "device-e2b" | "device-kubernetes";
   engine_id: string;
   deployment_id: string;
 }
@@ -3980,6 +3983,7 @@ export interface CleanupIdentity extends CleanupEngine {
 export type OrphanReason =
   | "erasure_unresolved"
   | "erasure_abandoned"
+  | "cluster_lost"
   | "key_revoked"
   | "create_multiple"
   | "create_unresolved";
@@ -4058,6 +4062,7 @@ export interface DeviceCleanupRetiredFingerprintsTable {
 }
 
 export interface DeviceCleanupRecoveryTable extends CleanupAttempt {
+  kubernetes_allocation_id: NullableText;
   e2b_allocation_id: NullableText;
   e2b_dispatch_until: TsNullable;
   credential_origin: CleanupOrigin;
@@ -4074,6 +4079,7 @@ export interface DeviceCleanupLookupsTable extends CleanupAttempt, CleanupIdenti
 }
 
 export interface DeviceProviderAllocationsTable {
+  kubernetes_incarnation: NullableText;
   docker_incarnation: NullableText;
   docker_config: ColumnType<unknown | null, string | null | undefined, string | null>;
   docker_disk_mb: ColumnType<number | null, number | null | undefined, never>;
@@ -4131,4 +4137,27 @@ export interface DeviceReloginTable {
   provider: NullableText;
   machine: ColumnType<unknown, string | null | undefined, string | null>;
   expires_at: TsNullable;
+}
+
+export interface DeviceKubernetesEnginesTable {
+  engine_id: string;
+  deployment_id: string;
+  cluster_uid: string;
+  namespace: string;
+  enrolled_by: "system" | "operator";
+  enrolled_at: Ts;
+  retired_at: TsNullable;
+  retired_reason: "reenrolled" | "cluster_lost" | null;
+}
+export interface DeviceKubernetesInventorySightingsTable {
+  org_id: string;
+  allocation_id: string;
+  engine_id: string;
+  object_kind: "pod" | "networkpolicy" | "pvc";
+  object_uid: string;
+  phase: Generated<"seen" | "deleting" | "outcome_unknown">;
+  first_seen_at: Ts;
+  last_seen_at: Ts;
+  attempted_at: TsNullable;
+  attempts: Generated<number>;
 }

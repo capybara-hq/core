@@ -89,6 +89,7 @@ export const rowRules: OrgRule[] = [
   rule("device_docker_service_tags", "device_id, tag"),
   rule("device_e2b_tags", "device_id, tag"),
   rule("device_e2b_network", "device_id"),
+  rule("device_kubernetes_inventory_sightings", "allocation_id, object_kind, object_uid"),
   rule("device_e2b_inventory_sightings", "allocation_id, sandbox_id"),
   // Only frozen intents get retry deadlines. Live debt remains delegated below.
   rule("device_e2b_backstop", "allocation_id"),

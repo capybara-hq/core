@@ -106,7 +106,8 @@ export async function recordCloudCommand(
     "org_id" | "device_id" | "operation_id" | "provider" | "tag"
   > & { instance_id: string | null },
 ) {
-  if (row.provider !== "device-e2b" || !row.instance_id) return;
+  if ((row.provider !== "device-e2b" && row.provider !== "device-kubernetes") || !row.instance_id)
+    return;
   const allocations = await db
     .selectFrom("device_provider_allocations")
     .select("allocation_id")

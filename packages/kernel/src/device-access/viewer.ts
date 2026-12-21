@@ -789,7 +789,10 @@ export class DeviceStreamViewers {
     let binding: StreamBinding | undefined;
     // Cloud providers use the stream hold and allocation fence instead of a dial-in connection.
     const bind: StreamBinder = async (held) => {
-      const cloud = record.providerName === "device-docker" || record.providerName === "device-e2b";
+      const cloud =
+        record.providerName === "device-docker" ||
+        record.providerName === "device-e2b" ||
+        record.providerName === "device-kubernetes";
       const connectionId = cloud ? held.token : this.gateway.servingConnectionId(record.deviceId);
       if (connectionId === undefined) throw new StreamBindRefused(VIEWER_CLOSE.offline);
       const hash = ticketHash(boundTicketId);

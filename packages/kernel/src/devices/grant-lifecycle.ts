@@ -446,7 +446,8 @@ export async function stopBinding(db: Db, outbox: Owed, b: Binding, reason: stri
   if (!changed.numUpdatedRows) return;
   if (b.tag) await fenceCommand(db, outbox, b, reason);
   else if (b.tree_id) {
-    const allocationId = b.docker_allocation_id ?? b.e2b_allocation_id;
+    const allocationId =
+      b.docker_allocation_id ?? b.e2b_allocation_id ?? b.kubernetes_allocation_id;
     await recordStop(
       db,
       allocationId

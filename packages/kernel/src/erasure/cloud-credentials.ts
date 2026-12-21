@@ -159,11 +159,17 @@ export class CloudCredentials implements DeviceCredentialStore {
     orgId: string,
     allocationId: string,
     namespace: "kernel",
-    name: "device-docker" | "device-e2b",
+    name: "device-docker" | "device-e2b" | "device-kubernetes",
     version: string,
   ): Promise<unknown> {
     const scope = currentScope();
-    if (scope?.kind !== "org" || scope.orgId !== orgId || namespace !== "kernel") refuse();
+    if (
+      scope?.kind !== "org" ||
+      scope.orgId !== orgId ||
+      namespace !== "kernel" ||
+      name === "device-kubernetes"
+    )
+      refuse();
     const row = await this.kdb
       .selectFrom("device_provider_allocations")
       .select(["provider", "state", "credential_origin", "platform_credential_ref"])

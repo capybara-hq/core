@@ -1,6 +1,5 @@
 import { Inject, Injectable, Optional } from "@nestjs/common";
-import { type Selectable, sql } from "kysely";
-import type { DeviceProviderAllocationsTable } from "../db/kernel-schema.js";
+import { sql } from "kysely";
 import { ApiError } from "../errors.js";
 import { audit } from "../identity/audit.js";
 import { SuperAdminLock } from "../identity/super-admin.js";
@@ -10,7 +9,7 @@ import { runOutsideTransaction, TransactionHost } from "../infra/database/transa
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { e2bEndpointDigest } from "../sandbox/provider-transports/e2b.js";
 import { CloudKeys } from "./cloud-keys.js";
-import { recordOrphan, retireCloud } from "./cloud-outcomes.js";
+import { recordOrphan, retireCloud, strandAllocation } from "./cloud-outcomes.js";
 import { E2B_ENDPOINT_SOURCE, type E2bEndpointSource } from "./e2b-inventory.js";
 
 export type KeyProbeResult = "unauthorized" | "inconclusive";
@@ -88,7 +87,6 @@ export type CloudCredentialVersion = {
   };
 };
 
-type Allocation = Selectable<DeviceProviderAllocationsTable>;
 const PROBE_MS = 10_000;
 const LIST_LIMIT = 200;
 
@@ -311,7 +309,8 @@ export class CloudCredentialAdmin {
         .where("state", "<>", "retired")
         .forUpdate()
         .execute();
-      for (const allocation of allocations) await this.retireAllocation(allocation);
+      for (const allocation of allocations)
+        await strandAllocation(this.db, allocation, "key_revoked");
       const recovery = await this.db
         .selectFrom("device_cleanup_recovery")
         .select(["key_version", "digest"])
@@ -333,46 +332,5 @@ export class CloudCredentialAdmin {
         lookups: lookups.length,
       };
     });
-  }
-
-  private async retireAllocation(allocation: Allocation) {
-    const db = this.db.db;
-    await this.db
-      .updateTable("device_provider_allocations")
-      .set({ state: "retired" })
-      .where("org_id", "=", allocation.org_id)
-      .where("allocation_id", "=", allocation.allocation_id)
-      .execute();
-    await this.db
-      .updateTable("device_provider_stop_evidence")
-      .set({ retired_at: sql`clock_timestamp()` })
-      .where("org_id", "=", allocation.org_id)
-      .where("allocation_id", "=", allocation.allocation_id)
-      .where("settled_at", "is", null)
-      .where("retired_at", "is", null)
-      .execute();
-    await this.db
-      .updateTable("devices")
-      .set({ engine_unauthorized_at: sql`coalesce(engine_unauthorized_at, clock_timestamp())` })
-      .where("org_id", "=", allocation.org_id)
-      .where("id", "=", allocation.device_id)
-      .execute();
-    const engine = {
-      provider: allocation.provider as "device-docker" | "device-e2b",
-      deployment_id: allocation.deployment_id,
-      engine_id: allocation.engine_id,
-    };
-    await recordOrphan(db, "key_revoked", {
-      ...engine,
-      allocation_id: allocation.allocation_id,
-      instance_generation: allocation.instance_generation,
-      resource_role: allocation.resource_role as "instance",
-      created_at: allocation.created_at,
-    });
-    if (allocation.engine_resource_id)
-      await recordOrphan(db, "key_revoked", {
-        ...engine,
-        cleanup_resource_id: allocation.engine_resource_id,
-      });
   }
 }

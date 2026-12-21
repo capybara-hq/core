@@ -11,6 +11,7 @@ import {
   type LogFormat,
   loadConfig,
   openDeviceEngineCli,
+  openDeviceKubernetesCli,
   secretValues,
 } from "@capybara-hq/kernel";
 import { type Command, parseCli, USAGE, UsageError } from "./args.js";
@@ -19,6 +20,7 @@ import { runAdminGrant } from "./commands/admin-grant.js";
 import { runBootstrap, runBootstrapApprove, runBootstrapReview } from "./commands/bootstrap.js";
 import { runConfigCheck } from "./commands/config.js";
 import { runDeviceEngineEnroll } from "./commands/device-engine.js";
+import { runDeviceKubernetesEnroll } from "./commands/device-kubernetes.js";
 import { runDoctorIsolation } from "./commands/doctor.js";
 import {
   runExtensionsApprove,
@@ -219,6 +221,13 @@ export async function main(
           );
           return 1;
         }
+      case "device-kubernetes-enroll":
+        return runDeviceKubernetesEnroll(cmd.clusterLost, io, async () => {
+          const config = await loadConfig(env);
+          log.addSecrets(secretValues(KernelConfigSchema, config));
+          log.setLevel(config.log.level);
+          return openDeviceKubernetesCli(config, { logger: log });
+        });
       case "device-engine-enroll":
         return runDeviceEngineEnroll({ yes: cmd.yes }, io, async () => {
           const config = await loadConfig(env);

@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { Inject, Injectable } from "@nestjs/common";
-import type { Selectable } from "kysely";
+import { type Selectable, sql } from "kysely";
 import type {
   CleanupIdentity,
   DeviceCleanupDigestsTable,
+  DeviceProviderAllocationsTable,
   KernelSchemaDb,
   OrphanReason,
 } from "../db/kernel-schema.js";
@@ -124,7 +125,8 @@ export async function retireCloud(
     .where("digest", "=", key.digest)
     .returning("key_version")
     .executeTakeFirstOrThrow();
-  await cloudOutcome(db, outcome);
+  // Cluster loss has one operator audit with the counts for both kinds of work.
+  if (reason !== "cluster_lost") await cloudOutcome(db, outcome);
 }
 
 @Injectable()
@@ -158,4 +160,49 @@ export class CloudAbandonment {
     }
     return false;
   }
+}
+
+export async function strandAllocation(
+  kdb: KernelDb,
+  allocation: Selectable<DeviceProviderAllocationsTable>,
+  reason: "key_revoked" | "cluster_lost",
+) {
+  const db = kdb.db;
+  await kdb
+    .updateTable("device_provider_allocations")
+    .set({ state: "retired" })
+    .where("org_id", "=", allocation.org_id)
+    .where("allocation_id", "=", allocation.allocation_id)
+    .execute();
+  await kdb
+    .updateTable("device_provider_stop_evidence")
+    .set({ retired_at: sql`clock_timestamp()` })
+    .where("org_id", "=", allocation.org_id)
+    .where("allocation_id", "=", allocation.allocation_id)
+    .where("settled_at", "is", null)
+    .where("retired_at", "is", null)
+    .execute();
+  await kdb
+    .updateTable("devices")
+    .set({ engine_unauthorized_at: sql`coalesce(engine_unauthorized_at, clock_timestamp())` })
+    .where("org_id", "=", allocation.org_id)
+    .where("id", "=", allocation.device_id)
+    .execute();
+  const engine = {
+    provider: allocation.provider as "device-docker" | "device-e2b" | "device-kubernetes",
+    deployment_id: allocation.deployment_id,
+    engine_id: allocation.engine_id,
+  };
+  await recordOrphan(db, reason, {
+    ...engine,
+    allocation_id: allocation.allocation_id,
+    instance_generation: allocation.instance_generation,
+    resource_role: allocation.resource_role as CleanupIdentity["resource_role"],
+    created_at: allocation.created_at,
+  });
+  if (allocation.engine_resource_id)
+    await recordOrphan(db, reason, {
+      ...engine,
+      cleanup_resource_id: allocation.engine_resource_id,
+    });
 }
