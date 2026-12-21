@@ -232,8 +232,8 @@ device Engine D           isolation guard ◄── probe socket (§2.3), paired
   - In paired mode the guard refuses a container create unless `HostConfig.Runtime` is `runsc` and
     `Image` is exactly one of the pinned digest references. It allows the egress network only for
     the pinned egress image.
-  - The guard still *reports* image presence and `runsc` rather than refusing the attest, because
-    the first pull runs through the guard.
+  - Image presence is reported so the first pull can run. The [#2456 amendment](2026-12-21-device-engine-gvisor-design.md)
+    requires a valid runsc registration at paired attest.
 - **C3 acceptance criteria (coordinator).**
   - The attest answer is parsed strictly, and a missing or non-boolean fact counts as false.
   - `deploymentId` equals `deployment.id` and the row; `engineTag` equals the row's tag; the mode
@@ -248,17 +248,19 @@ device Engine D           isolation guard ◄── probe socket (§2.3), paired
 - **The caller secret.** The installer generates `sandbox.engineGuard.callerSecret` as 32 random
   bytes in base64 and prefers the `_FILE` form, because an env value is visible in
   `docker inspect`.
-- **SELinux hosts.** The attest refuses without AppArmor, so it fails closed on SELinux hosts.
-  `capybara doctor isolation` says so and gives the fix.
+- **SELinux hosts (#2456 amendment).** Engine I still refuses enforcing SELinux. Paired D
+  requires Docker labeling off even on permissive hosts. Device-only still requires AppArmor.
 
 | Fact | How | Kind |
 | --- | --- | --- |
 | `engineTag` | `HMAC(K_cmp, "engine-id" ‖ ID_D)` from the held connection's `/info` | measured |
 | `deploymentId` | the guard's env, from install config | configured |
-| seccomp and AppArmor active | `/info` `SecurityOptions` lists `name=seccomp` with the builtin profile and `name=apparmor` | measured |
+| seccomp | builtin profile in `/info` security options | measured |
+| AppArmor (#2456) | `name=apparmor` required only for device-only | measured |
+| `selinuxLabelingOff` (#2456) | paired requires a valid security option list without `name=selinux` | measured |
 | cgroup v2 | `/info` `CgroupVersion` = `2` | measured |
 | Engine ≥ 26.0.0 | `/info` `ServerVersion`, parsed strictly; a missing, malformed or lower version refuses with `engine_too_old`. Older Engines forward DNS from internal networks to the host's resolvers (moby/moby#47589, CVE-2024-29018), a path out of the sandbox past the egress proxy. The fix was backported to 25.0.5, but 26.0.0 is the one floor (C4b) | measured |
-| runtime | `/info` `Runtimes` includes `runsc` (needed under S7 (b)) | measured |
+| runtime | paired requires path-registered runsc with exactly `["--oci-seccomp"]` and a supervisor check per sandbox incarnation (#2456) | measured |
 | user namespace remapping | `/info` `SecurityOptions` lists `name=userns` (needed only under S7 (a)) | measured |
 | pinned sandbox and egress images present | `GET /images/<digest>/json` for both pinned digests on the held connection, with the expected `RepoDigests` | measured |
 | peer distinct | the probe below (paired mode only) | measured |
@@ -853,10 +855,8 @@ through the real HAProxy in the container tier (T8).
   layer is a C4 item. The kernel sends the profile in `SecurityOpt`, so in C4 the ACL's
   `SecurityOpt` row and the guard's create check widen to exactly that profile, and nothing else.
   The daemon's measured seccomp fact (§2.3) is unchanged.
-  - **Under `runsc`, seccomp is defence in depth.** gVisor applies a container's seccomp profile
-    only when `runsc` runs with `--oci-seccomp`. `/info` reports each runtime's `runtimeArgs`, so
-    the attest counts `runsc` as registered only when its last `--oci-seccomp` flag is on. The
-    installer and the deploy docs configure it.
+  - **Under `runsc`, seccomp is defence in depth.** The [#2456 amendment](2026-12-21-device-engine-gvisor-design.md)
+    requires exactly `["--oci-seccomp"]` for paired D. Device-only retains its last-flag check.
 - **Limits (C4a ruling).** The guard refuses a sandbox create whose memory or CPU exceed
   `DEVICE_ENGINE_MAX_MEMORY_MB` or `DEVICE_ENGINE_MAX_CPUS`. The kernel's platform-only
   `sandbox.limits.maxMemoryMb` and `maxCpu` carry the same values, from one `.env` pair. The kernel
@@ -925,7 +925,7 @@ go to the maintainer. The coordinator has accepted S2, S4, S5 and S6 with the mi
 | S4 | Enrollment | Automatic and audited when no row and no Docker device exist. Re-enrollment needs a human CLI confirmation. | D ≠ I is still checked live on every attest. |
 | S5 | Peer probe | Nonce-bound key confirmation, a single creator of K, refusal when K is missing, a fixed size and a concurrency bound. | Tested with two keys and D = I (T3b). |
 | S6 | Swapped daemon | Root on the host is outside the model. | `S_ISSOCK` and owner checks on each open. |
-| **S7** | **D's containment** | (a) a dedicated device daemon with `userns-remap`, prepared by a `--role device` variant of `docker/isolation-host/setup.sh`: +2 to 3 days, and a third daemon on the host. **(b, recommended)** D stays the host daemon, isolated placement forces `runsc` and the attest requires it, and `runc` is allowed only in device-only placement. No days added. | (b): T1 runs on `runsc`. (a): T1 runs on dind with `userns-remap`, together with `runsc`. That combination is not yet proven. |
+| **S7** | **D's containment** | [#2456 amendment](2026-12-21-device-engine-gvisor-design.md) keeps (b) and requires gVisor in paired mode without relying on AppArmor. Original options follow.  (a) a dedicated device daemon with `userns-remap`, prepared by a `--role device` variant of `docker/isolation-host/setup.sh`: +2 to 3 days, and a third daemon on the host. **(b, recommended)** D stays the host daemon, isolated placement forces `runsc` and the attest requires it, and `runc` is allowed only in device-only placement. No days added. | (b): T1 runs on `runsc`. (a): T1 runs on dind with `userns-remap`, together with `runsc`. That combination is not yet proven. |
 
 If S1 is refused, the binding stays closed until the authority and supervisor exist, which is a
 separate multi-week design.

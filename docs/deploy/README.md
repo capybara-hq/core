@@ -1853,16 +1853,19 @@ When trying the [Quickstart](../../README.md#quickstart), install `model-fake`, 
 
 Compose sets device-docker's `runtime` to `runc`: the plugin defaults to gVisor (`runsc`), which a
 stock Docker daemon does not have. Every device then shares the host kernel, which suits one
-organization or a trusted deployment. With gVisor installed and registered as the Docker runtime
-`runsc` with `--oci-seccomp`, set `CAPYBARA_DEVICE_DOCKER_RUNTIME=runsc` in `.env` and run
-`docker compose up -d`. Register it in `/etc/docker/daemon.json` and restart Docker:
+organization or a trusted deployment. For gVisor, install the runtime and merge this
+registration into `/etc/docker/daemon.json`
+without changing the default runtime or other entries.
 
 ```json
 { "runtimes": { "runsc": { "path": "/usr/local/bin/runsc", "runtimeArgs": ["--oci-seccomp"] } } }
 ```
 
-`docker info --format '{{json .Runtimes}}'` then lists `runsc` with that argument. Without it gVisor
-ignores the seccomp profile the kernel sets on each device, so the device-engine guard reports
+Validate with `dockerd --validate --config-file=/etc/docker/daemon.json` and run
+`systemctl reload docker` on a unit supporting [Docker runtime reload](https://docs.docker.com/reference/cli/dockerd/#configuration-reload-behavior).
+Check the daemon logs and confirm `docker info --format '{{json .Runtimes}}'` lists `runsc`
+with that argument. Set `CAPYBARA_DEVICE_DOCKER_RUNTIME=runsc` in `.env` and run
+`docker compose up -d`. Without explicit OCI seccomp the guard reports
 runsc as missing and isolated placement refuses. Under runsc that profile is defence in depth: the
 gVisor kernel is the boundary, and the profile filters what reaches it. The setting comes
 from the environment, so the admin console shows device-docker's runtime read-only; a value chosen

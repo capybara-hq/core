@@ -22,12 +22,14 @@ The [gVisor sandbox](https://gvisor.dev/docs/architecture_guide/security/) media
 calls. Keep [runsc's host syscall restrictions](https://gvisor.dev/docs/architecture_guide/intro/) and the
 [pinned guest OCI seccomp profile](https://github.com/google/gvisor/blob/55fa800150e1c2a54cd06935164f49b210ece63f/runsc/config/flags.go#L127).
 Require the explicit flag regardless of the installed release's default.
-[Host SELinux](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/8/html/system_design_guide/using_selinux)
-may remain enforcing. It mediates host processes such as dockerd, the shim, Sentry and Gofer
-according to their actual domains and policy. Check process contexts and audit denials locally.
-Do not assume confined domains, guest SELinux enforcement or
-[container_t and private MCS separation](https://www.redhat.com/en/blog/generate-selinux-policies-containers-with-udica).
-Host enforcing status alone neither admits nor disqualifies D.
+Paired deployments support hosts without AppArmor only where
+[Engine I setup](../../../docker/isolation-host/setup.sh#L1769) already succeeds. It refuses
+enforcing SELinux. Leave that restriction intact. Disabled and permissive are eligible subject to
+all other checks. [Red Hat's SELinux modes](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/8/html/system_design_guide/using_selinux)
+provide no enforced confinement of dockerd, the shim, Sentry or Gofer in either eligible mode.
+Permissive mode can still label and audit. Refuse Docker labeling even then. Claim no guest
+SELinux or [private MCS isolation](https://www.redhat.com/en/blog/generate-selinux-policies-containers-with-udica).
+Do not weaken an enforcing host to meet these prerequisites.
 
 ## Admission and reporting
 
@@ -50,11 +52,18 @@ Host enforcing status alone neither admits nor disqualifies D.
   contradictory paired/runc request. Preserve source authentication, freshness, deployment and
   Engine binding, image pins and pull-before-use. Keep `reviewedDockerConfig` runsc-only for
   isolation. Deploy guard and kernel together, without a legacy fallback.
-- `/info` proves registration and reported runtime arguments
-  ([Moby](https://github.com/moby/moby/blob/v26.1.3/daemon/info_unix.go#L47-L65),
-  [guard](../../../packages/kernel/src/sandbox/device-engine-guard/engine-identity.ts)).
-  It does not hash the executable. The trusted operator pins and verifies the runtime distribution,
-  path and arguments. A hostile daemon or host administrator is outside this proof.
+- For paired D require [path registration](https://github.com/moby/moby/blob/v26.1.3/api/types/system/runtime.go)
+  with an absolute executable path, exactly `runtimeArgs: ["--oci-seccomp"]`, no `runtimeType`
+  or `options`. Allow Docker's informational string map `status` only as metadata. Reject all
+  other keys and arguments. No last-flag logic, aliases or extra flags, including
+  `--network=host`, `--host-uds`, `--host-fifo`, `--profile`, `--allow-flag-override`,
+  `--ignore-cgroups` and TESTONLY flags. Device-only keeps its current runtime rules.
+  [Docker reports configuration](https://github.com/moby/moby/blob/v26.1.3/daemon/info_unix.go#L47-L65).
+  Moby 26.1.3 copies path and args
+  but omits shim type and options from this response. A shim-only registration lacks the
+  required path. Reject explicit shim fields if present and verify their absence in daemon.json
+  during provisioning. The trusted operator verifies the release digest and executable. The guard cannot
+  hash it or defend against a hostile host administrator.
 - Show mode, peer result, seccomp, cgroup v2, runsc with OCI seccomp, userns, image readiness,
   Docker labeling in paired mode and AppArmor's role in `device-engine enroll` and `doctor isolation`.
   Replace the unconditional AppArmor warning. Distinguish `runsc_missing`, incompatible Docker
@@ -68,15 +77,23 @@ exact two security options, no-new-privileges and pinned seccomp. Reject any lab
 `label=disable`, `label=type:spc_t`, level and file overrides, AppArmor overrides, binds and
 unexpected fields in either mode. Keep Docker metadata labels separate.
 
-For paired creates, inspect the returned full ID before reporting success.
-Buffer the bounded create response until this check passes. Require exact
-`ProcessLabel === ""`, `MountLabel === ""`, runsc and the approved security options. Missing,
-null, conflicting or nonempty labels refuse. Check both profiles again on inspect and before
-start, restart, unpause and exec creation or start (including upgrade). Resolve exec IDs through
-Engine exec inspect to the owning full ID. Use bounded strict reads on the same connection,
-recheck freshness before forwarding by verified immutable ID and refuse on lookup failure or mismatch. Mirror the paired checks
-in both [transport proofs](../../../packages/kernel/src/sandbox/provider-transports/docker.ts)
-before reuse. Preserve authenticated stop, kill and removal for cleanup. Never retry with runc.
+For each paired create buffer the bounded success reply. Inspect once through the same Engine
+connection by returned full ID. Verify matching ID and exact `ProcessLabel === ""` and
+`MountLabel === ""` before releasing the reply. Missing, malformed or nonempty fields and lookup
+errors withhold success. The existing interrupted-create sweep reconciles an orphan by name
+and ownership. Repeat the empty-label checks in the transport's existing pre-start
+[checkContainer](../../../packages/kernel/src/sandbox/provider-transports/docker.ts#L523)
+and corresponding egress proof. Preserve cleanup. No additional per-exec guard reads.
+
+For each paired sandbox incarnation, including restart, require the pinned supervisor's trusted
+`version` self-probe before any untrusted command. Read `uname(2)` directly, never via a workspace
+executable. Return the observed kernel release and version to the kernel. Require the exact
+[qualified gVisor identity](https://github.com/google/gvisor/blob/55fa800150e1c2a54cd06935164f49b210ece63f/pkg/sentry/kernel/version/version.go)
+for the reviewed release (for example `4.19.0-gvisor` and its matching version string).
+Pin the updated image and agent digest together. Bind the result to full ID and start time,
+reprobe on reuse across replicas, and refuse missing evidence, changed incarnation or mismatch
+before dispatch. Never trust a stale device flag. This detects accidental runc substitution,
+without claiming cryptographic runtime attestation. The egress image runs no user commands.
 
 Keep per-device named volumes for workspace, state and skills (both skills targets). The
 supervisor ships in the pinned image under `/opt/cap`. There is no agent bind. Add no relabel
@@ -86,7 +103,7 @@ Claim no private MCS guarantee. Keep the guard's socket mount unchanged. Never r
 
 ## Operator rollout after implementation and live qualification
 
-The reported Anolis 8.10 host (4.18, Docker 26.1.3, cgroup v2, seccomp and cgroupns only)
+The reported Anolis 8.10 host (SELinux disabled, 4.18, Docker 26.1.3, cgroup v2, seccomp and cgroupns only)
 lacks runsc. Confirm builtin seccomp and the actual runtime on a matching test host first.
 
 1. Keep host SELinux policy. If Docker already advertises SELinux, refuse this Engine. Use a
@@ -113,20 +130,33 @@ lacks runsc. Confirm builtin seccomp and the actual runtime on a matching test h
    [doctor and enrollment procedure](../../deploy/README.md#conversation-sandboxes) inside the API
    container. Confirm measured facts before accepting enrollment.
 
+### Upgrade and rollback
+
+Existing pairs keep their tag and generation. No re-enrollment is needed for this update.
+On Ubuntu without Docker labeling the new `selinuxLabelingOff` fact is true. Old kernels reject
+the unknown field and new kernels reject a paired answer missing it. Drain and upgrade together.
+Runtime reloads become visible at the next attest (at most 30 seconds of prior admission,
+then stale requests refuse). Drain first before changing or reverting runtime mappings.
+A reload cannot change the runtime of a running container.
+
 ## Verification gates
 
 First prove red with guard, strict answer, route, enrollment, doctor and transport tests.
 Accept paired without AppArmor only with all other proofs. Exercise missing or malformed evidence,
 Docker labeling on, ineffective runsc flags, paired runc, peer mismatch, missing seccomp or cgroup v2,
 device-only without AppArmor, label overrides and dirty inspect fields on both containers.
-Assert no disallowed forward, including exec upgrade, and no enrollment on refusal.
+Assert no success reply for a withheld create, no work after a failed probe and no enrollment on refusal.
 
-Before rollout run the paired suite on a real enforcing RHEL-family host matching the target.
-Record kernel, policy, Docker and runsc versions, verify reload preserves other services, enroll,
-inspect both containers, confirm gVisor execution, seccomp denial, workspace persistence after
-recreation, skills access, agent exec, cancellation and egress restrictions. Check AVCs and run
-a negative labeled-Engine case on a disposable daemon. Repeat the Ubuntu paired and device-only
-regressions. A mock or successful enrollment alone cannot qualify the host.
+Test the exact path and argument contract with absent, extra, duplicate, reordered, overriding
+and unsafe flags, shim options, both directions of version skew, stale probes and orphan cleanup.
+Run the paired suite on Anolis 8 with SELinux disabled, Linux 4.18, systrap
+([gVisor platform](https://gvisor.dev/docs/architecture_guide/intro/)), cgroup v2 and the systemd
+cgroup driver. Record exact versions. Prove reload preserves co-located services, enroll, inspect
+both containers, confirm supervisor identity, seccomp denial, workspace persistence after recreation,
+skills access, cancellation and egress restrictions. On a disposable Engine substitute runc behind
+the runsc registration and verify no user command runs. Exercise the supervisor mismatch separately
+if runc rejects the flag before startup. Refuse labeling on even under permissive SELinux.
+Repeat Ubuntu paired and device-only regressions. Gate rollout on live results.
 
 ## AGENTS.md rules touched
 
