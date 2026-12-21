@@ -157,7 +157,11 @@ type VitestReport = {
   }[];
 };
 
-export function checkDeviceOsSkips(os: string, report: VitestReport): number {
+export function checkDeviceOsSkips(
+  os: string,
+  report: VitestReport,
+  requireCgroup = false,
+): number {
   if (os !== "darwin" && os !== "linux") throw Error(`Unsupported device OS: ${os}`);
   if (report.success !== true) throw Error("Device OS tests failed");
   const missing = new Set(expectedSkips[os]);
@@ -168,6 +172,16 @@ export function checkDeviceOsSkips(os: string, report: VitestReport): number {
     for (const test of file.assertionResults) {
       const id = `${path} > ${test.fullName}`;
       const linuxCgroup = os === "linux" && id === cgroupShutdown;
+      if (linuxCgroup && requireCgroup) {
+        const evidence = JSON.stringify({ status: test.status, meta: test.meta });
+        if (!missing.delete(id)) errors.push(`Duplicate result: ${id}`);
+        if (test.status !== "passed" || test.meta?.containment !== "cgroup") {
+          errors.push(`Expected passed with meta.containment=cgroup for ${id}, got ${evidence}`);
+        } else {
+          console.log(`${id} ${evidence}`);
+        }
+        continue;
+      }
       if (test.status === "passed") {
         if (linuxCgroup && !missing.delete(id)) errors.push(`Duplicate result: ${id}`);
         continue;
@@ -180,7 +194,7 @@ export function checkDeviceOsSkips(os: string, report: VitestReport): number {
       }
     }
   }
-  for (const id of missing) errors.push(`Missing expected skip: ${id}`);
+  for (const id of missing) errors.push(`Missing expected result: ${id}`);
   if (errors.length) throw Error(errors.join("\n"));
   return skipped;
 }

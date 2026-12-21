@@ -74,3 +74,22 @@ it("allows the cgroup test to pass only on Linux and requires evidence for a Lin
     expect(() => checkDeviceOsSkips(os, report(names))).toThrow(/Missing/);
   }
 });
+
+it("requires a passed shutdown with cgroup evidence on delegated Linux", () => {
+  const names = expectedSkips.linux.filter((name) => name !== cgroup);
+  const results = report([cgroup, ...names]);
+  const test = results.testResults[0]?.assertionResults[0];
+  if (!test) throw Error("Missing cgroup test");
+  const check = () => checkDeviceOsSkips("linux", results, true);
+  expect(check).toThrow(/skipped.*process-group/);
+  test.status = "passed";
+  expect(check).toThrow(/passed.*process-group/);
+  delete test.meta;
+  expect(check).toThrow(/containment/);
+  test.meta = { containment: "cgroup" };
+  expect(check()).toBe(names.length);
+  expect(() => checkDeviceOsSkips("linux", report(names), true)).toThrow(/Missing/);
+  expect(checkDeviceOsSkips("darwin", report(expectedSkips.darwin), true)).toBe(
+    expectedSkips.darwin.length,
+  );
+});

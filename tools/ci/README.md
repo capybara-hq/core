@@ -29,9 +29,14 @@ of `ci.yml` (every edit to it reruns the whole suite). The rules for each custom
   in [device-os-skips.ts](src/device-os-skips.ts). The lists name each file and full test
   title, including suite names and expanded parameter values. The two prerequisite failure
   checks stay dormant on a healthy runner. The overlayfs probe runs only on an overlay root,
-  which neither hosted runner uses. The cgroup shutdown test always skips on macOS. On Linux
-  it must pass or report `process-group` containment in the test metadata when neither a
-  delegated scope nor a writable subtree was available. All other skips belong to the opposite OS. Unexpected,
+  which neither hosted runner uses. The cgroup shutdown test always skips on macOS.
+  `device-linux` runs Vitest as the runner user in a transient systemd service with
+  `Delegate=yes` so the device can create a child of its current cgroup. The checker runs
+  with `CAPYBARA_TEST_REQUIRE_CGROUP=1` and requires a passed SIGTERM test with
+  `meta.containment=cgroup` in the JSON report. Without that flag the Linux checker also
+  accepts a skip backed by `meta.containment=process-group` when attachment was unavailable.
+  The ordinary `test` job does not provision delegation or enforce this report check.
+  All other skips belong to the opposite OS. Unexpected,
   duplicate or missing skips and unfinished tests fail the job. When changing an OS gate
   or renaming a test, review the declaration and update the corresponding entries in the
   same change. Never infer the expected list from a CI run.

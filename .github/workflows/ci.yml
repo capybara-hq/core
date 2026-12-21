@@ -361,8 +361,14 @@ jobs:
       - name: Device OS sandbox tests (with the packed tarball's smoke test)
         env:
           CAPYBARA_TEST_REQUIRE_OS_SANDBOX: "1"
+          CAPYBARA_TEST_REQUIRE_CGROUP: "1"
         run: |
-          pnpm exec vitest run --project device-os --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/device-os.json"
+          test -w "$RUNNER_TEMP"
+          sudo systemd-run --wait --pipe --collect --uid="$(id -u)" --gid="$(id -g)" \
+            --working-directory="$PWD" --property=Delegate=yes \
+            --setenv="PATH=$PATH" --setenv="HOME=$HOME" --setenv="CI=$CI" \
+            --setenv="CAPYBARA_TEST_REQUIRE_OS_SANDBOX=$CAPYBARA_TEST_REQUIRE_OS_SANDBOX" \
+            "$(command -v pnpm)" exec vitest run --project device-os --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/device-os.json"
           node tools/ci/src/check-device-os.ts "$RUNNER_TEMP/device-os.json"
 
   device-macos:
