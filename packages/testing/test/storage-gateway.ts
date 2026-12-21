@@ -14,6 +14,49 @@ export const REVOCATION_BOUND_MS = 5_000;
 
 export type Gateway = Awaited<ReturnType<typeof gateway>>;
 
+// Observe attempts before forwarding, including bucket-level DeleteObjects.
+// Multipart evidence is recorded only after successful S3 responses.
+export class StorageTraffic {
+  denied = 0;
+  unsupported = 0;
+  private invalid = false;
+  private readonly started = new Set<string>();
+  private readonly aborted = new Set<string>();
+  request(method: string | undefined, url: URL) {
+    if (
+      url.pathname.endsWith("/deployment/unsupported") ||
+      (method === "POST" && url.searchParams.has("delete"))
+    )
+      this.unsupported++;
+  }
+  response(method: string | undefined, url: URL, status: number, body = "") {
+    if (status < 200 || status >= 300 || !url.pathname.endsWith("/revoke/partial.bin")) return;
+    const creating = method === "POST" && url.searchParams.has("uploads");
+    if (!creating && !(method === "DELETE" && url.searchParams.has("uploadId"))) return;
+    const id = creating
+      ? /<UploadId>([^<]+)<\/UploadId>/.exec(body)?.[1]
+      : url.searchParams.get("uploadId");
+    if (!id) {
+      this.invalid = true;
+      return;
+    }
+    const key = JSON.stringify([url.pathname, id]);
+    if (creating) {
+      if (this.started.has(key)) this.invalid = true;
+      this.started.add(key);
+    } else {
+      if (!this.started.has(key)) this.invalid = true;
+      this.aborted.add(key);
+    }
+  }
+  get initiated() {
+    return this.started.size;
+  }
+  complete() {
+    return !this.invalid && this.initiated > 0 && this.aborted.size === this.initiated;
+  }
+}
+
 /**
  * A TLS listener for the store's reviewed origin that forwards each signed request unchanged
  * (Host, path, headers) to SeaweedFS. A GET of {@link HELD_KEY} sends its headers and first bytes,
@@ -23,12 +66,7 @@ export type Gateway = Awaited<ReturnType<typeof gateway>>;
 export async function gateway(s3: TestS3, rejectEndpoint = false) {
   const { cert, key } = selfSigned([host], ["127.0.0.1"]);
   const counts = { held: 0, released: 0 };
-  const traffic = {
-    denied: 0,
-    started: new Set<string>(),
-    aborted: new Set<string>(),
-    unsupported: 0,
-  };
+  const traffic = new StorageTraffic();
   const server = createServer({ cert, key }, (req, res) => {
     const path = req.url ?? "/";
     const url = new URL(path, s3.endpoint);
@@ -37,21 +75,23 @@ export async function gateway(s3: TestS3, rejectEndpoint = false) {
       res.writeHead(403).end("<Error><Code>AccessDenied</Code></Error>");
       return;
     }
-    if (url.pathname.endsWith("/deployment/unsupported")) traffic.unsupported++;
+    traffic.request(req.method, url);
     const hold = req.method === "GET" && url.pathname.endsWith(`/${HELD_KEY}`);
     const upstream = request(
       s3.endpoint,
       { method: req.method, path, headers: req.headers },
       (response) => {
-        if (
-          url.pathname.endsWith("/revoke/partial.bin") &&
-          response.statusCode &&
-          response.statusCode < 300
-        ) {
-          if (req.method === "POST" && url.searchParams.has("uploads"))
-            traffic.started.add(url.pathname);
-          if (req.method === "DELETE" && url.searchParams.has("uploadId"))
-            traffic.aborted.add(url.pathname);
+        if (url.pathname.endsWith("/revoke/partial.bin")) {
+          let xml = "";
+          if (req.method === "POST" && url.searchParams.has("uploads")) {
+            // Only the small initiation response contains an UploadId.
+            response.on("data", (chunk: Buffer) => {
+              if (xml.length < 16384) xml += chunk.toString("utf8", 0, 16384 - xml.length);
+            });
+          }
+          response.once("end", () =>
+            traffic.response(req.method, url, response.statusCode ?? 502, xml),
+          );
         }
         res.writeHead(response.statusCode ?? 502, response.headers);
         if (!hold || response.statusCode !== 200) {

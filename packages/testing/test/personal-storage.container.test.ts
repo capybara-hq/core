@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ListMultipartUploadsCommand, ListObjectsV2Command, S3Client } from "@aws-sdk/client-s3";
 import { createDb, KernelConfigSchema, kernelDb } from "@capybara-hq/kernel";
 import type { PresignedUpload } from "@capybara-hq/plugin-sdk";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -107,7 +108,7 @@ async function setup(cleanup: AsyncDisposableStack) {
     }
     await a.ask("login", password);
   }
-  return { a, b, gw, bad, start, revision, authorize, bucket: s3.bucket };
+  return { a, b, gw, bad, start, revision, authorize, s3 };
 }
 
 describe.skipIf(process.env.CAPYBARA_TEST_PERSONAL_STORAGE !== "1")(
@@ -198,7 +199,7 @@ describe.skipIf(process.env.CAPYBARA_TEST_PERSONAL_STORAGE !== "1")(
       })) as string;
       const result = await browser(gw, url, { method: "GET" });
       expect(result.status).toBe(200);
-      expect(new URL(url).pathname).toBe(`/${stack.bucket}/kernel/${scope.orgId}/${key}`);
+      expect(new URL(url).pathname).toBe(`/${stack.s3.bucket}/kernel/${scope.orgId}/${key}`);
       expect(result.body.toString()).toBe("a".repeat(16));
       expect(result.headers["content-disposition"]).toMatch(/^inline;.*note\.csv/);
       expect(result.headers["content-type"]).toContain("text/csv");
@@ -235,7 +236,7 @@ describe.skipIf(process.env.CAPYBARA_TEST_PERSONAL_STORAGE !== "1")(
       await a.objects({ op: "holdPut", scope, key, contentType, hold: "write" });
       expect(gw.counts).toEqual({ held: 1, released: 0 });
       await waitFor(
-        async () => gw.traffic.started.size === 1,
+        async () => gw.traffic.initiated > 0,
         5000,
         "multipart initiation at the store",
       );
@@ -271,11 +272,32 @@ describe.skipIf(process.env.CAPYBARA_TEST_PERSONAL_STORAGE !== "1")(
         }),
       );
       await waitFor(
-        async () => gw.counts.released === 1 && gw.traffic.aborted.size === 1,
+        async () => gw.counts.released === 1 && gw.traffic.complete(),
         10000,
         "both backend transfers to close",
       );
-      expect(gw.traffic.aborted).toEqual(gw.traffic.started);
+      // Verify store state independently after both kernels have lost authority.
+      const { s3 } = stack;
+      const client = new S3Client({
+        endpoint: s3.endpoint,
+        region: s3.region,
+        forcePathStyle: true,
+        credentials: { accessKeyId: s3.accessKey, secretAccessKey: s3.secretKey },
+      });
+      try {
+        const target = { Bucket: s3.bucket, Prefix: `kernel/${scope.orgId}/${key}` };
+        const objects = await client.send(new ListObjectsV2Command(target));
+        const uploads = await client.send(new ListMultipartUploadsCommand(target));
+        expect(objects.$metadata.httpStatusCode).toBe(200);
+        expect(uploads.$metadata.httpStatusCode).toBe(200);
+        expect(objects.Contents?.length ?? 0).toBe(0);
+        expect(uploads.Uploads?.length ?? 0).toBe(0);
+        expect(objects.IsTruncated || uploads.IsTruncated).not.toBe(true);
+        expect(gw.traffic.complete()).toBe(true);
+      } finally {
+        client.destroy();
+      }
+
       await using resources = new AsyncDisposableStack();
       await stack.start(resources, "revoked");
     });
