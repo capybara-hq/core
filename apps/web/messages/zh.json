@@ -5192,8 +5192,10 @@
           "postgres_socket": "PostgreSQL 连接检查失败",
           "unknown": "隔离检查失败"
         },
-        "personalModeTitle": "个人模式：扩展未隔离",
-        "personalModeBody": "此平台未配置隔离后端。只有在你批准完全访问权限后，第三方扩展才能运行。获得完全访问权限后，扩展可以读取平台上的所有内容，包括已存储的密钥和凭据、数据库以及所有组织的数据。请仅在自己的电脑上试用 {product} 时使用个人模式。",
+        "personalModeTitle": "个人模式：第三方扩展需要完全访问权限",
+        "personalModeBody": "此平台未配置通用隔离后端。只有在你批准完全访问权限后，第三方扩展才能运行。获得完全访问权限后，扩展可以读取平台上的所有内容，包括已存储的密钥和凭据、数据库以及所有组织的数据。请仅在自己的电脑上试用 {product} 时使用个人模式。",
+        "storageVerified": "本副本在独立容器中运行必需的对象存储服务 {version}。该容器仅隔离存储插件。",
+        "storageUnavailable": "本副本的必需对象存储服务不可用。该服务只能在独立容器中运行。",
         "replicaNotConfigured": "副本 {replica} 未配置隔离守护进程",
         "lastChecked": "最近检查",
         "replicaFailure": "副本 {replica} · {check}",

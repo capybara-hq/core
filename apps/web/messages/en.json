@@ -5204,8 +5204,10 @@
           "postgres_socket": "The PostgreSQL connection check failed",
           "unknown": "The supervisor check failed"
         },
-        "personalModeTitle": "Personal mode: extensions are not isolated",
-        "personalModeBody": "This deployment has no isolation backend. A third-party extension runs only after you approve full access, and full access lets it read everything this deployment holds: stored secrets, the database and every organization's data. Use personal mode only for trying {product} on your own machine.",
+        "personalModeTitle": "Personal mode: third-party extensions require full access",
+        "personalModeBody": "This deployment has no general isolation backend. A third-party extension runs only after you approve full access, and full access lets it read everything this deployment holds: stored secrets, the database and every organization's data. Use personal mode only for trying {product} on your own machine.",
+        "storageVerified": "The required object store {version} runs in a separate container on this replica. This container isolates only the storage plugin.",
+        "storageUnavailable": "The required object store is unavailable on this replica. It can run only in its separate container.",
         "replicaNotConfigured": "Replica {replica} has no isolation supervisor",
         "lastChecked": "Last checked",
         "replicaFailure": "Replica {replica} · {check}",

@@ -1,7 +1,6 @@
 "use client";
 
 import {
-  Callout,
   CodeBlock,
   DateTime,
   ErrorDetail,
@@ -14,9 +13,11 @@ import {
 } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
+import { PersonalModeNotice } from "../../../../components/plugins/PersonalModeNotice";
 import {
   ISOLATION_PREFLIGHT_DOCS,
   isolationPrecheckCommand,
+  storageObservation,
 } from "../../../../lib/admin-isolation";
 import { adminHealthQuery, adminIsolationQuery } from "../../../../lib/query/admin";
 import { retryOnMountOf } from "../../../../lib/query/client";
@@ -65,12 +66,9 @@ export function IsolationSection({ poll }: { poll: boolean }) {
       <Stack gap={12}>
         {status.state === "not_configured" ? (
           <>
-            <Callout tone="warn">
-              <Stack gap={4}>
-                <Text>{t("personalModeTitle")}</Text>
-                <Text variant="prose">{t("personalModeBody")}</Text>
-              </Stack>
-            </Callout>
+            <PersonalModeNotice
+              storage={storageObservation(status.personalStorage, read.isRefetchError)}
+            />
             <Text tone="muted">{t("states.not_configured")}</Text>
             {kernelVersion !== undefined && (
               <CodeBlock language="sh" text={isolationPrecheckCommand(kernelVersion)} copyable />

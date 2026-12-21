@@ -15,6 +15,7 @@ import { bodyOf, type Call, json, lastStubRoutes, stubApi as stubFetch } from ".
 import { CONSENT } from "./support/consent";
 import { enter } from "./support/input";
 import { resetNavigation, router } from "./support/navigation";
+import { isolationCases } from "./support/personal-storage";
 import { preloadRoute, renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { pickOption } from "./support/select";
 import { expectNoFirstPaintFetch } from "./support/server";
@@ -2067,13 +2068,48 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
     });
   });
 
-  it.each(["not_configured", "available", "failing", "unknown"] as const)(
-    "shows personal mode only without an isolation backend (%s)",
-    async (state) => {
+  it("withdraws cached storage readiness after a failed refresh or an omitted field", async () => {
+    const base = { ...permissionReview(), isolation: "not_configured" };
+    const verified = {
+      ...base,
+      personalStorage: { state: "verified", plugin: "object-store-s3", version: revision.version },
+    };
+    let failed = false;
+    detailRoutes(plugin(), {
+      "GET /api/v1/admin/extensions/demo": () => json(200, plugin()),
+      [`GET ${PERMISSION_API}/review`]: () => (failed ? json(403, {}) : json(200, verified)),
+    });
+    const { client } = await renderRouteWithCache(APPROVE_PAGE, lastStubRoutes());
+    const { queryKey } = extensionPermissionReviewQuery("demo");
+    const running = /separate container on this replica/;
+    await screen.findByText(running);
+    failed = true;
+    await act(async () => client.refetchQueries({ queryKey }));
+    await screen.findByText(/required object store is unavailable on this replica/i);
+    expect(screen.queryByText(running)).toBeNull();
+    await act(async () => {
+      client.setQueryData(queryKey, verified);
+    });
+    await screen.findByText(running);
+    await act(async () => {
+      client.setQueryData(queryKey, base);
+    });
+    await vi.waitFor(() => expect(screen.queryByText(running)).toBeNull());
+    expect(screen.queryByText(/required object store/i)).toBeNull();
+    expect(screen.getByText(en.admin.overview.isolation.personalModeTitle)).toBeTruthy();
+  });
+
+  it.each(isolationCases)(
+    "keeps general isolation $state separate from storage $personalStorage",
+    async ({ state, personalStorage, expected }) => {
       detailRoutes(plugin(), {
         "GET /api/v1/admin/extensions/demo": () => json(200, plugin()),
         [`GET ${PERMISSION_API}/review`]: () =>
-          json(200, { ...permissionReview(["server"]), isolation: state }),
+          json(200, {
+            ...permissionReview(personalStorage ? [] : ["server"]),
+            isolation: state,
+            personalStorage,
+          }),
       });
       await renderRouteWithCache(APPROVE_PAGE, lastStubRoutes());
       await screen.findByRole("button", { name: en.admin.extensions.approve.submit });
@@ -2085,6 +2121,25 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
       ]) {
         expect(scope.queryAllByText(text)).toHaveLength(state === "not_configured" ? 1 : 0);
       }
+
+      expect(
+        scope.queryAllByText(
+          /required object store .*v1\.0\.0.*separate container on this replica/i,
+        ),
+      ).toHaveLength(expected === "verified" ? 1 : 0);
+      expect(
+        scope.queryAllByText(/required object store is unavailable on this replica/i),
+      ).toHaveLength(expected === "unavailable" ? 1 : 0);
+      const server = en.catalog.admin.permissionReview.placement.server;
+      expect(
+        scope.getByText(
+          !personalStorage
+            ? server["full-access"]
+            : expected === "unavailable"
+              ? server.unavailable
+              : server.isolated,
+        ),
+      ).toBeTruthy();
     },
   );
 

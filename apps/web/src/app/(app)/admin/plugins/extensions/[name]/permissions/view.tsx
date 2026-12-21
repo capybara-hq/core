@@ -21,6 +21,7 @@ import {
   ClientFiles,
   PermissionReview as LegacyPermissionDetails,
 } from "../../../../../../../components/PermissionReview";
+import { PersonalModeNotice } from "../../../../../../../components/plugins/PersonalModeNotice";
 import {
   ConsentArea,
   PermissionReview,
@@ -33,6 +34,7 @@ import {
   approveExtension,
   restoreExtensionPermissions,
 } from "../../../../../../../lib/admin-extensions";
+import { storageObservation } from "../../../../../../../lib/admin-isolation";
 import { ApiClientError } from "../../../../../../../lib/api";
 import { safeReturnTo } from "../../../../../../../lib/auth-sources";
 import {
@@ -84,7 +86,6 @@ function Review({
   returnTo: string | undefined;
 }) {
   const t = useTranslations("admin.extensions.approve");
-  const isolation = useTranslations("admin.overview.isolation");
   const tc = useTranslations("catalog.admin.permissionReview");
   const common = useTranslations("common");
   const extensions = useTranslations("extensions");
@@ -126,6 +127,10 @@ function Review({
   });
 
   const data = read.kind === "ready" && live.kind === "ready" ? read.data : undefined;
+  const storage =
+    data?.isolation === "not_configured" && read.kind === "ready"
+      ? storageObservation(data.personalStorage, read.refreshFailed)
+      : undefined;
   const review = data?.review;
   const restoration = target === undefined ? data?.restoration : undefined;
   const warnings = live.kind === "ready" ? live.data.warnings : [];
@@ -230,14 +235,7 @@ function Review({
       )}
       {data && review && (
         <Stack gap={16}>
-          {data.isolation === "not_configured" && (
-            <Callout tone="warn">
-              <Stack gap={4}>
-                <Text>{isolation("personalModeTitle")}</Text>
-                <Text variant="prose">{isolation("personalModeBody")}</Text>
-              </Stack>
-            </Callout>
-          )}
+          {data.isolation === "not_configured" && <PersonalModeNotice storage={storage} />}
           {target !== undefined && (
             <Callout tone="info">
               <Stack gap={4}>
@@ -284,7 +282,11 @@ function Review({
           )}
           <PermissionReview
             review={review}
-            placement={data.placement}
+            placement={
+              storage?.state === "unavailable"
+                ? { ...data.placement, server: "unavailable" }
+                : data.placement
+            }
             isolation={data.isolation}
             version={data.revision.version}
             clientFiles={data.clientFiles}
