@@ -16,6 +16,7 @@ export interface CallbackConnection {
 }
 export interface ConnectedCallbacks {
   handler: DialInHandler;
+  pauseGeneration(): number;
   paused(): boolean;
   resume(): Promise<void>;
   confirm(): Promise<boolean>;
@@ -32,7 +33,7 @@ export interface ConnectionReport {
   readonly socket: CallbackConnection;
   readonly callbackSignal: AbortSignal;
   confirm(): Promise<boolean>;
-  canCommit(): Promise<boolean>;
+  canCommit(): Promise<boolean | "reconfirm">;
   read(ref: DeviceRef, signal: AbortSignal): Promise<DeviceReport>;
 }
 const reports = new WeakMap<object, ConnectionReport>();

@@ -1,12 +1,18 @@
 import { getEventListeners } from "node:events";
 import { expect, it, vi } from "vitest";
 import {
+  FENCE_DEADLINE_MS,
+  GrantEpoch,
+  REVOCATION_BOUND_MS,
+} from "../../src/extensions/grant-epoch.js";
+import {
   GRANT_FULL_REVALIDATION_MS,
   type GrantEpochView,
   type GrantFence,
   IsolatedGrantUncertain,
   IsolatedInvocationGrants,
 } from "../../src/extensions/isolated/authorization.js";
+import { holdGrant } from "../../src/extensions/isolated/connected-device.js";
 import { traceKernelQueries } from "../../src/extensions/isolated/diagnostics.js";
 import { IsolatedRpcError } from "../../src/extensions/isolated/rpc-frame.js";
 import {
@@ -678,4 +684,131 @@ it("refuses an epoch-bound confirmation even if the grant revalidates", async ()
   } finally {
     grant?.release();
   }
+});
+
+it.each(["fenceStale", "fenceAll"] as const)(
+  "scopes paused %s to org, revision and pause epoch",
+  async (method) => {
+    const { grants, state } = epochGrants();
+    const { a, b, revision } = await pauseSockets(grants);
+    async function pause(orgId: string, identity = revision) {
+      const grant = await grants.issue(
+        { plugin: "demo", orgId },
+        async () => true,
+        undefined,
+        identity,
+      );
+      const close = vi.fn();
+      grant?.watchFence?.(close);
+      grant?.release();
+      return close;
+    }
+    const other = await pause("a", instance().signal);
+    state.epoch = "2";
+    const later = await pause("a");
+    grants[method]({ orgId: "a", revision, epoch: "1" });
+    expect(a.close).toHaveBeenCalledWith(true);
+    expect(b.close).not.toHaveBeenCalled();
+    expect(other).not.toHaveBeenCalled();
+    expect(later).not.toHaveBeenCalled();
+    grants[method]({ orgId: "b", revision, epoch: "1" });
+    expect(b.close).toHaveBeenCalledWith(true);
+  },
+);
+
+async function pauseSockets(grants: IsolatedInvocationGrants, refused = false) {
+  const revision = instance().signal;
+  let down = false;
+  async function open(orgId: string) {
+    const grant = await grants.issue(
+      { plugin: "demo", orgId },
+      async () => {
+        if (down) throw Error("outage");
+        return true;
+      },
+      undefined,
+      revision,
+    );
+    if (!grant) throw Error("expected grant");
+    const close = vi.fn();
+    const socket = holdGrant({ signal: instance().signal, fence: close }, revision, grant, () =>
+      refused ? Promise.resolve(undefined) : new Promise(() => {}),
+    );
+    return { close, socket };
+  }
+  const a = await open("a"),
+    b = await open("b");
+  down = true;
+  await grants.epochChanged();
+  return { a, b, revision };
+}
+it.each(["revoke", "refuse", "backstop"])("ends a paused connection on %s", async (kind) => {
+  vi.useFakeTimers();
+  try {
+    const { grants } = epochGrants();
+    const { a, b } = await pauseSockets(grants, kind === "refuse");
+    if (kind === "revoke") grants.revoke({ plugin: "demo", orgId: "a" });
+    if (kind === "backstop") {
+      await vi.advanceTimersByTimeAsync(FENCE_DEADLINE_MS - 1);
+      expect(a.close).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    expect(a.close).toHaveBeenCalledWith(kind === "backstop");
+    if (kind === "revoke") expect(b.close).not.toHaveBeenCalled();
+    b.socket.release();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it("expires all paused orgs at the last successful read even when they paused later", async () => {
+  vi.useFakeTimers();
+  let down = false;
+  const epoch = new GrantEpoch({
+    read: async () => {
+      if (down) throw Error("offline");
+      return "1";
+    },
+    maxAgeMs: 3000,
+    onChange: () => {},
+    onExpired: () => grants.fenceAll(),
+    onSettleDeadline: () => grants.fenceStale(),
+  });
+  const grants = new IsolatedInvocationGrants(epoch, 10);
+  try {
+    epoch.start();
+    await epoch.ensureFresh();
+    down = true;
+    await vi.advanceTimersByTimeAsync(1500);
+    const { a, b } = await pauseSockets(grants);
+    await vi.advanceTimersByTimeAsync(FENCE_DEADLINE_MS - 1501);
+    expect(a.close).not.toHaveBeenCalled();
+    expect(b.close).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(FENCE_DEADLINE_MS).toBeLessThanOrEqual(REVOCATION_BOUND_MS);
+    expect(a.close).toHaveBeenCalledWith(true);
+    expect(b.close).toHaveBeenCalledWith(true);
+  } finally {
+    epoch.stop();
+    vi.useRealTimers();
+  }
+});
+
+it("keeps a later paused socket past an earlier epoch settle", async () => {
+  const { grants, state } = epochGrants();
+  const { a, b, revision } = await pauseSockets(grants);
+  state.epoch = "2";
+  const grant = await grants.issue(
+    { plugin: "demo", orgId: "later" },
+    async () => true,
+    undefined,
+    revision,
+  );
+  const later = vi.fn();
+  const remove = grant?.watchFence?.(later);
+  grants.fenceStale("1");
+  expect(a.close).toHaveBeenCalledWith(true);
+  expect(b.close).toHaveBeenCalledWith(true);
+  expect(later).not.toHaveBeenCalled();
+  remove?.();
+  grant?.release();
 });

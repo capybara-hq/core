@@ -1386,7 +1386,7 @@ it("bounds bytes on one connection and across a gateway and closes only sustaine
     await vi.advanceTimersByTimeAsync(1);
     expect(close).toHaveBeenCalledWith(1013);
     const full = vi.fn();
-    const consent = new CallbackQueue(bytes, async () => {}, full, "other");
+    const consent = new CallbackQueue(bytes, async () => {}, full);
     consent.push("update", false, true);
     await consent.drained();
     expect(full).not.toHaveBeenCalled();
@@ -1436,7 +1436,6 @@ it("replaces only queued consent and releases bytes after disconnect during deli
       await finish.promise;
     },
     close,
-    "a",
     warn,
   );
   try {
@@ -1467,7 +1466,6 @@ it("replaces only queued consent and releases bytes after disconnect during deli
       await end.promise;
     },
     close,
-    "a",
   );
   active.push("event", true);
   await running.promise;
@@ -1478,15 +1476,49 @@ it("replaces only queued consent and releases bytes after disconnect during deli
   expect(bytes.reserved).toBe(0);
 });
 
-it("limits consent reservations by org and returns them after disconnect", () => {
-  const total = new CallbackBytes();
-  const slots = Array.from({ length: 4096 }, () => total.reserve("a"));
-  expect(slots.every(Boolean)).toBe(true);
-  expect(total.reserve("a")).toBeUndefined();
-  const other = total.reserve("b");
-  expect(other).toBeDefined();
-  expect(total.reserved).toBe(4097 * 256);
-  for (const release of slots) release?.();
-  other?.();
-  expect(total.reserved).toBe(0);
+it("accounts for consent outside the shared pool without limiting sockets", async () => {
+  const bytes = new CallbackBytes();
+  const queues = Array.from(
+    { length: 8200 },
+    () => new CallbackQueue(bytes, async () => {}, vi.fn()),
+  );
+  expect(bytes.reserved).toBe(8200 * 256);
+  expect(bytes.shared).toBe(0);
+  for (const q of queues) q.dispose();
+  await Promise.all(queues.map((q) => q.drained()));
+  expect(bytes.reserved).toBe(0);
+});
+
+it("prefers new consent over redelivery of the interrupted snapshot", async () => {
+  const bytes = new CallbackBytes();
+  const close = vi.fn();
+  const seen: string[] = [];
+  const entered = gate(),
+    release = gate();
+  const queue = new CallbackQueue(
+    bytes,
+    async (text): Promise<undefined | "redeliver"> => {
+      seen.push(text);
+      if (text === "first") {
+        entered.open();
+        await release.promise;
+        return "redeliver";
+      }
+    },
+    close,
+  );
+  try {
+    queue.push("first", false, true);
+    await entered.promise;
+    queue.push("second", false, true);
+    queue.push("last", false, true);
+    release.open();
+    await queue.drained();
+    expect(seen).toEqual(["first", "last"]);
+    expect(bytes.used).toBe(0);
+    expect(close).not.toHaveBeenCalled();
+  } finally {
+    release.open();
+    queue.dispose();
+  }
 });

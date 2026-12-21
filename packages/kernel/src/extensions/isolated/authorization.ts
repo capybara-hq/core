@@ -103,7 +103,19 @@ interface CachedGrant {
   admitting: number;
 }
 
+// The host's instance signal identifies one loaded revision, including its lifetime.
+type FenceTarget = { orgId: string; revision: AbortSignal; epoch: string };
+type PausedGrant = {
+  plugin: string | undefined;
+  orgId: string | undefined;
+  revision: AbortSignal;
+  epoch: string | undefined;
+  confirmed: string | undefined;
+  notify: (uncertain: boolean) => void;
+};
+
 interface InstanceGrants {
+  revision: AbortSignal;
   plugin: string | undefined;
   orgs: Map<string | undefined, CachedGrant>;
 }
@@ -143,11 +155,23 @@ const IN_FLIGHT_RECHECK_BATCH = 64;
 export class IsolatedInvocationGrants {
   // Failed checks evict the ordinary grant immediately. A paused socket still
   // observes the original epoch deadline and revocations between admissions.
-  private readonly paused = new Set<{
-    plugin: string | undefined;
-    orgId: string | undefined;
-    notify: (uncertain: boolean) => void;
-  }>();
+  private readonly paused = new Set<PausedGrant>();
+  private fencePaused(target?: FenceTarget | string) {
+    for (const watch of this.paused) {
+      if (typeof target === "string") {
+        // The settle timer belongs to the superseded snapshot. A later pause
+        // whose grant already passed that epoch has its own deadline.
+        if (watch.confirmed !== target) continue;
+      } else if (
+        target &&
+        (watch.orgId !== target.orgId ||
+          watch.revision !== target.revision ||
+          watch.epoch !== target.epoch)
+      )
+        continue;
+      watch.notify(true);
+    }
+  }
   private readonly instances = new Map<AbortSignal, InstanceGrants>();
   private readonly rechecks = new Map<CachedGrant, RetainedGrant>();
   /** Every cached grant across instances, least recently used first. */
@@ -183,7 +207,7 @@ export class IsolatedInvocationGrants {
     }
     let bucket = this.instances.get(instance);
     if (!bucket) {
-      bucket = { plugin, orgs: new Map() };
+      bucket = { plugin, revision: instance, orgs: new Map() };
       const { orgs } = bucket;
       this.instances.set(instance, bucket);
       instance.addEventListener(
@@ -248,7 +272,14 @@ export class IsolatedInvocationGrants {
     return {
       checked,
       watchFence: (notify) => {
-        const watch = { plugin, orgId, notify };
+        const watch = {
+          plugin,
+          orgId,
+          revision: instance,
+          epoch: this.epochs.fresh(),
+          confirmed: entry.epoch,
+          notify,
+        };
         this.paused.add(watch);
         return () => this.paused.delete(watch);
       },
@@ -354,10 +385,10 @@ export class IsolatedInvocationGrants {
    * current epoch, so no call outlives a revocation by more than the bound. Lanes stay up; the
    * next admission checks PostgreSQL again.
    */
-  fenceStale(): void {
-    for (const watch of this.paused) watch.notify(true);
+  fenceStale(target?: FenceTarget | string): void {
+    this.fencePaused(target);
     const epoch = this.epochs.fresh();
-    for (const { orgs, orgId, entry } of [...this.retained()]) {
+    for (const { orgs, orgId, entry } of [...this.retained(target)]) {
       if (entry.calls === 0 || (epoch !== undefined && this.valid(entry, epoch))) continue;
       this.drop(orgs, orgId, entry);
       // Unconfirmed is not revoked: the next admission checks PostgreSQL again.
@@ -371,9 +402,9 @@ export class IsolatedInvocationGrants {
    * in-flight calls are cancelled and the next admission checks PostgreSQL again. Lanes stay up,
    * because nothing is known to be revoked.
    */
-  fenceAll(): void {
-    for (const watch of this.paused) watch.notify(true);
-    for (const { orgs, orgId, entry } of [...this.retained()]) {
+  fenceAll(target?: FenceTarget): void {
+    this.fencePaused(target);
+    for (const { orgs, orgId, entry } of [...this.retained(target)]) {
       this.drop(orgs, orgId, entry);
       this.fenced(entry, "epoch_expired");
       entry.abort.abort(new IsolatedGrantUncertain("epoch_expired", "in_flight"));
@@ -437,9 +468,17 @@ export class IsolatedInvocationGrants {
     this.rechecks.delete(entry);
   }
 
-  private *retained(): Iterable<RetainedGrant> {
-    for (const { orgs } of this.instances.values()) {
-      for (const [orgId, entry] of orgs) yield { orgs, orgId, entry };
+  private *retained(target?: FenceTarget | string): Iterable<RetainedGrant> {
+    for (const { orgs, revision } of this.instances.values()) {
+      for (const [orgId, entry] of orgs) {
+        if (
+          target &&
+          typeof target !== "string" &&
+          (revision !== target.revision || orgId !== target.orgId || entry.epoch !== target.epoch)
+        )
+          continue;
+        yield { orgs, orgId, entry };
+      }
     }
   }
 

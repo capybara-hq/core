@@ -98,8 +98,16 @@ export async function connectDevice(
             revision,
             provider,
             method: "report",
-            canCommit: async () =>
-              (await socket.ownsLease()) && !callbackSignal.aborted && held.valid(),
+            canCommit: async () => {
+              if (
+                !(await socket.ownsLease()) ||
+                callbackSignal.aborted ||
+                signal.aborted ||
+                ctx.signal.aborted
+              )
+                return false;
+              return held.valid() || "reconfirm";
+            },
             confirm,
             async read(device, signal) {
               if (device.orgId !== orgId || device.deviceId !== deviceId || !(await confirm()))
@@ -149,7 +157,13 @@ export async function connectDevice(
         },
       }),
     });
-    return { handler, confirm, paused: held.paused, resume: held.resume };
+    return {
+      handler,
+      confirm,
+      pauseGeneration: held.pauseGeneration,
+      paused: held.paused,
+      resume: held.resume,
+    };
   } catch (error) {
     held.release();
     throw error;
@@ -157,13 +171,14 @@ export async function connectDevice(
 }
 
 /** Only renew authority. Never replay a provider call or let a paused socket do work. */
-function holdGrant(
-  socket: CallbackConnection,
+export function holdGrant(
+  socket: Pick<CallbackConnection, "signal" | "fence">,
   instance: AbortSignal,
   initial: IsolatedInvocationGrant,
   authorize: () => Promise<IsolatedInvocationGrant | undefined>,
 ) {
   let live = initial;
+  let generation = 0;
   const stop = new AbortController();
   const { signal } = stop;
   let waiting: Promise<void> | undefined;
@@ -225,6 +240,7 @@ function holdGrant(
     const reason = live.signal.reason;
     if (!(reason instanceof IsolatedGrantUncertain)) return retire();
     if (reason.reason !== "recheck_failed" || !live.watchFence) return fence(true);
+    generation++;
     unwatch = live.watchFence(fence);
     // Also bound a periodic recheck with no epoch change pending.
     deadline = setTimeout(() => fence(true), FENCE_DEADLINE_MS);
@@ -253,6 +269,7 @@ function holdGrant(
   return {
     release,
     resume,
+    pauseGeneration: () => generation,
     paused: () => !!waiting,
     valid: () => !signal.aborted && !waiting && live.validNow?.() === true,
     async confirm() {

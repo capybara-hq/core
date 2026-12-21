@@ -31,16 +31,18 @@ import { DialInRelay } from "../../src/dial-in/relay.js";
 import { openExtensionCli } from "../../src/extensions/cli.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import * as authorization from "../../src/extensions/isolated/authorization.js";
-import { IsolatedLanes } from "../../src/extensions/isolated/lanes.js";
+import { IsolatedExtensionQuota, IsolatedLanes } from "../../src/extensions/isolated/lanes.js";
 import { NodeBudgetReader } from "../../src/extensions/isolated/node-budget.js";
 import { resolveUpstreamTarget } from "../../src/extensions/isolated/pg-upstream-target.js";
 import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js";
 import type { RevisionIdentity } from "../../src/extensions/revision-grants.js";
 import { ExtensionRevocations } from "../../src/extensions/revocation.js";
+import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
-import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { currentStore, TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { createLogger } from "../../src/log.js";
 import { DeviceReports } from "../../src/sandbox/device-reports.js";
+import { SandboxLeases } from "../../src/sandbox/leases.js";
 import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
 import { helloEnvelope } from "../helpers/dial-in-machine.js";
 import { asUser, cookieJar } from "../helpers/http.js";
@@ -166,9 +168,19 @@ beforeAll(async () => {
     };
   });
 
-  const source = await readFile(
-    new URL("../fixtures/plugins/isolated-device-provider/index.ts", import.meta.url),
-    "utf8",
+  const source = (
+    await readFile(
+      new URL("../fixtures/plugins/isolated-device-provider/index.ts", import.meta.url),
+      "utf8",
+    )
+  ).replace(
+    "async onFrame(_id, frame) {",
+    `async onFrame(_id, frame) {
+    if(frame.consent?.revision===91 && !globalThis.heldConsent){
+      globalThis.heldConsent=true;
+      process.send("consent-entered");
+      await new Promise(resolve=>process.once("message",resolve));
+    }`,
   );
   const bytes = await pluginTgz({
     manifest: { name: PROVIDER },
@@ -498,7 +510,7 @@ it("keeps a consent slot when another org fills the replica replay budget", asyn
   const blocked = gate();
   const queues = Array.from(
     { length: 8 },
-    () => new CallbackQueue(gateway().callbackBytes, () => blocked.promise, vi.fn(), "other"),
+    () => new CallbackQueue(gateway().callbackBytes, () => blocked.promise, vi.fn()),
   );
   try {
     const m = await connect(),
@@ -566,17 +578,139 @@ it.each([true, false])(
     }
   },
 );
-it.each(["refresh", "unbound"])("closes on a lost consent callback (%s)", async (kind) => {
+it("redelivers interrupted in-flight consent after a failed recheck", async () => {
   const m = await connect(),
     conn = connection(m.deviceId);
   await conn.handled;
-  if (kind === "refresh") reports.mockRejectedValueOnce(new Error("busy"));
-  else delete conn.isolated;
-  await withOrgScope(orgId, () => conn.onFrame(update(m, 2)));
-  await conn.callbackQueue?.drained();
-  expect(conn.state).toBe("closed");
-  expect(await m.closed).toBe(1013);
+  reports.mockClear();
+  // biome-ignore lint/complexity/useLiteralKeys: trigger a real recheck while the pipe child is in onFrame.
+  const grants = appB().get(ExtensionHost)["isolatedGrants"];
+  const entered = gate();
+  let resume = () => {};
+  const callbacks = conn.isolated as { resume(): Promise<void> };
+  const resumed = vi.spyOn(callbacks, "resume");
+  for (const worker of children)
+    worker.once("message", (msg) => {
+      if (msg === "consent-entered") {
+        resume = () => {
+          if (worker.connected) worker.send("continue");
+        };
+        entered.open();
+      }
+    });
+  const read = authorization.readIsolatedGrant;
+  let down = false;
+  const spy = vi.spyOn(authorization, "readIsolatedGrant").mockImplementation(async (d, b) => {
+    if (down && b.orgId === orgId && b.plugin === PROVIDER) throw new Error("temporary outage");
+    return read(d, b);
+  });
+  try {
+    await conn.onFrame(update(m, 91));
+    expect(await Promise.race([entered.promise.then(() => true), m.closed])).toBe(true);
+    down = true;
+    await grants.epochChanged();
+    resume();
+    await waitFor(async () => conn.state === "closed" || resumed.mock.calls.length >= 2);
+    down = false;
+    await conn.callbackQueue?.drained();
+    expect(conn.state).toBe("holding");
+    expect(reports).toHaveBeenCalledTimes(1);
+    await reports.mock.results[0]?.value;
+    expect((await stored(m)).consent_revision).toBe(91);
+  } finally {
+    down = false;
+    spy.mockRestore();
+    resumed.mockRestore();
+    resume();
+  }
 });
+it("reconfirms outside the transaction on an epoch crossing under the writer lock", async () => {
+  const m = await connect(),
+    conn = connection(m.deviceId);
+  await conn.handled;
+  reports.mockClear();
+  // biome-ignore lint/complexity/useLiteralKeys: model one different current epoch under the lock.
+  const epoch = appB().get(ExtensionHost)["grantEpoch"];
+  let crossing: ReturnType<typeof currentStore>;
+  const actual = epoch.fresh.bind(epoch);
+  const fresh = vi
+    .spyOn(epoch, "fresh")
+    .mockImplementation(() => (crossing && currentStore() === crossing ? "crossed" : actual()));
+  const lock = PermissionCeilingWrites.prototype.lock;
+  let attempts = 0;
+  const locks = vi
+    .spyOn(PermissionCeilingWrites.prototype, "lock")
+    .mockImplementation(async function (this: PermissionCeilingWrites, subject, level) {
+      await lock.call(this, subject, level);
+      if (reports.mock.calls.length && subject.deviceId === m.deviceId && ++attempts === 1)
+        crossing = currentStore();
+    });
+  try {
+    await conn.onFrame(update(m, 2));
+    await conn.callbackQueue?.drained();
+    expect(attempts).toBe(2);
+    expect(conn.state).toBe("holding");
+    expect(reports).toHaveBeenCalledTimes(1);
+    await reports.mock.results[0]?.value;
+  } finally {
+    locks.mockRestore();
+    fresh.mockRestore();
+  }
+});
+it("refreshes consent with every ordinary command lease occupied", async () => {
+  const m = await connect(),
+    conn = connection(m.deviceId);
+  await conn.handled;
+  const leases = appB().get(SandboxLeases);
+  const cap = appB().get(KernelConfigService).get().sandbox.maxConcurrentCommands;
+  const held = [];
+  try {
+    for (let n = 0; n < cap; n++) {
+      const lease = await leases.tryShared(m.deviceId, cap);
+      if (!lease) throw new Error("expected command slot");
+      held.push(lease);
+    }
+    expect(await leases.tryShared(m.deviceId, cap)).toBeFalsy();
+    reports.mockClear();
+    await conn.onFrame(update(m, 2));
+    await conn.callbackQueue?.drained();
+    expect(conn.state).toBe("holding");
+    expect(reports).toHaveBeenCalledTimes(1);
+    await reports.mock.results[0]?.value;
+    expect((await stored(m)).consent_revision).toBe(2);
+  } finally {
+    for (const lease of held) await lease.release();
+  }
+});
+it.each(["refresh", "unbound", "quota", "confirm"])(
+  "closes on a lost consent callback (%s)",
+  async (kind) => {
+    const m = await connect(),
+      conn = connection(m.deviceId);
+    await conn.handled;
+    if (kind === "refresh") reports.mockRejectedValueOnce(new Error("busy"));
+    else if (kind === "unbound") delete conn.isolated;
+    const quota = vi.spyOn(IsolatedExtensionQuota.prototype, "servingCallback");
+    const check = vi.spyOn(gateway().handlers, "forDevice");
+    if (kind === "quota")
+      quota.mockImplementationOnce(() => {
+        throw new Error("capacity");
+      });
+    if (kind === "confirm") {
+      const serving = await withOrgScope(orgId, () => gateway().handlers.forDevice(m.deviceId));
+      check.mockResolvedValueOnce(serving).mockResolvedValueOnce({ unavailable: "off" } as never);
+    }
+    try {
+      await withOrgScope(orgId, () => conn.onFrame(update(m, 2)));
+      await conn.callbackQueue?.drained();
+      expect(conn.state).toBe("closed");
+      expect(await m.closed).toBe(1013);
+    } finally {
+      quota.mockRestore();
+      check.mockRestore();
+    }
+  },
+);
 it("refuses direct callbacks and publishes nothing when confirmation fails before ready", async () => {
   const device = await enroll();
   const serving = await withOrgScope(orgId, () => gateway().handlers.forDevice(device.deviceId));

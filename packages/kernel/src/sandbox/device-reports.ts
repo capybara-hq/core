@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import {
   type DeviceRef,
   type DeviceReport,
@@ -26,6 +27,7 @@ import { type DeviceProviderEntry, DeviceProviders } from "./providers.js";
 
 /** How long a provider's `report` may take before the refresh gives up (keeps the stored one). */
 export const DEVICE_REPORT_TIMEOUT_MS = 10_000;
+class ReconfirmConnection extends Error {}
 
 /** Overrides {@link DEVICE_REPORT_TIMEOUT_MS} (ms; tests only). */
 export const DEVICE_REPORT_TIMEOUT = Symbol("DEVICE_REPORT_TIMEOUT");
@@ -290,9 +292,14 @@ export class DeviceReports {
     const isolated = this.providers.isolatedReport(entry);
     if (report && !isolated) throw new Error("Connection refused");
     // Create and resume lend their exclusive lease. Standalone reports share the command cap.
+    // Only a host-minted connection report can borrow one slot above the
+    // ordinary command cap. Exclusive leases and pending writers still win.
     const acquired =
       isolated && !held
-        ? await this.leases.tryShared(deviceId, this.config.get().sandbox.maxConcurrentCommands)
+        ? await this.leases.tryShared(
+            deviceId,
+            this.config.get().sandbox.maxConcurrentCommands + Number(!!report),
+          )
         : undefined;
     const lease = held ?? acquired;
     if (isolated && !lease) throw sandboxBusy();
@@ -318,16 +325,23 @@ export class DeviceReports {
         answer = await untilAborted(entry.impl.report(ref, lifetime), lifetime);
       }
       lifetime.throwIfAborted();
-      // Reauthorization can borrow a DB connection. Never do it under the writer locks.
-      if (report && !(await report.confirm())) throw new Error("Connection refused");
-      return await this.store(
-        entry.plugin,
-        ref,
-        parseDeviceReport(answer),
-        undefined,
-        report ? lifetime : lease?.signal,
-        report?.canCommit,
-      );
+      const parsed = parseDeviceReport(answer);
+      if (!report) return await this.store(entry.plugin, ref, parsed, undefined, lease?.signal);
+      // Retry only the transaction, never the report RPC. All attempts share
+      // the original lifetime. Reauthorization can borrow a DB connection.
+      let backoff = 10;
+      for (;;) {
+        lifetime.throwIfAborted();
+        if (!(await untilAborted(report.confirm(), lifetime)))
+          throw new Error("Connection refused");
+        try {
+          return await this.store(entry.plugin, ref, parsed, undefined, lifetime, report.canCommit);
+        } catch (error) {
+          if (!(error instanceof ReconfirmConnection)) throw error;
+          await delay(backoff, undefined, { signal: lifetime });
+          backoff = Math.min(250, backoff * 2);
+        }
+      }
     } finally {
       if (acquired) {
         try {
@@ -364,7 +378,7 @@ export class DeviceReports {
     answer: DeviceReport,
     pin?: { id: string; generation: string; signal: AbortSignal },
     leaseSignal?: AbortSignal,
-    canCommit?: () => Promise<boolean>,
+    canCommit?: ConnectionReport["canCommit"],
   ): Promise<{ changed: boolean; published: boolean }> {
     const subject = { orgId: ref.orgId, deviceId: ref.deviceId };
     const row = await this.db
@@ -398,7 +412,9 @@ export class DeviceReports {
       pin.signal.throwIfAborted();
     }
     // The lease may have expired while waiting for the connection or either lock.
-    if (canCommit && !(await canCommit())) throw new Error("Connection refused");
+    const verdict = await canCommit?.();
+    if (verdict === "reconfirm") throw new ReconfirmConnection();
+    if (verdict === false) throw new Error("Connection refused");
     leaseSignal?.throwIfAborted();
     const report = answer;
     await this.db

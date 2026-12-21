@@ -778,8 +778,14 @@ A failed recheck evicts the grant and cancels admitted work. The idle socket pau
 the gateway seeks a fresh grant immediately, then with 25 ms exponential backoff capped
 at 250 ms. Revocation and the original stale or expired epoch fences still apply between
 admissions. A periodic check without a pending epoch deadline has a four-second backstop.
-No work is replayed by the gateway. While paused it retains only the latest pending consent
-and leaves newly arriving service events unacknowledged for device retransmission.
+A targeted fence matches the org, loaded revision (its instance abort signal) and epoch
+at pause. A deployment settle timer names the superseded epoch and fences paused sockets
+last confirmed there. Newer confirmations have their own deadlines. A global read outage
+still fences every org four seconds from the last successful read, within the five-second
+authority bound, even for sockets paused later.
+If a recheck interrupts consent delivery, resume the latest full snapshot after admission.
+A newer queued consent supersedes the interrupted one. Never replay commands or service
+events. Newly arriving service events remain unacknowledged for device retransmission.
 Before effects, transport publication and ready, check the original handler, owner, org, device, machine, live
 credential, Redis lease and grant again. A replacement cannot inherit a verdict. Close uses
 the original connection identity after hand-back, under an independent stop deadline and a
@@ -793,6 +799,10 @@ successful hello or consent write, the host issues one private report ticket bou
 `device-local`, `report`, revision, device and original connection. Only this adapter issues
 it. Ordinary `DeviceReports.changed`, tools and HTTP have no ticket. The result goes through
 the existing shared command lease, report parser, device row lock and authority writer.
+Only the connection ticket allows one extra shared holder above the device command cap.
+An exclusive lease or writer intent still blocks it. A stale grant cache under the locks
+rolls back the store. Confirm again outside the transaction and retry only the store with
+10–250 ms exponential backoff within the original report lifetime. Lost leases abort.
 Check the connection and grant before dispatch, after the reply and before the transaction.
 Under the write locks, check Redis ownership, cached grant validity at the fresh epoch
 and abort signals including the command lease. No grant query borrows another DB connection.
@@ -808,18 +818,16 @@ serial dispatch. The active frame plus queued wire buffers cost at most 32 frame
 per connection. This fits 32 base64-encoded 256 KiB event bodies with envelope headroom.
 Reserve one pending consent slot per admitted socket. Its canonical envelope fits 256 bytes
 (64 ASCII epoch characters, a safe integer and two booleans). A newer full snapshot replaces
-a queued snapshot. It cannot overwrite an executing one. Within the gateway's 64 MiB payload
-cap, reservations cost 256 bytes per socket up to 2 MiB (8192 sockets, 4096 per org).
-Another 2 MiB bounds executing consent payloads at that concurrency. The other 60 MiB
-can sustain five 12 MiB replay queues even at maximum enrollment. Refuse excess sockets
-before hello acceptance. Object overhead, the running
+a queued snapshot. It cannot overwrite an executing one. The gateway budgets 256 bytes per connected
+device separately from the 64 MiB shared pool. Neither the org nor the gateway has a
+connection limit from consent accounting. Object overhead, the running
 decoder, codec copies and transport buffers are separate. Existing Redis limits and callback
 quotas still apply.
 
 Only unacknowledged service events can fall back to device replay. If the blocked frame
 still cannot fit after five seconds of continuous pressure, close with 1013. A non-replayable
 event that cannot fit closes immediately with 1013 so a new hello brings current consent.
-A failed non-replayable isolated callback or missing binding also closes the socket so the
+Other non-replayable callback failures or a missing isolated binding close the socket so the
 next hello can refresh consent. Only isolated oversize frames get the new 1009 close. No lifetime frame limit applies. In the rc.33 pipe trial,
 the device simulator's 96 service events peaked at 31 and 39 per rolling second in two runs, with 15 outstanding.
 Exec and file replies and viewer data consumed zero callback slots. These figures describe

@@ -335,7 +335,7 @@ class DeviceConnection {
     if (this.state !== "holding") return;
     const frame = parseDialInMachineFrame(text, this.effectiveCap ?? 0);
     if (frame.type !== "event") throw new Error("Expected event");
-    await this.dispatchEvent(
+    return this.dispatchEvent(
       frame.body,
       isMachineSecurityEvent(frame.body) ? parseDeviceFrame(frame.body, "event") : undefined,
     );
@@ -941,7 +941,9 @@ class DeviceConnection {
       // after the hello and the earlier events, in the order they came
       const body = frame.body;
       this.handled = this.handled
-        .then(() => this.dispatchEvent(body, event))
+        .then(async () => {
+          await this.dispatchEvent(body, event);
+        })
         .finally(() => {
           this.eventsInFlight--;
         });
@@ -1071,7 +1073,6 @@ class DeviceConnection {
           (code) => {
             void this.close(code, "provider callback capacity");
           },
-          this.identity.orgId,
           () =>
             this.gw.log.warn("device service event deferred until retransmission", {
               deviceId: this.deviceId,
@@ -1219,7 +1220,8 @@ class DeviceConnection {
   private async dispatchEvent(
     body: unknown,
     event: DeviceBodies["event"] | undefined,
-  ): Promise<void> {
+  ): Promise<undefined | "redeliver"> {
+    const generation = this.isolated?.pauseGeneration();
     if (event !== undefined && this.state === "holding") {
       try {
         if (!(await withinDeviceLimit(this.gw.redis, "report", this.deviceId, 10))) {
@@ -1245,7 +1247,7 @@ class DeviceConnection {
     }
     if (event?.type === "containment") return;
     if (this.state === "closed") return;
-    const lost = async (isolated = !!this.isolated) => {
+    const lost = async (isolated = !!this.isolated): Promise<undefined> => {
       if (isolated && !(event === undefined && isServiceEvent(body)))
         await this.close(1013, "provider callback unavailable");
     };
@@ -1265,6 +1267,14 @@ class DeviceConnection {
       if (!handler.onFrame) return lost();
       await handler.onFrame(this.deviceId, body, this.info());
     } catch (e) {
+      // A grant query failed during this invocation. Even if it already
+      // recovered, retry only the full consent snapshot on this connection.
+      if (
+        event?.type === "consent" &&
+        this.isolated &&
+        generation !== this.isolated.pauseGeneration()
+      )
+        return "redeliver";
       await lost();
       this.gw.log.warn("device provider failed a frame", {
         deviceId: this.deviceId,
