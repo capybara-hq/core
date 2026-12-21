@@ -157,14 +157,28 @@ const installPlist = (binPath = "/b/bin/capybara-device.mjs") => {
   mkdirSync(dirname(plistPath(home, id)), { recursive: true });
   writeFileSync(
     plistPath(home, id),
-    plistContent({ nodePath: "/n/node", binPath, stateDir, deviceId: id, env: { PATH: "/bin" } }),
+    plistContent({
+      launcherPath: join(home, "service.sh"),
+      nodePath: "/n/node",
+      binPath,
+      stateDir,
+      deviceId: id,
+      env: { PATH: "/bin" },
+    }),
   );
 };
 const installUnit = (binPath = "/b/bin/capybara-device.mjs") => {
   mkdirSync(dirname(unitPath(home)), { recursive: true });
   writeFileSync(
     unitPath(home),
-    unitContent({ nodePath: "/n/node", binPath, stateDir, deviceId: id, env: { PATH: "/bin" } }),
+    unitContent({
+      launcherPath: join(home, "service.sh"),
+      nodePath: "/n/node",
+      binPath,
+      stateDir,
+      deviceId: id,
+      env: { PATH: "/bin" },
+    }),
   );
   mkdirSync(dirname(unitWantsLink(home, id)), { recursive: true });
   symlinkSync(unitPath(home), unitWantsLink(home, id));
@@ -346,6 +360,7 @@ describe("service status says what is true (DV5)", () => {
 
   it("the service file's bin path is read back", () => {
     const spec = {
+      launcherPath: join(home, "service.sh"),
       nodePath: "/n",
       binPath: "/a&b/100%/bin/capybara-device.mjs",
       stateDir,

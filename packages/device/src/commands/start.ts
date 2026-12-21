@@ -39,7 +39,7 @@ import {
   LOG_IN_AGAIN_MESSAGE,
   readCredential,
 } from "../state.js";
-import { PROGRAM_VERSION } from "../version.js";
+import { PROGRAM_BIN_PATH, PROGRAM_VERSION } from "../version.js";
 import { WakeDetector } from "../wake.js";
 
 export interface StartDeps {
@@ -271,7 +271,7 @@ async function registered(
   proc.on("SIGTERM", onStop);
   proc.on("SIGINT", onStop);
   proc.on("SIGUSR2", onDrain);
-  writePid(stateDir, proc.pid, PROGRAM_VERSION);
+  writePid(stateDir, proc.pid, PROGRAM_VERSION, PROGRAM_BIN_PATH);
   // the local control socket (decision 3): a path it cannot use leaves the program serving
   const control = await startControlServer({
     stateDir,

@@ -8,10 +8,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { type ProcessChecks, type RunningProgram, readRunning } from "../pid.js";
 import { hasLoginService, pendingUninstallPath } from "../service/installed.js";
 import { plistContent, plistPath, type ServiceSpec } from "../service/launchd.js";
+import { installLauncher } from "../service/launcher.js";
 import {
   confirmedUnloaded,
   defaultRunSystem,
@@ -31,7 +31,8 @@ import {
   unitWantsDir,
   unitWantsLink,
 } from "../service/systemd.js";
-import { writePrivate } from "../state.js";
+import { stateDir, writePrivate } from "../state.js";
+import { NODE_ENGINE, PROGRAM_BIN_PATH } from "../version.js";
 
 export type ServiceAction = "install" | "uninstall" | "start" | "stop" | "restart" | "status";
 
@@ -60,11 +61,6 @@ export interface ServiceDeps {
   uid?: number;
   nodePath?: string;
   binPath?: string;
-}
-
-/** The bin script next to this package's `dist` (or `src`) directory. */
-function defaultBinPath(): string {
-  return fileURLToPath(new URL("../../bin/capybara-device.mjs", import.meta.url));
 }
 
 /**
@@ -96,8 +92,9 @@ export async function serviceCommand(
 ): Promise<number> {
   const run = deps.run ?? defaultRunSystem;
   const spec: ServiceSpec = {
+    launcherPath: join(stateDir(deps.home), "service.sh"),
     nodePath: deps.nodePath ?? process.execPath,
-    binPath: deps.binPath ?? defaultBinPath(),
+    binPath: deps.binPath ?? PROGRAM_BIN_PATH,
     stateDir: deps.stateDir,
     deviceId: deps.deviceId,
     env: serviceEnv(deps.env),
@@ -106,6 +103,7 @@ export async function serviceCommand(
     const jsonStatus = action === "status" && options.json === true;
     if (deps.platform === "darwin" || deps.platform === "linux") {
       if (jsonStatus) return statusJson(deps, run);
+      if (action === "install") installLauncher(spec.launcherPath);
     }
     if (deps.platform === "darwin") return await launchd(action, spec, deps, run);
     if (deps.platform === "linux") return await systemd(action, spec, deps, run);
@@ -164,6 +162,34 @@ export function serviceHint(deviceId: string, action: ServiceAction): string {
   return `capybara-device service ${action} -c ${deviceId}`;
 }
 
+/** The CLI bin uses env node, so the inspecting CLI runs on the shell's Node. */
+function nodeReport(program: RunningProgram | undefined) {
+  if (!program?.nodePath || !program.nodeVersion) return undefined;
+  const { nodePath, nodeVersion } = program;
+  const nodeWarnings: string[] = [];
+  if (nodePath !== process.execPath || nodeVersion !== process.version) {
+    nodeWarnings.push(
+      `The shell uses Node ${process.version} at ${process.execPath}. Reinstall the service from the intended shell to refresh PATH.`,
+    );
+  }
+  // The device package declares a single inclusive minimum (>=major.minor[.patch]).
+  const min = NODE_ENGINE?.match(/^>=(\d+)\.(\d+)(?:\.(\d+))?$/);
+  const running = nodeVersion.match(/^v?(\d+)\.(\d+)\.(\d+)$/);
+  if (!min || !running)
+    nodeWarnings.push("Could not verify the service Node version against engines.node.");
+  else {
+    for (const index of [1, 2, 3]) {
+      const diff = Number(running[index]) - Number(min[index] ?? 0);
+      if (diff < 0)
+        nodeWarnings.push(
+          `The service requires Node ${NODE_ENGINE}. Upgrade Node and reinstall the service.`,
+        );
+      if (diff !== 0) break;
+    }
+  }
+  return { nodePath, nodeVersion, nodeWarnings };
+}
+
 /**
  * One status report, in four shapes: not installed; installed but not loaded; loaded but the
  * program is not running (it exited: the reason is in service.log); running, with its pid and
@@ -191,12 +217,18 @@ function reportStatus(deps: ServiceDeps, run: RunSystem): number {
     );
     return 1;
   }
-  const program = running(deps);
-  const version = program?.pid === state.pid ? program.version : undefined;
+  const current = running(deps);
+  const program = current?.pid === state.pid ? current : undefined;
+  const version = program?.version;
   deps.out(
     `capybara-device service is loaded; running (pid ${state.pid}, ${version ?? "version unknown"}).`,
   );
-  const bin = serviceBinPath(at);
+  const report = nodeReport(program);
+  if (report) {
+    deps.out(`Service Node ${report.nodeVersion} at ${report.nodePath}`);
+    for (const warning of report.nodeWarnings) deps.out(`Warning: ${warning}`);
+  } else deps.out("Service Node unknown (no matching runtime record).");
+  const bin = program?.binPath ?? serviceBinPath(at);
   const installed = bin === undefined ? undefined : packageVersionAt(bin);
   if (installed !== undefined && version !== installed) {
     deps.out(`installed ${installed} — restart it: ${serviceHint(deps.deviceId, "restart")}`);
@@ -206,19 +238,21 @@ function reportStatus(deps: ServiceDeps, run: RunSystem): number {
 
 /**
  * `service status --json`: one object on stdout, the same facts as the human report. Exit code 0
- * only when running, like the human report. `binExists` is false when the service file's `bin`
- * path is gone (the app that installed it moved).
+ * only when running, like the human report. Use the verified process's package when known,
+ * otherwise report the recorded installation.
  */
 function statusJson(deps: ServiceDeps, run: RunSystem): number {
   const at = where(deps);
   const installed = hasLoginService(at.home, at.platform, at.deviceId);
   const state = installed ? managerState(at, run) : { loaded: false as const };
   const pid = "pid" in state ? state.pid : undefined;
-  const bin = installed ? serviceBinPath(at) : undefined;
-  const program = pid === undefined ? undefined : running(deps);
-  const runningVersion = program?.pid === pid ? program?.version : undefined;
+  const current = pid === undefined ? undefined : running(deps);
+  const program = current?.pid === pid ? current : undefined;
+  const bin = program?.binPath ?? (installed ? serviceBinPath(at) : undefined);
+  const runningVersion = program?.version;
   const installedVersion = bin === undefined ? undefined : packageVersionAt(bin);
-  const nodePath = installed ? serviceNodePath(at) : undefined;
+  const report = nodeReport(program);
+  const nodePath = installed && !report ? serviceNodePath(at) : undefined;
   deps.out(
     JSON.stringify({
       installed,
@@ -228,6 +262,7 @@ function statusJson(deps: ServiceDeps, run: RunSystem): number {
       ...(runningVersion !== undefined && { runningVersion }),
       ...(installedVersion !== undefined && { installedVersion }),
       ...(nodePath !== undefined && { nodePath }),
+      ...report,
       ...(bin !== undefined && { binPath: bin }),
       binExists: bin !== undefined && existsSync(bin),
     }),

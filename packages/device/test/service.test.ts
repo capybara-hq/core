@@ -1,10 +1,13 @@
+import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -41,6 +44,7 @@ import { writeCredential } from "../src/state.js";
 
 const id = "dev-1";
 const spec = {
+  launcherPath: "/home/u/.capybara/device/service.sh",
   nodePath: "/opt/node 22/bin/node",
   binPath: "/usr/lib/node_modules/@capybara-hq/device/bin/capybara-device.mjs",
   stateDir: "/home/u/.config/capybara-device/connections/dev-1",
@@ -58,11 +62,11 @@ describe("serviceEnv", () => {
 });
 
 describe("service files", () => {
-  it("launchd plist runs start with the node path", () => {
+  it("launchd plist runs the fixed launcher", () => {
     const p = plistContent(spec);
     expect(p).toContain("<key>Label</key>\n  <string>top.capybara.device.dev-1</string>");
     expect(p).toContain(
-      "<string>/opt/node 22/bin/node</string>\n    <string>/usr/lib/node_modules/@capybara-hq/device/bin/capybara-device.mjs</string>\n    <string>start</string>\n    <string>--connection</string>\n    <string>dev-1</string>",
+      "<string>/bin/sh</string>\n    <string>/home/u/.capybara/device/service.sh</string>\n    <string>start</string>\n    <string>--connection</string>\n    <string>dev-1</string>",
     );
     expect(p).toMatch(/<key>RunAtLoad<\/key>\s*<true\/>/);
     // Only a failing exit restarts the program: exit 0 is a deliberate stop (logout, revoked,
@@ -92,7 +96,7 @@ describe("service files", () => {
   it("systemd unit restarts on failure", () => {
     const u = unitContent(spec);
     expect(u).toContain(
-      'ExecStart="/opt/node 22/bin/node" "/usr/lib/node_modules/@capybara-hq/device/bin/capybara-device.mjs" start --connection %i',
+      'ExecStart="/bin/sh" "/home/u/.capybara/device/service.sh" start --connection %i',
     );
     expect(u).toContain("Restart=on-failure");
     expect(u).toContain("WantedBy=default.target");
@@ -187,6 +191,110 @@ describe("service command", () => {
       return "";
     };
   }
+
+  it.each(["writable directory", "writable script", "linked directory", "linked script"])(
+    "refuses a %s before notifying the manager",
+    async (kind) => {
+      const dir = join(home, ".capybara", "device");
+      const file = join(dir, "service.sh");
+      const target = join(home, "target");
+      mkdirSync(dirname(dir), { recursive: true });
+      if (kind === "linked directory") {
+        mkdirSync(target);
+        symlinkSync(target, dir);
+      } else {
+        mkdirSync(dir);
+        if (kind === "writable directory") chmodSync(dir, 0o770);
+        if (kind === "linked script") symlinkSync(target, file);
+        if (kind === "writable script") {
+          writeFileSync(file, "old");
+          chmodSync(file, 0o602);
+        }
+      }
+      expect(await serviceCommand("install", { ...base(), platform: "linux" })).toBe(1);
+      expect(lines.join(" ")).toContain("Unsafe service launcher");
+      expect(calls).toEqual([]);
+    },
+  );
+
+  it.each(["linux", "darwin"] as const)(
+    "resolves PATH at every %s start, then falls back or explains how to repair",
+    async (platform) => {
+      const path = join(home, "fake bin");
+      mkdirSync(path);
+      const nodePath = join(home, "node $(false) 100%");
+      const binPath = join(home, "device & old.mjs");
+      const launcher = join(home, ".capybara", "device", "service.sh");
+      const executable = (file: string, tag: string) =>
+        writeFileSync(
+          file,
+          `#!/bin/sh
+printf '%s|%s|%s' '${tag}' "$$" "$*"
+`,
+          { mode: 0o700 },
+        );
+      const current = join(path, "capybara-device");
+      executable(nodePath, "old");
+      writeFileSync(binPath, "");
+      const deps = {
+        ...base(),
+        platform,
+        nodePath,
+        binPath,
+        env: { PATH: path },
+        run: platform === "linux" ? run : fakeLaunchctl({}),
+      };
+      expect(await serviceCommand("install", deps)).toBe(0);
+      expect(statSync(launcher).mode & 0o777).toBe(0o600);
+      for (const file of [dirname(launcher), launcher]) {
+        expect(statSync(file).uid).toBe(process.getuid?.());
+        expect(statSync(file).mode & 0o022).toBe(0);
+      }
+      const inode = statSync(launcher).ino;
+      expect(await serviceCommand("install", deps)).toBe(0);
+      expect(statSync(launcher).ino).not.toBe(inode);
+      expect(readFileSync(launcher, "utf8")).not.toContain(home);
+      const unit = readFileSync(
+        platform === "linux" ? unitPath(home) : plistPath(home, id),
+        "utf8",
+      );
+      expect(unit).toContain(launcher);
+      const args = ["start", "--connection", id];
+      const start = () =>
+        spawnSync("/bin/sh", [launcher, ...args], {
+          encoding: "utf8",
+          env: {
+            HOME: home,
+            PATH: path,
+            CAPYBARA_FALLBACK_NODE: nodePath,
+            CAPYBARA_FALLBACK_BIN: binPath,
+          },
+        });
+      for (const tag of ["new", "upgraded"]) {
+        executable(current, tag);
+        const r = start();
+        expect(r.status, r.stderr).toBe(0);
+        expect(r.stdout).toBe(`${tag}|${r.pid}|start --connection ${id}`);
+        expect(r.stderr).toBe("");
+      }
+      rmSync(current);
+      const fallback = start();
+      expect(fallback.stdout).toBe(`old|${fallback.pid}|${binPath} start --connection ${id}`);
+      expect(fallback.stderr).toContain("falling back");
+      rmSync(binPath);
+      const failed = start();
+      expect(failed.status).not.toBe(0);
+      expect(failed.stderr.trim().split("\n")).toHaveLength(1);
+      for (const text of [
+        path,
+        nodePath,
+        binPath,
+        "npm install -g @capybara-hq/device",
+        "capybara-device service install",
+      ])
+        expect(failed.stderr).toContain(text);
+    },
+  );
 
   it("macOS install writes the plist and bootstraps it; uninstall boots it out and removes it", async () => {
     const launchctl = fakeLaunchctl({});
@@ -541,6 +649,9 @@ describe("service command", () => {
       running: true,
       pid: 4000,
       runningVersion: "9.9.9",
+      nodePath: process.execPath,
+      nodeVersion: process.version,
+      nodeWarnings: [],
     });
   });
 
@@ -681,5 +792,58 @@ describe("service command", () => {
     });
     expect(code).toBe(0);
     expect(existsSync(unitPath(home))).toBe(true);
+    const dir = connectionDir(join(home, ".capybara", "device"), id);
+    writeFileSync(
+      join(dir, "pid"),
+      JSON.stringify({ pid: 4000, nodePath: "/old/node", nodeVersion: "v22.11.0" }),
+    );
+    const io = {
+      home,
+      platform: "linux" as const,
+      env,
+      out: (l: string) => void out.push(l),
+      err: (l: string) => void out.push(l),
+      runSystem: (_cmd: string, args: string[]) => (args.includes("MainPID") ? "4000" : ""),
+      kill: (() => true) as typeof process.kill,
+      ps: () => ({ command: "node capybara-device start" }),
+    };
+    out.length = 0;
+    expect(await runCli(["service", "status"], io)).toBe(0);
+    expect(out.join(" ")).toContain("/old/node");
+    expect(out.join(" ")).toContain("v22.11.0");
+    expect(out.join(" ")).toContain("shell");
+    expect(out.join(" ")).toContain(">=22.12");
+    out.length = 0;
+    const bin = join(home, "current", "bin", "capybara-device.mjs");
+    mkdirSync(dirname(bin), { recursive: true });
+    writeFileSync(bin, "");
+    writeFileSync(join(home, "current", "package.json"), JSON.stringify({ version: "2.0.0" }));
+    writeFileSync(
+      join(dir, "pid"),
+      JSON.stringify({ pid: 4000, nodePath: "/other/node", nodeVersion: "v22.12.0", binPath: bin }),
+    );
+    expect(await runCli(["service", "status", "--json", "-c", id], io)).toBe(0);
+    const report = JSON.parse(out[0] ?? "");
+    expect(report).toMatchObject({
+      nodePath: "/other/node",
+      nodeVersion: "v22.12.0",
+      binPath: bin,
+      binExists: true,
+      installedVersion: "2.0.0",
+    });
+    expect(report.nodeWarnings).toEqual([expect.stringContaining("shell")]);
+    out.length = 0;
+    writeFileSync(
+      join(dir, "pid"),
+      JSON.stringify({
+        pid: 5555,
+        nodePath: "/unrelated/node",
+        nodeVersion: "v18.0.0",
+        binPath: bin,
+      }),
+    );
+    expect(await runCli(["service", "status", "--json"], io)).toBe(0);
+    expect(out[0]).not.toContain("/unrelated/node");
+    expect(JSON.parse(out[0] ?? "")).not.toHaveProperty("nodeVersion");
   });
 });
