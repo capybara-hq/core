@@ -96,6 +96,7 @@ import { waitWithin } from "../infra/close-within.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
+import { TransactionHost } from "../infra/database/transaction-host.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import {
   PRESENCE_DEFAULT_INTERVAL_MS,
@@ -112,6 +113,7 @@ import {
   type KernelFixtureTrust,
   type KernelIsolationTestSeams,
 } from "../lifecycle/tokens.js";
+import { linkSignals } from "../linked-signal.js";
 import type { KernelLogger } from "../log.js";
 import { ModelEmbeddings } from "../models/embeddings.js";
 import { ModelImages } from "../models/images.js";
@@ -199,6 +201,7 @@ import {
 import type { SandboxBackend, SandboxProbe } from "./isolated/backend.js";
 import { EngineBackend } from "./isolated/backends/engine.js";
 import { KubernetesBackend } from "./isolated/backends/kubernetes.js";
+import { KubernetesReadiness, refreshDevice } from "./isolated/backends/kubernetes-readiness.js";
 import { CapacityOverrides } from "./isolated/capacity-overrides.js";
 import { CodecSinkBudget } from "./isolated/codecs/index.js";
 import {
@@ -1483,7 +1486,7 @@ export class ExtensionHost {
     @Inject(EmbedTickets) embedTokens: EmbedTickets,
     /** `ctx.ui.verifyEmbedToken`: the live check of a share-scoped token (file sharing spec §7). */
     @Inject(ShareLiveness) shares: ShareLiveness,
-    @Inject(LockService) locks: LockService,
+    @Inject(LockService) private readonly locks: LockService,
     @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
     @Inject(KERNEL_APP_OPTIONS)
     private readonly options: Pick<
@@ -1579,6 +1582,7 @@ export class ExtensionHost {
     @Optional()
     @Inject(ExtensionRevisionGrants)
     private readonly pendingGrants?: Pick<ExtensionRevisionGrants, "owePendingProviderStops">,
+    @Inject(TransactionHost) private readonly probeTransactions?: TransactionHost,
   ) {
     const c = config.get();
     this.hooks = new HookRegistry({
@@ -2138,6 +2142,10 @@ export class ExtensionHost {
           .catch(() => {
             this.log.error("Could not sweep exited isolated extension sandboxes");
           });
+      else
+        await this.refreshKubernetesIsolation().catch(() =>
+          this.log.error("Could not refresh Kubernetes isolation"),
+        );
       // before any install is placed: a revision that runs isolated is placed by the supervisor's
       // state, and an unprobed supervisor counts as failing (it would start unavailable)
       await this.probeIsolation().catch((err: unknown) => {
@@ -7168,11 +7176,23 @@ export class ExtensionHost {
       const config = this.config.get();
       if (isolation.backend === "kubernetes") {
         if (!isolation.kubernetes) throw new Error(ISOLATION_UNAVAILABLE);
-        this.backend = new KubernetesBackend({
+        const backend = new KubernetesBackend({
+          probe: async () => {
+            if (!this.readiness) throw Error(ISOLATION_UNAVAILABLE);
+            return this.readiness.read();
+          },
           config: isolation.kubernetes,
           image: isolation.image,
           session: this.sandboxSession,
         });
+        this.backend = backend;
+        if (this.probeTransactions)
+          this.readiness = new KubernetesReadiness(
+            { db: this.kernelDbHandle, txHost: this.probeTransactions, config },
+            backend,
+            isolation.kubernetes,
+            isolation.image,
+          );
       } else {
         if (!isolation.engineUrl || !isolation.socketDir) throw new Error(ISOLATION_UNAVAILABLE);
         this.backend = new EngineBackend({
@@ -7190,6 +7210,48 @@ export class ExtensionHost {
       }
     }
     return this.backend;
+  }
+  private readiness?: KubernetesReadiness;
+  async refreshKubernetesIsolation(signal?: AbortSignal) {
+    const isolation = this.config.get().extensionHost.isolation;
+    if (isolation?.backend !== "kubernetes") return;
+    this.sandboxBackend(isolation);
+    if (!this.readiness) return;
+    const linked = linkSignals([signal, this.abort.signal]);
+    linked.deadline(120000);
+    try {
+      const lock = await this.locks.acquire("extension-kubernetes-active", {
+        ttlMs: 30000,
+        signal: linked.signal,
+      });
+      if (!lock) return;
+      try {
+        linked.follow(lock.lost);
+        await this.readiness.refresh(linked.signal);
+      } finally {
+        await lock.release();
+      }
+    } finally {
+      linked.dispose();
+    }
+  }
+
+  async refreshDeviceIsolation(signal?: AbortSignal) {
+    const config = this.config.get();
+    if (config.extensionHost.isolation?.backend !== "kubernetes" || !this.probeTransactions) return;
+    const linked = linkSignals([signal, this.abort.signal]);
+    linked.deadline(480000);
+    try {
+      if (
+        !(await refreshDevice(
+          { db: this.kernelDbHandle, txHost: this.probeTransactions, config },
+          linked.signal,
+        ))
+      )
+        this.log.warn("Device isolation probe unavailable");
+    } finally {
+      linked.dispose();
+    }
   }
   async sweepKubernetesSandboxes(signal?: AbortSignal) {
     const isolation = this.config.get().extensionHost.isolation;

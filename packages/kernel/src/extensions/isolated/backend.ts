@@ -18,7 +18,15 @@ export interface ExtensionSandbox {
 }
 
 /** A supervisor readiness check, in the order the backend's probe runs them. */
-export type SandboxCheck = "guard_reachability" | "engine_runtime" | "image" | "postgres_socket";
+export type SandboxCheck =
+  | "api_access"
+  | "runtime_class"
+  | "admission_policy"
+  | "network_policy"
+  | "guard_reachability"
+  | "engine_runtime"
+  | "image"
+  | "postgres_socket";
 
 /** The outcome of {@link SandboxBackend.probe}: ready, or the first check that failed. */
 export type SandboxProbe = { ok: true } | { ok: false; check: SandboxCheck; message: string };

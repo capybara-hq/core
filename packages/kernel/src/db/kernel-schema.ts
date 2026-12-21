@@ -2337,7 +2337,16 @@ export interface ExtensionReplicaIsolationTable {
   cutover_reported_at: TsNullable;
   replica_id: string;
   state: "available" | "failing" | "not_configured";
-  failed_check: "guard_reachability" | "engine_runtime" | "image" | "postgres_socket" | null;
+  failed_check:
+    | "api_access"
+    | "runtime_class"
+    | "admission_policy"
+    | "network_policy"
+    | "guard_reachability"
+    | "engine_runtime"
+    | "image"
+    | "postgres_socket"
+    | null;
   message: string | null;
   placement: ColumnType<unknown[], string | undefined, string>;
   http_replica_id: string | null;

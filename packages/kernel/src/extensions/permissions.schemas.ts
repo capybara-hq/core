@@ -339,7 +339,15 @@ export interface PermissionRevokeResult {
 }
 
 /** A supervisor check that can fail, in the order the kernel runs them. */
-export type IsolationCheck = "guard_reachability" | "engine_runtime" | "image" | "postgres_socket";
+export type IsolationCheck =
+  | "api_access"
+  | "runtime_class"
+  | "admission_policy"
+  | "network_policy"
+  | "guard_reachability"
+  | "engine_runtime"
+  | "image"
+  | "postgres_socket";
 
 /** One live replica's supervisor readiness, as its last probe saw it. */
 export interface ReplicaIsolation {

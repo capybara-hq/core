@@ -323,9 +323,9 @@ async function networkProbe(
 }
 
 type ProbeDeps = DeviceClusterDeps & { targets: DeviceProbeTargets; txHost: TransactionHost };
-class ProbeRecord {
+export class ProbeRecord {
   readonly txHost: TransactionHost;
-  constructor(private readonly deps: ProbeDeps) {
+  constructor(private readonly deps: DeviceClusterDeps & { txHost: TransactionHost }) {
     this.txHost = deps.txHost;
   }
   // Keep the last completed result during a healthy probe. A delayed replica

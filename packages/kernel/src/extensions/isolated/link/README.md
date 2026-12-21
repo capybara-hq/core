@@ -63,3 +63,29 @@ reconnect. K2 calls synchronous idempotent `destroy()` before any pod deletion,
 including on abort. It fences pending reviews, destroys all lane streams and
 settles `exited`. K2 still owes UID-preconditioned pod cleanup. Await listener
 `close()` on replica shutdown to stop accepting and destroy outstanding sockets.
+
+### Active sandbox readiness (K3 and H2)
+
+Use the standard demand Pod with a 90-second active deadline. The init arguments
+are `probe-init`. The main arguments are the four resource limits followed by
+`kubernetes probe <podIP> <linkPort> <fingerprint256> <controlPort> <apiIP> <apiPort>`.
+The kernel listens on both ports at its Pod IP. Only the configured link port
+(default 7443) may be reached. The control port is ephemeral and must stay
+outside the allow list. Probe mode checks the TLS 1.3 pin before and after the
+negative controls. It never reads the token, registers a lane or starts a worker.
+Both containers must exit successfully with the configured single-platform
+manifest digest. Index resolution is outside this protocol.
+
+The kernel needs the regular sandbox verbs and named reads of kube-system,
+the sandbox namespace, the configured RuntimeClass, capybara-probe-runc,
+capybara-probe-foreign and the capybara-sandbox-shape policy and binding.
+Both test classes are dry-run only. A conforming request must pass. Removing
+the class, substituting either test class or another image must trigger the
+named policy. A hostPath must trigger the policy or explicit Pod Security
+hostPath rejection. A defaulted missing class that passes admission blocks readiness.
+No extra sandbox exec, Service or ConfigMap read is required.
+
+Workers refresh the deployment's separate extension and device records every
+ten minutes. A deployment UUID in `CAPYBARA_DEPLOYMENT__ID` is required. Devices use the fixed read-only
+target file and DK1's own image contract. Kernel egress must permit the
+configured control endpoints, DNS over TCP and UDP, and Kubernetes API access.

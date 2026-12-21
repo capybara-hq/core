@@ -5186,6 +5186,10 @@
           "unknown": "正在等待隔离检查"
         },
         "checks": {
+          "api_access": "无法访问 Kubernetes API",
+          "runtime_class": "沙箱运行时类不可用",
+          "admission_policy": "沙箱准入检查失败",
+          "network_policy": "沙箱网络隔离未通过验证",
           "guard_reachability": "无法连接隔离守护进程",
           "engine_runtime": "专用容器引擎运行时检查失败",
           "image": "运行时镜像检查失败",

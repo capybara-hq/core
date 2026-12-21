@@ -421,7 +421,7 @@ async function checkImage(engine: Engine, image: string, signal?: AbortSignal): 
   }
 }
 
-async function verifiedPath(path: string, kind: "directory" | "socket"): Promise<string> {
+export async function verifiedPath(path: string, kind: "directory" | "socket"): Promise<string> {
   try {
     if (!isAbsolute(path) || path === "/") throw new Error("absolute path required");
     const resolved = await realpath(path);

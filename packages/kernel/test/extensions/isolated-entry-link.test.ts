@@ -10,7 +10,11 @@ import { gzipSync } from "node:zlib";
 import { pack } from "tar-stream";
 import { afterEach, expect, it, vi } from "vitest";
 import { linkCertificate } from "../../src/extensions/isolated/link/certificate.js";
-import { fetchPackage, startLinked } from "../../src/extensions/isolated/link/entry.js";
+import {
+  fetchPackage,
+  probeNetwork,
+  startLinked,
+} from "../../src/extensions/isolated/link/entry.js";
 import { listenLink } from "../../src/extensions/isolated/link/listener.js";
 import {
   readSandboxCheck,
@@ -287,4 +291,13 @@ it("streams files in bounded chunks and enforces entry and inflated byte limits"
   await expect(
     streamPackageTgz(bytes.subarray(0, bytes.length - 3), { maxBytes }, consume),
   ).rejects.toThrow();
+});
+
+it("pins the probe link and refuses a reachable forbidden port without authenticating a lane", async () => {
+  const { args } = await setup();
+  const [ip, port, pin] = args as [string, string, string];
+  const probe = [ip, port, pin, port, ip, port];
+  await expect(probeNetwork(probe)).rejects.toThrow(/forbidden/);
+  probe[2] = `${"00:".repeat(31)}00`;
+  await expect(probeNetwork(probe)).rejects.toThrow(/pin/);
 });

@@ -65,7 +65,7 @@ export class KubernetesBackend implements SandboxBackend {
   private windowStart = 0;
   private count = 0;
   constructor(private options: Options) {}
-  private client() {
+  client() {
     this.clientPromise ??= (
       this.options.connect?.() ?? loadInClusterConnection().then((c) => new KubernetesClient(c))
     ).catch((error) => {
@@ -82,7 +82,7 @@ export class KubernetesBackend implements SandboxBackend {
     }
     return {
       ok: false,
-      check: "engine_runtime",
+      check: "api_access",
       message: "Kubernetes isolation readiness unavailable",
     };
   }
@@ -133,6 +133,13 @@ export class KubernetesBackend implements SandboxBackend {
       throw error;
     }
   }
+  probeSession(client: KubernetesClient) {
+    this.starting ??= this.begin(client).catch((error) => {
+      this.starting = undefined;
+      throw error;
+    });
+    return this.starting;
+  }
   async start(lane: SandboxStartOptions): Promise<ExtensionSandbox> {
     const { config, session } = this.options;
     if (session !== lane.session || this.shutdown.signal.aborted || lane.signal?.aborted)
@@ -157,11 +164,7 @@ export class KubernetesBackend implements SandboxBackend {
       const runtime = await client.runtimeClasses.get(config.runtimeClass, { signal: lane.signal });
       if (this.shutdown.signal.aborted || lane.signal?.aborted || runtime.handler !== "runsc")
         throw unavailable();
-      this.starting ??= this.begin(client).catch((error) => {
-        this.starting = undefined;
-        throw error;
-      });
-      const { listener, owner, signal: authority } = await this.starting;
+      const { listener, owner, signal: authority } = await this.probeSession(client);
       const archive = await (this.options.archive ?? reviewedArchive)(
         lane.package.root,
         lane.package.files,

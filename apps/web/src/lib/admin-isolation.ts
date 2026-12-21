@@ -2,7 +2,15 @@ import type { AdminPrivateEndpointGap } from "./admin";
 import { apiFetch } from "./api";
 
 // Wire contract from the draft extension permissions schemas in core #1474 (2bb8b044f).
-type IsolationCheck = "guard_reachability" | "engine_runtime" | "image" | "postgres_socket";
+type IsolationCheck =
+  | "api_access"
+  | "runtime_class"
+  | "admission_policy"
+  | "network_policy"
+  | "guard_reachability"
+  | "engine_runtime"
+  | "image"
+  | "postgres_socket";
 
 interface ReplicaIsolation {
   replicaId: string;
