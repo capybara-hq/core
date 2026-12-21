@@ -1,5 +1,20 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.114
+
+### Patch Changes
+
+- 99b1c8d: Pin the E2B supervisor to the shared v2 agent in sandbox image 0.1.0-rc.45.
+  Use a private template built from that image. Network updates that return 404 or 409
+  now refuse work while keeping the sandbox allocation. The fake returns 404 for a paused update.
+- 87b16a2: Respect each embedding model's maxBatch in provider conformance tests.
+- Updated dependencies [ade3d02]
+- Updated dependencies [99b1c8d]
+- Updated dependencies [2087f72]
+  - @capybara-hq/kernel@0.1.0-rc.207
+  - @capybara-hq/plugin-sdk@0.1.0-rc.142
+  - @capybara-hq/plugin-tools@0.1.0-rc.48
+
 ## 0.1.0-rc.113
 
 ### Patch Changes
