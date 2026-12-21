@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -9,6 +10,7 @@ const file = fileURLToPath(new URL("../../../.github/workflows/release.yml", imp
 const text = readFileSync(file, "utf8");
 
 interface Step {
+  id?: string;
   name?: string;
   if?: string;
   uses?: string;
@@ -17,6 +19,8 @@ interface Step {
   env?: Record<string, string>;
 }
 interface Job {
+  name?: string;
+  outputs?: Record<string, string>;
   if?: string;
   "runs-on"?: string;
   strategy?: { matrix?: Record<string, unknown> };
@@ -242,8 +246,8 @@ describe("release.yml", () => {
       expect(publish.if).toBe("needs.images-plan.outputs.push == 'true'");
     });
 
-    it("get only packages access: no npm token, no id-token, no contents write", () => {
-      expect(plan.permissions).toEqual({ contents: "read", packages: "read" });
+    it("allow plan to read run history without npm, id-token or contents write", () => {
+      expect(plan.permissions).toEqual({ actions: "read", contents: "read", packages: "read" });
       expect(build.permissions).toEqual({ contents: "read", packages: "write" });
       expect(publish.permissions).toEqual({ packages: "write" });
       for (const j of images) expect(jobText(j)).not.toMatch(/NPM_TOKEN|NODE_AUTH_TOKEN|id-token/);
@@ -512,8 +516,69 @@ it("recovers only on reruns with same-run index evidence and checks existing sig
   expect(publish).toContain("--metadata-file");
   expect(publish).toContain("published-index-");
   const manifest = wf.jobs["personal-manifest"] as Job;
-  expect(manifest.if).toContain("github.run_attempt > 1");
-  expect(manifest.if).toContain("all_tagged");
+  const plan = wf.jobs["images-plan"] as Job;
+  const history = plan.steps.find((s) => s.id === "history");
+  expect(history?.if).toContain("github.run_attempt > 1");
+  expect(history?.if).toContain("all_tagged");
+  expect(plan.steps.find((s) => s.run?.includes("release:bootstrap-preseed"))?.if).toContain(
+    "steps.history.outputs.recover == 'true'",
+  );
+  expect(plan.outputs?.recover).toBe(`\${{ steps.history.outputs.recover }}`);
+  expect(wf.jobs["images-publish"]?.name).toBe(`images-publish (\${{ matrix.target.image }})`);
+  expect(manifest.if).toContain("needs.images-plan.outputs.recover == 'true'");
   expect(jobText(manifest)).toContain("published-index-*");
   expect(jobText(manifest)).toContain("gh release download");
+});
+
+// Execute the workflow's decision with synthetic paginated job history and no credentials.
+describe("all-tagged main reruns", () => {
+  function recovery(previous: unknown[]) {
+    const step = wf.jobs["images-plan"]?.steps.find((s) => s.id === "history");
+    expect(step?.run).toContain("filter=all");
+    expect(step?.run).toContain("--paginate");
+    const pages = [{ jobs: [{ name: "images-plan", conclusion: null }] }, { jobs: previous }];
+    return execFileSync(
+      "bash",
+      [
+        "-c",
+        `
+      gh() {
+        [ "$*" = "api --paginate --slurp repos/capybara-hq/core/actions/runs/42/jobs?filter=all&per_page=100" ] || return 1
+        printf '%s' "$PAGES"
+      }
+      GITHUB_OUTPUT=$(mktemp)
+      trap 'rm "$GITHUB_OUTPUT"' EXIT
+      ${step?.run}
+      cat "$GITHUB_OUTPUT"
+    `,
+      ],
+      {
+        encoding: "utf8",
+        env: {
+          PATH: process.env.PATH,
+          PAGES: JSON.stringify(pages),
+          GITHUB_RUN_ID: "42",
+          GITHUB_REPOSITORY: "capybara-hq/core",
+        },
+      },
+    ).trim();
+  }
+
+  it("skips ordinary reruns that never published images", () => {
+    expect(
+      recovery([
+        { name: "images-publish", conclusion: "skipped" },
+        { name: "images-publish (capybara-api)", conclusion: "skipped" },
+      ]),
+    ).toBe("recover=false");
+  });
+
+  it("requires the index checks even when all artifacts from a prior publication are gone", () => {
+    for (const conclusion of ["success", "failure", "cancelled"]) {
+      expect(recovery([{ name: "images-publish (capybara-api)", conclusion }])).toBe(
+        "recover=true",
+      );
+    }
+    expect(jobText(wf.jobs["personal-manifest"] as Job)).toContain("published-index-*");
+  });
 });

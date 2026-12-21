@@ -71,8 +71,8 @@ name: Release
 #
 # Least privilege: version-pr can write contents and PRs but has no id-token and no npm token;
 # publish reads contents and uses id-token for npm trusted publishing and provenance;
-# the images jobs get only `packages` (read to look up tags, write to push) and no npm token or
-# id-token (buildx attestations are pushed as registry manifests, not signed with OIDC).
+# images-plan reads contents, packages and Actions job history for same-run recovery.
+# The build and publication jobs write packages without an npm token or id-token.
 # release-tag gets only `contents: write` and checks nothing out.
 #
 # Configure npm trusted publishing for capybara-hq/core and release.yml.
@@ -249,11 +249,12 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      actions: read # distinguish earlier publication attempts from ordinary reruns
       packages: read # look up the version tag of packages that are not public
     outputs:
       version: ${{ steps.plan.outputs.version }}
       push: ${{ steps.plan.outputs.push }}
-      all_tagged: ${{ steps.plan.outputs.all_tagged }}
+      recover: ${{ steps.history.outputs.recover }}
       latest: ${{ steps.plan.outputs.latest }}
       build: ${{ steps.plan.outputs.build }}
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -283,8 +284,26 @@ jobs:
             mode=manual
           fi
           pnpm release:images --mode "$mode"
+      # No publication job from this attempt can start before images-plan completes.
+      # Job history survives lost artifacts. A failed tag push may already have written a tag.
+      - name: Check for earlier image publication in this run
+        id: history
+        if: steps.plan.outputs.all_tagged == 'true' && github.run_attempt > 1
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=all&per_page=100" |
+            node -e '
+              const pages = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+              const jobs = pages.flatMap(page => page.jobs);
+              if (!jobs.length) throw Error("Missing run history");
+              const published = jobs.some(job =>
+                job.name.startsWith("images-publish (") && job.conclusion !== "skipped");
+              console.log("recover=" + published);
+            ' >> "$GITHUB_OUTPUT"
       - name: Check the release preseed against all pinned archives before pushing images
-        if: steps.plan.outputs.push == 'true' || (steps.plan.outputs.all_tagged == 'true' && github.run_attempt > 1)
+        if: steps.plan.outputs.push == 'true' || steps.history.outputs.recover == 'true'
         run: pnpm --silent release:bootstrap-preseed | diff -u docker/bootstrap-preseed.json -
 
   images-build:
@@ -439,7 +458,7 @@ jobs:
     if: >-
       !cancelled() && github.ref == 'refs/heads/main' && needs.images-plan.result == 'success' &&
       ((needs.images-plan.outputs.push == 'true' && needs.images-publish.result == 'success') ||
-       (needs.images-plan.outputs.all_tagged == 'true' && github.run_attempt > 1 &&
+       (needs.images-plan.outputs.recover == 'true' &&
         needs.images-publish.result == 'skipped'))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
