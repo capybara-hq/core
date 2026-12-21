@@ -964,6 +964,20 @@ describe("device providers at catalog 20", () => {
       assertPlacementFits(ext, "not_configured", grant({ server: [HOST_NO_ISOLATION_KEY] })),
     ).toThrow();
   });
+  it("refuses stale named engines even with third-party full access or a dial-in grant", () => {
+    for (const section of [engineSection, mixedSection, staleEngine(sectionOf({ provides: [] }))]) {
+      const ext = install(section);
+      const approval = grant({
+        server: [HOST_NO_ISOLATION_KEY, `${provider}:engine`, `${provider}:cloud`],
+      });
+      for (const host of ["available", "not_configured", "failing"] as const) {
+        expect(revisionPlacementOf(ext, host, approval).placement).toBe("unavailable");
+        expect(() => assertPlacementFits(ext, host, approval)).toThrow(
+          /permissions.net.deviceEngine/,
+        );
+      }
+    }
+  });
   it("keeps third-party providers outside the Docker and E2B facades", async () => {
     const ext = install(cloudSection);
     const { DeviceProviders } = await import("../../src/sandbox/providers.js");

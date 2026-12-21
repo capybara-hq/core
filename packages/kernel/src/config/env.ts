@@ -179,6 +179,8 @@ function collectOverrides(
 
 // Check each variable before building the tree, including JSON-valued ancestors.
 const retiredPaths = [
+  "net.deviceEngines",
+  "net.deviceEnginesFile",
   "devices.network.default",
   "devices.network.ceiling",
   "devices.outsideSandbox",
@@ -201,6 +203,11 @@ export function rejectRetiredPaths(value: unknown, prefix: string[] = []): void 
       node = (node as Record<string, unknown>)[part];
     }
     if (node !== undefined) {
+      if (path.startsWith("net.deviceEngines")) {
+        throw new ConfigError(
+          "retired config key net.deviceEngines. Remove it and CAPYBARA_NET__DEVICE_ENGINES overrides. Upgrade device-docker to a revision using the kernel broker.",
+        );
+      }
       const hint =
         path.startsWith("sandbox.limits.") || path.startsWith("devices.network.")
           ? ". Review devices.network and org deviceNetwork before enabling public access."

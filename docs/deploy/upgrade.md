@@ -48,6 +48,22 @@ can mean a lost response or an already absent VM. Check the team inventory and a
 after an interruption. Repeat the dry run to review what remains. Repeating cleanup leaves
 absent sandboxes alone.
 
+## Remove named Engine access
+
+Permission catalog 20 removes `ctx.net.deviceEngine` and `permissions.net.deviceEngine`.
+Before upgrading, replace any revision declaring that permission, including third-party
+extensions with server full access or dial-in. A saved revision with the declaration
+is unavailable even if its grant was approved. Update Docker to the reviewed
+`device-docker` rc.46 or a reviewed successor with no named Engine declaration.
+The official Docker and E2B providers use kernel brokers. Keep the existing guard
+and Engine pairing settings.
+
+Remove `net.deviceEngines` from YAML, Nacos and JSON overrides. Remove
+`CAPYBARA_NET__DEVICE_ENGINES`, its nested variables and its file variant from
+every kernel role before starting it. These settings now fail configuration validation.
+Run `capybara config check` with the new image and deployment settings. Use the release's
+Compose bootstrap hashes or review the new catalog before approving custom pins.
+
 ## Breaking: object storage runs only isolated
 
 The release that pins the isolated `object-store-s3` 0.1.0-rc.18 (permission catalog 15) runs the
