@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { TargetIcons } from "../../src/conversations/external/target-icons.js";
 
-it("resolves all named targets in one batch and warns once per serving revision", async () => {
+it("resolves all named targets in one batch and warns once per missing key and serving revision", async () => {
   const current = vi.fn((name: string) =>
     name === "fixture"
       ? { source: "config", sha256: "ignored" }
@@ -35,10 +35,10 @@ it("resolves all named targets in one batch and warns once per serving revision"
     { kind: "viewer", orgId: "org", accountId: "viewer" },
   );
   await icons.resolve("org", "viewer", refs);
-  expect(warn).toHaveBeenCalledTimes(2);
+  expect(warn).toHaveBeenCalledTimes(3);
   current.mockImplementation((name) => ({ source: "install", sha256: `new-${name}` }));
   await icons.resolve("org", "viewer", [{ extension: "a", iconKey: "missing" }]);
-  expect(warn).toHaveBeenCalledTimes(3);
+  expect(warn).toHaveBeenCalledTimes(4);
 });
 
 it("does not guess icons for old records or fetch a catalog when no key is stored", async () => {

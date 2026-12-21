@@ -32,6 +32,14 @@ export type NamedIcon = { light: string; dark?: string };
 
 const enc = encodeURIComponent;
 
+// P3-52. Migration 0206 also marks previously rejected versions as unapplied.
+// The item visibility gate still applies independently of this version check.
+function visibleIconVersion(scope: PluginIconScope) {
+  return scope.kind === "admin"
+    ? sql<boolean>`true`
+    : sql<boolean>`(i.owner_org_id = ${scope.orgId} or v.applied_at is not null)`;
+}
+
 /** What a connector or connector template shows an icon for: its platform template and plugin. */
 export interface IconRef {
   templateId: string | null;
@@ -208,7 +216,10 @@ export class PluginIcons {
     const rows = await this.db
       .selectFrom("extension_installs as x")
       .innerJoin("catalog_items as i", "i.id", "x.catalog_item_id")
-      .innerJoin("catalog_item_versions as v", "v.item_id", "i.id")
+      .innerJoin("catalog_item_versions as v", (join) =>
+        join.onRef("v.item_id", "=", "i.id").onRef("v.version", "=", "x.version"),
+      )
+      .where(visibleIconVersion(scope))
       .select(["i.id", "x.name as plugin", "v.extension_sha256 as build", "v.version", "v.icons"])
       .where("x.name", "in", [...builds.keys()])
       .where("v.extension_sha256", "in", [...builds.values()])
@@ -249,6 +260,7 @@ export class PluginIcons {
     const row = await this.db
       .selectFrom("catalog_items as i")
       .innerJoin("catalog_item_versions as v", "v.item_id", "i.id")
+      .where(visibleIconVersion(scope))
       .select([
         "i.id",
         "v.icons",

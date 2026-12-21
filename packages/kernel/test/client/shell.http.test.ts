@@ -118,6 +118,47 @@ const componentsOf = (s: Shell) =>
   Object.fromEntries(s.items.map((i) => [i.plugin, i.components.map((c) => c.id)]));
 
 describe("client shell reads", () => {
+  it("selects the installed version when two icon maps share one build", async () => {
+    const current = await env.db
+      .selectFrom("catalog_item_versions")
+      .selectAll()
+      .where("extension_sha256", "=", pageSha)
+      .executeTakeFirstOrThrow();
+    await env.db
+      .insertInto("catalog_item_versions")
+      .values({
+        ...current,
+        version: "2.0.0",
+        content_digest: null,
+        icons: JSON.stringify({ alternate: current.icons.brand }),
+        manifest: JSON.stringify(current.manifest),
+        source_detail: JSON.stringify(current.source_detail),
+        files: JSON.stringify(current.files),
+        translation: JSON.stringify(current.translation),
+        automation_templates: JSON.stringify(current.automation_templates),
+      })
+      .execute();
+    const read = async () => (await adminRead()).items.find((i) => i.plugin === PAGE);
+    const install = async (version: string) =>
+      env.db.updateTable("extension_installs").set({ version }).where("name", "=", PAGE).execute();
+    try {
+      expect(await read()).toMatchObject({
+        icons: { brand: { light: expect.stringContaining("?v=1.0.0&") } },
+      });
+      await install("2.0.0");
+      expect(await read()).toMatchObject({
+        icons: { alternate: { light: expect.stringContaining("?v=2.0.0&") } },
+      });
+    } finally {
+      await install(current.version);
+      await env.db
+        .deleteFrom("catalog_item_versions")
+        .where("item_id", "=", current.item_id)
+        .where("version", "=", "2.0.0")
+        .execute();
+    }
+  });
+
   it("pairs each plugin with its serving digest even when two valid builds are swapped", async () => {
     const icons = env.k.app.get(PluginIcons);
     const viewer = { kind: "viewer" as const, orgId: env.orgId, accountId: env.memId };

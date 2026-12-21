@@ -65,7 +65,8 @@ export const ConversationTargetInfoSchema = z.object({
   key: z.string().regex(TARGET_KEY_RE),
   label: LocalizedNameSchema,
   description: LocalizedNameSchema.optional(),
-  icon: TargetIconSchema.optional(),
+  // A bad display hint must not hide an otherwise valid target.
+  icon: TargetIconSchema.optional().catch(undefined),
   devices: z
     .array(
       z.object({

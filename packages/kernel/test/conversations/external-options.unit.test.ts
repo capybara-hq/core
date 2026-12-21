@@ -48,18 +48,21 @@ it.each([
   expect(selectedLocalMode(agent, undefined, "configured")).toBe("configured");
 });
 
-function acceptsIcon(icon: string) {
-  return ConversationTargetInfoSchema.safeParse({
+function parsedIcon(icon: unknown) {
+  return ConversationTargetInfoSchema.parse({
     key: "tool",
     label: { en: "Tool", zh: "工具" },
     devices: [],
     icon,
-  }).success;
+  }).icon;
 }
 
 it("accepts only named plugin icons on conversation targets", () => {
-  for (const key of ["a", "agent-2", "x".repeat(64)]) expect(acceptsIcon(key)).toBe(true);
+  for (const key of ["a", "agent-2", "x".repeat(64)]) expect(parsedIcon(key)).toBe(key);
   for (const value of [
+    {},
+    null,
+    42,
     "",
     "a".repeat(65),
     "-key",
@@ -70,5 +73,5 @@ it("accepts only named plugin icons on conversation targets", () => {
     "data:image/svg+xml,%3Csvg/%3E",
     "data:image/png;base64,AAAA",
   ])
-    expect(acceptsIcon(value), value).toBe(false);
+    expect(parsedIcon(value), value).toBeUndefined();
 });

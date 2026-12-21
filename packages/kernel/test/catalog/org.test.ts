@@ -956,6 +956,20 @@ describe("条目详情与图标（安装向导、网页只以 <img> 显示）", 
     const owner = await createOrg(env.root, `Icons ${randomUUID().slice(0, 8)}`);
     await env.db
       .updateTable("catalog_items")
+      .set({ owner_org_id: owner, shareable: true, latest_version: row.version })
+      .where("id", "=", itemId)
+      .execute();
+    // 0206 folded rejected uploads into the same unapplied state as pending uploads.
+    await env.db
+      .updateTable("catalog_item_versions")
+      .set({ applied_at: null })
+      .where("item_id", "=", itemId)
+      .where("version", "=", "2.0.0")
+      .execute();
+    await denied("one?v=2.0.0");
+    expect((await get(`one?v=${version}`)).statusCode).toBe(200);
+    await env.db
+      .updateTable("catalog_items")
       .set({ owner_org_id: owner, shareable: false })
       .where("id", "=", itemId)
       .execute();

@@ -6,7 +6,8 @@ import type { KernelLogger } from "../../log.js";
 
 @Injectable()
 export class TargetIcons {
-  private readonly warned = new Map<string, string>();
+  // Providers control the set of keys, so only retain a bounded window of warnings.
+  private readonly warned = new Set<string>();
   constructor(
     @Inject(ExtensionRegistry) private readonly registry: Pick<ExtensionRegistry, "current">,
     @Inject(PluginIcons) private readonly icons: Pick<PluginIcons, "named">,
@@ -33,8 +34,13 @@ export class TargetIcons {
       const build = builds.get(extension);
       if (!files || !build) return null;
       if (Object.hasOwn(files, iconKey)) return files[iconKey] ?? null;
-      if (this.warned.get(extension) !== build) {
-        this.warned.set(extension, build);
+      const warning = JSON.stringify([extension, build, iconKey]);
+      if (!this.warned.has(warning)) {
+        if (this.warned.size >= 1024) {
+          const oldest = this.warned.values().next().value;
+          if (oldest !== undefined) this.warned.delete(oldest);
+        }
+        this.warned.add(warning);
         this.log.warn("Conversation target icon is not declared by its serving revision", {
           extension,
           build,
