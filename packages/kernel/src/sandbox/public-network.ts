@@ -1,14 +1,19 @@
-import { coversHost } from "@capybara-hq/plugin-sdk";
+import { coversHost, publicSuffixWildcard } from "@capybara-hq/plugin-sdk";
 
 export { coversHost };
+
+// Neither proxy grants public suffix wildcards. Drop them before an intersection
+// can turn an inert stored pattern into an allowed concrete host.
+export const effectiveHosts = (hosts: readonly string[]) =>
+  hosts.filter((h) => !publicSuffixWildcard(h));
 
 /**
  * The hosts of `a` the list `b` covers and the hosts of `b` that `a` covers (wildcards included),
  * lowercased, deduplicated and sorted: never wider than either list.
  */
 export function intersectHosts(a: readonly string[], b: readonly string[]): string[] {
-  const x = a.map((h) => h.toLowerCase());
-  const y = b.map((h) => h.toLowerCase());
+  const x = effectiveHosts(a).map((h) => h.toLowerCase());
+  const y = effectiveHosts(b).map((h) => h.toLowerCase());
   return [
     ...new Set([
       ...x.filter((h) => y.some((p) => coversHost(p, h))),
@@ -28,7 +33,7 @@ export function resolvePublicNetwork(
   const hosts =
     platform.mode === "allowlist" && org != null
       ? intersectHosts(platform.hosts, org.hosts)
-      : [...new Set(org?.hosts ?? platform.hosts)].sort();
+      : [...new Set(effectiveHosts(org?.hosts ?? platform.hosts))].sort();
   return { mode: "allowlist", hosts };
 }
 
@@ -36,7 +41,8 @@ export function resolvePublicNetwork(
 export function within(a: PublicNetwork, b: PublicNetwork): boolean {
   if (b.mode === "open") return true;
   if (a.mode === "open") return false;
-  return a.hosts.every((host) => b.hosts.some((pattern) => coversHost(pattern, host)));
+  const ceiling = effectiveHosts(b.hosts);
+  return a.hosts.every((host) => ceiling.some((pattern) => coversHost(pattern, host)));
 }
 
 export function sameCoverage(a: PublicNetwork, b: PublicNetwork): boolean {

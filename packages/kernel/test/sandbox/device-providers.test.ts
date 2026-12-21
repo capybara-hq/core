@@ -164,6 +164,13 @@ describe("DeviceProviders and DeviceProviderSelection", () => {
     expect(() => providers.declarations("missing")).toThrow(
       expect.objectContaining({ code: "device.unavailable" }),
     );
+    // A pre-existing installation can report an inert wildcard alongside usable hosts.
+    expect(
+      baselineRules(
+        { ...d, owner: false, egressAllowlist: true },
+        { kind: "allowlist", hosts: ["*.github.io", "ok.example.org"] },
+      ).publicNetwork,
+    ).toEqual({ allowlist: ["ok.example.org"] });
     const owner = { ...d, owner: true, privateHosts: false };
     expect(baselineRules(owner, { kind: "allowlist", hosts: [] })).toEqual({
       writeRoots: [],

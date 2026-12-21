@@ -2,10 +2,12 @@ import { describe, expect, it, vi } from "vitest";
 import { ConfigError, resolveConfig } from "../../src/config/load.js";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { parseWithZod } from "../../src/infra/validation/parse-with-zod.js";
 import { createLogger } from "../../src/log.js";
 import { DeviceNetworkSettingSchema } from "../../src/orgs/device-network-setting.js";
 import {
   configuredDeviceSandbox,
+  DEVICES_NETWORK_PATCH,
   orgDeviceSandboxOf,
   parseStoredDevicesNetwork,
   resolveDeviceSandboxSettings,
@@ -318,4 +320,44 @@ describe("the platform's sandbox size maxima", () => {
     expect(() => limits(value)).toThrow(ConfigError);
     expect(() => limits(value)).toThrow(field);
   });
+});
+
+it.each(["*.co.uk", "*.amazonaws.com", "*.github.io"])(
+  "rejects %s on save but preserves stored choices",
+  (host) => {
+    const hosts = [host, "ok.example.org"];
+    for (const schema of [DEVICES_NETWORK_PATCH, DeviceNetworkSettingSchema]) {
+      const parse = () => schema.parse({ hosts });
+      expect(parse).toThrow("narrower domain");
+      expect(parse).toThrow(host);
+      expect(schema.parse({ hosts: [host.replace("*.", "*.team.")] })).toBeTruthy();
+    }
+    expect(() => devices(net({ hosts }))).toThrow("narrower domain");
+    const platform = { mode: "allowlist" as const, hosts };
+    expect(parseStoredDevicesNetwork(platform)).toEqual(platform);
+    const org = orgDeviceSandboxOf({ deviceNetwork: { hosts } }).deviceNetwork;
+    expect(org).toEqual({ hosts });
+    expect(resolvePublicNetwork(platform, undefined).hosts).toEqual(["ok.example.org"]);
+    expect(resolvePublicNetwork({ mode: "open", hosts: [] }, org).hosts).toEqual([
+      "ok.example.org",
+    ]);
+    const concrete = [host.replace("*.", "tenant.")];
+    expect(within({ ...platform, hosts: concrete }, platform)).toBe(false);
+    expect(resolvePublicNetwork(platform, { hosts: concrete }).hosts).toEqual([]);
+    expect(resolvePublicNetwork({ ...platform, hosts: concrete }, org).hosts).toEqual([]);
+  },
+);
+
+it("returns the validated pattern for translation without echoing malformed input", () => {
+  expect(() =>
+    parseWithZod(DEVICES_NETWORK_PATCH, { hosts: ["*.github.io", "*.bad/token"] }),
+  ).toThrow(
+    expect.objectContaining({
+      code: "validation_failed",
+      details: [
+        expect.objectContaining({ path: "hosts.0", publicSuffixWildcard: "*.github.io" }),
+        { path: "hosts.1", message: "Invalid public host" },
+      ],
+    }),
+  );
 });
