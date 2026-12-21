@@ -486,17 +486,22 @@ export function describeModelProviderConformance(
         const provider = t.provider as ModelProvider;
         if (!emb || !provider.embed)
           throw new Error("the target declares embedding but has no embed");
-        const req = { model: emb.model, input: inputs, dimensions: emb.dimensions };
-        const res = await provider.embed(req, { signal: new AbortController().signal });
         const models = await provider.listModels();
         const info = models.find((m) => m.id === emb.model)?.embedding;
+        if (!info) throw new Error(`model ${emb.model} lists no embedding info`);
+        if (!Number.isInteger(info.maxBatch) || info.maxBatch < 1) {
+          throw new Error(`model ${emb.model} must list a positive integer embedding.maxBatch`);
+        }
+        const input = inputs.slice(0, Math.min(3, info.maxBatch));
+        const req = { model: emb.model, input, dimensions: emb.dimensions };
+        const res = await provider.embed(req, { signal: new AbortController().signal });
         return { req, res, info };
       };
 
       it("embeds a batch in order", async (ctx) => {
         if (!t.expect.embedding) return ctx.skip();
-        const { res } = await run();
-        expect(res.vectors).toHaveLength(inputs.length);
+        const { req, res } = await run();
+        expect(res.vectors).toHaveLength(req.input.length);
         for (const v of res.vectors) expect(v).toHaveLength(t.expect.embedding.dimensions);
         expect(res.usage.inputTokens).toBeGreaterThanOrEqual(0);
       });
@@ -504,8 +509,6 @@ export function describeModelProviderConformance(
       it("embed result passes validateEmbedResult", async (ctx) => {
         if (!t.expect.embedding) return ctx.skip();
         const { req, res, info } = await run();
-        expect(info).toBeDefined();
-        if (!info) return;
         expect(validateEmbedResult(req, info, res)).toBeNull();
       });
     });
