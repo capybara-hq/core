@@ -239,7 +239,8 @@ device-docker, and the two-Engine layout stays the default (§4.1).
 ### 5.1 Objects and RBAC
 
 The operator installs these with the reference chart (§8, `isolation.*` values) once, with
-cluster-admin. The kernel's own ServiceAccount then needs nothing cluster-wide except TokenReview.
+cluster-admin. The kernel's own ServiceAccount then needs nothing cluster-wide except TokenReview
+and `get` on a few named objects for the readiness checks (§5.11) and the cluster identity (§7.5).
 
 | Object | Purpose |
 | --- | --- |
@@ -253,10 +254,12 @@ cluster-admin. The kernel's own ServiceAccount then needs nothing cluster-wide e
 | ValidatingAdmissionPolicy + Binding `capybara-sandbox-shape` (§5.3) | The guard's fixed request, enforced by the API server |
 | Role in the sandbox namespace for the kernel SA: `pods` create/get/list/watch/delete; `leases` create/get/list/update/delete; `resourcequotas` get/list/watch | Everything the kernel does |
 | ClusterRole: `tokenreviews` create | Verifying sandbox identity (§5.4) |
+| ClusterRole, read-only by `resourceNames`: `runtimeclasses` get (the configured sandbox and device classes); `namespaces` get (`kube-system`, the sandbox and device namespaces); `validatingadmissionpolicies` and `validatingadmissionpolicybindings` get (the chart's policies and bindings) | The `runtime_class` and `admission_policy` checks (§5.11), the device transport's `attest` (§7.2), the cluster identity (`kube-system` UID, §7.5) and the namespace claim |
 
 No `pods/exec`, `pods/attach`, `secrets`, `configmaps`, `services` or anything outside the
-namespace. A stolen kernel SA token can therefore only create pods that pass §5.3: the pinned
-runtime image in the sandbox runtime with no egress except kernel link ports.
+namespace except `get` on the named objects above. A stolen kernel SA token can therefore only
+create pods that pass §5.3: the pinned runtime image in the sandbox runtime with no egress except
+kernel link ports.
 
 ### 5.2 The pod
 
@@ -836,6 +839,9 @@ match.
   1847c618). The [device-kubernetes addendum](2026-12-21-device-kubernetes-addendum.md) is the
   authority for the device protocol on pods.
 - **No force delete** of sandbox pods (§5.9: grace 1; devices: graceful delete, kubelet-confirmed).
+- **Cluster-scoped reads by name** (§5.1): the readiness checks and the cluster identity need
+  `get` on the named RuntimeClasses, namespaces and admission policies; the ClusterRole grants
+  exactly those by `resourceNames`, never `list` or `watch`. The client verbs land with K3 / DK1.
 - **Extension-config credentials** use `secretKeyRef` env vars in the chart until K2 adds their
   `_FILE` form; H2 then mounts them as files.
 
