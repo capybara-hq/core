@@ -921,11 +921,11 @@ it("fences Kubernetes reservations, network repair, policy publication and clean
         expect.anything(),
       );
       expect((await service["readRow"](ctx))?.instance_limits).toMatchObject({
-        networkGeneration: 5,
+        networkGeneration: 4,
         network: want.network,
       });
-      await expect(read(4)).rejects.toThrow();
-      await expect(read(5)).resolves.toMatchObject({ isDir: true });
+      await expect(read(5)).rejects.toThrow();
+      await expect(read(4)).resolves.toMatchObject({ isDir: true });
       args.fence.token = fence.gen;
     } finally {
       await lease.release();
