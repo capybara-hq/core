@@ -1,15 +1,21 @@
-# Isolation backends: Kubernetes pods, a runtime-checked Engine, and a laptop path
+# Isolation backends for enterprise deployments: a dedicated server and Kubernetes
 
 For the Kubernetes-native isolation line (coordinator 1847c618, #1519 follow-up), 2026-12-21.
-Revision 1, discovery and design only: no product code. The coordinator ruled Q3, Q5 and Q7;
-Q1, Q2, Q4, Q6 and Q8 wait for the maintainer, and implementation waits with them. Written against core `main` at
-`121b3fa42`.
+Revision 2, discovery and design only: no product code. The coordinator ruled Q3, Q5 and Q7;
+the maintainer set the product direction (revision 2); Q1, Q2, Q6 and Q8 wait for the
+maintainer, and implementation waits with them. Written against core `main` at `121b3fa42`.
 
 The maintainer's goal: isolated extensions work on Kubernetes, managed clusters included (Alibaba
 ACK is the final acceptance), under the same security model as today. Widened the same day:
-judge the isolation backend against three deployment scenarios (a laptop, one dedicated Linux
-machine, a Kubernetes cluster), for extension isolation **and** conversation sandboxes, and say
-whether binding isolation to a dedicated Docker Engine is reasonable at all.
+judge the isolation backend against the deployment scenarios, for extension isolation **and**
+conversation sandboxes, and say whether binding isolation to a dedicated Docker Engine is
+reasonable at all.
+
+**Product direction (maintainer, 2026-12-21).** Enterprise deployments are the target. The two
+primary scenarios get full rigor: **(A) a dedicated server** (one Linux machine run by ops) and
+**(B) a cluster** (Kubernetes, self-managed and ACK). Personal use on a laptop only needs to be
+good enough to try Capybara: it runs in **personal mode** (§6), which is not isolated. v1 does no
+Docker Desktop work, ships no macOS gVisor script and has no laptop isolation path.
 
 Related: [Docker production transport](2026-12-19-docker-production-transport-design.md),
 [E2B production transport](2026-12-19-e2b-production-transport-design.md),
@@ -21,16 +27,22 @@ Related: [Docker production transport](2026-12-19-docker-production-transport-de
 
 "Isolation" is the supervised tier for third-party extensions (a revision that has no full-access
 grant). "Conversation sandboxes" are `device-provider@2` devices an agent runs commands in
-(device-docker, device-e2b; the user's own machine through `capybara-device` is a separate path
-and works everywhere). **Today** is what `main` ships; **Proposed** is this spec.
+(device-docker, device-e2b); the user's own machine through `capybara-device` is a separate path
+and works in every scenario. **Today** is what `main` ships; **v1** is this spec.
 
-| Scenario | Extension isolation today | Extension isolation proposed | Conversation sandboxes today | Conversation sandboxes proposed |
+### Primary scenarios (full rigor)
+
+| Scenario | Extension isolation today | Extension isolation v1 | Conversation sandboxes today | Conversation sandboxes v1 |
 | --- | --- | --- | --- | --- |
-| **1a. Laptop, macOS / Windows, Docker Desktop** | **No.** The isolation guard needs a dedicated Engine with userns-remap or rootless + systemd, and a socket with a non-zero group; Docker Desktop has neither. Third-party extensions run only with a full-access grant. | **Engine backend, `runsc` profile, when gVisor is registered in Docker Desktop's VM** (§6); otherwise unchanged and said plainly in the status card: third-party extensions need full access. No weaker "dev isolation" mode. | **No for Docker** (device-engine-guard refuses Docker Desktop's `root:root` socket, README.md:92, :1915). E2B works when the laptop reaches E2B. Own device works. | Docker Desktop admitted by the device guard through an explicit single-user acknowledgement (open question Q4); E2B and own device unchanged. |
-| **1b. Laptop, Linux** | Possible but heavy: a second, dedicated userns Engine, `setup.sh`, a loop state filesystem. | Engine backend, `runsc` profile, on the **one** Docker Engine the laptop already runs (no dedicated Engine, no userns daemon). | Docker devices work (`root:docker` socket, `runc`, or `runsc` if installed); E2B; own device. | Unchanged. |
-| **2. One dedicated Linux machine** | **Yes**, with the dedicated userns Engine, guard + HAProxy, hostPath stage dir, `MemTotal` budget, `setup.sh` (RHEL 8 family tested). | Engine backend with a **runtime profile**: `runsc` on the Compose Engine (recommended, no second daemon), or `userns` on a dedicated Engine (today's path, kept). | Yes: device-docker through device-engine-guard (`runc` by default, `runsc` with `--oci-seccomp`); E2B; own device. | Unchanged; on the `runsc` profile the device Engine and the isolation Engine are the same daemon, which the pairing probe must then allow (§4.3). |
-| **3a. Kubernetes, self-managed** | **Only by bolting a Docker host onto each node**: a dedicated Engine per kernel node outside the kubelet, a DaemonSet guard with `hostPath` socket and stage dir, a budget hand-computed from allocatable memory, slice weights the kubelet does not know (README.md:2574-2613). | **Kubernetes backend**: one pod per lane in a dedicated namespace, RuntimeClass `gvisor` (or Kata), created by the kernel through the API server; no Docker, no hostPath (§5). | **No in-cluster provider.** device-docker needs a Docker Engine (Docker-in-Docker is privileged); E2B works with internet egress. | `device-kubernetes`: conversation sandboxes as pods on the same launcher (§7, its own spec). E2B unchanged. |
-| **3b. Kubernetes, managed (ACK)** | **No.** Managed node pools forbid a second container runtime daemon and custom host setup. | **Kubernetes backend** on an ACK Sandboxed-Container node pool (RuntimeClass `runv`, VM-based) with Terway NetworkPolicy (§5.13). | **No** in-cluster; E2B only where it is reachable (mainland China regions: usually not). | `device-kubernetes` on `runv` (§7). |
+| **A. Dedicated server** (one Linux machine) | **Yes**, with the dedicated userns Engine, guard + HAProxy, hostPath stage dir, `MemTotal` budget, `setup.sh` (RHEL 8 family tested). | Engine backend with a **runtime profile**: `runsc` on the Compose Engine (recommended, no second daemon) or `userns` on a dedicated Engine (today's path), per Q6 (§4). | Yes: device-docker through device-engine-guard (`runc` by default, `runsc` with `--oci-seccomp`); E2B; own device. | Unchanged; on the `runsc` profile the device Engine and the isolation Engine are the same daemon, which the pairing probe must then allow (§4.3). |
+| **B1. Kubernetes, self-managed** | **Only by bolting a Docker host onto each node**: a dedicated Engine per kernel node outside the kubelet, a DaemonSet guard with `hostPath` socket and stage dir, a budget hand-computed from allocatable memory, slice weights the kubelet does not know (README.md:2574-2613). | **Kubernetes backend**: one pod per lane in a dedicated namespace, RuntimeClass `gvisor` (or Kata), created by the kernel through the API server; no Docker, no hostPath (§5). | **No in-cluster provider.** device-docker needs a Docker Engine (Docker-in-Docker is privileged); E2B works with internet egress. | E2B and own device. `device-kubernetes` (conversation sandboxes as pods on the same launcher) follows in its own spec (§7). |
+| **B2. Kubernetes, managed (ACK)** | **No.** Managed node pools forbid a second container runtime daemon and custom host setup. | **Kubernetes backend** on an ACK Sandboxed-Container node pool (RuntimeClass `runv`, VM-based) with Terway NetworkPolicy (§5.13). | **No** in-cluster; E2B only where it is reachable (mainland China regions: usually not); own device. | As B1; `device-kubernetes` on `runv` (§7). |
+
+### Personal mode (good enough to try)
+
+| Scenario | Extension isolation | Conversation sandboxes |
+| --- | --- | --- |
+| **Laptop** (macOS / Windows with Docker Desktop, or Linux) | **Not isolated, by design** (§6). Third-party extensions run only after an explicit full-access approval per extension; trusted (bundled, verified official) extensions run as everywhere. Unchanged from today, stated plainly in the status card. | The own-device path (`capybara-device`). Docker devices on Docker Desktop stay refused (`root:root` socket, README.md:92, :1915): deferred non-goal (§11). |
 
 ## 1. What is true today
 
@@ -108,8 +120,8 @@ Its costs:
 
 | Backend | Where | Boundary | Who enforces the shape |
 | --- | --- | --- | --- |
-| `engine` | One Linux host or a laptop with a Docker Engine (scenarios 1, 2) | `runsc` (new default profile) or runc + userns on a dedicated Engine (today) | The guard (unchanged role), now also checking the runtime |
-| `kubernetes` | Any cluster (scenario 3) | RuntimeClass `gvisor` (runsc) or a VM runtime (Kata, ACK `runv`) | The API server: Pod Security Admission `restricted` + a ValidatingAdmissionPolicy, plus the kernel's own checks |
+| `engine` | A dedicated server (scenario A) | `runsc` (new default profile) or runc + userns on a dedicated Engine (today) | The guard (unchanged role), now also checking the runtime |
+| `kubernetes` | Any cluster, self-managed or managed (scenarios B1, B2) | RuntimeClass `gvisor` (runsc) or a VM runtime (Kata, ACK `runv`) | The API server: Pod Security Admission `restricted` + a ValidatingAdmissionPolicy, plus the kernel's own checks |
 
 Both keep: the kernel builds every request, the sandbox holds no secret it did not get from the
 kernel for this lane, all egress is brokered, fail closed when any check fails.
@@ -160,7 +172,7 @@ Changes this implies outside the backends: `pg-multiplexer.ts` `openLane` return
 card's check names become backend-specific (§5.11). The engine backend is today's `sandbox.ts`
 moved behind the interface, byte-for-byte the same requests.
 
-## 4. The engine backend (scenarios 1 and 2)
+## 4. The engine backend (scenario A: a dedicated server)
 
 ### 4.1 Runtime profiles
 
@@ -198,7 +210,7 @@ when they are the same daemon (paired mode, compose overlay comment). On the `ru
 Engine identity. Owner: the device line; task E3 writes the delta to
 [Engine pairing](2026-12-12-device-engine-pairing-design.md).
 
-## 5. The Kubernetes backend (scenario 3)
+## 5. The Kubernetes backend (scenarios B1 and B2: a cluster)
 
 ### 5.1 Objects and RBAC
 
@@ -445,22 +457,32 @@ limit formula counts kernel pods as before.
 ACK serverless pods (ECI virtual nodes) also give per-pod VMs, but their NetworkPolicy path is
 separate and was not confirmed; not a target for v1.
 
-## 6. The laptop path
+## 6. Personal mode (a laptop: not isolated)
 
-- **Linux laptop:** the engine backend's `runsc` profile on the one Engine the laptop runs
-  (install gVisor, register `runsc` with `--oci-seccomp`). `capybara doctor isolation` reports it.
-- **macOS / Windows with Docker Desktop:** the Engine runs in Docker Desktop's VM. Registering
-  `runsc` there is possible but not durable across Docker Desktop updates. The spec does **not**
-  add a "dev isolation" that runs third-party code under runc and calls it isolated: the kernel,
-  PostgreSQL and the sandboxes share that VM's kernel, so a runc escape reaches every secret of
-  the deployment. Instead:
-  - the status card says plainly that isolation is unavailable and third-party extensions need a
-    full-access grant (today's behaviour, made visible);
-  - when `runsc` is registered and passes the guard's runtime check, isolation works there too;
-  - the guard's socket-group rule (non-zero GID) is about other local users on a shared host. In
-    Docker Desktop's VM there are none, and the macOS socket is user-owned. Admitting it needs an
-    explicit, named deployment acknowledgement (`host.singleUser`), shown on the card (Q4). This
-    is also what would unblock Docker conversation sandboxes on laptops.
+A laptop deployment (Docker Desktop on macOS / Windows, or Linux) only needs to be good enough to
+try Capybara. It gets **no isolation backend in v1**, and the product says so instead of
+pretending otherwise:
+
+- **Third-party extensions run with full access, or not at all.** With no isolation backend
+  configured, a third-party revision activates only after an explicit full-access approval of
+  that revision (per extension, per realm), as today. Trusted revisions (bundled pins, verified
+  official marketplace packages) run as in every deployment.
+- **What a full-access approval trusts.** The revision runs in the kernel process: it can read
+  everything the kernel can (the master key, the database as the kernel's login, every org's
+  data, every stored credential) and reach any network the laptop reaches. The approval is
+  trusting the extension's author with the whole deployment. That is acceptable on a single-user
+  laptop holding the user's own data; it is not a mode for a shared or enterprise deployment.
+- **Conversations run on the user's own machine** through `capybara-device` (the own-device path),
+  under its own consent and approval rules. Docker devices on Docker Desktop stay refused (the
+  `root:root` socket); E2B works where the laptop reaches it.
+- **Visible.** The isolation status card and the extension review page name the mode: "Personal
+  mode: extensions are not isolated; approving full access trusts the extension with this whole
+  deployment." Wording goes through i18n (zh: 平台, 智能体 rules apply). This is the only v1 work
+  for laptops (task P1).
+- **No "dev isolation".** A runc sandbox on Docker Desktop shares the VM kernel with the kernel
+  containers and PostgreSQL, so an escape reaches every secret; calling it isolated would be
+  wrong. A Linux laptop owner who wants isolation can follow scenario A's `runsc` profile, but
+  that is not a supported or tested path in v1.
 
 ## 7. Conversation sandboxes on Kubernetes
 
@@ -538,22 +560,26 @@ never load1/2/3, prod or dev):
 
 ## 10. Task outline (for the plan)
 
-| # | Task | Risk |
-| --- | --- | --- |
-| T0 | Docs: fix README.md:2608 (§1.3); add the support matrix to the deployment guide | low |
-| B1 | `SandboxBackend` interface; move `sandbox.ts` behind it as `EngineBackend`; `PgLaneAttachment` in the multiplexer; host calls through the interface; no behaviour change | medium |
-| E1 | Engine `runsc` profile in the guard (runtime check, `HostConfig.Runtime`) and config | high (security) |
-| E2 | Entry profiles (`sandbox_kernel`, cgroup authority under runsc) | high |
-| E3 | Pairing probe delta with the device line | medium |
-| K1 | Link protocol: TLS listener, TokenReview auth, link secret, streams; entry bridge; `fetch` init mode | high |
-| K2 | `KubernetesBackend`: pod spec, create/watch/delete, capacity from quota, Lease ownership, sweep job; entry rlimits | high |
-| K3 | Manifests (namespace, PSA, VAP, quotas, NetworkPolicies, RBAC) + `probe()` checks incl. dry-run and the network probe pod | high |
-| K4 | k3s + gVisor acceptance (§9 dev); docs "Isolated extensions on Kubernetes" rewritten | medium |
-| K5 | ACK acceptance (§9 final) | medium |
-| D1 | `device-kubernetes` spec (device line) | — |
-| V1 | v2: per-replica guaranteed share of the sandbox quota (a Redis-held reservation per live replica, the guard's `limit ÷ live supervisors`), Q3 | medium |
+Grouped by scenario. Shared work first; A and B can run in parallel after B1.
 
-Implementation waits for the maintainer's answers to Q1, Q2, Q4, Q6 and Q8.
+| # | Scenario | Task | Risk |
+| --- | --- | --- | --- |
+| T0 | all | Docs: fix README.md:2608 (§1.3; #2463) | low |
+| B1 | A + B | `SandboxBackend` interface; move `sandbox.ts` behind it as `EngineBackend`; `PgLaneAttachment` in the multiplexer; host calls through the interface; no behaviour change | medium |
+| E1 | A | Engine `runsc` profile in the guard (runtime check, `HostConfig.Runtime`) and config (Q6 decides whether `userns` stays) | high (security) |
+| E2 | A | Entry profiles (`sandbox_kernel`, cgroup authority under runsc) | high |
+| E3 | A | Pairing probe delta with the device line | medium |
+| E4 | A | Dedicated-server acceptance: `setup.sh` / `capybara doctor isolation` for the `runsc` profile on the RHEL 8 family and one current distribution; the §9 adversarial and lifecycle lists on the Engine backend | medium |
+| K1 | B | Link protocol: TLS listener, TokenReview auth, link secret, streams; entry bridge; `fetch` init mode | high |
+| K2 | B | `KubernetesBackend`: pod spec, create/watch/delete, capacity from quota, Lease ownership, sweep job; entry rlimits | high |
+| K3 | B | Manifests (namespace, PSA, VAP, quotas, NetworkPolicies, RBAC) + `probe()` checks incl. dry-run and the network probe pod | high |
+| K4 | B1 | k3s + gVisor acceptance (§9 dev); docs "Isolated extensions on Kubernetes" rewritten | medium |
+| K5 | B2 | ACK acceptance (§9 final) | medium |
+| D1 | B | `device-kubernetes` spec (device line) | — |
+| P1 | personal | Name personal mode on the isolation status card and the extension review page (§6), zh and en | low |
+| V1 | B (v2) | Per-replica guaranteed share of the sandbox quota (a Redis-held reservation per live replica, the guard's `limit ÷ live supervisors`), Q3 | medium |
+
+Implementation waits for the maintainer's answers to Q1, Q2, Q6 and Q8.
 
 Tests: unit tests for the pod spec builder, VAP CEL (evaluated with the upstream CEL library
 against fixture pods), quota error mapping, Lease sweep decisions; integration tests against a
@@ -576,10 +602,8 @@ TokenReview); live tests on k3s only when `CAPYBARA_TEST_K8S_KUBECONFIG` is set.
    namespace quota with demand-before-prewarm only (one busy replica can take the whole quota).
    The per-replica guaranteed share (a Redis-held per-replica reservation) is v2 item V1 (§10),
    kept, not dropped.
-4. **Q4. Laptops.** Admit Docker Desktop's `root:root` socket under an explicit
-   `host.singleUser` acknowledgement (for isolation with `runsc` and for Docker conversation
-   sandboxes), or keep refusing it and tell laptop users to use full-access grants, E2B and their
-   own device?
+4. **Q4. Laptops. Dropped from v1 (maintainer direction, 2026-12-21):** personal mode is not
+   isolated (§6); admitting Docker Desktop's `root:root` socket is a deferred non-goal (§11).
 5. **Q5. Latency. Ruled (coordinator, 2026-12-21):** accepted as a documented difference **only
    after it is measured** in the acceptance (§9 dev step 7 and final step 2): cold start p50/p95
    and steady call latency against the Engine path on the same workload. Kubernetes nodes run a
@@ -593,6 +617,17 @@ TokenReview); live tests on k3s only when `CAPYBARA_TEST_K8S_KUBECONFIG` is set.
 8. **Q8. ACK runtime.** ACK has no gVisor; its sandbox runtime is `runv` (VM). Is `runv` an
    accepted boundary for the final acceptance (recommended: yes, a VM boundary is stronger than
    gVisor's), and is a dedicated Sandboxed-Container node pool an acceptable operator requirement?
+
+## 11. Non-goals for v1 (deferred)
+
+- **Docker Desktop.** Admitting Docker Desktop's `root:root` socket (for isolation or for Docker
+  conversation sandboxes), a single-user host acknowledgement, and any Docker Desktop specific
+  checks. Deferred by the maintainer's direction (former Q4).
+- **A laptop isolation path.** No macOS / Windows gVisor setup script, no Linux-laptop profile
+  support or testing beyond what scenario A already gives.
+- **ACK serverless pods (ECI).** Their NetworkPolicy path was not confirmed (§5.13).
+- **Per-replica guaranteed quota share.** v2 task V1 (Q3).
+- **`device-kubernetes`.** Its own spec (D1); v1 clusters use E2B and own devices.
 
 ## AGENTS.md rules touched
 
@@ -610,4 +645,6 @@ TokenReview); live tests on k3s only when `CAPYBARA_TEST_K8S_KUBECONFIG` is set.
   not hot; the engine fields move under `…engine` (adding-config, `docs/config.md` regenerated).
 - **Tests:** the new fake API server joins `@capybara-hq/testing`; live k3s tests run only with
   their env var set.
+- **Language:** the personal-mode notice (P1) is UI text through i18n in zh and en; the zh copy
+  says 平台 and 智能体 (`pnpm check:i18n`).
 - A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
