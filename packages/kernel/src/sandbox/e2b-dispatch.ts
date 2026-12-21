@@ -204,6 +204,30 @@ export class E2bDispatch {
     };
     const initial = await instance();
     const row = await allocation();
+    if (remove) {
+      // A retired allocation may still have a VM after reconcile abandoned a lost create.
+      // Only the live allocation this call removes can still have an identified intent.
+      let outstanding = this.db
+        .selectFrom("device_create_intents as i")
+        .innerJoin("device_provider_allocations as a", "a.allocation_id", "i.allocation_id")
+        .select("i.allocation_id")
+        .where("i.org_id", "=", orgId)
+        .where("a.org_id", "=", orgId)
+        .where("a.device_id", "=", deviceId)
+        .where("a.provider", "=", provider)
+        .where("i.phase", "not in", ["no_effect", "deleted"]);
+      if (row?.state === "bound")
+        outstanding = outstanding.where((eb) =>
+          eb.or([
+            eb("i.allocation_id", "!=", row.allocation_id),
+            eb("i.phase", "!=", "identified"),
+          ]),
+        );
+      if (await outstanding.executeTakeFirst())
+        throw new Error(
+          "An unresolved E2B create may still hold files. Reconcile the device's E2B allocations before retrying removal.",
+        );
+    }
     if (row)
       requireBinding(
         row.state === "bound" && row.resource_role === "instance" && row.engine_resource_id,
@@ -300,13 +324,33 @@ export class E2bDispatch {
       await check();
       return { id: instanceId };
     }
-    const bound: BoundDeviceCall = { ...base, generation, instanceId, check };
+    let receipt: Promise<boolean> | undefined;
+    const bound: BoundDeviceCall = {
+      ...base,
+      generation,
+      instanceId,
+      check,
+      ...(remove && {
+        observeE2bRemoval: (confirmed: Promise<boolean>) => {
+          receipt = confirmed;
+        },
+      }),
+    };
     // Loading revision during registry initialization would cycle through DeviceProviders.
     const { invokeIsolatedDevice } = await import("../extensions/isolated/revision.js");
-    const result = await invokeIsolatedDevice(point, bound, call);
+    let result: unknown;
+    let confirmed = false;
     try {
-      await check();
-      if (remove) await this.retire(bound, initial.generation);
+      result = await invokeIsolatedDevice(point, bound, call);
+    } finally {
+      // The RPC may abort while the endpoint is answering. Hold the generation
+      // fence through settlement, without issuing another request or requiring a grant.
+      confirmed = !!(await receipt);
+      if (confirmed) await this.retire(bound, initial.generation);
+    }
+    try {
+      if (remove) requireBinding(confirmed);
+      else await check();
     } catch (err) {
       if (stream) (result as DeviceStream).close("failed");
       throw err;
