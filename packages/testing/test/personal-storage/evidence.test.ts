@@ -16,6 +16,7 @@ import {
   roleFailure,
   safeReport,
 } from "./diagnostics.ts";
+import { checkTiming, RoleEvidence, readReport } from "./observations.ts";
 
 const socket = new Socket();
 
@@ -377,4 +378,91 @@ it("does not let a pre-window TLS handshake hide a failed reconnect", async () =
   await browser(gw, `https://${host}/probe`, { method: "GET", agent: probe });
   expect(accepts).toHaveBeenCalledTimes(3);
   expect(gw.gates.newConnections).toBe(1);
+});
+
+const response = { http11: true, keepAliveSeconds: 70 };
+const terminal = {
+  reason: "abort_acknowledged",
+  idBound: true,
+  claimed: true,
+  handedOff: true,
+  acknowledged: true,
+  connectAttempts: 1,
+  cancelledAtMs: 110,
+};
+function trace() {
+  const role = new RoleEvidence();
+  const emit = (uploadSeq: number, phase: string, atMs: number, extra = {}) =>
+    role.step({ action: "multipartCleanup", uploadSeq, phase, atMs, ...extra });
+  role.start("known");
+  emit(7, "reserved", 1);
+  emit(7, "connect", 2);
+  emit(7, "response", 3, response);
+  role.step({ action: "beginMultipart", ok: true, uploadSeq: 7 });
+  role.start("pending");
+  emit(9, "reserved", 4);
+  emit(9, "connect", 5);
+  role.revoke(100);
+  emit(7, "cancel", 110);
+  emit(9, "cancel", 112);
+  role.observe("known", "reject", 125);
+  role.observe("known", "cancel", 126);
+  role.observe("pending", "cancel", 127);
+  role.observe("pending", "reject", 128);
+  return { role, emit };
+}
+
+it("keeps concurrent uploads, host cancellation and caller rejection on one role clock", () => {
+  const { role, emit } = trace();
+  emit(9, "response", 130, response);
+  emit(9, "terminal", 140, { ...terminal, cancelledAtMs: 112, secret: "private" });
+  role.step({ action: "beginMultipart", ok: false, uploadSeq: 9 });
+  emit(7, "terminal", 5110, terminal);
+  const raw = role.report();
+  expect(JSON.stringify(raw)).not.toContain("private");
+  const report = readReport(JSON.parse(JSON.stringify(raw)));
+  expect(report.atRevokeRequest).toMatchObject({ begun: 1, beginFailed: 0 });
+  expect(report.current).toMatchObject({ begun: 1, beginFailed: 1 });
+  expect(report.uploads.known).toMatchObject({
+    begun: 1,
+    connects: 1,
+    rejectionMs: 25,
+    cleanupMs: 5000,
+  });
+  expect(report.uploads.pending).toMatchObject({
+    begun: 0,
+    connects: 1,
+    rejectionMs: 28,
+    cleanupMs: 28,
+  });
+  expect(checkTiming(report, "known")).toBe(true);
+  expect(checkTiming(report, "pending")).toBe(true);
+});
+
+it.each(["late", "missing", "extra", "reset", "duplicate", "short", "closed", "malformed"])(
+  "rejects %s cleanup evidence",
+  (kind) => {
+    const { role, emit } = trace();
+    if (kind === "extra") emit(7, "connect", 119);
+    if (kind === "duplicate") emit(7, "cancel", 120);
+    if (kind !== "missing")
+      emit(7, "terminal", kind === "late" ? 5111 : 140, {
+        ...terminal,
+        cancelledAtMs: kind === "reset" ? 112 : 110,
+      });
+    const report = role.report();
+    const known = report.uploads.known;
+    if (!known) throw new Error("Missing upload");
+    if (kind === "short") known.keepAliveSeconds = 69;
+    if (kind === "closed") known.http11 = false;
+    if (kind === "malformed") known.keepAliveSeconds = null;
+    expect(report.invalid || !checkTiming(report, "known")).toBe(true);
+  },
+);
+
+it("does not echo unexpected fields in a role response", () => {
+  const { role } = trace();
+  expect(() => readReport({ ...role.report(), key: "private" })).toThrow(
+    /^Malformed multipart evidence$/,
+  );
 });
