@@ -945,6 +945,63 @@ describe("device providers at catalog 18", () => {
       assertPlacementFits(ext, "not_configured", grant({ server: [HOST_NO_ISOLATION_KEY] })),
     ).toThrow();
   });
+  it("keeps a reviewed third-party dial-in plus engine provider in process without a broker", async () => {
+    const ext = install(mixedSection);
+    const reason = `${provider}:engine`;
+    expect(revisionPlacementOf(ext, "available", grant({}))).toMatchObject({
+      placement: "pending_review",
+      uncovered: { server: [reason] },
+    });
+    const approval = grant({ server: [reason] });
+    expect(revisionPlacementOf(ext, "available", approval).placement).toBe("in_process");
+    expect(() => assertPlacementFits(ext, "available", approval)).not.toThrow();
+    expect(() => assertIsolatedSection(mixedSection)).toThrow();
+    const { DeviceProviders } = await import("../../src/sandbox/providers.js");
+    const docker = { facade: vi.fn() },
+      e2b = { facade: vi.fn() };
+    const entry = {
+      plugin: ext.name,
+      version: ext.version,
+      capability: "device-provider@2",
+      impl: { declarations: {}, dialIn: {} },
+    };
+    const providers = new DeviceProviders(
+      { list: () => [entry] } as never,
+      docker as never,
+      e2b as never,
+    );
+    expect(providers.forDevice(ext.name)?.plugin).toBe(ext.name);
+    expect(docker.facade).not.toHaveBeenCalled();
+    expect(e2b.facade).not.toHaveBeenCalled();
+  });
+  it.each(["@other/plugin-device-docker", null, "@capybara-hq/plugin-device-docker"])(
+    "requires the recorded Docker pin's exact npm name (%s)",
+    async (npmName) => {
+      const section = named(cloudSection, "device-docker");
+      const { name } = section.manifest;
+      const bytes = Buffer.from("recorded Docker archive");
+      const sha512 = createHash("sha512").update(bytes).digest("hex");
+      const integrity = `sha512-${Buffer.from(sha512, "hex").toString("base64")}`;
+      const official = "@capybara-hq/plugin-device-docker";
+      const builtin = async () =>
+        ({
+          plugins: [{ name, version: "2.0.0", source: "npm", npm: official, integrity }],
+        }) as never;
+      const recorded = { pin: async () => ({ npmName, integrity }) };
+      const get = vi.fn(async () => bytes);
+      const tier = await installedExtensionTier(
+        { ...install(section), name, source: "bootstrap", sha512 },
+        builtin,
+        { get },
+        true,
+        undefined,
+        undefined,
+        recorded,
+      );
+      expect(tier).toBe(npmName === official ? "trusted" : "refused");
+      expect(get).toHaveBeenCalledTimes(npmName === official ? 1 : 0);
+    },
+  );
   for (const [transport, section] of [
     ["cloud", cloudSection],
     ["engine", engineSection],

@@ -1834,9 +1834,14 @@ Catalog 18 requires the reviewed Docker and E2B releases described in the
 On an isolated host, enroll the paired Docker Engine and configure runsc with OCI seccomp.
 A device-only Engine requires a reviewed `host.no-isolation` deployment. The runc example
 below applies only to that deployment. E2B requires isolation and the reviewed template.
-A failed isolation supervisor leaves affected work unavailable. The kernel accepts the built-in
-Docker pin or an exact official marketplace publisher proof. Third-party engine and cloud
-providers run in process only after review of server full access. They receive no broker rows.
+A failed isolation supervisor leaves affected work unavailable. The kernel requires an exact
+official marketplace publisher proof or a Docker bootstrap pin. During a rolling upgrade,
+the latest recorded bootstrap pin can differ from the running kernel's built-in version.
+**An operator manifest run with `capybara bootstrap --manifest` is a Docker trust root.**
+Use only a reviewed release manifest. The kernel checks the recorded archive's npm name
+(`@capybara-hq/plugin-device-docker`) and integrity against the package bytes.
+Third-party engine and cloud providers run in process only after review of server full
+access, including providers that combine dial-in and engine access. They receive no broker rows.
 
 Compose starts `sandbox-proxy` and `device-engine-guard` by default and configures the preinstalled
 `device-docker` plugin with `tcp://sandbox-proxy:2375`. The kernel transport uses the published images

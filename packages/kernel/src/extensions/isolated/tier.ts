@@ -47,7 +47,10 @@ export type ExtensionTier = "trusted" | "isolated" | "refused";
  * serve an install on either pin; an older pin is not trusted ({@link installedExtensionTier}).
  */
 export interface RecordedBootstrapPins {
-  integrity(name: string, version: string): Promise<string | undefined>;
+  pin(
+    name: string,
+    version: string,
+  ): Promise<{ integrity: string; npmName: string | null } | undefined>;
 }
 
 /**
@@ -293,7 +296,7 @@ export async function installedExtensionTier(
     const pin = manifest.plugins.find(
       (entry) => entry.name === extension.name && !extra.has(entry.name),
     );
-    // Only the built-in Docker pin is equivalent to verified publisher evidence.
+    // Only Docker may use the bootstrap trust root. Verify the package name on both pins.
     if (
       broker &&
       (extension.name !== "device-docker" ||
@@ -305,11 +308,12 @@ export async function installedExtensionTier(
       if (pin.source === "git") return "refused";
       let integrity = pin.integrity;
       if (pin.version !== extension.version) {
-        const pinned = await recorded?.integrity(extension.name, extension.version);
+        const pinned = await recorded?.pin(extension.name, extension.version);
         if (pinned === undefined) {
           throw new BootstrapPinMovedError(extension.name, extension.version, pin.version);
         }
-        integrity = pinned;
+        if (broker && pinned.npmName !== "@capybara-hq/plugin-device-docker") return "refused";
+        integrity = pinned.integrity;
       }
       if (broker && (!extension.sha512 || extension.sha512 !== sha512HexOfIntegrity(integrity)))
         return "refused";
@@ -512,12 +516,11 @@ export function decidePlacement(input: {
   const { manifest } = section;
   const device = extensionPointRefs(manifest.provides ?? []).includes("device-provider@2");
   // Ordinary third-party providers retain their full-access requirement.
-  // A reserved identity or a mixed registration cannot take that path.
+  // Mixed transports cannot use a reserved broker identity.
   const brokerRequired =
     device &&
     (deviceBrokerName(manifest.name) ||
       deviceBrokerName(input.plugin) ||
-      (manifest.permissions?.dialIn && manifest.permissions.net?.deviceEngine?.length) ||
       (manifest.name === "device-local" && !manifest.permissions?.dialIn) ||
       e2bDeploymentShape(section));
   if (
