@@ -2,7 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { readFileSync, statfsSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 
-import { fetchPackage, startLinked } from "./dist/extensions/isolated/link/entry.js";
+import { fetchPackage, probeNetwork, startLinked } from "./dist/extensions/isolated/link/entry.js";
 
 const USER = 10001;
 const SCRATCH = 16 * 1024 * 1024;
@@ -83,7 +83,8 @@ function resourceProfile(args) {
     !(
       args.length === 4 ||
       (args.length === 5 && profile === "engine-runsc") ||
-      (args.length === 11 && profile === "kubernetes")
+      (profile === "kubernetes" &&
+        (args.length === 11 || (args.length === 12 && args[5] === "probe")))
     ) ||
     !limits.every((arg) => /^[1-9][0-9]{0,15}$/.test(arg) && Number.isSafeInteger(Number(arg))) ||
     memoryBytes < 64 * 1024 * 1024 ||
@@ -272,8 +273,9 @@ function spawnWorker() {
 
 async function supervise() {
   const args = process.argv.slice(2);
-  if (args[0] === "fetch") {
+  if (args[0] === "fetch" || (args.length === 1 && args[0] === "probe-init")) {
     if (process.pid !== 1 || process.getuid() !== 10002) throw Error("Invalid fetch identity");
+    if (args[0] === "probe-init") return;
     return fetchPackage(args.slice(1));
   }
   try {
@@ -287,6 +289,7 @@ async function supervise() {
     return;
   }
   if (args[4] === "kubernetes") {
+    if (args.length === 12 && args[5] === "probe") return probeNetwork(args.slice(6));
     const link = await startLinked(args.slice(5), spawnWorker, (code) => process.exit(code));
     process.on("SIGTERM", () => link.stop());
     process.on("SIGINT", () => link.stop());

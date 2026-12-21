@@ -12,7 +12,12 @@ import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { KubernetesBackend } from "../../src/extensions/isolated/backends/kubernetes.js";
+import { KubernetesReadiness } from "../../src/extensions/isolated/backends/kubernetes-readiness.js";
 import { DeviceCleanupAllowance } from "../../src/extensions/isolated/lanes.js";
+import {
+  IsolationStatusReader,
+  ReplicaIsolationStore,
+} from "../../src/extensions/isolated/status.js";
 import { SandboxSweepJob } from "../../src/extensions/sandbox-sweep.job.js";
 import { MaintenanceProcessor } from "../../src/runtime/maintenance.js";
 import { OPERATION_REVOKE, SandboxOperationIntents } from "../../src/sandbox/operation-intents.js";
@@ -36,6 +41,7 @@ beforeAll(async () => {
     { pg: pg.url, redis: redis.url },
     {
       roles: ["worker"],
+      deployment: { id: randomUUID() },
       extensions: [],
       extensionHost: {
         isolation: {
@@ -47,7 +53,12 @@ beforeAll(async () => {
     },
   );
   // Drive both cleanup paths explicitly on the same pair of workers.
-  const jobs = ["outbox-relay", "extension-kubernetes-sweep"];
+  const jobs = [
+    "outbox-relay",
+    "extension-kubernetes-sweep",
+    "extension-kubernetes-probe",
+    "device-kubernetes-probe",
+  ];
   a = await startKernelUnscheduled(config, jobs);
   b = await startKernelUnscheduled(config, jobs);
   raw = createDb(pg.url, 4);
@@ -56,6 +67,53 @@ afterAll(async () => {
   await raw?.destroy();
   await Promise.all([a?.close(), b?.close()]);
   await Promise.all([pg?.stop(), redis?.stop(), fake?.close()]);
+});
+
+it("shares ordered readiness evidence, projects failures and runs each ten-minute tick once", async () => {
+  const host = a.app.get(ExtensionHost);
+  const readiness = Reflect.get(host, "readiness") as KubernetesReadiness;
+  expect(readiness).toBeInstanceOf(KubernetesReadiness);
+  const facts = { uid: "test", digest: "test" };
+  const now = Date.now();
+  const stamp = (age: number) => new Date(now - age).toISOString();
+  await readiness.record(stamp(0), facts, {
+    ok: false,
+    check: "admission_policy",
+    message: "denied",
+  });
+  await readiness.record(stamp(1000), facts, { ok: true });
+  const other = b.app.get(ExtensionHost);
+  expect(await other.probeIsolation()).toBe("failing");
+  const record = other.isolationRecord();
+  expect(record.probe?.result).toMatchObject({ ok: false, check: "admission_policy" });
+  const store = b.app.get(ReplicaIsolationStore);
+  const id = randomUUID();
+  try {
+    await store.write(id, record);
+    expect((await a.app.get(IsolationStatusReader).replicas()).replicas).toContainEqual(
+      expect.objectContaining({
+        state: "failing",
+        failedCheck: "admission_policy",
+        probedAt: stamp(0),
+      }),
+    );
+  } finally {
+    await store.remove(id);
+  }
+  const jobs = [a, b].map((kernel) => kernel.app.get(SandboxSweepJob));
+  const ext = vi.spyOn(ExtensionHost.prototype, "refreshKubernetesIsolation").mockResolvedValue();
+  const device = vi.spyOn(ExtensionHost.prototype, "refreshDeviceIsolation").mockResolvedValue();
+  try {
+    for (const job of jobs) {
+      await job.probe();
+      await job.probeDevice();
+    }
+    expect(ext).toHaveBeenCalledOnce();
+    expect(device).toHaveBeenCalledOnce();
+  } finally {
+    ext.mockRestore();
+    device.mockRestore();
+  }
 });
 
 it("takes over through maintenance after a lost receipt, without the plugin or a stale retry counter", async () => {

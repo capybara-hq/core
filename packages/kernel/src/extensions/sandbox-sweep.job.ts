@@ -14,6 +14,14 @@ export class SandboxSweepJob {
     @Inject(LockService) readonly lockService: LockService,
     @Inject(KERNEL_LOGGER) readonly log: KernelLogger,
   ) {}
+  @LockedInterval("extension-kubernetes-probe", () => 600000)
+  async probe(signal?: AbortSignal) {
+    await this.host.refreshKubernetesIsolation(signal);
+  }
+  @LockedInterval("device-kubernetes-probe", () => 600000, { runOnStart: true })
+  async probeDevice(signal?: AbortSignal) {
+    await this.host.refreshDeviceIsolation(signal);
+  }
   @LockedInterval("extension-kubernetes-sweep", () => 30000, { runOnStart: true })
   async sweep(signal?: AbortSignal) {
     await this.host.sweepKubernetesSandboxes(signal);

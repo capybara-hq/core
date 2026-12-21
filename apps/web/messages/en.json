@@ -5198,6 +5198,10 @@
           "unknown": "Waiting for isolation checks"
         },
         "checks": {
+          "api_access": "Kubernetes API access failed",
+          "runtime_class": "The sandbox runtime class is unavailable",
+          "admission_policy": "Sandbox admission checks failed",
+          "network_policy": "Sandbox network isolation is unverified",
           "guard_reachability": "The isolation guard is unreachable",
           "engine_runtime": "The dedicated engine runtime check failed",
           "image": "The runtime image check failed",

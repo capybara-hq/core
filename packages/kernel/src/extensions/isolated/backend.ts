@@ -18,10 +18,21 @@ export interface ExtensionSandbox {
 }
 
 /** A supervisor readiness check, in the order the backend's probe runs them. */
-export type SandboxCheck = "guard_reachability" | "engine_runtime" | "image" | "postgres_socket";
+export type SandboxCheck =
+  | "api_access"
+  | "runtime_class"
+  | "admission_policy"
+  | "network_policy"
+  | "guard_reachability"
+  | "engine_runtime"
+  | "image"
+  | "postgres_socket";
 
 /** The outcome of {@link SandboxBackend.probe}: ready, or the first check that failed. */
-export type SandboxProbe = { ok: true } | { ok: false; check: SandboxCheck; message: string };
+export type SandboxProbe = ({ ok: true } | { ok: false; check: SandboxCheck; message: string }) & {
+  /** The original shared observation, absent for a local check performed on this call. */
+  checkedAt?: Date;
+};
 
 /**
  * The lane's PostgreSQL attachment from its multiplexer: the multiplexer accepts the child's

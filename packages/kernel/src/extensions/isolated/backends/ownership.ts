@@ -55,6 +55,24 @@ export async function sweepSandboxes(client: KubernetesClient, ns: string, signa
       Number.isSafeInteger(wait) &&
       wait > 0 &&
       Date.parse(m.creationTimestamp ?? "") + wait + 60000 < Date.now();
+    // The active check has its own deadline, independent of ordinary lane startup.
+    // Protect Pending as well as the final exit codes and image IDs until the poller returns.
+    // Leave its owner 120 seconds plus 30 seconds for skew. Cleanup after a crash stays bounded.
+    const main = pod.spec?.containers?.[0];
+    const args = main?.args;
+    const age = Date.now() - Date.parse(m.creationTimestamp ?? "");
+    if (
+      owned &&
+      (terminal(pod) || abandoned) &&
+      pod.spec?.activeDeadlineSeconds === 90 &&
+      main?.name === "extension" &&
+      Array.isArray(args) &&
+      args[4] === "kubernetes" &&
+      args[5] === "probe" &&
+      age >= -30000 &&
+      age < 150000
+    )
+      continue;
     if (terminal(pod) || abandoned || (!owned && expired(m.creationTimestamp))) {
       try {
         await removePod(client, ns, m.name, m.uid);

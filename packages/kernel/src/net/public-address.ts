@@ -104,7 +104,7 @@ const v4Of = (hi: number, lo: number) => `${hi >> 8}.${hi & 0xff}.${lo >> 8}.${l
  * Whether `ip` falls in `table`, judging an IPv6 address that embeds an IPv4 address by the
  * embedded one. Anything unparseable (including an IPv4 address with a `%` zone) counts as inside.
  */
-function inTable(ip: string, table: BlockList): boolean {
+export function inTable(ip: string, table: BlockList): boolean {
   if (isIP(ip) === 4) return table.check(ip, "ipv4");
   if (isIP(ip.split("%")[0] ?? "") !== 6) return true;
   const g = v6Groups(ip);

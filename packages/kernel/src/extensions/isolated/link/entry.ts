@@ -3,7 +3,7 @@ import type { ChildProcess } from "node:child_process";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
 import { chmod, mkdir, open as openFile, readdir, readFile } from "node:fs/promises";
-import { createServer, isIP, type Server, type Socket } from "node:net";
+import { createConnection, createServer, isIP, type Server, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { connect, type TLSSocket } from "node:tls";
 import { OWNER_ID, SANDBOX_PACKAGE_ROOT } from "../engine-policy.js";
@@ -34,11 +34,7 @@ function endpoint(args: string[], paths: typeof defaults) {
   return { host, port: number, fingerprint, lane, digest, token: paths.token };
 }
 
-async function open(
-  link: ReturnType<typeof endpoint>,
-  stream: "package" | "rpc" | "pg" | "diag",
-  secret?: string,
-) {
+async function pinned(link: Pick<ReturnType<typeof endpoint>, "host" | "port" | "fingerprint">) {
   const socket = connect({
     host: link.host,
     port: link.port,
@@ -54,6 +50,63 @@ async function open(
     // The pod spec pins this replica's ephemeral certificate. Read no token before verifying it.
     if (socket.getPeerX509Certificate()?.fingerprint256 !== link.fingerprint)
       throw Error("Sandbox link pin mismatch");
+    return socket;
+  } catch (error) {
+    socket.destroy();
+    throw error;
+  }
+}
+
+// No lane hello or token. Only a timed-out connection establishes a deny.
+async function requireDenied(host: string, port: number) {
+  const socket = createConnection({ host, port });
+  try {
+    await once(socket, "connect", { signal: AbortSignal.timeout(2500) });
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.name === "AbortError" || ("code" in error && error.code === "ETIMEDOUT"))
+    )
+      return;
+    throw error;
+  } finally {
+    socket.destroy();
+  }
+  throw Error("Reached forbidden sandbox destination");
+}
+
+export async function probeNetwork(args: string[]) {
+  const [host, raw, fingerprint, control, api, apiRaw] = args;
+  if (
+    args.length !== 6 ||
+    !host ||
+    !api ||
+    !isIP(host) ||
+    !isIP(api) ||
+    !fingerprint ||
+    !port(raw) ||
+    !port(control) ||
+    !port(apiRaw)
+  )
+    throw Error("Invalid sandbox probe");
+  const link = { host, port: port(raw), fingerprint };
+  (await pinned(link)).destroy();
+  await requireDenied(host, port(control));
+  await Promise.all([
+    requireDenied(api, port(apiRaw)),
+    requireDenied("169.254.169.254", 80),
+    requireDenied("100.100.100.200", 80),
+  ]);
+  (await pinned(link)).destroy();
+}
+
+async function open(
+  link: ReturnType<typeof endpoint>,
+  stream: "package" | "rpc" | "pg" | "diag",
+  secret?: string,
+) {
+  const socket = await pinned(link);
+  try {
     const credential =
       secret === undefined ? { token: (await readFile(link.token, "utf8")).trim() } : { secret };
     const line = JSON.stringify({ lane: link.lane, stream, ...credential });

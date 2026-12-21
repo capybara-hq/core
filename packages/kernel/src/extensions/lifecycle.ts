@@ -247,6 +247,7 @@ export class ExtensionLifecycle {
   private probedIsolation: HostIsolation | undefined;
   /** Consecutive readiness probes this replica saw `available` (reset by any other result). */
   private readyStreak = 0;
+  private lastEvidenceMs: number | undefined;
 
   /**
    * The generation swap when the isolation supervisor becomes available (plan task 1.3b; spec
@@ -270,7 +271,31 @@ export class ExtensionLifecycle {
       }
       // Retirement is final and deployment-wide, so one good probe is not enough: the supervisor
       // must stay ready across a stability window of consecutive periodic probes.
-      this.readyStreak += 1;
+      if (this.config.get().extensionHost.isolation?.backend === "kubernetes") {
+        // Placement may have taken longer than the remaining evidence lifetime.
+        // Read the shared result again before counting it or retiring any grants.
+        const latest = await this.host.probeIsolation().catch(() => "failing" as const);
+        if (this.stopped || latest !== "available") {
+          this.readyStreak = 0;
+          return;
+        }
+        // Keep the high-water mark across failures so a replay cannot start a new streak.
+        const next = this.host.isolationRecord().probe?.result.checkedAt?.getTime();
+        if (
+          next === undefined ||
+          !Number.isFinite(next) ||
+          (this.lastEvidenceMs !== undefined && next < this.lastEvidenceMs)
+        ) {
+          this.readyStreak = 0;
+          return;
+        }
+        if (next !== this.lastEvidenceMs) {
+          if (this.lastEvidenceMs !== undefined && next - this.lastEvidenceMs > 20 * 60000)
+            this.readyStreak = 0;
+          this.lastEvidenceMs = next;
+          this.readyStreak++;
+        }
+      } else this.readyStreak += 1;
       if (this.readyStreak < RETIREMENT_STABLE_PROBES) return;
       const retired = await this.retirement.retireHostReason();
       if (retired.length === 0) return;
