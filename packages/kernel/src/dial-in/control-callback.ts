@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
+  DEVICE_SERVICE_EVENT_MAX_BODY,
   DEVICE_SERVICE_ID_RE,
-  DEVICE_SERVICE_MAX_MESSAGE,
   type DevicesCtx,
   type DialInChannel,
   type DialInConnectionInfo,
@@ -24,28 +24,14 @@ import {
   type CodecScope,
   codecValue,
 } from "../extensions/isolated/codecs/index.js";
+import { callback, envelope, type reason } from "../extensions/isolated/device-callback.js";
 import { IsolatedRpcError, type IsolatedRpcPeer } from "../extensions/isolated/rpc.js";
 import { linkSignals } from "../linked-signal.js";
-import { HELLO_TIMEOUT_MS, MAX_EVENTS_IN_FLIGHT } from "./gateway.js";
+import { HELLO_TIMEOUT_MS, MAX_EVENTS_IN_FLIGHT } from "./callback-limits.js";
 import { DEVICES_STOP_MS } from "./stop-budget.js";
 
-const id = z.string().min(1).max(128);
-const callback = z.string().regex(/^[a-f0-9]{32}$/);
-const fields = {
-  callback,
-  deviceId: id,
-  connection: z.strictObject({ orgId: id, machineId: id, connectionId: id }),
-};
-const reason = z.enum(["offline", "replaced", "revoked", "deleted"]);
-const envelope = z.discriminatedUnion("kind", [
-  z.strictObject({ ...fields, kind: z.literal("close"), reason }),
-  z.strictObject({
-    ...fields,
-    kind: z.enum(["hello", "frame"]),
-    maxFrameBytes: z.number().int().positive(),
-    body: z.strictObject({ handle: callback, size: z.number().int().positive() }),
-  }),
-]);
+export { receiveDeviceCallback } from "../extensions/isolated/device-callback.js";
+
 const hello = z.discriminatedUnion("ok", [
   z.strictObject({ ok: z.literal(true) }),
   z.strictObject({ ok: z.literal(false), code: deviceErrorText, message: deviceErrorText }),
@@ -64,9 +50,10 @@ type Event =
 export async function dispatchDeviceCallback(
   controls: DeviceControls,
   event: Event,
-  scheduler: CallbackScheduler,
+  scheduler: Pick<CallbackScheduler, "admit">,
   peer: Pick<IsolatedRpcPeer, "call">,
   hooks?: { before(): Promise<void>; after(): Promise<void> },
+  accepted?: () => Promise<void>,
 ) {
   const { invocation, binding } = controls;
   try {
@@ -125,7 +112,13 @@ export async function dispatchDeviceCallback(
           await hooks.after();
           await controls.authorized();
         }
-        if ("answer" in result) return result.answer;
+        if ("answer" in result) {
+          if (result.answer.ok && accepted) {
+            await accepted();
+            await controls.authorized();
+          }
+          return result.answer;
+        }
       } finally {
         signal.removeEventListener("abort", admission.release);
         admission.release();
@@ -136,32 +129,9 @@ export async function dispatchDeviceCallback(
   }
 }
 
-/** Child half of the callback. A successful acknowledgement follows the awaited handler. */
-export async function receiveDeviceCallback(
-  raw: unknown,
-  signal: AbortSignal,
-  handler: DialInHandler,
-  pull: Parameters<typeof readDeviceBody>[2],
-): Promise<unknown> {
-  const event = codecValue(envelope, raw);
-  const { callback, deviceId, connection } = event;
-  signal.throwIfAborted();
-  if (event.kind === "close") {
-    await handler.onClose?.(deviceId, event.reason, connection);
-  } else {
-    const body = await readDeviceBody(event.body, event.maxFrameBytes, pull);
-    signal.throwIfAborted();
-    if (event.kind === "hello") {
-      const result = await handler.onHello(deviceId, body, signal, connection);
-      signal.throwIfAborted();
-      return checkControlReply({ callback, answer: codecValue(hello, result) });
-    }
-    await handler.onFrame?.(deviceId, body, connection);
-  }
-  signal.throwIfAborted();
-  return { callback, done: true };
-}
-
+type ReportDevices = Pick<DevicesCtx, "serviceEvent"> & {
+  reportChanged(deviceId: string, signal: AbortSignal): Promise<void>;
+};
 interface LocalCallbacks {
   protocol: string | undefined;
   scope: Omit<CodecScope, "invocation">;
@@ -169,8 +139,8 @@ interface LocalCallbacks {
   signal: AbortSignal;
   /** Check the grant and completed hand-back of this original lease, never the new socket. */
   released: DeviceBinding["check"];
-  scheduler: CallbackScheduler;
-  devices: DevicesCtx;
+  scheduler: Pick<CallbackScheduler, "admit">;
+  devices: ReportDevices;
   acknowledge: DialInChannel["request"];
   peer: (controls: DeviceControls) => Pick<IsolatedRpcPeer, "call">;
 }
@@ -188,7 +158,7 @@ function refuse(): never {
 function frameHooks(
   controls: DeviceControls,
   body: unknown,
-  devices: DevicesCtx,
+  devices: ReportDevices,
   acknowledge: DialInChannel["request"],
 ) {
   const scope = controls.invocation.laneScope();
@@ -198,18 +168,20 @@ function frameHooks(
   if (!event.success) {
     if (parseDeviceFrame(body, "event").type !== "consent") refuse();
     return {
-      async before() {
+      async before() {},
+      async after() {
         codecValue(
           recorded,
-          await run(controls.reportChanged(devices.reportChanged.bind(devices))),
+          await run(
+            controls.reportChanged((id) => devices.reportChanged(id, controls.invocation.signal)),
+          ),
         );
       },
-      async after() {},
     };
   }
   const { name, seq } = event.data;
   const bytes = Buffer.from(event.data.body, "base64");
-  if (bytes.length > DEVICE_SERVICE_MAX_MESSAGE || bytes.toString("base64") !== event.data.body)
+  if (bytes.length > DEVICE_SERVICE_EVENT_MAX_BODY || bytes.toString("base64") !== event.data.body)
     refuse();
   deviceJson(bytes.toString("latin1"), 6 * bytes.length + 2);
   return {
@@ -290,7 +262,22 @@ export function localCallbacks(host: LocalCallbacks): Required<DialInHandler> {
       );
       const hooks =
         event.kind === "frame" ? frameHooks(controls, event.body, devices, acknowledge) : undefined;
-      return await dispatchDeviceCallback(controls, event, scheduler, peer(controls), hooks);
+      return await dispatchDeviceCallback(
+        controls,
+        event,
+        scheduler,
+        peer(controls),
+        hooks,
+        async () => {
+          codecValue(
+            z.strictObject({ done: z.literal(true) }),
+            await controls.dispatch(
+              controls.invocation.laneScope(),
+              controls.reportChanged((id) => devices.reportChanged(id, controls.invocation.signal)),
+            ),
+          );
+        },
+      );
     } finally {
       if (!invocation.signal.aborted) invocation.close();
     }

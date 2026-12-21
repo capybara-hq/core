@@ -1596,8 +1596,8 @@ export class ExtensionHost {
       onUnchanged: (epoch, readAt) => {
         this.revisionLeases.epochUnchanged(epoch, readAt);
       },
-      onSettleDeadline: () => {
-        this.isolatedGrants.fenceStale();
+      onSettleDeadline: (previousEpoch) => {
+        this.isolatedGrants.fenceStale(previousEpoch);
         this.revisionLeases.fenceStale();
         this.fenceUnconfirmedCutovers();
       },

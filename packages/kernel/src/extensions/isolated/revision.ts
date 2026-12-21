@@ -65,6 +65,7 @@ import type { ExtensionDbCredentials } from "../../db/extension-db-pool.js";
 import { assertSameMigrationDatabase } from "../../db/migrator.js";
 import { personOf } from "../../device-access/person-handles.js";
 import { serviceEventAttemptSignal } from "../../device-access/service-event-attempt.js";
+import { isolatedConnections } from "../../dial-in/isolated-connections.js";
 import { ApiError } from "../../errors.js";
 import { asPlatform, currentScope, withOrgScope } from "../../infra/database/org-scope.js";
 import type { RlsMode } from "../../infra/database/scoped-dialect.js";
@@ -220,6 +221,7 @@ import {
 } from "./codecs/web-fetch.js";
 import { searchReply, searchRequest, webSearchCodec } from "./codecs/web-search.js";
 import { isIsolatedPoint, LANE_COLD_START_BUDGET_MS, markIsolatedPoint } from "./cold-start.js";
+import { connectDevice } from "./connected-device.js";
 import { type ConnectorPin, type ConnectorSend, isolatedConnector } from "./connector-adapter.js";
 import { ConfigCredentialBroker, type CredentialConfig } from "./credential-broker.js";
 import {
@@ -1636,7 +1638,16 @@ async function bind(
       /** An HTTP route invocation's exchange, and a lease for a stream or socket (3.2b). */
       exchange?: Pick<
         Invocation,
-        "http" | "lease" | "work" | "channel" | "channelProbe" | "arkDiscovery" | "route" | "person"
+        | "connectionCheck"
+        | "dialInPull"
+        | "http"
+        | "lease"
+        | "work"
+        | "channel"
+        | "channelProbe"
+        | "arkDiscovery"
+        | "route"
+        | "person"
       >;
       /** A connector session call: on its lease, or on a new one (plan task 3.2d). */
       pin?: ConnectorPin;
@@ -2115,6 +2126,14 @@ async function bind(
           }
           return result;
         }
+        if (scope.connectionCheck) {
+          if (!(await scope.connectionCheck()) || !(await admitted.confirm?.()) || signal.aborted)
+            throw new IsolatedRpcError("refused");
+          const result = await lanes.invoke(id, args, scope);
+          if (!(await scope.connectionCheck()) || !(await admitted.confirm?.()) || signal.aborted)
+            throw new IsolatedRpcError("refused");
+          return result as T;
+        }
         return (await lanes.invoke(id, args, scope)) as T;
       } finally {
         const end = () => {
@@ -2257,14 +2276,42 @@ async function bind(
         }
       };
       impl.report = (...args: unknown[]) => dispatch("report", args);
-      // Advertised work methods only. An absent optional method stays absent, and dial-in
-      // callbacks keep refusing until their own path exists.
+      // Direct callback invocation stays closed. The gateway binds a private adapter below.
       for (const method of snapshot.methods)
         if (isDeviceWorkMethod(method))
           impl[method] = (...args: unknown[]) => dispatch(method, args);
       // The manifest protocol was matched to the reviewed section before binding.
       const checked = checkDeviceProvider(manifest.name, impl, manifest.permissions?.dialIn);
       const dialIn = servesDialIn({ impl: checked });
+      if (checked.dialIn && roles.includes("gateway")) {
+        isolatedConnections.set(checked.dialIn, (socket) =>
+          connectDevice(socket, {
+            ctx,
+            provider: manifest.name,
+            revision,
+            codecSinkBudget,
+            authorize,
+            snapshot,
+            quota,
+            invoke: (method, payload, signal, confirm, deadline, pull) =>
+              send(
+                `device-provider.${method}`,
+                [payload],
+                { orgId: socket.orgId, signal },
+                {
+                  orgIngress: true,
+                  codecCall: {
+                    point: deviceProviderCodec.point,
+                    method,
+                    roles: ["gateway"],
+                    deadline,
+                  },
+                  exchange: { connectionCheck: confirm, ...(pull && { dialInPull: pull }) },
+                },
+              ),
+          }),
+        );
+      }
       ctx.provide(deviceProviderCodec.point, markIsolatedPoint(checked, revision));
       break;
     }

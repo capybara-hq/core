@@ -34,7 +34,26 @@ const provider: DeviceProvider = {
       hostServices: false,
     };
   },
-  dialIn: { onHello: refused },
+  dialIn: {
+    async onHello(deviceId, body, signal, info) {
+      checkConfig();
+      if (
+        !deviceId ||
+        !info?.connectionId ||
+        signal.aborted ||
+        !body ||
+        typeof body !== "object" ||
+        "program" in body
+      )
+        throw Error("Invalid hello");
+      return { ok: true };
+    },
+    async onFrame(_id, frame) {
+      if (!frame || typeof frame !== "object" || !("type" in frame || "op" in frame))
+        throw Error("Invalid event");
+    },
+    async onClose() {},
+  },
   createFileSystem: refused,
   destroyFileSystem: refused,
   destroyFileSystemByName: refused,

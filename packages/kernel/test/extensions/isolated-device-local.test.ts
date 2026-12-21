@@ -2,6 +2,13 @@ import { randomUUID } from "node:crypto";
 import * as sdk from "@capybara-hq/plugin-sdk";
 import { DEVICE_DIAL_IN_PROTOCOL } from "@capybara-hq/plugin-sdk/device-protocol";
 import { expect, it, vi } from "vitest";
+import {
+  CallbackBytes,
+  CallbackQueue,
+  CONNECTION_BYTES,
+  OVERLOAD_MS,
+  REPLICA_BYTES,
+} from "../../src/dial-in/callback-limits.js";
 import { localCallbacks, receiveDeviceCallback } from "../../src/dial-in/control-callback.js";
 import { DialInStreams, isStreamFrame } from "../../src/dial-in/streams.js";
 import { CallbackScheduler } from "../../src/extensions/isolated/callback-scheduler.js";
@@ -906,10 +913,10 @@ it("awaits event recording and handler in order before ack and closes only the r
   const first = cb.onFrame("d7", event, info);
   const next = cb.onFrame("d7", { type: "consent", consent: lower }, info);
   await started.promise;
-  expect(calls).toEqual(["store"]);
+  expect(calls).toEqual(["report", "store"]);
   commit.open();
   await Promise.all([first, next]);
-  expect(calls).toEqual(["store", "frame", "ack", "report", "frame"]);
+  expect(calls).toEqual(["report", "store", "frame", "ack", "frame", "report"]);
   expect(acks).toHaveBeenCalledWith(
     "d7",
     { op: "service.event.ack", name, seq: 1 },
@@ -1322,3 +1329,231 @@ it.each(cases)(
     }
   },
 );
+
+it("holds one place for consent and limits a sustained callback backlog", async () => {
+  vi.useFakeTimers();
+  const blocked = gate();
+  const close = vi.fn();
+  const seen: string[] = [];
+  const bytes = new CallbackBytes();
+  const queue = new CallbackQueue(
+    bytes,
+    async (text) => {
+      await blocked.promise;
+      seen.push(text);
+    },
+    close,
+  );
+  try {
+    for (let n = 0; n < 90; n++) queue.push("event", true);
+    queue.push("consent", false);
+    expect(queue.frames).toBe(32);
+    expect(bytes.used).toBe(31 * 5 + 7);
+    await vi.advanceTimersByTimeAsync(OVERLOAD_MS - 1);
+    expect(close).not.toHaveBeenCalled();
+    blocked.open();
+    await queue.drained();
+    expect(seen).toEqual([...Array(31).fill("event"), "consent"]);
+    expect(bytes.used).toBe(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(close).not.toHaveBeenCalled();
+  } finally {
+    blocked.open();
+    queue.dispose();
+    vi.useRealTimers();
+  }
+});
+it("bounds bytes on one connection and across a gateway and closes only sustained pressure", async () => {
+  vi.useFakeTimers();
+  const blocked = gate();
+  const close = vi.fn();
+  const bytes = new CallbackBytes();
+  const queues = Array.from(
+    { length: 8 },
+    () => new CallbackQueue(bytes, () => blocked.promise, close),
+  );
+  try {
+    const chunk = "x".repeat(1024 * 1024);
+    const first = queues[0] as CallbackQueue;
+    for (let n = 0; n < 20; n++) first.push(chunk, true);
+    expect(first.bytes).toBeLessThanOrEqual(CONNECTION_BYTES);
+    expect(first.frames).toBeLessThan(20);
+    for (const q of queues.slice(1)) for (let n = 0; n < 10; n++) q.push(chunk, true);
+    expect(bytes.used).toBeLessThanOrEqual(REPLICA_BYTES);
+    expect(queues.at(-1)?.frames).toBeLessThan(10);
+    await vi.advanceTimersByTimeAsync(OVERLOAD_MS - 1);
+    expect(close).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(close).toHaveBeenCalledWith(1013);
+    const full = vi.fn();
+    const consent = new CallbackQueue(bytes, async () => {}, full);
+    consent.push("update", false, true);
+    await consent.drained();
+    expect(full).not.toHaveBeenCalled();
+    consent.dispose();
+  } finally {
+    blocked.open();
+    for (const q of queues) q.dispose();
+    await Promise.all(queues.map((q) => q.drained()));
+    expect(bytes.used).toBe(0);
+    vi.useRealTimers();
+  }
+});
+
+it("paces the 33rd callback without closing the socket or blocking its replies", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  const close = vi.fn();
+  const deliver = vi.fn(async () => {});
+  const q = new CallbackQueue(new CallbackBytes(), deliver, close);
+  try {
+    for (let n = 0; n < 32; n++) q.push("event", false);
+    await q.drained();
+    q.push("event", false);
+    await vi.advanceTimersByTimeAsync(7);
+    expect(deliver).toHaveBeenCalledTimes(32);
+    await vi.advanceTimersByTimeAsync(1);
+    await q.drained();
+    expect(deliver).toHaveBeenCalledTimes(33);
+    expect(close).not.toHaveBeenCalled();
+  } finally {
+    q.dispose();
+    vi.useRealTimers();
+  }
+});
+
+it("replaces only queued consent and releases bytes after disconnect during delivery", async () => {
+  const bytes = new CallbackBytes();
+  const started = gate(),
+    finish = gate();
+  const seen: string[] = [];
+  const close = vi.fn(),
+    warn = vi.fn();
+  const q = new CallbackQueue(
+    bytes,
+    async (text) => {
+      seen.push(text);
+      started.open();
+      await finish.promise;
+    },
+    close,
+    warn,
+  );
+  try {
+    q.push("first", false, true);
+    await started.promise;
+    q.push("second", false, true);
+    q.push("third", false, true);
+    expect(q.frames).toBe(2);
+    expect(bytes.used).toBe(10);
+    finish.open();
+    await q.drained();
+    expect(seen).toEqual(["first", "third"]);
+    for (let n = 0; n < 60; n++) q.push("service", true);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(close).not.toHaveBeenCalled();
+  } finally {
+    finish.open();
+    q.dispose();
+    await q.drained();
+  }
+  expect(bytes.used).toBe(0);
+  const running = gate(),
+    end = gate();
+  const active = new CallbackQueue(
+    bytes,
+    async () => {
+      running.open();
+      await end.promise;
+    },
+    close,
+  );
+  active.push("event", true);
+  await running.promise;
+  active.dispose();
+  end.open();
+  await active.drained();
+  expect(bytes.used).toBe(0);
+  expect(bytes.reserved).toBe(0);
+});
+
+it("accounts for consent outside the shared pool without limiting sockets", async () => {
+  const bytes = new CallbackBytes();
+  const queues = Array.from(
+    { length: 8200 },
+    () => new CallbackQueue(bytes, async () => {}, vi.fn()),
+  );
+  expect(bytes.reserved).toBe(8200 * 256);
+  expect(bytes.shared).toBe(0);
+  for (const q of queues) q.dispose();
+  await Promise.all(queues.map((q) => q.drained()));
+  expect(bytes.reserved).toBe(0);
+});
+
+it("prefers new consent over redelivery of the interrupted snapshot", async () => {
+  const bytes = new CallbackBytes();
+  const close = vi.fn();
+  const seen: string[] = [];
+  const entered = gate(),
+    release = gate();
+  const queue = new CallbackQueue(
+    bytes,
+    async (text): Promise<undefined | "redeliver"> => {
+      seen.push(text);
+      if (text === "first") {
+        entered.open();
+        await release.promise;
+        return "redeliver";
+      }
+    },
+    close,
+  );
+  try {
+    queue.push("first", false, true);
+    await entered.promise;
+    queue.push("second", false, true);
+    queue.push("last", false, true);
+    release.open();
+    await queue.drained();
+    expect(seen).toEqual(["first", "last"]);
+    expect(bytes.used).toBe(0);
+    expect(close).not.toHaveBeenCalled();
+  } finally {
+    release.open();
+    queue.dispose();
+  }
+});
+
+it("charges a new snapshot when it replaces an already recorded consent retry", async () => {
+  const seen: Array<[string, boolean]> = [];
+  const waiting = gate(),
+    resume = gate();
+  const q = new CallbackQueue(
+    new CallbackBytes(),
+    async (text, recorded): Promise<undefined | "redeliver"> => {
+      seen.push([text, recorded]);
+      if (text === "first") return "redeliver";
+    },
+    vi.fn(),
+    () => {},
+    async () => {
+      if (seen.length) {
+        waiting.open();
+        await resume.promise;
+      }
+    },
+  );
+  try {
+    q.push("first", false, true);
+    await waiting.promise;
+    q.push("new", false, true);
+    resume.open();
+    await q.drained();
+    expect(seen).toEqual([
+      ["first", false],
+      ["new", false],
+    ]);
+  } finally {
+    resume.open();
+    q.dispose();
+  }
+});

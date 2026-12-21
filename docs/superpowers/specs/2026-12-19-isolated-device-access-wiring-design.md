@@ -760,6 +760,93 @@ owes nothing for a superseded generation or a fresh review. For a still-pending 
 deterministic delivery job to the outbox in the same transaction. The worker delivers
 the stop. Repeated convergence leaves the mark and job unchanged.
 
+### M2 isolated hello callbacks (2026-12-21)
+
+The gateway binds the reviewed provider's dial-in handler once per authenticated machine
+connection. The direct registry methods still refuse calls. The host preserves the provider
+permission gate when binding its private adapter. Only registered `dialIn.onHello`,
+`dialIn.onFrame` and `dialIn.onClose` methods run on the org's gateway lane. The device work
+method set stays unchanged. A one-use callback ID binds the response. The child pulls only
+the validated body through an invocation-scoped handle, in chunks of at most 64 KiB. It gets
+the device ID and SDK connection info. Credentials, lease tokens, sockets, program facts and
+settlement proofs stay in the gateway.
+
+An idle connection retains an in-flight grant. Epoch changes revalidate it. An unrelated
+grant change leaves a confirmed socket open. Withdrawal or an unconfirmed grant at the
+epoch fence ends the connection. A provider switch-off retains its existing stop obligations.
+A failed recheck evicts the grant and cancels admitted work. The idle socket pauses while
+the gateway seeks a fresh grant immediately, then with 25 ms exponential backoff capped
+at 250 ms. Revocation and the original stale or expired epoch fences still apply between
+admissions. A periodic check without a pending epoch deadline has a four-second backstop.
+The deployment settle timer passes the superseded epoch through the host. It fences
+only paused sockets last confirmed there, in any org. A socket already confirmed at a
+later epoch has its own deadline. A global read outage
+still fences every org four seconds from the last successful read, within the five-second
+authority bound, even for sockets paused later.
+If a recheck interrupts consent delivery, resume the latest full snapshot after admission.
+A newer queued consent supersedes the interrupted one. Never replay commands or service
+events. Newly arriving service events remain unacknowledged for device retransmission.
+Before effects, transport publication and ready, check the original handler, owner, org, device, machine, live
+credential, Redis lease and grant again. A replacement cannot inherit a verdict. Close uses
+the original connection identity after hand-back, under an independent stop deadline and a
+fresh admission of the same revision. A missing confirmation refuses the callback.
+Only a fully accepted hello earns close. If the child accepts but a report read or store fails,
+the socket closes before acceptance. The next hello replaces that child state.
+Event callbacks await completion of welcome, including obligations after ready.
+
+The first hello precedes capacity publication and may precede instance creation. After a
+successful hello or consent write, the host issues one private report ticket bound to
+`device-local`, `report`, revision, device and original connection. Only this adapter issues
+it. Ordinary `DeviceReports.changed`, tools and HTTP have no ticket. The result goes through
+the existing shared command lease, report parser, device row lock and authority writer.
+Only the connection ticket allows one extra shared holder above the device command cap.
+An exclusive lease or writer intent still blocks it. During hello the host tries once for
+a shared lease. A writer may need the device online to finish. If busy, the host owes a
+read on this connection and performs all the usual checks before capacity and ready.
+Online reflects the live lease and transport. Device views and admission continue to use
+only the last committed report, or none. Neither the hello body nor its verdict supplies
+a report. After ready, serialize the read with callbacks under the same admission limits.
+Each attempt uses a fresh private ticket. A queued consent supersedes that read. A new
+connection starts its own hello and cannot inherit a pending read.
+
+After ready, wait for a shared lease for up to one
+report timeout per attempt. A busy wait that expires returns the read or consent to the same socket's
+queue. Repeat while authorized and connected. If a newer snapshot arrived while waiting,
+skip the obsolete report. Only the first delivery of each device snapshot consumes a Redis
+rate credit and records machine consent. A host retry repeats only the authorized callback.
+A stale grant cache under the locks
+rolls back the store. Confirm again outside the transaction and retry only the store with
+10–250 ms exponential backoff within the original report lifetime. Lost leases abort.
+Check the connection and grant before dispatch, after the reply and before the transaction.
+Under the write locks, check Redis ownership, cached grant validity at the fresh epoch
+and abort signals including the command lease. No grant query borrows another DB connection.
+The report reads the revision's state over RPC without a work step, control, device request,
+transport publication or instance write. The first report establishes the baseline. A changed
+stored revision publishes once. An unconfirmed, revoked or replaced connection cannot publish
+a late report. The host records a service event transactionally and ACKs once after the child
+returns, pinned to that connection. The child has no device or dial-in broker for these effects.
+
+Only the callback queue is paced. Replies (including service ACK responses), stream data and
+network observations keep their own paths. A 128/s token bucket with a burst of 32 gates
+serial dispatch. The active frame plus queued wire buffers cost at most 32 frames and 12 MiB
+per connection. This fits 32 base64-encoded 256 KiB event bodies with envelope headroom.
+Reserve one pending consent slot per admitted socket. Its canonical envelope fits 256 bytes
+(64 ASCII epoch characters, a safe integer and two booleans). A newer full snapshot replaces
+a queued snapshot. It cannot overwrite an executing one. The gateway budgets 256 bytes per connected
+device separately from the 64 MiB shared pool. Neither the org nor the gateway has a
+connection limit from consent accounting. Object overhead, the running
+decoder, codec copies and transport buffers are separate. Existing Redis limits and callback
+quotas still apply.
+
+Only unacknowledged service events can fall back to device replay. If the blocked frame
+still cannot fit after five seconds of continuous pressure, close with 1013. A non-replayable
+event that cannot fit closes immediately with 1013 so a new hello brings current consent.
+Other non-replayable callback failures or a missing isolated binding close the socket so the
+next hello can refresh consent. Only isolated oversize frames get the new 1009 close. No lifetime frame limit applies. In the rc.33 pipe trial,
+the device simulator's 96 service events peaked at 31 and 39 per rolling second in two runs, with 15 outstanding.
+Exec and file replies and viewer data consumed zero callback slots. These figures describe
+the local sample. Recheck with a real machine in X1/E1.
+
 ## PR split (each PR gets its own security review; all seam-gated until 5.3a)
 
 0. **Slice fix (L8).** `surfacePrefix` keeps a key without a colon whole, in `execution-realm.ts`

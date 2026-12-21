@@ -112,6 +112,7 @@ import type {
 } from "../device-access/device-access.service.js";
 import type { ServiceEventHandler, ServiceEventsBackend } from "../device-access/service-events.js";
 import { type DialInAccess, expectedConnection } from "../dial-in/access.js";
+import { isolatedConnections } from "../dial-in/isolated-connections.js";
 import { ApiError } from "../errors.js";
 import { arkDiscovery } from "../extensions/ark-discovery.js";
 import { enabledExtensionsQuery } from "../extensions/enabled.js";
@@ -257,7 +258,7 @@ export interface KernelDeps {
    * from the calling provider and refuses (`not-served`) a device bound to another one. Absent
    * (a ctx built alone in a test): `ctx.devices` calls reject.
    */
-  devices?: Pick<DeviceReports, "changed">;
+  devices?: Pick<DeviceReports, "changed"> & Partial<Pick<DeviceReports, "connected">>;
   /**
    * What `ctx.deviceAccess` calls through (`DeviceAccessService`), found at the time of use (the
    * service's module sits above the host). Absent, or resolving to undefined (a ctx built alone in
@@ -772,6 +773,7 @@ export type KernelExtensionContext = Omit<ExtensionContext, "net"> & {
   modelGateway?: ModelGateway;
   pushEgress?: ReturnType<typeof createPushEgress>;
   checkPushPermission?(key: string): Promise<{ signal: AbortSignal; generation: number }>;
+  refreshConnectionReport?: (ticket: object) => Promise<void>;
   identityExchangeGrant?(key: string): Promise<AbortSignal>;
   /** 本实例的登记账（C17）：每次登记记一笔，撤销时逐项撤销。 */
   ledger: RegistrationLedger;
@@ -1130,6 +1132,17 @@ export function createExtensionContext(
     const key = `provides:${ref}`;
     const shell = Object.create(target) as Record<PropertyKey, unknown>;
     made.set(target, shell);
+    if (memberPath === `${DEVICE_PROVIDER_EXTENSION_POINT}.dialIn`) {
+      const bind = isolatedConnections.get(impl);
+      if (bind)
+        isolatedConnections.set(shell, async (socket) => {
+          const connection = await bind(socket);
+          return {
+            ...connection,
+            handler: gateProvider(connection.handler, ref, new WeakMap(), memberPath),
+          };
+        });
+    }
     const isPlain = (v: unknown): v is object => {
       if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
       const proto = Object.getPrototypeOf(v);
@@ -2532,6 +2545,12 @@ export function createExtensionContext(
     return shell;
   }
   const ctx: Omit<KernelExtensionContext, GatedKey> = {
+    ...(identity.inProcess === false &&
+      name === "device-local" &&
+      perms.dialIn &&
+      deps.devices?.connected && {
+        refreshConnectionReport: deps.devices.connected.bind(deps.devices),
+      }),
     ...(identity.inProcess === false && scopedSecrets !== undefined && { scopedSecrets }),
     ...(modelGateway && { modelGateway }),
     ...(identity.inProcess === false &&
