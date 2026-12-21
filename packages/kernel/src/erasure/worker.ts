@@ -34,6 +34,9 @@ import { E2bCreateReconcile } from "./e2b-create-reconcile.js";
 import { E2B_ENDPOINT_SOURCE, E2bInventory, E2bInventoryHost } from "./e2b-inventory.js";
 import { ErasureModule } from "./erasure.module.js";
 import { parseErasureGeneration } from "./jobs.js";
+import { KubernetesCloudErasure, ProviderCloudErasure } from "./kubernetes-cloud-erasure.js";
+import { DeviceKubernetesInventory } from "./kubernetes-inventory.js";
+import { KubernetesObjects } from "./kubernetes-objects.js";
 import { OrgErasure } from "./org-worker.js";
 import { ErasureRequests } from "./requests.js";
 
@@ -109,7 +112,11 @@ export class ErasureWorker {
     DeviceCleanupAllowance,
     CloudSchedule,
     CloudRecovery,
-    { provide: CloudErasureHost, useClass: E2bCloudErasure },
+    KubernetesObjects,
+    DeviceKubernetesInventory,
+    KubernetesCloudErasure,
+    E2bCloudErasure,
+    { provide: CloudErasureHost, useClass: ProviderCloudErasure },
     CloudSweep,
     E2bInventory,
     E2bInventoryHost,

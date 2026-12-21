@@ -11,9 +11,11 @@ import {
   ConversationsService,
   type InternalMessageOptions,
 } from "../conversations/conversations.service.js";
+import { userMessageIdemKey } from "../conversations/idem-keys.js";
 import { ConversationQueue } from "../conversations/queue.service.js";
 import { channelSource } from "../conversations/source.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
+import { WithDeviceEnrollment } from "../devices/kubernetes-enrollment.js";
 import { DialInRelay } from "../dial-in/relay.js";
 import { DialInRelayModule } from "../dial-in/relay.module.js";
 import { ApiError } from "../errors.js";
@@ -446,6 +448,7 @@ export class AutomationFirer {
   private async start(plan: StartPlan): Promise<void> {
     const { task, run } = plan;
     const internal = this.markerOf(plan);
+    let binding = plan.mode === "chat" || plan.mode === "group" || plan.mode === "subject";
     try {
       if (plan.mode === "new") {
         // model and effort are a new-conversation or subject task's only (spec §4, collaboration
@@ -489,6 +492,7 @@ export class AutomationFirer {
       } else {
         conversationId = plan.conversationId;
       }
+      binding = false;
       await this.queue.add(
         task.orgId,
         conversationId,
@@ -509,7 +513,7 @@ export class AutomationFirer {
               ? "device_offline"
               : undefined;
       if (reason !== undefined) {
-        await this.unstart(run.id, task.id, reason);
+        await this.unstart(run.id, task.id, reason, binding);
         return;
       }
       this.log.warn("automation run could not start", {
@@ -526,6 +530,7 @@ export class AutomationFirer {
    * a conversation it creates is the task's (`conversations.automation_id`). Null when the
    * live conversation's queue is paused (the run is skipped, `queue_paused`).
    */
+  @WithDeviceEnrollment()
   @Transactional()
   private async bindChat(plan: Extract<StartPlan, { mode: "chat" }>): Promise<string | null> {
     const { task, run } = plan;
@@ -534,11 +539,13 @@ export class AutomationFirer {
     await lockTaskRow(t, task.id);
     const locked = await t
       .selectFrom("automation_runs")
-      .select("status")
+      .select(["status", "conversation_id"])
       .where("id", "=", run.id)
       .forUpdate()
       .executeTakeFirst();
     if (locked?.status !== "pending") return null;
+    // A retried run must keep the same queue key even after a DM thread changes.
+    if (locked.conversation_id !== null) return locked.conversation_id;
     const { conversationId, created } = await findOrBindThread(
       t,
       plan.thread,
@@ -576,6 +583,7 @@ export class AutomationFirer {
    * run's first post, thread key = that message's id, so replies in that thread continue the
    * conversation. One transaction; a retried start reuses the conversation it made before.
    */
+  @WithDeviceEnrollment()
   @Transactional()
   private async openGroup(plan: Extract<StartPlan, { mode: "group" }>): Promise<string | null> {
     const { task, run } = plan;
@@ -632,6 +640,7 @@ export class AutomationFirer {
    * yet, logged or queued by another run (just created, or created by a start that stopped
    * before its message), so this run's message carries the task's model and effort.
    */
+  @WithDeviceEnrollment()
   @Transactional()
   private async bindSubject(
     plan: Extract<StartPlan, { mode: "subject" }>,
@@ -802,12 +811,51 @@ export class AutomationFirer {
     };
   }
 
+  // Queue admission checks access before deduplication. A later refusal must not
+  // terminate a pending run whose prompt another replica already committed.
+  private async canRejectStart(runId: string, taskId: string) {
+    const t = this.db;
+    await lockTaskRow(t, taskId);
+    const run = await t
+      .selectFrom("automation_runs")
+      .select(["conversation_id", "org_id"])
+      .where("id", "=", runId)
+      .where("automation_id", "=", taskId)
+      .where("status", "=", "pending")
+      .forUpdate()
+      .executeTakeFirst();
+    if (!run) return false;
+    if (run.conversation_id === null) return true;
+    // Check both sides of dispatch in one snapshot. A client can choose the
+    // same idempotency key but cannot supply the kernel's automation marker.
+    const clientId = automationClientMessageId(runId);
+    const schedule = JSON.stringify({ taskId, taskRunId: runId });
+    const event = JSON.stringify({ automationId: taskId, automationRunId: runId });
+    const evidence = await sql`
+      SELECT FROM capybara.conversation_queue q
+      WHERE q.conversation_id=${run.conversation_id} AND q.client_message_id=${clientId}
+        AND (q.schedule @> ${schedule}::jsonb OR q.automation_event @> ${event}::jsonb)
+      UNION ALL
+      SELECT FROM capybara.conversation_events e
+      WHERE e.org_id=${run.org_id} AND e.conversation_id=${run.conversation_id} AND e.type='user_message'
+        AND e.idem_key=${userMessageIdemKey(clientId)}
+        AND (e.payload->'schedule' @> ${schedule}::jsonb OR e.payload->'automationEvent' @> ${event}::jsonb)
+      LIMIT 1`.execute(t);
+    return evidence.rows.length === 0;
+  }
+
   /** The start found the target gone: `fired_at` back to null, skipped with `reason`. */
   @Transactional()
-  private async unstart(runId: string, taskId: string, reason: TaskRunSkipReason): Promise<void> {
-    // the one lock order: task row (paused for a lasting reason), then the task run
-    await lockTaskRow(this.db, taskId);
-    await this.skipIn(this.db, runId, taskId, reason);
+  private async unstart(
+    runId: string,
+    taskId: string,
+    reason: TaskRunSkipReason,
+    binding: boolean,
+  ): Promise<void> {
+    if (!(await this.canRejectStart(runId, taskId))) return;
+    // A failed binding releases its transaction before unstart. Another
+    // replica may already have queued the prompt while the run is pending.
+    await this.skipIn(this.db, runId, taskId, reason, binding);
   }
 
   /**
@@ -816,8 +864,7 @@ export class AutomationFirer {
    */
   @Transactional()
   private async failStart(runId: string, taskId: string, message: string): Promise<void> {
-    // the one lock order: task row (its failure count, maybe paused), then the task run
-    await lockTaskRow(this.db, taskId);
+    if (!(await this.canRejectStart(runId, taskId))) return;
     await this.tracker.failStartIn(runId, message);
   }
 
@@ -837,12 +884,14 @@ export class AutomationFirer {
     runId: string,
     taskId: string,
     reason: TaskRunSkipReason,
+    onlyIfUnbound = false,
   ): Promise<void> {
     const r = await t
       .updateTable("automation_runs")
       .set({ status: "skipped", skip_reason: reason, fired_at: null })
       .where("id", "=", runId)
       .where("status", "=", "pending")
+      .$if(onlyIfUnbound, (q) => q.where("conversation_id", "is", null))
       .executeTakeFirst();
     if (Number(r.numUpdatedRows) === 0) return;
     if (LASTING.has(reason))

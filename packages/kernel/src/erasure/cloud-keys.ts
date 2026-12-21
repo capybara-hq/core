@@ -235,7 +235,7 @@ export class CloudKeys {
   private async deploymentCredential(pin: Pin) {
     if (
       pin.credential_origin === "keyless" &&
-      pin.provider === "device-docker" &&
+      (pin.provider === "device-docker" || pin.provider === "device-kubernetes") &&
       pin.platform_version === null
     )
       return null;

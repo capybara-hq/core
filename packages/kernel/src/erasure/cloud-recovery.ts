@@ -61,7 +61,10 @@ export type Observation = Target & {
         documentedMissing: boolean;
         noOutstandingCreate: boolean;
         noOwnershipMatches: boolean;
-        inventory: "docker_all_containers_and_volumes" | "e2b_running_and_paused";
+        inventory:
+          | "docker_all_containers_and_volumes"
+          | "e2b_running_and_paused"
+          | "kubernetes_pods_pvcs_policies";
       }
     | (Ownership & { state: "running" | "stopped" | "paused"; dependenciesCleared: boolean })
   );
@@ -163,6 +166,12 @@ async function reconcile(host: CloudErasureHost, request: Request, access: Acces
     return { engine_resource_id: proof.engine_resource_id };
 }
 
+const inventoryByProvider = {
+  "device-docker": "docker_all_containers_and_volumes",
+  "device-e2b": "e2b_running_and_paused",
+  "device-kubernetes": "kubernetes_pods_pvcs_policies",
+} as const;
+
 /** Every retry starts with inspection. A receipt from stop or delete is never terminal proof. */
 async function inspect(host: CloudErasureHost, target: Target, access: Access) {
   const proof = await host.inspect(transportCopy(target), access);
@@ -171,6 +180,8 @@ async function inspect(host: CloudErasureHost, target: Target, access: Access) {
     proof.fresh !== true ||
     proof.futureStartsExcluded !== true ||
     !samePin(target, proof) ||
+    (target.provider === "device-kubernetes" &&
+      (!target.allocationId || proof.allocationId !== target.allocationId)) ||
     proof.engine_resource_id !== target.engine_resource_id
   )
     return;
@@ -179,10 +190,7 @@ async function inspect(host: CloudErasureHost, target: Target, access: Access) {
       proof.documentedMissing === true &&
       proof.noOutstandingCreate === true &&
       proof.noOwnershipMatches === true &&
-      proof.inventory ===
-        (target.provider === "device-docker"
-          ? "docker_all_containers_and_volumes"
-          : "e2b_running_and_paused")
+      proof.inventory === inventoryByProvider[target.provider]
     )
       return "deleted";
     return;
@@ -456,6 +464,9 @@ export class CloudRecovery {
       const target = {
         ...pin,
         engine_resource_id: claim.engine_resource_id,
+        ...(pin.provider === "device-kubernetes" && {
+          allocationId: claim.kubernetes_allocation_id,
+        }),
         ...(pin.provider === "device-e2b" && {
           allocationId: claim.e2b_allocation_id,
           dispatchUntil: claim.e2b_dispatch_until,
@@ -562,9 +573,9 @@ export class CloudRecovery {
       retry_at: Date;
       expiry: Date;
     }>`INSERT INTO capybara.device_cleanup_recovery
- (key_version,digest,route_version,credential_origin,platform_version,fence,staged_at,claim_generation,e2b_allocation_id,e2b_dispatch_until)
+ (key_version,digest,route_version,credential_origin,platform_version,fence,staged_at,claim_generation,e2b_allocation_id,e2b_dispatch_until,kubernetes_allocation_id)
  SELECT ${key.key_version},${key.digest},route_version,credential_origin,platform_version,fence,staged_at,claim_generation,
- CASE WHEN provider='device-e2b' THEN allocation_id END,e2b_dispatch_until
+ CASE WHEN provider='device-e2b' THEN allocation_id END,e2b_dispatch_until,CASE WHEN provider='device-kubernetes' THEN allocation_id END
  FROM capybara.device_cleanup_lookups WHERE ${match(row)} AND claim_until>clock_timestamp() AND ${expiry}>clock_timestamp()
  RETURNING retry_at,${expiry} AS expiry`.execute(this.db.db);
     const work = result.rows[0];

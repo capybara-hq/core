@@ -447,6 +447,7 @@ export {
   type DeviceEnginePairingState,
   openDeviceEngineCli,
 } from "./infra/cli/device-engine.js";
+export { openDeviceKubernetesCli } from "./infra/cli/device-kubernetes.js";
 export { cleanupLegacyE2b } from "./infra/cli/e2b-legacy.js";
 export {
   type KernelCliOptions,

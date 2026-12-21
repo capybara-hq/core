@@ -60,6 +60,7 @@ export type Command =
   | { command: "relogin-residual"; apply: boolean; reason?: string }
   | { command: "config-check" }
   | { command: "e2b-cleanup-legacy"; confirm: string | undefined }
+  | { command: "device-kubernetes-enroll"; clusterLost: boolean }
   | { command: "device-engine-enroll"; yes: boolean }
   | {
       command: "doctor-isolation";
@@ -179,6 +180,7 @@ export const USAGE = `Usage:
   capybara devices e2b cleanup-legacy [--confirm <digest>]
                                                List unmarked legacy sandboxes across the E2B
                                                team. Confirm the digest to delete owned VMs.
+  capybara device-kubernetes enroll [--cluster-lost]   Confirm a new device cluster inside a kernel pod
   capybara device-engine enroll [--yes]        Measure the device Engine through sandbox-proxy and
                                                the guard (run inside a kernel container), show
                                                its facts and the impact, and after confirmation
@@ -254,6 +256,19 @@ export function parseCli(argv: string[]): Command {
   }
   const [command, ...rest] = parsed.positionals;
   const v = parsed.values;
+  if (command === "device-kubernetes") {
+    if (v.help) return { command: "help" };
+    const options = parsed.tokens.filter((t) => t.kind === "option");
+    if (
+      rest.length !== 1 ||
+      rest[0] !== "enroll" ||
+      options.length > 1 ||
+      options.some((t) => t.name !== "cluster-lost")
+    )
+      throw new UsageError("expected device-kubernetes enroll [--cluster-lost]");
+    return { command: "device-kubernetes-enroll", clusterLost: v["cluster-lost"] === true };
+  }
+  if (v["cluster-lost"]) throw new UsageError("--cluster-lost requires device-kubernetes enroll");
   if (command === "devices") {
     if (rest.length !== 2 || rest[0] !== "e2b" || rest[1] !== "cleanup-legacy")
       throw new UsageError("expected devices e2b cleanup-legacy [--confirm <digest>]");
@@ -643,6 +658,7 @@ function parse(argv: string[]) {
       "if-none": { type: "boolean" },
       "password-file": { type: "string" },
       confirm: { type: "string" },
+      "cluster-lost": { type: "boolean" },
       yes: { type: "boolean", short: "y" },
       apply: { type: "boolean" },
       reason: { type: "string" },

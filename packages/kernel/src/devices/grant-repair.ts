@@ -13,11 +13,12 @@ import type { KernelLogger } from "../log.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
 import { detachRevokedWork, stranded } from "./enrollment-debt.js";
 import { abandonedLaunch, owe, withdrawnTree } from "./grant-lifecycle.js";
+import { retiredKubernetesTree } from "./stop-evidence.js";
 
 // Task 4 owns journal stop retries. Rotate through at most 100 eligible bindings
 // per org per sweep, leaving time for BullMQ backoff before re-owing tree work.
 const dueBinding = sql<boolean>`updated_at<=now()-interval '1 minute' AND (
-  ${abandonedLaunch} OR ${withdrawnTree} OR (tree_id IS NOT NULL AND status='stopping'))`;
+  ${abandonedLaunch} OR ${withdrawnTree} OR (tree_id IS NOT NULL AND status='stopping' AND NOT ${retiredKubernetesTree}))`;
 const duePlacement = sql<boolean>`updated_at<=now()-interval '1 minute'
   AND NOT EXISTS (SELECT FROM capybara.device_work_bindings b
     WHERE b.org_id=device_service_placements.org_id AND b.device_id=device_service_placements.device_id

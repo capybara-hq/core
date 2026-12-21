@@ -40,6 +40,7 @@ import { roleAtLeast } from "../orgs/roles.js";
 import { deviceHasOwner } from "../sandbox/device-owner.js";
 import { DeviceReports } from "../sandbox/device-reports.js";
 import { oweDeviceDestroy, oweFileReset } from "../sandbox/jobs.js";
+import { DeviceKubernetesEnrollment } from "../sandbox/kubernetes/enrollment.js";
 import { revokeLoopbackGrantsOfDevice } from "../sandbox/loopback-grant-records.js";
 import type { DeviceLimits, DeviceNetwork, SandboxMode } from "../sandbox/modes.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
@@ -54,6 +55,7 @@ import {
 import { DeviceAccess } from "./access.js";
 import { DeviceProviderSelection } from "./device-provider-selection.js";
 import { deviceNotFound } from "./errors.js";
+import { requireDeviceEngine, WithDeviceEnrollment } from "./kubernetes-enrollment.js";
 
 /** A device as its owner sees it (`GET /orgs/:orgId/devices`). */
 /** The effective mode and network of a device, with its provider's boundary. */
@@ -308,6 +310,7 @@ export class DevicesService {
     @Inject(PluginGuides) private readonly guides: Pick<PluginGuides, "deviceGuides">,
     /** Sends a device's settings to its connected machine (best effort). */
     @Inject(DeviceSettingsPush) private readonly settings: Pick<DeviceSettingsPush, "send">,
+    @Inject(DeviceKubernetesEnrollment) private readonly kubernetes: DeviceKubernetesEnrollment,
   ) {}
 
   /**
@@ -317,6 +320,7 @@ export class DevicesService {
    * is only read, whatever its provider's state). `role` is the caller's role in the org: it
    * decides which setup guides the org's catalog shows them (none without it).
    */
+  @WithDeviceEnrollment()
   @Transactional()
   async list(orgId: string, accountId: string, role?: OrgRole): Promise<DeviceList> {
     const on = await this.selection.onInOrg(orgId);
@@ -401,6 +405,7 @@ export class DevicesService {
    * default counts) → `device.limit_reached`. Serialized per person by their membership row.
    * Nothing is written before every refusal is past.
    */
+  @WithDeviceEnrollment()
   @Transactional()
   async create(
     orgId: string,
@@ -477,6 +482,30 @@ export class DevicesService {
     return { id };
   }
 
+  private async lockKubernetesEngine(orgId: string, accountId: string, provider: string) {
+    if (provider !== "device-kubernetes") return;
+    const engine = requireDeviceEngine(orgId, accountId, this.kubernetes);
+    const cfg = this.config.get();
+    const namespace = cfg.devices.kubernetes?.namespace;
+    if (
+      !namespace ||
+      cfg.deployment.id !== engine.deploymentId ||
+      !(await this.db
+        .selectFrom("device_kubernetes_engines")
+        .select("engine_id")
+        .where("engine_id", "=", engine.engineId)
+        .where("deployment_id", "=", engine.deploymentId)
+        .where("namespace", "=", namespace)
+        .where("retired_at", "is", null)
+        .forShare()
+        .executeTakeFirst())
+    )
+      throw new ApiError(
+        "device.unavailable",
+        "Verify the current Kubernetes device enrollment before retrying.",
+      );
+  }
+
   /**
    * Inserts a named personal device under the person's membership lock, after the limit
    * and name checks, and audits `device.created` (with its provider). Runs in the caller's
@@ -511,6 +540,7 @@ export class DevicesService {
     if (await this.selection.provisioningPaused(provider)) {
       throw dialIn ? dialInProviderUnavailable(provider, true) : providerNotOn(provider, [], true);
     }
+    await this.lockKubernetesEngine(orgId, accountId, provider);
     const id = randomUUID();
     try {
       await this.db
@@ -1067,6 +1097,7 @@ export class DevicesService {
     return this.insertDefault(orgId, accountId, provider.plugin);
   }
 
+  @WithDeviceEnrollment()
   @Transactional()
   private async insertDefault(
     orgId: string,
@@ -1078,6 +1109,15 @@ export class DevicesService {
     if (live) return live.id;
     if (await this.selection.provisioningPaused(provider)) return null;
     await this.publication.assertCurrent();
+    if (provider === "device-kubernetes") {
+      const current = await this.selection.defaultFor(orgId);
+      if (current?.plugin !== provider || servesDialIn(current))
+        throw new ApiError(
+          "device.unavailable",
+          "The default device provider changed. Retry the request.",
+        );
+      await this.lockKubernetesEngine(orgId, accountId, provider);
+    }
     await this.db
       .insertInto("devices")
       .values({

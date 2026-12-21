@@ -843,3 +843,51 @@ it("commits lookup-only recovery before the original org disappears across repli
     expect(job?.data).toStrictEqual({});
   }
 });
+
+it("erases a lost Kubernetes device without an intent, provider call or destruction receipt", async () => {
+  const { strandCluster } = await import("../../src/sandbox/kubernetes/cluster-lost.js");
+  const f = await orgFixture(),
+    device = randomUUID(),
+    account = randomUUID(),
+    deployment = randomUUID(),
+    engine = randomUUID(),
+    id = randomUUID(),
+    resource = `cap-device-${device}`;
+  await sql`INSERT INTO capybara.accounts(id,display_name) VALUES(${account},'Fixture')`.execute(
+    db,
+  );
+  await sql`INSERT INTO capybara.devices(id,org_id,owner_kind,owner_account_id,provider,deleted_at) VALUES(${device},${f.orgId},'personal',${account},'device-kubernetes',now())`.execute(
+    db,
+  );
+  await sql`INSERT INTO capybara.device_kubernetes_engines(engine_id,deployment_id,cluster_uid,namespace,enrolled_by,retired_at,retired_reason) VALUES(${engine},${deployment},'prior','capybara-devices','operator',now(),'cluster_lost')`.execute(
+    db,
+  );
+  await sql`INSERT INTO capybara.device_provider_allocations(org_id,allocation_id,device_id,provider,deployment_id,engine_id,profile_digest,resource_role,instance_generation,fence,credential_origin,state,engine_resource_id)
+ VALUES(${f.orgId},${id},${device},'device-kubernetes',${deployment},${engine},repeat('a',64),'workspace',gen_random_uuid(),1,'keyless','bound',${resource})`.execute(
+    db,
+  );
+  await sql`INSERT INTO capybara.device_instances(org_id,device_id,provider,status,fs_status,fs_handle,generation) VALUES(${f.orgId},${device},'device-kubernetes','none','ready',${JSON.stringify({ id: resource })},1)`.execute(
+    db,
+  );
+  await asPlatform("test cluster loss", () =>
+    first.app
+      .get(TransactionHost)
+      .run(() => strandCluster(first.app.get(KernelDb), engine, deployment)),
+  );
+  await stepUntil(f.id, "rows");
+  expect(
+    (await sql`SELECT files_destroyed_at FROM capybara.devices WHERE id=${device}`.execute(db))
+      .rows,
+  ).toEqual([{ files_destroyed_at: null }]);
+  await stepUntil(f.id, "done");
+  expect((await sql`SELECT FROM capybara.orgs WHERE id=${f.orgId}`.execute(db)).rows).toHaveLength(
+    0,
+  );
+  expect(
+    (
+      await sql`SELECT FROM capybara.device_orphan_records WHERE engine_id=${engine} AND reason='cluster_lost'`.execute(
+        db,
+      )
+    ).rows,
+  ).toHaveLength(2);
+});

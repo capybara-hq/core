@@ -458,3 +458,16 @@ describe("startup permission activation", () => {
     expect(() => parseCli([...command, "--activate-permission-config", hash])).toThrow(UsageError);
   });
 });
+
+it("requires interactive Kubernetes enrollment and scopes cluster loss to that command", () => {
+  expect(parseCli(["device-kubernetes", "enroll", "--cluster-lost"])).toEqual({
+    command: "device-kubernetes-enroll",
+    clusterLost: true,
+  });
+  expect(parseCli(["device-kubernetes", "enroll"])).toEqual({
+    command: "device-kubernetes-enroll",
+    clusterLost: false,
+  });
+  expect(() => parseCli(["device-kubernetes", "enroll", "--yes"])).toThrow();
+  expect(() => parseCli(["device-engine", "enroll", "--cluster-lost"])).toThrow();
+});

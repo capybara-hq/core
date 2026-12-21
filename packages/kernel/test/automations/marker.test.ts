@@ -134,7 +134,7 @@ afterAll(async () => {
 const HEADER = '[Scheduled task "Daily digest", run for 2026-11-11 09:00]';
 
 /** A task and one of its runs in PG, and the marker its message carries. */
-async function marker(trial = false): Promise<ScheduleMarker> {
+async function marker(trial = false, conversationId?: string): Promise<ScheduleMarker> {
   const taskId = randomUUID();
   await store.insertTask(db, {
     id: taskId,
@@ -161,6 +161,7 @@ async function marker(trial = false): Promise<ScheduleMarker> {
     orgId,
     scheduledFor: new Date(),
     trial,
+    ...(conversationId ? { conversationId, firedAt: new Date() } : {}),
   });
   if (!run) throw new Error("task run not inserted");
   return {
@@ -347,7 +348,7 @@ describe("the schedule marker", () => {
 
   it("a queued marked item dispatches with its marker", async () => {
     const conv = await createConv(owner, orgId, agentId);
-    const m = await marker();
+    const m = await marker(false, conv);
     const out = await withOrgScope(orgId, () =>
       k.app
         .get(ConversationQueue)
@@ -383,7 +384,7 @@ describe("the schedule marker", () => {
       .set({ queue_paused: true, queue_pause_reason: "run_ended" })
       .where("id", "=", conv)
       .execute();
-    const m = await marker();
+    const m = await marker(false, conv);
     const out = await withOrgScope(orgId, () =>
       k.app
         .get(ConversationQueue)

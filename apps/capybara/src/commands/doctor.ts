@@ -10,6 +10,7 @@ import {
   loadConfig,
   OFFICIAL_IMAGE_MARKER,
   openDeviceEngineCli,
+  openDeviceKubernetesCli,
   secretValues,
 } from "@capybara-hq/kernel";
 import type { CliIo } from "../cli.js";
@@ -319,6 +320,23 @@ export async function runDoctorIsolation(
 
   const container = detectContainer({ fileExists, readFile, env: io.env });
   if (container !== undefined) {
+    if (io.env.KUBERNETES_SERVICE_HOST) {
+      const config = await loadConfig(io.env);
+      if (config.extensionHost.isolation?.backend === "kubernetes") {
+        const log = createLogger("error");
+        log.addSecrets(secretValues(KernelConfigSchema, config));
+        const cli = await openDeviceKubernetesCli(config, { logger: log });
+        try {
+          const state = await cli.state();
+          io.stdout.write(
+            `Kubernetes device engine: ${state.namespace ?? "not enrolled"}, ${state.counts.devices} device(s)\n`,
+          );
+          return 0;
+        } finally {
+          await cli.close();
+        }
+      }
+    }
     // Inside a kernel container: the pairing record (PostgreSQL) is readable, the host is not.
     try {
       for (const line of describePairing(await pairingState(io.env))) io.stdout.write(`${line}\n`);

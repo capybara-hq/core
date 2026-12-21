@@ -7,6 +7,7 @@ import { asPlatform, currentScope } from "../infra/database/org-scope.js";
 import { cloudRoleProblem } from "../infra/database/rls-role.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import { kubernetesLossProof } from "../sandbox/kubernetes/cluster-lost.js";
 import { CloudKeys } from "./cloud-keys.js";
 import { cloudOutcome, type RecoveryKey, recordOrphan } from "./cloud-outcomes.js";
 import { CloudRecovery } from "./cloud-recovery.js";
@@ -53,7 +54,13 @@ export class CloudStaging {
       .where("org_id", "=", org)
       .limit(1)
       .executeTakeFirst();
-    if (!exists) return;
+    const lost = await this.db
+      .selectFrom("devices")
+      .select("id")
+      .where("org_id", "=", org)
+      .where("kubernetes_lost_allocation_id", "is not", null)
+      .executeTakeFirst();
+    if (!exists && !lost) return;
     await this.authorize(org);
     await sql`INSERT INTO capybara.device_erasure_passes(org_id) VALUES(${org}) ON CONFLICT DO NOTHING`.execute(
       this.db.db,
@@ -70,7 +77,11 @@ export class CloudStaging {
       .where("org_id", "=", org)
       .forUpdate()
       .executeTakeFirstOrThrow();
-    if (pass.phase === "complete") return;
+    if (pass.phase === "complete") {
+      // Cluster loss may have committed while an unrelated handoff was already complete.
+      if (lost && (await this.detachPage(org, true))) return this.immediate([], performance.now());
+      return;
+    }
     const deadline = start + Math.min(30000, pass.remaining);
     if (await cloudRoleProblem(this.db.db)) refuse();
     if (pass.phase === "lookup") {
@@ -131,14 +142,14 @@ export class CloudStaging {
   // A completed handoff can replace the old destruction blocker only for
   // this exact instance and its independently covered filesystem. Keep a
   // receipt in the existing private request progress until it is scrubbed.
-  private async detachPage(org: string) {
+  private async detachPage(org: string, lossOnly = false) {
     const result = await sql`
   WITH locked AS (
     SELECT d.id,d.provider,d.created_at FROM capybara.devices d
     JOIN capybara.device_instances x ON x.device_id=d.id AND x.org_id=d.org_id AND x.provider=d.provider
-    WHERE d.org_id=${org} AND d.provider IN ('device-docker','device-e2b')
+    WHERE d.org_id=${org} AND d.provider IN ('device-docker','device-e2b','device-kubernetes')
     AND NOT EXISTS (SELECT FROM capybara.device_machines m WHERE m.device_id=d.id)
-    AND NOT EXISTS (
+    AND ((${kubernetesLossProof}) OR (NOT ${lossOnly} AND d.kubernetes_lost_allocation_id IS NULL AND NOT EXISTS (
       SELECT FROM capybara.device_provider_allocations a
       LEFT JOIN capybara.device_create_intents i ON i.source_id=a.allocation_id AND i.org_id=a.org_id
       WHERE a.org_id=d.org_id AND a.device_id=d.id
@@ -156,7 +167,7 @@ export class CloudStaging {
         OR EXISTS (SELECT FROM capybara.device_provider_allocations fs
             WHERE fs.org_id=d.org_id AND fs.device_id=d.id AND fs.allocation_id=a.parent_fs_allocation_id
             AND fs.resource_role='workspace' AND fs.engine_resource_id=x.fs_handle->>'id'
-            AND fs.deployment_id=a.deployment_id AND fs.engine_id=a.engine_id)))
+            AND fs.deployment_id=a.deployment_id AND fs.engine_id=a.engine_id)))))
     ORDER BY d.id LIMIT 32 FOR UPDATE OF d,x
   ), detached AS (
     DELETE FROM capybara.device_instances x USING locked l WHERE x.org_id=${org} AND x.device_id=l.id
@@ -320,6 +331,7 @@ export class CloudStaging {
         .values({
           ...key,
           ...wrap,
+          ...(i.provider === "device-kubernetes" && { kubernetes_allocation_id: i.allocation_id }),
           ...(i.provider === "device-e2b" && {
             e2b_allocation_id: i.allocation_id,
             e2b_dispatch_until: i.dispatch_until,
