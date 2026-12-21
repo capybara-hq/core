@@ -1,8 +1,56 @@
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
+import { z } from "zod";
+import { configFields, describeSchema } from "./fields.js";
+import { KernelConfigSchema } from "./schema.js";
 import { ConfigError } from "./types.js";
+
+const secrets = new Map(
+  configFields(KernelConfigSchema)
+    .filter((f) => f.meta?.secret)
+    .map((f) => [f.path, f.schema]),
+);
+
+const MAX_SECRET_BYTES = 64 * 1024;
+
+function readSecret(key: string, file: string, schema: z.core.$ZodType): unknown {
+  let raw: string;
+  try {
+    const fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
+    try {
+      const stat = fstatSync(fd);
+      if (!stat.isFile()) throw new ConfigError(`expected a regular file for ${key}`);
+      const tooLarge = () => new ConfigError(`secret file for ${key} exceeds 64 KiB`);
+      if (stat.size > MAX_SECRET_BYTES) throw tooLarge();
+      // Keep the bound even if the file grows or reports a zero size.
+      const bytes = Buffer.alloc(MAX_SECRET_BYTES + 1);
+      let used = 0;
+      while (used < bytes.length) {
+        const n = readSync(fd, bytes, used, bytes.length - used, null);
+        if (!n) break;
+        used += n;
+      }
+      if (used > MAX_SECRET_BYTES) throw tooLarge();
+      raw = new TextDecoder("utf-8", { fatal: true })
+        .decode(bytes.subarray(0, used))
+        .replace(/\r?\n$/, "");
+    } finally {
+      closeSync(fd);
+    }
+  } catch (e) {
+    if (e instanceof ConfigError) throw e;
+    const code = (e as NodeJS.ErrnoException).code;
+    throw new ConfigError(`cannot read secret file for ${key}${code ? ` (${code})` : ""}`);
+  }
+  if (!raw.trim()) throw new ConfigError(`empty secret file for ${key}`);
+  const value = describeSchema(schema).type === "string" ? raw : parseValue(raw);
+  // Structured secrets can include private record keys in validation issue paths.
+  if (!z.safeParse(schema, value).success) throw new ConfigError(`invalid secret file for ${key}`);
+  return value;
+}
 
 const PREFIX = "CAPYBARA_";
 
-// Only permission leaves and JSON ancestors must reject duplicate normalized paths.
+// Permission inputs also reject duplicate normalized paths.
 const permissionInputs = new Set([
   "devices",
   "devices.allowedProfiles",
@@ -74,13 +122,28 @@ function toPath(key: string): string[] {
  * 同时存在 `CAPYBARA_X`（标量）与 `CAPYBARA_X__Y`（嵌套）时抛 ConfigError。
  */
 export function envOverrides(env: NodeJS.ProcessEnv): Record<string, unknown> {
+  return collectOverrides(env, readSecret);
+}
+
+// Provenance needs only presence. Never reopen a file after validation.
+export function envForProvenance(env: NodeJS.ProcessEnv): Record<string, unknown> {
+  return collectOverrides(env, () => true);
+}
+
+function collectOverrides(
+  env: NodeJS.ProcessEnv,
+  secretValue: typeof readSecret,
+): Record<string, unknown> {
   const entries: { key: string; path: string[]; value: unknown }[] = [];
   for (const [key, raw] of Object.entries(env)) {
     if (raw === undefined || !key.startsWith(PREFIX)) continue;
     if (IGNORED.some((p) => key.startsWith(p))) continue;
-    const path = toPath(key);
+    const base = key.endsWith("_FILE") ? toPath(key.slice(0, -5)) : undefined;
+    const secret =
+      base && !base.some((segment) => segment.includes(".")) && secrets.get(base.join("."));
+    const path = secret && base ? base : toPath(key);
     if (path.some((s) => s === "")) continue;
-    const value = parseValue(raw);
+    const value = secret ? secretValue(key, raw, secret) : parseValue(raw);
     rejectRetiredPaths(value, path);
     entries.push({ key, path, value });
   }
@@ -90,7 +153,7 @@ export function envOverrides(env: NodeJS.ProcessEnv): Record<string, unknown> {
         a !== b &&
         a.path.length === b.path.length &&
         a.path.every((s, i) => s === b.path[i]) &&
-        permissionInputs.has(a.path.join("."))
+        (permissionInputs.has(a.path.join(".")) || secrets.has(a.path.join(".")))
       )
         throw new ConfigError(`conflicting environment variables: ${a.key} and ${b.key}`);
       if (a.path.length < b.path.length && a.path.every((s, i) => s === b.path[i])) {

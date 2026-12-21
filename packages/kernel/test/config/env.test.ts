@@ -1,5 +1,10 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { describe, expect, it } from "vitest";
-import { envOverrides } from "../../src/config/env.js";
+import { envForProvenance, envOverrides } from "../../src/config/env.js";
 import { ConfigError } from "../../src/config/types.js";
 
 describe("envOverrides 冲突检测的边界", () => {
@@ -90,4 +95,56 @@ it("checks each JSON variable for retired keys even when a later alias replaces 
       CAPYBARA_sandbox__limits: '{"cpu":1}',
     }),
   ).toThrow("retired config key sandbox.limits.egress");
+});
+
+it("loads only schema secrets from files and refuses ambiguous or unavailable values", () => {
+  const dir = mkdtempSync(join(tmpdir(), "kernel-secret-"));
+  try {
+    const file = join(dir, "secret");
+    const env = { CAPYBARA_DB__URL_FILE: file };
+    expect(() => envOverrides(env)).toThrow(ConfigError);
+    for (const empty of ["", " \r\n"]) {
+      writeFileSync(file, empty);
+      expect(() => envOverrides(env)).toThrow(ConfigError);
+    }
+    writeFileSync(file, "private-bad-key");
+    expect(() => envOverrides({ CAPYBARA_MASTER_KEY_FILE: file })).toThrow(
+      /^invalid secret file for CAPYBARA_MASTER_KEY_FILE$/,
+    );
+    writeFileSync(file, " 123 \r\n");
+    expect(envOverrides(env)).toEqual({ db: { url: " 123 " } });
+    expect(() => envOverrides({ ...env, CAPYBARA_DB__URL: "" })).toThrow(/conflicting/);
+    expect(() => envOverrides({ ...env, CAPYBARA_DB: "{}" })).toThrow(/conflicting/);
+    expect(envOverrides({ CAPYBARA_HTTP__PORT_FILE: file })).toEqual({ http: { portFile: file } });
+    writeFileSync(file, '["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]\n');
+    expect(envOverrides({ CAPYBARA_MASTER_KEY_PREVIOUS_FILE: file })).toEqual({
+      masterKeyPrevious: ["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="],
+    });
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+it("bounds secret files and rejects invalid UTF-8 and non-regular sources", () => {
+  const dir = mkdtempSync(join(tmpdir(), "secret-reader-"));
+  try {
+    const file = join(dir, "file");
+    const read = (path: string) => envOverrides({ CAPYBARA_DB__URL_FILE: path });
+    expect(() => read(file)).toThrow(/ENOENT/);
+    expect(envForProvenance({ CAPYBARA_DB__URL_FILE: file })).toEqual({ db: { url: true } });
+    expect(() => read(dir)).toThrow(/regular file/);
+    writeFileSync(file, Buffer.from([0xff]));
+    expect(() => read(file)).toThrow(ConfigError);
+    writeFileSync(file, "x\n\n");
+    expect(read(file)).toEqual({ db: { url: "x\n" } });
+    writeFileSync(file, "a".repeat(65537));
+    expect(() => read(file)).toThrow(/64 KiB/);
+    if (process.platform !== "win32") {
+      const fifo = join(dir, "fifo");
+      execFileSync("mkfifo", [fifo]);
+      expect(() => read(fifo)).toThrow(/regular file/);
+    }
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
 });

@@ -375,3 +375,15 @@ describe("auth.setupToken", () => {
     );
   });
 });
+
+it("gives mounted secrets precedence over YAML and refuses non-secret file aliases", async () => {
+  const env = baseEnv({
+    CAPYBARA_CONFIG_FILE: writeYaml("db:\n  url: postgres://yaml/db\n"),
+    CAPYBARA_DB__URL_FILE: writeYaml("postgres://file/db\n"),
+  });
+  delete env.CAPYBARA_DB__URL;
+  expect((await loadConfig(env)).db.url).toBe("postgres://file/db");
+  expect(() => resolveConfig({}, baseEnv({ CAPYBARA_HTTP__PORT_FILE: "/dev/null" }))).toThrow(
+    "unknown config key http.portFile",
+  );
+});
