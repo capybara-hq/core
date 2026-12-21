@@ -166,7 +166,8 @@ controls, and on ACK this doubles the VMs per device; `runc` is not offered.
     cluster DNS pods (namespace `kube-system`, `k8s-app=kube-dns`) on UDP and TCP 53, and to an
     `ipBlock` `0.0.0.0/0` (and `::/0` where the cluster has IPv6) with `except` = the closed
     classes (loopback, RFC 1918, CGNAT `100.64.0.0/10`, link-local, `169.254.169.254` and
-    Alibaba's `100.100.100.200`, multicast, reserved) plus `devices.kubernetes.egressDeniedCidrs`.
+    Alibaba's `100.100.100.200`, multicast, reserved) plus `devices.kubernetes.egressDeniedCidrs` and
+    `devices.kubernetes.apiServerPublicCidrs`.
 - The proxy still checks every resolved address itself (Docker §2.6). The CNI policy is the outer
   layer. The proxy layer is still the one that makes "private hosts need grants" hold.
 - Proxies cannot reach each other: pod IPs are private and fall in `except`, the counterpart of
@@ -211,6 +212,16 @@ guard's create allowlist (Docker §2.2) moved into the API server:
 | (no counterpart) | `automountServiceAccountToken: false`, the `capybara-device` SA, `enableServiceLinks: false`, `dnsPolicy: None` on device pods, `requests == limits` |
 | Network create rules | The VAP also binds `NetworkPolicy` objects: a policy named `cap-device-<id>` may select only pods with `capybara.dev/device=<id>` and may only add the shape of §2.4 (no namespace selector except `kube-system` DNS, the fixed `ipBlock` `except` superset) |
 | PVC create rules | PVC: the configured StorageClass, `ReadWriteOnce`, no `dataSource` / `dataSourceRef` (no cloning another device's disk), the labels |
+| Registry auth only on pulls (`X-Registry-Auth`) | `imagePullSecrets` is absent, or exactly `[{name: <devices.kubernetes.imagePullSecret>}]` from the parameter |
+| Every create body, and no later change | `matchConstraints` covers `CREATE` **and** `UPDATE` of `pods`, `pods/ephemeralcontainers`, `persistentvolumeclaims` and `networkpolicies` in `capybara-devices`. An `UPDATE` may not change any field the rules above pin, and adding an ephemeral container is always denied. |
+
+**One canonical policy.** The policy and its binding are defined once, in the kernel
+(`sandbox/kubernetes/device-shape-policy.ts`: `failurePolicy: Fail`; the binding has
+`validationActions: [Deny]`, a `paramRef` to the ConfigMap in `capybara-devices` with
+`parameterNotFoundAction: Deny`, and `matchResources.namespaceSelector` matching exactly
+`kubernetes.io/metadata.name=capybara-devices`). H2's chart template is generated from that file,
+and `check:helm-chart` fails when the rendered objects differ from it. The attest compares the
+live objects with the same source (§4.1).
 
 PSA `baseline` (enforce) sits under the VAP as the coarse layer: it denies privileged pods, host
 namespaces, hostPath and capabilities outside its list, even with the VAP binding deleted. The
@@ -241,6 +252,13 @@ interface KubernetesRoute extends InspectionOrigin {
   bind(allocationId: string, resourceId: string, signal: AbortSignal): Promise<boolean>;
   secret(key: "imagePullSecret"): string | undefined;   // the Secret name only, never its bytes
 }
+/** The stop and retirement route: Docker's stopLaunches narrowing. It has no create template,
+ * and `bind` and `secret` refuse. Only reads, the agent's root `kill` / `status` and graceful
+ * deletes of the target's own deterministic names pass. */
+interface KubernetesStopRoute extends Omit<KubernetesRoute, "bind" | "secret"> {
+  verifyStop(target: StopTarget, signal: AbortSignal): Promise<boolean>;
+  authorizeRetirement(target: StopTarget, signal: AbortSignal): Promise<boolean>;
+}
 interface KubernetesProof extends InspectionOrigin {
   readonly runtimeHandler: "runsc" | `kata${string}` | "runv";
   readonly policyInForce: true;
@@ -253,21 +271,23 @@ send):
 
 | Fact | How | Replaces |
 | --- | --- | --- |
-| Cluster identity | `GET /api/v1/namespaces/kube-system` → `metadata.uid` equals the enrollment row's `cluster_uid` (§7) | `engineTag` from `/info` |
-| `deploymentId` | `deployment.id` equals the row's | same |
+| Cluster identity | `GET /api/v1/namespaces/kube-system` → `metadata.uid` equals the `cluster_uid` of the **engine row the call names** (§7): the current engine for work, and the target's `engineId` for a stop. A retired engine row never attests. | `engineTag` from `/info` |
+| Namespace | `devices.kubernetes.namespace` equals that engine row's `namespace`. A config change at restart therefore refuses until a human re-enrolls (§7). | — |
+| Namespace claim | `GET` the namespace: its annotation `capybara.dev/deployment` equals `deployment.id`. The chart sets it, and no two deployments may share the namespace (§9). | — |
+| `deploymentId` | `deployment.id` equals the engine row's | same |
 | Runtime | `GET RuntimeClass <runtimeClass>` → `handler` in {`runsc`, `kata*`, `runv`}; `runc` or anything else refuses. The created pod's `runtimeClassName` must equal the configured one (§5.2). | `Runtimes.runsc` + `--oci-seccomp` |
-| Admission in force | `GET ValidatingAdmissionPolicy capybara-device-shape` and its binding exist, the binding's `validationActions` contains `Deny` and its parameter ConfigMap's digests equal the revision's pinned images | the guard's create rules |
+| Admission in force | `GET` the ValidatingAdmissionPolicy `capybara-device-shape` and its binding. Their `spec`s deep-equal the canonical source (§3), after removing only the server-defaulted fields on an allowlist. That pins `failurePolicy: Fail` (with `Ignore`, a CEL error admits), `validationActions: [Deny]`, the `paramRef` and `parameterNotFoundAction: Deny`, and a `matchResources` that covers `capybara-devices` and the `UPDATE` / ephemeral-container rules. The parameter ConfigMap's digests and pull-secret name equal the revision's pins and the config. | the guard's create rules |
 | Probe fresh | The last device dry-run and network probe result in PG (§4.2) is `ok` and at most 20 min old (two probe periods) | the guard being on the only path |
 | Namespace | `capybara-devices` carries `pod-security.kubernetes.io/enforce=baseline` (or stricter), with `warn` and `audit` set to `restricted` (§2.2) | — |
 | Images | No pre-pull, so no `imagesReady`. The kubelet pulls by digest. The created pod's `status.containerStatuses[].imageID` must name the pinned digest before any work (§5.2) | pinned images present |
 
 The cluster-scoped reads need a read-only `ClusterRole`, restricted by `resourceNames`:
-`namespaces` `get` [`kube-system`], `runtimeclasses` `get` [the configured one],
+`namespaces` `get` [`kube-system`, the device namespace], `runtimeclasses` `get` [the configured one],
 `validatingadmissionpolicies` and `validatingadmissionpolicybindings` `get`
 [`capybara-device-shape`]. The parameter ConfigMap is `get` in `capybara-devices` by name. This
 is an addition to spec §7.6, handed to H2.
 
-The attest costs four GETs and one PG read, twice per call. That is in line with Docker's two
+The attest costs five GETs and one PG read, twice per call. That is in line with Docker's two
 `/info` reads plus the probe. The K4 load run measures it against the API server's limits. The
 facts are never cached in process across calls (multi-replica rule).
 
@@ -296,12 +316,24 @@ start and every 10 min, and stores its result in PG:
   | `pvc-other-device` | the device pod mounts another device's PVC | VAP |
   | `policy-other-device` | a NetworkPolicy `cap-device-<id>` selecting another device's pods | VAP |
 
-  A fixture that is **admitted** fails the probe;
+  A refusal counts only when it names its refuser. A VAP refusal is `422 Invalid`, and its
+  message names `ValidatingAdmissionPolicy 'capybara-device-shape'` and the binding. A PSA refusal
+  is `403 Forbidden`, and its message names `violates PodSecurity "baseline`. A "PSA and VAP" row
+  accepts either refuser. Any other refusal fails the probe and is recorded by name: a missing
+  PriorityClass, an unknown RuntimeClass, quota, another webhook, RBAC. An admission is a failure
+  too. Each VAP row is also proven against the VAP alone, offline, by H2's CEL fixtures, so a
+  PSA refusal cannot hide a VAP gap.
+
+  **Positive controls** (each must be **admitted** in dry-run, or the probe fails): DK1's
+  builder output for a probe device's device pod, egress pod, PVC and NetworkPolicy. This proves
+  the refusals come from the rules, not from a namespace that refuses everything (a missing
+  PriorityClass, SA or quota);
 - **network:** a probe device and its egress pod (the same builders, a probe device id). From the
   device, anything but its proxy must fail: another proxy, the kernel's pods, the API server's
   Service IP, cluster DNS, the metadata addresses and a public address directly. Through its
-  proxy, a private and a metadata destination must be refused, and a public one admitted when
-  the probe runs in `open-public`;
+  proxy, a private destination, a metadata destination and **every address in
+  `devices.kubernetes.apiServerPublicCidrs`** (ACK's public API endpoint) must be refused, and a
+  public one admitted when the probe runs in `open-public`;
 - **result:** a failure keeps every Kubernetes device `device.unavailable` (the attest's "probe
   fresh" fact).
 
@@ -335,10 +367,20 @@ Docker's six steps (§2.7) become one WebSocket upgrade:
    failure (§8).
 5. Close.
 
-- **Before the upgrade**, the transport checks the pod by name: `metadata.uid` equals the bound
-  `resourceId`, `deletionTimestamp` is unset and the phase is `Running`. The exec URL names the
-  pod by name only, and the API server has no UID precondition on exec, so the post-exec attest
-  re-reads the UID: a pod replaced in between makes the outcome unknown, never "ran".
+- **The exec reaches only the bound pod.** The exec URL names the pod by name, and the API server
+  has no UID precondition on exec. Docker only ever execs a container it has just inspected
+  (`routes.ts`). Here three checks close that gap:
+  - immediately before the upgrade, `GET` the pod: `metadata.uid` equals the bound `resourceId`,
+    `deletionTimestamp` is unset and the phase is `Running`;
+  - every frame except the create's first `settle` carries `incarnation` (the one pinned from
+    that `settle`, as service frames already do). The agent refuses a mismatch before acting.
+    This is a contract addition (plugins DK2);
+  - immediately after the stream ends, `GET` the pod again: the same UID, still not deleting.
+
+  If any check fails, the result is discarded. The outcome is `SandboxOperationOutcomeUnknownError`
+  (never "ran", never "not sent") and the tags stay owed. A replacement can only be a pod of the
+  same device and generation that the kernel built: it runs the reviewed agent, which refuses on
+  the incarnation, and its sandbox users cannot read the root dispatcher's stdin (non-dumpable).
 - **argv** carries only the subcommand and opaque ids: tags, staging ids and relay ids. The
   Kubernetes audit log records the request URI at every level, so nothing else ever goes in the
   query. Commands, environment, secrets (`secretEnv`, `secureInput` → `stdin`) and file bytes
@@ -365,16 +407,16 @@ Docker's six steps (§2.7) become one WebSocket upgrade:
    the allowlisted fields (`nodeName`, `tolerations` from the RuntimeClass, `schedulerName`,
    `dnsConfig` as sent, and the default `securityContext` fields). Any other field refuses and
    deletes the pod.
-2. The pod is watched to `Running` within the launch wait (`devices.kubernetes.launchWaitMs`,
+2. `bind(allocationId, pod.uid)` commits the pod UID as `resourceId`, with a lowercase UUID
+   check. As on Docker, the bind follows the create directly (Docker checks a 64-hex ID in
+   `DockerAllocations`), so a pod the kernel created is always owned before anything waits on
+   it. The file system binds `(fs allocationId, "cap-device-<id>")` after its PVC is read, as
+   Docker binds its volume name.
+3. The pod is watched to `Running` within the launch wait (`devices.kubernetes.launchWaitMs`,
    default 120 s, which covers a first pull). `Unschedulable` past the wait is deleted and maps to
    a capacity error. `ErrImagePull` deletes the pod and refuses with the image named.
-3. `status.containerStatuses[device].imageID` and the `layout` init container's `imageID` end in
+4. `status.containerStatuses[device].imageID` and the `layout` init container's `imageID` end in
    the pinned digest. `layout` exited 0.
-4. `bind(allocationId, pod.uid)` commits the pod UID as `resourceId`. On Docker the bind follows
-   the container create directly (a 64-hex ID check in `DockerAllocations`); here it follows the
-   create response, with a lowercase UUID check, before step 2's watch admits anything. The file
-   system binds `(fs allocationId, "cap-device-<id>")` after its PVC is read, as Docker binds its
-   volume name.
 5. Through exec, in Docker's order (`docker.ts` create): `settle` with `live: []`, then `harden`,
    then `version` (digest and contract). Any refusal deletes the pod. Only then is work admitted;
    the egress pod already runs the call's rules.
@@ -524,42 +566,59 @@ settle `not_sent` with `NETWORK_CONSUMED_TEXT`, the metric
 
 ## 7. Enrollment and the cluster identity
 
-- **Table** `device_kubernetes_enrollments`: a platform table with the same single-row
-  constraint as `device_engine_pairings` (`singleton boolean PRIMARY KEY DEFAULT true CHECK
-  (singleton)`), no `org_id`, no extension login grant. Columns:
+An engine here is **one (cluster, namespace) pair**. Every allocation carries the `engine_id`
+it was created under (as on Docker), and every stop is verified only against that engine's
+cluster and namespace. A 404 from another cluster or namespace is never evidence.
+
+- **Table** `device_kubernetes_engines`: a platform table with no `org_id` and no extension
+  login grant. It holds one row per engine, and a partial unique index allows only one
+  current row (`retired_at IS NULL`). Columns:
+  - `engine_id` (uuid, minted per enrollment, never reused);
   - `deployment_id`;
-  - `engine_id` (uuid, minted at first enrollment, never changed);
   - `cluster_uid` (the measured `kube-system` UID);
   - `namespace`;
-  - `generation`;
-  - `enrolled_by` and `enrolled_at`.
-- **`engineId` is minted, not the cluster UID** (a deliberate refinement of spec §7.5's wording).
-  Every allocation, stop target and cleanup row carries `engineId`. When the cluster really
-  changes (a rebuilt cluster, a restore into a new one), the old pods are gone. Owed stops settle
-  only on a positive 404 **under the same `engineId`**: a human re-enrollment updates
-  `cluster_uid` and keeps `engine_id`, so they can. With `engineId` = the cluster UID they could
-  never settle. This is Docker's N1 reasoning.
-- **Automatic first enrollment:** when no row and no `device-kubernetes` device exist, the first
-  fully successful attest writes the row. It does so under a `LockService` deployment lock taken
-  outside the transaction, in one `@Transactional()` with the platform audit event
-  `device_kubernetes.enrolled` (actor `system`), re-checking "no row and no device" under the
-  lock. The device count runs `asPlatform` with its `// org-filter: deployment-wide …` marker.
+  - `enrolled_by` (`system` | `operator`) and `enrolled_at`;
+  - `retired_at` and `retired_reason` (`reenrolled` | `cluster_lost`).
+- **`engineId` is minted, not the cluster UID** (a refinement of spec §7.5's wording). The engine
+  row binds the UID and the namespace, and the attest compares both live (§4.1). So the
+  allocation's `engineId` is the per-allocation record of where its objects live.
+- **Automatic first enrollment:** when no current row and no `device-kubernetes` device exist,
+  the first fully successful attest writes the row. It also checks the namespace claim
+  annotation (§9). It does so under a `LockService` deployment lock taken outside the
+  transaction, in one `@Transactional()` with the platform audit event
+  `device_kubernetes.enrolled` (actor `system`). Under the lock it re-checks "no row and no
+  device"; the device count runs `asPlatform` with its `// org-filter: deployment-wide …` marker.
 - **Human re-enrollment:** `capybara device-kubernetes enroll`, run in a kernel pod (`kubectl
   exec`), because it needs the in-cluster token. It shows the measured facts and the impact, asks
-  for confirmation, and updates only `cluster_uid`, `namespace` and `generation` (raised), with
-  the audit event `device_kubernetes.reenrolled`. Nothing else changes: no allocation, stop or
-  device row.
-  - **Deliberate difference from the Docker code.** `capybara device-engine enroll` refuses while
-    any Docker device exists. Here re-enrollment is allowed with devices present. Otherwise a lost
-    cluster would deadlock: no stop could settle, and no device could be removed. The old pods
-    then read 404 under the kept `engine_id`, so owed stops settle and the devices take the
-    `SandboxGoneError` path to their next generation. The confirmation screen lists the device
-    count. There is no HTTP route, so `check:platform-ops` has nothing to exclude.
+  for confirmation, retires the current row (`reenrolled`) and mints a new engine. It is
+  **refused while any allocation of the current engine is not retired**, as Docker's
+  `capybara device-engine enroll` refuses while devices exist (`pairings.ts`). A namespace move
+  or a config change therefore goes through deleting the devices first, or through the path
+  below. There is no HTTP route, so `check:platform-ops` has nothing to exclude.
   `capybara doctor isolation` prints the state.
-- **Restore:** a PG restore into the same cluster keeps working, because the UID is unchanged and
-  it holds no secret. A PG restore into another cluster fails every Kubernetes device closed
-  (`device.unavailable`) until a human re-enrolls. There is no backup exclusion to document; the
-  runbook line says this.
+- **Cluster lost** (`capybara device-kubernetes enroll --cluster-lost`): the only way past live
+  allocations. The operator attests, by typing the old engine's cluster UID and namespace back,
+  that the old cluster or namespace is gone or will be torn down outside Capybara. In one
+  transaction, under the lock:
+  - the old engine row is retired with `cluster_lost`;
+  - every non-retired allocation of it moves to the orphan ledger
+    (`device_orphan_expiry` / `device_orphan_records`) with the new reason `cluster_lost`;
+  - their owed stops end in the explicit terminal state `orphaned_cluster_lost`. That is never
+    `stopped` and never stop evidence, so nothing reports a verified stop;
+  - the devices' file systems become `lost` (`device.files_lost`: the PVCs are in the old
+    cluster);
+  - the audit event `device_kubernetes.cluster_lost` (actor the operator) carries the counts and
+    both engine ids;
+  - a new engine is minted.
+
+  The next use of each device creates a new generation on the new engine and reports the lost
+  files, as for any file system gone at the provider.
+- **Restore:**
+  - A PG restore into the same cluster and namespace keeps working: the UID is unchanged and the
+    rows hold no secret.
+  - A restore into another cluster, or a blue/green move, fails every Kubernetes device closed
+    (`device.unavailable`: the current engine's cluster UID does not match) until the operator
+    re-enrolls by one of the two paths above.
 
 ## 8. Stops, cleanup credential, outcomes
 
@@ -568,21 +627,28 @@ settle `not_sent` with `NETWORK_CONSUMED_TEXT`, the metric
 - `StopTarget.transport.kind` gains `"kubernetes"`, with the same fields as `docker | e2b`:
   - `allocationId`;
   - `deploymentId`;
-  - `engineId` (the enrollment's);
+  - `engineId` (the engine row the allocation was created under, §7);
   - `resourceId` (the pod UID);
   - `cleanupCredentialRef` (§8.2).
 
   `CloudStopIdentity` covers it. `DockerStopIdentity`'s `role` and `fence` have a Kubernetes
   twin, `KubernetesStopIdentity`.
+- **The stop route** is `KubernetesStopRoute` (§4.1): Docker's `stopLaunches` narrowing. It has
+  no create template; `bind` and `secret` refuse. It addresses only the target's own
+  deterministic names in the engine row's namespace.
 - **Stop transport for `kill` obligations** (Docker's `stopAttempt`: a 10 s deadline, the target
   checked field by field against the route, attest and `target.check()` around every request):
-  attest, then read the pod by name.
+  attest against the **target's** engine row (cluster UID and namespace equal to the live
+  values; a retired engine refuses), then read the pod by name.
   - With the bound UID and Running: the agent's root `kill` with `{tags: [tag]}` over §5.1.
     `stopped` must contain the tag (the root tombstone), then `verifyStop`.
   - With the pod 404 or another UID: evidence at once (§6.3).
   - With the bound UID and a `deletionTimestamp`: no evidence yet; the stop stays owed.
 - **Stop transport for `shutdown`:** the graceful delete of §6.3. Evidence on the 404 / other UID.
-- **`verifyStop(target)`:** attest, then `GET` the pod by its deterministic name.
+- **`verifyStop(target)`:** attest against the target's engine row, as above, then `GET` the pod
+  by its deterministic name **in that row's namespace**. A target whose engine is retired, or
+  whose engine's cluster UID or namespace differs from the live ones, never holds: its stops stay
+  owed, or end only through the cluster-lost path (§7).
   - It holds for any obligation when the answer is 404 or `metadata.uid ≠
     target.transport.resourceId`.
   - For a `kill` obligation it also holds on a Running pod with the bound UID whose root
@@ -610,14 +676,21 @@ token, read from its projected file. It is deployment-level, held by every kerne
 given to a revision or a sandbox, independent of the plugin's install state, and rotated by the
 kubelet. A per-allocation pin would add nothing that the enrollment's `engine_id` and the
 attest's cluster UID do not already bind.
-- **Migration.** A new migration widens 0293's `keyless` check from `provider = 'device-docker'`
-  to `IN ('device-docker', 'device-kubernetes')`. 0293 itself stays as applied.
+- **Migrations.** One new expand-only migration widens every provider and role check that
+  keyless Kubernetes allocations meet (§11 lists each one). Applied migrations stay as they are.
 - **The stop seam.** `ProviderEmergencyStop.allocation` refuses a keyless route today ("Keyless
   Docker is not enabled on this seam"). DK1 adds the keyless path for `kind: "kubernetes"`, with
-  the route bound by `deploymentId` + `engineId` + the attest. The `StopTarget`'s
-  `cleanupCredentialRef` is `""` for keyless, and the comparison is `route.keyless &&
-  target.cleanupCredentialRef === ""`. Docker can take the same path when its production stop
-  lands.
+  the route bound by `deploymentId`, `engineId` and the attest. Docker can take the same path
+  when its production stop lands.
+- **NULL ↔ `""`, in one place.** The database stores keyless as `credential_origin = 'keyless'`
+  with `cleanup_credential_ref` NULL; it is a uuid column and never holds `""`. Only one function
+  maps between them: `cloudStopCredentialRef(row)` in `provider-emergency-stop.ts`, which maps
+  keyless + NULL to `""` and refuses keyless with a non-NULL ref and non-keyless with NULL.
+  - The route builds its `cleanupCredentialRef` with the same function.
+  - The deep comparison in `ProviderEmergencyStop.allocation` (today `cleanupCredentialRef:
+    a.cleanup_credential_ref`) compares the mapped value.
+  - `target()` copies the mapped value into the `StopTarget`.
+  - Nothing else reads the column for a stop.
 - **The token's ServiceAccount.** If it ever changes (a reinstall under another name), the
   attest's RBAC reads fail and every stop stays owed; nothing is silently reused.
 - **Revocation.** A revoked or uninstalled revision never blocks cleanup. The worker runs stops
@@ -628,7 +701,7 @@ attest's cluster UID do not already bind.
 
 | Condition | Result |
 | --- | --- |
-| An attest fact missing or wrong (cluster UID, runtime handler, VAP, probe stale, namespace level) | Refused before any send; `device.unavailable` |
+| An attest fact missing or wrong (cluster UID or namespace of the call's engine row, a retired engine, the namespace claim, runtime handler, VAP spec, probe stale, namespace level) | Refused before any send; `device.unavailable` |
 | API server unreachable, TLS or CA failure before the request was written | `DeviceRequestNotSentError` |
 | `403` (RBAC), `422` / `400` from admission (VAP or PSA) on a create | Refusal. The admission message is logged with names only, and the tool sees an actionable `device.unavailable` naming admission |
 | `403 exceeded quota` | A capacity error naming the quota |
@@ -654,9 +727,9 @@ unchanged:
 Docker has no inventory sweep today. Kubernetes gets one, modelled on `E2bInventory`, as
 `DeviceKubernetesInventory`, a `@LockedCron("*/10 * * * *", {name: "device-kubernetes-inventory"})`
 in `WorkerModule`:
-- **What it lists:** pods, PVCs and NetworkPolicies in `capybara-devices` with
-  `capybara.dev/deployment=<deployment.id>`, through the label selector, in pages of 500. Only
-  objects of this deployment; another deployment sharing the namespace is never touched.
+- **What it lists:** pods, PVCs and NetworkPolicies in the current engine's namespace with
+  `capybara.dev/deployment=<deployment.id>`, through the label selector, in pages of 500, after
+  an attest of the current engine.
 - **What it deletes:** only on positive evidence that matches the E2B rule: the object's
   `capybara.dev/allocation` names an allocation that is dead in PG, by E2B's definition: retired,
   or reserved in phase `no_effect` / `abandoned_unresolved`. It must be seen dead in two runs at
@@ -664,6 +737,26 @@ in `WorkerModule`:
   object whose labels name no known allocation, or that carries a malformed label, is only
   counted (metric `capybara.device.kubernetes.unknown_objects`). The sweep never deletes on
   missing data.
+- **Sightings are durable** in a new org-scoped table `device_kubernetes_inventory_sightings`.
+  `device_e2b_inventory_sightings` refuses pod UIDs (its `sandbox_id` regex) and is keyed by an
+  E2B route. The new table has:
+  - columns `org_id`, `allocation_id`, `engine_id`, `object_kind` (`pod` | `pvc` |
+    `networkpolicy`), `object_uid` (uuid), `phase` (`seen` | `deleting` | `outcome_unknown`),
+    `first_seen_at`, `last_seen_at`, `attempted_at` and `attempts`;
+  - the primary key `(org_id, allocation_id, object_kind, object_uid)`, and a FK to
+    `device_provider_allocations` `ON DELETE CASCADE`;
+  - `ENABLE` and `FORCE ROW LEVEL SECURITY` with the `org_scope` policy (`rls_admits(org_id)`) in
+    the same migration;
+  - registration in the erasure catalog, with the new fingerprint.
+
+  A delete writes `deleting` and `attempted_at` first, and never replays an unclear outcome (the
+  E2B rule).
+- **One deployment per namespace.** The namespace-wide Role grants `pods/exec` and `delete`, so
+  two deployments sharing `capybara-devices` could exec into each other's sandboxes (stdin
+  secrets included). The chart writes the claim annotation `capybara.dev/deployment=<deployment.id>`
+  on the namespace. Enrollment and every attest require it to equal `deployment.id`, so a second
+  deployment pointed at a claimed namespace refuses. The label filter above stays as defence in
+  depth; it does not make sharing safe.
 - **Order:** pods first, then NetworkPolicies, then PVCs, and a PVC only after its file system
   allocation is dead **and** no pod of the device exists.
 - **Live allocations are kept**, whatever the object's age.
@@ -681,11 +774,16 @@ devices:
     storageClass: alicloud-disk-essd     # block storage; root squash refuses (§5.3)
     storageMinimumMb: 0                  # the class's minimum claim (ACK ESSD: 20480); diskMb rounds up
     egressDeniedCidrs: []                # on top of the closed classes; add non-private pod / Service CIDRs
+    apiServerPublicCidrs: []             # the API server's public endpoint (ACK); always denied, probed (§4.2)
     imagePullSecret: ""                  # the name of a Secret in the namespace (ACR); never its bytes
     launchWaitMs: 120000                 # Running + Ready + layout, first pull included
     maxConcurrentExecs: 64               # per replica; over it refuses, never queues
     serviceAccount: capybara-device      # the device pods' SA (no bindings)
 ```
+
+`apiServerPublicCidrs` goes into the egress proxy's `DENIED_CIDRS` and the policy's `except`
+on every publication, whatever the network rules, so open-public cannot reach the API server's
+public endpoint. The cluster-internal Service IP and endpoints are private and closed already.
 
 The **plugin's** deployment config (DK2) mirrors device-docker's narrowed one: `deniedCidrs`,
 `refuseOpenNetwork` and `sandboxImage` (digest form only, for offline mirrors such as ACR). There
@@ -699,27 +797,105 @@ digests, or the attest refuses (§4.1).
 
 | Task | Repo | Content |
 | --- | --- | --- |
-| DK1 | core | `provider-transports/kubernetes.ts` (§2, §5, §6), `contracts.ts` (`kind: "kubernetes"`); every `transport.kind` site, including `provider-emergency-stop.ts`'s provider-to-kind ternary, which becomes an explicit map; the stop and retirement transports with the first production `verifyStop` (§8), the keyless seam and the 0293 widening migration (§8.2), the enrollment table, CLI and audit (§7), `DeviceKubernetesInventory` (§9), the dispatch entry in `providers.ts` and the isolated host's engine rows, the device steps of the K3 probe job (§4.2), fixtures shared with H2 (§3) |
-| DK2 | plugins | `@capybara-hq/plugin-device-kubernetes` (declarations §2.5, config §10, `images.json`); the image contract additions `layout` (§5.3), `RLIMIT_NPROC` (§5.4), `version`'s `seccomp` report (§5.5), with violating-image tests; the egress image unchanged |
-| H2 | core | The device VAP and its parameter ConfigMap, PSA labels (`enforce=baseline`, `warn` / `audit=restricted`), the probe RuntimeClass `capybara-probe-runc`, default deny, `capybara-device` SA and PriorityClass, the Role of spec §7.6 plus the read-only ClusterRole of §4.1 |
+| DK1 | core | The migration and code sites below; `provider-transports/kubernetes.ts` (§2, §5, §6); the stop and retirement routes with the first production `verifyStop` (§8); the keyless seam and `cloudStopCredentialRef` (§8.2); the engine table, both CLI paths and their audit (§7); `DeviceKubernetesInventory` and its sightings (§9); a Kubernetes `CloudErasureHost` for org erasure; the device steps and positive controls of the K3 probe job (§4.2); the canonical VAP source and the fixtures shared with H2 (§3) |
+| DK2 | plugins | `@capybara-hq/plugin-device-kubernetes` (declarations §2.5, config §10, `images.json`). Image contract additions, each with violating-image tests: `layout` (§5.3), `RLIMIT_NPROC` (§5.4), `version`'s `seccomp` report (§5.5), and `incarnation` on every frame (§5.1). The egress image is unchanged. |
+| H2 | core | The device VAP and binding, **generated from DK1's canonical source**, and its parameter ConfigMap. Also: the PSA labels (`enforce=baseline`, `warn` / `audit=restricted`); the namespace claim annotation; the probe RuntimeClass `capybara-probe-runc`, which only dry-runs use (no `scheduling`, no `overhead`); default deny; the `capybara-device` SA and PriorityClass; the Role of spec §7.6 plus the read-only ClusterRole of §4.1. |
 | K2 | core | The `devices.kubernetes` fields of §10 in `config/schema.ts` |
 | (scope item) | both | Services, `openStream`, `privateHosts` (per-grant policy holes) and the in-place network update on Kubernetes. Not committed: the coordinator raises it at the phase 2 milestone. Not in DK1 or DK2. |
 
+**The migration (DK1, one new expand-only file).** Every `provider` and `resource_role` check that
+a `device-kubernetes` row meets is widened in it. Checks are dropped and re-added under explicit
+names, located through `pg_constraint`. Kubernetes allocations use two roles: `workspace` (the
+PVC) and `instance` (the device pod; its egress pod and policy carry the instance's allocation).
+
+| Table (live definition) | Check | Change |
+| --- | --- | --- |
+| `device_cleanup_routes` (0282:6) | `provider IN ('device-docker','device-e2b')` | adds `device-kubernetes` |
+| `device_cleanup_routes` (0282:11) | keyless only for `device-docker` | keyless for `device-docker` or `device-kubernetes` |
+| `device_create_intents` (0282:38) | `provider = 'device-docker' OR resource_role = 'instance'` | also `provider = 'device-kubernetes' AND resource_role IN ('instance','workspace')` |
+| `device_cleanup_resources` (0282:211) | `provider IN (…)` | adds `device-kubernetes` (its `engine_resource_id` pattern already admits UUIDs and PVC names) |
+| `device_cleanup_lookups` (0282:259) | role check as 0282:38 | as above |
+| `device_orphan_records` (0293:247, recreated there; 0282:373/378 are superseded) | `provider IN (…)` | adds `device-kubernetes` |
+| `device_orphan_records` (0293:257) | `provider = 'device-docker' OR resource_role IS NULL OR resource_role = 'instance'` | also `device-kubernetes` with `instance` / `workspace` |
+| `device_orphan_records` (0293 reason list) | `reason IN (…)` | adds `cluster_lost` (§7) |
+| `device_provider_allocations` (0293:102-106, `…_credential_check`) | keyless only for `device-docker` | keyless for `device-docker` or `device-kubernetes` |
+| `device_provider_allocations` (new column) | — | `kubernetes_incarnation text`, checked like 0302's `docker_incarnation` (`provider='device-kubernetes' AND resource_role='instance'`) |
+| new | — | `device_kubernetes_engines` (§7); `device_kubernetes_inventory_sightings` with RLS (§9); the owed-stop terminal state `orphaned_cluster_lost` wherever the stop state is checked |
+
+Unchanged on purpose: 0300's `docker_disk_mb` and 0302's `docker_incarnation` stay Docker-only
+(the PVC size is the disk limit), and 0294's E2B sightings table is untouched.
+
+**Code sites that hard-code the two providers today** (checked at `121b3fa42`). Each takes
+`device-kubernetes` / `kind: "kubernetes"` explicitly, never by an `else` branch:
+- `sandbox/provider-transports/contracts.ts:55`, `:98`: the `kind` unions.
+- `sandbox/provider-emergency-stop.ts`:
+  - `:121-122`;
+  - `:215-221`, the keyless refusal;
+  - `:233-249`, the route comparison, through `cloudStopCredentialRef`;
+  - `:308`, the provider-to-kind ternary, which becomes an explicit map;
+  - `:516-519`, the providers `recover()` treats as production;
+  - `:633`.
+- `sandbox/provider-inspection.ts:6`, `:48`, `:79`, `:95`.
+- `sandbox/providers.ts:204`, `:217-218`: the dispatch entry.
+- `sandbox/sandbox.service.ts:1399`, `:1862`, `:3917`.
+- `erasure/cloud-keys.ts:236-241`: the keyless pin, Docker-only today, so Kubernetes stops would
+  never discharge.
+- `erasure/cloud-staging.ts:139`, `:155`.
+- `erasure/cloud-recovery.ts:183` (the inventory kind; adds `kubernetes_pods_pvcs_policies`),
+  `:211`, `:459`.
+- `erasure/cloud-credential-retire.ts:184`, `:361`; `erasure/cloud-credentials.ts:162`.
+- `erasure/worker.ts:112`: `CloudErasureHost` is bound to `E2bCloudErasure` only, and becomes a
+  per-provider dispatch.
+- `extensions/isolated/`:
+  - `admission.ts:521-523`;
+  - `revision.ts:933`, `:1320`, `:2000-2042`;
+  - `tier.ts:302-315` (the exact npm name `@capybara-hq/plugin-device-kubernetes`);
+  - `codecs/device-provider.ts:116-161` (the transport's methods and declarations);
+  - `device-provider-broker.ts:60`, `:142`, `:265-283`, `:492`;
+  - `device-provider-credentials.ts:23`, `:50`, `:68`, `:85-176`;
+  - the engine rows in `device-docker-host.ts:371-391`, which get a Kubernetes twin.
+- `extensions/host.ts:6000`, `extensions/instance.ts:287`, `extensions/execution-realm.ts:103`.
+- `devices/grant-worker.ts:110`, `:284`; `device-access/viewer.ts:792`.
+- `db/kernel-schema.ts:3931`: the provider type.
+
 Tests (DK1 and H2):
 - golden step bodies for every row of §6.2;
-- the VAP fixtures of §3 and §4.2, each a named fixture. Among them, a device pod conforming in
-  every other way must be **refused** when its `runtimeClassName` is `runc`, is outside the
-  configured gVisor / `runv` set, or is missing. Baseline plus the VAP must refuse an extra
-  capability, privilege escalation and hostPath, and must admit DK1's builder output.
+- the VAP fixtures of §3 and §4.2, each a named fixture:
+  - a device pod conforming in every other way must be **refused** when its `runtimeClassName`
+    is `runc`, is outside the configured gVisor / `runv` set, or is missing;
+  - baseline plus the VAP must refuse an extra capability, privilege escalation and hostPath;
+  - an `UPDATE` that changes a pinned field, an added ephemeral container, and a foreign
+    `imagePullSecrets` entry must be refused;
+  - DK1's builder output must be admitted;
+- the probe counts a refusal only when it names `capybara-device-shape` or PodSecurity. A refusal
+  by anything else fails it, and so does a refused positive control;
+- the attest refuses on each of these, one at a time:
+  - a policy or binding that differs from the canonical source (`failurePolicy: Ignore`,
+    `validationActions: [Warn]`, a `matchResources` that misses the namespace);
+  - a namespace claim of another deployment;
+  - a config namespace that differs from the engine row's.
 
-Further DK1 tests: `verifyStop` holding on
-404 and on another UID, but not on a terminating pod with the target UID; no force delete
-anywhere (a unit check on every DELETE body); republication under the lease with the UID
-precondition, and no route during the gap; exec frames refused past the limits and on a wrong
-subprotocol; sweep decisions (a dead allocation seen twice deleted, a live one kept, unknown
-counted); enrollment races (one row, one audit event). Container tests run against the fake API
-server (C1's `startFakeKubernetes`, extended with exec, PVCs and NetworkPolicies). Live tests on
-k3s run only with `CAPYBARA_TEST_K8S_KUBECONFIG`.
+Further DK1 tests:
+- **`verifyStop`:**
+  - holds on 404 and on another UID in the target engine's namespace;
+  - does not hold on a terminating pod with the target UID;
+  - does not hold for a target of a retired engine, or after a cluster UID or namespace change.
+- **Cluster lost:** `--cluster-lost` moves the live allocations to `cluster_lost` orphans and
+  their owed stops to `orphaned_cluster_lost`, never `stopped`, with one audit event. Plain
+  re-enrollment is refused while allocations live.
+- **Exec:** a result from a pod whose UID changed before or after the stream is unknown; a frame
+  with a stale `incarnation` is refused by the agent; frames are refused past the limits and on a
+  wrong subprotocol.
+- **No force delete:** a unit check on every DELETE body.
+- **Republication:** under the lease with the UID precondition, and no route during the gap.
+- **Keyless:** NULL ↔ `""` only through `cloudStopCredentialRef`.
+- **Sweep:** a dead allocation seen twice in durable sightings is deleted, a live one kept, and
+  unknown objects counted.
+- **Enrollment races:** one row and one audit event.
+
+Container tests run against the fake API server (C1's `startFakeKubernetes`, extended with exec,
+PVCs, NetworkPolicies and admission dry-runs). Live tests on k3s run only with
+`CAPYBARA_TEST_K8S_KUBECONFIG`.
 
 ## AGENTS.md rules touched
 
@@ -739,8 +915,10 @@ k3s run only with `CAPYBARA_TEST_K8S_KUBECONFIG`.
 - **Multi-replica discipline:** no attest or cluster fact is cached in process across calls, and
   the sweep and probes are `@LockedInterval` jobs in `WorkerModule`. Enrollment is
   `@Transactional()` with its lock outside the transaction.
-- **Migrations:** one platform table without `org_id` and without an extension login grant, and
-  a new migration that widens 0293's keyless check (0293 itself is immutable).
+- **Migrations:** one new expand-only migration. It widens every provider and role check that
+  `device-kubernetes` meets and adds the platform engine table (no `org_id`, no extension
+  grant). It also adds the org-scoped sightings table, which ships, enables and forces its RLS
+  policy in the same migration. Applied migrations are immutable.
 - **Config:** the `devices.kubernetes.*` fields are `platformOnly` and not hot; K2 adds them.
 - **Plugins and the catalog:** the images and `agentDigest` are pinned inside the reviewed
   archive, and the operator's VAP parameters must equal them.
