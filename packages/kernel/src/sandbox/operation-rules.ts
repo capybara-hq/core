@@ -28,8 +28,9 @@ import { ownerRefusalOpts } from "./machine-write-roots.js";
 import { NetworkGrants } from "./network-grants.js";
 import { assertAuthorityHeld, PermissionAuthorityLock } from "./permission-authority-lock.js";
 import { PermissionFacts } from "./permission-facts.js";
-import { effectiveHosts } from "./public-network.js";
 import { withinDirectory } from "./review/permission-candidate.js";
+
+export { assertNetworkCapability, baselineRules } from "./baseline-rules.js";
 
 /**
  * Where a conversation works on a device (project root spec §4.3): its working root (the bound
@@ -71,35 +72,6 @@ export function validOwnerWorkspace(
   return home === null
     ? workspace.endsWith(suffix)
     : plainRoot(home) && workspace === `${home === "/" ? "" : home}${suffix}`;
-}
-
-/** Capability is required even for an empty allowlist. The configured target can be
- * larger than the actual rules installed on this instance, so do not encode it here. */
-export function assertNetworkCapability(
-  declarations: DeviceProviderDeclarations,
-  kind: "open-public" | "allowlist",
-): void {
-  if (!declarations.owner && kind === "allowlist" && !declarations.egressAllowlist)
-    throw new ApiError(
-      "device.provider_no_allowlist",
-      "This provider cannot enforce the organization's device network allowlist. Choose a device whose provider supports allowlists or ask an admin to review the deviceNetwork setting.",
-    );
-}
-
-/** Lifecycle and service calls get no conversation or run authority. */
-export function baselineRules(
-  declarations: DeviceProviderDeclarations,
-  network: { kind: "open-public" | "allowlist"; hosts: readonly string[] },
-): OperationRules {
-  assertNetworkCapability(declarations, network.kind);
-  return parseOperationRules({
-    writeRoots: declarations.owner ? [] : "instance",
-    privateHosts: [],
-    publicNetwork:
-      declarations.owner || network.kind === "open-public"
-        ? "open"
-        : { allowlist: effectiveHosts(network.hosts) },
-  });
 }
 
 /**

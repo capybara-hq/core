@@ -20,7 +20,7 @@ import { IsolatedRpcError, RpcByteChunk } from "./rpc.js";
 export const HTTP_EXCHANGE_WAIT_MS = 20_000;
 
 /** Waits for `promise`, answering `{ waiting: true }` after `ms`; rejects when `signal` aborts. */
-async function bounded<T>(
+export async function bounded<T>(
   promise: Promise<T>,
   signal: AbortSignal,
   ms: number,

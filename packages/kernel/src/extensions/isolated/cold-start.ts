@@ -1,4 +1,10 @@
+import type { KubernetesImages } from "./device-kubernetes-host.js";
 import { IsolatedRpcError } from "./rpc-frame.js";
+
+const images = new WeakMap<object, KubernetesImages>();
+export function kubernetesImagesOf(point: object) {
+  return images.get(point);
+}
 
 /**
  * How long an isolated call may take to reach a ready lane before it fails with
@@ -20,8 +26,13 @@ const isolatedPoints = new WeakSet<object>();
 const isolatedRevisions = new WeakMap<object, string>();
 
 /** Records `impl` as an isolated extension point implementation (isolated/revision.ts only). */
-export function markIsolatedPoint<T extends object>(impl: T, revision?: string): T {
+export function markIsolatedPoint<T extends object>(
+  impl: T,
+  revision?: string,
+  pins?: KubernetesImages,
+): T {
   isolatedPoints.add(impl);
+  if (pins) images.set(impl, pins);
   if (revision) isolatedRevisions.set(impl, revision);
   return impl;
 }
@@ -42,6 +53,8 @@ export function isIsolatedPoint(impl: unknown): boolean {
  */
 export function inheritIsolatedPoint(impl: object, wrapper: object): void {
   if (isolatedPoints.has(impl)) isolatedPoints.add(wrapper);
+  const pins = images.get(impl);
+  if (pins) images.set(wrapper, pins);
   const revision = isolatedRevisions.get(impl);
   if (revision) isolatedRevisions.set(wrapper, revision);
 }

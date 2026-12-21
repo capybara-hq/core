@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { EnginePlacement } from "../../sandbox/device-engine-pairing/routes.js";
 
 // A port belongs to a registry before the first slash. A tag before @ is never a pin.
-const image = z
+export const pinnedDeviceImage = z
   .string()
   .max(255 + 72)
   .regex(
@@ -15,7 +15,7 @@ const deployment = z.strictObject({
     .regex(/^cap-[a-z0-9][a-z0-9_.-]{0,62}$/)
     .refine((v) => !v.startsWith("cap-device-"))
     .default("cap-sandbox"),
-  sandboxImage: image.optional(),
+  sandboxImage: pinnedDeviceImage.optional(),
   deniedCidrs: z
     .array(z.union([z.cidrv4(), z.cidrv6()]))
     .max(64)
@@ -27,6 +27,12 @@ const deployment = z.strictObject({
     .optional()
     .overwrite((v) => (v === "local" ? undefined : v)),
 });
+export const kubernetesDeployment = deployment.pick({
+  sandboxImage: true,
+  deniedCidrs: true,
+  refuseOpenNetwork: true,
+});
+
 /** The isolated admission schema cannot execute the plugin's refinements. */
 export function reviewedDockerConfig(value: unknown, placement: EnginePlacement["kind"]) {
   const result = deployment.safeParse(value);

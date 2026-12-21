@@ -49,6 +49,7 @@ import {
   resolveCloudCredentials,
 } from "./device-provider-credentials.js";
 import type { DeviceStreamHold } from "./device-provider-stream.js";
+import { bounded, HTTP_EXCHANGE_WAIT_MS } from "./http-exchange.js";
 import type { Invocation, IsolatedLanes } from "./lanes.js";
 import { IsolatedRpcError } from "./rpc-frame.js";
 
@@ -253,7 +254,7 @@ function prepare(
     };
   }
   requireBound(
-    store &&
+    (engine.kind === "device-kubernetes" || store) &&
       !bound.connection &&
       engine.work.method === bound.method &&
       !("secretEnv" in engine.work) &&
@@ -262,6 +263,73 @@ function prepare(
   );
   const id = randomUUID();
   const localIds = bound.method === "create" || bound.method === "createFileSystem" ? [] : [id];
+  if (engine.kind === "device-kubernetes") {
+    const work = { ...engine.work, ...credentials };
+    const step = { step: work.method, localIds };
+    return {
+      step,
+      async dispatch(active) {
+        const owner = { ...active, method: work.method };
+        const { kubernetesRoute, kubernetesTransport } = await engine.load();
+        const auth = await resolveCloudCredentials(owner, engine);
+        requireBound(auth.kind === engine.kind && engine.call.method === work.method);
+        const route = await kubernetesRoute(
+          engine.host,
+          engine.profile,
+          engine.bind,
+          engine.verifiedIncarnation,
+        );
+        try {
+          await owner.check();
+          requireBound(
+            route.engineId === engine.profile.identity.engineId &&
+              route.deploymentId === engine.host.deploymentId &&
+              route.origin === `kubernetes:${engine.host.config.namespace}`,
+          );
+          const guarded = {
+            ...route,
+            // The transport attests before its first request. From that point a
+            // missing receipt cannot distinguish an unsent operation from a lost reply.
+            async attest(signal: AbortSignal) {
+              const proof = await route.attest(signal);
+              attempt(true);
+              return proof;
+            },
+          };
+          const result = await kubernetesTransport(
+            guarded,
+            engine.profile,
+            owner,
+            work,
+            id,
+            engine.skillsSync,
+          ).dispatch(owner, step);
+          observe({ call: engine.call, outcome: dockerOutcome(engine.call, result.value) });
+          return { accepted: true } as const;
+        } catch (error) {
+          // Preserve the host's exclusive-lease upgrade before generic not-sent handling.
+          if (republishRefusal(error)) throw error;
+          if (
+            !(
+              error instanceof StaleFenceError ||
+              error instanceof SandboxGoneError ||
+              error instanceof FileSystemGoneError ||
+              isDeviceRequestNotSent(error)
+            )
+          )
+            throw error;
+          observe({
+            call: engine.call,
+            outcome: { method: engine.call.method, ok: false, error: publicFailure(error) },
+          });
+          return { accepted: true } as const;
+        } finally {
+          await route.close();
+        }
+      },
+    };
+  }
+  requireBound(store);
   if (engine.kind === "device-docker") {
     const route = {
       ...engine.route,
@@ -390,19 +458,36 @@ export async function dispatchDeviceStep(
       codec.signal,
       ticket.bound.signal,
     ]);
+    let handedOff = false;
     try {
-      const result = await withOrgScope(orgId, () =>
+      const pending = withOrgScope(orgId, () =>
         untilAborted(
           ticket.run(args[1], linked.signal, () => host.current(), scope.authoritySignal),
           linked.signal,
         ),
       );
+      // A launch or command can outlive a unary child callback. Give the child
+      // a one-use wait handle for the same result, never another dispatch.
+      const result =
+        host.plugin === "device-kubernetes" && scope.lease
+          ? await bounded(pending, linked.signal, HTTP_EXCHANGE_WAIT_MS)
+          : await pending;
       requireBound(!linked.signal.aborted && host.current());
+      if ("waiting" in result) {
+        const wait = new Ticket(ticket.bound, async (step) => {
+          requireBound(step === null);
+          return pending;
+        });
+        const waiting = codec.issueHandle(wait);
+        handedOff = true;
+        void pending.then(linked.dispose, linked.dispose);
+        return checkControlReply({ waiting });
+      }
       const reply = checkControlReply({ ok: true, value: result.projection });
       result.accept();
       return reply;
     } finally {
-      linked.dispose();
+      if (!handedOff) linked.dispose();
     }
   } catch (error) {
     return { ok: false, error: publicFailure(error) };
@@ -489,7 +574,9 @@ async function invokeBound(
     const stdin = inputs.secureInput;
     // Give malformed Docker stdin its fixed host diagnostic before generic pin validation.
     const credentials = pinCredentials(
-      effectiveConfig.engine.kind === "device-docker" && stdin
+      (effectiveConfig.engine.kind === "device-docker" ||
+        effectiveConfig.engine.kind === "device-kubernetes") &&
+        stdin
         ? { ...inputs, secureInput: () => checkedDockerInput(stdin()) }
         : inputs,
       (v) => protectedValues.add(v),
@@ -536,7 +623,12 @@ async function invokeBound(
     await check();
     const callback = `device-provider.${bound.method}`;
     const deviceWork = bound.method === "exec" ? "exec" : deviceControlFor(callback);
-    const limits = deviceProviderCodec.methods[bound.method];
+    const limits =
+      deviceProviderCodec.methods[
+        bound.provider === "device-kubernetes" && bound.method === "create"
+          ? "create.leased"
+          : bound.method
+      ];
     const scope: Invocation = {
       mode,
       orgId,
@@ -548,7 +640,16 @@ async function invokeBound(
       ...(deviceWork && { deviceWork }),
       ...("lease" in limits && {
         work: "stream",
-        lease: { hardMs: Math.min(limits.maxTimeoutMs, codec.remainingMs()) },
+        // Before laneReady, codec.remainingMs() covers only lane startup. The lane
+        // still enforces the codec deadline after switching to the method budget.
+        lease: {
+          hardMs: Math.min(
+            limits.maxTimeoutMs,
+            bound.provider === "device-kubernetes"
+              ? bound.parentDeadline - performance.now()
+              : codec.remainingMs(),
+          ),
+        },
       }),
     };
     const ticket = new Ticket(bound, async (step, signal, current, authoritySignal) => {

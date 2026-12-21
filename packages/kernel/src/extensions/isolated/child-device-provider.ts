@@ -28,12 +28,18 @@ async function relay(
   if (args.length !== 3 || typeof args[0] !== "string") return refuse();
   const call = args[2] as DeviceCall;
   if (call?.method !== method) return refuse();
-  const reply = await broker<{ ok: true; value: DeviceOutcome } | { ok: false }>(
-    "device",
-    deviceBrokerMethod(method),
-    [args[0], args[1]],
-    signal,
-  );
+  type Reply = { ok: true; value: DeviceOutcome } | { ok: false } | { waiting: string };
+  let reply = await broker<Reply>("device", deviceBrokerMethod(method), [args[0], args[1]], signal);
+  while (reply && "waiting" in reply) {
+    signal.throwIfAborted();
+    if (typeof reply.waiting !== "string") return refuse();
+    reply = await broker<Reply>(
+      "device",
+      deviceBrokerMethod(method),
+      [reply.waiting, null],
+      signal,
+    );
+  }
   if (!reply?.ok || reply.value.method !== method) return refuse();
   // The host built and sent this request and holds the observed outcome. The child
   // relays the projection unchanged; any other value fails the host's exact match.

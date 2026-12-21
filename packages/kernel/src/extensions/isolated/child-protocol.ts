@@ -120,8 +120,11 @@ export function deviceControlFor(callback: string): DeviceControl | undefined {
 export function invocationUsesConfig(callback: string, plugin?: string): boolean {
   return (
     !deviceControlFor(callback) &&
-    // E2B only relays tickets. Its required deployment fields stay in the host.
-    !(plugin === "device-e2b" && callback.startsWith("device-provider.")) &&
+    // These providers relay tickets. Their deployment fields stay in the host.
+    !(
+      (plugin === "device-e2b" || plugin === "device-kubernetes") &&
+      callback.startsWith("device-provider.")
+    ) &&
     callback !== "trigger-source.subjectLink" &&
     callback !== "object-store" &&
     callback !== "push-provider.apps" &&
@@ -175,6 +178,7 @@ function invokeSchema(plugin?: string) {
 }
 export const childInvokeSchema = invokeSchema();
 export const e2bChildInvokeSchema = invokeSchema("device-e2b");
+export const kubernetesChildInvokeSchema = invokeSchema("device-kubernetes");
 
 export type ChildInvoke = z.infer<typeof childInvokeSchema>;
 

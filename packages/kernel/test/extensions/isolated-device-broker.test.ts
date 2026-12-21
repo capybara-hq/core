@@ -108,6 +108,7 @@ function fixture(
   steps: Steps = statSteps,
   keys: Record<string, string> = {},
   plugin = identity.provider,
+  laneStartBudgetMs?: number,
 ) {
   const parent = new AbortController(),
     holder = new AbortController();
@@ -129,6 +130,7 @@ function fixture(
   const codec = new CodecInvocation<unknown, unknown>(local ? gatewayLane : lane, {
     parentDeadline: call.parentDeadline,
     maxTimeoutMs: 30000,
+    ...(laneStartBudgetMs && { laneStartBudgetMs }),
     maxReferences: 16,
     now,
     signal: link.signal,
@@ -1293,3 +1295,190 @@ it.each(["broker", "in-process"])(
     f.endpoint.done();
   },
 );
+
+it.each(["success", "forged", "lost", "gone", "notSent", "republish"] as const)(
+  "brokers a Kubernetes step with host-only results and closes its route (%s)",
+  async (scenario) => {
+    const provider = "device-kubernetes";
+    const f = fixture(false, undefined, statSteps, {}, provider);
+    const pod = id(8);
+    const call = { ...f.call, provider, instanceId: pod };
+    const row = {
+      provider,
+      org_id: identity.orgId,
+      device_id: identity.deviceId,
+      allocation_id: identity.allocationId,
+      engine_id: identity.engineId,
+      deployment_id: identity.deploymentId,
+      resource_role: "instance",
+      instance_generation: identity.generation,
+      fence: identity.fence,
+      parent_fs_allocation_id: id(2),
+      kubernetes_incarnation: "verified",
+      engine_resource_id: pod,
+      credential_origin: "keyless",
+      cleanup_credential_ref: null,
+      state: "bound",
+    };
+    const query = { selectAll: () => query, where: () => query, executeTakeFirst: async () => row };
+    const close = vi.fn(async () => {});
+    const attest = vi.fn(async () => {});
+    const kubernetesRoute = vi.fn(async () => ({
+      ...identity,
+      origin: "kubernetes:devices",
+      attest,
+      close,
+    }));
+    const refusal = new NetworkRepublishRequiredError(net.publicNetwork, net.networkFence);
+    const kubernetesTransport = vi.fn((route: { attest: (s: AbortSignal) => Promise<void> }) => ({
+      dispatch: async () => {
+        await route.attest(call.signal);
+        if (scenario === "republish") throw refusal;
+        if (scenario === "lost") throw new Error("connection closed");
+        if (scenario === "gone") throw new sdk.SandboxGoneError("gone");
+        if (scenario === "notSent") throw new sdk.DeviceRequestNotSentError("refused");
+        return { value: { size: 17, isDir: false } };
+      },
+    }));
+
+    const run = withOrgScope(lane.orgId, () =>
+      runDeviceBroker(call, {
+        codec: f.codec,
+        effective: async () => ({
+          engine: {
+            kind: provider,
+            load: async () => ({ kubernetesRoute, kubernetesTransport }),
+            host: {
+              deploymentId: identity.deploymentId,
+              db: { selectFrom: () => query },
+              config: { namespace: "devices" },
+            },
+            profile: {
+              ...profile,
+              runtime: "runsc",
+              identity: { ...identity, provider, resourceId: pod },
+              incarnation: "verified",
+            },
+            call: { method: "stat", args: { h: { id: pod }, path: stat.path } },
+            work: stat,
+          } as never,
+        }),
+        lanes: {
+          invoke: async (_, issue, scope) => {
+            const args = typeof issue === "function" ? issue() : issue;
+            expect(args[1]).toEqual({ step: "stat", localIds: [expect.any(String)] });
+            const reply = (await f.broker(
+              "broker.device.step",
+              [...args],
+              scope,
+              call.signal,
+              lane,
+            )) as { value: unknown };
+            expect(reply.value).toEqual({ method: "stat", receipt: expect.any(String) });
+            return scenario === "forged" ? null : reply.value;
+          },
+        },
+      }),
+    );
+    if (scenario === "republish") await expect(run).rejects.toBe(refusal);
+    else if (scenario === "lost" || scenario === "forged")
+      await expect(run).rejects.toThrow(unknown);
+    else if (scenario === "success")
+      await expect(run).resolves.toMatchObject({ ok: true, value: { size: 17, isDir: false } });
+    else await expect(run).resolves.toMatchObject({ ok: false, error: { kind: scenario } });
+    expect(close).toHaveBeenCalledOnce();
+    closed(f);
+  },
+);
+
+it("waits across unary callbacks for one Kubernetes launch without replaying its ticket", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  const provider = "device-kubernetes";
+  const f = fixture(false, undefined, statSteps, {}, provider, 10000);
+  const call = {
+    ...f.call,
+    provider,
+    instanceId: `cap-device-${identity.deviceId}-g${identity.generation}`,
+    method: "create" as const,
+  };
+  const row = {
+    provider,
+    org_id: identity.orgId,
+    device_id: identity.deviceId,
+    allocation_id: identity.allocationId,
+    engine_id: identity.engineId,
+    deployment_id: identity.deploymentId,
+    resource_role: "instance",
+    instance_generation: identity.generation,
+    fence: identity.fence,
+    parent_fs_allocation_id: id(2),
+    kubernetes_incarnation: null,
+    engine_resource_id: null,
+    credential_origin: "keyless",
+    cleanup_credential_ref: null,
+    state: "reserved",
+  };
+  const query = { selectAll: () => query, where: () => query, executeTakeFirst: async () => row };
+  let release!: () => void;
+  const launched = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const dispatch = vi.fn(async () => {
+    await launched;
+    return { value: { resourceId: id(8) } };
+  });
+  const close = vi.fn(async () => {});
+  try {
+    const run = withOrgScope(lane.orgId, () =>
+      runDeviceBroker(call, {
+        codec: f.codec,
+        effective: async () => ({
+          engine: {
+            kind: provider,
+            load: async () => ({
+              kubernetesRoute: async () => ({ ...identity, origin: "kubernetes:devices", close }),
+              kubernetesTransport: () => ({ dispatch }),
+            }),
+            host: {
+              deploymentId: identity.deploymentId,
+              db: { selectFrom: () => query },
+              config: { namespace: "devices" },
+            },
+            profile: {
+              ...profile,
+              runtime: "runsc",
+              identity: { ...identity, provider, resourceId: "" },
+            },
+            call: { method: "create", args: { name: `cap-device-${identity.deviceId}` } },
+            work: { method: "create", publicNetwork: "open" },
+          } as never,
+        }),
+        lanes: {
+          invoke: async (_, issue, scope) => {
+            expect(scope.lease?.hardMs).toBe(30000);
+            f.codec.laneReady();
+            const args = typeof issue === "function" ? issue() : issue;
+            const step = (params: unknown[]) =>
+              f.broker("broker.device.step", params, scope, call.signal, lane);
+            const first = step([...args]);
+            await vi.advanceTimersByTimeAsync(20000);
+            const waiting = (await first) as { waiting: string };
+            expect(waiting.waiting).toBeTypeOf("string");
+            expect(await step([...args])).toMatchObject({ ok: false });
+            release();
+            const reply = (await step([waiting.waiting, null])) as { value: unknown };
+            expect(await step([waiting.waiting, null])).toMatchObject({ ok: false });
+            return reply.value;
+          },
+        },
+      }),
+    );
+    await expect(run).resolves.toMatchObject({ ok: true, value: { id: id(8) } });
+    expect(dispatch).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
+    closed(f);
+  } finally {
+    release();
+    vi.useRealTimers();
+  }
+});

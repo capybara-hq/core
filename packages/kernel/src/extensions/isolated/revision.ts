@@ -232,6 +232,13 @@ import {
 } from "./device-docker-host.js";
 import type { E2bRowDeps } from "./device-e2b-host.js";
 import {
+  hasKubernetesRow,
+  type KubernetesHost,
+  type KubernetesImages,
+  reviewedKubernetesImages,
+  takeKubernetesRow,
+} from "./device-kubernetes-host.js";
+import {
   type DeviceEngine,
   dispatchDeviceStep,
   runDeviceBroker,
@@ -865,6 +872,7 @@ interface RevisionOptions {
    */
   deviceEngines?:
     | {
+        kubernetes?: () => KubernetesHost | undefined;
         docker?: (bound: BoundDeviceCall) => DockerRowDeps | undefined;
         e2b?: () => E2bRowDeps | undefined;
       }
@@ -934,7 +942,9 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
     if (
       !deviceRegistration ||
       (manifest.permissions?.net && "deviceEngine" in manifest.permissions.net) ||
-      ((manifest.name === "device-e2b" || manifest.name === "device-docker") &&
+      ((manifest.name === "device-e2b" ||
+        manifest.name === "device-docker" ||
+        manifest.name === "device-kubernetes") &&
         (options.devicePublisher?.plugin !== manifest.name ||
           options.devicePublisher.version !== manifest.version ||
           options.devicePublisher.revision !== options.revision)) ||
@@ -949,6 +959,16 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
         manifest.permissions.dialIn.protocol !== DEVICE_DIAL_IN_PROTOCOL)
     )
       throw new IsolatedRpcError("refused");
+  }
+  let kubernetesImages: KubernetesImages | undefined;
+  if (manifest.name === "device-kubernetes") {
+    if (
+      !deviceRegistration ||
+      options.backend.kind !== "kubernetes" ||
+      !options.deviceEngines?.kubernetes
+    )
+      throw new Error("isolation_unavailable");
+    kubernetesImages = await reviewedKubernetesImages(options.package);
   }
   // a configuration that would reach PostgreSQL without verified TLS refuses the start here
   const upstream = await resolveUpstreamTarget({
@@ -1169,6 +1189,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
             codecSinkBudget: options.codecSinkBudget,
             policyInputBudget: options.policyInputBudget,
             deviceEngines: options.deviceEngines,
+            kubernetesImages,
             network: options.broker.network,
             storageGate: options.storageGate,
             deploymentSchema: config?.deployment,
@@ -1322,7 +1343,7 @@ const SIGN_IN_ADMISSION: AdmissionIdentity = Object.freeze({ signIn: true });
 
 type FixtureIO = { gateway: LocalGateway; ceiling?: MachineConsent; timeoutMs: number };
 export function deviceWriteLimit(provider: string, io?: FixtureIO) {
-  if (provider === "device-docker") return 6 * 1024 * 1024;
+  if (provider === "device-docker" || provider === "device-kubernetes") return 6 * 1024 * 1024;
   if (provider === "device-e2b") return 8 * 1024 * 1024;
   return io ? Math.floor((io.gateway.maxFrameBytes * 3) / 4) : 0;
 }
@@ -1336,6 +1357,7 @@ export function deviceProviderRoles(
 ): readonly ServingRole[] {
   return bound.method === "report" ||
     hasDockerRow(bound) ||
+    hasKubernetesRow(bound) ||
     (dialIn && bound.connection && io && bound.method !== "openStream")
     ? ["worker", "api", "gateway"]
     : ["gateway"];
@@ -1589,6 +1611,7 @@ async function bind(
     codecSinkBudget,
     policyInputBudget,
     deviceEngines,
+    kubernetesImages,
   }: Pick<
     RevisionOptions,
     | "manifest"
@@ -1600,6 +1623,7 @@ async function bind(
     | "policyInputBudget"
     | "storageGate"
   > & {
+    kubernetesImages: KubernetesImages | undefined;
     pushBroker: PushBroker | undefined;
     network: RevisionOptions["broker"]["network"];
     deploymentSchema: z.core.$ZodType | undefined;
@@ -1692,7 +1716,14 @@ async function bind(
     const method: CodecMethod | undefined =
       descriptor.kind === "hook.policy"
         ? { maxTimeoutMs: CODEC_RPC_CEILING_MS }
-        : codecCall && codecRegistry.get(codecCall.point)?.methods[codecCall.method];
+        : codecCall &&
+          codecRegistry.get(codecCall.point)?.methods[
+            manifest.name === "device-kubernetes" &&
+            codecCall.device &&
+            codecCall.method === "create"
+              ? "create.leased"
+              : codecCall.method
+          ];
     if (codecCall && (!method || (!codecCall.deployment && orgId === undefined))) {
       throw new IsolatedRpcError("refused");
     }
@@ -2084,6 +2115,9 @@ async function bind(
                         },
                       };
                     },
+                    async () => ({
+                      engine: takeKubernetesRow(bound, call, deviceEngines?.kubernetes?.(), config),
+                    }),
                   );
                   if ("close" in resolved) closeDocker = resolved.close;
                   return resolved;
@@ -2323,7 +2357,10 @@ async function bind(
           }),
         );
       }
-      ctx.provide(deviceProviderCodec.point, markIsolatedPoint(checked, revision));
+      ctx.provide(
+        deviceProviderCodec.point,
+        markIsolatedPoint(checked, revision, kubernetesImages),
+      );
       break;
     }
     case "http.route": {

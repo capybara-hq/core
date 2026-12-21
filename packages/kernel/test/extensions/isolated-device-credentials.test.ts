@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { startTestPostgres } from "@capybara-hq/testing";
+import { startTestPostgres, startTestRedis } from "@capybara-hq/testing";
+import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { createKeyring } from "../../src/ctx/secrets.js";
@@ -14,7 +15,9 @@ import { CodecInvocation } from "../../src/extensions/isolated/codecs/index.js";
 import { runDeviceBroker } from "../../src/extensions/isolated/device-provider-broker.js";
 import { resolveCloudCredentials } from "../../src/extensions/isolated/device-provider-credentials.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { LockService } from "../../src/infra/lock/lock.service.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
+import { createLogger } from "../../src/log.js";
 import { DockerAllocations } from "../../src/sandbox/docker-allocations.js";
 import type { BoundDeviceCall } from "../../src/sandbox/provider-dispatch.js";
 import { bindDeviceCall, e2bAllocationMarker } from "../../src/sandbox/provider-dispatch.js";
@@ -670,5 +673,409 @@ it("recovers the original resource sizes on a second replica and fences allocati
         .where("device_id", "=", deviceId)
         .execute(),
     ).toEqual([{ state: "retired" }, { state: "retired" }]);
+  });
+});
+
+it("fences Kubernetes reservations, network repair, policy publication and cleanup", async ({
+  onTestFinished,
+}) => {
+  const { KubernetesAllocations } = await import("../../src/sandbox/kubernetes-allocations.js");
+  const provider = "device-kubernetes";
+  const { orgId, accountId } = await seedConversation(raw);
+  const { DeviceKubernetesEnrollment } = await import("../../src/sandbox/kubernetes/enrollment.js");
+  const rd = await startTestRedis();
+  const redis = new Redis(rd.url);
+  onTestFinished(async () => {
+    redis.disconnect();
+    await rd.stop();
+  });
+  const enrollment = new DeviceKubernetesEnrollment(
+    h.db,
+    h.txHost,
+    new LockService(redis, createLogger("error")),
+    {} as never,
+  );
+  const signal = new AbortController().signal;
+  const namespace = "capybara-devices";
+  const deploymentId = randomUUID();
+  vi.spyOn(enrollment, "measure").mockResolvedValue({
+    clusterUid: randomUUID(),
+    deploymentId,
+    namespace,
+  });
+  // The first device is admitted after automatic enrollment, before any reservation.
+  const { engineId } = await enrollment.current(signal);
+  const deviceId = await seedDevice(raw, orgId, accountId, provider);
+  const db = kernelDb(raw);
+  const name = `cap-device-${deviceId}`;
+  await db
+    .insertInto("device_instances")
+    .values({ org_id: orgId, device_id: deviceId, provider, generation: 1, status: "creating" })
+    .execute();
+  const limits = { cpu: 2, memoryMb: 512, diskMb: 2048, maxCommandSeconds: 60 };
+  const pins = {
+    sandboxImage: `example.org/sandbox@sha256:${"a".repeat(64)}`,
+    egressImage: `example.org/egress@sha256:${"b".repeat(64)}`,
+    agentDigest: "c".repeat(64),
+  };
+  const base = {
+    orgId,
+    deviceId,
+    provider,
+    exclusive: true,
+    check: async () => {},
+    signal,
+  } as unknown as BoundDeviceCall;
+  const allocations = new KubernetesAllocations(h.db, h.txHost, enrollment, {
+    get: () => ({
+      devices: { kubernetes: { namespace, storageClass: "block" } },
+      deployment: { id: deploymentId },
+      sandbox: { limits: { maxCpu: 8, maxMemoryMb: 4096 } },
+    }),
+  } as never);
+  await withOrgScope(orgId, async () => {
+    const fs = await allocations.prepare(
+      { ...base, method: "createFileSystem" },
+      { method: "createFileSystem", args: { name, limits } },
+      {},
+      pins,
+      false,
+    );
+    if (!fs) throw Error("Missing workspace");
+    await expect(fs.deps.bind(fs.binding.generation, "foreign", signal)).rejects.toThrow();
+    await fs.deps.bind(fs.binding.generation, name, signal);
+    await db
+      .updateTable("device_instances")
+      .set({ fs_handle: JSON.stringify({ id: name }), fs_status: "ready" })
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .execute();
+    const args = {
+      name,
+      limits,
+      fileSystem: { id: name },
+      rules: { publicNetwork: "open" as const, writeRoots: "instance" as const, privateHosts: [] },
+      fence: { token: 1 },
+    };
+    const create = (check = base.check) =>
+      allocations.prepare(
+        { ...base, check, method: "create" },
+        { method: "create", args },
+        {},
+        pins,
+        false,
+      );
+    const instance = await create();
+    if (!instance) throw Error("Missing instance");
+    expect(instance.deps.profile.fileSystem.allocationId).toBe(fs.binding.generation);
+    await expect(instance.deps.verifiedIncarnation("early")).rejects.toThrow();
+    const pod = randomUUID();
+    await expect(
+      instance.deps.bind(instance.binding.generation, "not-a-uid", signal),
+    ).rejects.toThrow();
+    await instance.deps.bind(instance.binding.generation, pod, signal);
+    await instance.deps.verifiedIncarnation("first");
+    await expect(instance.deps.verifiedIncarnation("replacement")).rejects.toThrow();
+    const { KubernetesDispatch } = await import("../../src/sandbox/kubernetes-dispatch.js");
+    const { markIsolatedPoint } = await import("../../src/extensions/isolated/cold-start.js");
+    const { WORKER_AUTHORITY, accountAuthority } = await import(
+      "../../src/sandbox/device-call-authority.js"
+    );
+    const { DOCKER_TRANSPORT_DECLARATIONS: declarations, DOCKER_TRANSPORT_METHODS } = await import(
+      "../../src/sandbox/provider-transports/docker.js"
+    );
+    const { baselineRules } = await import("../../src/sandbox/operation-rules.js");
+    const { sandboxLeasesFor, sandboxServiceFor } = await import("../helpers/sandbox.js");
+    const stat = vi.fn(async () => ({ size: 0, isDir: true }));
+    const point = markIsolatedPoint(
+      {
+        ...Object.fromEntries([...DOCKER_TRANSPORT_METHODS].map((m) => [m, vi.fn()])),
+        stat,
+        declarations,
+      },
+      "revision",
+      pins,
+    );
+    const current = {
+      isolated: true,
+      signal,
+      config: {},
+      confirmKubernetesProvider: async () => true,
+    };
+    const dispatch = new KubernetesDispatch(
+      { servingDeviceInstance: () => current } as never,
+      {} as never,
+      allocations,
+    );
+    const facade = dispatch.facade({
+      plugin: provider,
+      impl: point,
+      inflight: { run: (s: AbortSignal, fn: (s: AbortSignal) => unknown) => fn(s) },
+    } as never);
+    const entry = { plugin: provider, version: "1", impl: facade() };
+    const leases = sandboxLeasesFor({ redis, log: {} });
+    const service = sandboxServiceFor({
+      db,
+      redis,
+      leases,
+      log: {},
+      providers: () => [entry],
+      config: () => ({ sandbox: { lockWaitSeconds: 5 } }) as never,
+    });
+    Object.assign(service["providers"], {
+      bound: (_: unknown, scope: Parameters<typeof facade>[0]) => ({
+        ...entry,
+        impl: facade(scope),
+      }),
+    });
+    const applied = {
+      mode: "sandbox" as const,
+      network: { kind: "allowlist" as const, hosts: ["example.org"] },
+    };
+    const want = {
+      ...limits,
+      mode: "sandbox" as const,
+      network: { kind: "open-public" as const, hosts: [] },
+    };
+    const prior = baselineRules(declarations, applied.network);
+    const target = baselineRules(declarations, want.network);
+    vi.spyOn(service, "devicePolicy").mockResolvedValue({ ...applied, allowedMode: "sandbox" });
+    const handle = { id: pod };
+    const ctx = { orgId, deviceId };
+    const original = await db
+      .updateTable("device_instances")
+      .set({
+        handle: JSON.stringify(handle),
+        status: "running",
+        generation: 2,
+        instance_limits: JSON.stringify({ ...applied, docker: limits, networkGeneration: 1 }),
+      })
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+    // A confirmed publication keeps its token across unrelated generation increments.
+    expect(
+      await service["republishNetwork"](
+        ctx as never,
+        entry,
+        { handle, createdAt: original.created_at.getTime() },
+        signal,
+      ),
+    ).toBe(true);
+    expect(stat).toHaveBeenCalledWith(
+      { ...handle, networkFence: { token: 1 } },
+      { path: "/workspace", rules: prior },
+      expect.anything(),
+    );
+    let lease = await leases.acquireExclusive(deviceId, signal);
+    try {
+      let worker = facade({ deviceId, lease, authority: WORKER_AUTHORITY });
+
+      const read = (token: number, rules = target, path = "/workspace", impl = worker) =>
+        impl.stat({ ...handle, networkFence: { token } }, { path, rules }, signal);
+      await expect(read(1, target)).rejects.toThrow();
+      await expect(read(1, prior, "/workspace/file")).rejects.toThrow();
+      await expect(read(2, prior)).rejects.toThrow();
+
+      await expect(
+        worker.stat(handle, { path: "/workspace", rules: prior }, signal),
+      ).rejects.toThrow();
+      const fence = { gen: original.generation };
+      // Leave the first publication pending, as after an interrupted update.
+      await service["markPending"](original, lease, fence, want);
+      await expect(read(1, prior)).rejects.toThrow();
+      await expect(read(3, prior)).rejects.toThrow();
+      await expect(read(3, target, "/workspace/file")).rejects.toThrow();
+      await expect(read(3, { ...target, writeRoots: [] })).rejects.toThrow();
+      lease = await lease.downgrade();
+      const user = facade({
+        deviceId,
+        lease,
+        authority: accountAuthority({ accountId, conversationId: null }),
+      });
+      await expect(
+        read(3, target, "/workspace", facade({ deviceId, lease, authority: WORKER_AUTHORITY })),
+      ).rejects.toThrow();
+      await expect(read(3, target, "/workspace", user)).rejects.toThrow();
+      await expect(read(1, prior, "/workspace", user)).rejects.toThrow();
+      expect(stat).toHaveBeenCalledOnce();
+      await lease.release();
+      lease = await leases.acquireExclusive(deviceId, signal);
+      worker = facade({ deviceId, lease, authority: WORKER_AUTHORITY });
+      const pending = await service["readRow"](ctx);
+      if (!pending) throw Error("Missing pending instance");
+      await service["applyLimits"](
+        null,
+        { ...entry, impl: worker },
+        lease,
+        pending,
+        handle,
+        fence,
+        signal,
+        want,
+      );
+      expect(stat).toHaveBeenLastCalledWith(
+        { ...handle, networkFence: { token: 4 } },
+        { path: "/workspace", rules: target },
+        expect.anything(),
+      );
+      expect((await service["readRow"](ctx))?.instance_limits).toMatchObject({
+        networkGeneration: 4,
+        network: want.network,
+      });
+      await expect(read(5)).rejects.toThrow();
+      await expect(read(4)).resolves.toMatchObject({ isDir: true });
+      args.fence.token = fence.gen;
+    } finally {
+      await lease.release();
+    }
+    const destroy = await allocations.prepare(
+      { ...base, method: "destroyByName" },
+      { method: "destroyByName", args: { name, fence: { token: 1 } } },
+      {},
+      pins,
+      false,
+    );
+    if (!destroy) throw Error("Missing cleanup");
+    expect(destroy.deps.profile.incarnation).toBe("first");
+    await destroy.finish();
+    const setHandle = async (id: string | null) => {
+      await db
+        .updateTable("device_instances")
+        .set({
+          handle: id ? JSON.stringify({ id }) : null,
+          status: id ? "destroyed" : "creating",
+          instance_limits: null,
+        })
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .execute();
+    };
+    const retry = (id: string) =>
+      allocations.prepare(
+        { ...base, method: "destroy" },
+        { method: "destroy", args: { h: { id }, fence: { token: 1 } } },
+        {},
+        pins,
+        false,
+      );
+    const pvc = () =>
+      allocations.prepare(
+        { ...base, method: "destroyFileSystem" },
+        { method: "destroyFileSystem", args: { fileSystem: { id: name } } },
+        {},
+        pins,
+        false,
+      );
+    // Idle teardown retains the pod handle but clears the limits. Reset and delete replay it.
+    await setHandle(pod);
+    await expect(retry(pod)).resolves.toBeUndefined();
+    const foreign = randomUUID();
+    await setHandle(foreign);
+    await expect(retry(foreign)).rejects.toThrow();
+    await setHandle(pod);
+    // Failure before the PVC receipt leaves its allocation active. Retry both steps.
+    expect(await pvc()).toBeDefined();
+    await expect(retry(pod)).resolves.toBeUndefined();
+    const workspace = await pvc();
+    if (!workspace) throw Error("Missing workspace cleanup");
+    await workspace.finish();
+    await expect(retry(pod)).resolves.toBeUndefined();
+    await expect(pvc()).resolves.toBeUndefined();
+    await setHandle(null);
+    const next = await allocations.prepare(
+      { ...base, method: "createFileSystem" },
+      { method: "createFileSystem", args: { name, limits } },
+      {},
+      pins,
+      false,
+    );
+    if (!next) throw Error("Missing replacement workspace");
+    await next.deps.bind(next.binding.generation, name, signal);
+    await setHandle(pod);
+    await expect(retry(pod)).rejects.toThrow();
+    await setHandle(null);
+    // The measured engine retires after current() but before the reservation transaction.
+    const retire = vi.fn(async () => {
+      await sql`UPDATE capybara.device_kubernetes_engines SET retired_at=now(),retired_reason='cluster_lost' WHERE engine_id=${engineId}`.execute(
+        raw,
+      );
+    });
+    await expect(create(retire)).rejects.toThrow();
+    expect(retire).toHaveBeenCalledOnce();
+    await sql`UPDATE capybara.device_provider_allocations SET state='retired' WHERE allocation_id=${next.binding.generation}`.execute(
+      raw,
+    );
+    // Even a stale attestation cannot turn cluster loss into a PVC receipt.
+    vi.spyOn(enrollment, "current").mockResolvedValue({ engineId, deploymentId });
+    await expect(pvc()).rejects.toThrow();
+    expect(
+      await db
+        .selectFrom("device_provider_allocations")
+        .select("state")
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .where("resource_role", "=", "instance")
+        .execute(),
+    ).toEqual([{ state: "retired" }]);
+
+    // The old engine's retired pod is not a destruction receipt. After a reset,
+    // the new engine can have a PVC but no instance reservation at all.
+    const replacement = randomUUID();
+    await sql`INSERT INTO capybara.device_kubernetes_engines(engine_id,deployment_id,cluster_uid,namespace,enrolled_by)
+      VALUES(${replacement},${deploymentId},${randomUUID()},${namespace},'operator')`.execute(raw);
+    vi.mocked(enrollment.current).mockResolvedValue({ engineId: replacement, deploymentId });
+    const generation = args.fence.token + 2;
+    const byName = (token = generation, resource = name) =>
+      allocations.prepare(
+        { ...base, method: "destroyByName" },
+        { method: "destroyByName", args: { name: resource, fence: { token } } },
+        {},
+        pins,
+        false,
+      );
+    const reset = () =>
+      db
+        .updateTable("device_instances")
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId);
+    await reset().set({ generation, fs_status: "none", fs_handle: null, fs_resets: 1 }).execute();
+    await expect(byName()).rejects.toThrow();
+    const fresh = await allocations.prepare(
+      { ...base, method: "createFileSystem" },
+      { method: "createFileSystem", args: { name, limits } },
+      {},
+      pins,
+      false,
+    );
+    if (!fresh) throw Error("Missing new cluster workspace");
+    await expect(byName()).resolves.toBeUndefined();
+    await fresh.deps.bind(fresh.binding.generation, name, signal);
+    await expect(byName()).resolves.toBeUndefined();
+    await reset()
+      .set({
+        fs_status: "ready",
+        fs_handle: JSON.stringify({ id: name }),
+        generation: generation + 1,
+      })
+      .execute();
+    const replay = () => byName(generation + 1);
+    await expect(replay()).resolves.toBeUndefined();
+    await expect(byName()).rejects.toThrow();
+    await expect(byName(generation + 1, "cap-device-foreign")).rejects.toThrow();
+    await expect(retry(pod)).rejects.toThrow();
+    await reset().set({ fs_resets: 0 }).execute();
+    await expect(replay()).rejects.toThrow();
+    await reset().set({ fs_resets: 1 }).execute();
+    await sql`UPDATE capybara.devices SET engine_unauthorized_at=now(),kubernetes_lost_allocation_id=${next.binding.generation}
+        WHERE org_id=${orgId} AND id=${deviceId}`.execute(raw);
+    await expect(replay()).rejects.toThrow();
+    await sql`UPDATE capybara.devices SET engine_unauthorized_at=NULL,kubernetes_lost_allocation_id=NULL
+        WHERE org_id=${orgId} AND id=${deviceId}`.execute(raw);
+    const remove = await pvc();
+    if (!remove) throw Error("Missing new cluster workspace cleanup");
+    await remove.finish();
+    await expect(replay()).resolves.toBeUndefined();
   });
 });

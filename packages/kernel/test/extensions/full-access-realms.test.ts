@@ -11,6 +11,7 @@ import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { OFFICIAL_MARKETPLACE_ID } from "../../src/catalog/publisher-policy.js";
 import {
+  deviceBrokerName,
   HOST_NO_ISOLATION_KEY,
   SECRET_UNBROKERED_KEY_PREFIX,
 } from "../../src/extensions/execution-realm.js";
@@ -1000,7 +1001,11 @@ describe("device providers at catalog 21", () => {
     expect(() => assertIsolatedSection(cloudSection)).toThrow();
   });
 
-  for (const section of [named(cloudSection, "device-docker"), e2b("device-e2b")]) {
+  for (const section of [
+    named(cloudSection, "device-docker"),
+    named(cloudSection, "device-kubernetes"),
+    e2b("device-e2b"),
+  ]) {
     it(`checks the publisher, package and exact bytes for ${section.manifest.name}`, async () => {
       const { name, version } = section.manifest;
       const bytes = Buffer.from("reviewed archive");
@@ -1060,6 +1065,16 @@ describe("device providers at catalog 21", () => {
       expect(read).not.toHaveBeenCalled();
     });
   }
+  it("requires isolation for Kubernetes even with an explicit host grant", () => {
+    const section = named(cloudSection, "device-kubernetes");
+    const ext = { ...install(section), name: section.manifest.name };
+    expect(revisionPlacementOf(ext, "available", grant({})).placement).toBe("isolated");
+    expect(() => assertIsolatedSection(section)).not.toThrow();
+    for (const host of ["not_configured", "failing"] as const)
+      expect(
+        revisionPlacementOf(ext, host, grant({ server: [HOST_NO_ISOLATION_KEY] })).placement,
+      ).toBe("unavailable");
+  });
   it("admits reviewed Docker with no named engine declaration", () => {
     const docker = named(cloudSection, "device-docker");
     const ext = { ...install(docker), name: "device-docker" };
@@ -1092,6 +1107,8 @@ describe("device providers at catalog 21", () => {
       requires: ["object-store@1"],
     }),
 
+    mixedKubernetes: named(mixedSection, "device-kubernetes"),
+    dialKubernetes: named(dialInSection, "device-kubernetes"),
     mixed: named(mixedSection, "device-docker"),
     missingSchema: named(cloudSection, "device-e2b"),
     wrongClass: named(engineSection, "device-e2b"),
@@ -1138,4 +1155,17 @@ it("retires only marked device reasons at a replica floor of 17", () => {
     "permissions.deviceaccess.host:agents",
   ])
     expect(retirableForcingKey(k, 17)).toBe(false);
+});
+
+it("reserves only the exact Kubernetes broker name", () => {
+  expect(deviceBrokerName("device-kubernetes")).toBe(true);
+  for (const value of [
+    undefined,
+    "kubernetes",
+    "device-kubernetes-extra",
+    "device-Kubernetes",
+    "device-kubernetes ",
+    "@capybara-hq/plugin-device-kubernetes",
+  ])
+    expect(deviceBrokerName(value)).toBe(false);
 });

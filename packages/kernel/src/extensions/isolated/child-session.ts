@@ -63,6 +63,7 @@ import {
   ISOLATED_DB_LEASE_PREISSUED_MS,
   ISOLATED_MODEL_RESULT_BYTES,
   ISOLATED_STREAM_CHUNK,
+  kubernetesChildInvokeSchema,
 } from "./child-protocol.js";
 import { ChildRegistrationLedger, IsolatedContractRefusal } from "./child-registration.js";
 import { createChildRequestBus } from "./child-request-bus.js";
@@ -790,7 +791,12 @@ export function createChildSession(
   ): Promise<unknown> {
     if (!ready || mode === "registration")
       throw new Error("The isolated callback lane is unavailable");
-    const schema = manifest?.name === "device-e2b" ? e2bChildInvokeSchema : childInvokeSchema;
+    const schema =
+      manifest?.name === "device-kubernetes"
+        ? kubernetesChildInvokeSchema
+        : manifest?.name === "device-e2b"
+          ? e2bChildInvokeSchema
+          : childInvokeSchema;
     const frame = schema.safeParse(value);
     if (!frame.success) throw new IsolatedRpcError("invalid");
     const call = frame.data;

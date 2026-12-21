@@ -8,6 +8,7 @@ import {
   childInvokeSchema,
   DEVICE_CONTROLS,
   e2bChildInvokeSchema,
+  kubernetesChildInvokeSchema,
 } from "../../src/extensions/isolated/child-protocol.js";
 import { DEVICE_WORK_METHODS } from "../../src/extensions/isolated/codecs/device-arguments.js";
 import {
@@ -610,9 +611,11 @@ it("limits erasure to one permit until the underlying work drains", async () => 
   expect(next).toBe(true);
 });
 
-it("forbids config on E2B tickets while other device execs still require it", () => {
+it("forbids config on E2B and Kubernetes tickets while other device execs still require it", () => {
   const ticket = { callback: "device-provider.exec", invocation: "one", args: [] };
   const configured = { ...ticket, configVersion: "v1" };
+  expect(kubernetesChildInvokeSchema.safeParse(ticket).success).toBe(true);
+  expect(kubernetesChildInvokeSchema.safeParse(configured).success).toBe(false);
   expect(e2bChildInvokeSchema.safeParse(ticket).success).toBe(true);
   expect(e2bChildInvokeSchema.safeParse(configured).success).toBe(false);
   expect(childInvokeSchema.safeParse(ticket).success).toBe(false);

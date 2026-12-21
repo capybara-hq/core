@@ -16,9 +16,12 @@ import {
   e2bEndpointDigest,
 } from "../../sandbox/provider-transports/e2b.js";
 import type { DeviceCall } from "./codecs/device-provider.js";
+import type { takeKubernetesRow } from "./device-kubernetes-host.js";
+import { validateKubernetesAllocation } from "./kubernetes-allocation.js";
 import { IsolatedRpcError } from "./rpc-frame.js";
 
 export type CloudEngine =
+  | ReturnType<typeof takeKubernetesRow>
   | {
       kind: "device-docker";
       route: Omit<DockerRoute, "secret">;
@@ -66,14 +69,16 @@ export async function resolveCloudCredentials(
   engine:
     | CloudEngine
     | Pick<Extract<CloudEngine, { kind: "device-docker" }>, "kind" | "route" | "profile">,
-  store: DeviceCredentialStore,
+  store?: DeviceCredentialStore,
 ) {
   const scope = currentScope();
   requireMatch(
     scope?.kind === "org" && scope.orgId === bound.orgId && bound.provider === engine.kind,
   );
   const orgId = scope.orgId;
-  const row = await store.db
+  const db = engine.kind === "device-kubernetes" ? engine.host.db : store?.db;
+  requireMatch(db);
+  const row = await db
     .selectFrom("device_provider_allocations")
     .selectAll()
     .where("org_id", "=", orgId)
@@ -82,10 +87,41 @@ export async function resolveCloudCredentials(
   await bound.check();
   const creation = bound.method === "create" || bound.method === "createFileSystem";
   const workspace =
-    engine.kind === "device-docker" &&
+    (engine.kind === "device-docker" || engine.kind === "device-kubernetes") &&
     (bound.method === "createFileSystem" ||
       bound.method === "destroyFileSystem" ||
       bound.method === "destroyFileSystemByName");
+  if (engine.kind === "device-kubernetes") {
+    requireMatch(row);
+    validateKubernetesAllocation(row, bound, engine.call);
+    const { identity: i, fileSystem, incarnation } = engine.profile;
+    const names = dockerNames(bound.deviceId, row.instance_generation);
+    requireMatch(
+      row.engine_id === i.engineId &&
+        row.deployment_id === i.deploymentId &&
+        row.allocation_id === bound.generation &&
+        row.deployment_id === engine.host.deploymentId &&
+        i.orgId === orgId &&
+        i.deviceId === row.device_id &&
+        i.provider === row.provider &&
+        i.generation === row.instance_generation &&
+        i.allocationId === row.allocation_id &&
+        i.role === row.resource_role &&
+        i.fence === String(row.fence) &&
+        fileSystem.allocationId === (workspace ? row.allocation_id : row.parent_fs_allocation_id) &&
+        (workspace
+          ? row.engine_resource_id === null || row.engine_resource_id === names.fileSystem
+          : i.resourceId === (row.engine_resource_id ?? "") &&
+            incarnation === (row.kubernetes_incarnation ?? undefined)) &&
+        bound.instanceId ===
+          (workspace
+            ? names.fileSystem
+            : creation || bound.method === "destroyByName"
+              ? names.container
+              : i.resourceId),
+    );
+    return { kind: engine.kind };
+  }
   const route = engine.kind === "device-e2b" ? engine.host.route : engine.route;
   requireMatch(
     row &&
@@ -128,6 +164,7 @@ export async function resolveCloudCredentials(
         identity.fence === String(row.fence),
     );
   }
+  requireMatch(store);
   const retained = await store.describe(orgId, row.allocation_id);
   await bound.check();
   const source = {
