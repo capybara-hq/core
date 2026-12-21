@@ -18,6 +18,53 @@ const docker = async (...args: string[]) =>
       maxBuffer: 4 * 1024 * 1024,
     })
   ).stdout.trim();
+// Register before the CLI call: a timeout can lose the reply after the daemon
+// created the resource. Both the random name and this deployment label must match.
+export async function createOwned(
+  cleanup: AsyncDisposableStack,
+  execute: typeof docker,
+  kind: "image" | "container" | "volume",
+  name: string,
+  label: string,
+  args: string[],
+  tail: string[] = [],
+) {
+  const format = {
+    image: "{{.Repository}}:{{.Tag}}",
+    container: "{{.Names}}",
+    volume: "{{.Name}}",
+  }[kind];
+  cleanup.defer(async () => {
+    const names = await execute(
+      kind,
+      "ls",
+      ...(kind === "container" ? ["--all"] : []),
+      "--filter",
+      `label=${label}`,
+      "--format",
+      format,
+    );
+    if (names.split("\n").includes(name))
+      await execute(kind, "rm", ...(kind === "container" ? ["-fv"] : []), name);
+  });
+  await execute(
+    ...args,
+    "--label",
+    label,
+    ...(kind === "image" ? ["-t", name] : kind === "container" ? ["--name", name] : [name]),
+    ...tail,
+  );
+  return name;
+}
+
+export function diagnostic(text: string) {
+  if (/Cannot find (module|package)|ERR_MODULE_NOT_FOUND/.test(text)) return "missing module";
+  if (/EACCES|permission denied/i.test(text)) return "permission denied";
+  if (/ECONNREFUSED/.test(text)) return "connection refused";
+  if (/timeout|timed out/i.test(text)) return "timeout";
+  if (/ZodError/.test(text)) return "invalid configuration";
+  return "unknown failure";
+}
 const limits = [
   "--network",
   "none",
@@ -72,6 +119,7 @@ type Launch = Awaited<ReturnType<typeof images>>["launch"];
 export async function images(dir: string, cleanup: AsyncDisposableStack) {
   const { identity, candidate, review } = await fixture(dir);
   const deployment = randomUUID();
+  const label = `ps6=${deployment}`;
   const image = `ps6-${deployment}`;
   await writeFile(join(dir, "app/identity.json"), JSON.stringify(identity));
   await writeFile(join(dir, ".dockerignore"), "*\n!Dockerfile\n!app\n!legacy.c\n!docker\n");
@@ -80,10 +128,7 @@ export async function images(dir: string, cleanup: AsyncDisposableStack) {
   });
   for (const target of ["personal-store", "legacy"]) {
     const tag = `${image}:${target}`;
-    await docker("build", "--target", target, "-t", tag, dir);
-    cleanup.defer(async () => {
-      await docker("image", "rm", tag);
-    });
+    await createOwned(cleanup, docker, "image", tag, label, ["build", "--target", target], [dir]);
   }
   const current = `${image}:personal-store`;
   async function launch(
@@ -95,40 +140,35 @@ export async function images(dir: string, cleanup: AsyncDisposableStack) {
     if (fault === "wrong pin") await writeFile(join(dir, "wrong-tree"), "0".repeat(64));
     const mounts: string[] = [];
     const slots = new Map<string, string>();
-    const own = async (...args: string[]) => {
-      const id = await docker("create", "--label", `ps6=${deployment}`, ...args);
-      resources.defer(async () => {
-        await docker("rm", "-fv", id);
-      });
-      return id;
-    };
+    const own = (...args: string[]) =>
+      createOwned(resources, docker, "container", `ps6-${randomUUID()}`, label, ["create"], args);
     for (const kind of ["control", "standard"]) {
-      const volume = await docker(
+      const volume = await createOwned(resources, docker, "volume", `ps6-${randomUUID()}`, label, [
         "volume",
         "create",
-        "--label",
-        `ps6=${deployment}`,
-        `ps6-${randomUUID()}`,
-      );
-      resources.defer(async () => {
-        await docker("volume", "rm", volume);
-      });
+      ]);
       const mount = `type=volume,src=${volume},dst=`;
       mounts.push("--mount", `${mount}/run/capybara/personal-store/${kind}`);
-      await docker(
-        "run",
-        "--rm",
-        "--network",
-        "none",
-        "--mount",
-        `${mount}/ipc`,
-        "--user",
-        "0",
-        "--entrypoint",
-        "sh",
-        current,
-        "-c",
-        "chmod 700 /ipc && chown 10001:10001 /ipc",
+      await createOwned(
+        resources,
+        docker,
+        "container",
+        `ps6-${randomUUID()}`,
+        label,
+        ["run", "--rm"],
+        [
+          "--network",
+          "none",
+          "--mount",
+          `${mount}/ipc`,
+          "--user",
+          "0",
+          "--entrypoint",
+          "sh",
+          current,
+          "-c",
+          "chmod 700 /ipc && chown 10001:10001 /ipc",
+        ],
       );
       if (fault === "absent" && kind === "control") continue;
       const tag = fault === "legacy" ? `${image}:legacy` : current;
@@ -166,8 +206,16 @@ export async function images(dir: string, cleanup: AsyncDisposableStack) {
       current,
       "/repo/packages/testing/test/personal-storage/role.mjs",
     );
-    const child = spawn("docker", ["start", "-ai", id], { stdio: ["pipe", "pipe", "ignore"] });
-    child.on("error", () => child.stdout.destroy());
+    const child = spawn("docker", ["start", "-ai", id], { stdio: ["pipe", "pipe", "pipe"] });
+    let category = "unknown failure";
+    child.stderr.on("data", (chunk: Buffer) => {
+      const reason = diagnostic(chunk.toString());
+      if (reason !== "unknown failure") category = reason;
+    });
+    child.on("error", () => {
+      category = "spawn failed";
+      child.stdout.destroy();
+    });
     child.stdin.on("error", () => child.kill());
     resources.defer(() => {
       child.stdin.end();
@@ -177,14 +225,29 @@ export async function images(dir: string, cleanup: AsyncDisposableStack) {
     // Commands are sequential per kernel. Held transfers continue inside replicaOps.
     async function ask<T>(op: string, arg?: unknown): Promise<T> {
       child.stdin.write(`${JSON.stringify({ op, arg })}\n`);
-      const timer = setTimeout(() => child.kill(), 60000);
+      const timer = setTimeout(() => {
+        category = "timeout";
+        child.kill();
+      }, 60000);
       try {
         for (;;) {
           const line = await lines.next();
-          if (line.done) throw new Error(`Personal role exited before replying to ${op}`);
+          if (line.done)
+            throw new Error(`Personal role exited before replying to ${op} (${category})`);
           if (!line.value.startsWith("PS6 ")) continue;
-          const result = JSON.parse(line.value.slice(4));
-          if (result.error) throw new Error(result.error);
+          let result: { value: T; error?: string };
+          try {
+            result = JSON.parse(line.value.slice(4));
+          } catch {
+            throw new Error("Malformed role response");
+          }
+          if (result.error) {
+            const known =
+              /^(?:storage\.unavailable|Isolated RPC (?:handler failed|call refused)|invalid storage key)|not served by this revision/.exec(
+                result.error,
+              );
+            throw new Error(known?.[0] ?? diagnostic(result.error));
+          }
           return result.value;
         }
       } finally {
@@ -210,6 +273,13 @@ export async function images(dir: string, cleanup: AsyncDisposableStack) {
           200,
         );
     };
+    if (startup.refusal) {
+      const known =
+        /Required object storage object-store-s3 is unavailable \(setup_failed\)|Object storage readiness failed during (?:grant_unverified|backend)|Personal storage profile needs an approved required installation/.exec(
+          startup.refusal,
+        );
+      startup.refusal = known?.[0] ?? diagnostic(startup.refusal);
+    }
     if (fault) {
       assertRefusal(fault, startup);
       await idle();
