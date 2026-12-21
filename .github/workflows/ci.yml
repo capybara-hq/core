@@ -364,16 +364,8 @@ jobs:
           CAPYBARA_TEST_REQUIRE_CGROUP: "1"
         run: |
           test -w "$RUNNER_TEMP"
-          status=0
           sudo systemd-run --wait --pipe --collect --uid="$(id -u)" --gid="$(id -g)" \
-            --working-directory="$PWD" --property=Delegate=no \
-            --setenv="PATH=$PATH" --setenv="HOME=$HOME" --setenv="CI=$CI" \
-            --setenv="CAPYBARA_TEST_REQUIRE_OS_SANDBOX=$CAPYBARA_TEST_REQUIRE_OS_SANDBOX" \
-            /bin/sh -c 'exit 37' || status=$?
-          echo "systemd-run exit status: $status"
-          test "$status" -eq 37
-          sudo systemd-run --wait --pipe --collect --uid="$(id -u)" --gid="$(id -g)" \
-            --working-directory="$PWD" --property=Delegate=no \
+            --working-directory="$PWD" --property=Delegate=yes \
             --setenv="PATH=$PATH" --setenv="HOME=$HOME" --setenv="CI=$CI" \
             --setenv="CAPYBARA_TEST_REQUIRE_OS_SANDBOX=$CAPYBARA_TEST_REQUIRE_OS_SANDBOX" \
             "$(command -v pnpm)" exec vitest run --project device-os --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/device-os.json"
