@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
-import { chmod, copyFile, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
@@ -18,6 +18,7 @@ const { createRpcBudget, IsolatedRpcPeer } = await import(
   pathToFileURL(resolve(isolatedRuntime, "rpc.js")).href
 );
 const packageRoot = await mkdtemp(join(sharedDirectory, "resource-probe-"));
+const packageFiles = new Map();
 const sandboxes = [];
 let sequence = 0;
 
@@ -26,6 +27,10 @@ async function launch(handle, entry = "index.mjs") {
     engineUrl,
     image,
     packageRoot,
+    packageFiles,
+    laneClass: "standard",
+    priority: "demand",
+    ...(profile === "engine-runsc" ? { runtime: "runsc" } : {}),
     stagingDir: sharedDirectory,
     sandboxId: randomUUID(),
   });
@@ -65,14 +70,17 @@ async function launch(handle, entry = "index.mjs") {
 
 try {
   await chmod(packageRoot, 0o755);
-  const entry = join(packageRoot, "index.mjs");
-  await copyFile(new URL("./extension-resource-fixture.mjs", import.meta.url), entry);
-  await chmod(entry, 0o644);
-  await writeFile(
-    join(packageRoot, "sibling.mjs"),
-    'import fixture from "./index.mjs"; export default { ...fixture, name: "extension-resource-sibling" };',
-    { mode: 0o644 },
-  );
+  const files = {
+    "index.mjs": await readFile(new URL("./extension-resource-fixture.mjs", import.meta.url)),
+    "sibling.mjs":
+      'import fixture from "./index.mjs"; export default { ...fixture, name: "extension-resource-sibling" };',
+  };
+  for (const [name, content] of Object.entries(files)) {
+    const path = join(packageRoot, name);
+    await writeFile(path, content);
+    await chmod(path, 0o644);
+    packageFiles.set(name, createHash("sha256").update(content).digest("hex"));
+  }
   const healthy = await launch(() => assert.fail("Unexpected sibling broker call"), "sibling.mjs");
   if (profile === "engine-runsc") {
     // Check the actual worker after PID 1 has verified /proc/version and the synthetic
