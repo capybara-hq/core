@@ -8,6 +8,7 @@ import { COMPACTION_SETTINGS, readPromptSuggestions } from "../../src/identity/s
 import { resolveModelBudgets } from "../../src/models/budget-policy.js";
 import {
   effectivePromptSuggestions,
+  invalidStoredDeviceNetwork,
   type OrgSettings,
   OrgSettingsPatchSchema,
   type OrgSettingsService,
@@ -264,6 +265,12 @@ describe("org deviceDefaultProvider", () => {
       false,
     );
   });
+});
+
+it("preserves a legacy org host list without marking the whole setting corrupt", () => {
+  const raw = { deviceNetwork: { hosts: ["*.github.io", "ok.example.org"] } };
+  expect(invalidStoredDeviceNetwork(raw)).toBe(false);
+  expect(parseOrgSettings(raw).deviceNetwork).toEqual(raw.deviceNetwork);
 });
 
 describe("org deviceNetwork", () => {

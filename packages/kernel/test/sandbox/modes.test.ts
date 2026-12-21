@@ -14,6 +14,16 @@ import {
 describe("installed coverage against the ownerless target", () => {
   const list = (...hosts: string[]) =>
     appliedOf({ mode: "sandbox", network: { kind: "allowlist", hosts } });
+  it("keeps installed and pending limits readable with a legacy public suffix wildcard", () => {
+    const applied = list("*.github.io", "ok.example.org");
+    expect(installedNetwork(applied.network)).toEqual(applied.network);
+    expect(readInstanceLimits({ ...applied, pending: applied, unapplied: applied })).toEqual({
+      applied,
+      pending: applied,
+      unapplied: applied,
+    });
+  });
+
   const wildcard = list("*.example.org");
   it.each([
     [list("x.example.org"), wildcard, false, true],

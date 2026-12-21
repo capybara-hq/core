@@ -13,10 +13,23 @@ import {
   resolveDeviceSandboxSettings,
 } from "../../src/sandbox/device-sandbox-settings.js";
 import {
+  parsePermissionConfigProjection,
   permissionConfigFingerprint,
   permissionConfigProjection,
 } from "../../src/sandbox/permission-config-publication.js";
 import { resolvePublicNetwork, within } from "../../src/sandbox/public-network.js";
+
+it("reads a previously published projection even when startup now refuses its hosts", () => {
+  const hosts = ["*.github.io", "ok.example.org"];
+  const projection = {
+    version: 4,
+    network: { mode: { kind: "deployment-setting" }, hosts: { kind: "configured", value: hosts } },
+  };
+  expect(parsePermissionConfigProjection(projection)).toEqual(projection);
+  expect(() => devices({}, { CAPYBARA_DEVICES__NETWORK__HOSTS: JSON.stringify(hosts) })).toThrow(
+    "*.github.io",
+  );
+});
 
 const base = {
   db: { url: "postgres://u:p@localhost/db" },
