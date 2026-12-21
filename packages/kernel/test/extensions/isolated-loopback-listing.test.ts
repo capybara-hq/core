@@ -190,7 +190,7 @@ it("refuses malformed references, identity fields from either source and invalid
   expect(count).toStrictEqual(counters());
 });
 
-it("keeps the matched admission control: device access still requires trusted execution", () => {
+it("admits loopback listing in isolation while a host service needs device authority", () => {
   const section: PluginExtensionSection = {
     entry: "./dist/index.mjs",
     manifest: {
@@ -206,6 +206,8 @@ it("keeps the matched admission control: device access still requires trusted ex
   };
   expect(() => assertIsolatedSection(section)).not.toThrow();
   section.manifest.permissions = { deviceAccess: { services: [SERVICE], loopbackPorts: true } };
+  expect(() => assertIsolatedSection(section)).not.toThrow();
+  section.manifest.permissions = { deviceAccess: { services: [SERVICE], hostServices: [SERVICE] } };
   expect(() => assertIsolatedSection(section)).toThrow(
     /^This extension declares a capability that requires trusted execution$/,
   );

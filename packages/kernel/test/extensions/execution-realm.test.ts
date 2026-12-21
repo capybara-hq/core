@@ -224,15 +224,17 @@ describe("executionDecision: spec rows", () => {
   });
 
   it.each([
-    ["permissions.deviceaccess.loopbackports", "server"],
-    ["permissions.deviceaccess.siteaccess", "server"],
-    ["permissions.deviceaccess:proxy", "server"],
-  ] as const)("%s alone forces the %s realm", (key, realm) => {
+    "permissions.deviceaccess.loopbackports",
+    "permissions.deviceaccess.siteaccess",
+    "permissions.deviceaccess:proxy",
+  ])("isolates %s from catalog 22", (key) => {
     const d = executionDecision({ keys: [key], server: true, host: "available" });
-    expect(d.fullAccess).toEqual({ [realm]: [key] });
+    expect(d.server).toEqual({ mode: "isolated" });
+    expect(d.fullAccess).toEqual({});
+    expect(ISOLATED_SURFACE_SINCE[surfacePrefix(key)]).toBe(22);
   });
 
-  it("a service outside the device sandbox forces device full access, and the server it registers in", () => {
+  it("forces only device full access for a host service", () => {
     const host = "permissions.deviceaccess.host:proxy";
     const d = executionDecision({
       keys: [...ISOLATED_KEYS, host],
@@ -240,13 +242,8 @@ describe("executionDecision: spec rows", () => {
       host: "available",
     });
     expect(d.device).toEqual({ mode: "full-access", forcingKeys: [host] });
-    // the isolated runtime has no ctx.deviceAccess: a server nothing else forces would run where
-    // it could never serve the host service, so the host-service key forces it too
-    expect(d.server).toEqual({ mode: "full-access", forcingKeys: [host] });
-    expect(fullAccessKeys(d)).toEqual([
-      "execution.full-access:device",
-      "execution.full-access:server",
-    ]);
+    expect(d.server).toEqual({ mode: "isolated" });
+    expect(fullAccessKeys(d)).toEqual(["execution.full-access:device"]);
     // a server another key already forces keeps its own forcing keys (no new review)
     const forced = executionDecision({
       keys: ["permissions.http:GET /x", host],
@@ -361,12 +358,7 @@ describe("PERMISSION_REALM_FIT", () => {
   });
 
   it("matches today's isolated admission: trusted-only capabilities never fit isolation", () => {
-    for (const family of [
-      "permissions.deviceaccess",
-      "permissions.fullaccess.rawegress",
-    ] as const) {
-      expect(PERMISSION_REALM_FIT[family], family).toBe("server");
-    }
+    expect(PERMISSION_REALM_FIT["permissions.fullaccess.rawegress"]).toBe("server");
     expect(PERMISSION_REALM_FIT["permissions.client"]).toBe("browser");
     expect(PERMISSION_REALM_FIT["ui.component"]).toBe("browser");
     expect(PERMISSION_REALM_FIT["permissions.deviceaccess.host"]).toBe("device");
@@ -432,7 +424,6 @@ describe("parity with today's isolated admission", () => {
     ["device services", { permissions: { deviceAccess: { services: ["s"] } } }],
     ["loopback ports", { permissions: { deviceAccess: { services: ["s"], loopbackPorts: true } } }],
     ["site access", { permissions: { deviceAccess: { services: ["s"], siteAccess: true } } }],
-    ["a host service", { permissions: { deviceAccess: { services: ["s"], hostServices: ["s"] } } }],
     [
       "raw egress",
       { permissions: { fullAccess: { rawEgress: { purpose: { zh: "原因", en: "Why" } } } } },

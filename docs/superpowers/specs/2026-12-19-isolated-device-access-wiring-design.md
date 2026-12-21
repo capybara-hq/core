@@ -726,6 +726,25 @@ budget reading. First starts and crash replacements go directly to the guard. In
 `IsolatedRpcPeer` tracks reserved incoming and outgoing work on the same peer. These slots add
 bounded concurrency within existing processes and allocate no extra sandbox beyond node sizing.
 
+### Device access marking (catalog 22)
+
+This supersedes the fixture and server placement rules in the earlier milestones below.
+At catalog 21 a service key forced server full access. At 22 the service, loopback port and
+site access keys are isolatable surfaces. A replica may retire their server forcing reasons
+only when the serving catalog floor reaches 22. The blocking permissions still apply.
+A host service continues to force full access on the device for that service. It adds no
+server reason. Other forcing keys and the fallback for a deployment without isolation remain.
+
+Structural checks before review can inspect a config archive without granting authority.
+Activation checks the live device grant. The harness uses the same path and has no device
+access switch. Only platform plugins can launch host services. The owner check, consent,
+signed launch, loopback and site grants, viewer tickets and stream binding remain in the
+kernel. Losing device authority or a still-required server acknowledgement owes the
+dependent stops transactionally. A retired server reason no longer blocks an isolated server.
+
+The provider transport changes in catalogs 19 and 21 stand. Third-party cloud forcing,
+the legacy provider refusal and the G2a command, approval and sandbox limits remain.
+
 ### M2 as built (2026-12-20)
 
 The 2026-12-20 ruling narrows the original marking above. Catalog 17 marks only

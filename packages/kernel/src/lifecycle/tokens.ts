@@ -33,11 +33,6 @@ export interface IsolationTestAdmission {
   objectStoreFixture?: true;
   /** Fixture provenance for configured broker archives and the device-local test gateway. Never changes placement. */
   deviceProviderFixture?: true;
-  /**
-   * Test-only admission of `permissions.deviceAccess` until the device access marking.
-   * Host services still require a live device realm grant.
-   */
-  deviceAccessFixture?: true;
   /** No-op since catalog 12. Kept for existing isolation harness callers. */
   httpRoutesFixture?: true;
   /** No-op since catalog 12. Kept for existing isolation harness callers. */

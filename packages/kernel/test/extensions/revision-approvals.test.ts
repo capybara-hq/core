@@ -511,6 +511,8 @@ describe("enforcing decisions", () => {
 
 describe("host service grant recording", () => {
   it.each([
+    ["available", "operator_config"],
+    ["available", "auto"],
     ["not_configured", "operator_config"],
     ["not_configured", "auto"],
     ["failing", "operator_config"],
@@ -563,10 +565,7 @@ describe("host service grant recording", () => {
     expect(recorded?.keys).toContain("permissions.deviceaccess.host:agents");
     expect(recorded?.realms).toEqual({
       device: ["permissions.deviceaccess.host:agents"],
-      server:
-        host === "not_configured"
-          ? ["host.no-isolation", "permissions.deviceaccess:agents"]
-          : ["permissions.deviceaccess:agents"],
+      ...(host === "not_configured" && { server: ["host.no-isolation"] }),
     });
   });
 });
@@ -582,7 +581,7 @@ describe("promotion", () => {
   });
 
   it.each([false, true])(
-    "keeps the approved revision pending a full-access review (host service: %s)",
+    "continues only when no device acknowledgement is needed (host service: %s)",
     async (host) => {
       const name = host ? "local-agents-fixture" : "device-access-fixture";
       const device = host ? "host" : "service";
@@ -623,6 +622,14 @@ describe("promotion", () => {
       const plan = await k.app
         .get(TransactionHost)
         .run(() => approvals.prepareForCutover(b.revision, set, { publisher }, "upgrade"));
+      if (!host) {
+        expect(plan).toMatchObject({ status: "prepared", continued: true });
+        expect(await approvals.promote(b.revision, { publisher })).toMatchObject({
+          status: "promoted",
+        });
+        expect((await grants.live(b.revision))?.realms).toEqual({});
+        return;
+      }
       expect(plan).toMatchObject({
         status: "pending",
         reason: expect.stringMatching(/full access/i),
@@ -726,7 +733,7 @@ describe("promotion", () => {
       WHERE plugin = ${name}`.execute(raw);
     expect(await approvals.promote(b.revision, { publisher })).toMatchObject({
       status: "pending",
-      reason: expect.stringMatching(/server.*device/),
+      reason: "review missing full access for device",
     });
   });
 

@@ -1,6 +1,5 @@
 import {
   CLIENT_KEY,
-  DEVICE_HOST_KEY_PREFIX,
   type DeviceTransport,
   DIAL_IN_KEY_PREFIX,
   deviceProviderTransports,
@@ -34,23 +33,6 @@ export function dialInShapeFits(keys: readonly string[]): boolean {
   );
 }
 
-/**
- * TESTS ONLY: the entry of `ExecutionInput.testIsolatedPoints` the isolation test seam's
- * `deviceAccessFixture` adds (5.1e). It is not an extension point reference (no `@`), so it cannot
- * name a real point. It drops only the server forcing keys of {@link DEVICE_ACCESS_SERVER_FAMILIES}.
- */
-export const DEVICE_ACCESS_SEAM_ENTRY = "device-access";
-
-/**
- * The device-access permission families whose server forcing key the seam entry drops. The
- * `permissions.deviceaccess.host` family is not among them: a host service runs as the person
- * outside the device sandbox, so it keeps forcing the device realm whatever the server's tier.
- */
-export const DEVICE_ACCESS_SERVER_FAMILIES: readonly string[] = Object.freeze([
-  "permissions.deviceaccess",
-  "permissions.deviceaccess.loopbackports",
-  "permissions.deviceaccess.siteaccess",
-]);
 export const ISOLATED_DEVICE_TRANSPORTS: readonly DeviceTransport[] = Object.freeze(
   (Object.keys(ISOLATED_DEVICE_TRANSPORTS_SINCE) as DeviceTransport[]).filter(
     (t) => (ISOLATED_DEVICE_TRANSPORTS_SINCE[t] ?? Infinity) <= PERMISSION_CATALOG_VERSION,
@@ -195,13 +177,6 @@ function forcedRealm(
         ? undefined
         : { realm: "server", forcingKey: key };
     case "server":
-      // tests only (the isolation test seam): device access admitted before its marking
-      if (
-        testIsolatedPoints?.includes(DEVICE_ACCESS_SEAM_ENTRY) &&
-        DEVICE_ACCESS_SERVER_FAMILIES.includes(match.family)
-      )
-        return undefined;
-      return { realm: fit, forcingKey: key };
     case "browser":
     case "device":
       return { realm: fit, forcingKey: key };
@@ -210,13 +185,7 @@ function forcedRealm(
       if (ISOLATED_EXTENSION_POINTS.includes(point)) return undefined;
       // tests only (the isolation test seam): a fixture point treated as isolatable
       const provided = match.family === "provides" || match.family === "provides.standard";
-      // the device access seam entry names no point, so it can never stand for one
-      if (
-        point !== DEVICE_ACCESS_SEAM_ENTRY &&
-        point !== "device-provider@2" &&
-        testIsolatedPoints?.includes(point)
-      )
-        return undefined;
+      if (point !== "device-provider@2" && testIsolatedPoints?.includes(point)) return undefined;
       const contract = PROVIDER_CONTRACTS[point];
       return {
         realm: "server",
@@ -348,23 +317,6 @@ export function executionDecision(input: ExecutionInput): ExecutionDecision {
     }
   }
   if (!dialInShapeFits(input.keys)) forcing.server.push(DIAL_IN_SHAPE_UNSUPPORTED_KEY);
-  // A host service is served through ctx.deviceAccess, which the isolated runtime does not offer
-  // before the device access marking: a server nothing else forces would be placed isolated and could never register
-  // it, so its host-service keys force the server too (only then: a server already forced keeps
-  // its keys). Tests only: under the device access seam entry the isolated child brokers
-  // ctx.deviceAccess (5.1e PR 4), so the rule is lifted there and the host keys force only the
-  // device realm.
-  const hostServices = forcing.device.filter((key) => key.startsWith(DEVICE_HOST_KEY_PREFIX));
-  const isolatedDeviceAccess =
-    input.testIsolatedPoints?.includes(DEVICE_ACCESS_SEAM_ENTRY) === true;
-  if (
-    input.host !== "not_configured" &&
-    !isolatedDeviceAccess &&
-    forcing.server.length === 0 &&
-    hostServices.length > 0
-  ) {
-    forcing.server.push(...hostServices);
-  }
   // An identity source outside the sign-in slice would be placed isolated and then refused by the
   // admission (the same predicate): it runs in process instead. Only then: a server another key
   // already forces keeps its keys, so a channel that also signs people in (Lark, Slack) keeps the

@@ -134,6 +134,26 @@ describe("buildRevisionReview: re-consent matrix", () => {
     expect(r.blocked).toBeUndefined();
   });
 
+  it("isolates a device-only surface while preserving the previous full-access review", () => {
+    const service = "permissions.deviceaccess:browser";
+    const set = buildPermissionSet({
+      provides: [],
+      config: { deployment: [] },
+      tables: [],
+      permissions: { deviceAccess: { services: ["browser"] } },
+      purposes: new Map([[service, { en: "Browse", zh: "浏览" }]]),
+    });
+    const realms = { server: [service] };
+    const purposes = grantPurposeRows(set, { fullAccess: realms }).rows;
+    const previous = previousGrant({ realms, purposes, keys: purposes.map((r) => r.key) });
+    const result = review({ set, previous, host: "available" });
+    expect(result.display.previous?.realms).toEqual(realms);
+    expect(result.display.execution.server).toBe("isolated");
+    expect(result.display.execution.realms).toEqual({});
+    expect(result.acknowledge).toEqual([]);
+    expect(result.consent).toEqual({ kind: "continuity" });
+  });
+
   it.each(["permissions.deviceaccess:browser", "permissions.deviceaccess.host:browser"])(
     "requires review when adding %s",
     (key) => {

@@ -186,6 +186,7 @@ import {
   warnUpgrades,
 } from "./instance.js";
 import {
+  assertIsolatedBootSection,
   assertIsolatedSection,
   type IsolatedSectionGrant,
   inProcessE2bRefused,
@@ -239,7 +240,6 @@ import {
   assertPlacementFits,
   BOOTSTRAP_PIN_MOVED,
   BootstrapPinMovedError,
-  bootAdmission,
   decidePlacement,
   deviceReviewDetail,
   type ExtensionTier,
@@ -1204,10 +1204,7 @@ export class ExtensionHost {
       }
       const source = isolation.get(name);
       if (source) {
-        assertIsolatedSection(
-          source.section,
-          bootAdmission(source.section, testAdmissionFor(opts, name)),
-        );
+        assertIsolatedBootSection(source.section, testAdmissionFor(opts, name));
       }
       const r = await migratePlugin(
         target,
@@ -2140,7 +2137,7 @@ export class ExtensionHost {
       const test = testAdmissionFor(this.options, manifest.name);
       try {
         // the device realm of host services is checked at activation, from the live grant
-        assertIsolatedSection(isolated.section, bootAdmission(isolated.section, test));
+        assertIsolatedBootSection(isolated.section, test);
       } catch (cause) {
         await this.reportAdmissionRefusal(
           manifest.name,
