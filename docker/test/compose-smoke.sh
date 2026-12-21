@@ -176,6 +176,15 @@ if [ -n "$ISOLATION_ENV" ]; then
 fi
 printf '%s\n' "$PW" >"$PW_FILE"
 printf 'services:\n  postgres:\n    image: postgres:14\n' >"$TMP/pg14.yaml"
+echo "==> compose config: required setup token"
+for state in missing empty; do
+  grep -v '^CAPYBARA_SETUP_TOKEN=' "$ENV_FILE" >"$TMP/token.env"
+  if [ "$state" = empty ]; then echo 'CAPYBARA_SETUP_TOKEN=' >>"$TMP/token.env"; fi
+  if (unset CAPYBARA_SETUP_TOKEN; ENV_FILE="$TMP/token.env" dc_base config -q) 2>"$TMP/token.err"; then
+    fail "compose accepted a $state setup token"
+  fi
+  grep -q CAPYBARA_SETUP_TOKEN "$TMP/token.err" || fail "compose did not name CAPYBARA_SETUP_TOKEN"
+done
 echo "==> compose config: published ports and networks"
 CAPYBARA_DB__MIGRATION_URL=postgres://migration-probe@postgres/capybara \
   CAPYBARA_DB__PROVISIONER_URL=postgres://provisioner-probe@postgres/capybara \

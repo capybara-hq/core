@@ -436,7 +436,8 @@ services:
     secrets:
       - *kernel-master-key
       - *kernel-caller-secret
-      - source: setup_token
+      - source: CAPYBARA_SETUP_TOKEN
+        target: setup_token
         uid: "10001"
         gid: "10001"
         mode: 0400
@@ -695,8 +696,10 @@ networks:
 
 
 secrets:
-  setup_token:
-    environment: CAPYBARA_SETUP_TOKEN
+  # Expand to the variable name only. If missing or empty, the secret has no source
+  # and compose config refuses it by name without putting the value in the model.
+  CAPYBARA_SETUP_TOKEN:
+    environment: ${CAPYBARA_SETUP_TOKEN:+CAPYBARA_SETUP_TOKEN}
   master_key:
     environment: CAPYBARA_MASTER_KEY
   kernel_caller_secret:

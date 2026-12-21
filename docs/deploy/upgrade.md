@@ -10,6 +10,8 @@ For an existing split-role deployment, back up the database and `.env`. Keep the
 `CAPYBARA_MASTER_KEY` and `CAPYBARA_DEVICE_ENGINE_CALLER_SECRET` values in `.env` (mode 0600).
 Keep `CAPYBARA_SETUP_TOKEN` nonempty. If it was missing or blank, generate a value with
 `openssl rand -hex 16` and set it in `.env` before upgrading, even if setup already completed.
+While a super admin exists, even a valid token cannot run setup again. Outside Compose,
+the kernel still treats the setup token as optional.
 Keep the guard’s separate `secrets/device_engine_caller_secret` unchanged, mode 0400 and
 owned by uid 10003. No setup script or new host secret files are required.
 
