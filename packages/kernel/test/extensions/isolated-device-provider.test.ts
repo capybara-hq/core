@@ -166,6 +166,7 @@ it("registers a dial-in device child without a fixture grant", async () => {
     // a mocked sandbox stages nothing
     package: { root: root, files: new Map() },
     runtimeUrl: "postgresql://runtime:runtime-password@localhost/db",
+    session: "test-host",
     socketDir: root,
     signal: controller.signal,
     codecSinkBudget: new CodecSinkBudget(),
@@ -251,6 +252,7 @@ it("registers a dial-in device child without a fixture grant", async () => {
       ...options,
       backend: testEngineBackend({ image: "sandbox", socketDir: missingRoot }),
       package: { ...options.package, root: missingRoot },
+      session: "test-host",
       socketDir: missingRoot,
       quota: new IsolatedExtensionQuota(),
     });

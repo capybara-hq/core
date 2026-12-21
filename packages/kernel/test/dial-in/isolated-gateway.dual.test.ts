@@ -1460,6 +1460,7 @@ async function childRevision(opts: { openGrant?: boolean; caller?: TestKernel } 
     // a mocked sandbox stages nothing
     package: { root: root, files: new Map() },
     runtimeUrl: pg.url,
+    session: "test-host",
     socketDir: root,
     signal: controller.signal,
     codecSinkBudget: new CodecSinkBudget(),

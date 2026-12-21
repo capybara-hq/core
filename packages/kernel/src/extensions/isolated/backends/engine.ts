@@ -27,7 +27,7 @@ export interface EngineBackendOptions {
     postgresSocket?: string | undefined;
   };
   /** The host incarnation whose launches {@link EngineBackend.endSession} retires. */
-  session?: string | undefined;
+  session: string;
   /** `db.url`: the probe checks the PostgreSQL connection the multiplexer will use. */
   databaseUrl: string;
   /** `net.allowInsecureLoopback` as loaded. */
@@ -50,6 +50,10 @@ export class EngineBackend implements SandboxBackend {
 
   constructor(private readonly options: EngineBackendOptions) {}
 
+  get stagingDir(): string {
+    return this.options.isolation.socketDir;
+  }
+
   probe(): Promise<SandboxProbe> {
     const { isolation } = this.options;
     return probeExtensionSandboxChecks({
@@ -60,6 +64,8 @@ export class EngineBackend implements SandboxBackend {
   }
 
   start(options: SandboxStartOptions): Promise<ExtensionSandbox> {
+    if (options.session !== this.options.session)
+      return Promise.reject(new ExtensionSandboxError("Sandbox session does not match the host"));
     const { postgres } = options;
     // the guard binds only a socket of the stage dir: a stream attachment cannot reach it
     if (postgres && postgres.socketPath === undefined)
@@ -68,12 +74,12 @@ export class EngineBackend implements SandboxBackend {
       );
     const { isolation } = this.options;
     return startExtensionSandbox({
-      ...(options.session !== undefined && { session: options.session }),
+      session: this.options.session,
       engineUrl: isolation.engineUrl,
       image: isolation.image,
       packageRoot: options.package.root,
       packageFiles: options.package.files,
-      stagingDir: isolation.socketDir,
+      stagingDir: this.stagingDir,
       sandboxId: options.sandboxId,
       ...(postgres?.socketPath !== undefined && { postgresSocket: postgres.socketPath }),
       laneClass: options.laneClass,
@@ -111,7 +117,7 @@ export class EngineBackend implements SandboxBackend {
 
   async endSession(): Promise<void> {
     const { session } = this.options;
-    if (!this.sessionOwed || session === undefined) return;
+    if (!this.sessionOwed) return;
     this.sessionOwed = false;
     await endSandboxSession(this.options.isolation.engineUrl, session);
   }

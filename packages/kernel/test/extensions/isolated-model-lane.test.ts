@@ -220,6 +220,7 @@ async function launch(
       },
     },
     databaseTimeouts: { statementMs: 60000, idleInTransactionMs: 30000 },
+    session: "test-host",
     socketDir: dir,
     rls: "enforce",
     signal: lifecycle.signal,

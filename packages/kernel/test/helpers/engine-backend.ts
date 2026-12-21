@@ -6,6 +6,7 @@ import { EngineBackend } from "../../src/extensions/isolated/backends/engine.js"
  */
 export function testEngineBackend(o: { image: string; socketDir: string }): EngineBackend {
   return new EngineBackend({
+    session: "test-host",
     isolation: {
       engineUrl: "http://engine-proxy",
       image: o.image,

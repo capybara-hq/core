@@ -123,7 +123,15 @@ it("serves a lane through accept: startup, lease-token auth and a simple query",
   const lane = await mux.openLane(randomUUID());
   const [child, kernel] = duplexPair();
   const answered = converse(child, leaseOn(lane));
+  // At the first data listener the full startup packet must still be waiting, paused.
+  let pending: number | undefined;
+  kernel.on("newListener", (event) => {
+    if (event === "data" && pending === undefined) {
+      pending = kernel.isPaused() ? kernel.readableLength : 0;
+    }
+  });
   lane.accept(kernel);
+  expect(pending).toBe(startupPacket().length);
   const conversation = await answered;
   expect(conversation.outcome).toBe("answered");
   // cleartext request, then AuthenticationOk, parameters, the fake key, ready; then the answer

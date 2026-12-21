@@ -40,8 +40,8 @@ export interface PgLaneAttachment {
 export interface SandboxStartOptions {
   /** The lane nonce. */
   sandboxId: string;
-  /** The host incarnation; absent only in tests that construct lanes without a host. */
-  session?: string | undefined;
+  /** The host incarnation. */
+  session: string;
   /** The reviewed package tree and the file digests it must match. */
   package: { root: string; files: PackageFileDigests };
   /** The lane's PostgreSQL attachment, or absent for lanes without database access. */
@@ -69,6 +69,8 @@ export interface CapacityView {
  */
 export interface SandboxBackend {
   readonly kind: "engine" | "kubernetes";
+  /** Shared directory for backends that bind Unix sockets into the sandbox. */
+  readonly stagingDir?: string;
   /** Readiness as named checks (the isolation status card); never throws. */
   probe(): Promise<SandboxProbe>;
   /** Start one lane's sandbox. Throws ExtensionSandboxCapacityError / ExtensionSandboxError. */

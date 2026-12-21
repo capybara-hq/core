@@ -255,6 +255,7 @@ function supervisor(): { lanes: IsolatedLanes; stop: AbortController } {
     entry: "index.js",
     manifest: MANIFEST,
     backend: IN_PROCESS_BACKEND,
+    session: "path-bench",
     // the in-process sandbox stages nothing
     package: { root: "/path-bench", files: new Map() },
     credential: {

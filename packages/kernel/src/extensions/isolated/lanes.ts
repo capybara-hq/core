@@ -390,7 +390,7 @@ export interface IsolatedLaneOptions {
   /** Starts every lane's sandbox: the host's one backend (the `path` benchmarks: in process). */
   backend: SandboxBackend;
   /** The extension host incarnation shared by all its lanes. */
-  session?: string | undefined;
+  session: string;
   /** The reviewed package tree and its file digests, checked again at every sandbox start. */
   package: SandboxStartOptions["package"];
   /**
@@ -1258,6 +1258,9 @@ export class IsolatedLanes {
   private multiplexer: Promise<PgMultiplexer> | undefined;
 
   constructor(private readonly options: IsolatedLaneOptions) {
+    const { stagingDir } = options.backend;
+    if (stagingDir !== undefined && stagingDir !== options.socketDir)
+      throw new Error("Lane socket directory must match the sandbox staging directory");
     const model = options.modelProvider;
     if (model) {
       const provides = extensionPointRefs(options.manifest.provides ?? []);

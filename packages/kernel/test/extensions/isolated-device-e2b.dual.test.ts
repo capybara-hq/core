@@ -438,6 +438,7 @@ async function replica(engine = true) {
     postgresSocket: "/tmp/.s.PGSQL.5432",
     package: { root: root, files: new Map() },
     runtimeUrl,
+    session: "test-host",
     socketDir: root,
     signal: controller.signal,
     codecSinkBudget: new CodecSinkBudget(),
