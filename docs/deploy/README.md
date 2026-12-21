@@ -1884,6 +1884,10 @@ organization or a trusted deployment. With gVisor installed and registered as th
 { "runtimes": { "runsc": { "path": "/usr/local/bin/runsc", "runtimeArgs": ["--oci-seccomp"] } } }
 ```
 
+For the shared runsc overlay, [install the complete runtime](shared-runsc-state.md#install-the-complete-runtime).
+Keep the matching executable `gvisor-bin/` helpers beside `runsc` and verify an actual
+restricted start and teardown. Version and features checks alone cannot qualify the bundle.
+
 `docker info --format '{{json .Runtimes}}'` then lists `runsc` with that argument. Without it gVisor
 ignores the seccomp profile the kernel sets on each device, so the device-engine guard reports
 runsc as missing and isolated placement refuses. Under runsc that profile is defence in depth: the

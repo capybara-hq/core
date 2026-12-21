@@ -229,23 +229,26 @@ express the required policy. Keep the fixed bind contract and API version.
 - Require fresh local identity checks before recovery, sweep, readiness and each mutation.
   Verify the deployment generation and Engine identity. Fail closed on mismatch, including
   after restart or scale changes. Prove UID and GID mapping, traversal and effective
-  modes before activation. A local failure blocks only that replica's isolation work.
-  Keep unrelated jobs and healthy replicas running.
+  modes before activation. Missing mandatory host sources prevent Docker from starting
+  the affected container at all. A local verification failure in a running role blocks
+  only that replica's isolation work. Keep its unrelated jobs and healthy replicas running.
 - **Maintainer ruling, 2026-12-22.** Retain automatic restart. The trusted administrator
   keeps mounts stable during operation and stops affected consumers before changes.
   The guard rechecks at startup and before operations. The maintainer accepts that a
   container cannot continuously detect a privileged host remount. No new resident service.
 - Apply the [E1c contract](../../deploy/shared-runsc-contract.md) to readiness, startup
   inventory, terminal lists, attachment, cross-owner cleanup, deletion and recovery.
-  Recheck deployment, generation and ownership at the operation. Require two independent
-  projects on one Engine to survive each other's restart and sweep.
+  Recheck deployment, generation and ownership at the operation. Use full IDs once
+  known and bind uncertain cancellation to the original grant and create intent.
+  Require two independent projects on one Engine to survive each other's restart and sweep.
 - Bind only the verified package directory, RPC socket and optional PG lane socket.
   Require read-only, nonrecursive, explicit `rprivate` binds and stable inode identities.
   No parent, volume, shared propagation, new runtime flag or broader write permission.
 - Budget both bytes and inodes for all staging replicas, retained vaults and simultaneous
   extraction. Reserve both resources before the first stage write, including PG socket
-  creation. Bound work without imposing a fixed replica limit. Keep authenticated RPC
-  and PG usability as release gates. A requirement for
+  creation. Bind private scratch names to durable grants. Sync namespace changes
+  before releasing or transferring credit. Bound work without a fixed replica limit.
+  Keep authenticated RPC and PG usability as release gates. A requirement for
   continuous independent host monitoring, new trust or reduced deployment support goes
   back to the maintainer before implementation.
 

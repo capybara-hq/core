@@ -7,6 +7,29 @@ These are requirements for its replacement. Do not roll it out until independent
 implementation and [E4 acceptance](../superpowers/plans/2026-12-21-kubernetes-isolation.md#e4-shared-engine-acceptance)
 are complete. The [dedicated userns deployment](README.md#host-preflight) stays the default.
 
+## Install the complete runtime
+
+For the E4 x86_64 qualification build `release-20261221.0`, obtain the official
+`gvisor.tar.zstd` and matching `gvisor.tar.zstd.sha512` for that exact release and
+architecture. Follow the [gVisor installation instructions](https://gvisor.dev/docs/user_guide/install/).
+Verify the archive with `sha512sum -c gvisor.tar.zstd.sha512` before extraction.
+Record the release and archive digest. Compare installed executable hashes with a clean
+extraction of that verified archive. Refuse missing, mixed-version or modified helpers.
+
+Preserve the archive's executable modes and layout. Install the complete `gvisor-bin/`
+directory next to the real `runsc` executable. Check at least `gvisor_sentry`,
+`gvisor-sentry-prewarmer` and `gvisor-proc-umounter` there. Retain `runsc-fd-parking`
+at its packaged location for startup and cleanup. In the Docker daemon's mount namespace,
+resolve the registered executable and its siblings, verify the same hashes, directory
+traversal, executable access and absence of blocking mount flags. Keep Docker path mode
+with exactly `["--oci-seccomp"]`. No switch to the bundled shim is required.
+
+A standalone copy can pass version and features checks while failing
+[Sentry startup](https://github.com/google/gvisor/blob/release-20261221.0/runsc/sandbox/sandbox.go).
+Require an actual constrained start, socket exchanges and teardown under E4a. Record
+helper resolution failures separately from the daemon status. A 400 alone cannot identify
+the cause.
+
 ## Provision once
 
 1. Use the existing trusted Linux administrator and local Compose Engine. Check its socket,
@@ -49,6 +72,18 @@ are complete. The [dedicated userns deployment](README.md#host-preflight) stays 
    the sandbox image and the E4 acceptance probes. Keep isolation unavailable on failure.
    Repeat validation automatically on restart. Reprovision only for an intentional change
    of installation identity, storage or capacity after draining.
+
+## Failure before and after process start
+
+If a mandatory host source (R, stage or the manifest) is absent, Docker refuses to start
+the affected container with `create_host_path: false`. No role code can run in that
+container, including unrelated jobs. Do not create a replacement source, bypass the bind
+or report a running but degraded replica. Preserve work on unaffected running replicas.
+Restore and revalidate the provisioned source before restart.
+
+When a role **has started** and its own evidence check fails, block only that replica's
+isolation work before staging or cleanup. Keep unrelated jobs and role traffic available.
+Test these two cases separately. A guard-wide failure still denies isolation for its tree.
 
 ## Identity mapping preflight
 
@@ -128,8 +163,10 @@ Each bind is read-only, nonrecursive and `rprivate`. Check the request and inspe
 before start. Reject extra sources, parent directories, whole volumes, copy-up, shared or
 slave propagation and any broader write access. Keep the root filesystem read-only.
 
-The producer listens before publication. RPC moves from a private temporary directory to
-its published name. PG listens directly on the staged lane path. The guard renames both
+The producer listens before publication. The synced grant fixes the exclusive private
+RPC directory name. Follow the [scratch and durability rules](shared-runsc-contract.md#rpc-scratch-ownership)
+for publication and cleanup. No shared scratch sweep uses age. PG listens directly on
+the staged lane path. The guard renames both
 through its single R mount. Capture each staged socket's device, inode, single link, producer
 UID and mode 0666. Verify the same identity after rename and before create and start. Pin
 protected directory and package identities too. Refuse replacements, links and cross-mount
@@ -142,7 +179,7 @@ application limit violation before startup and before use.
 
 | Operation | Path pattern | Bytes |
 | --- | --- | --- |
-| RPC listen | R/stage/.rpc-tmp-XXXXXX/s | len(R) + 24 |
+| RPC listen | R/stage/.rpc-tmp- followed by 32 reservation hex digits and /s | len(R) + 50 |
 | RPC publication by rename | R/stage/.rpc- followed by 32 hex digits | len(R) + 44 |
 | PG listen | R/stage/.pg- followed by UUID, dot and five port digits | len(R) + 53 |
 | RPC connect | /run/extension-rpc.sock | 23 |
@@ -166,7 +203,7 @@ The legacy 4 GiB example gives no safe default. Exclude blocks unavailable to th
 - V includes live, idle, draining and retained vaults, recent vaults awaiting a container,
   uncertain launches and pending deletions across owners and restarts.
 - X includes simultaneous extractions plus interrupted temporary trees. Charge archive and
-  extraction together. Transfer a renamed tree from X to V once. Each tree can hold 96 MiB
+  extraction together. Transfer a renamed tree from X to V once after verified directory sync. Each tree can hold 96 MiB
   of payload plus per-file block rounding, directory blocks, class file, sockets and metadata.
   Count implicit parent directories as well as the 5,000 permitted tar entries.
 
@@ -177,7 +214,7 @@ no fixed replica count. Reconcile actual disk use and inventory before admission
 
 On low headroom, ENOSPC, EDQUOT or inode exhaustion pause new staging and extraction.
 Preserve live lanes and allow verified cleanup. Reconcile owners, listeners, containers and
-pending launches. Reclaim only proven abandoned artifacts under existing grace rules. Never
+pending launches. Reclaim only proven abandoned artifacts under the E1c ownership and sync rules. Never
 release capacity on timeout alone. If identity is uncertain or cleanup cannot progress,
 fence the affected isolation tree and recover offline. Repeat preflight after resizing. Resume only when both
 budgets cover reserves and new work, inventory agrees and a bounded allocation and removal

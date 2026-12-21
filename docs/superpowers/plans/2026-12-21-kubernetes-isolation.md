@@ -170,7 +170,10 @@ Use the existing fixed v1.44 bind policy. A failed or unknown result blocks E1 i
 Keep design review independent of probe progress. The inside-root refusal is the control.
 The positive gate uses outside-root sources and must pass both socket cases.
 
-1. **Diagnose first.** With approved synthetic fixtures compare identical private,
+1. **Diagnose first.** Check the [full runtime bundle](../../deploy/shared-runsc-state.md#install-the-complete-runtime)
+   from the daemon namespace. Record the pinned archive and installed helper hashes,
+   layout and executable modes. Require constrained startup and teardown without changing
+   the registered path mode or arguments. With approved synthetic fixtures compare private,
    nonrecursive read-only package and socket binds inside and outside DockerRootDir.
    Separate create, inspect and start responses. Capture the sanitized daemon response
    and correlated runtime diagnostics for the unresolved start 400. Do not attribute it
@@ -193,6 +196,28 @@ HAProxy allowlists in production and testing. Check bounded persistence, cancell
 replay, simultaneous claims on the last byte or inode, guard restart at each transition,
 orphan attribution, old generations and recovery with no free space. No fixed replica cap.
 Return any change of authority or mapping support for a maintainer decision.
+
+Require the following contract tests before accepting E1 consumers.
+
+- Capture normal teardown and delayed retries after a known ID. Assert only the full ID
+  reaches the guard and daemon. Lose a create response, reuse its name under the same
+  owner and deliver a late cancellation. Change reservation, slot, sequence and intent
+  independently. No successor may be inspected for mutation, stopped or uncharged.
+  Cover cancellation before dispatch, during dispatch and after a lost cancellation reply.
+- Crash after exclusive RPC mkdir, after listen and after publication. Restart a different
+  replica sharing the UID. Advance time past the legacy sweep threshold. Require the
+  original charge, no foreign removal and no second scratch directory on grant retry.
+- Simulate loss of power by rolling back unsynced directory entries independently for
+  each parent of rename, unlink and rmdir. Inject sync failure and interrupt each side of
+  ledger commit. Verify retained charges across restart, no double credit and eventual
+  release only after the guard verifies the namespace and completes every sync.
+- Exercise the complete 429 storage payload for each dimension at reserve and expansion,
+  malformed variants, cancellation during backoff, prewarm, deadline expiry and both
+  existing capacity and unverified-state 503 responses. Assert no transport retries.
+- Replay identical requests through production and test HAProxy configs. Accept only
+  exact reservation methods and raw targets. Require proxy 403 and zero guard calls for
+  query strings including empty ones, wrong methods, malformed UUIDs and path variants.
+  Verify the guard independently rejects the same invalid inputs.
 
 ### E1: guard `runsc` and verified state binds (high)
 
@@ -397,15 +422,19 @@ image IDs and sanitized effective mounts. A blocked gate remains open.
    through the multiplexer, refusal of wrong-lane credentials and verified teardown.
    Run model, channel, object-store, connector, web-fetch and policy conformance, resource
    and network isolation checks, revocation, cold starts and steady latency under load.
-4. **Recovery.** Exercise missing sources, wrong identities, stale evidence and interrupted
-   recovery before cleanup or traffic. Restart guard, daemon and replicas. Scale 1 → 3 → 1
-   within budget. Invalidate one replica's evidence and prove its isolated launches fail
-   while unrelated jobs on it and isolation on healthy replicas continue. Verify mapped
-   UID and GID evidence, directory traversal, producer ownership and socket modes.
+4. **Missing host source.** On a disposable stopped fixture omit each mandatory bind
+   source in turn. Verify Docker rejects that container before its process starts, no
+   directory appears and other running replicas remain available. Restore the verified
+   source and confirm restart.
+5. **Running role and recovery.** With all mounts present inject a role-local evidence
+   mismatch in an already running replica without remounting anything. Verify no isolation
+   writes or sweeps on it, continued unrelated jobs on it and isolation on healthy replicas.
+   Exercise interrupted recovery, restart guard, daemon and replicas and scale 1 → 3 → 1.
+   Verify mapped UID and GID evidence, directory traversal, producer ownership and modes.
    Test overlapping archives, retained vaults, interrupted extraction, byte and inode
    exhaustion independently, full-disk restart and verified recovery. Exercise automatic
    restart with unchanged mounts. Rehearse offline cutover and rollback.
-5. **Pairing.** Repeat E3b with both live guards, device and egress on runsc, mixed-runtime
+6. **Pairing.** Repeat E3b with both live guards, device and egress on runsc, mixed-runtime
    refusal and the dedicated userns comparison on an AppArmor host. Require all applicable
    results before E5. Neither guard readiness nor successful create substitutes for start.
 
