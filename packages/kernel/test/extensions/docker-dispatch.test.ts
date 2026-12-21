@@ -702,8 +702,7 @@ it("refuses a renamed Docker provider before child setup", async () => {
 });
 
 it("requires a viewer binding before a Docker stream can prepare a route", async () => {
-  using _policy = vi.spyOn(releasePolicy, "dockerServicesReleased").mockReturnValue(true);
-  const t = facade();
+  const t = facade(false, "0.1.0-rc.46");
   const open = t.providers.bound(t.entry, t.scope).impl.openStream;
   if (!open) throw Error("Missing Docker stream method");
   await expect(
@@ -712,16 +711,23 @@ it("requires a viewer binding before a Docker stream can prepare a route", async
   expect(t.prepare).not.toHaveBeenCalled();
 });
 
-it("keeps all five Docker service methods off at the rc.45 bootstrap pin even with advertised stubs", async () => {
+it("pins the reviewed Docker service release in bootstrap", async () => {
   const release = (await readBootstrapManifest()).plugins.find((p) => p.name === "device-docker");
-  expect(release).toMatchObject({ version: "0.1.0-rc.45" });
-  const t = facade(false, "0.1.0-rc.45");
+  expect(release).toMatchObject({ version: "0.1.0-rc.46" });
+});
+
+it("only exposes the five Docker service methods for the reviewed plugin and agent pair", () => {
+  const reviewed = facade(false, "0.1.0-rc.46");
+  const previous = facade(false, "0.1.0-rc.45");
   for (const key of [
     "serviceStatus",
     "ensureService",
     "stopService",
     "serviceRequest",
     "openStream",
-  ] as const)
-    expect(t.entry.impl[key]).toBeUndefined();
+  ] as const) {
+    expect(reviewed.entry.impl[key]).toBeTypeOf("function");
+    expect(previous.entry.impl[key]).toBeUndefined();
+  }
+  expect(releasePolicy.dockerServicesReleased("0.1.0-rc.46", "0".repeat(64))).toBe(false);
 });

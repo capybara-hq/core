@@ -99,8 +99,8 @@ services:
       DEVICE_ENGINE_GUARD_SOCKET: /run/capybara-device-engine-guard/guard.sock
       DEVICE_ENGINE_SOCKET_GID: ${CAPYBARA_DOCKER_GID:-0}
       DEVICE_ENGINE_KEY: /var/lib/capybara-device-engine-key/k
-      DEVICE_ENGINE_SANDBOX_IMAGE: ${CAPYBARA_DEVICE_ENGINE_SANDBOX_IMAGE:-ghcr.io/capybara-hq/capybara-sandbox@sha256:260175271444e313209ce5ed76f9067da584c847bc30d4689dae36668e22da4d}
-      DEVICE_ENGINE_EGRESS_IMAGE: ${CAPYBARA_DEVICE_ENGINE_EGRESS_IMAGE:-ghcr.io/capybara-hq/capybara-sandbox-egress@sha256:bc8b096d463eb4280dca8cdf597f2fa7e5dc3c418ed90e146e24e3ddc45f98ba}
+      DEVICE_ENGINE_SANDBOX_IMAGE: ${CAPYBARA_DEVICE_ENGINE_SANDBOX_IMAGE:-ghcr.io/capybara-hq/capybara-sandbox@sha256:1f6b9b9dff122335b2cbc0c80c2265816ee67d7f94f3b706b152d3d61db97185}
+      DEVICE_ENGINE_EGRESS_IMAGE: ${CAPYBARA_DEVICE_ENGINE_EGRESS_IMAGE:-ghcr.io/capybara-hq/capybara-sandbox-egress@sha256:2c36265e573534b77dde71890c634e5049fb17ec17e244374da4f2ad8f1df1fa}
       CAPYBARA_DEPLOYMENT_ID: ${CAPYBARA_DEPLOYMENT_ID:-}
       DEVICE_ENGINE_CALLER_SECRET_FILE: /run/secrets/device_engine_caller_secret
     secrets:
@@ -141,14 +141,14 @@ services:
   # capybara-hq/plugins at bootstrap.json's marketplace.commit (pnpm check: bootstrap-compose-ref).
   sandbox-image:
     profiles: ["sandbox-build"]
-    build: https://github.com/capybara-hq/plugins.git#2bc3b9b617e4c3075433bdb27d27949b83f83825:plugins/device-docker/image
+    build: https://github.com/capybara-hq/plugins.git#ba146719db676de642c77ab8983c20c42f88f60e:plugins/device-docker/image
     image: capybara-sandbox:latest
     command: ["true"]
     restart: "no"
 
   sandbox-egress-image:
     profiles: ["sandbox-build"]
-    build: https://github.com/capybara-hq/plugins.git#2bc3b9b617e4c3075433bdb27d27949b83f83825:plugins/device-docker/egress-proxy
+    build: https://github.com/capybara-hq/plugins.git#ba146719db676de642c77ab8983c20c42f88f60e:plugins/device-docker/egress-proxy
     image: capybara-sandbox-egress:latest
     command: ["node", "-e", "0"]
     restart: "no"

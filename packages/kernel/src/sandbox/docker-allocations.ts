@@ -27,9 +27,9 @@ import {
 
 // Reviewed release pins. Update the two guard defaults and the P2 tree pin together.
 const sandbox =
-  "ghcr.io/capybara-hq/capybara-sandbox@sha256:260175271444e313209ce5ed76f9067da584c847bc30d4689dae36668e22da4d";
+  "ghcr.io/capybara-hq/capybara-sandbox@sha256:1f6b9b9dff122335b2cbc0c80c2265816ee67d7f94f3b706b152d3d61db97185";
 const egressImage =
-  "ghcr.io/capybara-hq/capybara-sandbox-egress@sha256:bc8b096d463eb4280dca8cdf597f2fa7e5dc3c418ed90e146e24e3ddc45f98ba";
+  "ghcr.io/capybara-hq/capybara-sandbox-egress@sha256:2c36265e573534b77dde71890c634e5049fb17ec17e244374da4f2ad8f1df1fa";
 type Row = Selectable<DeviceProviderAllocationsTable>;
 type Base = Omit<BoundDeviceCall, "instanceId" | "generation">;
 type Config = ReturnType<typeof reviewedDockerConfig>;

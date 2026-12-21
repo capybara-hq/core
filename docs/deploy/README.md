@@ -2123,12 +2123,12 @@ Build a fresh **private** template in the deployment's E2B team before configuri
 your secret store. Run this from the repository root with an unused alias.
 
 ```sh
-python3 docs/deploy/e2b-template/build.py capybara-sandbox-0-1-0-rc-45-h1
+python3 docs/deploy/e2b-template/build.py capybara-sandbox-0-1-0-rc-46-h1
 ```
 
 The [builder](e2b-template/build.py) requests 1 CPU, 2048 MiB and **no start command**.
-It pins the Linux amd64 image for 0.1.0-rc.45 to
-`ghcr.io/capybara-hq/capybara-sandbox@sha256:61dd0f2ee44b5a3a86f15fe0aa3ceb8c0d0e1abe5664621c4c9e48178ed72c83`.
+It pins the Linux amd64 image for 0.1.0-rc.46 to
+`ghcr.io/capybara-hq/capybara-sandbox@sha256:49cfbc83d2f01691a59a2a13706081a652649e8ea6682f59e7b5497ecd59d305`.
 E2B adds two privileged helpers during base provisioning. The single [root build step](e2b-template/step.py)
 checks that `/usr/sbin/mount.nfs` and `/usr/bin/fusermount3` are root-owned regular files
 with mode 4755, owned by `nfs-common` and `fuse3` respectively according to `dpkg -S`.
@@ -2202,7 +2202,7 @@ command. Replace the example alias with your alias. Leave `CAPYBARA_TEST_E2B_SWE
 unset.
 
 ```sh
-CAPYBARA_TEST_WORKERS=2 CAPYBARA_TEST_E2B_TEMPLATE=capybara-sandbox-0-1-0-rc-45-h1 pnpm exec vitest run packages/kernel/test/sandbox/e2b.live.test.ts
+CAPYBARA_TEST_WORKERS=2 CAPYBARA_TEST_E2B_TEMPLATE=capybara-sandbox-0-1-0-rc-46-h1 pnpm exec vitest run packages/kernel/test/sandbox/e2b.live.test.ts
 ```
 
 Confirm the hosted suite ran without skips and verified cleanup. Require successful

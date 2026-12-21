@@ -147,7 +147,8 @@ Before shipping catalog 18, verify published Docker and thin E2B archives (rc.46
 reviewed successor) with their integrity and provenance. Check E2B separately as a marketplace
 install. Pin the matching sandbox and egress images, Compose contexts, proxy ACL and agent
 bytes together. Verify the same agent in the E2B template and require live network readback.
-Keep Docker service methods disabled until the release policy names the reviewed pair.
+Enable Docker service methods only for the reviewed plugin version and agent digest in
+`docker-service-release.ts`. Older plugins and unknown agent digests keep them disabled.
 Regenerate the SDK API and Compose approval preseed for the final pins. Roll out only after
 paired runsc and E2B checks pass. Only the reserved Docker and E2B engine and cloud grant reasons retire when every live
 replica reports catalog 18 or later. Unqualified legacy provider grants need fresh review.
