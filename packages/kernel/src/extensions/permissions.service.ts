@@ -27,7 +27,7 @@ import { canonicalJson } from "./config-hash.js";
 import { ExtensionDbLogins } from "./db-logins.js";
 import { placementHost } from "./execution-realm.js";
 import { supersedesCandidate } from "./install-candidate.js";
-import { IsolationStatusReader } from "./isolated/status.js";
+import { IsolationStatusReader, personalStorageStatus } from "./isolated/status.js";
 import { testIsolatedPointsFor } from "./isolation-test-seam.js";
 import { PluginInstallLock } from "./locks.js";
 import {
@@ -348,6 +348,9 @@ export class ExtensionPermissions {
         placementHost(await this.isolation.hostIsolation(), review.display.personalStorage),
         testIsolatedPointsFor(this.appOptions, name),
       ),
+      ...(review.display.personalStorage && {
+        personalStorage: await this.localStorageStatus(review.display.personalStorage),
+      }),
       privateEndpoints: privateEndpointReview(
         name,
         permissionKeys(installed.set),
@@ -816,10 +819,31 @@ export class ExtensionPermissions {
     return { plugin: name, revision: body.revision, grant: grantSummary(grant), restored };
   }
 
-  /** The deployment-wide isolation status. Not configured: only that, nothing probed or read. */
+  private async localStorageStatus(
+    expected?: import("./personal-storage.js").PersonalStorageIdentity,
+  ) {
+    const active = this.registry.current("object-store-s3");
+    const generation = active?.personalStorageGeneration;
+    if (
+      !active?.personalStorage ||
+      generation === undefined ||
+      !(await active.confirmPersonalStorage(generation).catch(() => false)) ||
+      this.registry.current("object-store-s3") !== active
+    )
+      return personalStorageStatus(undefined);
+    return personalStorageStatus(active, expected);
+  }
+
+  /** The general supervisor and the current replica's fixed store are independent. */
   async isolationStatus(): Promise<IsolationStatus> {
     const { state, replicas, paused } = await this.isolation.replicas();
-    if (state === "not_configured") return { state };
+    if (state === "not_configured")
+      return {
+        state,
+        ...(this.config.get().extensionHost.personalStorage && {
+          personalStorage: await this.localStorageStatus(),
+        }),
+      };
     // org-filter: deployment-wide: the installed brokered pins and enabled extensions' config
     const privateEndpointGaps = await asPlatform("read the private endpoint gaps", () =>
       readDeploymentPrivateEndpointGaps(

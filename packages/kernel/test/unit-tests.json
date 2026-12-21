@@ -95,6 +95,7 @@
   "extensions/bootstrap-extra.test.ts",
   "extensions/bootstrap-review-hash.test.ts",
   "extensions/personal-storage.test.ts",
+  "extensions/personal-store-adapter.test.ts",
   "extensions/config-issues.test.ts",
   "extensions/config-json-schema.test.ts",
   "extensions/db-login-state.test.ts",

@@ -45,3 +45,17 @@ static int parse_start(const char *input, size_t len, const char *boot, const ch
   snprintf(a->reply, sizeof a->reply, "PS1 STARTED %s %s %s\n", boot, connection, a->debt);
   return 1;
 }
+
+// A terminal liveness exchange cannot construct an admission or touch its debt.
+static int parse_ping(const char *input, size_t len, const char *slot, const char *boot,
+                      const char *connection, char reply[256]) {
+  char challenge[33], canonical[256];
+  if (strcmp(slot, "control") ||
+      sscanf(input, "PS1 PING %*32s %*32s %32s", challenge) != 1 || !lower_hex(challenge, 32))
+    return 0;
+  snprintf(canonical, sizeof canonical, "PS1 PING %s %s %s\n", boot, connection, challenge);
+  if (!equal_field(input, len, canonical))
+    return 0;
+  snprintf(reply, 256, "PS1 PONG %s %s %s\n", boot, connection, challenge);
+  return 1;
+}

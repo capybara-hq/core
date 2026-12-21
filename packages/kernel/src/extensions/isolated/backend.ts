@@ -10,7 +10,7 @@ export interface ExtensionSandbox {
   input: Writable;
   output: Readable;
   stderr: Readable;
-  /** Settles when the private transport ends. `close` acknowledges OCI cleanup. */
+  /** Settles when the private transport ends. Only `close` acknowledges retirement. */
   exited: Promise<void>;
   close(): Promise<void>;
   /** The guard requests the start made, up to the authenticated socket (diagnostics only). */
@@ -63,11 +63,21 @@ export interface CapacityView {
   refresh(): Promise<void>;
 }
 
-/**
- * One isolated sandbox per lane. The host builds one backend from `extensionHost.isolation` and
- * every lane starts its sandbox through it. Implementation: `EngineBackend`.
- */
-export interface SandboxBackend {
+/** Scope supplied by the lane, never by the child. */
+export interface LaneContext {
+  mode: "registration" | "setupCheck" | "deployment" | "org";
+  orgId: string | undefined;
+}
+
+/** Only the process operations required by a lane. */
+export interface LaneBackend {
+  readonly stagingDir?: string;
+  start(options: SandboxStartOptions, context: LaneContext): Promise<ExtensionSandbox>;
+  capacity(): CapacityView | undefined;
+}
+
+/** General supervisors only. Fixed storage slots never qualify an unrelated extension. */
+export interface SandboxBackend extends LaneBackend {
   readonly kind: "engine" | "kubernetes";
   /** Shared directory for backends that bind Unix sockets into the sandbox. */
   readonly stagingDir?: string;

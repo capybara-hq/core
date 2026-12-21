@@ -163,6 +163,7 @@ import {
 } from "./db-login-state.js";
 import { ExtensionDbLogins } from "./db-logins.js";
 import { schemaFields } from "./deployment-config-store.js";
+import { DeploymentProfileLease } from "./deployment-profile.js";
 import { assertE2bFileFields, deployedE2bGrant, kernelE2bEndpoint } from "./e2b-endpoint-host.js";
 import { EffectiveConfigs } from "./effective-config.js";
 import {
@@ -199,6 +200,7 @@ import {
 } from "./isolated/authorization.js";
 import type { SandboxBackend, SandboxProbe } from "./isolated/backend.js";
 import { EngineBackend } from "./isolated/backends/engine.js";
+import { PersonalStoreSlots } from "./isolated/backends/personal-store.js";
 import { CapacityOverrides } from "./isolated/capacity-overrides.js";
 import { CodecSinkBudget } from "./isolated/codecs/index.js";
 import {
@@ -262,6 +264,7 @@ import {
 } from "./package.js";
 import { type PackageFileDigests, reviewedPackageFiles } from "./package-files.js";
 import { computePermissionSet, type PermissionSet, permissionKeys } from "./permission-set.js";
+import { type PersonalStorageIdentity, STORAGE_PLUGIN } from "./personal-storage.js";
 import { type ExtensionPointEntry, ExtensionRegistry } from "./registry.js";
 import {
   ExtensionResolveError,
@@ -460,6 +463,7 @@ function toFileUrl(spec: string, resolveFrom: string): string {
 }
 
 type IsolatedSource = {
+  personalStorage?: PersonalStorageIdentity | undefined;
   root: string;
   section: PluginExtensionSection;
   /** What the install's grant admits beside the isolated server (plan task 1.3b). */
@@ -993,7 +997,9 @@ interface InstallCandidate {
 /** Election precedes per-install admission. Leave broken optional records to applyInstalls
  * so an unrelated rejected revision cannot block withdrawals or storage recovery. */
 export function storageCandidates(desired: DesiredExtension[]) {
+  const pinned = desired.find((d) => d.personalStorage && d.required && d.name === STORAGE_PLUGIN);
   return desired.filter((item) => {
+    if (pinned && item !== pinned && providesObjectStore(item)) return false;
     try {
       const points = extensionPointRefs(item.section.manifest.provides);
       if (points.every((point) => typeof point === "string")) return true;
@@ -1023,7 +1029,10 @@ function providesObjectStore(d: DesiredExtension): boolean {
  * {@link competingStoreRefusal}, never elected instead.
  */
 function requiredStoreOf(desired: readonly DesiredExtension[]): DesiredExtension | undefined {
-  return desired.find((d) => d.required && providesObjectStore(d));
+  return (
+    desired.find((d) => d.personalStorage && d.required && d.name === STORAGE_PLUGIN) ??
+    desired.find((d) => d.required && providesObjectStore(d))
+  );
 }
 
 const competingStoreRefusal = (name: string, required: string) =>
@@ -1367,6 +1376,20 @@ export class ExtensionHost {
    * need a restart). Its capacity view (3.1b) starts with the first isolated instance.
    */
   private backend: SandboxBackend | undefined;
+  private personalSlots?: PersonalStoreSlots;
+  private createPersonalSlots(deployment: string, role: string, profile: DeploymentProfileLease) {
+    return new PersonalStoreSlots(
+      "/run/capybara/personal-store",
+      10001,
+      deployment,
+      role,
+      this.sandboxSession,
+      profile,
+    );
+  }
+  private assertProfile() {
+    this.profile?.assertFresh();
+  }
   private capacityCache: { from: unknown; limits: IsolatedCapacity } | undefined;
   private readonly executionTier = new Map<string, ExtensionTier>();
   private policyExpected = new Map<string, readonly string[]>();
@@ -1579,6 +1602,7 @@ export class ExtensionHost {
     @Optional()
     @Inject(ExtensionRevisionGrants)
     private readonly pendingGrants?: Pick<ExtensionRevisionGrants, "owePendingProviderStops">,
+    @Optional() @Inject(DeploymentProfileLease) private readonly profile?: DeploymentProfileLease,
   ) {
     const c = config.get();
     this.hooks = new HookRegistry({
@@ -2130,6 +2154,25 @@ export class ExtensionHost {
     this.didLoad = true;
     const p: ExtensionLoadPlan = Array.isArray(plan) ? { config: plan } : plan;
     this.installLoader = p.installs;
+    this.assertProfile();
+    const cfg = this.config.get();
+    if (cfg.extensionHost.personalStorage) {
+      const role = cfg.roles[0];
+      if (
+        !this.profile ||
+        !cfg.deployment.id ||
+        !role ||
+        cfg.roles.length !== 1 ||
+        cfg.extensionHost.isolation ||
+        this.fixtureTrust()
+      )
+        throw new Error("Personal storage requires one identified role and a deployment lease");
+      this.personalSlots = this.createPersonalSlots(cfg.deployment.id, role, this.profile);
+      this.personalSlots.watchControl(() => {
+        const inst = this.registry.current(STORAGE_PLUGIN);
+        if (inst?.personalStorage) this.storageGates.get(inst)?.lost();
+      });
+    }
     const isolation = this.config.get().extensionHost.isolation;
     if (isolation) {
       await this.sandboxBackend(isolation)
@@ -2190,6 +2233,13 @@ export class ExtensionHost {
     const desired = await p.installs?.desired().catch((cause: unknown) => {
       throw new Error("Extension policy inventory is unavailable during startup", { cause });
     });
+    this.assertProfile();
+    if (
+      this.personalSlots &&
+      (!desired?.some((d) => d.name === STORAGE_PLUGIN && d.personalStorage) ||
+        dirs.has(STORAGE_PLUGIN))
+    )
+      throw new Error("Missing exclusive personal storage installation");
     const inventory = (desired ?? []).filter((d) => !dirs.has(d.name));
     const candidates = storageCandidates(inventory);
     const declaredStore = entries.find((e) =>
@@ -2822,6 +2872,7 @@ export class ExtensionHost {
     const isolationUnavailable = new Map<string, string>();
     /** The trust tier each placed revision was admitted with (verified with its bytes below). */
     const admittedTiers = new Map<string, ExtensionTier>();
+    this.assertProfile();
     const placements: RevisionPlacement[] = [];
     const host = this.hostIsolation();
     const grantsBySha = await this.grantSurfaces(electAmong);
@@ -2947,6 +2998,7 @@ export class ExtensionHost {
     // restart picks the same one. Two enabled providers only remain from before a second enable
     // was refused; the others are pending / conflict until the super admin disables one. A loser
     // provides nothing (left out of `installProviders`, so `blockedBy` never names it).
+    this.assertProfile();
     const { losers } = electSingleProviders(electAmong.filter((d) => tiers.has(d.name)));
     for (const d of desired) {
       const taken = declared.get(d.name);
@@ -3083,7 +3135,13 @@ export class ExtensionHost {
       if (this.closed) throw new Error(CLOSED_DURING_LOAD);
       const tier = tiers.get(d.name);
       const current = this.registry.current(d.name);
-      if (current && this.executionTier.get(d.name) !== tier) {
+      if (
+        current &&
+        (this.executionTier.get(d.name) !== tier ||
+          (d.personalStorage &&
+            grantsBySha &&
+            current.personalStorageGeneration !== grantsBySha.get(d.sha256)?.generation))
+      ) {
         const removed = await this.doUnload(d.name, drainMs, null);
         if (removed) changed.push(...removed.manifest.provides);
       } else if (current?.sha256 === d.sha256) {
@@ -3258,12 +3316,20 @@ export class ExtensionHost {
         });
         continue;
       }
+      this.assertProfile();
       const isolated = tiers.get(m.name) === "isolated";
+      const personalStorage =
+        c.d.personalStorage &&
+        placements.find(
+          (p) => p.plugin === m.name && p.generation === grant.lease?.state.generation,
+        )?.personalStorage;
+      if (c.d.personalStorage && (!isolated || !personalStorage)) continue;
       const a: Activation = {
         manifest: c.manifest,
         ...(isolated && {
           isolated: {
             root: c.root,
+            personalStorage,
             section: c.d.section,
             grant: withTestAdmission(
               isolatedSectionGrant(c.d, grantsBySha?.get(c.d.sha256)),
@@ -3916,7 +3982,11 @@ export class ExtensionHost {
       return undefined;
     }
     // The isolated runner must be available before an isolated revision can migrate or activate.
-    if (a.isolated && !this.config.get().extensionHost.isolation) {
+    if (
+      a.isolated &&
+      !this.config.get().extensionHost.isolation &&
+      !(a.isolated.personalStorage && this.personalSlots)
+    ) {
       return failSoft(
         "setup_failed",
         new Error("The isolated extension supervisor is not configured"),
@@ -4158,6 +4228,7 @@ export class ExtensionHost {
     const source = freeze ? this.registry.current(input.plugin) : undefined;
     const resumeGroups = source ? await this.hooks.pausePolicyGroups(source, signal) : undefined;
     const preparing = this.serial(async () => {
+      this.assertProfile();
       signal.throwIfAborted();
       const loader = this.installLoader;
       const name = input.plugin;
@@ -4585,6 +4656,7 @@ export class ExtensionHost {
   }
 
   private isBrokeredStorage(provider: DesiredExtension) {
+    if (provider.personalStorage) return true;
     return (
       revisionPlacementOf(provider, this.hostIsolation(), undefined, this.testPoints(provider.name))
         .decision.server.mode !== "full-access"
@@ -4592,6 +4664,7 @@ export class ExtensionHost {
   }
 
   private refreshStorageRequirement(desired: DesiredExtension[]) {
+    this.assertProfile();
     const declared = this.declared();
     if (this.requiredStorage && declared.has(this.requiredStorage.name)) return;
     const inventory = desired.filter((d) => !declared.has(d.name));
@@ -4621,11 +4694,14 @@ export class ExtensionHost {
             name: provider.name,
             sha256: provider.sha256,
             mayBeNew:
-              provider.migratedSha === null && !inventory.some((d) => d.blobStore === "object"),
+              !provider.personalStorage &&
+              provider.migratedSha === null &&
+              !inventory.some((d) => d.blobStore === "object"),
           };
   }
 
   assertStorageReady() {
+    this.assertProfile();
     const required = this.requiredStorage;
     if (!required) return;
     const current = this.registry.current(required.name);
@@ -4642,9 +4718,10 @@ export class ExtensionHost {
       !current ||
       current.sha256 !== required.sha256 ||
       !this.storageGates.get(current)?.ready() ||
+      (this.personalSlots && (!current.personalStorage || !this.personalSlots.confirmed())) ||
       this.grantEpoch.fresh() === undefined
     ) {
-      if (!this.config.get().extensionHost.isolation && !this.fixtureTrust())
+      if (!this.personalSlots && !this.config.get().extensionHost.isolation && !this.fixtureTrust())
         throw new Error(
           `Required object storage ${required.name} runs only in the isolated extension tier; configure extensionHost.isolation`,
         );
@@ -4659,6 +4736,7 @@ export class ExtensionHost {
   }
 
   private async prepareStorage(inst: ExtensionInstance, recover = false, startup?: AbortSignal) {
+    this.assertProfile();
     const gate = this.storageGates.get(inst);
     if (!gate) return;
     const start = performance.now();
@@ -4667,7 +4745,17 @@ export class ExtensionHost {
       const check = this.isolatedWarmChecks.get(inst);
       if (!lanes || !check) throw new Error("Object storage registration is missing");
       this.grantEpoch.start();
-      const preparing = !recover && !this.workersOpen && !this.registry.current(inst.name);
+      const preparing =
+        !recover &&
+        (!this.workersOpen || !!inst.personalStorage) &&
+        !this.registry.current(inst.name);
+      // A legacy supervisor can retire a worker but cannot prove idle liveness.
+      if (!recover && inst.personalStorage && !this.personalSlots?.confirmed())
+        await this.personalSlots?.checkControl();
+      const controlEpoch = this.personalSlots?.controlEpoch();
+      const controlLive = () =>
+        !inst.personalStorage ||
+        (this.personalSlots?.confirmed() && this.personalSlots.controlEpoch() === controlEpoch);
       let identity: string | undefined;
       const sameGrant = (observed: string) => {
         identity ??= observed;
@@ -4677,6 +4765,7 @@ export class ExtensionHost {
         lanes,
         async (signal) => {
           await this.grantEpoch.ensureFresh();
+          if (!controlLive()) return false;
           return check(
             undefined,
             startup || preparing ? { signal, preparing, sameGrant } : undefined,
@@ -4687,10 +4776,12 @@ export class ExtensionHost {
         AbortSignal.any([
           this.abort.signal,
           this.stopStorageProbes.signal,
+          ...(this.profile ? [this.profile.signal] : []),
           ...(startup ? [startup] : []),
         ]),
       );
-      if (!gate.ready() || this.closed || this.stopping)
+      this.assertProfile();
+      if (!gate.ready() || !controlLive() || this.closed || this.stopping)
         throw new Error("Object storage generation is unavailable");
     } catch (error) {
       this.log.error("Object storage readiness failed", {
@@ -4728,7 +4819,7 @@ export class ExtensionHost {
     }
     this.startupWarmMs = Math.max(0, this.startupWarmMs - (performance.now() - started));
     // Lifecycle reconciliation is best effort. Re-read committed intent before opening service.
-    if (this.installLoader && this.hostIsolation() !== "not_configured")
+    if (this.installLoader && (this.personalSlots || this.hostIsolation() !== "not_configured"))
       this.refreshStorageRequirement(await untilAborted(this.installLoader.desired(), stop));
     if (
       this.initialStorage &&
@@ -4962,8 +5053,35 @@ export class ExtensionHost {
     spec: InstanceSpec,
     timeoutMs?: number,
     admission?: AdmissionLeaseState,
+    drainMs?: number,
   ): Promise<ExtensionInstance> {
     const previous = this.registry.current(spec.manifest.name);
+    if (spec.isolated?.personalStorage) {
+      // The pair has exactly one serving slot. Withdraw before draining and never
+      // publish a fallback if disposal, re-registration or the new probe fails.
+      if (!this.personalSlots) throw new Error("Missing personal storage slots");
+      if (previous) {
+        const lanes = this.isolatedLanes.get(previous);
+        const graceful = previous.sha256 === spec.sha256 && previous.confirmedForCutover();
+        this.registry.deactivate(previous.name);
+        this.storageGates.get(previous)?.lost();
+        try {
+          if (graceful && lanes)
+            await this.drainIsolated(
+              previous,
+              lanes,
+              performance.now() + (drainMs ?? this.drainMs()),
+            );
+        } finally {
+          this.isolatedAuthority.get(previous)?.abort();
+          await this.disposeQuietly(previous, 0);
+        }
+      }
+      this.personalSlots.assertRetired();
+      this.assertProfile();
+      if (this.closed || this.stopping) throw new Error("plugin host is closed");
+      return this.setup(spec, timeoutMs, admission);
+    }
     // The install pointer has already moved. The old SHA has no warm-up grace.
     if (
       previous?.isolated &&
@@ -5260,9 +5378,11 @@ export class ExtensionHost {
    */
   converge(periodic = false): Promise<void> {
     return this.serial(async () => {
+      this.assertProfile();
       const retryStatus = [...this.failedStatusWrites.values()];
       const loader = this.installLoader;
       const desired = (await loader?.desired()) ?? [];
+      this.assertProfile();
       await this.refreshPolicyExpectations(desired);
       await this.activatePendingNow();
       if (loader) {
@@ -5662,6 +5782,7 @@ export class ExtensionHost {
       beforeBind: (lanes: IsolatedLanes, policy: boolean) => Promise<void>;
     },
   ): Promise<ExtensionInstance> {
+    this.assertProfile();
     const devicePublisher = await this.devicePublisherFor(spec, !!stage);
     if (this.imports.record(spec.manifest.name, spec.entryUrl)) {
       warnUpgrades(this.log, this.imports);
@@ -5708,15 +5829,30 @@ export class ExtensionHost {
       let manifest = spec.manifest;
       if (spec.isolated && authority) {
         const isolation = this.config.get().extensionHost.isolation;
-        if (!isolation) throw new Error("The isolated extension supervisor is not configured");
+        const pin = spec.isolated.personalStorage;
+        const generation = admission?.state.generation;
+        const personalStorage =
+          pin && generation !== undefined ? { generation, treeDigest: pin.treeDigest } : undefined;
+        if (
+          pin &&
+          (!personalStorage ||
+            !this.personalSlots ||
+            isolation ||
+            stage ||
+            spec.source !== "install" ||
+            name !== STORAGE_PLUGIN ||
+            pin.sha256 !== spec.sha256 ||
+            pin.version !== manifest.version ||
+            pin.entry !== spec.isolated.section.entry)
+        )
+          throw new Error("Personal storage placement does not match its admission");
         let quota = this.quota.get(name);
         if (!quota) {
           quota = new IsolatedExtensionQuota(() => this.capacity());
           this.quota.set(name, quota);
         }
         this.usageFlusher.start();
-        const backend = this.sandboxBackend(isolation);
-        const nodeBudget = backend.capacity();
+
         const revision = spec.sha256 ?? spec.entryUrl;
         const observer = new IsolationObserver(
           name,
@@ -5748,6 +5884,7 @@ export class ExtensionHost {
         ): Promise<boolean> => {
           const read = () =>
             readIsolatedGrant(db, {
+              personalStorage,
               sameGrant,
               plugin: name,
               installedSha: spec.source === "install" ? spec.sha256 : undefined,
@@ -5757,6 +5894,31 @@ export class ExtensionHost {
             });
           return orgId === undefined ? read() : withOrgScope(orgId, read);
         };
+        const backend =
+          pin && personalStorage && this.personalSlots
+            ? this.personalSlots.bind(pin, async () => {
+                const epoch = await this.grantEpoch.ensureFresh();
+                let digest: string | undefined;
+                if (
+                  epoch === undefined ||
+                  !(await checkGrant(undefined, (id) => {
+                    digest = id;
+                    return true;
+                  })) ||
+                  !digest ||
+                  this.grantEpoch.fresh() !== epoch ||
+                  authority.signal.aborted ||
+                  this.closed ||
+                  this.stopping
+                )
+                  throw new Error("Personal storage grant is not current");
+                return digest;
+              })
+            : isolation
+              ? this.sandboxBackend(isolation)
+              : undefined;
+        if (!backend) throw new Error("The isolated extension supervisor is not configured");
+        const nodeBudget = backend.capacity();
         const checkWarmGrant = async (
           orgId?: string,
           startup?: StorageStartup,
@@ -5772,7 +5934,9 @@ export class ExtensionHost {
               !this.closed &&
               !this.stopping &&
               !startup.signal.aborted &&
-              (startup.preparing ? !this.workersOpen && !this.registry.current(name) : current());
+              (startup.preparing
+                ? (!this.workersOpen || !!pin) && !this.registry.current(name)
+                : current());
             const verify = () => checkGrant(undefined, startup.sameGrant);
             if (!live() || !(await verify()) || !live()) return false;
             const observed = this.grantEpoch.fresh();
@@ -5927,18 +6091,24 @@ export class ExtensionHost {
           // the revision's gate follows rotations: the hint and the 28P01 path re-read the row
           credentials: this.dbCredentials(name),
           backend,
+          profile: this.profile,
+          deploymentOnly: !!pin,
           session: this.sandboxSession,
-          postgresSocket: isolation.postgresSocket,
+          postgresSocket: pin ? "/var/run/postgresql/.s.PGSQL.5432" : isolation?.postgresSocket,
           package: {
             root: spec.isolated.root,
             files: await this.reviewedPackageFilesOf(spec),
           },
           // a TCP upstream without TLS only for a loopback PostgreSQL in dev and tests
           allowInsecureLoopback: this.config.get().net.allowInsecureLoopback,
-          socketDir: isolation.socketDir,
+          socketDir: isolation?.socketDir ?? "/run/capybara/personal-store",
           nodeBudget,
           runtimeUrl: this.config.get().db.url,
-          signal: AbortSignal.any([this.abort.signal, authority.signal]),
+          signal: AbortSignal.any([
+            this.abort.signal,
+            authority.signal,
+            ...(this.profile ? [this.profile.signal] : []),
+          ]),
           quota,
           demand: {
             configuredFloor: () => configuredFloor,
@@ -6102,7 +6272,25 @@ export class ExtensionHost {
       if (authority) this.isolatedAuthority.set(active, authority);
       if (storageGate) {
         this.storageGates.set(active, storageGate);
-        active.storageReady = () => storageGate.ready() && this.grantEpoch.fresh() !== undefined;
+        if (spec.isolated?.personalStorage && admission?.state.generation !== undefined) {
+          active.personalStorage = spec.isolated.personalStorage;
+          active.personalStorageGeneration = admission.state.generation;
+          active.verifyStorageGrant = () => warmCheck?.() ?? Promise.resolve(false);
+        }
+        active.storageReady = () => {
+          try {
+            this.assertProfile();
+          } catch {
+            return false;
+          }
+          return (
+            !this.closed &&
+            !this.stopping &&
+            (!this.personalSlots || this.personalSlots.confirmed()) &&
+            storageGate.ready() &&
+            this.grantEpoch.fresh() !== undefined
+          );
+        };
       }
       if (lanes) this.isolatedLanes.set(active, lanes);
       if (warmCheck) this.isolatedWarmChecks.set(active, warmCheck);
@@ -6237,9 +6425,9 @@ export class ExtensionHost {
    *   /api/v1/admin/extensions/:name/config`）、剩下的来源（启动配置、默认值）又不够时 → `unloaded`：卸下实例、
    *   记为待配置（pending / config），依赖方连锁；重新配好后由 reconcile 加载；
    * - 没变 → `unchanged`；只改了 hot 字段 → `hot`：就地替换，插件经 `ctx.config` 读到新值，不重新 setup；
-   * - 改了非 hot 字段 → `reload`：用新配置重新加载实例（先新后旧，排空在途调用），依赖方连锁；
+   * - Cold fields reload the instance and its dependants. Personal storage retires first.
    *   A newer lifecycle operation can interrupt a staged reload (`reload_interrupted`). A setup
-   *   failure keeps the old instance (`reload_failed`, logged as an error).
+   *   failure keeps the old instance except for single-slot personal storage, which stays unavailable.
    */
   async applyDeploymentConfig(
     plugin: string,
@@ -6349,7 +6537,7 @@ export class ExtensionHost {
         return "reload_failed" as const;
       };
       try {
-        const reload = await this.prepareReload(plugin, replacement, true);
+        const reload = await this.prepareReload(plugin, replacement, true, drainMs);
         if (reload.cutover) {
           const cutover = reload.cutover;
           return () => this.finishWarmReload(reload, cutover, drainMs).then(success, failure);
@@ -6720,15 +6908,16 @@ export class ExtensionHost {
 
   /**
    * 用同一份加载参数（同一模块入口、部署配置与权限）新建一个实例并原子替换（同进程重新加载 / 撤销后重新启用）：
-   * 新实例 setup 成功后才登记（setup 最多 `extensionHost.reloadSetupTimeoutSeconds`），旧实例随后撤销（排空在途调用）；
-   * setup 失败或超时时旧实例保持不变并抛错。依赖它的插件在本副本按拓扑序各重新加载一次；此前因它卸下的依赖方重新加载。
+   * Publish only after setup succeeds within extensionHost.reloadSetupTimeoutSeconds. Normally the
+   * old instance survives failure. Single-slot personal storage must drain and retire first and
+   * stays withdrawn on failure. Reload dependants in topological order after publication.
    * 同一入口的重新加载不新增模块代码；升级到新入口（T14）的模块代码留在内存直到进程重启，不同入口数超过阈值时告警。
    * 宿主关闭后拒绝。
    */
   async reload(plugin: string, opts: { drainMs?: number } = {}): Promise<ExtensionInstance> {
     const drainMs = opts.drainMs ?? this.drainMs();
     const result = await this.serial(async () => {
-      const reload = await this.prepareReload(plugin, undefined, true);
+      const reload = await this.prepareReload(plugin, undefined, true, drainMs);
       if (reload.cutover) return { kind: "staged" as const, reload, cutover: reload.cutover };
       const instance = await this.publishReload(reload, drainMs);
       await this.cascade(instance.manifest.provides, drainMs);
@@ -6769,6 +6958,7 @@ export class ExtensionHost {
   }
 
   private async assertCurrentInstall(spec: InstanceSpec): Promise<AdmissionLeaseState | undefined> {
+    this.assertProfile();
     const name = spec.manifest.name;
     const loader = this.installLoader;
     const revision = loader && (await loader.desired()).find((d) => d.name === name);
@@ -6792,6 +6982,9 @@ export class ExtensionHost {
       surface,
       this.testPoints(revision.name),
     );
+    this.assertProfile();
+    if (placement.personalStorage?.treeDigest !== spec.isolated?.personalStorage?.treeDigest)
+      throw new Error("Personal storage placement changed");
     const where = placement.decision.server.mode;
     const placed = where === "full-access" ? "trusted" : where === "isolated" ? "isolated" : tier;
     if (
@@ -6907,13 +7100,14 @@ export class ExtensionHost {
 
   /** 新建实例并原子替换、撤销旧实例（不做连锁）。 */
   private async doReload(plugin: string, drainMs: number): Promise<ExtensionInstance> {
-    return this.publishReload(await this.prepareReload(plugin), drainMs);
+    return this.publishReload(await this.prepareReload(plugin, undefined, false, drainMs), drainMs);
   }
 
   private async prepareReload(
     plugin: string,
     replacement?: InstanceSpec,
     prewarm = false,
+    drainMs?: number,
   ): Promise<PreparedReload> {
     if (this.closed) throw new Error("plugin host is closed");
     const original = this.specs.get(plugin);
@@ -6925,9 +7119,15 @@ export class ExtensionHost {
         ? await this.assertCurrentInstall(spec)
         : await this.assertDeclaredAdmitted(spec);
     this.assertReloadDependencies(spec);
-    const cutover = prewarm ? await this.beginWarmCutover(spec) : undefined;
+    const cutover =
+      prewarm && !spec.isolated?.personalStorage ? await this.beginWarmCutover(spec) : undefined;
     try {
-      const instance = await this.setupReplacement(spec, this.reloadSetupTimeoutMs(), admission);
+      const instance = await this.setupReplacement(
+        spec,
+        this.reloadSetupTimeoutMs(),
+        admission,
+        drainMs,
+      );
       if (cutover) cutover.candidate = instance;
       return { instance, spec, original, cutover };
     } catch (err) {
@@ -7145,6 +7345,7 @@ export class ExtensionHost {
     });
     // Every isolated call has ended: book and flush this replica's last usage increments.
     await this.usageFlusher.stop();
+    await this.personalSlots?.endSession();
   }
 
   /** The replica's sandbox backend for `isolation`, built once (the guard of this node). */

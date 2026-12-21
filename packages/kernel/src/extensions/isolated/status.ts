@@ -6,12 +6,15 @@ import { KernelConfigService } from "../../infra/config/kernel-config.service.js
 import { KernelDb } from "../../infra/database/kernel-db.js";
 import { freshReplica, replicaStaleSeconds } from "../approved-permissions.js";
 import type { HostIsolation } from "../execution-realm.js";
+import type { ExtensionInstance } from "../instance.js";
 import { CUTOVER_PROTOCOL } from "../lifecycle-topics.js";
 import type {
   IsolationPausedPlugin,
   PermissionReplicaPlacement,
+  PersonalStorageStatus,
   ReplicaIsolation,
 } from "../permissions.schemas.js";
+import type { PersonalStorageIdentity } from "../personal-storage.js";
 import { replicaReportId, replicaServing } from "../sources.js";
 import type { SandboxProbe } from "./backend.js";
 import type { RevisionPlacement } from "./tier.js";
@@ -26,6 +29,36 @@ import type { RevisionPlacement } from "./tier.js";
  * `extension_replica_status`. Not configured, nothing is probed. The table has no org: its
  * reads and writes are deployment-wide by construction.
  */
+
+/** Local only. A sibling's placement report is never evidence for this process. */
+export function personalStorageStatus(
+  instance:
+    | Pick<
+        ExtensionInstance,
+        "personalStorage" | "isolated" | "version" | "sha256" | "storageReady"
+      >
+    | undefined,
+  expected?: PersonalStorageIdentity,
+): PersonalStorageStatus {
+  const pin = instance?.personalStorage;
+  const plugin = "object-store-s3";
+  if (
+    !pin ||
+    !instance?.isolated ||
+    instance.version !== pin.version ||
+    instance.sha256 !== pin.sha256 ||
+    (expected &&
+      (pin.npm !== expected.npm ||
+        pin.version !== expected.version ||
+        pin.integrity !== expected.integrity ||
+        pin.sha256 !== expected.sha256 ||
+        pin.entry !== expected.entry ||
+        pin.treeDigest !== expected.treeDigest)) ||
+    !instance.storageReady?.()
+  )
+    return { state: "unavailable", plugin };
+  return { state: "verified", plugin, version: pin.version };
+}
 
 /** What a replica records after its probe and convergence. */
 export interface ReplicaIsolationRecord {

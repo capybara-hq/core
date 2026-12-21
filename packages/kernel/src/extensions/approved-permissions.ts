@@ -371,6 +371,7 @@ export async function queryDeclaredDeviceServices(db: KernelSchemaDb): Promise<s
 export async function admittedApprovalCovers(
   db: KernelSchemaDb,
   admission: {
+    personalStorage?: { treeDigest: string; generation: number } | undefined;
     /** Startup pins the exact grant across reads without exposing its contents. */
     sameGrant?: ((identity: string) => boolean) | undefined;
     plugin: string;
@@ -391,6 +392,16 @@ export async function admittedApprovalCovers(
     .where("g.plugin", "=", plugin)
     .where(liveGrant)
     .where(sql<boolean>`g.keys ?& ${keys}::text[]`);
+  const storage = admission.personalStorage;
+  if (storage) {
+    if (!installedSha || orgId !== undefined) return false;
+    query = query
+      .where("g.personal_storage", "=", storage.treeDigest)
+      .where("g.generation", "=", storage.generation)
+      .where("g.approval_scope", "=", "all")
+      .where("g.state", "=", "approved")
+      .where(sql<boolean>`g.realms='{}'::jsonb`);
+  }
   if (installedSha === undefined && revision !== undefined) {
     query = query.where("g.version", "=", revision.version).where("g.sha512", "=", revision.sha512);
   }
@@ -402,6 +413,12 @@ export async function admittedApprovalCovers(
           .select("i.name")
           .where("i.name", "=", plugin)
           .where("i.sha256", "=", installedSha)
+          .$if(!!storage, (q) =>
+            q
+              .where("i.required", "=", true)
+              .where("i.source", "=", "bootstrap")
+              .where("p.blob_store", "=", "pg"),
+          )
           .where("i.desired_state", "=", "enabled")
           .whereRef("p.version", "=", "g.version")
           .whereRef("p.sha512", "=", "g.sha512"),

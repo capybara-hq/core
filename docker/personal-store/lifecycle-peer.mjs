@@ -110,6 +110,17 @@ async function run() {
       await eof();
     } else socket.destroy();
   }
+  phase = "idle liveness";
+  let previous;
+  for (const action of ["valid", "replay", "trailing", "valid"]) {
+    const { socket, id, line, eof } = await connect();
+    const tuple = [boot, id, nonce()].join(" ");
+    const ping = `PS1 PING ${tuple}\n`;
+    socket.end(action === "replay" ? previous : action === "trailing" ? `${ping}x` : ping);
+    if (slot === "control" && action === "valid") assert((await line()) === `PS1 PONG ${tuple}`);
+    await eof();
+    previous = ping;
+  }
   phase = "final retirement";
   (await connect()).socket.destroy();
   server.close();
