@@ -73,6 +73,13 @@ describe("IMAGES", () => {
         target: "extension-runtime",
         cache: "kernel",
       },
+      {
+        image: "capybara-personal-store",
+        dockerfile: "docker/kernel.Dockerfile",
+        roles: "",
+        target: "personal-store",
+        cache: "kernel",
+      },
     ]);
     expect(imageRef("capybara-api")).toBe("ghcr.io/capybara-hq/capybara-api");
   });
@@ -118,6 +125,11 @@ describe("planImages", () => {
       expect(latestOf(p)).toBe(false);
     });
 
+    it("permits evidence-based recovery only when all tags are present and real publishing is allowed", () => {
+      expect(planImages({ ...base, mode: "auto", tags: all("present") }).allTagged).toBe(true);
+      expect(planImages({ ...base, mode: "dry-run", tags: all("present") }).allTagged).toBeFalsy();
+      expect(planImages({ ...base, mode: "manual", tags: all("missing") }).allTagged).toBeFalsy();
+    });
     it("does nothing when every image already has the version tag", () => {
       const p = planImages({ ...base, mode: "auto", tags: all("present") });
       expect(p).toMatchObject({ push: false, build: [] });
@@ -161,6 +173,7 @@ describe("planImages", () => {
         "capybara-gateway": true,
         "capybara-web": false,
         "capybara-extension-runtime": true,
+        "capybara-personal-store": true,
       });
       // The first release: denied means "doesn't exist yet", so latest stays.
       const first = planImages({
