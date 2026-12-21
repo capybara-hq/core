@@ -1,5 +1,19 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.236
+
+### Minor Changes
+
+- ade3d02: Enable sandbox services and viewer streams on Docker with a matching device-docker revision.
+  The kernel records each launch so revoked services can be stopped across replicas.
+
+### Patch Changes
+
+- Updated dependencies [ade3d02]
+- Updated dependencies [99b1c8d]
+- Updated dependencies [2087f72]
+  - @capybara-hq/kernel@0.1.0-rc.207
+
 ## 0.1.0-rc.235
 
 ### Minor Changes

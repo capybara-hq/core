@@ -1,5 +1,21 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.207
+
+### Minor Changes
+
+- ade3d02: Enable sandbox services and viewer streams on Docker with a matching device-docker revision.
+  The kernel records each launch so revoked services can be stopped across replicas.
+
+### Patch Changes
+
+- 99b1c8d: Pin the E2B supervisor to the shared v2 agent in sandbox image 0.1.0-rc.45.
+  Use a private template built from that image. Network updates that return 404 or 409
+  now refuse work while keeping the sandbox allocation. The fake returns 404 for a paused update.
+- 2087f72: Require a recognized code on new failed external turns. Historical errors remain readable.
+- Updated dependencies [2087f72]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.142
+
 ## 0.1.0-rc.206
 
 ### Minor Changes
