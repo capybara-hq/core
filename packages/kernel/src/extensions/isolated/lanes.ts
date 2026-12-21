@@ -9,7 +9,7 @@ import { type LinkedSignal, linkSignals } from "../../linked-signal.js";
 import { canonicalJson } from "../../tools/canonical-json.js";
 import type { ViewerSnapshot } from "../../ui/viewer-binding.js";
 import { untilAborted } from "../../until-aborted.js";
-import type { CapacityView, SandboxBackend, SandboxStartOptions } from "./backend.js";
+import type { CapacityView, LaneBackend, SandboxStartOptions } from "./backend.js";
 import {
   type AdmitOptions,
   type CallbackAdmission,
@@ -388,7 +388,10 @@ export interface IsolatedLaneOptions {
   modelProvider?: { sha512: string; warmRole: ServingRole };
   staged?: boolean | undefined;
   /** Starts every lane's sandbox: the host's one backend (the `path` benchmarks: in process). */
-  backend: SandboxBackend;
+  backend: LaneBackend;
+  profile?:
+    | Pick<import("../deployment-profile.js").DeploymentProfileLease, "assertFresh">
+    | undefined;
   /** The extension host incarnation shared by all its lanes. */
   session: string;
   /** The reviewed package tree and its file digests, checked again at every sandbox start. */
@@ -1371,6 +1374,7 @@ export class IsolatedLanes {
   }
 
   assertServing(): void {
+    this.options.profile?.assertFresh();
     if (this.draining || this.freeze) throw new LocalLaneDrain();
     if (this.staged) throw new IsolatedRpcError("refused");
   }
@@ -3371,6 +3375,7 @@ export class IsolatedLanes {
         ? "crash"
         : (exitReason ?? (end.aborted && !this.lifetime.aborted ? "killed" : "normal"));
     try {
+      this.options.profile?.assertFresh();
       if (mode === "org") {
         const upstream = this.options.postgres;
         if (!upstream) throw new IsolatedRpcError("refused");
@@ -3379,15 +3384,18 @@ export class IsolatedLanes {
           once: true,
         });
       }
-      const sandbox = await this.options.backend.start({
-        session: this.options.session,
-        package: this.options.package,
-        sandboxId: nonce,
-        ...(pgLane && { postgres: pgLane }),
-        laneClass: labels.laneClass,
-        priority: launchPriority(measure.reason),
-        signal: admission,
-      });
+      const sandbox = await this.options.backend.start(
+        {
+          session: this.options.session,
+          package: this.options.package,
+          sandboxId: nonce,
+          ...(pgLane && { postgres: pgLane }),
+          laneClass: labels.laneClass,
+          priority: launchPriority(measure.reason),
+          signal: admission,
+        },
+        { mode, orgId },
+      );
       engineRequests = sandbox.engineRequests ?? 0;
       const slots = measure.slots ?? laneSlots(this.limits, this.laneClass);
       const rpc = new IsolatedRpcPeer(sandbox.output, sandbox.input, {
@@ -3444,6 +3452,7 @@ export class IsolatedLanes {
           else tearDown();
         },
         handle: async (method, payload, requestSignal) => {
+          this.options.profile?.assertFresh();
           const binary = payload instanceof RpcByteChunk ? payload : undefined;
           const frame = envelope(binary?.metadata ?? payload);
           const scope = typeof frame.invocation === "string" && invocations.get(frame.invocation);
@@ -3639,6 +3648,7 @@ export class IsolatedLanes {
         return closing;
       };
       end.addEventListener("abort", tearDown, { once: true });
+      this.options.profile?.assertFresh();
       sandboxCheck = readSandboxCheck(sandbox.stderr, measure.onPressure);
       void sandbox.exited.then(unexpectedExit, unexpectedExit);
       // Registration and setup use the standard receive envelope, like their kernel leases.
