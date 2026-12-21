@@ -34,7 +34,10 @@ import { sql } from "kysely";
 import type { core, z } from "zod";
 import type { KernelAppOptions } from "../app.js";
 import { TRIGGER_EVENTS_BACKEND } from "../automations/events/token.js";
-import { officialPublisherProofMode } from "../catalog/publisher-policy.js";
+import {
+  OFFICIAL_MARKETPLACE_ID,
+  officialPublisherProofMode,
+} from "../catalog/publisher-policy.js";
 import { type IsolatedCapacity, resolveCapacity } from "../config/capacity-presets.js";
 import {
   changedPaths,
@@ -161,7 +164,11 @@ import {
 import { ExtensionDbLogins } from "./db-logins.js";
 import { deployedE2bGrant, kernelE2bEndpoint } from "./e2b-endpoint-host.js";
 import { EffectiveConfigs } from "./effective-config.js";
-import { type HostIsolation, UNQUALIFIED_DEVICE_PROVIDER } from "./execution-realm.js";
+import {
+  deviceBrokerName,
+  type HostIsolation,
+  UNQUALIFIED_DEVICE_PROVIDER,
+} from "./execution-realm.js";
 import { GrantEpoch, grantEpochReader, grantEpochReadTimeoutMs } from "./grant-epoch.js";
 import { HookRegistry } from "./hooks.js";
 import { incompatibleExtensionPoint } from "./incompatible-extension-point.js";
@@ -180,6 +187,7 @@ import {
 import {
   assertIsolatedSection,
   type IsolatedSectionGrant,
+  inProcessE2bRefused,
   isolatedDeploymentSchema,
 } from "./isolated/admission.js";
 import {
@@ -232,6 +240,7 @@ import {
   BootstrapPinMovedError,
   bootAdmission,
   decidePlacement,
+  deviceReviewDetail,
   type ExtensionTier,
   GrantReadError,
   isolatedSectionGrant,
@@ -245,7 +254,6 @@ import {
 import { ExtensionUsageCounters, ExtensionUsageFlusher } from "./isolated/usage.js";
 import {
   channelFixtureFor,
-  inProcessE2bRefused,
   testAdmissionFor,
   testIsolatedPointsFor,
   testModelLoadMemberFor,
@@ -887,6 +895,8 @@ export const GRANT_UNAVAILABLE = "grant_unavailable";
 
 /** The pending detail of a revision whose grant does not cover what its realms force. */
 function pendingReviewDetail(placement: RevisionPlacement): string {
+  const deviceDetail = deviceReviewDetail(placement);
+  if (deviceDetail) return deviceDetail;
   const uncovered = Object.entries(placement.uncovered)
     .map(([realm, keys]) => `${realm} (${(keys ?? []).join(", ")})`)
     .join(", ");
@@ -2863,6 +2873,13 @@ export class ExtensionHost {
           continue;
         }
         if (placement.placement === "unavailable") {
+          if (placement.decision.server.mode !== "unavailable") {
+            rejected.set(
+              d.name,
+              "The device provider requires a reviewed broker registration and compatible isolation settings.",
+            );
+            continue;
+          }
           isolationUnavailable.set(d.name, ISOLATION_UNAVAILABLE_MESSAGE);
           continue;
         }
@@ -5523,6 +5540,72 @@ export class ExtensionHost {
     };
   }
 
+  // Recheck the exact bytes at every start, including reloads and staged upgrades.
+  // A full-access grant, pin-only exception or ordinary npm source is insufficient.
+  private async devicePublisherFor(spec: InstanceSpec, staging: boolean) {
+    const { name, version } = spec.manifest;
+    if (!deviceBrokerName(name)) return;
+    if (
+      spec.source === "config" &&
+      spec.isolated &&
+      this.options[KERNEL_ISOLATION_TEST_SEAMS]?.admission?.[name]?.deviceProviderFixture === true
+    )
+      return { plugin: name, version, revision: spec.sha256 ?? spec.entryUrl };
+    const loader = this.installLoader;
+    const sha256 = spec.sha256;
+    if (spec.source !== "install" || !loader?.tier || !sha256)
+      throw new Error("A device broker requires a verified official archive.");
+    let target = (await loader.desired()).find(
+      (d) => d.name === name && d.version === version && d.sha256 === sha256,
+    );
+    if (!target && staging && spec.isolated) {
+      // A staged successor is not yet the desired installation. Verify the
+      // catalog revision by its immutable archive identity before warming it.
+      const row = await kernelDb(this.deps.db)
+        .selectFrom("catalog_item_versions as v")
+        .innerJoin("catalog_items as i", "i.id", "v.item_id")
+        .innerJoin("extension_packages as p", "p.sha256", "v.extension_sha256")
+        .select([
+          "i.id",
+          "i.marketplace_id",
+          "i.package_name",
+          "v.source",
+          "v.integrity",
+          "v.source_detail",
+          "p.sha512",
+        ])
+        .where("v.extension_sha256", "=", sha256)
+        .where("i.marketplace_id", "=", OFFICIAL_MARKETPLACE_ID)
+        .where("v.version", "=", version)
+        .where("i.package_name", "=", `@capybara-hq/plugin-${name}`)
+        .where("v.source", "=", "marketplace")
+        .executeTakeFirst();
+      if (row)
+        target = {
+          name,
+          version,
+          source: "catalog",
+          sha256,
+          sha512: row.sha512,
+          required: false,
+          migratedSha: null,
+          catalogItemId: row.id,
+          section: spec.isolated.section,
+          catalogEvidence: {
+            marketplaceId: row.marketplace_id,
+            npmName: row.package_name,
+            version,
+            source: row.source,
+            integrity: row.integrity,
+            proof: row.source_detail?.publisherProof,
+          },
+        };
+    }
+    if (!target || (await loader.tier(target, true)) !== "trusted")
+      throw new Error("The device broker archive did not pass publisher verification.");
+    return { plugin: name, version, revision: sha256 };
+  }
+
   /** Tests only: how many live pools of `name` this replica tracks for the hint. */
   trackedDbPools(name: string): number {
     return this.dbPools.get(name)?.size ?? 0;
@@ -5541,6 +5624,7 @@ export class ExtensionHost {
       beforeBind: (lanes: IsolatedLanes, policy: boolean) => Promise<void>;
     },
   ): Promise<ExtensionInstance> {
+    const devicePublisher = await this.devicePublisherFor(spec, !!stage);
     if (this.imports.record(spec.manifest.name, spec.entryUrl)) {
       warnUpgrades(this.log, this.imports);
     }
@@ -5907,14 +5991,17 @@ export class ExtensionHost {
           effective: (orgId) => this.effective.get(orgId, name),
           webFetchMaxChars: () => this.config.get().web.fetch.maxPageChars,
           codecSinkBudget: this.codecSinkBudget,
+          devicePublisher,
           deviceEngines: {
-            ...(name === "device-docker" && { docker: takeDockerRow }),
-            e2b: () => ({
-              db: this.kernelDbHandle,
-              endpoint: this.e2bEndpoint(),
-              idleMinutes: () => this.config.get().sandbox.limits.suspendAfterIdleMinutes,
-              deploymentId: () => this.config.get().deployment.id,
-              create: this.e2bCreate(),
+            ...(devicePublisher?.plugin === "device-docker" && { docker: takeDockerRow }),
+            ...(devicePublisher?.plugin === "device-e2b" && {
+              e2b: () => ({
+                db: this.kernelDbHandle,
+                endpoint: this.e2bEndpoint(),
+                idleMinutes: () => this.config.get().sandbox.limits.suspendAfterIdleMinutes,
+                deploymentId: () => this.config.get().deployment.id,
+                create: this.e2bCreate(),
+              }),
             }),
           },
           policyInputBudget: this.policyInputBudget,
@@ -5944,7 +6031,7 @@ export class ExtensionHost {
         spec.source === "install"
           ? null
           : declaredRevisionFacts(spec.manifest, spec.permissions, spec.isolated).revision.sha512;
-      if (inProcessE2bRefused(this.options, manifest.name, Boolean(spec.isolated)))
+      if (inProcessE2bRefused(manifest.name, Boolean(spec.isolated)))
         throw new Error(
           "plugin device-e2b: the in-process provider is refused; device-e2b runs isolated with the kernel-brokered E2B transport",
         );

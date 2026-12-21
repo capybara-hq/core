@@ -215,8 +215,8 @@ describe("the isolated grants", () => {
     ]);
   });
 
-  it("maps the device provider and channel fixtures in the kernel's order", () => {
-    expect(admissionPoints({ deviceProviderFixture: true })).toEqual(["device-provider@2"]);
+  it("keeps the local gateway fixture out of point admission", () => {
+    expect(admissionPoints({ deviceProviderFixture: true })).toBeUndefined();
     expect(admissionPoints({ channelFixture: true })).toEqual(["channel@1"]);
     expect(
       admissionPoints({
@@ -226,12 +226,12 @@ describe("the isolated grants", () => {
         channelFixture: true,
         identitySourceFixture: true,
       }),
-    ).toEqual(["identity-source@1", "channel@1", "push-provider@1", "device-provider@2"]);
+    ).toEqual(["identity-source@1", "channel@1", "push-provider@1"]);
     expect(
-      isolationTestSeams({ admission: { "device-e2b": { deviceProviderFixture: true } } }, [
-        "device-e2b",
+      isolationTestSeams({ admission: { "device-local": { deviceProviderFixture: true } } }, [
+        "device-local",
       ]),
-    ).toEqual({ admission: { "device-e2b": { deviceProviderFixture: true } } });
+    ).toEqual({ admission: { "device-local": { deviceProviderFixture: true } } });
     expect(
       isolationTestSeams({ admission: { slack: { channelFixture: true } } }, ["slack"]),
     ).toEqual({ admission: { slack: { channelFixture: true } } });

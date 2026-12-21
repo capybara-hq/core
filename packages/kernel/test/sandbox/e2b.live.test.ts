@@ -70,7 +70,7 @@ function controlPlane(live: boolean) {
         : env.CAPYBARA_TEST_E2B_API_URL || `https://api.${domain}`;
       const template = !live
         ? "e2b-test"
-        : env.CAPYBARA_TEST_E2B_TEMPLATE || "capybara-sandbox-0-1-0-rc-45-h1";
+        : env.CAPYBARA_TEST_E2B_TEMPLATE || "capybara-sandbox-0-1-0-rc-46-h1";
       const lifetime = new AbortController();
       const net = live
         ? e2bEndpointNet(

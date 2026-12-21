@@ -46,6 +46,7 @@ import {
   BootstrapService,
 } from "../../src/extensions/bootstrap.js";
 import { bootstrapManifestSha256 } from "../../src/extensions/bootstrap-manifest.js";
+import { recordedBootstrapPins } from "../../src/extensions/bootstrap-recorded-pins.js";
 import { enabledExtensionsByOrg, isExtensionEnabled } from "../../src/extensions/enabled.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionLifecycle } from "../../src/extensions/lifecycle.js";
@@ -799,6 +800,10 @@ describe("the pins a kernel trusts besides its own (#1882 review L1)", () => {
     ]);
     await boot(v2);
     await stopAll();
+    expect(await recordedBootstrapPins(() => db).pin("alpha", "1.1.0")).toMatchObject({
+      npmName: "@test/plugin-alpha",
+      integrity: expect.stringMatching(/^sha512-/),
+    });
     // a newer kernel (pin 1.2.0) whose bootstrap step has not run: the latest run pinned 1.1.0
     const v3 = await fixture([
       { bytes: await lifePkg({ name: "alpha", version: "1.2.0" }), required: false },

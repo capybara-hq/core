@@ -167,6 +167,7 @@ export function revisionExecutionInput(
   unbrokeredSecrets: string[];
 } {
   return {
+    plugin: pkg.section.manifest.name,
     keys: permissionKeys(set),
     server: true,
     client: pkg.section.client !== undefined ? {} : undefined,

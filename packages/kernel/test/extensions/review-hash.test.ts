@@ -132,6 +132,19 @@ describe("revisionReviewHash", () => {
     );
   });
 
+  it("keeps the cloud forcing key on third-party device providers", () => {
+    const set = buildPermissionSet({
+      provides: ["device-provider@2"],
+      config: { deployment: [] },
+      tables: [],
+      permissions: {},
+    });
+    expect(reviewDisplay(input({ set })).execution).toMatchObject({
+      server: "full-access",
+      realms: { server: ["execution.provider.unsupported:device-provider@2:cloud"] },
+    });
+  });
+
   it("requires a new review for every Engine name, purpose and catalog change", () => {
     const named = (name: string, en: string) =>
       buildPermissionSet({
@@ -142,8 +155,8 @@ describe("revisionReviewHash", () => {
       });
     const set = named("docker", "Run");
     const display = reviewDisplay(input({ set }));
-    expect(display.catalog).toBe(18);
-    expect(hash({ set })).not.toBe(revisionReviewHash({ ...display, catalog: 16 }));
+    expect(display.catalog).toBe(19);
+    expect(hash({ set })).not.toBe(revisionReviewHash({ ...display, catalog: 18 }));
     expect(hash({ set })).not.toBe(hash({ set: named("other", "Run") }));
     expect(hash({ set })).not.toBe(hash({ set: named("docker", "Execute") }));
   });

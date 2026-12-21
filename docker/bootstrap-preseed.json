@@ -1,8 +1,8 @@
 {
-  "manifestSha256": "f3b0d7446f302794fdba82356a2b661ac9e78a260ca27c109ab94eb9b18d8b6f",
+  "manifestSha256": "ab1da2f48d3238e39c73d6a4acba889ee1bc9bb0989428cd2325e55d63f666db",
   "batchContract": 1,
   "reviewContract": 1,
-  "catalog": 18,
+  "catalog": 19,
   "isolatedSince": {
     "connector@1": 12,
     "context@1": 10,
@@ -28,10 +28,12 @@
     "permissions.hooks.policy": 14
   },
   "isolatedDeviceTransportsSince": {
-    "dial-in": 17
+    "dial-in": 17,
+    "engine": 19,
+    "cloud": 19
   },
   "reviews": {
-    "not_configured": "bootstrap:v1:450cd33cdd7e2dfecc7aaeea3154fe2f13dc01c2a7c94630432f4eece982cc0b",
-    "available": "bootstrap:v1:890c0058cb2ed908b8c6850194cd5e31dff08e81ddea022a92b02efdaebfa432"
+    "not_configured": "bootstrap:v1:b1c3d762947c17411d645b46e38bccbeaa041e4fac6bc5c3c2f33ee44262cdda",
+    "available": "bootstrap:v1:877c331686e515b186563a2b90538da0e910a38f4e6711dc439388b26ac79df6"
   }
 }

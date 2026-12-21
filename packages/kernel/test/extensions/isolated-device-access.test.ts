@@ -65,7 +65,7 @@ it("admits declared device access only under the test seam's deviceAccessFixture
     deviceAccess: { services: ["browser"], loopbackPorts: true, siteAccess: true },
   };
   expect(() => assertIsolatedSection(section, { deviceAccessFixture: true })).not.toThrow();
-  for (const grant of [{}, { deviceProviderFixture: true as const }, { browserFullAccess: true }])
+  for (const grant of [{}, { browserFullAccess: true }])
     expect(() => assertIsolatedSection(section, grant)).toThrow(
       /^This extension declares a capability that requires trusted execution$/,
     );

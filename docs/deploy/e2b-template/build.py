@@ -10,7 +10,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlencode
 
-IMAGE = "ghcr.io/capybara-hq/capybara-sandbox@sha256:61dd0f2ee44b5a3a86f15fe0aa3ceb8c0d0e1abe5664621c4c9e48178ed72c83"
+IMAGE = "ghcr.io/capybara-hq/capybara-sandbox@sha256:49cfbc83d2f01691a59a2a13706081a652649e8ea6682f59e7b5497ecd59d305"
 
 
 def request(path, expected, body=None, *, idempotency_key=None, paginated=False):

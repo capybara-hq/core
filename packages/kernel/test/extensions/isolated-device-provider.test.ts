@@ -216,18 +216,31 @@ it("registers a dial-in device child without a fixture grant", async () => {
         manifest: { ...fixture, version: "other" },
       }),
     ).rejects.toThrow();
+    // A runtime declaration cannot introduce an Engine alongside reviewed dial-in.
+    await expect(
+      isolatedRevision({
+        ...options,
+        manifest: {
+          ...fixture,
+          permissions: {
+            ...fixture.permissions,
+            net: { deviceEngine: [{ name: "docker", purpose: { en: "Run", zh: "运行" } }] },
+          },
+        },
+      }),
+    ).rejects.toThrow();
     // A real child that advertises dial-in cannot bind against a non-dial-in manifest.
     const noDial = { ...fixture, permissions: {} };
-    adapter = await isolatedRevision({
-      ...options,
-      manifest: noDial,
-      quota: new IsolatedExtensionQuota(),
-      section: { ...options.section, manifest: staticManifestOf(noDial) },
-      grant: { deviceProviderFixture: true },
-    });
-    await expect(adapter.setup(ctx)).rejects.toThrow();
+    const beforeRefusal = launches.mock.calls.length;
+    await expect(
+      isolatedRevision({
+        ...options,
+        manifest: noDial,
+        section: { ...options.section, manifest: staticManifestOf(noDial) },
+      }),
+    ).rejects.toThrow();
+    expect(launches.mock.calls).toHaveLength(beforeRefusal);
     expect(provider).toBeUndefined();
-    await adapter.dispose?.(ctx);
     // Remove the property entirely. An enumerable undefined would fail inside the child.
     const line = "  suspend: refused,\n";
     expect(source.split(line)).toHaveLength(2);

@@ -19,7 +19,12 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { freshReplica, replicaStaleSeconds } from "./approved-permissions.js";
-import { HOST_NO_ISOLATION_KEY, surfacePrefix } from "./execution-realm.js";
+import {
+  deviceBrokerName,
+  HOST_NO_ISOLATION_KEY,
+  surfacePrefix,
+  UNQUALIFIED_DEVICE_PROVIDER,
+} from "./execution-realm.js";
 import { ExtensionHost } from "./host.js";
 import {
   ExtensionRevisionGrants,
@@ -165,7 +170,16 @@ export class ForcingKeyRetirement {
     const floor = await this.catalogFloor();
     if (floor === undefined) return [];
     const candidates = (await this.serverForcing()).flatMap((c) => {
-      const keys = c.keys.filter((key) => retirableForcingKey(key, floor, marked));
+      const keys = c.keys.filter((key) => {
+        // Third-party providers still need these acknowledgements after the rollout.
+        if (
+          (key === `${UNQUALIFIED_DEVICE_PROVIDER}:engine` ||
+            key === `${UNQUALIFIED_DEVICE_PROVIDER}:cloud`) &&
+          !deviceBrokerName(c.plugin)
+        )
+          return false;
+        return retirableForcingKey(key, floor, marked);
+      });
       return keys.length > 0 ? [{ ...c, keys }] : [];
     });
     return this.retireEach(candidates, "isolated extension point");

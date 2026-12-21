@@ -3,6 +3,7 @@ import {
   configJsonSchema,
   defineExtension,
   type PluginExtensionSection,
+  platformOnly,
   secret,
   staticManifestOf,
 } from "@capybara-hq/plugin-sdk";
@@ -830,7 +831,7 @@ describe("identity sources and the sign-in slice at catalog 11 (2.5a, #1823 H1)"
   });
 });
 
-describe("device providers at catalog 17", () => {
+describe("device providers at catalog 19", () => {
   const dialInSection = sectionOf({
     provides: ["device-provider@2"],
     permissions: { dialIn: { protocol: "capybara-device/10" } },
@@ -918,22 +919,237 @@ describe("device providers at catalog 17", () => {
       ).placement,
     ).toBe("pending_review");
   });
-  for (const [name, section, transport] of [
-    ["engine", engineSection, "engine"],
-    ["cloud", cloudSection, "cloud"],
-    ["mixed", mixedSection, "engine"],
+  const named = (s: PluginExtensionSection, name: string) => ({
+    ...s,
+    manifest: { ...s.manifest, name },
+  });
+  const fields = {
+    apiKey: secret(z.string()),
+    apiUrl: z.string(),
+    domain: z.string(),
+    template: z.string(),
+    timeoutSeconds: z.number().int(),
+    domainAllowlist: z.boolean(),
+  };
+  const e2b = (name: string, deployment: z.ZodType = platformOnly(z.strictObject(fields))) =>
+    sectionOf(
+      { name, provides: ["device-provider@2"], config: { deployment } },
+      { configSchemas: { deployment: configJsonSchema(deployment) } },
+    );
+  it("admits only the reviewed E2B shape and requires isolation", () => {
+    const section = e2b("device-e2b");
+    const ext = { ...install(section), name: section.manifest.name };
+    expect(() => assertIsolatedSection(section)).not.toThrow();
+    expect(revisionPlacementOf(ext, "available", grant({})).placement).toBe("isolated");
+    expect(() =>
+      assertPlacementFits(ext, "not_configured", grant({ server: [HOST_NO_ISOLATION_KEY] })),
+    ).toThrow();
+  });
+  it("keeps a reviewed third-party dial-in plus engine provider in process without a broker", async () => {
+    const ext = install(mixedSection);
+    const reason = `${provider}:engine`;
+    expect(revisionPlacementOf(ext, "available", grant({}))).toMatchObject({
+      placement: "pending_review",
+      uncovered: { server: [reason] },
+    });
+    const approval = grant({ server: [reason] });
+    expect(revisionPlacementOf(ext, "available", approval).placement).toBe("in_process");
+    expect(() => assertPlacementFits(ext, "available", approval)).not.toThrow();
+    expect(() => assertIsolatedSection(mixedSection)).toThrow();
+    const { DeviceProviders } = await import("../../src/sandbox/providers.js");
+    const docker = { facade: vi.fn() },
+      e2b = { facade: vi.fn() };
+    const entry = {
+      plugin: ext.name,
+      version: ext.version,
+      capability: "device-provider@2",
+      impl: { declarations: {}, dialIn: {} },
+    };
+    const providers = new DeviceProviders(
+      { list: () => [entry] } as never,
+      docker as never,
+      e2b as never,
+    );
+    expect(providers.forDevice(ext.name)?.plugin).toBe(ext.name);
+    expect(docker.facade).not.toHaveBeenCalled();
+    expect(e2b.facade).not.toHaveBeenCalled();
+  });
+  it.each(["@other/plugin-device-docker", null, "@capybara-hq/plugin-device-docker"])(
+    "requires the recorded Docker pin's exact npm name (%s)",
+    async (npmName) => {
+      const section = named(cloudSection, "device-docker");
+      const { name } = section.manifest;
+      const bytes = Buffer.from("recorded Docker archive");
+      const sha512 = createHash("sha512").update(bytes).digest("hex");
+      const integrity = `sha512-${Buffer.from(sha512, "hex").toString("base64")}`;
+      const official = "@capybara-hq/plugin-device-docker";
+      const builtin = async () =>
+        ({
+          plugins: [{ name, version: "2.0.0", source: "npm", npm: official, integrity }],
+        }) as never;
+      const recorded = { pin: async () => ({ npmName, integrity }) };
+      const get = vi.fn(async () => bytes);
+      const tier = await installedExtensionTier(
+        { ...install(section), name, source: "bootstrap", sha512 },
+        builtin,
+        { get },
+        true,
+        undefined,
+        undefined,
+        recorded,
+      );
+      expect(tier).toBe(npmName === official ? "trusted" : "refused");
+      expect(get).toHaveBeenCalledTimes(npmName === official ? 1 : 0);
+    },
+  );
+  for (const [transport, section] of [
+    ["cloud", cloudSection],
+    ["engine", engineSection],
   ] as const) {
-    it(`requires server access for ${name}`, () => {
+    it(`keeps third-party ${transport} in process only with reviewed server access`, () => {
       const ext = install(section);
-      expect(revisionPlacementOf(ext, "available", grant({})).decision.fullAccess).toEqual({
-        server: [`${provider}:${transport}`],
+      const reason = `${provider}:${transport}`;
+      expect(revisionPlacementOf(ext, "available", grant({}))).toMatchObject({
+        placement: "pending_review",
+        uncovered: { server: [reason] },
       });
+      expect(() => assertPlacementFits(ext, "available", grant({}))).toThrow(
+        /Third-party device providers require server full access.*device-provider@2/,
+      );
+      expect(revisionPlacementOf(ext, "available", grant({ server: [reason] })).placement).toBe(
+        "in_process",
+      );
+      expect(() =>
+        assertPlacementFits(ext, "available", grant({ server: [reason] })),
+      ).not.toThrow();
+      expect(() => assertIsolatedSection(section)).toThrow();
+    });
+  }
+  for (const section of [named(cloudSection, "device-docker"), e2b("device-e2b")]) {
+    it(`checks the publisher, package and exact bytes for ${section.manifest.name}`, async () => {
+      const { name, version } = section.manifest;
+      const bytes = Buffer.from("reviewed archive");
+      const sha512 = createHash("sha512").update(bytes).digest("hex");
+      const integrity = `sha512-${Buffer.from(sha512, "hex").toString("base64")}`;
+      const npmName = `@capybara-hq/plugin-${name}`;
+      const proof = {
+        checked: true,
+        policyVersion: 1,
+        repository: "https://github.com/capybara-hq/plugins",
+        workflow: ".github/workflows/release.yml",
+        commit: "a".repeat(40),
+        evidenceDigest: "b".repeat(64),
+        revision: { name: npmName, version, integrity },
+      };
+      const catalogEvidence = {
+        marketplaceId: OFFICIAL_MARKETPLACE_ID,
+        npmName,
+        version,
+        source: "marketplace",
+        integrity,
+        proof,
+      };
+      const ext = { ...install(section), name, version, sha512, catalogEvidence };
+      const check = (d: DesiredExtension, body = bytes) =>
+        installedExtensionTier(d, vi.fn(), { get: async () => body }, true);
+      expect(await check(ext)).toBe("trusted");
+      expect(await check(ext, Buffer.from("different archive"))).toBe("refused");
+      expect(await check({ ...ext, sha512: "0".repeat(128) })).toBe("refused");
+      for (const change of [
+        { proof: null },
+        { proof: { ...proof, repository: "https://github.com/other/plugins" } },
+        {
+          npmName: "@capybara-hq/plugin-other",
+          proof: { ...proof, revision: { ...proof.revision, name: "@capybara-hq/plugin-other" } },
+        },
+      ]) {
+        expect(await check({ ...ext, catalogEvidence: { ...catalogEvidence, ...change } })).toBe(
+          "refused",
+        );
+      }
+      const builtin = async () =>
+        ({ plugins: [{ name, version, source: "npm", npm: npmName, integrity }] }) as never;
+      expect(
+        await installedExtensionTier(
+          { ...ext, source: "bootstrap" },
+          builtin,
+          { get: async () => bytes },
+          true,
+        ),
+      ).toBe(name === "device-docker" ? "trusted" : "refused");
+    });
+    it(`refuses an untrusted ${section.manifest.name} before activation`, async () => {
+      const ext = { ...install(section), name: section.manifest.name, source: "npm" as const };
+      const read = vi.fn();
+      expect(await installedExtensionTier(ext, read, { get: read }, true)).toBe("refused");
+      expect(read).not.toHaveBeenCalled();
+    });
+  }
+  for (const section of [engineSection, cloudSection]) {
+    it(`admits reviewed Docker without a fixture ${JSON.stringify(section.manifest.permissions)}`, () => {
+      const docker = named(section, "device-docker");
+      const ext = { ...install(docker), name: "device-docker" };
+      expect(revisionPlacementOf(ext, "available", grant({})).placement).toBe("isolated");
+      expect(() => assertIsolatedSection(docker)).not.toThrow();
+      const hostGrant = grant({ server: [HOST_NO_ISOLATION_KEY] });
+      expect(revisionPlacementOf(ext, "not_configured", hostGrant).placement).toBe("in_process");
+      expect(revisionPlacementOf(ext, "failing", hostGrant).placement).toBe("unavailable");
+      expect(
+        revisionPlacementOf({ ...ext, name: "renamed" }, "available", grant({})).placement,
+      ).toBe("unavailable");
       expect(revisionPlacementOf(ext, "available", grant({ server: [provider] })).placement).toBe(
         "pending_review",
       );
-      expect(() => assertIsolatedSection(section)).toThrow("requires trusted execution");
     });
   }
+  for (const [name, section] of Object.entries({
+    renamedE2b: e2b("renamed-e2b"),
+    alteredSchema: e2b(
+      "device-e2b",
+      platformOnly(z.strictObject({ ...fields, domain: z.string().default("example.org") })),
+    ),
+    extraPoint: sectionOf({
+      name: "device-docker",
+      provides: ["device-provider@2", "conversation-target@1"],
+    }),
+    dependency: sectionOf({
+      name: "device-docker",
+      provides: ["device-provider@2"],
+      requires: ["object-store@1"],
+    }),
+
+    mixed: named(mixedSection, "device-docker"),
+    missingSchema: named(cloudSection, "device-e2b"),
+    wrongClass: named(engineSection, "device-e2b"),
+    spoofedLocal: named(cloudSection, "device-local"),
+    reservedDial: named(dialInSection, "device-docker"),
+    foreign: sectionOf({
+      name: "device-docker",
+      provides: ["device-provider@2"],
+      permissions: { net: { deviceEngine: [{ name: "foreign", purpose }] } },
+    }),
+  }))
+    it(`rejects an unbrokered registration even with all marks and a stale fixture flag ${name}`, () => {
+      const ext = { ...install(section), name: section.manifest.name };
+      expect(() =>
+        assertPlacementFits(ext, "not_configured", grant({ server: [HOST_NO_ISOLATION_KEY] })),
+      ).toThrow();
+      for (const flags of [{}, { deviceProviderFixture: true }])
+        expect(() =>
+          assertIsolatedSection(section, flags as IsolatedSectionGrant, [
+            "dial-in",
+            "engine",
+            "cloud",
+          ]),
+        ).toThrow();
+      expect(
+        revisionPlacementOf(
+          { ...install(section), name: section.manifest.name },
+          "available",
+          grant({}),
+        ).placement,
+      ).toBe("unavailable");
+    });
 });
 it("retires only marked device reasons at a replica floor of 17", () => {
   const key = "execution.provider.unsupported:device-provider@2";
