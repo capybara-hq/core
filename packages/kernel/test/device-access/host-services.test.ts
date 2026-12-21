@@ -770,7 +770,7 @@ describe("host device services", () => {
     for (const payload of [
       { state: "ended" as const },
       { state: "ended" as const, treeId: randomUUID(), turnId: queued },
-      { state: "failed" as const, treeId: tree_id, turnId: turn_id },
+      { state: "failed" as const, code: "other" as const, treeId: tree_id, turnId: turn_id },
     ])
       await mirrorDecision(db, who, { type: "external_turn", payload });
     await ask("still-live", queued);

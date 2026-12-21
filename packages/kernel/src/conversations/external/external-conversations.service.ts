@@ -341,17 +341,13 @@ function projectExternal(
       return { type: e.type, payload: { requestId, reason } };
     }
     case "external_turn": {
-      const { state, error, code, diagnostic, treeId, turnId } = e.payload;
+      const { state, treeId, turnId } = e.payload;
+      const ids = { ...(treeId && { treeId }), ...(turnId && { turnId }) };
+      if (state === "ended") return { type: e.type, payload: { state, ...ids } };
+      const { code, diagnostic } = e.payload;
       return {
         type: e.type,
-        payload: {
-          state,
-          ...(treeId && { treeId }),
-          ...(turnId && { turnId }),
-          ...(code !== undefined && { code }),
-          ...(diagnostic !== undefined && { diagnostic }),
-          ...(error !== undefined && { error }),
-        },
+        payload: { state, ...ids, code, ...(diagnostic !== undefined && { diagnostic }) },
       };
     }
   }
