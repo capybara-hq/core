@@ -8,7 +8,7 @@ case "$*" in
   ""|stop) ;;
   *) die "Usage: ./docker/personal.sh [stop]" ;;
 esac
-for tool in docker curl openssl uuidgen; do
+for tool in docker curl openssl uuidgen perl; do
   command -v "$tool" >/dev/null || die "Install $tool and retry."
 done
 case ${HOME:-} in /*) ;; *) die "Set HOME to your absolute home directory." ;; esac
@@ -16,12 +16,44 @@ cd -P "$(dirname "$0")"
 project=capybara-personal
 state=$HOME/.$project
 
+# Compose --wait-timeout starts only after pulls and dependency jobs. Give
+# the CLI and its plugin their own process group and bound the whole operation.
+deadline=${PERSONAL_START_TIMEOUT:-600}
+case $deadline in
+  *[!0-9]*|0*|????*) die "Use a PERSONAL_START_TIMEOUT of 1 to 600 seconds." ;;
+esac
+[ "$deadline" -le 600 ] || die "Use a PERSONAL_START_TIMEOUT of 1 to 600 seconds."
+bounded() {
+  perl -MPOSIX=setpgid -e '
+    use strict;
+    my $seconds = shift;
+    my $pid = fork();
+    defined $pid or exit 1;
+    if (!$pid) {
+      setpgid(0, 0) or exit 1;
+      exec @ARGV or exit 1;
+    }
+    # The parent can race with exec. The child also establishes its own group.
+    setpgid($pid, $pid);
+    my $aborted;
+    $SIG{ALRM} = $SIG{INT} = $SIG{TERM} = $SIG{HUP} = sub {
+      $aborted = 1;
+      kill "KILL", -$pid;
+    };
+    alarm $seconds;
+    while (waitpid($pid, 0) < 0) { exit 1 unless $!{EINTR}; }
+    my $status = $?;
+    alarm 0;
+    exit($aborted ? 124 : $status ? 1 : 0);
+  ' "$@"
+}
+
 # Resolve the active context without talking to the daemon. Pin that socket for
 # all subsequent commands, including Compose, even if the active context changes.
 if [ -z "${DOCKER_CONTEXT:-}" ] && [ -n "${DOCKER_HOST:-}" ]; then
   endpoint=$DOCKER_HOST
 else
-  endpoint=$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null) ||
+  endpoint=$(bounded 10 docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null) ||
     die "Select a local Docker context and retry."
 fi
 case $endpoint in
@@ -32,8 +64,8 @@ unset DOCKER_CONTEXT DOCKER_TLS DOCKER_TLS_VERIFY DOCKER_CERT_PATH
 export DOCKER_HOST="$endpoint"
 unset COMPOSE_FILE COMPOSE_ENV_FILES COMPOSE_PROFILES COMPOSE_PROJECT_NAME COMPOSE_COMPATIBILITY
 export COMPOSE_DISABLE_ENV_FILE=1
-docker compose version >/dev/null 2>&1 || die "Install the latest Docker Compose plugin."
-engine=$(docker info --format '{{.ID}}' 2>/dev/null) && [ -n "$engine" ] ||
+bounded 10 docker compose version >/dev/null 2>&1 || die "Install the latest Docker Compose plugin."
+engine=$(bounded 10 docker info --format '{{.ID}}' 2>/dev/null) && [ -n "$engine" ] ||
   die "Start your local Docker Engine and retry."
 
 # Read the image tag and the reviewed, non-isolated bootstrap batch from this release.
@@ -48,11 +80,14 @@ trap 'rmdir "$lock"' EXIT
 trap 'exit 1' HUP INT TERM
 
 label='{{.Label "dev.capybara.personal"}}'
-containers=$(docker ps -a --filter "label=com.docker.compose.project=$project" --format "id=$label") ||
+containers=$(bounded 10 docker ps -a --filter "label=com.docker.compose.project=$project" --format "id=$label") ||
   die "Check local Docker permissions and retry."
-networks=$(docker network ls --filter "name=${project}_" --format "id=$label") ||
+networks=$(bounded 10 docker network ls --filter "name=${project}_" --format "id=$label") ||
   die "Check local Docker network access and retry."
-volumes=$(docker volume ls --filter "name=${project}_" --format "{{.Name}} $label") ||
+list_volumes() {
+  bounded 10 docker volume ls --filter "name=${project}_" --format "{{.Name}} $label"
+}
+volumes=$(list_volumes) ||
   die "Check local Docker volume access and retry."
 
 inconsistent() { die "Missing or inconsistent private state for this Docker Engine. Restore $state and its matching Docker volumes together."; }
@@ -111,7 +146,7 @@ compose() (
   export PERSONAL_OWNER_URL="postgres://capybara_owner:$PERSONAL_OWNER@postgres:5432/capybara"
   export PERSONAL_PROVISIONER_URL="postgres://capybara_provisioner:$PERSONAL_PROVISIONER@postgres:5432/capybara"
   export PERSONAL_S3_JSON="{\"identities\":[{\"name\":\"capybara\",\"credentials\":[{\"accessKey\":\"$PERSONAL_ACCESS\",\"secretKey\":\"$PERSONAL_SECRET\"}],\"actions\":[\"Admin\",\"Read\",\"List\",\"Tagging\",\"Write\"]}]}"
-  exec docker compose --env-file /dev/null -p "$project" -f compose.personal.yaml "$@"
+  bounded "$deadline" docker compose --env-file /dev/null -p "$project" -f compose.personal.yaml "$@"
 )
 if [ "${1:-}" = stop ]; then
   compose stop >/dev/null 2>&1 || die "Could not stop. Check Docker and retry."
@@ -119,17 +154,26 @@ if [ "${1:-}" = stop ]; then
   exit 0
 fi
 echo "Starting personal mode. Extensions are not isolated. Full access trusts an extension with this whole deployment."
+# A failed first launch can already have committed data. Only allow a
+# volume-free retry if we can prove the attempt never left any volumes.
+if [ -z "$volumes" ]; then
+  (set -C; : >"$state/started") || inconsistent
+fi
 # Keep Compose diagnostics private even if a helper prints credentials.
-if ! output=$(compose up -d --wait --wait-timeout 300 2>&1); then
+output=$(compose up -d --wait --wait-timeout 300 2>&1) || {
+  status=$?
+  if [ -z "$volumes" ] && remaining=$(list_volumes) && [ -z "$remaining" ]; then
+    rm "$state/started"
+  fi
+  [ "$status" -ne 124 ] || die "Startup timed out or was interrupted. Check Docker resources and registry access and retry."
   case "$output" in
     *"port is already allocated"*|*"address already in use"*|*"ports are not available"*|*"Ports are not available"*)
       die "Port 3080 is unavailable. Free 127.0.0.1:3080 and retry." ;;
     *unhealthy*) die "A service is unhealthy. Check Docker CPU, memory and disk space and retry." ;;
     *) die "Startup failed. Check Docker Compose, registry access and Docker resources, then retry." ;;
   esac
-fi
+}
 unset output
-touch "$state/started"
 url=http://127.0.0.1:3080/setup
 curl -q --noproxy '*' -fsS --max-time 10 -o /dev/null "$url" 2>/dev/null ||
   die "Web setup is not ready. Check Docker Desktop port forwarding and retry."

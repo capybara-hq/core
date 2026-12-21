@@ -42,14 +42,17 @@ through plugins.
 ### Personal trial on a laptop
 
 From the root of a [published release checkout](https://github.com/capybara-hq/core/releases),
-with Docker Desktop running locally, a POSIX shell, OpenSSL, uuidgen and curl, run
+with Docker Desktop running locally, a POSIX shell, Perl, OpenSSL, uuidgen and curl, run
 
 ```sh
 ./docker/personal.sh
 ```
 
 The first start downloads images and can take a few minutes. Only the web app is published,
-on loopback. Use a laptop and Docker Engine you control. **Extensions are not isolated.**
+on loopback. Stick to `127.0.0.1` throughout setup and sign-in. This trial uses plain HTTP
+and sets `auth.cookieSecure=false` locally. Use a laptop and Docker Engine you control.
+
+**Extensions are not isolated.**
 Approving full access lets that revision run inside the kernel, read the master key, stored
 credentials and every organization's data, and reach your network. Only approve authors you
 trust with the whole deployment. Use the [deployment guide](docs/deploy/README.md) for a shared server.

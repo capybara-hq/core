@@ -33,6 +33,13 @@ case "$*" in
   "compose "*up*)
     test "$DOCKER_HOST" = unix:///var/run/docker.sock
     case "$*" in *"--wait --wait-timeout 300"*) ;; *) exit 2 ;; esac
+    if [ "${failure:-}" = pull ]; then exit 1; fi
+    if [ "${failure:-}" = hang ]; then
+      sleep 8 &
+      echo "$!" >"$HOME/hung"
+      wait
+      exit 0
+    fi
     # Forward only a fixed config command. No path through this mock can start containers.
     HOME="$real_home" "$real_docker" compose --env-file /dev/null -p capybara-personal -f "$fixture" config --format json >"$HOME/config"
     cp "$HOME/.capybara-personal/deployment-id" "$HOME/up"
@@ -62,6 +69,18 @@ refuse() {
 (failure=unlabelled refuse 'conflict')
 test ! -e "$state"
 test ! -e "$HOME/up"
+(failure=pull refuse "registry")
+test ! -e "$state/started"
+# Postgres can have committed state before the web port fails to bind.
+(failure=port refuse 'port|3080')
+mv "$HOME/up" "$HOME/saved"
+refuse 'conflict|restore|missing'
+test ! -e "$HOME/up"
+mv "$HOME/saved" "$HOME/up"
+(PERSONAL_START_TIMEOUT=1 failure=hang refuse 'deadline|time.?out|timed out')
+test ! -e "$state.lock"
+test -s "$HOME/hung"
+if kill -0 "$(cat "$HOME/hung")" 2>/dev/null; then fail "orphaned child"; fi
 launch || fail start
 test -s "$state/setup-token"
 grep -q '127.0.0.1:3080/setup' "$tmp/output"
@@ -92,6 +111,10 @@ for (const [name, service] of Object.entries(model.services)) {
     if (name !== "web") assert(env.CAPYBARA_MASTER_KEY_FILE);
   }
   assert(Boolean(env.CAPYBARA_AUTH__SETUP_TOKEN_FILE) === (name === "api"));
+  if (name === "api") {
+    assert.equal(env.CAPYBARA_AUTH__COOKIE_SECURE, "false");
+    assert.equal(env.CAPYBARA_HTTP__PUBLIC_URL, "http://127.0.0.1:3080");
+  }
   if (name === "init") assert.deepEqual(JSON.parse(env.CAPYBARA_BOOTSTRAP__APPROVED_REVIEWS), [review]);
   for (const [key,value] of Object.entries(env)) {
     if (key.endsWith("_FILE")) assert(service.secrets.some(/** @param {{target:string}} s */ s => [s.target, "/run/secrets/" + s.target].includes(value)), key);
