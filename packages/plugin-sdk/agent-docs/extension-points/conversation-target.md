@@ -24,6 +24,12 @@ the same `messageId` and a new `treeId`. Retain the previous initiator after tre
 Require explicit owner takeover after delegated work, owner review for an elevated
 person launch and a current grant for every agent launch.
 
+To show a target icon, return a key in `ConversationTargetInfo.icon`. Declare the key under
+`icons` in `plugin.json`, with a path such as `"./assets/code.svg"` or a variant pair
+`{ "light": "./assets/code.svg", "dark": "./assets/code-dark.svg" }`. A single path works in both
+schemes. Up to 32 keys matching `^[a-z0-9][a-z0-9-]{0,63}$` are allowed. Each file must be an SVG or
+PNG of at most 64 KiB. URLs and inline data are rejected.
+
 Mirror the target's work with `ctx.conversations`, which a provider gets without `permissions.conversations`: `appendExternal` appends `ExternalEvent`s (`external_message` from the assistant, `external_notice` with a stable `noticeId` and a viewer-localized `code` (one of `EXTERNAL_NOTICE_CODES`, no text or parameters), `external_activity` with a status of `running`, `done` or `failed`, `external_request` with the options the person picks from, `external_request_closed` closing a request the target no longer needs an answer to (use `restarted` for a service restart, `stopped` for a stopped session, `turn_ended` for a completed turn, `superseded` for a replacement request, `cancelled` for cancellation and `expired` for an elapsed deadline. The kernel resolves the inbox item and refuses later answers. Closing an unknown or answered request does nothing), `external_turn` ending a turn as `ended` or `failed`), `setExternalState` sets `running`, `waiting`, `idle` or `ended`, and `await ctx.conversations.streamExternalText(…)` acknowledges publication in conversation order (catch rejection on refusal, overload or unavailability). It sends a live hint whose `text` is the full partial text so far (it may be lost; the final text goes through `appendExternal`). The kernel writes the person's own messages and their answers to requests; the extension never appends them. Keep ids stable (`messageId`, `activityId`, `requestId`) so a repeated append updates, not duplicates. Limits (`EXTERNAL_EVENT_LIMITS`): at most 50 events per call, 64 KiB for a `text` or `detail`, 200 characters for a title; `parseExternalEvents` checks them.
 
 For a failed `external_turn`, send a `code` from `EXTERNAL_TURN_FAILURE_CODES`. People see a localized
