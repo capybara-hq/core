@@ -27,7 +27,7 @@ before every send, the device ledger, owed stops as outbox rows, and fail closed
 | The `device-engine-guard`, the only path to the socket: it measures the Engine, attests, mirrors the ACL and is the authority for the create body (§2.2) | The API server, reached over TLS pinned to the cluster CA with the kernel ServiceAccount's own token. RBAC limits verbs to `capybara-devices` (spec §7.6). PSA plus the device ValidatingAdmissionPolicy (VAP) enforce the pod shape **before** anything runs (§3). | No guard process. The VAP and RBAC replace the guard's create rules and allowlist; the transport's own `attest` (§4) replaces the guard's measurement. The transport still builds every body and checks every answer itself, so a cluster whose VAP is missing still fails closed (§4.2). |
 | The HMAC caller secret and the single-use nonce (S3) | The kernel's projected ServiceAccount token, re-read on rotation (C1); no other caller holds it | No caller secret for this transport. Sandboxes never get a token (`automountServiceAccountToken: false`, VAP). |
 | Engine identity `engineTag` from `/info`, K and the peer probe (§2.3) | The `kube-system` namespace UID, read on every attest (§4.1). There is no isolation peer to compare: extension lanes and devices are separate namespaces under separate VAPs on one API server, not two daemons. | No K, no peer probe, no backup exclusion. Paired / device-only modes collapse to one mode (§4.3). |
-| `inspect` of the created container **before** `start` | A pod starts as soon as it is scheduled; there is no "created, not started" state | The VAP admits only the fixed shape. The kernel re-reads the pod, checks the shape and the image digest the kubelet reports, and runs `version`, `harden` and `settle` **before** any work, file or network rule reaches it (§5.2). A pod that fails is deleted. Until then it holds no data and has no route out. |
+| `inspect` of the created container **before** `start` | A pod starts as soon as it is scheduled; there is no "created, not started" state | The VAP admits only the fixed shape. The kernel re-reads the pod, checks the shape and the image digest the kubelet reports, and runs `settle`, `harden` and `version` **before** any work, file or network rule reaches it (§5.2). A pod that fails is deleted. Until then it holds no data and has no route out. |
 | `pause` / `unpause` | Nothing that freezes a pod | Suspend deletes the pods and keeps the PVC; resume answers `"gone"`, and the kernel's existing recovery creates the next generation (§6). |
 | Named volumes, whose first mount copies the image's directory owners | An empty PVC | A `layout` init container builds the state tree on the PVC before the device container starts (§5.3). |
 | `PidsLimit`, `ShmSize`, tmpfs modes | No per-pod PID limit; `emptyDir` is mode 0777 | The agent sets `RLIMIT_NPROC` on every dropped command. The layout container fixes the modes of `/tmp` and `/run/cap` (§5.3, §5.4). |
@@ -483,8 +483,8 @@ Kubernetes cannot freeze a pod, so suspend is a stop that keeps the files:
   404 or carries a different UID. The PVC stays.
 - **`resume`** never creates a pod. It reads the device pod by name. A 404 or a different UID
   answers `"gone"`, and `SandboxService`'s existing recovery (a suspended instance resumed to
-  `gone`) creates the next generation on the kept file system: a new allocation, a new create
-  intent, `bind` of the new pod UID, `restarted: true`. A pod with the bound UID still present
+  `gone`) creates the next generation on the kept file system: a new allocation, a new
+  allocation reservation, `bind` of the new pod UID, `restarted: true`. A pod with the bound UID still present
   (a suspend that lost its reply) is deleted first, then `"gone"`.
 - **What is lost:** every process. The tags that were live are covered by the pod-gone evidence
   (§6.3). Their records stay on the PVC, and the new incarnation's `settle` (`live: []`) and the
@@ -501,7 +501,7 @@ Kubernetes cannot freeze a pod, so suspend is a stop that keeps the files:
 | `createFileSystem` | three volumes, labelled, `DriverOpts.size` only with a driver | PVC `cap-device-<id>` on `storageClass`, request = `diskMb` rounded up to the class minimum, labels. It waits for `Bound` only when the class binds `Immediate`; with `WaitForFirstConsumer`, binding happens at the first `create`. The disk limit is always enforced (the PVC size). |
 | `destroyFileSystem` | delete three volumes | `DELETE` the PVC, with the UID precondition from the read that checked its labels; 404 is done. It refuses while any device pod mounts it (the kernel only destroys after the instance). |
 | `destroyFileSystemByName` | by name, labels checked | the same, by the deterministic name, labels checked first |
-| `create` | internal network, egress container, instance container, inspect, start, agent `version`, `harden`, `settle` | Read the PVC: missing → `FileSystemGoneError`, never an empty one. Then the egress pod (§2.3) under `identity.fence` and the NetworkPolicy, then the device pod (§2.2), then §5.2. A `create` that finds its own name already present adopts it only when the labels carry this allocation and fence (the lost-reply adopt); otherwise it refuses. |
+| `create` | internal network, egress container, instance container, inspect, start, agent `settle`, `harden`, `version` | Read the PVC: missing → `FileSystemGoneError`, never an empty one. Then the egress pod (§2.3) under `identity.fence` and the NetworkPolicy, then the device pod (§2.2), then §5.2. A `create` that finds its own name already present adopts it only when the labels carry this allocation and fence (the lost-reply adopt); otherwise it refuses. |
 | `suspend` | `pause` | §6.1 |
 | `resume` | `unpause`, `harden`, `settle(live)` | §6.1: `"gone"`, or `"resumed"` only for a pod that was never suspended (bound UID, Running), and then `harden` and `settle(live)` as Docker |
 | `exec` | agent `exec <tag>` (detached), then `status` / `tail` | Same verbs over §5.1. The proxy address comes from the egress pod's `podIP` (§2.4). Republication first, if needed (§6.4). |
@@ -590,29 +590,61 @@ cluster and namespace. A 404 from another cluster or namespace is never evidence
   device"; the device count runs `asPlatform` with its `// org-filter: deployment-wide …` marker.
 - **Human re-enrollment:** `capybara device-kubernetes enroll`, run in a kernel pod (`kubectl
   exec`), because it needs the in-cluster token. It shows the measured facts and the impact, asks
-  for confirmation, retires the current row (`reenrolled`) and mints a new engine. It is
-  **refused while any allocation of the current engine is not retired**, as Docker's
-  `capybara device-engine enroll` refuses while devices exist (`pairings.ts`). A namespace move
-  or a config change therefore goes through deleting the devices first, or through the path
-  below. There is no HTTP route, so `check:platform-ops` has nothing to exclude.
+  for confirmation, retires the current row (`reenrolled`) and mints a new engine.
+
+  Docker's `capybara device-engine enroll` refuses while any Docker device exists, deleted ones
+  included (`pairings.ts`, `writeEnrollment`). Here the refusal is at least as broad. Re-enrollment
+  is **refused while any of these exists**:
+  - a `device-kubernetes` device in any org, deleted ones included;
+  - a non-retired allocation of the current engine;
+  - a cleanup recovery, lookup or resource row of that engine;
+  - an orphan record of that engine;
+  - an unresolved `device_create_intents` row of that engine. Kubernetes writes none: like Docker
+    (`DockerAllocations`), it has only the allocation ledger and the interrupted-create sweep,
+    and today only `e2b-create.ts` writes intents. The check is kept so that no future writer
+    can strand one.
+
+  The counts run `asPlatform` with their `// org-filter: deployment-wide …` markers, under the
+  enrollment lock, inside the transaction. A namespace move or a config change therefore goes
+  through deleting the devices and letting erasure finish, or through the path below. There is no HTTP route, so `check:platform-ops` has nothing to exclude.
   `capybara doctor isolation` prints the state.
 - **Cluster lost** (`capybara device-kubernetes enroll --cluster-lost`): the only way past live
   allocations. The operator attests, by typing the old engine's cluster UID and namespace back,
   that the old cluster or namespace is gone or will be torn down outside Capybara. In one
-  transaction, under the lock:
+  transaction, under the enrollment lock and holding the engine row `FOR UPDATE`, every
+  non-retired allocation of the old engine (reserved, bound or retiring, `creating` rows
+  included) takes the **`key_revoked` precedent** (`cloud-credential-retire.ts`,
+  `retireAllocation`), step for step:
+  - the allocation becomes `retired`;
+  - its unsettled `device_provider_stop_evidence` rows get `retired_at`, never `settled_at`.
+    That column pair is the only stop state there is (0279), so "orphaned, never verified" is
+    exactly `retired_at` without `settled_at`, as for a revoked key;
+  - the device gets `engine_unauthorized_at`;
+  - `recordOrphan(db, "cluster_lost", …)` writes the orphan with the new reason, plus a resource
+    orphan for a bound `engine_resource_id`, as `key_revoked` does.
+
+  Then:
+  - unresolved create intents of the engine (none are written today, see above) move to
+    `abandoned_unresolved`;
+  - cleanup recovery and lookup rows of the engine become orphans with the same reason;
   - the old engine row is retired with `cluster_lost`;
-  - every non-retired allocation of it moves to the orphan ledger
-    (`device_orphan_expiry` / `device_orphan_records`) with the new reason `cluster_lost`;
-  - their owed stops end in the explicit terminal state `orphaned_cluster_lost`. That is never
-    `stopped` and never stop evidence, so nothing reports a verified stop;
   - the devices' file systems become `lost` (`device.files_lost`: the PVCs are in the old
-    cluster);
+    cluster).
+
+  Erasure treats these as **non-blocking**: `e2b-cloud-erasure.ts`'s `clear` check counts only
+  evidence with both `settled_at` and `retired_at` NULL. An org erasure therefore completes, and
+  the orphans stay for the operator.
   - the audit event `device_kubernetes.cluster_lost` (actor the operator) carries the counts and
     both engine ids;
   - a new engine is minted.
 
   The next use of each device creates a new generation on the new engine and reports the lost
   files, as for any file system gone at the provider.
+- **No reservation under a retired engine.** `reserveDeviceAllocation` (for this provider) reads
+  the current engine row `FOR SHARE` in the reservation's own transaction and writes that row's
+  `engine_id`. Re-enrollment and cluster-lost hold it `FOR UPDATE`, so the two serialize. A
+  replica that read the engine before a cluster-lost commit finds it retired under the share
+  lock, and refuses with `device.unavailable` before any create is sent.
 - **Restore:**
   - A PG restore into the same cluster and namespace keeps working: the UID is unchanged and the
     rows hold no secret.
@@ -743,8 +775,9 @@ in `WorkerModule`:
   - columns `org_id`, `allocation_id`, `engine_id`, `object_kind` (`pod` | `pvc` |
     `networkpolicy`), `object_uid` (uuid), `phase` (`seen` | `deleting` | `outcome_unknown`),
     `first_seen_at`, `last_seen_at`, `attempted_at` and `attempts`;
-  - the primary key `(org_id, allocation_id, object_kind, object_uid)`, and a FK to
-    `device_provider_allocations` `ON DELETE CASCADE`;
+  - the primary key `(org_id, allocation_id, object_kind, object_uid)`, and a composite FK
+    `(org_id, allocation_id)` to `device_provider_allocations(org_id, allocation_id)` `ON DELETE
+    CASCADE`, as E2B's sightings;
   - `ENABLE` and `FORCE ROW LEVEL SECURITY` with the `org_scope` policy (`rls_admits(org_id)`) in
     the same migration;
   - registration in the erasure catalog, with the new fingerprint.
@@ -812,15 +845,17 @@ PVC) and `instance` (the device pod; its egress pod and policy carry the instanc
 | --- | --- | --- |
 | `device_cleanup_routes` (0282:6) | `provider IN ('device-docker','device-e2b')` | adds `device-kubernetes` |
 | `device_cleanup_routes` (0282:11) | keyless only for `device-docker` | keyless for `device-docker` or `device-kubernetes` |
-| `device_create_intents` (0282:38) | `provider = 'device-docker' OR resource_role = 'instance'` | also `provider = 'device-kubernetes' AND resource_role IN ('instance','workspace')` |
+| `device_create_intents` (0282:38) | `provider = 'device-docker' OR resource_role = 'instance'` | also `provider = 'device-kubernetes' AND resource_role IN ('instance','workspace')`. No Kubernetes writer today (§7); widened so the checks stay uniform. |
 | `device_cleanup_resources` (0282:211) | `provider IN (…)` | adds `device-kubernetes` (its `engine_resource_id` pattern already admits UUIDs and PVC names) |
 | `device_cleanup_lookups` (0282:259) | role check as 0282:38 | as above |
 | `device_orphan_records` (0293:247, recreated there; 0282:373/378 are superseded) | `provider IN (…)` | adds `device-kubernetes` |
 | `device_orphan_records` (0293:257) | `provider = 'device-docker' OR resource_role IS NULL OR resource_role = 'instance'` | also `device-kubernetes` with `instance` / `workspace` |
-| `device_orphan_records` (0293 reason list) | `reason IN (…)` | adds `cluster_lost` (§7) |
-| `device_provider_allocations` (0293:102-106, `…_credential_check`) | keyless only for `device-docker` | keyless for `device-docker` or `device-kubernetes` |
-| `device_provider_allocations` (new column) | — | `kubernetes_incarnation text`, checked like 0302's `docker_incarnation` (`provider='device-kubernetes' AND resource_role='instance'`) |
-| new | — | `device_kubernetes_engines` (§7); `device_kubernetes_inventory_sightings` with RLS (§9); the owed-stop terminal state `orphaned_cluster_lost` wherever the stop state is checked |
+| `device_orphan_records` (0293:245-246 column, 0293:259-260 the reason-by-kind `CASE`) | `reason IN (…)`, and `CASE WHEN allocation_id IS NULL THEN reason IN ('erasure_abandoned','key_revoked') ELSE reason IN ('erasure_unresolved','key_revoked','create_multiple','create_unresolved') END` | adds `cluster_lost` to the column **and to both `CASE` branches**, wherever `key_revoked` appears |
+| `device_provider_allocations` (0293:102-106, `…_credential_check`) | keyless only for `device-docker` | Re-added as: `credential_origin IN ('org','platform','keyless') AND (credential_origin <> 'keyless' OR (cleanup_credential_ref IS NULL AND provider IN ('device-docker','device-kubernetes'))) AND (cleanup_credential_ref IS NOT NULL OR credential_origin = 'keyless' OR state = 'retired') AND (provider <> 'device-e2b' OR credential_origin = 'platform') AND (provider <> 'device-kubernetes' OR credential_origin = 'keyless')`. The NULL ref for keyless (0293:104) and E2B's platform pin (0293:106) are kept; `device-kubernetes` is pinned to keyless the same way. |
+| `device_provider_allocations` (new column) | — | `kubernetes_incarnation text`, checked like 0302's `docker_incarnation` (`provider='device-kubernetes' AND resource_role='instance' AND kubernetes_incarnation <> ''`) |
+| `guard_device_provider_allocation()` (0302:18-39) | Only `docker_incarnation` and `docker_config` are exempt from immutability | `CREATE OR REPLACE` with `kubernetes_incarnation` also subtracted from both `to_jsonb` sides, and the same rule as `docker_incarnation`: it may change only to a non-NULL value while `OLD.state` and `NEW.state` are both `bound`. Without this, pinning it after `bind` raises 'Cannot rebind'. |
+| `device_work_bindings.device_work_origin` (0302:9-14) | A non-stopped binding has a machine origin, or exactly one of `e2b_allocation_id` / `docker_allocation_id` | New column `kubernetes_allocation_id uuid`. The check is re-added with `kubernetes_allocation_id IS NULL` in the first branch and `num_nonnulls(e2b_allocation_id, docker_allocation_id, kubernetes_allocation_id) = 1` in the second, so Kubernetes exec and tree bindings can be inserted |
+| new | — | `device_kubernetes_engines` (§7); `device_kubernetes_inventory_sightings` with RLS (§9); no new stop state: cluster-lost uses `retired_at` without `settled_at` (§7) |
 
 Unchanged on purpose: 0300's `docker_disk_mb` and 0302's `docker_incarnation` stay Docker-only
 (the PVC size is the disk limit), and 0294's E2B sightings table is untouched.
@@ -833,6 +868,11 @@ Unchanged on purpose: 0300's `docker_disk_mb` and 0302's `docker_incarnation` st
   - `:215-221`, the keyless refusal;
   - `:233-249`, the route comparison, through `cloudStopCredentialRef`;
   - `:308`, the provider-to-kind ternary, which becomes an explicit map;
+  - `:610`, `verifiedDockerExit`, the Docker-only shortcut. Kubernetes takes no such shortcut;
+    its stops always run the stop transport;
+  - `:773`, the lifecycle-destroyed settle, filtered on `provider = 'device-docker'`. Its
+    "retired exact bound instance" rule gets the Kubernetes twin, and the same comment holds: a
+    404 is no proof;
   - `:516-519`, the providers `recover()` treats as production;
   - `:633`.
 - `sandbox/provider-inspection.ts:6`, `:48`, `:79`, `:95`.
@@ -880,9 +920,20 @@ Further DK1 tests:
   - holds on 404 and on another UID in the target engine's namespace;
   - does not hold on a terminating pod with the target UID;
   - does not hold for a target of a retired engine, or after a cluster UID or namespace change.
-- **Cluster lost:** `--cluster-lost` moves the live allocations to `cluster_lost` orphans and
-  their owed stops to `orphaned_cluster_lost`, never `stopped`, with one audit event. Plain
-  re-enrollment is refused while allocations live.
+- **Cluster lost:** `--cluster-lost` follows the `key_revoked` steps:
+  - allocations `retired`;
+  - evidence `retired_at` with `settled_at` still NULL;
+  - `engine_unauthorized_at` on the device;
+  - `cluster_lost` orphans inserted (allocation and resource kinds both pass the `CASE`);
+  - one audit event.
+
+  Org erasure then completes.
+- **Plain re-enrollment is refused** for each blocking row of §7: a deleted device, an orphan, a
+  recovery row and a lookup row.
+- **Reservation race:** a reservation racing a cluster-lost commit refuses and never writes the
+  retired `engine_id`.
+- **Migration:** a Kubernetes exec binding inserts (`device_work_origin`), and
+  `kubernetes_incarnation` can be pinned after `bind`.
 - **Exec:** a result from a pod whose UID changed before or after the stream is unknown; a frame
   with a stale `incarnation` is refused by the agent; frames are refused past the limits and on a
   wrong subprotocol.
