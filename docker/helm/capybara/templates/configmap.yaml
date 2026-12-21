@@ -1,0 +1,8 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "capybara.fullname" . }}-config
+  labels:
+    {{- include "capybara.commonLabels" . | nindent 4 }}
+data:
+  {{- include "capybara.configMapData" . | nindent 2 }}

@@ -1,0 +1,52 @@
+# The Compose db-roles step: docker/db-roles.sql (the ConfigMap capybara-db-roles, README.md) as the
+# bundled superuser, creating capybara_owner, capybara_runtime and capybara_provisioner. Run once
+# before installing the chart; re-running is idempotent.
+apiVersion: batch/v1
+kind: Job
+metadata: { name: db-roles }
+spec:
+  backoffLimit: 20
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: db-roles
+          image: pgvector/pgvector:1.0.0-pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
+          env:
+            - { name: PGHOST, value: postgres }
+            - { name: PGDATABASE, value: capybara }
+            - { name: PGUSER, value: capybara }
+            - { name: PGSSLMODE, value: require }
+            - { name: CAPYBARA_DB_LEGACY_ROLE, value: capybara }
+            - { name: PGPASSWORD, valueFrom: { secretKeyRef: { name: capybara-postgres-admin, key: password } } }
+            - { name: CAPYBARA_DB_OWNER_PASSWORD, valueFrom: { secretKeyRef: { name: capybara-postgres-roles, key: owner } } }
+            - { name: CAPYBARA_DB_RUNTIME_PASSWORD, valueFrom: { secretKeyRef: { name: capybara-postgres-roles, key: runtime } } }
+            - { name: CAPYBARA_DB_PROVISIONER_PASSWORD, valueFrom: { secretKeyRef: { name: capybara-postgres-roles, key: provisioner } } }
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -eu
+              {
+                cat <<'PSQL'
+              \getenv legacy_role CAPYBARA_DB_LEGACY_ROLE
+              \getenv owner_pw CAPYBARA_DB_OWNER_PASSWORD
+              \getenv runtime_pw CAPYBARA_DB_RUNTIME_PASSWORD
+              \getenv provisioner_pw CAPYBARA_DB_PROVISIONER_PASSWORD
+              \getenv provisioner_limit CAPYBARA_DB_PROVISIONER_CONNECTION_LIMIT
+              BEGIN;
+              SELECT pg_catalog.set_config('capybara.bootstrap_legacy_role', :'legacy_role', true) IS NOT NULL AS configured \gset
+              SELECT pg_catalog.set_config('capybara.bootstrap_owner_password', :'owner_pw', true) IS NOT NULL AS configured \gset
+              SELECT pg_catalog.set_config('capybara.bootstrap_runtime_password', :'runtime_pw', true) IS NOT NULL AS configured \gset
+              SELECT pg_catalog.set_config('capybara.bootstrap_provisioner_password', :'provisioner_pw', true) IS NOT NULL AS configured \gset
+              SELECT pg_catalog.set_config('capybara.bootstrap_provisioner_connection_limit', :'provisioner_limit', true) IS NOT NULL AS configured \gset
+              REVOKE CONNECT ON DATABASE postgres FROM PUBLIC;
+              PSQL
+                cat /db-roles/db-roles.sql
+                printf '\nCOMMIT;\n'
+              } | psql -X -q -v ON_ERROR_STOP=1
+          volumeMounts:
+            - { name: sql, mountPath: /db-roles, readOnly: true }
+      volumes:
+        - name: sql
+          configMap: { name: capybara-db-roles }

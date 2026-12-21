@@ -1,0 +1,32 @@
+# Layered on ci/default-values.yaml: every optional autoscaler, the optional objects and the
+# migration admin on.
+api:
+  autoscaling: { enabled: true, minReplicas: 2, maxReplicas: 6, targetCPUUtilizationPercentage: 70 }
+worker:
+  autoscaling: { enabled: true, minReplicas: 2, maxReplicas: 8, targetCPUUtilizationPercentage: 70 }
+web:
+  autoscaling: { enabled: true, minReplicas: 2, maxReplicas: 6, targetCPUUtilizationPercentage: 70 }
+secrets:
+  dbMigrationUrl: { existingSecret: capybara-db, key: migration-url }
+  setupToken: { existingSecret: capybara-setup, key: token }
+  extra:
+    - { name: npm-token, env: CAPYBARA_PACKAGES__NPM_TOKEN, existingSecret: capybara-npm, key: token }
+  extensionEnv:
+    - { name: CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__SECRET_ACCESS_KEY, existingSecret: capybara-s3, key: secret-key }
+migrations:
+  admin:
+    enabled: true
+    passwordSecret: { existingSecret: capybara-admin, key: password }
+ingress:
+  enabled: true
+  className: nginx
+  web: { host: capybara.example.com, tlsSecretName: capybara-tls }
+  extensionRoutes: { enabled: true, host: plugins.capybara.example.com, tlsSecretName: capybara-plugins-tls }
+  webhooks: { enabled: true, host: im.capybara.example.com, tlsSecretName: capybara-im-tls }
+networkPolicy:
+  gateway:
+    ingressFrom:
+      - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: ingress-nginx } }
+  api:
+    extraFrom:
+      - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: ingress-nginx } }
