@@ -1,6 +1,7 @@
 import { copyFileSync, statSync, truncateSync } from "node:fs";
 import { join } from "node:path";
 import { serviceDeviceId } from "./device-id.js";
+import { launcherEnv } from "./launcher.js";
 
 export const LAUNCHD_LABEL_PREFIX = "top.capybara.device.";
 
@@ -16,7 +17,8 @@ export function launchdLabel(deviceId: string): string {
 export const LAUNCHD_THROTTLE_INTERVAL_SECONDS = 30;
 
 export interface ServiceSpec {
-  /** Absolute path of the node binary that runs the program. */
+  launcherPath: string;
+  /** Fallback runtime recorded at install. */
   nodePath: string;
   /** Absolute path of the `capybara-device` bin script. */
   binPath: string;
@@ -37,7 +39,7 @@ function xml(s: string): string {
 }
 
 /**
- * The launchd agent: `node <bin> start --connection <id>` at login, and again after every
+ * The launchd agent: `/bin/sh <launcher> start --connection <id>` at login, and again after every
  * failing exit. The program
  * exits 0 only for a deliberate stop (logout, a revoked credential, `drain`, not logged in, a
  * newer connection of this device), which must stay stopped; every exit it must recover from (a
@@ -45,7 +47,7 @@ function xml(s: string): string {
  * false }` restarts exactly those. `ThrottleInterval` keeps a fast crash loop from spinning.
  */
 export function plistContent(spec: ServiceSpec): string {
-  const env = Object.entries(spec.env)
+  const env = Object.entries(launcherEnv(spec))
     .map(([k, v]) => `    <key>${xml(k)}</key>\n    <string>${xml(v)}</string>`)
     .join("\n");
   return `<?xml version="1.0" encoding="UTF-8"?>
@@ -56,8 +58,8 @@ export function plistContent(spec: ServiceSpec): string {
   <string>${xml(launchdLabel(spec.deviceId))}</string>
   <key>ProgramArguments</key>
   <array>
-    <string>${xml(spec.nodePath)}</string>
-    <string>${xml(spec.binPath)}</string>
+    <string>/bin/sh</string>
+    <string>${xml(spec.launcherPath)}</string>
     <string>start</string>
     <string>--connection</string>
     <string>${xml(spec.deviceId)}</string>
@@ -94,14 +96,22 @@ function plistProgramArguments(content: string): string[] | undefined {
   return [...args.matchAll(/<string>([\s\S]*?)<\/string>/g)].map((m) => unxml(m[1] ?? ""));
 }
 
-/** The bin script a plist runs (the second `ProgramArguments` string), or undefined. */
-export function plistBinPath(content: string): string | undefined {
-  return plistProgramArguments(content)?.[1];
+/** New plists record fallback paths as environment values. Older plists ran them directly. */
+function recordedPath(content: string, key: "BIN" | "NODE", index: number) {
+  const args = plistProgramArguments(content);
+  if (args?.[0] !== "/bin/sh") return args?.[index];
+  const value = new RegExp(`<key>CAPYBARA_FALLBACK_${key}</key>\\s*<string>([^<]*)</string>`).exec(
+    content,
+  )?.[1];
+  return value === undefined ? undefined : unxml(value);
 }
 
-/** The node binary a plist runs (the first `ProgramArguments` string), or undefined. */
+export function plistBinPath(content: string): string | undefined {
+  return recordedPath(content, "BIN", 1);
+}
+
 export function plistNodePath(content: string): string | undefined {
-  return plistProgramArguments(content)?.[0];
+  return recordedPath(content, "NODE", 0);
 }
 
 export const SERVICE_LOG_MAX_BYTES = 10 * 1024 * 1024;

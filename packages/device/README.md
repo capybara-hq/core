@@ -315,21 +315,36 @@ has the agent loaded, or systemd the unit active, and its pid is the pid file's)
 how to restart the installed service; started by the service manager (launchd sets
 `XPC_SERVICE_NAME`, systemd `INVOCATION_ID`) it prints no such hint.
 
+Run `capybara-device service install -c <connection>` once to replace a previously pinned unit.
+On each start, `/bin/sh` runs the private launcher at `~/.capybara/device/service.sh`. It finds
+`capybara-device` on the PATH saved at installation and uses `exec` so the manager supervises
+the same PID. Stable version-manager shims can select a new installation at the next start.
+If PATH itself changes (for example, a version-specific nvm directory), install the service
+again from the desired shell. If the command is missing, the launcher logs a warning and uses
+the recorded Node and package paths when both are available. Otherwise it exits with a repair
+hint in the macOS service log or Linux user journal.
+
+`capybara-device doctor [-c <connection>] [--json]` runs the same read-only check as
+`service status`. A matching live PID record supplies the running Node path and version.
+Warnings indicate a difference from the CLI's Node or a version outside the package's
+`engines.node` requirement. Older records without runtime details report unknown.
+
 `capybara-device service status --json` prints one object instead: `installed`, `loaded`, `running`,
-`binExists` (false when the service file's `bin` path is gone, e.g. the app that installed it moved)
-and, when known, `pid`, `runningVersion`, `installedVersion`, `nodePath`, `binPath`. The exit code is
-the same as the human report's.
+`binExists` (false when the reported `binPath` is missing)
+and, when known, `pid`, `runningVersion`, `installedVersion`, `nodePath`, `binPath`, `nodeVersion`,
+and `nodeWarnings`. Without runtime details the paths describe the recorded installation.
+The exit code is the same as the human report's.
 
 `capybara-device service status` says one of four things: not installed; installed but not loaded
 (`service start`); loaded but the program is not running, i.e. it exited (the reason is at the end of
 `service.log`; fix it, then `service restart`); or running, with the service manager's pid and the
-program's **version**. When the package at the service file's `bin` path (its `package.json`) is a
+program's **version**. When the package at the reported `bin` path (its `package.json`) is a
 different version from the running program, it adds the restart command: an upgrade the service has
-not picked up yet. The pid file records the version (`{pid, version, startedAt}`); one written by an
+not picked up yet. The pid file records the version and runtime paths. A bare pid from an
 older program reads as "version unknown". A user unit runs only
 while you have a session, so run `loginctl enable-linger $USER` to start it at boot and keep it
 running after you log out. `service.log` is emptied into `service.log.1` at 10 MiB when the program
-starts. The service runs `node <bin> start --connection <deviceId>` with the `PATH` of the shell that installed it. `service uninstall` reverses it. On macOS, installing again first boots the old
+starts. The launcher forwards `start --connection <deviceId>`. `service uninstall` reverses it. On macOS, installing again first boots the old
 agent out and waits (up to 10 s) until launchd has let it go, because `launchctl bootout` returns
 before that; a `bootstrap` that still fails with error 5 (Input/output error) is retried a few
 times. On Linux, installing again restarts the unit so the new file applies.
