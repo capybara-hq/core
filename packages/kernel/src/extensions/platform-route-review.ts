@@ -1,3 +1,4 @@
+import { publicEndpointInputs } from "../config/extension-files.js";
 import type { KernelConfig } from "../config/schema.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { modelRoute, reviewedOrigins } from "../net/platform-routes.js";
@@ -15,6 +16,10 @@ export async function readPlatformReview(
   if (!route || !endpoints()?.[route.alias]?.plugins.includes(plugin))
     return reviewedOrigins(plugin, endpoints);
   const stored = await storedDeploymentConfig(db(), plugin);
-  const fields = mergeDeploymentConfig(stored ?? {}, config.extensionConfig[plugin], [route.field]);
+  const fields = mergeDeploymentConfig(
+    stored ?? {},
+    publicEndpointInputs(config.extensionConfig, plugin),
+    [route.field],
+  );
   return reviewedOrigins(plugin, endpoints, fields);
 }

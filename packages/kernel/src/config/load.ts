@@ -5,7 +5,8 @@ import { privateEndpointEngineProblem } from "../net/private-endpoints.js";
 import { NetworkModeSchema, PlatformNetworkHostsSchema } from "../orgs/device-network-setting.js";
 import { autoApproveRefusal, isOfficialImage } from "./auto-approve.js";
 import { takeConfigFallbacks } from "./capacity-presets.js";
-import { envOverrides, rejectRetiredPaths } from "./env.js";
+import { envOverrides, extensionFilePaths, rejectRetiredPaths } from "./env.js";
+import { rememberExtensionFiles } from "./extension-files.js";
 import { fileSource } from "./file-source.js";
 import { insecureLoopbackRefusal } from "./insecure-loopback.js";
 import { createNacosSource, type NacosSourceOptions } from "./nacos-source.js";
@@ -163,6 +164,7 @@ export function resolveConfig(
       throw new ConfigError(`invalid configuration:\n  - ${setting}: ${refused}`);
     }
   }
+  rememberExtensionFiles(result.data, extensionFilePaths(env));
   return result.data;
 }
 

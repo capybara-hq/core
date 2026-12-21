@@ -7,7 +7,6 @@ import {
 import { Inject, Injectable } from "@nestjs/common";
 import type { core, z } from "zod";
 import type { KernelAppOptions } from "../app.js";
-import { extensionFilePaths } from "../config/env.js";
 import { configFields, describeSchema, getPath, secretValues } from "../config/fields.js";
 import {
   type ConfigSourceKind,
@@ -33,6 +32,7 @@ import type { KernelLogger } from "../log.js";
 import type { PublishBus } from "./admin-view.js";
 import {
   type ConfigIssue,
+  extensionFileIssues,
   issuePaths,
   toIssues,
   withoutUntouchedMissing,
@@ -174,7 +174,6 @@ function defaultOf(schema: core.$ZodType, path: string): { has: boolean; value?:
 export class ExtensionDeploymentConfigService {
   /** Where each startup-config field comes from (see `extensionConfigSources`); those fields are read-only. */
   private readonly sources: Record<string, Record<string, ConfigSourceKind>>;
-  private readonly filePaths: string[];
 
   constructor(
     @Inject(KernelDb) private readonly kdb: KernelDb,
@@ -199,7 +198,6 @@ export class ExtensionDeploymentConfigService {
     @Inject(InvalidationHints) private readonly hints: Pick<InvalidationHints, "publish">,
   ) {
     const env = options.env ?? process.env;
-    this.filePaths = extensionFilePaths(env);
     this.sources =
       options.extensionConfigSources ??
       extensionConfigSources(
@@ -614,9 +612,9 @@ export class ExtensionDeploymentConfigService {
       info.fields.map((f) => f.path),
     );
     let effective: unknown = raw;
-    let valid = true;
-    let issues: ConfigIssue[] = [];
-    if (info.schema) {
+    let issues = extensionFileIssues(this.config.extensionFiles, plugin, info.fields);
+    let valid = issues.length === 0;
+    if (valid && info.schema) {
       // the load gate: overridable fields may stay empty (spec A §5.4a)
       const r = parseLoadGate(info.schema as z.ZodTypeAny, raw);
       if (r.success) effective = r.data;
@@ -642,7 +640,7 @@ export class ExtensionDeploymentConfigService {
       // A file can supply a field the schema marks public. Hide it and any containing
       // record in the admin view without changing the extension's schema or grant.
       const path = `${plugin}.${f.path}`;
-      const fileBacked = this.filePaths.some(
+      const fileBacked = this.config.extensionFiles.some(
         (p) => p === path || p.startsWith(path + ".") || path.startsWith(p + "."),
       );
       const base = {
@@ -650,7 +648,7 @@ export class ExtensionDeploymentConfigService {
         secret: f.secret || fileBacked,
         hot: f.hot,
         source,
-        readonly: from !== undefined,
+        readonly: from !== undefined || fileBacked,
         // a schema with no top-level keys (not an object) has nothing an org could override
         level: levels.get(f.path.split(".")[0] as string) ?? ("platform" as const),
       };

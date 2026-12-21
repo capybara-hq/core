@@ -126,7 +126,7 @@ function fileField(key: string) {
 }
 
 /** Dotted paths relative to extensionConfig, without reading any values. */
-export function extensionFilePaths(env: NodeJS.ProcessEnv): string[] {
+export function extensionFilePaths(env: NodeJS.ProcessEnv): readonly string[] {
   const paths: string[] = [];
   for (const [key, raw] of Object.entries(env)) {
     if (raw === undefined || !key.startsWith(PREFIX)) continue;

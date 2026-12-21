@@ -1,6 +1,7 @@
 import { Inject, Injectable } from "@nestjs/common";
 import { CAPACITY_HOT_PATHS, takeConfigFallbacks } from "../../config/capacity-presets.js";
 import { envForProvenance, extensionFilePaths } from "../../config/env.js";
+import { rememberExtensionFiles, resolvedExtensionFiles } from "../../config/extension-files.js";
 import { changedPaths, configFields, getPath, secretValues, setPath } from "../../config/fields.js";
 import { resolveConfig } from "../../config/load.js";
 import { type KernelConfig, KernelConfigSchema } from "../../config/schema.js";
@@ -149,6 +150,7 @@ export class KernelConfigService {
   private reload: Promise<void> | undefined;
   private sources: ReturnType<typeof fieldSources>;
   private readonly env: NodeJS.ProcessEnv;
+  readonly extensionFiles: readonly string[];
   private readonly listeners = new Set<ConfigChangeListener>();
   /** The fallbacks of the config in use: see {@link configFallbacks}. */
   private fallbacks: readonly string[];
@@ -163,10 +165,12 @@ export class KernelConfigService {
     this.current = input.config;
     this.env = input.env ?? process.env;
     this.sources = fieldSources(this.env);
+    this.extensionFiles =
+      resolvedExtensionFiles(input.config.extensionConfig) ?? extensionFilePaths(this.env);
     log.setLevel(input.config.log.level);
     log.addSecrets([
       ...secretValues(KernelConfigSchema, input.config),
-      ...extensionFilePaths(this.env).map((path) => getPath(input.config.extensionConfig, path)),
+      ...this.extensionFiles.map((path) => getPath(input.config.extensionConfig, path)),
     ]);
     this.fallbacks = this.takeFallbacks();
   }
@@ -256,6 +260,7 @@ export class KernelConfigService {
       const hot = changed.filter((p) => HOT_PATHS.includes(p));
       const restart = changed.filter((p) => !HOT_PATHS.includes(p));
       const updated = structuredClone(this.current);
+      rememberExtensionFiles(updated, this.extensionFiles);
       const applied: string[] = [];
       for (const p of hot) {
         setPath(updated as unknown as Record<string, unknown>, p, getPath(next, p));

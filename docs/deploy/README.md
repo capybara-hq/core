@@ -2588,7 +2588,7 @@ this:
   Secrets as environment variables
   (`CAPYBARA_EXTENSION_CONFIG__<PLUGIN_UPPER_SNAKE>__<FIELD>` for extension deployment config).
   For a mounted Secret, set the corresponding `_FILE` variable to the absolute container path
-  and omit the direct variable. Extension files supply literal string leaves only. Restart
+  and omit the direct variable. Extension files supply literal strings only for fields declared with `secret()`. Restart
   replicas after rotation. See the [configuration reference](../config.md).
 - **Extension routes on their own origin:** an Ingress for `web`'s host only, and, if you expose
   extension routes beyond embeds, a second host routing only `/plugins/` to `capybara-api` (with

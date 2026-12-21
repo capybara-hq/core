@@ -153,7 +153,7 @@ import { arkDeploymentSchema } from "./ark-discovery.js";
 import { autoGrantRefusal } from "./auto-grant.js";
 import { ExtensionBlobIntegrityError } from "./blobs.js";
 import { deploymentConfigHash } from "./config-hash.js";
-import { type ConfigIssue, toIssues } from "./config-issues.js";
+import { type ConfigIssue, extensionFileIssues, toIssues } from "./config-issues.js";
 import { configFormSchema, describeConfigUiProblems } from "./config-json-schema.js";
 import {
   DB_LOGIN_DEGRADED,
@@ -162,6 +162,7 @@ import {
   readExtensionDbLoginState,
 } from "./db-login-state.js";
 import { ExtensionDbLogins } from "./db-logins.js";
+import { schemaFields } from "./deployment-config-store.js";
 import { deployedE2bGrant, kernelE2bEndpoint } from "./e2b-endpoint-host.js";
 import { EffectiveConfigs } from "./effective-config.js";
 import {
@@ -3781,6 +3782,23 @@ export class ExtensionHost {
     if (this.initialStorage?.name === name) this.initialStorage = undefined;
     const schema = manifest.config?.deployment;
     const readConfig = !((a.importModule || a.isolated) && decision.action === "pending");
+    if (readConfig && this.config.extensionFiles.length) {
+      const issues = extensionFileIssues(this.config.extensionFiles, name, schemaFields(schema));
+      if (issues.length) {
+        if (a.source !== "install") this.configValidity.set(name, false);
+        const detail = issues.map((i) => i.message).join(" ");
+        if (this.configReported.get(name) !== detail) {
+          this.configReported.set(name, detail);
+          this.log.warn("extension not loaded: invalid file configuration", {
+            plugin: name,
+            detail,
+          });
+        }
+        retryLater();
+        await this.writeStatus({ ...base, state: "pending", reason: "config", detail });
+        return undefined;
+      }
+    }
     let raw: unknown;
     try {
       if (readConfig) raw = await this.rawConfigOf(name, schema);
@@ -4244,6 +4262,8 @@ export class ExtensionHost {
         await confirm(permit);
         const manifest = isolatedManifestOf(section);
         const schema = manifest.config?.deployment;
+        const [issue] = extensionFileIssues(this.config.extensionFiles, name, schemaFields(schema));
+        if (issue) throw new Error(issue.message);
         const raw = await this.rawConfigOf(name, schema);
         const parsed = schema ? parseLoadGate(schema, raw) : undefined;
         if (parsed && !parsed.success) throw new Error("The target deployment config is invalid");
@@ -6226,6 +6246,10 @@ export class ExtensionHost {
       if (!inst || !spec) {
         const declared = this.declaredInfo.get(plugin);
         const schema = declared?.manifest.config?.deployment;
+        if (extensionFileIssues(this.config.extensionFiles, plugin, schemaFields(schema)).length) {
+          this.configValidity.set(plugin, false);
+          return "not_loaded";
+        }
         if (schema) {
           try {
             const raw = await this.rawConfigOf(plugin, schema);

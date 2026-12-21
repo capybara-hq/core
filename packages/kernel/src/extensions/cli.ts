@@ -4,6 +4,7 @@ import type { z } from "zod";
 import type { KernelConfig } from "../config/schema.js";
 import type { Keyring } from "../ctx/secrets.js";
 import { openKernelCli } from "../infra/cli/kernel-cli.module.js";
+import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { KERNEL_BUS, KEYRING } from "../infra/tokens.js";
 import { KERNEL_ISOLATION_TEST_SEAMS, type KernelIsolationTestSeams } from "../lifecycle/tokens.js";
@@ -19,7 +20,7 @@ import {
 import { ExtensionBlobs } from "./blobs.js";
 import { BootstrapService } from "./bootstrap.js";
 import { BootstrapReviewService } from "./bootstrap-review.js";
-import { type ConfigIssue, toIssues } from "./config-issues.js";
+import { type ConfigIssue, extensionFileIssues, toIssues } from "./config-issues.js";
 import { ExtensionDbLogins } from "./db-logins.js";
 import {
   mergeDeploymentConfig,
@@ -157,9 +158,12 @@ export async function openExtensionCli(
   const blobs = app.get(ExtensionBlobs);
   // 部署配置 = 启动配置补上后台保存在 PG 的字段（C10）；不合法的插件内核不加载（待配置）
   const deploymentConfigOf: ExtensionCli["deploymentConfigOf"] = async (name, schema) => {
+    const fields = schemaFields(schema);
+    const issues = extensionFileIssues(app.get(KernelConfigService).extensionFiles, name, fields);
+    if (issues.length) return { ok: false, issues };
     if (!schema) return { ok: true, value: {} };
     const stored = await readStoredDeploymentConfig(db.db, keyring, name, {
-      secretPaths: secretPathsOf(schemaFields(schema)),
+      secretPaths: secretPathsOf(fields),
     });
     return parseDeploymentConfig(schema, stored, config.extensionConfig[name]);
   };
@@ -168,8 +172,8 @@ export async function openExtensionCli(
   try {
     for (const p of inspected) {
       const schema = p.manifest.config?.deployment;
-      if (!schema) continue;
       const r = await deploymentConfigOf(p.manifest.name, schema);
+      if (!schema && r.ok) continue;
       if (r.ok) deploymentConfigs.set(p.manifest.name, r.value);
       else configIssues.set(p.manifest.name, r.issues);
     }

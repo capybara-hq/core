@@ -15,6 +15,27 @@ export interface ConfigIssue {
   messageKey?: string;
 }
 
+/** Check before schema parsing, which may strip unknown keys or apply public defaults. */
+export function extensionFileIssues(
+  files: readonly string[],
+  plugin: string,
+  fields: readonly { path: string; secret: boolean }[],
+): ConfigIssue[] {
+  const prefix = plugin + ".";
+  const issues: ConfigIssue[] = [];
+  for (const file of files) {
+    if (!file.startsWith(prefix)) continue;
+    const path = file.slice(prefix.length);
+    if (fields.some((field) => field.secret && field.path === path)) continue;
+    issues.push({
+      path,
+      segments: path.split("."),
+      message: `extensionConfig.${file} is supplied from a file but is not a secret field. Set it in configuration instead.`,
+    });
+  }
+  return issues;
+}
+
 /** 由 issue 类型与结构字段生成说明；不用 zod 的 message（自定义消息可能拼入输入值）。 */
 function issueMessage(i: core.$ZodIssue): string {
   switch (i.code) {
