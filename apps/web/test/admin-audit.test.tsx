@@ -414,3 +414,38 @@ it("orphan candidates load only when opened and derive the search marker for man
   expect(screen.getByText("sbx-resource")).toBeTruthy();
   expect(screen.getByText(en.admin.audit.orphans.reasons.key_revoked)).toBeTruthy();
 });
+
+it.each([
+  ["en", en, "The Kubernetes cluster was lost"],
+  ["zh", zh, "Kubernetes 集群已丢失"],
+] as const)("shows the lost Kubernetes cluster reason in %s", async (locale, messages, reason) => {
+  stubApi({
+    ...routes(() => json(200, answer([]))),
+    [`GET ${A}/orphan-candidates`]: () =>
+      json(200, {
+        items: [
+          {
+            orphanId: "orphan-kubernetes",
+            provider: "device-kubernetes",
+            allocationId: "allocation-id",
+            marker: "allocation-id",
+            resourceId: null,
+            reason: "cluster_lost",
+            createdAt: T,
+            abandonedAt: T,
+            engineId: "engine-id",
+            deploymentId: "deployment-id",
+            generation: "generation-id",
+            role: "workspace",
+          },
+        ],
+        more: false,
+      }),
+  });
+  await renderRouteWithCache("/admin/audit", lastStubRoutes(), { locale });
+  await userEvent
+    .setup()
+    .click(await screen.findByRole("button", { name: messages.admin.audit.orphans.title }));
+  expect(await screen.findByText("allocation-id")).toBeTruthy();
+  expect(screen.getByText(reason)).toBeTruthy();
+});

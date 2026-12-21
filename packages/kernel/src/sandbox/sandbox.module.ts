@@ -10,16 +10,14 @@ import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
 import { StepLogModule } from "../runtime/step-log.js";
 import { DeviceReportsModule } from "./device-reports.module.js";
 import { DeviceServices } from "./device-services.js";
+import { DeviceKubernetesEnrollmentModule } from "./kubernetes/enrollment.module.js";
 import { LoopbackGrantLock, LoopbackGrants } from "./loopback-grants.js";
 import { LoopbackLivePorts } from "./loopback-live-ports.js";
 import { OperationAuthorityModule } from "./operation-authority.module.js";
 import { OperationIntentsModule } from "./operation-intents.module.js";
 import { PermissionAuthorityModule } from "./permission-authority.module.js";
 import { PermissionFactsModule } from "./permission-facts.module.js";
-import {
-  DeviceKubernetesEnrollmentModule,
-  SandboxProviderRegistryModule,
-} from "./providers.module.js";
+import { SandboxProviderRegistryModule } from "./providers.module.js";
 import { CommandReviewService } from "./review/review.service.js";
 import { SandboxService } from "./sandbox.service.js";
 import { ServiceNetworkAuthority } from "./service-network-authority.js";

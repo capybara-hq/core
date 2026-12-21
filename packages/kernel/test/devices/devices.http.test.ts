@@ -31,6 +31,8 @@ import {
   runSandboxResetFiles,
   SANDBOX_RESET_FILES_JOB,
 } from "../../src/sandbox/jobs.js";
+import { DeviceKubernetesEnrollment } from "../../src/sandbox/kubernetes/enrollment.js";
+import { KubernetesAllocations } from "../../src/sandbox/kubernetes-allocations.js";
 import { PermissionConfigPublication } from "../../src/sandbox/permission-config-publication.js";
 import { PermissionFacts } from "../../src/sandbox/permission-facts.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
@@ -128,6 +130,12 @@ afterAll(async () => {
   await raw?.destroy();
   await Promise.all([pgc?.stop(), rd?.stop()]);
   for (const r of [root, rootB]) if (r) await rm(r, { recursive: true, force: true });
+});
+
+it("shares Kubernetes enrollment across device creation and allocation in the running kernel", () => {
+  const enrollment = k.app.get(DeviceKubernetesEnrollment);
+  expect(Reflect.get(k.app.get(DevicesService), "kubernetes")).toBe(enrollment);
+  expect(Reflect.get(k.app.get(KubernetesAllocations), "enrollment")).toBe(enrollment);
 });
 
 /** Sets (or with null clears) the org's default device provider. */

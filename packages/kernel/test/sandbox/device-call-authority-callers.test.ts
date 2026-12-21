@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 /**
  * Who may mint an authority that acts for a device's owner (the #2272 review, H1). An acting
  * account is minted only where a request carries its person; each narrow owner entry only in its
- * one kernel module; every kernel job passes the worker. Only the two reviewed facades enter an
+ * one kernel module; every kernel job passes the worker. Only the reviewed facades enter an
  * isolated device point with a principal (`invokeIsolatedDevice`). A new caller fails here until
  * it is reviewed and listed.
  */
@@ -118,12 +118,16 @@ describe("device call authority callers", () => {
       "sandbox/docker-dispatch.ts",
       "sandbox/e2b-dispatch.ts",
       "sandbox/isolated-device-calls.ts",
+      "sandbox/kubernetes-dispatch.ts",
     ]);
     // Docker checks authority, lease and revision before both report and work.
     // Count the lazy revision import wrapper separately from these two calls.
     const docker = files.find((f) => f.path === "sandbox/docker-dispatch.ts")?.text ?? "";
     expect(count(docker, /\brevision\.invokeIsolatedDevice\(/g)).toBe(1);
     expect(count(docker, /(?<![.\w])invokeIsolatedDevice\(/g)).toBe(3);
+    // Kubernetes checks the bound authority, lease and serving revision before report and work.
+    const kubernetes = files.find((f) => f.path === "sandbox/kubernetes-dispatch.ts")?.text ?? "";
+    expect(count(kubernetes, /\binvokeIsolatedDevice\(/g)).toBe(2);
     // E2B enters only for bound work. Reports stay in the host.
     const e2b = files.find((f) => f.path === "sandbox/e2b-dispatch.ts")?.text ?? "";
     expect(count(e2b, /\binvokeIsolatedDevice\(/g)).toBe(1);

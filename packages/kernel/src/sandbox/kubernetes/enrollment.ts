@@ -11,6 +11,7 @@ import { Transactional } from "../../infra/database/transactional.decorator.js";
 import { LockService } from "../../infra/lock/lock.service.js";
 import { KubernetesClient } from "../../kubernetes/client.js";
 import { loadInClusterConnection } from "../../kubernetes/in-cluster.js";
+import { linkSignals } from "../../linked-signal.js";
 import { attestDeviceCluster } from "./attest.js";
 import { strandCluster } from "./cluster-lost.js";
 
@@ -114,14 +115,20 @@ export class DeviceKubernetesEnrollment {
     return this.commit(signal, measured, confirmation);
   }
   private commit(signal: AbortSignal, measured: Measurement, confirmation?: Confirmation) {
-    // org-filter: deployment-wide the single active engine and its enrollment audit.
     return this.locks.run(
       "device-kubernetes-enrollment",
       { ttlMs: 30000, waitMs: 10000 },
-      ({ lost }) =>
-        asPlatform("enroll the Kubernetes device engine", () =>
-          this.write(AbortSignal.any([signal, lost]), measured, confirmation),
-        ),
+      async ({ lost }) => {
+        const linked = linkSignals([signal, lost]);
+        try {
+          // org-filter: deployment-wide the single active engine and its enrollment audit.
+          return await asPlatform("enroll the Kubernetes device engine", () =>
+            this.write(linked.signal, measured, confirmation),
+          );
+        } finally {
+          linked.dispose();
+        }
+      },
     );
   }
   @Transactional()

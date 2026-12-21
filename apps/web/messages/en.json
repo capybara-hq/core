@@ -5473,6 +5473,7 @@
           "erasure_abandoned": "Erasure gave up deleting it",
           "key_revoked": "Its key was retired as revoked",
           "create_multiple": "A create left more than one resource",
+          "cluster_lost": "The Kubernetes cluster was lost",
           "create_unresolved": "A create could not be resolved"
         },
         "noMarker": "Unavailable: the E2B marker secret is not configured or does not match"
