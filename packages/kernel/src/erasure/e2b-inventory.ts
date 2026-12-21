@@ -262,7 +262,7 @@ export class E2bInventory {
                 WHERE b.org_id=i.org_id AND b.allocation_id=i.allocation_id AND b.retry_at>now())
             ))
             ${cursor ? sql`AND i.allocation_id>${cursor}` : sql``}
-          ORDER BY i.allocation_id LIMIT 256 FOR UPDATE
+          ORDER BY i.allocation_id LIMIT 256 FOR KEY SHARE
         ), scheduled AS (
           INSERT INTO capybara.device_e2b_backstop(org_id,allocation_id,retry_at)
           SELECT org_id,allocation_id,now()+interval '24 hours' FROM due WHERE phase<>'pending'

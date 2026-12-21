@@ -2777,7 +2777,12 @@ describe("frozen create recovery", () => {
       code: "23514",
     });
     await receipt(randomUUID(), id).execute(pool);
-    await receipt("", "wrongid").execute(pool);
+    await pool.transaction().execute(async (tx) => {
+      await receipt("", "wrongid").execute(tx);
+      const { rows } =
+        await sql`SELECT current_setting('capybara.e2b_receipt',true) AS marker`.execute(tx);
+      expect(rows).toEqual([{ marker: "" }]);
+    });
     expect(await row(allocation)).toMatchObject({ phase: "transferred", intent_resource: id });
   });
   it("never substitutes a head key for a missing allocation pin", async () => {
