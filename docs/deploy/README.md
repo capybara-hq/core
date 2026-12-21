@@ -1240,8 +1240,9 @@ details; the same list applies on [Kubernetes](#isolated-extensions-on-kubernete
   routes), and list that proxy in `http.trustProxy`. See
   [HTTPS, the public URL and cookies](#https-the-public-url-and-cookies).
 - **Shared paths.** `extensionHost.isolation.socketDir` is the guard's `stage` directory at the
-  same absolute path in the kernel and the guard, and `extensionHost.isolation.postgresSocket` is
-  a PostgreSQL Unix socket the kernel process can open. See
+  same absolute path in the kernel and the guard. `extensionHost.isolation.postgresSocket` is
+  optional: when set, it is a PostgreSQL Unix socket the kernel process can open; unset, the
+  multiplexer uses TCP with `sslmode=verify-full` on `db.url`. See
   [Configure the Engine and runtime](#configure-the-engine-and-runtime).
 
 #### Host preflight
@@ -1829,7 +1830,7 @@ Background jobs cannot accept the update for the owner.
 
 ## Conversation sandboxes
 
-Catalog 19 requires the reviewed Docker and E2B releases described in the
+Catalog 21 requires the reviewed Docker and E2B releases described in the
 [rollout order](release.md#one-commit-pins-what-core-takes-from-capybara-hqplugins).
 On an isolated host, enroll the paired Docker Engine and configure runsc with OCI seccomp.
 A device-only Engine requires a reviewed `host.no-isolation` deployment. The runc example
@@ -1840,8 +1841,8 @@ the latest recorded bootstrap pin can differ from the running kernel's built-in 
 **An operator manifest run with `capybara bootstrap --manifest` is a Docker trust root.**
 Use only a reviewed release manifest. The kernel checks the recorded archive's npm name
 (`@capybara-hq/plugin-device-docker`) and integrity against the package bytes.
-Third-party engine and cloud providers run in process only after review of server full
-access, including providers that combine dial-in and engine access. They receive no broker rows.
+Third-party cloud providers require reviewed server full access and receive no broker rows.
+Revisions declaring named Engine access cannot run. See the [upgrade steps](upgrade.md#remove-named-engine-access).
 
 Compose starts `sandbox-proxy` and `device-engine-guard` by default and configures the preinstalled
 `device-docker` plugin with `tcp://sandbox-proxy:2375`. The kernel transport uses the published images
@@ -2605,9 +2606,13 @@ There is no chart for the isolation profile either. The compose overlay
   subdirectory into the kernel pods as `hostPath` volumes at the same absolute path on both, with
   the ownership and modes the compose section gives (guard UID and GID 10002, `stage` group
   10001, mode 0770). Kernel pods need supplemental group 10001 (`securityContext.supplementalGroups`).
-- **PostgreSQL by a Unix socket.** `extensionHost.isolation.postgresSocket` is a Unix socket path in
-  the kernel pod. With PostgreSQL elsewhere, provide that socket on the node (for example a
-  PostgreSQL instance or a socket-to-TCP forwarder that keeps SCRAM-SHA-256 end to end) and mount
-  it into the kernel pods; the multiplexer refuses any other authentication method.
+  `stage` also holds each lane's PostgreSQL socket, the one the sandbox connects to, so it stays a
+  shared `hostPath` whatever the upstream.
+- **PostgreSQL over TCP with TLS.** The multiplexer reaches the database over TCP with full TLS
+  verification, so no PostgreSQL socket or forwarder runs on the nodes: leave
+  `extensionHost.isolation.postgresSocket` unset, set `sslmode=verify-full&sslrootcert=<path>` on
+  `db.url` and mount the CA file into the kernel pods (see [Kubernetes](#kubernetes), "Isolated
+  extensions with database access"). Set `postgresSocket` only when the kernel pod can open a real
+  PostgreSQL Unix socket of the same database; the upstream must ask for SCRAM-SHA-256 either way.
 - **Connection limit.** Count every kernel pod the HPAs may reach, not today's replicas, when you
   compute `db.extensionConnectionLimit` (see the [deployment checklist](#deployment-checklist)).

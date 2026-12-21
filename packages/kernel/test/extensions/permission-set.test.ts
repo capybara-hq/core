@@ -781,7 +781,6 @@ describe("versioned permission catalog", () => {
         purpose,
       },
       net: {
-        deviceEngine: [{ name: "docker", purpose }],
         privateEndpoints: [{ alias: "object-store", purpose }],
       },
     } satisfies Required<NonNullable<ExtensionManifest["permissions"]>>;
@@ -948,35 +947,6 @@ describe("versioned permission catalog", () => {
     expect(decision.confirmable).toBe(true);
   });
 
-  it("reviews device Engines separately from aliases with the same name", async () => {
-    const purpose = { zh: "运行命令", en: "Run commands" };
-    const net = {
-      deviceEngine: [{ name: "docker", purpose }],
-      privateEndpoints: [{ alias: "docker", purpose }],
-    };
-    const set = await computePermissionSet(defineExtension({ ...mf(), permissions: { net } }), dir);
-    const key = "permissions.net.deviceengine:docker";
-    expect(set.permissions.net).toEqual(net);
-    expect(blockingKeys(permissionKeys(set))).toContain(key);
-    expect(reviewPermissionRows(set).rows.find((r) => r.key === key)).toMatchObject({
-      risk: "sensitive",
-      purpose,
-    });
-    expect(permissionGroups(set).find((g) => g.category === "deviceEngine")).toMatchObject({
-      sensitive: true,
-      entries: [{ value: "docker", reason: "device_engine", purpose }],
-    });
-    expect(isSensitivePermissionKey(key)).toBe(true);
-    const keys = [
-      "provides:identity-source@1",
-      "permissions.net.credential-exchange:body-field:identity-source:test",
-      key,
-    ];
-    expect(executionDecision({ keys, server: true, host: "available" }).server.mode).toBe(
-      "isolated",
-    );
-  });
-
   it("takes each private endpoint alias as a sensitive, isolatable, blocking key with its purpose", async () => {
     const purpose = { zh: "访问内部对象存储", en: "Reach the internal object store" };
     const other = { zh: "访问内部模型网关", en: "Reach the internal model gateway" };
@@ -1050,10 +1020,10 @@ describe("versioned permission catalog", () => {
   it("refuses malformed private endpoint declarations", () => {
     const purpose = { zh: "用途", en: "Purpose" };
     expect(validatePermissions("demo", { net: { other: [] } })).toEqual([
-      "permissions.net accepts only privateEndpoints and deviceEngine",
+      "permissions.net accepts only privateEndpoints",
     ]);
     expect(validatePermissions("demo", { net: {} })).toEqual([
-      "permissions.net needs privateEndpoints or deviceEngine",
+      "permissions.net needs privateEndpoints",
     ]);
     for (const alias of ["a-", "a--b", "-a", "1a", "a".repeat(64)]) {
       expect(

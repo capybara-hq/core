@@ -242,8 +242,7 @@ export type NetDeniedCode =
   | "net.insecure_url"
   | "egress.proxy_unsupported"
   | "net.proxy_refused"
-  | "egress.upgrade_limit"
-  | "egress.upgrade_isolated_unsupported";
+  | "egress.upgrade_limit";
 
 /** A download refused by the network rules. English message, safe to show. */
 export class NetDeniedError extends Error {

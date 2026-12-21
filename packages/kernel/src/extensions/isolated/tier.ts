@@ -403,6 +403,7 @@ export interface RevisionPlacement {
    */
   retireHostReason: boolean;
   placement: PlacementMode;
+  unavailableReason?: string;
 }
 
 /** The forcing keys each full-access realm of a live grant still covers. */
@@ -515,6 +516,13 @@ export function decidePlacement(input: {
   let placement: PlacementMode;
   const { manifest } = section;
   const device = extensionPointRefs(manifest.provides ?? []).includes("device-provider@2");
+  // A stored manifest can predate SDK validation. Never reinterpret a removed
+  // authority as a keyless cloud provider or let a full-access grant revive it.
+  const net = manifest.permissions?.net;
+  const unavailableReason =
+    net && "deviceEngine" in net
+      ? "This revision declares the removed permissions.net.deviceEngine permission. Repack without it and install the updated revision."
+      : undefined;
   // Ordinary third-party providers retain their full-access requirement.
   // Mixed transports cannot use a reserved broker identity.
   const brokerRequired =
@@ -523,7 +531,8 @@ export function decidePlacement(input: {
       deviceBrokerName(input.plugin) ||
       (manifest.name === "device-local" && !manifest.permissions?.dialIn) ||
       e2bDeploymentShape(section));
-  if (
+  if (unavailableReason) placement = "unavailable";
+  else if (
     brokerRequired &&
     (input.plugin !== manifest.name ||
       input.version !== manifest.version ||
@@ -547,6 +556,7 @@ export function decidePlacement(input: {
     hostReasonRetired,
     retireHostReason,
     placement,
+    ...(unavailableReason && { unavailableReason }),
   };
 }
 
@@ -573,10 +583,7 @@ export function revisionPlacementOf(
 
 /** Shared by preflight and the running replica's pending status. */
 export function deviceReviewDetail(placement: RevisionPlacement) {
-  const key = placement.uncovered.server?.find(
-    (k) =>
-      k === `${UNQUALIFIED_DEVICE_PROVIDER}:engine` || k === `${UNQUALIFIED_DEVICE_PROVIDER}:cloud`,
-  );
+  const key = placement.uncovered.server?.find((k) => k === `${UNQUALIFIED_DEVICE_PROVIDER}:cloud`);
   return key && !deviceBrokerName(placement.plugin)
     ? `Third-party device providers require server full access (${key}). Review this revision and acknowledge server access before enabling it.`
     : undefined;
@@ -600,6 +607,7 @@ export function assertPlacementFits(
 ): void {
   if (!grant || !isLive(grant.state)) return;
   const placement = revisionPlacementOf(extension, host, grant, testIsolatedPoints);
+  if (placement.unavailableReason) throw new Error(placement.unavailableReason);
   if (placement.placement === "in_process") return;
   if (placement.placement === "unavailable" && placement.decision.server.mode !== "unavailable")
     throw new Error(

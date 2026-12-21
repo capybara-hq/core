@@ -37,9 +37,6 @@ export const RAW_EGRESS_PERMISSION_KEY = "permissions.fullaccess.rawegress";
  */
 export const PRIVATE_ENDPOINT_KEY_PREFIX = "permissions.net.privateendpoints:";
 
-/** Each named device Engine requires its own grant, independent of private endpoints. */
-export const DEVICE_ENGINE_KEY_PREFIX = "permissions.net.deviceengine:";
-
 /** Catalog prefix for an approved secret reference destination. */
 export const SECRET_REFERENCE_KEY_PREFIX = "permissions.secrets.reference:";
 
@@ -197,7 +194,6 @@ export function permissionKeys(set: PermissionKeyInput): string[] {
   if (p.personalCredentials === true) keys.push(PERSONAL_CREDENTIALS_KEY);
   if (s.warningsDigest) keys.push(`${WARNINGS_KEY_PREFIX}${s.warningsDigest}`);
   if (p.fullAccess?.rawEgress) keys.push(RAW_EGRESS_PERMISSION_KEY);
-  for (const e of p.net?.deviceEngine ?? []) keys.push(`${DEVICE_ENGINE_KEY_PREFIX}${e.name}`);
   for (const e of p.net?.privateEndpoints ?? [])
     keys.push(`${PRIVATE_ENDPOINT_KEY_PREFIX}${e.alias}`);
   return [...new Set(keys)].sort();
@@ -215,9 +211,13 @@ export function permissionKeys(set: PermissionKeyInput): string[] {
  * object-store@1. Version 17 marks dial-in device providers and conversation-target@1.
  * Version 18 marks model-provider@2.
  * Version 19 marks engine and cloud under the reviewed device brokers.
+<<<<<<< HEAD
  * Version 20 marks channel@1.
+=======
+ * Version 21 removes named device Engine permissions.
+>>>>>>> 849ef689b (refactor(sdk)!: remove named device Engine access from extensions)
  */
-export const PERMISSION_CATALOG_VERSION = 20;
+export const PERMISSION_CATALOG_VERSION = 21;
 
 /** Risk levels shown during permission review. */
 export type PermissionRisk =
@@ -395,11 +395,6 @@ export const PERMISSION_CATALOG = {
     pattern: /^permissions\.net\.credential-exchange:(.+)$/,
     risk: "sensitive",
     reason: "Places a reviewed configuration credential on an approved outbound request.",
-  },
-  "permissions.net.deviceengine": {
-    pattern: /^permissions\.net\.deviceengine:(.+)$/,
-    risk: "sensitive",
-    reason: "Operates the device Engine configured under this name.",
   },
   "permissions.net.privateendpoints": {
     pattern: /^permissions\.net\.privateendpoints:(.+)$/,
@@ -611,8 +606,6 @@ export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionR
     "permissions.hooks.policy": "surface",
     "permissions.models": "isolated",
     "permissions.network": "isolated",
-    // A declaration never forces full access. Isolated calls are refused until an RPC exists.
-    "permissions.net.deviceengine": "isolated",
     "permissions.net.privateendpoints": "isolated",
     "permissions.client": "browser",
     "ui.view": "isolated",
@@ -733,8 +726,6 @@ export function lintPermissionPurposes(
   const purposes = new Map(inline);
   const raw = input.permissions?.fullAccess?.rawEgress;
   if (raw) purposes.set(RAW_EGRESS_PERMISSION_KEY, raw.purpose);
-  for (const e of input.permissions?.net?.deviceEngine ?? [])
-    purposes.set(`${DEVICE_ENGINE_KEY_PREFIX}${e.name}`, e.purpose);
   for (const e of input.permissions?.net?.privateEndpoints ?? []) {
     purposes.set(`${PRIVATE_ENDPOINT_KEY_PREFIX}${e.alias}`, e.purpose);
   }
@@ -792,19 +783,11 @@ export const PROVIDER_CONTRACTS: Readonly<Record<string, { forcingKey: string }>
     ),
   );
 
-/**
- * A `device-provider@2` revision's transport classes, from its reviewed canonical keys only (wiring
- * design "The 5.3a marking"): `dial-in` (a `permissions.dialin:*` key), `engine` (a device-engine
- * key: Docker) and `cloud` (neither: E2B and any other provider). A mixed manifest has every class
- * it declares, so it is isolated only once each of them is marked.
- */
-export type DeviceTransport = "dial-in" | "engine" | "cloud";
+/** Docker and E2B both use the cloud broker class. */
+export type DeviceTransport = "dial-in" | "cloud";
 export function deviceProviderTransports(keys: readonly string[]): DeviceTransport[] {
-  const dialIn = keys.some((k) => k.startsWith(DIAL_IN_KEY_PREFIX));
-  const engine = keys.some((k) => k.startsWith(DEVICE_ENGINE_KEY_PREFIX));
-  if (!dialIn && !engine) return ["cloud"];
-  return [...(dialIn ? (["dial-in"] as const) : []), ...(engine ? (["engine"] as const) : [])];
+  return keys.some((k) => k.startsWith(DIAL_IN_KEY_PREFIX)) ? ["dial-in"] : ["cloud"];
 }
 
 export const ISOLATED_DEVICE_TRANSPORTS_SINCE: Readonly<Partial<Record<DeviceTransport, number>>> =
-  Object.freeze({ "dial-in": 17, engine: 19, cloud: 19 });
+  Object.freeze({ "dial-in": 17, cloud: 19 });

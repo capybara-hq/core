@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   parseCommand,
@@ -74,6 +75,148 @@ describe("parseCommand", () => {
 });
 
 describe("reviewRules: a device service launch", () => {
+  describe("a local device's private service files", () => {
+    const deviceHome = "/home/dev";
+    const deviceId = "1579fc86-c4f8-4e78-b2cc-3b16bc5caac1";
+    const name = "fake-device-access.echo";
+    const root = `${deviceHome}/.capybara/devices/${deviceId}`;
+    const workspace = `${root}/svc/${name}`;
+    const code = `${root}/svc-files/${name}`;
+    const entry = "lib/echo.mjs";
+    const serviceEntry = `${code}/${entry}`;
+    const plain = { ...facts, deviceHome, workspace };
+    const launch = (argv: string[], path = entry) => ({
+      ...plain,
+      serviceEntry: `${code}/${path}`,
+      serviceLaunch: { deviceId, name, entry: path, codeDir: code, argv },
+    });
+    const argv = ["node", serviceEntry];
+    const command = argv.join(" ");
+    const denied = (line: string, input: ReviewFacts) => {
+      const result = reviewRules(line, input);
+      expect(
+        result.hits.map((h) => h.id),
+        line,
+      ).toContain("ask.secret-file");
+      expect(result.outcome, line).not.toBe("allow");
+    };
+
+    it("exempts only the declared script operand in the exact kernel launch", () => {
+      for (const v of [argv, ["env", "MODE=test", ...argv, "--quiet"]]) {
+        const result = reviewRules(v.join(" "), launch(v));
+        expect(result.hits.map((h) => h.id)).toEqual(["allow.service"]);
+        expect(result.outcome).toBe("allow");
+      }
+      expect(reviewRules(command, plain).outcome).toBe("ask");
+      denied(command, plain);
+      const changed = ["/usr/bin/node", serviceEntry];
+      denied(changed.join(" "), launch(changed));
+      denied(command, { ...launch(argv), cwd: "/tmp" });
+      denied(command, {
+        ...launch(argv),
+        serviceLaunch: { ...launch(argv).serviceLaunch, codeDir: `${code}/` },
+      });
+      for (const path of [
+        "../other/echo.mjs",
+        "lib//echo.mjs",
+        "lib/./echo.mjs",
+        "/entry.js",
+        "lib/../echo.mjs",
+      ]) {
+        const bad = ["node", `${code}/${path}`];
+        denied(bad.join(" "), launch(bad, path));
+      }
+      denied(command, { ...plain, serviceEntry });
+      for (const line of [
+        `${command} --extra`,
+        `/usr/bin/node ${serviceEntry}`,
+        `python ${serviceEntry}`,
+        `${command} > /tmp/out`,
+        `${command} | cat`,
+        `${command} && true`,
+      ])
+        denied(line, launch(argv));
+    });
+    it("keeps credentials and every other operand under command review", () => {
+      for (const file of [
+        serviceEntry,
+        `${code}/credential.json`,
+        `${workspace}/credential.json`,
+        `${root}/credential.json`,
+      ]) {
+        for (const line of [
+          `printf %s ${file}`,
+          `cat ${file}`,
+          `cp ${file} /tmp/copy`,
+          `printf x > ${file}`,
+        ]) {
+          denied(line, plain);
+          // Copy and write redirects also hit the stronger deny.tooling-edit rule.
+          const editing = line.startsWith("cp ") || line.includes(" > ");
+          expect(reviewRules(line, plain).outcome, line).toBe(editing ? "deny" : "ask");
+          denied(line, launch(argv));
+        }
+        const extra = [...argv, file];
+        denied(extra.join(" "), launch(extra));
+      }
+      const env = ["env", `INPUT=${workspace}/credential.json`, ...argv];
+      denied(env.join(" "), launch(env));
+      for (const path of ["credential.json", "lib/docker-credential.json", ".env"]) {
+        const v = ["node", `${code}/${path}`];
+        denied(v.join(" "), launch(v, path));
+      }
+    });
+    it("keeps every device state filename protected even as a declared script", () => {
+      // Read the device source as data to avoid a kernel-to-device dependency.
+      const state = readFileSync(new URL("../../../device/src/state.ts", import.meta.url), "utf8");
+      const legacy = state.match(
+        /export const OLD_FORMAT_FILES[^=]*= Object\.freeze\(\[([\s\S]*?)\]\)/,
+      )?.[1];
+      if (!legacy) throw Error("Missing device state inventory");
+      const names = new Set(
+        [...legacy.matchAll(/"([^"]+)"/g), ...state.matchAll(/"([^"\s/]+\.(?:json|lock))"/g)].map(
+          (m) => m[1] ?? "",
+        ),
+      );
+      expect([...names]).toEqual(
+        expect.arrayContaining(["credential.json", "keys.json", "generation.json", "state.lock"]),
+      );
+      for (const name of names) {
+        const path = `lib/${name.toUpperCase()}`;
+        const v = ["node", `${code}/${path}`];
+        denied(v.join(" "), launch(v, path));
+      }
+    });
+
+    it("binds the kernel home, device, service and both directories", () => {
+      const intent = launch(argv);
+      for (const change of [
+        { deviceHome: null },
+        { deviceHome: "/home/other" },
+        { workspace: workspace.replace("/svc/", "/svc-host/") },
+        { workspace: `${workspace}2` },
+        { serviceLaunch: { ...intent.serviceLaunch, deviceId: "other" } },
+        { serviceLaunch: { ...intent.serviceLaunch, name: "other.echo" } },
+      ])
+        denied(command, { ...intent, ...change });
+      for (const other of [
+        "/tmp/foreign",
+        workspace,
+        `${code}2`,
+        code.replace(deviceId, "other"),
+        code.replace(name, "other.echo"),
+      ]) {
+        const otherEntry = `${other}/${entry}`;
+        const v = ["node", otherEntry];
+        denied(v.join(" "), {
+          ...launch(v),
+          serviceEntry: otherEntry,
+          serviceLaunch: { ...launch(v).serviceLaunch, codeDir: other },
+        });
+      }
+    });
+  });
+
   const entry = "/home/dev/capybara-device/d1/svc-files/browser/daemon.mjs";
   const svc: ReviewFacts = {
     ...facts,

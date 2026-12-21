@@ -251,7 +251,7 @@ extensions, see [.agents/skills/writing-device-providers](../../.agents/skills/w
 
 ## Docker
 
-With catalog 19, isolated Docker work goes through a paired Engine with runsc and OCI
+With catalog 21, isolated Docker work goes through a paired Engine with runsc and OCI
 seccomp. The device-only runc example requires an explicit server grant for a host without
 isolation. Failure of an isolated host never selects this mode.
 
@@ -278,7 +278,7 @@ For config options, the socket proxy and the image, see [the device-docker READM
 
 ## E2B
 
-Catalog 19 requires the thin `device-e2b` registration on an isolated host. The kernel
+Catalog 21 requires the thin `device-e2b` registration on an isolated host. The kernel
 holds the API key and checks the endpoint, agent and network state. A legacy provider,
 an incompatible template or missing network evidence blocks work.
 

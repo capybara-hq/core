@@ -186,7 +186,6 @@ export interface PermissionSet {
      */
     net?: {
       privateEndpoints?: { alias: string; purpose: PermissionPurpose }[];
-      deviceEngine?: { name: string; purpose: PermissionPurpose }[];
     };
   };
   /**
@@ -393,20 +392,13 @@ export function buildPermissionSet(input: {
       ...(p.fullAccess?.rawEgress
         ? { fullAccess: { rawEgress: { purpose: p.fullAccess.rawEgress.purpose } } }
         : {}),
-      // only when declared: private endpoints and device Engines (purposes kept for the review)
-      ...(p.net?.privateEndpoints?.length || p.net?.deviceEngine?.length
+      // only when declared: private endpoints (purposes kept for the review)
+      ...(p.net?.privateEndpoints?.length
         ? {
             net: {
-              ...(p.net.deviceEngine?.length && {
-                deviceEngine: p.net.deviceEngine
-                  .map((e) => ({ name: e.name, purpose: { zh: e.purpose.zh, en: e.purpose.en } }))
-                  .sort((a, b) => cmp(a.name, b.name)),
-              }),
-              ...(p.net.privateEndpoints?.length && {
-                privateEndpoints: p.net.privateEndpoints
-                  .map((e) => ({ alias: e.alias, purpose: { zh: e.purpose.zh, en: e.purpose.en } }))
-                  .sort((a, b) => cmp(a.alias, b.alias)),
-              }),
+              privateEndpoints: p.net.privateEndpoints
+                .map((e) => ({ alias: e.alias, purpose: { zh: e.purpose.zh, en: e.purpose.en } }))
+                .sort((a, b) => cmp(a.alias, b.alias)),
             },
           }
         : {}),
