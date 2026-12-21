@@ -15,7 +15,7 @@ import { canonicalJson } from "../tools/canonical-json.js";
 import { revisionKey } from "./approved-permissions.js";
 import { autoGrantRefusal } from "./auto-grant.js";
 import { ExtensionBlobs } from "./blobs.js";
-import { executionDecision, type HostIsolation } from "./execution-realm.js";
+import { executionDecision, type HostIsolation, placementHost } from "./execution-realm.js";
 import { deploymentConfigIsolatable, unbrokeredSecretFields } from "./isolated/admission.js";
 import { IsolationStatusReader } from "./isolated/status.js";
 import { type ReviewedGrants, uncoveredForcing } from "./isolated/tier.js";
@@ -23,6 +23,7 @@ import { testIsolatedPointsFor } from "./isolation-test-seam.js";
 import { type ExtensionPackage, permissionSetOfPackage, readExtensionPackage } from "./package.js";
 import { type PermissionSet, permissionKeys, WARNINGS_KEY_PREFIX } from "./permission-set.js";
 import { reviewPermissionRows } from "./permission-view.js";
+import { installedStorage, STORAGE_PLUGIN } from "./personal-storage.js";
 import {
   type ApprovalScope,
   continuityProblem,
@@ -485,6 +486,7 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
 
   /** The host isolation the decisions are computed for: the deployment's, else the config's. */
   private async host(): Promise<HostIsolation> {
+    if (this.config.get().extensionHost?.personalStorage) return "not_configured";
     return (
       (await this.isolation?.hostIsolation()) ??
       (this.config.get().extensionHost.isolation ? "failing" : "not_configured")
@@ -526,14 +528,38 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
         ? await this.grants.live({ plugin: revision.plugin, ...install.approved })
         : undefined;
     const itemScope = own ? await this.itemScope(install.catalogItemId ?? null) : undefined;
+    // Catalog views run between initial install and the bootstrap required flag.
+    // Show the unadmitted revision there, even when it already has a preseed.
+    if (
+      revision.plugin === STORAGE_PLUGIN &&
+      this.config.get().extensionHost.personalStorage &&
+      !facts.required
+    ) {
+      return {
+        decision: {
+          revision,
+          status: "unreadable",
+          required: true,
+          wouldServe: false,
+          refusedKeys: [],
+          ungrantedKeys: [],
+          missingPurposes: [],
+        },
+        grant: undefined,
+      };
+    }
+    const storage = await installedStorage(this.kdb, this.blobs, this.config.get(), revision);
+    const covered =
+      own?.personalStorage === storage?.treeDigest &&
+      (!storage || (own?.state === "approved" && !Object.keys(own.realms).length));
     const decision = revisionDecision(
       facts,
-      { own, approved, itemScope },
-      await this.host(),
+      { own: covered ? own : undefined, approved, itemScope },
+      placementHost(await this.host(), storage),
       autoGrantRefusal(),
       this.testPoints(revision),
     );
-    return { decision, grant: own };
+    return { decision, grant: covered ? own : undefined };
   }
 
   /** Decisions in subject order, with a bounded set of grant, scope, and host-profile reads. */
@@ -545,6 +571,14 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
     }[],
   ): Promise<RevisionDecision[]> {
     if (subjects.length === 0) return [];
+    // Verify the pinned archive only for the storage install. Keep all other reads batched.
+    const storage = new Map<number, RevisionDecision>();
+    if (this.config.get().extensionHost?.personalStorage) {
+      for (const [index, { facts, ...install }] of subjects.entries()) {
+        if (facts.revision.plugin === STORAGE_PLUGIN)
+          storage.set(index, await this.decideRevision(facts, install));
+      }
+    }
     const inputs = subjects.map(({ facts, catalogItemId, approved }) => ({
       facts,
       catalogItemId,
@@ -574,8 +608,11 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
       this.host(),
     ]);
     const autoRefused = autoGrantRefusal();
-    return inputs.map((input) => {
-      const own = input.own && live.get(revisionKey(input.own));
+    return inputs.map((input, index) => {
+      const verified = storage.get(index);
+      if (verified) return verified;
+      const grant = input.own && live.get(revisionKey(input.own));
+      const own = grant?.personalStorage ? undefined : grant;
       const approved = !own && input.approved ? live.get(revisionKey(input.approved)) : undefined;
       const itemScope =
         own && input.catalogItemId != null ? scopes.get(input.catalogItemId) : undefined;

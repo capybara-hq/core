@@ -298,6 +298,7 @@ it("runs ordinary stop alongside leased requests and leaves two seconds for infr
       gateway,
       listenStarted: true,
       presence: { stop },
+      profile: { stop },
       extensionLifecycle: { stop },
       revocations: { stop },
       titles: { stop },

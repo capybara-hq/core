@@ -39,6 +39,7 @@ import {
 } from "../extensions/bootstrap-extra.js";
 import { recordedBootstrapPins } from "../extensions/bootstrap-recorded-pins.js";
 import { BootstrapReviewService } from "../extensions/bootstrap-review.js";
+import { DeploymentProfileLease } from "../extensions/deployment-profile.js";
 import { ExtensionHost } from "../extensions/host.js";
 import { ExtensionInstalls } from "../extensions/installs.js";
 import { ReplicaIsolationStore } from "../extensions/isolated/status.js";
@@ -51,6 +52,11 @@ import {
 import { ExtensionLifecycle } from "../extensions/lifecycle.js";
 import { ensureMigrated, migrationHostServices } from "../extensions/migrate-lock.js";
 import { reviewedPackageFiles } from "../extensions/package-files.js";
+import {
+  profileKey,
+  STORAGE_PLUGIN,
+  verifyStorageArchive,
+} from "../extensions/personal-storage.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
 import { ExtensionRevocations } from "../extensions/revocation.js";
 import { ReplicaStatusStore } from "../extensions/sources.js";
@@ -160,6 +166,7 @@ export class KernelLifecycle
     @Inject(ExtensionRegistry) private readonly registry: ExtensionRegistry,
     @Inject(ExtensionInstalls) private readonly installs: ExtensionInstalls,
     @Inject(ExtensionBlobs) private readonly blobs: ExtensionBlobs,
+    @Inject(DeploymentProfileLease) private readonly profile: DeploymentProfileLease,
     @Inject(ExtensionLifecycle) private readonly extensionLifecycle: ExtensionLifecycle,
     @Inject(ExtensionRevocations) private readonly revocations: ExtensionRevocations,
     @Inject(ReplicaStatusStore) private readonly replicaStatus: ReplicaStatusStore,
@@ -250,6 +257,16 @@ export class KernelLifecycle
     if (this.shutdown.isShuttingDown()) throw new Error("kernel is stopped");
     const { config, options: opts } = this;
     const { worker, gateway } = this;
+    if (
+      config.extensionHost.personalStorage &&
+      (config.roles.length !== 1 ||
+        config.extensionHost.isolation ||
+        config.extensionPermissions.autoApprove ||
+        !opts.bootstrap)
+    )
+      throw new Error(
+        "Personal storage requires one serving role, bootstrap and no general isolation or automatic approval",
+      );
     if (config.roles.includes("worker") !== (worker !== undefined)) {
       throw new Error("the worker role's module does not match the roles");
     }
@@ -349,6 +366,13 @@ export class KernelLifecycle
       resolveFrom: opts.resolveFrom,
     });
     await this.bootstrapReview.atStart(await reviewInput());
+    const mode = config.extensionHost.personalStorage
+      ? "personal_storage"
+      : config.extensionHost.isolation
+        ? "available"
+        : "not_configured";
+    await this.profile.start(await profileKey(mode));
+    this.profile.signal.addEventListener("abort", () => this.shutdown.begin(), { once: true });
     this.checkpoint();
     // no extension job runs on this replica before its enforcing start gate below
     this.host.holdWorkers();
@@ -365,7 +389,22 @@ export class KernelLifecycle
     await this.host.load({
       config: config.extensions,
       installs: {
-        desired: () => this.installs.desired(),
+        desired: async () => {
+          const desired = await this.installs.desired();
+          if (config.extensionHost.personalStorage) {
+            this.profile.assertFresh();
+            const store = desired.find((d) => d.name === STORAGE_PLUGIN);
+            if (store?.blobStore !== "pg")
+              throw new Error("Missing required personal storage installation");
+            store.personalStorage = await verifyStorageArchive(
+              store,
+              await this.blobs.get(store.sha256),
+              config.packages.maxBytes,
+            );
+            this.profile.assertFresh();
+          }
+          return desired;
+        },
         tier: (d, verifyBytes) =>
           installedExtensionTier(
             d,
@@ -478,6 +517,7 @@ export class KernelLifecycle
     this.checkpoint();
     // the extension queue workers the load defined start only now
     this.host.assertStorageReady();
+    this.profile.assertFresh();
     this.shutdown.openStartupGate();
     this.host.openWorkers();
     // The role parts (nest kernel spec §4): the worker role's queue consumers and schedules (the
@@ -767,6 +807,7 @@ export class KernelLifecycle
     http?.finishPluginDrain();
     await within("grant-revocation-hints", this.revocations.stop(), 1_000);
     await within("plugins", this.host.close(), STOP_BUDGET_MS.plugins);
+    await within("profile", this.profile.stop(), 1000);
     // 删掉本副本的加载状态行（尽力而为；崩溃副本心跳过期的行由 reconcile 清理）
     await within("plugin-status", this.replicaStatus.removeAll(), 1_000);
     if (this.isolationStatus) {

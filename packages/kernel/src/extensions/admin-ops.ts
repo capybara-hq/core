@@ -79,6 +79,7 @@ import {
 } from "./package.js";
 import { reviewedPackageFiles } from "./package-files.js";
 import type { AdminExtensionView } from "./permission-view.js";
+import { STORAGE_PLUGIN, verifyStorageArchive } from "./personal-storage.js";
 import { extensionSourcesQuery } from "./plugin-items.js";
 import { ExtensionRegistry } from "./registry.js";
 import { ExtensionRevisionApprovals } from "./revision-approvals.js";
@@ -1474,6 +1475,27 @@ export class ExtensionAdminOps {
     };
     let tier: ExtensionTier;
     try {
+      if (this.config.get().extensionHost.personalStorage && name === STORAGE_PLUGIN) {
+        // Bootstrap writes the required flag after install and enable. Check its
+        // manifest here and check the persisted flag again before any activation.
+        const manifest = await manifestForBootstrap();
+        const pin = manifest.plugins.find((p) => p.name === name);
+        if (
+          blobStore !== "pg" ||
+          manifest.extra?.plugins.includes(name) ||
+          !pin?.required ||
+          pin.source !== "npm" ||
+          pin.npm !== "@capybara-hq/plugin-object-store-s3" ||
+          pin.version !== version ||
+          pin.integrity !== `sha512-${Buffer.from(sha512 ?? "", "hex").toString("base64")}`
+        )
+          throw await this.admissionRefused(candidate);
+        candidate.personalStorage = await verifyStorageArchive(
+          { ...candidate, required: pin.required },
+          await readBytes(),
+          this.config.get().packages.maxBytes,
+        );
+      }
       tier = await installedExtensionTier(
         candidate,
         manifestForBootstrap,

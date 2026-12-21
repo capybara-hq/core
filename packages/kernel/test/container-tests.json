@@ -48,6 +48,7 @@
   "extensions/capability-availability.dual.test.ts",
   "extensions/db-login-replicas.dual.test.ts",
   "extensions/deployment-config.dual.test.ts",
+  "extensions/deployment-profile.dual.test.ts",
   "extensions/grant-read-failure-converge.dual.test.ts",
   "extensions/isolated-catalog-revocation.dual.test.ts",
   "extensions/install-cutover.dual.test.ts",

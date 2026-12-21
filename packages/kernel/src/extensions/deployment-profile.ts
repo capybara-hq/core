@@ -1,0 +1,179 @@
+import { randomUUID } from "node:crypto";
+import { Inject, Injectable } from "@nestjs/common";
+import { sql } from "kysely";
+import { KernelDb } from "../infra/database/kernel-db.js";
+import { TransactionHost } from "../infra/database/transaction-host.js";
+import { Transactional } from "../infra/database/transactional.decorator.js";
+import { FENCE_DEADLINE_MS, GRANT_EPOCH_POLL_MS } from "./grant-epoch.js";
+import { STORAGE_PLUGIN, storagePin } from "./personal-storage.js";
+
+@Injectable()
+export class ProfileStore {
+  constructor(
+    @Inject(KernelDb) private readonly kdb: KernelDb,
+    @Inject(TransactionHost) readonly txHost: TransactionHost,
+  ) {}
+
+  private async lock(profile: string, batch: string | null) {
+    const db = this.kdb.db;
+    await sql`insert into capybara.extension_profile(profile,batch) values (${profile},${batch}) on conflict do nothing`.execute(
+      db,
+    );
+    const row = (
+      await sql<{
+        profile: string;
+        generation: string;
+        batch: string | null;
+      }>`select profile,generation,batch from capybara.extension_profile where singleton for update`.execute(
+        db,
+      )
+    ).rows[0];
+    if (!row) throw new Error("Missing deployment profile");
+    await sql`delete from capybara.extension_profile_leases where expires_at<=clock_timestamp()`.execute(
+      db,
+    );
+    return row;
+  }
+
+  /** Called inside the transaction that verified the batch and recorded its grants. */
+  @Transactional()
+  async approve(profile: string, batch: string) {
+    const row = await this.lock(profile, batch);
+    const db = this.kdb.db;
+    if (row.profile !== profile) {
+      if (
+        (await sql`select 1 from capybara.extension_profile_leases limit 1`.execute(db)).rows.length
+      )
+        throw new Error("Stop all replicas and drain profile leases before switching");
+      await sql`update capybara.extension_profile set generation=generation+1,profile=${profile},batch=${batch} where singleton`.execute(
+        db,
+      );
+    } else if (row.batch !== batch) {
+      await sql`update capybara.extension_profile set batch=${batch} where singleton`.execute(db);
+    }
+  }
+
+  @Transactional()
+  async acquire(profile: string, incarnation: string) {
+    // Match the install and the live grant under the same locks used by promotion.
+    if (profile.startsWith("personal_storage:")) {
+      const pin = await storagePin();
+      const sha512 = Buffer.from(pin.integrity.slice(7), "base64").toString("hex");
+      const match = await sql`select 1 from capybara.extension_installs i
+join capybara.extension_packages p on p.sha256=i.sha256 and p.name=i.name and p.version=i.version
+join capybara.extension_revision_grants g on g.plugin=i.name and g.version=i.version and g.sha512=p.sha512
+where i.name=${STORAGE_PLUGIN} and i.required and i.source='bootstrap' and i.desired_state='enabled'
+and i.version=${pin.version} and p.sha512=${sha512} and p.blob_store='pg'
+and g.personal_storage is not null and g.approval_scope='all' and g.state='approved' and g.realms='{}'::jsonb
+and g.source in ('operator_config','operator_cli','review')
+for share of i,g`.execute(this.kdb.db);
+      if (!match.rows.length)
+        throw new Error("Personal storage profile needs an approved required installation");
+    }
+    const row = await this.lock(profile, null);
+    if (row.profile !== profile || (profile.startsWith("personal_storage:") && !row.batch))
+      throw new Error("Deployment profile requires a matching bootstrap review");
+    await sql`insert into capybara.extension_profile_leases values (${incarnation},${row.generation},clock_timestamp()+interval '10 seconds')`.execute(
+      this.kdb.db,
+    );
+    return row.generation;
+  }
+
+  @Transactional()
+  async renew(incarnation: string, generation: string, expected: string) {
+    const db = this.kdb.db;
+    const profile =
+      await sql`select 1 from capybara.extension_profile where singleton and generation=${generation} and profile=${expected} for share`.execute(
+        db,
+      );
+    if (!profile.rows.length) throw new Error("Deployment profile changed");
+    const result =
+      await sql`update capybara.extension_profile_leases set expires_at=clock_timestamp()+interval '10 seconds'
+where incarnation=${incarnation} and generation=${generation} and expires_at>clock_timestamp() returning incarnation`.execute(
+        db,
+      );
+    if (!result.rows.length) throw new Error("Deployment profile lease expired");
+  }
+
+  @Transactional()
+  async release(incarnation: string) {
+    await sql`delete from capybara.extension_profile_leases where incarnation=${incarnation}`.execute(
+      this.kdb.db,
+    );
+  }
+}
+
+/** One watchdog per process incarnation, like the grant epoch. A late reply cannot
+ * revive a fenced process. A clean stop releases only after the host has drained. */
+@Injectable()
+export class DeploymentProfileLease {
+  private readonly incarnation = randomUUID();
+  private readonly controller = new AbortController();
+  readonly signal: AbortSignal = this.controller.signal;
+  private heartbeat?: NodeJS.Timeout;
+  private watchdog?: NodeJS.Timeout;
+  private deadline = 0;
+  private wallDeadline = 0;
+  private current?: string;
+  private profile?: string;
+  get generation() {
+    return this.current;
+  }
+  constructor(@Inject(ProfileStore) private readonly store: ProfileStore) {}
+  async start(profile: string) {
+    const started = performance.now(),
+      wall = Date.now();
+    this.current = await this.store.acquire(profile, this.incarnation);
+    this.profile = profile;
+    this.arm(started, wall);
+  }
+  private arm(started: number, wall: number) {
+    this.deadline = started + FENCE_DEADLINE_MS;
+    this.wallDeadline = wall + FENCE_DEADLINE_MS;
+    this.assertFresh();
+    clearTimeout(this.watchdog);
+    this.watchdog = setTimeout(
+      () => this.close(),
+      Math.min(this.deadline - performance.now(), this.wallDeadline - Date.now()),
+    ).unref();
+    this.heartbeat = setTimeout(
+      () => void this.renew().catch(() => this.close()),
+      GRANT_EPOCH_POLL_MS,
+    ).unref();
+  }
+  assertFresh() {
+    if (
+      this.signal.aborted ||
+      !this.current ||
+      performance.now() >= this.deadline ||
+      Date.now() >= this.wallDeadline
+    ) {
+      this.close();
+      throw new Error("Deployment profile lease is unavailable");
+    }
+  }
+  async renew() {
+    try {
+      this.assertFresh();
+      clearTimeout(this.heartbeat);
+      const started = performance.now(),
+        wall = Date.now();
+      if (!this.current || !this.profile) throw new Error("Missing profile generation");
+      await this.store.renew(this.incarnation, this.current, this.profile);
+      this.assertFresh();
+      this.arm(started, wall);
+    } catch (error) {
+      this.close();
+      throw error;
+    }
+  }
+  private close() {
+    clearTimeout(this.watchdog);
+    clearTimeout(this.heartbeat);
+    this.controller.abort();
+  }
+  async stop() {
+    this.close();
+    if (this.current) await this.store.release(this.incarnation);
+  }
+}

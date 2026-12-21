@@ -76,6 +76,16 @@ export function fullAccessKey(realm: ExecutionRealm): string {
 
 /** The host's isolation supervisor, as the kernel sees it. */
 export type HostIsolation = "available" | "not_configured" | "failing";
+/** Only a verified release revision has a private isolation slot. The result is
+ * local to one decision and must never be used as the general supervisor state. */
+export function placementHost(
+  host: HostIsolation | "personal_storage",
+  storage?: import("./personal-storage.js").PersonalStorageIdentity,
+): HostIsolation {
+  if (storage) return "available";
+  return host === "personal_storage" ? "not_configured" : host;
+}
+
 /** The realm a client entry declares (`client.realm`); undeclared counts as `inPage`. */
 export type ClientRealm = "isolated" | "inPage";
 

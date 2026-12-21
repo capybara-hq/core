@@ -2170,8 +2170,23 @@ export interface ExtensionInstallParticipantsTable {
   frozen_at: TsNullable;
 }
 
+/** 0308: deployment-wide profile and serving process incarnations. */
+export interface ExtensionProfileTable {
+  singleton: Generated<boolean>;
+  profile: string;
+  generation: Generated<string>;
+  batch: string | null;
+}
+
+export interface ExtensionProfileLeasesTable {
+  incarnation: string;
+  generation: string;
+  expires_at: Ts;
+}
+
 /** 0235: one admin approval bound to an exact package revision (see extensions/revision-grants.ts). */
 export interface ExtensionRevisionGrantsTable {
+  personal_storage: Generated<string | null>;
   plugin: string;
   version: string;
   /** Lowercase hex sha512 of the package archive. */
@@ -3103,6 +3118,8 @@ export interface KernelDatabase {
   extension_installs: ExtensionInstallsTable;
   extension_install_attempts: ExtensionInstallAttemptsTable;
   extension_install_participants: ExtensionInstallParticipantsTable;
+  extension_profile: ExtensionProfileTable;
+  extension_profile_leases: ExtensionProfileLeasesTable;
   extension_revision_grants: ExtensionRevisionGrantsTable;
   extension_revision_grant_orgs: ExtensionRevisionGrantOrgsTable;
   extension_replica_status: ExtensionReplicaStatusTable;
