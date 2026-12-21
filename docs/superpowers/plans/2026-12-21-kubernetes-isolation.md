@@ -28,8 +28,8 @@ runv and managed-cluster qualification are deferred.
   - `errors.ts` and the i18n catalogues belong to the task that owns `host.ts` in that wave.
 - **E1 does not depend on #2456** (parked by the maintainer). E1 keeps the userns Engine,
   adds runsc next to it (exact `["--oci-seccomp"]`, refusing SELinux-labelling Engines), makes the
-  single shared Engine opt-in and keeps the two-Engine layout the default. Its release note says
-  what happens to paired device-docker on a single Engine until E3.
+  single shared Engine opt-in and keeps the two-Engine layout the default. The shared overlay needs
+  one administrator provisioning step (§4.1 amendment). Pairing and lane startup must both pass.
 - **E3 enables shared pairing** under gVisor. E5 waits for E3 and E4 on test hosts.
 - **DK1a is merged as its own addendum** (reviewed by the #2312 coordinator); DK1 implements it.
   The Kubernetes erasure host reuses E2B's `clear` predicate, pinned by a test.
@@ -67,7 +67,7 @@ worktree. It is moved to the phase 2 integration worktree when phase 2 opens.
 | 0 | H1 chart: roles, migrations, config, secrets, probes | none | normal | platform |
 | 0 | P1 personal-mode notice | none | normal | web |
 | 1 | P2 personal launcher | none | high | personal deployment |
-| 1 | E1 guard `runsc` next to userns, stage volume | B1 | high | isolation kernel |
+| 1 | E1 guard `runsc` next to userns, verified external state binds | B1 | high | isolation kernel |
 | 1 | E2 entry profiles (`runsc`, `kubernetes`), rlimits | B1 | high | isolation kernel (separate implementer from E1) |
 | 1 | K1 link, kernel side | B1, C1 | high | isolation kernel (third implementer) |
 | 1 | DK1a device addendum (device line) | C1 | docs | device |
@@ -79,7 +79,7 @@ worktree. It is moved to the phase 2 integration worktree when phase 2 opens.
 | 3 | H2 chart isolation and device objects | H1, K2, DK1 | high | platform |
 | 3 | DK2 plugin `device-kubernetes` (plugins repo) | DK1 | high | device |
 | 3 | E3b shared runsc admission | E3 | high | device |
-| 3 | E4 dedicated-server acceptance (Alibaba Cloud Linux 4 + Ubuntu) | E1, E2, E3, E3b | acceptance | platform + coordinator |
+| 3 | E4 shared Engine start, UDS and deployment acceptance (Alibaba Cloud Linux 4 + Ubuntu) | E1, E2, E3, E3b | acceptance | platform + coordinator |
 | 4 | H3 CI: `helm`, `check:helm-chart`, `helm-smoke`, chart release | H1, H2 | normal | platform |
 | 4 | E5 remove the dedicated userns Engine | E4 | normal | isolation kernel |
 | 5 | K4 k3s + gVisor acceptance; docs rewrite | K1b, K2, K3, H2, H3, DK2 | acceptance | platform + coordinator |
@@ -159,20 +159,43 @@ Phase 1 qualifies B1 and E1–E3 together in E4 before retiring the dedicated En
   missing secrets and a failed readiness check. Run §10 on a clean Mac and confirm the second
   invocation preserves the first conversation. Review the launcher and secret handling together.
 
-### E1: guard `runsc` and the stage volume (high)
+### E1: guard `runsc` and verified state binds (high)
 
 - **Files:**
   - `isolated/engine-proxy.ts` and `engine-policy.ts` (`HostConfig.Runtime: "runsc"`);
   - `isolated/backends/engine.ts`, where `assertEngineRuntime` takes the configured runtime:
     `runsc` requires `Runtimes.runsc` with `runtimeArgs` exactly `["--oci-seccomp"]` and no SELinux
     labelling; `userns` keeps today's checks;
-  - `docker/compose.extension-isolation.yaml` and an opt-in single-Engine overlay (the guard on the
-    Compose Engine socket, the stage as a named volume). The two-Engine layout stays the default;
+  - `docker/compose.extension-runsc.yaml` for the opt-in shared Engine (the guard on the
+    Compose Engine socket, the [provisioned state tree](../../deploy/shared-runsc-state.md)).
+    Preserve the default two-Engine layout and its state handling.
+  - `isolated/engine-proxy-main.ts`, `engine-binds.ts`, `engine-vaults.ts`, `sandbox.ts` and
+    `pg-multiplexer.ts` for startup, sweep ordering, socket identities and path limits.
+  - Deployment preflight, overlay checks and guard fixtures, including
+    `packages/testing/test/extension-engine-proxy.container.test.ts`.
   - `config/schema.ts`.
+- **Order.** Independently review the §4.1 amendment and deployment design before product
+  changes. E4 investigates the unresolved start 400 and socket behavior first. Do not infer
+  a fix from create success. Return any runtime permission change, new host service, new
+  authority or deployment restriction for a decision. Review any new guard protocol as a
+  separate contract before consumers. Require independent high-risk implementation review.
+- **Mount work.** Replace only shared state volume resolution and initialization. Enforce
+  the installation evidence and startup gates, same-mount rename and exact v1.44 request
+  and inspect contract. Confirm aggregate storage bounds before admission. Preserve the
+  guard key, probe, upstream PG and dedicated Engine paths.
 - **Tests:**
   - The guard refuses an Engine without `runsc`, or with `runsc` but no `--oci-seccomp`.
   - The create body carries the runtime.
   - The post-create inspect refuses a container whose runtime is not `runsc`.
+  - Red first with a fake Engine and filesystem fixtures. Assert exact sources, targets,
+    read-only, NonRecursive and rprivate with and without PG. Reject substituted inodes,
+    mismatched inspect, parent mounts, stale volume settings and missing or writable evidence.
+  - Prove invalid startup never sweeps, serves or stages. Cover restart, stale generation,
+    wrong daemon, shadow mounts, scale-up over budget, interrupted cleanup and both exhaustion
+    modes. Verify default userns requests and deployment rendering remain unchanged.
+  - Test R at 54 and 55 UTF-8 bytes, multibyte names, port 65535, long absolute and relative
+    directories and a long project name. Reject derived overrides. A long project name
+    alone must leave the fixed paths unchanged.
   - `pnpm check:compose-sandbox` still holds.
   - `isolation-load` runs on the PR.
 
@@ -317,6 +340,37 @@ the measured fact and wire format. Use independent code review before E4.
   inspect all three runtime placements and verify rejection
   of mixed runtimes. Verify the legacy layout on an AppArmor host. Retain the
   E5 gate until both hosts pass. A missing host or unsupported kernel is a gap.
+
+### E4 shared Engine acceptance
+
+The platform owner and coordinator record each gate separately on both assigned hosts.
+Use the [installation and rollback design](../../deploy/shared-runsc-state.md). Record
+revision, distribution, Engine build, API, snapshotter, kernel, runtime build, exact args,
+image IDs and sanitized effective mounts. A blocked gate remains open.
+
+1. **Diagnose first.** With approved synthetic fixtures compare identical private,
+   nonrecursive read-only package and socket binds inside and outside DockerRootDir.
+   Separate create, inspect and start responses. Capture the sanitized daemon response
+   and correlated runtime diagnostics for the unresolved start 400. Do not attribute it
+   to UDS without evidence. Stop qualification on failure. Never add host-uds or relax
+   propagation, seccomp, labels or runtime checks to obtain a pass.
+2. **Synthetic UDS.** Start host listeners with unique challenges. Run the sandbox client
+   under the exact approved runtime. Verify original endpoints after rename, first RPC alone then RPC plus PG.
+   Check host and guard device/inode continuity. Guest inode numbers may be virtualized.
+   Require bidirectional exchanges through the short targets, including long vault sources.
+   Verify package reads, denied writes, absent siblings and no child mount exposure.
+3. **Real lanes.** After reviewed implementation, exercise the actual proxy, guard, entry
+   and authenticated RPC with and without a database. Require a real lane-scoped PG query
+   through the multiplexer, refusal of wrong-lane credentials and verified teardown.
+   Run model, channel, object-store, connector, web-fetch and policy conformance, resource
+   and network isolation checks, revocation, cold starts and steady latency under load.
+4. **Recovery.** Exercise missing sources, wrong identities, stale evidence and interrupted
+   recovery before cleanup or traffic. Restart guard, daemon and replicas. Scale 1 → 3 → 1
+   within budget. Test overlapping archives, retained vaults, extraction, byte and inode
+   exhaustion separately and verified recovery. Rehearse offline cutover and rollback.
+5. **Pairing.** Repeat E3b with both live guards, device and egress on runsc, mixed-runtime
+   refusal and the dedicated userns comparison on an AppArmor host. Require all applicable
+   results before E5. Neither guard readiness nor successful create substitutes for start.
 
 ### E5: remove the dedicated userns Engine (normal, after E4)
 

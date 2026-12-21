@@ -1264,9 +1264,12 @@ details; the same list applies on [Kubernetes](#isolated-extensions-on-kubernete
 
 #### Host preflight
 
-The precheck below covers the default dedicated userns Engine. For the opt-in
-[shared runsc overlay](../../docker/compose.extension-runsc.yaml), also verify
-[device pairing](#apparmor-and-shared-runsc) through both live guards.
+The precheck below covers the default dedicated userns Engine. The opt-in
+[shared runsc overlay](../../docker/compose.extension-runsc.yaml) is pending qualification.
+Its current named state volume can cause Docker to refuse sandbox creation. The
+[replacement design](shared-runsc-state.md) requires one administrator provisioning step
+outside Docker data roots. Wait for successful sandbox start, RPC and PG socket acceptance
+and [device pairing](#apparmor-and-shared-runsc) through both live guards before rollout.
 
 - Linux cgroup v2 with CPU quota and period, memory, swap and PID limits, and the built-in
   seccomp profile.
