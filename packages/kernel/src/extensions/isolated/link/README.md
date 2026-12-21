@@ -1,0 +1,45 @@
+# Sandbox link v1 (K1b and K2 contract)
+
+K2 starts one `listenLink({client, namespace, host, port})` per serving replica.
+Pass its pod IP, port and `fingerprint` (Node X509Certificate.fingerprint256,
+uppercase colon-separated SHA-256 of DER) in argv. K1b must require TLS 1.3,
+compare the peer certificate pin before sending anything, and never reuse sessions
+across connections. Use TCP keepalive with 10 s initial delay.
+
+Register immediately after pod creation, before waiting for Running (fetch is an
+init container). Use `register({lane, podName, podUid, archive, postgres})` with
+a fresh sandboxId, name and UID from the create response, the reviewed staged
+archive Buffer (at most 64 MiB, ownership transferred), and optional PgLaneAttachment.
+Never re-register a pod. The kernel reviews each projected token for audience
+`capybara-sandbox`, exact sandbox namespace and SA `capybara-sandbox`, and both pod
+extras. The two containers share a pod identity. Ordering and single use enforce
+the protocol, with no assertion of separate container identities.
+
+Each stream opens a new connection. Send one UTF-8 JSON object plus LF (16 KiB
+total, no extra keys), then wait for the response before forwarding bytes.
+The listener allows 128 pending connections, 5 s from TCP accept through review,
+and one concurrent review per lane. Refusal closes without a response.
+
+1. Fetch sends `{"lane":"…","stream":"package","token":"…"}`. Read raw archive
+   through EOF, verify digest and enforce extraction limits before successful
+   exit. One transfer only, 30 s idle timeout.
+2. Entry sends the same shape with stream `rpc`. Read one JSON line containing
+   `secret` (32 random bytes as 64 lowercase hex digits). Keep it in memory only.
+   All following bytes are raw worker RPC after local credential handling.
+3. Immediately open `{"lane":"…","stream":"diag","secret":"…"}`. Read `OK\n`.
+   Forward stderr including CPU samples as uint16 big-endian length and that
+   many bytes. Kernel sends one NUL byte every 5 s. Reply with a zero-length
+   frame. Both sides terminate on 15 s heartbeat silence. Diagnostic buffer
+   exhaustion terminates the lane. Preserve bytes after response delimiters.
+4. For each local PG connection use the same secret shape with stream `pg`.
+   Wait for `OK\n`, then bridge raw PG including lease authentication. At most
+   64 concurrent clients. Losing one PG connection only closes that client.
+
+K2 awaits `ready` (null on early loss, otherwise use rpc as both input and
+output, stderr as diagnostics). Enforce launch cancellation and the 30 s
+post-Running deadline in K2. RPC and diag are single-use and loss of either
+ends the entire lane. Entry must kill the worker and exit on loss, never
+reconnect. K2 calls synchronous idempotent `destroy()` before any pod deletion,
+including on abort. It fences pending reviews, destroys all lane streams and
+settles `exited`. K2 still owes UID-preconditioned pod cleanup. Await listener
+`close()` on replica shutdown to stop accepting and destroy outstanding sockets.

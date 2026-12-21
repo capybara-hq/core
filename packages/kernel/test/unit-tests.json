@@ -145,6 +145,7 @@
   "extensions/isolated-identity-source.test.ts",
   "extensions/isolated-io-diagnostics.test.ts",
   "extensions/isolated-lanes.test.ts",
+  "extensions/isolated-link.test.ts",
   "extensions/isolated-loopback-listing.test.ts",
   "extensions/isolated-metrics-prometheus.test.ts",
   "extensions/isolated-metrics.test.ts",

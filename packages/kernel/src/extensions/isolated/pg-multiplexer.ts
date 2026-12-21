@@ -218,7 +218,7 @@ const MAX_PASSWORD_MESSAGE = 4 + 128;
 /** One frontend or backend message relayed through the multiplexer. */
 const MAX_MESSAGE = 32 * 1024 * 1024;
 /** Client connections one lane socket accepts at a time. */
-const MAX_LANE_CLIENTS = 64;
+export const MAX_LANE_CLIENTS = 64;
 /** A backend's borrow preparation (DISCARD ALL and the scope) must answer within this. */
 const PRELUDE_MS = 2_000;
 const CANCEL_REQUEST = 80877102;
