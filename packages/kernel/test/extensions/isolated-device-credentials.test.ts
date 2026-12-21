@@ -1019,5 +1019,63 @@ it("fences Kubernetes reservations, network repair, policy publication and clean
         .where("resource_role", "=", "instance")
         .execute(),
     ).toEqual([{ state: "retired" }]);
+
+    // The old engine's retired pod is not a destruction receipt. After a reset,
+    // the new engine can have a PVC but no instance reservation at all.
+    const replacement = randomUUID();
+    await sql`INSERT INTO capybara.device_kubernetes_engines(engine_id,deployment_id,cluster_uid,namespace,enrolled_by)
+      VALUES(${replacement},${deploymentId},${randomUUID()},${namespace},'operator')`.execute(raw);
+    vi.mocked(enrollment.current).mockResolvedValue({ engineId: replacement, deploymentId });
+    const generation = args.fence.token + 2;
+    const byName = (token = generation, resource = name) =>
+      allocations.prepare(
+        { ...base, method: "destroyByName" },
+        { method: "destroyByName", args: { name: resource, fence: { token } } },
+        {},
+        pins,
+        false,
+      );
+    const reset = () =>
+      db
+        .updateTable("device_instances")
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId);
+    await reset().set({ generation, fs_status: "none", fs_handle: null, fs_resets: 1 }).execute();
+    await expect(byName()).rejects.toThrow();
+    const fresh = await allocations.prepare(
+      { ...base, method: "createFileSystem" },
+      { method: "createFileSystem", args: { name, limits } },
+      {},
+      pins,
+      false,
+    );
+    if (!fresh) throw Error("Missing new cluster workspace");
+    await expect(byName()).resolves.toBeUndefined();
+    await fresh.deps.bind(fresh.binding.generation, name, signal);
+    await expect(byName()).resolves.toBeUndefined();
+    await reset()
+      .set({
+        fs_status: "ready",
+        fs_handle: JSON.stringify({ id: name }),
+        generation: generation + 1,
+      })
+      .execute();
+    const replay = () => byName(generation + 1);
+    await expect(replay()).resolves.toBeUndefined();
+    await expect(byName()).rejects.toThrow();
+    await expect(byName(generation + 1, "cap-device-foreign")).rejects.toThrow();
+    await expect(retry(pod)).rejects.toThrow();
+    await reset().set({ fs_resets: 0 }).execute();
+    await expect(replay()).rejects.toThrow();
+    await reset().set({ fs_resets: 1 }).execute();
+    await sql`UPDATE capybara.devices SET engine_unauthorized_at=now(),kubernetes_lost_allocation_id=${next.binding.generation}
+        WHERE org_id=${orgId} AND id=${deviceId}`.execute(raw);
+    await expect(replay()).rejects.toThrow();
+    await sql`UPDATE capybara.devices SET engine_unauthorized_at=NULL,kubernetes_lost_allocation_id=NULL
+        WHERE org_id=${orgId} AND id=${deviceId}`.execute(raw);
+    const remove = await pvc();
+    if (!remove) throw Error("Missing new cluster workspace cleanup");
+    await remove.finish();
+    await expect(replay()).resolves.toBeUndefined();
   });
 });

@@ -2,7 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { rootsOf, StaleFenceError } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
-import { sql } from "kysely";
+import { type Selectable, sql } from "kysely";
+import type { DeviceInstancesTable } from "../db/kernel-schema.js";
 import type { DeviceCall } from "../extensions/isolated/codecs/device-provider.js";
 import type {
   KubernetesImages,
@@ -43,7 +44,12 @@ export class KubernetesAllocations {
   ) {}
 
   @Transactional()
-  private async fenced<T>(base: Base, engine: Engine, generation: number, write: () => Promise<T>) {
+  private async fenced<T>(
+    base: Base,
+    engine: Engine,
+    generation: number,
+    write: (locked: Selectable<DeviceInstancesTable>) => Promise<T>,
+  ) {
     // Lock in the same order as cluster-lost. A stale enrollment must fail before reservation.
     await this.db
       .selectFrom("device_kubernetes_engines")
@@ -54,16 +60,27 @@ export class KubernetesAllocations {
       .where("retired_at", "is", null)
       .forShare()
       .executeTakeFirstOrThrow();
+    if (base.method === "destroyByName")
+      await this.db
+        .selectFrom("devices")
+        .select("id")
+        .where("org_id", "=", base.orgId)
+        .where("id", "=", base.deviceId)
+        .where("provider", "=", base.provider)
+        .where("engine_unauthorized_at", "is", null)
+        .where("kubernetes_lost_allocation_id", "is", null)
+        .forUpdate()
+        .executeTakeFirstOrThrow();
     const locked = await this.db
       .selectFrom("device_instances")
-      .select(["generation", "provider"])
+      .selectAll()
       .where("org_id", "=", base.orgId)
       .where("device_id", "=", base.deviceId)
       .forUpdate()
       .executeTakeFirstOrThrow();
     if (locked.generation !== generation || locked.provider !== base.provider)
       throw new StaleFenceError("The Kubernetes lease changed.");
-    return write();
+    return write(locked);
   }
 
   async prepare(
@@ -161,7 +178,7 @@ export class KubernetesAllocations {
       // can also replay both destroys. Only the current engine can prove retirement:
       // cluster loss retires allocations without confirming destruction.
       await base.check();
-      await this.fenced(base, engine, generation, async () => {
+      await this.fenced(base, engine, generation, async (locked) => {
         const latest = async (resource: string) => {
           const record = await history(resource)
             .orderBy(sql`state <> 'retired'`, "desc")
@@ -171,8 +188,7 @@ export class KubernetesAllocations {
             .executeTakeFirst();
           if (record)
             requireRow(
-              record.engine_id === engine.engineId &&
-                record.deployment_id === engine.deploymentId &&
+              record.deployment_id === engine.deploymentId &&
                 record.credential_origin === "keyless" &&
                 record.cleanup_credential_ref === null,
             );
@@ -182,6 +198,69 @@ export class KubernetesAllocations {
         if (!receipt && byName) return;
         requireRow(receipt?.state === "retired");
         const name = `cap-device-${deviceId}`;
+        if (receipt.engine_id !== engine.engineId) {
+          // A reset can crash after reserving the replacement PVC, before reserving
+          // its first pod. Prove absence on this engine, never destruction on the old one.
+          requireRow(
+            call.method === "destroyByName" &&
+              call.args.name === name &&
+              call.args.fence?.token === locked.generation &&
+              locked.fs_resets > 0 &&
+              locked.status === "creating" &&
+              locked.handle === null &&
+              locked.prev_handle === null &&
+              locked.prev_provider === null &&
+              ((locked.fs_status === "none" && locked.fs_handle === null) ||
+                (locked.fs_status === "ready" && locked.fs_handle?.id === name)),
+          );
+          const workspace = await latest("workspace");
+          requireRow(
+            workspace &&
+              workspace.engine_id === engine.engineId &&
+              workspace.parent_fs_allocation_id === null &&
+              workspace.state !== "retiring" &&
+              ((workspace.engine_resource_id === name && workspace.state !== "reserved") ||
+                (!locked.fs_handle &&
+                  workspace.engine_resource_id === null &&
+                  workspace.state !== "bound")),
+          );
+          await this.db
+            .selectFrom("device_kubernetes_engines")
+            .select("engine_id")
+            .where("engine_id", "=", receipt.engine_id)
+            .where("deployment_id", "=", engine.deploymentId)
+            .where("retired_reason", "=", "cluster_lost")
+            .where(
+              "retired_at",
+              "<",
+              this.db
+                .selectFrom("device_provider_allocations")
+                .select("created_at")
+                .where("org_id", "=", orgId)
+                .where("device_id", "=", deviceId)
+                .where("allocation_id", "=", workspace.allocation_id),
+            )
+            .executeTakeFirstOrThrow();
+          const conflict = await this.db
+            .selectFrom("device_provider_allocations")
+            .select("allocation_id")
+            .where("org_id", "=", orgId)
+            .where("device_id", "=", deviceId)
+            .where("allocation_id", "!=", workspace.allocation_id)
+            .where((eb) =>
+              eb.or([
+                eb("state", "!=", "retired"),
+                eb.and([
+                  eb("engine_id", "=", engine.engineId),
+                  eb("resource_role", "=", "instance"),
+                ]),
+              ]),
+            )
+            .forShare()
+            .executeTakeFirst();
+          requireRow(!conflict);
+          return;
+        }
         if (byName) requireRow(call.args.name === name);
         else if (call.method === "destroyFileSystem")
           requireRow(
@@ -199,6 +278,7 @@ export class KubernetesAllocations {
           const workspace = await latest("workspace");
           requireRow(
             workspace &&
+              workspace.engine_id === engine.engineId &&
               (workspace.state === "bound" || workspace.state === "retired") &&
               workspace.allocation_id === receipt.parent_fs_allocation_id &&
               workspace.engine_resource_id === name,
