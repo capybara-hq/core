@@ -2102,6 +2102,101 @@ The Collab, Memory, Todo and Device Local plugin policies stay dark until their 
 enforce tests pass. Keep Device Local trusted and its policies dark until a release ships the
 [authenticated first-hello org binding fix](https://github.com/capybara-hq/plugins/pull/394).
 
+## E2B template
+
+Build a fresh **private** template in the deployment's E2B team before configuring
+`device-e2b`. Use Python 3.10+ and inject `E2B_API_KEY` into the builder process from
+your secret store. Run this from the repository root with an unused alias.
+
+```sh
+python3 docs/deploy/e2b-template/build.py capybara-sandbox-0-1-0-rc-45-h1
+```
+
+The [builder](e2b-template/build.py) requests 1 CPU, 2048 MiB and **no start command**.
+It pins the Linux amd64 image for 0.1.0-rc.45 to
+`ghcr.io/capybara-hq/capybara-sandbox@sha256:61dd0f2ee44b5a3a86f15fe0aa3ceb8c0d0e1abe5664621c4c9e48178ed72c83`.
+E2B adds two privileged helpers during base provisioning. The single [root build step](e2b-template/step.py)
+checks that `/usr/sbin/mount.nfs` and `/usr/bin/fusermount3` are root-owned regular files
+with mode 4755, owned by `nfs-common` and `fuse3` respectively according to `dpkg -S`.
+It clears only their setuid bits. The build fails on any unexpected or missing setid file.
+
+The builder inventories the team's template IDs before registering with a fresh
+`Idempotency-Key`. It requires a new private ID, only the returned build in its
+history and the same ID at the alias before starting the build and after it finishes.
+Reserve the alias for one operator during the build. If registration stops, inspect
+the reported ID or alias in E2B for a possible empty template. The builder never
+deletes a template. Use a fresh alias for another attempt.
+
+### Verify a new alias
+
+Confirm the private alias points to the builder's reported ID. Before running any
+workload, use a disposable secure VM from that ID in the same team. With the E2B
+Python SDK and `E2B_API_KEY` scoped to the verification process, run the following
+from the repository root. Replace `<template-id>` with the reported ID. This uploads
+the reviewed file through authenticated envd as root after confirming closed egress,
+then runs its read-only inventory without `--build` on both boots.
+
+```python
+import os
+import uuid
+from pathlib import Path
+
+import httpx
+from e2b import Sandbox
+
+template = "<template-id>"
+marker = {"capybara-sandbox-name": "w2312-" + str(uuid.uuid4())}
+source = Path("docs/deploy/e2b-template/step.py").read_bytes()
+vm = Sandbox.create(template=template, secure=True, allow_internet_access=False,
+                    metadata=marker, timeout=300)
+try:
+    url = "https://api.e2b.app/sandboxes/" + vm.sandbox_id
+    headers = {"X-API-Key": os.environ["E2B_API_KEY"]}
+    for cold in (False, True):
+        if cold:
+            if not vm.pause(keep_memory=False):
+                raise RuntimeError("Pause failed")
+            vm = Sandbox.connect(vm.sandbox_id, timeout=300)
+        close = httpx.put(url + "/network", headers=headers,
+                          json={"allow_internet_access": False})
+        if close.status_code != 204:
+            raise RuntimeError("Network close failed")
+        info = httpx.get(url, headers=headers).raise_for_status().json()
+        network = info["network"]
+        if (info["sandboxID"] != vm.sandbox_id or info["templateID"] != template
+                or info["metadata"] != marker or info["state"] != "running"
+                or info["allowInternetAccess"] is not False
+                or not isinstance(network, dict)
+                or network.keys() - {"allowPublicTraffic", "exposeLocalhostPorts",
+                                     "maskRequestHost", "httpsPorts"}):
+            raise RuntimeError("Unexpected sandbox or network")
+        vm.files.write("/root/e2b-review.py", source, user="root")
+        vm.commands.run("python3 -I /root/e2b-review.py", user="root", timeout=120)
+finally:
+    vm.kill()
+    if httpx.get(url, headers=headers).status_code != 404:
+        raise RuntimeError("Check sandbox cleanup in E2B")
+```
+
+Require exit zero both times. The inventory checks regular files on mounts where
+setid bits apply, including the workspace and nested mounts, excluding `/proc`,
+`/sys` and `/dev`. It requires exactly the 14 setid paths in `ALLOWED` and rejects
+file capabilities. Runtime hardening remains authoritative.
+
+Finally, inject the same team's key as `CAPYBARA_TEST_E2B_API_KEY` only for this
+command. Replace the example alias with your alias. Leave `CAPYBARA_TEST_E2B_SWEEP`
+unset.
+
+```sh
+CAPYBARA_TEST_WORKERS=2 CAPYBARA_TEST_E2B_TEMPLATE=capybara-sandbox-0-1-0-rc-45-h1 pnpm exec vitest run packages/kernel/test/sandbox/e2b.live.test.ts
+```
+
+Confirm the hosted suite ran without skips and verified cleanup. Require successful
+settle, harden and version on both boots with agent tree digest
+`589f5fdb82ab0db3dd84fbdf914a96c32f6da3ba77c55e84bea7581edbb6fd67`.
+Only then set the plugin's `template` to the verified alias and configure the
+[marker secret](#the-e2b-marker-secret). Keep old aliases intact for existing allocations.
+
 ## The E2B marker secret
 
 `devices.e2b.markerSecret` (`CAPYBARA_DEVICES__E2B__MARKER_SECRET`, 32 random bytes in base64,
