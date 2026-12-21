@@ -573,10 +573,7 @@ export function revisionPlacementOf(
 
 /** Shared by preflight and the running replica's pending status. */
 export function deviceReviewDetail(placement: RevisionPlacement) {
-  const key = placement.uncovered.server?.find(
-    (k) =>
-      k === `${UNQUALIFIED_DEVICE_PROVIDER}:engine` || k === `${UNQUALIFIED_DEVICE_PROVIDER}:cloud`,
-  );
+  const key = placement.uncovered.server?.find((k) => k === `${UNQUALIFIED_DEVICE_PROVIDER}:cloud`);
   return key && !deviceBrokerName(placement.plugin)
     ? `Third-party device providers require server full access (${key}). Review this revision and acknowledge server access before enabling it.`
     : undefined;

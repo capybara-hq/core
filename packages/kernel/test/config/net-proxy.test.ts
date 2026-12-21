@@ -54,3 +54,9 @@ describe("net.httpsProxy / net.noProxy", () => {
     }
   });
 });
+
+it("refuses obsolete named engine configuration", () => {
+  expect(() => resolveConfig(base, { CAPYBARA_NET__DEVICE_ENGINES: "{}" })).toThrow(
+    "unknown config key net.deviceEngines",
+  );
+});

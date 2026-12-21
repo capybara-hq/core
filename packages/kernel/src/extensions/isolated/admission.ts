@@ -516,12 +516,12 @@ export function isolatedDeviceProvider(
   // A class mark removes a forcing reason. Only the corresponding host broker
   // can serve work. In particular, every keyless provider classifies as cloud.
   if (transports.length !== 1 || !transports.every((t) => marked.includes(t))) return false;
-  const engines = manifest.permissions?.net?.deviceEngine ?? [];
+  if (manifest.permissions?.net && "deviceEngine" in manifest.permissions.net) return false;
   if (transports.includes("dial-in"))
     return manifest.name !== "device-e2b" && manifest.name !== "device-docker";
-  if (manifest.name === "device-docker")
-    return engines.length === 0 || (engines.length === 1 && engines[0]?.name === "docker");
-  return transports.includes("cloud") && e2bKeyBrokered(section);
+  return (
+    transports.includes("cloud") && (manifest.name === "device-docker" || e2bKeyBrokered(section))
+  );
 }
 
 /**

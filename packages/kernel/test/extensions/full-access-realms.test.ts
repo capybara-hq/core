@@ -845,24 +845,29 @@ describe("identity sources and the sign-in slice at catalog 11 (2.5a, #1823 H1)"
   });
 });
 
-describe("device providers at catalog 19", () => {
+describe("device providers at catalog 20", () => {
   const dialInSection = sectionOf({
     provides: ["device-provider@2"],
     permissions: { dialIn: { protocol: "capybara-device/10" } },
   });
   const purpose = { zh: "运行容器", en: "Runs containers" };
-  const engineSection = sectionOf({
-    provides: ["device-provider@2"],
-    permissions: { net: { deviceEngine: [{ name: "docker", purpose }] } },
-  });
   const cloudSection = sectionOf({ provides: ["device-provider@2"] });
-  const mixedSection = sectionOf({
-    provides: ["device-provider@2"],
-    permissions: {
-      dialIn: { protocol: "capybara-device/10" },
-      net: { deviceEngine: [{ name: "docker", purpose }] },
+  // Simulate a persisted manifest predating validation by the current SDK.
+  const staleEngine = (
+    section: PluginExtensionSection,
+    name = "docker",
+  ): PluginExtensionSection => ({
+    ...section,
+    manifest: {
+      ...section.manifest,
+      permissions: {
+        ...section.manifest.permissions,
+        net: { deviceEngine: [{ name, purpose }] } as never,
+      },
     },
   });
+  const engineSection = staleEngine(cloudSection);
+  const mixedSection = staleEngine(dialInSection);
   const provider = "execution.provider.unsupported:device-provider@2";
   it("denies host services under an unqualified grant even with both realms", () => {
     const host = "permissions.deviceaccess.host:agents";
@@ -959,17 +964,8 @@ describe("device providers at catalog 19", () => {
       assertPlacementFits(ext, "not_configured", grant({ server: [HOST_NO_ISOLATION_KEY] })),
     ).toThrow();
   });
-  it("keeps a reviewed third-party dial-in plus engine provider in process without a broker", async () => {
-    const ext = install(mixedSection);
-    const reason = `${provider}:engine`;
-    expect(revisionPlacementOf(ext, "available", grant({}))).toMatchObject({
-      placement: "pending_review",
-      uncovered: { server: [reason] },
-    });
-    const approval = grant({ server: [reason] });
-    expect(revisionPlacementOf(ext, "available", approval).placement).toBe("in_process");
-    expect(() => assertPlacementFits(ext, "available", approval)).not.toThrow();
-    expect(() => assertIsolatedSection(mixedSection)).toThrow();
+  it("keeps third-party providers outside the Docker and E2B facades", async () => {
+    const ext = install(cloudSection);
     const { DeviceProviders } = await import("../../src/sandbox/providers.js");
     const docker = { facade: vi.fn() },
       e2b = { facade: vi.fn() };
@@ -1016,29 +1012,23 @@ describe("device providers at catalog 19", () => {
       expect(get).toHaveBeenCalledTimes(npmName === official ? 1 : 0);
     },
   );
-  for (const [transport, section] of [
-    ["cloud", cloudSection],
-    ["engine", engineSection],
-  ] as const) {
-    it(`keeps third-party ${transport} in process only with reviewed server access`, () => {
-      const ext = install(section);
-      const reason = `${provider}:${transport}`;
-      expect(revisionPlacementOf(ext, "available", grant({}))).toMatchObject({
-        placement: "pending_review",
-        uncovered: { server: [reason] },
-      });
-      expect(() => assertPlacementFits(ext, "available", grant({}))).toThrow(
-        /Third-party device providers require server full access.*device-provider@2/,
-      );
-      expect(revisionPlacementOf(ext, "available", grant({ server: [reason] })).placement).toBe(
-        "in_process",
-      );
-      expect(() =>
-        assertPlacementFits(ext, "available", grant({ server: [reason] })),
-      ).not.toThrow();
-      expect(() => assertIsolatedSection(section)).toThrow();
+  it("keeps third-party cloud providers in process only with reviewed server access", () => {
+    const ext = install(cloudSection);
+    const reason = `${provider}:cloud`;
+    expect(revisionPlacementOf(ext, "available", grant({}))).toMatchObject({
+      placement: "pending_review",
+      uncovered: { server: [reason] },
     });
-  }
+    expect(() => assertPlacementFits(ext, "available", grant({}))).toThrow(
+      /Third-party device providers require server full access.*device-provider@2/,
+    );
+    expect(revisionPlacementOf(ext, "available", grant({ server: [reason] })).placement).toBe(
+      "in_process",
+    );
+    expect(() => assertPlacementFits(ext, "available", grant({ server: [reason] }))).not.toThrow();
+    expect(() => assertIsolatedSection(cloudSection)).toThrow();
+  });
+
   for (const section of [named(cloudSection, "device-docker"), e2b("device-e2b")]) {
     it(`checks the publisher, package and exact bytes for ${section.manifest.name}`, async () => {
       const { name, version } = section.manifest;
@@ -1099,23 +1089,22 @@ describe("device providers at catalog 19", () => {
       expect(read).not.toHaveBeenCalled();
     });
   }
-  for (const section of [engineSection, cloudSection]) {
-    it(`admits reviewed Docker without a fixture ${JSON.stringify(section.manifest.permissions)}`, () => {
-      const docker = named(section, "device-docker");
-      const ext = { ...install(docker), name: "device-docker" };
-      expect(revisionPlacementOf(ext, "available", grant({})).placement).toBe("isolated");
-      expect(() => assertIsolatedSection(docker)).not.toThrow();
-      const hostGrant = grant({ server: [HOST_NO_ISOLATION_KEY] });
-      expect(revisionPlacementOf(ext, "not_configured", hostGrant).placement).toBe("in_process");
-      expect(revisionPlacementOf(ext, "failing", hostGrant).placement).toBe("unavailable");
-      expect(
-        revisionPlacementOf({ ...ext, name: "renamed" }, "available", grant({})).placement,
-      ).toBe("unavailable");
-      expect(revisionPlacementOf(ext, "available", grant({ server: [provider] })).placement).toBe(
-        "pending_review",
-      );
-    });
-  }
+  it("admits reviewed Docker with no named engine declaration", () => {
+    const docker = named(cloudSection, "device-docker");
+    const ext = { ...install(docker), name: "device-docker" };
+    expect(revisionPlacementOf(ext, "available", grant({})).placement).toBe("isolated");
+    expect(() => assertIsolatedSection(docker)).not.toThrow();
+    const hostGrant = grant({ server: [HOST_NO_ISOLATION_KEY] });
+    expect(revisionPlacementOf(ext, "not_configured", hostGrant).placement).toBe("in_process");
+    expect(revisionPlacementOf(ext, "failing", hostGrant).placement).toBe("unavailable");
+    expect(revisionPlacementOf({ ...ext, name: "renamed" }, "available", grant({})).placement).toBe(
+      "unavailable",
+    );
+    expect(revisionPlacementOf(ext, "available", grant({ server: [provider] })).placement).toBe(
+      "pending_review",
+    );
+  });
+
   for (const [name, section] of Object.entries({
     renamedE2b: e2b("renamed-e2b"),
     alteredSchema: e2b(
@@ -1137,11 +1126,8 @@ describe("device providers at catalog 19", () => {
     wrongClass: named(engineSection, "device-e2b"),
     spoofedLocal: named(cloudSection, "device-local"),
     reservedDial: named(dialInSection, "device-docker"),
-    foreign: sectionOf({
-      name: "device-docker",
-      provides: ["device-provider@2"],
-      permissions: { net: { deviceEngine: [{ name: "foreign", purpose }] } },
-    }),
+    staleDocker: named(engineSection, "device-docker"),
+    foreign: named(staleEngine(cloudSection, "foreign"), "device-docker"),
   }))
     it(`rejects an unbrokered registration even with all marks and a stale fixture flag ${name}`, () => {
       const ext = { ...install(section), name: section.manifest.name };
@@ -1150,11 +1136,7 @@ describe("device providers at catalog 19", () => {
       ).toThrow();
       for (const flags of [{}, { deviceProviderFixture: true }])
         expect(() =>
-          assertIsolatedSection(section, flags as IsolatedSectionGrant, [
-            "dial-in",
-            "engine",
-            "cloud",
-          ]),
+          assertIsolatedSection(section, flags as IsolatedSectionGrant, ["dial-in", "cloud"]),
         ).toThrow();
       expect(
         revisionPlacementOf(

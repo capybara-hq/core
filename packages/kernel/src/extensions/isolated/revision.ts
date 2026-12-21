@@ -927,17 +927,14 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
     deviceProviderCodec.point,
   );
   if (deviceRegistration || manifest.provides.includes(deviceProviderCodec.point)) {
-    const reviewedEngines = section.manifest.permissions?.net?.deviceEngine ?? [];
-    const runtimeEngines = manifest.permissions?.net?.deviceEngine ?? [];
     if (
       !deviceRegistration ||
+      (manifest.permissions?.net && "deviceEngine" in manifest.permissions.net) ||
       ((manifest.name === "device-e2b" || manifest.name === "device-docker") &&
         (options.devicePublisher?.plugin !== manifest.name ||
           options.devicePublisher.version !== manifest.version ||
           options.devicePublisher.revision !== options.revision)) ||
       !isolatedDeviceProvider(section) ||
-      reviewedEngines.length !== runtimeEngines.length ||
-      reviewedEngines.some((engine, index) => engine.name !== runtimeEngines[index]?.name) ||
       manifest.provides.length !== 1 ||
       manifest.provides[0] !== deviceProviderCodec.point ||
       section.manifest.name !== manifest.name ||
