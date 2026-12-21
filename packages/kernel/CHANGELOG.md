@@ -1,5 +1,25 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.212
+
+### Minor Changes
+
+- c4d2548: Breaking change for operators: the kernel refuses to start with `net.deviceEngines` set.
+  Remove it, `CAPYBARA_NET__DEVICE_ENGINES` and `CAPYBARA_NET__DEVICE_ENGINES__*` before upgrading.
+  Catalog 21 removes `ctx.net.deviceEngine` and refuses revisions declaring `permissions.net.deviceEngine`
+  even under full access. Upgrade device-docker to a revision using the kernel broker.
+
+### Patch Changes
+
+- 291ce10: Pass the Compose master key, setup token and kernel device-engine caller secret through private files to keep their values out of container inspection. Compose requires a nonempty CAPYBARA_SETUP_TOKEN.
+- de15204: Allow the exact reviewed local device service launch while keeping device credentials and ordinary commands protected.
+- 61e9c8b: Reject public suffix wildcards such as `*.github.io` in new public host allowlists and operation rules. Existing platform and organization settings remain readable. Replace these entries with narrower domains before saving the list again.
+  
+  Before upgrading, remove public suffix wildcards from `devices.network.hosts` in configuration files or Nacos and from `CAPYBARA_DEVICES__NETWORK__HOSTS`. The kernel refuses to start with these entries in startup configuration.
+- Updated dependencies [61e9c8b]
+- Updated dependencies [c4d2548]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.146
+
 ## 0.1.0-rc.211
 
 ### Minor Changes

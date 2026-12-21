@@ -1,5 +1,11 @@
 # @capybara-hq/device
 
+## 0.1.0-rc.76
+
+### Patch Changes
+
+- de15204: Reject linked sandbox service entries and parent directories after install waits. Verify the original digest marker or rehash unmarked service files before an internal restart.
+
 ## 0.1.0-rc.75
 
 ### Patch Changes
