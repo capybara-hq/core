@@ -1156,7 +1156,8 @@ it("native binary write/read above the old inline cap survives duplicate lookup"
   const f = await operationFixture({
     writeFile: async (_h, { bytes: data }) => {
       writes++;
-      expect(data).toEqual(bytes);
+      // Deep equality walks millions of indices and can starve the profile heartbeat.
+      expect(Buffer.compare(data, bytes)).toBe(0);
     },
     readFile: async () => {
       reads++;
