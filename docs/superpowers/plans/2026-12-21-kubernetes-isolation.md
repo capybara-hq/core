@@ -1,20 +1,17 @@
-# Plan: isolation backends for dedicated servers and Kubernetes
+# Plan: Runtime and Deployment
 
-Spec: [2026-12-21-kubernetes-isolation-backend-design](../specs/2026-12-21-kubernetes-isolation-backend-design.md)
-(revision 3; every question resolved). Line: Kubernetes-native isolation, a #1519 follow-up,
-coordinator 1847c618. Written against core `main` at `121b3fa42`.
-
-Goal: isolated extensions and conversation sandboxes on a dedicated server (`runsc` on the
-Compose Engine) and on Kubernetes (self-managed with gVisor, ACK with `runv`), plus a reference
-Helm chart, under today's security model. Personal mode only gets a plain notice.
+[Revision 4](../specs/2026-12-21-kubernetes-isolation-backend-design.md) covers a one-command
+personal trial without isolation, Docker Compose with gVisor, and self-managed Kubernetes with
+gVisor. Extensions and conversation devices share the deployment's sandbox backend. ACK,
+runv and managed-cluster qualification are deferred.
 
 ## Decisions taken here (within the plan's remit; recorded, not asked)
 
 - **Two phases, two integration branches.**
   - Phase 1 is `feat/k8s-iso-p1-engine-runsc` (B1, E1–E5).
-  - Phase 2 is `feat/k8s-iso-p2-kubernetes` (C1, K1–K5, H1–H3, DK1–DK2). It branches from phase 1
+  - Phase 2 is `feat/k8s-iso-p2-kubernetes` (C1, K1–K4, H1–H3, DK1–DK2). It branches from phase 1
     once B1 has landed there, and is rebased when phase 1 merges.
-  - P1 goes as its own small PR from `main`.
+  - P1 and P2 ship independently from `main` in separate PRs.
 - **An in-house Kubernetes client** (`packages/kernel/src/kubernetes/`), not `@kubernetes/client-node`.
   - It needs only a handful of resources: pods, leases, PVCs, NetworkPolicies, resource quotas,
     TokenReview, SelfSubjectAccessReview, watch and WebSocket exec.
@@ -29,9 +26,13 @@ Helm chart, under today's security model. Personal mode only gets a plain notice
   - `config/schema.ts` belongs to E1 in phase 1 and to K2 in phase 2. DK1 hands its `devices.kubernetes`
     fields to K2's schema edit.
   - `errors.ts` and the i18n catalogues belong to the task that owns `host.ts` in that wave.
-- **E1 merges only after #2456's design has been accepted.** E1 consumes the SELinux host-fact
-  rule from #2456; until then it is reviewed but not merged. E4 runs on the SELinux host of
-  #2456's acceptance, coordinated with that line through the coordinator.
+- **E1 does not depend on #2456** (parked by the maintainer). E1 keeps the userns Engine,
+  adds runsc next to it (exact `["--oci-seccomp"]`, refusing SELinux-labelling Engines), makes the
+  single shared Engine opt-in and keeps the two-Engine layout the default. Its release note says
+  what happens to paired device-docker on a single Engine until E3.
+- **E3 enables shared pairing** under gVisor. E5 waits for E3 and E4 on test hosts.
+- **DK1a is merged as its own addendum** (reviewed by the #2312 coordinator); DK1 implements it.
+  The Kubernetes erasure host reuses E2B's `clear` predicate, pinned by a test.
 - **`helm-smoke` does not run on PRs.** It runs on `main` and nightly, because it needs a VM-sized
   runner with k3s and runsc. On PRs, `helm lint`, `kubeconform` and `check:helm-chart` gate the chart.
 - **The device-kubernetes protocol details** (agent frames over `pods/exec`, stop evidence,
@@ -43,10 +44,11 @@ Helm chart, under today's security model. Personal mode only gets a plain notice
 
 | Owner | Who | Tasks |
 | --- | --- | --- |
-| Isolation kernel | Claude area owner session (most capable model for its high-risk tasks) | B1, E1, E2, K1, K1b, K2, K3 |
-| Kubernetes platform | Claude area owner session | C1, H1, H2, H3, the docs rewrite in K4, acceptance runs E4 / K4 / K5 with the coordinator |
-| Device on Kubernetes | Claude area owner session, co-owned with the device line (its owner reviews each task) | E3, DK1, DK2 |
+| Isolation kernel | Codex area owner (most capable model for its high-risk tasks) | B1, E1, E2, K1, K1b, K2, K3 |
+| Kubernetes platform | Codex area owner | C1, H1, H2, H3, the docs rewrite in K4, acceptance runs E4 / K4 with the coordinator |
+| Device on Kubernetes | Codex area owner, co-owned with the device line (its owner reviews each task) | E3, DK1, DK2 |
 | Web | Codex | P1 |
+| Personal deployment | Codex | P2 |
 | Docs touch-ups | Antigravity (small) | README edits after each phase, under the platform owner's review |
 
 Reviews use the skill's tiers. **High**: reviewed alone by the most capable model, given the code
@@ -64,7 +66,8 @@ worktree. It is moved to the phase 2 integration worktree when phase 2 opens.
 | 0 | C1 Kubernetes client + fake API server | none | high | platform |
 | 0 | H1 chart: roles, migrations, config, secrets, probes | none | normal | platform |
 | 0 | P1 personal-mode notice | none | normal | web |
-| 1 | E1 guard `runsc` + stage volume | B1, #2456 rule (merge gate) | high | isolation kernel |
+| 1 | P2 personal launcher | none | high | personal deployment |
+| 1 | E1 guard `runsc` next to userns, stage volume | B1 | high | isolation kernel |
 | 1 | E2 entry profiles (`runsc`, `kubernetes`), rlimits | B1 | high | isolation kernel (separate implementer from E1) |
 | 1 | K1 link, kernel side | B1, C1 | high | isolation kernel (third implementer) |
 | 1 | DK1a device addendum (device line) | C1 | docs | device |
@@ -75,22 +78,19 @@ worktree. It is moved to the phase 2 integration worktree when phase 2 opens.
 | 3 | K3 readiness probes | K2 | high | isolation kernel |
 | 3 | H2 chart isolation and device objects | H1, K2, DK1 | high | platform |
 | 3 | DK2 plugin `device-kubernetes` (plugins repo) | DK1 | high | device |
-| 3 | E4 dedicated-server acceptance | E1, E2, E3 | acceptance | platform + coordinator |
+| 3 | E4 dedicated-server acceptance (Alibaba Cloud Linux 4 + Ubuntu) | E1, E2, E3 | acceptance | platform + coordinator |
 | 4 | H3 CI: `helm`, `check:helm-chart`, `helm-smoke`, chart release | H1, H2 | normal | platform |
-| 4 | E5 remove the dedicated userns Engine | E4 passed | normal | isolation kernel |
+| 4 | E5 remove the dedicated userns Engine | E4 | normal | isolation kernel |
 | 5 | K4 k3s + gVisor acceptance; docs rewrite | K1b, K2, K3, H2, H3, DK2 | acceptance | platform + coordinator |
-| 6 | K5 ACK acceptance | K4 | acceptance | platform + coordinator |
 
-Phase 1's PR (B1, E1, E2, E3, then E5) opens once E4 passes. E5 may ride in the same PR or follow
-as a second PR, whichever is ready first after E4. Phase 2's PR opens after K4. K5 runs on the
-released rc, and its fixes ship as follow-up PRs.
+Phase 1 qualifies B1 and E1–E3 together in E4 before retiring the dedicated Engine in E5.
 
 ## Tasks
 
 ### B1: the backend interface (normal)
 
 - **Files:**
-  - `isolated/sandbox.ts`, which moves to `isolated/backends/engine.ts`;
+  - `isolated/sandbox.ts`, wrapped by `isolated/backends/engine.ts`;
   - new `isolated/backend.ts`;
   - `isolated/lanes.ts`, at the `startSandbox` seam;
   - `isolated/pg-multiplexer.ts`, where `openLane` returns a `PgLaneAttachment`;
@@ -141,21 +141,32 @@ released rc, and its fixes ship as follow-up PRs.
 ### P1: personal-mode notice (normal)
 
 - **Files:** the isolation status card and the extension review page in `apps/web`; the i18n
-  catalogues (zh, en); a status field from the kernel's isolation status (`backend: none`),
-  shared with the existing status route.
+  catalogues (zh, en). Use the existing `not_configured` state without a kernel change.
 - **Tests:**
   - A web test renders the notice when no backend is configured and hides it otherwise.
   - The zh copy passes `check:i18n` (平台, 智能体).
+
+### P2: one-command personal trial (high)
+
+- **Files:** new `docker/personal.sh`, `docker/compose.personal.yaml` and
+  `docker/test/personal-smoke.sh`, plus the README quickstart. Keep its Compose project,
+  volumes and private state separate from the server deployment.
+- **Consumes:** release image pins, file secrets, bootstrap, setup and the model-fake flow.
+  The script implements §6 and never changes the server defaults or grants full access.
+- **Tests:** render without any Docker socket variables. Assert loopback-only web, no socket
+  mounts or sandbox services, no secret output and owner-only state. Exercise conflicting ports,
+  missing secrets and a failed readiness check. Run §10 on a clean Mac and confirm the second
+  invocation preserves the first conversation. Review the launcher and secret handling together.
 
 ### E1: guard `runsc` and the stage volume (high)
 
 - **Files:**
   - `isolated/engine-proxy.ts` and `engine-policy.ts` (`HostConfig.Runtime: "runsc"`);
-  - `isolated/backends/engine.ts`, where `assertEngineRuntime` requires
-    `Runtimes.runsc` with `--oci-seccomp` and the #2456 host-fact rule, and the userns check is no
-    longer required;
-  - `docker/compose.extension-isolation.yaml` (the guard on the Compose Engine socket, the stage
-    as a named volume);
+  - `isolated/backends/engine.ts`, where `assertEngineRuntime` takes the configured runtime:
+    `runsc` requires `Runtimes.runsc` with `runtimeArgs` exactly `["--oci-seccomp"]` and no SELinux
+    labelling; `userns` keeps today's checks;
+  - `docker/compose.extension-isolation.yaml` and an opt-in single-Engine overlay (the guard on the
+    Compose Engine socket, the stage as a named volume). The two-Engine layout stays the default;
   - `config/schema.ts`.
 - **Tests:**
   - The guard refuses an Engine without `runsc`, or with `runsc` but no `--oci-seccomp`.
@@ -295,12 +306,11 @@ released rc, and its fixes ship as follow-up PRs.
 
 ## Acceptance (from spec §10)
 
-- **E4:** a SELinux RHEL-family host and a Debian/Ubuntu host from the maintainer. The coordinator
+- **E4:** an Alibaba Cloud Linux 4 test host and an Ubuntu host from the maintainer. The coordinator
   runs it with the platform owner. Results go in `docs/superpowers/plans/kubernetes-isolation-live-acceptance-checklist.md`
   (written in wave 3).
 - **K4:** k3s + gVisor on a disposable VM, steps 1–8.
-- **K5:** ACK `runv` on the maintainer's cluster. No cluster creation by this line, and never
-  load1/2/3, prod or dev.
+- **P2:** clean laptop trial (§10). No acceptance on load1/2/3, prod or dev.
 
 ## Verification ladder
 
@@ -309,4 +319,4 @@ released rc, and its fixes ship as follow-up PRs.
 | Task | implementer | its focused tests (red first for logic), package typecheck, lint |
 | Wave | coordinator | `pnpm verify --fast` on the integration branch |
 | PR | CI | `ci-ok`; `isolation-load` for phase 1; the `helm` job for phase 2; changesets for `@capybara-hq/capybara` (images, chart) and the testing package |
-| Phase | coordinator | release train, then E4 (phase 1), K4 and K5 (phase 2) |
+| Phase | coordinator | release train, then E4 (phase 1), K4 (phase 2) |
