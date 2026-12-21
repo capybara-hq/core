@@ -287,6 +287,11 @@ export const PLATFORM_EXCLUSIONS: readonly {
       "Human security consent: confirms an import review and its revision's permissions together with the platform update it applies, full access with one acknowledgement per realm",
   },
   {
+    route: "GET /api/v1/admin/catalog/items/:itemId/icons/:key",
+    category: "transport",
+    reason: "Serves named plugin icon image bytes",
+  },
+  {
     route: "GET /api/v1/admin/catalog/items/:id/icon",
     category: "transport",
     reason: "Serves icon image bytes",
@@ -326,6 +331,11 @@ export const PLATFORM_EXCLUSIONS: readonly {
     reason: "Serves icon image bytes",
   },
   // org-catalog
+  {
+    route: "GET /api/v1/orgs/:orgId/catalog/:itemId/icons/:key",
+    category: "transport",
+    reason: "Serves named plugin icon image bytes",
+  },
   {
     route: "GET /api/v1/orgs/:orgId/catalog/:itemId/icon",
     category: "transport",

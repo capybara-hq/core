@@ -1,5 +1,24 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.215
+
+### Patch Changes
+
+- 17423fa: Allow up to 10 MiB of files per device service spec in both isolated and full access extensions.
+  Request and reply messages still allow 8 MiB each. Transport rates and device frame limits
+  still apply. Extensions exceeding the file limit now receive the total size and how to reduce it.
+- Updated dependencies [17423fa]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.149
+
+## 0.1.0-rc.214
+
+### Patch Changes
+
+- 90c1056: Add an in-house in-cluster Kubernetes API client to the kernel (pods, leases, PVCs, NetworkPolicies, resource quotas, TokenReview, SelfSubjectAccessReview, watch and `v5.channel.k8s.io` exec) with a pinned cluster CA, token rotation, strict parsing and bounded responses, and `startFakeKubernetes` in `@capybara-hq/testing`.
+- 8df02e2: Declare named light and dark icons in plugin.json and use them in conversation targets and plugin page avatars. Conversation target providers must replace image URLs and inline data with a declared icon key or omit the icon. Existing conversations without a stored key show a neutral avatar.
+- Updated dependencies [8df02e2]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.148
+
 ## 0.1.0-rc.213
 
 ### Patch Changes

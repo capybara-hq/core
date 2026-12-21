@@ -329,7 +329,12 @@ describe("targets and the first message", () => {
       expect.objectContaining({
         extension: EXT,
         label: expect.any(String),
-        target: { key: "echo", label: { zh: "回声", en: "Echo" }, devices: [onDevice(device)] },
+        target: {
+          key: "echo",
+          icon: null,
+          label: { zh: "回声", en: "Echo" },
+          devices: [onDevice(device)],
+        },
       }),
     ]);
     expect(fakeTargetCalls().at(-1)).toEqual({

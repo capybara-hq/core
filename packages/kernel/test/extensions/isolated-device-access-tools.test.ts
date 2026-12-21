@@ -5,18 +5,22 @@ import {
   type ToolCallContext,
 } from "@capybara-hq/plugin-sdk";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { STANDARD_CAPACITY } from "../../src/config/capacity-presets.js";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
 import type { ExtensionEffects } from "../../src/ctx/durable-effects.service.js";
 import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
+import { childDeviceAccess } from "../../src/extensions/isolated/child-device-access.js";
 import {
   BLOCKED_HOST_LIMITS,
   DEVICE_TRANSFER_CHUNK,
+  parseEnsureService,
+  parseUploadOpen,
 } from "../../src/extensions/isolated/codecs/device-access.js";
 import { CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
 import { DEVICE_ACCESS_LANE_BYTES } from "../../src/extensions/isolated/device-access-broker.js";
-import type { Invocation } from "../../src/extensions/isolated/lanes.js";
+import { type Invocation, IsolatedExtensionQuota } from "../../src/extensions/isolated/lanes.js";
 import { IsolationObserver } from "../../src/extensions/isolated/metrics.js";
-import { RpcByteChunk } from "../../src/extensions/isolated/rpc.js";
+import { IsolatedRpcError, RpcByteChunk } from "../../src/extensions/isolated/rpc.js";
 import { createLogger } from "../../src/log.js";
 import { attachCallScope, endCall, markCallLive } from "../../src/tools/call-scope.js";
 
@@ -74,7 +78,11 @@ const report = (body: Record<string, unknown> = {}) => [{ call: identity, hosts,
 beforeEach(() => {
   vi.clearAllMocks();
   allow.mockReturnValue(true);
-  budget = new CodecSinkBudget(1024 * 1024);
+  useBudget(new CodecSinkBudget(1024 * 1024));
+});
+
+function useBudget(replica: CodecSinkBudget) {
+  budget = replica;
   broker = createIsolatedBroker({
     ctx,
     modelUploadBudget: budget,
@@ -87,7 +95,7 @@ beforeEach(() => {
       throw new Error("No keyring in this fixture");
     },
   });
-});
+}
 
 describe("the tool-scoped device access methods of an isolated child (5.1e PR 2)", () => {
   it("runs a report with the invocation's own live call object", async () => {
@@ -376,10 +384,10 @@ describe("the byte methods of an isolated child's device access (5.1e PR 2b)", (
   const end = async (scope: Invocation) => {
     for (const close of [...(scope.cleanup ?? [])]) await close();
   };
-  async function send(scope: Invocation, data: Uint8Array): Promise<string> {
+  async function send(scope: Invocation, data: Uint8Array, files = false): Promise<string> {
     const id = (await broker(
       "broker.deviceAccess.openUpload",
-      [{ call: identity, size: data.byteLength }],
+      [{ call: identity, size: data.byteLength, ...(files && { files: true }) }],
       scope,
       signal,
     )) as string;
@@ -503,23 +511,12 @@ describe("the byte methods of an isolated child's device access (5.1e PR 2b)", (
   it("bounds one lane's uploads to its share of the replica's budget", async () => {
     // the replica's full budget, so only the lane's share can refuse here
     const replica = new CodecSinkBudget();
-    const wide = createIsolatedBroker({
-      ctx,
-      modelUploadBudget: replica,
-      observer: new IsolationObserver("isolated-fixture", "test", () => "other"),
-      plugin: "isolated-fixture",
-      current: allow,
-      network: async () => false,
-      effects: () => ({}) as unknown as ExtensionEffects,
-      keys: () => {
-        throw new Error("No keyring in this fixture");
-      },
-    });
+    useBudget(replica);
     const MAX = DEVICE_SERVICE_MAX_MESSAGE;
     const open = (scope: Invocation) =>
-      wide("broker.deviceAccess.openUpload", [{ call: identity, size: MAX }], scope, signal);
+      broker("broker.deviceAccess.openUpload", [{ call: identity, size: MAX }], scope, signal);
     const call = liveCall();
-    // four invocations at the per-call cap fill org-a's lane (64 MiB)
+    // Four invocations with two maximum-size messages each fill the lane.
     const held: Invocation[] = [];
     for (let i = 0; i < DEVICE_ACCESS_LANE_BYTES / (2 * MAX); i++) {
       const scope = withCleanup(call);
@@ -677,6 +674,175 @@ describe("the byte methods of an isolated child's device access (5.1e PR 2b)", (
     ).rejects.toMatchObject({ code: "refused" });
   });
 
+  const maxFiles = 10 * 1024 * 1024;
+  const service = { name: "browser", runtime: "node" as const, entry: "main.js", args: [] };
+  function child(scope: Invocation, charge?: (bytes: number) => void, childSignal = scope.signal) {
+    return childDeviceAccess(
+      async <T>(
+        domain: string,
+        method: string,
+        args: unknown[],
+        _signal?: AbortSignal | null,
+        chunk?: Uint8Array,
+      ) => {
+        if (chunk) charge?.(chunk.byteLength);
+        return (await broker(
+          `broker.${domain}.${method}`,
+          chunk ? [...args, chunk] : args,
+          scope,
+          signal,
+        )) as T;
+      },
+      () => ({ toolCall: identity, reports: [], signal: childSignal }),
+    );
+  }
+
+  it.each([8 * 1024 * 1024 + 2048, maxFiles])(
+    "uploads %i service file bytes through the child and broker",
+    async (size) => {
+      useBudget(new CodecSinkBudget());
+      const call = liveCall();
+      const input = new Uint8Array(size);
+      input[size - 1] = 73;
+      const reserved: number[] = [];
+      ensureService.mockImplementationOnce(async (_call, spec) => {
+        reserved.push(budget.usedBytes);
+        const file = (spec as { files: Record<string, Uint8Array> }).files["main.js"];
+        expect(file?.byteLength).toBe(size);
+        expect(file?.at(-1)).toBe(73);
+        return status;
+      });
+      await expect(
+        child(withCleanup(call)).ensureService(call, { ...service, files: { "main.js": input } }),
+      ).resolves.toEqual(status);
+      expect(reserved).toEqual([size]);
+      expect(budget.usedBytes).toBe(0);
+    },
+  );
+
+  it("explains a service file rate refusal from a smaller host bucket without retry", async () => {
+    const quota = new IsolatedExtensionQuota(() => ({
+      ...STANDARD_CAPACITY,
+      ingressBytesPerSecond: DEVICE_TRANSFER_CHUNK,
+    }));
+    const lease = quota.process("serving");
+    if (!lease) throw Error("No serving lease");
+    const call = liveCall();
+    const charge = vi.fn((size: number) => {
+      if (!lease.requestBudget.take(size)) throw new IsolatedRpcError("overloaded");
+    });
+    try {
+      await expect(
+        child(withCleanup(call), charge).ensureService(call, {
+          ...service,
+          files: { "main.js": new Uint8Array(DEVICE_TRANSFER_CHUNK) },
+        }),
+      ).rejects.toMatchObject({
+        name: "DeviceAccessError",
+        message:
+          "Service file upload exceeded the RPC rate or capacity limit. Reduce the service files or ask an administrator to check ingressBytesPerSecond.",
+      });
+      expect(charge).toHaveBeenCalledTimes(1);
+      expect(budget.usedBytes).toBe(0);
+      expect(ensureService).not.toHaveBeenCalled();
+    } finally {
+      lease.release();
+    }
+  });
+
+  it("releases the service file upload on abort during a pacing wait", async () => {
+    useBudget(new CodecSinkBudget());
+    const call = liveCall();
+    const controller = new AbortController();
+    const host = new AbortController();
+    const scope = withCleanup(call, { signal: host.signal });
+    const listen = controller.signal.addEventListener.bind(controller.signal);
+    const during: number[] = [];
+    vi.spyOn(controller.signal, "addEventListener").mockImplementation((...args) => {
+      listen(...args);
+      if (args[0] === "abort") {
+        during.push(budget.usedBytes);
+        queueMicrotask(() => {
+          host.abort();
+          controller.abort();
+        });
+      }
+    });
+    await expect(
+      child(scope, undefined, controller.signal).ensureService(call, {
+        ...service,
+        files: { "main.js": new Uint8Array(maxFiles) },
+      }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(during).toEqual([maxFiles]);
+    expect(budget.usedBytes).toBe(0);
+    expect(scope.cleanup?.size).toBe(0);
+    expect(ensureService).not.toHaveBeenCalled();
+    // Reserve the entire lane on the same broker to prove the lane share was also released.
+    const held: Invocation[] = [];
+    for (let remaining = DEVICE_ACCESS_LANE_BYTES; remaining > 0; remaining -= maxFiles) {
+      const next = withCleanup(liveCall());
+      held.push(next);
+      await broker(
+        "broker.deviceAccess.openUpload",
+        [{ call: identity, files: true, size: Math.min(remaining, maxFiles) }],
+        next,
+        signal,
+      );
+    }
+    expect(budget.usedBytes).toBe(DEVICE_ACCESS_LANE_BYTES);
+    for (const next of held) await end(next);
+    expect(budget.usedBytes).toBe(0);
+  });
+
+  it("rejects oversized service file totals before opening an upload", async () => {
+    const call = liveCall();
+    const half = new Uint8Array(maxFiles / 2);
+    await expect(
+      child(withCleanup(call)).ensureService(call, {
+        ...service,
+        files: { "main.js": half, "lib.js": half, extra: new Uint8Array(1) },
+      }),
+    ).rejects.toMatchObject({
+      code: "invalid_request",
+      message:
+        "Service files total 10485761 bytes. Reduce the combined file size to 10485760 bytes or less.",
+    });
+    expect(ensureService).not.toHaveBeenCalled();
+    expect(budget.usedBytes).toBe(0);
+  });
+
+  it("checks service file totals independently of individual lengths and message sizes", () => {
+    const open = { call: identity, size: maxFiles, files: true };
+    expect(parseUploadOpen(open)).toEqual(open);
+    expect(() => parseUploadOpen({ ...open, size: maxFiles + 1 })).toThrow();
+    expect(() => parseUploadOpen({ call: identity, size: 8 * 1024 * 1024 + 1 })).toThrow();
+    const parse = (n: number) =>
+      parseEnsureService({
+        call: identity,
+        spec: {
+          ...service,
+          files: [
+            ["lib.js", 1],
+            ["main.js", n],
+          ],
+        },
+      });
+    expect(parse(maxFiles - 1).spec.files).toHaveLength(2);
+    expect(() => parse(maxFiles)).toThrow();
+  });
+
+  it("refuses to consume a service file upload as a request", async () => {
+    useBudget(new CodecSinkBudget());
+    const scope = withCleanup(liveCall());
+    const upload = await send(scope, new Uint8Array(DEVICE_SERVICE_MAX_MESSAGE + 1), true);
+    await expect(
+      broker("broker.deviceAccess.request", [frame({ upload })], scope, signal),
+    ).rejects.toMatchObject({ code: "refused" });
+    expect(request).not.toHaveBeenCalled();
+    expect(budget.usedBytes).toBe(0);
+  });
+
   it("splits uploaded service files by the frame's ordered manifest", async () => {
     const call = liveCall();
     const scope = withCleanup(call);
@@ -697,7 +863,7 @@ describe("the byte methods of an isolated child's device access (5.1e PR 2b)", (
       ],
     };
     ensureService.mockResolvedValueOnce({ ...status, extra: "dropped" });
-    const upload = await send(scope, all);
+    const upload = await send(scope, all, true);
     await expect(
       broker(
         "broker.deviceAccess.ensureService",
@@ -730,7 +896,7 @@ describe("the byte methods of an isolated child's device access (5.1e PR 2b)", (
       await expect(
         broker(
           "broker.deviceAccess.ensureService",
-          [{ call: identity, spec: bad, upload: await send(scope, bytes(2)) }],
+          [{ call: identity, spec: bad, upload: await send(scope, bytes(2), true) }],
           scope,
           signal,
         ),
@@ -876,7 +1042,7 @@ describe("the byte methods of an isolated child's device access (5.1e PR 2b)", (
     await expect(
       broker(
         "broker.deviceAccess.ensureService",
-        [{ call: identity, spec, upload: await send(scope, bytes(2)) }],
+        [{ call: identity, spec, upload: await send(scope, bytes(2), true) }],
         scope,
         signal,
       ),
@@ -892,7 +1058,7 @@ describe("the byte methods of an isolated child's device access (5.1e PR 2b)", (
       await expect(
         broker(
           "broker.deviceAccess.ensureService",
-          [{ call: identity, spec: bad, upload: await send(scope, bytes(3)) }],
+          [{ call: identity, spec: bad, upload: await send(scope, bytes(3), true) }],
           scope,
           signal,
         ),

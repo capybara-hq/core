@@ -1,5 +1,17 @@
 # @capybara-hq/web
 
+## 0.1.0-rc.244
+
+No changes in this release.
+
+## 0.1.0-rc.243
+
+### Patch Changes
+
+- 8df02e2: Declare named light and dark icons in plugin.json and use them in conversation targets and plugin page avatars. Conversation target providers must replace image URLs and inline data with a declared icon key or omit the icon. Existing conversations without a stored key show a neutral avatar.
+- Updated dependencies [8df02e2]
+  - @capybara-hq/design@0.2.0-rc.74
+
 ## 0.1.0-rc.242
 
 No changes in this release.

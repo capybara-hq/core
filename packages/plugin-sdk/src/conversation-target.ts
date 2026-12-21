@@ -330,6 +330,7 @@ export interface ConversationTargetInfo {
   key: string;
   label: LocalizedName;
   description?: LocalizedName;
+  /** A key in this plugin's plugin.json icons map matching PLUGIN_ICON_KEY_RE. */
   icon?: string;
   devices: TargetDeviceOptions[];
 }

@@ -64,7 +64,11 @@ import {
   type PermissionsMismatch,
 } from "./catalog.service.js";
 import { CatalogScopeService, type ScopePreview } from "./catalog-scope.service.js";
-import { sendCatalogIcon } from "./org-catalog.controller.js";
+import {
+  type NamedIconQuery,
+  NamedIconQueryDto,
+  sendCatalogIcon,
+} from "./org-catalog.controller.js";
 import { OrgCatalogService } from "./org-catalog.service.js";
 import { PlatformImportUpdate, type PlatformImportUpdateResult } from "./platform-import-update.js";
 import { type PluginConfirmResult, PluginImport, type PluginReview } from "./plugin-import.js";
@@ -428,6 +432,19 @@ export class AdminCatalogController {
   @Get("items/:id/icon")
   async icon(@Param("id") id: string, @Res() reply: FastifyReply): Promise<void> {
     await sendCatalogIcon(reply, await this.orgCatalog.icon(id, true));
+  }
+
+  @Get("items/:itemId/icons/:key")
+  async namedIcon(
+    @Param("itemId") itemId: string,
+    @Param("key") key: string,
+    @ZQuery(NamedIconQueryDto) query: z.infer<typeof NamedIconQuery>,
+    @Res() reply: FastifyReply,
+  ): Promise<void> {
+    await sendCatalogIcon(
+      reply,
+      await this.icons.readNamedIcon(itemId, key, query, { kind: "admin" }),
+    );
   }
 
   /**

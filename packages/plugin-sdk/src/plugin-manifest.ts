@@ -104,6 +104,7 @@ export const PLUGIN_MANIFEST_LIMITS = {
   publisherChars: 100,
   displayNameChars: 100,
   pathChars: 512,
+  icons: 32,
   /** Entries of `suggestedAppearance.replacements`. */
   appearanceReplacements: 8,
 } as const;
@@ -193,6 +194,8 @@ export interface PluginManifest {
   displayName?: LocalizedName;
   /** `./…` .svg / .png inside the plugin. */
   icon?: string;
+  /** Named display files, used by conversation targets and client avatars. */
+  icons?: Record<string, string | { light: string; dark?: string }>;
   license?: string;
   /** https URL. */
   homepage?: string;
@@ -428,6 +431,34 @@ const extensionSection = z.strictObject({
   client: clientSection.optional(),
 });
 
+/** Keys of the plugin's own named display files. */
+export const PLUGIN_ICON_KEY_RE = CATALOG_ITEM_NAME_RE;
+
+const iconPath = dotPath("icon").regex(ICON_RE, { message: "icon must be a .svg or .png file" });
+
+/** Named icon paths as declared, including their leading ./ and both schemes. */
+export function pluginIconPaths(m: PluginManifest): string[] {
+  return Object.values(m.icons ?? {}).flatMap((icon) =>
+    typeof icon === "string" ? [icon] : icon.dark ? [icon.light, icon.dark] : [icon.light],
+  );
+}
+
+/** Shared display file checks for pack and import. SVG is never rendered here. */
+export function iconProblem(path: string, data: Uint8Array): string | undefined {
+  const max = CONNECTOR_TEMPLATE_LIMITS.iconBytes;
+  if (data.byteLength > max) return `${path} is larger than ${max} bytes`;
+  if (/\.png$/i.test(path)) {
+    const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+    return sig.every((b, i) => data[i] === b) ? undefined : `${path} is not a PNG image`;
+  }
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(data);
+    return /<svg[\s>/]/i.test(text) ? undefined : `${path} is not an SVG document`;
+  } catch {
+    return `${path} is not a UTF-8 SVG document`;
+  }
+}
+
 const schema = z
   .strictObject({
     $schema: z.string().max(L.pathChars).optional(),
@@ -448,8 +479,21 @@ const schema = z
       }),
     ]),
     displayName: localized.optional(),
-    icon: dotPath("icon")
-      .regex(ICON_RE, { message: "icon must be a .svg or .png file" })
+    icon: iconPath.optional(),
+    // Zod records silently omit __proto__. Reject it before that loses the key.
+    icons: z
+      .preprocess(
+        (v) => (typeof v === "object" && v !== null && Object.hasOwn(v, "__proto__") ? null : v),
+        z
+          .record(
+            z.string().regex(PLUGIN_ICON_KEY_RE),
+            z.union([iconPath, z.strictObject({ light: iconPath, dark: iconPath.optional() })]),
+          )
+          .refine((icons) => Object.keys(icons).length <= L.icons, {
+            message: `at most ${L.icons} named icons`,
+          }),
+      )
+      .meta({ maxProperties: L.icons })
       .optional(),
     license: text(100, "license").optional(),
     homepage: z

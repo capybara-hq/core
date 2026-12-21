@@ -11,8 +11,9 @@ describe("parseCommandLine", () => {
     });
   });
 
-  it("ceiling, policy and keep-awake are unknown commands", () => {
+  it("unrecognized commands are rejected", () => {
     for (const argv of [
+      ["doctor"],
       ["ceiling"],
       ["ceiling", "set", "--network", "open"],
       ["policy"],

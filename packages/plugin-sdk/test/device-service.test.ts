@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   DEVICE_SERVICE_EVENT_SOCKET_ENV,
   DEVICE_SERVICE_FILES_DIGEST_VECTOR,
+  DEVICE_SERVICE_FILES_MAX_BYTES,
   DEVICE_SERVICE_MAX_MESSAGE,
   DEVICE_SERVICE_PLACEMENT_ENV,
   DEVICE_SERVICE_RESTORE_MAX_AGE_MS,
@@ -104,6 +105,7 @@ describe("device service framing", () => {
     expect(DEVICE_SERVICE_STATE_ENV).toBe("CAPYBARA_SERVICE_STATE");
     expect(DEVICE_SERVICE_PLACEMENT_ENV).toBe("CAPYBARA_SERVICE_PLACEMENT");
     expect(LOCAL_AGENT_PLACEMENT_TREE_LIMIT).toBe(4096);
+    expect(DEVICE_SERVICE_FILES_MAX_BYTES).toBe(10 * 1024 * 1024);
     expect(DEVICE_SERVICE_MAX_MESSAGE).toBe(8 * 1024 * 1024);
     expect(SERVICE_CONNECTION_KINDS).toEqual(["request", "stream", "stopTree", "network"]);
   });

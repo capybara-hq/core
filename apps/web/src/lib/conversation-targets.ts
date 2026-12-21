@@ -1,3 +1,4 @@
+import type { AvatarValue } from "@capybara-hq/design";
 import { apiFetch } from "./api";
 import type { LocalizedName } from "./catalog";
 
@@ -33,12 +34,18 @@ export interface TargetDeviceOptions {
   defaults: { model?: string; effort?: string; mode?: string };
 }
 
+/** Catalog display files resolved by the kernel for this target. */
+export type TargetIcon = { light: string; dark?: string } | null;
+
+export function targetAvatar(icon: TargetIcon): AvatarValue {
+  return icon ? { kind: "image", src: icon.light, ...(icon.dark && { darkSrc: icon.dark }) } : null;
+}
+
 export interface ConversationTargetInfo {
   key: string;
   label: LocalizedName;
   description?: LocalizedName;
-  /** An icon URL. */
-  icon?: string;
+  icon: TargetIcon;
   devices: TargetDeviceOptions[];
 }
 

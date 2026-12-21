@@ -1,5 +1,28 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.122
+
+### Patch Changes
+
+- Updated dependencies [17423fa]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.149
+  - @capybara-hq/kernel@0.1.0-rc.215
+  - @capybara-hq/plugin-tools@0.1.0-rc.50
+
+## 0.1.0-rc.121
+
+### Minor Changes
+
+- 90c1056: Add an in-house in-cluster Kubernetes API client to the kernel (pods, leases, PVCs, NetworkPolicies, resource quotas, TokenReview, SelfSubjectAccessReview, watch and `v5.channel.k8s.io` exec) with a pinned cluster CA, token rotation, strict parsing and bounded responses, and `startFakeKubernetes` in `@capybara-hq/testing`.
+
+### Patch Changes
+
+- Updated dependencies [90c1056]
+- Updated dependencies [8df02e2]
+  - @capybara-hq/kernel@0.1.0-rc.214
+  - @capybara-hq/plugin-sdk@0.1.0-rc.148
+  - @capybara-hq/plugin-tools@0.1.0-rc.50
+
 ## 0.1.0-rc.120
 
 ### Patch Changes

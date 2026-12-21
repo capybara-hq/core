@@ -239,6 +239,13 @@ export const DEVICE_SERVICE_INSTALL_KEY_RE = /^[a-z0-9][a-z0-9._+-]{0,127}$/;
 export const DEVICE_SERVICE_MACH_ENV = "CAPYBARA_SERVICE_MACH";
 /** {@link DEVICE_SERVICE_MACH_ENV}'s value for the full Chromium build's Mach services. */
 export const DEVICE_SERVICE_MACH_CHROMIUM = "chromium";
+/**
+ * Maximum combined file size in one service spec (10 MiB). A cold dial-in start must fit
+ * the base64 files and metadata in maxFrameBytes (16 MiB by default). The isolated child
+ * paces file uploads to the default RPC request rate. Lower or shared limits can still
+ * prevent delivery. See #2485.
+ */
+export const DEVICE_SERVICE_FILES_MAX_BYTES = 10 * 1024 * 1024;
 /** The largest message body, in bytes, either side may send on a service connection. */
 export const DEVICE_SERVICE_MAX_MESSAGE = 8 * 1024 * 1024;
 /** The kinds a connection's first message may name. */

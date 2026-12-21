@@ -137,12 +137,14 @@ export function parseDeviceDescriptor(
   checkDeviceProvider(plugin, impl, dialIn);
   const snapshot = {
     [validated]: true as const,
+    local: plugin === "device-local",
     docker: plugin === "device-docker",
     declarations,
     methods: Object.freeze(methodNames.filter((key) => supported.has(key))),
     ...(e2b && { transport: "e2b" as const }),
   };
   Object.defineProperty(snapshot, validated, { enumerable: false });
+  Object.defineProperty(snapshot, "local", { enumerable: false });
   Object.defineProperty(snapshot, "docker", { enumerable: false });
   return Object.freeze(snapshot);
 }
@@ -211,8 +213,14 @@ const roots = object({ workspace: root, skills: root, tmp: root });
 const fence = object({ token: size });
 const fileSystem = object({ id });
 const instance = object({ id, roots: roots.optional() });
-const h = instance.extend({ networkFence: fence.optional() });
-const device = object({ deviceId: id, orgId: id, handle: instance.nullable() });
+const stored = instance.extend({
+  generation: z
+    .string()
+    .regex(/^[0-9]{1,16}$/)
+    .optional(),
+});
+const h = stored.extend({ networkFence: fence.optional() });
+const device = object({ deviceId: id, orgId: id, handle: stored.nullable() });
 const name = z.string().regex(/^cap-device-[a-zA-Z0-9_-]+$/);
 const limits = object({
   cpu: z.number().positive(),
@@ -363,6 +371,14 @@ function checkDeclaredCall(call: DeviceCall, descriptor: ReturnType<typeof parse
     invalid();
   if (call.method === "ensureService" && call.args.spec.host && !d.hostServices) invalid();
   const a = call.args;
+  // Full-access device-local persists its own binding generation. After a placement
+  // change the broker fences by instance creation time and connection instead.
+  // Remove only this validated field from the parsed copy before sending the call.
+  const handle = "h" in a ? a.h : "device" in a ? a.device.handle : null;
+  if (handle?.generation !== undefined) {
+    if (!descriptor.local || !handle.roots) invalid();
+    Reflect.deleteProperty(handle, "generation");
+  }
   if ("req" in a && (a.req.authoritySource !== undefined) !== d.owner) invalid();
   const policy = "req" in a ? a.req.rules : "rules" in a ? a.rules : undefined;
   if (!policy) return;

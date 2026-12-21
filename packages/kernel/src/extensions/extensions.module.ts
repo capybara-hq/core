@@ -32,7 +32,7 @@ import { OrgExtensionConfigs } from "./org-config.js";
 import { OrgOverrides } from "./org-overrides.js";
 import { ExtensionPermissions } from "./permissions.service.js";
 import { PluginGuides } from "./plugin-guides.js";
-import { PluginIcons } from "./plugin-icons.js";
+import { PluginIconsModule } from "./plugin-icons.js";
 import { ExtensionPointDefaults } from "./point-defaults.js";
 import { ExtensionPointServingModule } from "./point-serving.js";
 import { ForcingKeyRetirement } from "./realm-retirement.js";
@@ -51,6 +51,7 @@ import { UsageSubscribersModule } from "./usage-subscribers.js";
  */
 @Module({
   imports: [
+    PluginIconsModule,
     // invalidation hints its writers publish after their commit
     InvalidationHintsModule,
     CapabilityAvailabilityModule,
@@ -97,7 +98,6 @@ import { UsageSubscribersModule } from "./usage-subscribers.js";
     ExtensionAdmin,
     ExtensionAdminOps,
     ExtensionDisplayNames,
-    PluginIcons,
     PluginGuides,
     ExtensionDeploymentConfigService,
     CapacityOverrides,
@@ -126,7 +126,7 @@ import { UsageSubscribersModule } from "./usage-subscribers.js";
     ExtensionAdmin,
     ExtensionAdminOps,
     ExtensionDisplayNames,
-    PluginIcons,
+    PluginIconsModule,
     PluginGuides,
     ExtensionDeploymentConfigService,
     CapacityOverrides,

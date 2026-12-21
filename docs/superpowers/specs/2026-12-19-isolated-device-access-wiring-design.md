@@ -90,9 +90,16 @@ Tool and route invocations have no `CodecInvocation`, so each call's deadline is
 - **Child `timeoutMs`:** clamped to the remaining budget, never extended.
 - **Grant, port, ticket and viewer expiry:** compared with wall-clock time from one injected
   clock, never `performance.now()`.
-- **Bytes:** request and response bytes, and reviewed service files, travel in 64 KiB chunks
-  within `DEVICE_SERVICE_MAX_MESSAGE` (8 MiB) per upload or answer. Up to one chunk travels beside
-  the frame. Larger bodies and files go through an upload bound to the invocation, and a larger
+- **Bytes:** requests and answers each allow `DEVICE_SERVICE_MAX_MESSAGE` (8 MiB). On both
+  execution tiers, sandbox and host service specs allow `DEVICE_SERVICE_FILES_MAX_BYTES`
+  (10 MiB) across all files. The RPC rate budget and device frame limit still apply. An uncached
+  dial-in start carries all base64 files in one frame (16 MiB by default).
+  The child paces each file upload at 90% of the default standard request rate with 512 KiB
+  reserved for control frames. Its receive budget cannot reveal a lower host setting (#2485).
+  Cancellation interrupts the wait. The host remains authoritative and overloads are never retried.
+  The isolated broker binds each upload to its purpose and checks that purpose on consumption.
+  Up to one 64 KiB message chunk travels beside the frame. Larger bodies and service files
+  go through an upload bound to the invocation, and a larger
   answer is read back in order. Each upload or answer reserves its whole size in the replica's
   codec sink budget before anything is allocated, and counts toward a cap of two per invocation
   until it is released. The cap is checked before dispatch. An answer is reserved only after the

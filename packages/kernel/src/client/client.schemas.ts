@@ -16,6 +16,8 @@ export interface ClientFileRef {
 
 /** One extension of a shell read: its build's files and the components the viewer may use. */
 export interface ClientExtensionItem {
+  /** Display files of this exact build, limited to the viewer's catalog access. */
+  icons?: Record<string, { light: string; dark?: string }>;
   plugin: string;
   /** The package sha256: the build id in the file URLs. */
   build: string;

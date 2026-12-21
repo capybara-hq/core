@@ -7,8 +7,10 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   DEVICE_HOST_KEY_PREFIX,
+  DEVICE_SERVICE_FILES_MAX_BYTES,
   type DeviceServiceSpec,
   type PersonalDeviceView,
+  type ToolCallContext,
 } from "@capybara-hq/plugin-sdk";
 import {
   FakeDialInMachine,
@@ -25,6 +27,7 @@ import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { closeKernelApp, kernelAppHttp, kernelAppPort, startKernelApp } from "../../src/app.js";
+import { resolveCapacity, STANDARD_CAPACITY } from "../../src/config/capacity-presets.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ServiceEventProcessor, ServiceEvents } from "../../src/device-access/service-events.js";
@@ -32,17 +35,21 @@ import { DevicesService } from "../../src/devices/devices.service.js";
 import { deviceLeaseKey } from "../../src/dial-in/keys.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { openExtensionCli } from "../../src/extensions/cli.js";
+import { EffectiveConfigs } from "../../src/extensions/effective-config.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
+import { IsolatedLanes } from "../../src/extensions/isolated/lanes.js";
 import { NodeBudgetReader } from "../../src/extensions/isolated/node-budget.js";
 import { resolveUpstreamTarget } from "../../src/extensions/isolated/pg-upstream-target.js";
 import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { fullAccessKey, type RevisionIdentity } from "../../src/extensions/revision-grants.js";
 import { ExtensionRevocations } from "../../src/extensions/revocation.js";
+import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { createLogger } from "../../src/log.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
+import { attachCallScope, endCall, markCallLive } from "../../src/tools/call-scope.js";
 import { UI_CALL_TIMEOUT_MS } from "../../src/ui/time-limits.js";
 import { approveFixture, hostCeiling, hostMachine } from "../device-access/host-fixture.js";
 import { asUser, cookieJar } from "../helpers/http.js";
@@ -136,9 +143,23 @@ const defineExtension = (def) => def;
 export default defineExtension({
   name: ${JSON.stringify(name)}, version: "1.0.0", sdk: "^0.1.0-rc.0",
   provides: ["conversation-target@1"],
-  permissions: { deviceAccess: { services: [SVC], hostServices: [SVC] }, ui: { views: ["page"] } },
+  permissions: { tools: ["cold"], deviceAccess: { services: [SVC, "cold"], hostServices: [SVC] }, ui: { views: ["page"] } },
   ui: [{ id: "page", title: { en: "Agents", zh: "智能体" }, slot: "org.page", kind: "view" }],
   setup(ctx) {
+    ctx.tools.register({ name: "cold", description: "Start the fixture service", inputSchema: { type: "object", properties: {}, additionalProperties: false } }, async (_input, call) => {
+      const files = Object.fromEntries(Array.from({ length: 1024 }, (_, i) => [
+        i === 0 ? "main.mjs" : "lib/" + i + ".mjs",
+        new Uint8Array(${DEVICE_SERVICE_FILES_MAX_BYTES} / 1024).fill(i % 251)
+      ]));
+      try {
+        const result = await ctx.deviceAccess.ensureService(call, {
+          name: "cold", runtime: "node", entry: "main.mjs", args: [], files,
+        });
+        return { content: [{ type: "text", text: result.state }] };
+      } catch (error) {
+        return { content: [{ type: "text", text: (error.cause?.code ?? error.code) + " " + error.message }], isError: true };
+      }
+    });
     ctx.provide("conversation-target@1", {
       async targets() {
         return [{ key: "agent", label: { en: String(process.pid), zh: "智能体" }, devices: [] }];
@@ -193,7 +214,8 @@ const fixtureTgz = (name: string) =>
       manifest: {
         provides: ["conversation-target@1"],
         permissions: {
-          deviceAccess: { services: [SVC], hostServices: [SVC] },
+          tools: ["cold"],
+          deviceAccess: { services: [SVC, "cold"], hostServices: [SVC] },
           ui: { views: ["page"] },
         },
         ui: [{ id: "page", title: { en: "Agents", zh: "智能体" }, slot: "org.page", kind: "view" }],
@@ -401,6 +423,7 @@ interface Machine {
   credential: string;
   ext: string;
   ops: string[];
+  cold?: { paths: number; total: number; last: number | undefined };
   holds: { match: (body: Body) => boolean; reached: () => void; released: Promise<void> }[];
   socket?: FakeDialInMachine;
 }
@@ -411,10 +434,14 @@ type Body = { op?: string; host?: boolean; ifRunning?: boolean };
 const hostStart = (b: Body) => b.op === "service.ensure" && b.host === true && b.ifRunning !== true;
 
 /** Connects the device's machine to `app` (its hello reports the host ceiling). */
-async function connect(m: Machine, app = appA()): Promise<void> {
+async function connect(m: Machine, app = appA(), useLoginLimit = false): Promise<void> {
   const socket = await FakeDialInMachine.connect({
     url: `ws://127.0.0.1:${kernelAppPort(app)}/device/connect`,
     credential: m.credential,
+    // The real device takes its cap from the login grant. The fake otherwise offers just 1 MiB.
+    ...(useLoginLimit && {
+      maxFrameBytes: app.get(KernelConfigService).get().devices.dialIn.maxFrameBytes,
+    }),
     hello: { consent: hostCeiling },
   });
   machines.push(socket);
@@ -428,6 +455,28 @@ async function connect(m: Machine, app = appA()): Promise<void> {
     if (held) {
       held.reached();
       await held.released;
+    }
+    if (body.op === "service.ensure" && !body.host && !body.ifRunning) {
+      const { spec, filesDigest } = raw as {
+        spec: { name: string; files: Record<string, string> };
+        filesDigest: string;
+      };
+      const files = Object.values(spec.files);
+      m.cold = {
+        paths: files.length,
+        total: files.reduce((sum, file) => sum + Buffer.byteLength(file, "base64"), 0),
+        last: Buffer.from(spec.files["lib/1023.mjs"] ?? "", "base64").at(-1),
+      };
+      return {
+        ok: true,
+        result: {
+          name: spec.name,
+          state: "running",
+          startedAt: new Date().toISOString(),
+          stateDir: "/fake/service",
+          filesDigest,
+        },
+      };
     }
     return handler(raw);
   });
@@ -453,7 +502,11 @@ function hold(m: Machine, match: (body: Body) => boolean) {
 }
 
 /** A `fake-dial-in` personal device of `member`'s, its machine connected, consents recorded. */
-async function machineOf(member: Member, ext = EXT, opts: { consent?: boolean } = {}) {
+async function machineOf(
+  member: Member,
+  ext = EXT,
+  opts: { consent?: boolean; useLoginLimit?: boolean } = {},
+) {
   const device = await withOrgScope(orgId, () =>
     appA()
       .get(TransactionHost)
@@ -474,7 +527,7 @@ async function machineOf(member: Member, ext = EXT, opts: { consent?: boolean } 
       }),
   );
   const m: Machine = { ...device, ext, ops: [], holds: [] };
-  await connect(m);
+  await connect(m, appA(), opts.useLoginLimit);
   await approveFixture(db, orgId, m.deviceId, member.accountId, keyOf(ext), spec());
   if (opts.consent !== false) setFakeHostConsent(m.deviceId, keyOf(ext), true);
   return m;
@@ -646,6 +699,54 @@ describe("isolated host services on two replicas (5.1e PR 5)", () => {
     owner = await newMember();
     device = await machineOf(owner);
     own = await conversation(owner.accountId, device.deviceId);
+  });
+
+  it("delivers a cold service at the file limit through the default request bucket and dial-in", async () => {
+    const app = appA();
+    const config = app.get(KernelConfigService).get();
+    expect(resolveCapacity(config.extensionHost?.capacity)).toEqual(STANDARD_CAPACITY);
+    expect(config.devices.dialIn.maxFrameBytes).toBe(16 * 1024 * 1024);
+    const tool = app
+      .get(ExtensionHost)
+      .tools()
+      .find((t) => t.plugin === EXT && t.spec.name === "cold");
+    if (!tool?.isolated) throw Error("Missing isolated fixture tool");
+    const machine = await machineOf(owner, EXT, { useLoginLimit: true });
+    expect(machine.socket?.maxFrameBytes).toBe(16 * 1024 * 1024);
+    const conversationId = await conversation(owner.accountId, machine.deviceId);
+    const effective = await withOrgScope(orgId, () => app.get(EffectiveConfigs).get(orgId, EXT));
+    if (!effective.ok) throw Error("Invalid fixture config");
+    const call: ToolCallContext = {
+      config: effective.config,
+      orgId,
+      accountId: owner.accountId,
+      ownerAccountId: owner.accountId,
+      agentId: randomUUID(),
+      conversationId,
+      rootConversationId: conversationId,
+      callId: randomUUID(),
+      idempotencyKey: randomUUID().replaceAll("-", "").padEnd(64, "0"),
+      signal: new AbortController().signal,
+    };
+    attachCallScope(call, {
+      deadlineAt: performance.now() + config.tools.timeoutMs,
+      runId: randomUUID(),
+      step: 0,
+      rootConversationId: conversationId,
+      unattended: false,
+      agentVersion: 1,
+    });
+    markCallLive(call);
+    const invoke = vi.spyOn(IsolatedLanes.prototype, "invoke");
+    try {
+      const result = await withOrgScope(orgId, () => tool.handler({}, call));
+      expect(invoke.mock.calls.some(([id]) => id === "tool:cold")).toBe(true);
+      expect(result).toMatchObject({ content: [{ type: "text", text: "running" }] });
+      expect(machine.cold).toEqual({ paths: 1024, total: 10 * 1024 * 1024, last: 1023 % 251 });
+    } finally {
+      invoke.mockRestore();
+      endCall(call);
+    }
   });
 
   it("(a) starts the host service from the child and delivers a real event into the owner's conversation, on either replica", async () => {

@@ -5,7 +5,7 @@ See the [delivery plan](../plans/2026-12-21-kubernetes-isolation.md).
 
 | Deployment | Start | Extension execution | Conversation device |
 | --- | --- | --- | --- |
-| Personal (§6) | One command on a laptop | No isolation backend. Each untrusted revision needs explicit full access for each reviewed realm. | The owner's laptop through a separate opt-in connection |
+| Personal (§6) | One command on a laptop | Only the required store runs in a restricted service. Each untrusted revision needs explicit full access for each reviewed realm. | The owner's laptop through a separate opt-in connection |
 | Dedicated Linux host (§4) | Docker Compose | gVisor on the Compose Engine | device-docker on the same Engine under gVisor |
 | Self-managed Kubernetes (§5) | Helm with a NetworkPolicy-enforcing CNI | gVisor on a sandbox node pool | device-kubernetes on the same backend under gVisor |
 
@@ -40,7 +40,7 @@ The reference Helm chart (§8) targets B1. §5.13 records future managed-cluster
 
 | Scenario | Extension isolation | Conversation sandboxes |
 | --- | --- | --- |
-| **Laptop** (macOS / Windows with Docker Desktop, or Linux) | **Not isolated, by design** (§6). Third-party extensions run only after an explicit full-access approval per extension; trusted (bundled, verified official) extensions run as everywhere. Unchanged from today, stated plainly in the status card. | The own-device path (`capybara-device`). Docker devices on Docker Desktop stay refused (`root:root` socket, README.md:92, :1915): deferred non-goal (§12). |
+| **Laptop** (macOS / Windows with Docker Desktop, or Linux) | **No general extension isolation** (§6). The required object store runs separately. Third-party extensions run only after an explicit full-access approval per extension; trusted (bundled, verified official) extensions run as everywhere. | The own-device path (`capybara-device`). Docker devices on Docker Desktop stay refused (`root:root` socket, README.md:92, :1915): deferred non-goal (§12). |
 
 ## 1. What is true today
 
@@ -481,7 +481,12 @@ limit formula counts kernel pods as before.
 ACK serverless pods (ECI virtual nodes) also give per-pod VMs, but their NetworkPolicy path is
 separate and was not confirmed; not a target for v1.
 
-## 6. Personal mode (a laptop: not isolated)
+## 6. Personal mode on a laptop
+
+The [personal storage service](2026-12-21-personal-storage-service-design.md) is required.
+This amendment supersedes revision 4 wherever it implies that the required store can run
+without isolation. Only its pinned provider runs in a dedicated restricted service. Keep
+general extension isolation off and refuse startup on any storage admission failure.
 
 From a published release checkout with Docker Compose available, run `./docker/personal.sh`
 in a POSIX shell on a laptop. The first acceptance target is macOS with Docker Desktop (P2).
@@ -490,7 +495,7 @@ no hand-edited environment file, host daemon changes, sudo, sandbox runtime or m
 
 - Publish only the web endpoint on loopback. Use a dedicated Compose project and private local
   state. No service mounts the Docker socket or starts a device guard, sandbox proxy or isolation
-  daemon. Leave isolation unconfigured. Refuse a remote Docker target or conflicting deployment.
+  daemon. Leave general isolation unconfigured. Refuse a remote Docker target or conflicting deployment.
 - Generate deployment identity and secrets once with owner-only permissions. Use the existing
   file-secret mechanism. Print the localhost setup URL and how to find the private setup token
   file. Keep credentials out of arguments, URLs and logs. Setup still creates the super admin
@@ -502,7 +507,7 @@ no hand-edited environment file, host daemon changes, sudo, sandbox runtime or m
 - After setup, guide the user through the reviewed model-fake path and an `echo:hello` turn.
   Connecting the laptop as an own device is optional and requires separate owner consent.
   The launcher never grants device access or approves third-party extensions.
-- **Third-party extensions run with full access, or not at all.** With no isolation backend
+- **Third-party extensions run with full access, or not at all.** With no general isolation backend
   configured, a third-party revision activates only after an explicit full-access approval of
   that revision (per extension, per realm), as today. Trusted revisions (bundled pins, verified
   official marketplace packages) run as in every deployment.
@@ -515,9 +520,9 @@ no hand-edited environment file, host daemon changes, sudo, sandbox runtime or m
   under its own consent and approval rules. Docker devices on Docker Desktop stay refused (the
   `root:root` socket); E2B works where the laptop reaches it.
 - **Visible.** The isolation status card and the extension review page name the mode: "Personal
-  mode: extensions are not isolated; approving full access trusts the extension with this whole
-  deployment." Wording goes through i18n (zh: 平台, 智能体 rules apply). P1 uses the existing
-  `not_configured` state. A configured backend with failed checks shows the failure.
+  mode runs storage separately. Approving full access trusts the extension with this whole
+  deployment." Wording goes through i18n (zh: 平台, 智能体 rules apply). P1 gives a generic full-access
+  warning for `not_configured`. Only PS5 with verified storage status names personal mode. A configured backend with failed checks shows the failure.
 - **No "dev isolation".** A runc sandbox on Docker Desktop shares the VM kernel with the kernel
   containers and PostgreSQL, so an escape reaches every secret; calling it isolated would be
   wrong. A Linux laptop owner who wants isolation can follow scenario A's `runsc` profile, but
@@ -735,7 +740,7 @@ SA token); no kubeconfig field. The Helm chart (§8) renders all of them from it
 ## 10. Acceptance plan
 
 **Personal (P2).** On a clean Mac with Docker Desktop, start with the single command in §6.
-Check loopback-only publication, absent socket mounts and guard services, private files and
+Check loopback-only publication, no Docker or host socket mounts or guard services, private files and
 redacted output. Complete setup and the model-fake turn without a device. Verify refusal of an
 unapproved third-party revision and separate laptop consent. Stop and repeat the command,
 confirm the same deployment and conversation, then exercise port conflict and missing-key
@@ -830,7 +835,7 @@ All eight questions are closed. Implementation follows the plan.
 - **Docker Desktop.** Admitting Docker Desktop's `root:root` socket (for isolation or for Docker
   conversation sandboxes), a single-user host acknowledgement, and any Docker Desktop specific
   checks. Deferred by the maintainer's direction (former Q4).
-- **A laptop isolation path.** No macOS / Windows gVisor setup script, no Linux-laptop profile
+- **General laptop extension isolation.** No macOS / Windows gVisor setup script, no Linux-laptop profile
   support or testing beyond what scenario A already gives.
 - **ACK serverless pods (ECI).** Their NetworkPolicy path was not confirmed (§5.13).
 - **Per-replica guaranteed quota share.** v2 task V1 (Q3).

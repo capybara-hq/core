@@ -550,10 +550,32 @@ function hostLink(name: "TextLink" | "LinkButton") {
   };
 }
 
+/** Resolve keys only against the calling component's build, never a plugin supplied in props. */
+function HostAvatar(
+  props: Omit<Parameters<typeof Avatar>[0], "value"> & {
+    value: Parameters<typeof Avatar>[0]["value"] | { pluginIcon: string };
+  },
+) {
+  const context = useContext(HostContext);
+  const controls = useClientHostControls();
+  const { value, ...rest } = props;
+  if (!value || !("pluginIcon" in value)) return createElement(Avatar, { ...rest, value });
+  const icons = context && controls.item(context.plugin)?.icons;
+  const key = value.pluginIcon;
+  const icon =
+    icons && typeof key === "string" && Object.hasOwn(icons, key) ? icons[key] : undefined;
+  return createElement(Avatar, {
+    ...rest,
+    value: icon
+      ? { kind: "image", src: icon.light, ...(icon.dark && { darkSrc: icon.dark }) }
+      : null,
+  });
+}
+
 /** The design components a client bundle may use (`DESIGN_SUBSET`; their props are frozen per API). */
 export const HOST_DESIGN: Record<string, ComponentType<never>> = {
   ActionRow,
-  Avatar,
+  Avatar: HostAvatar,
   AvatarStack,
   Badge,
   Board,

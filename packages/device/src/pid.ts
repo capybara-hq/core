@@ -16,6 +16,9 @@ export function pidPath(dir: string): string {
 export type RunningProgram = {
   pid: number;
   version?: string;
+  binPath?: string;
+  nodePath?: string;
+  nodeVersion?: string;
   startedAt?: string;
 };
 
@@ -89,17 +92,21 @@ export function isAlive(pid: number, kill: typeof process.kill = process.kill): 
 }
 
 /**
- * The entry a pid file holds: JSON `{pid, version, startedAt}`, or a bare pid from a program older
- * than the version field. Undefined when it is neither.
+ * JSON with the pid and optional runtime details, or a bare pid from an older program.
+ * Undefined when it is neither.
  */
 export function parsePidFile(raw: string): RunningProgram | undefined {
   const text = raw.trim();
   let pid: number;
   let version: string | undefined;
   let startedAt: string | undefined;
+  let runtime: Pick<RunningProgram, "nodePath" | "nodeVersion" | "binPath"> = {};
   if (text.startsWith("{")) {
     try {
-      const parsed = JSON.parse(text) as { pid?: unknown; version?: unknown; startedAt?: unknown };
+      const parsed = JSON.parse(text) as Partial<Record<keyof RunningProgram, unknown>>;
+      if (typeof parsed.nodePath === "string" && typeof parsed.nodeVersion === "string")
+        runtime = { nodePath: parsed.nodePath, nodeVersion: parsed.nodeVersion };
+      if (typeof parsed.binPath === "string") runtime.binPath = parsed.binPath;
       pid = Number(parsed.pid);
       version = typeof parsed.version === "string" ? parsed.version : undefined;
       startedAt = typeof parsed.startedAt === "string" ? parsed.startedAt : undefined;
@@ -113,6 +120,7 @@ export function parsePidFile(raw: string): RunningProgram | undefined {
   return {
     pid,
     ...(version !== undefined && { version }),
+    ...runtime,
     ...(startedAt !== undefined && { startedAt }),
   };
 }
@@ -148,10 +156,13 @@ export function readRunningPid(dir: string, checks: ProcessChecks = {}): number 
   return readRunning(dir, checks)?.pid;
 }
 
-export function writePid(dir: string, pid: number, version?: string): void {
+export function writePid(dir: string, pid: number, version?: string, binPath?: string): void {
   const entry: RunningProgram = {
     pid,
     ...(version !== undefined && { version }),
+    ...(binPath && { binPath }),
+    nodePath: process.execPath,
+    nodeVersion: process.version,
     startedAt: new Date().toISOString(),
   };
   writePrivate(pidPath(dir), `${JSON.stringify(entry)}\n`);

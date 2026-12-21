@@ -2,6 +2,7 @@
 // cache the layout prefetched (web query cache spec §3), sectioned by day, a chip per agent, the
 // next page read as the list's end nears (no Load more row), the new conversation as the head's
 // primary and the compact FAB, and a row's actions in an action sheet on a long press / right click.
+import { ConversationList } from "@capybara-hq/design";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -175,28 +176,39 @@ describe("/conversations", () => {
     const recent = {
       ...conv("ct", "", "Draft", TODAY),
       agentId: null,
-      external: { extension: "tools", targetKey: "code", label: "Code", state: "idle" },
+      external: {
+        extension: "tools",
+        targetKey: "code",
+        label: "Code",
+        state: "idle",
+        icon: { light: "/code.svg", dark: "/night.svg" },
+      },
       deviceId: "d1",
       kind: "external",
     };
-    stubApi({
+    const calls = stubApi({
       [`GET ${O}/conversations`]: () => json(200, { conversations: [recent], next: null }),
       [`GET ${O}/devices`]: () => json(200, { items: [{ id: "d1", name: "Laptop" }] }),
-      [`GET ${O}/conversation-targets`]: () =>
-        json(200, {
-          targets: [{ extension: "tools", target: { key: "code", icon: "/code.svg" } }],
-        }),
     });
     function Recent() {
-      const agent = useDrawerRecent("o1", "/").items[0]?.agent;
+      const recent = useDrawerRecent("o1", "/");
       return (
-        <span>
-          {agent?.name} {agent?.avatar?.kind === "image" && agent.avatar.src}
-        </span>
+        <ConversationList
+          label="Recent"
+          items={recent.items}
+          state={recent.state}
+          onRetry={recent.onRetry}
+          empty={null}
+        />
       );
     }
     renderPage(<Recent />, { locale: "en" });
-    expect(await screen.findByText("Code · Laptop /code.svg")).toBeTruthy();
+    const row = (await screen.findByText("Code · Laptop")).closest("a");
+    const scheme = document.documentElement.dataset.theme;
+    expect(row?.querySelector("img")?.getAttribute("src")).toBe(
+      scheme === "light" ? "/code.svg" : "/night.svg",
+    );
+    expect(calls.some((c) => c.url.includes("conversation-targets"))).toBe(false);
   });
   it("names target rows by device and filters a target chip on both dimensions", async () => {
     const target = {
@@ -206,13 +218,19 @@ describe("/conversations", () => {
       deviceId: "d1",
       deviceName: "Laptop",
       deviceAvailable: true,
-      icon: "/code.svg",
+      icon: { light: "/group.svg" },
       canNew: true,
     };
     const recent = {
       ...conv("ct", "", "Draft", TODAY),
       agentId: null,
-      external: { extension: "tools", targetKey: "code", label: "Code", state: "idle" },
+      external: {
+        extension: "tools",
+        targetKey: "code",
+        label: "Code",
+        state: "idle",
+        icon: { light: "/code.svg" },
+      },
       deviceId: "d1",
       kind: "external",
     };
@@ -227,12 +245,27 @@ describe("/conversations", () => {
           ],
         }),
       [`GET ${O}/conversations`]: () =>
-        json(200, { conversations: [recent], next: null, total: 1 }),
+        json(200, {
+          conversations: [
+            recent,
+            {
+              ...recent,
+              id: "older",
+              title: "Older draft",
+              external: { ...recent.external, icon: null },
+            },
+          ],
+          next: null,
+          total: 2,
+        }),
     };
     await renderRouteWithCache("/conversations", routes);
     const row = within(list()).getByRole("link", { name: /Draft/ });
     expect(row.textContent).toContain("Code · Laptop");
     expect(row.querySelector("img")?.getAttribute("src")).toBe("/code.svg");
+    const older = within(list()).getByRole("link", { name: /Older draft/ });
+    expect(older.querySelector("img")).toBeNull();
+    expect(older.querySelector('[data-kind="initial"]')?.textContent).toBe("C");
     const calls = stubApi(routes);
     await userEvent.click(screen.getByRole("radio", { name: "Code · Laptop" }));
     await waitFor(() =>

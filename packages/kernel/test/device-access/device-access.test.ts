@@ -448,6 +448,21 @@ describe("ctx.deviceAccess", () => {
     },
   );
 
+  it("rejects oversized service file totals in process before device dispatch", async () => {
+    const spec = echoServiceSpec();
+    const half = new Uint8Array(5 * 1024 * 1024);
+    await expect(
+      ensureServiceInOrg(CALLER, callOf(), {
+        ...spec,
+        files: { [spec.entry]: half, "lib.js": half, extra: new Uint8Array(1) },
+      }),
+    ).rejects.toMatchObject({
+      code: "invalid_request",
+      message:
+        "Service files total 10485761 bytes. Reduce the combined file size to 10485760 bytes or less.",
+    });
+  });
+
   it("reviews a real-layout fake device launch under the device home", async () => {
     const home = await realpath(sandboxRoot);
     await setFakeServiceMode(sandboxRoot, { localDeviceId: s.deviceId });

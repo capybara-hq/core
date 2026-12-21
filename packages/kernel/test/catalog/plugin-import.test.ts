@@ -1012,6 +1012,27 @@ describe("invalid plugins: nothing is written", () => {
         /icons\/bad-icon\.svg is not an SVG document/,
       ],
       [
+        "missing named icon",
+        await skillPlugin("missing-named", { manifest: { icons: { logo: "./missing.svg" } } }),
+        /missing\.svg not found/,
+      ],
+      [
+        "invalid named icon",
+        await skillPlugin("invalid-named", {
+          manifest: { icons: { logo: { light: "./logo.svg", dark: "./dark.png" } } },
+          files: { "logo.svg": SVG_ICON, "dark.png": "fake" },
+        }),
+        /dark\.png is not a PNG/,
+      ],
+      [
+        "large named icon",
+        await skillPlugin("large-named", {
+          manifest: { icons: { logo: "./large.svg" } },
+          files: { "large.svg": SVG_ICON + " ".repeat(65536) },
+        }),
+        /large\.svg is larger/,
+      ],
+      [
         "entry",
         await pluginTgz({
           manifest: { name: "demo-pkg" },
@@ -1199,7 +1220,10 @@ describe("staging cleanup (maintenance job app-staging-cleanup)", () => {
     const icon = (n: number) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${n} ${n}"/>`;
     const sha = (text: string) => createHash("sha256").update(text).digest("hex");
     const withIcon = (name: string, svg: string) =>
-      skillPlugin(name, { manifest: { icon: "./icon.svg" }, files: { "icon.svg": svg } });
+      skillPlugin(name, {
+        manifest: { icon: "./icon.svg", icons: { brand: "./named.svg" } },
+        files: { "icon.svg": svg, "named.svg": icon(5) },
+      });
     const kept = await prepared(await withIcon("icon-kept", icon(2)));
     const swept = await prepared(await withIcon("icon-swept", icon(3)));
     const row = await db
@@ -1216,9 +1240,12 @@ describe("staging cleanup (maintenance job app-staging-cleanup)", () => {
     ).items.map((i) => i.key);
     expect(keys.some((key) => key.endsWith("SKILL.md"))).toBe(true);
     expect(keys.some((key) => key.endsWith("icon.svg"))).toBe(false);
+    expect(keys.some((key) => key.endsWith("named.svg"))).toBe(false);
     const stored = async () =>
       (await db.selectFrom("catalog_files").select("sha256").execute()).map((r) => r.sha256);
-    expect(await stored()).toEqual(expect.arrayContaining([sha(icon(2)), sha(icon(3))]));
+    expect(await stored()).toEqual(
+      expect.arrayContaining([sha(icon(2)), sha(icon(3)), sha(icon(5))]),
+    );
     // icon-swept expires and its icon is old; icon-kept's staging still lists its old icon
     await db
       .updateTable("plugin_import_staging")

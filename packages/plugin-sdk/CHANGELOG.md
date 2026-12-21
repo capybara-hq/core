@@ -1,5 +1,19 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.149
+
+### Patch Changes
+
+- 17423fa: Allow up to 10 MiB of files per device service spec in both isolated and full access extensions.
+  Request and reply messages still allow 8 MiB each. Transport rates and device frame limits
+  still apply. Extensions exceeding the file limit now receive the total size and how to reduce it.
+
+## 0.1.0-rc.148
+
+### Patch Changes
+
+- 8df02e2: Declare named light and dark icons in plugin.json and use them in conversation targets and plugin page avatars. Conversation target providers must replace image URLs and inline data with a declared icon key or omit the icon. Existing conversations without a stored key show a neutral avatar.
+
 ## 0.1.0-rc.147
 
 ### Patch Changes

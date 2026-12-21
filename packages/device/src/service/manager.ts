@@ -106,7 +106,7 @@ export function managerState(where: ServiceWhere, run: RunSystem): ManagerState 
   return { loaded: false };
 }
 
-/** The bin script the installed service file runs, or undefined (no file, or unreadable). */
+/** The fallback bin path recorded in the installed service file, or undefined (no file, or unreadable). */
 export function serviceBinPath(where: ServiceWhere): string | undefined {
   if (!hasLoginService(where.home, where.platform, where.deviceId)) return undefined;
   try {
@@ -119,7 +119,7 @@ export function serviceBinPath(where: ServiceWhere): string | undefined {
   }
 }
 
-/** The node binary the installed service file runs, or undefined (no file, or unreadable). */
+/** The fallback Node path recorded in the installed service file, or undefined (no file, or unreadable). */
 export function serviceNodePath(where: ServiceWhere): string | undefined {
   if (!hasLoginService(where.home, where.platform, where.deviceId)) return undefined;
   try {
@@ -134,7 +134,7 @@ export function serviceNodePath(where: ServiceWhere): string | undefined {
 
 /**
  * The version of the package at `binPath` (`<package>/bin/capybara-device.mjs`), read from its
- * `package.json`: what a restart of the service would run. Undefined when it cannot be read.
+ * `package.json`: the installed version at this path. Undefined when it cannot be read.
  */
 export function packageVersionAt(binPath: string): string | undefined {
   try {

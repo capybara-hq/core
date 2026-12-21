@@ -1340,3 +1340,30 @@ describe("platform credential placement", () => {
     ).not.toEqual([]);
   });
 });
+
+describe("named plugin icons", () => {
+  it("accepts 32 keys, single paths and either variant shape", () => {
+    const icons = {
+      ...Object.fromEntries(Array.from({ length: 30 }, (_, i) => [String(i), "./plain.png"])),
+      ["a".repeat(64)]: { light: "./plain.png" },
+      "code-cli": { light: "./code.svg", dark: "./dark.svg" },
+    };
+    expect(parsePluginManifest(skillsOnly({ icons }))).toMatchObject({ icons });
+    expect(errorsOf(skillsOnly({ icons: { ...icons, more: "./extra.svg" } }))).not.toEqual([]);
+  });
+  it.each(["", "-a", "A", "a_b", "a".repeat(65), "__proto__"])("rejects invalid key %s", (key) => {
+    expect(errorsOf(skillsOnly({ icons: { [key]: "./logo.png" } }))).not.toEqual([]);
+  });
+  it.each([
+    "logo.svg",
+    "./../logo.svg",
+    "./logo.txt",
+    "https://site/x.png",
+    "data:image/svg+xml,a",
+    { dark: "./x.png" },
+    { light: "./x.png", dark: "x.svg" },
+    { light: "./x.svg", other: true },
+  ])("rejects invalid icon %j", (value) => {
+    expect(errorsOf(skillsOnly({ icons: { a: value } }))).not.toEqual([]);
+  });
+});

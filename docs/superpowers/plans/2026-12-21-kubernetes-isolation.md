@@ -1,7 +1,7 @@
 # Plan: Runtime and Deployment
 
 [Revision 4](../specs/2026-12-21-kubernetes-isolation-backend-design.md) covers a one-command
-personal trial without isolation, Docker Compose with gVisor, and self-managed Kubernetes with
+personal trial without general extension isolation, Docker Compose with gVisor, and self-managed Kubernetes with
 gVisor. Extensions and conversation devices share the deployment's sandbox backend. ACK,
 runv and managed-cluster qualification are deferred.
 
@@ -142,20 +142,25 @@ Phase 1 qualifies B1 and E1–E3 together in E4 before retiring the dedicated En
 ### P1: personal-mode notice (normal)
 
 - **Files:** the isolation status card and the extension review page in `apps/web`; the i18n
-  catalogues (zh, en). Use the existing `not_configured` state without a kernel change.
+  catalogues (zh, en). Use `not_configured` for a generic warning only. PS5 requires verified
+  personal storage status before naming the mode.
 - **Tests:**
   - A web test renders the notice when no backend is configured and hides it otherwise.
   - The zh copy passes `check:i18n` (平台, 智能体).
 
 ### P2: one-command personal trial (high)
 
+Release is gated on [PS0–PS6](2026-12-21-personal-storage-service.md). The original launcher
+failed live acceptance because a serving role cannot load the required store without isolation.
+The storage-only service keeps the general extension profile unconfigured.
+
 - **Files:** new `docker/personal.sh`, `docker/compose.personal.yaml` and
   `docker/test/personal-smoke.sh`, plus the README quickstart. Keep its Compose project,
   volumes and private state separate from the server deployment.
 - **Consumes:** release image pins, file secrets, bootstrap, setup and the model-fake flow.
   The script implements §6 and never changes the server defaults or grants full access.
-- **Tests:** render without any Docker socket variables. Assert loopback-only web, no socket
-  mounts or sandbox services, no secret output and owner-only state. Exercise conflicting ports,
+- **Tests:** render without any Docker socket variables. Assert loopback-only web, no host socket
+  mounts or general sandbox services, no secret output and owner-only state. Exercise conflicting ports,
   missing secrets and a failed readiness check. Run §10 on a clean Mac and confirm the second
   invocation preserves the first conversation. Review the launcher and secret handling together.
 

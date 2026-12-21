@@ -1627,6 +1627,9 @@ export const DEVICE_SERVICE_FILES_DIGEST_VECTOR: {
 };
 
 // @public
+export const DEVICE_SERVICE_FILES_MAX_BYTES: number;
+
+// @public
 export const DEVICE_SERVICE_ID_RE: RegExp;
 
 // @public
@@ -3614,6 +3617,9 @@ export interface HttpRouteSchema {
     params?: Record<string, unknown>;
     query?: Record<string, unknown>;
 }
+
+// @public
+export function iconProblem(path: string, data: Uint8Array): string | undefined;
 
 // @public
 export const IDENTITY_EXCHANGE_KEY_PREFIX = "permissions.net.credential-exchange:body-field:identity-source:";
@@ -5631,6 +5637,9 @@ export interface PlatformEmbedClaims extends EmbedClaimsBase {
 export function platformOnly<T extends z.ZodTypeAny>(schema: T): T;
 
 // @public
+export const PLUGIN_ICON_KEY_RE: RegExp;
+
+// @public
 export const PLUGIN_MANIFEST_FILE = ".capybara-plugin/plugin.json";
 
 // @public
@@ -5646,6 +5655,7 @@ export const PLUGIN_MANIFEST_LIMITS: {
     readonly publisherChars: 100;
     readonly displayNameChars: 100;
     readonly pathChars: 512;
+    readonly icons: 32;
     readonly appearanceReplacements: 8;
 };
 
@@ -5709,6 +5719,9 @@ export interface PluginExtensionSection {
 }
 
 // @public
+export function pluginIconPaths(m: PluginManifest): string[];
+
+// @public
 export interface PluginManifest {
     $schema?: string;
     agents?: PluginAgentRef[];
@@ -5721,6 +5734,10 @@ export interface PluginManifest {
     extension?: PluginExtensionSection;
     homepage?: string;
     icon?: string;
+    icons?: Record<string, string | {
+        light: string;
+        dark?: string;
+    }>;
     license?: string;
     name: string;
     publisher: string;
@@ -6334,7 +6351,7 @@ export const SCOPED_SECRET_DECLARATIONS_MAX = 64;
 export const SCOPED_SECRET_NAME_RE: RegExp;
 
 // @public
-export const SDK_VERSION = "0.1.0-rc.147";
+export const SDK_VERSION = "0.1.0-rc.149";
 
 // @public
 export function secret<T extends z.ZodTypeAny>(schema: T): T;

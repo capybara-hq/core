@@ -398,6 +398,9 @@ A failed supervisor never authorizes a switch to in-process execution.
   only through `DeviceServices` (`sandbox/device-services.ts`: `ensure`, `request`, `status`,
   `refresh`, `stop`). Only `ensure` and `request` may resume a suspended instance.
   Use `ifRunning` to apply current service rules without launching a stopped service.
+  Bound the combined service files by `DEVICE_SERVICE_FILES_MAX_BYTES` (10 MiB) and each
+  message by `DEVICE_SERVICE_MAX_MESSAGE` (8 MiB). Account for transport rate budgets and
+  the dial-in frame limit (16 MiB by default, including base64 files on a cold start).
   A running status includes the digest of the files used at launch. Test the digest algorithm against
   `DEVICE_SERVICE_FILES_DIGEST_VECTOR`. Verify new files before replacing the old service.
   For a sandboxed device-local launch, derive the device directory from the workspace home

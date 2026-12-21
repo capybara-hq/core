@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { serviceDeviceId } from "./device-id.js";
 import type { ServiceSpec } from "./launchd.js";
+import { launcherEnv } from "./launcher.js";
 
 export const SYSTEMD_TEMPLATE = "capybara-device@.service";
 
@@ -30,15 +31,16 @@ export function unitWantsLink(home: string, deviceId: string): string {
 
 /** A systemd word: quoted, with `\`, `"` and the specifier `%` escaped. */
 function word(s: string): string {
+  if (/[\r\n]/.test(s)) throw new Error("A service path must fit on one line");
   return `"${s.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("%", "%%")}"`;
 }
 
 /**
- * The systemd user unit template: `node <bin> start --connection %i` (one instance per
+ * The systemd user unit template: `/bin/sh <launcher> start --connection %i` (one instance per
  * connection), restarted on failure, wanted by the default target.
  */
 export function unitContent(spec: ServiceSpec): string {
-  const env = Object.entries(spec.env)
+  const env = Object.entries(launcherEnv(spec))
     .map(([k, v]) => `Environment=${word(`${k}=${v}`)}`)
     .join("\n");
   return `[Unit]
@@ -46,7 +48,7 @@ Description=capybara-device: connects this machine to a Capybara deployment
 After=network-online.target
 
 [Service]
-ExecStart=${word(spec.nodePath)} ${word(spec.binPath)} start --connection %i
+ExecStart="/bin/sh" ${word(spec.launcherPath).replaceAll("$", () => "$$")} start --connection %i
 Restart=on-failure
 RestartSec=5
 ${env}
@@ -56,14 +58,21 @@ WantedBy=default.target
 `;
 }
 
-/** The bin script a unit runs (the second word of `ExecStart`), or undefined. */
-export function unitBinPath(content: string): string | undefined {
-  return unitExecWords(content)?.[1];
+/** The recorded fallback, or the direct command in a pre-launcher unit. */
+function recordedPath(content: string, key: "BIN" | "NODE", index: number) {
+  const args = unitExecWords(content);
+  if (args?.[0] !== "/bin/sh") return args?.[index];
+  const prefix = `Environment="CAPYBARA_FALLBACK_${key}=`;
+  const line = content.split("\n").find((s) => s.startsWith(prefix));
+  return line?.slice(prefix.length, -1).replace(/\\(.)/g, "$1").replaceAll("%%", "%");
 }
 
-/** The node binary a unit runs (the first `ExecStart` word), or undefined. */
+export function unitBinPath(content: string): string | undefined {
+  return recordedPath(content, "BIN", 1);
+}
+
 export function unitNodePath(content: string): string | undefined {
-  return unitExecWords(content)?.[0];
+  return recordedPath(content, "NODE", 0);
 }
 
 function unitExecWords(content: string): string[] | undefined {

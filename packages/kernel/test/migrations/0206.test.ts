@@ -261,10 +261,14 @@ describe("retiring organization extension uploads", () => {
     ]);
     expect(
       (
-        await sql`select version from capybara.catalog_item_versions
-      where item_id = ${DECLARATIVE}::uuid and applied_at is not null`.execute(db)
+        await sql`select version, applied_at is not null as applied from capybara.catalog_item_versions
+      where item_id = ${DECLARATIVE}::uuid order by version`.execute(db)
       ).rows,
-    ).toEqual([{ version: "1" }]);
+    ).toEqual([
+      { version: "1", applied: true },
+      { version: "2", applied: false }, // Pending before migration.
+      { version: "3", applied: false }, // Rejected despite an earlier application.
+    ]);
   });
 
   it("preserves the supported organization notices and rejects the retired kinds", async () => {
