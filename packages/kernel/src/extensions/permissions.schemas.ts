@@ -282,6 +282,7 @@ export interface PermissionReviewView {
    * that runs isolated is unavailable while the supervisor fails).
    */
   isolation: "not_configured" | "available" | "failing" | "unknown";
+  personalStorage?: PersonalStorageStatus;
   /**
    * Where each realm of the revision runs on the host now: the execution decision's mode per realm
    * with the live isolation state (`unknown` counts as failing), so an isolated server realm on a
@@ -367,8 +368,14 @@ export interface IsolationPausedPlugin {
  * nothing. Configured: `available` when every live replica's supervisor passed its checks,
  * `failing` when any did not (`replicas` says which check), `unknown` before any replica probed.
  */
+export interface PersonalStorageStatus {
+  state: "verified" | "unavailable";
+  plugin: "object-store-s3";
+  version?: string;
+}
+
 export type IsolationStatus =
-  | { state: "not_configured" }
+  | { state: "not_configured"; personalStorage?: PersonalStorageStatus }
   | {
       state: "available" | "failing" | "unknown";
       replicas: ReplicaIsolation[];

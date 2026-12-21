@@ -25,8 +25,9 @@ import { ExtensionAdmin } from "./admin-view.js";
 import { ExtensionBlobs } from "./blobs.js";
 import { canonicalJson } from "./config-hash.js";
 import { ExtensionDbLogins } from "./db-logins.js";
+import { placementHost } from "./execution-realm.js";
 import { supersedesCandidate } from "./install-candidate.js";
-import { IsolationStatusReader } from "./isolated/status.js";
+import { IsolationStatusReader, personalStorageStatus } from "./isolated/status.js";
 import { testIsolatedPointsFor } from "./isolation-test-seam.js";
 import { PluginInstallLock } from "./locks.js";
 import {
@@ -49,6 +50,7 @@ import type {
   PermissionReviewView,
   PermissionRevokeResult,
 } from "./permissions.schemas.js";
+import { installedStorage } from "./personal-storage.js";
 import { ExtensionRegistry } from "./registry.js";
 import { ExtensionRevisionApprovals, scopeWider } from "./revision-approvals.js";
 import {
@@ -343,9 +345,12 @@ export class ExtensionPermissions {
       placement: revisionPlacement(
         installed.pkg,
         installed.set,
-        await this.isolation.hostIsolation(),
+        placementHost(await this.isolation.hostIsolation(), review.display.personalStorage),
         testIsolatedPointsFor(this.appOptions, name),
       ),
+      ...(review.display.personalStorage && {
+        personalStorage: await this.localStorageStatus(review.display.personalStorage),
+      }),
       privateEndpoints: privateEndpointReview(
         name,
         permissionKeys(installed.set),
@@ -576,6 +581,9 @@ export class ExtensionPermissions {
       actor,
       actorTokenId: opts.actorTokenId,
       prepared,
+      personalStorage: installed.candidateGeneration
+        ? undefined
+        : await installedStorage(this.kdb, this.blobs, this.config.get(), installed.revision),
       pkg: installed.pkg,
       set: installed.set,
       approvalScope: installed.approvalScope,
@@ -811,10 +819,31 @@ export class ExtensionPermissions {
     return { plugin: name, revision: body.revision, grant: grantSummary(grant), restored };
   }
 
-  /** The deployment-wide isolation status. Not configured: only that, nothing probed or read. */
+  private async localStorageStatus(
+    expected?: import("./personal-storage.js").PersonalStorageIdentity,
+  ) {
+    const active = this.registry.current("object-store-s3");
+    const generation = active?.personalStorageGeneration;
+    if (
+      !active?.personalStorage ||
+      generation === undefined ||
+      !(await active.confirmPersonalStorage(generation).catch(() => false)) ||
+      this.registry.current("object-store-s3") !== active
+    )
+      return personalStorageStatus(undefined);
+    return personalStorageStatus(active, expected);
+  }
+
+  /** The general supervisor and the current replica's fixed store are independent. */
   async isolationStatus(): Promise<IsolationStatus> {
     const { state, replicas, paused } = await this.isolation.replicas();
-    if (state === "not_configured") return { state };
+    if (state === "not_configured")
+      return {
+        state,
+        ...(this.config.get().extensionHost.personalStorage && {
+          personalStorage: await this.localStorageStatus(),
+        }),
+      };
     // org-filter: deployment-wide: the installed brokered pins and enabled extensions' config
     const privateEndpointGaps = await asPlatform("read the private endpoint gaps", () =>
       readDeploymentPrivateEndpointGaps(
@@ -875,6 +904,9 @@ export class ExtensionPermissions {
     await this.assertAlwaysOnApprovalScope(installed);
     return this.reviews.prepare({
       revision: installed.revision,
+      personalStorage: installed.candidateGeneration
+        ? undefined
+        : await installedStorage(this.kdb, this.blobs, this.config.get(), installed.revision),
       pkg: installed.pkg,
       set: installed.set,
       approvalScope: installed.approvalScope,

@@ -7,7 +7,9 @@ import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { type KernelConfig, KernelConfigSchema } from "../src/config/schema.js";
 import { migrate } from "../src/db/migrator.js";
+import { DeploymentProfileLease } from "../src/extensions/deployment-profile.js";
 import type { KernelHttpApp } from "../src/http/app.js";
+import { GracefulShutdown } from "../src/infra/lifecycle/graceful-shutdown.service.js";
 import { KERNEL_MIGRATIONS_DIR, KERNEL_SCHEMA } from "../src/kernel.js";
 import { createLogger, type KernelLogger } from "../src/log.js";
 import { SLOW_GATES_KEY, type SlowGates } from "./fixtures/plugins/slow/index.js";
@@ -167,6 +169,27 @@ afterAll(async () => {
 });
 
 describe("角色与 HTTP", () => {
+  it("closes the serving application on loss of its general profile lease", async () => {
+    const k = await kernel(cfg({ extensions: [fx("fixture")] }));
+    await k.start();
+    const lease = k.app.get(DeploymentProfileLease);
+    const closed = deferred();
+    k.app.get(GracefulShutdown).closeLast(async () => closed.resolve());
+    expect(k.port).toBeGreaterThan(0);
+    const client = new pg.Client({ connectionString: pgc.url });
+    await client.connect();
+    try {
+      await client.query(
+        "UPDATE capybara.extension_profile_leases SET expires_at=clock_timestamp()",
+      );
+      await closed.promise;
+      expect(lease.signal.aborted).toBe(true);
+      expect(k.port).toBeUndefined();
+    } finally {
+      await client.end();
+    }
+  });
+
   it("worker-only serves health only", async () => {
     const k = await kernel(cfg({ roles: ["worker"], extensions: [fx("fixture")] }));
     await k.start();

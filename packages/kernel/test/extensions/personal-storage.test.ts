@@ -1,0 +1,274 @@
+import { createHash } from "node:crypto";
+import { describe, expect, it, vi } from "vitest";
+import { envOverrides } from "../../src/config/env.js";
+import { resolveConfig } from "../../src/config/load.js";
+import { KernelConfigSchema } from "../../src/config/schema.js";
+import * as manifests from "../../src/extensions/bootstrap-manifest.js";
+import {
+  bootstrapBatchHash,
+  bootstrapPinInputs,
+  freshBootstrapReview,
+} from "../../src/extensions/bootstrap-review.js";
+import {
+  DeploymentProfileLease,
+  type ProfileStore,
+} from "../../src/extensions/deployment-profile.js";
+import { personalStorageTreeDigest } from "../../src/extensions/isolated/personal-store/identity.js";
+import { revisionPlacementOf } from "../../src/extensions/isolated/tier.js";
+import {
+  personalStoragePlacement,
+  type StorageCandidate,
+} from "../../src/extensions/personal-storage.js";
+import { pluginTgz } from "../helpers/plugin-packages.js";
+
+const name = "object-store-s3";
+const version = "1.0.0";
+const npm = "@capybara-hq/plugin-object-store-s3";
+const sha512 = "a".repeat(128);
+const integrity = `sha512-${Buffer.from(sha512, "hex").toString("base64")}`;
+const files = new Map([["dist/index.js", "c".repeat(64)]]);
+const identity = {
+  npm,
+  version,
+  integrity,
+  sha256: "b".repeat(64),
+  treeDigest: personalStorageTreeDigest(files),
+  entry: "./dist/index.js",
+};
+const section = {
+  entry: identity.entry,
+  manifest: {
+    name,
+    version,
+    provides: ["object-store@1"],
+    permissions: {},
+    config: { deployment: [] },
+    requires: [],
+    optional: [],
+  },
+};
+const candidate = {
+  name,
+  version,
+  sha512,
+  source: "bootstrap",
+  required: true,
+  sha256: identity.sha256,
+  section,
+  files,
+} as unknown as StorageCandidate;
+describe("personal storage", () => {
+  it("defaults to off and keeps general hosts unchanged", () => {
+    expect(envOverrides({ CAPYBARA_EXTENSION_HOST__PERSONAL_STORAGE: "true" })).toEqual({
+      extensionHost: { personalStorage: true },
+    });
+    expect(KernelConfigSchema.shape.extensionHost.parse({}).personalStorage).toBe(false);
+    expect(
+      KernelConfigSchema.shape.extensionHost.parse({ personalStorage: true }).personalStorage,
+    ).toBe(true);
+    for (const host of ["not_configured", "available"] as const) {
+      expect(bootstrapBatchHash(host, [])).toBe(
+        "bootstrap:v1:" +
+          createHash("sha256")
+            .update(JSON.stringify({ contract: 1, entries: [], host }))
+            .digest("hex"),
+      );
+    }
+    expect(freshBootstrapReview([], "personal_storage").complete).toBe(false);
+  });
+  it("requires the exact archive, entry, reviewed tree, contract and bootstrap source", () => {
+    expect(personalStoragePlacement(candidate, identity)).toEqual(identity);
+    for (const change of [
+      { source: "file" },
+      { source: "extra" },
+      { source: "catalog" },
+      { source: "config" },
+      { required: false },
+      { version: "0.9.0" },
+      { sha512: null },
+      { sha256: "a".repeat(64) },
+      { files: new Map() },
+      { section: { ...section, entry: "./other.js" } },
+      {
+        section: {
+          ...section,
+          manifest: { ...section.manifest, provides: ["object-store@1", "channel@1"] },
+        },
+      },
+      { section: { ...section, client: {} } },
+      {
+        section: {
+          ...section,
+          manifest: { ...section.manifest, permissions: { fullAccess: { rawEgress: true } } },
+        },
+      },
+    ]) {
+      expect(
+        personalStoragePlacement({ ...candidate, ...change } as StorageCandidate, identity),
+      ).toBeUndefined();
+    }
+  });
+});
+
+it("refuses ambiguous settings even for a development deployment", () => {
+  const base = {
+    db: { url: "postgres://u:p@localhost/db" },
+    redis: { url: "redis://localhost:6379" },
+    masterKey: Buffer.alloc(32, 1).toString("base64"),
+  };
+  const personalStorage = true;
+  expect(
+    KernelConfigSchema.parse({ ...base, extensionHost: { personalStorage } }).extensionHost
+      .personalStorage,
+  ).toBe(true);
+  expect(() =>
+    resolveConfig(
+      { ...base, extensionHost: { personalStorage }, extensionPermissions: { autoApprove: true } },
+      {},
+    ),
+  ).toThrow();
+  expect(() =>
+    resolveConfig(
+      {
+        ...base,
+        extensionHost: {
+          personalStorage,
+          isolation: {
+            engineUrl: "http://proxy",
+            image: `sha256:${"a".repeat(64)}`,
+            socketDir: "/run",
+          },
+        },
+      },
+      {},
+    ),
+  ).toThrow(/Personal storage/);
+});
+
+it("binds a different review to a verified synthetic pin, with no general isolation", async () => {
+  const bytes = await pluginTgz({
+    manifest: { name, version },
+    packageName: npm,
+    extension: { manifest: { provides: ["object-store@1"] } },
+  });
+  const pin = {
+    name,
+    version,
+    source: "npm" as const,
+    npm,
+    required: true,
+    integrity: `sha512-${createHash("sha512").update(bytes).digest("base64")}`,
+  };
+  const manifest = { ...(await manifests.readBootstrapManifest()), plugins: [pin] };
+  const archives = new Map([[name, bytes]]);
+  const inputs = () => bootstrapPinInputs(manifest, archives, 1e6);
+  expect(freshBootstrapReview(await inputs(), "personal_storage").complete).toBe(false);
+  const mock = vi.spyOn(manifests, "readBootstrapManifest").mockResolvedValue(manifest);
+  try {
+    const pins = await inputs();
+    const personal = freshBootstrapReview(pins, "personal_storage");
+    expect(personal.complete).toBe(true);
+    const first = personal.entries[0];
+    expect(first?.display?.execution.server).toBe("isolated");
+    expect(first?.display?.personalStorage?.entry).toBe("./dist/index.mjs");
+    const otherName = "independent";
+    const other = await pluginTgz({ manifest: { name: otherName, version }, extension: {} });
+    const extra = await bootstrapPinInputs(
+      {
+        ...manifest,
+        plugins: [
+          {
+            ...pin,
+            name: otherName,
+            npm: "@test/plugin-independent",
+            required: false,
+            integrity: `sha512-${createHash("sha512").update(other).digest("base64")}`,
+          },
+        ],
+      },
+      new Map([[otherName, other]]),
+      1e6,
+    );
+    const batch = freshBootstrapReview([...pins, ...extra], "personal_storage");
+    expect(batch.complete).toBe(true);
+    expect(batch.entries[1]?.display?.execution.server).toBe("full-access");
+    expect(batch.entries[1]?.reviewHash).toBe(
+      freshBootstrapReview(extra, "not_configured").entries[0]?.reviewHash,
+    );
+    expect(
+      freshBootstrapReview(
+        pins.map((p) => ({ ...p, sha512: "0".repeat(128) })),
+        "personal_storage",
+      ).complete,
+    ).toBe(false);
+    for (const mode of ["available", "not_configured"] as const) {
+      const server = freshBootstrapReview(pins, mode);
+      expect(personal.hash).not.toBe(server.hash);
+      expect(first?.reviewHash).not.toBe(server.entries[0]?.reviewHash);
+    }
+    for (const origin of ["extra", "config"] as const) {
+      expect(
+        freshBootstrapReview(
+          pins.map((p) => ({ ...p, origin })),
+          "personal_storage",
+        ).complete,
+      ).toBe(false);
+    }
+    archives.set(name, Buffer.concat([bytes, Buffer.from("changed")]));
+    expect(freshBootstrapReview(await inputs(), "personal_storage").complete).toBe(false);
+  } finally {
+    mock.mockRestore();
+  }
+});
+
+it("refuses revoked or general grants even with matching reviewed bytes", () => {
+  const d = { ...candidate, personalStorage: identity };
+  const grant = {
+    state: "approved" as const,
+    generation: 1,
+    keys: ["provides:object-store@1"],
+    realms: {},
+    disabledKeys: [],
+    retiredKeys: [],
+    retiredForcing: {},
+  };
+  expect(revisionPlacementOf(d, "not_configured", grant).placement).toBe("pending_review");
+  const bound = { ...grant, personalStorage: identity.treeDigest };
+  expect(revisionPlacementOf(d, "not_configured", bound).personalStorage).toEqual(identity);
+  expect(revisionPlacementOf(d, "not_configured", { ...bound, keys: [] }).placement).toBe(
+    "unavailable",
+  );
+  expect(revisionPlacementOf(candidate, "available", bound).placement).toBe("pending_review");
+  expect(revisionPlacementOf(d, "not_configured", { ...bound, state: "revoked" }).placement).toBe(
+    "unavailable",
+  );
+  expect(
+    revisionPlacementOf(d, "not_configured", {
+      ...bound,
+      realms: { server: ["host.no-isolation"] },
+    }).placement,
+  ).toBe("unavailable");
+});
+
+it("rejects a paused process before its watchdog fires and cannot revive on late renewal", async () => {
+  vi.useFakeTimers();
+  try {
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const lease = new DeploymentProfileLease({
+      acquire: async () => "1",
+      renew: () => pending,
+    } as unknown as ProfileStore);
+    await lease.start("available");
+    const renewal = lease.renew();
+    vi.setSystemTime(Date.now() + 5001);
+    expect(() => lease.assertFresh()).toThrow();
+    expect(lease.signal.aborted).toBe(true);
+    finish();
+    await expect(renewal).rejects.toThrow();
+  } finally {
+    vi.useRealTimers();
+  }
+});

@@ -112,6 +112,7 @@ export interface ReviewRow extends PurposeRow {
 }
 
 export interface ReviewInput extends PlatformReview {
+  personalStorage?: import("./personal-storage.js").PersonalStorageIdentity | undefined;
   revision: RevisionIdentity;
   set: PermissionSet;
   /** Where the revision runs: computed here from the set, so it cannot disagree with it. */
@@ -142,6 +143,7 @@ export interface ReviewInput extends PlatformReview {
 }
 
 export interface ReviewDisplay {
+  personalStorage?: import("./personal-storage.js").PersonalStorageIdentity;
   contract: number;
   catalog: number;
   revision: RevisionIdentity;
@@ -273,6 +275,7 @@ export function reviewDisplay(input: ReviewInput): ReviewDisplay {
   const current = new Set(rows.map((row) => row.key));
   return {
     contract: REVIEW_CONTRACT_VERSION,
+    ...(input.personalStorage && { personalStorage: input.personalStorage }),
     catalog: PERMISSION_CATALOG_VERSION,
     revision: { ...input.revision },
     rows: reviewRows,

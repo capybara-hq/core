@@ -143,6 +143,7 @@ type ReviewProps = {
   review: RevisionPermissionReview;
   /** The live placement (the confirm page); without it the review display's own modes. */
   placement?: ReviewPlacement | undefined;
+  serverPlacementUnverified?: boolean;
   /** The host's isolation state now (the confirm page). */
   isolation?: ExtensionPermissionReview["isolation"] | undefined;
   version?: string | undefined;
@@ -212,6 +213,7 @@ function usePermissionReviewParts({
   platformConsent,
   review,
   placement,
+  serverPlacementUnverified,
   isolation,
   version,
   clientFiles,
@@ -265,9 +267,20 @@ function usePermissionReviewParts({
       title: t("placementTitle"),
       body: (
         <ItemList label={t("placementTitle")}>
-          {model.realms.map((row) => (
-            <RealmItem key={row.realm} row={row} isolation={isolation} familyLabel={familyLabel} />
-          ))}
+          {model.realms.map((row) =>
+            serverPlacementUnverified && row.realm === "server" ? (
+              <ItemListItem key={row.realm} title={t("realmName.server")}>
+                <Text variant="prose">{t("serverUnverified")}</Text>
+              </ItemListItem>
+            ) : (
+              <RealmItem
+                key={row.realm}
+                row={row}
+                isolation={isolation}
+                familyLabel={familyLabel}
+              />
+            ),
+          )}
         </ItemList>
       ),
     },

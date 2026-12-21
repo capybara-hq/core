@@ -21,7 +21,8 @@ import { ExtensionBlobs } from "./blobs.js";
 import type { MergedBootstrapEntry, MergedBootstrapManifest } from "./bootstrap-extra.js";
 import { resolveBootstrapPackages, scanOfflineDir } from "./bootstrap-packages.js";
 import { ExtensionDbLogins } from "./db-logins.js";
-import type { HostIsolation } from "./execution-realm.js";
+import { ProfileStore } from "./deployment-profile.js";
+import { type HostIsolation, placementHost } from "./execution-realm.js";
 import { deploymentConfigIsolatable, unbrokeredSecretFields } from "./isolated/admission.js";
 import { readConfiguredExtensionPackage } from "./isolated/configured-package.js";
 import { IsolationStatusReader } from "./isolated/status.js";
@@ -33,6 +34,12 @@ import {
   permissionSetOfPackage,
   readExtensionPackage,
 } from "./package.js";
+import {
+  type PersonalStorageIdentity,
+  profileKey,
+  STORAGE_PLUGIN,
+  verifyStorageArchive,
+} from "./personal-storage.js";
 import { readPlatformReview } from "./platform-route-review.js";
 import { type ReviewDisplay, reviewDisplay, revisionReviewHash } from "./review-hash.js";
 import { ExtensionRevisionApprovals } from "./revision-approvals.js";
@@ -86,12 +93,13 @@ import {
 /** Bump when the batch's shape or the meaning of a field changes. */
 export const BOOTSTRAP_REVIEW_CONTRACT = 1;
 
+export type BootstrapProfile = HostIsolation | "personal_storage";
 /** Where a reviewed revision comes from. */
 export type BootstrapRevisionOrigin = "manifest" | "extra" | "config";
 
 /** A revision's archive as the review read it. */
 export type BootstrapArtifact =
-  | { kind: "extension"; pkg: ExtensionPackage }
+  | { kind: "extension"; pkg: ExtensionPackage; personalStorage?: PersonalStorageIdentity }
   | { kind: "declarative" }
   | { kind: "unavailable"; problem: string };
 
@@ -168,7 +176,7 @@ export interface BootstrapReviewEntry {
 export interface BootstrapReview {
   /** `bootstrap:v<contract>:<sha256 hex>`. */
   hash: string;
-  host: HostIsolation;
+  host: BootstrapProfile;
   entries: BootstrapReviewEntry[];
   /** Every archive was read: only a complete review can be approved. */
   complete: boolean;
@@ -305,7 +313,7 @@ function scopeOf(input: Pick<BootstrapRevisionInput, "scope">): ApprovalScope {
 export function bootstrapRevisionDisplay(
   input: BootstrapRevisionInput & { artifact: { kind: "extension" } },
   o: {
-    host: HostIsolation;
+    host: BootstrapProfile;
     origins?: PlatformReview;
     authority: GrantAuthority;
     previous: RevisionGrant | undefined;
@@ -316,10 +324,23 @@ export function bootstrapRevisionDisplay(
   },
 ): ReviewDisplay {
   const { section } = input.artifact.pkg;
+  const identity = input.artifact.personalStorage;
+  const personalStorage =
+    o.host === "personal_storage" &&
+    input.origin === "manifest" &&
+    input.required &&
+    input.name === STORAGE_PLUGIN &&
+    identity?.version === input.version &&
+    identity.sha256 === input.artifact.pkg.sha256 &&
+    identity.entry === section.entry &&
+    integrityHex(identity.integrity) === input.sha512
+      ? identity
+      : undefined;
   return reviewDisplay({
     revision: { plugin: input.name, version: input.version, sha512: input.sha512 },
     set: permissionSetOfPackage(input.artifact.pkg),
-    host: o.host,
+    host: placementHost(o.host, personalStorage),
+    personalStorage,
     ...o.origins,
     server: true,
     client: section.client !== undefined ? {} : undefined,
@@ -390,7 +411,7 @@ export async function bootstrapPinInputs(
  */
 export function freshBootstrapReview(
   inputs: readonly BootstrapRevisionInput[],
-  host: HostIsolation,
+  host: BootstrapProfile,
 ): BootstrapReview {
   const entries: BootstrapReviewEntry[] = inputs.map((input) => {
     const base = {
@@ -418,8 +439,24 @@ export function freshBootstrapReview(
     hash: bootstrapBatchHash(host, entries),
     host,
     entries,
-    complete: entries.every((e) => e.status !== "unavailable"),
+    complete: validProfile(host, entries) && entries.every((e) => e.status !== "unavailable"),
   };
+}
+
+/** Personal batches must have exactly one verified required store. */
+function validProfile(host: BootstrapProfile, entries: BootstrapReviewEntry[]) {
+  if (host !== "personal_storage") return true;
+  const stores = entries.filter((e) => e.name === STORAGE_PLUGIN);
+  const store = stores[0];
+  return (
+    stores.length === 1 &&
+    !!store?.display?.personalStorage &&
+    store.origin === "manifest" &&
+    store.required &&
+    store.display.execution.server === "isolated" &&
+    store.display.execution.confirmable &&
+    !Object.keys(store.display.execution.realms).length
+  );
 }
 
 /** The status of a reviewed revision without a grant of its own (the live and fresh reviews share it). */
@@ -433,7 +470,7 @@ function ungrantedStatus(display: ReviewDisplay): BootstrapEntryStatus {
 
 /** The batch hash: the ordered batch, each revision's identity and display hash, the host. */
 export function bootstrapBatchHash(
-  host: HostIsolation,
+  host: BootstrapProfile,
   entries: readonly Pick<
     BootstrapReviewEntry,
     | "name"
@@ -481,15 +518,36 @@ export function bootstrapBatchHash(
 
 /** The pin's archive read as an extension, a declarative plugin, or unavailable. */
 export async function classifyBootstrapArchive(
-  e: Pick<MergedBootstrapEntry, "source">,
+  e: Pick<MergedBootstrapEntry, "source"> & Partial<MergedBootstrapEntry>,
   bytes: Uint8Array,
   maxBytes: number,
 ): Promise<BootstrapArtifact> {
   try {
-    return {
-      kind: "extension",
-      pkg: await readExtensionPackage(bytes, { maxBytes, hostSdkVersion: SDK_VERSION }),
-    };
+    const pkg = await readExtensionPackage(bytes, { maxBytes, hostSdkVersion: SDK_VERSION });
+    if (
+      e.name === STORAGE_PLUGIN &&
+      e.required &&
+      e.source === "npm" &&
+      e.version &&
+      e.integrity &&
+      e.npm === pkg.packageJson.name
+    ) {
+      const identity = await verifyStorageArchive(
+        {
+          name: e.name,
+          version: e.version,
+          source: "bootstrap",
+          required: true,
+          sha256: pkg.sha256,
+          sha512: integrityHex(e.integrity),
+          section: pkg.section,
+        },
+        bytes,
+        maxBytes,
+      ).catch(() => undefined);
+      if (identity) return { kind: "extension", pkg, personalStorage: identity };
+    }
+    return { kind: "extension", pkg };
   } catch (err) {
     if (err instanceof ExtensionPackageError && err.code === "extension.no_extension") {
       return { kind: "declarative" };
@@ -531,6 +589,7 @@ export class BootstrapReviewService {
     @Optional()
     @Inject(KERNEL_APP_OPTIONS)
     private readonly appOptions?: KernelIsolationTestSeams,
+    @Optional() @Inject(ProfileStore) private readonly profiles?: ProfileStore,
   ) {}
 
   /**
@@ -538,7 +597,8 @@ export class BootstrapReviewService {
    * IsolationStatusReader.reviewProfile}: the isolation supervisor configured on any live replica),
    * as the permission reviews and the start gate read it; without the reader, this process's config.
    */
-  async host(): Promise<HostIsolation> {
+  async host(): Promise<BootstrapProfile> {
+    if (this.config.get().extensionHost?.personalStorage) return "personal_storage";
     if (this.isolation) return this.isolation.reviewProfile();
     return this.config.get().extensionHost.isolation ? "available" : "not_configured";
   }
@@ -694,13 +754,13 @@ export class BootstrapReviewService {
       hash: bootstrapBatchHash(host, entries),
       host,
       entries,
-      complete: entries.every((e) => e.status !== "unavailable"),
+      complete: validProfile(host, entries) && entries.every((e) => e.status !== "unavailable"),
     };
   }
 
   private async entry(
     input: BootstrapRevisionInput,
-    host: HostIsolation,
+    host: BootstrapProfile,
     authority: GrantAuthority,
   ): Promise<BootstrapReviewEntry> {
     const base = {
@@ -741,7 +801,8 @@ export class BootstrapReviewService {
     // newer kernel derives from the same package)
     const reviewGap =
       live !== undefined &&
-      (Object.keys(unreviewedForcing({ fullAccess: display.execution.realms }, live)).length > 0 ||
+      (live.personalStorage !== display.personalStorage?.treeDigest ||
+        Object.keys(unreviewedForcing({ fullAccess: display.execution.realms }, live)).length > 0 ||
         display.rows.some((row) => !live.keys.includes(row.key)));
     // a grant narrower than the scope of an entry that serves every org (a named grant of a plugin
     // now required, builtin or config-declared): reviewed again for every org. Such an entry
@@ -774,8 +835,10 @@ export class BootstrapReviewService {
         ...withdrawn,
         // admission serves it only while it covers every forced realm (none revoked)
         serving:
+          (!display.personalStorage ||
+            (live.state === "approved" && !Object.keys(live.realms).length)) &&
           Object.keys(uncoveredForcing({ fullAccess: display.execution.realms }, live)).length ===
-          0,
+            0,
       };
     }
     if (live) {
@@ -883,6 +946,11 @@ export class BootstrapReviewService {
     // One batch approval at a time: replicas applying the same preseed do not audit twice
     await this.xactLock.lock("capybara.bootstrap-approve");
     const review = await this.review(inputs);
+    if (!validProfile(review.host, review.entries))
+      throw new BootstrapReviewError(
+        "incomplete",
+        "Personal storage requires the verified built-in storage pin and an isolated contract",
+      );
     if (!review.complete) {
       throw new BootstrapReviewError(
         "incomplete",
@@ -913,6 +981,16 @@ export class BootstrapReviewService {
       );
     }
     const { reopened, ...done } = await this.grantAll(review, inputs, via, restore);
+    const store = review.entries.find(
+      (e) => e.name === STORAGE_PLUGIN && e.origin === "manifest" && e.required,
+    );
+    if (
+      this.profiles &&
+      store &&
+      (via === "cli" || done.granted.some((g) => g.name === STORAGE_PLUGIN))
+    ) {
+      await this.profiles.approve(await profileKey(review.host), review.hash);
+    }
     if (restore.length === 0) return done;
     // read again: a generation this approval just opened carries the revocations it restores
     const after = new Map((await this.review(inputs)).entries.map((e) => [e.name, e] as const));
@@ -1083,6 +1161,7 @@ export class BootstrapReviewService {
           purposes: e.display.rows.map(({ key, zh, en }) => ({ key, zh, en })),
           realms: e.display.execution.realms,
           reviewHash: e.reviewHash,
+          personalStorage: e.display.personalStorage?.treeDigest,
           approvalScope: scopeOf(input),
           source: SOURCE[via],
           publisher: { evidence: e.origin === "config" ? "none" : "pin_only" },
@@ -1136,6 +1215,7 @@ export class BootstrapReviewService {
           actor: via === "auto" ? "auto" : `operator (${via})`,
           batchHash: review.hash,
           reviewHash: e.reviewHash,
+          personalStorage: e.display.personalStorage?.treeDigest,
           realms: grant.realms,
           keys: grant.keys,
         },
@@ -1279,6 +1359,7 @@ export class BootstrapReviewService {
         )
         .map((e) => `${e.name}@${e.version}`),
     );
+    if (!validProfile(review.host, review.entries)) missing.add(STORAGE_PLUGIN);
     const installs = await this.approvals.startGate();
     for (const d of installs.missingRequired) {
       missing.add(`${d.revision.plugin}@${d.revision.version}`);

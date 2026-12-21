@@ -1,3 +1,4 @@
+import type { PersonalStorageStatus } from "./admin-isolation";
 import { ApiClientError } from "./api";
 
 // The web projection of the draft permission review contract in core #1474.
@@ -79,6 +80,7 @@ export interface ExtensionPermissionReview {
   scopeOrgNames?: string[];
   clientFiles?: { path: string; size: number }[];
   isolation: "not_configured" | "available" | "failing" | "unknown";
+  personalStorage?: PersonalStorageStatus;
   /** Where each realm runs on the host now (live isolation; not bound by the review hash). */
   placement: ReviewPlacement;
   /** The private endpoint aliases as this deployment configures them (not bound by the hash). */

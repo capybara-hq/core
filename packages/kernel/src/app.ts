@@ -118,6 +118,7 @@ export async function buildKernelApp(
         },
         app,
       ),
+      () => closeKernelApp(app),
     );
     setupSwagger(app, config.http.swagger);
   } catch (e) {

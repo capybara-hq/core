@@ -804,6 +804,9 @@ interface RevisionOptions {
   declaresTables?: boolean | undefined;
   /** The host's sandbox backend, the extension host incarnation and the reviewed package tree. */
   backend: IsolatedLaneOptions["backend"];
+  profile?: IsolatedLaneOptions["profile"];
+  /** Verify the dedicated login, but never construct a PostgreSQL lane for this provider. */
+  deploymentOnly?: boolean;
   session: IsolatedLaneOptions["session"];
   package: IsolatedLaneOptions["package"];
   /** `extensionHost.isolation.postgresSocket`, absent for a TCP upstream. */
@@ -957,6 +960,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
     allowInsecureLoopback: options.allowInsecureLoopback ?? false,
   });
   await verifyDatabase(options, upstream);
+  options.profile?.assertFresh();
   const database = new URL(identity.url);
   // The password stays in the host: the gate logs in upstream with it, the child gets tokens.
   const childUrl = childSocketUrl(identity.url, upstream.port);
@@ -1076,9 +1080,10 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
       const instance = new IsolatedLanes({
         ...(model && { modelProvider: model }),
         backend: options.backend,
+        profile: options.profile,
         session: options.session,
         package: options.package,
-        postgres: upstream,
+        postgres: options.deploymentOnly ? undefined : upstream,
         revision: options.revision,
         socketDir: options.socketDir,
         manifest: section.manifest,

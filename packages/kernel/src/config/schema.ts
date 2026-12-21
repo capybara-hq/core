@@ -642,6 +642,12 @@ export const KernelConfigSchema = z.strictObject({
     .meta(meta({ description: "Deployment-level config keyed by extension name" })),
   extensionHost: z
     .strictObject({
+      personalStorage: platformOnly(z.boolean().default(false)).meta(
+        meta({
+          description:
+            "Run only the required release-pinned object store in the personal storage service. Requires a restart, general isolation off and automatic approvals off.",
+        }),
+      ),
       dir: z
         .string()
         .min(1)

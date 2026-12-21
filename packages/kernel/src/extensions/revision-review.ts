@@ -22,6 +22,7 @@ import {
   type ExecutionInput,
   executionDecision,
   type HostIsolation,
+  placementHost,
   type RealmPlacement,
 } from "./execution-realm.js";
 import { deploymentConfigIsolatable, unbrokeredSecretFields } from "./isolated/admission.js";
@@ -119,6 +120,7 @@ export type RevisionGrantOutcome =
   | { status: "skipped"; reason: string };
 
 export interface RevisionReviewInput extends PlatformReview {
+  personalStorage?: import("./personal-storage.js").PersonalStorageIdentity | undefined;
   revision: RevisionIdentity;
   pkg: Pick<ExtensionPackage, "section">;
   set: PermissionSet;
@@ -232,7 +234,9 @@ export function buildRevisionReview(input: RevisionReviewInput): RevisionReview 
   const ownUncovered = ownLive ? unreviewedForcing(decision, own) : {};
   // a key of this review its grant never reviewed (no revoked key counts: only a review restores)
   const ownMissing = ownLive ? rows.map((r) => r.key).filter((key) => !own.keys.includes(key)) : [];
-  const realmsUncovered = Object.keys(ownUncovered).length > 0 || ownMissing.length > 0;
+  const profileChanged = ownLive && own.personalStorage !== input.personalStorage?.treeDigest;
+  const realmsUncovered =
+    profileChanged || Object.keys(ownUncovered).length > 0 || ownMissing.length > 0;
   const scopeWidened = ownLive && !realmsUncovered && scopeWider(approvalScope, own.approvalScope);
   // A generation revoked key by key (or partly, then whole): a review reopens it with those keys
   // still revoked, since only an explicit restore lifts them (the grant store carries them over).
@@ -265,27 +269,29 @@ export function buildRevisionReview(input: RevisionReviewInput): RevisionReview 
           ? ownCarries
             ? `its grant is revoked; a new review restores it, but ${carried.join(", ")} stay revoked until restored`
             : `its grant is ${own.state}; only a new review restores it`
-          : realmsUncovered
-            ? Object.keys(ownUncovered).length > 0
-              ? `its grant does not cover full access for ${Object.entries(ownUncovered)
-                  .map(([realm, keys]) => `${realm} (${(keys ?? []).join(", ")})`)
-                  .join(", ")}; review it`
-              : `its grant never reviewed ${ownMissing.join(", ")}; review it`
-            : scopeWidened
-              ? `the live grant of this revision covers the ${own.approvalScope.mode} scope only; review the ${approvalScope.mode} scope`
-              : // a rollback is served only under the selected revision's own grant, never continuity
-                lower
-                ? "a version below the approved one is a rollback: it needs its own grant"
-                : previous
-                  ? continuityProblem(previous, {
-                      purposes: rows,
-                      realms: decision.fullAccess,
-                      approvalScope,
-                      publisher: input.publisher,
-                    })
-                  : refusedAuto(input.previous)
-                    ? `the approved revision's grant was made by automatic approval, which does not count here (${input.autoRefused})`
-                    : "there is no approved revision to continue";
+          : profileChanged
+            ? "The storage placement changed. Review this revision again."
+            : realmsUncovered
+              ? Object.keys(ownUncovered).length > 0
+                ? `its grant does not cover full access for ${Object.entries(ownUncovered)
+                    .map(([realm, keys]) => `${realm} (${(keys ?? []).join(", ")})`)
+                    .join(", ")}; review it`
+                : `its grant never reviewed ${ownMissing.join(", ")}; review it`
+              : scopeWidened
+                ? `the live grant of this revision covers the ${own.approvalScope.mode} scope only; review the ${approvalScope.mode} scope`
+                : // a rollback is served only under the selected revision's own grant, never continuity
+                  lower
+                  ? "a version below the approved one is a rollback: it needs its own grant"
+                  : previous
+                    ? continuityProblem(previous, {
+                        purposes: rows,
+                        realms: decision.fullAccess,
+                        approvalScope,
+                        publisher: input.publisher,
+                      })
+                    : refusedAuto(input.previous)
+                      ? `the approved revision's grant was made by automatic approval, which does not count here (${input.autoRefused})`
+                      : "there is no approved revision to continue";
   const consent: RevisionReview["consent"] =
     ownLive && !realmsUncovered && !scopeWider(approvalScope, own.approvalScope)
       ? { kind: "granted", generation: own.generation }
@@ -304,6 +310,7 @@ export function buildRevisionReview(input: RevisionReviewInput): RevisionReview 
     revision: input.revision,
     set: input.set,
     host: input.host,
+    personalStorage: input.personalStorage,
     server,
     client,
     configSchemaIsolatable,
@@ -481,7 +488,7 @@ export class RevisionReviews {
       ...input,
       ...(await this.reviewedOrigin(input.revision.plugin)),
       testIsolatedPoints: this.testPoints(input.revision),
-      host: await this.isolation.reviewProfile(),
+      host: placementHost(await this.isolation.reviewProfile(), input.personalStorage),
       previous: await this.previousGrant(input.revision.plugin, input.revision),
       own: await this.grants.get(input.revision),
       autoRefused: autoGrantRefusal(),
@@ -499,6 +506,7 @@ export class RevisionReviews {
     actor: string | null;
     actorTokenId?: string | undefined;
     prepared: RevisionReview;
+    personalStorage?: import("./personal-storage.js").PersonalStorageIdentity | undefined;
     pkg: Pick<ExtensionPackage, "section">;
     set: PermissionSet;
     approvalScope: ApprovalScope;
@@ -514,7 +522,7 @@ export class RevisionReviews {
     replaceScope?: boolean;
   }): Promise<RevisionGrantOutcome | "stale"> {
     const { prepared } = input;
-    const host = await this.isolation.reviewProfile();
+    const host = placementHost(await this.isolation.reviewProfile(), input.personalStorage);
     const previous = await this.previousGrant(
       prepared.revision.plugin,
       prepared.revision,
@@ -528,6 +536,7 @@ export class RevisionReviews {
       autoRefused,
       testIsolatedPoints,
       revision: prepared.revision,
+      personalStorage: input.personalStorage,
       pkg: input.pkg,
       set: input.set,
       host,
@@ -567,6 +576,7 @@ export class RevisionReviews {
       purposes: rows,
       realms: decision.fullAccess,
       reviewHash: chosen.hash,
+      personalStorage: input.personalStorage?.treeDigest,
       approvalScope: input.approvalScope,
       source: continuing ? "continuity" : input.operator ? "operator_cli" : "review",
       publisher: prepared.publisher,
@@ -584,7 +594,8 @@ export class RevisionReviews {
     // only explicitly: #1566), its retired host reasons do not (this review consents to them again)
     const reviewsRealms =
       ownReplaceable &&
-      (Object.keys(unreviewedForcing(decision, own)).length > 0 ||
+      (own.personalStorage !== input.personalStorage?.treeDigest ||
+        Object.keys(unreviewedForcing(decision, own)).length > 0 ||
         rows.some((r) => !own.keys.includes(r.key)));
     const replaced =
       ownReplaceable &&
