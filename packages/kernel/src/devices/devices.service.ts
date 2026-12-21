@@ -30,6 +30,7 @@ import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import {
   assertNotSharedAdmission,
+  runOutsideTransaction,
   TransactionHost,
   withOrderedLocks,
 } from "../infra/database/transaction-host.js";
@@ -40,6 +41,7 @@ import { roleAtLeast } from "../orgs/roles.js";
 import { deviceHasOwner } from "../sandbox/device-owner.js";
 import { DeviceReports } from "../sandbox/device-reports.js";
 import { oweDeviceDestroy, oweFileReset } from "../sandbox/jobs.js";
+import { DeviceKubernetesEnrollment } from "../sandbox/kubernetes/enrollment.js";
 import { revokeLoopbackGrantsOfDevice } from "../sandbox/loopback-grant-records.js";
 import type { DeviceLimits, DeviceNetwork, SandboxMode } from "../sandbox/modes.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
@@ -308,6 +310,7 @@ export class DevicesService {
     @Inject(PluginGuides) private readonly guides: Pick<PluginGuides, "deviceGuides">,
     /** Sends a device's settings to its connected machine (best effort). */
     @Inject(DeviceSettingsPush) private readonly settings: Pick<DeviceSettingsPush, "send">,
+    @Inject(DeviceKubernetesEnrollment) private readonly kubernetes: DeviceKubernetesEnrollment,
   ) {}
 
   /**
@@ -477,6 +480,34 @@ export class DevicesService {
     return { id };
   }
 
+  // Enrollment takes a deployment lock and commits independently. Pin its result
+  // through this insert so a concurrent retirement cannot admit a stale engine.
+  private async lockKubernetesEngine(provider: string) {
+    if (provider !== "device-kubernetes") return;
+    const engine = await runOutsideTransaction(() =>
+      this.kubernetes.current(AbortSignal.timeout(30000)),
+    );
+    const cfg = this.config.get();
+    const namespace = cfg.devices.kubernetes?.namespace;
+    if (
+      !namespace ||
+      cfg.deployment.id !== engine.deploymentId ||
+      !(await this.db
+        .selectFrom("device_kubernetes_engines")
+        .select("engine_id")
+        .where("engine_id", "=", engine.engineId)
+        .where("deployment_id", "=", engine.deploymentId)
+        .where("namespace", "=", namespace)
+        .where("retired_at", "is", null)
+        .forShare()
+        .executeTakeFirst())
+    )
+      throw new ApiError(
+        "device.unavailable",
+        "Verify the current Kubernetes device enrollment before retrying.",
+      );
+  }
+
   /**
    * Inserts a named personal device under the person's membership lock, after the limit
    * and name checks, and audits `device.created` (with its provider). Runs in the caller's
@@ -491,6 +522,7 @@ export class DevicesService {
     auditDetail: Record<string, unknown>,
     dialIn = false,
   ): Promise<string> {
+    await this.lockKubernetesEngine(provider);
     await this.lockMember(orgId, accountId);
     const { n } = await this.db
       .selectFrom("devices")
@@ -1073,6 +1105,7 @@ export class DevicesService {
     accountId: string,
     provider: string,
   ): Promise<string | null> {
+    await this.lockKubernetesEngine(provider);
     await this.lockMember(orgId, accountId, "share");
     const live = await this.defaultOf(orgId, accountId);
     if (live) return live.id;

@@ -3,16 +3,22 @@ import { startTestPostgres, startTestRedis } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
+import { DevicesService } from "../../src/devices/devices.service.js";
+import { stopBinding } from "../../src/devices/grant-lifecycle.js";
+import { GrantRepair } from "../../src/devices/grant-repair.js";
 import { KubernetesCloudErasure } from "../../src/erasure/kubernetes-cloud-erasure.js";
 import { DeviceKubernetesInventory } from "../../src/erasure/kubernetes-inventory.js";
 import type { Cluster, KubernetesObjects, Listed } from "../../src/erasure/kubernetes-objects.js";
 import { orgCatalogDrift } from "../../src/erasure/org-catalog.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { kernelMeter } from "../../src/infra/metrics/kernel-metrics.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
+import { hasKubernetesClusterLoss } from "../../src/sandbox/kubernetes/cluster-lost.js";
 import { DeviceKubernetesEnrollment } from "../../src/sandbox/kubernetes/enrollment.js";
 import { type DatabaseHandles, databaseHandles } from "../helpers/database.js";
 
@@ -119,6 +125,9 @@ it("allows keyless abandonment only for the exact lost engine, even during stagi
     }),
   ).rejects.toThrow(/cluster loss/);
   await abandon();
+  await sql`UPDATE capybara.device_provider_allocations SET state='retired' WHERE allocation_id=${id}`.execute(
+    pool,
+  );
 });
 
 it.each(["orphan", "lookup", "recovery"])(
@@ -170,13 +179,80 @@ it.each(["orphan", "lookup", "recovery"])(
   },
 );
 
+it.each(["default", "named"])(
+  "enrolls before the first %s device and refuses a missing enrollment once devices exist",
+  async (kind) => {
+    const ownerOrg = randomUUID();
+    await sql`INSERT INTO capybara.orgs(id,slug,name) VALUES(${ownerOrg},${ownerOrg},'owner')`.execute(
+      pool,
+    );
+    await sql`INSERT INTO capybara.memberships(org_id,account_id,role) VALUES(${ownerOrg},${account},'member')`.execute(
+      pool,
+    );
+    const { service } = enrollment();
+    const entry = { plugin: provider, impl: {} };
+    const devices: DevicesService = Object.assign(Object.create(DevicesService.prototype), {
+      db: h.db,
+      txHost: h.txHost,
+      kubernetes: service,
+      config: {
+        get: () => ({
+          devices: { maxPersonal: 10, kubernetes: { namespace } },
+          deployment: { id: deploymentId },
+        }),
+      },
+      selection: {
+        onInOrg: async () => [entry],
+        defaultFor: async () => entry,
+        provisioningPaused: async () => false,
+      },
+      publication: { assertCurrent: async () => {} },
+      get: async (_org: string, _account: string, id: string) => ({ id }),
+    });
+    const create = () =>
+      withOrgScope(ownerOrg, async () =>
+        kind === "named"
+          ? (await devices.create(ownerOrg, account, { name: "test", provider })).id
+          : devices.ensureDefault(ownerOrg, account),
+      );
+    try {
+      vi.mocked(service.measure).mockRejectedValueOnce(new Error("attestation failed"));
+      await expect(create()).rejects.toThrow("attestation failed");
+      expect((await service.state()).engineId).toBeNull();
+      const current = service.current.bind(service);
+      vi.spyOn(service, "current").mockImplementationOnce(async (signal) => {
+        const stale = await current(signal);
+        await sql`UPDATE capybara.device_kubernetes_engines SET retired_at=now(),retired_reason='reenrolled' WHERE engine_id=${stale.engineId}`.execute(
+          pool,
+        );
+        return stale;
+      });
+      await expect(create()).rejects.toMatchObject({ code: "device.unavailable" });
+      expect((await service.state()).counts.devices).toBe(0);
+      const id = await create();
+      expect(id).toBeTruthy();
+      const { engineId } = await service.state();
+      expect(engineId).toBeTruthy();
+      expect(
+        (await sql`SELECT provider FROM capybara.devices WHERE id=${id}`.execute(pool)).rows,
+      ).toEqual([{ provider }]);
+      await sql`UPDATE capybara.device_kubernetes_engines SET retired_at=now(),retired_reason='reenrolled' WHERE engine_id=${engineId}`.execute(
+        pool,
+      );
+      await expect(service.current(signal)).rejects.toThrow();
+    } finally {
+      await sql`DELETE FROM capybara.devices WHERE org_id=${ownerOrg}`.execute(pool);
+    }
+  },
+);
+
 it("serializes first enrollment and rolls loss back on failure before retiring without settling", async () => {
   const { service, measured } = enrollment();
   const [one, two] = await Promise.all([service.current(signal), service.current(signal)]);
   expect(one).toEqual(two);
   expect(
     (
-      await sql`SELECT FROM capybara.audit_events WHERE action='device_kubernetes.enrolled'`.execute(
+      await sql`SELECT FROM capybara.audit_events WHERE action='device_kubernetes.enrolled' AND target=${one.engineId}`.execute(
         pool,
       )
     ).rows,
@@ -228,6 +304,18 @@ it("serializes first enrollment and rolls loss back on failure before retiring w
   ).toEqual([{ state: "bound" }]);
   await sql`ALTER TABLE capybara.audit_events DROP CONSTRAINT fail_loss`.execute(pool);
   expect((await next.service.enroll(signal, confirm)).engineId).not.toBe(engineId);
+  expect(await hasKubernetesClusterLoss(h.db.db, org, device)).toBe(true);
+  expect(await hasKubernetesClusterLoss(h.db.db, randomUUID(), device)).toBe(false);
+  expect(await hasKubernetesClusterLoss(h.db.db, org, randomUUID())).toBe(false);
+  await expect(
+    pool.transaction().execute(async (trx) => {
+      await sql`UPDATE capybara.devices SET kubernetes_lost_allocation_id=gen_random_uuid() WHERE id=${device}`.execute(
+        trx,
+      );
+      expect(await hasKubernetesClusterLoss(kernelDb(trx), org, device)).toBe(false);
+      throw new Error("restore marker");
+    }),
+  ).rejects.toThrow("restore marker");
   expect(
     (
       await sql`SELECT FROM capybara.device_provider_allocations WHERE engine_id=${engineId} AND state<>'retired'`.execute(
@@ -480,11 +568,34 @@ it("retains the original recovery allocation and strands both lookup and resourc
     .selectAll()
     .where("engine_id", "=", engine)
     .executeTakeFirstOrThrow();
-  await service.enroll(signal, {
-    engineId: engine,
-    measured,
-    lost: `${row.cluster_uid} ${row.namespace}`,
+  const lookup = Buffer.alloc(32, 3),
+    promoted = Buffer.alloc(32, 4);
+  await sql`INSERT INTO capybara.device_cleanup_lookups(key_version,digest,allocation_id,provider,deployment_id,engine_id,instance_generation,resource_role,created_at,route_version,credential_origin,fence) VALUES(${version},${lookup},gen_random_uuid(),${provider},${deploymentId},${engine},gen_random_uuid(),'workspace',now(),${route},'keyless',1)`.execute(
+    pool,
+  );
+  let loss: ReturnType<typeof service.enroll> | undefined;
+  await pool.transaction().execute(async (trx) => {
+    await sql`SELECT FROM capybara.device_cleanup_lookups WHERE key_version=${version} AND digest=${lookup} FOR UPDATE`.execute(
+      trx,
+    );
+    loss = service.enroll(signal, {
+      engineId: engine,
+      measured,
+      lost: `${row.cluster_uid} ${row.namespace}`,
+    });
+    await waitForBlocked(kernelDb(trx));
+    await sql`INSERT INTO capybara.device_cleanup_resources VALUES(${version},${promoted},${provider},${engine},${deploymentId},${randomUUID()})`.execute(
+      trx,
+    );
+    await sql`INSERT INTO capybara.device_cleanup_recovery(key_version,digest,route_version,credential_origin,fence,kubernetes_allocation_id)
+      SELECT key_version,${promoted},route_version,credential_origin,fence,allocation_id FROM capybara.device_cleanup_lookups WHERE key_version=${version} AND digest=${lookup}`.execute(
+      trx,
+    );
+    await sql`DELETE FROM capybara.device_cleanup_lookups WHERE key_version=${version} AND digest=${lookup}`.execute(
+      trx,
+    );
   });
+  await loss;
   expect(
     (
       await sql`SELECT FROM capybara.device_cleanup_resources WHERE key_version=${version} UNION ALL SELECT FROM capybara.device_cleanup_lookups WHERE key_version=${version}`.execute(
@@ -500,3 +611,89 @@ it("retains the original recovery allocation and strands both lookup and resourc
     ).rows,
   ).toHaveLength(1);
 });
+
+async function waitForBlocked(db: ReturnType<typeof kernelDb>) {
+  await vi.waitFor(async () => {
+    expect(
+      (
+        await sql`SELECT FROM pg_stat_activity WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid))`.execute(
+          db,
+        )
+      ).rows,
+    ).not.toHaveLength(0);
+  });
+}
+it.each(["cluster_lost", "reenrolled"])(
+  "keeps late stop evidence unverified after %s",
+  async (reason) => {
+    const engine = randomUUID(),
+      source = randomUUID();
+    await sql`INSERT INTO capybara.device_kubernetes_engines(engine_id,deployment_id,cluster_uid,namespace,enrolled_by,retired_at,retired_reason) VALUES(${engine},${deploymentId},'old',${namespace},'operator',now(),'reenrolled')`.execute(
+      pool,
+    );
+    const { id } = await reserve(engine);
+    await sql`INSERT INTO capybara.devices(id,org_id,owner_kind,owner_account_id,provider,deleted_at) VALUES (${device},${org},'personal',${account},${provider},now()) ON CONFLICT DO NOTHING`.execute(
+      pool,
+    );
+    await sql`INSERT INTO capybara.device_work_bindings(id,org_id,device_id,account_id,instance_id,service,placement_id,tree_id,required_scope,status,kubernetes_allocation_id)
+    VALUES(${source},${org},${device},${account},gen_random_uuid(),'service','placement','tree','{}','running',${id})`.execute(
+      pool,
+    );
+    const add = vi.fn(async () => true);
+    let late: Promise<unknown> | undefined;
+    await pool.transaction().execute(async (trx) => {
+      await sql`SELECT FROM capybara.device_provider_allocations WHERE allocation_id=${id} FOR UPDATE`.execute(
+        trx,
+      );
+      await sql`UPDATE capybara.device_kubernetes_engines SET retired_reason=${reason} WHERE engine_id=${engine}`.execute(
+        trx,
+      );
+      await sql`UPDATE capybara.device_provider_allocations SET state='retired' WHERE allocation_id=${id}`.execute(
+        trx,
+      );
+      late = pool.transaction().execute(async (t) => {
+        const db = kernelDb(t);
+        const binding = await db
+          .selectFrom("device_work_bindings")
+          .selectAll()
+          .where("id", "=", source)
+          .where("org_id", "=", org)
+          .forUpdate()
+          .executeTakeFirstOrThrow();
+        await stopBinding(db, { add }, binding, "revoked");
+      });
+      await waitForBlocked(kernelDb(trx));
+    });
+    await late;
+    const repair = new GrantRepair(
+      {} as never,
+      locks,
+      log,
+      h.db,
+      h.txHost,
+      { add } as never,
+      {} as never,
+    );
+    await sql`UPDATE capybara.device_work_bindings SET updated_at=now()-interval '2 minutes' WHERE id=${source}`.execute(
+      pool,
+    );
+    await withOrgScope(org, () => repair.repair(org));
+    expect(
+      (
+        await sql`SELECT status,stopped_at FROM capybara.device_work_bindings WHERE id=${source}`.execute(
+          pool,
+        )
+      ).rows,
+    ).toEqual([{ status: "stopping", stopped_at: null }]);
+    expect(add).toHaveBeenCalledTimes(reason === "cluster_lost" ? 0 : 2);
+    expect(
+      (
+        await sql`SELECT retired_at,settled_at FROM capybara.device_provider_stop_evidence WHERE allocation_id=${id}`.execute(
+          pool,
+        )
+      ).rows,
+    ).toEqual([
+      { retired_at: reason === "cluster_lost" ? expect.any(Date) : null, settled_at: null },
+    ]);
+  },
+);

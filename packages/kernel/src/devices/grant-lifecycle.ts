@@ -444,11 +444,12 @@ export async function stopBinding(db: Db, outbox: Owed, b: Binding, reason: stri
     .where("status", "not in", ["stopping", "stopped"])
     .executeTakeFirst();
   if (!changed.numUpdatedRows) return;
+  let retired = false;
   if (b.tag) await fenceCommand(db, outbox, b, reason);
   else if (b.tree_id) {
     const allocationId =
       b.docker_allocation_id ?? b.e2b_allocation_id ?? b.kubernetes_allocation_id;
-    await recordStop(
+    retired = await recordStop(
       db,
       allocationId
         ? {
@@ -463,11 +464,11 @@ export async function stopBinding(db: Db, outbox: Owed, b: Binding, reason: stri
         : treeStopTarget(b),
     );
     await closeTreeRequests(db, orgId, b.tree_id);
-    await owe(outbox, { kind: "stop", orgId, deviceId, id, revision });
+    if (!retired) await owe(outbox, { kind: "stop", orgId, deviceId, id, revision });
   }
   await audit(db, {
     orgId,
-    action: "device.work_stop_owed",
+    action: retired ? "device.work_stop_retired" : "device.work_stop_owed",
     target: id,
     detail: { deviceId, ownerAccountId: b.account_id, revision, reason },
   });

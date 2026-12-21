@@ -30,7 +30,12 @@ import {
   withdrawnTree,
 } from "./grant-lifecycle.js";
 import { serverAllows } from "./owner-consent.js";
-import { readStopClock, settleStop, treeStopTarget } from "./stop-evidence.js";
+import {
+  readStopClock,
+  retiredKubernetesTree,
+  settleStop,
+  treeStopTarget,
+} from "./stop-evidence.js";
 import { withdrawPage } from "./withdraw-authority.js";
 import type { WithdrawalPage } from "./withdrawal-fence.js";
 
@@ -266,6 +271,7 @@ export class GrantWorker {
       .where("device_id", "=", job.deviceId)
       .where("id", "=", job.id)
       .where("revision", "=", job.revision)
+      .where(sql<boolean>`NOT ${retiredKubernetesTree}`)
       .forUpdate()
       .executeTakeFirst();
   }

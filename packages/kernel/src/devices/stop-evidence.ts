@@ -55,15 +55,50 @@ type CloudTarget = {
   | { source_kind: "binding"; target_kind: "tree" }
   | { source_kind: "host"; target_kind: "service" }
 );
+// Recheck the engine in a fresh snapshot after waiting for the allocation.
+async function lostAllocation(db: KernelSchemaDb, target: CloudTarget) {
+  const row = await db
+    .selectFrom("device_provider_allocations")
+    .select(["state", "engine_id", "deployment_id"])
+    .where("org_id", "=", target.org_id)
+    .where("device_id", "=", target.device_id)
+    .where("allocation_id", "=", target.allocation_id)
+    .where("provider", "=", "device-kubernetes")
+    .forShare()
+    .executeTakeFirst();
+  if (row?.state !== "retired") return false;
+  return !!(await db
+    .selectFrom("device_kubernetes_engines")
+    .select("engine_id")
+    .where("engine_id", "=", row.engine_id)
+    .where("deployment_id", "=", row.deployment_id)
+    .where("retired_at", "is not", null)
+    .where("retired_reason", "=", "cluster_lost")
+    .executeTakeFirst());
+}
+
+// Already queued jobs and periodic repair must not redeliver an archived tree.
+export const retiredKubernetesTree = sql<boolean>`(device_work_bindings.kubernetes_allocation_id IS NOT NULL AND EXISTS (
+ SELECT FROM capybara.device_provider_stop_evidence s
+ WHERE s.org_id=device_work_bindings.org_id AND s.device_id=device_work_bindings.device_id
+ AND s.allocation_id=device_work_bindings.kubernetes_allocation_id AND s.source_kind='binding'
+ AND s.source_id=device_work_bindings.id AND s.target_kind='tree' AND s.retired_at IS NOT NULL))`;
+
 export async function recordStop(db: KernelSchemaDb, target: Target | CloudTarget | undefined) {
-  if (!target) return;
+  if (!target) return false;
+  const retired = "allocation_id" in target && (await lostAllocation(db, target));
   await db
     .insertInto("device_provider_stop_evidence")
-    .values({ ...target, stop_owed_at: sql<Date>`clock_timestamp()` })
+    .values({
+      ...target,
+      retired_at: retired ? sql<Date>`clock_timestamp()` : null,
+      stop_owed_at: sql<Date>`clock_timestamp()`,
+    })
     .onConflict((oc) =>
       oc.columns(["org_id", "source_kind", "source_id", "target_kind", "target_id"]).doNothing(),
     )
     .execute();
+  return retired;
 }
 
 // Called only after the source owner has verified the reply and changed the locked

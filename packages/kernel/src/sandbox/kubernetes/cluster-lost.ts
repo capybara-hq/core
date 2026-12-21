@@ -72,15 +72,8 @@ export function strandCluster(db: KernelDb, engineId: string, deploymentId: stri
         .where("provider", "=", provider)
         .execute();
     }
-    const resources = await db
-      .selectFrom("device_cleanup_resources")
-      .select(["key_version", "digest"])
-      .where("provider", "=", provider)
-      .where("engine_id", "=", engineId)
-      .where("deployment_id", "=", deploymentId)
-      .forUpdate()
-      .execute();
-    for (const key of resources) await retireCloud(db.db, key, "abandoned", "cluster_lost");
+    // A concurrent lookup promotion deletes its locked source. Wait for it
+    // before opening the resource scan's READ COMMITTED snapshot.
     const lookups = await db
       .selectFrom("device_cleanup_lookups")
       .select(["key_version", "digest"])
@@ -91,6 +84,15 @@ export function strandCluster(db: KernelDb, engineId: string, deploymentId: stri
       .execute();
     for (const key of lookups)
       await retireCloud(db.db, key, "abandoned_unresolved", "cluster_lost");
+    const resources = await db
+      .selectFrom("device_cleanup_resources")
+      .select(["key_version", "digest"])
+      .where("provider", "=", provider)
+      .where("engine_id", "=", engineId)
+      .where("deployment_id", "=", deploymentId)
+      .forUpdate()
+      .execute();
+    for (const key of resources) await retireCloud(db.db, key, "abandoned", "cluster_lost");
     return {
       devices: devices.size,
       allocations: allocations.length,
