@@ -7,7 +7,7 @@ import { retryOnMountOf } from "./client";
 /** What a page draws for its main read (web query cache spec §3.2, §3.3). */
 export type PageState<T> =
   | { kind: "loading" }
-  | { kind: "ready"; data: T; refreshing: boolean }
+  | { kind: "ready"; data: T; refreshing: boolean; refreshFailed?: true }
   | { kind: "notFound" }
   | { kind: "error"; code: string; retry(): void };
 
@@ -21,7 +21,13 @@ export type PageState<T> =
 export function usePageQuery<T>(o: UseQueryOptions<T, ApiClientError>): PageState<T> {
   const q = useQuery({ ...o, retryOnMount: retryOnMountOf(o.queryKey) });
   if (q.error?.status === 404) return { kind: "notFound" };
-  if (q.data !== undefined) return { kind: "ready", data: q.data, refreshing: q.isFetching };
+  if (q.data !== undefined)
+    return {
+      kind: "ready",
+      data: q.data,
+      refreshing: q.isFetching,
+      ...(q.isRefetchError && { refreshFailed: true as const }),
+    };
   if (q.error) return { kind: "error", code: q.error.code, retry: () => void q.refetch() };
   return { kind: "loading" };
 }

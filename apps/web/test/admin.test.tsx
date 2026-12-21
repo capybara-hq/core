@@ -9,11 +9,12 @@ import { SEARCH_DEBOUNCE_MS } from "../src/components/paged-table";
 import { activeNavOf } from "../src/components/shell/nav";
 import { Catalog } from "../src/dev/catalog";
 import { isolationPrecheckCommand } from "../src/lib/admin-isolation";
-import { adminUsageQuery } from "../src/lib/query/admin";
+import { adminIsolationQuery, adminUsageQuery } from "../src/lib/query/admin";
 import type { Me } from "../src/lib/session";
 import { bodyOf, json, kernelPage, lastStubRoutes, noContent, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
 import { personAvatarSrc, personInitial } from "./support/person";
+import { isolationCases } from "./support/personal-storage";
 import { renderRouteWithCache } from "./support/query";
 import { ME, renderPage } from "./support/render";
 import { expectNoFirstPaintFetch } from "./support/server";
@@ -808,17 +809,51 @@ describe("/admin 概览（OverviewPage）", () => {
     expect(section(zh.admin.overview.audit.title).contains(empty)).toBe(true);
   });
 
-  it.each(["not_configured", "available", "failing", "unknown"] as const)(
-    "shows personal mode only without an isolation backend (%s)",
-    async (state) => {
+  it("clears the replica's verified store when a poll fails or no longer reports it", async () => {
+    const base = { state: "not_configured" };
+    const verified = {
+      ...base,
+      personalStorage: { state: "verified", plugin: "object-store-s3", version: "1.0.0" },
+    };
+    let failed = false;
+    stubApi(
+      overviewRoutes({
+        "GET /api/v1/admin/extension-isolation": () =>
+          failed ? json(403, {}) : json(200, verified),
+      }),
+    );
+    const { client } = await renderRouteWithCache("/admin", lastStubRoutes(), { locale: "zh" });
+    const { queryKey } = adminIsolationQuery();
+    const running = /本副本.*独立容器.*v1\.0\.0/;
+    await screen.findByText(running);
+    failed = true;
+    await act(async () => client.refetchQueries({ queryKey }));
+    await screen.findByText(/无法核验本副本的必需对象存储服务/);
+    expect(screen.queryByText(zh.admin.overview.isolation.storageUnavailable)).toBeNull();
+    expect(screen.queryByText(running)).toBeNull();
+    await act(async () => {
+      client.setQueryData(queryKey, verified);
+    });
+    await screen.findByText(running);
+    await act(async () => {
+      client.setQueryData(queryKey, base);
+    });
+    await waitFor(() => expect(screen.queryByText(running)).toBeNull());
+    expect(screen.queryByText(zh.admin.overview.isolation.storageUnavailable)).toBeNull();
+    expect(screen.getByText(zh.admin.overview.isolation.personalModeTitle)).toBeTruthy();
+  });
+
+  it.each(isolationCases)(
+    "keeps general isolation $state separate from storage $personalStorage",
+    async ({ state, personalStorage, expected }) => {
       stubApi(
         overviewRoutes({
           "GET /api/v1/admin/extension-isolation": () =>
             json(
               200,
               state === "not_configured"
-                ? { state }
-                : { state, replicas: [], paused: [], privateEndpointGaps: [] },
+                ? { state, personalStorage }
+                : { state, personalStorage, replicas: [], paused: [], privateEndpointGaps: [] },
             ),
         }),
       );
@@ -832,6 +867,14 @@ describe("/admin 概览（OverviewPage）", () => {
       ]) {
         expect(scope.queryAllByText(text)).toHaveLength(state === "not_configured" ? 1 : 0);
       }
+
+      expect(scope.queryByText(/无法核验本副本的必需对象存储服务/)).toBeNull();
+      expect(scope.queryAllByText(/本副本.*独立容器.*v1\.0\.0/)).toHaveLength(
+        expected === "verified" ? 1 : 0,
+      );
+      expect(scope.queryAllByText(/本副本的必需对象存储服务不可用/)).toHaveLength(
+        expected === "unavailable" ? 1 : 0,
+      );
     },
   );
 

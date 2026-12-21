@@ -19,8 +19,31 @@ interface PausedPlugin {
   serving: "serving" | "none" | "unknown";
 }
 
+export interface PersonalStorageStatus {
+  state: "verified" | "unavailable";
+  plugin: "object-store-s3";
+  version?: string;
+}
+
+export type StorageObservation =
+  | { state: "verified"; version: string }
+  | { state: "unavailable" | "unverified" };
+
+/** A failed refresh leaves the last response in the query cache, without fresh evidence. */
+export function storageObservation(
+  status: PersonalStorageStatus | undefined,
+  refreshFailed = false,
+): StorageObservation | undefined {
+  if (!status) return undefined;
+  if (refreshFailed) return { state: "unverified" };
+  if (status.state === "unavailable") return { state: "unavailable" };
+  return status.state === "verified" && status.version
+    ? { state: "verified", version: status.version }
+    : { state: "unverified" };
+}
+
 export type AdminIsolationStatus =
-  | { state: "not_configured" }
+  | { state: "not_configured"; personalStorage?: PersonalStorageStatus }
   | {
       state: "available" | "failing" | "unknown";
       replicas: ReplicaIsolation[];
