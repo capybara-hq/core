@@ -1,6 +1,10 @@
+import { createServer } from "node:http";
+import { Agent } from "node:https";
+import { Socket } from "node:net";
 import { expect, it } from "vitest";
 import { resolveUpstreamTarget } from "../../../kernel/src/extensions/isolated/pg-upstream-target.js";
-import { StorageTraffic } from "../storage-gateway.js";
+import { waitFor } from "../../src/kernel-helpers.js";
+import { browser, gateway, host, StorageTraffic } from "../storage-gateway.js";
 import { createOwned, roleMounts, slotMount } from "./containers.js";
 import {
   commandFailure,
@@ -10,6 +14,9 @@ import {
   roleFailure,
   safeReport,
 } from "./diagnostics.ts";
+import { MultipartGates } from "./gates.js";
+
+const socket = new Socket();
 
 it("counts a bucket DeleteObjects request even though no key appears in its URL", () => {
   const traffic = new StorageTraffic();
@@ -26,12 +33,13 @@ it("requires a successful abort for each upload ID, even for the same key", () =
       new URL(`${url}?uploads`),
       200,
       `<InitiateMultipartUploadResult><UploadId>${id}</UploadId></InitiateMultipartUploadResult>`,
+      socket,
     );
   }
   const first = new URL(`${url}?uploadId=first`);
   const second = new URL(`${url}?uploadId=second%2Bid`);
-  traffic.request("DELETE", first);
-  traffic.request("DELETE", second);
+  traffic.request("DELETE", first, socket);
+  traffic.request("DELETE", second, socket);
   traffic.response("DELETE", second, 204);
   expect(traffic.complete()).toBe(false);
   traffic.response("DELETE", first, 204);
@@ -41,7 +49,13 @@ it("requires a successful abort for each upload ID, even for the same key", () =
 const partial = "https://store.test/bucket/kernel/org/revoke/partial.bin";
 function initiatedUpload() {
   const traffic = new StorageTraffic();
-  traffic.response("POST", new URL(`${partial}?uploads`), 200, "<UploadId>first</UploadId>");
+  traffic.response(
+    "POST",
+    new URL(`${partial}?uploads`),
+    200,
+    "<UploadId>first</UploadId>",
+    socket,
+  );
   return { traffic, target: new URL(`${partial}?uploadId=first`) };
 }
 
@@ -53,10 +67,10 @@ it.each([
   ["ambiguous ID", `${partial}?uploadId=first&uploadId=other`],
 ])("rejects an extra DELETE even without a response (%s)", (_, url) => {
   const { traffic, target } = initiatedUpload();
-  traffic.request("DELETE", target);
+  traffic.request("DELETE", target, socket);
   traffic.response("DELETE", target, 204);
   expect(traffic.complete()).toBe(true);
-  traffic.request("DELETE", new URL(url));
+  traffic.request("DELETE", new URL(url), socket);
   expect(traffic.complete()).toBe(false);
   traffic.response("DELETE", new URL(url), 204);
   expect(traffic.complete()).toBe(false);
@@ -64,7 +78,7 @@ it.each([
 
 it.each([204, 403])("rejects a second response after HTTP %i", (status) => {
   const { traffic, target } = initiatedUpload();
-  traffic.request("DELETE", target);
+  traffic.request("DELETE", target, socket);
   traffic.response("DELETE", target, status);
   traffic.response("DELETE", target, 204);
   expect(traffic.complete()).toBe(false);
@@ -78,33 +92,45 @@ it("rejects a successful response without a matching request", () => {
 
 it("rejects an unrelated successful abort even if the counts match", () => {
   const { traffic, target } = initiatedUpload();
-  traffic.request("DELETE", target);
+  traffic.request("DELETE", target, socket);
   traffic.response("DELETE", new URL(`${partial}?uploadId=other`), 204);
   expect(traffic.complete()).toBe(false);
 });
 
 it("rejects a repeated creation ID without resetting its abort history", () => {
   const { traffic, target } = initiatedUpload();
-  traffic.request("DELETE", target);
+  traffic.request("DELETE", target, socket);
   traffic.response("DELETE", target, 204);
-  traffic.response("POST", new URL(`${partial}?uploads`), 200, "<UploadId>first</UploadId>");
+  traffic.response(
+    "POST",
+    new URL(`${partial}?uploads`),
+    200,
+    "<UploadId>first</UploadId>",
+    socket,
+  );
   expect(traffic.complete()).toBe(false);
 });
 
 it("rejects a retry after a rejected abort", () => {
   const { traffic, target } = initiatedUpload();
-  traffic.request("DELETE", target);
+  traffic.request("DELETE", target, socket);
   traffic.response("DELETE", target, 403);
-  traffic.request("DELETE", target);
+  traffic.request("DELETE", target, socket);
   traffic.response("DELETE", target, 204);
   expect(traffic.complete()).toBe(false);
 });
 
 it("rejects duplicate requests and missing requests even when totals match", () => {
   const { traffic, target } = initiatedUpload();
-  traffic.response("POST", new URL(`${partial}?uploads`), 200, "<UploadId>second</UploadId>");
-  traffic.request("DELETE", target);
-  traffic.request("DELETE", target);
+  traffic.response(
+    "POST",
+    new URL(`${partial}?uploads`),
+    200,
+    "<UploadId>second</UploadId>",
+    socket,
+  );
+  traffic.request("DELETE", target, socket);
+  traffic.request("DELETE", target, socket);
   traffic.response("DELETE", target, 204);
   traffic.response("DELETE", new URL(`${partial}?uploadId=second`), 204);
   expect(traffic.complete()).toBe(false);
@@ -182,28 +208,32 @@ it("rejects untrusted diagnostic suffixes and keeps gate refusals separate from 
 it("distinguishes an absent DELETE from an unanswered, rejected or mismatched abort", () => {
   const traffic = new StorageTraffic();
   const key = "https://store.test/bucket/kernel/org/revoke/partial.bin";
-  traffic.response("POST", new URL(`${key}?uploads`), 200, "<UploadId>private</UploadId>");
+  traffic.response("POST", new URL(`${key}?uploads`), 200, "<UploadId>private</UploadId>", socket);
   const target = new URL(`${key}?uploadId=private`);
   expect(traffic.multipart()).toEqual({
     initiated: 1,
     deletes: 0,
     responses: 0,
+    wrongSocket: 0,
+    responseFailures: 0,
     lastStatus: null,
     matched: 0,
     invalid: false,
   });
-  traffic.request("DELETE", target);
+  traffic.request("DELETE", target, socket);
   expect(traffic.multipart()).toMatchObject({ deletes: 1, lastStatus: null });
   traffic.response("DELETE", target, 403);
   expect(traffic.multipart()).toMatchObject({ lastStatus: 403, matched: 0 });
   expect(traffic.complete()).toBe(false);
   const other = new URL(`${key}?uploadId=other`);
-  traffic.request("DELETE", other);
+  traffic.request("DELETE", other, socket);
   traffic.response("DELETE", other, 204);
   expect(traffic.multipart()).toEqual({
     initiated: 1,
     deletes: 2,
     responses: 2,
+    wrongSocket: 0,
+    responseFailures: 1,
     lastStatus: 204,
     matched: 0,
     invalid: true,
@@ -229,4 +259,99 @@ it("keeps begin outcomes at revocation separate from later outcomes and cleanup 
   });
   expect(before).toEqual({ begun: 0, beginFailed: 0, cleanupFailed: 0 });
   expect(evidence.snapshot()).toEqual({ begun: 1, beginFailed: 1, cleanupFailed: 1 });
+});
+
+it("refuses a matching abort on any socket except the Create socket", () => {
+  const { traffic, target } = initiatedUpload();
+  traffic.request("DELETE", target, new Socket());
+  traffic.response("DELETE", target, 204);
+  expect(traffic.multipart()).toMatchObject({ wrongSocket: 1, invalid: true });
+  expect(traffic.complete()).toBe(false);
+});
+
+async function tlsStore(cleanup: AsyncDisposableStack, keepAliveMs?: number) {
+  const upstream = createServer((req, res) => {
+    res.setHeader("Connection", "close");
+    res.setHeader("Keep-Alive", "timeout=2");
+    if (req.method === "POST") res.end("<UploadId>synthetic</UploadId>");
+    else res.writeHead(204).end();
+  });
+  await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+  cleanup.defer(() => {
+    upstream.close();
+    upstream.closeAllConnections();
+  });
+  const address = upstream.address();
+  if (!address || typeof address === "string") throw new Error("No test listener");
+  const gw = await gateway({ endpoint: `http://127.0.0.1:${address.port}` }, false, keepAliveMs);
+  cleanup.defer(() => gw.close());
+  return gw;
+}
+
+it("exposes a shorter test peer lifetime to the actual TLS client", async () => {
+  await using cleanup = new AsyncDisposableStack();
+  const gw = await tlsStore(cleanup, 2000);
+  const agent = new Agent({ keepAlive: true });
+  cleanup.defer(() => agent.destroy());
+  const result = await browser(gw, `https://${host}/bucket/kernel/org/revoke/partial.bin?uploads`, {
+    agent,
+    method: "POST",
+  });
+  expect(result.headers["keep-alive"]).toBe("timeout=2");
+});
+
+it("holds the ID and abort replies independently on persistent downstream TLS", async () => {
+  await using cleanup = new AsyncDisposableStack();
+  const gw = await tlsStore(cleanup);
+  const known = "/bucket/kernel/org/revoke/partial.bin";
+  const pending = "/bucket/kernel/org/revoke/pending.bin";
+  gw.gates.arm(known, pending);
+  const send = (path: string) => {
+    const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+    cleanup.defer(() => agent.destroy());
+    return (method: string) =>
+      browser(
+        gw,
+        `https://${host}${path}?${method === "POST" ? "uploads" : "uploadId=synthetic"}`,
+        { method, agent },
+      );
+  };
+  const first = send(known),
+    second = send(pending);
+  const create = await first("POST");
+  expect(create.httpVersion).toBe("1.1");
+  expect(create.headers.connection).toBe("keep-alive");
+  expect(create.headers["keep-alive"]).toBe("timeout=70");
+  let delivered = false,
+    acknowledged = 0;
+  const id = second("POST").then(() => {
+    delivered = true;
+  });
+  await waitFor(async () => gw.gates.pendingHeld, 1000);
+  gw.gates.watchConnections();
+  const abort = first("DELETE").then(() => acknowledged++);
+  await waitFor(async () => gw.gates.heldReplies === 1, 1000);
+  expect(delivered).toBe(false);
+  gw.gates.deliverId();
+  await id;
+  const other = second("DELETE").then(() => acknowledged++);
+  await waitFor(async () => gw.gates.heldReplies === 2, 1000);
+  expect(acknowledged).toBe(0);
+  expect(gw.traffic.complete()).toBe(true);
+  expect(gw.gates.newConnections).toBe(0);
+  gw.gates.acknowledge();
+  await Promise.all([abort, other]);
+  expect(acknowledged).toBe(2);
+});
+
+it("counts unclassified connections even when there is no HTTP request", () => {
+  const gates = new MultipartGates();
+  gates.arm("/known", "/pending");
+  gates.watchConnections();
+  gates.accept();
+  gates.accept();
+  const probe = new Socket();
+  gates.secure(probe);
+  gates.request(probe, "GET", new URL("https://store.test/probe"));
+  expect(gates.newConnections).toBe(1);
 });

@@ -1,10 +1,11 @@
 import { type IncomingHttpHeaders, request } from "node:http";
-import { createServer, request as tlsRequest } from "node:https";
-import type { AddressInfo } from "node:net";
+import { type Agent, createServer, request as tlsRequest } from "node:https";
+import type { AddressInfo, Socket } from "node:net";
 import type { PresignedUpload } from "@capybara-hq/plugin-sdk";
 import { expect } from "vitest";
 import { selfSigned } from "../../kernel/test/net/self-signed.js";
 import type { TestS3 } from "../src/containers.js";
+import { isTarget, MultipartGates } from "./personal-storage/gates.js";
 export const host = "storage.isolation.test";
 /** The download of this key stops after its first bytes until the listener closes. */
 export const HELD_KEY = "revoke/held.bin";
@@ -17,10 +18,7 @@ export type Gateway = Awaited<ReturnType<typeof gateway>>;
 // Observe every abort, including one sent to the wrong key. Ordinary deletes of
 // unrelated objects are part of the shared storage tests.
 function isAbort(method: string | undefined, url: URL) {
-  return (
-    method === "DELETE" &&
-    (url.searchParams.has("uploadId") || url.pathname.endsWith("/revoke/partial.bin"))
-  );
+  return method === "DELETE" && (url.searchParams.has("uploadId") || isTarget(url));
 }
 
 function abortKey(url: URL) {
@@ -36,14 +34,23 @@ export class StorageTraffic {
   private lastStatus: number | null = null;
   private responses = 0;
   private matched = 0;
-  private readonly uploads = new Map<string, "started" | "requested" | "answered">();
+  private wrongSocket = 0;
+  private responseFailures = 0;
+  private readonly uploads = new Map<
+    string,
+    { state: "started" | "requested" | "answered"; socket: Socket }
+  >();
   // Observe attempts before forwarding, including bucket-level DeleteObjects.
-  request(method: string | undefined, url: URL) {
+  request(method: string | undefined, url: URL, socket?: Socket) {
     if (isAbort(method, url)) {
       this.deletes++;
       const key = abortKey(url);
-      if (!key || this.uploads.get(key) !== "started") this.invalid = true;
-      else this.uploads.set(key, "requested");
+      const entry = key ? this.uploads.get(key) : undefined;
+      if (entry?.state !== "started") this.invalid = true;
+      else if (entry.socket !== socket) {
+        this.invalid = true;
+        this.wrongSocket++;
+      } else entry.state = "requested";
     }
     if (
       url.pathname.endsWith("/deployment/unsupported") ||
@@ -51,31 +58,27 @@ export class StorageTraffic {
     )
       this.unsupported++;
   }
-  response(method: string | undefined, url: URL, status: number, body = "") {
+  response(method: string | undefined, url: URL, status: number, body = "", socket?: Socket) {
     const success = status >= 200 && status < 300;
     if (isAbort(method, url)) {
       this.responses++;
       this.lastStatus = status;
       const key = abortKey(url);
-      if (!key || this.uploads.get(key) !== "requested") {
+      if (!success) this.responseFailures++;
+      const entry = key ? this.uploads.get(key) : undefined;
+      if (entry?.state !== "requested") {
         this.invalid = true;
         return;
       }
-      this.uploads.set(key, "answered");
+      entry.state = "answered";
       if (success) this.matched++;
       return;
     }
-    if (
-      !success ||
-      method !== "POST" ||
-      !url.pathname.endsWith("/revoke/partial.bin") ||
-      !url.searchParams.has("uploads")
-    )
-      return;
+    if (!success || method !== "POST" || !isTarget(url) || !url.searchParams.has("uploads")) return;
     const id = /<UploadId>([^<]+)<\/UploadId>/.exec(body)?.[1];
     const key = JSON.stringify([url.pathname, id]);
-    if (!id || this.uploads.has(key)) this.invalid = true;
-    else this.uploads.set(key, "started");
+    if (!id || !socket || this.uploads.has(key)) this.invalid = true;
+    else this.uploads.set(key, { state: "started", socket });
   }
   get initiated() {
     return this.uploads.size;
@@ -87,6 +90,8 @@ export class StorageTraffic {
       responses: this.responses,
       lastStatus: this.lastStatus,
       matched: this.matched,
+      wrongSocket: this.wrongSocket,
+      responseFailures: this.responseFailures,
       invalid: this.invalid,
     };
   }
@@ -107,10 +112,15 @@ export class StorageTraffic {
  * then holds the rest, so a download stays in flight for as long as the test needs. `held` counts
  * the held downloads, `released` those whose connection the requesting host closed.
  */
-export async function gateway(s3: TestS3, rejectEndpoint = false) {
+export async function gateway(
+  s3: Pick<TestS3, "endpoint">,
+  rejectEndpoint = false,
+  keepAliveMs = 70_000,
+) {
   const { cert, key } = selfSigned([host], ["127.0.0.1"]);
   const counts = { held: 0, released: 0 };
   const traffic = new StorageTraffic();
+  const gates = new MultipartGates();
   const server = createServer({ cert, key }, (req, res) => {
     const path = req.url ?? "/";
     const url = new URL(path, s3.endpoint);
@@ -119,25 +129,45 @@ export async function gateway(s3: TestS3, rejectEndpoint = false) {
       res.writeHead(403).end("<Error><Code>AccessDenied</Code></Error>");
       return;
     }
-    traffic.request(req.method, url);
+    const socket = req.socket;
+    gates.request(socket, req.method, url);
+    traffic.request(req.method, url, socket);
     const hold = req.method === "GET" && url.pathname.endsWith(`/${HELD_KEY}`);
     const upstream = request(
       s3.endpoint,
       { method: req.method, path, headers: req.headers },
       (response) => {
-        if (url.pathname.endsWith("/revoke/partial.bin") || isAbort(req.method, url)) {
-          let xml = "";
-          if (req.method === "POST" && url.searchParams.has("uploads")) {
-            // Only the small initiation response contains an UploadId.
-            response.on("data", (chunk: Buffer) => {
-              if (xml.length < 16384) xml += chunk.toString("utf8", 0, 16384 - xml.length);
-            });
-          }
-          response.once("end", () =>
-            traffic.response(req.method, url, response.statusCode ?? 502, xml),
-          );
+        const status = response.statusCode ?? 502;
+        const headers = { ...response.headers };
+        delete headers.connection;
+        delete headers["keep-alive"];
+        const creating =
+          req.method === "POST" &&
+          url.searchParams.has("uploads") &&
+          (isTarget(url) || gates.controls(url));
+        const aborting = isAbort(req.method, url);
+        if (creating || aborting) {
+          // Hold only small, bounded multipart replies, never object streams.
+          const forward = async () => {
+            const chunks: Buffer[] = [];
+            let bytes = 0;
+            for await (const chunk of response) {
+              bytes += chunk.length;
+              if (bytes > 16384) throw new Error("Oversized multipart reply");
+              chunks.push(chunk);
+            }
+            const body = Buffer.concat(chunks);
+            const xml = body.toString("utf8");
+            traffic.response(req.method, url, status, xml, socket);
+            if (creating && status >= 200 && status < 300)
+              await gates.created(url, socket, /<UploadId>([^<]+)<\/UploadId>/.exec(xml)?.[1]);
+            if (aborting) await gates.holdReply(url);
+            res.writeHead(status, headers).end(body);
+          };
+          void forward().catch(() => res.destroy());
+          return;
         }
-        res.writeHead(response.statusCode ?? 502, response.headers);
+        res.writeHead(status, headers);
         if (!hold || response.statusCode !== 200) {
           response.pipe(res);
           return;
@@ -161,6 +191,9 @@ export async function gateway(s3: TestS3, rejectEndpoint = false) {
     upstream.on("error", () => res.destroy());
     req.pipe(upstream);
   });
+  server.keepAliveTimeout = keepAliveMs;
+  server.on("connection", () => gates.accept());
+  server.on("secureConnection", (socket) => gates.secure(socket));
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as AddressInfo;
   return {
@@ -169,7 +202,10 @@ export async function gateway(s3: TestS3, rejectEndpoint = false) {
     net: { hosts: { [`${host}:443`]: { address: "127.0.0.1", port } }, ca: cert },
     counts,
     traffic,
+    gates,
     close() {
+      gates.deliverId();
+      gates.acknowledge();
       server.close();
       server.closeAllConnections();
     },
@@ -180,8 +216,8 @@ export async function gateway(s3: TestS3, rejectEndpoint = false) {
 export function browser(
   gw: Gateway,
   url: string,
-  init: { method: string; headers?: Record<string, string>; body?: Buffer },
-): Promise<{ status: number; headers: IncomingHttpHeaders; body: Buffer }> {
+  init: { method: string; headers?: Record<string, string>; body?: Buffer; agent?: Agent },
+): Promise<{ status: number; headers: IncomingHttpHeaders; body: Buffer; httpVersion: string }> {
   const target = new URL(url);
   if (target.host !== host || target.protocol !== "https:") {
     throw new Error(`presigned URL outside the reviewed origin: ${target.origin}`);
@@ -191,6 +227,7 @@ export function browser(
       {
         host: "127.0.0.1",
         port: gw.port,
+        agent: init.agent,
         servername: host,
         ca: gw.ca,
         method: init.method,
@@ -204,6 +241,7 @@ export function browser(
         res.once("end", () =>
           resolve({
             status: res.statusCode ?? 0,
+            httpVersion: res.httpVersion,
             headers: res.headers,
             body: Buffer.concat(chunks),
           }),
