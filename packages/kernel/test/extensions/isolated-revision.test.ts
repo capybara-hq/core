@@ -275,6 +275,7 @@ async function fixture(
     package: { root: "/package", files: new Map() },
     runtimeUrl: "postgresql://runtime:runtime-password@localhost/db",
     credentials,
+    session: "test-host",
     socketDir: "/socket",
     signal: new AbortController().signal,
     quota: new IsolatedExtensionQuota(),

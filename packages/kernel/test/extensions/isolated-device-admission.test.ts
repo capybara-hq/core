@@ -110,6 +110,7 @@ async function start(
       },
     },
     databaseTimeouts: { statementMs: 60000, idleInTransactionMs: 30000 },
+    session: "test-host",
     socketDir: "/test",
     rls: "enforce",
     signal: new AbortController().signal,

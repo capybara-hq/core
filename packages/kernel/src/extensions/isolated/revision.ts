@@ -804,7 +804,7 @@ interface RevisionOptions {
   declaresTables?: boolean | undefined;
   /** The host's sandbox backend, the extension host incarnation and the reviewed package tree. */
   backend: IsolatedLaneOptions["backend"];
-  session?: IsolatedLaneOptions["session"];
+  session: IsolatedLaneOptions["session"];
   package: IsolatedLaneOptions["package"];
   /** `extensionHost.isolation.postgresSocket`, absent for a TCP upstream. */
   postgresSocket?: string | undefined;

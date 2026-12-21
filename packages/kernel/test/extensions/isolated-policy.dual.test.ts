@@ -246,6 +246,7 @@ it("both replicas enforce an approved policy through startup, reclassification a
             recover: async () => undefined,
           },
         },
+        session: "test-host",
         socketDir: root,
         databaseTimeouts: { statementMs: 60_000, idleInTransactionMs: 30_000 },
         rls: "enforce",

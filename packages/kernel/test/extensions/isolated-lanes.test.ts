@@ -169,6 +169,7 @@ function supervisor(
       source: gateCredential,
     },
     databaseTimeouts: { statementMs: 60_000, idleInTransactionMs: 30_000 },
+    session: "test-host",
     socketDir: "/test-gates",
     rls: "enforce",
     signal: new AbortController().signal,
@@ -4722,4 +4723,10 @@ it("invalidates an opening seed when the second slot loses authorization", async
   expect(lanes.warmStatus(targets)).toBe(0);
   expect(outcome).toBe(false);
   expect(created.at(-1)?.peer.closed).toBe(true);
+});
+
+it("refuses a multiplexer directory outside the Engine staging directory", () => {
+  expect(() =>
+    supervisor(undefined, undefined, undefined, undefined, undefined, { socketDir: "/other" }),
+  ).toThrow("staging directory");
 });

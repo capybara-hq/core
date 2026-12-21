@@ -250,6 +250,7 @@ it("refuses a PostgreSQL attachment without a lane socket before any Engine requ
   await expect(
     backend.start({
       sandboxId: SANDBOX_ID,
+      session: SESSION,
       package: { root: packageRoot, files: new Map() },
       postgres: { port: 5432, accept: () => {} },
       laneClass: "standard",
@@ -277,4 +278,23 @@ it("retires the session only when its capacity reading ran as shutdown began", a
     "GET /v1.44/capybara/budget",
     `DELETE /v1.44/capybara/sessions/${SESSION}`,
   ]);
+});
+
+it("refuses a launch owned by another host session before any Engine request", async () => {
+  const backend = new EngineBackend({
+    isolation: { engineUrl, image: IMAGE, socketDir: root },
+    session: SESSION,
+    databaseUrl: "postgresql://unused@localhost/db",
+    allowInsecureLoopback: false,
+  });
+  await expect(
+    backend.start({
+      sandboxId: SANDBOX_ID,
+      session: "another-host",
+      package: { root: packageRoot, files: new Map() },
+      laneClass: "standard",
+      priority: "demand",
+    }),
+  ).rejects.toThrow("session");
+  expect(recorded).toEqual([]);
 });

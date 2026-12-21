@@ -227,6 +227,7 @@ beforeAll(async () => {
     // a mocked sandbox stages nothing
     package: { root: "/package", files: new Map() },
     runtimeUrl: "postgresql://runtime:runtime-password@localhost/db",
+    session: "test-host",
     socketDir: "/socket",
     signal: lifetime.signal,
     quota,
