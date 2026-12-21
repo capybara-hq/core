@@ -172,11 +172,7 @@ export class ForcingKeyRetirement {
     const candidates = (await this.serverForcing()).flatMap((c) => {
       const keys = c.keys.filter((key) => {
         // Third-party providers still need these acknowledgements after the rollout.
-        if (
-          (key === `${UNQUALIFIED_DEVICE_PROVIDER}:engine` ||
-            key === `${UNQUALIFIED_DEVICE_PROVIDER}:cloud`) &&
-          !deviceBrokerName(c.plugin)
-        )
+        if (key === `${UNQUALIFIED_DEVICE_PROVIDER}:cloud` && !deviceBrokerName(c.plugin))
           return false;
         return retirableForcingKey(key, floor, marked);
       });

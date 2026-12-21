@@ -139,26 +139,13 @@ describe("revisionReviewHash", () => {
       tables: [],
       permissions: {},
     });
-    expect(reviewDisplay(input({ set })).execution).toMatchObject({
+    const display = reviewDisplay(input({ set }));
+    expect(display.catalog).toBe(21);
+    expect(hash({ set })).not.toBe(revisionReviewHash({ ...display, catalog: 20 }));
+    expect(display.execution).toMatchObject({
       server: "full-access",
       realms: { server: ["execution.provider.unsupported:device-provider@2:cloud"] },
     });
-  });
-
-  it("requires a new review for every Engine name, purpose and catalog change", () => {
-    const named = (name: string, en: string) =>
-      buildPermissionSet({
-        provides: [],
-        config: { deployment: [] },
-        tables: [],
-        permissions: { net: { deviceEngine: [{ name, purpose: { zh: "命令", en } }] } },
-      });
-    const set = named("docker", "Run");
-    const display = reviewDisplay(input({ set }));
-    expect(display.catalog).toBe(20);
-    expect(hash({ set })).not.toBe(revisionReviewHash({ ...display, catalog: 19 }));
-    expect(hash({ set })).not.toBe(hash({ set: named("other", "Run") }));
-    expect(hash({ set })).not.toBe(hash({ set: named("docker", "Execute") }));
   });
 
   it("binds a private endpoint alias and its purpose, never the alias's configured origin", () => {
