@@ -133,6 +133,7 @@
   "extensions/isolated-device-e2b-registration.test.ts",
   "extensions/isolated-device-e2b-services.test.ts",
   "extensions/isolated-device-exchange.test.ts",
+  "extensions/isolated-device-loading.test.ts",
   "extensions/isolated-device-local.test.ts",
   "extensions/isolated-device-service-arguments.test.ts",
   "extensions/isolated-device-stream.test.ts",
