@@ -7,6 +7,15 @@ or by diff on pull requests ([tools/ci/README.md](../ci/README.md)); on `main` e
 The plugin-scoped checks are `packages/plugin-tools`' (`capybara-plugin check`), run here on core's
 scope (`src/cli/dirs.ts`).
 
+## Device OS report check
+
+The [device jobs](../ci/README.md) run `tools/ci/src/check-device-os.ts` by diff on PRs.
+Each selected job checks its entire Vitest report because missing tests must fail too.
+Only `device-linux` sets `CAPYBARA_TEST_REQUIRE_CGROUP=1`. Its delegated systemd service must
+produce a passed cgroup SIGTERM test with `meta.containment=cgroup`. Other Linux reports may
+skip that test only with `process-group` evidence. macOS must skip it. The violating fixture
+in `tools/ci/test/device-os-skips.test.ts` supplies a process-group skip under the Linux flag.
+
 ## Registry: adding a check
 
 Every `check:*` script has one entry in [`src/registry.ts`](src/registry.ts) (`name`, `cli`, `ciMode`
