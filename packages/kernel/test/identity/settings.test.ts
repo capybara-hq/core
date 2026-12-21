@@ -666,7 +666,12 @@ describe("SettingsService devicesNetwork", () => {
       .execute();
     const settings = serviceWith();
     await settings.update({ devicesNetwork: { mode: "allowlist" } }, admin.id, "token");
+    // Repeating the mode must not require the token to edit a stored list.
+    await settings.update({ devicesNetwork: { mode: "allowlist" } }, admin.id, "token");
     expect((await settings.view()).devicesNetwork).toMatchObject({ mode: "allowlist", hosts });
+    await expect(
+      settings.update({ devicesNetwork: { mode: "open" } }, admin.id, "token"),
+    ).rejects.toMatchObject({ code: "deployment.network_not_allowed" });
     await expect(
       settings.update({ devicesNetwork: { hosts: ["tenant.github.io"] } }, admin.id, "token"),
     ).rejects.toMatchObject({ code: "deployment.network_not_allowed" });

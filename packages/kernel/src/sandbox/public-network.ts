@@ -42,7 +42,13 @@ export function within(a: PublicNetwork, b: PublicNetwork): boolean {
   if (b.mode === "open") return true;
   if (a.mode === "open") return false;
   const ceiling = effectiveHosts(b.hosts);
-  return a.hosts.every((host) => ceiling.some((pattern) => coversHost(pattern, host)));
+  // An unchanged legacy entry can match itself, never a tenant. Keep treating an
+  // unexpected wildcard reported by a provider as wider than a clean target.
+  return a.hosts.every((host) =>
+    publicSuffixWildcard(host)
+      ? b.hosts.includes(host)
+      : ceiling.some((pattern) => coversHost(pattern, host)),
+  );
 }
 
 export function sameCoverage(a: PublicNetwork, b: PublicNetwork): boolean {
