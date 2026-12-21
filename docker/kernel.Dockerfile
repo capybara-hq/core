@@ -32,7 +32,7 @@ ARG NODE_IMAGE=node:24.22.1-bookworm-slim@sha256:55fb5f5a527ea2c5c4a95f963e48ef9
 # ---- build: install the workspace, compile, then deploy the CLI with production deps only ----
 # Runs on the target platform, not $BUILDPLATFORM: pnpm installs platform-specific optional
 # dependencies (native prebuilds) for the platform it runs on, and the deploy output ships them.
-FROM ${NODE_IMAGE} AS build
+FROM ${NODE_IMAGE} AS sources
 ENV PNPM_HOME=/pnpm
 ENV PATH=/pnpm:$PATH
 WORKDIR /src
@@ -50,6 +50,8 @@ RUN --mount=type=cache,id=capybara-pnpm-store,target=/pnpm/store,sharing=locked 
     pnpm config set store-dir /pnpm/store && pnpm fetch
 
 COPY . .
+
+FROM sources AS build
 RUN --mount=type=cache,id=capybara-pnpm-store,target=/pnpm/store,sharing=locked \
     pnpm config set store-dir /pnpm/store \
     && pnpm install --frozen-lockfile --offline \
@@ -96,6 +98,31 @@ RUN test -x /usr/bin/prlimit && test -x /usr/bin/dmesg \
 USER 10001:10001
 WORKDIR /app/extension
 ENTRYPOINT ["/usr/local/bin/node", "/app/sandbox-entry.mjs"]
+
+# ---- fixed personal storage release, built separately with --target personal-store ----
+FROM sources AS personal-package
+RUN --mount=type=cache,id=capybara-pnpm-store,target=/pnpm/store,sharing=locked \
+    pnpm config set store-dir /pnpm/store \
+    && pnpm install --frozen-lockfile --offline --ignore-scripts \
+    && pnpm --filter @capybara-hq/kernel build \
+    && node docker/personal-store/build.mjs
+
+FROM node:24.24.0@sha256:2eff7bfe375e165896a9398f15ec98647a1882909c9fb31fca16dd3e1dfe3624 AS personal-native
+WORKDIR /native
+COPY docker/personal-store/ ./
+RUN gcc -O2 -Wall -Werror test-slot.c -o test-slot \
+    && node -p 'Object.values(require("./frames.json")).join("")' | ./test-slot \
+    && gcc -O2 -Wall -Werror test-relay.c -o test-relay && ./test-relay \
+    && gcc -O2 -Wall -Werror -I/usr/local/include/node -shared -fPIC guard.c -o /guard.node \
+    && gcc -O2 -Wall -Werror slot.c -o /slot
+
+FROM runtime-node AS personal-store
+COPY --from=personal-package /personal-out /app
+COPY --from=personal-native /guard.node /app/guard.node
+COPY --from=personal-native /slot /slot
+USER 10001:10001
+WORKDIR /app
+ENTRYPOINT ["/slot"]
 
 # ---- kernel runtime ----
 FROM runtime-node

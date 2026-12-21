@@ -161,6 +161,7 @@
   "extensions/isolated-object-store.test.ts",
   "extensions/isolated-official-setup.test.ts",
   "extensions/isolated-path-bench.test.ts",
+  "extensions/isolated-personal-store.test.ts",
   "extensions/isolated-policy.test.ts",
   "extensions/isolated-preflight-slots.test.ts",
   "extensions/isolated-principal-cap.test.ts",
