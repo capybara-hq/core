@@ -439,7 +439,10 @@ container with the PVC root at `/mnt/fs`:
   - `skills` (root 0755);
   - `state` with `cmd` (root 0755), `cmd/spool` (root:sandbox 0750), `stops` (root 0755),
     `root` and `root/staging` (root 0700), and `svc` (capybara-svc 0700);
-  - the per-slot directories, as the image creates them today.
+  - no preallocated service-slot directories. The rc.47 base image creates accounts
+    `capybara-svc-0` through `capybara-svc-15` with matching UIDs and GIDs 1110 through
+    1125. Verify those identities in the image. The supervisor creates and verifies
+    `service-<hash>` directories on demand. This does not enable services on Kubernetes.
 - **Verifies** everything that exists. A link, a special file, or a wrong owner or mode on a
   directory refuses with `layout_invalid`; the pod fails, and so does the create.
 - **Fixes the memory volumes:** `/run/cap` becomes root 0755 and `/tmp` 1777. `emptyDir` is
