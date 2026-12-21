@@ -6,8 +6,7 @@ ALTER TABLE device_provider_allocations ADD COLUMN IF NOT EXISTS docker_incarnat
 ALTER TABLE device_provider_allocations ADD COLUMN IF NOT EXISTS docker_config jsonb;
 ALTER TABLE device_work_bindings ADD COLUMN IF NOT EXISTS docker_allocation_id uuid;
 ALTER TABLE device_work_bindings DROP CONSTRAINT IF EXISTS device_work_origin;
-ALTER TABLE device_work_bindings DROP CONSTRAINT IF EXISTS device_work_origin_v2;
-ALTER TABLE device_work_bindings ADD CONSTRAINT device_work_origin_v2 CHECK (
+ALTER TABLE device_work_bindings ADD CONSTRAINT device_work_origin CHECK (
   (docker_allocation_id IS NULL AND e2b_allocation_id IS NULL AND (status='stopped' OR
      (machine_id IS NOT NULL AND epoch IS NOT NULL AND epoch<>'')))
   OR (num_nonnulls(e2b_allocation_id,docker_allocation_id)=1 AND
