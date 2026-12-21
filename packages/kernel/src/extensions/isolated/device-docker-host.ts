@@ -9,9 +9,13 @@ import {
   type DockerProfile,
   type DockerValue,
   type DockerWork,
+  decodeDockerServiceBytes,
   dockerNames,
+  dockerServiceFrame,
+  dockerServiceMethods,
   dockerTransport,
 } from "../../sandbox/provider-transports/docker.js";
+import { serviceWork } from "./agent-services.js";
 import { type DeviceCall, parseDeviceOutcome } from "./codecs/device-provider.js";
 import {
   type CloudEngine,
@@ -26,6 +30,13 @@ function insist(ok: unknown): asserts ok {
 }
 
 export interface DockerRowDeps {
+  verifiedIncarnation?: (value: string) => Promise<void>;
+  service?: {
+    run: <T>(fn: () => Promise<T>) => Promise<T>;
+    incarnation: string;
+    check: () => Promise<void>;
+    admission: Parameters<typeof serviceWork>[3];
+  };
   open: DeviceEngineRoutes["open"];
   bind: DockerRouteOptions["bind"];
   profile: DockerProfile;
@@ -129,7 +140,7 @@ export function dockerOutcome(call: DeviceCall, value: DockerValue) {
 }
 
 /** Called with the host's admitted arguments. Only the separate in-process entry supplies a grant check. */
-export async function dockerRow(
+async function openDevice(
   deps: DockerRowDeps,
   bound: BoundDeviceCall,
   call: DeviceCall,
@@ -159,7 +170,7 @@ export async function dockerRow(
             : i.resourceId) &&
       (!("h" in a) || a.h.id === bound.instanceId) &&
       (!("fileSystem" in a) || a.fileSystem.id === names.fileSystem) &&
-      (!("name" in a) || a.name === names.fileSystem) &&
+      (!("name" in a) || dockerServiceMethods.has(call.method) || a.name === names.fileSystem) &&
       profile.runtime === config.runtime &&
       profile.volumeDriver === config.volumeDriver &&
       (!config.sandboxImage || profile.image === config.sandboxImage) &&
@@ -167,7 +178,7 @@ export async function dockerRow(
       profile.egress.refuseOpenNetwork === config.refuseOpenNetwork &&
       isDeepStrictEqual(profile.egress.deniedCidrs, config.deniedCidrs),
   );
-  const work = dockerWork(call, deps.live);
+
   await bound.check();
   if (noIsolationGranted) insist(await noIsolationGranted());
   const opened = await deps.open({
@@ -190,19 +201,105 @@ export async function dockerRow(
         opened.route.engineId === i.engineId &&
         opened.route.deploymentId === i.deploymentId,
     );
-    const engine = {
-      kind: "device-docker",
-      profile,
-      work,
-      ...(deps.skillsSync === true && { skillsSync: true as const }),
-      route: opened.route,
-      call,
-    } satisfies CloudEngine;
-    return { engine, close: opened.close };
+    if (deps.verifiedIncarnation) opened.route.verifiedIncarnation = deps.verifiedIncarnation;
+    return { profile, route: opened.route, close: opened.close };
   } catch (error) {
     opened.close();
     throw error;
   }
+}
+
+export async function dockerRow(
+  deps: DockerRowDeps,
+  bound: BoundDeviceCall,
+  call: DeviceCall,
+  noIsolationGranted?: () => Promise<boolean>,
+) {
+  const work = dockerWork(call, deps.live);
+  const { profile, route, close } = await openDevice(deps, bound, call, noIsolationGranted);
+  const engine = {
+    kind: "device-docker",
+    profile,
+    work,
+    ...(deps.skillsSync === true && { skillsSync: true as const }),
+    route,
+    call,
+  } satisfies CloudEngine;
+  return { engine, close };
+}
+
+/** Each relay direction owns its own guard connection. Never share an exec tunnel. */
+export async function dockerServiceDispatch(
+  deps: DockerRowDeps,
+  bound: BoundDeviceCall,
+  call: DeviceCall,
+  attempt: () => void,
+  noIsolationGranted?: () => Promise<boolean>,
+) {
+  const backend = deps.service;
+  insist(backend && !deps.skillsSync && dockerServiceMethods.has(call.method));
+  if (call.method === "ensureService")
+    insist(
+      !call.args.spec.host &&
+        call.args.rules.writeRoots === "instance" &&
+        !call.args.rules.privateHosts.length &&
+        !call.args.placement,
+    );
+  if (call.method === "serviceRequest") insist(!call.args.route && !call.args.admission);
+  const incarnation = backend.incarnation;
+  const check = async () => {
+    bound.signal.throwIfAborted();
+    await bound.check();
+    await backend.check();
+    insist(backend.incarnation === incarnation && performance.now() < bound.parentDeadline);
+  };
+  const agent = async (
+    verb: string,
+    fields: Record<string, unknown>,
+    ids: string[] = [],
+    signal = bound.signal,
+  ) => {
+    await check();
+    const { profile, route, close } = await openDevice(
+      deps,
+      { ...bound, signal },
+      call,
+      noIsolationGranted,
+    );
+    try {
+      await resolveCloudCredentials(bound, { kind: "device-docker", profile, route }, deps.store);
+      attempt();
+      return await dockerServiceFrame(
+        route,
+        profile,
+        check,
+        signal,
+        incarnation,
+        verb,
+        fields,
+        ids,
+      );
+    } finally {
+      close();
+    }
+  };
+  return backend.run(() =>
+    serviceWork(
+      decodeDockerServiceBytes,
+      {
+        incarnation,
+        check,
+        agent,
+        renew: check,
+        closeRelay: (id) =>
+          agent("service.close", { generation: bound.generation }, [id], AbortSignal.timeout(3000)),
+      },
+      bound,
+      backend.admission,
+      bound.holder,
+      call,
+    ),
+  );
 }
 
 export async function inProcessDocker(
@@ -211,6 +308,14 @@ export async function inProcessDocker(
   call: DeviceCall,
   noIsolationGranted: () => Promise<boolean>,
 ) {
+  if (dockerServiceMethods.has(call.method)) {
+    const value = await dockerServiceDispatch(deps, bound, call, () => {}, noIsolationGranted);
+    if (call.method === "openStream") return value;
+    const outcome = { method: call.method, ok: true, value };
+    const checked = parseDeviceOutcome(call, outcome, { call, outcome });
+    insist(checked.ok);
+    return checked.value;
+  }
   const { engine, close } = await dockerRow(deps, bound, call, noIsolationGranted);
   try {
     const auth = await resolveCloudCredentials(bound, engine, deps.store);

@@ -82,7 +82,10 @@ import {
 import { isNetworkRepublishRequired } from "../../sandbox/network-republish.js";
 import type { BoundDeviceCall } from "../../sandbox/provider-dispatch.js";
 import type { ExecCredentials } from "../../sandbox/provider-transports/credentials.js";
-import { isDockerFrameRefusal } from "../../sandbox/provider-transports/docker.js";
+import {
+  dockerServiceMethods,
+  isDockerFrameRefusal,
+} from "../../sandbox/provider-transports/docker.js";
 import type { LocalGateway } from "../../sandbox/provider-transports/local.js";
 import { servesDialIn } from "../../sandbox/providers.js";
 import { BOUND_STREAM_MARKER_MARGIN_MS, isStreamBinding } from "../../sandbox/stream-binding.js";
@@ -219,7 +222,12 @@ import { searchReply, searchRequest, webSearchCodec } from "./codecs/web-search.
 import { isIsolatedPoint, LANE_COLD_START_BUDGET_MS, markIsolatedPoint } from "./cold-start.js";
 import { type ConnectorPin, type ConnectorSend, isolatedConnector } from "./connector-adapter.js";
 import { ConfigCredentialBroker, type CredentialConfig } from "./credential-broker.js";
-import { type DockerRowDeps, deviceEngineRows, hasDockerRow } from "./device-docker-host.js";
+import {
+  type DockerRowDeps,
+  deviceEngineRows,
+  dockerServiceDispatch,
+  hasDockerRow,
+} from "./device-docker-host.js";
 import type { E2bRowDeps } from "./device-e2b-host.js";
 import {
   type DeviceEngine,
@@ -2011,6 +2019,16 @@ async function bind(
                 execInputs: () => device.credentials ?? {},
                 ...(docker && { store: docker.store }),
                 effective: async (active) => {
+                  if (docker && dockerServiceMethods.has(call.method))
+                    return {
+                      engine: {
+                        kind: "device-docker",
+                        call,
+                        budget: codecSinkBudget,
+                        dispatch: (owner: BoundDeviceCall, attempt: () => void) =>
+                          dockerServiceDispatch(docker, owner, call, attempt),
+                      } as DeviceEngine,
+                    };
                   const resolved = await deviceEngineRows<{ engine: DeviceEngine }>(
                     active,
                     call,

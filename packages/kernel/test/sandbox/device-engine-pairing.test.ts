@@ -1424,6 +1424,37 @@ describe("the Docker transport over the guard", () => {
     };
   }
 
+  it("ledger Route.admit refuses unpause even after a successful exact inspect", async () => {
+    const { sim, profile, call } = await provisioned();
+    await call({ method: "suspend" });
+    const signal = new AbortController().signal;
+    const path = `/v1.44/containers/${SIM_CONTAINER}`;
+    const transport = await import("../../src/sandbox/provider-transports/docker.js");
+    // Replace only the caller. Exercise the production ledger route and its
+    // ordinary inspect prerequisite, so that prerequisite cannot mask a missing guard.
+    let before = -1;
+    vi.spyOn(transport, "stopDockerLaunches").mockImplementationOnce(async (ledger) => {
+      await ledger.attest(signal);
+      expect(await ledger.send(wire("GET", `${path}/json`), signal)).toMatchObject({
+        Id: profile.identity.resourceId,
+      });
+      await ledger.attest(signal);
+      before = d.requests.length;
+      await ledger.send(wire("POST", `${path}/unpause`), signal);
+    });
+    await expectRefused(
+      routes().stopLaunches(
+        profile,
+        ["01912345-0000-7000-8000-000000000001"],
+        signal,
+        async () => {},
+      ),
+      "request_refused",
+    );
+    expect(d.requests).toHaveLength(before);
+    expect(sim.containers.get(SIM_CONTAINER)?.status).toBe("paused");
+  });
+
   it("pulls the missing images, creates the file system and the instance, and prepares the agent", async () => {
     d.images = new Set();
     const { sim, profile } = await provisioned();
@@ -1789,3 +1820,49 @@ describe("the Docker transport over the guard", () => {
     expect(sim.frames.map((f) => f.sub)).toEqual(["settle"]);
   });
 });
+
+it.each([
+  ["POST", "/containers/create"],
+  ["POST", "/containers/name/unpause"],
+  ["POST", "/containers/name/start"],
+  ["POST", "/images/create"],
+  ["POST", "/containers/name/exec", ["/opt/cap/supervisor", "exec"]],
+  [
+    "POST",
+    "/containers/name/exec",
+    ["/opt/cap/supervisor", "kill", "01912345-0000-7000-8000-000000000002"],
+  ],
+  ["GET", "/containers/other/json"],
+] as const)(
+  "refuses non-ledger actions after revocation %s %s %j",
+  async (method, path, cmd = undefined as readonly string[] | undefined) => {
+    await seedRow({});
+    const opened = await open(isolated);
+    const signal = new AbortController().signal;
+    await opened.route.attest(signal);
+    const profile = dockerProfile(opened, "ab".repeat(32));
+    opened.close();
+    const transport = await import("../../src/sandbox/provider-transports/docker.js");
+    const tags = ["01912345-0000-7000-8000-000000000001"];
+    let before = -1;
+    vi.spyOn(transport, "stopDockerLaunches").mockImplementationOnce(async (route) => {
+      await route.attest(signal);
+      before = d.requests.length;
+      const query = path === "/images/create" ? { fromImage: SANDBOX_IMAGE } : {};
+      await route.send(
+        wire(
+          method,
+          `/v1.44${path.replace("/name/", `/${SIM_CONTAINER}/`)}`,
+          query,
+          cmd ? { Cmd: cmd } : undefined,
+        ),
+        signal,
+      );
+    });
+    await expectRefused(
+      routes().stopLaunches(profile, tags, signal, async () => {}),
+      "request_refused",
+    );
+    expect(d.requests).toHaveLength(before);
+  },
+);

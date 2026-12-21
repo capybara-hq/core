@@ -1,3 +1,4 @@
+import type { DeviceStream } from "@capybara-hq/plugin-sdk";
 import { DEVICE_PROVIDER_EXTENSION_POINT, type DeviceProvider } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import {
@@ -16,9 +17,13 @@ import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { currentScope } from "../infra/database/org-scope.js";
 import { authorityGrant } from "./device-call-authority.js";
 import { DockerAllocations } from "./docker-allocations.js";
+import { dockerServicesReleased } from "./docker-service-release.js";
 import type { DeviceCallScope } from "./isolated-device-seam.js";
 import type { BoundDeviceCall } from "./provider-dispatch.js";
+import { AGENT_DIGEST as agentDigest } from "./provider-transports/agent-digest.js";
+import { dockerServiceMethods } from "./provider-transports/docker.js";
 import { WORKER_METHODS } from "./provider-transports/local.js";
+import { isStreamBinding } from "./stream-binding.js";
 
 // Loading revision.ts while the provider registry initializes would cycle through
 // permission publication and DeviceProviders. Load it only on an isolated invocation.
@@ -67,6 +72,8 @@ export class DockerDispatch {
     return (scope?: DeviceCallScope): DeviceProvider => {
       const impl: Record<string, unknown> = { declarations: descriptor.declarations };
       for (const name of descriptor.methods) {
+        if (dockerServiceMethods.has(name) && !dockerServicesReleased(entry.version, agentDigest))
+          continue;
         if (name === "report" && !isolated) {
           impl.report = async (...[device, signal]: Parameters<DeviceProvider["report"]>) => {
             requireHost(current && (await noIsolation()));
@@ -107,76 +114,97 @@ export class DockerDispatch {
             );
           const principal = owner?.owner ?? auth.base;
           const skillsSync = method === "writeFile" && skillsWrites.delete(positional[1] as object);
+          const stream = method === "openStream" ? scope.stream : undefined;
+          if (method === "openStream") requireHost(isStreamBinding(stream));
           const deadline =
+            stream?.expiresAt ??
             performance.now() + (call.method === "exec" ? call.args.req.timeoutMs + 30000 : 60000);
-          // abort-any(short): scoped to one SDK call under one device lease.
-          return inflight.run(
-            AbortSignal.any([signal, lease.signal, current.signal]),
-            async (active) => {
-              const check = async () => {
-                active.throwIfAborted();
-                requireHost(
-                  performance.now() < deadline &&
-                    (await grant()) &&
-                    (!owner || (await owner.live())) &&
-                    (await lease.renew()),
-                );
-                active.throwIfAborted();
-              };
-              await check();
-              const base = {
-                orgId: org.orgId,
-                provider: plugin,
-                revision,
-                method,
-                point: DEVICE_PROVIDER_EXTENSION_POINT,
-                deviceId,
-                principal,
-                signal: active,
-                check,
-                holder: lease.token,
-                parentDeadline: deadline,
-                dispose: () => {},
-                ...(lease.kind === "exclusive" && { exclusive: true as const }),
-              } as const;
-              if (call.method === "report")
-                return invokeIsolatedDevice(
-                  point,
-                  {
-                    ...base,
-                    instanceId: call.args.device.handle?.id ?? deviceId,
-                    generation: revision,
-                  },
-                  call,
-                );
-              const prepared = await this.allocations.prepare(
-                base,
-                call,
-                current.config,
-                isolated,
-                skillsSync,
+          const dispatch = async (active: AbortSignal) => {
+            const check = async () => {
+              active.throwIfAborted();
+              requireHost(
+                performance.now() < deadline &&
+                  (await grant()) &&
+                  (!owner || (await owner.live())) &&
+                  (await lease.renew()),
               );
-              if (!prepared) return;
-              const { deps, binding } = prepared;
-              const bound: BoundDeviceCall = { ...base, ...binding };
-              const result = isolated
-                ? await withDockerRow(bound, deps, () => invokeIsolatedDevice(point, bound, call))
-                : await inProcessDocker(deps, bound, call, noIsolation);
+              active.throwIfAborted();
+            };
+            await check();
+            const base = {
+              orgId: org.orgId,
+              provider: plugin,
+              revision,
+              method,
+              point: DEVICE_PROVIDER_EXTENSION_POINT,
+              deviceId,
+              principal,
+              signal: active,
+              check,
+              holder: lease.token,
+              ...(stream && { stream }),
+              parentDeadline: deadline,
+              dispose: () => {},
+              ...(lease.kind === "exclusive" && { exclusive: true as const }),
+            } as const;
+            if (call.method === "report")
+              return invokeIsolatedDevice(
+                point,
+                {
+                  ...base,
+                  instanceId: call.args.device.handle?.id ?? deviceId,
+                  generation: revision,
+                },
+                call,
+              );
+            const prepared = await this.allocations.prepare(
+              base,
+              call,
+              current.config,
+              isolated,
+              skillsSync,
+            );
+            if (!prepared) return;
+            const { deps, binding } = prepared;
+            const bound: BoundDeviceCall = { ...base, ...binding };
+            const result = isolated
+              ? await withDockerRow(bound, deps, () => invokeIsolatedDevice(point, bound, call))
+              : await inProcessDocker(deps, bound, call, noIsolation);
+            try {
               await check();
               await prepared.finish();
-              return result === null &&
-                [
-                  "destroy",
-                  "destroyByName",
-                  "destroyFileSystem",
-                  "destroyFileSystemByName",
-                  "suspend",
-                  "writeFile",
-                ].includes(method)
-                ? undefined
-                : result;
-            },
-          );
+            } catch (error) {
+              if (stream) (result as DeviceStream).close("failed");
+              throw error;
+            }
+            return result === null &&
+              [
+                "destroy",
+                "destroyByName",
+                "destroyFileSystem",
+                "destroyFileSystemByName",
+                "suspend",
+                "stopService",
+                "writeFile",
+              ].includes(method)
+              ? undefined
+              : result;
+          };
+          // abort-any(short): one lease, held through stream close for viewer calls.
+          const lifetime = AbortSignal.any([signal, lease.signal, current.signal]);
+          if (!stream) return inflight.run(lifetime, dispatch);
+          const entry = inflight.enter(lifetime);
+          try {
+            const opened = (await dispatch(entry.signal)) as DeviceStream;
+            void opened.closed.then(
+              () => entry.leave(),
+              () => entry.leave(),
+            );
+            return opened;
+          } catch (error) {
+            entry.leave();
+            throw error;
+          }
         };
       }
       return impl as unknown as DeviceProvider;

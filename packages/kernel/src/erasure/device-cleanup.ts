@@ -26,6 +26,7 @@ const dependents = [
   ["device_defaults", "account_id"],
   ["device_delegations", "id"],
   ["device_host_decisions", "id"],
+  ["device_docker_service_tags", "tag"],
   ["device_provider_stop_evidence", "obligation_id"],
   ["device_provider_allocations", "parent_fs_allocation_id NULLS LAST, allocation_id"],
   ["device_enrollment_debts", "machine_id, id"],
@@ -70,6 +71,7 @@ const scopedDeviceReferences = [
   "device_service_event_cursors",
   "device_service_events",
   "device_host_decisions",
+  "device_docker_service_tags",
   "device_provider_stop_evidence",
   "device_provider_allocations",
   "device_enrollment_debts",
@@ -188,6 +190,7 @@ export class AccountDeviceCleanup {
       UNION ALL SELECT FROM capybara.device_host_service_starts WHERE device_id=${device.id} AND org_id<>${orgId}
       UNION ALL SELECT FROM capybara.device_service_events WHERE device_id=${device.id} AND org_id<>${orgId}
       UNION ALL SELECT FROM capybara.device_service_event_cursors WHERE device_id=${device.id} AND org_id<>${orgId}
+      UNION ALL SELECT FROM capybara.device_docker_service_tags WHERE device_id=${device.id} AND org_id<>${orgId}
       UNION ALL SELECT FROM capybara.device_provider_stop_evidence WHERE device_id=${device.id} AND org_id<>${orgId}
       UNION ALL SELECT FROM capybara.device_provider_allocations WHERE device_id=${device.id} AND org_id<>${orgId}
       UNION ALL SELECT FROM capybara.device_enrollment_debts WHERE device_id=${device.id}

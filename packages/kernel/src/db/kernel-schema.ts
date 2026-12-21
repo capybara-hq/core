@@ -1597,8 +1597,16 @@ export interface DeviceWithdrawalsTable {
   cursor: NullableText;
 }
 
+export interface DeviceDockerServiceTagsTable {
+  org_id: string;
+  device_id: string;
+  binding_id: string;
+  tag: string;
+}
+
 /** 0268: dispatch identity and outstanding delivery survive deletion of the grant or target. */
 export interface DeviceWorkBindingsTable {
+  docker_allocation_id: NullableText;
   e2b_allocation_id: NullableText;
   machine_id: NullableText;
   epoch: NullableText;
@@ -3044,6 +3052,7 @@ export interface KernelDatabase {
   device_engine_pairings: DeviceEnginePairingsTable;
   device_e2b_marker_check: DeviceE2bMarkerCheckTable;
   device_e2b_network: DeviceE2bNetworkTable;
+  device_docker_service_tags: DeviceDockerServiceTagsTable;
   device_e2b_tags: DeviceE2bTagsTable;
   device_e2b_inventory_sightings: DeviceE2bInventorySightingsTable;
   device_service_events: DeviceServiceEventsTable;
@@ -4058,6 +4067,8 @@ export interface DeviceCleanupLookupsTable extends CleanupAttempt, CleanupIdenti
 }
 
 export interface DeviceProviderAllocationsTable {
+  docker_incarnation: NullableText;
+  docker_config: ColumnType<unknown | null, string | null | undefined, string | null>;
   docker_disk_mb: ColumnType<number | null, number | null | undefined, never>;
   org_id: string;
   allocation_id: string;

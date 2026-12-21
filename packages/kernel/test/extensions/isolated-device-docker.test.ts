@@ -37,6 +37,7 @@ import {
   MAX_CREATE_BODY,
   PIDS_LIMIT,
   retireDockerInstance,
+  stopDockerLaunches,
 } from "../../src/sandbox/provider-transports/docker.js";
 import { capture } from "../fixtures/plugins/isolated-device-provider/capture.js";
 import fixtures from "../fixtures/plugins/isolated-device-provider/expected/docker.json" with {
@@ -706,6 +707,17 @@ describe("lifecycle", () => {
     }
   });
 
+  it("keeps the running instance when a kernel pin fails after prepare", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(NOW);
+    const h = harness(["running", "egressServing", ...prepare, "remove", "removed"]);
+    h.route.verifiedIncarnation = async () => {
+      throw Error("pin unavailable");
+    };
+    await expect(h.work({ method: "resume", live: [], ...net }).run()).rejects.toThrow(
+      "pin unavailable",
+    );
+    expect(h.sent).toEqual(["running", "egressServing", ...prepare]);
+  });
   it("removes the instance when its prepare refuses on resume", async () => {
     vi.spyOn(Date, "now").mockReturnValue(NOW);
     const { endpoint, work } = harness(
@@ -2057,4 +2069,36 @@ it("destroys a workspace without an instance allocation or instance limits", asy
   const other = harness();
   await expect(other.work({ method: "suspend" }, workspace).run()).rejects.toThrow();
   expect(other.endpoint.requests).toEqual([]);
+});
+
+describe("Docker ledger stop", () => {
+  const deliver = async (route: DockerRoute) =>
+    scoped(() =>
+      stopDockerLaunches(route, profile, [TAG], async () => {}, AbortSignal.timeout(5000)),
+    );
+  it("acknowledges only a verified stop of the recorded tag", async () => {
+    const h = harness(["running", ...agent("killOne")]);
+    await deliver(h.route);
+    h.endpoint.done();
+  });
+  it.each(["recreated", "absent id", "gone", "paused", "exec changed", "exec missing"] as const)(
+    "keeps debt without starting the kill when %s",
+    async (fault) => {
+      const initial = fault === "gone" ? "removed" : fault === "paused" ? "paused" : "running";
+      const h = harness([initial, ...agent("killOne")], (step, value) => {
+        if (step === "running" && (fault === "recreated" || fault === "absent id"))
+          return { ...(value as object), Id: fault === "recreated" ? "bc".repeat(32) : undefined };
+        if (step === "killOneExecInspect" && fault.startsWith("exec"))
+          return {
+            ...(value as object),
+            ContainerID: fault === "exec changed" ? "bc".repeat(32) : undefined,
+          };
+        return value;
+      });
+      await expect(deliver(h.route)).rejects.toThrow();
+      expect(h.sent).toEqual(
+        fault.startsWith("exec") ? ["running", "killOneExec", "killOneExecInspect"] : [initial],
+      );
+    },
+  );
 });

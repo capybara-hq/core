@@ -5666,6 +5666,7 @@
         "deviceCloudLegacyDeleteRequested": "请求删除旧版 E2B 沙箱",
         "deviceCloudLegacyDeleted": "删除了旧版 E2B 沙箱",
         "deviceEngineEnrolled": "登记了设备 Engine",
+        "deviceDockerServiceStop": "撤销授权后停止了 Docker 服务进程",
         "deviceEngineModeRaised": "将设备 Engine 配对提升为双引擎校验",
         "deviceEngineReenrolled": "重新登记了设备 Engine",
         "deviceCommandAllowed": "允许了命令",

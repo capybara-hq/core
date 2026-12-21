@@ -63,6 +63,11 @@ const provider: DeviceProvider = {
   stat: refuse,
   list: refuse,
   scan: refuse,
+  ensureService: refuse,
+  serviceStatus: refuse,
+  stopService: refuse,
+  serviceRequest: refuse,
+  openStream: refuse,
   syncServiceNetwork: refuse,
 };
 export default defineExtension({

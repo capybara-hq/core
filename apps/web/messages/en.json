@@ -5678,6 +5678,7 @@
         "deviceCloudLegacyDeleteRequested": "Requested deletion of a legacy E2B sandbox",
         "deviceCloudLegacyDeleted": "Deleted a legacy E2B sandbox",
         "deviceEngineEnrolled": "Enrolled the device Engine",
+        "deviceDockerServiceStop": "Stopped a Docker service launch after revocation",
         "deviceEngineModeRaised": "Raised the device Engine pairing to paired",
         "deviceEngineReenrolled": "Re-enrolled the device Engine",
         "deviceCommandAllowed": "Allowed a command",

@@ -22,6 +22,7 @@ import {
 } from "../../sandbox/provider-transports/credentials.js";
 import {
   checkedDockerInput,
+  dockerServiceMethods,
   dockerTransport,
   isDockerFrameRefusal,
 } from "../../sandbox/provider-transports/docker.js";
@@ -56,7 +57,7 @@ type Local = Parameters<typeof prepareLocal>[1];
 export type DeviceEngine = Engine;
 type Engine =
   | {
-      kind: "device-e2b";
+      kind: "device-e2b" | "device-docker";
       call: DeviceCall;
       budget?: CodecSinkBudget;
       dispatch: (
@@ -144,6 +145,7 @@ function prepare(
   );
   if ("dispatch" in engine) {
     const { call, dispatch } = engine;
+    requireBound(engine.kind !== "device-docker" || dockerServiceMethods.has(call.method));
     requireBound(call.method === bound.method && !bound.connection);
     return {
       step: {

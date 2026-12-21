@@ -31,6 +31,11 @@ import type { TestKernel } from "../helpers/runs.js";
 
 const docker = async (...args: string[]) =>
   (await promisify(execFile)("docker", args, { timeout: 120000 })).stdout.trim();
+/** Only the instance created by this T1 run, addressed by the recorded Docker ID. */
+export async function restartTierInstance(id: string) {
+  if (!/^[a-f0-9]{64}$/.test(id)) throw Error("Missing C7 container id");
+  await docker("restart", "--time", "1", id);
+}
 type Cleanup = (() => Promise<unknown>)[];
 
 // Expose only the guard socket to the shipped proxy. The upstream selector lets

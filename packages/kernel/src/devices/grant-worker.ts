@@ -9,6 +9,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { HostPlacements } from "../device-access/host-placements.js";
 import { assertDeviceSettled } from "../dial-in/settlement.js";
+import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
@@ -106,6 +107,12 @@ export class GrantWorker {
         const result = await this.prepare(job);
         if (!result) return;
         const { b, handle, provider } = result;
+        if (provider === "device-docker") {
+          if (!this.emergency || !b.docker_allocation_id) throw deferred();
+          return this.emergency.dockerTree(b, async (active, delivered) =>
+            this.receipt(job, b, handle, active, delivered),
+          );
+        }
         if (provider === "device-e2b") {
           if (!this.emergency || !b.e2b_allocation_id) throw deferred();
           return this.emergency.e2bTree(b, async (active) => this.receipt(job, b, handle, active));
@@ -274,6 +281,11 @@ export class GrantWorker {
       !b.placement_id
     )
       return;
+    if (device.provider === "device-docker") {
+      if (!b.docker_allocation_id || b.machine_id || b.epoch || b.e2b_allocation_id)
+        throw deferred();
+      return { b, handle: { id: b.instance_id }, provider: device.provider };
+    }
     if (device.provider === "device-e2b") {
       if (!b.e2b_allocation_id || b.machine_id || b.epoch) throw deferred();
       return { b, handle: { id: b.instance_id }, provider: device.provider };
@@ -323,6 +335,7 @@ export class GrantWorker {
     sent: Binding,
     handle: SandboxHandle,
     active?: () => void,
+    delivered = false,
   ) {
     const { instance_id: instance, machine_id: machineId } = sent;
     // The provider call ran outside our transaction. Recheck the entire target
@@ -339,6 +352,7 @@ export class GrantWorker {
       b.service !== sent.service ||
       b.placement_id !== sent.placement_id ||
       b.e2b_allocation_id !== sent.e2b_allocation_id ||
+      b.docker_allocation_id !== sent.docker_allocation_id ||
       b.tree_id !== sent.tree_id
     )
       return;
@@ -354,7 +368,8 @@ export class GrantWorker {
       .where("org_id", "=", job.orgId)
       .where("id", "=", b.id)
       .execute();
-    if (b.e2b_allocation_id) {
+    const allocationId = b.docker_allocation_id ?? b.e2b_allocation_id;
+    if (allocationId) {
       await this.db
         .updateTable("device_provider_stop_evidence")
         .set({ settled_at: sql<Date>`clock_timestamp()` })
@@ -364,11 +379,30 @@ export class GrantWorker {
         .where("source_id", "=", b.id)
         .where("target_kind", "=", "tree")
         .where("target_id", "=", JSON.stringify([b.placement_id, b.tree_id]))
-        .where("allocation_id", "=", b.e2b_allocation_id)
+        .where("allocation_id", "=", allocationId)
         .where("retired_at", "is", null)
         .where("settled_at", "is", null)
         .returning("obligation_id")
         .executeTakeFirstOrThrow();
+      if (delivered && b.docker_allocation_id) {
+        // Stopping fences tag inserts. Commit the exact launch audits with the receipt.
+        const tags = await this.db
+          .selectFrom("device_docker_service_tags")
+          .select("tag")
+          .where("org_id", "=", job.orgId)
+          .where("device_id", "=", b.device_id)
+          .where("binding_id", "=", b.id)
+          .execute();
+        for (const { tag } of tags) {
+          active?.();
+          await audit(this.db.db, {
+            orgId: job.orgId,
+            action: "device.docker_service_stop",
+            target: b.id,
+            detail: { deviceId: b.device_id, allocationId, tag },
+          });
+        }
+      }
     } else await settleStop(this.db.db, treeStopTarget(b));
     await this.db
       .deleteFrom("device_work_dependencies")
