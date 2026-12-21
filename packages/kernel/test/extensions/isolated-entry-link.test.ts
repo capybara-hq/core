@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { createServer } from "node:tls";
 import { gzipSync } from "node:zlib";
 import { pack } from "tar-stream";
@@ -11,7 +12,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import { linkCertificate } from "../../src/extensions/isolated/link/certificate.js";
 import { fetchPackage, startLinked } from "../../src/extensions/isolated/link/entry.js";
 import { listenLink } from "../../src/extensions/isolated/link/listener.js";
-import { packPackageTgz } from "../../src/packages/tgz.js";
+import {
+  readSandboxCheck,
+  SANDBOX_CHECK_RECEIVED,
+} from "../../src/extensions/isolated/sandbox-diagnostic.js";
+import { packPackageTgz, streamPackageTgz } from "../../src/packages/tgz.js";
 
 const host = "127.0.0.1";
 const cleanup: Array<() => Promise<void>> = [];
@@ -145,6 +150,7 @@ process.stdin.once("data",data=>{s.write(Buffer.concat([data,Buffer.from("ready"
   ready.rpc.write("request");
   expect(String((await once(ready.rpc, "data"))[0])).toBe("request");
   const diag = once(ready.stderr, "data");
+  if (!bridge) throw Error("missing worker");
   bridge.diagnostic("cpu\n");
   expect(String((await diag)[0])).toBe("cpu\n");
   const pg = createConnection(join(paths.run, "extension-postgres/.s.PGSQL.5432"));
@@ -193,9 +199,92 @@ it.each(["wrong", "absent"])("stops a worker with %s local RPC credentials", asy
       await link.exited;
       expect(data).not.toHaveBeenCalled();
     } finally {
-      bridge.stop();
+      bridge?.stop();
     }
   } finally {
     vi.useRealTimers();
   }
+});
+
+const failure =
+  "The extension sandbox failed its mandatory Linux isolation check: network (external interfaces=2).\n";
+
+it("acknowledges only the first complete validated startup check", () => {
+  const stderr = new PassThrough();
+  const ack = vi.fn();
+  stderr.on(SANDBOX_CHECK_RECEIVED, ack);
+  const check = readSandboxCheck(stderr);
+  stderr.write("capybara-cpu-v2 123 0 0 1 2\n");
+  stderr.write(failure.replace("interfaces=2", "interfaces=private"));
+  stderr.write(failure.trimEnd());
+  expect(ack).not.toHaveBeenCalled();
+  stderr.write("\n");
+  stderr.write(failure);
+  expect(ack).toHaveBeenCalledOnce();
+  expect(check()).toEqual({ name: "network", observed: "external interfaces=2" });
+});
+
+it.each(["read", "no reader", "disconnect"])(
+  "never starts the worker after a failed check (%s)",
+  async (mode) => {
+    const { args, paths, link } = await setup();
+    await fetchPackage(args, paths);
+    const spawnWorker = vi.fn(() => {
+      throw Error("unexpected worker");
+    });
+    const exit = vi.fn();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const result = startLinked([...args, "0"], spawnWorker, exit, paths, failure);
+      const ready = await link.ready;
+      if (!ready) throw Error("link lost");
+      await once(ready.stderr, "readable");
+      expect(exit).not.toHaveBeenCalled();
+      if (mode === "read") {
+        const check = readSandboxCheck(ready.stderr);
+        await result;
+        expect(check()).toEqual({ name: "network", observed: "external interfaces=2" });
+      } else {
+        if (mode === "disconnect") link.destroy();
+        else vi.advanceTimersByTime(5000);
+        await result;
+      }
+      expect(spawnWorker).not.toHaveBeenCalled();
+      expect(exit).toHaveBeenCalledWith(78);
+      await link.exited;
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it("streams files in bounded chunks and enforces entry and inflated byte limits", async () => {
+  const bytes = Buffer.from(
+    await packPackageTgz(
+      new Map([
+        ["one", Buffer.alloc(1024 * 1024)],
+        ["two", Buffer.from("two")],
+      ]),
+    ),
+  );
+  let count = 0;
+  const consume = async (_path: string, chunks: AsyncIterable<unknown>) => {
+    for await (const chunk of chunks) {
+      if (!Buffer.isBuffer(chunk)) throw Error();
+      expect(chunk.length).toBeLessThanOrEqual(65536);
+      count += chunk.length;
+    }
+  };
+  const maxBytes = bytes.length;
+  await streamPackageTgz(bytes, { maxBytes }, consume);
+  expect(count).toBe(1024 * 1024 + 3);
+  await expect(streamPackageTgz(bytes, { maxBytes, maxEntries: 1 }, consume)).rejects.toThrow(
+    /entries/,
+  );
+  await expect(
+    streamPackageTgz(bytes, { maxBytes, maxUnpackedBytes: 65536 }, consume),
+  ).rejects.toThrow();
+  await expect(
+    streamPackageTgz(bytes.subarray(0, bytes.length - 3), { maxBytes }, consume),
+  ).rejects.toThrow();
 });

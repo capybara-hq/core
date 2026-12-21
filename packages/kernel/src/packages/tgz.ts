@@ -1,6 +1,6 @@
 import { createRequire } from "node:module";
 import { promisify } from "node:util";
-import { gunzip, gzip } from "node:zlib";
+import { createGunzip, gunzip, gzip } from "node:zlib";
 import { isSafePackagePath } from "@capybara-hq/plugin-sdk";
 import { extract as tarExtract, pack as tarPack } from "tar-stream";
 
@@ -115,16 +115,65 @@ async function unpack(
   }
 
   const files: PackageFile[] = [];
+  const ex = tarExtract();
+  ex.end(tarBuf);
+  await readEntries(ex, opts.maxEntries, async (rel, entry) => {
+    const chunks: Buffer[] = [];
+    for await (const c of entry) chunks.push(c as Buffer);
+    // One chunk is used as is (no copy); only several are concatenated
+    files.push({
+      path: rel,
+      data: chunks.length === 1 ? (chunks[0] as Buffer) : Buffer.concat(chunks),
+    });
+  });
+  return files;
+}
+
+type AcceptFile = (path: string, chunks: AsyncIterable<unknown>) => Promise<void>;
+
+/** Stream an already digest-verified archive to the fetch volume. The caller
+ * discards the entire volume on any failure, including a late gzip error. */
+export async function streamPackageTgz(
+  bytes: Buffer,
+  limits: PackageTgzLimits,
+  accept: AcceptFile,
+) {
+  if (bytes.length > limits.maxBytes) fail("the package is too large");
+  const max = limits.maxUnpackedBytes ?? PACKAGE_TGZ_LIMITS.maxUnpackedBytes;
+  const ex = tarExtract();
+  const gzip = createGunzip();
+  let total = 0;
+  gzip.on("error", (error) => ex.destroy(error));
+  gzip.on("data", (chunk: Buffer) => {
+    total += chunk.length;
+    if (total > max) {
+      gzip.destroy();
+      ex.destroy(new PackageTgzError(["the package is too large unpacked"]));
+    } else if (!ex.write(chunk)) gzip.pause();
+  });
+  ex.on("drain", () => gzip.resume());
+  gzip.once("end", () => ex.end(Buffer.alloc(0)));
+  gzip.end(bytes);
+  try {
+    await readEntries(ex, limits.maxEntries ?? PACKAGE_TGZ_LIMITS.maxEntries, accept);
+  } finally {
+    gzip.destroy();
+  }
+}
+
+async function readEntries(
+  ex: ReturnType<typeof tarExtract>,
+  maxEntries: number,
+  accept: AcceptFile,
+) {
   const seen = new Set<string>();
   const dirs = new Set<string>();
   let entries = 0;
-  const ex = tarExtract();
-  ex.end(tarBuf);
   try {
     for await (const entry of ex) {
       const h = entry.header;
       entries++;
-      if (entries > opts.maxEntries) fail(`the package has more than ${opts.maxEntries} entries`);
+      if (entries > maxEntries) fail(`the package has more than ${maxEntries} entries`);
       const raw = String(h.name);
       const type = h.type as string | null;
       if (type !== "file" && type !== "directory") {
@@ -163,20 +212,13 @@ async function unpack(
         if (seen.has(d)) fail(`${raw}: path conflicts with file "${d}"`);
         dirs.add(d);
       }
-      const chunks: Buffer[] = [];
-      for await (const c of entry) chunks.push(c as Buffer);
-      // One chunk is used as is (no copy); only several are concatenated
-      files.push({
-        path: rel,
-        data: chunks.length === 1 ? (chunks[0] as Buffer) : Buffer.concat(chunks),
-      });
+      await accept(rel, entry);
     }
   } catch (e) {
     ex.destroy();
     if (e instanceof PackageTgzError) throw e;
     fail(`the tar archive is malformed: ${errMsg(e)}`);
   }
-  return files;
 }
 
 const utf8 = (path: string, data: Uint8Array): string => {

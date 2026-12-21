@@ -91,7 +91,8 @@ function runEntry(
         if (path !== "/usr/bin/dmesg" || args.join(" ") !== "--syslog --notime") throw Error();
         return { status: options.status ?? 0, stdout: options.dmesg ?? "Starting gVisor...\n" };
       },
-      startLinked: (args, spawnWorker) => {
+      startLinked: (args, spawnWorker, exit, paths, failure) => {
+        if (failure !== undefined) return;
         if (args.length !== 6 || args[5] !== "0") throw Error();
         spawnWorker();
       },

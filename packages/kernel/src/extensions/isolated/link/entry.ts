@@ -2,7 +2,7 @@
 import type { ChildProcess } from "node:child_process";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
-import { chmod, mkdir, readdir, readFile } from "node:fs/promises";
+import { chmod, mkdir, open as openFile, readdir, readFile } from "node:fs/promises";
 import { createServer, isIP, type Server, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { connect, type TLSSocket } from "node:tls";
@@ -99,20 +99,32 @@ export async function fetchPackage(args: string[], paths = defaults) {
   const archive = bytes.subarray(0, size);
   if (createHash("sha256").update(archive).digest("hex") !== link.digest)
     throw Error("Sandbox archive digest mismatch");
-  const { unpackPackageTgz } = await import("../../../packages/tgz.js");
-  const { mkdirExact, writeFileExact } = await import("../../exact-mode.js");
-  const files = await unpackPackageTgz(archive, { maxBytes, maxUnpackedBytes: 96 * 1024 * 1024 });
+  const { streamPackageTgz } = await import("../../../packages/tgz.js");
+  const { mkdirExact } = await import("../../exact-mode.js");
   if ((await readdir(paths.root)).length) throw Error("Nonempty package volume");
   // The volume root belongs to kubelet. Seal the tree created by fetch, then
   // Kubernetes mounts the entire volume read-only in the worker container.
   const directories = new Set<string>();
-  for (const file of files) {
-    const name = join(paths.root, file.path);
-    await mkdirExact(dirname(name), 0o755, { recursive: true });
-    await writeFileExact(name, file.data, 0o444);
-    for (let dir = dirname(name); dir !== paths.root && !directories.has(dir); dir = dirname(dir))
-      directories.add(dir);
-  }
+  await streamPackageTgz(
+    archive,
+    { maxBytes, maxUnpackedBytes: 96 * 1024 * 1024 },
+    async (path, chunks) => {
+      const name = join(paths.root, path);
+      await mkdirExact(dirname(name), 0o755, { recursive: true });
+      const file = await openFile(name, "wx", 0o444);
+      try {
+        await file.chmod(0o444);
+        for await (const chunk of chunks) {
+          if (!Buffer.isBuffer(chunk)) throw Error("Invalid archive chunk");
+          await file.writeFile(chunk);
+        }
+      } finally {
+        await file.close();
+      }
+      for (let dir = dirname(name); dir !== paths.root && !directories.has(dir); dir = dirname(dir))
+        directories.add(dir);
+    },
+  );
   for (const dir of directories) await chmod(dir, 0o555);
 }
 
@@ -127,6 +139,7 @@ export async function startLinked(
   spawnWorker: () => ChildProcess,
   exit: (code: number) => void,
   paths = defaults,
+  failure?: string,
 ) {
   if (args.length !== 6) throw Error("Invalid sandbox arguments");
   const link = endpoint(args, paths);
@@ -148,7 +161,7 @@ export async function startLinked(
     for (const socket of sockets) socket.destroy();
     exit(code);
   }
-  const lost = () => stop();
+  const lost = () => stop(failure === undefined ? 1 : 78);
   function track<T extends Socket>(socket: T, essential = true) {
     if (stopped || socket.destroyed) {
       socket.destroy();
@@ -178,13 +191,6 @@ export async function startLinked(
       throw Error("Invalid sandbox secret");
     const diag = track(await open(link, "diag", secret));
     if ((await response(diag)) !== "OK") throw Error("Diagnostics refused");
-    // Outgoing CPU samples must never extend the inbound heartbeat deadline.
-    const heartbeat = setTimeout(lost, 15000);
-    diag.once("close", () => clearTimeout(heartbeat));
-    diag.on("data", (bytes: Buffer) => {
-      heartbeat.refresh();
-      for (const ping of bytes) if (ping !== 0 || !diag.write(Buffer.alloc(2))) return lost();
-    });
     function diagnostic(text: string) {
       const bytes = Buffer.from(text);
       if (!bytes.length || bytes.length > 65535) return lost();
@@ -192,6 +198,33 @@ export async function startLinked(
       header.writeUInt16BE(bytes.length);
       if (!diag.write(Buffer.concat([header, bytes]))) lost();
     }
+    // A failed check can only report one bounded line. Never open local sockets
+    // or start a child on this path, even on a missing ACK or a broken link.
+    if (failure !== undefined) {
+      const closed = new Promise<void>((resolve) => diag.once("close", () => resolve()));
+      const deadline = setTimeout(lost, authMs);
+      try {
+        diag.on("data", (bytes: Buffer) => {
+          for (const byte of bytes) {
+            if (byte === 1) return stop(78);
+            if (byte !== 0 || !diag.write(Buffer.alloc(2))) return lost();
+          }
+        });
+        if (Buffer.byteLength(failure) > 384) throw Error("Invalid startup diagnostic");
+        diagnostic(failure);
+        await closed;
+        return null;
+      } finally {
+        clearTimeout(deadline);
+      }
+    }
+    // Outgoing CPU samples must never extend the inbound heartbeat deadline.
+    const heartbeat = setTimeout(lost, 15000);
+    diag.once("close", () => clearTimeout(heartbeat));
+    diag.on("data", (bytes: Buffer) => {
+      heartbeat.refresh();
+      for (const ping of bytes) if (ping !== 0 || !diag.write(Buffer.alloc(2))) return lost();
+    });
     if (pgPort) {
       const directory = join(paths.run, "extension-postgres");
       await mkdir(directory, { mode: 0o700 });

@@ -276,7 +276,16 @@ async function supervise() {
     if (process.pid !== 1 || process.getuid() !== 10002) throw Error("Invalid fetch identity");
     return fetchPackage(args.slice(1));
   }
-  verifySandbox();
+  try {
+    verifySandbox();
+  } catch (error) {
+    if (args[4] !== "kubernetes" || args.length !== 11) throw error;
+    const message = failureLine(error);
+    process.exitCode = 78;
+    process.stderr.write(message);
+    await startLinked(args.slice(5), spawnWorker, (code) => process.exit(code), undefined, message);
+    return;
+  }
   if (args[4] === "kubernetes") {
     const link = await startLinked(args.slice(5), spawnWorker, (code) => process.exit(code));
     process.on("SIGTERM", () => link.stop());
@@ -304,13 +313,15 @@ async function supervise() {
   child.stdout.pipe(process.stdout, { end: false });
 }
 
-supervise().catch((error) => {
+function failureLine(error) {
   const detail =
     error instanceof IsolationCheckError
       ? `: ${error.check}${error.observed ? ` (${String(error.observed).slice(0, OBSERVED_CHARS)})` : ""}`
       : ": startup_check (unavailable)";
-  process.stderr.write(
-    `The extension sandbox failed its mandatory Linux isolation check${detail}.\n`,
-  );
+  return `The extension sandbox failed its mandatory Linux isolation check${detail}.\n`;
+}
+
+supervise().catch((error) => {
+  if (process.exitCode !== 78) process.stderr.write(failureLine(error));
   process.exitCode = 78;
 });
