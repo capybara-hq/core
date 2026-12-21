@@ -9,9 +9,10 @@ import {
   type TestS3,
 } from "@capybara-hq/testing";
 import { sql } from "kysely";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { CloudSweep } from "../../src/erasure/cloud-sweep.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import type { ActorFacts } from "../../src/platform/actor.js";
 import { availability } from "../../src/platform/availability.js";
@@ -270,6 +271,10 @@ describe("cloud credentials", () => {
     expect(availability(operation, facts("owner")).ok).toBe(false);
     const empty = await inPlatform(() => run(operation.id, {}));
     expect(empty).toEqual({ items: [], more: false });
+    // The worker's every-minute device-cloud-recovery sweep deletes unreferenced versions, and the
+    // row below has no pin: hold the release so the two reads see the same rows.
+    const release = vi.spyOn(k.app.get(CloudSweep), "release").mockResolvedValue();
+    onTestFinished(() => release.mockRestore());
     const route = randomUUID(),
       version = randomUUID();
     await sql`INSERT INTO capybara.device_cleanup_routes VALUES
