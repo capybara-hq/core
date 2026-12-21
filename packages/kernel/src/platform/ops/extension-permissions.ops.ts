@@ -98,7 +98,7 @@ export class ExtensionPermissionOperations implements OnModuleInit {
       defineOperation({
         id: "extensions.revoke-permissions",
         description:
-          "Revoke permissions of an installed extension revision's grant on the platform (super admin): listed keys (a realm's full access is its execution.full-access:<realm> key) or the whole grant. Pass the inventory grant generation for personal storage. Revoking only narrows; restoring needs a new review by a person. Each replica refuses the revoked keys within 5 seconds; a revoked whole grant, or a revoked server full access the remaining grant cannot run without, unloads the extension until a new review.",
+          "Revoke permissions of an installed extension revision's grant on the platform (super admin): listed keys (a realm's full access is its execution.full-access:<realm> key) or the whole grant. Pass the inventory grant generation for personal storage. Echo storageCleanup from inventory with cleanupOnly=true and no keys to fence only cleanup, or with the exact private alias key to withdraw that alias. Revoking only narrows; restoring needs a new review by a person. Each replica refuses the revoked keys within 5 seconds; a revoked whole grant, or a revoked server full access the remaining grant cannot run without, unloads the extension until a new review.",
         input: z.object({ name: NameInput.shape.name, ...PermissionRevokeBody.shape }).strict(),
         example: {
           name: "model-anthropic",
@@ -109,12 +109,16 @@ export class ExtensionPermissionOperations implements OnModuleInit {
         mirrors: ["POST /api/v1/admin/extension-permissions/:name/revoke"],
         confirm: "platform",
         summary: (i) => ({
-          zh: i.keys
-            ? `撤回扩展 ${i.name} ${i.revision.version} 的权限：${i.keys.join("、")}`
-            : `撤回扩展 ${i.name} ${i.revision.version} 的全部授权`,
-          en: i.keys
-            ? `Revoke ${i.keys.join(", ")} from extension ${i.name} ${i.revision.version}`
-            : `Revoke the whole grant of extension ${i.name} ${i.revision.version}`,
+          zh: i.cleanupOnly
+            ? `仅撤回扩展 ${i.name} 的分段上传清理权限`
+            : i.keys
+              ? `撤回扩展 ${i.name} ${i.revision.version} 的权限：${i.keys.join("、")}`
+              : `撤回扩展 ${i.name} ${i.revision.version} 的全部授权`,
+          en: i.cleanupOnly
+            ? `Withdraw only multipart cleanup permission for ${i.name}`
+            : i.keys
+              ? `Revoke ${i.keys.join(", ")} from extension ${i.name} ${i.revision.version}`
+              : `Revoke the whole grant of extension ${i.name} ${i.revision.version}`,
         }),
         errors: [
           {

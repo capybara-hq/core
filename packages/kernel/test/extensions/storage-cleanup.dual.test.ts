@@ -222,25 +222,30 @@ it("withdraws the exact historical binding after whole revocation without consul
   const p = await f.live();
   const attempt = await f.store.reserve(p, 1);
   await f.grants.revoke(revision, null);
+  const whole = await f.policy();
+  expect(whole).toMatchObject({ state: "whole", epoch: p.epoch });
+  // The generation is unchanged. A request formed before whole withdrawal
+  // must still fail until the operator observes the historical binding.
+  await expect(f.txHost.run(() => f.store.withdraw(p))).rejects.toThrow(CleanupFenceError);
   for (const stale of [
-    { ...p, grant_generation: 2 },
-    { ...p, epoch: "4" },
-    { ...p, alias: "other" },
+    { ...whole, grant_generation: 2 },
+    { ...whole, epoch: "4" },
+    { ...whole, alias: "other" },
   ])
     await expect(f.txHost.run(() => f.store.withdraw(stale))).rejects.toThrow(CleanupFenceError);
   await attempt.check();
   await expect(
     f.txHost.run(async () => {
-      await f.store.withdraw(p);
+      await f.store.withdraw(whole);
       throw new Error("rollback");
     }),
   ).rejects.toThrow("rollback");
   await attempt.check();
-  expect(await f.txHost.run(() => f.store.withdraw(p))).toMatchObject({
+  expect(await f.txHost.run(() => f.store.withdraw(whole))).toMatchObject({
     epoch: "2",
     drain: "pending",
   });
-  await expect(f.txHost.run(() => f.store.withdraw(p))).rejects.toThrow(CleanupFenceError);
+  await expect(f.txHost.run(() => f.store.withdraw(whole))).rejects.toThrow(CleanupFenceError);
   await expect(attempt.claim()).rejects.toThrow(CleanupFenceError);
   await attempt.finish();
 });
