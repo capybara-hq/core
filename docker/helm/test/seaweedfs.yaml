@@ -1,0 +1,85 @@
+# SeaweedFS master + volume + filer in one pod, and the S3 gateway in another with the identity from
+# the Secret capybara-s3-config (s3.json, README.md). Services: seaweedfs (filer) and seaweedfs-s3.
+apiVersion: v1
+kind: Service
+metadata: { name: seaweedfs }
+spec:
+  selector: { app: seaweedfs }
+  ports:
+    - { name: master, port: 9333, targetPort: master }
+    - { name: filer, port: 8888, targetPort: filer }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: seaweedfs }
+spec:
+  serviceName: seaweedfs
+  replicas: 1
+  selector: { matchLabels: { app: seaweedfs } }
+  template:
+    metadata: { labels: { app: seaweedfs } }
+    spec:
+      containers:
+        - name: seaweedfs
+          image: chrislusf/seaweedfs:4.48@sha256:4e61d15fd35994cb1e43e1e553dff106794841fd9a99ade2fc8c8bfce4d7872d
+          args: [server, -filer, -ip=seaweedfs, -dir=/data]
+          ports:
+            - { name: master, containerPort: 9333 }
+            - { name: filer, containerPort: 8888 }
+          readinessProbe:
+            httpGet: { path: /, port: filer }
+            periodSeconds: 3
+          volumeMounts: [{ name: data, mountPath: /data }]
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: { requests: { storage: 5Gi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: seaweedfs-s3 }
+spec:
+  selector: { app: seaweedfs-s3 }
+  ports: [{ name: s3, port: 8333, targetPort: s3 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: seaweedfs-s3 }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: seaweedfs-s3 } }
+  template:
+    metadata: { labels: { app: seaweedfs-s3 } }
+    spec:
+      containers:
+        - name: s3
+          image: chrislusf/seaweedfs:4.48@sha256:4e61d15fd35994cb1e43e1e553dff106794841fd9a99ade2fc8c8bfce4d7872d
+          args: [s3, -filer=seaweedfs:8888, -config=/etc/seaweedfs/s3.json, -port=8333, -port.iceberg=0, -port.lance=0]
+          ports: [{ name: s3, containerPort: 8333 }]
+          readinessProbe:
+            httpGet: { path: /healthz, port: s3 }
+            periodSeconds: 3
+          volumeMounts: [{ name: config, mountPath: /etc/seaweedfs, readOnly: true }]
+      volumes:
+        - name: config
+          secret: { secretName: capybara-s3-config }
+---
+# One-shot: create the bucket "capybara" (skipped when it exists).
+apiVersion: batch/v1
+kind: Job
+metadata: { name: createbuckets }
+spec:
+  backoffLimit: 30
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: createbuckets
+          image: chrislusf/seaweedfs:4.48@sha256:4e61d15fd35994cb1e43e1e553dff106794841fd9a99ade2fc8c8bfce4d7872d
+          command:
+            - /bin/sh
+            - -c
+            - >-
+              echo "s3.bucket.list" | weed shell -master=seaweedfs:9333 | grep -qw capybara
+              || echo "s3.bucket.create -name capybara" | weed shell -master=seaweedfs:9333

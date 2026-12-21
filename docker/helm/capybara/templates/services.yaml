@@ -1,0 +1,20 @@
+{{- /* The worker serves only health checks and has no Service. */}}
+{{- range $c := list (dict "role" "api" "port" 8080) (dict "role" "gateway" "port" 8080) (dict "role" "web" "port" 3000) }}
+{{- $ctx := dict "root" $ "component" $c.role }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "capybara.fullname" $ }}-{{ $c.role }}
+  labels:
+    {{- include "capybara.labels" $ctx | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: {{ $c.port }}
+      targetPort: http
+      protocol: TCP
+  selector:
+    {{- include "capybara.selectorLabels" $ctx | nindent 4 }}
+{{- end }}

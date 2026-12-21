@@ -49,7 +49,7 @@ export {
   resolveCapacity,
 } from "./config/capacity-presets.js";
 export { envName, renderConfigDocs } from "./config/docs.js";
-export { envOverrides } from "./config/env.js";
+export { envForProvenance, envOverrides } from "./config/env.js";
 export { type ConfigField, changedPaths, configFields, secretValues } from "./config/fields.js";
 export { fileSource } from "./config/file-source.js";
 export {
