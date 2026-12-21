@@ -18,6 +18,7 @@ import {
 } from "../context.js";
 import type { ClientExtension } from "../define.js";
 import {
+  type AvatarProps,
   type BoardCard,
   type BoardProps,
   type CardGridProps,
@@ -136,6 +137,11 @@ function fakeDesign(): Record<string, ComponentType<never>> {
       createElement("span", { "data-fake-design": name }, children);
     out[name] = Stub as ComponentType<never>;
   }
+  out.Avatar = (({ value }: AvatarProps) =>
+    createElement("span", {
+      "data-fake-design": "Avatar",
+      "data-plugin-icon": value && "pluginIcon" in value ? value.pluginIcon : undefined,
+    })) as ComponentType<never>;
   const FakeSelect = (props: SelectProps) =>
     createElement(
       "select",

@@ -2,6 +2,7 @@ import {
   EXTERNAL_EVENT_ID_RE,
   EXTERNAL_OPTION_ID_RE,
   localAgentModePolicy,
+  PLUGIN_ICON_KEY_RE,
   parseTargetLaunch,
 } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
@@ -54,20 +55,7 @@ const TargetModeSchema = TargetOptionSchema.extend({
     .optional(),
 }).strict();
 
-// Target avatars are image sources only. Check the original header for inline SVG,
-// then use URL parsing to recognize other data schemes after browser normalization.
-const TargetIconSchema = z
-  .string()
-  .max(8192)
-  .refine((icon) => {
-    if (/^data:image\/svg\+xml(?:;charset=utf-8)?(?:;base64)?,./i.test(icon)) return true;
-    if (icon.length > 2000) return false;
-    try {
-      return new URL(icon, "https://example.invalid").protocol !== "data:";
-    } catch {
-      return false;
-    }
-  });
+const TargetIconSchema = z.string().regex(PLUGIN_ICON_KEY_RE);
 
 /**
  * One target as a provider's `targets()` returns it (`ConversationTargetInfo`); a target that does

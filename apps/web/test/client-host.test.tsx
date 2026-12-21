@@ -3,7 +3,7 @@
 // applies the crash budget, reports once, feeds the plugins' `events`, withdraws plugins no longer
 // listed and turns client navigations across the boundary into document loads.
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
-import { type ReactNode, useContext, useEffect } from "react";
+import { type ComponentType, type ReactNode, useContext, useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import { ClientHost, ClientHostRoot } from "../src/components/client-ext/ClientHost";
@@ -742,6 +742,58 @@ describe("ClientHost", () => {
     });
     await flush();
     expect(events).toEqual(["tool.started"]);
+  });
+
+  it("binds named avatars to the calling plugin and never looks up another plugin's key", async () => {
+    ClientHost.load = vi.fn(async () => ext());
+    const Mark = PLUGIN_CLIENT.Avatar as ComponentType<{
+      value: { pluginIcon: string };
+      name: string;
+      size: 24;
+    }>;
+    function Component() {
+      const services = useHostServices("fake-client", "hud");
+      const context: HostContextValue = {
+        plugin: "fake-client",
+        contribution: "hud",
+        slot: "conversation.properties.section",
+        args: {},
+        api: {
+          ...services,
+          view: { view: null, status: "loading", retry: () => {} },
+          action: async () => ({}),
+          query: () => ({ data: undefined, status: "loading", refetch: () => {} }),
+          pageParams: {},
+          navigate: () => {},
+        },
+      };
+      return (
+        <HostContext.Provider value={context}>
+          {["shared", "private", "../other", "constructor"].map((key) => (
+            <Mark key={key} value={{ pluginIcon: key }} name="Tool" size={24} />
+          ))}
+        </HostContext.Provider>
+      );
+    }
+    const a = item({ icons: { shared: { light: "/own.svg" } } });
+    const b = item({
+      plugin: "other",
+      entry: null,
+      icons: { shared: { light: "/other.svg" }, private: { light: "/private.svg" } },
+    });
+    const view = renderPage(
+      host(setOf(a, b), {
+        children: (
+          <RunStateProvider>
+            <Component />
+          </RunStateProvider>
+        ),
+      }),
+    );
+    await flush();
+    expect(
+      [...view.container.querySelectorAll("img")].map((img) => img.getAttribute("src")),
+    ).toEqual(["/own.svg"]);
   });
 
   it("each plugin gets its own sign-in id, in its components and its listeners", async () => {

@@ -522,7 +522,6 @@ export class ConversationsController {
           (x) => x.extension === target.extension && x.target.key === target.targetKey,
         )?.target;
         const device = info?.devices.find((d) => d.deviceId === target.deviceId);
-        target.icon = info?.icon ?? null;
         target.canNew =
           target.deviceAvailable &&
           device !== undefined &&

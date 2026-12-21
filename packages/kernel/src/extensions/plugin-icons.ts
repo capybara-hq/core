@@ -11,7 +11,7 @@ import { iconProblem } from "../catalog/plugin-package.js";
 import { type TemplateDescription, templateDescription } from "../catalog/template-description.js";
 import { ApiError } from "../errors.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
-import { type OrgRole, roleAtLeast } from "../orgs/roles.js";
+import { can, type OrgRole, roleAtLeast } from "../orgs/roles.js";
 import { packagePath } from "../packages/tgz.js";
 import { UUID_RE } from "../ui/registry.js";
 
@@ -27,6 +27,8 @@ export const orgIconScope = (org: {
   orgId: org.orgId,
   isAdmin: roleAtLeast(org.role, "admin"),
 });
+
+export type NamedIcon = { light: string; dark?: string };
 
 const enc = encodeURIComponent;
 
@@ -184,6 +186,55 @@ export class PluginIcons {
     return scope.kind === "org"
       ? readCatalogIcon(this.db.db, s.id, scope.isAdmin, scope.orgId)
       : readCatalogIcon(this.db.db, s.id, true);
+  }
+
+  /** Resolve the builds actually selected by the shell or serving on this replica. */
+  async named(
+    builds: ReadonlyMap<string, string>,
+    scope: PluginIconScope | { kind: "viewer"; orgId: string; accountId: string },
+  ): Promise<Map<string, Record<string, NamedIcon>>> {
+    const result = new Map<string, Record<string, NamedIcon>>();
+    if (!builds.size) return result;
+    if (scope.kind === "viewer") {
+      const member = await this.db
+        .selectFrom("memberships")
+        .select("role")
+        .where("account_id", "=", scope.accountId)
+        .where("org_id", "=", scope.orgId)
+        .executeTakeFirst();
+      if (!member || !can(member.role, "catalog.read")) return result;
+      scope = orgIconScope({ orgId: scope.orgId, role: member.role });
+    }
+    const rows = await this.db
+      .selectFrom("extension_installs as x")
+      .innerJoin("catalog_items as i", "i.id", "x.catalog_item_id")
+      .innerJoin("catalog_item_versions as v", "v.item_id", "i.id")
+      .select(["i.id", "x.name as plugin", "v.extension_sha256 as build", "v.version", "v.icons"])
+      .where("x.name", "in", [...builds.keys()])
+      .where("v.extension_sha256", "in", [...builds.values()])
+      .where("i.deleted_at", "is", null)
+      .execute();
+    const visible =
+      scope.kind === "admin"
+        ? rows
+        : await visibleCatalogRows(this.db.db, rows, scope.orgId, scope.isAdmin);
+    const base =
+      scope.kind === "admin"
+        ? "/api/v1/admin/catalog/items"
+        : `/api/v1/orgs/${enc(scope.orgId)}/catalog`;
+    for (const row of visible) {
+      if (builds.get(row.plugin) !== row.build) continue;
+      result.set(
+        row.plugin,
+        Object.fromEntries(
+          Object.entries(row.icons).map(([key, hashes]) => {
+            const url = `${base}/${enc(row.id)}/icons/${enc(key)}?v=${enc(row.version)}&scheme=`;
+            return [key, { light: `${url}light`, ...(hashes.dark && { dark: `${url}dark` }) }];
+          }),
+        ),
+      );
+    }
+    return result;
   }
 
   /** Resolve only this version's declared file. The digest alone cannot select a MIME type. */

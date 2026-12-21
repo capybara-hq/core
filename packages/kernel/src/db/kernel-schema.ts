@@ -564,6 +564,8 @@ export interface ConversationsTable {
 
 /** `conversations.external` (0227): the `conversation-target@1` target of an external conversation. */
 export interface ExternalRef {
+  /** Validated plugin icon key at creation. Older rows have no icon. */
+  iconKey?: string;
   launch?: import("@capybara-hq/plugin-sdk").TargetLaunch;
   /** The extension that provides the target. */
   extension: string;

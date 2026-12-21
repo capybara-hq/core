@@ -63,6 +63,7 @@ beforeAll(async () => {
       { id: "fx", slot: "shell.overlay" },
     ],
     decorated: true,
+    namedIcon: true,
   });
   const plain = await clientPlugin({
     name: PLAIN,
@@ -115,6 +116,17 @@ const componentsOf = (s: Shell) =>
   Object.fromEntries(s.items.map((i) => [i.plugin, i.components.map((c) => c.id)]));
 
 describe("client shell reads", () => {
+  it("restricts named icons to the selected build and catalog readers", async () => {
+    const org = await orgRead(env.mem);
+    expect(org.items.find((x) => x.plugin === PAGE)).toMatchObject({
+      icons: { brand: { light: expect.stringContaining(`/orgs/${env.orgId}/catalog/`) } },
+    });
+    expect(org.items.find((x) => x.plugin === PLAIN)).not.toHaveProperty("icons");
+    expect((await orgRead(guest)).items.find((x) => x.plugin === PAGE)).not.toHaveProperty("icons");
+    expect((await adminRead()).items.find((x) => x.plugin === PAGE)).toMatchObject({
+      icons: { brand: { light: expect.stringContaining("/admin/catalog/items/") } },
+    });
+  });
   it("the org read lists enabled running plugins with urls and integrity", async () => {
     const s = await orgRead(env.mem);
     const page = await integrity(pageSha);
@@ -128,6 +140,7 @@ describe("client shell reads", () => {
         {
           plugin: PAGE,
           build: pageSha,
+          icons: { brand: { light: expect.stringContaining("/icons/brand?v=1.0.0&scheme=light") } },
           entry: {
             url: `/api/v1/client/${PAGE}/${pageSha}/client.mjs`,
             integrity: page["./dist/client/client.mjs"],
@@ -286,6 +299,7 @@ describe("client shell reads", () => {
         integrity: page["./dist/client/client.mjs"],
       },
       styles: [],
+      icons: { brand: { light: expect.stringContaining("/icons/brand?v=1.0.0&scheme=light") } },
       components: [{ id: "page", slot: "platform.page" }],
       signInId: SIGN_IN_ID,
     };

@@ -504,8 +504,8 @@ export type AvatarValue =
   | { kind: "image"; src: string }
   | null;
 export interface AvatarProps {
-  /** A preset (agents; a circle draws the initial instead), an image route, or `null`. */
-  value: AvatarValue;
+  /** A preset, an image route, a key from this plugin's plugin.json icons, or null for the initial. */
+  value: AvatarValue | { pluginIcon: string };
   name: string;
   size: 16 | 24 | 28 | 40 | 64;
   shape?: "square" | "circle";
