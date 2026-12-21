@@ -1,5 +1,16 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.240
+
+### Patch Changes
+
+- 24de5c2: Restrict frozen E2B transitions to receipt processing, skip retired credentials and retry unresolved frozen creates at most daily on inventory sweeps.
+- 121b3fa: Read secret kernel settings from mounted files with the _FILE environment variable suffix.
+- Updated dependencies [b09dd23]
+- Updated dependencies [24de5c2]
+- Updated dependencies [121b3fa]
+  - @capybara-hq/kernel@0.1.0-rc.211
+
 ## 0.1.0-rc.239
 
 ### Patch Changes

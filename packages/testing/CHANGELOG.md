@@ -1,5 +1,17 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.118
+
+### Patch Changes
+
+- b09dd23: Catalog 20 admits channel@1 in isolation. Once every live replica reaches catalog 20, the kernel retires the channel forcing key. Other full-access requirements still apply. The isolation test harness rejects the removed `channelFixture` admission flag.
+- Updated dependencies [b09dd23]
+- Updated dependencies [24de5c2]
+- Updated dependencies [121b3fa]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.145
+  - @capybara-hq/kernel@0.1.0-rc.211
+  - @capybara-hq/plugin-tools@0.1.0-rc.49
+
 ## 0.1.0-rc.117
 
 ### Patch Changes
