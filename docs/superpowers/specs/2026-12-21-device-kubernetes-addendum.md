@@ -627,10 +627,11 @@ cluster and namespace. A 404 from another cluster or namespace is never evidence
     orphan for a bound `engine_resource_id`, as `key_revoked` does.
 
   Then:
-  - unresolved create intents of the engine (none are written today, see above) move to
-    `abandoned_unresolved`;
+  - mark the locked old engine retired with `cluster_lost` before changing pending intents.
+    The marker and all other retirement effects commit or roll back together.
+  - only unresolved pending requests of that engine without a resource id (none are written
+    today) move to `abandoned_unresolved`. Preserve known resource identities as evidence.
   - cleanup recovery and lookup rows of the engine become orphans with the same reason;
-  - the old engine row is retired with `cluster_lost`;
   - the devices' file systems become `lost` (`device.files_lost`: the PVCs are in the old
     cluster).
 
@@ -849,6 +850,8 @@ PVC) and `instance` (the device pod; its egress pod and policy carry the instanc
 | `device_cleanup_routes` (0282:6) | `provider IN ('device-docker','device-e2b')` | adds `device-kubernetes` |
 | `device_cleanup_routes` (0282:11) | keyless only for `device-docker` | keyless for `device-docker` or `device-kubernetes` |
 | `device_create_intents` (0282:38) | `provider = 'device-docker' OR resource_role = 'instance'` | also `provider = 'device-kubernetes' AND resource_role IN ('instance','workspace')`. No Kubernetes writer today (§7); widened so the checks stay uniform. |
+| `device_cleanup_recovery` | Recovery must retain ownership evidence after org erasure | Freeze the original allocation UUID in `kubernetes_allocation_id` for Kubernetes only. Never combine it with E2B evidence or infer it from current ownership. |
+| `device_create_intents_unresolved_check` (0293) and `guard_device_create_intent()` (0304) | Only org and platform origins may abandon unresolved work | In a new migration add only keyless Kubernetes. Require platform cleanup scope, an unidentified pending request and an already retired `cluster_lost` engine matching both deployment and engine id. Reject all other keyless transitions to this phase even during erasure staging. Preserve existing receipt and claim checks. |
 | `device_cleanup_resources` (0282:211) | `provider IN (…)` | adds `device-kubernetes` (its `engine_resource_id` pattern already admits UUIDs and PVC names) |
 | `device_cleanup_lookups` (0282:259) | role check as 0282:38 | as above |
 | `device_orphan_records` (0293:247, recreated there; 0282:373/378 are superseded) | `provider IN (…)` | adds `device-kubernetes` |
