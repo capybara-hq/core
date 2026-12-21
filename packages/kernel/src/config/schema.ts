@@ -1637,7 +1637,7 @@ export const KernelConfigSchema = z.strictObject({
           }),
         ),
       setupToken: z
-        // An empty value means "not set" (compose passes ${CAPYBARA_SETUP_TOKEN:-}). Env values are
+        // An empty direct value means "not set". Direct env values are
         // JSON-parsed, so an all-digit or true / false token arrives as a number or boolean: it is
         // still the token text.
         .preprocess(

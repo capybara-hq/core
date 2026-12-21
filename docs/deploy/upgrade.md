@@ -4,6 +4,32 @@ Read the release notes of every version between yours and the target first. Whil
 0.x, the plugin SDK and the HTTP API may change in breaking ways, and the release notes say how to
 migrate.
 
+## Move Compose kernel secrets to files
+
+For an existing split-role deployment, back up the database and `.env`. Keep the current
+`CAPYBARA_MASTER_KEY` and `CAPYBARA_DEVICE_ENGINE_CALLER_SECRET` values in `.env` (mode 0600).
+Keep `CAPYBARA_SETUP_TOKEN` nonempty. If it was missing or blank, generate a value with
+`openssl rand -hex 16` and set it in `.env` before upgrading, even if setup already completed.
+While a super admin exists, even a valid token cannot run setup again. Outside Compose,
+the kernel still treats the setup token as optional.
+Keep the guard’s separate `secrets/device_engine_caller_secret` unchanged, mode 0400 and
+owned by uid 10003. No setup script or new host secret files are required.
+
+1. Copy the target release’s `docker/compose.yaml` and `docker/db-roles.sql` beside `.env`.
+   Update any isolation overlays from the same release. Update or remove a pinned
+   `CAPYBARA_VERSION` so every kernel image understands the file inputs.
+2. Remove direct `CAPYBARA_MASTER_KEY`, `CAPYBARA_AUTH__SETUP_TOKEN` and `CAPYBARA_SANDBOX__ENGINE_GUARD__CALLER_SECRET`
+   entries from service environment overrides. A direct value plus its file variable refuses
+   startup. Keep the database variables unchanged. Init still checks the assembled URLs.
+3. From the deployment directory, use the same Compose project, overlays and scaling options
+   as before. Run `docker compose pull`, then `docker compose run --rm init`. Only after it
+   succeeds, run `docker compose up -d`. The changed service definitions recreate the roles.
+   Remove any obsolete stopped containers holding the previous environment after rollback
+   is no longer needed.
+
+Compose copies the keys into private files at container creation. Later changes to the values
+require recreation. See [master key rotation](README.md#rotating-the-master-key).
+
 ## Move E2B devices to the isolated kernel transport
 
 Upgrade the kernel and the thin `device-e2b` plugin together at the #2312 cutover.
