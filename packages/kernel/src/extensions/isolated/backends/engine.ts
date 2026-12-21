@@ -5,6 +5,7 @@ import type {
   SandboxProbe,
   SandboxStartOptions,
 } from "../backend.js";
+import type { EngineRuntime } from "../engine-policy.js";
 import { observeNodeSandboxBytes } from "../metrics.js";
 import { NodeBudgetReader } from "../node-budget.js";
 // Always through this module, never copied here: the tests that mock its functions keep
@@ -22,6 +23,7 @@ export interface EngineBackendOptions {
   /** `extensionHost.isolation` (restart-only fields, read once). */
   isolation: {
     engineUrl: string;
+    runtime?: EngineRuntime | undefined;
     image: string;
     socketDir: string;
     postgresSocket?: string | undefined;
@@ -76,6 +78,7 @@ export class EngineBackend implements SandboxBackend {
     return startExtensionSandbox({
       session: this.options.session,
       engineUrl: isolation.engineUrl,
+      ...(isolation.runtime && { runtime: isolation.runtime }),
       image: isolation.image,
       packageRoot: options.package.root,
       packageFiles: options.package.files,

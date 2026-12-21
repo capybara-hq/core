@@ -794,13 +794,51 @@ async function capacityEngine(root: string, image: string, inventory: object[] =
   });
   const inspected: string[] = [];
   const inspect = { status: 404 };
+  const starts: string[] = [];
+  const facts = { Runtimes: {} as object, SecurityOptions: ["name=seccomp,profile=builtin"] };
+  const overrides: Record<string, unknown> = {};
   let ids = 0;
   const daemon = createServer(async (req, res) => {
     const route = req.url ?? "";
     const id = /^\/v1\.44\/containers\/([a-f0-9]{64})\/json$/.exec(route)?.[1];
     if (id) {
       inspected.push(id);
-      res.writeHead(inspect.status).end();
+      const entry = [...created.entries()][Number.parseInt(id, 16) - 1];
+      if (entry && inspect.status === 200) {
+        const [name, body] = entry;
+        res.end(
+          JSON.stringify({
+            Id: id,
+            Name: `/${name}`,
+            Image: image,
+            Config: body,
+            HostConfig: { ...body.HostConfig, ...overrides },
+          }),
+        );
+      } else res.writeHead(inspect.status).end();
+    } else if (route === "/v1.44/info") {
+      res.end(
+        JSON.stringify({
+          OSType: "linux",
+          CgroupVersion: "2",
+          CpuCfsQuota: true,
+          CpuCfsPeriod: true,
+          MemoryLimit: true,
+          SwapLimit: true,
+          PidsLimit: true,
+          ...facts,
+        }),
+      );
+    } else if (route === "/v1.44/volumes/test-stage") {
+      res.end(
+        JSON.stringify({
+          Name: "test-stage",
+          Driver: "local",
+          Scope: "local",
+          Options: null,
+          Mountpoint: "/docker/volumes/test-stage/_data",
+        }),
+      );
     } else if (route === inventoryPath) {
       res.end(JSON.stringify(inventory));
     } else if (route.startsWith("/v1.44/containers/create?name=")) {
@@ -812,12 +850,16 @@ async function capacityEngine(root: string, image: string, inventory: object[] =
       await gate;
       res.writeHead(201).end(JSON.stringify({ Id: (++ids).toString(16).padStart(64, "0") }));
     } else if (/^\/v1\.44\/containers\/[a-f0-9]{64}\/start$/.test(route)) {
+      starts.push(route);
       res.writeHead(204).end();
     } else res.writeHead(404).end();
   });
   daemon.listen(socket);
   await once(daemon, "listening");
   return {
+    facts,
+    overrides,
+    starts,
     socket,
     daemon,
     arrivals,
@@ -831,7 +873,7 @@ async function capacityEngine(root: string, image: string, inventory: object[] =
 }
 
 /** Stages one launch's archive and RPC socket, and sends its create through the guard. */
-async function guardLauncher(root: string, port: number) {
+async function guardLauncher(root: string, port: number, runtime?: "runsc") {
   const staging = join(root, "stage");
   const archive = await packPackageTgz(new Map([["index.js", Buffer.from("fixture")]]));
   const digest = createHash("sha256").update(archive).digest("hex");
@@ -849,7 +891,7 @@ async function guardLauncher(root: string, port: number) {
     const response = fetch(`http://127.0.0.1:${port}/v1.44/containers/create?name=${name}`, {
       method: "POST",
       headers: { [EXTENSION_ENGINE_OWNER_HEADER]: secret, "Content-Type": "application/json" },
-      body: JSON.stringify({ digest, incarnation: name.slice(-36), class: cls, priority }),
+      body: JSON.stringify({ digest, incarnation: name.slice(-36), class: cls, priority, runtime }),
       ...(signal && { signal }),
     });
     return { name, response };
@@ -876,6 +918,85 @@ async function guardLauncher(root: string, port: number) {
 }
 
 const MIB = 1024 * 1024;
+
+it("pins runsc at admission, create and inspect before start", async () => {
+  const root = await realpath(await mkdtemp("/tmp/e1-"));
+  await Promise.all([mkdir(join(root, "stage")), mkdir(join(root, "binds"))]);
+  const image = `sha256:${"a".repeat(64)}`;
+  const engine = await capacityEngine(root, image);
+  const settings = {
+    socket: engine.socket,
+    image,
+    stateDirectory: root,
+    runtime: "runsc" as const,
+    stateVolume: "test-stage",
+    capacity: guardCapacity({}, { memTotal: 8308289536, ncpu: 4 }),
+  };
+  let guard: Awaited<ReturnType<typeof createEngineProxy>> | undefined;
+  const listeners: ReturnType<typeof createSocket>[] = [];
+  try {
+    for (const runsc of [
+      undefined,
+      {},
+      { path: "runsc", runtimeArgs: [] },
+      { path: "runsc", runtimeArgs: ["--oci-seccomp", "--debug"] },
+    ]) {
+      engine.facts.Runtimes = { runsc };
+      await expect(createEngineProxy(settings)).rejects.toThrow();
+    }
+    engine.facts.Runtimes = { runsc: { path: "runsc", runtimeArgs: ["--oci-seccomp"] } };
+    engine.facts.SecurityOptions.push("name=selinux");
+    await expect(createEngineProxy(settings)).rejects.toThrow();
+    engine.facts.SecurityOptions.pop();
+    engine.inspect.status = 200;
+    engine.open();
+    guard = await createEngineProxy(settings);
+    guard.listen(0, "127.0.0.1");
+    await once(guard, "listening");
+    const address = guard.address();
+    if (!address || typeof address === "string") throw new Error("Missing guard listener");
+    const g = await guardLauncher(root, address.port, "runsc");
+    const launch = async () => {
+      const lane = await g.launch("a".repeat(64), "standard", "demand");
+      listeners.push(...g.listeners.splice(0));
+      return (await lane.response).status;
+    };
+    engine.overrides.Runtime = "runc";
+    expect(await launch()).toBeGreaterThanOrEqual(400);
+    delete engine.overrides.Runtime;
+    engine.overrides.PidsLimit = 0;
+    expect(await launch()).toBeGreaterThanOrEqual(400);
+    expect(engine.starts).toHaveLength(0);
+    delete engine.overrides.PidsLimit;
+    expect(await launch()).toBe(201);
+    expect(engine.starts).toHaveLength(1);
+    expect([...engine.created.values()][0]).toMatchObject({
+      HostConfig: {
+        Runtime: "runsc",
+        Mounts: expect.arrayContaining([
+          expect.objectContaining({
+            Source: expect.stringMatching(/^\/docker\/volumes\/test-stage\/_data\/binds\//),
+          }),
+        ]),
+      },
+      Cmd: [
+        expect.any(String),
+        expect.any(String),
+        expect.any(String),
+        expect.any(String),
+        "engine-runsc",
+      ],
+    });
+    engine.facts.Runtimes = {};
+    expect(await launch()).toBeGreaterThanOrEqual(400);
+    expect(engine.starts).toHaveLength(1);
+  } finally {
+    for (const listener of listeners) listener.close();
+    guard?.close();
+    engine.daemon.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 it("admits a cold start after 14 departed supervisors and four recent owners", async () => {
   const root = await realpath(await mkdtemp("/tmp/cap-owners-"));

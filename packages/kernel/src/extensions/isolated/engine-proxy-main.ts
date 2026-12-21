@@ -5,6 +5,8 @@ import { startEnginePeerProbe } from "./engine-peer-probe.js";
 import { createEngineProxy } from "./engine-proxy.js";
 
 const {
+  EXTENSION_ENGINE_RUNTIME: runtime = "userns",
+  EXTENSION_ENGINE_STATE_VOLUME: stateVolume,
   EXTENSION_ENGINE_SOCKET: socket,
   EXTENSION_ENGINE_SOCKET_GID: socketGroup,
   EXTENSION_RUNTIME_IMAGE_ID: image,
@@ -55,7 +57,16 @@ if (
 }
 // The node capacity settings (EXTENSION_ENGINE_SANDBOX_BUDGET and the others in
 // engine-admission.ts) are read from the environment; unset ones are computed from the node.
-const proxy = await createEngineProxy({ socket, image, stateDirectory, env: process.env });
+if (runtime !== "userns" && runtime !== "runsc")
+  throw new Error("Invalid EXTENSION_ENGINE_RUNTIME");
+const proxy = await createEngineProxy({
+  runtime,
+  stateVolume,
+  socket,
+  image,
+  stateDirectory,
+  env: process.env,
+});
 if (listenHost === undefined) proxy.listen(2376);
 else proxy.listen(2376, listenHost);
 // A server of its own on its own socket: it shares no route with the forwarding proxy above.

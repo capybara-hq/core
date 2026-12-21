@@ -1,0 +1,143 @@
+# Opt in on a single Linux Engine with runsc registered by path and exactly --oci-seccomp.
+# Use with compose.yaml and --profile extension-isolation, without the dedicated host overlays.
+# Requires Compose volume.subpath support, bundled Postgres, CAPYBARA_VERSION,
+# CAPYBARA_EXTENSION_GUARD_DIGEST and CAPYBARA_EXTENSION_RUNTIME_IMAGE_ID.
+# The paired device guard refuses this shared Engine until shared pairing is qualified.
+x-isolation: &isolation
+  CAPYBARA_EXTENSION_HOST__ISOLATION__ENGINE_URL: http://extension-engine-proxy:2375
+  CAPYBARA_EXTENSION_HOST__ISOLATION__RUNTIME: runsc
+  CAPYBARA_EXTENSION_HOST__ISOLATION__IMAGE: ${CAPYBARA_EXTENSION_RUNTIME_IMAGE_ID:?Set the preloaded immutable runtime image ID}
+  CAPYBARA_EXTENSION_HOST__ISOLATION__SOCKET_DIR: /srv/ext/stage
+  CAPYBARA_EXTENSION_HOST__ISOLATION__POSTGRES_SOCKET: /var/run/postgresql/.s.PGSQL.5432
+
+services:
+  postgres:
+    volumes:
+      - extension-postgres:/var/run/postgresql
+  init:
+    environment: *isolation
+  api: &serving
+    environment: *isolation
+    depends_on:
+      device-engine-guard-volumes:
+        condition: service_completed_successfully
+    networks: [extension-engine]
+    volumes:
+      - extension-postgres:/var/run/postgresql:ro
+      - type: volume
+        source: extension-state
+        target: /srv/ext/stage
+        volume:
+          nocopy: true
+          subpath: stage
+  worker: *serving
+  gateway: *serving
+  extension-engine-proxy:
+    profiles: ["extension-isolation"]
+    image: haproxy:3.2-alpine@sha256:254e6370f01cd654e0744edf607c67f33777c1b6a9dc0d4b28bcba7171460122
+    user: "99:99"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    pids_limit: 32
+    depends_on:
+      extension-engine-guard:
+        condition: service_started
+        restart: true
+    environment:
+      EXTENSION_ENGINE_GUARD: extension-engine-guard:2376
+    configs:
+      - source: extension-engine-proxy-haproxy
+        target: /usr/local/etc/haproxy/haproxy.cfg
+    networks: [extension-engine, extension-engine-backend]
+
+  extension-engine-guard:
+    profiles: ["extension-isolation"]
+    image: ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-extension-runtime:${CAPYBARA_VERSION:? Set the approved release version}@sha256:${CAPYBARA_EXTENSION_GUARD_DIGEST:?Set the verified runtime index SHA-256 hex digest}
+    entrypoint: ["node", "/app/dist/extensions/isolated/engine-proxy-main.js"]
+    user: "10002:10002"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+    pids_limit: 32
+    # 10004: K's group (read-only); 10006: the probe socket directory's group.
+    group_add: ["10001", "10004", "10006", "${CAPYBARA_DOCKER_GID:?Set the host Docker socket group}"]
+    environment:
+      EXTENSION_ENGINE_RUNTIME: runsc
+      EXTENSION_ENGINE_SOCKET: /run/extension-engine/engine.sock
+      EXTENSION_ENGINE_SOCKET_GID: ${CAPYBARA_DOCKER_GID:?Set the host Docker socket group}
+      EXTENSION_RUNTIME_IMAGE_ID: ${CAPYBARA_EXTENSION_RUNTIME_IMAGE_ID:?Set the preloaded immutable runtime image ID}
+      EXTENSION_ENGINE_STATE_DIRECTORY: /srv/ext
+      EXTENSION_ENGINE_STATE_VOLUME: ${COMPOSE_PROJECT_NAME:?Set the Compose project name}_extension-state
+      # Node capacity (docs/deploy/README.md, "Engine guard capacity"): unset values are computed
+      # from the Engine's memory and CPUs. Set the budget explicitly when the host also runs other
+      # workloads (the Engine reports the whole host's memory).
+      # EXTENSION_ENGINE_SANDBOX_BUDGET: 50%
+      # EXTENSION_ENGINE_MAX_SANDBOXES: <budget / 192 MiB>
+      # EXTENSION_ENGINE_MAX_CONCURRENT_LAUNCHES: <2 x CPUs, 2 to 8>
+      # The device-engine guard's peer probe (spec 2026-12-19 docker-production-transport §2.3): its
+      # own socket on a volume only the two guards mount, and K read-only from the device guard's
+      # key volume (group 10004; this guard never creates K).
+      EXTENSION_ENGINE_PROBE_SOCKET: /run/capybara-engine-probe/probe.sock
+      EXTENSION_ENGINE_PROBE_KEY: /var/lib/capybara-device-engine-key/k
+    volumes:
+      - device-engine-probe:/run/capybara-engine-probe
+      - type: volume
+        source: device-engine-key
+        target: /var/lib/capybara-device-engine-key
+        read_only: true
+      - type: bind
+        source: /var/run/docker.sock
+        target: /run/extension-engine/engine.sock
+        bind:
+          create_host_path: false
+      - extension-state:/srv/ext
+    networks: [extension-engine-backend]
+    depends_on:
+      device-engine-guard-volumes:
+        condition: service_completed_successfully
+
+  # Paired mode: the device guard compares its Engine with the isolation Engine on every attest
+  # (spec §2.3). A configured probe socket that does not answer refuses every attest.
+  device-engine-guard:
+    group_add: ["10006"]
+    environment:
+      DEVICE_ENGINE_PROBE_SOCKET: /run/capybara-engine-probe/probe.sock
+    volumes:
+      - device-engine-probe:/run/capybara-engine-probe
+
+  device-engine-guard-volumes:
+    volumes:
+      - device-engine-probe:/run/capybara-engine-probe
+      - extension-state:/srv/ext
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        install -d -o 10002 -g 10002 -m 0755 /srv/ext /srv/ext/binds
+        install -d -o 10002 -g 10001 -m 2770 /srv/ext/stage
+        install -d -o 10003 -g 10005 -m 2750 /run/capybara-device-engine-guard
+        install -d -o 10003 -g 10004 -m 2750 /var/lib/capybara-device-engine-key
+        install -d -o 10002 -g 10006 -m 2750 /run/capybara-engine-probe
+
+networks:
+  extension-engine:
+    internal: true
+  extension-engine-backend:
+    internal: true
+
+volumes:
+  extension-postgres:
+  extension-state:
+    name: ${COMPOSE_PROJECT_NAME:?Set the Compose project name}_extension-state
+  # The peer probe's socket: only the two guards mount it.
+  device-engine-probe:
+
+configs:
+  extension-engine-proxy-haproxy:
+    file: ./extension-engine-proxy/haproxy.cfg

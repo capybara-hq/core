@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, request, type ServerResponse } from "node:http";
-import { basename, isAbsolute, join } from "node:path";
+import { basename, isAbsolute, join, normalize, relative } from "node:path";
 import type { Duplex } from "node:stream";
 import { isDeepStrictEqual } from "node:util";
 import { writeFileExact } from "../exact-mode.js";
@@ -20,6 +20,8 @@ import {
   ATTACH_QUERY,
   CLASS_LABEL,
   CONTAINER_ID,
+  type EngineInfo,
+  type EngineRuntime,
   EXTENSION_ENGINE_API,
   EXTENSION_ENGINE_CAPACITY_CODE,
   EXTENSION_ENGINE_OWNER_HEADER,
@@ -37,6 +39,7 @@ import {
   SANDBOX_RPC_SOCKET,
   SHA256,
   sandboxBind,
+  supportsEngineRuntime,
 } from "./engine-policy.js";
 import { EngineVaults, VAULT_CLASS_FILE } from "./engine-vaults.js";
 
@@ -60,6 +63,8 @@ export interface EngineProxyOptions {
   socket: string;
   image: string;
   stateDirectory: string;
+  runtime?: EngineRuntime;
+  stateVolume?: string | undefined;
   /** The guard's environment: the node capacity settings (`guardCapacity`). */
   env?: Readonly<Record<string, string | undefined>>;
   /** Test seam: the capacity instead of the one computed from the Engine's `/info` and `env`. */
@@ -124,7 +129,10 @@ interface LaunchBody {
   postgresPort?: string;
 }
 
-async function launchBody(req: IncomingMessage): Promise<LaunchBody> {
+async function launchBody(
+  req: IncomingMessage,
+  runtime: EngineRuntime = "userns",
+): Promise<LaunchBody> {
   const length = req.headers["content-length"];
   if (
     req.headers["content-type"] !== "application/json" ||
@@ -151,6 +159,7 @@ async function launchBody(req: IncomingMessage): Promise<LaunchBody> {
           !/^[1-9][0-9]{0,4}$/.test(postgresPort) ||
           Number(postgresPort) > 65535)) ||
       !isDeepStrictEqual(raw, {
+        ...(runtime === "runsc" && { runtime }),
         digest,
         incarnation,
         class: cls,
@@ -185,6 +194,10 @@ async function launch(
 ) {
   const { digest, incarnation, postgresPort } = body;
   if (gone.aborted) throw new Abandoned();
+  // The guard sees the volume inside its own mount namespace. Docker bind sources
+  // use the daemon's path, never a path supplied by the caller.
+  const root = await bindRoot(options);
+  const source = (path: string) => join(root, relative(options.stateDirectory, path));
   const prepared = await stageBinds(
     join(options.stateDirectory, "stage"),
     join(options.stateDirectory, "binds"),
@@ -196,16 +209,19 @@ async function launch(
       state.createdVault = true;
     },
   ).catch(() => refuse());
-  const mounts = [sandboxBind(prepared.pkg, SANDBOX_PACKAGE_ROOT)];
+  const mounts = [sandboxBind(source(prepared.pkg), SANDBOX_PACKAGE_ROOT)];
   if (prepared.socket)
-    mounts.push(sandboxBind(prepared.socket, `${SANDBOX_POSTGRES_DIR}/.s.PGSQL.${postgresPort}`));
-  mounts.push(sandboxBind(prepared.rpcSocket, SANDBOX_RPC_SOCKET));
+    mounts.push(
+      sandboxBind(source(prepared.socket), `${SANDBOX_POSTGRES_DIR}/.s.PGSQL.${postgresPort}`),
+    );
+  mounts.push(sandboxBind(source(prepared.rpcSocket), SANDBOX_RPC_SOCKET));
   const container = extensionContainerOptions(
     options.image,
     mounts,
     incarnation,
     body.class,
     capacity,
+    options.runtime,
   );
   // the class, for the reservation after a guard restart while no container exists yet
   await writeFileExact(
@@ -214,6 +230,8 @@ async function launch(
     0o444,
   ).catch(() => refuse());
   await prepared.verify();
+  if (gone.aborted) throw new Abandoned();
+  if (options.runtime === "runsc") await engineNode(options);
   if (gone.aborted) throw new Abandoned();
   state.attempted = true;
   const created = await docker(options, "POST", `/containers/create?name=${name}`, {
@@ -226,6 +244,27 @@ async function launch(
     throw new Error("Engine did not confirm isolated resources");
   if (gone.aborted) return discard(options, Id, state);
   await prepared.verify();
+  if (options.runtime === "runsc") {
+    const found = await inspect(options, Id);
+    const actual = found?.hostConfig;
+    const expected = container.HostConfig;
+    if (
+      !found ||
+      found.name !== name ||
+      found.owner !== owner ||
+      !actual ||
+      actual.Runtime !== "runsc" ||
+      (found.processLabel !== "" && found.processLabel !== undefined) ||
+      actual.Memory !== expected.Memory ||
+      actual.MemorySwap !== expected.MemorySwap ||
+      actual.CpuPeriod !== expected.CpuPeriod ||
+      actual.CpuQuota !== expected.CpuQuota ||
+      actual.PidsLimit !== expected.PidsLimit
+    ) {
+      throw new Error("Engine did not confirm runsc isolation");
+    }
+    if (gone.aborted) return discard(options, Id, state);
+  }
   const started = await docker(options, "POST", `/containers/${Id}/start`);
   if (started.status !== 204) throw new Error("Engine start failed");
   if (gone.aborted) return discard(options, Id, state);
@@ -249,6 +288,8 @@ async function discard(
 }
 
 interface Inspect {
+  HostConfig?: Record<string, unknown>;
+  ProcessLabel?: string;
   Id?: string;
   Name?: string;
   Image?: string;
@@ -313,6 +354,8 @@ async function inspect(options: EngineProxyOptions, target: string) {
   )
     refuse();
   return {
+    hostConfig: found.HostConfig,
+    processLabel: found.ProcessLabel,
     id: found.Id,
     name: found.Name.slice(1),
     owner,
@@ -384,13 +427,42 @@ async function startupInventory(options: EngineProxyOptions): Promise<Map<string
   }
 }
 
+async function bindRoot(options: EngineProxyOptions): Promise<string> {
+  const name = options.stateVolume;
+  if (name === undefined) return options.stateDirectory;
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]+$/.test(name)) refuse();
+  const result = await docker(options, "GET", `/volumes/${name}`);
+  if (result.status !== 200) refuse();
+  const volume = JSON.parse(result.data.toString("utf8"));
+  const root = volume?.Mountpoint;
+  if (
+    volume?.Name !== name ||
+    volume.Driver !== "local" ||
+    volume.Scope !== "local" ||
+    (volume.Options != null && !isDeepStrictEqual(volume.Options, {})) ||
+    typeof root !== "string" ||
+    !isAbsolute(root) ||
+    normalize(root) !== root ||
+    !root.endsWith(`/volumes/${name}/_data`)
+  )
+    refuse();
+  return root;
+}
+
 /** The node's memory and CPUs as the Engine reports them (`/info`). */
 async function engineNode(
   options: EngineProxyOptions,
 ): Promise<{ memTotal: unknown; ncpu: unknown }> {
   const result = await docker(options, "GET", "/info");
   if (result.status !== 200) throw new Error("The extension Engine guard could not read /info");
-  const info = JSON.parse(result.data.toString("utf8")) as { MemTotal?: unknown; NCPU?: unknown };
+  const info = JSON.parse(result.data.toString("utf8")) as EngineInfo & {
+    MemTotal?: unknown;
+    NCPU?: unknown;
+  };
+  if (options.runtime === "runsc" && !supportsEngineRuntime(info, "runsc"))
+    throw new Error(
+      "The extension Engine guard requires runsc with --oci-seccomp and no SELinux labelling",
+    );
   return { memTotal: info?.MemTotal, ncpu: info?.NCPU };
 }
 
@@ -523,7 +595,7 @@ async function dispatch(
       res.writeHead(409).end();
       return;
     }
-    const body = await launchBody(req);
+    const body = await launchBody(req, options.runtime);
     if (launching.has(name) || removing.has(name)) {
       res.writeHead(409).end();
       return;
@@ -611,7 +683,20 @@ async function dispatch(
     else {
       const info = JSON.parse(result.data.toString("utf8"));
       const data = Buffer.from(
-        JSON.stringify(Object.fromEntries(INFO_FIELDS.map((key) => [key, info[key]]))),
+        JSON.stringify({
+          ...Object.fromEntries(INFO_FIELDS.map((key) => [key, info[key]])),
+          ...(options.runtime === "runsc" && {
+            ExtensionRuntime: "runsc",
+            Runtimes: supportsEngineRuntime(info, "runsc")
+              ? {
+                  runsc: {
+                    path: info.Runtimes.runsc.path,
+                    runtimeArgs: info.Runtimes.runsc.runtimeArgs,
+                  },
+                }
+              : {},
+          }),
+        }),
       );
       finish(res, { status: 200, data });
     }
@@ -703,11 +788,17 @@ async function attach(
  */
 export async function createEngineProxy(options: EngineProxyOptions) {
   if (
+    (options.runtime !== undefined &&
+      options.runtime !== "userns" &&
+      options.runtime !== "runsc") ||
     !SHA256.test(options.image) ||
     ![options.socket, options.stateDirectory].every((path) => isAbsolute(path) && path !== "/")
   )
     throw new Error("Invalid Engine proxy settings");
+  // A fixed capacity skips sizing, never runtime validation.
+  if (options.capacity && options.runtime === "runsc") await engineNode(options);
   const capacity = options.capacity ?? guardCapacity(options.env ?? {}, await engineNode(options));
+  await bindRoot(options);
   const admission = new SandboxAdmission(capacity, options.now);
   const node: Node = {
     vaults: new EngineVaults(options.stateDirectory, admission),
