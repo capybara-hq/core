@@ -294,6 +294,22 @@ Phase 1 qualifies B1 and E1–E3 together in E4 before retiring the dedicated En
   - chart packaging in `release.yml`.
 - **Tests:** the check's fixtures; `affected.ts` unit tests for the new paths.
 
+### E3b: qualify the shared runsc placement without AppArmor (high, before E4)
+
+Follow the [pairing amendment](../specs/2026-12-12-device-engine-pairing-design.md#2026-12-22-amendment-for-apparmor-on-a-shared-runsc-engine).
+Review the design independently before implementation. Change both the device
+guard and kernel decision, CLI diagnostics and deployment documentation. Keep
+the measured fact and wire format. Use independent code review before E4.
+
+- Test with and without AppArmor across the entire placement table. Exercise real
+  guard and kernel decisions, including missing, malformed and contradictory facts,
+  stale peer results, wrong runtime settings, missing seccomp or cgroups, SELinux
+  labels and old stop records. Refused attestations must authorize no work.
+- Check E4 on dedicated Ubuntu and Alibaba Cloud Linux 4 test hosts. Record
+  measured facts, inspect all three runtime placements and verify rejection
+  of mixed runtimes. Verify the legacy layout on an AppArmor host. Retain the
+  E5 gate until both hosts pass. A missing host or unsupported kernel is a gap.
+
 ### E5: remove the dedicated userns Engine (normal, after E4)
 
 - **Removes:**
