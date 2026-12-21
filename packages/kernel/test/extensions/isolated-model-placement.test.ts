@@ -99,10 +99,18 @@ const reviewed = () => ({ sha512: archive.sha512, review: { section: archive.rev
 
 it("restricts the load member reader to the load fixture and an own seam", () => {
   const read = () => ({ orgId: "a", accountId: "driver" });
-  const seam = { [KERNEL_ISOLATION_TEST_SEAMS]: { readModelLoadMember: read } };
-  expect(testModelLoadMemberFor(seam, "isolation-load-model")).toBe(read);
-  expect(testModelLoadMemberFor(seam, plugin)).toBeUndefined();
-  expect(testModelLoadMemberFor(Object.create(seam), "isolation-load-model")).toBeUndefined();
+  const modelLoadPlugin = "driver-model";
+  const fields = { modelLoadPlugin, readModelLoadMember: read };
+  const seam = { [KERNEL_ISOLATION_TEST_SEAMS]: fields };
+  expect(testModelLoadMemberFor(seam, modelLoadPlugin)).toBe(read);
+  expect(testModelLoadMemberFor(seam, "other-model")).toBeUndefined();
+  expect(testModelLoadMemberFor(Object.create(seam), modelLoadPlugin)).toBeUndefined();
+  for (const own of [{ modelLoadPlugin }, { readModelLoadMember: read }]) {
+    const inherited = Object.assign(Object.create(fields), own);
+    expect(
+      testModelLoadMemberFor({ [KERNEL_ISOLATION_TEST_SEAMS]: inherited }, modelLoadPlugin),
+    ).toBeUndefined();
+  }
 });
 it("restricts driver accounts to matching load streams outside real claims", async () => {
   const {
@@ -117,6 +125,7 @@ it("restricts driver accounts to matching load streams outside real claims", asy
   const bind = (seamed: boolean, digest = sha512) => {
     const seam = {
       [KERNEL_ISOLATION_TEST_SEAMS]: {
+        modelLoadPlugin: load,
         readModelLoadMember: read,
       },
     };
@@ -678,6 +687,7 @@ describe("the reviewed identity of an isolated start (host wiring)", () => {
   it("withholds the driver reader from ordinary installed providers", async () => {
     const seam = {
       [KERNEL_ISOLATION_TEST_SEAMS]: {
+        modelLoadPlugin: "other-model",
         readModelLoadMember: () => ({ orgId: "a", accountId: "x" }),
       },
     };

@@ -39,7 +39,7 @@ export function testModelLoadMemberFor(
   if (!options || !Object.hasOwn(options, KERNEL_ISOLATION_TEST_SEAMS)) return undefined;
   const seam = options[KERNEL_ISOLATION_TEST_SEAMS];
   if (!seam || !Object.hasOwn(seam, "readModelLoadMember")) return undefined;
-  if (plugin !== "isolation-load-model") return undefined;
+  if (!Object.hasOwn(seam, "modelLoadPlugin") || seam.modelLoadPlugin !== plugin) return undefined;
   const read = seam.readModelLoadMember;
   return typeof read === "function" ? read : undefined;
 }

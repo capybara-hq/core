@@ -54,7 +54,10 @@ export function loadFixtureSeam(
       admission: {
         [WORKLOADS.channel.plugin]: { channelFixture: true as const },
       },
-      ...(members && { readModelLoadMember: members.read }),
+      ...(members && {
+        modelLoadPlugin: WORKLOADS.model.plugin,
+        readModelLoadMember: members.read,
+      }),
     },
   };
 }

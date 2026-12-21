@@ -70,6 +70,7 @@ export type KernelIsolationTestSeams = {
      * principal). Read only for the isolation-load model fixture and only
      * on a `stream` call without a run claim (`testModelLoadMemberFor`).
      */
+    readonly modelLoadPlugin?: string;
     readonly readModelLoadMember?: () => Readonly<{ orgId: string; accountId: string }> | undefined;
     readonly admission?: Readonly<Record<string, IsolationTestAdmission>>;
     /**
