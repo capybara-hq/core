@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   parseCommand,
@@ -165,6 +166,28 @@ describe("reviewRules: a device service launch", () => {
         denied(v.join(" "), launch(v, path));
       }
     });
+    it("keeps every device state filename protected even as a declared script", () => {
+      // Read the device source as data to avoid a kernel-to-device dependency.
+      const state = readFileSync(new URL("../../../device/src/state.ts", import.meta.url), "utf8");
+      const legacy = state.match(
+        /export const OLD_FORMAT_FILES[^=]*= Object\.freeze\(\[([\s\S]*?)\]\)/,
+      )?.[1];
+      if (!legacy) throw Error("Missing device state inventory");
+      const names = new Set(
+        [...legacy.matchAll(/"([^"]+)"/g), ...state.matchAll(/"([^"\s/]+\.(?:json|lock))"/g)].map(
+          (m) => m[1] ?? "",
+        ),
+      );
+      expect([...names]).toEqual(
+        expect.arrayContaining(["credential.json", "keys.json", "generation.json", "state.lock"]),
+      );
+      for (const name of names) {
+        const path = `lib/${name.toUpperCase()}`;
+        const v = ["node", `${code}/${path}`];
+        denied(v.join(" "), launch(v, path));
+      }
+    });
+
     it("binds the kernel home, device, service and both directories", () => {
       const intent = launch(argv);
       for (const change of [

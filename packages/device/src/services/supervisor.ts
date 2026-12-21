@@ -308,6 +308,8 @@ interface Running {
    * was sent; undefined when neither was known. An ensure naming other files restarts it.
    */
   filesDigest: string | undefined;
+  /** Remember the source. A missing transfer marker must never enable a directory rehash. */
+  marked: boolean;
   startedAt: string;
   socket: string;
   /** Its state directory (where its socket file lives). */
@@ -896,7 +898,7 @@ export class ServiceSupervisor {
           this.start(launch, network, key, startSignal, {
             launchSignal: opts.launchSignal,
             hostBinding: hostRequest ? hostBinding : current?.hostBinding,
-            ...(opts.ifRunning ? { storedCode: true, runningDigest: current?.filesDigest } : {}),
+            ...(opts.ifRunning && current && { storedCode: current }),
             ...(filesDigest !== undefined && { filesDigest }),
           }),
         startDeadline,
@@ -1049,8 +1051,7 @@ export class ServiceSupervisor {
       this.start({ ...was.spec }, was.launchNetwork, key, startSignal, {
         launchSignal,
         hostBinding: was.hostBinding,
-        storedCode: true,
-        runningDigest: was.filesDigest,
+        storedCode: was,
       }),
     );
     const started = this.running.get(name);
@@ -1837,15 +1838,13 @@ export class ServiceSupervisor {
     signal: AbortSignal,
     /**
      * `storedCode`: a restart of a running service (a network change under `ifRunning`) on the
-     * code already in its code directory, which it was launched from; nothing there is checked
-     * against a digest or written.
+     * code it was launched from. Verify against the same digest source without rewriting it.
      */
     o: {
       launchSignal?: AbortSignal | undefined;
       hostBinding?: string | undefined;
       filesDigest?: string;
-      storedCode?: boolean;
-      runningDigest?: string | undefined;
+      storedCode?: Pick<Running, "filesDigest" | "marked">;
     },
   ): Promise<DeviceServiceStatus> {
     const filesDigest = o.filesDigest;
@@ -1871,8 +1870,7 @@ export class ServiceSupervisor {
     // files are (re)written on start only; the state directory is the service's own and kept (a
     // browser profile)
     if (o.storedCode) {
-      // Reuse the running generation without requiring a wire digest.
-      // launchWith checks the entry again, even for an internal restart.
+      // launchWith verifies the running generation after the install lease wait.
     } else if (spec.files === undefined) {
       // checked again at the start itself (after a stop, or a concurrent writer)
       const stored = await readStoredDigest(codeDir);
@@ -1893,7 +1891,7 @@ export class ServiceSupervisor {
     }
     // a host service runs as the machine's user: only the files now in its code directory, read
     // back, decide, whichever path led here (an ensure, a restart on stored code, a revival)
-    const hostDigest = host ? await codeDirectoryDigest(codeDir) : undefined;
+    const hostDigest = host ? await codeDirectoryDigest(codeDir, "host") : undefined;
     if (host) {
       this.requireConsent(spec.name, hostDigest);
       if (hostDigest !== this.placements.read(spec.name)?.digest)
@@ -1938,7 +1936,7 @@ export class ServiceSupervisor {
       await this.dropDeviceInstall(
         spec.name,
         o.storedCode
-          ? (o.runningDigest ?? null)
+          ? (o.storedCode.filesDigest ?? null)
           : (filesDigest ?? (spec.files ? deviceServiceFilesDigest(spec.files) : null)),
       );
     } else {
@@ -1984,8 +1982,7 @@ export class ServiceSupervisor {
       launchSignal?: AbortSignal | undefined;
       hostBinding?: string | undefined;
       filesDigest?: string;
-      storedCode?: boolean;
-      runningDigest?: string | undefined;
+      storedCode?: Pick<Running, "filesDigest" | "marked">;
       paths: ReturnType<typeof servicePaths>;
       stateDir: string;
       downloads: string;
@@ -2047,11 +2044,21 @@ export class ServiceSupervisor {
         if (!current) throw Error("Missing placement");
         env[DEVICE_SERVICE_PLACEMENT_ENV] = current.placementId;
       }
-      // Cached launches and network restarts use the existing code tree.
-      // Recheck its components under the service lock immediately before launch.
-      if (!spec.host && (o.storedCode || spec.files === undefined)) {
-        if (!o.storedCode) await this.checkStoredDigest(spec.name, filesDigest);
+      // Even a fresh transfer can wait for an install lease. Check from the
+      // device directory again under the service lock before using the tree.
+      if (!spec.host) {
         await this.checkStoredEntry(spec.name, spec.entry);
+        if (o.storedCode) {
+          const { filesDigest: runningDigest, marked } = o.storedCode;
+          // Without a transfer marker we computed the digest from the original
+          // files. An unknown digest cannot establish the generation to restart.
+          if (marked) await this.checkStoredDigest(spec.name, runningDigest);
+          else if (
+            !runningDigest ||
+            (await codeDirectoryDigest(codeDir, "unmarked")) !== runningDigest
+          )
+            throw new ServiceFilesNeededError(spec.name, "the running files changed");
+        } else if (spec.files === undefined) await this.checkStoredDigest(spec.name, filesDigest);
         signal.throwIfAborted();
       }
       o.launchSignal?.throwIfAborted();
@@ -2110,10 +2117,11 @@ export class ServiceSupervisor {
       launchNetwork: network,
       hostBinding: o.hostBinding,
       spec: launched,
+      marked: o.storedCode?.marked ?? filesDigest !== undefined,
       filesDigest:
         o.hostDigest ??
         (o.storedCode
-          ? o.runningDigest
+          ? o.storedCode.filesDigest
           : (filesDigest ?? (spec.files ? deviceServiceFilesDigest(spec.files) : undefined))),
       startedAt: this.now().toISOString(),
       socket: paths.socket,
@@ -2238,10 +2246,10 @@ export class ServiceSupervisor {
    * without following a link and without creating anything, and not the digest marker.
    */
   private async checkStoredEntry(name: string, entry: string): Promise<void> {
-    let path = join(serviceCodeRoot(this.o.deviceDir), name);
-    const parts = entry.split("/");
+    let path = this.o.deviceDir;
+    const parts = ["svc-files", name, ...entry.split("/")];
     // the digest marker is this program's file, never one of the service's
-    if (parts.length === 1 && parts[0] === DIGEST_NAME)
+    if (entry === DIGEST_NAME)
       throw new ServiceSpecError(`The service entry ${entry} is not one of its stored files`);
     for (const [i, part] of parts.entries()) {
       path = join(path, part);
@@ -2339,15 +2347,20 @@ async function isSocket(path: string): Promise<boolean> {
 
 /**
  * The SDK digest ({@link deviceServiceFilesDigest}) of the files in a code directory as they are on
- * disk, the stored digest record left out; undefined when anything there is not a plain directory
- * or regular file (a link is never followed), so such a directory runs nothing as a host service.
+ * disk. Only a host tree may contain a digest record here. Refuse links and special files.
  */
-async function codeDirectoryDigest(codeDir: string): Promise<string | undefined> {
-  const files: Record<string, Uint8Array> = {};
+async function codeDirectoryDigest(
+  codeDir: string,
+  source: "host" | "unmarked",
+): Promise<string | undefined> {
+  const files: Record<string, Uint8Array> = Object.create(null);
   const walk = async (dir: string, prefix: string): Promise<boolean> => {
     for (const entry of await readdir(dir)) {
       const rel = prefix === "" ? entry : `${prefix}/${entry}`;
-      if (rel === DIGEST_NAME) continue;
+      if (rel === DIGEST_NAME) {
+        if (source === "unmarked") return false;
+        continue;
+      }
       const path = join(dir, entry);
       const st = await lstat(path);
       if (st.isDirectory()) {
@@ -2355,8 +2368,9 @@ async function codeDirectoryDigest(codeDir: string): Promise<string | undefined>
         continue;
       }
       if (!st.isFile()) return false;
-      const fh = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+      const fh = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       try {
+        if (!(await fh.stat()).isFile()) return false;
         files[rel] = new Uint8Array(await fh.readFile());
       } finally {
         await fh.close();

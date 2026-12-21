@@ -10,6 +10,26 @@ export function launchCommand(argv: readonly string[]): string {
   return argv.map(shellWord).join(" ");
 }
 
+// Defense in depth. The security boundary is the exact code tree and the
+// device's link checks. Keep this in sync with packages/device/src/state.ts.
+const deviceStateFiles = new Set([
+  "generation.json",
+  "credential.json",
+  "state.lock",
+  "keys.json",
+  "replay.json",
+  "revoked.json",
+  "signed.json",
+  "prompts.json",
+  "consent.json",
+  "policy.json",
+  "policy.json.lock",
+  "host-services.json",
+  "owner-report.json",
+  "projects.json",
+  "docker-credential.json",
+]);
+
 /** Return the sole operand that may name private device code. A failed binding
  * still needs review even if the provider substituted an ordinary public path. */
 export function localEntryIndex(
@@ -45,7 +65,13 @@ export function localEntryIndex(
     facts.serviceEntry !== `${codeDir}/${entry}`
   )
     return;
-  if (/(?:^|\/)(?:[^/]*credential[s]?\.json|\.env[^/]*)$/i.test(entry)) return;
+  const basename = entry.slice(entry.lastIndexOf("/") + 1).toLowerCase();
+  if (
+    deviceStateFiles.has(basename) ||
+    /credentials?\.json$/.test(basename) ||
+    basename.startsWith(".env")
+  )
+    return;
   if (
     text !== launchCommand(argv) ||
     command.argv.length !== argv.length ||

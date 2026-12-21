@@ -150,7 +150,10 @@ fails closed.
   canonical command, complete argv, exact Node interpreter, private state and code directories
   and declared relative entry. Only the entry operand can pass the device-directory secret
   check. Keep every other operand and every other rule. Model commands never receive that
-  exception, even for identical command text. An unanswered ask prevents launch.
+  exception, even for identical command text. An unanswered ask prevents launch. The
+  boundary depends on the exact directory pair and the device checking for links before
+  launch. Also exclude current and legacy device state filenames as defense in depth.
+  Keep that list aligned with `packages/device/src/state.ts`.
 - **Resume.** A decided `command` approval is the whole truth for that call: a resumed call is
   never reviewed twice. 「本会话允许同类」 is a `session` grant written as a conversation tool grant
   (`command:<ruleId>`); a deny rule is never grantable, nor are `unsure.*`, `ask.credential-print`,

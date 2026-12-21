@@ -15,6 +15,7 @@ import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { type AutomationInsert, AutomationStore } from "../../src/automations/store.js";
+import { EventLog } from "../../src/conversations/event-log.js";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type LoopbackListingSupport, setRouteDeviceAccess } from "../../src/ctx/create-ctx.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
@@ -26,6 +27,7 @@ import {
   DeviceAccessService,
 } from "../../src/device-access/device-access.service.js";
 import { ConversationDevices } from "../../src/devices/conversation-devices.js";
+import { DeviceProviderSelection } from "../../src/devices/device-provider-selection.js";
 import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
 import { DEVICE_ACCESS_ROUTE_BUDGET_MS } from "../../src/extensions/isolated/codecs/device-access.js";
 import { CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
@@ -392,6 +394,57 @@ describe("ctx.deviceAccess", () => {
         serviceId: ID,
         startedAt: expect.any(String),
       });
+    },
+  );
+
+  it.each(["device-local", "device-fake"])(
+    "derives the private launch facts from the bound %s provider and recorded workspace",
+    async (provider) => {
+      const deviceId = randomUUID();
+      const workspace = `/Users/u/.capybara/workspace/${deviceId}`;
+      await db
+        .insertInto("devices")
+        .values({
+          id: deviceId,
+          org_id: orgId,
+          owner_kind: "personal",
+          owner_account_id: s.accountId,
+          name: "Facts",
+          provider,
+        })
+        .execute();
+      const conversationId = await createConv(s.req, orgId, s.agentId);
+      await db
+        .updateTable("conversations")
+        .set({ device_id: deviceId })
+        .where("id", "=", conversationId)
+        .execute();
+      // Registration is outside this test. Keep the real device lookup, owner and workspace.
+      vi.spyOn(k.app.get(DeviceProviderSelection), "isOnInOrg").mockResolvedValue(true);
+      const providers = k.app.get(DeviceProviders);
+      const lookup = providers.forDevice.bind(providers);
+      const fake = lookup("device-fake");
+      if (!fake) throw Error("Missing fake device provider");
+      vi.spyOn(providers, "forDevice").mockImplementation((id) =>
+        id === "device-local" ? { ...fake, plugin: id } : lookup(id),
+      );
+      const facts = await withOrgScope(orgId, async () => {
+        await k.app.get(EventLog).append(conversationId, [
+          {
+            type: "device_paths",
+            payload: {
+              permissionContextVersion: 1,
+              deviceId,
+              roots: { workspace, skills: "/skills", tmp: "/tmp" },
+              workingRoot: workspace,
+            },
+          },
+        ]);
+        return k.app.get(ConversationDevices).reviewFacts(orgId, conversationId);
+      });
+      expect(facts).toMatchObject({ deviceId, workspace, deviceHome: "/Users/u" });
+      if (provider === "device-local") expect(facts).toHaveProperty("localDevice", true);
+      else expect(facts).not.toHaveProperty("localDevice");
     },
   );
 
