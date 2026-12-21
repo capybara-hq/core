@@ -12,6 +12,12 @@ x-isolation: &isolation
 
 services:
   postgres:
+    # Enforce SCRAM before opening the shared socket even when PGDATA already has local trust.
+    # Keep the cluster's host rules and leave its on-disk authentication file untouched.
+    command: ["postgres", "-c", "hba_file=/etc/capybara-local.conf"]
+    configs:
+      - source: extension-local-auth
+        target: /etc/capybara-local.conf
     volumes:
       - extension-postgres:/var/run/postgresql
   init:
@@ -111,6 +117,9 @@ services:
       - device-engine-probe:/run/capybara-engine-probe
 
   device-engine-guard-volumes:
+    # The extension guard and serving roles need these directories even without device-docker.
+    deploy:
+      replicas: 1
     volumes:
       - device-engine-probe:/run/capybara-engine-probe
       - extension-state:/srv/ext
@@ -139,5 +148,10 @@ volumes:
   device-engine-probe:
 
 configs:
+  extension-local-auth:
+    content: |
+      local all all scram-sha-256
+      local replication all scram-sha-256
+      include /var/lib/postgresql/data/pg_hba.conf
   extension-engine-proxy-haproxy:
     file: ./extension-engine-proxy/haproxy.cfg
