@@ -32,7 +32,7 @@ function refuse(): never {
 }
 type VM = NonNullable<Awaited<ReturnType<typeof e2bInstance>>>;
 const ipv6 = ["fc00::/7", "fe80::/10", "::1/128"];
-function policy(rules: OperationRules, allowlist: boolean) {
+export function policy(rules: OperationRules, allowlist: boolean) {
   if (rules.outsideSandbox || rules.privateHosts.length) refuse();
   if (rules.publicNetwork === "open")
     return {
