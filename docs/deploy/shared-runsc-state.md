@@ -3,6 +3,7 @@
 **Design for review, 2026-12-22.** The maintainer approved one administrator provisioning
 step for the opt-in shared Engine. The overlay at `8fee18f9a` still uses a named state volume.
 These are requirements for its replacement. Do not roll it out until independent review,
+[E4a feasibility](../superpowers/plans/2026-12-21-kubernetes-isolation.md#e4a-runtime-feasibility-before-e1),
 implementation and [E4 acceptance](../superpowers/plans/2026-12-21-kubernetes-isolation.md#e4-shared-engine-acceptance)
 are complete. The [dedicated userns deployment](README.md#host-preflight) stays the default.
 
@@ -27,7 +28,7 @@ are complete. The [dedicated userns deployment](README.md#host-preflight) stays 
    protected from replacement. Make the private parent accessible only to root (0700).
    If separately mounted, leave its underlying directory empty and order it before Docker
    restarts the consumers. A missing mount must leave no usable source.
-4. Create the following directories on one mount. Verify numeric IDs, exact modes, empty
+4. Create the following directories on one mount. Verify mapped numeric IDs, exact modes, empty
    initial contents and quota coverage including both writing UIDs. Never repair an unknown
    tree with recursive ownership changes. Verify container-side traversal of the targets
    without mounting the host parent into any container.
@@ -49,16 +50,36 @@ are complete. The [dedicated userns deployment](README.md#host-preflight) stays 
    Repeat validation automatically on restart. Reprovision only for an intentional change
    of installation identity, storage or capacity after draining.
 
+## Identity mapping preflight
+
+The table gives identities as seen inside the containers. Before creating the tree resolve
+each participating service's effective numeric UID, GID, supplementary groups, user namespace
+and mount ID mapping to host IDs. Use the approved images and effective Compose settings.
+Cross-check kernel UID and GID maps, mount information and host and container stat results
+on a disposable fixture with the same mapping. Never infer identity from matching names,
+daemon defaults or equal numeric IDs in different namespaces.
+
+Require one unambiguous mapping for guard ownership, shared group 10001 and each producer's
+socket ownership as observed by the guard. Verify every target ancestor is traversable by
+its intended process, the setgid group survives creation and exact modes survive the actual
+umask. Test create, listen, rename, stat and removal through the respective views. Prove a
+role cannot traverse binds, replace stage or modify the manifest. Verify the mapped sandbox
+can read the package and use only its two intended endpoints when PG is enabled. Repeat
+mapping checks on service recreation or identity changes before enabling isolation.
+Missing or conflicting evidence refuses isolation. Do not grant capabilities, broaden
+permissions or silently exclude a previously supported mapping. Report any such support
+impact for a separate decision. The dedicated userns layout retains its own checks.
+
 ## Installation evidence and restart order
 
 The existing administrator records the deployment and Engine IDs, canonical root and
 DockerRootDir, filesystem identity, inode numbers for R, binds and stage, expected ownership
-and modes, quota limits and admitted replica budget. Generate a unique installation generation.
+and modes, quota limits and recovery reserves. Generate a unique installation generation.
 Keep the expected generation and path in protected deployment configuration outside the state
 filesystem. Write a root-owned, non-writable regular manifest **beside** R on its filesystem
 under the protected parent (root:root, 0444). Bind only this file read-only into the guard
-and serving roles at a fixed location. Never expose it to a sandbox. It contains no credentials. No worker can
-write it through stage. Reject missing, malformed, mutable or mismatched evidence. An
+and serving roles at a fixed location. Never expose it to a sandbox. It contains no credentials. No worker
+can write it through stage. Reject missing, malformed, mutable or mismatched evidence. An
 installation record identifies the provisioned tree. It never authorizes an operation by itself.
 
 - At each start verify the actual mount table, access, target, mount root within the
@@ -73,28 +94,30 @@ installation record identifies the provisioned tree. It never authorizes an oper
   exact sandbox mount sources and runtime before destructive reconciliation. Block ambiguous
   entries. Match generation against guard-owned vault metadata and fixed sandbox labels.
   Never sweep another generation's state. Only then allow the guard to advertise
-  readiness, serve its peer probe or accept launches. Gate role scratch cleanup, staging,
-  isolation traffic and job consumption on that role's validation and current guard readiness
-  for the same generation. After contract review, return only the generation as an extra
-  field in the shared guard's projected `/info` response. Keep host paths private. A saved Compose success or old health result cannot satisfy this.
+  readiness for isolation. Preserve independent device pairing checks. Gate each role's
+  isolation scratch cleanup, staging and lane work on local validation and a fresh matching
+  guard response under the [E1c contract](shared-runsc-contract.md). Do not gate general
+  readiness, unrelated job claims or other replicas on one role's failure.
 - Pin the validated view for the process lifetime. Recheck before sweep, removal, staging,
   create and start, including queued work and failure cleanup. On identity loss stop admission
-  and mutations, preserve uncertain artifacts and require verified recovery. Revalidate on
-  guard, daemon or role restart. New replicas must pass the same checks and fit the aggregate
-  budget before staging. Drain retiring replicas and retain charges until cleanup is verified.
+  and mutations for the affected isolation scope, preserve uncertain artifacts and require
+  verified recovery. A role-local failure blocks only that replica's isolation work.
+  A failed guard identity blocks isolation for its own tree. Keep unrelated API, worker
+  and gateway work running. Never reroute a failed lane to full access. Revalidate on
+  guard, daemon or role restart. New replicas must pass the same checks and obtain a storage
+  reservation before staging. Drain retiring replicas and retain charges until cleanup is verified.
 - The existing administrator controls Docker and mounts. For a planned remount, restore or
-  source change, stop intake, drain, stop all consumers and prevent auto-restart first.
+  source change, drain and stop all consumers of this tree first. Keep them stopped
+  throughout maintenance and retain automatic restart for normal operation.
   Revalidate the host layout and issue a new generation before recreating consumers. Never
-  mix generations. An unexpected mount change requires stopping the deployment and verifying
+  mix generations. An unexpected mount change requires fencing affected isolation and verifying
   the host before recovery. Do not replace a manifest in place under running file binds.
 
-**Decision point for review.** A private bind can retain an old view after a privileged host
-remount. Static evidence cannot prove continuous host identity or detect a concurrent root
-replacement. The proposed design relies on the existing trusted administrator keeping the
-host layout stable during operation, with offline changes and startup checks. If continuous
-independent detection is required, defer qualification and seek approval for a host monitor
-or a fresh host preflight on every restart with automatic restart disabled. Neither a new
-resident service nor a restriction on restart or replica support is approved here.
+**Maintainer ruling, 2026-12-22.** The trusted administrator guarantees stable mounts
+during operation and stops all affected consumers before any change. Keep automatic restart
+with fresh guard checks at startup and before operations. The maintainer accepts the residual
+risk that containers cannot continuously detect privileged host remounts. Private binds
+can retain an old view, including the evidence file. No resident host service is added.
 
 ## Lane mounts and Unix sockets
 
@@ -136,10 +159,10 @@ Size bytes and inodes independently. For each resource require usable capacity o
 `A × stage cost + V × retained cost + X × extraction cost + fixed overhead + recovery reserve`.
 The legacy 4 GiB example gives no safe default. Exclude blocks unavailable to these UIDs.
 
-- A includes the sum across roles of maximum replicas times outstanding archives per replica,
-  plus bounded orphan work. Include writes in progress, queued launches, prewarm, demand
+- A counts all outstanding stage reservations across every role and replica,
+  including orphan work. Include writes in progress, queued launches, prewarm, demand
   and retries awaiting cleanup. Each archive can reach 64 MiB plus scratch and socket entries.
-  Staging precedes guard admission. A launch limit alone cannot bound A.
+  Staging precedes container admission but requires storage admission. A launch limit alone cannot bound A.
 - V includes live, idle, draining and retained vaults, recent vaults awaiting a container,
   uncertain launches and pending deletions across owners and restarts.
 - X includes simultaneous extractions plus interrupted temporary trees. Charge archive and
@@ -147,17 +170,16 @@ The legacy 4 GiB example gives no safe default. Exclude blocks unavailable to th
   of payload plus per-file block rounding, directory blocks, class file, sockets and metadata.
   Count implicit parent directories as well as the 5,000 permitted tar entries.
 
-Require enforceable producer bounds and an aggregate replica ceiling at deployment and
-scale-up. Reconcile actual disk use and inventory before admission. Reserve headroom for
-cleanup and a full next admission. Monitor both resources. If existing producer limits
-cannot bound staging, block qualification pending review of a pre-stage reservation through
-the existing guard or explicit deployment limits. Never silently reduce replica support.
+Apply the [write-ahead reservation contract](shared-runsc-contract.md) before the first
+socket, directory or archive write. Its independent review precedes both producers and
+guard consumers. The resource budget limits concurrent work across all replicas. There is
+no fixed replica count. Reconcile actual disk use and inventory before admission.
 
 On low headroom, ENOSPC, EDQUOT or inode exhaustion pause new staging and extraction.
 Preserve live lanes and allow verified cleanup. Reconcile owners, listeners, containers and
 pending launches. Reclaim only proven abandoned artifacts under existing grace rules. Never
 release capacity on timeout alone. If identity is uncertain or cleanup cannot progress,
-fence intake and recover offline. Repeat preflight after resizing. Resume only when both
+fence the affected isolation tree and recover offline. Repeat preflight after resizing. Resume only when both
 budgets cover reserves and new work, inventory agrees and a bounded allocation and removal
 probe succeeds.
 
