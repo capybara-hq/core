@@ -31,6 +31,6 @@ export function retainDockerResources(
   original: unknown,
   next: string | null,
 ) {
-  if (provider !== "device-docker") return next;
+  if (provider !== "device-docker" && provider !== "device-kubernetes") return next;
   return JSON.stringify({ ...JSON.parse(next ?? "{}"), docker: dockerResources(original) });
 }

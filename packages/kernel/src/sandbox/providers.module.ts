@@ -4,6 +4,9 @@ import { DeviceEnginePairingModule } from "./device-engine-pairing/device-engine
 import { DockerAllocations } from "./docker-allocations.js";
 import { DockerDispatch } from "./docker-dispatch.js";
 import { E2bDispatch } from "./e2b-dispatch.js";
+import { DeviceKubernetesEnrollment } from "./kubernetes/enrollment.js";
+import { KubernetesAllocations } from "./kubernetes-allocations.js";
+import { KubernetesDispatch } from "./kubernetes-dispatch.js";
 import { DeviceProviders } from "./providers.js";
 @Module({
   imports: [ExtensionRegistryModule],
@@ -17,7 +20,21 @@ export class SandboxProviderRegistryModule {}
 @Global()
 @Module({
   imports: [ExtensionRegistryModule, DeviceEnginePairingModule],
-  providers: [DockerDispatch, DockerAllocations, E2bDispatch],
-  exports: [DockerDispatch, DockerAllocations, E2bDispatch],
+  providers: [
+    DockerDispatch,
+    DockerAllocations,
+    E2bDispatch,
+    KubernetesDispatch,
+    KubernetesAllocations,
+    DeviceKubernetesEnrollment,
+  ],
+  exports: [
+    DockerDispatch,
+    DockerAllocations,
+    E2bDispatch,
+    KubernetesDispatch,
+    KubernetesAllocations,
+    DeviceKubernetesEnrollment,
+  ],
 })
 export class DockerDispatchModule {}

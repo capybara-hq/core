@@ -1396,7 +1396,12 @@ export class SandboxService {
     // the binding's account. Without a binder it is refused like any unbound call.
     let streamImpl: Pick<DeviceProvider, "openStream" | "ensureService"> = impl;
     const isolatedE2b = this.providers.isolatedE2b?.(p);
-    if (p.plugin === "device-docker" || isolatedE2b || this.providers.isolatedLocal?.(p)) {
+    if (
+      p.plugin === "device-docker" ||
+      p.plugin === "device-kubernetes" ||
+      isolatedE2b ||
+      this.providers.isolatedLocal?.(p)
+    ) {
       try {
         if (!bind) throw streamUnavailable();
         const holdToken = lease.token;
@@ -1859,7 +1864,7 @@ export class SandboxService {
         if (revision !== complete.revision || lease.signal.aborted)
           throw new SandboxLockLostError(job.deviceId, "generation");
         const prior =
-          p.plugin === "device-docker"
+          p.plugin === "device-docker" || p.plugin === "device-kubernetes"
             ? await this.db
                 .selectFrom("device_instances")
                 .select("instance_limits")
@@ -3914,7 +3919,9 @@ export class SandboxService {
           ...row,
           generation: settled.generation,
           instance_limits:
-            p.plugin === "device-docker" ? { docker: dockerResources(row.instance_limits) } : null,
+            p.plugin === "device-docker" || p.plugin === "device-kubernetes"
+              ? { docker: dockerResources(row.instance_limits) }
+              : null,
         };
       }
     }
@@ -4690,7 +4697,25 @@ export class SandboxService {
     // A gone device on the isolated device-local point: the kernel deletes the row itself, with
     // no provider call and its erasure unconfirmed (as a dial-in provider leaves an offline
     // machine's files), so the sweep neither fails nor retries it every tick.
-    const kernelOnly = direct && mode === "device" && (await this.deviceGoneNow(row));
+    // Cluster loss retires the ledger without proving file destruction. Never send
+    // a by-name delete to the replacement cluster, or record a destruction receipt.
+    const lost =
+      mode === "device" &&
+      row.provider === "device-kubernetes" &&
+      row.fs_status === "lost" &&
+      !row.handle &&
+      !row.fs_handle &&
+      !row.prev_handle &&
+      (await this.deviceGoneNow(row)) &&
+      !!(await this.db
+        .selectFrom("devices")
+        .select("id")
+        .where("org_id", "=", row.org_id)
+        .where("id", "=", id)
+        .where("provider", "=", row.provider)
+        .where("engine_unauthorized_at", "is not", null)
+        .executeTakeFirst());
+    const kernelOnly = lost || (direct && mode === "device" && (await this.deviceGoneNow(row)));
     // Only an interrupted create can be destroyed by name. A missing handle on
     // a running or suspended row cannot count as a successful provider response.
     if (mode === "instance" && !row.handle && row.status !== "creating")
@@ -4728,7 +4753,7 @@ export class SandboxService {
         UPDATE capybara.devices d SET files_destroyed_at = now() FROM removed r
         WHERE d.id = r.device_id AND d.org_id = r.org_id
           AND d.provider = r.provider AND r.provider = ${p.plugin}
-          AND d.demoted_from_provider IS NULL AND ${!servesDialIn(p)}
+          AND d.demoted_from_provider IS NULL AND ${!lost && !servesDialIn(p)}
           AND (d.deleted_at IS NOT NULL OR EXISTS (
             SELECT FROM capybara.orgs o WHERE o.id = d.org_id AND o.deleted_at IS NOT NULL
           ))

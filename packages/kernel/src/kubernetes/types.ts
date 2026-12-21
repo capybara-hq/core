@@ -53,10 +53,13 @@ export const objectMetaSchema = z.object({
 });
 export type ObjectMeta = z.infer<typeof objectMetaSchema>;
 
-export const listMetaSchema = z.object({ resourceVersion: z.string().min(1) });
+export const listMetaSchema = z.object({
+  resourceVersion: z.string().min(1),
+  continue: z.string().max(16384).optional(),
+});
 
 export interface ObjectList<T> {
-  metadata: { resourceVersion: string };
+  metadata: { resourceVersion: string; continue?: string | undefined };
   items: T[];
 }
 
@@ -247,7 +250,7 @@ export interface PersistentVolumeClaimManifest {
 
 export const persistentVolumeClaimSchema = z.object({
   metadata: objectMetaSchema,
-  spec: z.object({
+  spec: z.looseObject({
     accessModes: z.array(z.string()).optional(),
     storageClassName: z.string().nullish(),
     volumeName: z.string().optional(),
@@ -295,9 +298,15 @@ export interface NetworkPolicyManifest {
   };
 }
 
+export const configMapSchema = z.object({
+  metadata: objectMetaSchema,
+  data: z.record(z.string(), z.string()),
+});
 export const networkPolicySchema = z.object({
   metadata: objectMetaSchema,
-  spec: z.object({
+  spec: z.looseObject({
+    ingress: z.array(z.looseObject({})).optional(),
+    egress: z.array(z.looseObject({})).optional(),
     podSelector: z.object({}).loose(),
     policyTypes: z.array(z.enum(["Ingress", "Egress"])).optional(),
   }),
@@ -372,7 +381,8 @@ export const accessReviewSchema = z.object({
 /** Metadata of a cluster-scoped object: no namespace. */
 const clusterMetaSchema = objectMetaSchema.omit({ namespace: true });
 
-const tolerationSchema = z.object({
+const tolerationSchema = z.looseObject({
+  tolerationSeconds: z.number().int().optional(),
   key: z.string().optional(),
   operator: z.string().optional(),
   value: z.string().optional(),

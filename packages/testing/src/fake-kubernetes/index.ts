@@ -51,6 +51,7 @@ import { formatQuantity, parseQuantity } from "./quantity.js";
  */
 
 export type FakeKubernetesResource =
+  | "configmaps"
   | "pods"
   | "leases"
   | "persistentvolumeclaims"
@@ -196,6 +197,7 @@ export interface FakeKubernetes {
    * Creates or replaces a cluster-scoped object (namespace, RuntimeClass, admission policy or
    * binding), served by name only; returns it as stored (uid, resourceVersion filled in).
    */
+  setConfigMap(namespace: string, name: string, data: Record<string, string>): void;
   setClusterObject(resource: FakeClusterResource, object: FakeObject): FakeObject;
   clusterObject(resource: FakeClusterResource, name: string): FakeObject | undefined;
   /** Mints a token TokenReview accepts, bound as given. */
@@ -242,6 +244,13 @@ const RESOURCES: Record<FakeKubernetesResource, ResourceDef> = {
     kind: "Pod",
     qualified: "pods",
     verbs: new Set(["get", "list", "watch", "create", "delete"]),
+  },
+  configmaps: {
+    prefix: "/api/v1",
+    apiVersion: "v1",
+    kind: "ConfigMap",
+    qualified: "configmaps",
+    verbs: new Set(["get"]),
   },
   persistentvolumeclaims: {
     prefix: "/api/v1",
@@ -703,11 +712,20 @@ export async function startFakeKubernetes(
     }
     if (verb === "list") {
       const selector = parseSelector(query.get("labelSelector"));
+      const items = [...map.values()].filter((o) => selector(labelsOf(o)));
+      const cursor = query.get("continue")?.split(".");
+      if (cursor && cursor[0] !== String(resourceVersion))
+        return fail(res, status("Gone", "expired"));
+      const start = Number(cursor?.[1] ?? 0);
+      const end = start + Number(query.get("limit") ?? items.length);
       return send(res, 200, {
         kind: `${def.kind}List`,
         apiVersion: def.apiVersion,
-        metadata: { resourceVersion: String(resourceVersion) },
-        items: [...map.values()].filter((o) => selector(labelsOf(o))),
+        metadata: {
+          resourceVersion: String(resourceVersion),
+          ...(end < items.length ? { continue: `${resourceVersion}.${end}` } : {}),
+        },
+        items: items.slice(start, end),
       });
     }
     if (verb === "create" || verb === "update") {
@@ -759,7 +777,8 @@ export async function startFakeKubernetes(
         },
       };
       if (resource === "pods") object.status = { phase: "Pending" };
-      if (resource === "persistentvolumeclaims") object.status = { phase: "Bound" };
+      if (resource === "persistentvolumeclaims")
+        object.status = { phase: "Bound", capacity: object.spec?.resources?.requests };
       const denied = admit(
         {
           resource,
@@ -1145,6 +1164,14 @@ export async function startFakeKubernetes(
       quota.metadata.resourceVersion = nextRv();
       map.set(name, quota);
       emit("resourcequotas", namespace, existing ? "MODIFIED" : "ADDED", quota);
+    },
+    setConfigMap(namespace, name, data) {
+      bucket("configmaps", namespace).set(name, {
+        apiVersion: "v1",
+        kind: "ConfigMap",
+        metadata: { namespace, name, uid: randomUUID(), resourceVersion: nextRv() },
+        data: clone(data),
+      });
     },
     setClusterObject(resource, object) {
       return putCluster(resource, object);

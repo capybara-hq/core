@@ -40,6 +40,9 @@ function requireHost(ok: unknown): asserts ok {
 
 // The marker belongs to this exact host-created request. It cannot be encoded by a plugin.
 const skillsWrites = new WeakSet<object>();
+export function takeSkillsPreparation(request: object) {
+  return skillsWrites.delete(request);
+}
 export function skillsPreparation<T extends object>(request: T): T {
   skillsWrites.add(request);
   return request;

@@ -3,7 +3,7 @@ import type { KernelDb } from "../infra/database/kernel-db.js";
 import { currentScope } from "../infra/database/org-scope.js";
 
 type Origin = Readonly<{ engineId: string; deploymentId: string }>;
-type Provider = "device-e2b" | "device-docker";
+type Provider = "device-e2b" | "device-docker" | "device-kubernetes";
 type Target = Origin & { provider: Provider; resourceId: string; orgId: string };
 
 function refuse(): never {
@@ -45,7 +45,9 @@ export function currentAllocation(
       !row?.engine_resource_id ||
       row.engine_id !== engineId ||
       row.deployment_id !== deploymentId ||
-      (row.provider !== "device-e2b" && row.provider !== "device-docker")
+      (row.provider !== "device-e2b" &&
+        row.provider !== "device-docker" &&
+        row.provider !== "device-kubernetes")
     )
       refuse();
     return Object.freeze({
@@ -76,7 +78,11 @@ export function hostInspectionRoute({
   provider,
   inspect,
 }: AuthenticatedTransport) {
-  if (!engineId || !deploymentId || (provider !== "device-e2b" && provider !== "device-docker"))
+  if (
+    !engineId ||
+    !deploymentId ||
+    (provider !== "device-e2b" && provider !== "device-docker" && provider !== "device-kubernetes")
+  )
     refuse();
   return async (target: Target, signal: AbortSignal) => {
     const { orgId, resourceId } = target;
@@ -100,6 +106,18 @@ export function hostInspectionRoute({
         deploymentId,
         sandboxID: result.data.sandboxID,
         metadata: Object.freeze(result.data.metadata),
+      });
+    }
+    if (provider === "device-kubernetes") {
+      const pod = z
+        .object({ metadata: z.object({ uid: z.uuid(), labels: metadata }) })
+        .safeParse(raw);
+      if (!pod.success || pod.data.metadata.uid !== resourceId) refuse();
+      return Object.freeze({
+        engineId,
+        deploymentId,
+        uid: resourceId,
+        labels: Object.freeze(pod.data.metadata.labels),
       });
     }
     const result = docker.safeParse(raw);

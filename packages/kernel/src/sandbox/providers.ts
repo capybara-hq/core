@@ -18,6 +18,7 @@ import {
   type IsolatedDeviceWrap,
   isIsolatedDeviceWrap,
 } from "./isolated-device-seam.js";
+import { KubernetesDispatch } from "./kubernetes-dispatch.js";
 import type { SandboxLease } from "./leases.js";
 import { guardProviderConnection } from "./unreachable.js";
 
@@ -104,6 +105,7 @@ export class DeviceProviders {
     @Inject(ExtensionRegistry) private readonly registry: Pick<ExtensionRegistry, "list">,
     @Optional() @Inject(DockerDispatch) private readonly docker?: DockerDispatch,
     @Optional() @Inject(E2bDispatch) private readonly e2b?: E2bDispatch,
+    @Optional() @Inject(KubernetesDispatch) private readonly kubernetes?: KubernetesDispatch,
   ) {}
 
   /** Registers an in-process provider (an `@…` name); a later registration replaces it. */
@@ -188,7 +190,11 @@ export class DeviceProviders {
     | ((ref: DeviceRef, lease: SandboxLease, signal: AbortSignal) => Promise<DeviceReport>)
     | undefined {
     const source = this.reportSources.get(entry) ?? entry;
-    if (!this.isolatedLocal(source)) return undefined;
+    if (
+      !this.isolatedLocal(source) &&
+      !(source.plugin === "device-kubernetes" && this.cloudEntries.has(source))
+    )
+      return undefined;
     return (ref, lease, signal) => {
       const bound = this.bound(source, {
         deviceId: ref.deviceId,
@@ -214,8 +220,19 @@ export class DeviceProviders {
 
   private guarded(e: ExtensionPointEntry): DeviceProviderEntry {
     const impl = e.impl as DeviceProvider;
-    if (e.plugin === "device-docker" || (e.plugin === "device-e2b" && isIsolatedPoint(impl))) {
-      const dispatch = e.plugin === "device-docker" ? this.docker : this.e2b;
+    if (e.plugin === "device-kubernetes" && !isIsolatedPoint(impl))
+      throw new Error("Kubernetes devices require isolation");
+    if (
+      e.plugin === "device-kubernetes" ||
+      e.plugin === "device-docker" ||
+      (e.plugin === "device-e2b" && isIsolatedPoint(impl))
+    ) {
+      const dispatch =
+        e.plugin === "device-docker"
+          ? this.docker
+          : e.plugin === "device-kubernetes"
+            ? this.kubernetes
+            : this.e2b;
       if (!dispatch) throw new Error("Cloud dispatch is unavailable");
       const facade = dispatch.facade(e);
       const entry = {

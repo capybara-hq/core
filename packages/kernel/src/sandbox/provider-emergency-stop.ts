@@ -7,6 +7,7 @@ import { DialInRelay } from "../dial-in/relay.js";
 import { DeviceTargets } from "../dial-in/targets.js";
 import { DeviceCleanupAllowance } from "../extensions/isolated/lanes.js";
 import { IsolatedRpcError } from "../extensions/isolated/rpc-frame.js";
+import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { currentScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
@@ -17,6 +18,7 @@ import { linkSignals } from "../linked-signal.js";
 import { untilAborted } from "../until-aborted.js";
 import { DockerAllocations } from "./docker-allocations.js";
 import { E2bMaintenance } from "./e2b-maintenance.js";
+import { kubernetesStopTransport } from "./kubernetes/stop.js";
 import { type OperationIntent, SandboxOperationIntents } from "./operation-intents.js";
 import { OPERATION_REVOKE, verifiedTag } from "./operation-revoke.js";
 import { assertDockerStopIdentity, readCommandStop } from "./provider-dispatch.js";
@@ -75,6 +77,7 @@ export class DeviceStopHost {
     @Inject(DeviceProviders) private readonly providers: DeviceProviders,
     @Inject(E2bMaintenance) readonly e2b?: E2bMaintenance,
     @Inject(DockerAllocations) readonly docker?: DockerAllocations,
+    @Inject(KernelConfigService) readonly config?: KernelConfigService,
   ) {}
   missingLocal(provider: string) {
     return provider === LOCAL_DEVICE_PROVIDER && !this.providers.forDevice(provider);
@@ -152,6 +155,32 @@ export async function verifiedDockerExit(
   return true;
 }
 
+export function cloudStopCredentialRef(row: {
+  credential_origin: string;
+  cleanup_credential_ref: string | null;
+}) {
+  if (row.credential_origin === "keyless") {
+    requireStop(row.cleanup_credential_ref === null);
+    return "";
+  }
+  requireStop(
+    (row.credential_origin === "platform" || row.credential_origin === "org") &&
+      row.cleanup_credential_ref,
+  );
+  return row.cleanup_credential_ref;
+}
+function transportKind(provider: string) {
+  switch (provider) {
+    case "device-docker":
+      return "docker";
+    case "device-e2b":
+      return "e2b";
+    case "device-kubernetes":
+      return "kubernetes";
+    default:
+      throw new Error("Unknown cloud device");
+  }
+}
 type Debt = NonNullable<Awaited<ReturnType<ProviderEmergencyStop["clock"]>>>;
 
 @Injectable()
@@ -212,13 +241,14 @@ export class ProviderEmergencyStop {
   }
 
   private async allocation(row: OperationIntent, debt: Debt, route: Route, lock: boolean) {
-    // StopTarget and the authenticated transport require a versioned
-    // credential reference. Keyless Docker is not enabled on this seam.
+    // Only the enrolled Kubernetes stop route supports a keyless target here.
     requireStop(
       debt.allocation_id &&
         !row.instance_machine_id &&
-        route.cleanupCredentialRef &&
-        (row.provider === "device-docker" || row.provider === "device-e2b"),
+        (row.provider === "device-kubernetes"
+          ? route.cleanupCredentialRef === ""
+          : route.cleanupCredentialRef &&
+            (row.provider === "device-docker" || row.provider === "device-e2b")),
     );
     const q = this.db
       .selectFrom("device_provider_allocations")
@@ -243,7 +273,7 @@ export class ProviderEmergencyStop {
           engineId: a.engine_id,
           deploymentId: a.deployment_id,
           fence: a.fence,
-          cleanupCredentialRef: a.cleanup_credential_ref,
+          cleanupCredentialRef: cloudStopCredentialRef(a),
           profileDigest: a.profile_digest,
         }),
     );
@@ -305,7 +335,7 @@ export class ProviderEmergencyStop {
       requireStop(cloud);
       const { allocationId, engineId, deploymentId, resourceId, cleanupCredentialRef } = cloud;
       transport = {
-        kind: row.provider === "device-docker" ? "docker" : "e2b",
+        kind: transportKind(row.provider),
         allocationId,
         engineId,
         deploymentId,
@@ -510,13 +540,50 @@ export class ProviderEmergencyStop {
     );
   }
 
+  private async kubernetesBinding(row: OperationIntent, id: string): Promise<CommandStopBinding> {
+    const settings = this.host.config?.get();
+    requireStop(settings && row.instance_id);
+    const a = await this.db
+      .selectFrom("device_provider_allocations")
+      .selectAll()
+      .where("org_id", "=", row.org_id)
+      .where("device_id", "=", row.device_id)
+      .where("allocation_id", "=", id)
+      .where("provider", "=", "device-kubernetes")
+      .where("resource_role", "=", "instance")
+      .where("engine_resource_id", "=", row.instance_id)
+      .where("state", "in", ["bound", "retiring"])
+      .executeTakeFirstOrThrow();
+    const cloud = {
+      orgId: a.org_id,
+      deviceId: a.device_id,
+      provider: a.provider,
+      allocationId: a.allocation_id,
+      resourceId: row.instance_id,
+      generation: a.instance_generation,
+      role: a.resource_role,
+      engineId: a.engine_id,
+      deploymentId: a.deployment_id,
+      fence: a.fence,
+      cleanupCredentialRef: cloudStopCredentialRef(a),
+      profileDigest: a.profile_digest,
+    };
+    return {
+      cloud,
+      transport: kubernetesStopTransport(
+        { db: this.db, config: settings.devices.kubernetes, deploymentId: settings.deployment.id },
+        { ...cloud, incarnation: a.kubernetes_incarnation },
+      ),
+    };
+  }
   /** Return false only for the ordinary, non-isolated worker path. */
   async recover(row: OperationIntent, finish: () => Promise<void>) {
     const isolated = this.host.isolated?.(row.provider);
     const production =
-      !isolated &&
-      row.provider === "device-e2b" &&
-      !!(await this.open(row).select("allocation_id").executeTakeFirst())?.allocation_id;
+      row.provider === "device-kubernetes" ||
+      (!isolated &&
+        row.provider === "device-e2b" &&
+        !!(await this.open(row).select("allocation_id").executeTakeFirst())?.allocation_id);
     if (!production && !isolated) {
       if (!this.host.missingLocal(row.provider)) return false;
       await this.localCommand(row, finish);
@@ -524,14 +591,16 @@ export class ProviderEmergencyStop {
     }
     const debt = await this.clock(row);
     const selected =
-      production && debt.allocation_id && row.instance_id
-        ? await this.host.e2b?.binding({
-            orgId: row.org_id,
-            deviceId: row.device_id,
-            allocationId: debt.allocation_id,
-            instanceId: row.instance_id,
-          })
-        : this.host.operation?.(row.operation_id);
+      row.provider === "device-kubernetes"
+        ? debt.allocation_id && (await this.kubernetesBinding(row, debt.allocation_id))
+        : production && debt.allocation_id && row.instance_id
+          ? await this.host.e2b?.binding({
+              orgId: row.org_id,
+              deviceId: row.device_id,
+              allocationId: debt.allocation_id,
+              instanceId: row.instance_id,
+            })
+          : this.host.operation?.(row.operation_id);
     requireStop(selected);
     const host = {
       ...selected,
@@ -819,6 +888,64 @@ export class ProviderEmergencyStop {
     );
   }
 
+  async kubernetesTree(
+    b: import("../devices/grant-lifecycle.js").Binding,
+    settle: (active: () => void) => Promise<void>,
+  ) {
+    const allocationId = b.kubernetes_allocation_id;
+    requireStop(allocationId && b.tree_id && b.placement_id && b.service);
+    const key = { orgId: b.org_id, deviceId: b.device_id, instanceId: b.instance_id, allocationId };
+    const evidence = () =>
+      this.db
+        .selectFrom("device_provider_stop_evidence")
+        .select("obligation_id")
+        .where("org_id", "=", b.org_id)
+        .where("device_id", "=", b.device_id)
+        .where("source_kind", "=", "binding")
+        .where("source_id", "=", b.id)
+        .where("target_kind", "=", "tree")
+        .where("target_id", "=", JSON.stringify([b.placement_id, b.tree_id]))
+        .where("allocation_id", "=", allocationId)
+        .where("retired_at", "is", null)
+        .where("settled_at", "is", null)
+        .executeTakeFirstOrThrow();
+    const { obligation_id } = await evidence();
+    await this.direct(
+      obligation_id,
+      async (_signal, active) => {
+        const check = async () => {
+          active();
+          requireStop((await evidence()).obligation_id === obligation_id);
+          const source = await this.db
+            .selectFrom("device_work_bindings")
+            .selectAll()
+            .where("org_id", "=", b.org_id)
+            .where("device_id", "=", b.device_id)
+            .where("id", "=", b.id)
+            .where("status", "=", "stopping")
+            .executeTakeFirstOrThrow();
+          requireStop(isDeepStrictEqual(source, b));
+          active();
+        };
+        await check();
+        // Services are not admitted in v1. Only lifecycle destruction of this exact
+        // instance can discharge a persisted tree debt. Erasure retires the debt itself.
+        await this.db
+          .selectFrom("device_provider_allocations")
+          .select("allocation_id")
+          .where("org_id", "=", key.orgId)
+          .where("device_id", "=", key.deviceId)
+          .where("provider", "=", "device-kubernetes")
+          .where("resource_role", "=", "instance")
+          .where("allocation_id", "=", allocationId)
+          .where("engine_resource_id", "=", key.instanceId)
+          .where("state", "=", "retired")
+          .executeTakeFirstOrThrow();
+        await check();
+      },
+      (_, active) => settle(active),
+    );
+  }
   async e2bTree(
     b: import("../devices/grant-lifecycle.js").Binding,
     settle: (active: () => void) => Promise<void>,

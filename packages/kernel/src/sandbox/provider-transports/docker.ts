@@ -323,21 +323,22 @@ function under(path: string, root: string) {
   return path === root || path.startsWith(root === "/" ? "/" : `${root}/`);
 }
 
-function validate(route: Route, p: DockerProfile, fileSystemMethod = false) {
+function validate(route: Route, p: DockerProfile, fileSystemMethod = false, kubernetes = false) {
   const workspace = fileSystemMethod && p.identity.role === "workspace";
   const i = p.identity;
   const scope = currentScope();
   requireProof(
     scope?.kind === "org" &&
       scope.orgId === i.orgId &&
-      i.provider === "device-docker" &&
+      i.provider === (kubernetes ? "device-kubernetes" : "device-docker") &&
       (i.role === "instance" || workspace) &&
       i.engineId &&
       i.deploymentId &&
       route.engineId === i.engineId &&
       route.deploymentId === i.deploymentId &&
-      new URL(route.origin).origin === route.origin &&
-      /^https?:/.test(route.origin),
+      (kubernetes
+        ? route.origin.startsWith("kubernetes:") && p.runtime === "runsc"
+        : new URL(route.origin).origin === route.origin && /^https?:/.test(route.origin)),
   );
   // The guard scopes mounts by this UUID (create-body.ts), so nothing else may stand in for it.
   requireProof(UUID.test(i.deviceId));
@@ -346,7 +347,7 @@ function validate(route: Route, p: DockerProfile, fileSystemMethod = false) {
     ? [i.generation, p.fileSystem.allocationId]
     : [i.allocationId, i.generation, p.fileSystem.allocationId];
   requireProof(new Set(ids).size === ids.length && ids.every((id) => UUID_V4.test(id)));
-  requireProof(i.resourceId === "" || DOCKER_ID.test(i.resourceId));
+  requireProof(i.resourceId === "" || (kubernetes ? UUID : DOCKER_ID).test(i.resourceId));
   requireProof(FENCE.test(i.fence) && Number.isSafeInteger(Number(i.fence)));
   requireProof(IMAGE_REF.test(p.image) && IMAGE_REF.test(p.egressImage));
   const e = p.egress;
@@ -1985,29 +1986,6 @@ export function dockerTransport(
         if (!info) throw new SandboxGoneError("The device's instance is gone.");
         return checkContainer(info, op.method === "kill" ? stopProfile(info, p) : p) === "running";
       }
-      /** The whole retained output of a command that ended, window by window. */
-      async function output(tag: string, maxOutputBytes: number) {
-        const out = { stdout: "", stderr: "", truncated: false };
-        let offset = 0;
-        for (;;) {
-          const w = tailValue(
-            await s.agent("tail", { offset, maxBytes: DEVICE_BACKGROUND_TAIL_MAX_BYTES }, [tag]),
-            offset,
-            DEVICE_BACKGROUND_TAIL_MAX_BYTES,
-          );
-          out.stdout += w.stdout;
-          out.stderr += w.stderr;
-          out.truncated ||= w.truncated;
-          if (w.next === offset) {
-            requireProof(w.done, "The command's output is still being written.");
-            return out;
-          }
-          offset = w.next;
-          // The agent holds the output to maxOutputBytes; more is never read.
-          if (offset >= maxOutputBytes) return { ...out, truncated: out.truncated || !w.done };
-        }
-      }
-
       // The route sends only the pinned images' pulls while either is missing (C3): they come
       // first, whatever the method, except a kill: an owed stop never waits on a registry.
       await s.guard();
@@ -2129,31 +2107,7 @@ export function dockerTransport(
         case "exec": {
           const fields = await prepareCommand(op);
           await running();
-          const tag = op.req.tag;
-          // A repeated tag (a retry after a lost reply) answers the first start: followed alike.
-          acceptedValue(await s.agent("exec", fields, [tag]));
-          const limit = performance.now() + op.req.timeoutMs + EXEC_SETTLE_MS;
-          let status: ExecStatus;
-          for (let wait = POLL_FIRST_MS; ; wait = Math.min(2 * wait, POLL_MAX_MS)) {
-            status = statusValue(await s.agent("status", {}, [tag]));
-            if (status.state === "exited") break;
-            requireProof(status.state === "running", "The command's record is missing.");
-            requireProof(
-              performance.now() < limit,
-              "The command did not end within its time limit.",
-            );
-            await pause(wait, signal);
-          }
-          const out = await output(tag, op.req.maxOutputBytes);
-          return {
-            value: {
-              exitCode: status.exitCode ?? null,
-              timedOut: status.timedOut === true,
-              stdout: out.stdout,
-              stderr: out.stderr,
-              truncated: out.truncated,
-            },
-          };
+          return followCommand(op, fields, s.agent, signal);
         }
         case "startBackground": {
           const fields = await prepareCommand(op);
@@ -2499,4 +2453,86 @@ export async function stopDockerLaunches(
   requireProof(info && checkContainer(info, p) === "running");
   const result = killValue(await s.agent("kill", { tags }, tags), tags);
   requireProof(tags.every((tag) => result.stopped.includes(tag)));
+}
+
+/** The two kernel transports share the v2 image protocol and operation checks. */
+export const deviceAgent = {
+  validate,
+  requireProof,
+  exactStep,
+  checkWork,
+  egressRules,
+  egressEnv,
+  rulesDigest,
+  proxyEnv,
+  sizes,
+  requestFrame,
+  agentResult,
+  exactKeys,
+  fileFrame,
+  fileValue,
+  commandFrame,
+  acceptedValue,
+  statusValue,
+  tailValue,
+  killValue,
+  pause,
+  FILE_SYSTEM_METHODS,
+  REPLY_MAX,
+  TAG_V7,
+  UUID,
+};
+
+/** Both transports start detached, then follow the same bounded status and tail protocol. */
+export async function followCommand(
+  op: Extract<DockerWork, { method: "exec" }>,
+  fields: Record<string, unknown>,
+  agent: ReturnType<typeof session>["agent"],
+  signal: AbortSignal,
+) {
+  const tag = op.req.tag;
+  /** The whole retained output of a command that ended, window by window. */
+  async function output(tag: string, maxOutputBytes: number) {
+    const out = { stdout: "", stderr: "", truncated: false };
+    let offset = 0;
+    for (;;) {
+      const w = tailValue(
+        await agent("tail", { offset, maxBytes: DEVICE_BACKGROUND_TAIL_MAX_BYTES }, [tag]),
+        offset,
+        DEVICE_BACKGROUND_TAIL_MAX_BYTES,
+      );
+      out.stdout += w.stdout;
+      out.stderr += w.stderr;
+      out.truncated ||= w.truncated;
+      if (w.next === offset) {
+        requireProof(w.done, "The command's output is still being written.");
+        return out;
+      }
+      offset = w.next;
+      // The agent holds the output to maxOutputBytes; more is never read.
+      if (offset >= maxOutputBytes) return { ...out, truncated: out.truncated || !w.done };
+    }
+  }
+
+  // A repeated tag (a retry after a lost reply) answers the first start: followed alike.
+  acceptedValue(await agent("exec", fields, [tag]));
+  const limit = performance.now() + op.req.timeoutMs + EXEC_SETTLE_MS;
+  let status: ExecStatus;
+  for (let wait = POLL_FIRST_MS; ; wait = Math.min(2 * wait, POLL_MAX_MS)) {
+    status = statusValue(await agent("status", {}, [tag]));
+    if (status.state === "exited") break;
+    requireProof(status.state === "running", "The command's record is missing.");
+    requireProof(performance.now() < limit, "The command did not end within its time limit.");
+    await pause(wait, signal);
+  }
+  const out = await output(tag, op.req.maxOutputBytes);
+  return {
+    value: {
+      exitCode: status.exitCode ?? null,
+      timedOut: status.timedOut === true,
+      stdout: out.stdout,
+      stderr: out.stderr,
+      truncated: out.truncated,
+    },
+  };
 }

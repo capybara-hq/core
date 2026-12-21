@@ -52,7 +52,7 @@ export interface StopTarget {
   readonly transport:
     | ({ readonly kind: "local" } & LocalStopIdentity)
     | {
-        readonly kind: "docker" | "e2b";
+        readonly kind: "docker" | "e2b" | "kubernetes";
         readonly allocationId: string;
         readonly deploymentId: string;
         readonly engineId: string;
@@ -95,7 +95,7 @@ export interface StopTransport {
 /** Independent identity projections from the allocation ledger and the original stop. */
 export type CloudStopIdentity = Pick<StopTarget, "orgId" | "provider" | "deviceId" | "generation"> &
   Pick<
-    Extract<StopTarget["transport"], { kind: "docker" | "e2b" }>,
+    Extract<StopTarget["transport"], { kind: "docker" | "e2b" | "kubernetes" }>,
     "deploymentId" | "engineId" | "resourceId" | "allocationId"
   >;
 

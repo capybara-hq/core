@@ -35,6 +35,7 @@ import type { KubernetesConnection } from "./in-cluster.js";
 import {
   type AccessReviewStatus,
   accessReviewSchema,
+  configMapSchema,
   type Lease,
   type LeaseManifest,
   leaseSchema,
@@ -88,6 +89,8 @@ export interface ReadOptions {
   signal?: AbortSignal | undefined;
 }
 export interface ListOptions extends ReadOptions {
+  limit?: number | undefined;
+  continue?: string | undefined;
   labelSelector?: string | undefined;
 }
 export type CreateOptions = ReadOptions;
@@ -198,6 +201,21 @@ export class KubernetesClient {
   private readonly maxWatchLineBytes: number;
   private readonly watchTimeoutSeconds: number;
 
+  readonly configMaps = {
+    get: (namespace: string, name: string, options?: ReadOptions) =>
+      this.get(
+        {
+          group: "",
+          version: "v1",
+          plural: "configmaps",
+          kind: "ConfigMap",
+          schema: configMapSchema,
+        },
+        namespace,
+        name,
+        options,
+      ),
+  };
   readonly pods: {
     create(namespace: string, pod: PodManifest, options?: CreateOptions): Promise<Pod>;
     /**
@@ -218,6 +236,11 @@ export class KubernetesClient {
     delete(namespace: string, name: string, options?: DeleteOptions): Promise<void>;
   };
   readonly persistentVolumeClaims: {
+    dryRunCreate(
+      namespace: string,
+      claim: PersistentVolumeClaimManifest,
+      options?: ReadOptions,
+    ): Promise<void>;
     create(
       namespace: string,
       claim: PersistentVolumeClaimManifest,
@@ -228,6 +251,11 @@ export class KubernetesClient {
     delete(namespace: string, name: string, options?: DeleteOptions): Promise<void>;
   };
   readonly networkPolicies: {
+    dryRunCreate(
+      namespace: string,
+      policy: NetworkPolicyManifest,
+      options?: ReadOptions,
+    ): Promise<void>;
     create(
       namespace: string,
       policy: NetworkPolicyManifest,
@@ -294,12 +322,18 @@ export class KubernetesClient {
       delete: (ns, name, o) => this.delete(LEASE, ns, name, o),
     };
     this.persistentVolumeClaims = {
+      dryRunCreate: async (ns, v, o) => {
+        await this.create(PVC, ns, v, o, true);
+      },
       create: (ns, claim, o) => this.create(PVC, ns, claim, o),
       get: (ns, name, o) => this.get(PVC, ns, name, o),
       list: (ns, o) => this.list(PVC, ns, o),
       delete: (ns, name, o) => this.delete(PVC, ns, name, o),
     };
     this.networkPolicies = {
+      dryRunCreate: async (ns, v, o) => {
+        await this.create(NETWORK_POLICY, ns, v, o, true);
+      },
       create: (ns, policy, o) => this.create(NETWORK_POLICY, ns, policy, o),
       get: (ns, name, o) => this.get(NETWORK_POLICY, ns, name, o),
       list: (ns, o) => this.list(NETWORK_POLICY, ns, o),
@@ -428,6 +462,12 @@ export class KubernetesClient {
     options: ListOptions = {},
   ): Promise<ObjectList<R>> {
     const query = new URLSearchParams();
+    if (options.limit !== undefined) {
+      if (!Number.isSafeInteger(options.limit) || options.limit < 1)
+        throw new KubernetesError("config", "Invalid page size");
+      query.set("limit", String(options.limit));
+    }
+    if (options.continue) query.set("continue", options.continue);
     if (options.labelSelector) query.set("labelSelector", options.labelSelector);
     return this.json(
       "GET",
@@ -701,4 +741,32 @@ function mapAbort(error: unknown, signal: AbortSignal, what: string): unknown {
     timedOut ? `${what}: timed out` : `${what}: aborted`,
     { cause: reason },
   );
+}
+
+/** Absence is usable only after the entire snapshot has been read. Never resume a 410. */
+export async function listAll<T>(
+  resource: { list(namespace: string, options?: ListOptions): Promise<ObjectList<T>> },
+  namespace: string,
+  options: ListOptions,
+): Promise<T[]> {
+  if (options.continue)
+    throw new KubernetesError("config", "A complete list must start on page one");
+  const seen = new Set<string>();
+  const items: T[] = [];
+  let version: string | undefined;
+  let cursor: string | undefined;
+  do {
+    const page = await resource.list(namespace, {
+      ...options,
+      limit: options.limit ?? 500,
+      continue: cursor,
+    });
+    version ??= page.metadata.resourceVersion;
+    cursor = page.metadata.continue;
+    if (version !== page.metadata.resourceVersion || (cursor && seen.has(cursor)))
+      throw new KubernetesError("malformed", "Inconsistent Kubernetes list");
+    if (cursor) seen.add(cursor);
+    items.push(...page.items);
+  } while (cursor);
+  return items;
 }
