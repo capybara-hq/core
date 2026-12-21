@@ -1,6 +1,7 @@
 # Layered on ci/default-values.yaml: every optional autoscaler, the optional objects and the
 # migration admin on.
 api:
+  trustProxy: "10.42.0.0/16,10.43.0.0/16"
   autoscaling: { enabled: true, minReplicas: 2, maxReplicas: 6, targetCPUUtilizationPercentage: 70 }
 worker:
   autoscaling: { enabled: true, minReplicas: 2, maxReplicas: 8, targetCPUUtilizationPercentage: 70 }

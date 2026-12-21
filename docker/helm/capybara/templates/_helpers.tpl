@@ -65,6 +65,24 @@ app.kubernetes.io/part-of: capybara
 {{- if and $cfg.autoscaling $cfg.autoscaling.enabled -}}{{ $cfg.autoscaling.minReplicas }}{{- else -}}{{ $cfg.replicas }}{{- end -}}
 {{- end -}}
 
+{{/* Render-time checks that a combination of values is unsafe or dead. */}}
+{{- define "capybara.validate" -}}
+{{- $ing := .Values.ingress -}}
+{{- $np := .Values.networkPolicy -}}
+{{- if and $ing.enabled $ing.extensionRoutes.enabled -}}
+{{- $tp := toString .Values.api.trustProxy -}}
+{{- if or (eq $tp "1") (eq $tp "true") (regexMatch "^[0-9]+$" $tp) -}}
+{{- fail "ingress.extensionRoutes is enabled: api.trustProxy must list the ingress controller's pod CIDR together with the web pods' (comma-separated addresses / CIDRs), never a hop count or true" -}}
+{{- end -}}
+{{- if and $np.enabled (not $np.api.extraFrom) -}}
+{{- fail "ingress.extensionRoutes is enabled but networkPolicy.api.extraFrom is empty: the api policy would admit only web pods; add the ingress controller as a peer" -}}
+{{- end -}}
+{{- end -}}
+{{- if and $ing.enabled $ing.webhooks.enabled $np.enabled (not $np.gateway.ingressFrom) -}}
+{{- fail "ingress.webhooks is enabled but networkPolicy.gateway.ingressFrom is empty: the gateway policy would admit only web and gateway pods; add the ingress controller as a peer" -}}
+{{- end -}}
+{{- end -}}
+
 {{/* The kernel's YAML config (non-secret). http.publicUrl etc. come from top-level values. */}}
 {{- define "capybara.config" -}}
 {{- $base := dict "http" (dict "publicUrl" (required "publicUrl is required (the origin browsers use, e.g. https://capybara.example.com)" .Values.publicUrl)) "auth" (dict "cookieSecure" .Values.cookieSecure) -}}
@@ -102,6 +120,11 @@ Secrets read from mounted files. One list of every candidate entry:
 {{- end -}}
 {{- range $e := $s.extra -}}
 {{- $list = append $list (dict "file" $e.name "env" (printf "%s_FILE" $e.env) "ref" (dict "existingSecret" $e.existingSecret "key" $e.key) "roles" (default $kernel $e.roles) "required" true "what" (printf "secrets.extra[%s]" $e.name)) -}}
+{{- end -}}
+{{- $seen := dict -}}
+{{- range $e := $list -}}
+{{- if hasKey $seen $e.file -}}{{- fail (printf "secret file name %q is used twice (secrets.extra[].name must differ from the built-in names master-key, db-url, db-provisioner-url, redis-url, db-migration-url, setup-token, engine-guard-caller-secret, admin-password and from each other)" $e.file) -}}{{- end -}}
+{{- $_ := set $seen $e.file true -}}
 {{- end -}}
 {{- toYaml $list -}}
 {{- end -}}

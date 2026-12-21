@@ -240,8 +240,9 @@ networkPolicy:
   extraIngress: []
   gatewayExtraIngress: []
   # Raw `egress` rules. Empty: egress stays open (PostgreSQL, Valkey, object storage, model
-  # providers, npm and marketplaces all need it). When set, it applies to api, worker and gateway
-  # and must therefore also allow DNS and every dependency above.
+  # providers, npm and marketplaces all need it). When set, it applies to api and gateway (the
+  # worker has no NetworkPolicy and stays open) and must therefore also allow DNS and every
+  # dependency above.
   egress: []
 
 # ---- Ingress, off by default. Terminate TLS here and set the controller's own annotations

@@ -1,3 +1,4 @@
+{{- include "capybara.validate" . }}
 apiVersion: v1
 kind: ConfigMap
 metadata:

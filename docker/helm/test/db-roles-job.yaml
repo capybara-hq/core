@@ -18,6 +18,8 @@ spec:
             - { name: PGUSER, value: capybara }
             - { name: PGSSLMODE, value: require }
             - { name: CAPYBARA_DB_LEGACY_ROLE, value: capybara }
+            # psql's \getenv leaves the variable undefined when the env is unset.
+            - { name: CAPYBARA_DB_PROVISIONER_CONNECTION_LIMIT, value: "" }
             - { name: PGPASSWORD, valueFrom: { secretKeyRef: { name: capybara-postgres-admin, key: password } } }
             - { name: CAPYBARA_DB_OWNER_PASSWORD, valueFrom: { secretKeyRef: { name: capybara-postgres-roles, key: owner } } }
             - { name: CAPYBARA_DB_RUNTIME_PASSWORD, valueFrom: { secretKeyRef: { name: capybara-postgres-roles, key: runtime } } }
