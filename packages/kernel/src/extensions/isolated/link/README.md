@@ -22,15 +22,19 @@ and one concurrent review per lane. Refusal closes without a response.
 
 1. Fetch sends `{"lane":"…","stream":"package","token":"…"}`. Read raw archive
    through EOF, verify digest and enforce extraction limits before successful
-   exit. One transfer only, 30 s idle timeout.
+   exit. One transfer only, 30 s idle timeout. A failed write ends the lane
+   before RPC admission.
 2. Entry sends the same shape with stream `rpc`. Read one JSON line containing
    `secret` (32 random bytes as 64 lowercase hex digits). Keep it in memory only.
    All following bytes are raw worker RPC after local credential handling.
 3. Immediately open `{"lane":"…","stream":"diag","secret":"…"}`. Read `OK\n`.
    Forward stderr including CPU samples as uint16 big-endian length and that
-   many bytes. Kernel sends one NUL byte every 5 s. Reply with a zero-length
-   frame. Both sides terminate on 15 s heartbeat silence. Diagnostic buffer
-   exhaustion terminates the lane. Preserve bytes after response delimiters.
+   many bytes (1–65535). A truncated frame ends the lane without emitting any
+   part of that frame. The kernel splits complete frames into chunks of at most
+   1024 bytes for the stderr reader. The kernel sends one NUL byte every 5 s.
+   Reply with a zero-length frame. Both sides terminate on 15 s heartbeat
+   silence. Diagnostic buffer exhaustion terminates the lane. Preserve bytes
+   after response delimiters.
 4. For each local PG connection use the same secret shape with stream `pg`.
    Wait for `OK\n`, then bridge raw PG including lease authentication. At most
    64 concurrent clients. Losing one PG connection only closes that client.

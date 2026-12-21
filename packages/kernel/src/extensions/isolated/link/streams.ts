@@ -26,6 +26,10 @@ export interface LaneLink {
   destroy(): void;
 }
 
+// readSandboxCheck discards chunks over 1536 bytes. Keep each chunk intact even
+// when the reader attaches after frames have accumulated.
+const STDERR_CHUNK = 1024;
+
 // Only diagnostics carry framing. A zero length is a heartbeat response.
 function diagnostics(socket: TLSSocket, stderr: PassThrough, destroy: () => void) {
   let last = performance.now();
@@ -39,6 +43,8 @@ function diagnostics(socket: TLSSocket, stderr: PassThrough, destroy: () => void
       if (!remaining) {
         const header: Buffer | null = socket.read(2);
         if (!header) return;
+        // At EOF read(n) can return fewer than n bytes.
+        if (header.length !== 2) return destroy();
         remaining = header.readUInt16BE();
         if (!remaining) {
           last = performance.now();
@@ -47,8 +53,11 @@ function diagnostics(socket: TLSSocket, stderr: PassThrough, destroy: () => void
       }
       const chunk: Buffer | null = socket.read(remaining);
       if (!chunk) return;
+      if (chunk.length !== remaining) return destroy();
       remaining = 0;
-      if (!stderr.write(chunk)) return destroy();
+      for (let offset = 0; offset < chunk.length; offset += STDERR_CHUNK) {
+        if (!stderr.write(chunk.subarray(offset, offset + STDERR_CHUNK))) return destroy();
+      }
     }
   });
 }
@@ -66,7 +75,11 @@ export function createLane(
   )
     throw Error("Invalid sandbox link registration");
   const sockets = new Set<TLSSocket>();
-  const stderr = new PassThrough({ highWaterMark: 256 * 1024 });
+  const stderr = new PassThrough({
+    readableObjectMode: true,
+    readableHighWaterMark: 256,
+    writableHighWaterMark: STDERR_CHUNK,
+  });
   let connected!: (transport: Transport | null) => void;
   let exit!: () => void;
   const ready = new Promise<Transport | null>((resolve) => {
@@ -117,7 +130,8 @@ export function createLane(
         socket.once("close", () => {
           if (phase === "sending") destroy();
         });
-        socket.end(archive, () => {
+        socket.end(archive, (error?: Error | null) => {
+          if (error || !socket.writableFinished || socket.destroyed) return destroy();
           if (phase === "sending") phase = "rpc";
           socket.destroy();
         });

@@ -1,7 +1,10 @@
 import { once } from "node:events";
-import { connect, type TLSSocket } from "node:tls";
+import { Socket } from "node:net";
+import { connect, TLSSocket } from "node:tls";
 import { afterEach, expect, it, vi } from "vitest";
 import { listenLink } from "../../src/extensions/isolated/link/listener.js";
+import { createLane } from "../../src/extensions/isolated/link/streams.js";
+import { readSandboxCheck } from "../../src/extensions/isolated/sandbox-diagnostic.js";
 import type { KubernetesClient } from "../../src/kubernetes/client.js";
 
 const audience = "capybara-sandbox";
@@ -182,4 +185,88 @@ it("decodes fragmented diagnostic frames and ends the lane on diagnostic loss", 
   const closed = once(rpc, "close");
   diag.destroy();
   await Promise.all([lane.exited, closed]);
+});
+
+it.each([
+  { part: "header", bytes: [0] },
+  { part: "body", bytes: [0, 3, 65, 66] },
+])("isolates a truncated diagnostic $part at EOF", async ({ bytes }) => {
+  const { lane, server, entry, dial } = await setup(async ({ token }) =>
+    token === "other" ? review("other", "second") : review(),
+  );
+  server.register({
+    lane: "other",
+    podName: "other",
+    podUid: "second",
+    archive: Buffer.from("second"),
+  });
+  const { secret, rpc } = await entry();
+  const diag = await dial("diag", { secret });
+  expect(await read(diag)).toBe("OK\n");
+  const pg = await dial("pg", { secret });
+  expect(await read(pg)).toBe("OK\n");
+  const ready = await lane.ready;
+  if (!ready) throw Error("lane lost");
+  const output = vi.fn();
+  ready.stderr.on("data", output);
+  const closed = [rpc, diag, pg].map((socket) => once(socket, "close"));
+  diag.end(Buffer.from(bytes));
+  await Promise.all([...closed, lane.exited]);
+  expect(output).not.toHaveBeenCalled();
+  expect(ready.stderr.destroyed).toBe(true);
+  expect(await read(await dial("package", { lane: "other", token: "other" }))).toBe("second");
+});
+
+it("fences RPC when the package write fails before socket close", async () => {
+  const removed = vi.fn();
+  const lane = createLane(
+    { namespace: "ns", client: { createTokenReview: async () => review() } },
+    { ...identity, archive: Buffer.from("archive") },
+    removed,
+  );
+  const socket = new TLSSocket(new Socket());
+  const rpc = new TLSSocket(new Socket());
+  const hello = { lane: "lane", token: "projected" };
+  const signal = new AbortController().signal;
+  try {
+    // Node can call the end callback with an error before emitting close.
+    vi.spyOn(socket, "end").mockImplementation((_data, callback) => {
+      if (typeof callback === "function") Reflect.apply(callback, socket, [Error("write failed")]);
+      return socket;
+    });
+    await lane.accept(socket, { ...hello, stream: "package" }, signal);
+    expect(await lane.accept(rpc, { ...hello, stream: "rpc" }, signal)).toBe(false);
+    expect(removed).toHaveBeenCalledOnce();
+    expect(await lane.ready).toBeNull();
+    await lane.exited;
+  } finally {
+    lane.destroy();
+    rpc.destroy();
+    socket.destroy();
+  }
+});
+
+it("delivers a buffered maximum diagnostic frame to the sandbox check reader", async () => {
+  const { lane, entry, dial } = await setup();
+  const { secret } = await entry();
+  const diag = await dial("diag", { secret });
+  expect(await read(diag)).toBe("OK\n");
+  const ready = await lane.ready;
+  if (!ready) throw Error("lane lost");
+  const line =
+    "The extension sandbox failed its mandatory Linux isolation check: startup_check (unavailable).\n";
+  const body = Buffer.alloc(65535, 10);
+  body.write(line, body.length - line.length);
+  const buffered = once(ready.stderr, "readable");
+  diag.write(Buffer.concat([Buffer.from([255, 255]), body]));
+  await buffered;
+  const check = readSandboxCheck(ready.stderr);
+  let received = 0;
+  await new Promise<void>((resolve) =>
+    ready.stderr.on("data", (chunk: Buffer) => {
+      received += chunk.length;
+      if (received >= body.length) resolve();
+    }),
+  );
+  expect(check()).toEqual({ name: "startup_check", observed: "unavailable" });
 });
