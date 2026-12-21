@@ -204,6 +204,27 @@ describe("planFromFiles: by diff", () => {
     expect(plan("packages/kernel/test/kernel.test.ts").testDirs).not.toContain("apps/web");
   });
 
+  it("runs the personal launcher and required storage tests on the Docker runner", () => {
+    for (const file of [
+      "docker/test/personal-smoke.sh",
+      "docker/personal-store/slot.c",
+      "packages/testing/test/personal-storage.container.test.ts",
+      "packages/testing/fixtures/extensions/isolation-object-store/src/index.ts",
+    ]) {
+      expect(plan(file).docker, file).toBe(true);
+    }
+    const workflow = readFileSync(
+      new URL("../../../.github/workflows/ci.yml", import.meta.url),
+      "utf8",
+    );
+    const docker = workflow.split("\n  docker:\n")[1]?.split(/\n {2}[a-z-]+:\n/)[0] ?? "";
+    expect(docker).toContain("sh docker/test/personal-smoke.sh");
+    expect(docker).toContain("pnpm exec tsc -b packages/plugin-tools packages/testing");
+    expect(docker).toContain(
+      "CAPYBARA_TEST_PERSONAL_STORAGE=1 pnpm exec vitest run --project testing-container --maxWorkers=1 packages/testing/test/personal-storage.container.test.ts",
+    );
+  });
+
   it("docker: the images' inputs (CLI and web closures) and the plugin the smoke test installs", () => {
     for (const f of [
       "apps/capybara/src/cli.ts",
