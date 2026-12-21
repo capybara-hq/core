@@ -244,6 +244,8 @@ export interface DeviceExecPin {
   readonly invocation: string;
 }
 export interface Invocation {
+  connectionCheck?: () => Promise<boolean>;
+  dialInPull?: (handle: string) => Promise<unknown>;
   /** Hand the exec exchange its routing token immediately before dispatch. */
   onExecBound?: (pin: DeviceExecPin) => void;
   /** Required for cancellation. Also binds related stop work to that exact lane. */
@@ -3552,6 +3554,19 @@ export class IsolatedLanes {
             if (traced) callbackDispatched(traced);
             let ok = false;
             try {
+              if (method === "broker.dialIn.pull") {
+                if (
+                  scope.role !== "gateway" ||
+                  !scope.dialInPull ||
+                  frame.args.length !== 1 ||
+                  typeof frame.args[0] !== "string"
+                )
+                  throw new IsolatedRpcError("refused");
+                const chunk = await untilAborted(scope.dialInPull(frame.args[0]), callback.signal);
+                callback.signal.throwIfAborted();
+                ok = true;
+                return chunk;
+              }
               if (method === "broker.model.input") {
                 const model = scope.model;
                 if (!model || frame.args.length !== 1) throw new IsolatedRpcError("refused");

@@ -11,6 +11,7 @@ import {
   isDeviceWorkMethod,
 } from "./codecs/device-arguments.js";
 import type { DeviceCall, DeviceOutcome } from "./codecs/device-provider.js";
+import { receiveDeviceCallback } from "./device-callback.js";
 import { IsolatedRpcError } from "./rpc-frame.js";
 
 function refuse(): never {
@@ -91,6 +92,20 @@ export function childDeviceProvider(value: DeviceProvider, broker: InvokeBroker)
   // revision.ts parses the call with the branded descriptor before sending it.
   // The private host pipe is the only source of these arguments.
   async function invoke(method: string, args: unknown[], signal: AbortSignal) {
+    if (
+      provider.dialIn &&
+      args.length === 1 &&
+      methods.includes(method) &&
+      (method === "dialIn.onHello" || method === "dialIn.onFrame" || method === "dialIn.onClose")
+    ) {
+      return receiveDeviceCallback(
+        args[0],
+        signal,
+        provider.dialIn,
+        ({ handle }) => broker("dialIn", "pull", [handle], signal),
+        method,
+      );
+    }
     if (method === "report" && args.length === 1) {
       const call = args[0] as DeviceCall;
       if (call.method !== "report") return refuse();

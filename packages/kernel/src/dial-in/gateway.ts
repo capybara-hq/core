@@ -42,6 +42,12 @@ import type { KernelLogger } from "../log.js";
 import { ServiceNetworks } from "../sandbox/service-networks.js";
 import { DialInAccess } from "./access.js";
 import { verifyAdmission } from "./admission-mac.js";
+import {
+  CallbackBytes,
+  CallbackQueue,
+  HELLO_TIMEOUT_MS,
+  MAX_EVENTS_IN_FLIGHT,
+} from "./callback-limits.js";
 import { DeviceSettingsPush } from "./device-settings.js";
 import {
   cleanupBody,
@@ -62,6 +68,7 @@ import {
   wireFrameOf,
 } from "./envelope.js";
 import { DialInHandlers, type DialInServing, type DialInUnavailable } from "./handlers.js";
+import { type ConnectedCallbacks, isolatedConnections } from "./isolated-connections.js";
 import {
   DEVICE_TAKEN_PREFIX,
   deviceHolderAddrKey,
@@ -99,6 +106,8 @@ import {
 import { DEVICES_STOP_MS } from "./stop-budget.js";
 import { DialInStreams, isStreamFrame, STREAM_OPEN_TIMEOUT_MS } from "./streams.js";
 
+export { HELLO_TIMEOUT_MS, MAX_EVENTS_IN_FLIGHT };
+
 /** WebSocket close codes the gateway uses (the program reads 4002, 4003 and 4004). */
 export const DEVICE_CLOSE = {
   /** The kernel is shutting down: reconnect (another gateway replica takes over). */
@@ -128,8 +137,6 @@ export const DEVICE_CLOSE = {
   claimTimeout: 4409,
 } as const;
 
-/** How long the program has to send `hello` after the upgrade, and the provider to answer it. */
-export const HELLO_TIMEOUT_MS = 10_000;
 /** How often a connection is pinged; two pings without a pong close it. */
 export const PING_INTERVAL_MS = 20_000;
 /** How long a new connection retries the lease after asking the holder to let go. */
@@ -143,16 +150,6 @@ const TOUCH_EVERY_MS = 30_000;
  * transport key lives three pings, so two misses still leave it readable).
  */
 const MAX_PUBLISH_FAILURES = 3;
-/**
- * The most `event` frames a connection may have waiting for the provider (received, not yet
- * handled): a machine sending faster than its provider handles them is closed (4400) instead of
- * growing the gateway's memory. A host service event (`{ op: "service.event" }`) beyond it is
- * dropped instead, the connection kept: capybara-device keeps every such event until the provider
- * acknowledges it and sends it again, so a dropped one is only late. The device keeps its host
- * service events in flight below the cap (`SERVICE_EVENT_WINDOW`,
- * `packages/device/src/services/host-events.ts`); change both together.
- */
-export const MAX_EVENTS_IN_FLIGHT = 32;
 /** One replay batch including the active transaction. The device retains unacknowledged reports. */
 const MAX_ACCESS_IN_FLIGHT = 32;
 /** How often a held connection re-checks its credential (membership, org, device). */
@@ -332,6 +329,19 @@ class DeviceConnection {
   /** Aborted when the connection closes: the provider's `onHello` stops waiting. */
   private readonly ended = new AbortController();
   /** The provider whose `onHello` accepted this connection: it gets `onClose`. */
+  private isolated?: ConnectedCallbacks;
+  private callbackQueue?: CallbackQueue;
+  private deferredReports = 0;
+  private async deliverCallback(text: string, recorded: boolean) {
+    if (this.state !== "holding") return;
+    const frame = parseDialInMachineFrame(text, this.effectiveCap ?? 0);
+    if (frame.type !== "event") throw new Error("Expected event");
+    return this.dispatchEvent(
+      frame.body,
+      isMachineSecurityEvent(frame.body) ? parseDeviceFrame(frame.body, "event") : undefined,
+      recorded,
+    );
+  }
   private accepted: DialInServing | undefined;
   /** `event` frames received and not yet handled ({@link MAX_EVENTS_IN_FLIGHT}). */
   private eventsInFlight = 0;
@@ -781,6 +791,10 @@ class DeviceConnection {
   }
 
   private async onFrame(text: string): Promise<void> {
+    if (this.isolated && Buffer.byteLength(text) > (this.effectiveCap ?? this.gw.maxFrameBytes())) {
+      await this.close(1009, "frame too large");
+      return;
+    }
     let frame: DialInMachineFrame;
     try {
       // the envelope only (the body is the provider's), bounded by the negotiated capacity once
@@ -896,6 +910,18 @@ class DeviceConnection {
           });
         return this.accessWrites;
       }
+      if (this.isolated) {
+        const replay = event === undefined && isServiceEvent(frame.body);
+        if (replay && this.isolated.paused()) return;
+        const consent = event?.type === "consent";
+        if (!this.callbackQueue) return this.close(1013, "provider callback unavailable");
+        this.callbackQueue.push(
+          consent ? JSON.stringify({ type: "event", body: event }) : text,
+          replay,
+          consent,
+        );
+        return;
+      }
       if (this.eventsInFlight >= MAX_EVENTS_IN_FLIGHT) {
         if (isServiceEvent(frame.body)) {
           // the device keeps it until acknowledged and sends it again: dropping loses nothing
@@ -917,7 +943,9 @@ class DeviceConnection {
       // after the hello and the earlier events, in the order they came
       const body = frame.body;
       this.handled = this.handled
-        .then(() => this.dispatchEvent(body, event))
+        .then(async () => {
+          await this.dispatchEvent(body, event);
+        })
         .finally(() => {
           this.eventsInFlight--;
         });
@@ -996,6 +1024,82 @@ class DeviceConnection {
       await this.close(DEVICE_CLOSE.protocol, "the device's provider is unavailable");
       return;
     }
+    const bind = isolatedConnections.get(serving.handler);
+    if (bind) {
+      const original = serving;
+      try {
+        this.isolated = await bind({
+          protocol: original.protocol,
+          orgId: this.identity.orgId,
+          deviceId: this.deviceId,
+          maxFrameBytes: this.effectiveCap ?? 0,
+          signal: this.ended.signal,
+          connection: {
+            machineId: this.identity.machineId,
+            connectionId: this.connectionId,
+            leaseGeneration: leaseDigest(this.token),
+          },
+          current: () =>
+            this.inOrg(async () => {
+              const now = await this.gw.handlers.forDevice(this.deviceId);
+              return (
+                !("unavailable" in now) &&
+                now.handler === original.handler &&
+                now.plugin === original.plugin &&
+                this.current(true)
+              );
+            }),
+          ready: () => this.serving,
+          pendingConsent: () => this.callbackQueue?.pendingConsent === true,
+          deferReport: () => {
+            this.deferredReports++;
+          },
+          ownsLease: () => this.ownsLease(),
+          released: async () =>
+            this.ended.signal.aborted &&
+            (await this.gw.redis.get(deviceLeaseKey(this.deviceId))) !== this.token,
+          fence: (uncertain) => {
+            if (uncertain) void this.close(1013, "provider unavailable");
+            else
+              void this.inOrg(async () => {
+                // A retired revision need not mean the provider was switched off.
+                if (
+                  await this.gw.handlers
+                    .switchedOff(this.identity.orgId, this.provider)
+                    .catch(() => false)
+                )
+                  await this.closeProviderOff();
+                else await this.close(1013, "provider retired");
+              }).catch(() => this.close(1013, "provider unavailable"));
+          },
+        });
+        const callbacks = this.isolated;
+        const queue = new CallbackQueue(
+          this.gw.callbackBytes,
+          (text, recorded) => this.inOrg(() => this.deliverCallback(text, recorded)),
+          (code) => {
+            void this.close(code, "provider callback capacity");
+          },
+          () =>
+            this.gw.log.warn("device service event deferred until retransmission", {
+              deviceId: this.deviceId,
+            }),
+          async () => {
+            await this.handled;
+            await callbacks.resume();
+          },
+        );
+        if (this.ended.signal.aborted) {
+          queue.dispose();
+          return;
+        }
+        this.callbackQueue = queue;
+        serving = { ...original, handler: this.isolated.handler };
+      } catch {
+        await this.close(1013, "provider unavailable");
+        return;
+      }
+    }
     const verdict = await this.askProvider(serving, hello.body);
     if (this.state !== "holding") return;
     if (!verdict.ok) {
@@ -1014,6 +1118,12 @@ class DeviceConnection {
       // A clean connection should never enter device-wide drain for a later single stop.
       await this.current(false);
       await this.sendReady();
+      const callbacks = this.isolated;
+      if (this.serving && callbacks && this.deferredReports > 0) {
+        this.callbackQueue?.queueHelloReport(() =>
+          this.inOrg(() => this.retryHelloReport(callbacks)),
+        );
+      }
       if (this.serving)
         await this.whileHolding(() =>
           this.gw.machines.oweConnectedStops(this.identity, this.connectionId),
@@ -1123,8 +1233,11 @@ class DeviceConnection {
   private async dispatchEvent(
     body: unknown,
     event: DeviceBodies["event"] | undefined,
-  ): Promise<void> {
-    if (event !== undefined && this.state === "holding") {
+    recorded = false,
+  ): Promise<undefined | "redeliver"> {
+    const generation = this.isolated?.pauseGeneration();
+    const deferred = this.deferredReports;
+    if (!recorded && event !== undefined && this.state === "holding") {
       try {
         if (!(await withinDeviceLimit(this.gw.redis, "report", this.deviceId, 10))) {
           await this.close(DEVICE_CLOSE.protocol, "too many device reports");
@@ -1148,9 +1261,13 @@ class DeviceConnection {
       }
     }
     if (event?.type === "containment") return;
-    if (this.state === "closed" || this.accepted === undefined || !(await this.current(false)))
-      return;
+    if (this.state === "closed") return;
+    const lost = async (isolated = !!this.isolated): Promise<undefined> => {
+      if (isolated && !(event === undefined && isServiceEvent(body)))
+        await this.close(1013, "provider callback unavailable");
+    };
     try {
+      if (this.accepted === undefined || !(await this.current(false))) return lost();
       // read again: a provider switched off (or replaced) since the hello gets no more frames; one
       // switched off closes the machine (a backstop for a lost switch-off notice)
       const serving = await this.gw.handlers.forDevice(this.deviceId);
@@ -1158,9 +1275,22 @@ class DeviceConnection {
         await this.closeProviderOff();
         return;
       }
-      if ("unavailable" in serving || serving.plugin !== this.accepted.plugin) return;
-      await serving.handler.onFrame?.(this.deviceId, body, this.info());
+      if ("unavailable" in serving) return lost();
+      if (!this.isolated && isolatedConnections.has(serving.handler)) return lost(true);
+      if (serving.plugin !== this.accepted.plugin) return lost();
+      const handler = this.isolated?.handler ?? serving.handler;
+      if (!handler.onFrame) return lost();
+      await handler.onFrame(this.deviceId, body, this.info());
     } catch (e) {
+      // Only host observations can request redelivery: the grant check
+      // failed or a lifecycle writer blocked the connection report.
+      if (
+        event?.type === "consent" &&
+        this.isolated &&
+        (generation !== this.isolated.pauseGeneration() || deferred !== this.deferredReports)
+      )
+        return "redeliver";
+      await lost();
       this.gw.log.warn("device provider failed a frame", {
         deviceId: this.deviceId,
         error: errMsg(e),
@@ -1285,6 +1415,20 @@ class DeviceConnection {
     }
   }
 
+  private async retryHelloReport(callbacks: ConnectedCallbacks): Promise<"redeliver" | undefined> {
+    if (!this.serving) return;
+    const generation = callbacks.pauseGeneration();
+    const deferred = this.deferredReports;
+    try {
+      await callbacks.refreshReport();
+    } catch {
+      if (!this.serving) return;
+      if (generation !== callbacks.pauseGeneration() || deferred !== this.deferredReports)
+        return "redeliver";
+      await this.close(1013, "provider report unavailable");
+    }
+  }
+
   /** Publishes the capacity, sends `ready` and drains what was queued meanwhile. */
   private async sendReady(): Promise<void> {
     // the effective capacity: the smaller of the machine's announced limit and the kernel's
@@ -1300,6 +1444,8 @@ class DeviceConnection {
       throw new Error("Check frame limits: ready cannot fit");
     // published before ready: a reader that sees the machine ready also finds its capacity
     if (!(await this.current(true))) throw new Error("Enrollment changed before ready");
+    if (this.isolated && !(await this.isolated.confirm()))
+      throw new Error("Connection changed before ready");
     await this.publishCapacity();
     if (this.state !== "holding") return;
     this.gw.log.info("device connected", {
@@ -1904,6 +2050,7 @@ class DeviceConnection {
   shutdown(): Promise<void> {
     if (this.released) return this.released;
     this.state = "closed";
+    this.callbackQueue?.dispose();
     this.ready = false;
     clearTimeout(this.helloTimer);
     clearTimeout(this.pingTimer);
@@ -2017,6 +2164,7 @@ export type DialInAdmission =
  */
 @Injectable()
 export class DialInGateway {
+  readonly callbackBytes = new CallbackBytes();
   private installation: { db: KernelDb; signal: AbortSignal } | undefined;
   private boot: { dispose: () => Promise<void> } | undefined;
   isolatedFixture() {

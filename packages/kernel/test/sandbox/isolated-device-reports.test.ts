@@ -107,7 +107,7 @@ function fixture() {
     { warn },
     { lock: vi.fn(), publishLocked },
     providers,
-    { tryShared, holderLive },
+    { tryShared, holderLive, acquireShared: vi.fn() },
     { get: () => ({ sandbox: { maxConcurrentCommands: 3 } }) as never },
   );
   const entry = providers.forDevice(plugin);
