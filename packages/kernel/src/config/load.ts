@@ -93,10 +93,14 @@ const permissionInputs = z.object({
     })
     .optional(),
 });
-export function resolveConfig(raw: unknown, env: NodeJS.ProcessEnv): KernelConfig {
+export function resolveConfig(
+  raw: unknown,
+  env: NodeJS.ProcessEnv,
+  startup?: KernelConfig,
+): KernelConfig {
   if (!isPlainObject(raw)) throw new ConfigError("config file root must be a mapping");
   rejectRetiredPaths(raw);
-  const overrides = envOverrides(env);
+  const overrides = envOverrides(env, startup);
   for (const source of [raw, overrides]) {
     const parsed = permissionInputs.safeParse(source);
     if (!parsed.success) {

@@ -7,6 +7,7 @@ import {
 import { Inject, Injectable } from "@nestjs/common";
 import type { core, z } from "zod";
 import type { KernelAppOptions } from "../app.js";
+import { extensionFilePaths } from "../config/env.js";
 import { configFields, describeSchema, getPath, secretValues } from "../config/fields.js";
 import {
   type ConfigSourceKind,
@@ -173,6 +174,7 @@ function defaultOf(schema: core.$ZodType, path: string): { has: boolean; value?:
 export class ExtensionDeploymentConfigService {
   /** Where each startup-config field comes from (see `extensionConfigSources`); those fields are read-only. */
   private readonly sources: Record<string, Record<string, ConfigSourceKind>>;
+  private readonly filePaths: string[];
 
   constructor(
     @Inject(KernelDb) private readonly kdb: KernelDb,
@@ -197,6 +199,7 @@ export class ExtensionDeploymentConfigService {
     @Inject(InvalidationHints) private readonly hints: Pick<InvalidationHints, "publish">,
   ) {
     const env = options.env ?? process.env;
+    this.filePaths = extensionFilePaths(env);
     this.sources =
       options.extensionConfigSources ??
       extensionConfigSources(
@@ -636,9 +639,15 @@ export class ExtensionDeploymentConfigService {
         if (value === undefined && d.has) value = d.value;
         source = value === undefined ? "unset" : "default";
       }
+      // A file can supply a field the schema marks public. Hide it and any containing
+      // record in the admin view without changing the extension's schema or grant.
+      const path = `${plugin}.${f.path}`;
+      const fileBacked = this.filePaths.some(
+        (p) => p === path || p.startsWith(path + ".") || path.startsWith(p + "."),
+      );
       const base = {
         path: f.path,
-        secret: f.secret,
+        secret: f.secret || fileBacked,
         hot: f.hot,
         source,
         readonly: from !== undefined,
@@ -651,7 +660,7 @@ export class ExtensionDeploymentConfigService {
         // record keys are item names, never values
         return { ...base, set, keys: set && isObj(value) ? Object.keys(value).sort() : [] };
       }
-      if (f.secret) return { ...base, set };
+      if (base.secret) return { ...base, set };
       return value === undefined ? base : { ...base, value: structuredClone(value) };
     });
     return {

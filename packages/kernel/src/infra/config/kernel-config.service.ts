@@ -1,6 +1,6 @@
 import { Inject, Injectable } from "@nestjs/common";
 import { CAPACITY_HOT_PATHS, takeConfigFallbacks } from "../../config/capacity-presets.js";
-import { envForProvenance } from "../../config/env.js";
+import { envForProvenance, extensionFilePaths } from "../../config/env.js";
 import { changedPaths, configFields, getPath, secretValues, setPath } from "../../config/fields.js";
 import { resolveConfig } from "../../config/load.js";
 import { type KernelConfig, KernelConfigSchema } from "../../config/schema.js";
@@ -164,7 +164,10 @@ export class KernelConfigService {
     this.env = input.env ?? process.env;
     this.sources = fieldSources(this.env);
     log.setLevel(input.config.log.level);
-    log.addSecrets(secretValues(KernelConfigSchema, input.config));
+    log.addSecrets([
+      ...secretValues(KernelConfigSchema, input.config),
+      ...extensionFilePaths(this.env).map((path) => getPath(input.config.extensionConfig, path)),
+    ]);
     this.fallbacks = this.takeFallbacks();
   }
 
@@ -226,7 +229,7 @@ export class KernelConfigService {
     let next: KernelConfig;
     const env = { ...this.env };
     try {
-      next = resolveConfig(raw, env);
+      next = resolveConfig(raw, env, this.current);
     } catch (e) {
       this.takeFallbacks();
       log.error("config reload rejected; keeping current config", { error: errMsg(e) });

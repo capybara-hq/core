@@ -67,16 +67,22 @@ sudo chown 10003:10003 secrets/device_engine_caller_secret
 sudo chmod 0400 secrets/device_engine_caller_secret
 ```
 
-Keep `.env` at mode 0600. Compose copies three values into the container writable layer at
+Keep `.env` at mode 0600. Compose copies five values into the container writable layer at
 creation. The master key goes to `/run/secrets/master_key` in init, api, worker and gateway.
 The caller secret goes to `/run/secrets/kernel_caller_secret` in api, worker and gateway.
 Only api receives the setup token at `/run/secrets/setup_token`.
-Each file has mode 0400 and belongs to the service user (uid 10001, or root for init).
-The web container gets none of them. No extra host file is needed for these copies.
-Protect access to the Docker daemon and its storage, including stopped containers and exports.
-Database URLs and the S3 credentials (`CAPYBARA_S3_ACCESS_KEY` and `CAPYBARA_S3_SECRET_KEY`)
-remain visible through `docker inspect`. Extension deployment config has no file input yet. Compose builds the URLs from
-the database passwords and init checks them before migration.
+Init, api, worker and gateway receive the S3 credentials in `/run/secrets/s3_access_key` and
+`/run/secrets/s3_secret_key`. Each file has mode 0400 and belongs to the service user
+(uid and gid 10001, or 0 for init). The web container gets none of them. No extra host file
+is needed for these copies. Protect access to the Docker daemon and its storage, including
+stopped containers and exports.
+
+**Treat both `.env` and rendered Compose output as operator secrets.** S3 keys stay out of
+the kernel containers' environment and `docker inspect`. SeaweedFS needs the same keys to
+authenticate clients, so `docker compose config` includes them in `configs.seaweedfs-s3.content`
+and the `seaweedfs-s3` container reads them from `/etc/seaweedfs/s3.json`. Database URLs remain
+visible through `docker inspect`. Compose builds them from passwords and init checks them
+before migration.
 
 What the values are:
 
@@ -2581,6 +2587,9 @@ this:
 - **Secrets:** pass `CAPYBARA_MASTER_KEY`, the database URL and extension credentials from Kubernetes
   Secrets as environment variables
   (`CAPYBARA_EXTENSION_CONFIG__<PLUGIN_UPPER_SNAKE>__<FIELD>` for extension deployment config).
+  For a mounted Secret, set the corresponding `_FILE` variable to the absolute container path
+  and omit the direct variable. Extension files supply literal string leaves only. Restart
+  replicas after rotation. See the [configuration reference](../config.md).
 - **Extension routes on their own origin:** an Ingress for `web`'s host only, and, if you expose
   extension routes beyond embeds, a second host routing only `/plugins/` to `capybara-api` (with
   WebSocket upgrades allowed). Then set `CAPYBARA_HTTP__TRUST_PROXY` on `api` to the ingress

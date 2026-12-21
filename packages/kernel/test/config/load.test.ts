@@ -1,7 +1,8 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { extensionConfigSources } from "../../src/config/sources.js";
 import {
   ConfigError,
   envOverrides,
@@ -9,6 +10,8 @@ import {
   resolveConfig,
   selectConfigSource,
 } from "../../src/index.js";
+import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { createLogger } from "../../src/log.js";
 
 const MASTER_KEY = Buffer.alloc(32, 1).toString("base64");
 
@@ -386,4 +389,74 @@ it("gives mounted secrets precedence over YAML and refuses non-secret file alias
   expect(() => resolveConfig({}, baseEnv({ CAPYBARA_HTTP__PORT_FILE: "/dev/null" }))).toThrow(
     "unknown config key http.portFile",
   );
+});
+
+describe("extension deployment file overrides", () => {
+  const key = "CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__SECRET_ACCESS_KEY";
+  const fileKey = key + "_FILE";
+  const raw = {
+    extensionConfig: { "object-store-s3": { secretAccessKey: "base", bucket: "keep" } },
+  };
+  it.each(["true", "0123", "123", '{"token":"literal"}', "x\n"])(
+    "preserves literal %j and env provenance",
+    (value) => {
+      const dir = mkdtempSync(join(tmpdir(), "extension-files-"));
+      try {
+        const path = join(dir, "secret");
+        writeFileSync(path, value + "\r\n");
+        const env = baseEnv({ [fileKey]: path });
+        expect(resolveConfig(raw, env).extensionConfig).toEqual({
+          "object-store-s3": { secretAccessKey: value, bucket: "keep" },
+        });
+        rmSync(path);
+        expect(extensionConfigSources(raw, env, "nacos")).toEqual({
+          "object-store-s3": { secretAccessKey: "env", bucket: "nacos" },
+        });
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+  it("rejects conflicts before reading either input", () => {
+    const read = () => resolveConfig(raw, baseEnv({ [fileKey]: "/missing", [key]: "sensitive" }));
+    expect(read).toThrow(`conflicting environment variables: ${fileKey} and ${key}`);
+  });
+  it("refuses missing, non-regular, empty, invalid UTF-8 and oversized files", () => {
+    const dir = mkdtempSync(join(tmpdir(), "extension-files-"));
+    try {
+      const path = join(dir, "secret");
+      const read = (name: string) => resolveConfig(raw, baseEnv({ [fileKey]: name }));
+      expect(() => read(path)).toThrow(`cannot read secret file for ${fileKey} (ENOENT)`);
+      expect(() => read(dir)).toThrow("expected a regular file");
+      writeFileSync(path, "\n");
+      expect(() => read(path)).toThrow("empty secret file");
+      writeFileSync(path, Buffer.from([0xff]));
+      expect(() => read(path)).toThrow("cannot read secret file");
+      writeFileSync(path, Buffer.alloc(65537, 97));
+      expect(() => read(path)).toThrow("exceeds 64 KiB");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it("redacts file values and reuses them without reopening files on reload", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "extension-files-"));
+    try {
+      const path = join(dir, "secret");
+      const value = "do-not-log-extension-key";
+      writeFileSync(path, value);
+      const env = baseEnv({ [fileKey]: path });
+      const log = createLogger("info", { write: () => {} });
+      const config = resolveConfig(raw, env);
+      rmSync(path);
+      const service = new KernelConfigService({ config, env }, log);
+      expect(log.redact(value)).not.toContain(value);
+      await service.apply({ ...raw, log: { level: "debug" } });
+      expect(service.get().log.level).toBe("debug");
+      expect(service.get().extensionConfig["object-store-s3"]).toMatchObject({
+        secretAccessKey: value,
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

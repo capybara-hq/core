@@ -149,8 +149,12 @@ describe("部署级插件配置入 PG（审查重点 5）", () => {
   let extDir: string;
 
   /** 文件来源（region）与环境变量（poolSize）各占一个字段；endpoint 必填但没配。 */
-  async function boot(fileCfg: Record<string, unknown>): Promise<TestKernel> {
+  async function boot(
+    fileCfg: Record<string, unknown>,
+    files: NodeJS.ProcessEnv = {},
+  ): Promise<TestKernel> {
     const env = {
+      ...files,
       CAPYBARA_EXTENSION_CONFIG__DEPLOYCFG__POOL_SIZE: "3",
       CAPYBARA_EXTENSION_CONFIG__DEPLOYCFG__HEADERS__X: "v1",
     };
@@ -898,6 +902,44 @@ describe("部署级插件配置入 PG（审查重点 5）", () => {
     const res = await put({ endpoint: "https://three.example" });
     expect(res.statusCode, res.body).toBe(409);
     expect(res.json().error.code).toBe("extension.config_readonly");
+  });
+
+  it("passes file strings to the extension without echoing them in config, audit or logs", async () => {
+    await k?.close();
+    k = undefined;
+    const token = "file-token-123456";
+    const region = "file-region-987654";
+    const dir = await mkdtemp(join(tmpdir(), "deployment-files-"));
+    try {
+      await writeFile(join(dir, "token"), token + "\n");
+      await writeFile(join(dir, "region"), region);
+      k = await boot(
+        { endpoint: "https://file.example" },
+        {
+          CAPYBARA_EXTENSION_CONFIG__DEPLOYCFG__TOKEN_FILE: join(dir, "token"),
+          CAPYBARA_EXTENSION_CONFIG__DEPLOYCFG__REGION_FILE: join(dir, "region"),
+        },
+      );
+      admin = await session(k, "root");
+      await waitFor(async () => live()?.token === token, 10_000, "extension file configuration");
+      expect(live()?.region).toBe(region);
+      const view = await getView();
+      const audits = await db
+        .selectFrom("audit_events")
+        .selectAll()
+        .where("action", "=", "extension.deployment_config_updated")
+        .execute();
+      for (const value of [token, region]) {
+        expect(JSON.stringify(view)).not.toContain(value);
+        expect(JSON.stringify(audits)).not.toContain(value);
+        expect(lines.join("\n")).not.toContain(value);
+      }
+      for (const name of ["token", "region"]) {
+        expect(field(view, name)).toMatchObject({ source: "env", readonly: true, set: true });
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
 
