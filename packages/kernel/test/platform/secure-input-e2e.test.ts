@@ -852,13 +852,15 @@ describe("file references without an approval (R7)", () => {
 
   it("Auto refuses bytes that changed after the decision", async () => {
     const convId = await conversation("full-access");
-    const bytes = new TextEncoder().encode("hello, bytes A\n");
+    // Keep the blob unique so hourly deduplication cannot redirect the file
+    // to another test's blob before we overwrite the captured object key.
+    const bytes = new TextEncoder().encode(`${convId} A\n`);
     const { id, objectKey } = await attachment(convId, bytes);
     const before = seen.length;
     await postMessage(owner, orgId, convId, filePrompt(id));
     const si = await pending(convId, "secure_input");
     // same size, other bytes
-    const changed = new TextEncoder().encode("hello, bytes B\n");
+    const changed = new TextEncoder().encode(`${convId} B\n`);
     await k.app.get(StorageService).kernel(orgId).put(objectKey, changed, {
       contentType: "text/plain",
       size: changed.byteLength,
