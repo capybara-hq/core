@@ -75,7 +75,8 @@ worktree. It is moved to the phase 2 integration worktree when phase 2 opens.
 | 2 | K1b link, entry bridge and `fetch` | K1, E2 | high | isolation kernel |
 | 2 | K2 `KubernetesBackend` | B1, C1, K1 | high | isolation kernel |
 | 2 | DK1 `kubernetesTransport` | C1, DK1a | high | device |
-| 3 | K3 readiness probes | K2 | high | isolation kernel |
+| 2 | K3a device probe target loader | none | high | isolation kernel |
+| 3 | K3 readiness probes | K2, K3a | high | isolation kernel |
 | 3 | H2 chart isolation and device objects | H1, K2, DK1 | high | platform |
 | 3 | DK2 plugin `device-kubernetes` (plugins repo) | DK1 | high | device |
 | 3 | E4 dedicated-server acceptance (Alibaba Cloud Linux 4 + Ubuntu) | E1, E2, E3 | acceptance | platform + coordinator |
@@ -249,10 +250,12 @@ startup and from the ten-minute locked job. Verify cluster UID, namespace and po
 including normalized targets at every device attest. Require a matching success no older
 than 20 minutes. Failure supersedes prior success. Reject absent or unverifiable records.
 
-H2 mounts a separate read-only target file. K3 validates it at startup as platform-only,
-restart-only configuration. K3 exports `loadDeviceProbeTargets(): Promise<DeviceProbeTargets>`
+K3a delivers the shared loader before DK1 integration. H2 mounts an immutable read-only
+snapshot at `/run/capybara/device-probe-targets.json`. This is platform-only, restart-only
+configuration. Reject missing, oversized or malformed input, unknown keys, invalid IPs,
+ports and non-53 DNS ports in focused tests. K3a exports `loadDeviceProbeTargets(): Promise<DeviceProbeTargets>`
 from `packages/kernel/src/kubernetes/device-probe-targets.ts`. Use that loader for probe
-and attest, with the type exported by DK1. Each of `kernel`,
+and attest, with the type defined by K3a and re-exported by DK1. Each of `kernel`,
 `private`, `dns` and `public` has a literal IP `host` and integer `port` from 1 through
 65535. Use the kernel Service, a dedicated private TCP responder, cluster DNS (UDP and TCP
 53) and an operator-controlled public test endpoint without credentials or a third-party
@@ -307,7 +310,8 @@ Compare rendered resources against the integrated builders before publishing.
   `buildSandboxPod(config, image, owner, lane, fingerprint, digest)`. Expect labels
   `capybara.dev/sandbox=true` and `capybara.dev/lane=<uuid>`, init container `fetch`,
   main container `extension`, one second termination grace and the main token mount
-  after the parent `/run` mount.
+  after the parent `/run` mount. Check the shared K2 fixture at
+  `packages/kernel/test/fixtures/kubernetes-sandbox-pod.json`.
 - DK1 `sandbox/kubernetes/device-shape-policy.ts` exports
   `deviceShapePolicy(config: DeviceKubernetesConfig)` returning `{ policy, binding }`.
   Generate the proxy IP block exceptions from the mandatory closed classes plus
