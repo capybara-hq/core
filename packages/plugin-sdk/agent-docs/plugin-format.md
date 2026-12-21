@@ -32,6 +32,7 @@ file is strict: an unknown key is an error. Fields (agent templates are listed u
 | `description` | string or object | yes |
 | `displayName` | object | no |
 | `icon` | string | no |
+| `icons` | object | no |
 | `license` | string | no |
 | `homepage` | string | no |
 | `dependencies` | array of object | no |
@@ -53,6 +54,9 @@ Rules that the schema cannot show:
   release candidates, ranges on official packages are written `^0.1.0-rc.0`.
 - `description` is a string or `{ en, zh? }`; `displayName` is `{ zh, en }`.
 - `icon` is a `./` path to an `.svg` or `.png` inside the plugin.
+- `icons` maps up to 32 keys matching `^[a-z0-9][a-z0-9-]{0,63}$` to such a path or to
+  `{ light, dark? }` paths. Each file is at most 64 KiB. Conversation targets and plugin avatars
+  use the keys. A missing dark variant uses the light file.
 - `skills`, `connectorTemplates`, `agents`, `themes` list paths starting with `./` that stay inside the plugin.
   Omit them to scan the default folders. Names and ids are unique within the plugin.
 - `dependencies`: plugin name plus semver range; no self-dependency.
