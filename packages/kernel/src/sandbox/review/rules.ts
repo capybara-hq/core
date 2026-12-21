@@ -60,6 +60,7 @@
  * governance, not a sandbox boundary — it makes an accident visible; it cannot stop a determined
  * agent, and it does not try to model every program's file access.
  */
+import { localEntryIndex } from "./service-launch.js";
 import type {
   ParsedCommand,
   Redirect,
@@ -3106,6 +3107,8 @@ function writeTargets(command: SimpleCommand): string[] {
  * -------------------------------------------------------------------------------------------- */
 
 interface RuleContext {
+  /** Present only on the one exact, kernel-built local service invocation. */
+  localEntry?: number | null | undefined;
   facts: ResolvedFacts;
   commands: SimpleCommand[];
   unsure: string | null;
@@ -4579,7 +4582,16 @@ function configMatches(
       }
     }
     if (commandHasUnresolvedSecret(command, ctx)) add("ask.secret-file", command);
-    const touched = [...persistenceTokens(command, ctx.facts), ...secretTokens(command, ctx.facts)];
+    // Omit one argument before token deduplication. Even a second reference
+    // to this very same file still counts. All other rules see the original.
+    const scan =
+      typeof ctx.localEntry !== "number"
+        ? command
+        : {
+            ...command,
+            argv: command.argv.with(ctx.localEntry, ""),
+          };
+    const touched = [...persistenceTokens(command, ctx.facts), ...secretTokens(scan, ctx.facts)];
     if (touched.length === 0) continue;
     const ownersOnly =
       eachInvocation([command], (inv) => isSecretOwner(inv.program, touched, ctx.facts)).length > 0;
@@ -4597,6 +4609,11 @@ function configRule(id: ConfigClass): Rule {
     id,
     outcome: "ask",
     check: (ctx) => {
+      if (id === "ask.secret-file" && ctx.localEntry === null)
+        return {
+          reason: "Cannot verify the local device service launch against its declared entry.",
+          commands: ctx.commands,
+        };
       const match = configMatches(ctx).get(id);
       return match === undefined ? null : { reason: match.why, commands: match.commands };
     },
@@ -5965,6 +5982,9 @@ export function reviewRules(command: string, facts: ReviewFacts): ReviewResult {
     else unsure = prepared.unsure;
   }
   const ctx: RuleContext = {
+    localEntry: facts.serviceLaunch
+      ? (localEntryIndex(command, commands, facts) ?? null)
+      : undefined,
     facts: resolved,
     commands,
     unsure,
