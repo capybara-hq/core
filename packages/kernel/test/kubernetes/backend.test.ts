@@ -68,6 +68,7 @@ function fixture() {
   });
   const pending = vi.fn(() => false);
   const runtime = vi.fn(async () => ({ handler: "runsc" }));
+  const closeListener = vi.fn(async () => {});
   const client = {
     runtimeClasses: { get: runtime },
     leases: {
@@ -112,7 +113,7 @@ function fixture() {
     session,
     probe: async () => ({ ok: true }),
     connect: async () => client,
-    listen: async () => ({ port: 7443, fingerprint: "pin", register, close: async () => {} }),
+    listen: async () => ({ port: 7443, fingerprint: "pin", register, close: closeListener }),
     archive: async () => Buffer.from("abc"),
   });
   const start = (signal?: AbortSignal) =>
@@ -124,7 +125,20 @@ function fixture() {
       package: { root: "", files: new Map() },
       signal,
     });
-  return { start, backend, create, del, events, register, lane, pending, config, runtime, client };
+  return {
+    closeListener,
+    start,
+    backend,
+    create,
+    del,
+    events,
+    register,
+    lane,
+    pending,
+    config,
+    runtime,
+    client,
+  };
 }
 describe("Kubernetes admission", () => {
   it("fails closed before acquiring a Lease if the probe or handler is unavailable", async () => {
@@ -380,4 +394,74 @@ it("matches the complete sandbox admission fixture", () => {
     "b".repeat(64),
   );
   expect({ apiVersion: "v1", kind: "Pod", ...pod }).toEqual(golden);
+});
+describe("Lease authority", () => {
+  it.each(["lost response", "503"])(
+    "recovers from %s using the observed version",
+    async (fault) => {
+      vi.useFakeTimers();
+      const f = fixture();
+      let record: Awaited<ReturnType<typeof f.client.leases.create>>;
+      const create = vi.spyOn(f.client.leases, "create");
+      const update = vi.spyOn(f.client.leases, "update").mockImplementationOnce(async (_, p) => {
+        record =
+          fault === "503"
+            ? await create.mock.results[0]?.value
+            : { ...p, metadata: { ...p.metadata, uid: "owner", resourceVersion: "7" } };
+        throw new KubernetesError("status", "unavailable", { status: 503 });
+      });
+      f.client.leases.get = vi.fn(async () => record);
+      try {
+        await f.start();
+        await vi.advanceTimersByTimeAsync(21000);
+        expect(f.closeListener).not.toHaveBeenCalled();
+        expect(update.mock.calls[1]?.[1].metadata.resourceVersion).toBe(
+          fault === "503" ? "1" : "7",
+        );
+      } finally {
+        await f.backend.endSession();
+        vi.useRealTimers();
+      }
+    },
+  );
+  it.each(["uid", "holder", "deadline"])(
+    "fences on %s and uses a fresh incarnation",
+    async (fault) => {
+      vi.useFakeTimers();
+      const f = fixture();
+      const create = vi.spyOn(f.client.leases, "create");
+      vi.spyOn(f.client.leases, "update").mockRejectedValue(
+        new KubernetesError("timeout", "unknown"),
+      );
+      f.client.leases.get = vi.fn(async () => {
+        if (fault === "deadline") throw new KubernetesError("timeout", "unknown");
+        const old = await create.mock.results[0]?.value;
+        return {
+          ...old,
+          metadata: { ...old.metadata, uid: fault === "uid" ? "replacement" : "owner" },
+          spec: {
+            ...old.spec,
+            holderIdentity: fault === "holder" ? "other" : old.spec.holderIdentity,
+          },
+        };
+      });
+      try {
+        await f.start();
+        if (fault === "deadline") {
+          await vi.advanceTimersByTimeAsync(59999);
+          expect(f.closeListener).not.toHaveBeenCalled();
+          await vi.advanceTimersByTimeAsync(1);
+        } else await vi.advanceTimersByTimeAsync(10000);
+        expect(f.closeListener).toHaveBeenCalledOnce();
+        await f.start();
+        expect(create).toHaveBeenCalledTimes(2);
+        expect(create.mock.calls[1]?.[1].metadata.name).not.toBe(
+          create.mock.calls[0]?.[1].metadata.name,
+        );
+      } finally {
+        await f.backend.endSession();
+        vi.useRealTimers();
+      }
+    },
+  );
 });

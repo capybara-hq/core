@@ -59,6 +59,56 @@ export class ReplicaLease {
   private timer?: NodeJS.Timeout;
   private writing: Promise<void> | undefined;
   private stopped = false;
+  private deadline = 0;
+  private expiry?: NodeJS.Timeout;
+  private fence() {
+    if (this.stopped) return;
+    this.stopped = true;
+    clearInterval(this.timer);
+    clearTimeout(this.expiry);
+    this.lost();
+  }
+  private observe(next: Lease) {
+    if (this.stopped) return;
+    const deadline = Date.parse(next.spec.renewTime ?? "") + 60000;
+    if (
+      next.metadata.name !== `capybara-replica-${this.session}` ||
+      next.metadata.deletionTimestamp ||
+      (this.lease &&
+        (this.lease.metadata.uid !== next.metadata.uid || Date.now() >= this.deadline)) ||
+      next.spec.holderIdentity !== this.session ||
+      next.spec.leaseDurationSeconds !== 60 ||
+      !Number.isFinite(deadline) ||
+      deadline <= Date.now() ||
+      deadline < this.deadline
+    ) {
+      this.fence();
+      return;
+    }
+    this.lease = next;
+    this.deadline = deadline;
+    clearTimeout(this.expiry);
+    this.expiry = setTimeout(() => this.fence(), deadline - Date.now());
+    this.expiry.unref();
+  }
+  private async renew() {
+    const lease = this.lease;
+    if (!lease || Date.now() >= this.deadline) return this.fence();
+    try {
+      await this.write();
+    } catch (error) {
+      if (this.stopped) return;
+      if (error instanceof KubernetesError && error.kind === "not_found") return this.fence();
+      // A timed-out PUT may already have committed. Recover its version without
+      // extending the deadline beyond the last confirmed renewal.
+      try {
+        this.observe(await this.client.leases.get(this.ns, lease.metadata.name));
+      } catch (readError) {
+        if (readError instanceof KubernetesError && readError.kind === "not_found") this.fence();
+        // The independent deadline fences even an in-flight request.
+      }
+    }
+  }
   constructor(
     private client: KubernetesClient,
     private ns: string,
@@ -80,37 +130,33 @@ export class ReplicaLease {
     const next = await (this.lease
       ? leases.update(this.ns, { metadata, spec })
       : leases.create(this.ns, { metadata, spec }));
-    if (this.lease && next.metadata.uid !== this.lease.metadata.uid)
-      throw Error("Sandbox Lease replaced");
-    this.lease = next;
+    this.observe(next);
+    if (this.stopped) throw Error("Sandbox Lease lost");
     return next;
   }
   async acquire(): Promise<OwnerReference> {
     const lease = await this.write();
     this.timer = setInterval(() => {
       if (this.writing || this.stopped) return;
-      this.writing = this.write()
-        .then(() => {})
-        .catch(() => {
-          this.stopped = true;
-          clearInterval(this.timer);
-          this.lost();
-        })
-        .finally(() => {
-          this.writing = undefined;
-        });
+      this.writing = this.renew().finally(() => {
+        this.writing = undefined;
+      });
     }, 10000);
     this.timer.unref();
     const { name, uid } = lease.metadata;
     return { kind: "Lease", apiVersion: leaseApi, name, uid };
   }
   async close() {
-    this.stopped = true;
+    if (this.stopped) return;
     clearInterval(this.timer);
     await this.writing;
+    if (this.stopped) return;
+    this.stopped = true;
+    clearTimeout(this.expiry);
     if (this.lease)
       await this.client.leases.delete(this.ns, this.lease.metadata.name, {
         uid: this.lease.metadata.uid,
+        resourceVersion: this.lease.metadata.resourceVersion,
         propagationPolicy: "Background",
       });
   }

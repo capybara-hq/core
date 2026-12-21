@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { SandboxClusterConfig } from "../../../config/schema.js";
 import { KubernetesClient } from "../../../kubernetes/client.js";
 import { KubernetesError } from "../../../kubernetes/errors.js";
@@ -33,6 +33,7 @@ interface Options {
 }
 type Listener = Awaited<ReturnType<typeof listenLink>>;
 interface Session {
+  signal: AbortSignal;
   listener: Listener;
   lease: ReplicaLease;
   owner: OwnerReference;
@@ -57,6 +58,7 @@ export class KubernetesBackend implements SandboxBackend {
   readonly kind = "kubernetes";
   private clientPromise: Promise<KubernetesClient> | undefined;
   private starting: Promise<Session> | undefined;
+  private retiring: Promise<void> = Promise.resolve();
   private shutdown = new AbortController();
   private quota?: SandboxQuota;
   private launches = 0;
@@ -100,6 +102,7 @@ export class KubernetesBackend implements SandboxBackend {
     this.shutdown.abort();
     try {
       const session = await this.starting;
+      await this.retiring;
       if (session)
         try {
           await session.listener.close();
@@ -113,15 +116,18 @@ export class KubernetesBackend implements SandboxBackend {
   private async begin(client: KubernetesClient) {
     const {
       config: { namespace, podIp: host, linkPort: port },
-      session,
     } = this.options;
+    await this.retiring;
+    this.shutdown.signal.throwIfAborted();
+    const authority = new AbortController();
     const listener = await (this.options.listen ?? listenLink)({ client, namespace, host, port });
-    const lease = new ReplicaLease(client, namespace, session, () => {
-      this.shutdown.abort();
-      void listener.close();
+    const lease = new ReplicaLease(client, namespace, randomUUID(), () => {
+      authority.abort();
+      this.retiring = listener.close();
+      this.starting = undefined;
     });
     try {
-      return { listener, lease, owner: await lease.acquire() };
+      return { listener, lease, signal: authority.signal, owner: await lease.acquire() };
     } catch (error) {
       await listener.close();
       throw error;
@@ -155,7 +161,7 @@ export class KubernetesBackend implements SandboxBackend {
         this.starting = undefined;
         throw error;
       });
-      const { listener, owner } = await this.starting;
+      const { listener, owner, signal: authority } = await this.starting;
       const archive = await (this.options.archive ?? reviewedArchive)(
         lane.package.root,
         lane.package.files,
@@ -170,7 +176,11 @@ export class KubernetesBackend implements SandboxBackend {
         digest,
       );
       // abort-any(rare): one composite admission signal per sandbox launch.
-      const signal = AbortSignal.any([this.shutdown.signal, ...(lane.signal ? [lane.signal] : [])]);
+      const signal = AbortSignal.any([
+        authority,
+        this.shutdown.signal,
+        ...(lane.signal ? [lane.signal] : []),
+      ]);
       signal.throwIfAborted();
       return await this.launch(client, pod, listener, lane, archive, signal);
     } catch (error) {
