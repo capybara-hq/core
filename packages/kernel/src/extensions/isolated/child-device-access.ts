@@ -1,5 +1,8 @@
-import type { DeviceAccessCtx, ToolCallContext } from "@capybara-hq/plugin-sdk";
+import { setTimeout as delay } from "node:timers/promises";
+import type { DeviceAccessCtx, DeviceServiceSpec, ToolCallContext } from "@capybara-hq/plugin-sdk";
 import { DEVICE_SERVICE_MAX_MESSAGE, DeviceAccessError } from "@capybara-hq/plugin-sdk";
+import { STANDARD_CAPACITY } from "../../config/capacity-presets.js";
+import { serviceFileBytes } from "../../sandbox/service-spec.js";
 import type { InvokeBroker } from "./child-streams.js";
 import {
   DEVICE_ACCESS_NOT_OWNER_TEXT,
@@ -14,6 +17,15 @@ import {
 } from "./codecs/device-access.js";
 import { IsolatedRpcError, RpcByteChunk } from "./rpc.js";
 
+// lanes.ts (SharedIngress.forClass) halves the standard ingress rate for requests. The
+// initialize/prepareIngress receiveBudget protects the opposite direction. child-ingress.ts
+// (childIngressLimits, increasedChildIngress) floors it at the default, adds headroom and
+// only raises it, so it cannot reveal the current host quota. Pace at 90% of the default
+// request rate. The host still enforces its own shared, possibly lower, limits (#2485).
+const FILE_BYTES_PER_SECOND = (STANDARD_CAPACITY.ingressBytesPerSecond / 2) * 0.9;
+// Reserve the final control frame plus room for openUpload and the 160 write headers.
+const FILE_BURST_BYTES = FILE_BYTES_PER_SECOND - 512 * 1024;
+
 const DEVICE_ACCESS_UNAVAILABLE = "Device access is unavailable to isolated extensions";
 
 type CallIdentity = { callId: string; conversationId: string };
@@ -21,6 +33,7 @@ type PersonAt = { person: string; deviceId: string };
 
 /** What the child knows of the invocation a device access method runs in. */
 export interface DeviceAccessInvocation {
+  signal?: AbortSignal | undefined;
   /**
    * The call identity the kernel sent with a tool invocation (`tool:*`), or with a watcher run
    * (`watch:*`, marked `watch`).
@@ -100,18 +113,26 @@ export function childDeviceAccess(
     return identity;
   };
 
-  /** Sends `bytes` (more than one chunk) as an upload of the invocation; its handle. */
+  /** Upload a message body or the files of one service. */
   const upload = async (
-    owner: { call: CallIdentity } | { at: PersonAt },
+    owner: ({ call: CallIdentity } | { at: PersonAt }) & { files?: true },
     bytes: Uint8Array,
   ): Promise<string> => {
+    const signal = current()?.signal;
     const id = await broker<unknown>("deviceAccess", "openUpload", [
       { ...owner, size: bytes.byteLength },
     ]);
     if (typeof id !== "string") throw new IsolatedRpcError("invalid");
+    const started = performance.now();
     try {
       for (let offset = 0; offset < bytes.byteLength; offset += DEVICE_TRANSFER_CHUNK) {
         const chunk = bytes.subarray(offset, offset + DEVICE_TRANSFER_CHUNK);
+        if (owner.files) {
+          const excess = offset + chunk.byteLength - FILE_BURST_BYTES;
+          const wait = started + (excess * 1000) / FILE_BYTES_PER_SECOND - performance.now();
+          if (wait > 0) await delay(Math.ceil(wait), undefined, { signal });
+          signal?.throwIfAborted();
+        }
         await broker("deviceAccess", "write", [id, offset], undefined, chunk);
       }
     } catch (error) {
@@ -218,44 +239,62 @@ export function childDeviceAccess(
     return value === undefined ? new Uint8Array(0) : readAnswer(value);
   }) satisfies DeviceAccessCtx["request"];
 
+  const ensure = async (
+    method: "ensureService" | "ensureHostService",
+    owner: { call: CallIdentity } | { at: PersonAt },
+    spec: Record<string, unknown>,
+    all: Uint8Array,
+  ) => {
+    try {
+      const frame: Record<string, unknown> = { ...owner, spec };
+      if (all.byteLength) frame.upload = await upload({ ...owner, files: true }, all);
+      return (await ask(method, frame)) as Awaited<ReturnType<DeviceAccessCtx["ensureService"]>>;
+    } catch (error) {
+      if (all.byteLength && error instanceof IsolatedRpcError && error.code === "overloaded")
+        throw new DeviceAccessError(
+          "provider_unavailable",
+          "Service file upload exceeded the RPC rate or capacity limit. Reduce the service files or ask an administrator to check ingressBytesPerSecond.",
+          { cause: error },
+        );
+      throw error;
+    }
+  };
+
+  /** A service's files in path order, concatenated: the frame's spec and the bytes. */
+  const specFiles = (spec: DeviceServiceSpec) => {
+    const files = spec.files;
+    if (files === null || typeof files !== "object") throw invalid("The service files are invalid");
+    const paths = Object.keys(files).sort();
+    const total = serviceFileBytes(files);
+    const all = new Uint8Array(total);
+    let offset = 0;
+    const sizes: [string, number][] = [];
+    for (const path of paths) {
+      const bytes = files[path] as Uint8Array;
+      all.set(bytes, offset);
+      offset += bytes.byteLength;
+      sizes.push([path, bytes.byteLength]);
+    }
+    return { sizes, all };
+  };
+
   methods.ensureService = (async (call, spec) => {
     const identity = passed(call);
     if (spec === null || typeof spec !== "object") throw invalid("The service spec is invalid");
-    const files = spec.files;
-    if (files === null || typeof files !== "object") throw invalid("The service files are invalid");
-    // path order (the host checks it), the bytes concatenated in that order
-    const paths = Object.keys(files).sort();
-    let total = 0;
-    for (const path of paths) {
-      const bytes = files[path];
-      if (!(bytes instanceof Uint8Array)) throw invalid("Every service file must be a Uint8Array");
-      total += bytes.byteLength;
-    }
-    if (total > DEVICE_SERVICE_MAX_MESSAGE)
-      throw invalid(`The service files exceed ${DEVICE_SERVICE_MAX_MESSAGE} bytes`);
-    const frame: Record<string, unknown> = {
-      call: identity,
-      spec: {
+    const { sizes, all } = specFiles(spec);
+    return ensure(
+      "ensureService",
+      { call: identity },
+      {
         name: spec.name,
         runtime: spec.runtime,
         entry: spec.entry,
         args: spec.args,
         ...(spec.env !== undefined && { env: spec.env }),
-        files: paths.map((path) => [path, (files[path] as Uint8Array).byteLength]),
+        files: sizes,
       },
-    };
-    if (total > 0) {
-      const all = new Uint8Array(total);
-      let offset = 0;
-      for (const path of paths) {
-        all.set(files[path] as Uint8Array, offset);
-        offset += (files[path] as Uint8Array).byteLength;
-      }
-      frame.upload = await upload({ call: identity }, all);
-    }
-    return (await ask("ensureService", frame)) as Awaited<
-      ReturnType<DeviceAccessCtx["ensureService"]>
-    >;
+      all,
+    );
   }) satisfies DeviceAccessCtx["ensureService"];
 
   /**
@@ -274,38 +313,14 @@ export function childDeviceAccess(
     return { person: ref, deviceId };
   };
 
-  /** A host service's files in path order, concatenated: the frame's spec and the bytes. */
-  const specFiles = (spec: { files?: unknown }) => {
-    const files = spec.files;
-    if (files === null || typeof files !== "object") throw invalid("The service files are invalid");
-    const paths = Object.keys(files).sort();
-    let total = 0;
-    for (const path of paths) {
-      const bytes = (files as Record<string, unknown>)[path];
-      if (!(bytes instanceof Uint8Array)) throw invalid("Every service file must be a Uint8Array");
-      total += bytes.byteLength;
-    }
-    if (total > DEVICE_SERVICE_MAX_MESSAGE)
-      throw invalid(`The service files exceed ${DEVICE_SERVICE_MAX_MESSAGE} bytes`);
-    const all = new Uint8Array(total);
-    let offset = 0;
-    const sizes: [string, number][] = [];
-    for (const path of paths) {
-      const bytes = (files as Record<string, Uint8Array>)[path] as Uint8Array;
-      all.set(bytes, offset);
-      offset += bytes.byteLength;
-      sizes.push([path, bytes.byteLength]);
-    }
-    return { sizes, all };
-  };
-
   methods.ensureHostService = (async (at, spec) => {
     const scope = personAt(at);
     if (spec === null || typeof spec !== "object") throw invalid("The service spec is invalid");
     const { sizes, all } = specFiles(spec);
-    const frame: Record<string, unknown> = {
-      at: scope,
-      spec: {
+    return ensure(
+      "ensureHostService",
+      { at: scope },
+      {
         name: spec.name,
         runtime: spec.runtime,
         entry: spec.entry,
@@ -314,11 +329,8 @@ export function childDeviceAccess(
         host: spec.host,
         files: sizes,
       },
-    };
-    if (all.byteLength > 0) frame.upload = await upload({ at: scope }, all);
-    return (await ask("ensureHostService", frame)) as Awaited<
-      ReturnType<DeviceAccessCtx["ensureHostService"]>
-    >;
+      all,
+    );
   }) satisfies DeviceAccessCtx["ensureHostService"];
 
   methods.hostRequest = (async (at, req) => {

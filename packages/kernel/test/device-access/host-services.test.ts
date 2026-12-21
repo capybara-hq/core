@@ -436,6 +436,23 @@ const v2 = (): DeviceServiceSpec => {
 };
 
 describe("host device services", () => {
+  it("rejects oversized service file totals in process before host service admission", async () => {
+    const me = await newMember();
+    const { deviceId } = await machineOf(me);
+    const spec = echoHostServiceSpec();
+    const half = new Uint8Array(5 * 1024 * 1024);
+    await expect(
+      access.ensureHostService(CALLER, person(me, deviceId), {
+        ...spec,
+        files: { [spec.entry]: half, "lib.js": half, extra: new Uint8Array(1) },
+      }),
+    ).rejects.toMatchObject({
+      code: "invalid_request",
+      message:
+        "Service files total 10485761 bytes. Reduce the combined file size to 10485760 bytes or less.",
+    });
+  });
+
   it("starts a host service from a tool call of the owner, without a command review record", async () => {
     const review = vi.spyOn(k.app.get(CommandReviewService), "review");
     const me = await newMember();
