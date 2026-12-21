@@ -96,7 +96,7 @@ async function laneOf(): Promise<{ mux: PgMultiplexer; lane: PgLaneSocket; dir: 
   const lane = await mux.openLane(randomUUID());
   const dir = join(root, `child-${randomUUID()}`);
   await mkdir(dir);
-  await symlink(lane.socket, join(dir, ".s.PGSQL.5432"));
+  await symlink(lane.socketPath, join(dir, ".s.PGSQL.5432"));
   return { mux, lane, dir };
 }
 

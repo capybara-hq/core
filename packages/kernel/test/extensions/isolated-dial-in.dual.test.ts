@@ -61,7 +61,7 @@ vi.mock("../../src/extensions/isolated/pg-multiplexer.js", () => ({
   PgLeaseLimitError: class extends Error {},
   startPgMultiplexer: async () => ({
     openLane: async () => ({
-      socket: "/gate/.s.PGSQL.5432",
+      socketPath: "/gate/.s.PGSQL.5432",
       lease: () => "test",
       close: async () => {},
     }),

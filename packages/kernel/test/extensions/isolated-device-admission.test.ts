@@ -21,11 +21,12 @@ import {
 import { IsolationObserver } from "../../src/extensions/isolated/metrics.js";
 import { IsolatedRpcPeer } from "../../src/extensions/isolated/rpc.js";
 import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js";
+import { testEngineBackend } from "../helpers/engine-backend.js";
 
 vi.mock("../../src/extensions/isolated/sandbox.js", { spy: true });
 vi.mock("../../src/extensions/isolated/pg-multiplexer.js", () => ({
   startPgMultiplexer: async () => ({
-    openLane: async () => ({ socket: "/test", close: async () => {} }),
+    openLane: async () => ({ socketPath: "/test", close: async () => {} }),
     close: async () => {},
   }),
 }));
@@ -95,12 +96,8 @@ async function start(
   const lanes = new IsolatedLanes({
     manifest,
     entry: "index.js",
-    sandbox: {
-      engineUrl: "http://engine-proxy",
-      image: "test",
-      packageRoot: "/fixture",
-      packageFiles: new Map(),
-    },
+    backend: testEngineBackend({ image: "test", socketDir: "/test" }),
+    package: { root: "/fixture", files: new Map() },
     postgres: { kind: "socket", path: "/test", port: 5432 },
     credential: {
       login: "test",

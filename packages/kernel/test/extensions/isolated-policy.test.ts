@@ -19,6 +19,7 @@ import { isolatedRevision, registeredCallbacks } from "../../src/extensions/isol
 import { IsolatedRpcPeer } from "../../src/extensions/isolated/rpc.js";
 import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js";
 import { createLogger } from "../../src/log.js";
+import { testEngineBackend } from "../helpers/engine-backend.js";
 
 vi.mock("pg", async (importOriginal) => {
   const real = (await importOriginal<typeof import("pg")>()).default;
@@ -45,7 +46,7 @@ vi.mock("../../src/extensions/isolated/pg-multiplexer.js", () => ({
   PgLeaseLimitError: class extends Error {},
   startPgMultiplexer: async () => ({
     openLane: async () => ({
-      socket: "/gate/.s.PGSQL.5432",
+      socketPath: "/gate/.s.PGSQL.5432",
       lease: () => "lease-token",
       close: async () => {},
     }),
@@ -221,14 +222,10 @@ beforeAll(async () => {
       login: "ext_isolation_policy",
       url: "postgresql://ext_isolation_policy:dedicated-password@localhost/db",
     },
-    sandbox: {
-      postgresSocket: "/tmp/.s.PGSQL.5432",
-      engineUrl: "http://engine-proxy",
-      image: "sandbox",
-      packageRoot: "/package",
-      // a mocked sandbox stages nothing
-      packageFiles: new Map(),
-    },
+    backend: testEngineBackend({ image: "sandbox", socketDir: "/socket" }),
+    postgresSocket: "/tmp/.s.PGSQL.5432",
+    // a mocked sandbox stages nothing
+    package: { root: "/package", files: new Map() },
     runtimeUrl: "postgresql://runtime:runtime-password@localhost/db",
     socketDir: "/socket",
     signal: lifetime.signal,

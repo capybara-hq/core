@@ -91,7 +91,7 @@ beforeEach(async () => {
   lane = await mux.openLane(randomUUID());
   childDir = join(root, "child");
   await mkdir(childDir);
-  await symlink(lane.socket, join(childDir, ".s.PGSQL.5432"));
+  await symlink(lane.socketPath, join(childDir, ".s.PGSQL.5432"));
 });
 
 afterEach(async () => {
@@ -136,7 +136,7 @@ async function rawChild(
 ): Promise<RawChild> {
   const controller = new AbortController();
   leases.push(controller);
-  const socket = createConnection(on.socket);
+  const socket = createConnection(on.socketPath);
   raws.push(socket);
   socket.on("error", () => {});
   const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
@@ -203,7 +203,7 @@ async function cancelRequest(client: pg.Client): Promise<void> {
   request.writeUInt32BE(80877102, 4);
   request.writeInt32BE(processID, 8);
   request.writeInt32BE(secretKey, 12);
-  const cancel = createConnection(lane.socket);
+  const cancel = createConnection(lane.socketPath);
   cancel.on("error", () => {});
   await once(cancel, "connect");
   cancel.end(request);

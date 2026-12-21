@@ -15,12 +15,13 @@ import {
 import { request } from "node:http";
 import { createServer, type Socket } from "node:net";
 import { basename, isAbsolute, join, sep } from "node:path";
-import { type Duplex, PassThrough, type Readable, type Writable } from "node:stream";
+import { type Duplex, PassThrough } from "node:stream";
 import { HOST_PROVIDED_PACKAGES } from "@capybara-hq/plugin-sdk";
 import { packPackageTgz } from "../../packages/tgz.js";
 import { writeFileExact } from "../exact-mode.js";
 import type { PackageFileDigests } from "../package-files.js";
 import { MARKER } from "../sync.js";
+import type { ExtensionSandbox, SandboxCheck, SandboxProbe } from "./backend.js";
 import {
   type LaunchPriority,
   type NodeBudgetView,
@@ -48,6 +49,7 @@ import type { UpstreamTarget } from "./pg-upstream.js";
 import { PgUpstreamConfigError, resolveUpstreamTarget } from "./pg-upstream-target.js";
 import { RPC_CREDENTIAL_BYTES, readRpcCredential } from "./rpc.js";
 
+export type { ExtensionSandbox, SandboxCheck, SandboxProbe } from "./backend.js";
 export { SANDBOX_POSTGRES_DIR } from "./engine-policy.js";
 
 const ENGINE_TIMEOUT_MS = 5_000;
@@ -81,17 +83,6 @@ export interface ExtensionSandboxOptions {
   priority: LaunchPriority;
   /** Cancels admission only. The supervisor owns the resulting sandbox lifetime. */
   signal?: AbortSignal;
-}
-
-export interface ExtensionSandbox {
-  input: Writable;
-  output: Readable;
-  stderr: Readable;
-  /** Settles when the private transport ends. `close` acknowledges OCI cleanup. */
-  exited: Promise<void>;
-  close(): Promise<void>;
-  /** The guard requests the start made, up to the authenticated socket (diagnostics only). */
-  engineRequests?: number;
 }
 
 export class ExtensionSandboxError extends Error {
@@ -322,12 +313,6 @@ export async function sweepExtensionSandboxOrphans(engineUrl: string): Promise<v
     }
   }
 }
-
-/** A supervisor readiness check, in the order {@link probeExtensionSandboxChecks} runs them. */
-export type SandboxCheck = "guard_reachability" | "engine_runtime" | "image" | "postgres_socket";
-
-/** The outcome of {@link probeExtensionSandboxChecks}: ready, or the first check that failed. */
-export type SandboxProbe = { ok: true } | { ok: false; check: SandboxCheck; message: string };
 
 /**
  * The supervisor's readiness as named checks (plan task 1.4j's isolation status), read-only and
