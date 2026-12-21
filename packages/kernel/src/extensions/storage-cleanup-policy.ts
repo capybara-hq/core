@@ -105,21 +105,19 @@ export class StorageCleanupPolicy {
   /** The review transaction has locked all affected installs, grants and the profile. */
   @Transactional({ propagation: "mandatory" })
   async approve(binding: CleanupBinding, expectedEpoch?: string) {
-    const { pending, installing, revoked } = await this.authority(binding);
+    const { pending, installing, awaitingMigration, revoked } = await this.authority(binding);
     requireProof(!revoked);
     const db = this.kdb.db;
     const previous = await this.settle();
+    const state = pending ? "pending" : installing || awaitingMigration ? "installing" : "enabled";
     if (previous && expectedEpoch === undefined) {
       // A config preseed cannot restore or silently replace even an identical disabled grant.
-      requireProof(
-        matches(previous, binding) &&
-          previous.state === (pending ? "pending" : installing ? "installing" : "enabled"),
-      );
+      requireProof(matches(previous, binding) && previous.state === state);
       return previous;
     }
-    // An incomplete row is only eligible for replay of the same pending consent.
-    requireProof(!installing);
-    const state = pending ? "pending" : "enabled";
+    // A first approval after enable may still precede the host's migration receipt.
+    // An incomplete install never authorizes a replacement or explicit restoration.
+    requireProof(!installing && (!previous || !awaitingMigration));
     if (!previous) {
       requireProof(expectedEpoch === undefined);
       return db
@@ -204,7 +202,7 @@ export class StorageCleanupPolicy {
             (install.approved_generation === null &&
               install.approved_version === null &&
               install.approved_sha512 === null)) &&
-          (!incarnation || !installing),
+          (!incarnation || (!installing && install.migrated_sha === b.sha256)),
       );
       requireProof(
         await db
@@ -265,7 +263,12 @@ export class StorageCleanupPolicy {
           .forShare()
           .executeTakeFirst(),
       );
-    return { pending: !install, installing, revoked: grant.state === "revoked" };
+    return {
+      pending: !install,
+      installing,
+      awaitingMigration: install?.migrated_sha === null,
+      revoked: grant.state === "revoked",
+    };
   }
 
   private async admitted(b: Admission, create: boolean) {

@@ -175,9 +175,11 @@ BEGIN
     ELSIF (p.state='pending' AND kinds[1]='install' AND array_remove(kinds,'advance')=ARRAY['install'])
        OR (p.state='installing' AND array_remove(kinds,'advance')=ARRAY[]::text[]) THEN
       -- First installation can span disabled insertion, promotion, required marking
-      -- and enable. Only forward transitions on the exact reviewed pin qualify.
+      -- and enable before the host records even an empty migration. Only forward
+      -- transitions on the exact reviewed pin qualify.
       SELECT * INTO i FROM extension_installs WHERE name='object-store-s3';
       IF i.sha256=p.sha256 AND i.version=p.version AND i.source='bootstrap'
+         AND (i.migrated_sha IS NULL OR i.migrated_sha=p.sha256)
          AND i.candidate_version IS NULL AND (i.approved_version IS NULL OR
           (i.approved_version=p.version AND i.approved_sha512=p.sha512 AND i.approved_generation=p.grant_generation))
          AND EXISTS (SELECT 1 FROM extension_packages WHERE name=i.name AND version=p.version
@@ -186,7 +188,7 @@ BEGIN
                      AND sha512=p.sha512 AND generation=p.grant_generation AND state='approved'
                      AND personal_storage=p.tree_digest) THEN
         transition := CASE WHEN i.required AND i.desired_state='enabled' AND i.approved_version IS NOT NULL
-                           THEN 'enabled' ELSE 'installing' END;
+                           AND i.migrated_sha=p.sha256 THEN 'enabled' ELSE 'installing' END;
         reason := 'first_install';
       END IF;
     ELSIF 'credential' = ANY(kinds) THEN

@@ -9,6 +9,7 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { PluginInstallLock } from "../../src/extensions/locks.js";
+import { ensureMigrated } from "../../src/extensions/migrate-lock.js";
 import { ExtensionRevisionGrants } from "../../src/extensions/revision-grants.js";
 import {
   CleanupFenceError,
@@ -93,16 +94,34 @@ async function fixture(upgrade = false) {
     const policy = () =>
       kdb.db.selectFrom("extension_storage_cleanup_policy").selectAll().executeTakeFirstOrThrow();
     const approve = (epoch?: string) => txHost.run(() => store.approve(binding, epoch));
-    const install = async (source = "bootstrap") => {
+    const migrateStore = (digest = sha256) =>
+      ensureMigrated(
+        {
+          db: kdb.db,
+          dbUrl: fresh.url,
+          extensionDb: () => {
+            throw new Error("Unexpected migration login");
+          },
+          bus: { publish: async () => {} },
+        },
+        revision.plugin,
+        digest,
+        undefined,
+      );
+    const install = async (source = "bootstrap", migrateNow = true) => {
       await sql`insert into capybara.extension_installs(name,sha256,version,source,desired_state) values ('object-store-s3',${sha256},'1.0.0',${source},'disabled')`.execute(
         db,
       );
       await sql`update capybara.extension_installs set approved_version='1.0.0',approved_sha512=${revision.sha512},approved_generation=1 where name='object-store-s3'`.execute(
         db,
       );
-      await sql`update capybara.extension_installs set required=true,desired_state='enabled' where name='object-store-s3'`.execute(
+      await sql`update capybara.extension_installs set desired_state='enabled',enabled_at=clock_timestamp() where name='object-store-s3'`.execute(
         db,
       );
+      await sql`update capybara.extension_installs set required=true where name='object-store-s3'`.execute(
+        db,
+      );
+      if (migrateNow) expect(await migrateStore()).toBe("migrated");
     };
     const live = async () => {
       await install();
@@ -119,6 +138,7 @@ async function fixture(upgrade = false) {
       addGrant,
       policy,
       install,
+      migrateStore,
       live,
       binding,
       incarnation,
@@ -524,13 +544,22 @@ it.each([
     const attempt = await f.store.reserve(p, 60000);
     await f.txHost.run(async () => {
       const db = f.kdb.db;
+      // Keep the original timestamp in PostgreSQL to preserve its microseconds.
+      await sql`create temp table original_install on commit drop as select enabled_at,migrated_sha from capybara.extension_installs`.execute(
+        db,
+      );
       if (column === "enabled_at") {
-        await sql`update capybara.extension_installs set enabled_at=clock_timestamp()`.execute(db);
-        if (restore) await sql`update capybara.extension_installs set enabled_at=null`.execute(db);
-      } else {
-        await sql`update capybara.extension_installs set migrated_sha=sha256`.execute(db);
+        await sql`update capybara.extension_installs set enabled_at=null`.execute(db);
         if (restore)
-          await sql`update capybara.extension_installs set migrated_sha=null`.execute(db);
+          await sql`update capybara.extension_installs set enabled_at=(select enabled_at from original_install)`.execute(
+            db,
+          );
+      } else {
+        await sql`update capybara.extension_installs set migrated_sha=null`.execute(db);
+        if (restore)
+          await sql`update capybara.extension_installs set migrated_sha=(select migrated_sha from original_install)`.execute(
+            db,
+          );
       }
     });
     expect(await f.policy()).toMatchObject({ state: "disabled", epoch: "2" });
@@ -564,14 +593,22 @@ it("replays the same preseed at each interrupted forward installation step witho
     f.db,
   );
   await replay();
-  await sql`update capybara.extension_installs set migrated_sha=sha256`.execute(f.db);
-  await replay();
-  await sql`update capybara.extension_installs set required=true`.execute(f.db);
-  await replay();
   await sql`update capybara.extension_installs set desired_state='enabled',enabled_at=clock_timestamp()`.execute(
     f.db,
   );
-  expect((await f.approve()).state).toBe("enabled");
+  await replay();
+  await sql`update capybara.extension_installs set required=true`.execute(f.db);
+  await replay();
+  expect(await f.migrateStore("f".repeat(64))).toBe("busy");
+  await replay();
+  expect(await f.migrateStore()).toBe("migrated");
+  const ready = await f.approve();
+  expect(ready.state).toBe("enabled");
+  expect(await f.migrateStore()).toBe("migrated");
+  expect(await f.approve()).toEqual(ready);
+  const attempt = await f.store.reserve({ ...ready, incarnation: f.incarnation }, 60000);
+  await attempt.check();
+  await attempt.finish();
 });
 
 it("cannot resume an interrupted installation after explicit withdrawal", async () => {
@@ -605,4 +642,29 @@ it("burns a real committed claim when the reply to the owner is lost", async () 
   } finally {
     intercepted.mockRestore();
   }
+});
+
+it("requires the exact empty migration receipt even when approval follows enable", async () => {
+  await using f = await fixture();
+  await f.install("bootstrap", false);
+  const p = await f.approve();
+  expect(p.state).toBe("installing");
+  expect(await f.approve()).toEqual(p);
+  await expect(f.store.reserve({ ...p, incarnation: f.incarnation }, 60000)).rejects.toThrow(
+    CleanupFenceError,
+  );
+  expect(await f.migrateStore()).toBe("migrated");
+  const approved = await f.approve();
+  expect(approved.state).toBe("enabled");
+  await (await f.store.reserve({ ...approved, incarnation: f.incarnation }, 60000)).finish();
+});
+
+it("invalidates a mismatched migration receipt even after the correct digest is restored", async () => {
+  await using f = await fixture();
+  await f.approve();
+  await f.install("bootstrap", false);
+  await sql`update capybara.extension_installs set migrated_sha=${"d".repeat(64)}`.execute(f.db);
+  expect(await f.migrateStore()).toBe("migrated");
+  expect((await f.policy()).state).toBe("disabled");
+  await expect(f.approve()).rejects.toThrow(CleanupFenceError);
 });
