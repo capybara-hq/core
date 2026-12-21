@@ -75,6 +75,7 @@
   "extensions/pg-multiplexer.dual.test.ts",
   "extensions/revocation-enforcing.dual.test.ts",
   "extensions/revocation-read-failure.dual.test.ts",
+  "extensions/storage-cleanup.dual.test.ts",
   "extensions/withdraw-inflight.dual.test.ts",
   "files/blob-sweep.dual.test.ts",
   "files/finalize.dual.test.ts",

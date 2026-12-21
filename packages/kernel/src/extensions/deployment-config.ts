@@ -402,6 +402,12 @@ export class ExtensionDeploymentConfigService {
     const t = this.db;
     await this.adminLock.lockAndAuthorize(actor);
     await this.configLock.lock(plugin);
+    // Even a shadowed write or empty clear invalidates pending private cleanup.
+    if (plugin === "object-store-s3")
+      await t
+        .insertInto("extension_storage_cleanup_changes")
+        .values({ kind: "credential" })
+        .execute();
     const row = await t
       .selectFrom("extension_deployment_configs")
       .select("config")
@@ -512,6 +518,12 @@ export class ExtensionDeploymentConfigService {
     const t = this.db;
     await this.adminLock.lockAndAuthorize(actor);
     await this.configLock.lock(plugin);
+    // Even a shadowed write or empty clear invalidates pending private cleanup.
+    if (plugin === "object-store-s3")
+      await t
+        .insertInto("extension_storage_cleanup_changes")
+        .values({ kind: "credential" })
+        .execute();
     const before = await readStoredDeploymentConfig(t, this.keyring, plugin, {
       forUpdate: true,
       secretPaths: secretPathsOf(info.fields),

@@ -1,0 +1,466 @@
+import { randomUUID } from "node:crypto";
+import { copyFile, mkdtemp, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createFreshDatabase, startTestPostgres } from "@capybara-hq/testing";
+import { sql } from "kysely";
+import { Client } from "pg";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { migrate } from "../../src/db/migrator.js";
+import { createDb } from "../../src/db/pool.js";
+import { PluginInstallLock } from "../../src/extensions/locks.js";
+import { ExtensionRevisionGrants } from "../../src/extensions/revision-grants.js";
+import {
+  CleanupFenceError,
+  CleanupReservation,
+  StorageCleanupPolicy,
+} from "../../src/extensions/storage-cleanup-policy.js";
+import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
+import { createLogger } from "../../src/log.js";
+import { databaseHandles, NO_OUTBOX } from "../helpers/database.js";
+
+let pg: Awaited<ReturnType<typeof startTestPostgres>>;
+beforeAll(async () => {
+  pg = await startTestPostgres();
+});
+afterAll(async () => {
+  await pg?.stop();
+});
+const revision = { plugin: "object-store-s3", version: "1.0.0", sha512: "a".repeat(128) };
+const sha256 = "b".repeat(64);
+const tree = "c".repeat(64);
+const aliasKey = "permissions.net.privateendpoints:object-store";
+
+async function fixture(upgrade = false) {
+  const resources = new AsyncDisposableStack();
+  try {
+    const fresh = await createFreshDatabase(pg.url);
+    resources.defer(() => fresh.drop());
+    if (upgrade) {
+      const dir = await mkdtemp(join(tmpdir(), "storage-upgrade-"));
+      resources.defer(() => rm(dir, { recursive: true, force: true }));
+      for (const name of await readdir(KERNEL_MIGRATIONS_DIR)) {
+        if (/^\d{4}_.*\.sql$/.test(name) && name < "0309")
+          await copyFile(join(KERNEL_MIGRATIONS_DIR, name), join(dir, name));
+      }
+      await migrate(fresh.url, { schema: "capybara", dir });
+    }
+    await migrate(fresh.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
+    if (upgrade) await migrate(fresh.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
+    const db = createDb(fresh.url, 4);
+    resources.defer(() => db.destroy());
+    const { db: kdb, txHost, xactLock } = databaseHandles(db, createLogger("error"));
+    const grants = new ExtensionRevisionGrants(kdb, txHost, NO_OUTBOX);
+    const store = new StorageCleanupPolicy(kdb, txHost, new PluginInstallLock(xactLock, txHost));
+    const addGrant = () =>
+      grants.record({
+        revision,
+        personalStorage: tree,
+        purposes: [{ key: aliasKey, zh: "存储", en: "Store" }],
+        realms: {},
+        reviewHash: "test",
+        approvalScope: { mode: "all" },
+        source: "operator_cli",
+        publisher: { evidence: "none" },
+        approvedBy: null,
+      });
+    const binding = {
+      deployment: randomUUID(),
+      profile_generation: "1",
+      batch: "batch",
+      version: revision.version,
+      sha512: revision.sha512,
+      sha256,
+      tree_digest: tree,
+      grant_generation: 1,
+      alias: "object-store",
+      policy_digest: tree,
+      key_id: "test",
+      credential_tag: tree,
+    };
+    const incarnation = randomUUID();
+    await addGrant();
+    await sql`insert into capybara.extension_profile(profile,batch) values ('personal_storage:test','batch')`.execute(
+      db,
+    );
+    await sql`insert into capybara.extension_profile_leases values(${incarnation},1,clock_timestamp()+interval '1 hour')`.execute(
+      db,
+    );
+    await sql`insert into capybara.extension_packages(sha256,sha512,name,package_name,version,size,section,blob_store,source,source_ref)
+ values(${sha256},${revision.sha512},'object-store-s3','@capybara-hq/plugin-object-store-s3','1.0.0',1,'{}','pg','bootstrap','test')`.execute(
+      db,
+    );
+    const policy = () =>
+      kdb.db.selectFrom("extension_storage_cleanup_policy").selectAll().executeTakeFirstOrThrow();
+    const approve = (epoch?: string) => txHost.run(() => store.approve(binding, epoch));
+    const install = async (source = "bootstrap") => {
+      await sql`insert into capybara.extension_installs(name,sha256,version,source,desired_state) values ('object-store-s3',${sha256},'1.0.0',${source},'disabled')`.execute(
+        db,
+      );
+      await sql`update capybara.extension_installs set approved_version='1.0.0',approved_sha512=${revision.sha512},approved_generation=1 where name='object-store-s3'`.execute(
+        db,
+      );
+      await sql`update capybara.extension_installs set required=true,desired_state='enabled' where name='object-store-s3'`.execute(
+        db,
+      );
+    };
+    const live = async () => {
+      await install();
+      const p = await approve();
+      return { ...p, incarnation };
+    };
+    return {
+      db,
+      store,
+      kdb,
+      txHost,
+      grants,
+      approve,
+      addGrant,
+      policy,
+      install,
+      live,
+      binding,
+      incarnation,
+      url: fresh.url,
+      [Symbol.asyncDispose]: () => resources.disposeAsync(),
+    };
+  } catch (error) {
+    await resources.disposeAsync();
+    throw error;
+  }
+}
+
+it("upgrades 0308 twice, admits only after first promotion and spends a pre-existing reservation once", async () => {
+  await using f = await fixture(true);
+  expect(await f.store.current()).toBeUndefined();
+  const pending = await f.approve();
+  expect(pending.state).toBe("pending");
+  await expect(f.store.reserve({ ...pending, incarnation: f.incarnation }, 60000)).rejects.toThrow(
+    CleanupFenceError,
+  );
+  await f.install();
+  const p = await f.policy();
+  expect(p.state).toBe("enabled");
+  const proof = { ...p, incarnation: f.incarnation };
+  const attempt = await f.store.reserve(proof, 60000);
+  await f.grants.revoke(revision, null);
+  expect(await f.policy()).toMatchObject({ state: "whole", epoch: p.epoch });
+  await expect(f.store.reserve(proof, 60000)).rejects.toThrow(CleanupFenceError);
+  await attempt.check();
+  const claims = await Promise.allSettled([attempt.claim(), attempt.claim()]);
+  expect(claims.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+  expect(
+    (
+      await f.kdb.db
+        .selectFrom("extension_storage_cleanup_attempts")
+        .selectAll()
+        .executeTakeFirstOrThrow()
+    ).spent,
+  ).toBe(true);
+  await f.addGrant();
+  expect((await f.policy()).state).toBe("disabled");
+  await expect(attempt.check()).rejects.toThrow(CleanupFenceError);
+  await attempt.finish();
+  expect(await f.store.drain(p.epoch)).toBe("drained");
+});
+
+it.each(["withdraw", "wrong source"] as const)(
+  "cannot recover first-install consent after %s",
+  async (cause) => {
+    await using f = await fixture();
+    const p = await f.approve();
+    if (cause === "withdraw") await f.txHost.run(() => f.store.withdraw(p));
+    await f.install(cause === "withdraw" ? "bootstrap" : "file");
+    expect((await f.policy()).state).toBe("disabled");
+    await expect(f.approve()).rejects.toThrow(CleanupFenceError);
+  },
+);
+
+it("withdraws the exact historical binding after whole revocation without consulting a live grant", async () => {
+  await using f = await fixture();
+  const p = await f.live();
+  const attempt = await f.store.reserve(p, 1);
+  await f.grants.revoke(revision, null);
+  for (const stale of [
+    { ...p, grant_generation: 2 },
+    { ...p, epoch: "4" },
+    { ...p, alias: "other" },
+  ])
+    await expect(f.txHost.run(() => f.store.withdraw(stale))).rejects.toThrow(CleanupFenceError);
+  await attempt.check();
+  await expect(
+    f.txHost.run(async () => {
+      await f.store.withdraw(p);
+      throw new Error("rollback");
+    }),
+  ).rejects.toThrow("rollback");
+  await attempt.check();
+  expect(await f.txHost.run(() => f.store.withdraw(p))).toMatchObject({
+    epoch: "2",
+    drain: "pending",
+  });
+  await expect(f.txHost.run(() => f.store.withdraw(p))).rejects.toThrow(CleanupFenceError);
+  await expect(attempt.claim()).rejects.toThrow(CleanupFenceError);
+  await attempt.finish();
+});
+
+it.each(["unmarked", "last key", "reopen", "restore", "pointer", "credential"] as const)(
+  "fences %s even across same-transaction changes",
+  async (kind) => {
+    await using f = await fixture();
+    const p = await f.live();
+    const attempt = await f.store.reserve(p, 60000);
+    await f.txHost.run(async () => {
+      const db = f.kdb.db;
+      switch (kind) {
+        case "unmarked":
+          await sql`update capybara.extension_revision_grants set state='revoked'`.execute(db);
+          break;
+        case "last key":
+          await f.grants.revokeKeys(revision, [aliasKey], null);
+          break;
+        case "reopen":
+          await f.grants.revoke(revision, null);
+          await f.addGrant();
+          break;
+        case "restore": {
+          const row = await f.grants.revokeKeys(revision, [aliasKey], null);
+          await f.grants.restoreKeys(revision, [aliasKey], null, {
+            generation: 1,
+            disabledKeys: row.disabledKeys,
+          });
+          break;
+        }
+        case "pointer":
+          await sql`update capybara.extension_installs set approved_version=null,approved_sha512=null,approved_generation=null`.execute(
+            db,
+          );
+          await sql`update capybara.extension_installs set approved_version='1.0.0',approved_sha512=${revision.sha512},approved_generation=1`.execute(
+            db,
+          );
+          break;
+        case "credential":
+          await sql`insert into capybara.extension_deployment_configs(plugin) values ('object-store-s3')`.execute(
+            db,
+          );
+          await sql`delete from capybara.extension_deployment_configs where plugin='object-store-s3'`.execute(
+            db,
+          );
+          break;
+      }
+    });
+    expect(await f.policy()).toMatchObject({
+      state: "disabled",
+      epoch: "2",
+      credential_generation: kind === "credential" ? "2" : "1",
+    });
+    await expect(attempt.claim()).rejects.toThrow(CleanupFenceError);
+    expect(
+      (await sql`select * from capybara.extension_storage_cleanup_changes`.execute(f.db)).rows,
+    ).toEqual([]);
+  },
+);
+
+it("expires attempts, preserves unknown drain evidence and denies stale approvals and overflow", async () => {
+  await using f = await fixture();
+  const p = await f.live();
+  const attempt = await f.store.reserve(p, 10);
+  await sql`update capybara.extension_storage_cleanup_attempts set expires_at=clock_timestamp()`.execute(
+    f.db,
+  );
+  await expect(attempt.claim()).rejects.toThrow(CleanupFenceError);
+  await (await f.store.reserve(p, 60000)).finish();
+  expect(await f.store.drain(p.epoch)).toBe("unknown");
+  await f.txHost.run(() => f.store.withdraw(p));
+  await expect(f.approve(p.epoch)).rejects.toThrow(CleanupFenceError);
+  expect((await f.approve("2")).epoch).toBe("3");
+  await expect(f.store.reserve(p, 1)).rejects.toThrow(CleanupFenceError);
+  await expect(
+    sql`delete from capybara.extension_storage_cleanup_policy`.execute(f.db),
+  ).rejects.toThrow(/reset/);
+  await sql`update capybara.extension_storage_cleanup_policy set epoch=9223372036854775807`.execute(
+    f.db,
+  );
+  await expect(f.approve("9223372036854775807")).rejects.toThrow(/out of range/);
+});
+
+it("burns an ambiguous claim even if its observed commit fails", async () => {
+  const verify = vi.fn(async () => {
+    throw new Error("lost commit acknowledgement");
+  });
+  const handle = new CleanupReservation(verify, async () => {});
+  await expect(handle.claim()).rejects.toThrow("lost commit");
+  await expect(handle.claim()).rejects.toThrow(CleanupFenceError);
+  expect(verify).toHaveBeenCalledTimes(1);
+});
+
+it.each(["explicit first", "explicit second", "both deferred", "reverse deferred"] as const)(
+  "locks the global grant epoch before cleanup policy across tables (%s)",
+  async (mode) => {
+    await using f = await fixture();
+    await f.grants.record({
+      revision: { ...revision, version: "2.0.0" },
+      personalStorage: tree,
+      purposes: [{ key: aliasKey, zh: "存储", en: "Store" }],
+      realms: {},
+      reviewHash: "another",
+      approvalScope: { mode: "all" },
+      source: "operator_cli",
+      publisher: { evidence: "none" },
+      approvedBy: null,
+    });
+    const p = await f.live();
+    const attempt = await f.store.reserve(p, 60000);
+    const a = new Client({ connectionString: f.url });
+    const b = new Client({ connectionString: f.url });
+    const epoch = async () =>
+      BigInt(
+        (
+          await sql<{ epoch: string }>`select epoch from capybara.extension_grant_epoch`.execute(
+            f.db,
+          )
+        ).rows[0]?.epoch ?? "0",
+      );
+    const initial = await epoch();
+    try {
+      await a.connect();
+      await b.connect();
+      for (const c of [a, b]) {
+        await c.query("begin");
+        await c.query("set local search_path=capybara,pg_temp");
+        await c.query("set local lock_timeout='4s'");
+      }
+      const pid = (await a.query("select pg_backend_pid() pid")).rows[0].pid;
+      const write = async (c: Client, version: string, first: boolean) => {
+        const grant = () =>
+          c.query(
+            "update extension_revision_grants set state='revoked' where plugin='object-store-s3' and version=$1",
+            [version],
+          );
+        // 0290 also queues 0234's global bump on this unrelated config.
+        const config = () =>
+          c.query("insert into extension_deployment_configs(plugin) values ($1)", [
+            `unrelated-${version}`,
+          ]);
+        if (first) {
+          await grant();
+          await config();
+        } else {
+          await config();
+          await grant();
+        }
+      };
+      const reverse = mode === "reverse deferred" || mode === "explicit second";
+      await write(a, "1.0.0", !reverse);
+      await write(b, "2.0.0", reverse);
+      // Fire only the existing deferred bumps. B owns the epoch but has yet to settle policy.
+      await b.query("set constraints grant_epoch immediate");
+      const blocked = a
+        .query(mode === "explicit first" ? "select settle_storage_cleanup();commit" : "commit")
+        .then(
+          () => null,
+          (err: unknown) => err,
+        );
+      await vi.waitFor(async () => {
+        const row = (
+          await b.query("select pg_backend_pid() = any(pg_blocking_pids($1)) waiting", [pid])
+        ).rows[0];
+        expect(row.waiting).toBe(true);
+      });
+      await b.query("select singleton from extension_storage_cleanup_policy for update nowait");
+      if (mode === "explicit second") await b.query("select settle_storage_cleanup()");
+      await b.query("commit");
+      expect(await blocked).toBeNull();
+      expect((await epoch()) - initial).toBe(2n);
+      expect((await f.policy()).state).toBe("disabled");
+      await expect(attempt.check()).rejects.toThrow(CleanupFenceError);
+      expect(
+        (await sql`select * from capybara.extension_storage_cleanup_changes`.execute(f.db)).rows,
+      ).toEqual([]);
+    } finally {
+      await Promise.all([a.end(), b.end()]);
+    }
+  },
+);
+
+it("rolls back staged mutations and rejects writes after explicit settlement", async () => {
+  await using f = await fixture();
+  const p = await f.live();
+  const attempt = await f.store.reserve(p, 60000);
+  await expect(
+    f.txHost.run(async () => {
+      await f.grants.revoke(revision, null);
+      throw new Error("cancel");
+    }),
+  ).rejects.toThrow("cancel");
+  await attempt.check();
+  await expect(
+    f.txHost.run(async () => {
+      await f.store.withdraw(p);
+      await sql`update capybara.extension_revision_grants set state='revoked'`.execute(f.kdb.db);
+    }),
+  ).rejects.toThrow(/after settlement/);
+  await attempt.check();
+  await sql`update capybara.extension_profile_leases set expires_at=clock_timestamp()`.execute(
+    f.db,
+  );
+  await expect(attempt.claim()).rejects.toThrow(CleanupFenceError);
+});
+
+it("fences secret-only rotation and restoration without leaking values into staged facts", async () => {
+  await using f = await fixture();
+  const p = await f.live();
+  const attempt = await f.store.reserve(p, 60000);
+  await f.txHost.run(async () => {
+    const db = f.kdb.db;
+    // org-filter: deployment-wide credential records use the platform sentinel.
+    await sql`insert into capybara.secrets(namespace,org_id,key,ciphertext) values ('kernel','_deployment','plugin-deployment-config:object-store-s3:secretAccessKey','old')`.execute(
+      db,
+    );
+    for (const value of ["new", "old"]) {
+      // org-filter: deployment-wide credential records use the platform sentinel.
+      await sql`update capybara.secrets set ciphertext=${Buffer.from(value)} where namespace='kernel' and org_id='_deployment' and key='plugin-deployment-config:object-store-s3:secretAccessKey'`.execute(
+        db,
+      );
+    }
+    const facts = await db
+      .selectFrom("extension_storage_cleanup_changes")
+      .select(["kind", "version", "sha512", "generation"])
+      .execute();
+    expect(facts).toEqual(
+      Array(3).fill({ kind: "credential", version: null, sha512: null, generation: null }),
+    );
+  });
+  expect(await f.policy()).toMatchObject({ state: "disabled", credential_generation: "2" });
+  await expect(attempt.claim()).rejects.toThrow(CleanupFenceError);
+});
+
+it("denies missing, stale or mismatched admission and a second claim from another transaction", async () => {
+  await using f = await fixture();
+  const p = await f.live();
+  for (const wrong of [
+    { alias: null },
+    { credential_tag: "f".repeat(64) },
+    { credential_generation: "2" },
+    { epoch: "3" },
+    { grant_generation: 9 },
+    { profile_generation: "2" },
+    { incarnation: randomUUID() },
+    { deployment: randomUUID() },
+  ])
+    await expect(f.store.reserve({ ...p, ...wrong }, 60000)).rejects.toThrow(CleanupFenceError);
+  const attempt = await f.store.reserve(p, 60000);
+  await sql`update capybara.extension_storage_cleanup_attempts set spent=true`.execute(f.db);
+  await expect(attempt.claim()).rejects.toThrow(CleanupFenceError);
+  await attempt.finish();
+});
+
+it("preserves global truncation semantics and withdraws cleanup on a bulk reset", async () => {
+  await using f = await fixture();
+  const p = await f.live();
+  const attempt = await f.store.reserve(p, 60000);
+  await sql`truncate capybara.extension_revision_grant_orgs`.execute(f.db);
+  expect(await f.policy()).toMatchObject({ state: "disabled", epoch: "2" });
+  await expect(attempt.claim()).rejects.toThrow(CleanupFenceError);
+});
