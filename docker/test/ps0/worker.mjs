@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { writeSync } from "node:fs";
+import { readSync, writeSync } from "node:fs";
 import { createRequire } from "node:module";
 
 assert.deepEqual(Object.keys(process.env), []);
@@ -59,4 +59,8 @@ for (const [method, sequence] of [
   assert.equal(result, "terminal");
 }
 writeSync(1, "OK\n");
+if (process.argv[2] === "output") {
+  assert.equal(readSync(0, Buffer.alloc(1)), 1);
+  writeSync(1, "unexpected\n");
+}
 setInterval(() => {}, 5000);

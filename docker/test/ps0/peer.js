@@ -18,11 +18,6 @@ server.listen(path, () => {
   console.log("listening");
 });
 readline.createInterface({ input: process.stdin }).on("line", (l) => {
-  if (l === "quit") process.exit(0);
-  if (l === "drop") {
-    current.destroy();
-    return;
-  }
   current.write(Buffer.from(l, "hex"));
 });
 setTimeout(() => process.exit(33), 90000).unref();

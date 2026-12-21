@@ -13,13 +13,22 @@ cleanup() {
 }
 trap cleanup EXIT
 phase=setup
-trap 'echo "PS0 failed during $phase" >&2' ERR
+trap 'echo "PS0 failed during $phase at prove.sh:$LINENO (exit $?)" >&2' ERR
 mkdir -p "$tmp/scratch/source" "$tmp/docker"
 git archive HEAD | tar -xf - -C "$tmp/scratch/source"
 cd "$tmp"
 export DOCKER_CONFIG="$tmp/docker"
 cp scratch/source/docker/test/ps0/* .
-python3 -B -m unittest
+phase=environment
+uname -srm
+docker version --format 'Docker client {{.Client.Version}} server {{.Server.Version}}'
+node --version
+python3 --version
+pnpm --version
+phase=controller
+cc -Wall -Werror test_events.c -o test_events 2>cc.err
+./test_events
+python3 -B -m unittest 2>unit.err
 python3 -B driver.py native 2>native.err
 phase=compile
 echo "Building kernel and SDK in temporary storage"
@@ -31,13 +40,15 @@ echo "Building kernel and SDK in temporary storage"
 phase=pin
 env -i PATH=/usr/bin:/bin curl -q --proto '=https' -fs --max-time 60 --max-filesize 10485760 \
   -o scratch/pin.tgz https://registry.npmjs.org/@capybara-hq/plugin-object-store-s3/-/plugin-object-store-s3-0.1.0-rc.18.tgz
+phase=archive-validation
 node verify.mjs >verify.log 2>&1
+phase=tree-verification
 python3 -B stage.py >stage.log 2>&1
 echo "Verified object-store-s3 rc.18 integrity, entry and six files"
 phase=build
 ctx=scratch/context
 mkdir -m 700 "$ctx/ipc"
-cp Dockerfile guard.c slot.c worker.mjs "$ctx/"
+cp Dockerfile guard.c slot.c events.h worker.mjs "$ctx/"
 chmod -R a+rX "$ctx/tree"
 chmod 644 "$ctx/worker.mjs"
 docker build --network none --iidfile image "$ctx" >build.log 2>&1

@@ -17,6 +17,7 @@
 #include <fcntl.h>
 #include <errno.h>
 #include <dirent.h>
+#include "events.h"
 #define OK(expr)                                                                                   \
   do {                                                                                             \
     if (!(expr)) {                                                                                 \
@@ -55,7 +56,8 @@ static int matches(const char *file, const char *expected) {
   fclose(f);
   return seen == 1 && match;
 }
-// Restrict the child before exec. guard.node seals syscall access across Node threads before import.
+// Restrict the child before exec. guard.node seals syscall access across Node threads before
+// import.
 static void lockfs() {
   OK(syscall(SYS_landlock_create_ruleset, NULL, 0, LANDLOCK_CREATE_RULESET_VERSION) >= 5);
   struct landlock_ruleset_attr rules = {.handled_access_fs = (1ULL << 16) - 1};
@@ -130,7 +132,7 @@ int main() {
     while (read(s, &op, 1) == 1) {
       if (op == 'q')
         return 0;
-      OK(op == 'r' || op == 's' || op == 'd' || op == 'l');
+      OK(op == 'r' || op == 's' || op == 'd' || op == 'o');
       unsigned long request[2];
       OK(recv(s, request, sizeof request, MSG_WAITALL) == sizeof request);
       session = request[0];
@@ -148,7 +150,8 @@ int main() {
         lockfs();
         for (int i = 3; i < 128; i++)
           OK(fcntl(i, F_GETFD) < 0);
-        char *args[] = {"node", "--v8-pool-size=1", "/app/worker.mjs", NULL};
+        char *args[] = {"node", "--v8-pool-size=1", "/app/worker.mjs", op == 'o' ? "output" : NULL,
+                        NULL};
         execve("/usr/local/bin/node", args, (char *[]){NULL});
         perror("node");
         _exit(64);
@@ -158,41 +161,44 @@ int main() {
       struct pollfd watch[] = {{p[1][0], POLLIN, 0}, {s, POLLIN, 0}, {p[2][0], POLLIN, 0}};
       int n = poll(watch, 3, 2000);
       char b[128] = {0};
-      int pass = n > 0 && watch[0].revents == POLLIN && read(p[1][0], b, sizeof(b)) == 3 &&
+      int pass = n == 1 && watch[0].revents == POLLIN && read(p[1][0], b, sizeof(b)) == 3 &&
                  !memcmp(b, "OK\n", 3);
+      enum event event = INVALID;
       if (pass) {
         dprintf(s, "registered %u %d %ld %ld\n", last + 1, pid, now() - start, mem());
-        int r = poll(watch, 3, op == 's' ? 150 : 30000);
-        if (op == 's')
-          OK(!r);
-        else if (op == 'l')
-          OK(r > 0 && watch[1].revents);
-        else
-          OK(r > 0 && read(s, b, 1) == 1 && b[0] == 'x');
+        // Only the output fixture waits on stdin. Release it after registration.
+        if (op != 'o' || write(p[0][1], "!", 1) == 1)
+          event = wait_event(watch, op == 's' ? 150 : 30000);
       }
       long stop = now();
       OK(!kill(pid, SIGKILL));
       int st;
       OK(waitpid(pid, &st, 0) == pid);
+      // After waitpid no writer survives. Forward only numeric guard diagnostics.
       if (!pass) {
-        dprintf(2, "failed wait status %d n %d revents %d %d %d\n", st, n, watch[0].revents,
-                watch[1].revents, watch[2].revents);
-        _exit(65);
+        char diagnostic[96] = {0};
+        int line, error;
+        if (fcntl(p[2][0], F_SETFL, O_NONBLOCK) == 0 &&
+            read(p[2][0], diagnostic, sizeof(diagnostic) - 1) > 0 &&
+            sscanf(diagnostic, "check failed line %5d errno %4d", &line, &error) == 2)
+          dprintf(2, "guard check failed line %d errno %d\n", line, error);
       }
-      OK(WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL);
       close(p[0][1]);
       close(p[1][0]);
       close(p[2][0]);
       // A retirement requires the exact wait above and an empty slot below.
-      last++;
       close(s);
       empty();
+      OK(pass && event != INVALID);
+      OK(WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL);
+      last++;
+      static const char *reasons[] = {"invalid", "deadline", "pipe", "cancel", "eof"};
       s = dial();
-      if (op == 'd') {
+      if (op == 'd' && event == CANCEL) {
         break;
       }
-      dprintf(s, "retired %lx %u %lx %lx %d %ld %ld\n", boot, last, session, lane, pid,
-              now() - stop, now() - start);
+      dprintf(s, "retired %lx %u %lx %lx %d %ld %ld %s\n", boot, last, session, lane, pid,
+              now() - stop, now() - start, reasons[event]);
     }
     close(s);
   }

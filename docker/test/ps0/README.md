@@ -14,12 +14,15 @@ synthetic progress without S3 credentials or storage traffic.
 The single-slot test first rejects a nonzero swap allowance. PID 1 checks the real resource
 limits before accepting work. It retains the Unix socket and passes three pipes to the child.
 Landlock applies before exec. The native addon applies seccomp to all threads before import.
-The driver tests normal retirement (`r`), watchdog expiry (`s`), a dropped acknowledgement
-(`d`) and peer restart (`l`). Python retains the outstanding request across peer replacement.
+The driver tests normal retirement (`r`), watchdog expiry (`s`), unexpected output after
+registration (`o`) and a dropped acknowledgement (`d`). It also kills the role during an
+ordinary `r` run. The supervisor must observe EOF and report retirement to the replacement
+peer with the same boot, generation, session, lane and worker PID. Python retains the
+outstanding request across peer replacement.
 The test also injects stale replies and requires verified removal after supervisor loss.
 
 Only a single-slot pass permits six slots. Three workers stay resident while three controls
 restart eight times. Memory readings are cgroup samples, not peaks. Registration includes
 provider checks. Retirement includes pipe cleanup and redial. Peer replacement adds the
 time to start a new peer. Timings exclude production RPC and real object storage.
-The workflow prints checks and measurements only. It publishes no images or artifacts.
+The workflow prints versions, measurements and classified diagnostics with check line numbers. It publishes no images or artifacts.

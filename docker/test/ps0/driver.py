@@ -3,12 +3,14 @@ import contextlib
 import json
 import pathlib
 import platform
+import re
 import secrets
 import select
 import struct
 import subprocess as sp
 import sys
 import time
+import traceback
 import uuid
 
 
@@ -18,6 +20,15 @@ def read(path):
 
 def d(*args):
     return sp.check_output(["docker", *args], timeout=25, text=True).strip()
+
+
+def check_failure(line):
+    match = re.fullmatch(
+        r"(slot|guard) check failed line ([0-9]{1,5}) errno ([0-9]{1,4})", line
+    )
+    if match:
+        return f"{match[1]}.c:{match[2]} errno={match[3]}"
+    return None
 
 
 def require_native(system, machine, daemon):
@@ -121,7 +132,7 @@ class Slot:
 
     def rm(self):
         if self.slot:
-            d("rm", "-f", "-v", self.slot)
+            remove_slot(self.slot)
 
     def peer(self):
         self.role = d(
@@ -170,14 +181,19 @@ class Slot:
         self.reg = int(line[3])
         self.live = int(line[4])
 
-    def accept(self, line, reconcile=False):
+    def accept(self, line, reconcile=False, reason="cancel"):
         """Only an exact retirement or same-boot reconciliation can discharge this debt."""
         if self.lost or not self.debt or line[1:5] != self.debt:
             return False
         if reconcile:
             if len(line) != 6 or line[0] != "ready":
                 return False
-        elif len(line) != 8 or line[0] != "retired" or line[5] != self.pid:
+        elif (
+            len(line) != 9
+            or line[0] != "retired"
+            or line[5] != self.pid
+            or line[8] != reason
+        ):
             return False
         self.debt = None
         return True
@@ -191,16 +207,33 @@ class Slot:
             return False
 
     def finish(self, op="r"):
-        if op == "l":
-            self.send("quit")
+        if op == "disconnect":
+            d("kill", self.role)
             self.proc.wait(3)
             self.peer()
-        elif op != "s":
+        elif op not in ("s", "o"):
             self.send("78")
         line = self.recv()
-        assert self.accept(line, op == "d")
+        reason = {"disconnect": "eof", "s": "deadline", "o": "pipe"}.get(op, "cancel")
+        assert self.accept(line, op == "d", reason)
         self.ack = line
         return int(line[6]) if op != "d" else None
+
+
+def remove_slot(cid, expected_refusal=False):
+    try:
+        output = sp.check_output(
+            ["docker", "logs", "--tail", "10", cid],
+            stderr=sp.STDOUT,
+            timeout=5,
+            text=True,
+        )
+        for line in output.splitlines():
+            diagnostic = check_failure(line)
+            if diagnostic:
+                print("expected refusal" if expected_refusal else "failure", diagnostic)
+    finally:
+        d("rm", "-f", "-v", cid)
 
 
 def swap_negative():
@@ -208,14 +241,16 @@ def swap_negative():
     bad[bad.index("201326593")] = str(201326592 + 10485760)
     name = "ps0-" + str(uuid.uuid4())
     cid = d("create", *bad, "--name", name, "--label", "ps0=" + name, img)
+    verified = False
     try:
         d("start", cid)
         assert d("wait", cid) == "61"
         log = d("logs", cid)
         assert "memory.swap.max=10485760" in log.splitlines() and "cpu.max=" not in log
+        verified = True
         print("Rejected 10485760-byte swap before worker launch")
     finally:
-        d("rm", "-fv", cid)
+        remove_slot(cid, expected_refusal=verified)
 
 
 def single():
@@ -223,8 +258,8 @@ def single():
     with contextlib.ExitStack() as ids:
         s = Slot(ids)
         print("cold_ms", s.cold, "idle_bytes", s.idle)
-        for op in ["r", "s", "d", "l", "r"]:
-            s.start(op)
+        for op in ["r", "s", "o", "d", "disconnect", "r"]:
+            s.start("r" if op == "disconnect" else op)
 
             try:
                 s.start()
@@ -239,7 +274,7 @@ def single():
                 "live_bytes",
                 s.live,
                 {
-                    "l": "reap_and_role_reconnect_ms",
+                    "disconnect": "reap_and_role_reconnect_ms",
                     "d": "reconciled_without_ack_latency",
                 }.get(op, "reap_and_redial_ms"),
                 s.finish(op),
@@ -259,7 +294,7 @@ def single():
 
         rejected(prev, "prior real ACK replay")
         for i, field in enumerate(["boot", "generation", "session", "lane"]):
-            forged = ["retired", *debt, s.pid, "1", "2"]
+            forged = ["retired", *debt, s.pid, "1", "2", "cancel"]
             forged[i + 1] = format(int(debt[i], 16) ^ 1, "x")
             rejected(forged, "wrong " + field)
         s.finish()
@@ -273,7 +308,7 @@ def single():
         assert d("inspect", "-f", "{{.State.Running}}", s.slot) == "false"
         s.stop_verified = True
         assert not s.replacement_allowed() and s.debt
-        assert not s.accept(["retired", *s.debt, s.pid, "1", "2"])
+        assert not s.accept(["retired", *s.debt, s.pid, "1", "2", "cancel"])
         print(
             "stopped but still present: replacement denied, ACK cannot clear lost supervisor"
         )
@@ -321,7 +356,8 @@ def six():
             print("standard_reap_ms", wave(slots[:3], lambda s: s.finish()))
 
 
-if __name__ == "__main__":
+def main():
+    global img
     if not __debug__:
         raise RuntimeError("Assertions must be enabled")
     require_native(
@@ -335,3 +371,25 @@ if __name__ == "__main__":
         assert d("image", "inspect", "--format", "{{.Architecture}}", img) == "amd64"
         {"single": single, "six": six}[phase]()
     print(phase, "PASS")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (
+        AssertionError,
+        OSError,
+        RuntimeError,
+        ValueError,
+        LookupError,
+        sp.SubprocessError,
+    ) as exc:
+        # Never serialize the exception message, process arguments or a raw frame.
+        frames = [
+            frame
+            for frame in traceback.extract_tb(exc.__traceback__)
+            if frame.filename == __file__
+        ]
+        number = frames[-1].lineno if frames else 0
+        print(f"PS0 {type(exc).__name__} at driver.py:{number}")
+        sys.exit(1)
