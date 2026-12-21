@@ -1,5 +1,11 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.209
+
+### Patch Changes
+
+- 4c61eb6: Connect isolated device-local providers to the gateway for hello, consent, service events and close. Validate the connection and its revision before publishing the first report and ready response.
+
 ## 0.1.0-rc.208
 
 ### Patch Changes
