@@ -7,12 +7,14 @@ import {
   type ExecStatus,
   type ExecTail,
   FileSystemGoneError,
+  isDeviceRequestNotSent,
   MAX_DEVICE_LIST_ENTRIES,
   MAX_DEVICE_SCAN_RESULTS,
   type OperationRules,
   parseOperationRules,
   SANDBOX_TAG_RE,
   SandboxGoneError,
+  SandboxOperationOutcomeUnknownError,
   SandboxScopeDeniedError,
   StaleFenceError,
   validateSandboxPathShape,
@@ -2487,10 +2489,22 @@ export const deviceAgent = {
 export async function followCommand(
   op: Extract<DockerWork, { method: "exec" }>,
   fields: Record<string, unknown>,
-  agent: ReturnType<typeof session>["agent"],
+  send: ReturnType<typeof session>["agent"],
   signal: AbortSignal,
 ) {
   const tag = op.req.tag;
+  // A refusal on a follow-up stream says nothing about the accepted start.
+  const agent: typeof send = async (...args) => {
+    try {
+      return await send(...args);
+    } catch (error) {
+      if (isDeviceRequestNotSent(error))
+        throw new SandboxOperationOutcomeUnknownError(
+          "The accepted command could not be followed.",
+        );
+      throw error;
+    }
+  };
   /** The whole retained output of a command that ended, window by window. */
   async function output(tag: string, maxOutputBytes: number) {
     const out = { stdout: "", stderr: "", truncated: false };
@@ -2515,7 +2529,7 @@ export async function followCommand(
   }
 
   // A repeated tag (a retry after a lost reply) answers the first start: followed alike.
-  acceptedValue(await agent("exec", fields, [tag]));
+  acceptedValue(await send("exec", fields, [tag]));
   const limit = performance.now() + op.req.timeoutMs + EXEC_SETTLE_MS;
   let status: ExecStatus;
   for (let wait = POLL_FIRST_MS; ; wait = Math.min(2 * wait, POLL_MAX_MS)) {

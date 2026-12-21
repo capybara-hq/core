@@ -10,7 +10,6 @@ import { runExec } from "../../kubernetes/exec.js";
 import { loadInClusterConnection } from "../../kubernetes/in-cluster.js";
 import type {
   NetworkPolicyManifest,
-  ObjectMeta,
   PersistentVolumeClaimManifest,
   PodManifest,
 } from "../../kubernetes/types.js";
@@ -22,7 +21,8 @@ import {
   policyDigest,
 } from "./attest.js";
 import { type DeviceKubernetesConfig, deviceObjects } from "./objects.js";
-import { checkPod, insist, ready, remove, type Session, waitFor } from "./session.js";
+import { ProbeCleanup, probeObjects } from "./probe-cleanup.js";
+import { checkPod, insist, ready, type Session, waitFor } from "./session.js";
 
 export type { DeviceProbeTargets };
 
@@ -87,7 +87,9 @@ export function deviceFixtures(
     delete s.runtimeClassName;
   });
   pod("cap-extra", (_, c) => c.securityContext?.capabilities?.add?.push("SYS_ADMIN"), true);
-  pod("cap-baseline-extra", (_, c) => c.securityContext?.capabilities?.add?.push("NET_RAW"));
+  pod("cap-baseline-extra", (_, c) =>
+    c.securityContext?.capabilities?.add?.push("NET_BIND_SERVICE"),
+  );
   pod("privilege-escalation", (_, c) =>
     Object.assign(c.securityContext ?? {}, { allowPrivilegeEscalation: true }),
   );
@@ -233,6 +235,7 @@ async function networkProbe(
   targets: DeviceProbeTargets,
   fixtures: ReturnType<typeof deviceFixtures>,
   pins: DevicePins,
+  cleanup: ProbeCleanup,
   placement: import("./session.js").RuntimePlacement,
 ) {
   const { client, namespace, signal } = s;
@@ -240,13 +243,12 @@ async function networkProbe(
   const { instance, egress, pvc, policies } = fixtures.objects;
   insist(deps.deploymentId);
   const other = deviceFixtures(deps.config, pins, deps.deploymentId).objects;
-  const cleanup: Array<(s: Session) => Promise<void>> = [];
-  function track(resource: Parameters<typeof remove>[1], meta: ObjectMeta) {
-    cleanup.unshift((session) => remove(session, resource, meta));
-  }
+  const plan = probeObjects(fixtures.objects, other);
+  const run = await cleanup.begin(plan);
+  let complete = false;
   async function start(body: PodManifest) {
     const pod = await pods.create(namespace, body, { signal });
-    track(pods, pod.metadata);
+    await cleanup.track(run, plan, "pods", pod.metadata);
     checkPod(pod, body, namespace, placement);
     return waitFor(s, deps.config.launchWaitMs, async () => {
       const current = await pods.get(namespace, body.metadata.name, { signal });
@@ -256,16 +258,24 @@ async function networkProbe(
     });
   }
   try {
-    track(
-      persistentVolumeClaims,
+    await cleanup.track(
+      run,
+      plan,
+      "persistentVolumeClaims",
       (await persistentVolumeClaims.create(namespace, pvc, { signal })).metadata,
     );
     for (const rule of [...policies, ...other.policies])
-      track(networkPolicies, (await networkPolicies.create(namespace, rule, { signal })).metadata);
+      await cleanup.track(
+        run,
+        plan,
+        "networkPolicies",
+        (await networkPolicies.create(namespace, rule, { signal })).metadata,
+      );
     const peer = (await start(other.egress)).status?.podIP;
     const proxy = (await start(egress)).status?.podIP;
     insist(proxy && peer && isIP(proxy) && isIP(peer) && proxy !== peer);
     const pod = await start(instance);
+    complete = true;
     const { host: api, port } = client.connection;
     const deadline = linkSignals([signal]);
     deadline.deadline(60000);
@@ -299,22 +309,16 @@ async function networkProbe(
   } finally {
     const clean = linkSignals();
     clean.deadline(60000);
-    let failed = false;
     try {
-      for (const fn of cleanup)
-        try {
-          await fn({
-            ...s,
-            signal: clean.signal,
-            check: async () => clean.signal.throwIfAborted(),
-          });
-        } catch {
-          failed = true;
-        }
+      await cleanup.finish(
+        { ...s, signal: clean.signal, check: async () => clean.signal.throwIfAborted() },
+        run,
+        plan,
+        complete,
+      );
     } finally {
       clean.dispose();
     }
-    insist(!failed);
   }
 }
 
@@ -361,8 +365,10 @@ export async function runDeviceProbe(deps: ProbeDeps, signal: AbortSignal): Prom
       insist(deps.deploymentId);
       const fixtures = deviceFixtures(deps.config, pins, deps.deploymentId);
       const s = { client, signal, namespace, check: async () => signal.throwIfAborted() };
+      const cleanup = new ProbeCleanup(deps, deps.deploymentId, uid);
+      await cleanup.recover(s);
       await admissionProbe(s, fixtures);
-      await networkProbe(s, deps, deps.targets, fixtures, pins, placement);
+      await networkProbe(s, deps, deps.targets, fixtures, pins, cleanup, placement);
       signal.throwIfAborted();
     } finally {
       await client.close();

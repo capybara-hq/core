@@ -132,6 +132,7 @@ import {
   KernelReadNotAdmitted,
   KernelReadUnsupported,
 } from "./kernel-read.js";
+import { hasKubernetesClusterLoss } from "./kubernetes/cluster-lost.js";
 import {
   type SandboxLease,
   SandboxLeases,
@@ -951,7 +952,14 @@ export class SandboxService {
       .executeTakeFirst();
     if (row === undefined) throw deviceNotFound();
     // The cloud key that created it was retired as dead: no use or create can succeed again.
-    if (row.engine_unauthorized_at !== null) throw deviceEngineUnauthorized();
+    if (row.engine_unauthorized_at !== null) {
+      if (
+        row.provider === "device-kubernetes" &&
+        (await hasKubernetesClusterLoss(this.db.db, orgId, deviceId))
+      )
+        throw deviceFilesLost();
+      throw deviceEngineUnauthorized();
+    }
     const provider = row.provider;
     const p = this.providers.forDevice(provider);
     if (!p || !(await this.selection.isOnInOrg(orgId, p.plugin))) throw deviceUnavailable(provider);
@@ -3530,10 +3538,11 @@ export class SandboxService {
   async destroyDevice(deviceId: string): Promise<void> {
     const row = await this.db
       .selectFrom("device_instances")
-      .select(["device_id", "provider"])
+      .selectAll()
       .where("device_id", "=", deviceId)
       .executeTakeFirst();
     if (!row) return;
+    if (row.provider === "device-kubernetes" && (await this.preserveClusterLoss(row))) return;
     const p =
       row.provider !== null
         ? this.providers.forDevice(row.provider)
@@ -3653,6 +3662,63 @@ export class SandboxService {
     }
   }
 
+  // Reset and erasure consume the same proof under the same device lock.
+  // A replacement cluster has no authority over the lost workspace.
+  @Transactional({ propagation: "requires_new" })
+  private async resetLostCluster(row: Row, lease: SandboxLease) {
+    const id = row.device_id;
+    await this.db
+      .selectFrom("orgs")
+      .select("id")
+      .where("id", "=", row.org_id)
+      .where("deleted_at", "is", null)
+      .forShare()
+      .executeTakeFirstOrThrow();
+    const device = await this.db
+      .selectFrom("devices")
+      .select(["engine_unauthorized_at", "kubernetes_lost_allocation_id"])
+      .where("org_id", "=", row.org_id)
+      .where("id", "=", id)
+      .where("provider", "=", "device-kubernetes")
+      .where("deleted_at", "is", null)
+      .forUpdate()
+      .executeTakeFirstOrThrow();
+    if (device.engine_unauthorized_at === null && device.kubernetes_lost_allocation_id === null)
+      return false;
+    if (!(await hasKubernetesClusterLoss(this.db.db, row.org_id, id)))
+      throw deviceEngineUnauthorized();
+    await this.db
+      .updateTable("device_instances")
+      .set({
+        generation: row.generation + 1,
+        fs_resets: row.fs_resets + 1,
+        fs_status: "none",
+        instance_limits: null,
+        suspended_at: null,
+        running_since: null,
+        destroyed_at: sql<Date>`now()`,
+        sweep_failed_at: null,
+      })
+      .where("org_id", "=", row.org_id)
+      .where("device_id", "=", id)
+      .where("generation", "=", row.generation)
+      .where("fs_resets", "=", row.fs_resets)
+      .where("status", "=", "none")
+      .where("fs_status", "=", "lost")
+      .returning("device_id")
+      .executeTakeFirstOrThrow();
+    await this.db
+      .updateTable("devices")
+      .set({ engine_unauthorized_at: null, kubernetes_lost_allocation_id: null })
+      .where("org_id", "=", row.org_id)
+      .where("id", "=", id)
+      .where("deleted_at", "is", null)
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    if (lease.signal.aborted) throw new SandboxLockLostError(id);
+    return true;
+  }
+
   /**
    * Starts the device over with empty files (after `device.files_lost`, or on request):
    * under the exclusive lease (waited for like {@link destroyDevice}) destroys any instance and
@@ -3684,6 +3750,10 @@ export class SandboxService {
       if (row.fs_resets > 0 && row.fs_status === "none" && row.status === "none") return;
       if (row.provider !== null && row.provider !== p.plugin) {
         throw deviceInstanceForeign(p.plugin, row.provider);
+      }
+      if (row.provider === "device-kubernetes") {
+        if (!(await lease.renew())) throw new SandboxLockLostError(deviceId);
+        if (await this.resetLostCluster(row, lease)) return;
       }
       const fence = { gen: row.generation };
       // the fenced increment first: the provider calls carry this holder's own token (§3.2)
@@ -4682,6 +4752,21 @@ export class SandboxService {
     else await p.impl.destroyFileSystemByName(deviceResourceName(id), signal);
   }
 
+  // Erasure needs the original lost instance to verify its handoff, even
+  // when the provider is no longer installed. Never issue a destruction receipt.
+  private async preserveClusterLoss(row: Row) {
+    const device = await this.db
+      .selectFrom("devices")
+      .select(["kubernetes_lost_allocation_id", "engine_unauthorized_at"])
+      .where("id", "=", row.device_id)
+      .where("org_id", "=", row.org_id)
+      .where("provider", "=", "device-kubernetes")
+      .executeTakeFirstOrThrow();
+    if (device.kubernetes_lost_allocation_id !== null) return true;
+    if (device.engine_unauthorized_at !== null) throw deviceEngineUnauthorized();
+    return false;
+  }
+
   /**
    * Under the lease: `instance` destroys the instance and marks the row `destroyed` (the file
    * system stays); `device` also destroys the file system and deletes the row.
@@ -4697,25 +4782,30 @@ export class SandboxService {
     // A gone device on the isolated device-local point: the kernel deletes the row itself, with
     // no provider call and its erasure unconfirmed (as a dial-in provider leaves an offline
     // machine's files), so the sweep neither fails nor retries it every tick.
-    // Cluster loss retires the ledger without proving file destruction. Never send
-    // a by-name delete to the replacement cluster, or record a destruction receipt.
-    const lost =
-      mode === "device" &&
-      row.provider === "device-kubernetes" &&
-      row.fs_status === "lost" &&
-      !row.handle &&
-      !row.fs_handle &&
-      !row.prev_handle &&
-      (await this.deviceGoneNow(row)) &&
-      !!(await this.db
-        .selectFrom("devices")
-        .select("id")
-        .where("org_id", "=", row.org_id)
-        .where("id", "=", id)
-        .where("provider", "=", row.provider)
-        .where("engine_unauthorized_at", "is not", null)
-        .executeTakeFirst());
-    const kernelOnly = lost || (direct && mode === "device" && (await this.deviceGoneNow(row)));
+    let kernelOnly = direct && mode === "device" && (await this.deviceGoneNow(row));
+    if (mode === "device" && row.provider === "device-kubernetes") {
+      if (await this.preserveClusterLoss(row)) return;
+      // A completed reset before the next create has no objects to destroy.
+      if (
+        row.fs_resets > 0 &&
+        row.status === "none" &&
+        row.fs_status === "none" &&
+        !row.handle &&
+        !row.fs_handle &&
+        !row.prev_handle &&
+        !row.prev_provider &&
+        (await this.deviceGoneNow(row))
+      ) {
+        const active = await this.db
+          .selectFrom("device_provider_allocations")
+          .select("allocation_id")
+          .where("org_id", "=", row.org_id)
+          .where("device_id", "=", id)
+          .where("state", "!=", "retired")
+          .executeTakeFirst();
+        kernelOnly = !active;
+      }
+    }
     // Only an interrupted create can be destroyed by name. A missing handle on
     // a running or suspended row cannot count as a successful provider response.
     if (mode === "instance" && !row.handle && row.status !== "creating")
@@ -4753,7 +4843,7 @@ export class SandboxService {
         UPDATE capybara.devices d SET files_destroyed_at = now() FROM removed r
         WHERE d.id = r.device_id AND d.org_id = r.org_id
           AND d.provider = r.provider AND r.provider = ${p.plugin}
-          AND d.demoted_from_provider IS NULL AND ${!lost && !servesDialIn(p)}
+          AND d.demoted_from_provider IS NULL AND ${!servesDialIn(p)}
           AND (d.deleted_at IS NOT NULL OR EXISTS (
             SELECT FROM capybara.orgs o WHERE o.id = d.org_id AND o.deleted_at IS NOT NULL
           ))
@@ -4782,21 +4872,33 @@ export class SandboxService {
   ): Expression<SqlBool> {
     // org-filter: a sweep condition fragment (a deleted device of any org, correlated to the
     // instance row), run only by candidates(), inside its asPlatform
-    return eb.or([
-      eb.exists(
-        eb
-          .selectFrom("devices")
-          .select("devices.id")
-          .whereRef("devices.id", "=", "device_instances.device_id")
-          .where("devices.deleted_at", "is not", null),
+    return eb.and([
+      eb.not(
+        eb.exists(
+          eb
+            .selectFrom("devices")
+            .select("devices.id")
+            .whereRef("devices.id", "=", "device_instances.device_id")
+            .whereRef("devices.org_id", "=", "device_instances.org_id")
+            .where("devices.kubernetes_lost_allocation_id", "is not", null),
+        ),
       ),
-      eb.exists(
-        eb
-          .selectFrom("orgs")
-          .select("orgs.id")
-          .whereRef("orgs.id", "=", "device_instances.org_id")
-          .where("orgs.deleted_at", "is not", null),
-      ),
+      eb.or([
+        eb.exists(
+          eb
+            .selectFrom("devices")
+            .select("devices.id")
+            .whereRef("devices.id", "=", "device_instances.device_id")
+            .where("devices.deleted_at", "is not", null),
+        ),
+        eb.exists(
+          eb
+            .selectFrom("orgs")
+            .select("orgs.id")
+            .whereRef("orgs.id", "=", "device_instances.org_id")
+            .where("orgs.deleted_at", "is not", null),
+        ),
+      ]),
     ]);
   }
 

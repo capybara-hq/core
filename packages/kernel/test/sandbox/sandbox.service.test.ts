@@ -783,6 +783,94 @@ describe("lost files", () => {
     expect(await row(id)).toBeUndefined();
   });
 
+  async function lostCluster() {
+    const plugin = "device-kubernetes";
+    const id = await seedDevice(raw, orgId, accountId, plugin);
+    const engine = randomUUID(),
+      deployment = randomUUID(),
+      allocation = randomUUID();
+    await sql`INSERT INTO capybara.device_kubernetes_engines(engine_id,deployment_id,cluster_uid,namespace,enrolled_by,retired_at,retired_reason)
+     VALUES(${engine},${deployment},${randomUUID()},'capybara-devices','operator',now(),'cluster_lost')`.execute(
+      raw,
+    );
+    await sql`INSERT INTO capybara.device_provider_allocations(org_id,allocation_id,device_id,provider,deployment_id,engine_id,profile_digest,resource_role,instance_generation,fence,credential_origin)
+     VALUES(${orgId},${allocation},${id},${plugin},${deployment},${engine},repeat('a',64),'workspace',gen_random_uuid(),1,'keyless')`.execute(
+      raw,
+    );
+    await sql`UPDATE capybara.device_provider_allocations SET state='retired' WHERE allocation_id=${allocation}`.execute(
+      raw,
+    );
+    await sql`INSERT INTO capybara.device_instances(device_id,org_id,provider,status,fs_status) VALUES(${id},${orgId},${plugin},'none','lost')`.execute(
+      raw,
+    );
+    await sql`UPDATE capybara.devices SET engine_unauthorized_at=now(),kubernetes_lost_allocation_id=${allocation} WHERE id=${id}`.execute(
+      raw,
+    );
+    const device = () =>
+      db.selectFrom("devices").selectAll().where("id", "=", id).executeTakeFirstOrThrow();
+    return { id, device, s: service(() => provider, plugin), allocation };
+  }
+
+  it("consumes the exact lost allocation once and retires an empty reset locally", async () => {
+    const { id, s, device, allocation } = await lostCluster();
+    await db
+      .updateTable("devices")
+      .set({ kubernetes_lost_allocation_id: randomUUID() })
+      .where("id", "=", id)
+      .execute();
+    await expect(use(s, id)).rejects.toMatchObject({ code: "device.engine_unauthorized" });
+    await expect(s.resetFileSystem(id, 0)).rejects.toMatchObject({
+      code: "device.engine_unauthorized",
+    });
+    expect((await row(id))?.fs_status).toBe("lost");
+    await db
+      .updateTable("devices")
+      .set({ kubernetes_lost_allocation_id: allocation })
+      .where("id", "=", id)
+      .execute();
+    await expect(use(s, id)).rejects.toMatchObject({ code: "device.files_lost" });
+    await s.resetFileSystem(id, 0);
+    await s.resetFileSystem(id, 0);
+    expect(await device()).toMatchObject({
+      engine_unauthorized_at: null,
+      kubernetes_lost_allocation_id: null,
+    });
+    expect(await row(id)).toMatchObject({ fs_status: "none", status: "none", fs_resets: 1 });
+    await db.updateTable("devices").set({ deleted_at: new Date() }).where("id", "=", id).execute();
+    await s.destroyDevice(id);
+    expect(await row(id)).toBeUndefined();
+    expect((await device()).files_destroyed_at).not.toBeNull();
+    expect(await ops()).toEqual([]);
+  });
+
+  it.each(["device", "org"])(
+    "preserves the loss proof for erasure after %s deletion",
+    async (kind) => {
+      const { id, s, device, allocation } = await lostCluster();
+      if (kind === "device")
+        await db
+          .updateTable("devices")
+          .set({ deleted_at: new Date() })
+          .where("id", "=", id)
+          .execute();
+      else
+        await db
+          .updateTable("orgs")
+          .set({ deleted_at: new Date() })
+          .where("id", "=", orgId)
+          .execute();
+      await expect(s.resetFileSystem(id, 0)).rejects.toThrow();
+      await s.destroyDevice(id);
+      await s.destroyInactive(later(8 * DAY));
+      expect(await device()).toMatchObject({
+        kubernetes_lost_allocation_id: allocation,
+        files_destroyed_at: null,
+      });
+      expect(await row(id)).toMatchObject({ fs_status: "lost", status: "none", fs_resets: 0 });
+      expect(await ops()).toEqual([]);
+    },
+  );
+
   it("resetFileSystem starts an empty workspace", async () => {
     const s = service();
     await writeIn(s, "a.txt", "old");

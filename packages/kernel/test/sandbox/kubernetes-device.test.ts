@@ -431,3 +431,206 @@ it("invalidates a successful probe when a target, admission input or pin changes
   expect(policyDigest({ ...config, imagePullSecret: "new" }, pins, targets)).not.toBe(digest);
   expect(policyDigest(config, { ...pins, agentDigest: "a".repeat(64) }, targets)).not.toBe(digest);
 });
+
+it("exposes the same enrollment provider to device creation and allocation", async () => {
+  const { SandboxModule } = await import("../../src/sandbox/sandbox.module.js");
+  const { DockerDispatchModule } = await import("../../src/sandbox/providers.module.js");
+  const { DevicesModule } = await import("../../src/devices/devices.module.js");
+  const { DeviceKubernetesEnrollment } = await import("../../src/sandbox/kubernetes/enrollment.js");
+  expect(Reflect.getMetadata("imports", DevicesModule)).toContain(SandboxModule);
+  const shared = Reflect.getMetadata("imports", SandboxModule).find((module: object) =>
+    Reflect.getMetadata("providers", module)?.includes(DeviceKubernetesEnrollment),
+  );
+  expect(shared).toBeDefined();
+  expect(Reflect.getMetadata("exports", shared)).toContain(DeviceKubernetesEnrollment);
+  expect(Reflect.getMetadata("exports", SandboxModule)).toContain(shared);
+  expect(Reflect.getMetadata("imports", DockerDispatchModule)).toContain(shared);
+  expect(Reflect.getMetadata("providers", DockerDispatchModule)).not.toContain(
+    DeviceKubernetesEnrollment,
+  );
+});
+
+it("requires a VAP-specific refusal for a capability allowed by baseline", () => {
+  const row = deviceFixtures(config, pins, id).negative.find(
+    (v) => v.name === "cap-baseline-extra",
+  );
+  expect(row).toMatchObject({
+    psa: false,
+    body: {
+      spec: {
+        containers: [
+          {
+            securityContext: {
+              capabilities: { add: expect.arrayContaining(["NET_BIND_SERVICE"]) },
+            },
+          },
+        ],
+      },
+    },
+  });
+});
+it.each(["status", "tail"])("preserves command debt after a refused %s stream", async (refused) => {
+  const { DeviceRequestNotSentError } = await import("@capybara-hq/plugin-sdk");
+  const { followCommand } = await import("../../src/sandbox/provider-transports/docker.js");
+  const op = {
+    method: "exec",
+    req: { tag: id, timeoutMs: 1000, maxOutputBytes: 1024 },
+  } as Parameters<typeof followCommand>[0];
+  const invoke = async (verb: string) => {
+    if (verb === refused) throw new DeviceRequestNotSentError("capacity");
+    if (verb === "status") return { state: "exited", exitCode: 0 };
+    return {
+      accepted: true,
+      pid: 1,
+      startTime: 1,
+      bootId: id,
+      incarnation: id,
+      startedAt: new Date().toISOString(),
+    };
+  };
+  await expect(followCommand(op, {}, invoke, signal)).rejects.toMatchObject({
+    sandboxOperationOutcomeUnknown: true,
+  });
+  await expect(
+    followCommand(
+      op,
+      {},
+      async () => {
+        throw new DeviceRequestNotSentError("capacity");
+      },
+      signal,
+    ),
+  ).rejects.toMatchObject({ notSent: true });
+});
+it("recovers a lost create reply without deleting a replacement or a foreign probe", async () => {
+  const { probeObjects, cleanProbe } = await import(
+    "../../src/sandbox/kubernetes/probe-cleanup.js"
+  );
+  const fake = await startFakeKubernetes();
+  const client = await clientFor(fake);
+  try {
+    const first = deviceFixtures(config, pins, id).objects;
+    const second = deviceFixtures(config, pins, id).objects;
+    const planned = probeObjects(first, second);
+    const session = { client, signal, namespace: ns, check };
+    await client.persistentVolumeClaims.create(ns, first.pvc);
+    for (const body of [...first.policies, ...second.policies])
+      await client.networkPolicies.create(ns, body);
+    const pod = await client.pods.create(ns, first.egress);
+    const saved = structuredClone(planned);
+    const persist = vi.fn(async () => {});
+    await expect(cleanProbe(session, randomUUID(), saved, persist)).rejects.toThrow();
+    expect(fake.objects("pods", ns)).toHaveLength(1);
+    const deletion = vi
+      .spyOn(client.pods, "delete")
+      .mockRejectedValueOnce(new Error("interrupted"));
+    await expect(cleanProbe(session, id, saved, persist)).rejects.toThrow();
+    expect(persist).toHaveBeenCalled();
+    expect(deletion).toHaveBeenCalledWith(
+      ns,
+      pod.metadata.name,
+      expect.objectContaining({ uid: pod.metadata.uid, gracePeriodSeconds: 1 }),
+    );
+    await client.pods.delete(ns, pod.metadata.name, gracefulDelete(pod.metadata.uid, signal));
+    const replacement = await client.pods.create(ns, first.egress);
+    await expect(cleanProbe(session, id, saved, persist)).rejects.toThrow();
+    expect((await client.pods.get(ns, pod.metadata.name)).metadata.uid).toBe(
+      replacement.metadata.uid,
+    );
+    await client.pods.delete(
+      ns,
+      pod.metadata.name,
+      gracefulDelete(replacement.metadata.uid, signal),
+    );
+    await cleanProbe(session, id, saved, persist);
+    expect(fake.objects("networkpolicies", ns)).toHaveLength(0);
+    expect(fake.objects("persistentvolumeclaims", ns)).toHaveLength(0);
+  } finally {
+    await client.close();
+    await fake.close();
+  }
+});
+
+it("reloads the durable plan on restart and retires it only after confirmed cleanup", async () => {
+  const { ProbeCleanup, probeObjects } = await import(
+    "../../src/sandbox/kubernetes/probe-cleanup.js"
+  );
+  const { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler } =
+    await import("kysely");
+  const { databaseHandles } = await import("../helpers/database.js");
+  const { createLogger } = await import("../../src/log.js");
+  const driver = new DummyDriver();
+  const cluster = randomUUID();
+  let saved: { run_id: string; objects: unknown } | undefined;
+  let settled = false;
+  let scheduled = false;
+  driver.acquireConnection = async () => ({
+    executeQuery: async <R>({ sql, parameters: p }: import("kysely").CompiledQuery) => {
+      if (sql.startsWith("INSERT")) {
+        expect(p.slice(0, 3)).toEqual([id, cluster, ns]);
+        saved = { run_id: String(p[3]), objects: JSON.parse(String(p[4])) };
+      } else if (sql.startsWith("SELECT")) {
+        expect(p).toEqual([id, cluster, ns]);
+        return { rows: saved ? [{ ...structuredClone(saved), settled, scheduled } as R] : [] };
+      } else if (sql.startsWith("UPDATE") && sql.includes("interval")) {
+        expect(p).toEqual([saved?.run_id, id, cluster, ns]);
+        expect(scheduled).toBe(false);
+        scheduled = true;
+      } else if (sql.startsWith("UPDATE") && saved) {
+        expect(p.slice(1)).toEqual([saved.run_id, id, cluster, ns]);
+        saved.objects = JSON.parse(String(p[0]));
+        return { rows: [{ run_id: saved.run_id } as R] };
+      } else if (sql.startsWith("DELETE")) {
+        expect(p).toEqual([saved?.run_id, id, cluster, ns]);
+        saved = undefined;
+      } else throw new Error("Unexpected probe ledger statement");
+      return { rows: [] };
+    },
+    streamQuery() {
+      throw new Error("Not streamed");
+    },
+  });
+  const pool = new Kysely<unknown>({
+    dialect: {
+      createDriver: () => driver,
+      createAdapter: () => new PostgresAdapter(),
+      createIntrospector: (d) => new PostgresIntrospector(d),
+      createQueryCompiler: () => new PostgresQueryCompiler(),
+    },
+  });
+  const deps = {
+    ...databaseHandles(pool, createLogger("error", { write: () => {} })),
+    config,
+    deploymentId: id,
+  };
+  const restart = () => new ProbeCleanup(deps, id, cluster);
+  const fake = await startFakeKubernetes();
+  const client = await clientFor(fake);
+  try {
+    const s = { client, signal, namespace: ns, check };
+    const first = deviceFixtures(config, pins, id).objects;
+    const plan = probeObjects(first, deviceFixtures(config, pins, id).objects);
+    const run = await restart().begin(plan);
+    expect(saved).toEqual({ run_id: run, objects: plan });
+    // The first sweep sees only 404s. The interrupted POST commits later.
+    await restart().recover(s);
+    expect(saved).toBeDefined();
+    expect(scheduled).toBe(true);
+    await restart().recover(s);
+    expect(saved).toBeDefined();
+    settled = true;
+    const pvc = await client.persistentVolumeClaims.create(ns, first.pvc);
+    vi.spyOn(client.persistentVolumeClaims, "delete").mockRejectedValueOnce(
+      new Error("interrupted"),
+    );
+    await expect(restart().recover(s)).rejects.toThrow("interrupted");
+    expect(saved?.objects).toContainEqual(expect.objectContaining({ uid: pvc.metadata.uid }));
+    await restart().recover(s);
+    expect(saved).toBeUndefined();
+    expect(fake.objects("persistentvolumeclaims", ns)).toHaveLength(0);
+  } finally {
+    await client.close();
+    await fake.close();
+    await pool.destroy();
+  }
+});
