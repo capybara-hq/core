@@ -1,14 +1,21 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { Inject, Injectable } from "@nestjs/common";
 import type { Selectable } from "kysely";
 import type { DeviceEnginePairingsTable } from "../../db/kernel-schema.js";
 import { audit } from "../../identity/audit.js";
+import { KernelConfigService } from "../../infra/config/kernel-config.service.js";
 import { KernelDb } from "../../infra/database/kernel-db.js";
 import { asPlatform } from "../../infra/database/org-scope.js";
 import { TransactionHost } from "../../infra/database/transaction-host.js";
 import { Transactional } from "../../infra/database/transactional.decorator.js";
 import { LockService } from "../../infra/lock/lock.service.js";
-import type { AttestAnswer, EngineMode } from "./attest-answer.js";
+import {
+  type AttestAnswer,
+  deviceEngineEnrollmentRefusal,
+  type EngineMode,
+} from "./attest-answer.js";
+import { measureDeviceEngine } from "./connection.js";
 import { DeviceEngineEnrollRefusal, refuseRoute } from "./refusal.js";
 
 export type EnginePairing = Selectable<DeviceEnginePairingsTable>;
@@ -31,6 +38,7 @@ export class DeviceEnginePairings {
     @Inject(KernelDb) private readonly database: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(LockService) private readonly locks: LockService,
+    @Inject(KernelConfigService) private readonly config: KernelConfigService,
   ) {}
 
   /** The record, read now (no cache); undefined before the first enrollment. */
@@ -127,7 +135,19 @@ export class DeviceEnginePairings {
    */
   async reenroll(answer: AttestAnswer, deploymentId: string): Promise<EnginePairing> {
     if (answer.deploymentId !== deploymentId) refuseRoute("deployment_mismatch");
-    return this.locks.run(PAIRING_LOCK, LOCK, () => this.writeEnrollment(answer));
+    const refused = deviceEngineEnrollmentRefusal(answer);
+    if (refused) refuseRoute(refused);
+    return this.locks.run(PAIRING_LOCK, LOCK, async ({ lost }) => {
+      // Repeat the measurement after confirmation and lock acquisition, before borrowing a DB connection.
+      const fresh = await measureDeviceEngine(this.config, lost);
+      lost.throwIfAborted();
+      if (fresh.deploymentId !== deploymentId || this.config.get().deployment.id !== deploymentId)
+        refuseRoute("deployment_mismatch");
+      const reason = deviceEngineEnrollmentRefusal(fresh);
+      if (reason) refuseRoute(reason);
+      if (!isDeepStrictEqual(answer, fresh)) refuseRoute("engine_changed");
+      return this.writeEnrollment(fresh);
+    });
   }
 
   @Transactional()

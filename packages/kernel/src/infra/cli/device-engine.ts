@@ -1,6 +1,9 @@
 import type { KernelConfig } from "../../config/schema.js";
 import type { KernelLogger } from "../../log.js";
-import type { AttestAnswer } from "../../sandbox/device-engine-pairing/attest-answer.js";
+import {
+  type AttestAnswer,
+  deviceEngineEnrollmentRefusal,
+} from "../../sandbox/device-engine-pairing/attest-answer.js";
 import { DeviceEnginePairingModule } from "../../sandbox/device-engine-pairing/device-engine-pairing.module.js";
 import { DeviceEnginePairings } from "../../sandbox/device-engine-pairing/pairings.js";
 import { DeviceEngineRoutes } from "../../sandbox/device-engine-pairing/routes.js";
@@ -42,7 +45,7 @@ export interface DeviceEngineCli {
   state(): Promise<DeviceEnginePairingState>;
   /** Attests once through sandbox-proxy and the guard (from inside a kernel container). */
   measure(signal: AbortSignal): Promise<DeviceEngineMeasurement>;
-  /** Writes the last measurement: only engine_tag, mode and generation change. */
+  /** Consumes the candidate and rechecks it under the enrollment lock before writing. */
   enroll(): Promise<DeviceEnginePairingState>;
   close(): Promise<void>;
 }
@@ -63,6 +66,7 @@ export async function openDeviceEngineCli(
   const pairings = app.get(DeviceEnginePairings);
   const routes = app.get(DeviceEngineRoutes);
   let measured: AttestAnswer | undefined;
+  let attempt = 0;
   const deploymentId = config.deployment.id;
   const state = () =>
     asPlatform("device engine pairing state for the CLI", async () => {
@@ -83,9 +87,13 @@ export async function openDeviceEngineCli(
   return {
     state,
     async measure(signal) {
+      measured = undefined;
+      const current = ++attempt;
       const answer = await routes.measure(signal);
-      measured = answer;
       const row = await asPlatform("device engine pairing for the CLI", () => pairings.read());
+      signal.throwIfAborted();
+      if (current !== attempt) throw new Error("Another measurement superseded this one");
+      measured = answer;
       return {
         mode: answer.mode,
         deploymentMatches: answer.deploymentId === deploymentId,
@@ -104,12 +112,15 @@ export async function openDeviceEngineCli(
       if (!measured) throw new Error("Measure the Engine before enrolling it");
       if (!deploymentId) throw new Error("deployment.id (CAPYBARA_DEPLOYMENT_ID) is not set");
       const answer = measured;
+      measured = undefined;
       // The CLI's own check, not only the command's: production wiring has no test-source seam,
       // so no path enrolls a guard that accepts requests without HAProxy's source header.
       if (answer.allowMissingSourceForTests)
         throw new Error(
           "The guard runs with DEVICE_ENGINE_ALLOW_MISSING_SOURCE_FOR_TESTS (tests only); remove it and restart the guard before enrolling",
         );
+      if (answer.deploymentId !== deploymentId || deviceEngineEnrollmentRefusal(answer))
+        throw new Error("The measured Engine does not meet the enrollment requirements");
       await asPlatform("device engine re-enrollment by the operator", () =>
         pairings.reenroll(answer, deploymentId),
       );

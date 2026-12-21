@@ -71,16 +71,21 @@ let i: FakeEngine;
 let relay: Awaited<ReturnType<typeof startProxyRelay>>;
 /**
  * The kernel test seam: whether the route accepts a guard that runs with the test-only source
- * opt-out. These guards run with it (no HAProxy sets x-capybara-src here); production has no seam
- * and refuses such a guard.
+ * opt-out. Manual enrollment uses separate guards requiring a proxy-supplied source.
  */
 const testSource = { accepted: true };
 let config: KernelConfig;
-const guards: Record<"paired" | "deviceOnly" | "sameDaemon" | "otherDeployment", string> = {
+const guards: Record<
+  "paired" | "deviceOnly" | "sameDaemon" | "otherDeployment" | "manual" | "shared" | "sharedWork",
+  string
+> = {
   paired: "",
   deviceOnly: "",
   sameDaemon: "",
   otherDeployment: "",
+  manual: "",
+  shared: "",
+  sharedWork: "",
 };
 const teardown: (() => Promise<unknown>)[] = [];
 
@@ -92,7 +97,10 @@ beforeAll(async () => {
   i = await startFakeEngine(tmp.dir, "i", ID_I);
   teardown.push(d.close, i.close);
   const keyPath = `${tmp.dir}/k`;
-  const guard = async (name: string, extra: { probeSocket?: string; deploymentId?: string }) => {
+  const guard = async (
+    name: string,
+    extra: { probeSocket?: string; deploymentId?: string; requireSource?: boolean },
+  ) => {
     const g = await startDeviceEngineGuard({
       ...OWNER,
       listen: `${tmp.dir}/${name}`,
@@ -103,10 +111,10 @@ beforeAll(async () => {
       images: IMAGES,
       ...(extra.probeSocket && { probeSocket: extra.probeSocket }),
       deadlines: { attestMs: 3_000, probeMs: 1_000 },
-      // Every test attests through these guards from one source (no x-capybara-src): the
+      // Each guard sees a single source throughout this file. The
       // default burst of 64 would refuse attest_rate partway through the file.
       limits: { attestBurst: 1_000_000 },
-      allowMissingSourceForTests: true,
+      allowMissingSourceForTests: !extra.requireSource,
     });
     teardown.push(g.close);
     return `${tmp.dir}/${name}`;
@@ -115,10 +123,12 @@ beforeAll(async () => {
   for (const [probe, engine] of [
     ["p1", i],
     ["p2", d],
+    ["p3", d],
   ] as const) {
     const p = await startEnginePeerProbe({
       ...OWNER,
       listen: `${tmp.dir}/${probe}`,
+      runtime: probe === "p3" ? "runsc" : "userns",
       engineSocket: engine.path,
       keyPath,
     });
@@ -127,6 +137,9 @@ beforeAll(async () => {
   guards.paired = await guard("g1", { probeSocket: `${tmp.dir}/p1` });
   guards.sameDaemon = await guard("g2", { probeSocket: `${tmp.dir}/p2` });
   guards.otherDeployment = await guard("g3", { deploymentId: OTHER_DEPLOYMENT });
+  guards.manual = await guard("g4", { requireSource: true });
+  guards.shared = await guard("g5", { requireSource: true, probeSocket: `${tmp.dir}/p3` });
+  guards.sharedWork = await guard("g6", { probeSocket: `${tmp.dir}/p3` });
   relay = await startProxyRelay(guards.paired);
   teardown.push(relay.close);
   config = KernelConfigSchema.parse({
@@ -172,6 +185,19 @@ beforeEach(async () => {
   });
 });
 afterEach(() => vi.restoreAllMocks());
+
+function sharedWithoutArmor() {
+  return {
+    ...defaultInfoD(),
+    OSType: "linux",
+    CpuCfsQuota: true,
+    CpuCfsPeriod: true,
+    MemoryLimit: true,
+    SwapLimit: true,
+    PidsLimit: true,
+    SecurityOptions: ["name=seccomp,profile=builtin"],
+  };
+}
 
 function defaultInfoD(): Record<string, unknown> {
   return {
@@ -672,39 +698,46 @@ describe("required facts", () => {
     });
   });
 
-  it("refuses business work while a pinned image is missing, and admits only that image's pull", async () => {
-    await seedRow({});
-    d.images.delete(EGRESS_IMAGE);
-    const { route } = await open(isolated);
-    const signal = new AbortController().signal;
-    await route.attest(signal);
-    await expectRefused(
-      route.send(wire("GET", `/v1.44/containers/${CONTAINER}/json`), signal),
-      "images_missing",
-    );
-    const reopened = await open(isolated);
-    await reopened.route.attest(signal);
-    await expectRefused(
-      reopened.route.send(
-        wire("POST", "/v1.44/images/create", { fromImage: "ghcr.io/other/image:latest" }),
+  it.each([false, true])(
+    "admits only a pinned pull when images are missing (shared without AppArmor %s)",
+    async (shared) => {
+      if (shared) {
+        relay.target(guards.sharedWork);
+        d.info = sharedWithoutArmor();
+      }
+      await seedRow({});
+      d.images.delete(EGRESS_IMAGE);
+      const { route } = await open(isolated);
+      const signal = new AbortController().signal;
+      await route.attest(signal);
+      await expectRefused(
+        route.send(wire("GET", `/v1.44/containers/${CONTAINER}/json`), signal),
+        "images_missing",
+      );
+      const reopened = await open(isolated);
+      await reopened.route.attest(signal);
+      await expectRefused(
+        reopened.route.send(
+          wire("POST", "/v1.44/images/create", { fromImage: "ghcr.io/other/image:latest" }),
+          signal,
+        ),
+        "request_refused",
+      );
+      const pulling = await open(isolated);
+      await pulling.route.attest(signal);
+      d.reply = (r) =>
+        r.path.startsWith("/v1.44/images/create")
+          ? jsonReply(200, `{"status":"Pulling"}\n{"status":"Downloaded"}\n`, "chunked")
+          : undefined;
+      await pulling.route.send(
+        wire("POST", "/v1.44/images/create", { fromImage: EGRESS_IMAGE }),
         signal,
-      ),
-      "request_refused",
-    );
-    const pulling = await open(isolated);
-    await pulling.route.attest(signal);
-    d.reply = (r) =>
-      r.path.startsWith("/v1.44/images/create")
-        ? jsonReply(200, `{"status":"Pulling"}\n{"status":"Downloaded"}\n`, "chunked")
-        : undefined;
-    await pulling.route.send(
-      wire("POST", "/v1.44/images/create", { fromImage: EGRESS_IMAGE }),
-      signal,
-    );
-    expect(d.business().map((r) => r.path)).toEqual([
-      `/v1.44/images/create?fromImage=${EGRESS_IMAGE}`,
-    ]);
-  });
+      );
+      expect(d.business().map((r) => r.path)).toEqual([
+        `/v1.44/images/create?fromImage=${EGRESS_IMAGE}`,
+      ]);
+    },
+  );
 
   it("sends inspect, unpause, stop, kill and remove without the pinned images, for this device's containers only", async () => {
     await seedRow({});
@@ -1159,6 +1192,33 @@ describe("attached execs", () => {
 });
 
 describe("enrollment", () => {
+  it("checks fresh shared proof on automatic enrollment, reconnect and before pulls", async () => {
+    const info = sharedWithoutArmor();
+    relay.target(guards.sharedWork);
+    d.images.clear();
+    d.info = { ...info, PidsLimit: false };
+    await expect(open(isolated)).rejects.toThrow();
+    expect(await row()).toBeUndefined();
+    d.info = info;
+    const first = await open(isolated);
+    const enrolled = await row();
+    expect(enrolled).toMatchObject({ mode: "paired", generation: 1, enrolled_by: "system" });
+    first.close();
+    const next = await open(isolated);
+    try {
+      const signal = new AbortController().signal;
+      d.info = { ...info, SwapLimit: false };
+      await expect(next.route.attest(signal)).rejects.toThrow();
+      await expect(
+        next.route.send(wire("POST", "/v1.44/images/create", { fromImage: EGRESS_IMAGE }), signal),
+      ).rejects.toThrow();
+      expect(d.business()).toEqual([]);
+      expect(await row()).toEqual(enrolled);
+    } finally {
+      next.close();
+    }
+  });
+
   it("enrolls automatically on the first fully successful attest, audited as the system", async () => {
     const opened = await open(isolated);
     const enrolled = await row();
@@ -1189,7 +1249,7 @@ describe("enrollment", () => {
   });
 
   it("refuses the human enrollment while a Docker device exists, deleted ones included, and changes nothing", async () => {
-    relay.target(guards.deviceOnly);
+    relay.target(guards.manual, true);
     const answer: AttestAnswer = await routes().measure(new AbortController().signal);
     const removeDevices = () =>
       asPlatform("test removes the Docker devices", () =>
@@ -1217,6 +1277,56 @@ describe("enrollment", () => {
       generation: 2,
     });
   });
+
+  it.each([false, true])(
+    "remeasures a shared Engine before a manual write (replacement %s)",
+    async (replace) => {
+      const previous = replace ? await seedRow({ tag: "b".repeat(64) }) : undefined;
+      const info = sharedWithoutArmor();
+      d.info = info;
+      relay.target(guards.shared, true);
+      const cli = await openDeviceEngineCli(config, {
+        logger: createLogger("error", { write: () => {} }),
+      });
+      const measure = () => cli.measure(new AbortController().signal);
+      try {
+        await expect(measure()).resolves.toMatchObject({
+          apparmor: false,
+          peerSharedRunsc: true,
+          allowMissingSourceForTests: false,
+        });
+        d.info = { ...info, MemoryLimit: false };
+        await expect(measure()).rejects.toThrow();
+        await expect(cli.enroll()).rejects.toThrow("Measure the Engine");
+        for (const change of [
+          { ID: randomUUID() },
+          { SecurityOptions: ["name=apparmor", "name=seccomp,profile=builtin"] },
+          { PidsLimit: false },
+        ]) {
+          d.info = info;
+          await measure();
+          d.info = { ...info, ...change };
+          await expect(cli.enroll()).rejects.toThrow();
+          expect(await row()).toEqual(previous);
+          expect(await audits()).toEqual([]);
+          await expect(cli.enroll()).rejects.toThrow("Measure the Engine");
+        }
+        d.info = info;
+        await measure();
+        const before = relay.dials;
+        await expect(cli.enroll()).resolves.toMatchObject({
+          enrolled: true,
+          mode: "paired",
+          generation: replace ? 2 : 1,
+        });
+        expect(relay.dials).toBe(before + 1);
+        expect(await audits()).toHaveLength(1);
+        expect(d.business()).toEqual([]);
+      } finally {
+        await cli.close();
+      }
+    },
+  );
 
   it("refuses the CLI enrollment of a guard with the test-only source opt-out, with no test seam", async () => {
     // The CLI opens its own app: production wiring, no DEVICE_ENGINE_TEST_SOURCE override.
@@ -1338,7 +1448,7 @@ describe("enrollment", () => {
 
   it("re-enrolls by a human: only engine_tag, mode and generation change, no other row is touched", async () => {
     const seeded = await seedRow({ tag: "b".repeat(64), mode: "paired" });
-    relay.target(guards.deviceOnly);
+    relay.target(guards.manual, true);
     const answer: AttestAnswer = await routes().measure(new AbortController().signal);
     // Any insert, update or delete on another kernel table (the 0279 and 0282 cleanup, stop
     // and allocation tables included) fails the re-enrollment.
@@ -1392,6 +1502,7 @@ describe("enrollment", () => {
         },
       },
     ]);
+    relay.target(guards.deviceOnly);
     // After the human re-enrollment the device-only placement works again.
     await expect(suspendCall(await open(inProcess({ value: true })))).resolves.toEqual({
       value: null,

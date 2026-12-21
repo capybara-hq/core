@@ -19,10 +19,12 @@ import {
   testSourceRefusal,
 } from "./attest-answer.js";
 import {
+  configured,
   ENGINE_CALL_DEADLINE_MS,
   GuardConnection,
   IMAGE_PULL_DEADLINE_MS,
   MAX_ENGINE_RESPONSE,
+  measureDeviceEngine,
 } from "./connection.js";
 import { DeviceEnginePairings } from "./pairings.js";
 import {
@@ -713,15 +715,6 @@ async function requirementOf(placement: EnginePlacement): Promise<EngineRequirem
   return { mode: "device-only", runtime: placement.runtime };
 }
 
-function configured(config: KernelConfigService) {
-  const c = config.get();
-  const secret = c.sandbox.engineGuard.callerSecret;
-  const deploymentId = c.deployment.id;
-  const url = c.sandbox.dockerEngine.url;
-  if (!secret || !deploymentId || !url) return undefined;
-  return { secret, deploymentId, origin: new URL(url).origin };
-}
-
 /**
  * Builds the production {@link DockerRoute} per dispatch (spec §5: no state outlives it). The
  * placement policy and the configuration are checked before any dial. C5 wires it into the
@@ -852,13 +845,6 @@ export class DeviceEngineRoutes {
    * again. No placement policy and no record comparison: the operator decides from what it shows.
    */
   async measure(signal: AbortSignal): Promise<AttestAnswer> {
-    const settings = configured(this.config);
-    if (!settings) refuseRoute("route_unconfigured");
-    const connection = await GuardConnection.open(settings.origin, signal);
-    try {
-      return await connection.attest(settings.secret, signal);
-    } finally {
-      connection.close();
-    }
+    return measureDeviceEngine(this.config, signal);
   }
 }
