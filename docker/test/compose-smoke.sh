@@ -141,6 +141,7 @@ WEB_PORT="$(node -e 'const s = require("node:net").createServer().listen(0, "127
 # The database values are the quickstart's: compose builds every URL from them.
 # The guard reads the caller secret from a file bind mount (it is read-only). World-readable
 # here so uid 10003 reads it on any host; a deployment makes it 0400 and owned by 10003.
+MASTER_KEY="$(head -c 32 /dev/urandom | base64)"
 CALLER_SECRET="$(head -c 32 /dev/urandom | base64)"
 CALLER_SECRET_FILE="$TMP/device_engine_caller_secret"
 printf '%s' "$CALLER_SECRET" >"$CALLER_SECRET_FILE"
@@ -154,7 +155,7 @@ POSTGRES_PASSWORD=$(head -c 18 /dev/urandom | base64 | tr -d '/+=')
 CAPYBARA_DB_OWNER_PASSWORD=$(hex 24)
 CAPYBARA_DB_RUNTIME_PASSWORD=$(hex 24)
 CAPYBARA_DB_PROVISIONER_PASSWORD=$(hex 24)
-CAPYBARA_MASTER_KEY=$(head -c 32 /dev/urandom | base64)
+CAPYBARA_MASTER_KEY=$MASTER_KEY
 CAPYBARA_S3_ACCESS_KEY=$(hex 12)
 CAPYBARA_S3_SECRET_KEY=$(hex 24)
 CAPYBARA_INIT_ADMIN_LOGIN=$ADMIN
@@ -201,6 +202,11 @@ const defaults = read(process.argv[2]);
 const login = (url) => decodeURIComponent(new URL(url).username);
 for (const role of ["init", "api", "worker", "gateway"]) {
   const env = defaults[role].environment;
+  assert.equal(Object.hasOwn(env, "CAPYBARA_MASTER_KEY"), false, role);
+  assert.equal(env.CAPYBARA_MASTER_KEY_FILE, "/run/secrets/master_key", role);
+  assert.equal(Object.hasOwn(env, "CAPYBARA_SANDBOX__ENGINE_GUARD__CALLER_SECRET"), false, role);
+  assert.equal(env.CAPYBARA_SANDBOX__ENGINE_GUARD__CALLER_SECRET_FILE,
+    role === "init" ? undefined : "/run/secrets/kernel_caller_secret", role);
   assert.equal(env.CAPYBARA_DB__RLS, "enforce", role);
   assert.equal(login(env.CAPYBARA_DB__URL), "capybara_runtime", role);
   // the bootstrap review preseed (plan task 1.3f) reaches init and every kernel role
@@ -405,6 +411,18 @@ dc up -d --scale worker=2
 wait_healthy postgres valkey seaweedfs api worker gateway web
 [ "$(db_roles_exit)" = "0" ] || fail "db-roles exited with $(db_roles_exit)"
 [ "$(init_exit)" = "0" ] || fail "init exited with $(init_exit)"
+# Include the stopped init and every scaled worker. Never print inspect data on failure.
+for role in api worker gateway web init; do
+  ids="$(dc ps -a -q "$role")"
+  [ -n "$ids" ] || fail "missing $role for secret inspection"
+  while read -r id; do
+    metadata="$(docker inspect "$id")"
+    if [[ "$metadata" == *"$MASTER_KEY"* || "$metadata" == *"$CALLER_SECRET"* ]]; then
+      fail "$role exposes a kernel secret in docker inspect"
+    fi
+  done <<<"$ids"
+done
+unset metadata
 split_roles "init" dc
 init_log_has "Every active extension login is ready" || fail "init did not reconcile every extension login"
 # The serving roles hold runtime sessions; init has exited, so nothing connects as the owner

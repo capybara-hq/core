@@ -44,6 +44,7 @@ Create `.env` from `.env.example` with the eleven required values generated. Run
 on the Docker host (do not paste it into `.env`: compose does not run `$(...)`):
 
 ```bash
+umask 077
 grep -vE '^(POSTGRES_PASSWORD|CAPYBARA_DB_(OWNER|RUNTIME|PROVISIONER)_PASSWORD|CAPYBARA_MASTER_KEY|CAPYBARA_S3_ACCESS_KEY|CAPYBARA_S3_SECRET_KEY|CAPYBARA_SETUP_TOKEN|CAPYBARA_DEPLOYMENT_ID|CAPYBARA_DEVICE_ENGINE_CALLER_SECRET|CAPYBARA_DOCKER_GID)=' \
   .env.example > .env
 {
@@ -65,6 +66,15 @@ grep '^CAPYBARA_DEVICE_ENGINE_CALLER_SECRET=' .env | cut -d= -f2- | tr -d '\n' \
 sudo chown 10003:10003 secrets/device_engine_caller_secret
 sudo chmod 0400 secrets/device_engine_caller_secret
 ```
+
+Keep `.env` at mode 0600. Compose copies two values into the container writable layer at
+creation. The master key goes to `/run/secrets/master_key` in init, api, worker and gateway.
+The caller secret goes to `/run/secrets/kernel_caller_secret` in api, worker and gateway.
+Each file has mode 0400 and belongs to the service user (uid 10001, or root for init).
+The web container gets neither. No extra host file is needed for these copies.
+Protect access to the Docker daemon and its storage, including stopped containers and exports.
+Database URLs still contain passwords visible in container metadata. Compose builds them from
+the database passwords and init checks them before migration.
 
 What the values are:
 
@@ -2332,8 +2342,11 @@ services:
   gateway: { environment: *extra-env }
 ```
 
-The master key is read at start, so each step below takes effect only after every replica has
-restarted with it. Without downtime, in this order:
+For Compose, recreate each replica after every change to either key. A restart reuses the
+old file. Use `docker compose up -d --no-deps --force-recreate <service>` one service at a time,
+preserving any worker scale options. The temporary previous-key environment variable above
+is visible to Docker inspection. To avoid this, supply its JSON through a private
+`CAPYBARA_MASTER_KEY_PREVIOUS_FILE` instead. Without downtime, in this order:
 
 1. **Back up** the current key and the database. Generate the new key: `openssl rand -base64 32`.
 2. **Teach every replica the new key.** Keep `masterKey` unchanged and set
