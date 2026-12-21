@@ -146,14 +146,17 @@ export class DeviceEnginePairings {
       const reason = deviceEngineEnrollmentRefusal(fresh);
       if (reason) refuseRoute(reason);
       if (!isDeepStrictEqual(answer, fresh)) refuseRoute("engine_changed");
-      return this.writeEnrollment(fresh);
+      return this.writeEnrollment(fresh, lost);
     });
   }
 
   @Transactional()
-  private async writeEnrollment(answer: AttestAnswer): Promise<EnginePairing> {
+  private async writeEnrollment(answer: AttestAnswer, lost: AbortSignal): Promise<EnginePairing> {
+    lost.throwIfAborted();
     const row = await this.locked();
+    lost.throwIfAborted();
     const count = await this.dockerDeviceCount();
+    lost.throwIfAborted();
     if (count.devices > 0) throw new DeviceEngineEnrollRefusal(count);
     if (!row) {
       const inserted = await this.database.db
@@ -173,6 +176,7 @@ export class DeviceEnginePairings {
         action: "device_engine.enrolled",
         detail: { mode: inserted.mode, generation: inserted.generation, enrolledBy: "operator" },
       });
+      lost.throwIfAborted();
       return inserted;
     }
     if (row.deployment_id !== answer.deploymentId) refuseRoute("deployment_mismatch");
@@ -199,6 +203,7 @@ export class DeviceEnginePairings {
         enrolledBy: "operator",
       },
     });
+    lost.throwIfAborted();
     return updated;
   }
 

@@ -11,6 +11,7 @@ import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { type KernelConfig, KernelConfigSchema } from "../../src/config/schema.js";
 import { startEnginePeerProbe } from "../../src/extensions/isolated/engine-peer-probe.js";
+import * as identityAudit from "../../src/identity/audit.js";
 import { openDeviceEngineCli } from "../../src/infra/cli/device-engine.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
@@ -1445,6 +1446,66 @@ describe("enrollment", () => {
     expect(await audits()).toEqual([]);
     expect(d.business()).toEqual([]);
   });
+
+  it.each([
+    { existing: false, stage: "count" },
+    { existing: true, stage: "count" },
+    { existing: false, stage: "audit" },
+    { existing: true, stage: "audit" },
+  ])(
+    "rolls back manual pairing on deployment lock loss at $stage (existing=$existing)",
+    async ({ existing, stage }) => {
+      if (existing) await seedRow({ tag: "b".repeat(64), mode: "paired" });
+      const before = await row();
+      const prior = await audits();
+      relay.target(guards.manual, true);
+      const answer = await routes().measure(new AbortController().signal);
+      const lease = new AbortController();
+      const lock = k.app.get(LockService);
+      const run = lock.run.bind(lock);
+      vi.spyOn(lock, "run").mockImplementation((key, opts, fn) =>
+        run(key, opts, (handle) =>
+          fn(key === "device-engine-pairing" ? { ...handle, lost: lease.signal } : handle),
+        ),
+      );
+      let reached!: () => void;
+      let resume!: () => void;
+      const entered = new Promise<void>((resolve) => {
+        reached = resolve;
+      });
+      const gate = new Promise<void>((resolve) => {
+        resume = resolve;
+      });
+      const service = pairings();
+      if (stage === "count") {
+        const count = service.dockerDeviceCount.bind(service);
+        vi.spyOn(service, "dockerDeviceCount").mockImplementationOnce(async () => {
+          const result = await count();
+          reached();
+          await gate;
+          return result;
+        });
+      } else {
+        const audit = identityAudit.audit;
+        vi.spyOn(identityAudit, "audit").mockImplementation(async (db, event) => {
+          await audit(db, event);
+          if (event.action === (existing ? "device_engine.reenrolled" : "device_engine.enrolled")) {
+            reached();
+            await gate;
+          }
+        });
+      }
+      const pending = service.reenroll(answer, DEPLOYMENT);
+      await Promise.race([entered, pending]);
+      const error = new Error("deployment lock lost");
+      lease.abort(error);
+      resume();
+      const result = await pending.catch((reason: unknown) => reason);
+      expect(await row()).toEqual(before);
+      expect(await audits()).toEqual(prior);
+      expect(result).toBe(error);
+    },
+  );
 
   it("re-enrolls by a human: only engine_tag, mode and generation change, no other row is touched", async () => {
     const seeded = await seedRow({ tag: "b".repeat(64), mode: "paired" });

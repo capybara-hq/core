@@ -1934,8 +1934,9 @@ api / worker / gateway ── internal "sandbox" network ──► sandbox-proxy
 
 #### AppArmor and shared runsc
 
-Device-only and separate Docker Engines require AppArmor,
-including a dedicated userns isolation Engine. Without AppArmor the only eligible layout uses
+The device Engine requires AppArmor in device-only and dual-Engine deployments.
+The separate userns isolation Engine has no AppArmor requirement. If the device Engine
+lacks AppArmor, the only eligible layout uses
 the same authenticated Engine for extensions, device instances and egress proxies. All three
 must use runsc. Both guards must independently verify the runtime path with exactly
 `--oci-seccomp`, builtin seccomp, cgroup v2 and its controllers. Docker SELinux labelling is

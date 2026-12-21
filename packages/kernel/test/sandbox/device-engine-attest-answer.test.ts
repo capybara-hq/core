@@ -198,6 +198,66 @@ describe("manual pairing under the deployment lock", () => {
     peerDistinct: false,
     peerSharedRunsc: true,
   });
+  const config = {
+    get: () => ({
+      deployment: { id: answer.deploymentId },
+      sandbox: {
+        engineGuard: { callerSecret: "test" },
+        dockerEngine: { url: "http://guard" },
+      },
+    }),
+  };
+  it.each(["connection acquisition", "row lock", "device count"])(
+    "stops before writing when the lease expires during %s",
+    async (stage) => {
+      const lease = new AbortController();
+      const error = new Error("deployment lock lost");
+      const count = vi.fn(async () => {
+        if (stage === "device count") lease.abort(error);
+        return { devices: 0, orgs: 0 };
+      });
+      const updateTable = vi.fn();
+      const pairings: DeviceEnginePairings = Object.assign(
+        Object.create(DeviceEnginePairings.prototype),
+        {
+          config,
+          locks: {
+            run: async (
+              _key: string,
+              _opts: unknown,
+              fn: (handle: { lost: AbortSignal }) => Promise<unknown>,
+            ) => fn({ lost: lease.signal }),
+          },
+          txHost: {
+            run: (fn: () => Promise<unknown>) => {
+              if (stage === "connection acquisition") lease.abort(error);
+              return fn();
+            },
+          },
+          locked: async () => {
+            expect(stage).not.toBe("connection acquisition");
+            if (stage === "row lock") lease.abort(error);
+            return { deployment_id: answer.deploymentId, generation: 4 };
+          },
+          dockerDeviceCount: count,
+          database: { db: { updateTable } },
+        },
+      );
+      const open = vi.spyOn(GuardConnection, "open").mockResolvedValue(
+        Object.assign(Object.create(GuardConnection.prototype), {
+          attest: async () => measured,
+          close: vi.fn(),
+        }),
+      );
+      try {
+        await expect(pairings.reenroll(measured, answer.deploymentId)).rejects.toBe(error);
+        expect(count).toHaveBeenCalledTimes(stage === "device count" ? 1 : 0);
+        expect(updateTable).not.toHaveBeenCalled();
+      } finally {
+        open.mockRestore();
+      }
+    },
+  );
   it.each([0, 3])(
     "requires an unchanged fresh production measurement at generation %d",
     async (generation) => {
@@ -206,15 +266,7 @@ describe("manual pairing under the deployment lock", () => {
       const pairings: DeviceEnginePairings = Object.assign(
         Object.create(DeviceEnginePairings.prototype),
         {
-          config: {
-            get: () => ({
-              deployment: { id: answer.deploymentId },
-              sandbox: {
-                engineGuard: { callerSecret: "test" },
-                dockerEngine: { url: "http://guard" },
-              },
-            }),
-          },
+          config,
           locks: {
             run: async (
               _key: string,
