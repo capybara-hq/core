@@ -14,6 +14,7 @@ import {
 import { isolationTestSeams } from "../../dist/isolation/kernel.js";
 import { replicaOps } from "../../dist/isolation/replica-ops.js";
 import { login } from "../../dist/kernel-helpers.js";
+import { commandFailure, refusal, roleFailure } from "./diagnostics.ts";
 
 const store = "object-store-s3";
 const reply = (value) => process.stdout.write(`PS6 ${JSON.stringify(value)}\n`);
@@ -29,16 +30,30 @@ for await (const line of lines) {
   const { op, arg } = JSON.parse(line);
   try {
     if (op === "start") {
-      const config = KernelConfigSchema.parse(arg.config);
+      let phase = "config";
+      let setup;
+
       try {
+        const config = KernelConfigSchema.parse(arg.config);
+        const seams = isolationTestSeams({ net: arg.net }, [store]);
+        phase = "startup";
         app = await startKernelApp(config, {
           env: {},
-          logger: createLogger("error"),
+          logger: createLogger("error", {
+            write(line) {
+              // Activation failures can be folded into a generic startup refusal.
+              const record = JSON.parse(line);
+              if (record.msg === "installed extension not loaded" && record.plugin === store)
+                setup = roleFailure(record.err, "extension setup");
+            },
+          }),
           bootstrap: { dir: "/bootstrap" },
-          [KERNEL_ISOLATION_TEST_SEAMS]: isolationTestSeams({ net: arg.net }, [store]),
+          [KERNEL_ISOLATION_TEST_SEAMS]: seams,
         });
       } catch (error) {
-        reply({ value: { refusal: error.message, listened } });
+        reply({
+          value: { refusal: refusal(error?.message) ?? roleFailure(error, phase), setup, listened },
+        });
         break;
       }
       ops = replicaOps(app);
@@ -66,6 +81,6 @@ for await (const line of lines) {
       reply({ value: await ops.run("objects", [arg]) });
     } else throw new Error("Unexpected replica command");
   } catch (error) {
-    reply({ error: error.message });
+    reply({ error: commandFailure(error) });
   }
 }

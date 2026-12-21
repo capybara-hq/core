@@ -5,7 +5,6 @@ import {
   bootstrapPinInputs,
   extractExtensionPackage,
   freshBootstrapReview,
-  loadBootstrapManifest,
   readExtensionPackage,
 } from "@capybara-hq/kernel";
 import { bootstrapFileName, SDK_VERSION } from "@capybara-hq/plugin-sdk";
@@ -58,11 +57,20 @@ export async function fixture(dir: string) {
     integrity,
     required: true,
   };
-  const builtin = { schemaVersion: 1 as const, plugins: [pin] };
-  const manifest = await loadBootstrapManifest({ builtin });
+  // npm pins require marketplace provenance even for a fully offline directory.
+  const file = join(dir, "bootstrap.json");
+  await writeFile(
+    file,
+    JSON.stringify({
+      schemaVersion: 1,
+      marketplace: { url: "https://example.test/plugins.git", commit: "0".repeat(40) },
+      plugins: [pin],
+    }),
+  );
+  const manifest = await manifests.readBootstrapManifest(file);
   // Only the offline reviewer substitutes its built-in manifest. The real kernels
   // read the matching file from their own container filesystem.
-  const read = vi.spyOn(manifests, "readBootstrapManifest").mockResolvedValue(builtin);
+  const read = vi.spyOn(manifests, "readBootstrapManifest").mockResolvedValue(manifest);
   const inputs = await bootstrapPinInputs(
     manifest,
     new Map([[store, bytes]]),
@@ -85,7 +93,6 @@ export async function fixture(dir: string) {
   await writeFile(join(app, "treeDigest"), identity.treeDigest);
   await mkdir(join(dir, "bootstrap"));
   await writeFile(join(dir, "bootstrap", bootstrapFileName(pin)), bytes);
-  await writeFile(join(dir, "bootstrap.json"), JSON.stringify(builtin));
   return {
     review,
     identity,

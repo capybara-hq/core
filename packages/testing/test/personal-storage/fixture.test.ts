@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { loadBootstrapManifest } from "@capybara-hq/kernel";
 import { expect, it } from "vitest";
 import { checkTree } from "../../../kernel/src/extensions/isolated/personal-store/admission.js";
 import { personalStoragePlacement } from "../../../kernel/src/extensions/personal-storage.js";
@@ -11,6 +12,16 @@ it("binds the synthetic npm pin to a complete personal review and the exact slot
   const dir = await mkdtemp(join(tmpdir(), "ps6-"));
   try {
     const { candidate, identity, review } = await fixture(dir);
+    const manifest = await loadBootstrapManifest({ manifestFile: join(dir, "bootstrap.json") });
+    expect(manifest.plugins).toMatchObject([
+      {
+        source: "npm",
+        npm: identity.npm,
+        integrity: identity.integrity,
+        version: identity.version,
+        required: true,
+      },
+    ]);
     checkTree(join(dir, "app/extension"), identity.treeDigest);
     expect(review.entries[0]?.display?.personalStorage?.treeDigest).toBe(identity.treeDigest);
     expect(review.complete).toBe(true);

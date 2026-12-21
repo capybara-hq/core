@@ -1,7 +1,8 @@
 import { expect, it } from "vitest";
 import { resolveUpstreamTarget } from "../../../kernel/src/extensions/isolated/pg-upstream-target.js";
 import { StorageTraffic } from "../storage-gateway.js";
-import { createOwned, diagnostic, roleMounts, slotMount } from "./containers.js";
+import { createOwned, roleMounts, slotMount } from "./containers.js";
+import { commandFailure, diagnostic, refusal, roleFailure, safeReport } from "./diagnostics.ts";
 
 it("counts a bucket DeleteObjects request even though no key appears in its URL", () => {
   const traffic = new StorageTraffic();
@@ -73,4 +74,33 @@ it("mounts the SCRAM socket read-only on the role and only IPC on either supervi
     path: socket,
     port: 5432,
   });
+});
+
+it("reports only fixed stages and reasons, never a bootstrap path or rejected value", () => {
+  const err = new Error(
+    'invalid bootstrap manifest /private/key: marketplace: required when an entry has source "npm"',
+  );
+  expect(roleFailure(err, "startup")).toBe("bootstrap manifest: invalid manifest");
+  const nested = new Error("Extension policy inventory is unavailable during startup", {
+    cause: new Error("Unexpected storage archive /private/file"),
+  });
+  expect(roleFailure(nested, "startup")).toBe("bootstrap pin: archive mismatch");
+  const socket = new Error("ENOENT: secret /private/socket");
+  socket.stack =
+    "Error: private\n    at checkDirectory (file:///private/secret/personal-store.js:180:7)";
+  expect(roleFailure(socket, "startup")).toBe("storage slot: missing file or socket");
+  expect(roleFailure(new Error("postgres://user:password@host/private"), "config")).toBe(
+    "config: unknown failure",
+  );
+});
+
+it("rejects untrusted diagnostic suffixes and keeps gate refusals separate from causes", () => {
+  expect(safeReport("database: verification failed")).toBe("database: verification failed");
+  expect(safeReport("database: verification failed private")).toBe("unknown failure");
+  expect(commandFailure(new Error("invalid storage key: private"))).toBe("invalid storage key");
+  const message = "Object storage readiness failed during backend";
+  expect(refusal(`${message} private`)).toBe(message);
+  const wrapper = new Error("another issue", { cause: new Error(message) });
+  expect(refusal(wrapper.message)).toBeUndefined();
+  expect(roleFailure(wrapper, "startup")).not.toContain(message);
 });

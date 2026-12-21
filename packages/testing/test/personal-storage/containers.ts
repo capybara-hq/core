@@ -8,6 +8,7 @@ import { expect } from "vitest";
 import type { ObjectCommand } from "../../src/isolation/replica-ops.js";
 import { waitFor } from "../../src/kernel-helpers.js";
 import type { Gateway } from "../storage-gateway.js";
+import { commandFailure, diagnostic, refusal, safeReport } from "./diagnostics.ts";
 import { fixture } from "./fixture.js";
 
 const run = promisify(execFile);
@@ -57,14 +58,6 @@ export async function createOwned(
   return name;
 }
 
-export function diagnostic(text: string) {
-  if (/Cannot find (module|package)|ERR_MODULE_NOT_FOUND/.test(text)) return "missing module";
-  if (/EACCES|permission denied/i.test(text)) return "permission denied";
-  if (/ECONNREFUSED/.test(text)) return "connection refused";
-  if (/timeout|timed out/i.test(text)) return "timeout";
-  if (/ZodError/.test(text)) return "invalid configuration";
-  return "unknown failure";
-}
 const limits = [
   "--network",
   "none",
@@ -96,6 +89,7 @@ export type Fault = "absent" | "wrong role" | "wrong pin" | "legacy" | "endpoint
 interface Startup {
   port?: number;
   refusal?: string;
+  setup?: string;
   listened: boolean;
 }
 export function assertRefusal(fault: Fault, startup: Startup) {
@@ -251,13 +245,7 @@ export async function images(dir: string, cleanup: AsyncDisposableStack) {
           } catch {
             throw new Error("Malformed role response");
           }
-          if (result.error) {
-            const known =
-              /^(?:storage\.unavailable|Isolated RPC (?:handler failed|call refused)|invalid storage key)|not served by this revision/.exec(
-                result.error,
-              );
-            throw new Error(known?.[0] ?? diagnostic(result.error));
-          }
+          if (result.error) throw new Error(commandFailure(result.error));
           return result.value;
         }
       } finally {
@@ -283,18 +271,14 @@ export async function images(dir: string, cleanup: AsyncDisposableStack) {
           200,
         );
     };
-    if (startup.refusal) {
-      const known =
-        /Required object storage object-store-s3 is unavailable \(setup_failed\)|Object storage readiness failed during (?:grant_unverified|backend)|Personal storage profile needs an approved required installation/.exec(
-          startup.refusal,
-        );
-      startup.refusal = known?.[0] ?? diagnostic(startup.refusal);
-    }
+    if (startup.refusal !== undefined)
+      startup.refusal = refusal(startup.refusal) ?? safeReport(startup.refusal);
+    if (startup.setup !== undefined) startup.setup = safeReport(startup.setup);
     if (fault) {
       assertRefusal(fault, startup);
       await idle();
     } else {
-      expect(startup.refusal).toBeUndefined();
+      expect(startup.refusal, startup.setup).toBeUndefined();
       expect(startup.listened).toBe(true);
       expect(startup.port).toBeGreaterThan(0);
       expect(await ask("admission")).toMatchObject({
