@@ -1853,7 +1853,8 @@ When trying the [Quickstart](../../README.md#quickstart), install `model-fake`, 
 
 Compose sets device-docker's `runtime` to `runc`: the plugin defaults to gVisor (`runsc`), which a
 stock Docker daemon does not have. Every device then shares the host kernel, which suits one
-organization or a trusted deployment. For gVisor, install the runtime and merge this
+organization or a trusted deployment. For paired devices install the reviewed gVisor
+[release-20261221.0](https://github.com/google/gvisor/releases/tag/release-20261221.0) and merge this
 registration into `/etc/docker/daemon.json`
 without changing the default runtime or other entries.
 

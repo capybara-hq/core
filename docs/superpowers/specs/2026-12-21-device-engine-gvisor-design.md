@@ -36,7 +36,7 @@ Do not weaken an enforcing host to meet these prerequisites.
 | Check | Paired (isolated) | Device-only |
 | --- | --- | --- |
 | Common | Engine ≥26.0.0, builtin seccomp, cgroup v2 | Same |
-| Runtime | runsc with effective `--oci-seccomp`, distinct peer, Docker labeling off | Keep AppArmor for both runtimes and the existing runsc check when selected |
+| Runtime | path-registered runsc, runtimeArgs exactly `["--oci-seccomp"]`, distinct peer, Docker labeling off | Keep AppArmor for both runtimes and the existing runsc check when selected |
 | AppArmor | Report availability only | Required |
 
 - On each attest, use the guard's existing connection and peer proof. In `engine-identity.ts`
@@ -61,8 +61,8 @@ Do not weaken an enforcing host to meet these prerequisites.
   [Docker reports configuration](https://github.com/moby/moby/blob/v26.1.3/daemon/info_unix.go#L47-L65).
   Moby 26.1.3 copies path and args
   but omits shim type and options from this response. A shim-only registration lacks the
-  required path. Reject explicit shim fields if present and verify their absence in daemon.json
-  during provisioning. The trusted operator verifies the release digest and executable. The guard cannot
+  required path. [Moby validates mutually exclusive runtime forms](https://github.com/moby/moby/blob/v26.1.3/daemon/runtime_unix.go#L127-L158).
+  Still reject explicit shim keys if reported. The trusted operator verifies the release digest and executable. The guard cannot
   hash it or defend against a hostile host administrator.
 - Show mode, peer result, seccomp, cgroup v2, runsc with OCI seccomp, userns, image readiness,
   Docker labeling in paired mode and AppArmor's role in `device-engine enroll` and `doctor isolation`.
@@ -89,7 +89,9 @@ For each paired sandbox incarnation, including restart, require the pinned super
 `version` self-probe before any untrusted command. Read `uname(2)` directly, never via a workspace
 executable. Return the observed kernel release and version to the kernel. Require the exact
 [qualified gVisor identity](https://github.com/google/gvisor/blob/55fa800150e1c2a54cd06935164f49b210ece63f/pkg/sentry/kernel/version/version.go)
-for the reviewed release (for example `4.19.0-gvisor` and its matching version string).
+for release-20261221.0 (`4.19.0-gvisor` and its fixed version string). Keep the reviewed
+release table beside the agent pin. Exclude RDMA's `5.15.0-gvisor` and the `4.4.0` identity
+[before ee08a593ac](https://github.com/google/gvisor/commit/ee08a593ac).
 Pin the updated image and agent digest together. Bind the result to full ID and start time,
 reprobe on reuse across replicas, and refuse missing evidence, changed incarnation or mismatch
 before dispatch. Never trust a stale device flag. This detects accidental runc substitution,
@@ -130,7 +132,9 @@ lacks runsc. Confirm builtin seccomp and the actual runtime on a matching test h
    [doctor and enrollment procedure](../../deploy/README.md#conversation-sandboxes) inside the API
    container. Confirm measured facts before accepting enrollment.
 
-### Upgrade and rollback
+### Coordinated deployment and rollback
+
+These are runtime deployment constraints. There is no stored format migration.
 
 Existing pairs keep their tag and generation. No re-enrollment is needed for this update.
 On Ubuntu without Docker labeling the new `selinuxLabelingOff` fact is true. Old kernels reject
@@ -153,9 +157,10 @@ Run the paired suite on Anolis 8 with SELinux disabled, Linux 4.18, systrap
 ([gVisor platform](https://gvisor.dev/docs/architecture_guide/intro/)), cgroup v2 and the systemd
 cgroup driver. Record exact versions. Prove reload preserves co-located services, enroll, inspect
 both containers, confirm supervisor identity, seccomp denial, workspace persistence after recreation,
-skills access, cancellation and egress restrictions. On a disposable Engine substitute runc behind
-the runsc registration and verify no user command runs. Exercise the supervisor mismatch separately
-if runc rejects the flag before startup. Refuse labeling on even under permissive SELinux.
+skills access, cancellation and egress restrictions. On a disposable Engine use a wrapper at the
+registered path that drops the leading `--oci-seccomp` and execs runc with the remaining arguments.
+Require a successful container start followed by supervisor identity refusal before any user
+command. Direct runc rejects the flag too early to exercise the probe. Refuse labeling on even under permissive SELinux.
 Repeat Ubuntu paired and device-only regressions. Gate rollout on live results.
 
 ## AGENTS.md rules touched
