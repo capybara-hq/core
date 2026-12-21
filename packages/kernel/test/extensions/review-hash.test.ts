@@ -12,6 +12,9 @@ import {
 } from "../../src/extensions/review-hash.js";
 import type { RevisionGrant } from "../../src/extensions/revision-grants.js";
 import { privateEndpointReview } from "../../src/net/private-endpoints.js";
+import { unmarkedProviders } from "../helpers/unmarked-provider.js";
+
+unmarkedProviders();
 
 /**
  * The reviewed display and its hash (plan task 1.2e): stable for the same review, different when
@@ -139,7 +142,7 @@ describe("revisionReviewHash", () => {
       });
     const set = named("docker", "Run");
     const display = reviewDisplay(input({ set }));
-    expect(display.catalog).toBe(17);
+    expect(display.catalog).toBe(18);
     expect(hash({ set })).not.toBe(revisionReviewHash({ ...display, catalog: 16 }));
     expect(hash({ set })).not.toBe(hash({ set: named("other", "Run") }));
     expect(hash({ set })).not.toBe(hash({ set: named("docker", "Execute") }));
@@ -288,13 +291,15 @@ describe("reviewDisplay", () => {
 
   describe("full-access rows against the forcing keys the previous grant still serves", () => {
     const server = "execution.full-access:server";
-    const provider = "execution.provider.unsupported:model-provider@2";
+    const provider = "execution.provider.unsupported:model-provider@999";
     const modelSet = buildPermissionSet({
-      provides: ["model-provider@2"],
+      provides: ["model-provider@999"],
       config: { deployment: [] },
       tables: [],
       permissions: {},
-      purposes: new Map([["provides:model-provider@2", { zh: "提供模型", en: "Provides models" }]]),
+      purposes: new Map([
+        ["provides:model-provider@999", { zh: "提供模型", en: "Provides models" }],
+      ]),
     });
     const previousFor = (over: Partial<RevisionGrant> = {}): RevisionGrant => {
       const rows = grantPurposeRows(modelSet, { fullAccess: { server: [provider] } }).rows;

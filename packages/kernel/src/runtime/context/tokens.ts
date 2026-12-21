@@ -1,4 +1,10 @@
-import type { ContentBlock, ModelMessage, ModelRequest } from "@capybara-hq/plugin-sdk";
+import {
+  type ContentBlock,
+  type EmbedRequest,
+  ModelError,
+  type ModelMessage,
+  type ModelRequest,
+} from "@capybara-hq/plugin-sdk";
 import { IMAGE_TOKENS, pdfTokens } from "./build.js";
 
 /** 文档按「字节数 ÷ 3」估算。 */
@@ -131,4 +137,19 @@ export function calibrate(
 /** Token estimate of a text of `bytes` UTF-8 bytes read as ASCII (the rule above: ÷ 4, rounded up). */
 export function textBytesTokens(bytes: number): number {
   return Math.ceil(bytes / 4);
+}
+
+/** Validate the entire batch against the resolved listing before either provider tier runs. */
+export function checkEmbeddingInput(
+  request: EmbedRequest,
+  limit: number | undefined,
+  count = estimateTextTokens,
+): void {
+  if (limit === undefined || !Number.isSafeInteger(limit) || limit < 1)
+    throw new ModelError("invalid_request", "Missing or invalid embedding token limit");
+  for (const text of request.input) {
+    const tokens = typeof text === "string" ? count(text) : NaN;
+    if (!Number.isSafeInteger(tokens) || tokens < 0 || tokens > limit)
+      throw new ModelError("invalid_request", "Invalid or oversized embedding input");
+  }
 }

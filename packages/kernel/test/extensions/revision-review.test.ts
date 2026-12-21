@@ -111,6 +111,21 @@ const review = (over: Partial<RevisionReviewInput> = {}) =>
   });
 
 describe("buildRevisionReview: re-consent matrix", () => {
+  it("continues a model provider without its former server exception", () => {
+    const set = buildPermissionSet({
+      provides: ["model-provider@2"],
+      config: { deployment: [] },
+      tables: [],
+      permissions: {},
+      purposes: new Map([["provides:model-provider@2", network]]),
+    });
+    const realms = { server: ["execution.provider.unsupported:model-provider@2"] };
+    const purposes = grantPurposeRows(set, { fullAccess: realms }).rows;
+    const previous = previousGrant({ realms, purposes, keys: purposes.map((row) => row.key) });
+    const result = review({ set, previous, host: "available" });
+    expect(result.consent).toEqual({ kind: "continuity" });
+    expect(result.acknowledge).toEqual([]);
+  });
   it("continues an unchanged revision from the same verified publisher, with nothing to acknowledge", () => {
     const r = review();
     expect(r.consent).toEqual({ kind: "continuity" });

@@ -42,10 +42,12 @@ async function tempDir(): Promise<string> {
 }
 
 describe("isolationTestSeams", () => {
-  it("admits the named model archive", () => {
-    const admission = { model: { modelProviderFixture: true as const } };
-    expect(isolationTestSeams({ admission }, ["model"])).toEqual({ admission });
-    expect(admissionPoints(admission.model)).toEqual(["model-provider@2"]);
+  it("rejects the removed model admission flag", () => {
+    expect(() =>
+      isolationTestSeams({ admission: { model: { modelProviderFixture: true } } as never }, [
+        "model",
+      ]),
+    ).toThrow("must be a known flag");
   });
   it("asks for nothing without admission or net", () => {
     expect(isolationTestSeams({}, ["a"])).toBeUndefined();

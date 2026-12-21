@@ -14,6 +14,9 @@ import {
 } from "../../src/extensions/review-hash.js";
 import { checkAcknowledgement, type RevisionReview } from "../../src/extensions/revision-review.js";
 import { KERNEL_ISOLATION_TEST_SEAMS } from "../../src/lifecycle/tokens.js";
+import { unmarkedProviders } from "../helpers/unmarked-provider.js";
+
+unmarkedProviders();
 
 /**
  * The isolation test seam in the execution decision (tests only, #1519): the points derived from
@@ -23,14 +26,14 @@ import { KERNEL_ISOLATION_TEST_SEAMS } from "../../src/lifecycle/tokens.js";
  */
 
 const purpose = { en: "Serves models", zh: "提供模型" };
-const PROVIDER = "execution.provider.unsupported:model-provider@2";
+const PROVIDER = "execution.provider.unsupported:model-provider@999";
 const providerSet = buildPermissionSet({
-  provides: ["model-provider@2"],
+  provides: ["model-provider@999"],
   config: { deployment: [] },
   tables: [],
   permissions: { network: ["api.example.com"] },
   purposes: new Map([
-    ["provides:model-provider@2", purpose],
+    ["provides:model-provider@999", purpose],
     ["permissions.network:api.example.com", purpose],
   ]),
 });
@@ -52,7 +55,7 @@ describe("executionDecision without the isolation test seam", () => {
   it("keeps an unmarked provider in server full access with its provider forcing key", () => {
     expect(PROVIDER_KEYS).toEqual([
       "permissions.network:api.example.com",
-      "provides:model-provider@2",
+      "provides:model-provider@999",
     ]);
     expect(executionDecision({ keys: PROVIDER_KEYS, server: true, host: "available" })).toEqual({
       kind: "code",
@@ -77,11 +80,11 @@ describe("executionDecision without the isolation test seam", () => {
     });
     // Only the catalog changes this existing review. An old confirmation cannot be replayed.
     expect(revisionReviewHash({ ...display, catalog: 12 })).toBe(
-      "review:v1:1374909f3f2793cad6ce2f6c6d6710a2daf0c7fc466ff7f8f15416fa3c5d0400",
+      "review:v1:6815146d8481f53d0a035595460435ae09dde89513e891ff9464a6cfba8f8f5a",
     );
     const previous = revisionReviewHash({ ...display, catalog: 13 });
     expect(previous).toBe(
-      "review:v1:55496c98c34dc55a7a94af5df318bdd26cfd68b2ac0ab93a641d3827b4106a65",
+      "review:v1:3d82aece82174b5d35850452adb88f24a436825fcdeb4e7681fa9275a867403c",
     );
     const hash = revisionReviewHash(display);
     expect(revisionReviewHash(reviewDisplay(review({ testIsolatedPoints: undefined })))).toBe(hash);
@@ -100,7 +103,7 @@ describe("executionDecision without the isolation test seam", () => {
 });
 
 describe("executionDecision with the isolation test seam", () => {
-  const points = ["model-provider@2"];
+  const points = ["model-provider@999"];
 
   it("places the named fixture point's server isolated", () => {
     expect(
@@ -180,14 +183,14 @@ describe("executionDecision with the isolation test seam", () => {
     // a point it does not name still forces
     expect(
       executionDecision({
-        keys: ["provides:channel@1", ...PROVIDER_KEYS],
+        keys: ["provides:model-provider@998", ...PROVIDER_KEYS],
         server: true,
         host: "available",
         testIsolatedPoints: points,
       }).server,
     ).toEqual({
       mode: "full-access",
-      forcingKeys: ["execution.provider.unsupported:channel@1"],
+      forcingKeys: ["execution.provider.unsupported:model-provider@998"],
     });
   });
 
@@ -259,7 +262,7 @@ describe("testIsolatedPointsFor", () => {
   it("accepts no free-form point and no inherited name", () => {
     expect(
       testIsolatedPointsFor(
-        seams({ p: { points: ["model-provider@2"], pushProviderFixture: "yes" } }),
+        seams({ p: { points: ["model-provider@999"], pushProviderFixture: "yes" } }),
         "p",
       ),
     ).toBeUndefined();
@@ -302,7 +305,7 @@ describe("the device access seam entry (5.1e)", () => {
       mode: "full-access",
       forcingKeys: [LOOPBACK, SITE, SERVICE],
     });
-    expect(decide([NETWORK, SERVICE], ["model-provider@2"]).server).toEqual({
+    expect(decide([NETWORK, SERVICE], ["model-provider@999"]).server).toEqual({
       mode: "full-access",
       forcingKeys: [SERVICE],
     });
@@ -330,7 +333,7 @@ describe("the device access seam entry (5.1e)", () => {
 
   it("keeps the hostServices rule without the seam, and for any other seam point", () => {
     // production: the service key forces the server; a host key alone forces it by this rule
-    for (const points of [undefined, ["model-provider@2"], ["device-provider@2"]]) {
+    for (const points of [undefined, ["model-provider@999"], ["device-provider@2"]]) {
       const hostOnly = decide([SERVICE, HOST], points);
       expect(hostOnly.server).toEqual({ mode: "full-access", forcingKeys: [SERVICE] });
       expect(hostOnly.device).toEqual({ mode: "full-access", forcingKeys: [HOST] });

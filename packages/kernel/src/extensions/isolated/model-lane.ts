@@ -85,8 +85,7 @@ export type ModelRefusalReason =
   | "credential_schema"
   | "media_facts"
   | "image_info"
-  | "embedding_info"
-  | "token_count";
+  | "embedding_info";
 
 /** `agent.model_unavailable` with the refusal's bounded reason, in the message and on `reason`. */
 export class IsolatedModelRefusal extends ApiError {
@@ -600,7 +599,6 @@ export function bindIsolatedModelProvider(
     async list(opts: Options = {}) {
       return (await resultRequest(
         { method: "listModels" },
-        () => refused("token_count"),
         dispatch(host, lanes, "listModels", opts, project, section.name),
       )) as ModelInfo[];
     },
@@ -627,14 +625,13 @@ export function bindIsolatedModelProvider(
       if (!info) refusedLogged(host, "generateImage", "image_info");
       return (await resultRequest(
         { method: "generateImage", info, request },
-        () => refused("token_count"),
         dispatch(host, lanes, "generateImage", opts, project, section.name),
       )) as ImageGenerateResult;
     },
     embedding(request, opts: Options) {
-      const info = validEmbeddingInfo(
-        resolved(opts, request.model, "embedding", "embed").embedding,
-      );
+      const embedding = resolved(opts, request.model, "embedding", "embed").embedding;
+      if (!positiveCount(embedding?.maxInputTokens)) throw modelError("invalid_request");
+      const info = validEmbeddingInfo(embedding);
       if (!info) refusedLogged(host, "embed", "embedding_info");
       return { info, dispatch: dispatch(host, lanes, "embed", opts, project, section.name) };
     },

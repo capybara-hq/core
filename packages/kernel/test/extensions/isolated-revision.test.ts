@@ -1060,7 +1060,7 @@ describe("an isolated model provider's setup checks", () => {
   const model = (roles: ServingRole[] = ["api", "worker"]) =>
     fixture(roles, undefined, undefined, undefined, undefined, {
       section: modelSection,
-      grant: { modelProviderFixture: true },
+      grant: {},
       reviewed: { plugin: "isolated", version: "1.0.0", sha512: "a".repeat(128) },
       codecSinkBudget: new CodecSinkBudget(),
     });

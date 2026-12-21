@@ -18,7 +18,7 @@ export interface ModelDiagnostic {
 }
 
 export function noteModelFailure(d: ModelDiagnostic | undefined, error: unknown) {
-  if (!d?.log || !isModelError(error)) return;
+  if (!d?.log || !isModelError(error) || error.kind === "aborted") return;
   const stage = d.stage ?? (error.kind === "timeout" ? "deadline" : "dispatch");
   d.log.warn("Isolated model call failed", {
     plugin: d.plugin,

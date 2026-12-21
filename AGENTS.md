@@ -114,7 +114,7 @@ Each line is a rule you must not miss; a linked `Rules from AGENTS.md` skill sec
   building. [replay-evals](.agents/skills/replay-evals/SKILL.md)
 - **Extensions:** each revision runs under its own grant, isolated or full access per reviewed realm
   (no in-process fallback). Isolated and in-process revisions can register policy hooks. Both fail closed.
-  Only in-process revisions with server full access register model providers. Failed isolation refuses
+  Both tiers can register model providers. Failed isolation refuses
   activation. No restarts. Migrations expand, then contract. Hooks observe or deny. Org calls carry effective config. [writing-extensions](.agents/skills/writing-extensions/SKILL.md#rules-from-agentsmd)
 - **Device access (`ctx.deviceAccess`):** only the acting owner on their own device. Reply-bound
   human approvals, scoped auto grants until mode exit or revocation, local login ceiling. Platform plugins only

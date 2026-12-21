@@ -103,13 +103,13 @@ describe("permissionReviewFindings", () => {
     );
   });
 
-  it("prints the provider contract that forces server full access", () => {
+  it("prints isolated execution for a model provider", () => {
     const findings = permissionReviewFindings(
       "plugin.json",
       packageOf({}, { provides: ["model-provider@2"] }),
     );
     expect(findings.find((f) => f.rule === "perm-execution")?.message).toBe(
-      "Execution: server: full access (forced by execution.provider.unsupported:model-provider@2)",
+      "Execution: server: isolated",
     );
   });
 

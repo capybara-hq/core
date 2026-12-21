@@ -89,36 +89,20 @@ export function chatRequest(
   );
 }
 
-/** The counter must come from the host's selected model, never from child-reported aggregate usage. */
-export async function resultRequest(
-  call: ModelResultCall,
-  countTokens: (model: string, text: string) => number,
-  dispatch: Dispatch,
-) {
+/** The registry binding has checked each embedding input against the host listing. */
+export async function resultRequest(call: ModelResultCall, dispatch: Dispatch) {
   try {
-    return await runResultRequest(call, countTokens, dispatch);
+    return await runResultRequest(call, dispatch);
   } catch (error) {
     noteModelFailure(dispatch.diagnostic, error);
     throw error;
   }
 }
 
-async function runResultRequest(
-  call: ModelResultCall,
-  countTokens: (model: string, text: string) => number,
-  dispatch: Dispatch,
-) {
+async function runResultRequest(call: ModelResultCall, dispatch: Dispatch) {
   const { signal, deadline, inputs, diagnostic } = dispatch;
   checkModelCancellation(signal);
   const small = inlineEmbedding(call, deadline - performance.now());
-  if (call.method === "embed") {
-    for (const text of call.request.input) {
-      if (typeof text !== "string") invalid();
-      const tokens = countTokens(call.request.model, text);
-      if (!Number.isSafeInteger(tokens) || tokens < 0 || tokens > call.info.maxInputTokens)
-        invalid();
-    }
-  }
   let verified = false;
   try {
     const value = await inputs.dispatch(

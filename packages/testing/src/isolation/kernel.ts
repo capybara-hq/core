@@ -83,7 +83,6 @@ export interface IsolationNetTarget {
 type Seams = NonNullable<KernelAppOptions[typeof KERNEL_ISOLATION_TEST_SEAMS]>;
 
 const ADMISSION_FLAGS = new Set([
-  "modelProviderFixture",
   "browserFullAccess",
   "identitySourceFixture",
   "pushProviderFixture",
@@ -268,7 +267,6 @@ function isolatedConfigArgs(
  */
 export function admissionPoints(flags: IsolationTestAdmission | undefined): string[] | undefined {
   const points: string[] = [];
-  if (flags?.modelProviderFixture === true) points.push("model-provider@2");
   if (flags?.identitySourceFixture === true) points.push("identity-source@1");
   if (flags?.channelFixture === true) points.push("channel@1");
   if (flags?.pushProviderFixture === true) points.push("push-provider@1");
