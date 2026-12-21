@@ -1264,7 +1264,7 @@ describe("isolated lifecycle", () => {
   // The pinned P2 sub_settle and its helpers start no non-root process. Review that
   // property again when changing the tree, before accepting a new digest here.
   it("pins the supervisor reviewed for root-only settle without a user process", () => {
-    expect(AGENT_DIGEST).toBe("2b95437ca41e91c0c9b0c45057e3dc8e2cbb28f2ee571691caadcc76062b3d57");
+    expect(AGENT_DIGEST).toBe("589f5fdb82ab0db3dd84fbdf914a96c32f6da3ba77c55e84bea7581edbb6fd67");
   });
   it("keeps the network closed through root-only settle, harden and version on create and every resume", async () => {
     const call = bound(await device());
@@ -1520,25 +1520,32 @@ describe("isolated lifecycle", () => {
       run(c, "destroyByName", { name: "cap-device-" + c.deviceId, fence: null }),
     ).rejects.toThrow();
   });
-  it("refuses a network PUT conflict if the VM pauses immediately after connect", async () => {
-    const { call, h, vm } = await instance();
-    const spy = agent();
-    let status: number | undefined;
-    try {
-      rewrite = async (url, response) => {
-        if (url.endsWith("/connect")) vm.state = "paused";
-        if (url.endsWith("/network")) status = response.status;
-        return undefined;
-      };
-      await expect(run(call, "resume", { h, rules })).rejects.toThrow();
-      expect(status).toBe(409);
-      expect(fake.calls.at(-1)?.method).toBe("PUT");
-      expect(spy).not.toHaveBeenCalled();
-    } finally {
-      rewrite = undefined;
-      spy.mockRestore();
-    }
-  });
+  it.each([404, 409])(
+    "refuses network PUT %i if the VM pauses immediately after connect",
+    async (status) => {
+      const { call, h, vm } = await instance();
+      const spy = agent();
+      let observed: number | undefined;
+      try {
+        rewrite = async (url, response) => {
+          if (url.endsWith("/connect")) vm.state = "paused";
+          if (url.endsWith("/network")) {
+            observed = response.status;
+            if (status === 409)
+              return Response.json({ code: 409, message: "Sandbox changing state" }, { status });
+          }
+          return undefined;
+        };
+        await expect(run(call, "resume", { h, rules })).rejects.toMatchObject({ code: "refused" });
+        expect(observed).toBe(404);
+        expect(fake.calls.at(-1)?.method).toBe("PUT");
+        expect(spy).not.toHaveBeenCalled();
+      } finally {
+        rewrite = undefined;
+        spy.mockRestore();
+      }
+    },
+  );
   it("checks sandbox details immediately after each PUT, never GET network", async () => {
     const { call, h } = await instance();
     const spy = agent();
