@@ -20,6 +20,12 @@ export function useErrorMessage(): (error: unknown) => string {
     (error: unknown) => {
       const code = error instanceof ApiClientError ? error.code : "unknown";
       if (!t.has(code)) return t("unknown");
+      if (code === "validation_failed" && error instanceof ApiClientError) {
+        for (const detail of error.rawDetails) {
+          const host = (detail as { publicSuffixWildcard?: unknown } | null)?.publicSuffixWildcard;
+          if (typeof host === "string") return t("publicSuffixWildcard", { host });
+        }
+      }
       if (isBudgetError(code) && error instanceof ApiClientError) {
         const d = budgetFailure(error.rawDetails[0]);
         return [
