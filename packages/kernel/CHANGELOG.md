@@ -1,5 +1,11 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.216
+
+### Patch Changes
+
+- f7f9632: Allow existing local devices to reconnect and resume after their provider moves from full access to isolation.
+
 ## 0.1.0-rc.215
 
 ### Patch Changes
