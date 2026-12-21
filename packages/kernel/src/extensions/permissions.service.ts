@@ -25,6 +25,7 @@ import { ExtensionAdmin } from "./admin-view.js";
 import { ExtensionBlobs } from "./blobs.js";
 import { canonicalJson } from "./config-hash.js";
 import { ExtensionDbLogins } from "./db-logins.js";
+import { placementHost } from "./execution-realm.js";
 import { supersedesCandidate } from "./install-candidate.js";
 import { IsolationStatusReader } from "./isolated/status.js";
 import { testIsolatedPointsFor } from "./isolation-test-seam.js";
@@ -49,6 +50,7 @@ import type {
   PermissionReviewView,
   PermissionRevokeResult,
 } from "./permissions.schemas.js";
+import { installedStorage } from "./personal-storage.js";
 import { ExtensionRegistry } from "./registry.js";
 import { ExtensionRevisionApprovals, scopeWider } from "./revision-approvals.js";
 import {
@@ -343,7 +345,7 @@ export class ExtensionPermissions {
       placement: revisionPlacement(
         installed.pkg,
         installed.set,
-        await this.isolation.hostIsolation(),
+        placementHost(await this.isolation.hostIsolation(), review.display.personalStorage),
         testIsolatedPointsFor(this.appOptions, name),
       ),
       privateEndpoints: privateEndpointReview(
@@ -576,6 +578,9 @@ export class ExtensionPermissions {
       actor,
       actorTokenId: opts.actorTokenId,
       prepared,
+      personalStorage: installed.candidateGeneration
+        ? undefined
+        : await installedStorage(this.kdb, this.blobs, this.config.get(), installed.revision),
       pkg: installed.pkg,
       set: installed.set,
       approvalScope: installed.approvalScope,
@@ -875,6 +880,9 @@ export class ExtensionPermissions {
     await this.assertAlwaysOnApprovalScope(installed);
     return this.reviews.prepare({
       revision: installed.revision,
+      personalStorage: installed.candidateGeneration
+        ? undefined
+        : await installedStorage(this.kdb, this.blobs, this.config.get(), installed.revision),
       pkg: installed.pkg,
       set: installed.set,
       approvalScope: installed.approvalScope,

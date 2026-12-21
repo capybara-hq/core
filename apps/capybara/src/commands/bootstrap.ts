@@ -304,7 +304,7 @@ const REALM_TEXT = {
 /** The review's lines: per revision its identity, status, full access first, then the rows. */
 export function reviewLines(review: BootstrapReview, gate: BootstrapStartGate): string[] {
   const out = [
-    `Bootstrap review (host profile: ${review.host === "available" ? "isolation supervisor configured" : "no isolation supervisor: every server extension needs full access (host.no-isolation)"})`,
+    `Bootstrap review (host profile: ${review.host === "personal_storage" ? "personal storage isolated, no general isolation supervisor" : review.host === "available" ? "isolation supervisor configured" : "no isolation supervisor: every server extension needs full access (host.no-isolation)"})`,
     "",
   ];
   for (const e of review.entries) {

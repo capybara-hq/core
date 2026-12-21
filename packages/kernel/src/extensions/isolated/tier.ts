@@ -9,6 +9,7 @@ import {
   executionDecision,
   HOST_NO_ISOLATION_KEY,
   type HostIsolation,
+  placementHost,
   UNQUALIFIED_DEVICE_PROVIDER,
 } from "../execution-realm.js";
 import type { DesiredExtension } from "../installs.js";
@@ -281,6 +282,21 @@ export async function installedExtensionTier(
   /** The latest completed bootstrap run's pins; absent: only the built-in pin is trusted. */
   recorded?: RecordedBootstrapPins,
 ): Promise<ExtensionTier> {
+  if (extension.personalStorage) {
+    const identity = extension.personalStorage;
+    if (
+      extension.source !== "bootstrap" ||
+      extension.name !== "object-store-s3" ||
+      extension.version !== identity.version ||
+      extension.sha256 !== identity.sha256 ||
+      extension.section.entry !== identity.entry ||
+      extension.sha512 !== sha512HexOfIntegrity(identity.integrity)
+    )
+      return "refused";
+    if (verifyBytes && integrityOf(await blobs.get(extension.sha256)) !== identity.integrity)
+      return "refused";
+    return "isolated";
+  }
   const broker = deviceBrokerName(extension.name);
   if (
     broker &&
@@ -382,6 +398,7 @@ export type PlacementMode =
   | "declarative";
 
 export interface RevisionPlacement {
+  personalStorage?: import("../personal-storage.js").PersonalStorageIdentity;
   plugin: string;
   version: string;
   host: HostIsolation;
@@ -480,6 +497,7 @@ function requireTransportReview(
  * Place an installed revision from its canonical permission keys and newest grant generation.
  */
 export function decidePlacement(input: {
+  personalStorage?: import("../personal-storage.js").PersonalStorageIdentity | undefined;
   plugin: string;
   version: string;
   section: DesiredExtension["section"];
@@ -495,7 +513,7 @@ export function decidePlacement(input: {
     keys: input.keys,
     server: true,
     ...(section.client !== undefined && { client: {} }),
-    host,
+    host: placementHost(host, input.personalStorage),
     configSchemaIsolatable: deploymentConfigIsolatable(section),
     unbrokeredSecrets: unbrokeredSecretFields(section),
     ...(input.testIsolatedPoints !== undefined && { testIsolatedPoints: input.testIsolatedPoints }),
@@ -530,7 +548,20 @@ export function decidePlacement(input: {
       deviceBrokerName(input.plugin) ||
       (manifest.name === "device-local" && !manifest.permissions?.dialIn) ||
       e2bDeploymentShape(section));
-  if (unavailableReason) placement = "unavailable";
+  if (
+    input.personalStorage &&
+    (decision.server.mode !== "isolated" ||
+      !decision.confirmable ||
+      Object.keys(decision.fullAccess).length > 0 ||
+      (grant &&
+        (grant.state !== "approved" ||
+          Object.keys(grant.realms).length > 0 ||
+          input.keys.some((key) => !effectiveKeys(grant).includes(key)))))
+  )
+    placement = "unavailable";
+  else if (grant && input.personalStorage?.treeDigest !== grant.personalStorage)
+    placement = "pending_review";
+  else if (unavailableReason) placement = "unavailable";
   else if (
     brokerRequired &&
     (input.plugin !== manifest.name ||
@@ -548,6 +579,8 @@ export function decidePlacement(input: {
   return {
     plugin: input.plugin,
     version: input.version,
+    ...(input.personalStorage &&
+      placement === "isolated" && { personalStorage: input.personalStorage }),
     host,
     decision,
     ...(live && { generation: grant.generation }),
@@ -561,13 +594,14 @@ export function decidePlacement(input: {
 
 /** {@link decidePlacement} for an installed revision, its keys read from its reviewed section. */
 export function revisionPlacementOf(
-  extension: Pick<DesiredExtension, "name" | "version" | "section">,
+  extension: Pick<DesiredExtension, "name" | "version" | "section" | "personalStorage">,
   host: HostIsolation,
   grant: GrantSurface | undefined,
   /** TESTS ONLY: `ExecutionInput.testIsolatedPoints` (from `testIsolatedPointsFor`). */
   testIsolatedPoints?: readonly string[],
 ): RevisionPlacement {
   return decidePlacement({
+    personalStorage: extension.personalStorage,
     plugin: extension.name,
     version: extension.version,
     section: extension.section,
@@ -598,7 +632,7 @@ export function deviceReviewDetail(placement: RevisionPlacement) {
  * there is nothing to check yet: the revision waits for its review. Throws when it does not fit.
  */
 export function assertPlacementFits(
-  extension: Pick<DesiredExtension, "name" | "version" | "section">,
+  extension: Pick<DesiredExtension, "name" | "version" | "section" | "personalStorage">,
   host: HostIsolation,
   grant: GrantSurface | undefined,
   /** TESTS ONLY: `ExecutionInput.testIsolatedPoints` (from `testIsolatedPointsFor`). */
@@ -606,6 +640,8 @@ export function assertPlacementFits(
 ): void {
   if (!grant || !isLive(grant.state)) return;
   const placement = revisionPlacementOf(extension, host, grant, testIsolatedPoints);
+  if (extension.personalStorage && placement.placement !== "isolated")
+    throw new Error("Personal storage needs a matching isolated grant");
   if (placement.unavailableReason) throw new Error(placement.unavailableReason);
   if (placement.placement === "in_process") return;
   if (placement.placement === "unavailable" && placement.decision.server.mode !== "unavailable")
@@ -637,7 +673,7 @@ export function assertPlacementFits(
  * standing in for the device realm.
  */
 export function isolatedSectionGrant(
-  extension: Pick<DesiredExtension, "name" | "version" | "section">,
+  extension: Pick<DesiredExtension, "name" | "version" | "section" | "personalStorage">,
   grant: GrantSurface | undefined,
 ): IsolatedSectionGrant {
   const client = extension.section.client !== undefined;

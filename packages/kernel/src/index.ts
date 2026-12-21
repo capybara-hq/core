@@ -180,6 +180,7 @@ export {
   BOOTSTRAP_REVIEW_CONTRACT,
   type BootstrapApproval,
   type BootstrapEntryStatus,
+  type BootstrapProfile,
   type BootstrapReview,
   type BootstrapReviewEntry,
   BootstrapReviewError,

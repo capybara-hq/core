@@ -178,6 +178,7 @@ export class IsolationStatusReader {
    * probed (a mixed configuration answers the same on every replica).
    */
   private deploymentConfigured(rows: readonly { state: string }[]): boolean {
+    if (this.config.get().extensionHost.personalStorage) return false;
     return this.configured() || rows.some((row) => row.state !== "not_configured");
   }
 
@@ -189,6 +190,7 @@ export class IsolationStatusReader {
    * review ({@link deployment}).
    */
   async reviewProfile(): Promise<HostIsolation> {
+    if (this.config.get().extensionHost.personalStorage) return "not_configured";
     // the deployment's configuration, not just this replica's: a prepare and a confirm served by
     // two replicas of a mixed configuration bind the same profile
     if (this.configured()) return "available";
