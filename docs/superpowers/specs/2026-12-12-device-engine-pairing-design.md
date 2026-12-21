@@ -57,8 +57,10 @@ host policy active. No installer disables an LSM or requests an unconfined profi
 | Unknown or inconsistent peer, missing runtime proof or any runc work placement | Refuse |
 | Same authenticated Engine, paired, forced runsc for extension, device and egress | Eligible only after all checks below |
 
-1. Always measure the real AppArmor fact. Keep the strict info and answer schemas.
-   Reject malformed facts. Keep the minimum Docker version, builtin seccomp, cgroup
+1. Always measure the real AppArmor fact. Tighten the answer parser before any
+   boolean coercion. Require an explicit boolean `apparmor` field even if every
+   shared proof is valid. Missing, null, string and numeric values are invalid.
+   Keep the existing omission of `peerDistinct` in device-only answers. Keep the minimum Docker version, builtin seccomp, cgroup
    v2 and all existing ACL, caller, tag, enrollment, lease and image requirements.
    Never synthesize a positive fact or infer the exception from OS or runtime registration.
 2. Before the device guard marks a connection attested, verify the fresh shared-runsc
@@ -70,14 +72,25 @@ host policy active. No installer disables an LSM or requests an unconfined profi
 3. The kernel independently requires a paired runsc placement, paired measured mode,
    explicit `peerDistinct: false`, `peerSharedRunsc: true` and `runsc: true` before
    accepting `apparmor: false`. Only the guard derives the shared proof. Recheck on
-   every attest, including enrollment, reconnect and stop routing. Keep the old
+   every business attest, including automatic enrollment, reconnect and stop routing. Keep the old
    pull-only exception for missing images after all non-image checks pass.
-4. The exception grants no new operations. Verify each workload's actual runtime
+4. Manual enrollment measures identity without a workload placement. It never
+   authorizes business traffic. For an explicit negative AppArmor fact, the CLI
+   and the pairing write boundary must validate the measured answer against a
+   fixed minimum of paired mode and forced runsc using the same shared proof
+   predicate as step 3. This minimum comes from this policy, never from a caller
+   flag or the measured mode. Require builtin seccomp, cgroup v2, matching
+   deployment, a production source and the existing enrollment checks. A failed
+   measurement invalidates any earlier candidate. Require a fresh measurement
+   for the confirmed write and reject a changed Engine or proof. On failure
+   neither insert nor update the pairing or advance its generation. A later
+   business call must still check its actual placement on its own connection.
+5. The exception grants no new operations. Verify each workload's actual runtime
    before starting or reusing it, including the egress proxy. Preserve exact historical
    stop proof for already owed cleanup as described above. No historical runtime
    authorizes new work. An old guard or kernel that still requires AppArmor may
    reject this deployment during rollout. Never retry through another runtime.
-5. Report the actual fact in the CLI. Explain the shared requirement without claiming
+6. Report the actual fact in the CLI. Explain the shared requirement without claiming
    readiness from local OS checks. No global opt-out, additional permission, new
    attestation field or change to Docker-only enrollment is introduced.
 
