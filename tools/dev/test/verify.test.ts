@@ -37,6 +37,7 @@ const basePlan: Plan = {
   visual: false,
   e2e: false,
   docker: false,
+  helm: false,
   bootstrapNetwork: false,
   deviceOs: false,
 };
@@ -105,8 +106,16 @@ describe("verifySteps", () => {
   });
 
   it("web/visual/e2e/docker and the device OS jobs are reported, not run", () => {
-    const plan = { ...basePlan, web: true, visual: true, e2e: true, docker: true, deviceOs: true };
-    for (const id of ["web", "visual", "e2e", "docker", "device-os"]) {
+    const plan = {
+      ...basePlan,
+      web: true,
+      visual: true,
+      e2e: true,
+      docker: true,
+      helm: true,
+      deviceOs: true,
+    };
+    for (const id of ["web", "visual", "e2e", "docker", "helm", "device-os"]) {
       expect(find(plan, id)).toMatchObject({ cmd: null, note: "CI runs this" });
     }
     expect(find(basePlan, "web")).toBeUndefined();
@@ -122,6 +131,7 @@ describe("verifySteps", () => {
       visual: true,
       e2e: true,
       docker: true,
+      helm: true,
       bootstrapNetwork: true,
       deviceOs: true,
     };
@@ -182,6 +192,7 @@ describe("verifySteps", () => {
       "visual",
       "e2e",
       "docker",
+      "helm",
       "device-os",
     ]);
   });

@@ -41,6 +41,7 @@ describe("release.yml", () => {
 
   it("has the version-pr and publish jobs, the three image jobs and the release tag", () => {
     expect(Object.keys(wf.jobs).sort()).toEqual([
+      "chart",
       "images-build",
       "images-plan",
       "images-publish",

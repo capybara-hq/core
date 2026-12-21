@@ -1,0 +1,43 @@
+name: Helm smoke
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  helm-smoke:
+    name: ${{ (vars.HELM_SMOKE_ENABLED == 'true' || github.event_name == 'workflow_dispatch') && 'helm-smoke' || 'helm-smoke disabled (live acceptance pending)' }}
+    if: >-
+      github.repository == 'capybara-hq/core' && github.ref == 'refs/heads/main' &&
+      (vars.HELM_SMOKE_ENABLED == 'true' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      SANDBOX_IMAGE: ${{ vars.HELM_SMOKE_SANDBOX_IMAGE }}
+      EGRESS_IMAGE: ${{ vars.HELM_SMOKE_EGRESS_IMAGE }}
+      AGENT_DIGEST: ${{ vars.HELM_SMOKE_AGENT_DIGEST }}
+      PUBLIC_IP: ${{ vars.HELM_SMOKE_PUBLIC_IP }}
+      PUBLIC_PORT: ${{ vars.HELM_SMOKE_PUBLIC_PORT }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash docker/helm/test/preflight.sh
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - run: bash docker/helm/install-tools.sh
+      - run: bash docker/helm/test/smoke.sh
+        env:
+          HELM_SMOKE_RUNNER: ${{ runner.environment }}

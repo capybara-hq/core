@@ -234,7 +234,7 @@ export function verifySteps(plan: Plan, base: string, opts: VerifyOptions = {}):
   } else if (plan.test) {
     steps.push({ id: "test", title: "Tests", cmd: vitest(plan.testDirs) });
   } else steps.push({ id: "test", title: "Tests", cmd: null, note: "no affected tests" });
-  for (const id of ["web", "visual", "e2e", "docker"] as const) {
+  for (const id of ["web", "visual", "e2e", "docker", "helm"] as const) {
     if (plan[id]) steps.push({ id, title: id, cmd: null, note: "CI runs this" });
   }
   // CI's device-linux and device-macos jobs: dedicated runners with the OS sandbox installed

@@ -56,6 +56,7 @@
     "check:skills-frontmatter": "tsx --tsconfig tsconfig.base.json --conditions=@capybara-hq/source tools/checks/src/cli/skills-frontmatter.ts",
     "check:model-provider-calls": "tsx --tsconfig tsconfig.base.json --conditions=@capybara-hq/source tools/checks/src/cli/model-provider-calls.ts",
     "check:compose-haproxy": "tsx --tsconfig tsconfig.base.json --conditions=@capybara-hq/source tools/checks/src/cli/compose-haproxy.ts",
+    "check:helm-chart": "tsx tools/checks/src/cli/helm-chart.ts",
     "check:compose-env": "tsx --tsconfig tsconfig.base.json --conditions=@capybara-hq/source tools/checks/src/cli/compose-env.ts",
     "check:compose-sandbox": "tsx --tsconfig tsconfig.base.json --conditions=@capybara-hq/source tools/checks/src/cli/compose-sandbox.ts",
     "check:release-metadata": "tsx --tsconfig tsconfig.base.json --conditions=@capybara-hq/source tools/checks/src/cli/release-metadata.ts",

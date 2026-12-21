@@ -51,12 +51,13 @@ export interface Plan {
   e2e: boolean;
   /** Build the amd64 images and run docker/test/compose-smoke.sh. */
   docker: boolean;
+  helm: boolean;
   /**
    * Run the network half of check:bootstrap (`pnpm check:bootstrap --network`: npm entries against
    * the registry, the official marketplace commit, the device-docker plugin's copy of the socket
    * proxy config and the compose build contexts there). It needs GitHub and npm, so on a PR only
    * when one of its inputs changed ({@link BOOTSTRAP_NETWORK_INPUTS}: the pins, the check's own
-   * code, its SDK and kernel readers; docker/ files run everything anyway);
+   * code, its SDK and kernel readers; other docker/ files run everything anyway);
    * always on main.
    */
   bootstrapNetwork: boolean;
@@ -113,6 +114,7 @@ const GITHUB_NO_TESTS = new Set([
  * ignored, or unknown and runs everything).
  */
 const EXTRA_INPUTS: { match: (f: string) => boolean; dirs: string[] }[] = [
+  { match: (f) => f.startsWith("docker/helm/"), dirs: ["tools/checks", "tools/release"] },
   // tools/release's workflow tests pin the release workflow's layout.
   { match: (f) => f === ".github/workflows/release.yml", dirs: ["tools/release"] },
   // tools/ci's workflow tests check the nightly and Engine guard triggers.
@@ -157,7 +159,7 @@ const ALWAYS_WITH_TESTS = "tools/checks";
  * {@link DOCKER_WEB_ROOT} for when a web change runs it); the
  * compose init downloads the bootstrap plugins pinned in packages/kernel/bootstrap.json at its first
  * start, and docker/test/compose-smoke.sh packs model-fake with packages/plugin-tools
- * (`pnpm pack-plugin`) and installs it into the running stack. Everything under docker/ (Dockerfiles, compose files, the
+ * (`pnpm pack-plugin`) and installs it into the running stack. Everything under docker/ except docker/helm/ (Dockerfiles, compose files, the
  * smoke script) and the root .dockerignore belong to no package, so they already run everything.
  */
 const DOCKER_ROOTS = ["apps/capybara", "plugins/model-fake", "packages/plugin-tools"];
@@ -202,7 +204,7 @@ const BOOTSTRAP_MANIFEST = "packages/kernel/bootstrap.json";
  * approvals). Its other inputs are
  * core's socket proxy config (docker/sandbox-proxy/**, compared with the device-docker plugin's
  * copy, bootstrap-haproxy) and the compose files (their git build contexts, bootstrap-compose-ref):
- * docker/ belongs to no package, so those already run everything (planAll), the network check
+ * docker/ outside helm/ belongs to no package, so those already run everything (planAll), the network check
  * included, and need no entry here.
  */
 const BOOTSTRAP_NETWORK_INPUTS: ((f: string) => boolean)[] = [
@@ -273,6 +275,7 @@ export function planAll(reason: string): Plan {
     visual: true,
     e2e: true,
     docker: true,
+    helm: true,
     bootstrapNetwork: true,
     deviceOs: true,
   };
@@ -289,6 +292,7 @@ function planNone(reason: string): Plan {
     visual: false,
     e2e: false,
     docker: false,
+    helm: false,
     bootstrapNetwork: false,
     deviceOs: false,
   };
@@ -331,6 +335,22 @@ function closure(start: Iterable<string>, next: (dir: string) => string[]): Set<
     queue.push(...next(d));
   }
   return seen;
+}
+
+// helm-smoke is a separate main/nightly workflow on a disposable VM, never a PR job.
+function helmInput(file: string) {
+  const f = file.trim();
+  return (
+    f.startsWith("docker/helm/") ||
+    f === ".github/workflows/release.yml" ||
+    f.startsWith("tools/release/src/helm") ||
+    f.startsWith("tools/release/test/helm") ||
+    /^tools\/checks\/(src\/(cli\/)?helm-chart|test\/helm-chart\.test)\.ts$/.test(f) ||
+    /^packages\/kernel\/src\/(config|extensions\/isolated|sandbox\/kubernetes|kubernetes)\//.test(
+      f,
+    ) ||
+    f === "packages/kernel/test/fixtures/kubernetes-sandbox-pod.json"
+  );
 }
 
 export function planFromFiles(files: string[], ws: Workspace): Plan {
@@ -398,6 +418,7 @@ export function planFromFiles(files: string[], ws: Workspace): Plan {
     visual: web,
     e2e: manifestChanged || hits(["apps/web", "apps/capybara", ...e2ePlugins]),
     docker: manifestChanged || hits(DOCKER_ROOTS) || webImageChanged(files, ws, depsOf),
+    helm: files.some(helmInput),
     bootstrapNetwork: files.some(isBootstrapNetworkInput),
     deviceOs: files.some(isDeviceOsInput),
   };
@@ -469,6 +490,7 @@ export function toOutputs(plan: Plan): Record<string, string> {
     visual: String(plan.visual),
     e2e: String(plan.e2e),
     docker: String(plan.docker),
+    helm: String(plan.helm),
     "bootstrap-network": String(plan.bootstrapNetwork),
     "device-os": String(plan.deviceOs),
   };

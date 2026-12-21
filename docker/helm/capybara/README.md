@@ -130,3 +130,13 @@ pnpm exec tsx --tsconfig packages/kernel/tsconfig.json docker/helm/admission/ver
 Omit `--check` to regenerate the device policy after changes to the kernel builder.
 The verifier runs CEL against builder JSON. Actual API defaulting, Pod Security Admission,
 network controls and image identities still need cluster acceptance.
+
+## Release chart
+
+After the versioned images are published on main, the independent `chart` release job packages
+`oci://ghcr.io/capybara-hq/charts/capybara` with the CLI version (without the Git tag's `v`).
+It resolves the version tags and verifies both Linux manifests for each index. The four role
+images use index digests. Read `isolation.platformDigests` from `helm show values` on the
+released chart and copy the digest of the selected architecture into `isolation.image`.
+Device references still come from the reviewed device package. For a failed chart job, rerun
+the failed job on the original release run. Dry runs never push charts.

@@ -760,3 +760,29 @@ describe("workflow Node version and cancellation", () => {
     }
   });
 });
+
+it("plans Helm for chart, admission, config and isolation inputs and always on main", () => {
+  for (const file of [
+    "tools/release/src/helm.ts",
+    "docker/helm/capybara/README.md",
+    "docker/helm/capybara/templates/configmap.yaml",
+    "docker/helm/admission/main.go",
+    "packages/kernel/src/config/schema.ts",
+    "packages/kernel/src/extensions/isolated/backends/pod-builder.ts",
+    "packages/kernel/test/fixtures/kubernetes-sandbox-pod.json",
+    "packages/kernel/src/sandbox/kubernetes/objects.ts",
+    "packages/kernel/src/kubernetes/device-probe-targets.ts",
+    "tools/checks/src/helm-chart.ts",
+    "tools/checks/src/cli/helm-chart.ts",
+    ".github/workflows/release.yml",
+  ]) {
+    expect(toOutputs(plan(file)).helm, file).toBe("true");
+  }
+  expect(plan("docker/helm/capybara/templates/configmap.yaml")).toMatchObject({
+    all: false,
+    testDirs: ["tools/checks", "tools/release"],
+  });
+  expect(toOutputs(planAll("push")).helm).toBe("true");
+  for (const file of ["README.md", "apps/web/src/page.tsx", "packages/kernel/src/other.ts"])
+    expect(toOutputs(plan(file)).helm, file).toBe("false");
+});

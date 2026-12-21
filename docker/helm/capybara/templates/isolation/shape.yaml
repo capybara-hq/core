@@ -27,6 +27,8 @@ spec:
         has(object.spec.runtimeClassName) && object.spec.runtimeClassName == params.data.runtimeClass
     - message: capybara-sandbox-shape requires an owned sandbox lane
       expression: >-
+        has(object.metadata.labels) && 'capybara.dev/sandbox' in object.metadata.labels &&
+        'capybara.dev/lane' in object.metadata.labels &&
         object.metadata.labels['capybara.dev/sandbox']=='true' &&
         object.metadata.labels['capybara.dev/lane'].matches('^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$') &&
         object.metadata.name=='capybara-ext-'+object.metadata.labels['capybara.dev/lane'] &&

@@ -32,6 +32,15 @@ const CHEAP = "cheap: part of `pnpm check`, which runs in full on every PR";
 
 export const CHECKS: readonly CheckEntry[] = [
   {
+    name: "helm-chart",
+    cli: "helm-chart",
+    ciMode: "diff",
+    reason: "The Helm job needs Helm, Kubernetes schemas and Go for CEL evaluation.",
+    description:
+      "Verify rendered chart credentials, image pins, admission policies and role grants.",
+    inAll: false,
+  },
+  {
     name: "migrations",
     cli: "migrations",
     ciMode: "full",

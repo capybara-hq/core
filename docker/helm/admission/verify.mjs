@@ -209,6 +209,8 @@ for (const [name, mutate] of Object.entries({
   mount: (s) => s.containers[0].volumeMounts.reverse(),
   limits: (s) => (s.containers[0].resources.requests = { cpu: "1" }),
   lease: (_, m) => (m.ownerReferences = []),
+  missingLabels: (_, m) => delete m.labels,
+  missingLane: (_, m) => delete m.labels["capybara.dev/lane"],
   lane: (_, m) => (m.labels["capybara.dev/lane"] = "other"),
 })) {
   const bad = structuredClone(pod);

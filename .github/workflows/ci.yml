@@ -43,6 +43,7 @@ jobs:
       web: ${{ steps.plan.outputs.web }}
       visual: ${{ steps.plan.outputs.visual }}
       e2e: ${{ steps.plan.outputs.e2e }}
+      helm: ${{ steps.plan.outputs.helm }}
       docker: ${{ steps.plan.outputs.docker }}
       bootstrap-network: ${{ steps.plan.outputs.bootstrap-network }}
       device-os: ${{ steps.plan.outputs.device-os }}
@@ -393,6 +394,36 @@ jobs:
           pnpm exec vitest run --project device-os --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/device-os.json"
           node tools/ci/src/check-device-os.ts "$RUNNER_TEMP/device-os.json"
 
+  helm:
+    needs: changes
+    if: needs.changes.outputs.helm == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: docker/helm/admission/go.mod
+          cache-dependency-path: docker/helm/admission/go.sum
+      - run: bash docker/helm/install-tools.sh --schemas
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec tsc -b packages/plugin-sdk
+      - run: CAPYBARA_TEST_HELM=1 pnpm exec vitest run --project tools tools/release/test/helm-package.test.ts
+      - run: go mod download
+        working-directory: docker/helm/admission
+      - run: pnpm check:helm-chart --schemas
+        env:
+          GOPROXY: "off"
+
   # The release images, built for linux/amd64 only (the runner's platform), loaded into the runner's
   # Docker and never pushed; then the compose smoke test runs against them (docker/compose.yaml from
   # scratch, see the script header) with every kernel role on the isolated extension tier, against a
@@ -526,7 +557,7 @@ jobs:
   # report failure when an upstream job failed instead of being skipped (skipped = passed).
   ci-ok:
     if: ${{ always() && !github.event.pull_request.draft }}
-    needs: [changes, ci, test, web, e2e, visual, docker, device-linux, device-macos]
+    needs: [changes, ci, test, web, e2e, visual, docker, helm, device-linux, device-macos]
     runs-on: ubuntu-latest
     permissions: {}
     steps:
@@ -537,16 +568,17 @@ jobs:
           WEB: ${{ needs.changes.outputs.web }}:${{ needs.web.result }}
           E2E: ${{ needs.changes.outputs.e2e }}:${{ needs.e2e.result }}
           VISUAL: ${{ needs.changes.outputs.visual }}:${{ needs.visual.result }}
+          HELM: ${{ needs.changes.outputs.helm }}:${{ needs.helm.result }}
           DOCKER: ${{ needs.changes.outputs.docker }}:${{ needs.docker.result }}
           DEVICE_LINUX: ${{ needs.changes.outputs.device-os }}:${{ needs.device-linux.result }}
           DEVICE_MACOS: ${{ needs.changes.outputs.device-os }}:${{ needs.device-macos.result }}
         run: |
           # Each job is "<planned>:<result>".
-          echo "changes=$CHANGES ci=$CI_JOB test=$TEST web=$WEB e2e=$E2E visual=$VISUAL docker=$DOCKER device-linux=$DEVICE_LINUX device-macos=$DEVICE_MACOS"
+          echo "changes=$CHANGES ci=$CI_JOB test=$TEST web=$WEB e2e=$E2E visual=$VISUAL docker=$DOCKER helm=$HELM device-linux=$DEVICE_LINUX device-macos=$DEVICE_MACOS"
           fail=0
           [ "$CHANGES" = "success" ] || fail=1
           [ "$CI_JOB" = "success" ] || fail=1
-          for r in "$TEST" "$WEB" "$E2E" "$VISUAL" "$DOCKER" "$DEVICE_LINUX" "$DEVICE_MACOS"; do
+          for r in "$TEST" "$WEB" "$E2E" "$VISUAL" "$DOCKER" "$HELM" "$DEVICE_LINUX" "$DEVICE_MACOS"; do
             case "$r" in
               true:success | false:success | false:skipped) ;;
               *) fail=1 ;;
