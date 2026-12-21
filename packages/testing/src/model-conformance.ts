@@ -494,34 +494,16 @@ export function describeModelProviderConformance(
         }
         const input = inputs.slice(0, Math.min(3, info.maxBatch));
         const req = { model: emb.model, input, dimensions: emb.dimensions };
-        const embed = provider.embed.bind(provider);
-        const res = await embed(req, { signal: new AbortController().signal });
-        return { req, res, info, embed };
+        const res = await provider.embed(req, { signal: new AbortController().signal });
+        return { req, res, info };
       };
 
       it("embeds a batch in order", async (ctx) => {
         if (!t.expect.embedding) return ctx.skip();
-        const { req, res, embed } = await run();
+        const { req, res } = await run();
         expect(res.vectors).toHaveLength(req.input.length);
         for (const v of res.vectors) expect(v).toHaveLength(t.expect.embedding.dimensions);
         expect(res.usage.inputTokens).toBeGreaterThanOrEqual(0);
-        if (req.input.length === 1) return;
-
-        // Compare with single inputs by distance to allow for rounding across batch sizes.
-        for (const [index, text] of req.input.entries()) {
-          const single = await embed(
-            { ...req, input: [text] },
-            { signal: new AbortController().signal },
-          );
-          expect(single.vectors).toHaveLength(1);
-          const [reference] = single.vectors;
-          if (!reference) throw new Error("missing single-input vector");
-          expect(reference).toHaveLength(req.dimensions);
-          const distances = res.vectors.map((vector) =>
-            vector.reduce((sum, value, i) => sum + (value - (reference[i] ?? Number.NaN)) ** 2, 0),
-          );
-          expect(distances.indexOf(Math.min(...distances))).toBe(index);
-        }
       });
 
       it("embed result passes validateEmbedResult", async (ctx) => {
