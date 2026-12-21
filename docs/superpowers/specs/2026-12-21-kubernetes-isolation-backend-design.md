@@ -1,25 +1,19 @@
-# Isolation backends for enterprise deployments: a dedicated server and Kubernetes
+# Runtime and Deployment: personal mode, Compose and Kubernetes
 
-For the Kubernetes-native isolation line (coordinator 1847c618, #1519 follow-up), 2026-12-21.
-Revision 3, design only: no product code. Every open question is resolved (see
-[Decisions](#decisions-resolved)): the maintainer answered Q1, Q2, Q6 and Q8 and set the product
-direction, the coordinator ruled Q3, Q5 and Q7, and Q4 is out of v1. Revision 3 adds
-conversation sandboxes on Kubernetes (§7) and a reference deployment for Kubernetes (§8) to v1.
-The plan is [2026-12-21-kubernetes-isolation](../plans/2026-12-21-kubernetes-isolation.md).
-Written against core `main` at `121b3fa42`. **Planning notes (errata after rev 3)** at the end
-amend §4, §5.9, §7 and §10; where they differ, the notes win.
+Revision 4, 2026-12-21. This design supersedes the scope of revision 3 (#2462).
+See the [delivery plan](../plans/2026-12-21-kubernetes-isolation.md).
 
-The maintainer's goal: isolated extensions work on Kubernetes, managed clusters included (Alibaba
-ACK is the final acceptance), under the same security model as today. Widened the same day:
-judge the isolation backend against the deployment scenarios, for extension isolation **and**
-conversation sandboxes, and say whether binding isolation to a dedicated Docker Engine is
-reasonable at all.
+| Deployment | Start | Extension execution | Conversation device |
+| --- | --- | --- | --- |
+| Personal (§6) | One command on a laptop | No isolation backend. Each untrusted revision needs explicit full access for each reviewed realm. | The owner's laptop through a separate opt-in connection |
+| Dedicated Linux host (§4) | Docker Compose | gVisor on the Compose Engine | device-docker on the same Engine under gVisor |
+| Self-managed Kubernetes (§5) | Helm with a NetworkPolicy-enforcing CNI | gVisor on a sandbox node pool | device-kubernetes on the same backend under gVisor |
 
-**Product direction (maintainer, 2026-12-21).** Enterprise deployments are the target. The two
-primary scenarios get full rigor: **(A) a dedicated server** (one Linux machine run by ops) and
-**(B) a cluster** (Kubernetes, self-managed and ACK). Personal use on a laptop only needs to be
-good enough to try Capybara: it runs in **personal mode** (§6), which is not isolated. v1 does no
-Docker Desktop work, ships no macOS gVisor script and has no laptop isolation path.
+The last two rows describe the target. A deployment selects one sandbox backend. Extension
+lanes and devices share its runtime and launch infrastructure while retaining separate grants,
+resource policies, credentials and cleanup evidence. The lane API in §3 does not confer device
+authority. Device operations still pass through the provider transport and its guard (§4.3, §7).
+A failed isolation check never selects personal mode. ACK and VM runtimes are deferred.
 
 Related: [Docker production transport](2026-12-19-docker-production-transport-design.md),
 [E2B production transport](2026-12-19-e2b-production-transport-design.md),
@@ -38,13 +32,11 @@ and works in every scenario. **Today** is what `main` ships; **v1** is this spec
 
 | Scenario | Extension isolation today | Extension isolation v1 | Conversation sandboxes today | Conversation sandboxes v1 |
 | --- | --- | --- | --- | --- |
-| **A. Dedicated server** (one Linux machine) | **Yes**, with the dedicated userns Engine, guard + HAProxy, hostPath stage dir, `MemTotal` budget, `setup.sh` (RHEL 8 family tested). | Engine backend with **both runtimes** for now: `runsc` on the Compose Engine (opt-in single Engine; EL9-class and current Debian/Ubuntu hosts) and today's dedicated userns Engine (the default, and the only path on EL8, which cannot run runsc). Removing the userns Engine (E5) is on hold until the maintainer rules on the supported OS matrix (§4.1, planning notes). | Yes: device-docker through device-engine-guard (`runc` by default, `runsc` with `--oci-seccomp`); E2B; own device. | Unchanged; with one Engine the device Engine and the isolation Engine are the same daemon, which the pairing probe must then allow (§4.3). |
-| **B1. Kubernetes, self-managed** | **Only by bolting a Docker host onto each node**: a dedicated Engine per kernel node outside the kubelet, a DaemonSet guard with `hostPath` socket and stage dir, a budget hand-computed from allocatable memory, slice weights the kubelet does not know (README.md:2574-2613). | **Kubernetes backend**: one pod per lane in a dedicated namespace, RuntimeClass `gvisor` (or Kata), created by the kernel through the API server; no Docker, no hostPath (§5). | **No in-cluster provider.** device-docker needs a Docker Engine (Docker-in-Docker is privileged); E2B works with internet egress. | **`device-kubernetes`**: conversation sandboxes as pods on the same launcher, with a per-device egress proxy pod and a PVC file system (§7). E2B and own device unchanged. |
-| **B2. Kubernetes, managed (ACK)** | **No.** Managed node pools forbid a second container runtime daemon and custom host setup. | **Kubernetes backend** on an ACK Sandboxed-Container node pool (RuntimeClass `runv`, VM-based) with Terway NetworkPolicy (§5.13). | **No** in-cluster; E2B only where it is reachable (mainland China regions: usually not); own device. | **`device-kubernetes` on `runv`** (§7): the server-side sandbox where E2B is unreachable and own devices are per-user laptops. |
+| **A. Dedicated server** (one Linux machine) | **Yes**, with the dedicated userns Engine, guard + HAProxy, hostPath stage dir, `MemTotal` budget, `setup.sh` (RHEL 8 family tested). | Engine backend with **both runtimes** for now: `runsc` on the Compose Engine (opt-in single Engine; EL9-class and current Debian/Ubuntu hosts) and today's dedicated userns Engine (the default, and the only path on EL8, which cannot run runsc). E5 retires it after qualification (§4.1). | Yes: device-docker through device-engine-guard (`runc` by default, `runsc` with `--oci-seccomp`); E2B; own device. | Paired device-docker requires gVisor on the shared Engine (§4.3). |
+| **B1. Kubernetes, self-managed** | **Only by bolting a Docker host onto each node**: a dedicated Engine per kernel node outside the kubelet, a DaemonSet guard with `hostPath` socket and stage dir, a budget hand-computed from allocatable memory, slice weights the kubelet does not know (README.md:2574-2613). | **Kubernetes backend**: one pod per lane in a dedicated namespace, RuntimeClass `capybara-gvisor`, created by the kernel through the API server; no Docker, no hostPath (§5). | **No in-cluster provider.** device-docker needs a Docker Engine (Docker-in-Docker is privileged); E2B works with internet egress. | **`device-kubernetes`**: conversation sandboxes as pods on the same launcher, with a per-device egress proxy pod and a PVC file system (§7). E2B and own device unchanged. |
+The reference Helm chart (§8) targets B1. §5.13 records future managed-cluster constraints.
 
-Both B rows install Capybara itself with the reference Helm chart (§8).
-
-### Personal mode (good enough to try)
+### Personal mode (one-command trial)
 
 | Scenario | Extension isolation | Conversation sandboxes |
 | --- | --- | --- |
@@ -126,8 +118,8 @@ Its costs:
 
 | Backend | Where | Boundary | Who enforces the shape |
 | --- | --- | --- | --- |
-| `engine` | A dedicated server (scenario A) | `runsc` on the Compose Engine, or runc + userns on a dedicated Engine (kept while E5 is on hold, §4.1) | The guard (unchanged role), now also checking the runtime |
-| `kubernetes` | Any cluster, self-managed or managed (scenarios B1, B2) | RuntimeClass `gvisor` (runsc) or a VM runtime (Kata, ACK `runv`) | The API server: Pod Security Admission `restricted` + a ValidatingAdmissionPolicy, plus the kernel's own checks |
+| `engine` | A dedicated server (scenario A) | `runsc` on the Compose Engine, or runc + userns on a dedicated Engine (until E5, §4.1) | The guard (unchanged role), now also checking the runtime |
+| `kubernetes` | Self-managed Kubernetes (B1) | RuntimeClass `capybara-gvisor` (handler `runsc`) | The API server: Pod Security Admission `restricted` + a ValidatingAdmissionPolicy, plus the kernel's own checks |
 
 Both keep: the kernel builds every request, the sandbox holds no secret it did not get from the
 kernel for this lane, all egress is brokered, fail closed when any check fails.
@@ -140,6 +132,8 @@ kernel for this lane, all egress is brokered, fail closed when any check fails.
 /** One isolated sandbox per lane. Implementations: EngineBackend (today), KubernetesBackend. */
 interface SandboxBackend {
   readonly kind: "engine" | "kubernetes";
+  /** Only for implementations sharing a Unix socket directory with the multiplexer. */
+  readonly stagingDir?: string;
   /** Readiness as named checks (the isolation status card); never throws. */
   probe(): Promise<SandboxProbe>;
   /** Start one lane's sandbox. Throws ExtensionSandboxCapacityError / ExtensionSandboxError. */
@@ -148,6 +142,8 @@ interface SandboxBackend {
   capacity(): CapacityView | undefined;
   /** Replica start: sweep what this deployment's dead replicas left (idempotent, multi-replica safe). */
   sweep(): Promise<void>;
+  /** Stop the capacity reader before draining lanes. */
+  stop(): void;
   /** Replica shutdown, after its lanes closed: retire this incarnation's ownership record. */
   endSession(): Promise<void>;
 }
@@ -190,12 +186,11 @@ path combined with `runtimeType` or options), the same test the device guard run
 (README.md:1864). No userns requirement, so no second daemon, no `daemon.json` userns, no
 separate data root, bridge or slice. The guard keeps its fixed request, labels, budget and sweep.
 
-- **EL8 cannot run runsc.** On Anolis 8.10 / RHCK 4.18 (prod's OS) systemd 239 (< 244) breaks the
-  systemd cgroup path, and with cgroupfs the gofer fails because `pidfd_open` is ENOSYS (kernel
-  < 5.3); core#2456 comment 7905411601. So the dedicated userns Engine stays: E1 supports **both**
-  runtimes, selected by config, and **E5 (removing the userns Engine) is on hold** until the
-  maintainer rules on the supported OS matrix. The runsc path targets EL9-class hosts (kernel
-  5.14+, systemd 244+) and current Debian/Ubuntu.
+- **Transition.** EL8 lacks the required kernel and systemd support (#2456). E1 retains the
+  dedicated userns Engine as an explicit configuration during rollout. E5 removes it after
+  shared-Engine pairing (E3) and successful runsc qualification on an Alibaba Cloud Linux 4
+  test host (§10). There is no automatic runtime fallback.
+
 - **Single Engine is opt-in.** The shipped Compose files and `setup.sh` keep the two-Engine
   layout (the isolation Engine plus the host Docker for device-docker) as the default until E3,
   because paired device-docker (released in rc.239, catalog 19) runs on that layout today. E1's
@@ -230,11 +225,10 @@ when they are the same daemon (paired mode, compose overlay comment). With one E
 **are** the same daemon by design. The probe must then require that both run `runsc`
 (isolation sandboxes and devices) rather than distinct daemons; the pairing record keeps the
 Engine identity. Owner: the device line; task E3 writes the delta to
-[Engine pairing](2026-12-12-device-engine-pairing-design.md). **E3 is deferred** while the
-maintainer has Docker device work paused; until it lands a single-Engine host refuses paired
-device-docker, and the two-Engine layout stays the default (§4.1).
+[Engine pairing](2026-12-12-device-engine-pairing-design.md). Until E3 passes, a single Engine refuses paired
+device-docker and the two-Engine layout stays the default (§4.1).
 
-## 5. The Kubernetes backend (scenarios B1 and B2: a cluster)
+## 5. The Kubernetes backend (scenario B1)
 
 ### 5.1 Objects and RBAC
 
@@ -246,7 +240,7 @@ and `get` on a few named objects for the readiness checks (§5.11) and the clust
 | --- | --- |
 | Namespace `capybara-sandboxes` (configurable), labels `pod-security.kubernetes.io/enforce=restricted`, `…/enforce-version=latest` | Holds only sandbox pods and their Leases |
 | ServiceAccount `capybara-sandbox` in it, `automountServiceAccountToken: false`, **no RoleBindings** | Identity of sandbox pods; its tokens open nothing at the API server |
-| RuntimeClass `capybara-gvisor` (handler `runsc`) or the platform's VM class (`kata`, ACK `runv`), with `scheduling.nodeSelector`/`tolerations` for the sandbox node pool and `overhead.podFixed` | Puts sandboxes on nodes that have the runtime; overhead counts in scheduling and quota |
+| RuntimeClass `capybara-gvisor` (handler `runsc`), with `scheduling.nodeSelector`/`tolerations` for the sandbox node pool and `overhead.podFixed` | Puts sandboxes on nodes that have the runtime; overhead counts in scheduling and quota |
 | PriorityClasses `capybara-sandbox-demand`, `capybara-sandbox-prewarm`, same value, `preemptionPolicy: Never` | Only quota scopes (§5.8); never preempt a live lane |
 | ResourceQuota `sandboxes` (pods, `limits.memory`, `limits.cpu`) and `prewarm` (scoped to the prewarm class, ¾ of each) | The node budget's replacement |
 | LimitRange | Rejects a pod without limits (defence in depth) |
@@ -272,7 +266,7 @@ One pod per lane, named `capybara-ext-<sandboxId>`, created by the kernel with e
   `dnsConfig.nameservers: [127.0.0.1]` (no resolver: the sandbox has nothing to resolve);
   `terminationGracePeriodSeconds: 0`; `ownerReferences` → this incarnation's Lease (§5.9).
 - Image `<runtime image>@sha256:<digest>` (the same reviewed runtime index the release pins),
-  `imagePullPolicy: IfNotPresent`, optional `imagePullSecrets` from config (ACR mirror on ACK).
+  `imagePullPolicy: IfNotPresent`, optional `imagePullSecrets` from config.
 - `securityContext` (pod and container): `runAsNonRoot`, `runAsUser/Group 10001`,
   `allowPrivilegeEscalation: false`, `capabilities.drop: [ALL]`, `readOnlyRootFilesystem: true`,
   `seccompProfile: RuntimeDefault`.
@@ -380,7 +374,7 @@ admits exactly one destination. **This is the one real change to the security mo
   under the `kubernetes` profile; the actual guarantee is verified from outside (§5.11).
 
 NetworkPolicy is only as good as the CNI. Flannel alone enforces nothing; k3s enforces with its
-built-in kube-router; ACK enforces with Terway (shared ENI mode; not exclusive ENI). Hence the
+built-in kube-router. Hence the
 active probe in §5.11, which refuses isolation when the policy does not hold.
 
 ### 5.8 Resources and capacity
@@ -390,14 +384,14 @@ active probe in §5.11, which refuses isolation when the policy does not hold.
   `extensionHost.isolation.kubernetes.classes`). RuntimeClass `overhead` adds the runtime's own
   cost on top (gVisor Sentry, VM).
 - **CPU period.** The kubelet's CFS period is 100 ms unless the node pool sets
-  `cpuCFSQuotaPeriod` (alpha gate, unavailable on ACK). The 10 ms period that fixed tail
+  `cpuCFSQuotaPeriod` (alpha gate). The 10 ms period that fixed tail
   latency on the Engine (#1519) is therefore not available; the acceptance runs measure it (Q5).
 - **Swap.** Guaranteed pods get no swap under any `NodeSwap` setting.
 - **PIDs and files.** Kubernetes has no per-pod PIDs or ulimit field. The entry sets
   `RLIMIT_NOFILE 128` and `RLIMIT_CORE 0` for the worker before exec (a small exec wrapper; lowering
   needs no privilege) and `RLIMIT_NPROC 32` for UID 10001; the node pool's kubelet
-  `podPidsLimit` is the outer bound (ACK supports custom kubelet parameters). Task K2 verifies each
-  under gVisor and `runv`; where a limit does not hold, the check fails closed.
+  `podPidsLimit` is the outer bound. Task K2 verifies each
+  under gVisor; where a limit does not hold, the check fails closed.
 - **Node budget → ResourceQuota.** The scheduler places pods by requests on the sandbox node pool;
   the cluster autoscaler may grow it. The namespace quota bounds the deployment's total. A create
   refused for quota (403 `exceeded quota`) maps to `ExtensionSandboxCapacityError` `budget`
@@ -442,8 +436,7 @@ active probe in §5.11, which refuses isolation when the policy does not hold.
 PID 1 still refuses to start the worker unless its checks pass, with the profile in argv:
 capabilities, `NoNewPrivs`, read-only `/` and `/app/extension`, tmpfs-like `/tmp` within 16 MiB,
 memory and CPU limits no looser than argv, `RLIMIT_*` as set, one network interface, and the
-runtime's positive signal (`sandbox_kernel`: gVisor, or a guest kernel distinct from the node's
-for VM runtimes; pinned in task K2). `user_namespace` is not required: the runtime is the
+runtime's positive signal (`sandbox_kernel`: gVisor; pinned in task K2). `user_namespace` is not required: the runtime is the
 boundary, and `seccomp` is checked as "filter present" where the runtime reports it (runsc needs
 `--oci-seccomp` in the containerd runtime options, as for devices).
 
@@ -454,13 +447,16 @@ boundary, and `seccomp` is checked as "filter present" where the runtime reports
 | Check | How |
 | --- | --- |
 | `api_access` | `SelfSubjectAccessReview` for each verb of §5.1 |
-| `runtime_class` | RuntimeClass exists, handler is in the allowed set (`runsc`, `kata*`, `runv`) |
+| `runtime_class` | RuntimeClass exists, handler equals `runsc` |
 | `admission_policy` | Dry-run (`dryRun=All`) creates of three non-conforming pods (no runtime class, a hostPath volume, a foreign image) are each **refused** by the API server |
 | `network_policy` | A probe pod (same shape, `probe` mode) tries the kernel's link port (must connect), a second kernel port that is not allowed, the API server's Service IP and the metadata address (must all fail); run at start and every 10 min by the sweep job, result in PG |
 | `image` | The probe pod ran the pinned digest (`status.containerStatuses[].imageID`) |
 | `postgres_socket` | Unchanged (upstream config) |
 
-Any failure keeps isolated revisions unavailable, as today.
+Before admitting the first sandbox, require a successful active NetworkPolicy precheck.
+The presence of policy objects alone proves nothing. A missing, failed or stale result blocks
+new isolated launches. Device admission requires its own positive and negative controls (§7.4).
+Never substitute runc or full access on failure.
 
 ### 5.12 Multi-replica
 
@@ -470,7 +466,7 @@ API server's (pods, Leases, quota) and PG (probe results); nothing in process me
 replica's own lanes, which is today's model. HPAs may scale kernel pods freely; the connection
 limit formula counts kernel pods as before.
 
-### 5.13 What a managed cluster may forbid (ACK in particular)
+### 5.13 Deferred managed-cluster notes (outside v1)
 
 | Need | Self-managed (k3s, kubeadm) | ACK | If missing |
 | --- | --- | --- | --- |
@@ -487,10 +483,25 @@ separate and was not confirmed; not a target for v1.
 
 ## 6. Personal mode (a laptop: not isolated)
 
-A laptop deployment (Docker Desktop on macOS / Windows, or Linux) only needs to be good enough to
-try Capybara. It gets **no isolation backend in v1**, and the product says so instead of
-pretending otherwise:
+From a published release checkout with Docker Compose available, run `./docker/personal.sh`
+in a POSIX shell on a laptop. The first acceptance target is macOS with Docker Desktop (P2).
+The command starts local dependencies, migrations, bootstrap, kernel roles and web. It requires
+no hand-edited environment file, host daemon changes, sudo, sandbox runtime or model API key.
 
+- Publish only the web endpoint on loopback. Use a dedicated Compose project and private local
+  state. No service mounts the Docker socket or starts a device guard, sandbox proxy or isolation
+  daemon. Leave isolation unconfigured. Refuse a remote Docker target or conflicting deployment.
+- Generate deployment identity and secrets once with owner-only permissions. Use the existing
+  file-secret mechanism. Print the localhost setup URL and how to find the private setup token
+  file. Keep credentials out of arguments, URLs and logs. Setup still creates the super admin
+  and first org interactively.
+- Wait for readiness with a deadline. Report failed prerequisites, port conflicts and unhealthy
+  services with recovery steps and a nonzero exit. Re-running resumes the same deployment,
+  retaining data, grants and keys. Refuse inconsistent state instead of regenerating lost keys.
+  Document stop and restart without deleting volumes.
+- After setup, guide the user through the reviewed model-fake path and an `echo:hello` turn.
+  Connecting the laptop as an own device is optional and requires separate owner consent.
+  The launcher never grants device access or approves third-party extensions.
 - **Third-party extensions run with full access, or not at all.** With no isolation backend
   configured, a third-party revision activates only after an explicit full-access approval of
   that revision (per extension, per realm), as today. Trusted revisions (bundled pins, verified
@@ -500,13 +511,13 @@ pretending otherwise:
   data, every stored credential) and reach any network the laptop reaches. The approval is
   trusting the extension's author with the whole deployment. That is acceptable on a single-user
   laptop holding the user's own data; it is not a mode for a shared or enterprise deployment.
-- **Conversations run on the user's own machine** through `capybara-device` (the own-device path),
+- **Optional local device access** goes through `capybara-device` (the own-device path),
   under its own consent and approval rules. Docker devices on Docker Desktop stay refused (the
   `root:root` socket); E2B works where the laptop reaches it.
 - **Visible.** The isolation status card and the extension review page name the mode: "Personal
   mode: extensions are not isolated; approving full access trusts the extension with this whole
-  deployment." Wording goes through i18n (zh: 平台, 智能体 rules apply). This is the only v1 work
-  for laptops (task P1).
+  deployment." Wording goes through i18n (zh: 平台, 智能体 rules apply). P1 uses the existing
+  `not_configured` state. A configured backend with failed checks shows the failure.
 - **No "dev isolation".** A runc sandbox on Docker Desktop shares the VM kernel with the kernel
   containers and PostgreSQL, so an escape reaches every secret; calling it isolated would be
   wrong. A Linux laptop owner who wants isolation can follow scenario A's `runsc` profile, but
@@ -514,10 +525,8 @@ pretending otherwise:
 
 ## 7. Conversation sandboxes on Kubernetes (`device-kubernetes`, v1)
 
-Required for scenario B: on ACK in mainland China E2B is unreachable and own devices are
-per-user laptops, so without it an agent on a cluster has no server-side sandbox.
-device-docker cannot run in a cluster (Docker-in-Docker is privileged, forbidden by PSA and by
-ACK). `device-kubernetes` runs each device as a pod on the launcher of §5, and is co-owned with
+The cluster needs a server-side device without privileged Docker-in-Docker.
+`device-kubernetes` runs each device as a pod on the launcher of §5, and is co-owned with
 the device line: this line owns the launcher and the cluster objects, and the device line owns the
 provider's device semantics (allocations, stops, OperationRules, the agent protocol). Each step
 below names its counterpart in the Docker transport
@@ -540,7 +549,7 @@ it keeps.
   the exact shape; ResourceQuota and default-deny NetworkPolicy. Details:
   [device-kubernetes addendum](2026-12-21-device-kubernetes-addendum.md).
 - **The device pod** `cap-device-<deviceId>-<generation>`: the reviewed `capybara-sandbox` image by
-  digest, the device RuntimeClass (`gvisor`, ACK `runv`; never runc), the profile's CPU and memory
+  digest, the device RuntimeClass (`capybara-gvisor` only), the profile's CPU and memory
   as Guaranteed limits, the device's PVC at the workspace path, the agent tree pinned by digest
   (`agentDigest`), no ServiceAccount token, `enableServiceLinks: false`, no DNS except through the
   egress proxy. Labels carry `deploymentId`, `allocationId`, `deviceId`, `generation`.
@@ -549,7 +558,7 @@ it keeps.
   It is a separate pod, not a sidecar: NetworkPolicy applies to a whole pod, so a sidecar would
   share the device's network and could be bypassed.
 - **The file system** is a PVC per device (`createFileSystem` / `destroyFileSystem`) on the
-  configured StorageClass. ACK cloud disks have a 20 GiB minimum, so the transport rounds
+  configured StorageClass. The transport rounds
   `diskMb` up to the class's minimum and reports the real size; a NAS class is the alternative
   where small disks matter.
 
@@ -575,7 +584,7 @@ The device namespace's ValidatingAdmissionPolicy enforces, for device pods: the 
 class, the sandbox image digest, no token, the PVC as the only persistent volume and the agent
 mount read-only, the exact security context (root only on the device container; drop ALL plus
 CHOWN, KILL, SETGID, SETUID; no privilege escalation; read-only root; seccomp RuntimeDefault; no
-host access), runtime class gvisor or runv only (refused on runc, on any class outside the
+host access), the configured gVisor class only (refused on runc, on any class outside the
 configured set and when missing, even if everything else matches), requests equal to limits, the
 `capybara.dev/device` labels; for egress pods: the egress image digest and its fixed shape. The
 same dry-run probes as §5.11 verify the policy is in force.
@@ -606,7 +615,8 @@ grace as Docker's.
 
 `pods` create/get/list/watch/delete, `pods/exec` create, `persistentvolumeclaims`
 create/get/list/delete, `networkpolicies` create/get/list/delete (per-device policy only; the VAP
-restricts their shape too), `resourcequotas` get/list/watch.
+restricts their shape too), `resourcequotas` get/list/watch. Read the device policy parameter
+ConfigMap by name only for the comparison in the device addendum §4.1.
 
 ### 7.7 What the device line decides
 
@@ -617,12 +627,11 @@ admission, network and the transport's place in the existing design.
 
 ## 8. A reference deployment for Kubernetes
 
-The acceptance and scenario B need Capybara itself installable on a cluster. Today there is none
-(README.md:2516: "There is no Helm chart yet").
+H1 (#2469) provides the chart base at `docker/helm/capybara`. H2 adds the sandbox objects.
 
 ### 8.1 Helm, not kustomize
 
-**Helm.** Reasons: enterprise operators and ACK's application catalog consume charts; the chart
+**Helm.** Reasons: enterprise operators consume charts; the chart
 needs real conditionals (isolation on or off, the runtime class per platform, the device
 namespace, optional Ingress, external or file-mounted secrets), which kustomize expresses only as
 overlay sprawl; migrations need ordering before a rollout (a pre-install / pre-upgrade hook Job);
@@ -644,6 +653,7 @@ row changes in place and the line budget does not grow):
 - **Configuration:** a ConfigMap with the kernel's YAML; secrets (master key, database URLs, the
   caller secret, extension credentials) **only from existing Secrets mounted as files** (the
   kernel reads secrets from mounted files since #2454), never generated or stored by the chart.
+  H1 uses `secretKeyRef` for extension credentials until K2 adds file support and H2 switches over.
 - **Network:** NetworkPolicies: `api` only from `web` (and the extension-routes ingress if
   configured); `gateway` webhook route from the ingress; the link port from the sandbox namespace
   (§5.7). `http.trustProxy` set to match.
@@ -663,7 +673,7 @@ row changes in place and the line budget does not grow):
 A new job `helm` (PR, by diff: runs when `docker/helm/**`, the kernel config schema or the
 isolation manifests' sources change; full on `main`):
 
-- `helm lint` and `helm template` for a value matrix (isolation off; gVisor; `runv`; devices on;
+- `helm lint` and `helm template` for a value matrix (isolation off; gVisor; devices on;
   HPAs on; external secrets) piped into `kubeconform` against the Kubernetes 1.30 and latest
   schemas;
 - a check (`check:helm-chart`) that every rendered image is pinned by digest, no rendered Secret
@@ -707,8 +717,8 @@ extensionHost:
 devices:
   kubernetes:                      # the kernel's kubernetesTransport (§7); the plugin has no cluster fields
     namespace: capybara-devices
-    runtimeClass: capybara-gvisor  # ACK: runv
-    storageClass: alicloud-disk-essd
+    runtimeClass: capybara-gvisor
+    storageClass: sandbox-block
     egressDeniedCidrs: []          # on top of the proxy's closed classes
 ```
 
@@ -717,12 +727,17 @@ SA token); no kubeconfig field. The Helm chart (§8) renders all of them from it
 
 ## 10. Acceptance plan
 
-**Dedicated server (E4).** On an EL9-family host (kernel 5.14+, SELinux) and one current Ubuntu
-host, provided by the maintainer (never load1/2/3, prod
-or dev): `setup.sh precheck` / `preflight` for the `runsc` path, Compose with the isolation overlay
-on the one Engine, then steps 3–7 below on the Engine backend (status checks, conformance,
-adversarial, lifecycle, measurement baseline), plus the same steps on the dedicated userns
-Engine, which stays (E5 on hold, §4.1).
+**Personal (P2).** On a clean Mac with Docker Desktop, start with the single command in §6.
+Check loopback-only publication, absent socket mounts and guard services, private files and
+redacted output. Complete setup and the model-fake turn without a device. Verify refusal of an
+unapproved third-party revision and separate laptop consent. Stop and repeat the command,
+confirm the same deployment and conversation, then exercise port conflict and missing-key
+failures on a disposable copy. No startup step may widen a grant.
+
+**Dedicated server (E4).** Run on an Alibaba Cloud Linux 4 test host and a current Ubuntu
+host, never prod, dev or load1/2/3. Run `setup.sh precheck` and `preflight`, then steps 3–7
+below on Compose with runsc. Exercise paired Docker devices on the same Engine, including
+refusal when either path uses runc. Check the legacy two-Engine layout before E5.
 
 **Dev cluster: self-built k3s with gVisor** (a disposable VM on the Mac or a host the maintainer
 gives):
@@ -751,22 +766,10 @@ gives):
    difference is documented only after this measurement (Q5); no threshold or timeout is
    loosened.
 8. Conversation sandboxes (`device-kubernetes`): an agent runs commands, background tasks and file
-   operations in a device; suspend / resume keeps the workspace; republishing the network rules
-   changes what the device reaches; from inside the device, nothing but the egress proxy is
+   operations in a device; suspend / resume keeps the workspace; from inside the device, nothing but the egress proxy is
    reachable and the proxy refuses private ranges and metadata without a grant; stops produce
    evidence; killing a worker replica mid-command leaves no orphan after the sweep; deleting a
    device leaves no pod, PVC or NetworkPolicy.
-
-**Final: ACK** (a cluster the maintainer provides; no cluster creation here):
-
-1. ACK managed, Kubernetes ≥ 1.30, Terway shared ENI with NetworkPolicy, a Sandboxed-Container
-   node pool (`runv`), images and the chart mirrored to ACR, PostgreSQL on RDS with its CA,
-   Tair/Redis, OSS through the object-store plugin.
-2. Steps 2–8 above with `runtimeClass: runv` and the ESSD StorageClass; steps 5 and 8 additionally
-   check `100.100.100.200`.
-3. HPA on api to its maximum; recompute `db.extensionConnectionLimit` from that maximum.
-4. Sign-off: the status card all `ok`, the adversarial lists pass, no leaked pods or PVCs after a
-   `helm upgrade` of the kernel.
 
 ## 11. Task outline (for the plan)
 
@@ -778,9 +781,9 @@ Grouped by scenario; the plan holds dependencies, waves, owners and risk tiers.
 | B1 | A + B | `SandboxBackend` interface; `sandbox.ts` behind it as `EngineBackend`; `PgLaneAttachment`; no behaviour change | normal |
 | E1 | A | Guard `runsc` runtime next to the userns Engine (runtime check, `HostConfig.Runtime`, refuse SELinux labelling), single Engine opt-in, stage dir as a named volume | high |
 | E2 | A | Entry profiles (`sandbox_kernel`, cgroup authority under runsc) | high |
-| E3 | A | Pairing probe delta for one Engine (device line co-owns); **deferred** while Docker device work is paused | high |
+| E3 | A | Pairing probe delta for one Engine (device line co-owns) | high |
 | E4 | A | Dedicated-server acceptance on `runsc`, RHEL family included (§10) | acceptance |
-| E5 | A | Remove the dedicated userns Engine; **on hold** until the maintainer rules on the OS matrix | normal |
+| E5 | A | Remove the dedicated userns Engine after E3 and E4 | normal |
 | C1 | B | Minimal in-house Kubernetes API client (in-cluster auth, strict parsing, watch, WebSocket exec) and `startFakeKubernetes` in `@capybara-hq/testing` | high |
 | K1 | B | Link protocol: TLS listener, TokenReview auth, link secret, streams; entry bridge; `fetch` init mode | high |
 | K2 | B | `KubernetesBackend`: pod builder, create/watch/delete, capacity from quota, Lease ownership, sweep job; entry rlimits and the `kubernetes` profile checks | high |
@@ -791,7 +794,7 @@ Grouped by scenario; the plan holds dependencies, waves, owners and risk tiers.
 | DK1 | B | `kubernetesTransport` device steps over `pods/exec`, egress proxy pod, PVC, per-device NetworkPolicy, stops and sweep (co-owned with the device line) | high |
 | DK2 | B | `@capybara-hq/plugin-device-kubernetes` in `capybara-hq/plugins`, isolated placement, catalog marking | high |
 | K4 | B1 | k3s + gVisor acceptance (§10); docs "Isolated extensions on Kubernetes" and "Kubernetes" rewritten around the chart | acceptance |
-| K5 | B2 | ACK acceptance (§10) | acceptance |
+| P2 | personal | One-command launcher and laptop acceptance (§6, §10) | high |
 | P1 | personal | Name personal mode on the isolation status card and the extension review page (§6), zh and en | normal |
 | V1 | B (v2) | Per-replica guaranteed share of the sandbox quota (Q3) | v2 |
 
@@ -811,9 +814,9 @@ All eight questions are closed. Implementation follows the plan.
 | Q3 | Fair share across replicas | **v1**: namespace quota with demand before prewarm. The per-replica guaranteed share is v2 task V1, kept. | coordinator |
 | Q4 | Docker Desktop socket | **Out of v1**: personal mode is not isolated (§6); deferred non-goal (§12). | maintainer direction |
 | Q5 | Latency | **Documented difference only after measurement** (cold start p50/p95, steady latency, same workload, against the Engine path); no threshold loosened (§10). | coordinator |
-| Q6 | Single-host runtime | **runsc on the Compose Engine is the target single-host path.** Amended: EL8 cannot run runsc, so the dedicated userns Engine stays and its removal (E5) waits for the maintainer's OS-matrix ruling (§4.1). | maintainer, coordinator's amendment; amended by 1847c618 |
+| Q6 | Single-host runtime | Compose Engine with runsc for both workloads. Retire userns after E3 and E4 (§4.1). | maintainer |
 | Q7 | Admission policy | **Kubernetes ≥ 1.30 with ValidatingAdmissionPolicy**; no Kyverno/Gatekeeper in v1. | coordinator |
-| Q8 | ACK runtime | **Accepted**: ACK `runv` on a dedicated Sandboxed-Container node pool (§5.13). | maintainer |
+| Q8 | ACK runtime | Deferred together with ACK acceptance (§5.13). | maintainer |
 
 ## 12. Non-goals for v1 (deferred)
 
@@ -830,12 +833,12 @@ All eight questions are closed. Implementation follows the plan.
 Rulings recorded in the line's ledger after the spec merged; the sections above are amended to
 match.
 
-- **E5 on hold; both runtimes in E1** (§4.1): EL8 cannot run runsc; E4 targets EL9 and Ubuntu.
+- **E5 follows E3 and E4** (§4.1). Qualify on Alibaba Cloud Linux 4 and Ubuntu.
 - **E1 is independent of #2456** (parked); it refuses SELinux-labelling Engines instead.
 - **Single shared runsc Engine is opt-in**; the two-Engine layout stays the default until E3.
-- **E3 deferred** while Docker device work is paused.
+- **E3 covers both workloads.** Preserve both guards and separate authorization.
 - **Device namespace PSA `baseline`** + the device VAP pinning the exact root + four-capability
-  shape on gvisor/runv only, with dry-run refusal and positive-control probes (upheld by
+  shape on gVisor only, with dry-run refusal and positive-control probes (upheld by
   1847c618). The [device-kubernetes addendum](2026-12-21-device-kubernetes-addendum.md) is the
   authority for the device protocol on pods.
 - **No force delete** of sandbox pods (§5.9: grace 1; devices: graceful delete, kubelet-confirmed).

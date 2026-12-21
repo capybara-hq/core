@@ -1,7 +1,7 @@
 # Device protocol addendum: conversation sandboxes on Kubernetes (`device-kubernetes`)
 
 For the Kubernetes isolation line (task DK1a), 2026-12-21. This is the device line's addendum to
-[Isolation backends](2026-12-21-kubernetes-isolation-backend-design.md) §7 (revision 3). It covers
+[Isolation backends](2026-12-21-kubernetes-isolation-backend-design.md) §7 (revision 4). It covers
 the items §7.7 leaves to the device line:
 - the agent frames over `pods/exec`;
 - stop obligations and evidence;
@@ -14,7 +14,7 @@ the items §7.7 leaves to the device line:
 It maps every `DockerWork` method and every `DockerRoute` obligation of the
 [Docker production transport](2026-12-19-docker-production-transport-design.md) onto Kubernetes,
 or refuses it explicitly. Written against core `main` at `121b3fa42` and plugins `main` at `ecbb0726`.
-Design only: DK1 (core) and DK2 (plugins) implement it.
+DK1 (core) and DK2 (plugins) implement it. ACK examples are deferred and grant no v1 runtime.
 
 The Docker design's rules hold unless this document says otherwise: the image contract v2 (§2.4),
 names derived from the bound device, closed request templates with validated answers, attest
@@ -74,8 +74,7 @@ have a 20 GiB minimum, so three claims per device would triple the smallest devi
 
 Built only by the kernel's pod builder (DK1), from the bound device under the org scope:
 
-- `runtimeClassName` = `devices.kubernetes.runtimeClass`. Its handler must be `runsc` or a VM
-  runtime (`kata*`, `runv`), never `runc` (§4.1).
+- `runtimeClassName` = `devices.kubernetes.runtimeClass`. Its handler must be `runsc` (§4.1).
 - `restartPolicy: Never`, `automountServiceAccountToken: false`, `serviceAccountName:
   capybara-device` (a namespace SA with no bindings), `enableServiceLinks: false`.
 - `hostNetwork`, `hostPID` and `hostIPC` are false; `shareProcessNamespace: false`;
@@ -201,7 +200,7 @@ guard's create allowlist (Docker §2.2) moved into the API server:
 | Guard rule (Docker) | VAP rule (Kubernetes) |
 | --- | --- |
 | `Image` exactly one pinned reference | Device and `layout` containers: the sandbox digest from the parameter ConfigMap. Egress: the egress digest. No other container, no ephemeral containers. |
-| `Runtime` `runsc` (paired) | `runtimeClassName` is present and is in the configured set from the parameter (the gVisor class, or ACK `runv`). Missing, `runc` or any other class is denied. The RuntimeClass's handler is checked by the transport's attest (§4.1), because CEL cannot read another object. |
+| `Runtime` `runsc` (paired) | `runtimeClassName` is present and is in the configured set from the parameter (only the configured gVisor class). Missing, `runc` or any other class is denied. The RuntimeClass's handler is checked by the transport's attest (§4.1), because CEL cannot read another object. |
 | `CapDrop ALL`, `CapAdd` exactly the four agent caps | Device and `layout`: `drop == ["ALL"]`, `add` is exactly `{CHOWN, KILL, SETGID, SETUID}`. Egress: no `add`. |
 | `ReadonlyRootfs`, `no-new-privileges`, `Privileged: false` | `readOnlyRootFilesystem: true`, `allowPrivilegeEscalation: false`, `privileged` unset or false, on every container |
 | `User: "0"` only for the agent | `runAsUser: 0` only on the device and `layout` containers; the egress container runs as 1000 and non-root |
@@ -260,7 +259,7 @@ interface KubernetesStopRoute extends Omit<KubernetesRoute, "bind" | "secret"> {
   authorizeRetirement(target: StopTarget, signal: AbortSignal): Promise<boolean>;
 }
 interface KubernetesProof extends InspectionOrigin {
-  readonly runtimeHandler: "runsc" | `kata${string}` | "runv";
+  readonly runtimeHandler: "runsc";
   readonly policyInForce: true;
 }
 ```
@@ -275,7 +274,7 @@ send):
 | Namespace | `devices.kubernetes.namespace` equals that engine row's `namespace`. A config change at restart therefore refuses until a human re-enrolls (§7). | — |
 | Namespace claim | `GET` the namespace: its annotation `capybara.dev/deployment` equals `deployment.id`. The chart sets it, and no two deployments may share the namespace (§9). | — |
 | `deploymentId` | `deployment.id` equals the engine row's | same |
-| Runtime | `GET RuntimeClass <runtimeClass>` → `handler` in {`runsc`, `kata*`, `runv`}; `runc` or anything else refuses. The created pod's `runtimeClassName` must equal the configured one (§5.2). | `Runtimes.runsc` + `--oci-seccomp` |
+| Runtime | `GET RuntimeClass <runtimeClass>` → `handler` equals `runsc`; `runc` or anything else refuses. The created pod's `runtimeClassName` must equal the configured one (§5.2). | `Runtimes.runsc` + `--oci-seccomp` |
 | Admission in force | `GET` the ValidatingAdmissionPolicy `capybara-device-shape` and its binding. Their `spec`s deep-equal the canonical source (§3), after removing only the server-defaulted fields on an allowlist. That pins `failurePolicy: Fail` (with `Ignore`, a CEL error admits), `validationActions: [Deny]`, the `paramRef` and `parameterNotFoundAction: Deny`, and a `matchResources` that covers `capybara-devices` and the `UPDATE` / ephemeral-container rules. The parameter ConfigMap's digests and pull-secret name equal the revision's pins and the config. | the guard's create rules |
 | Probe fresh | The last device dry-run and network probe result in PG (§4.2) is `ok` and at most 20 min old (two probe periods) | the guard being on the only path |
 | Namespace | `capybara-devices` carries `pod-security.kubernetes.io/enforce=baseline` (or stricter), with `warn` and `audit` set to `restricted` (§2.2) | — |
@@ -457,7 +456,7 @@ root verb whose digest is in argv (not secret, and checked before anything is wr
   `RLIMIT_NPROC` (soft = hard = 1024) on every command and service it drops, before `execve`
   (contract addition, plugins). That bounds the sandbox uid inside the sandbox kernel on every
   runtime. The node pool's kubelet `podPidsLimit` is the outer bound, documented and recommended
-  (ACK custom kubelet parameters). K4 / K5 run the fork bomb.
+  (ACK custom kubelet parameters). K4 run the fork bomb.
 - **Memory, swap and CPU:** Guaranteed limits; no swap.
 - **`/tmp` and `/dev/shm`:** `emptyDir` `sizeLimit`, charged to the pod's memory limit as tmpfs is
   on Docker.
@@ -491,7 +490,7 @@ Kubernetes cannot freeze a pod, so suspend is a stop that keeps the files:
   watermark rules apply as after an E2B resume (Docker §2.4: "on E2B after a resume everything is
   already gone"). Owed kills against the old generation settle on that evidence, never by resuming
   for a kill.
-- **Cost:** a resume is a pod start (scheduling, a VM boot on `runv`), not an unpause. K4 / K5
+- **Cost:** a resume is a pod start including scheduling. K4
   measure it. `suspendIdle` keeps its timing.
 
 ### 6.2 Method map
@@ -803,8 +802,8 @@ All fields `platformOnly`, not hot; K2 adds them to `config/schema.ts` (`adding-
 devices:
   kubernetes:
     namespace: capybara-devices
-    runtimeClass: capybara-gvisor        # ACK: runv
-    storageClass: alicloud-disk-essd     # block storage; root squash refuses (§5.3)
+    runtimeClass: capybara-gvisor
+    storageClass: sandbox-block     # block storage; root squash refuses (§5.3)
     storageMinimumMb: 0                  # the class's minimum claim (ACK ESSD: 20480); diskMb rounds up
     egressDeniedCidrs: []                # on top of the closed classes; add non-private pod / Service CIDRs
     apiServerPublicCidrs: []             # the API server's public endpoint (ACK); always denied, probed (§4.2)
@@ -902,7 +901,7 @@ Tests (DK1 and H2):
 - golden step bodies for every row of §6.2;
 - the VAP fixtures of §3 and §4.2, each a named fixture:
   - a device pod conforming in every other way must be **refused** when its `runtimeClassName`
-    is `runc`, is outside the configured gVisor / `runv` set, or is missing;
+    is `runc`, is outside the configured gVisor set, or is missing;
   - baseline plus the VAP must refuse an extra capability, privilege escalation and hostPath;
   - an `UPDATE` that changes a pinned field, an added ephemeral container, and a foreign
     `imagePullSecrets` entry must be refused;
