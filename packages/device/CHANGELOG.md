@@ -1,5 +1,11 @@
 # @capybara-hq/device
 
+## 0.1.0-rc.77
+
+### Patch Changes
+
+- 72ee5b1: Resolve capybara-device on the service PATH at each start and fall back to the recorded installation when needed. Run capybara-device service install again to update existing units. Service status reports the running Node path and version and warns about mismatches.
+
 ## 0.1.0-rc.76
 
 ### Patch Changes

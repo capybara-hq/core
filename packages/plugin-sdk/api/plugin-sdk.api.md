@@ -6351,7 +6351,7 @@ export const SCOPED_SECRET_DECLARATIONS_MAX = 64;
 export const SCOPED_SECRET_NAME_RE: RegExp;
 
 // @public
-export const SDK_VERSION = "0.1.0-rc.148";
+export const SDK_VERSION = "0.1.0-rc.149";
 
 // @public
 export function secret<T extends z.ZodTypeAny>(schema: T): T;
