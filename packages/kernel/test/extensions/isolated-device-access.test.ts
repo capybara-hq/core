@@ -15,7 +15,7 @@ import {
 import { CODEC_CONTROL_BYTES } from "../../src/extensions/isolated/codecs/framing.js";
 import { IsolatedRpcError } from "../../src/extensions/isolated/rpc-frame.js";
 
-it("requires trusted execution when an otherwise admissible section declares device access", () => {
+it("admits a device service without a fixture grant", () => {
   const section: PluginExtensionSection = {
     entry: "./dist/index.mjs",
     manifest: {
@@ -31,12 +31,10 @@ it("requires trusted execution when an otherwise admissible section declares dev
   };
   expect(() => assertIsolatedSection(section)).not.toThrow();
   section.manifest.permissions = { deviceAccess: { services: ["browser"] } };
-  expect(() => assertIsolatedSection(section)).toThrow(
-    /^This extension declares a capability that requires trusted execution$/,
-  );
+  expect(() => assertIsolatedSection(section)).not.toThrow();
 });
 
-it("admits declared device access only under the test seam's deviceAccessFixture (5.1e)", () => {
+it("checks the device realm only for host services", () => {
   const section: PluginExtensionSection = {
     entry: "./dist/index.mjs",
     manifest: {
@@ -57,18 +55,13 @@ it("admits declared device access only under the test seam's deviceAccessFixture
       config: { deployment: [] },
     },
   };
-  // host services stay refused until plan PR 4 lifts the placement rule with them
-  expect(() => assertIsolatedSection(section, { deviceAccessFixture: true })).toThrow(
-    /^This extension declares a capability that requires trusted execution$/,
-  );
+  for (const grant of [{}, { browserFullAccess: true }])
+    expect(() => assertIsolatedSection(section, grant)).toThrow(/requires trusted execution/);
+  expect(() => assertIsolatedSection(section, { deviceFullAccess: true })).not.toThrow();
   section.manifest.permissions = {
     deviceAccess: { services: ["browser"], loopbackPorts: true, siteAccess: true },
   };
-  expect(() => assertIsolatedSection(section, { deviceAccessFixture: true })).not.toThrow();
-  for (const grant of [{}, { browserFullAccess: true }])
-    expect(() => assertIsolatedSection(section, grant)).toThrow(
-      /^This extension declares a capability that requires trusted execution$/,
-    );
+  expect(() => assertIsolatedSection(section)).not.toThrow();
 });
 
 it("accounts for every SDK method, wrapper check, backend scope and SDK completion", () => {

@@ -19,7 +19,6 @@ import { canonicalJson } from "../tools/canonical-json.js";
 import { revisionKey } from "./approved-permissions.js";
 import { autoGrantRefusal } from "./auto-grant.js";
 import {
-  DEVICE_ACCESS_SEAM_ENTRY,
   EXECUTION_REALMS,
   type ExecutionRealm,
   executionDecision,
@@ -171,41 +170,19 @@ function hostServicesByKey(grant: HostKeyGrant): string[] {
 }
 
 /**
- * Starting or keeping a service requires the device realm and a server running ctx.deviceAccess:
- * the server realm (in process), or, tests only, an isolated server under the device access seam
- * entry (`isolatedDeviceAccess`, from `testIsolatedPointsFor`; 5.1e PR 4), whose grant records the
- * device realm alone. Until device access is marked: the hostServices placement rule makes
- * every grant with host keys carry the server realm.
- *
- * Under the seam, a grant that records a server realm still in force (forcing keys not retired)
- * whose acknowledgement is revoked keeps no host service: the server may then need full access it
- * no longer has, and the revision goes pending, so its services stop as without the seam (#2278
- * L2). Only a grant whose review never needed the server realm keeps them on the device realm.
+ * Every host service requires its device acknowledgement. An isolated server needs no
+ * server acknowledgement, but losing a still-required one must stop existing services.
+ * A retired server reason no longer counts. Unqualified provider grants still require review.
  */
 export function grantHostServices(
   grant: HostKeyGrant & Pick<RevisionGrant, "realms" | "retiredForcing">,
-  opts: { isolatedDeviceAccess?: boolean } = {},
 ): string[] {
   const realms = effectiveRealms(grant);
   if (!realms.device || grant.realms.server?.includes(UNQUALIFIED_DEVICE_PROVIDER)) return [];
-  if (realms.server) return hostServicesByKey(grant);
-  if (opts.isolatedDeviceAccess !== true) return [];
   const retired = new Set(grant.retiredForcing.server ?? []);
-  const serverForcing = (grant.realms.server ?? []).filter((key) => !retired.has(key));
-  return serverForcing.length === 0 ? hostServicesByKey(grant) : [];
-}
-
-/** Tests only: the revision's server brokers ctx.deviceAccess isolated (the seam entry). */
-export function isolatedDeviceAccessFor(
-  options: KernelIsolationTestSeams | undefined,
-  revision: string | RevisionIdentity,
-): boolean {
-  return (
-    testIsolatedPointsFor(
-      options,
-      typeof revision === "string" ? revision : revision.plugin,
-    )?.includes(DEVICE_ACCESS_SEAM_ENTRY) === true
-  );
+  if (!realms.server && grant.realms.server?.some((key) => !retired.has(key))) return [];
+  const device = new Set(realms.device);
+  return hostServicesByKey(grant).filter((service) => device.has(DEVICE_HOST_KEY_PREFIX + service));
 }
 
 /**
@@ -242,7 +219,6 @@ export async function grantCoversHostServiceLocked(
   db: KernelSchemaDb,
   revision: RevisionIdentity,
   service: string,
-  opts: { isolatedDeviceAccess?: boolean } = {},
 ): Promise<boolean> {
   const read = () =>
     db
@@ -254,17 +230,14 @@ export async function grantCoversHostServiceLocked(
       .executeTakeFirst();
   const row = (await read()) ?? (await read());
   if (row === undefined) return false;
-  return grantHostServices(
-    {
-      state: row.state,
-      realms: row.realms,
-      retiredForcing: row.retired_forcing,
-      keys: row.keys as string[],
-      disabledKeys: row.disabled_keys,
-      retiredKeys: row.retired_keys,
-    },
-    opts,
-  ).includes(service);
+  return grantHostServices({
+    state: row.state,
+    realms: row.realms,
+    retiredForcing: row.retired_forcing,
+    keys: row.keys as string[],
+    disabledKeys: row.disabled_keys,
+    retiredKeys: row.retired_keys,
+  }).includes(service);
 }
 
 /** Whether `orgId` lies in an approval scope (an org opts in or out of `all` / `optional` itself). */
@@ -1364,11 +1337,7 @@ export class ExtensionRevisionGrants {
       return;
     await this.oweLostProvider(before, after, lostLive, reason);
     if (had.length === 0) return;
-    const kept = new Set(
-      grantHostServices(after, {
-        isolatedDeviceAccess: isolatedDeviceAccessFor(this.appOptions, after.revision.plugin),
-      }),
-    );
+    const kept = new Set(grantHostServices(after));
     const lost = had.filter((service) => !kept.has(service));
     if (lost.length > 0)
       await oweHostServicesStopOfExtension(

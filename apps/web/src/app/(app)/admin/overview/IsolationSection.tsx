@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  Callout,
   CodeBlock,
   DateTime,
   ErrorDetail,
@@ -64,6 +65,12 @@ export function IsolationSection({ poll }: { poll: boolean }) {
       <Stack gap={12}>
         {status.state === "not_configured" ? (
           <>
+            <Callout tone="warn">
+              <Stack gap={4}>
+                <Text>{t("personalModeTitle")}</Text>
+                <Text variant="prose">{t("personalModeBody")}</Text>
+              </Stack>
+            </Callout>
             <Text tone="muted">{t("states.not_configured")}</Text>
             {kernelVersion !== undefined && (
               <CodeBlock language="sh" text={isolationPrecheckCommand(kernelVersion)} copyable />

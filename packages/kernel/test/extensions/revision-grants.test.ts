@@ -300,9 +300,8 @@ describe("record and read", () => {
   });
 
   it.each([
-    ["permissions.deviceaccess.host:agents", "server"],
     ["permissions.deviceaccess.host:agents", "device"],
-    ["permissions.deviceaccess:agents", "server"],
+    ["permissions.fullaccess.rawegress", "server"],
     ["permissions.client", "browser"],
   ] as const)("rejects %s without the %s realm", async (key, missing) => {
     const other = missing === "device" ? "server" : "device";
@@ -320,6 +319,28 @@ describe("record and read", () => {
     ).rejects.toMatchObject({ code: "invalid", message: expect.stringContaining(missing) });
   });
 
+  it.each([false, true])(
+    "records service access without a server grant (host: %s)",
+    async (host) => {
+      const key = "permissions.deviceaccess.host:agents";
+      const recorded = await grants.record(
+        grant(revision(host ? "host-agent" : "sandbox-agent", "1.0.0"), {
+          purposes: [
+            { key: "permissions.deviceaccess:agents", zh: "服务", en: "Service" },
+            ...(host
+              ? [
+                  { key, zh: "本机服务", en: "Host service" },
+                  { ...serverFullAccess, key: fullAccessKey("device") },
+                ]
+              : []),
+          ],
+          realms: host ? { device: [key] } : {},
+        }),
+      );
+      expect(effectiveRealms(recorded)).toEqual(host ? { device: [key] } : {});
+    },
+  );
+
   it("reports only live grants missing required realms without changing the grant epoch", async () => {
     const rev = revision("old-host-grant", "1.0.0");
     const retired = revision("old-revoked", "1.0.0");
@@ -332,7 +353,7 @@ describe("record and read", () => {
       WHERE plugin IN (${rev.plugin}, ${retired.plugin})`.execute(raw);
     const before = await readEpoch(raw);
     expect(await checkGrantRealms(kernelDb(raw))).toEqual([
-      { ...rev, generation: 1, missing: ["server", "device"] },
+      { ...rev, generation: 1, missing: ["device"] },
     ]);
     expect(await readEpoch(raw)).toBe(before);
   });

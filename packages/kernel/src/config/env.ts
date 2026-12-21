@@ -1,7 +1,7 @@
 import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { z } from "zod";
-import { configFields, describeSchema } from "./fields.js";
-import { KernelConfigSchema } from "./schema.js";
+import { configFields, describeSchema, getPath } from "./fields.js";
+import { type KernelConfig, KernelConfigSchema } from "./schema.js";
 import { ConfigError } from "./types.js";
 
 const secrets = new Map(
@@ -113,14 +113,48 @@ function toPath(key: string): string[] {
   return path;
 }
 
+// Extension schemas are unavailable at startup. Files supply literal strings,
+// never JSON records. The extension still validates its deployment config.
+const extensionString = z.string();
+function fileField(key: string) {
+  if (!key.endsWith("_FILE")) return;
+  const path = toPath(key.slice(0, -5));
+  if (path.some((part) => !part || part.includes("."))) return;
+  const schema =
+    path[0] === "extensionConfig" && path.length >= 3
+      ? extensionString
+      : secrets.get(path.join("."));
+  if (schema) return { path, schema };
+}
+
+/** Dotted paths relative to extensionConfig, without reading any values. */
+export function extensionFilePaths(env: NodeJS.ProcessEnv): readonly string[] {
+  const paths: string[] = [];
+  for (const [key, raw] of Object.entries(env)) {
+    if (raw === undefined || !key.startsWith(PREFIX)) continue;
+    const field = fileField(key);
+    if (field?.schema === extensionString) paths.push(field.path.slice(1).join("."));
+  }
+  return paths;
+}
+
 /**
  * Map `CAPYBARA_A__B_C=x` to the nested object `{ a: { bC: x } }`.
  * Under `extensionConfig` the second segment is the extension name, converted snake -> kebab;
  * under `net.privateEndpoints` the third segment is the alias, converted the same way.
  * Setting both `CAPYBARA_X` and `CAPYBARA_X__Y` raises ConfigError.
  */
-export function envOverrides(env: NodeJS.ProcessEnv): Record<string, unknown> {
-  return collectOverrides(env, readSecret);
+export function envOverrides(
+  env: NodeJS.ProcessEnv,
+  startup?: KernelConfig,
+): Record<string, unknown> {
+  return collectOverrides(env, (key, file, schema, path) => {
+    if (schema !== extensionString || !startup) return readSecret(key, file, schema);
+    // A Nacos event must not reopen an extension file or rotate a credential.
+    const value = getPath(startup, path.join("."));
+    if (typeof value !== "string") throw new ConfigError(`missing startup value for ${key}`);
+    return value;
+  });
 }
 
 // Provenance needs only presence. Never reopen a file after validation.
@@ -130,20 +164,21 @@ export function envForProvenance(env: NodeJS.ProcessEnv): Record<string, unknown
 
 function collectOverrides(
   env: NodeJS.ProcessEnv,
-  secretValue: typeof readSecret,
+  secretValue: (key: string, file: string, schema: z.core.$ZodType, path: string[]) => unknown,
 ): Record<string, unknown> {
-  const entries: { key: string; path: string[]; value: unknown }[] = [];
+  const entries: {
+    key: string;
+    path: string[];
+    raw: string;
+    schema: z.core.$ZodType | undefined;
+  }[] = [];
   for (const [key, raw] of Object.entries(env)) {
     if (raw === undefined || !key.startsWith(PREFIX)) continue;
     if (IGNORED.some((p) => key.startsWith(p))) continue;
-    const base = key.endsWith("_FILE") ? toPath(key.slice(0, -5)) : undefined;
-    const secret =
-      base && !base.some((segment) => segment.includes(".")) && secrets.get(base.join("."));
-    const path = secret && base ? base : toPath(key);
+    const field = fileField(key);
+    const path = field?.path ?? toPath(key);
     if (path.some((s) => s === "")) continue;
-    const value = secret ? secretValue(key, raw, secret) : parseValue(raw);
-    rejectRetiredPaths(value, path);
-    entries.push({ key, path, value });
+    entries.push({ key, path, raw, schema: field?.schema });
   }
   for (const a of entries) {
     for (const b of entries) {
@@ -151,7 +186,10 @@ function collectOverrides(
         a !== b &&
         a.path.length === b.path.length &&
         a.path.every((s, i) => s === b.path[i]) &&
-        (permissionInputs.has(a.path.join(".")) || secrets.has(a.path.join(".")))
+        (a.schema ||
+          b.schema ||
+          permissionInputs.has(a.path.join(".")) ||
+          secrets.has(a.path.join(".")))
       )
         throw new ConfigError(`conflicting environment variables: ${a.key} and ${b.key}`);
       if (a.path.length < b.path.length && a.path.every((s, i) => s === b.path[i])) {
@@ -162,7 +200,9 @@ function collectOverrides(
     }
   }
   const out: Record<string, unknown> = {};
-  for (const { path, value } of entries) {
+  for (const { key, path, raw, schema } of entries) {
+    const value = schema ? secretValue(key, raw, schema, path) : parseValue(raw);
+    rejectRetiredPaths(value, path);
     let node = out;
     for (const seg of path.slice(0, -1)) {
       const next = node[seg];

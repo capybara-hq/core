@@ -21,6 +21,7 @@ import type { GrantEpoch } from "../../src/extensions/grant-epoch.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { isolatedRevision } from "../../src/extensions/isolated/revision.js";
 import { ExtensionRevisionGrants } from "../../src/extensions/revision-grants.js";
+import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
@@ -34,6 +35,8 @@ vi.mock("../../src/extensions/isolated/sandbox.js", async (original) => ({
   probeExtensionSandboxChecks: async () => ({ ok: true }),
 }));
 
+it("blocks isolated cutover for an unknown file field without echoing its value", () =>
+  cutover("file"));
 it("holds both install generations behind durable warm and freeze receipts", () =>
   cutover("approval"));
 it("rechecks org admission on both replicas after an unrelated epoch change", () =>
@@ -46,6 +49,7 @@ it.each(["revoke", "disable", "churn", "fault", "unavailable"] as const)(
 
 async function cutover(
   mode:
+    | "file"
     | "approval"
     | "unrelated"
     | "revoke"
@@ -256,7 +260,25 @@ async function cutover(
           .execute(),
       );
     };
+    const failures: string[] = [];
     for (const [index, app] of apps.entries()) {
+      if (mode === "file") {
+        // Introduce a bad startup input after the old revision has started serving.
+        const settings = app.get(KernelConfigService);
+        Object.assign(settings, { extensionFiles: [name + ".unknown"] });
+        settings.get().extensionConfig[name] = { unknown: "file-canary" };
+        const host = app.get(ExtensionHost);
+        const stage = host.stageInstall.bind(host);
+        vi.spyOn(host, "stageInstall").mockImplementation(async (...args) => {
+          try {
+            return await stage(...args);
+          } catch (err) {
+            failures.push((err as Error).message);
+            throw err;
+          }
+        });
+        continue;
+      }
       const { grantEpoch } = app.get(ExtensionHost) as unknown as { grantEpoch: GrantEpoch };
       grantEpoch.stop();
       const prior = await grantEpoch.refresh();
@@ -309,6 +331,7 @@ async function cutover(
     );
     if (mode !== "approval" && mode !== "unrelated") {
       const reason = {
+        file: "participant",
         churn: "epoch_changed",
         fault: "recheck_failed",
         unavailable: "epoch_unavailable",
@@ -329,6 +352,15 @@ async function cutover(
           .where("warmed_at", "is not", null)
           .execute(),
       ).toEqual([]);
+      if (mode === "file") {
+        expect(prepared).toBe(0);
+        expect(new Set(failures)).toEqual(
+          new Set([
+            "extensionConfig.revocation-fixture.unknown is supplied from a file but is not a secret field. Set it in configuration instead.",
+          ]),
+        );
+        expect([...serving.values()]).toEqual(["1.0.0", "1.0.0"]);
+      }
       if (mode === "churn") expect(Math.max(...checks)).toBe(2);
       const events = await db
         .selectFrom("audit_events")

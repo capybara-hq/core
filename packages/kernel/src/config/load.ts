@@ -5,7 +5,8 @@ import { privateEndpointEngineProblem } from "../net/private-endpoints.js";
 import { NetworkModeSchema, PlatformNetworkHostsSchema } from "../orgs/device-network-setting.js";
 import { autoApproveRefusal, isOfficialImage } from "./auto-approve.js";
 import { takeConfigFallbacks } from "./capacity-presets.js";
-import { envOverrides, rejectRetiredPaths } from "./env.js";
+import { envOverrides, extensionFilePaths, rejectRetiredPaths } from "./env.js";
+import { rememberExtensionFiles } from "./extension-files.js";
 import { fileSource } from "./file-source.js";
 import { insecureLoopbackRefusal } from "./insecure-loopback.js";
 import { createNacosSource, type NacosSourceOptions } from "./nacos-source.js";
@@ -93,10 +94,14 @@ const permissionInputs = z.object({
     })
     .optional(),
 });
-export function resolveConfig(raw: unknown, env: NodeJS.ProcessEnv): KernelConfig {
+export function resolveConfig(
+  raw: unknown,
+  env: NodeJS.ProcessEnv,
+  startup?: KernelConfig,
+): KernelConfig {
   if (!isPlainObject(raw)) throw new ConfigError("config file root must be a mapping");
   rejectRetiredPaths(raw);
-  const overrides = envOverrides(env);
+  const overrides = envOverrides(env, startup);
   for (const source of [raw, overrides]) {
     const parsed = permissionInputs.safeParse(source);
     if (!parsed.success) {
@@ -159,6 +164,7 @@ export function resolveConfig(raw: unknown, env: NodeJS.ProcessEnv): KernelConfi
       throw new ConfigError(`invalid configuration:\n  - ${setting}: ${refused}`);
     }
   }
+  rememberExtensionFiles(result.data, extensionFilePaths(env));
   return result.data;
 }
 

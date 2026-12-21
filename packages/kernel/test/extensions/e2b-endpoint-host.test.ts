@@ -1,7 +1,8 @@
 import { PRIVATE_ENDPOINT_KEY_PREFIX } from "@capybara-hq/plugin-sdk";
 import { Agent } from "undici";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { kernelE2bEndpoint } from "../../src/extensions/e2b-endpoint-host.js";
+import { ExtensionHost } from "../../src/extensions/host.js";
 import {
   type GrantSurface,
   type LeaseState,
@@ -178,4 +179,24 @@ it("keeps only recorded private cleanup after uninstall and still pins API and e
   cfg.net.privateEndpoints.e2b.allowLoopback = true;
   await list(record);
   expect(pinned).toHaveLength(2);
+});
+
+it("refuses a public file field before reading the raw E2B route", async () => {
+  const host = Object.create(ExtensionHost.prototype) as ExtensionHost;
+  const rawConfigOf = vi.fn(async () => config);
+  Object.assign(host, {
+    deps: {
+      net: { config: { get: () => ({ net: { noProxy: [], maxConnectionsPerOrigin: 4 } }) } },
+    },
+    kernelDbHandle: { db: {} },
+    kernelOwned: new AbortController(),
+    config: { extensionFiles: ["device-e2b.apiUrl"] },
+    rawConfigOf,
+  });
+  await expect(host.e2bEndpoint().resolve(pin)).rejects.toThrow(
+    new Error(
+      "extensionConfig.device-e2b.apiUrl is supplied from a file but is not a secret field. Set it in configuration instead.",
+    ),
+  );
+  expect(rawConfigOf).not.toHaveBeenCalled();
 });

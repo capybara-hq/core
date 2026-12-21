@@ -267,18 +267,13 @@ describe("the isolated grants", () => {
     expect(ungrantedRealms({ browser: ["k"] }, { browserFullAccess: true })).toEqual([]);
   });
 
-  it("grants the device realm with deviceAccessFixture, never the server (5.1e)", () => {
-    const flags = { deviceAccessFixture: true } as const;
-    expect(ungrantedRealms({ device: ["permissions.deviceaccess.host:agents"] }, flags)).toEqual(
-      [],
-    );
-    expect(ungrantedRealms({ server: ["k"], device: ["d"] }, flags)).toEqual(["server"]);
-    expect(ungrantedRealms({ browser: ["k"], device: ["d"] }, flags)).toEqual(["browser"]);
-    // the kernel's seam entry for device access, in its place in the kernel's order
-    expect(admissionPoints(flags)).toEqual(["device-access"]);
-    expect(isolationTestSeams({ admission: { "local-agents": flags } }, ["local-agents"])).toEqual({
-      admission: { "local-agents": flags },
-    });
+  it("refuses the removed device access flag and never grants device full access implicitly", () => {
+    expect(() =>
+      isolationTestSeams({ admission: { demo: { deviceAccessFixture: true } as never } }, ["demo"]),
+    ).toThrow("deviceAccessFixture must be a known flag set to true");
+    expect(
+      ungrantedRealms({ device: ["permissions.deviceaccess.host:agents"] }, undefined),
+    ).toEqual(["device"]);
   });
 });
 

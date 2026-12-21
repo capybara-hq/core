@@ -2067,6 +2067,27 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
     });
   });
 
+  it.each(["not_configured", "available", "failing", "unknown"] as const)(
+    "shows personal mode only without an isolation backend (%s)",
+    async (state) => {
+      detailRoutes(plugin(), {
+        "GET /api/v1/admin/extensions/demo": () => json(200, plugin()),
+        [`GET ${PERMISSION_API}/review`]: () =>
+          json(200, { ...permissionReview(["server"]), isolation: state }),
+      });
+      await renderRouteWithCache(APPROVE_PAGE, lastStubRoutes());
+      await screen.findByRole("button", { name: en.admin.extensions.approve.submit });
+      const labels = en.admin.overview.isolation;
+      const scope = screen;
+      for (const text of [
+        labels.personalModeTitle,
+        labels.personalModeBody.replace("{product}", "Capybara"),
+      ]) {
+        expect(scope.queryAllByText(text)).toHaveLength(state === "not_configured" ? 1 : 0);
+      }
+    },
+  );
+
   it("approves the exact revision with one acknowledgement naming every realm, in the action row (#1512)", async () => {
     const calls = detailRoutes(plugin(), {
       "GET /api/v1/admin/extensions/demo": () => json(200, plugin()),

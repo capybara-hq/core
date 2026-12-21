@@ -70,7 +70,7 @@ import { testIsolatedPointsFor } from "./isolation-test-seam.js";
 import { ExtensionLifecycle, PLUGINS_CHANGED_TOPIC } from "./lifecycle.js";
 import { CUTOVER_TOPIC } from "./lifecycle-topics.js";
 import { PluginDeploymentConfigLock, PluginInstallLock } from "./locks.js";
-import { ensureMigrated, unrunMigrations } from "./migrate-lock.js";
+import { ensureMigrated, migrationHostServices, unrunMigrations } from "./migrate-lock.js";
 import {
   ExtensionPackageError,
   extensionPackageApiError,
@@ -542,6 +542,7 @@ export class ExtensionAdminOps {
     // the SQL run is checked against digests from the verified package bytes, not the cache
     const migrations = section.migrations
       ? {
+          hostServices: migrationHostServices(section),
           dir: resolve(
             packageRootOf(url, packagePath(section.entry)),
             packagePath(section.migrations),

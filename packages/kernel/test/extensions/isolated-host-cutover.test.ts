@@ -26,6 +26,7 @@ function gate() {
 
 function fixture(source: "config" | "install") {
   const manifest = {
+    provides: [],
     name: plugin,
     config: { deployment: z.object({ endpoint: z.string() }) },
   };
@@ -607,3 +608,69 @@ it("publishes the registry before draining and resolves frozen routes and points
   });
   expect(stale).not.toHaveBeenCalled();
 });
+
+function unloadedWithPublicFile() {
+  const { host, registry, spec, rawConfigOf } = fixture("config");
+  registry.deactivate();
+  const value = { endpoint: "file-canary" };
+  rawConfigOf.mockResolvedValue(value);
+  Object.assign(host, {
+    config: {
+      extensionFiles: [plugin + ".endpoint"],
+      get: () => ({ extensionConfig: { [plugin]: value } }),
+    },
+    declaredInfo: new Map([[plugin, spec]]),
+    declaredDisplayNames: new Map(),
+  });
+  return { host, rawConfigOf };
+}
+
+it("reports invalid file input before the first activation attempt", () => {
+  const { host } = unloadedWithPublicFile();
+  expect(host.declaredPlugins()).toMatchObject([{ name: plugin, configValid: false }]);
+});
+
+it("keeps an unloaded plugin invalid on reapply with a public file field", async () => {
+  const { host, rawConfigOf } = unloadedWithPublicFile();
+  await expect(host.applyDeploymentConfig(plugin)).resolves.toBe("not_loaded");
+  expect(host.declaredPlugins()).toMatchObject([{ name: plugin, configValid: false }]);
+  expect(rawConfigOf).not.toHaveBeenCalled();
+});
+
+it.each([null, "a".repeat(64)])(
+  "refuses an unkeyed host archive before activation and reload (package digest %s)",
+  async (sha256) => {
+    const { host, rawConfigOf } = fixture("config");
+    const manifest = {
+      name: plugin,
+      version: "1.0.0",
+      sdk: "^0.1.0-rc.0",
+      provides: [],
+      requires: [],
+      optional: [],
+      config: { deployment: [] },
+      permissions: { deviceAccess: { services: ["echo"], hostServices: ["echo"] } },
+    };
+    const isolated = {
+      root: "/fixture",
+      section: { manifest, entry: "./index.mjs" },
+      grant: { deviceFullAccess: true },
+    };
+    Object.assign(host, {
+      writeStatus: vi.fn(),
+      logFailure: vi.fn(),
+      reportAdmissionRefusal: vi.fn(),
+      pendingActivations: new Map(),
+    });
+    rawConfigOf.mockRejectedValue(new Error("Admission must precede config reads"));
+    const spec = { manifest, isolated, source: "config" as const, sha256 };
+    // Simulate a forged declaration flag even if the harness has already stripped it.
+    // biome-ignore lint/complexity/useLiteralKeys: exercise the private reload gate with incomplete archive facts.
+    await expect(host["isolatedGrantFor"](spec)).rejects.toThrow(/requires a revision sha512/);
+    await expect(
+      // biome-ignore lint/complexity/useLiteralKeys: exercise activation before configuration or setup.
+      host["activate"]({ ...spec, decision: { action: "load" }, fatal: true } as never),
+    ).rejects.toThrow(/requires a revision sha512/);
+    expect(rawConfigOf).not.toHaveBeenCalled();
+  },
+);

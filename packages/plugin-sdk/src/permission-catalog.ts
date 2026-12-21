@@ -213,8 +213,9 @@ export function permissionKeys(set: PermissionKeyInput): string[] {
  * Version 19 marks engine and cloud under the reviewed device brokers.
  * Version 20 marks channel@1.
  * Version 21 removes named device Engine permissions.
+ * Version 22 marks device access services, loopback ports and site access.
  */
-export const PERMISSION_CATALOG_VERSION = 21;
+export const PERMISSION_CATALOG_VERSION = 22;
 
 /** Risk levels shown during permission review. */
 export type PermissionRisk =
@@ -612,9 +613,9 @@ export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionR
     "ui.action": "isolated",
     "setup.check": "isolated",
     "permissions.dialin": "surface",
-    "permissions.deviceaccess": "server",
-    "permissions.deviceaccess.loopbackports": "server",
-    "permissions.deviceaccess.siteaccess": "server",
+    "permissions.deviceaccess": "surface",
+    "permissions.deviceaccess.loopbackports": "surface",
+    "permissions.deviceaccess.siteaccess": "surface",
     "permissions.deviceaccess.host": "device",
     "permissions.triggers": "isolated",
     "permissions.inbox": "isolated",
@@ -637,6 +638,9 @@ export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionR
 /** First isolatable catalog per permission prefix. Unqualified legacy HTTP keys stay forced. */
 export const ISOLATED_SURFACE_SINCE: Readonly<Record<string, number>> = Object.freeze({
   "permissions.dialin": 17,
+  "permissions.deviceaccess.siteaccess": 22,
+  "permissions.deviceaccess.loopbackports": 22,
+  "permissions.deviceaccess": 22,
   "permissions.http.public": 12,
   "permissions.http.embed": 12,
   "permissions.http.member": 12,

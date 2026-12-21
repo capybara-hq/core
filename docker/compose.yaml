@@ -54,7 +54,7 @@ name: capybara
 x-images:
   # ${CAPYBARA_IMAGE_PREFIX-...}: unset means ghcr.io; an empty value selects local tags
   # (capybara-api:<version>, as built by compose.build.yaml).
-  api: &api-image ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-api:${CAPYBARA_VERSION:-0.1.0-rc.241}
+  api: &api-image ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-api:${CAPYBARA_VERSION:-0.1.0-rc.242}
 
 # Compose copies environment-backed secrets into each container at creation.
 # Only the kernel image user (or root in init) needs to read them.
@@ -89,8 +89,8 @@ x-kernel-env: &kernel-env
   CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__REGION: us-east-1
   CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__BUCKET: capybara
   CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__FORCE_PATH_STYLE: "true"
-  CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__ACCESS_KEY_ID: ${CAPYBARA_S3_ACCESS_KEY:?set CAPYBARA_S3_ACCESS_KEY in .env}
-  CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__SECRET_ACCESS_KEY: ${CAPYBARA_S3_SECRET_KEY:?set CAPYBARA_S3_SECRET_KEY in .env}
+  CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__ACCESS_KEY_ID_FILE: /run/secrets/s3_access_key
+  CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__SECRET_ACCESS_KEY_FILE: /run/secrets/s3_secret_key
   # Browsers upload and download attachments with presigned URLs signed for this address: the web
   # origin, where web proxies /capybara/** to seaweedfs-s3 (path-style URLs; see the web service).
   CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__PUBLIC_ENDPOINT: ${CAPYBARA_PUBLIC_URL:-http://localhost:${CAPYBARA_WEB_PORT:-3000}}
@@ -123,12 +123,22 @@ x-kernel-env: &kernel-env
   # needs no approval step. A deployment whose plugins were approved at an earlier revision has
   # another hash: the start logs it with the command to approve it (docs/deploy/upgrade.md). Set
   # CAPYBARA_BOOTSTRAP_APPROVED_REVIEWS='[]' in .env to approve the batch yourself instead.
-  CAPYBARA_BOOTSTRAP__APPROVED_REVIEWS: '${CAPYBARA_BOOTSTRAP_APPROVED_REVIEWS:-["bootstrap:v1:3787f4cc6895d7754fd6a8138731469f274a15c98b2e49ddcd70e9b122c001b5","bootstrap:v1:295cfc66b78b0baec66c41ccd641c03f7e50aabb05f95a91033d881467d27a25"]}'
+  CAPYBARA_BOOTSTRAP__APPROVED_REVIEWS: '${CAPYBARA_BOOTSTRAP_APPROVED_REVIEWS:-["bootstrap:v1:9f91dbc35dfcec3aecc12b8282df18ce0dd8651e2eeeffcdcb6d703b5ef3f6b3","bootstrap:v1:8f31104200ca239b128b10020c2c13eb14d9da278f29a78059610bf37074ea6f"]}'
 
 x-kernel: &kernel
   secrets:
     - &kernel-master-key
       source: master_key
+      uid: "10001"
+      gid: "10001"
+      mode: 0400
+    - &kernel-s3-access-key
+      source: s3_access_key
+      uid: "10001"
+      gid: "10001"
+      mode: 0400
+    - &kernel-s3-secret-key
+      source: s3_secret_key
       uid: "10001"
       gid: "10001"
       mode: 0400
@@ -364,6 +374,14 @@ services:
       CAPYBARA_INIT_ADMIN_LOGIN: ${CAPYBARA_INIT_ADMIN_LOGIN:-admin}
       CAPYBARA_INIT_ADMIN_NAME: ${CAPYBARA_INIT_ADMIN_NAME:-Administrator}
     secrets:
+      - source: s3_access_key
+        uid: "0"
+        gid: "0"
+        mode: 0400
+      - source: s3_secret_key
+        uid: "0"
+        gid: "0"
+        mode: 0400
       - admin_password
       - source: master_key
         uid: "0"
@@ -435,6 +453,8 @@ services:
     <<: *kernel
     secrets:
       - *kernel-master-key
+      - *kernel-s3-access-key
+      - *kernel-s3-secret-key
       - *kernel-caller-secret
       - source: CAPYBARA_SETUP_TOKEN
         target: setup_token
@@ -459,7 +479,7 @@ services:
 
   worker:
     <<: *kernel
-    image: ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-worker:${CAPYBARA_VERSION:-0.1.0-rc.241}
+    image: ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-worker:${CAPYBARA_VERSION:-0.1.0-rc.242}
     environment:
       <<: [*kernel-env, *engine-guard-env]
       # The worker creates, re-asserts, disables and purges extension logins; api and gateway
@@ -472,7 +492,7 @@ services:
 
   gateway:
     <<: *kernel
-    image: ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-gateway:${CAPYBARA_VERSION:-0.1.0-rc.241}
+    image: ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-gateway:${CAPYBARA_VERSION:-0.1.0-rc.242}
     environment:
       <<: [*kernel-env, *engine-guard-env]
       # The gateway holds IM long connections and serves channel webhooks. Nothing proxies to it
@@ -504,7 +524,7 @@ services:
       - sandbox
 
   web:
-    image: ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-web:${CAPYBARA_VERSION:-0.1.0-rc.241}
+    image: ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-web:${CAPYBARA_VERSION:-0.1.0-rc.242}
     init: true
     restart: unless-stopped
     depends_on:
@@ -700,6 +720,10 @@ secrets:
   # and compose config refuses it by name without putting the value in the model.
   CAPYBARA_SETUP_TOKEN:
     environment: ${CAPYBARA_SETUP_TOKEN:+CAPYBARA_SETUP_TOKEN}
+  s3_access_key:
+    environment: CAPYBARA_S3_ACCESS_KEY
+  s3_secret_key:
+    environment: CAPYBARA_S3_SECRET_KEY
   master_key:
     environment: CAPYBARA_MASTER_KEY
   kernel_caller_secret:
@@ -727,6 +751,10 @@ volumes:
       dev.capybara.backup: exclude
 
 configs:
+  # The SeaweedFS S3 server reads this identity from /etc/seaweedfs/s3.json
+  # to authenticate clients. The keys stay out of the kernel environment and
+  # docker inspect, but remain in rendered Compose output and in seaweedfs-s3.
+  # Protect .env and rendered output as operator secrets.
   seaweedfs-s3:
     content: |
       {

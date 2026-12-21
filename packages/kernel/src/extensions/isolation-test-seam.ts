@@ -5,7 +5,6 @@ import {
   type KernelFixtureTrust,
   type KernelIsolationTestSeams,
 } from "../lifecycle/tokens.js";
-import { DEVICE_ACCESS_SEAM_ENTRY } from "./execution-realm.js";
 import type { IsolatedSectionGrant } from "./isolated/admission.js";
 
 type Revision = { plugin: string; version: string; sha512: string | null };
@@ -51,8 +50,6 @@ export function testModelLoadMemberFor(
  *
  * The points are derived from the plugin's admission flags, never listed freely:
  * `identitySourceFixture` gives `identity-source@1`, `pushProviderFixture` gives `push-provider@1`,
- * `deviceAccessFixture` gives the seam entry `device-access` (`DEVICE_ACCESS_SEAM_ENTRY`), which
- * drops the server forcing keys of the device-access families but not the host family's
  * (`objectStoreFixture` gives nothing since catalog 15 marks `object-store@1`).
  * The execution decision ({@link ExecutionInput.testIsolatedPoints}) only drops those points'
  * provider forcing keys; it never adds a realm. Undefined when the plugin is not named in the seam
@@ -68,7 +65,6 @@ export function testIsolatedPointsFor(
   const points: string[] = [];
   if (flags?.identitySourceFixture === true) points.push("identity-source@1");
   if (flags?.pushProviderFixture === true) points.push("push-provider@1");
-  if (flags?.deviceAccessFixture === true) points.push(DEVICE_ACCESS_SEAM_ENTRY);
   return points.length > 0 ? points : undefined;
 }
 

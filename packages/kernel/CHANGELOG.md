@@ -1,5 +1,21 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.213
+
+### Patch Changes
+
+- 960cb88: Allow isolated extensions to use declared device services, loopback grants and site access
+  in catalog 22. Host services still require device full access. Remove the deviceAccessFixture
+  test switch and use the reviewed revision grant in the isolation harness.
+  
+  During a rolling upgrade, catalog 21 replicas can stop or refuse host services approved
+  under catalog 22 with device full access alone. They fail closed until upgraded. This
+  temporary availability impact does not grant additional authority.
+- e0b8834: Read extension deployment strings declared with `secret()` at startup from `CAPYBARA_EXTENSION_CONFIG__<EXT>__<KEY>_FILE`. A file on an unknown or public field blocks extension activation. Remove the direct variable when using a file. Compose now mounts the S3 credentials in private files for kernel containers. Protect rendered Compose output because it includes the SeaweedFS server identity.
+- 32f27f8: Add the reference Helm chart base (`docker/helm/capybara`): the api, worker, gateway and web Deployments with probes, a pre-install / pre-upgrade migrations Job, a ConfigMap for the kernel config, secrets read only from existing Secrets mounted as files, NetworkPolicies, optional HPAs and Ingresses, and images pinned by digest. The kernel now reads `CAPYBARA_GATEWAY__*` variables (such as `CAPYBARA_GATEWAY__INTERNAL_URL`) as config; before, the `CAPYBARA_GATEWAY_` prefix was ignored wholesale and only the Compose variables `CAPYBARA_GATEWAY_PORT` and `CAPYBARA_GATEWAY_TRUST_PROXY` should have been.
+- Updated dependencies [960cb88]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.147
+
 ## 0.1.0-rc.212
 
 ### Minor Changes

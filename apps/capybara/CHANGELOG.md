@@ -1,5 +1,17 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.242
+
+### Patch Changes
+
+- e0b8834: Read extension deployment strings declared with `secret()` at startup from `CAPYBARA_EXTENSION_CONFIG__<EXT>__<KEY>_FILE`. A file on an unknown or public field blocks extension activation. Remove the direct variable when using a file. Compose now mounts the S3 credentials in private files for kernel containers. Protect rendered Compose output because it includes the SeaweedFS server identity.
+- 32f27f8: Add the reference Helm chart base (`docker/helm/capybara`): the api, worker, gateway and web Deployments with probes, a pre-install / pre-upgrade migrations Job, a ConfigMap for the kernel config, secrets read only from existing Secrets mounted as files, NetworkPolicies, optional HPAs and Ingresses, and images pinned by digest. The kernel now reads `CAPYBARA_GATEWAY__*` variables (such as `CAPYBARA_GATEWAY__INTERNAL_URL`) as config; before, the `CAPYBARA_GATEWAY_` prefix was ignored wholesale and only the Compose variables `CAPYBARA_GATEWAY_PORT` and `CAPYBARA_GATEWAY_TRUST_PROXY` should have been.
+- 7adb624: Warn super admins about the scope of full access on the isolation status card and extension approval page when no isolation backend is configured.
+- Updated dependencies [960cb88]
+- Updated dependencies [e0b8834]
+- Updated dependencies [32f27f8]
+  - @capybara-hq/kernel@0.1.0-rc.213
+
 ## 0.1.0-rc.241
 
 ### Patch Changes

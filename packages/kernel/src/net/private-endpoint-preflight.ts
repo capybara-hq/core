@@ -1,6 +1,7 @@
 import { lookup as dnsLookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import semver from "semver";
+import { publicEndpointInputs } from "../config/extension-files.js";
 import type { KernelConfig } from "../config/schema.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import {
@@ -413,7 +414,7 @@ export async function privateEndpointGaps(o: {
   for (const pin of o.brokered ?? BROKERED_ENDPOINT_PINS) {
     const entry = o.pins.find((p) => p.name === pin.plugin);
     if (entry === undefined) continue;
-    const fromFile = (o.config.extensionConfig[pin.plugin] ?? {}) as Record<string, unknown>;
+    const fromFile = publicEndpointInputs(o.config.extensionConfig, pin.plugin);
     const effective = { ...((await o.storedConfig(pin.plugin)) ?? {}), ...fromFile };
     const target = pin.target(effective);
     if (target === undefined) continue;
@@ -583,7 +584,7 @@ export async function platformUrlGaps(o: {
   const gaps: PrivateEndpointGap[] = [];
   for (const ext of o.extensions) {
     if (skip.has(ext.name)) continue;
-    const fromFile = (o.config.extensionConfig[ext.name] ?? {}) as Record<string, unknown>;
+    const fromFile = publicEndpointInputs(o.config.extensionConfig, ext.name);
     const effective = { ...(ext.stored ?? {}), ...fromFile };
     const seen = new Set<string>();
     for (const { path, url } of urlFields(ext.schema, effective)) {

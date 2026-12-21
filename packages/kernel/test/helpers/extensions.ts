@@ -122,6 +122,7 @@ export function testHost(
 ): ExtensionHost {
   const h = handlesFor(deps.db);
   const config = {
+    extensionFiles: [],
     get: () => ({
       db: { url: deps.dbUrl, connectTimeoutMs: deps.connectTimeoutMs },
       redis: { url: deps.redisUrl },

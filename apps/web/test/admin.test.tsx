@@ -808,6 +808,33 @@ describe("/admin 概览（OverviewPage）", () => {
     expect(section(zh.admin.overview.audit.title).contains(empty)).toBe(true);
   });
 
+  it.each(["not_configured", "available", "failing", "unknown"] as const)(
+    "shows personal mode only without an isolation backend (%s)",
+    async (state) => {
+      stubApi(
+        overviewRoutes({
+          "GET /api/v1/admin/extension-isolation": () =>
+            json(
+              200,
+              state === "not_configured"
+                ? { state }
+                : { state, replicas: [], paused: [], privateEndpointGaps: [] },
+            ),
+        }),
+      );
+      await renderRouteWithCache("/admin", lastStubRoutes(), { locale: "zh" });
+      const labels = zh.admin.overview.isolation;
+      await screen.findByText(labels.states[state]);
+      const scope = within(section(labels.title));
+      for (const text of [
+        labels.personalModeTitle,
+        labels.personalModeBody.replace("{product}", "Capybara"),
+      ]) {
+        expect(scope.queryAllByText(text)).toHaveLength(state === "not_configured" ? 1 : 0);
+      }
+    },
+  );
+
   it("uses the running kernel version in the read-only isolation precheck", async () => {
     stubApi(overviewRoutes());
     await renderRouteWithCache("/admin", lastStubRoutes(), { locale: "zh" });

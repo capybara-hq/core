@@ -3,6 +3,7 @@ import { PRIVATE_ENDPOINT_KEY_PREFIX } from "@capybara-hq/plugin-sdk";
 import { prepareRlsTestDb, startTestPostgres, testKernelConfig } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { rememberExtensionFiles } from "../../src/config/extension-files.js";
 import type { KernelConfig } from "../../src/config/schema.js";
 import { createDb } from "../../src/db/pool.js";
 import * as host from "../../src/extensions/e2b-endpoint-host.js";
@@ -56,6 +57,7 @@ beforeAll(async () => {
       extensionConfig: { "device-e2b": { apiUrl, apiKey, domain: "example.org" } },
     },
   );
+  rememberExtensionFiles(config, ["device-e2b.apiKey"]);
   config.db = { ...config.db, ...(await prepareRlsTestDb({ ...config.db, rls: "enforce" })) };
   await sql`INSERT INTO capybara.orgs(id,slug,name) VALUES ('one','one','One')`.execute(db);
   for (const key of ["a", "b", "wrong"]) {
@@ -307,4 +309,18 @@ it("logs only the failed stage before returning a generic error", async () => {
   expect(vi.mocked(logger.error).mock.calls).toEqual([
     ["E2B legacy cleanup failed", { stage: "list" }],
   ]);
+});
+
+it("refuses a public file field before legacy E2B discovery", async () => {
+  const input = { ...config, extensionConfig: { ...config.extensionConfig } };
+  rememberExtensionFiles(input, ["device-e2b.apiKey", "device-e2b.apiUrl"]);
+  await expect(
+    cleanupLegacyE2b(input, { logger, confirm: undefined, print: (line) => messages.push(line) }),
+  ).rejects.toThrow(
+    new Error(
+      "extensionConfig.device-e2b.apiUrl is supplied from a file but is not a secret field. Set it in configuration instead.",
+    ),
+  );
+  expect(sent).toEqual([]);
+  expect(messages).toEqual([]);
 });
