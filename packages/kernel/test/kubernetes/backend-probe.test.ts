@@ -229,35 +229,40 @@ it("exercises real SSAR, admission, status and UID cleanup through the fake API"
   }
 });
 
-it("expires the terminal probe hold even while the owner is live", async () => {
-  const owner = {
-    apiVersion: "coordination.k8s.io/v1",
-    kind: "Lease",
-    name: "capybara-replica-live",
-    uid: "live",
-  };
-  const pod = (age: number) => ({
-    metadata: {
-      name: `capybara-ext-${age}`,
-      uid: String(age),
-      ownerReferences: [owner],
-      creationTimestamp: new Date(Date.now() - age).toISOString(),
-    },
-    spec: {
-      activeDeadlineSeconds: 90,
-      containers: [{ name: "extension", args: ["1", "2", "3", "4", "kubernetes", "probe"] }],
-    },
-    status: { phase: "Succeeded" },
-  });
-  const pods = { list: async () => ({ items: [pod(1000), pod(181000)] }), delete: vi.fn() };
-  const leases = {
-    list: async () => ({
-      items: [{ metadata: owner, spec: { renewTime: new Date().toISOString() } }],
-    }),
-  };
-  await sweepSandboxes({ pods, leases } as unknown as KubernetesClient, "ns");
-  expect(pods.delete.mock.calls.map((c) => c[1])).toEqual(["capybara-ext-181000"]);
-});
+it.each(["Succeeded", "Pending"])(
+  "protects a %s probe at 70 seconds and expires the hold even with a live owner",
+  async (phase) => {
+    const owner = {
+      apiVersion: "coordination.k8s.io/v1",
+      kind: "Lease",
+      name: "capybara-replica-live",
+      uid: "live",
+    };
+    const pod = (age: number) => ({
+      metadata: {
+        name: `capybara-ext-${age}`,
+        uid: String(age),
+        labels: { "capybara.dev/lane": String(age) },
+        annotations: { "capybara.dev/launch-wait-ms": "5000" },
+        ownerReferences: [owner],
+        creationTimestamp: new Date(Date.now() - age).toISOString(),
+      },
+      spec: {
+        activeDeadlineSeconds: 90,
+        containers: [{ name: "extension", args: ["1", "2", "3", "4", "kubernetes", "probe"] }],
+      },
+      status: { phase },
+    });
+    const pods = { list: async () => ({ items: [pod(70000), pod(151000)] }), delete: vi.fn() };
+    const leases = {
+      list: async () => ({
+        items: [{ metadata: owner, spec: { renewTime: new Date().toISOString() } }],
+      }),
+    };
+    await sweepSandboxes({ pods, leases } as unknown as KubernetesClient, "ns");
+    expect(pods.delete.mock.calls.map((c) => c[1])).toEqual(["capybara-ext-151000"]);
+  },
+);
 
 function lifecycleFixture() {
   const config = {
@@ -275,8 +280,8 @@ function lifecycleFixture() {
     failed_check: null,
     checked_at: new Date(1000),
   };
-  const set = (time: number, ok = true) => {
-    row = { ...row, ok, checked_at: new Date(time) };
+  const set = (time: number, ok = true, fresh = true) => {
+    row = { ...row, ok, fresh, checked_at: new Date(time) };
   };
   Object.assign(host, {
     config,
@@ -346,6 +351,41 @@ it.each(["127.0.0.1", "::1"])(
       expect(question).toBe("0000020001");
     } finally {
       server.close();
+    }
+  },
+);
+
+it.each(["failed", "expired"])(
+  "rechecks evidence that %s during convergence before permanent retirement",
+  async (change) => {
+    const { host, lifecycle, set, retire } = lifecycleFixture();
+    await lifecycle.start();
+    try {
+      for (const time of [1000, 2000]) {
+        set(time);
+        await lifecycle.reconcile("periodic");
+      }
+      set(3000);
+      Object.assign(host, {
+        converge: async () => {
+          if (change === "failed") set(3500, false);
+          else set(3000, true, false);
+        },
+      });
+      await lifecycle.reconcile("periodic");
+      expect(retire).not.toHaveBeenCalled();
+      expect(host.isolationRecord().probe?.result.ok).toBe(false);
+      Object.assign(host, { converge: async () => {} });
+      for (const time of [4000, 5000]) {
+        set(time);
+        await lifecycle.reconcile("periodic");
+        expect(retire).not.toHaveBeenCalled();
+      }
+      set(6000);
+      await lifecycle.reconcile("periodic");
+      expect(retire).toHaveBeenCalledOnce();
+    } finally {
+      await lifecycle.stop();
     }
   },
 );

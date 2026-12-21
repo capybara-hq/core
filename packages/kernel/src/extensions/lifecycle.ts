@@ -248,7 +248,6 @@ export class ExtensionLifecycle {
   /** Consecutive readiness probes this replica saw `available` (reset by any other result). */
   private readyStreak = 0;
   private lastEvidenceMs: number | undefined;
-  private observedEvidenceMs: number | undefined;
 
   /**
    * The generation swap when the isolation supervisor becomes available (plan task 1.3b; spec
@@ -273,9 +272,15 @@ export class ExtensionLifecycle {
       // Retirement is final and deployment-wide, so one good probe is not enough: the supervisor
       // must stay ready across a stability window of consecutive periodic probes.
       if (this.config.get().extensionHost.isolation?.backend === "kubernetes") {
-        // Reconciliation can read the same deployment-wide result many times.
+        // Placement may have taken longer than the remaining evidence lifetime.
+        // Read the shared result again before counting it or retiring any grants.
+        const latest = await this.host.probeIsolation().catch(() => "failing" as const);
+        if (this.stopped || latest !== "available") {
+          this.readyStreak = 0;
+          return;
+        }
         // Keep the high-water mark across failures so a replay cannot start a new streak.
-        const next = this.observedEvidenceMs;
+        const next = this.host.isolationRecord().probe?.result.checkedAt?.getTime();
         if (
           next === undefined ||
           !Number.isFinite(next) ||
@@ -467,9 +472,6 @@ export class ExtensionLifecycle {
         this.log.error("Could not probe the isolation supervisor", { err });
         return "failing" as const;
       });
-      if (this.config.get().extensionHost.isolation?.backend === "kubernetes") {
-        this.observedEvidenceMs = this.host.isolationRecord().probe?.result.checkedAt?.getTime();
-      }
     }
     try {
       await this.joinCutovers().catch((err: unknown) =>
