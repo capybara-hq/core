@@ -6,11 +6,13 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { AutomationFirer, automationClientMessageId } from "../../src/automations/fire.js";
 import { AutomationStore } from "../../src/automations/store.js";
 import { ConversationsService } from "../../src/conversations/conversations.service.js";
+import { type QueueRow, queuedUserMessage } from "../../src/conversations/queue.js";
 import { ConversationQueue } from "../../src/conversations/queue.service.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { ConversationDevices } from "../../src/devices/conversation-devices.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
+import { ApiError } from "../../src/errors.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
@@ -82,7 +84,6 @@ function replica(pool: ReturnType<typeof createDb>) {
     devices: binding,
     agents,
     permissions: { lockInitial: async () => {}, defaultProfile: async () => "request-approval" },
-    writable: async () => ({}),
     checkPick: async () => {},
     prepareQueuedSkill: async () => undefined,
     bindIn: async () => [],
@@ -101,12 +102,14 @@ function replica(pool: ReturnType<typeof createDb>) {
     conversations,
     queue,
     store: new AutomationStore(),
+    outbox: { add: async () => true },
+    tracker: { failStartIn: vi.fn() },
     log,
   });
   return { firer, measure, add, agents };
 }
 
-async function fixture(mode: string) {
+async function fixture(mode: string, scheduled = false) {
   const org = randomUUID(),
     account = randomUUID(),
     agent = randomUUID(),
@@ -140,12 +143,13 @@ async function fixture(mode: string) {
       accountId: account,
       agentId: agent,
       prompt: "Prompt",
+      name: "Task",
       model: null,
       effort: null,
-      trigger: { kind: "event", source: "fixture" },
+      trigger: scheduled ? { kind: "once", timeZone: "UTC" } : { kind: "event", source: "fixture" },
     },
-    run: { id: run },
-    event: { automationId: task, automationRunId: run, events: [] },
+    run: { id: run, scheduledFor: new Date(), trial: false },
+    event: scheduled ? undefined : { automationId: task, automationRunId: run, events: [] },
     thread: { connectionId: connection, chatId: "dm", threadKey: "", accountId: account },
     target: { chatId: "dm", chatType: "dm" },
     connectionId: connection,
@@ -169,7 +173,26 @@ async function fixture(mode: string) {
       client_message_id: automationClientMessageId(run),
     },
   ];
-  return { start, state, pending, connection };
+  const taskState = async () =>
+    (
+      await sql`SELECT status,pause_reason FROM capybara.automations WHERE id=${task}`.execute(
+        first,
+      )
+    ).rows[0];
+  const send = async () =>
+    first.transaction().execute(async (trx) => {
+      const [row] = (
+        await sql<QueueRow>`DELETE FROM capybara.conversation_queue WHERE conversation_id=(SELECT conversation_id FROM capybara.automation_runs WHERE id=${run}) RETURNING *`.execute(
+          trx,
+        )
+      ).rows;
+      if (!row) throw new Error("Missing queued prompt");
+      const message = queuedUserMessage(row);
+      await sql`INSERT INTO capybara.conversation_events(conversation_id,org_id,seq,type,idem_key,payload) VALUES(${row.conversation_id},${org},1,'user_message',${message.idemKey},${JSON.stringify(message.payload)})`.execute(
+        trx,
+      );
+    });
+  return { start, state, pending, connection, taskState, send, run };
 }
 
 it.each(["chat", "group", "subject"])(
@@ -233,4 +256,71 @@ it("skips a still unbound run only after a fresh locked check", async () => {
       client_message_id: null,
     },
   ]);
+});
+
+it.each(["queued event", "sent event", "queued schedule", "sent schedule"])(
+  "keeps the %s tracked when a second replica loses agent access before writable",
+  async (kind) => {
+    const { start, state, pending, taskState, send } = await fixture(
+      "group",
+      kind.endsWith("schedule"),
+    );
+    const win = replica(first),
+      late = replica(second);
+    let committed: unknown;
+    late.measure.mockImplementationOnce(async () => {
+      await start(win);
+      if (kind.startsWith("sent")) await send();
+      committed = await state();
+      late.agents.get.mockRejectedValue(new ApiError("agent.not_found", "No longer shared"));
+      throw new Error("attestation failed");
+    });
+    await start(late);
+    expect(late.add).toHaveBeenCalledTimes(1);
+    await expect(late.add.mock.results[0]?.value).rejects.toMatchObject({
+      code: "conversation.not_found",
+    });
+    expect(committed).toEqual([
+      {
+        ...pending[0],
+        client_message_id: kind.startsWith("sent") ? null : pending[0]?.client_message_id,
+      },
+    ]);
+    expect(await state()).toEqual(committed);
+    expect(await taskState()).toEqual({ status: "active", pause_reason: null });
+  },
+);
+
+it.each(["absent", "unmarked", "other run"])(
+  "refuses an inaccessible binding with %s queue evidence",
+  async (kind) => {
+    const { start, state, taskState, run } = await fixture("group");
+    const win = replica(first),
+      late = replica(second);
+    if (kind === "absent") {
+      win.add.mockRejectedValueOnce(new Error("interrupted before queue write"));
+      await expect(start(win)).rejects.toThrow("interrupted before queue write");
+    } else {
+      await start(win);
+      await sql`UPDATE capybara.conversation_queue SET automation_event=${kind === "unmarked" ? null : JSON.stringify({ automationRunId: randomUUID() })} WHERE client_message_id=${automationClientMessageId(run)}`.execute(
+        first,
+      );
+    }
+    late.agents.get.mockRejectedValue(new ApiError("agent.not_found", "No longer shared"));
+    await start(late);
+    expect(await state()).toMatchObject([
+      { status: "skipped", skip_reason: "target_gone", fired_at: null },
+    ]);
+    expect(await taskState()).toEqual({ status: "paused", pause_reason: "target_gone" });
+  },
+);
+
+it("does not count a late queue refusal against a run already queued by another replica", async () => {
+  const { start, state, pending } = await fixture("group");
+  await start(replica(first));
+  const late = replica(second);
+  late.add.mockRejectedValueOnce(new ApiError("conversation.read_only", "Read only"));
+  await start(late);
+  expect(late.firer.tracker.failStartIn).not.toHaveBeenCalled();
+  expect(await state()).toEqual(pending);
 });

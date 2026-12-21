@@ -11,6 +11,7 @@ import {
   ConversationsService,
   type InternalMessageOptions,
 } from "../conversations/conversations.service.js";
+import { userMessageIdemKey } from "../conversations/idem-keys.js";
 import { ConversationQueue } from "../conversations/queue.service.js";
 import { channelSource } from "../conversations/source.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
@@ -810,6 +811,39 @@ export class AutomationFirer {
     };
   }
 
+  // Queue admission checks access before deduplication. A later refusal must not
+  // terminate a pending run whose prompt another replica already committed.
+  private async canRejectStart(runId: string, taskId: string) {
+    const t = this.db;
+    await lockTaskRow(t, taskId);
+    const run = await t
+      .selectFrom("automation_runs")
+      .select(["conversation_id", "org_id"])
+      .where("id", "=", runId)
+      .where("automation_id", "=", taskId)
+      .where("status", "=", "pending")
+      .forUpdate()
+      .executeTakeFirst();
+    if (!run) return false;
+    if (run.conversation_id === null) return true;
+    // Check both sides of dispatch in one snapshot. A client can choose the
+    // same idempotency key but cannot supply the kernel's automation marker.
+    const clientId = automationClientMessageId(runId);
+    const schedule = JSON.stringify({ taskId, taskRunId: runId });
+    const event = JSON.stringify({ automationId: taskId, automationRunId: runId });
+    const evidence = await sql`
+      SELECT FROM capybara.conversation_queue q
+      WHERE q.conversation_id=${run.conversation_id} AND q.client_message_id=${clientId}
+        AND (q.schedule @> ${schedule}::jsonb OR q.automation_event @> ${event}::jsonb)
+      UNION ALL
+      SELECT FROM capybara.conversation_events e
+      WHERE e.org_id=${run.org_id} AND e.conversation_id=${run.conversation_id} AND e.type='user_message'
+        AND e.idem_key=${userMessageIdemKey(clientId)}
+        AND (e.payload->'schedule' @> ${schedule}::jsonb OR e.payload->'automationEvent' @> ${event}::jsonb)
+      LIMIT 1`.execute(t);
+    return evidence.rows.length === 0;
+  }
+
   /** The start found the target gone: `fired_at` back to null, skipped with `reason`. */
   @Transactional()
   private async unstart(
@@ -818,8 +852,7 @@ export class AutomationFirer {
     reason: TaskRunSkipReason,
     binding: boolean,
   ): Promise<void> {
-    // the one lock order: task row (paused for a lasting reason), then the task run
-    await lockTaskRow(this.db, taskId);
+    if (!(await this.canRejectStart(runId, taskId))) return;
     // A failed binding releases its transaction before unstart. Another
     // replica may already have queued the prompt while the run is pending.
     await this.skipIn(this.db, runId, taskId, reason, binding);
@@ -831,8 +864,7 @@ export class AutomationFirer {
    */
   @Transactional()
   private async failStart(runId: string, taskId: string, message: string): Promise<void> {
-    // the one lock order: task row (its failure count, maybe paused), then the task run
-    await lockTaskRow(this.db, taskId);
+    if (!(await this.canRejectStart(runId, taskId))) return;
     await this.tracker.failStartIn(runId, message);
   }
 
