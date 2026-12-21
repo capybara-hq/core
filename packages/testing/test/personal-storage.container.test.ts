@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ListMultipartUploadsCommand, ListObjectsV2Command, S3Client } from "@aws-sdk/client-s3";
@@ -8,7 +8,7 @@ import type { PresignedUpload } from "@capybara-hq/plugin-sdk";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   createFreshDatabase,
-  startTestPostgres,
+  startPostgresContainer,
   startTestRedis,
   startTestS3,
 } from "../src/containers.js";
@@ -50,8 +50,14 @@ async function setup(cleanup: AsyncDisposableStack) {
   const dir = await mkdtemp(join(tmpdir(), "ps6-"));
   cleanup.defer(() => rm(dir, { recursive: true, force: true }));
   const { launch, revision } = await images(dir, cleanup);
-  const pg = await startTestPostgres();
+  // The private temp root encloses a bind writable by PostgreSQL's container UID.
+  // socketDir enables SCRAM for local logins. The runtime still uses mapped TCP.
+  const socketDir = join(dir, "pg");
+  await mkdir(socketDir);
+  await chmod(socketDir, 0o777);
+  const pg = await startPostgresContainer({ socketDir });
   cleanup.defer(() => pg.stop());
+  expect((await lstat(join(socketDir, ".s.PGSQL.5432"))).isSocket()).toBe(true);
   const fresh = await createFreshDatabase(pg.url);
   cleanup.defer(() => fresh.drop());
   const redis = await startTestRedis();
@@ -90,7 +96,7 @@ async function setup(cleanup: AsyncDisposableStack) {
     },
   );
   const start = (resources: AsyncDisposableStack, fault?: Fault) =>
-    launch(resources, config, fault === "endpoint" ? bad.net : gw.net, fault);
+    launch(resources, config, fault === "endpoint" ? bad.net : gw.net, socketDir, fault);
   const a = await start(cleanup);
   const b = await start(cleanup);
   expect(a.port).not.toBe(b.port);

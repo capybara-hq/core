@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
+import { resolveUpstreamTarget } from "../../../kernel/src/extensions/isolated/pg-upstream-target.js";
 import { StorageTraffic } from "../storage-gateway.js";
-import { createOwned, diagnostic } from "./containers.js";
+import { createOwned, diagnostic, roleMounts, slotMount } from "./containers.js";
 
 it("counts a bucket DeleteObjects request even though no key appears in its URL", () => {
   const traffic = new StorageTraffic();
@@ -56,4 +57,20 @@ it("removes only the named and labeled resource when creation times out", async 
 it("keeps only a known diagnostic category", () => {
   expect(diagnostic("Error: Cannot find module /secret/token")).toBe("missing module");
   expect(diagnostic("unknown secret")).toBe("unknown failure");
+});
+
+it("mounts the SCRAM socket read-only on the role and only IPC on either supervisor", async () => {
+  const socketDir = "/tmp/ps6-example/pg";
+  const mounts = roleMounts("/tmp/ps6-example", socketDir);
+  expect(mounts).toContain(`type=bind,src=${socketDir},dst=/var/run/postgresql,readonly`);
+  for (const slot of ["control", "standard"]) {
+    expect(slotMount(slot)).toEqual(["--mount", `type=volume,src=${slot},dst=/ipc,readonly`]);
+  }
+  const socket = "/var/run/postgresql/.s.PGSQL.5432";
+  const url = "postgresql://127.0.0.1:32781/test";
+  expect(await resolveUpstreamTarget({ url, socket, allowInsecureLoopback: false })).toEqual({
+    kind: "socket",
+    path: socket,
+    port: 5432,
+  });
 });

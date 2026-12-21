@@ -116,6 +116,22 @@ export function assertRefusal(fault: Fault, startup: Startup) {
 export type Replica = Awaited<ReturnType<Launch>>;
 type Launch = Awaited<ReturnType<typeof images>>["launch"];
 
+export function roleMounts(dir: string, socketDir: string) {
+  return [
+    "--mount",
+    `type=bind,src=${socketDir},dst=/var/run/postgresql,readonly`,
+    "-v",
+    `${process.cwd()}:/repo:ro`,
+    "-v",
+    `${dir}/bootstrap.json:/repo/packages/kernel/bootstrap.json:ro`,
+    "-v",
+    `${dir}/bootstrap:/bootstrap:ro`,
+  ];
+}
+export function slotMount(volume: string) {
+  return ["--mount", `type=volume,src=${volume},dst=/ipc,readonly`];
+}
+
 export async function images(dir: string, cleanup: AsyncDisposableStack) {
   const { identity, candidate, review } = await fixture(dir);
   const deployment = randomUUID();
@@ -135,6 +151,7 @@ export async function images(dir: string, cleanup: AsyncDisposableStack) {
     resources: AsyncDisposableStack,
     config: Record<string, unknown>,
     net: Gateway["net"],
+    socketDir: string,
     fault?: Fault,
   ) {
     if (fault === "wrong pin") await writeFile(join(dir, "wrong-tree"), "0".repeat(64));
@@ -176,8 +193,7 @@ export async function images(dir: string, cleanup: AsyncDisposableStack) {
       const id = await own(
         ...limits,
         ...pin,
-        "--mount",
-        `${mount}/ipc,readonly`,
+        ...slotMount(volume),
         tag,
         deployment,
         fault === "wrong role" ? "worker" : "api",
@@ -187,7 +203,6 @@ export async function images(dir: string, cleanup: AsyncDisposableStack) {
       slots.set(kind, id);
     }
     // Pin the role to a different filesystem namespace for each socket pair.
-    const root = "/repo";
     const id = await own(
       "-i",
       "--network",
@@ -196,12 +211,7 @@ export async function images(dir: string, cleanup: AsyncDisposableStack) {
       "never",
       "--entrypoint",
       "node",
-      "-v",
-      `${process.cwd()}:${root}:ro`,
-      "-v",
-      `${dir}/bootstrap.json:/repo/packages/kernel/bootstrap.json:ro`,
-      "-v",
-      `${dir}/bootstrap:/bootstrap:ro`,
+      ...roleMounts(dir, socketDir),
       ...mounts,
       current,
       "/repo/packages/testing/test/personal-storage/role.mjs",
