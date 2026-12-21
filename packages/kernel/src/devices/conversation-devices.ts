@@ -69,6 +69,8 @@ export interface NewConversationDevice {
 
 /** What the command review needs to know about a call's device (auto mode spec §5.1, §5.4). */
 export interface CommandReviewFacts {
+  /** Only the built-in local protocol uses the device program's private layout. */
+  localDevice?: true;
   needsOwnerStart?: true;
   deviceId: string;
   deviceName: string;
@@ -162,7 +164,7 @@ export class ConversationDevices {
     const [device, level] = await Promise.all([
       this.db
         .selectFrom("devices")
-        .select("name")
+        .select(["name", "provider"])
         .where("id", "=", deviceId)
         .where("org_id", "=", orgId)
         .executeTakeFirst(),
@@ -179,6 +181,7 @@ export class ConversationDevices {
     return {
       deviceId,
       deviceName: device.name ?? deviceId,
+      ...(device.provider === "device-local" && { localDevice: true }),
       ...(needsOwnerStart && { needsOwnerStart }),
       ownerAccountId: conv.account_id,
       mode,

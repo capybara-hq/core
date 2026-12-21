@@ -1584,9 +1584,6 @@ export const DEVICE_DEFAULT_STATE_PATH = "~/.capybara/device";
 export const DEVICE_DENIED_SECRET_PATHS: readonly string[];
 
 // @public
-export const DEVICE_ENGINE_KEY_PREFIX = "permissions.net.deviceengine:";
-
-// @public
 export const DEVICE_HOST_KEY_PREFIX = "permissions.deviceaccess.host:";
 
 // @public
@@ -1798,25 +1795,6 @@ export interface DeviceConsentRefusalDetails {
 
 // @public
 export type DeviceConsentRefusalReason = (typeof DEVICE_CONSENT_REFUSAL_REASONS)[number];
-
-// @public
-export interface DeviceEngineClient {
-    fetch(path: string, init?: DeviceEngineRequest): Promise<Response>;
-    upgrade(path: string, init: DeviceEngineUpgrade): Promise<ExtensionUpgradeResult>;
-}
-
-// @public
-export interface DeviceEngineRequest {
-    body?: string;
-    method?: "GET" | "POST" | "DELETE";
-    signal?: AbortSignal;
-}
-
-// @public
-export interface DeviceEngineUpgrade {
-    body: string;
-    signal?: AbortSignal;
-}
 
 // @public
 export function deviceExecTag(issuedAtMs: number, randomUuid: string): string;
@@ -2077,7 +2055,7 @@ export interface DeviceToolScope {
 }
 
 // @public
-export type DeviceTransport = "dial-in" | "engine" | "cloud";
+export type DeviceTransport = "dial-in" | "cloud";
 
 // @public
 export const DIAL_IN_KEY_PREFIX = "permissions.dialin:";
@@ -2876,7 +2854,6 @@ export interface ExtensionModelTarget {
 
 // @public
 export interface ExtensionNet {
-    deviceEngine?(name: string): DeviceEngineClient;
     exchangeIdentity?(exchange: IdentityExchangeReference): Promise<IdentityExchangeResult>;
     fetch(url: string, init?: RequestInit, opts?: {
         orgId?: string;
@@ -2999,10 +2976,6 @@ export interface ExtensionPermissions {
     net?: {
         privateEndpoints?: {
             alias: string;
-            purpose: PermissionPurpose;
-        }[];
-        deviceEngine?: {
-            name: string;
             purpose: PermissionPurpose;
         }[];
     };
@@ -4765,7 +4738,7 @@ export const NET_IDLE_TIMEOUT_DEFAULT_MS = 300000;
 export const NET_IDLE_TIMEOUT_MAX_MS = 2147483647;
 
 // @public
-export type NetDeniedCode = "net.insecure_url" | "net.private_address" | "net.dns_failed" | "net.redirect" | "egress.proxy_unsupported" | "net.proxy_refused" | "egress.upgrade_limit" | "egress.upgrade_isolated_unsupported";
+export type NetDeniedCode = "net.insecure_url" | "net.private_address" | "net.dns_failed" | "net.redirect" | "egress.proxy_unsupported" | "net.proxy_refused" | "egress.upgrade_limit";
 
 // @public
 export class NetDeniedError extends Error {
@@ -5375,11 +5348,6 @@ export const PERMISSION_CATALOG: {
         readonly risk: "sensitive";
         readonly reason: "Places a reviewed configuration credential on an approved outbound request.";
     };
-    readonly "permissions.net.deviceengine": {
-        readonly pattern: RegExp;
-        readonly risk: "sensitive";
-        readonly reason: "Operates the device Engine configured under this name.";
-    };
     readonly "permissions.net.privateendpoints": {
         readonly pattern: RegExp;
         readonly risk: "sensitive";
@@ -5528,7 +5496,7 @@ export const PERMISSION_CATALOG: {
 };
 
 // @public
-export const PERMISSION_CATALOG_VERSION = 20;
+export const PERMISSION_CATALOG_VERSION = 21;
 
 // @public
 export const PERMISSION_DECLARATION_KEYS: readonly ["fullAccess", "net", "kv", "lock", "bus", "queue", "outbox", "secrets", "secretReferences", "arkDiscovery", "credentialPlacements", "channelCredentials", "pushDelivery", "identityPolicy", "secretsRawRead", "http", "tools", "silentTools", "hooks", "policyHooks", "models", "storage", "network", "ui", "client", "setupChecks", "dialIn", "deviceAccess", "triggers", "inbox", "agents", "conversations", "people", "personalCredentials"];
@@ -5544,9 +5512,9 @@ export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionR
 
 // @public
 export function permissionCatalogMatches(key: string): {
-    family: "config.deployment" | "config.deployment.secret" | "execution.config.secret-unbrokered" | "execution.config.unsupported" | "execution.dialin.unsupported" | "execution.full-access" | "execution.identity.unsupported" | "execution.provider.unsupported" | "host.no-isolation" | "migration.warnings" | "optional" | "optional.custodian" | "permissions.agents" | "permissions.bus" | "permissions.client" | "permissions.conversations" | "permissions.credentials.personal" | "permissions.deviceaccess" | "permissions.deviceaccess.host" | "permissions.deviceaccess.loopbackports" | "permissions.deviceaccess.siteaccess" | "permissions.dialin" | "permissions.fullaccess.rawegress" | "permissions.hooks.observe" | "permissions.hooks.policy" | "permissions.hooks.sensitive" | "permissions.http" | "permissions.inbox" | "permissions.kv" | "permissions.lock" | "permissions.models" | "permissions.net.apns-provider-token" | "permissions.net.basic" | "permissions.net.bearer" | "permissions.net.credential-exchange" | "permissions.net.deviceengine" | "permissions.net.google-service-account" | "permissions.net.privateendpoints" | "permissions.network" | "permissions.outbox" | "permissions.people" | "permissions.people.fields" | "permissions.queue" | "permissions.secrets" | "permissions.secrets.rawread" | "permissions.secrets.reference" | "permissions.storage" | "permissions.tools" | "permissions.tools.silent" | "permissions.triggers" | "provides" | "provides.standard" | "requires" | "requires.custodian" | "setup.check" | "table" | "ui.action" | "ui.component" | "ui.embed" | "ui.query" | "ui.view";
+    family: "config.deployment" | "config.deployment.secret" | "execution.config.secret-unbrokered" | "execution.config.unsupported" | "execution.dialin.unsupported" | "execution.full-access" | "execution.identity.unsupported" | "execution.provider.unsupported" | "host.no-isolation" | "migration.warnings" | "optional" | "optional.custodian" | "permissions.agents" | "permissions.bus" | "permissions.client" | "permissions.conversations" | "permissions.credentials.personal" | "permissions.deviceaccess" | "permissions.deviceaccess.host" | "permissions.deviceaccess.loopbackports" | "permissions.deviceaccess.siteaccess" | "permissions.dialin" | "permissions.fullaccess.rawegress" | "permissions.hooks.observe" | "permissions.hooks.policy" | "permissions.hooks.sensitive" | "permissions.http" | "permissions.inbox" | "permissions.kv" | "permissions.lock" | "permissions.models" | "permissions.net.apns-provider-token" | "permissions.net.basic" | "permissions.net.bearer" | "permissions.net.credential-exchange" | "permissions.net.google-service-account" | "permissions.net.privateendpoints" | "permissions.network" | "permissions.outbox" | "permissions.people" | "permissions.people.fields" | "permissions.queue" | "permissions.secrets" | "permissions.secrets.rawread" | "permissions.secrets.reference" | "permissions.storage" | "permissions.tools" | "permissions.tools.silent" | "permissions.triggers" | "provides" | "provides.standard" | "requires" | "requires.custodian" | "setup.check" | "table" | "ui.action" | "ui.component" | "ui.embed" | "ui.query" | "ui.view";
     risk: "custodian" | "fullAccess" | "informational" | "sensitive" | "standard";
-    reason: "A secret config field no reviewed credential broker (a credential placement, push delivery or an identity policy) uses: the isolated tier never hands secret values to the extension." | "Accepts connections from devices that use this protocol." | "Acts on the reviewed connector endpoint using the acting account's personal credential." | "Calls the model mapped to this declared purpose." | "Can deny the protected action at this mount." | "Can request a grant for a device loopback port." | "Can request approved actions on websites from the person's device." | "Contains migration statements that require review." | "Coordinates work using locks in the extension namespace." | "Creates a table in the extension database schema." | "Delivers a notification with a reviewed Basic credential." | "Depends on a provider that handles a protected resource." | "Emits durable events of this type." | "Handles this named action for its extension UI." | "Handles this named query for its extension UI." | "Implements a kernel capability and sees the resource it serves." | "Implements this kernel capability." | "Isolated dial-in requires only device-provider@2, no dependencies and the supported device protocol." | "Lets the model run this tool without asking the person first; org and agent policies can still require approval." | "Makes network requests outside the kernel egress broker." | "Observes bounded metadata at this mount." | "Observes model or tool data at this mount." | "Operates the device Engine configured under this name." | "Orders startup after this extension point when present." | "Places a reviewed configuration credential on an approved outbound request." | "Posts to the inbox of members of enabled orgs." | "Publishes and receives events in the extension namespace." | "Reaches the private origin an operator configured under this alias." | "Reads a named organization secret in plaintext." | "Reads and writes keys in the extension namespace." | "Reads metadata for conversations about its own subjects." | "Reads opaque account IDs of org members." | "Reads or writes objects in its scoped storage prefix." | "Reads the reviewed identity field of org members." | "Reads which agents a member can use." | "Receives requests and data for this route and audience." | "Receives this field from effective configuration." | "Renders this named component in the app." | "Renders this named view through the kernel." | "Requires this extension point at startup." | "Runs this named tool with its input and scoped call context." | "Runs this read-only setup check." | "Runs this service outside the device sandbox." | "Runs with the privileges of the approved execution realm." | "Runs without a host isolation supervisor." | "Schedules work in the extension namespace." | "Sends requests and data to this destination." | "Serves an embedded page for this view." | "Signs a credential for a reviewed push endpoint." | "Stages durable effects in the extension namespace." | "Stores secrets in its approved namespace." | "Supplies client code for the app." | "The deployment config schema is outside the isolated tier's declarative subset." | "The identity source declares more than the isolated sign-in slice: a reviewed identity policy, network access and setup checks." | "This provider contract does not yet have an isolated execution form." | "Uses a named organization secret at one reviewed HTTPS origin." | "Uses a service account to deliver notifications or exchange a signed assertion." | "Uses this confidential configuration field." | "Uses this service on a person's device.";
+    reason: "A secret config field no reviewed credential broker (a credential placement, push delivery or an identity policy) uses: the isolated tier never hands secret values to the extension." | "Accepts connections from devices that use this protocol." | "Acts on the reviewed connector endpoint using the acting account's personal credential." | "Calls the model mapped to this declared purpose." | "Can deny the protected action at this mount." | "Can request a grant for a device loopback port." | "Can request approved actions on websites from the person's device." | "Contains migration statements that require review." | "Coordinates work using locks in the extension namespace." | "Creates a table in the extension database schema." | "Delivers a notification with a reviewed Basic credential." | "Depends on a provider that handles a protected resource." | "Emits durable events of this type." | "Handles this named action for its extension UI." | "Handles this named query for its extension UI." | "Implements a kernel capability and sees the resource it serves." | "Implements this kernel capability." | "Isolated dial-in requires only device-provider@2, no dependencies and the supported device protocol." | "Lets the model run this tool without asking the person first; org and agent policies can still require approval." | "Makes network requests outside the kernel egress broker." | "Observes bounded metadata at this mount." | "Observes model or tool data at this mount." | "Orders startup after this extension point when present." | "Places a reviewed configuration credential on an approved outbound request." | "Posts to the inbox of members of enabled orgs." | "Publishes and receives events in the extension namespace." | "Reaches the private origin an operator configured under this alias." | "Reads a named organization secret in plaintext." | "Reads and writes keys in the extension namespace." | "Reads metadata for conversations about its own subjects." | "Reads opaque account IDs of org members." | "Reads or writes objects in its scoped storage prefix." | "Reads the reviewed identity field of org members." | "Reads which agents a member can use." | "Receives requests and data for this route and audience." | "Receives this field from effective configuration." | "Renders this named component in the app." | "Renders this named view through the kernel." | "Requires this extension point at startup." | "Runs this named tool with its input and scoped call context." | "Runs this read-only setup check." | "Runs this service outside the device sandbox." | "Runs with the privileges of the approved execution realm." | "Runs without a host isolation supervisor." | "Schedules work in the extension namespace." | "Sends requests and data to this destination." | "Serves an embedded page for this view." | "Signs a credential for a reviewed push endpoint." | "Stages durable effects in the extension namespace." | "Stores secrets in its approved namespace." | "Supplies client code for the app." | "The deployment config schema is outside the isolated tier's declarative subset." | "The identity source declares more than the isolated sign-in slice: a reviewed identity policy, network access and setup checks." | "This provider contract does not yet have an isolated execution form." | "Uses a named organization secret at one reviewed HTTPS origin." | "Uses a service account to deliver notifications or exchange a signed assertion." | "Uses this confidential configuration field." | "Uses this service on a person's device.";
     declaration: string;
 }[];
 
@@ -6366,7 +6334,7 @@ export const SCOPED_SECRET_DECLARATIONS_MAX = 64;
 export const SCOPED_SECRET_NAME_RE: RegExp;
 
 // @public
-export const SDK_VERSION = "0.1.0-rc.144";
+export const SDK_VERSION = "0.1.0-rc.145";
 
 // @public
 export function secret<T extends z.ZodTypeAny>(schema: T): T;

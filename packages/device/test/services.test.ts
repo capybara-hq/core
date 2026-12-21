@@ -6,6 +6,7 @@ import {
   mkdtemp,
   readFile,
   realpath,
+  rename,
   rm,
   stat,
   symlink,
@@ -24,6 +25,7 @@ import {
   DEVICE_SERVICE_SOCKET_ENV,
   DEVICE_SERVICE_STATE_ENV,
   DEVICE_SERVICE_WORKSPACE_ENV,
+  deviceServiceFilesDigest,
 } from "@capybara-hq/plugin-sdk";
 import { afterEach, expect, it } from "vitest";
 import type { MacWorkerRequest } from "../src/exec/operation-worker.js";
@@ -368,6 +370,29 @@ it("a service that removed its socket but does not exit is stopped after the gra
   expect(echo.calls).toHaveLength(2);
 });
 
+it("refuses to revive a service whose unmarked code changed", async () => {
+  const { supervisor, deviceDir, echo } = await fixture();
+  const body = spec();
+  await serveServiceOp(
+    supervisor,
+    {
+      op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+      spec: body,
+    },
+    signal(),
+  );
+  expect(echo.calls).toHaveLength(1);
+  echo.calls.length = 0;
+  await writeFile(join(deviceDir, "svc-files", body.name, "main.js"), "// changed");
+  expect(await request(supervisor, "retire-hold")).toMatchObject({ ok: true });
+  expect(await request(supervisor, "hello")).toMatchObject({
+    ok: false,
+    error: { message: expect.stringContaining("needs its files") },
+  });
+  expect(echo.calls).toHaveLength(0);
+});
+
 it("a request whose restart fails answers why the service did not start", async () => {
   const { supervisor, echo } = await fixture();
   await serveServiceOp(
@@ -561,6 +586,170 @@ async function plantedFixture() {
   await mkdir(codeDir, { recursive: true });
   return { ...f, outside, codeDir };
 }
+
+it.each(["regular", "entry", "parent", "directory", "restart"])(
+  "validates a cached service before launch (%s)",
+  async (kind) => {
+    const { supervisor, echo, codeDir, outside } = await plantedFixture();
+    const { files, ...cached } = { ...spec({ "lib/main.js": "// main" }), entry: "lib/main.js" };
+    const ensure = (body: typeof cached & { files?: typeof files }) =>
+      serveServiceOp(
+        supervisor,
+        {
+          op: "service.ensure",
+          rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+          spec: body,
+          filesDigest: "sha256:v1",
+        },
+        signal(),
+      );
+    expect(await ensure({ ...cached, files })).toMatchObject({ ok: true });
+    if (kind !== "restart") await supervisor.stop(cached.name, signal());
+    echo.calls.length = 0;
+    if (kind !== "regular") {
+      const target =
+        kind === "directory"
+          ? codeDir
+          : kind === "parent"
+            ? join(codeDir, "lib")
+            : join(codeDir, cached.entry);
+      const moved = join(outside, "moved");
+      await rename(target, moved);
+      await symlink(moved, target);
+    }
+    if (kind === "restart") {
+      await expect(
+        supervisor.ensure(cached, { allowlist: [] }, signal(), { ifRunning: true }),
+      ).rejects.toThrow(/not one of its stored files/);
+      expect(echo.calls).toHaveLength(0);
+      return;
+    }
+    const answer = await ensure(cached);
+    if (kind === "regular") {
+      expect(answer).toMatchObject({ ok: true, result: { state: "running" } });
+      expect(echo.calls).toHaveLength(1);
+    } else {
+      expect(answer).toMatchObject({ ok: false });
+      if (kind !== "directory")
+        expect(answer).toMatchObject({
+          error: {
+            kind: "invalid",
+            message: expect.stringContaining("not one of its stored files"),
+          },
+        });
+      expect(echo.calls).toHaveLength(0);
+    }
+  },
+);
+
+it.each(["root", "service"])(
+  "rejects a %s link swapped in during install lease acquisition",
+  async (part) => {
+    const { root, deviceDir, workspace, echo } = await fixture();
+    const cache = new InstallCache({
+      root: join(root, "cache"),
+      scope: "https://prod.example.com",
+    });
+    const supervisor = new ServiceSupervisor({
+      deviceDir,
+      workspace,
+      launcher: () => echo.launcher,
+      socketAliasRoot: join(root, "a"),
+      installCache: cache,
+    });
+    cleanups.push(() => supervisor.stopAll({ includeHost: true, signal: signal() }));
+    const code = join(deviceDir, "svc-files");
+    const name = "browser.browser";
+    let swapped = false;
+    cache.acquire = async () => {
+      const src = part === "root" ? code : join(code, name);
+      const dst = part === "root" ? join(deviceDir, "moved") : join(code, "other.browser");
+      await rename(src, dst);
+      await writeFile(join(part === "root" ? join(dst, name) : dst, "main.js"), "// other service");
+      await symlink(dst, src);
+      swapped = true;
+      const dir = join(cache.root, "staging");
+      await mkdir(dir, { recursive: true });
+      return { dir, sealed: false, release: async () => {} };
+    };
+    const result = await serveServiceOp(
+      supervisor,
+      {
+        op: "service.ensure",
+        rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+        spec: spec({
+          "main.js": "// original",
+          [DEVICE_SERVICE_INSTALL_KEY_FILE]: "chromium-1255",
+        }),
+      },
+      signal(),
+    );
+    expect(swapped).toBe(true);
+    expect(result).toMatchObject({
+      ok: false,
+      error: { kind: "invalid", message: expect.stringContaining("not one of its stored files") },
+    });
+    expect(echo.calls).toHaveLength(0);
+  },
+);
+
+it.each([
+  "clean",
+  "changed",
+  "extra",
+  "missing",
+  "link",
+  "extra marker",
+  "extra reserved key",
+  "marked clean",
+  "marked missing",
+  "marked changed",
+])("checks the running digest at network restart (%s)", async (kind) => {
+  const { supervisor, deviceDir, echo, root } = await fixture();
+  const marked = kind.startsWith("marked");
+  const source = { "main.js": "// main", "lib/helper.js": "// helper" };
+  const body = spec(source);
+  const digest = deviceServiceFilesDigest(
+    Object.fromEntries(Object.entries(source).map(([path, data]) => [path, Buffer.from(data)])),
+  );
+  const name = body.name;
+  const dir = join(deviceDir, "svc-files", name);
+  const marker = join(dir, ".files-digest");
+  const helper = join(dir, "lib/helper.js");
+  const first = await serveServiceOp(
+    supervisor,
+    {
+      op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+      spec: body,
+      ...(marked && { filesDigest: digest }),
+    },
+    signal(),
+  );
+  expect(first).toMatchObject({ ok: true, result: { state: "running" } });
+  echo.calls.length = 0;
+  if (kind === "marked missing") await rm(marker);
+  if (kind === "marked changed" || kind === "extra marker") await writeFile(marker, "sha256:v2");
+  if (kind === "changed") await writeFile(helper, "// changed");
+  if (kind === "extra reserved key") await writeFile(join(dir, "__proto__"), "// extra");
+  if (kind === "extra") await writeFile(join(dir, "extra.js"), "// extra");
+  if (kind === "missing") await rm(helper);
+  if (kind === "link") {
+    const target = join(root, "same-contents");
+    await rename(helper, target);
+    await symlink(target, helper);
+  }
+  const restart = supervisor.ensure({ name, entry: "", args: [] }, { allowlist: [] }, signal(), {
+    ifRunning: true,
+  });
+  if (kind.endsWith("clean")) {
+    await expect(restart).resolves.toMatchObject({ state: "running" });
+    expect(echo.calls).toHaveLength(1);
+  } else {
+    await expect(restart).rejects.toThrow(/needs its files/);
+    expect(echo.calls).toHaveLength(0);
+  }
+});
 
 it("a link planted as a code file is replaced, never followed", async () => {
   const f = await plantedFixture();

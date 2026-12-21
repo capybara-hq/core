@@ -1,12 +1,8 @@
 import {
   CLIENT_KEY,
-  CREDENTIAL_PLACEMENT_KEY_PREFIXES,
   DEVICE_ACCESS_KEY_PREFIX,
-  DEVICE_ENGINE_KEY_PREFIX,
   DEVICE_HOST_KEY_PREFIX,
   deviceServiceId,
-  PRIVATE_ENDPOINT_KEY_PREFIX,
-  PUSH_DELIVERY_KEY_PREFIXES,
   RAW_EGRESS_PERMISSION_KEY,
   SECRET_RAW_READ_KEY_PREFIX,
   SECRET_REFERENCE_KEY_PREFIX,
@@ -693,7 +689,7 @@ const DATA_CAPABILITY_KEYS = [
  * tables, `kv`, `queue`, `secrets`, `storage`, network egress, a private endpoint or raw egress), in
  * any grant state, installed or
  * not. Grants outlive revocation and uninstall, so a live install list cannot rule out data an
- * earlier extension left behind.
+ * earlier extension left behind. Count the whole net namespace, including withdrawn families.
  */
 export async function everApprovedDataCapability(db: KernelSchemaDb): Promise<boolean> {
   const historical = await grants(db)
@@ -702,11 +698,9 @@ export async function everApprovedDataCapability(db: KernelSchemaDb): Promise<bo
       sql<boolean>`(g.keys ?| ${sql.val([...DATA_CAPABILITY_KEYS])}::text[] or exists (
         select 1 from jsonb_array_elements_text(g.keys) as k(key)
         where k.key like 'table:%' or k.key like 'permissions.network:%'
-          or k.key like ${`${DEVICE_ENGINE_KEY_PREFIX}%`}
-          or k.key like ${`${PRIVATE_ENDPOINT_KEY_PREFIX}%`}
+          or k.key like 'permissions.net.%'
           or k.key like ${`${SECRET_RAW_READ_KEY_PREFIX}%`}
           or k.key like ${`${SECRET_REFERENCE_KEY_PREFIX}%`}
-          or k.key like any(${sql.val([...CREDENTIAL_PLACEMENT_KEY_PREFIXES, ...PUSH_DELIVERY_KEY_PREFIXES].map((prefix) => `${prefix}%`))}::text[])
       ))`,
     )
     .limit(1)

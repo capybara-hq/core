@@ -322,16 +322,17 @@ treats a dial-in device like any other through its provider, declarations and re
 
 ## Isolated device providers
 
-Catalog 17 marks dial-in for the supported protocol. Catalog 19 marks engine and cloud.
+Catalog 17 marks dial-in for the supported protocol. Catalog 21 removes named Engine access.
 Keep `device-provider@2` as the sole provided point without dependencies. Classification
-alone confers no authority. Keyless Docker and E2B both classify as cloud. Only
-`device-docker` (keyless or one Docker engine declaration) and `device-e2b` (the exact
+alone confers no authority. Docker and E2B both classify as cloud. Only
+`device-docker` (no named Engine declaration) and `device-e2b` (the exact
 platform-only deployment schema and thin registration) use the respective kernel brokers.
 Require exact official publisher proof or a Docker bootstrap pin. An operator manifest
 recorded by `capybara bootstrap --manifest` is a Docker trust root during rolling upgrades.
 Require the exact npm name `@capybara-hq/plugin-device-docker` and verified archive integrity.
 Reject mixed transports for the reserved Docker and E2B names and refuse missing host rows.
-Third-party engine and cloud providers, including dial-in plus engine, require reviewed
+Reject any saved manifest with `permissions.net.deviceEngine`, even alongside dial-in.
+Third-party cloud providers require reviewed
 server full access and never receive broker rows. Keep the E2B key on the
 host and require a single-use ticket for work. No fixture flag grants transport access.
 
@@ -399,6 +400,15 @@ A failed supervisor never authorizes a switch to in-process execution.
   Use `ifRunning` to apply current service rules without launching a stopped service.
   A running status includes the digest of the files used at launch. Test the digest algorithm against
   `DEVICE_SERVICE_FILES_DIGEST_VECTOR`. Verify new files before replacing the old service.
+  For a sandboxed device-local launch, derive the device directory from the workspace home
+  and bound device id. Match both `svc/<extension>.<name>` and `svc-files/<extension>.<name>`
+  exactly. Under the service lock, after waiting for the install lease, check every component
+  from `svc-files` through the entry with lstat before launch. Check the stored digest marker
+  for digest-only requests. Network restarts and revivals must preserve the original digest
+  source. A missing or changed transfer marker refuses the restart. For an originally unmarked
+  transfer, recompute the SDK digest over the complete tree of regular files without following
+  links and compare it with the digest at launch.
+  Keep the code tree read-only to services and commands. The kernel cannot resolve remote links.
   Honor the busy roll check and never roll back to a draining revision.
 - **Host services.** Check live owner authority, personal device, platform plugin placement,
   extension grant and service declaration. Check the enrollment's local host services limit,

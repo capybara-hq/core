@@ -105,21 +105,17 @@ function toPath(key: string): string[] {
   const path = segs.map(snakeToCamel);
   if (path[0] === "extensionConfig" && segs.length > 1) path[1] = snakeToKebab(segs[1] as string);
   // a net.privateEndpoints alias is lower-case kebab like an extension name: OBJECT_STORE -> object-store
-  if (
-    path[0] === "net" &&
-    (path[1] === "privateEndpoints" || path[1] === "deviceEngines") &&
-    segs.length > 2
-  ) {
+  if (path[0] === "net" && path[1] === "privateEndpoints" && segs.length > 2) {
     path[2] = snakeToKebab(segs[2] as string);
   }
   return path;
 }
 
 /**
- * 把 `CAPYBARA_A__B_C=x` 形式的环境变量转成嵌套对象 `{ a: { bC: x } }`。
+ * Map `CAPYBARA_A__B_C=x` to the nested object `{ a: { bC: x } }`.
  * Under `extensionConfig` the second segment is the extension name, converted snake -> kebab;
- * under `net.privateEndpoints` and `net.deviceEngines` the third segment is the alias, converted the same way.
- * 同时存在 `CAPYBARA_X`（标量）与 `CAPYBARA_X__Y`（嵌套）时抛 ConfigError。
+ * under `net.privateEndpoints` the third segment is the alias, converted the same way.
+ * Setting both `CAPYBARA_X` and `CAPYBARA_X__Y` raises ConfigError.
  */
 export function envOverrides(env: NodeJS.ProcessEnv): Record<string, unknown> {
   return collectOverrides(env, readSecret);
@@ -183,6 +179,8 @@ function collectOverrides(
 
 // Check each variable before building the tree, including JSON-valued ancestors.
 const retiredPaths = [
+  "net.deviceEngines",
+  "net.deviceEnginesFile",
   "devices.network.default",
   "devices.network.ceiling",
   "devices.outsideSandbox",
@@ -205,6 +203,11 @@ export function rejectRetiredPaths(value: unknown, prefix: string[] = []): void 
       node = (node as Record<string, unknown>)[part];
     }
     if (node !== undefined) {
+      if (path.startsWith("net.deviceEngines")) {
+        throw new ConfigError(
+          "retired config key net.deviceEngines. Remove it and CAPYBARA_NET__DEVICE_ENGINES overrides. Upgrade device-docker to a revision using the kernel broker.",
+        );
+      }
       const hint =
         path.startsWith("sandbox.limits.") || path.startsWith("devices.network.")
           ? ". Review devices.network and org deviceNetwork before enabling public access."

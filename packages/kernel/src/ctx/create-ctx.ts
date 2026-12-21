@@ -20,7 +20,6 @@ import {
   type ConversationsCtx,
   CtxReadError,
   DEVICE_ACCESS_KEY_PREFIX,
-  DEVICE_ENGINE_KEY_PREFIX,
   DEVICE_HOST_KEY_PREFIX,
   DEVICE_LOOPBACK_PORTS_KEY,
   DEVICE_PROVIDER_EXTENSION_POINT,
@@ -2620,14 +2619,6 @@ export function createExtensionContext(
                 );
               },
             }),
-          deviceEngineGrant: async (engine) => {
-            const key = DEVICE_ENGINE_KEY_PREFIX + engine;
-            if (!netKeys?.has(key) || !lease || !(await lease.confirm(key))) {
-              auditDenial(key);
-              return;
-            }
-            return lease.signal(key);
-          },
           reuseConnections: true,
           ...(identity.inProcess === false && { isolated: true }),
           privateEndpointDenied: (alias, reason) =>
