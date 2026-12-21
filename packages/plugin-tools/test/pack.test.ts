@@ -17,6 +17,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { extract } from "tar-stream";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { checkPluginPack } from "../src/check/plugin-pack.js";
 import { NOTICES_FILE, packPlugin } from "../src/pack/index.js";
 
 // Pass-through spies: the declarative test asserts that esbuild and the staging dir are not used.
@@ -329,6 +330,41 @@ describe("packPlugin: other behavior", () => {
       publisher: "Capybara",
       description: "Source manifest tests",
     };
+
+    it("ships each named icon and keeps the light and dark paths", async () => {
+      const icons = { plain: "./logo.svg", tool: { light: "./light.svg", dark: "./dark.png" } };
+      const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+      await writeManifest({ ...base, icons });
+      await writeFile(join(dir, "logo.svg"), "<svg/>");
+      await writeFile(join(dir, "light.svg"), "<svg></svg>");
+      await writeFile(join(dir, "dark.png"), png);
+      const entries = await readTgz((await packPlugin(dir, out)).file);
+      expect(manifestOf(entries).icons).toEqual(icons);
+      expect(entries.get("logo.svg")?.toString()).toBe("<svg/>");
+      expect(entries.get("light.svg")?.toString()).toBe("<svg></svg>");
+      expect(entries.get("dark.png")).toEqual(png);
+    });
+
+    it.each([
+      ["missing", undefined],
+      ["oversized", "<svg/>".padEnd(65537)],
+      ["invalid", "<html/>"],
+      ["invalid UTF-8", Buffer.from([255])],
+    ] as const)("check and pack reject named icons (%s)", async (_, data) => {
+      await writeManifest({
+        ...base,
+        icons: { tool: { light: "./light.svg", dark: "./bad.svg" } },
+      });
+      await writeFile(join(dir, "light.svg"), "<svg/>");
+      if (data !== undefined) await writeFile(join(dir, "bad.svg"), data);
+      await expect(packPlugin(dir, out)).rejects.toThrow(/bad\.svg/);
+      expect(await checkPluginPack([dir])).toContainEqual(
+        expect.objectContaining({
+          rule: "plugin-pack",
+          message: expect.stringMatching(/bad\.svg/),
+        }),
+      );
+    });
 
     it("a plugin dir without .capybara-plugin/plugin.json fails", async () => {
       await expect(packPlugin(dir, out)).rejects.toThrow(/missing \.capybara-plugin\/plugin\.json/);
