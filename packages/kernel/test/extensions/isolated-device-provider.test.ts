@@ -287,13 +287,23 @@ it("registers a dial-in device child without a fixture grant", async () => {
     const point = provider;
     expect(point.declarations).toEqual(fixtureProviderFlags());
     expect(point.list).toBeUndefined();
-    expect(point.dialIn?.onClose).toBeUndefined();
     const device = { orgId: "o7", deviceId: "d7", handle: { id: "i7" } };
     const connection = {
       machineId: "00000000-0000-4000-8000-000000000007",
       connectionId: "8b5ba645-21fa-4528-9456-f2377cbe0349",
       leaseGeneration: "lease7",
     };
+    const dialIn = point.dialIn;
+    if (!dialIn?.onFrame || !dialIn.onClose) throw Error("Missing declared dial-in callbacks");
+    const info = { orgId: device.orgId, ...connection };
+    async function expectRefused(denied: Promise<unknown>) {
+      await expect(denied).rejects.toBeInstanceOf(IsolatedRpcError);
+      await expect(denied).rejects.toMatchObject({ code: "refused" });
+      expect(invoke).not.toHaveBeenCalled();
+    }
+    await expectRefused(dialIn.onHello(device.deviceId, {}, new AbortController().signal, info));
+    await expectRefused(dialIn.onFrame(device.deviceId, {}, info));
+    await expectRefused(dialIn.onClose(device.deviceId, "offline", info));
     const route = {
       orgId: "o7",
       accountId: "a7",
@@ -765,10 +775,6 @@ it("registers a dial-in device child without a fixture grant", async () => {
     )) {
       await expect(Reflect.apply(Reflect.get(point, method), point, [])).rejects.toThrow();
     }
-    expect(point.dialIn?.onHello).toBeTypeOf("function");
-    await expect(
-      Reflect.apply(Reflect.get(point.dialIn ?? {}, "onHello"), point.dialIn, []),
-    ).rejects.toThrow();
     expect(invoke).not.toHaveBeenCalled();
     expect(gateway.send).toHaveBeenCalledOnce();
     const badCall = async (overrides: Partial<BoundDeviceCall>) => {
