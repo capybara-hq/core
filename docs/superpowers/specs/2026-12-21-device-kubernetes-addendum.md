@@ -189,7 +189,8 @@ controls, and on ACK this doubles the VMs per device; `runc` is not offered.
 The host replaces the child's declarations with this set, and a revision that claims more is
 refused at admission. `privateHosts` stays false because the CNI `except` blocks private ranges
 outright, and a per-grant policy hole is not designed yet. Services, `openStream`, `privateHosts`
-and the in-place network update are task **DK3** (proposed for the plan, §11), not dropped.
+and the in-place network update are outside v1 (parity with Docker's first ship). They are a
+scope item the coordinator raises at the phase 2 milestone (§11), not part of DK1 or DK2.
 
 ## 3. Admission: what replaces the guard's create rules
 
@@ -473,7 +474,7 @@ Kubernetes cannot freeze a pod, so suspend is a stop that keeps the files:
 | `destroyByName` | the same, from a name | the same; the name must parse as this device's deterministic name |
 | skills sync | agent `skills.sync` (root, after hardening) | same over §5.1; `/skills` and `/opt/capybara/skills` are two sub-path mounts of one directory, which the agent's same-directory check verifies |
 | `report`, `lowerCeiling` | child | child (unchanged) |
-| `ensureService`, `stopService`, `serviceRequest`, `openStream` | `capability_missing` (F1) | `capability_missing` until DK3 |
+| `ensureService`, `stopService`, `serviceRequest`, `openStream` | `capability_missing` (F1) | `capability_missing` in v1 |
 | `syncServiceNetwork` | deny-all snapshot | deny-all snapshot |
 | `stopHostService` | refused | refused |
 
@@ -702,7 +703,7 @@ digests, or the attest refuses (§4.1).
 | DK2 | plugins | `@capybara-hq/plugin-device-kubernetes` (declarations §2.5, config §10, `images.json`); the image contract additions `layout` (§5.3), `RLIMIT_NPROC` (§5.4), `version`'s `seccomp` report (§5.5), with violating-image tests; the egress image unchanged |
 | H2 | core | The device VAP and its parameter ConfigMap, PSA labels (`enforce=baseline`, `warn` / `audit=restricted`), the probe RuntimeClass `capybara-probe-runc`, default deny, `capybara-device` SA and PriorityClass, the Role of spec §7.6 plus the read-only ClusterRole of §4.1 |
 | K2 | core | The `devices.kubernetes` fields of §10 in `config/schema.ts` |
-| DK3 | both | Services, `openStream`, `privateHosts` (per-grant policy holes) and the in-place network update on Kubernetes: proposed for scheduling after K4, not deferred without a slot |
+| (scope item) | both | Services, `openStream`, `privateHosts` (per-grant policy holes) and the in-place network update on Kubernetes. Not committed: the coordinator raises it at the phase 2 milestone. Not in DK1 or DK2. |
 
 Tests (DK1 and H2):
 - golden step bodies for every row of §6.2;
