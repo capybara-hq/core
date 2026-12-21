@@ -1,0 +1,28 @@
+{{- $i := .Values.isolation -}}
+{{- $d := .Values.devices -}}
+{{- if and $d.enabled (not $i.enabled) }}{{ fail "devices require isolation" }}{{ end -}}
+{{- if $i.enabled -}}
+{{- if or (not .Values.serviceAccount.create) .Values.serviceAccount.automount (not .Values.networkPolicy.enabled) }}{{ fail "isolation requires networkPolicy and a dedicated kernel account without automatic token mounting" }}{{ end -}}
+{{- if not (regexMatch "^sha256:[a-f0-9]{64}$" $i.image) }}{{ fail "set isolation.image to the runtime digest" }}{{ end -}}
+{{- if eq (int $i.kubernetes.linkPort) 8080 }}{{ fail "linkPort must differ from HTTP" }}{{ end -}}
+{{- $names := list .Release.Namespace "default" "kube-system" "kube-public" "kube-node-lease" -}}
+{{- range $cfg := list $i $d -}}
+{{- if $cfg.enabled -}}
+{{- if has $cfg.kubernetes.runtimeClass (list "runc" "capybara-probe-runc" "capybara-probe-foreign") }}{{ fail "reserved runtime class" }}{{ end -}}
+{{- if has $cfg.kubernetes.namespace $names }}{{ fail "use separate dedicated namespaces" }}{{ end -}}
+{{- $names = append $names $cfg.kubernetes.namespace -}}
+{{- end -}}
+{{- end -}}
+{{- if not (regexMatch "^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$" .Values.deploymentId) }}{{ fail "isolation requires a deploymentId UUID" }}{{ end -}}
+{{- if $d.enabled -}}
+{{- range $img := list $d.sandboxImage $d.egressImage -}}
+{{- if not (regexMatch "^[a-z0-9][a-z0-9._/:-]*@sha256:[a-f0-9]{64}$" $img) }}{{ fail "pin both device images by digest" }}{{ end -}}
+{{- end -}}
+{{- if not (regexMatch "^[a-f0-9]{64}$" $d.agentDigest) }}{{ fail "set devices.agentDigest" }}{{ end -}}
+{{- if ne (len $d.probeTargets) 4 }}{{ fail "provide four device probe targets" }}{{ end -}}
+{{- range $key := list "kernel" "public" "private" "dns" -}}
+{{- $t := index $d.probeTargets $key -}}
+{{- if or (not $t) (not (or (regexMatch "^[0-9.]+$" $t.host) (regexMatch "^[a-fA-F0-9:]+:[a-fA-F0-9:]+$" $t.host))) (and (eq $key "kernel") (ne (int $t.port) 8080)) (and (eq $key "dns") (ne (int $t.port) 53)) }}{{ fail "invalid device probe target" }}{{ end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}

@@ -7,7 +7,7 @@
 publicUrl: ""
 # Secure cookies; false only for a trial over plain http.
 cookieSecure: true
-# The deployment's identity (a UUID; deployment.id). Needed by the Docker and Kubernetes device routes.
+# The deployment's identity (a UUID; deployment.id). Required for isolation and device routes.
 deploymentId: ""
 
 # ---- Images, pinned by digest. Templates render `repository@digest` and fail when a digest is not
@@ -71,9 +71,7 @@ secrets:
   #     key: token
   #     roles: [api, worker, gateway, migrate]   # optional; default is all of them
   extra: []
-  # Extension credentials (extensionConfig.<plugin>.<field>). The kernel has no `_FILE` form for
-  # extensionConfig, so these are the ONE exception to "mounted files": an env var from a
-  # secretKeyRef. Still an existing Secret; the chart stores nothing.
+  # Extension credentials use the corresponding _FILE variable.
   #   - name: CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__SECRET_ACCESS_KEY
   #     existingSecret: my-s3
   #     key: secret-key
@@ -169,8 +167,7 @@ web:
 extensionCache:
   sizeLimit: 2Gi
 
-# The kernel service account. The kernel needs no Kubernetes API access in this chart, so the token
-# is not mounted (H2 turns it on for the isolation objects).
+# Isolation requires a dedicated account. Only kernel Deployments get its token.
 serviceAccount:
   create: true
   automount: false
@@ -259,8 +256,40 @@ ingress:
   # config.channels.webhookBaseUrl.
   webhooks: { enabled: false, host: "", tlsSecretName: "" }
 
-# Isolation and device objects are added to this chart later (templates/isolation, templates/devices).
+# Dedicated namespaces and cluster-wide names belong to one deployment.
 isolation:
   enabled: false
+  installClusterObjects: true
+  createRuntimeClass: true
+  image: "" # sha256:<64 hex>, single-platform extension manifest
+  kubernetes:
+    namespace: capybara-sandboxes
+    runtimeClass: capybara-gvisor
+    imageRepository: ghcr.io/capybara-hq/capybara-extension-runtime
+    imagePullSecrets: []
+    linkPort: 7443
+  scheduling:
+    nodeSelector: { capybara.dev/runsc: "true" }
+    tolerations: []
+  overhead: { cpu: 50m, memory: 64Mi }
+  quota: { pods: 32, cpuMillis: 16000, memoryMi: 8192 }
+
 devices:
   enabled: false
+  sandboxImage: ""
+  egressImage: ""
+  agentDigest: ""
+  kubernetes:
+    namespace: capybara-devices
+    runtimeClass: capybara-gvisor
+    serviceAccount: capybara-device
+    storageClass: sandbox-block
+    storageMinimumMb: 0
+    imagePullSecret: ""
+    egressDeniedCidrs: []
+    apiServerPublicCidrs: []
+    launchWaitMs: 120000
+    maxConcurrentExecs: 64
+  quota: { pods: "64", limits.cpu: "32", limits.memory: 64Gi, persistentvolumeclaims: "32", requests.storage: 512Gi }
+  # Supply all four literal IPs and ports. The chart pins the api Service to kernel.host.
+  probeTargets: {}

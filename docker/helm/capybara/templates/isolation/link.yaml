@@ -1,0 +1,36 @@
+{{- if .Values.isolation.enabled }}
+{{- $k := .Values.isolation.kubernetes }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: sandbox-link, namespace: {{ $k.namespace }} }
+spec:
+  podSelector:
+    matchLabels: { capybara.dev/sandbox: "true" }
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: {{ .Release.Namespace | quote }} }
+          podSelector:
+            matchLabels:
+              capybara.dev/isolation-link: "true"
+              app.kubernetes.io/instance: {{ .Release.Name | quote }}
+      ports: [{ protocol: TCP, port: {{ $k.linkPort }} }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: {{ include "capybara.fullname" . }}-link }
+spec:
+  podSelector:
+    matchLabels:
+      capybara.dev/isolation-link: "true"
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: {{ $k.namespace | quote }} }
+          podSelector:
+            matchLabels: { capybara.dev/sandbox: "true" }
+      ports: [{ protocol: TCP, port: {{ $k.linkPort }} }]
+{{- end }}

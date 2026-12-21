@@ -1,0 +1,20 @@
+{{- if .Values.devices.enabled }}
+{{- $d := .Values.devices }}
+apiVersion: v1
+kind: ResourceQuota
+metadata: { name: devices, namespace: {{ $d.kubernetes.namespace }} }
+spec:
+  hard: {{ $d.quota | toJson }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: capybara-device-shape, namespace: {{ $d.kubernetes.namespace }} }
+data:
+  sandboxImage: {{ $d.sandboxImage | quote }}
+  egressImage: {{ $d.egressImage | quote }}
+  agentDigest: {{ $d.agentDigest | quote }}
+  imagePullSecret: {{ $d.kubernetes.imagePullSecret | quote }}
+  runtimeClass: {{ $d.kubernetes.runtimeClass | quote }}
+  storageClass: {{ $d.kubernetes.storageClass | quote }}
+  serviceAccount: {{ $d.kubernetes.serviceAccount | quote }}
+{{- end }}

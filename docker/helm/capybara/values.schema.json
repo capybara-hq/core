@@ -68,7 +68,11 @@
             "required": ["name", "existingSecret", "key"],
             "additionalProperties": false,
             "properties": {
-              "name": { "type": "string", "pattern": "^CAPYBARA_EXTENSION_CONFIG__[A-Z0-9_]+$" },
+              "name": {
+                "type": "string",
+                "pattern": "^CAPYBARA_EXTENSION_CONFIG__[A-Z0-9_]+$",
+                "not": { "pattern": "_FILE$" }
+              },
               "existingSecret": { "type": "string", "minLength": 1 },
               "key": { "type": "string", "minLength": 1 },
               "roles": {
@@ -121,10 +125,86 @@
       }
     },
     "ingress": { "type": "object" },
-    "isolation": { "type": "object", "properties": { "enabled": { "type": "boolean" } } },
-    "devices": { "type": "object", "properties": { "enabled": { "type": "boolean" } } }
+    "isolation": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "installClusterObjects": { "type": "boolean" },
+        "createRuntimeClass": { "type": "boolean" },
+        "kubernetes": {
+          "type": "object",
+          "required": ["namespace", "runtimeClass", "imageRepository", "linkPort"],
+          "properties": {
+            "namespace": { "$ref": "#/definitions/namespace" },
+            "runtimeClass": { "$ref": "#/definitions/resourceName" },
+            "imageRepository": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9.-]*(:[0-9]+)?(/[a-z0-9][a-z0-9._-]*)+$"
+            },
+            "linkPort": { "$ref": "#/definitions/port" }
+          }
+        },
+        "quota": {
+          "type": "object",
+          "required": ["pods", "cpuMillis", "memoryMi"],
+          "additionalProperties": { "type": "integer", "minimum": 1 }
+        }
+      }
+    },
+    "devices": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "kubernetes": {
+          "type": "object",
+          "required": [
+            "namespace",
+            "runtimeClass",
+            "serviceAccount",
+            "storageClass",
+            "egressDeniedCidrs",
+            "apiServerPublicCidrs"
+          ],
+          "properties": {
+            "namespace": { "$ref": "#/definitions/namespace" },
+            "runtimeClass": { "$ref": "#/definitions/resourceName" },
+            "serviceAccount": { "$ref": "#/definitions/resourceName" },
+            "storageClass": { "$ref": "#/definitions/resourceName" },
+            "egressDeniedCidrs": { "$ref": "#/definitions/cidrs" },
+            "apiServerPublicCidrs": { "$ref": "#/definitions/cidrs" }
+          }
+        },
+        "probeTargets": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["host", "port"],
+            "additionalProperties": false,
+            "properties": {
+              "host": { "type": "string", "oneOf": [{ "format": "ipv4" }, { "format": "ipv6" }] },
+              "port": { "$ref": "#/definitions/port" }
+            }
+          }
+        }
+      }
+    }
   },
   "definitions": {
+    "namespace": {
+      "type": "string",
+      "maxLength": 63,
+      "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+    },
+    "resourceName": {
+      "type": "string",
+      "maxLength": 253,
+      "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"
+    },
+    "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+    "cidrs": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^[a-fA-F0-9.:]+/[0-9]+$" }
+    },
     "image": {
       "type": "object",
       "required": ["repository", "digest"],

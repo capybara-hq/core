@@ -39,6 +39,7 @@ spec:
     spec:
       restartPolicy: Never
       # The Job needs no Kubernetes API token, and a hook runs before the chart's ServiceAccount exists.
+      enableServiceLinks: false
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
       {{- with .Values.imagePullSecrets }}

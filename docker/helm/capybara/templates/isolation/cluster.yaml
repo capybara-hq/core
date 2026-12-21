@@ -1,0 +1,87 @@
+{{- $i := .Values.isolation }}
+{{- $d := .Values.devices }}
+{{- if and $i.enabled $i.installClusterObjects }}
+{{- $classes := list $i.kubernetes.runtimeClass }}
+{{- $priorities := list "capybara-sandbox-demand" "capybara-sandbox-prewarm" }}
+{{- $names := list "kube-system" $i.kubernetes.namespace }}
+{{- $policies := list "capybara-sandbox-shape" }}
+{{- if $d.enabled }}
+{{- $classes = append $classes $d.kubernetes.runtimeClass | uniq }}
+{{- $priorities = append $priorities "capybara-device" }}
+{{- $names = append $names $d.kubernetes.namespace }}
+{{- $policies = append $policies "capybara-device-shape" }}
+{{- end }}
+{{- range $cfg := list $i $d }}
+{{- if $cfg.enabled }}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $cfg.kubernetes.namespace }}
+  annotations:
+    helm.sh/resource-policy: keep
+    {{- if and $d.enabled (eq $cfg.kubernetes.namespace $d.kubernetes.namespace) }}
+    capybara.dev/deployment: {{ $.Values.deploymentId | quote }}
+    {{- end }}
+  labels:
+    pod-security.kubernetes.io/enforce: {{ ternary "restricted" "baseline" (eq $cfg.kubernetes.namespace $i.kubernetes.namespace) }}
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/audit: restricted
+{{- end }}
+{{- end }}
+{{- if $i.createRuntimeClass }}
+{{- range $class := $classes }}
+---
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata: { name: {{ $class }} }
+handler: runsc
+overhead:
+  podFixed: {{ $i.overhead | toJson }}
+scheduling: {{ $i.scheduling | toJson }}
+{{- end }}
+{{- end }}
+{{- range $suffix, $handler := dict "runc" "runc" "foreign" "runsc" }}
+---
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata: { name: capybara-probe-{{ $suffix }} }
+handler: {{ $handler }}
+{{- end }}
+{{- range $name := $priorities }}
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata: { name: {{ $name }} }
+value: 0
+preemptionPolicy: Never
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: { name: capybara-isolation }
+rules:
+  - apiGroups: [authentication.k8s.io]
+    resources: [tokenreviews]
+    verbs: [create]
+  - apiGroups: [node.k8s.io]
+    resources: [runtimeclasses]
+    resourceNames: {{ concat $classes (list "capybara-probe-runc" "capybara-probe-foreign") | toJson }}
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [namespaces]
+    resourceNames: {{ $names | toJson }}
+    verbs: [get]
+  - apiGroups: [admissionregistration.k8s.io]
+    resources: [validatingadmissionpolicies, validatingadmissionpolicybindings]
+    resourceNames: {{ $policies | toJson }}
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: { name: capybara-isolation }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: capybara-isolation }
+subjects:
+  - { kind: ServiceAccount, name: {{ include "capybara.serviceAccountName" . }}, namespace: {{ .Release.Namespace }} }
+{{- end }}
