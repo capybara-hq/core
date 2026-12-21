@@ -23,12 +23,14 @@ Keep production dispatch disabled until all authority checks are connected.
 
 Baseline results on `f3dfbaa73` were 45 passing and three failing tests.
 The new public DELETE gate exposed a fourth failure before the call boundary
-was fixed. All 50 tests now pass with ordinary authority only. Exceptional
+was fixed. The first fix passed 50 tests. Review exposed two further failures
+when only the codec or the generation stopped. Commit `14fbda815` passed
+55 tests including exact failure mapping and normal completion. Exceptional
 dispatch remains disabled.
 
 ## 2. Establish a durable fence
 
-- [ ] First demonstrate the missing schema and failed denial cases on real
+- [x] First demonstrate the missing schema and failed denial cases on real
   PG in an allocated window. Add only migration
   `packages/kernel/src/migrations/0309_personal_storage_cleanup.sql` for the
   platform policy, short-lived attempts, staged change facts, constraints,
@@ -36,27 +38,54 @@ dispatch remains disabled.
   numbering to integration. Update `kernel-schema.ts` and
   `erasure/org-catalog.ts` with ownership reasons and this branch's measured
   catalog fingerprint. No org data or object identity in the tables.
-- [ ] Implement a kernel policy store with transactional intent, consistent
+- [x] Implement a kernel policy store with transactional intent, consistent
   lock ordering, primary reads, epoch CAS, spent claims, expiry and bounded
   sweeping. Test rollback, disabled tombstones, generation changes, missing
   rows, stale approvals, overflow and failed commit acknowledgement.
-- [ ] In `extensions/revision-grants.ts` distinguish explicit whole revoke
+- [x] In `extensions/revision-grants.ts` distinguish explicit whole revoke
   from key changes. Cover every grant writer, including replacement and
   restore. Test unmarked SQL updates, last-key withdrawal and independent
   alias denial after whole revoke. Ensure live-only rejection cannot roll
   back an authorized fence. Verify a stale actor cannot affect a new binding.
-- [ ] Test INSERT of a same-pin successor with the historical row unchanged,
+- [x] Test INSERT of a same-pin successor with the historical row unchanged,
   install pointer promotion and reversal, whole revoke plus reopen, key
   restoration and multiple writes in a single transaction. Assert that old
   attempts fail even when final values match. Check trigger rollback and
   empty staging after commit. Exercise approval before first install,
   exact initial promotion, pending withdrawal and mismatched first pin.
-- [ ] Run `pnpm check:migrations`, `pnpm check:applied-migrations --base 40ef6851f`,
+- [x] Run `pnpm check:migrations`, `pnpm check:applied-migrations --base 40ef6851f`,
   `pnpm check:org-filter`
   and the real `packages/kernel/test/db/kernel-schema-drift.test.ts` plus
   the `orgCatalogDrift` assertion in `deployment-profile.dual.test.ts`. Record migration head, measured fingerprint,
   row constraints and results from a clean database and an upgrade from
   the branch's 0308. Verify a second migration pass has no effects.
+
+### Step 2 evidence
+
+The initial upgrade test failed on a missing policy table. Without the
+explicit whole-revoke intent, PG disabled the binding on whole withdrawal.
+The first regression run also exposed a conflict with the existing grant
+epoch on TRUNCATE. Cascades now stage one conservative credential change
+per transaction and preserve the global bump.
+
+The following one-worker run passed all 125 tests across six files.
+
+```sh
+CAPYBARA_TEST_WORKERS=1 pnpm exec vitest run --maxWorkers=1 \
+  packages/kernel/test/db/kernel-schema-drift.test.ts \
+  packages/kernel/test/extensions/{storage-cleanup.dual,deployment-profile.dual,revision-grants,deployment-config,deployment-config.dual}.test.ts
+```
+
+A fresh database, upgrade from 0308 and repeat migration all passed with
+0309 as head. The measured erasure catalog fingerprint on this branch is
+`41bad6127f665972899f6eeb67c0eff2`. The singleton guard rejected deletion
+and bigint overflow. Two physical connections with opposite table order
+verified blocking on the global row and immediate availability of policy
+to the epoch holder. Both committed and advanced the global counter once
+each. A late mutation after explicit settlement rolled back. Real grant
+withdrawal, key-based denial and same-transaction restoration exercised
+the database boundary. Testing full role propagation and public rejection
+before the gated cleanup completes remains in steps 5 and 6.
 
 ## 3. Bind operator consent and local admission
 
@@ -168,6 +197,16 @@ dispatch remains disabled.
   logging secrets, object keys or upload IDs.
 
 ## 6. Verify the integrated behavior
+
+For `capybara.isolation.storage` events with `action = "multipartCleanup"`,
+correlate by role-local `uploadSeq`. Capture `cancel.atMs` at the first
+cancellation trigger, before input cancellation or public rejection, and
+reuse it as `terminal.cancelledAtMs`. On the terminal event require top-level
+`createDispatched` from actual guarded Create handoff and `httpStatus` from
+the DELETE response alone. Accept only integer 100 through 599 or zero
+for unavailable status. Require 204 with acknowledgement for SeaweedFS.
+A lost socket needs independent disconnect evidence, zero DELETEs, zero
+status and reason `connection_lost`. Reject missing or malformed fields.
 
 - [ ] Rerun the offline controls, bootstrap review, CLI and deployment
   profile tests, schema drift, migration and preseed checks, typecheck,

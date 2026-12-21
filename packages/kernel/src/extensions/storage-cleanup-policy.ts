@@ -1,0 +1,386 @@
+import { randomUUID } from "node:crypto";
+import { PRIVATE_ENDPOINT_KEY_PREFIX } from "@capybara-hq/plugin-sdk";
+import { Inject, Injectable } from "@nestjs/common";
+import { type Selectable, sql } from "kysely";
+import type { StorageCleanupPolicyTable } from "../db/kernel-schema.js";
+import { KernelDb } from "../infra/database/kernel-db.js";
+import { TransactionHost } from "../infra/database/transaction-host.js";
+import { Transactional } from "../infra/database/transactional.decorator.js";
+import { PluginInstallLock } from "./locks.js";
+import { STORAGE_PLUGIN } from "./personal-storage.js";
+
+type Policy = Selectable<StorageCleanupPolicyTable>;
+export type CleanupBinding = Omit<
+  Policy,
+  "singleton" | "epoch" | "credential_generation" | "unknown_through" | "state" | "cause"
+>;
+export type CleanupFence = Pick<
+  Policy,
+  | "deployment"
+  | "profile_generation"
+  | "version"
+  | "sha512"
+  | "grant_generation"
+  | "alias"
+  | "epoch"
+>;
+type Admission = CleanupBinding &
+  Pick<Policy, "epoch" | "credential_generation"> & { incarnation: string };
+type Attempt = Admission & { operation: string };
+export class CleanupFenceError extends Error {
+  constructor() {
+    super("Personal storage cleanup authority is unavailable");
+  }
+}
+function requireProof(ok: unknown): asserts ok {
+  if (!ok) throw new CleanupFenceError();
+}
+function matches(p: Policy, b: CleanupBinding) {
+  return (
+    p.deployment === b.deployment &&
+    p.profile_generation === b.profile_generation &&
+    p.batch === b.batch &&
+    p.version === b.version &&
+    p.sha512 === b.sha512 &&
+    p.sha256 === b.sha256 &&
+    p.tree_digest === b.tree_digest &&
+    p.grant_generation === b.grant_generation &&
+    p.alias === b.alias &&
+    p.policy_digest === b.policy_digest &&
+    p.key_id === b.key_id &&
+    p.credential_tag === b.credential_tag
+  );
+}
+
+/** Internal operation owner. A failed or ambiguous commit consumes its local claim too. */
+export class CleanupReservation {
+  private claimed = false;
+  private closed = false;
+  constructor(
+    private readonly verify: (claim: boolean) => Promise<void>,
+    private readonly release: () => Promise<void>,
+  ) {}
+  async check() {
+    requireProof(!this.closed);
+    await this.verify(false);
+    requireProof(!this.closed);
+  }
+  async claim() {
+    requireProof(!this.closed && !this.claimed);
+    this.claimed = true;
+    await this.verify(true);
+    requireProof(!this.closed);
+  }
+  async finish() {
+    if (this.closed) return;
+    this.closed = true;
+    await this.release();
+  }
+}
+
+/** Persistent intent and withdrawal ordering only. No transport or credential access. */
+@Injectable()
+export class StorageCleanupPolicy {
+  constructor(
+    @Inject(KernelDb) private readonly kdb: KernelDb,
+    @Inject(TransactionHost) readonly txHost: TransactionHost,
+    @Inject(PluginInstallLock) private readonly installs: PluginInstallLock,
+  ) {}
+
+  /** Internal snapshot. Only the explicit fence fields may be exposed to an operator. */
+  async current() {
+    return this.kdb.db
+      .selectFrom("extension_storage_cleanup_policy")
+      .selectAll()
+      .where("singleton", "=", true)
+      .executeTakeFirst();
+  }
+
+  // Call after all upstream writes and locks. The deferred trigger uses this same routine.
+  private async settle() {
+    await sql`select capybara.settle_storage_cleanup()`.execute(this.kdb.db);
+    return this.current();
+  }
+
+  /** The review transaction has locked all affected installs, grants and the profile. */
+  @Transactional({ propagation: "mandatory" })
+  async approve(binding: CleanupBinding, expectedEpoch?: string) {
+    const { pending, installing, awaitingMigration, revoked } = await this.authority(binding);
+    requireProof(!revoked);
+    const db = this.kdb.db;
+    const previous = await this.settle();
+    const state = pending ? "pending" : installing || awaitingMigration ? "installing" : "enabled";
+    if (previous && expectedEpoch === undefined) {
+      // A config preseed cannot restore or silently replace even an identical disabled grant.
+      requireProof(matches(previous, binding) && previous.state === state);
+      return previous;
+    }
+    // A first approval after enable may still precede the host's migration receipt.
+    // An incomplete install never authorizes a replacement or explicit restoration.
+    requireProof(!installing && (!previous || !awaitingMigration));
+    if (!previous) {
+      requireProof(expectedEpoch === undefined);
+      return db
+        .insertInto("extension_storage_cleanup_policy")
+        .values({ ...binding, state, cause: "approval" })
+        .returningAll()
+        .executeTakeFirstOrThrow();
+    }
+    requireProof(previous.epoch === expectedEpoch && previous.deployment === binding.deployment);
+    return db
+      .updateTable("extension_storage_cleanup_policy")
+      .set({
+        ...binding,
+        state,
+        cause: "approval",
+        epoch: sql`epoch+1`,
+        credential_generation: sql`credential_generation+1`,
+      })
+      .where("epoch", "=", expectedEpoch)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+  }
+
+  /** Exact historical CAS. Deliberately independent of a live grant lookup. */
+  @Transactional({ propagation: "mandatory" })
+  async withdraw(f: CleanupFence) {
+    const p = await this.settle();
+    requireProof(
+      p &&
+        p.state !== "disabled" &&
+        p.deployment === f.deployment &&
+        p.grant_generation === f.grant_generation &&
+        p.version === f.version &&
+        p.sha512 === f.sha512 &&
+        p.profile_generation === f.profile_generation &&
+        p.epoch === f.epoch &&
+        p.alias === f.alias,
+    );
+    const next = await this.kdb.db
+      .updateTable("extension_storage_cleanup_policy")
+      .set({ state: "disabled", cause: "withdrawal", epoch: sql`epoch+1` })
+      .where("epoch", "=", f.epoch)
+      .returning("epoch")
+      .executeTakeFirstOrThrow();
+    return { epoch: next.epoch, drain: await this.drain(f.epoch) };
+  }
+
+  async drain(epoch: string) {
+    // One snapshot prevents a concurrent sweep from appearing to confirm drain.
+    const row = (
+      await sql<{ status: "unknown" | "pending" | "drained" }>`
+      select case when ${epoch}::bigint <= unknown_through or ${epoch}::bigint > epoch then 'unknown'
+        when exists(select 1 from capybara.extension_storage_cleanup_attempts where epoch=${epoch}::bigint) then 'pending'
+        else 'drained' end as status from capybara.extension_storage_cleanup_policy where singleton
+    `.execute(this.kdb.db)
+    ).rows[0];
+    return row?.status ?? "unknown";
+  }
+
+  private async authority(b: CleanupBinding, incarnation?: string) {
+    const db = this.kdb.db;
+    const install = await db
+      .selectFrom("extension_installs")
+      .selectAll()
+      .where("name", "=", STORAGE_PLUGIN)
+      .forShare()
+      .executeTakeFirst();
+    let installing = false;
+    if (install) {
+      const approved =
+        install.approved_generation === b.grant_generation &&
+        install.approved_sha512 === b.sha512 &&
+        install.approved_version === b.version;
+      installing = !install.required || install.desired_state !== "enabled" || !approved;
+      requireProof(
+        install.source === "bootstrap" &&
+          install.sha256 === b.sha256 &&
+          install.version === b.version &&
+          install.candidate_version === null &&
+          (install.migrated_sha === null || install.migrated_sha === b.sha256) &&
+          (approved ||
+            (install.approved_generation === null &&
+              install.approved_version === null &&
+              install.approved_sha512 === null)) &&
+          (!incarnation || (!installing && install.migrated_sha === b.sha256)),
+      );
+      requireProof(
+        await db
+          .selectFrom("extension_packages")
+          .select("sha256")
+          .where("name", "=", STORAGE_PLUGIN)
+          .where("sha256", "=", b.sha256)
+          .where("version", "=", b.version)
+          .where("sha512", "=", b.sha512)
+          .where("blob_store", "=", "pg")
+          .executeTakeFirst(),
+      );
+    } else requireProof(!incarnation);
+    const grant = await db
+      .selectFrom("extension_revision_grants")
+      .selectAll()
+      .where("plugin", "=", STORAGE_PLUGIN)
+      .where("version", "=", b.version)
+      .where("sha512", "=", b.sha512)
+      .orderBy("generation", "desc")
+      .limit(1)
+      .forShare()
+      .executeTakeFirst();
+    requireProof(
+      grant &&
+        grant.generation === b.grant_generation &&
+        grant.personal_storage === b.tree_digest &&
+        grant.approval_scope === "all" &&
+        ["operator_cli", "operator_config", "review"].includes(grant.source) &&
+        Object.keys(grant.realms).length === 0 &&
+        grant.disabled_keys.length === 0 &&
+        !grant.revoked_by_keys &&
+        (grant.state === "approved" || grant.state === "revoked"),
+    );
+    if (b.alias !== null) {
+      const key = PRIVATE_ENDPOINT_KEY_PREFIX + b.alias;
+      requireProof(grant.keys.includes(key) && !grant.retired_keys.includes(key));
+    }
+    const profile = await db
+      .selectFrom("extension_profile")
+      .selectAll()
+      .where("singleton", "=", true)
+      .forShare()
+      .executeTakeFirst();
+    requireProof(
+      profile?.profile.startsWith("personal_storage:") &&
+        profile.batch === b.batch &&
+        profile.generation === b.profile_generation,
+    );
+    if (incarnation)
+      requireProof(
+        await db
+          .selectFrom("extension_profile_leases")
+          .select("incarnation")
+          .where("incarnation", "=", incarnation)
+          .where("generation", "=", b.profile_generation)
+          .where("expires_at", ">", sql<Date>`clock_timestamp()`)
+          .forShare()
+          .executeTakeFirst(),
+      );
+    return {
+      pending: !install,
+      installing,
+      awaitingMigration: install?.migrated_sha === null,
+      revoked: grant.state === "revoked",
+    };
+  }
+
+  private async admitted(b: Admission, create: boolean) {
+    await this.installs.shared(STORAGE_PLUGIN);
+    const { revoked } = await this.authority(b, b.incarnation);
+    const p = await this.kdb.db
+      .selectFrom("extension_storage_cleanup_policy")
+      .selectAll()
+      .where("singleton", "=", true)
+      .forUpdate()
+      .executeTakeFirst();
+    requireProof(
+      p &&
+        matches(p, b) &&
+        p.epoch === b.epoch &&
+        p.credential_generation === b.credential_generation &&
+        (revoked ? !create && p.state === "whole" && p.cause === "whole" : p.state === "enabled"),
+    );
+  }
+
+  // authority() already holds this lease FOR SHARE. Re-read the PG clock after
+  // downstream lock waits without acquiring a lock in reverse order.
+  private freshLease(b: Attempt) {
+    return sql<boolean>`exists(select 1 from capybara.extension_profile_leases
+      where incarnation=${b.incarnation} and generation=${b.profile_generation}
+        and expires_at>clock_timestamp())`;
+  }
+
+  private async confirmLockedAttempt(b: Attempt) {
+    requireProof(
+      await this.kdb.db
+        .selectFrom("extension_storage_cleanup_attempts")
+        .select("operation")
+        .where("operation", "=", b.operation)
+        .where("expires_at", ">", sql<Date>`clock_timestamp()`)
+        .where(this.freshLease(b))
+        .executeTakeFirst(),
+    );
+  }
+
+  /** A new transaction must commit intent before the caller can receive a handle. */
+  @Transactional({ propagation: "requires_new" })
+  async reserve(input: Admission, remainingMs: number) {
+    requireProof(Number.isFinite(remainingMs) && remainingMs > 0 && !!input.incarnation);
+    const b: Attempt = { ...input, operation: randomUUID() };
+    await this.admitted(b, true);
+    const db = this.kdb.db;
+    // Bound work per admission. Preserve uncertainty if the original owner disappeared.
+    const expired = await sql<{
+      epoch: string;
+    }>`delete from capybara.extension_storage_cleanup_attempts
+     where operation in (select operation from capybara.extension_storage_cleanup_attempts
+     where expires_at<=clock_timestamp() order by operation limit 32 for update) returning epoch`.execute(
+      db,
+    );
+    if (expired.rows.length) {
+      const high = expired.rows.reduce((n, r) => (BigInt(r.epoch) > n ? BigInt(r.epoch) : n), 0n);
+      await db
+        .updateTable("extension_storage_cleanup_policy")
+        .set({ unknown_through: sql`greatest(unknown_through,${String(high)}::bigint)` })
+        .execute();
+    }
+    const inserted =
+      await sql`insert into capybara.extension_storage_cleanup_attempts(operation,incarnation,epoch,expires_at)
+      select ${b.operation}::uuid,${b.incarnation}::uuid,${b.epoch}::bigint,
+        clock_timestamp()+${Math.ceil(Math.min(60000, remainingMs)) + 5000}*interval '1 millisecond'
+      where ${this.freshLease(b)} returning operation`.execute(db);
+    requireProof(inserted.rows.length === 1);
+    await this.confirmLockedAttempt(b);
+    return new CleanupReservation(
+      (claim) => this.verify(b, claim),
+      () => this.finish(b),
+    );
+  }
+
+  @Transactional({ propagation: "requires_new" })
+  private async verify(b: Attempt, claim: boolean) {
+    await this.admitted(b, false);
+    const db = this.kdb.db;
+    const exists = await db
+      .selectFrom("extension_storage_cleanup_attempts")
+      .select("spent")
+      .where("operation", "=", b.operation)
+      .where("epoch", "=", b.epoch)
+      .where("incarnation", "=", b.incarnation)
+      .where("expires_at", ">", sql<Date>`clock_timestamp()`)
+      .forUpdate()
+      .executeTakeFirst();
+    requireProof(exists);
+    if (claim) {
+      requireProof(!exists.spent);
+      const changed = await db
+        .updateTable("extension_storage_cleanup_attempts")
+        .set({ spent: true })
+        .where("operation", "=", b.operation)
+        .where("spent", "=", false)
+        .where(this.freshLease(b))
+        .where("expires_at", ">", sql<Date>`clock_timestamp()`)
+        .returning("operation")
+        .executeTakeFirst();
+      requireProof(changed);
+    }
+    await this.confirmLockedAttempt(b);
+  }
+
+  @Transactional({ propagation: "requires_new" })
+  private async finish(b: Attempt) {
+    await this.kdb.db
+      .deleteFrom("extension_storage_cleanup_attempts")
+      .where("operation", "=", b.operation)
+      .where("epoch", "=", b.epoch)
+      .where("incarnation", "=", b.incarnation)
+      .execute();
+  }
+}

@@ -133,6 +133,10 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 // incarnations, generations and expiry are deployment state without subject references.
 // extension_revision_grants.personal_storage is a package tree digest. Existing grant
 // approver erasure remains unchanged. No additional org or account erasure is needed.
+// 0309 adds extension_storage_cleanup_policy, extension_storage_cleanup_attempts and
+// extension_storage_cleanup_changes. Deployment grants, opaque credential comparison
+// tags, replica and operation UUIDs and transaction facts contain no account, org,
+// object or vendor upload identifiers. They require no subject erasure.
 // The fingerprint includes relation/column identities and ordered PK, UNIQUE and inbound/outbound FK
 // columns and actions, including FKs from outside the kernel schema.
 export async function orgCatalogDrift(db: KernelSchemaDb): Promise<string | undefined> {
@@ -164,5 +168,5 @@ WITH catalog AS (
 SELECT md5(string_agg(entry, chr(10) ORDER BY entry COLLATE "C")) AS fingerprint FROM catalog
 `.execute(db);
 
-  return rows[0]?.fingerprint === "103640281f18704580366f899f5df629" ? undefined : "schema-drift";
+  return rows[0]?.fingerprint === "41bad6127f665972899f6eeb67c0eff2" ? undefined : "schema-drift";
 }

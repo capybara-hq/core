@@ -2178,6 +2178,42 @@ export interface ExtensionProfileTable {
   batch: string | null;
 }
 
+/** 0309. Epochs are PostgreSQL bigint values kept as decimal strings. */
+export interface StorageCleanupPolicyTable {
+  singleton: Generated<boolean>;
+  deployment: string;
+  profile_generation: string;
+  batch: string;
+  version: string;
+  sha512: string;
+  sha256: string;
+  tree_digest: string;
+  grant_generation: number;
+  alias: string | null;
+  policy_digest: string;
+  key_id: string;
+  credential_tag: string;
+  credential_generation: Generated<string>;
+  epoch: Generated<string>;
+  state: "pending" | "installing" | "enabled" | "whole" | "disabled";
+  cause: string;
+  unknown_through: Generated<string>;
+}
+export interface StorageCleanupAttemptTable {
+  operation: string;
+  incarnation: string;
+  epoch: string;
+  spent: Generated<boolean>;
+  expires_at: Ts;
+}
+export interface StorageCleanupChangeTable {
+  xid: Generated<string>;
+  seq: Generated<string>;
+  kind: string;
+  version: string | null;
+  sha512: string | null;
+  generation: number | null;
+}
 export interface ExtensionProfileLeasesTable {
   incarnation: string;
   generation: string;
@@ -3118,6 +3154,9 @@ export interface KernelDatabase {
   extension_installs: ExtensionInstallsTable;
   extension_install_attempts: ExtensionInstallAttemptsTable;
   extension_install_participants: ExtensionInstallParticipantsTable;
+  extension_storage_cleanup_policy: StorageCleanupPolicyTable;
+  extension_storage_cleanup_attempts: StorageCleanupAttemptTable;
+  extension_storage_cleanup_changes: StorageCleanupChangeTable;
   extension_profile: ExtensionProfileTable;
   extension_profile_leases: ExtensionProfileLeasesTable;
   extension_revision_grants: ExtensionRevisionGrantsTable;

@@ -1040,6 +1040,14 @@ export class ExtensionRevisionGrants {
   @Transactional()
   async revoke(revision: RevisionIdentity, actor: string | null): Promise<RevisionGrant> {
     const row = await this.requireLive(revision);
+    if (row.plugin === "object-store-s3" && row.personal_storage !== null) {
+      // Only this explicit whole-revision transition can preserve a prior reservation.
+      // The trigger consumes the exact transaction and generation once.
+      await sql`select set_config('capybara.storage_whole_revoke',
+        concat_ws(':',txid_current(),${row.sha512}::text,${row.generation}::int,${row.version}::text),true)`.execute(
+        this.db,
+      );
+    }
     return this.update(row, actor, { state: "revoked", revoked_by_keys: false });
   }
 
