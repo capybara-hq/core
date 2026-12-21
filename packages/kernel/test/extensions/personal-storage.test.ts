@@ -25,6 +25,10 @@ import {
   personalComposeCleanup,
   storageCleanupReview,
 } from "../../src/extensions/storage-cleanup-review.js";
+import {
+  cleanupInventory,
+  withdrawalMode,
+} from "../../src/extensions/storage-cleanup-withdrawal.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
 
 const name = "object-store-s3";
@@ -64,6 +68,69 @@ const candidate = {
   files,
 } as unknown as StorageCandidate;
 describe("personal storage", () => {
+  it("never interprets incomplete or mixed cleanup intentions as a whole revoke", () => {
+    const p = {
+      singleton: true,
+      deployment: "16341035-c186-43c8-abba-f63e77314420",
+      epoch: "9007199254740993",
+      profile_generation: "4",
+      state: "whole",
+      alias: "object-store",
+      version,
+      sha512,
+      grant_generation: 2,
+      credential_tag: "private",
+      key_id: "private",
+      credential_generation: "42",
+      unknown_through: "0",
+      batch: "batch",
+      tree_digest: "tree",
+      cause: "whole",
+      sha256: "digest",
+      policy_digest: "digest",
+    } as const;
+    const observed = cleanupInventory(p);
+    expect(Object.keys(observed.cleanup).sort()).toEqual([
+      "alias",
+      "deployment",
+      "epoch",
+      "profileGeneration",
+      "state",
+    ]);
+    const { cleanup, ...grant } = observed;
+    const keys = ["permissions.net.privateendpoints:object-store"];
+    expect(withdrawalMode(name, grant, p)).toBe("ordinary");
+    expect(withdrawalMode(name, { ...observed, keys }, p)).toBe("historical");
+    expect(withdrawalMode(name, { ...observed, cleanupOnly: true }, p)).toBe("policy");
+    for (const bad of [
+      observed,
+      { ...grant, keys },
+      { ...grant, cleanupOnly: true as const },
+      { ...observed, keys, cleanupOnly: true as const },
+      { ...observed, keys: [...keys, "permissions.kv"] },
+      { ...observed, keys, generation: 3 },
+      { ...observed, keys, cleanup: { ...cleanup, epoch: "9007199254740992" } },
+    ])
+      expect(() => withdrawalMode(name, bad, p)).toThrow();
+    expect(() => withdrawalMode("other", { ...observed, keys }, p)).toThrow();
+    expect(() => withdrawalMode(name, { ...observed, keys }, undefined)).toThrow();
+  });
+  it("keeps policy-only requests explicit and epochs lossless", () => {
+    const cleanup = {
+      deployment: "16341035-c186-43c8-abba-f63e77314420",
+      epoch: "9007199254740993",
+      profileGeneration: "4",
+      state: "whole",
+      alias: "object-store",
+    };
+    const body = { revision: { version, sha512 }, generation: 1, cleanupOnly: true, cleanup };
+    expect(PermissionRevokeBody.parse(body)).toEqual(body);
+    for (const epoch of [1, "0", "01", "9223372036854775808", "1.2"])
+      expect(
+        PermissionRevokeBody.safeParse({ ...body, cleanup: { ...cleanup, epoch } }).success,
+      ).toBe(false);
+    expect(PermissionRevokeBody.safeParse({ ...body, cleanupOnly: false }).success).toBe(false);
+  });
   it("accepts the exact positive inventory generation for a whole revoke", () => {
     const body = { revision: { version, sha512 }, reason: "stop", generation: 12 };
     expect(PermissionRevokeBody.parse(body)).toEqual(body);

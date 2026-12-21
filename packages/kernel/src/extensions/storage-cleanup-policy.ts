@@ -23,6 +23,7 @@ export type CleanupFence = Pick<
   | "grant_generation"
   | "alias"
   | "epoch"
+  | "state"
 >;
 type Admission = CleanupBinding &
   Pick<Policy, "epoch" | "credential_generation"> & { incarnation: string };
@@ -34,6 +35,18 @@ export class CleanupFenceError extends Error {
 }
 function requireProof(ok: unknown): asserts ok {
   if (!ok) throw new CleanupFenceError();
+}
+function sameFence(p: Policy, f: CleanupFence) {
+  return (
+    p.deployment === f.deployment &&
+    p.grant_generation === f.grant_generation &&
+    p.version === f.version &&
+    p.sha512 === f.sha512 &&
+    p.profile_generation === f.profile_generation &&
+    p.epoch === f.epoch &&
+    p.state === f.state &&
+    p.alias === f.alias
+  );
 }
 function matches(p: Policy, b: CleanupBinding) {
   return (
@@ -141,21 +154,32 @@ export class StorageCleanupPolicy {
       .executeTakeFirstOrThrow();
   }
 
+  /** A live alias write has queued a fact. Compare the old tuple before the
+   * shared finalizer consumes it. No earlier-stage writes are allowed afterwards. */
+  @Transactional({ propagation: "mandatory" })
+  async finishAliasWithdrawal(f: CleanupFence) {
+    const db = this.kdb.db;
+    requireProof(
+      (await sql`select 1 from capybara.extension_grant_epoch where id=1 for update`.execute(db))
+        .rows.length,
+    );
+    const before = await db
+      .selectFrom("extension_storage_cleanup_policy")
+      .selectAll()
+      .where("singleton", "=", true)
+      .forUpdate()
+      .executeTakeFirst();
+    requireProof(before && sameFence(before, f));
+    const next = await this.settle();
+    requireProof(next && next.state === "disabled" && BigInt(next.epoch) === BigInt(f.epoch) + 1n);
+    return { epoch: next.epoch, drain: await this.drain(f.epoch) };
+  }
+
   /** Exact historical CAS. Deliberately independent of a live grant lookup. */
   @Transactional({ propagation: "mandatory" })
   async withdraw(f: CleanupFence) {
     const p = await this.settle();
-    requireProof(
-      p &&
-        p.state !== "disabled" &&
-        p.deployment === f.deployment &&
-        p.grant_generation === f.grant_generation &&
-        p.version === f.version &&
-        p.sha512 === f.sha512 &&
-        p.profile_generation === f.profile_generation &&
-        p.epoch === f.epoch &&
-        p.alias === f.alias,
-    );
+    requireProof(p && p.state !== "disabled" && sameFence(p, f));
     const next = await this.kdb.db
       .updateTable("extension_storage_cleanup_policy")
       .set({ state: "disabled", cause: "withdrawal", epoch: sql`epoch+1` })

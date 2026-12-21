@@ -65,6 +65,7 @@ describe("audit action labels", () => {
   });
 
   it("each log lists only the areas and actions written to it", () => {
+    expect(auditActionScope("extension.storage_cleanup_revoked")).toBe("platform");
     expect(auditActionScope("extension.cutover_blocked")).toBe("platform");
     expect(auditActionScope("deployment.settings.updated")).toBe("platform");
     expect(auditActionScope("org.member.added")).toBe("org");

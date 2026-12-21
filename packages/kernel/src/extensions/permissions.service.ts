@@ -39,6 +39,7 @@ import {
 import { type PermissionSet, permissionKeys } from "./permission-set.js";
 import { migrationWarnings, type PackageWarning } from "./permission-view.js";
 import type {
+  CleanupWithdrawal,
   IsolationStatus,
   PermissionApproveResult,
   PermissionGrantSummary,
@@ -73,8 +74,10 @@ import {
   RevisionReviews,
   revisionPlacement,
 } from "./revision-review.js";
-import { ExtensionRevocations } from "./revocation.js";
+import { ExtensionRevocations, type RevocationOutcome } from "./revocation.js";
 import { classifyKey, revocationView } from "./revocation-leases.js";
+import { CleanupFenceError, StorageCleanupPolicy } from "./storage-cleanup-policy.js";
+import { cleanupInventory, withdrawalMode } from "./storage-cleanup-withdrawal.js";
 
 /**
  * The extension permission routes (extension permission model plan task 1.4a; spec "Review,
@@ -127,6 +130,7 @@ export async function lockRevocationGeneration(
   revision: RevisionIdentity,
   generation: number | undefined,
   personalHost: boolean,
+  allowWhole = false,
 ) {
   if (revision.plugin !== STORAGE_PLUGIN && generation === undefined) return;
   // Serialize a reopen with this comparison. A replacement may have removed
@@ -152,7 +156,11 @@ export async function lockRevocationGeneration(
     .limit(1)
     .forNoKeyUpdate()
     .executeTakeFirst();
-  if (!current || generation !== current.generation || !isLive(current.state))
+  if (
+    !current ||
+    generation !== current.generation ||
+    (!isLive(current.state) && !(allowWhole && current.state === "revoked"))
+  )
     throw new ApiError(
       "extension.permission_review_stale",
       "Read the current grant generation from the extension permission inventory before revoking.",
@@ -245,6 +253,7 @@ export class ExtensionPermissions {
     private readonly approvals: Pick<ExtensionRevisionApprovals, "decisions">,
     @Inject(RevisionReviews) private readonly reviews: RevisionReviews,
     @Inject(ExtensionRevocations) private readonly revocations: ExtensionRevocations,
+    @Inject(StorageCleanupPolicy) private readonly cleanupPolicy: StorageCleanupPolicy,
     @Inject(IsolationStatusReader) private readonly isolation: IsolationStatusReader,
     @Inject(PluginInstallLock) private readonly installLock: PluginInstallLock,
     /** After an approval committed: the other replicas are told, this one reconciles. */
@@ -332,7 +341,9 @@ export class ExtensionPermissions {
         placements: placements.get(row.name) ?? [],
       });
     }
+    const policy = await this.cleanupPolicy.current();
     return {
+      ...(policy && { storageCleanup: cleanupInventory(policy) }),
       entries,
       missingRequired: entries
         .filter((e) => e.required && !e.decision.wouldServe)
@@ -662,10 +673,15 @@ export class ExtensionPermissions {
         suspectedCompromise: body.suspectedCompromise,
       }),
     };
-    let outcome: Awaited<ReturnType<ExtensionRevocations["revoke"]>>;
+    let outcome: RevocationOutcome & { cleanup?: CleanupWithdrawal };
     try {
       outcome = await this.revokeIn(actor, revision, body, by);
     } catch (err) {
+      if (err instanceof CleanupFenceError)
+        throw new ApiError(
+          "extension.permission_review_stale",
+          "Read the current storage cleanup binding from the permission inventory before revoking.",
+        );
       if (err instanceof RevisionGrantError) {
         if (err.code === "unknown_keys") {
           throw new ApiError("extension.permission_keys_unknown", err.message);
@@ -690,6 +706,7 @@ export class ExtensionPermissions {
       grant: grantSummary(outcome.grant),
       withdrawn: outcome.withdrawn,
       fullAccess: outcome.view.fullAccess,
+      ...(outcome.cleanup && { cleanup: outcome.cleanup }),
     };
   }
 
@@ -698,20 +715,63 @@ export class ExtensionPermissions {
   private async revokeIn(
     actor: string,
     revision: RevisionIdentity,
-    { keys, generation }: PermissionRevokeInput,
+    body: PermissionRevokeInput,
     by: Parameters<ExtensionRevocations["revoke"]>[1],
-  ): Promise<Awaited<ReturnType<ExtensionRevocations["revoke"]>>> {
+  ): Promise<RevocationOutcome & { cleanup?: CleanupWithdrawal }> {
     await this.adminLock.lockAndAuthorize(actor);
+    const { keys, generation } = body;
     await lockRevocationGeneration(
       this.kdb,
       this.installLock,
       revision,
       generation,
       this.config.get().extensionHost.personalStorage,
+      body.cleanup?.state === "whole",
     );
-    return keys
-      ? this.revocations.revokeKeys(revision, keys, by)
-      : this.revocations.revoke(revision, by);
+    const p =
+      revision.plugin === STORAGE_PLUGIN && (keys || body.cleanup)
+        ? await this.cleanupPolicy.current()
+        : undefined;
+    const mode = withdrawalMode(revision.plugin, body, p);
+    if (mode === "ordinary")
+      return keys
+        ? this.revocations.revokeKeys(revision, keys, by)
+        : this.revocations.revoke(revision, by);
+    if (!p) throw new CleanupFenceError();
+    const before = await this.grants.get(revision);
+    if (
+      !before ||
+      before.generation !== generation ||
+      (p.state === "whole"
+        ? before.state !== "revoked" || before.revokedByKeys
+        : !isLive(before.state))
+    )
+      throw new CleanupFenceError();
+    let outcome: RevocationOutcome;
+    let result: Omit<CleanupWithdrawal, "fenced">;
+    if (mode === "alias") {
+      if (!keys || before.disabledKeys.includes(keys[0] ?? "")) throw new CleanupFenceError();
+      outcome = await this.revocations.revokeKeys(revision, keys, by);
+      result = await this.cleanupPolicy.finishAliasWithdrawal(p);
+    } else {
+      outcome = { grant: before, view: revocationView(before), withdrawn: [] };
+      result = await this.cleanupPolicy.withdraw(p);
+    }
+    const cleanup = { fenced: true, ...result } as const;
+    await audit(this.kdb.db, {
+      actorAccountId: actor,
+      ...(by.tokenId && { actorTokenId: by.tokenId }),
+      action: "extension.storage_cleanup_revoked",
+      target: revision.plugin,
+      detail: {
+        ...cleanupInventory(p),
+        mode,
+        reason: by.reason,
+        oldEpoch: p.epoch,
+        outcome: cleanup,
+      },
+    });
+    return { ...outcome, cleanup };
   }
 
   /** Restores keys of the reviewed installed revision and reconciles after the commit. */

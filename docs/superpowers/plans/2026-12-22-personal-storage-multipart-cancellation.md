@@ -162,6 +162,10 @@ before the gated cleanup completes remains in steps 5 and 6.
   config clear and profile switch. Check sorted prelocks, zero deadlocks,
   no lock upgrades, stale-plan rejection and post-wait identity. Exercise
   zero-restore and restore paths with a just-opened generation.
+  Race a personal grant reopen against a revoke carrying the old inventory
+  generation in both commit orders. Prove the stale request cannot revoke
+  the successor, including when it waits on the install lock, and verify
+  the surviving grant, cleanup epoch and committed audit rows.
 - [ ] Test the stage 4 order with two independent PG connections. Use
   disjoint rows so only the global epoch and cleanup policy contend.
   A changes a storage grant then a monitored catalog row. B changes a

@@ -1098,6 +1098,25 @@ Rollout steps: [release.md](release.md#permission-model-rollout).
   revoked keys (handles close, registrations are withdrawn), and a revoked whole grant or a
   revoked server full access the remaining grant cannot run without unloads the extension until a
   new review. A review never restores a revoked key.
+- **Personal storage revocation.** Read `GET /api/v1/admin/extension-permissions` as the
+  super admin. To revoke the whole `object-store-s3` grant, send the entry's `revision`
+  and numeric `grant.generation` as `generation` to the revoke route above. Omit `keys`.
+  Whole revocation can leave a separate cleanup binding for uploads already in progress.
+  Read inventory again after revocation, even if the epoch appears unchanged.
+  When the top-level `storageCleanup` is present, copy its `revision`, `generation` and
+  entire `cleanup` object into a fresh request to that same route. Preserve the decimal
+  strings in `cleanup.epoch` and `cleanup.profileGeneration`.
+  - To cancel only cleanup consent, add `"cleanupOnly": true` and omit `keys`. This works
+    for public and private bindings, including pending first installation.
+  - To withdraw the bound private alias, add only the single key
+    `permissions.net.privateendpoints:<alias>` in `keys`. Use the exact alias in
+    `cleanup.alias`. This also withdraws the key from a live grant. A historical
+    withdrawal leaves the revoked grant closed.
+  - On HTTP 409, reread inventory and review the new binding before deciding again.
+    A successful response reports `cleanup.fenced`, the new epoch and `cleanup.drain`.
+    Only `drained` confirms no remaining tracked work in the old epoch. Neither
+    `pending` nor `unknown` proves completion. Check the object store separately for
+    incomplete multipart uploads.
 - **Reading state.** `GET /api/v1/admin/extension-permissions` (Platform operation
   `extensions.permission-inventory`) lists every revision with its grant status and decision;
   `GET /api/v1/admin/extension-isolation` (`extensions.isolation-status`) shows each live

@@ -1,3 +1,4 @@
+import { PRIVATE_ENDPOINT_ALIAS_RE } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
 import type { PrivateEndpointGap } from "../net/private-endpoint-preflight.js";
 import type { PrivateEndpointReview } from "../net/private-endpoints.js";
@@ -113,6 +114,32 @@ export const PermissionApproveBody = PermissionConfirmBody.extend({
   approvalScope: PermissionApprovalScope.optional(),
 });
 
+// Keep PG bigint values as canonical decimal strings in JSON and in the CAS.
+const Epoch = z
+  .string()
+  .max(19)
+  .regex(/^[1-9][0-9]*$/)
+  .refine((value) => value.length < 19 || value <= "9223372036854775807");
+const CleanupExpectation = z
+  .object({
+    deployment: z.uuid(),
+    profileGeneration: Epoch,
+    epoch: Epoch,
+    state: z.enum(["pending", "installing", "enabled", "whole", "disabled"]),
+    alias: z.string().regex(PRIVATE_ENDPOINT_ALIAS_RE).nullable(),
+  })
+  .strict();
+export interface CleanupInventory {
+  revision: z.infer<typeof PermissionRevisionBody>;
+  generation: number;
+  cleanup: z.infer<typeof CleanupExpectation>;
+}
+export interface CleanupWithdrawal {
+  fenced: true;
+  epoch: string;
+  drain: "pending" | "drained" | "unknown";
+}
+
 /**
  * `POST …/:name/revoke`: revokes `keys` of the revision's live grant (a realm's full access is its
  * `execution.full-access:<realm>` key), or the whole grant without `keys`. Unknown or unrevocable
@@ -124,6 +151,10 @@ export const PermissionRevokeBody = z
     revision: PermissionRevisionBody,
     /** Inventory grant generation. Required for personal storage, including replacements. */
     generation: z.int().positive().optional(),
+    // Missing fields reach the transaction as stale preconditions (409).
+    // Supplied values and unknown fields still undergo strict validation (400).
+    cleanup: CleanupExpectation.partial().optional(),
+    cleanupOnly: z.literal(true).optional(),
     keys: z.array(z.string().min(1).max(512)).min(1).max(200).optional(),
     /** Shown in the audit. */
     reason: z.string().min(1).max(500).optional(),
@@ -262,6 +293,8 @@ export interface PermissionInventoryEntry {
 }
 
 export interface PermissionInventory {
+  /** Independent of installed entries so pending and historical consent remain addressable. */
+  storageCleanup?: CleanupInventory;
   entries: PermissionInventoryEntry[];
   /** Required installs without a serving grant: the start gate refuses to serve. */
   missingRequired: string[];
@@ -334,6 +367,7 @@ export interface PermissionApproveResult {
 
 /** `POST …/:name/revoke`. */
 export interface PermissionRevokeResult {
+  cleanup?: CleanupWithdrawal;
   plugin: string;
   revision: { version: string; sha512: string };
   grant: PermissionGrantSummary;
