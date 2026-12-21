@@ -11,6 +11,7 @@ import { canonicalHost } from "./canonical-host.js";
 import { boundedArray, controlRevision, strictRecord } from "./device-control-fields.js";
 import { DEVICE_DEFAULT_STATE_PATH, DEVICE_DENIED_SECRET_PATHS } from "./device-denied-paths.js";
 import { validateAllowHost, validateSandboxPathShape } from "./device-provider.js";
+import { publicSuffixWildcard } from "./host-rules.js";
 import { classifyAddress } from "./network-classes.js";
 import {
   isSandboxHomeWriteDenied,
@@ -236,7 +237,7 @@ function normalizedPathProblems(p: string): string[] {
  * field. Write roots are `"instance"` or at most {@link OPERATION_RULES_MAX_WRITE_ROOTS} absolute,
  * normalized paths; private hosts at most {@link OPERATION_RULES_MAX_PRIVATE_HOSTS} entries
  * ({@link validatePrivateHost}); an allowlist at most {@link OPERATION_RULES_MAX_ALLOWLIST} hosts
- * (`validateAllowHost`); `outsideSandbox` is `true` or absent. Unknown fields are refused.
+ * passing `validateAllowHost` with no public suffix wildcards. `outsideSandbox` is `true` or absent. Unknown fields are refused.
  */
 export function parseOperationRules(x: unknown): OperationRules {
   const o = strictRecord(
@@ -274,6 +275,8 @@ export function parseOperationRules(x: unknown): OperationRules {
       const problems = validateAllowHost(h);
       if (problems.length > 0)
         throw new TypeError(`publicNetwork.allowlist[${i}]: ${problems.join("; ")}`);
+      const refusal = publicSuffixWildcard(h);
+      if (refusal) throw new TypeError(`publicNetwork.allowlist[${i}]: ${refusal}`);
       return h;
     });
     publicNetwork = Object.freeze({ allowlist: Object.freeze(allowlist) as string[] });

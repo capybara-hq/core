@@ -222,7 +222,9 @@ it("registers a dial-in device child without a fixture grant", async () => {
           ...fixture,
           permissions: {
             ...fixture.permissions,
-            net: { deviceEngine: [{ name: "docker", purpose: { en: "Run", zh: "运行" } }] },
+            net: {
+              deviceEngine: [{ name: "docker", purpose: { en: "Run", zh: "运行" } }],
+            } as never,
           },
         },
       }),

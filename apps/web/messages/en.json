@@ -407,6 +407,7 @@
     "network": "Cannot reach the server. Check your network connection.",
     "http_error": "The server returned an unexpected response.",
     "upstream_unavailable": "The backend service is unavailable.",
+    "publicSuffixWildcard": "{host} covers a whole public suffix. Use a narrower domain.",
     "validation_failed": "Some of the input is invalid.",
     "rate_limited": "Too many requests. Please try again later.",
     "forbidden": "You do not have permission to do this.",
@@ -4046,7 +4047,6 @@
       "people": "Opaque member IDs",
       "peopleFields": "Member identity fields",
       "personalCredentials": "Personal credential use",
-      "deviceEngine": "Device Engines",
       "privateEndpoints": "Private endpoints",
       "fullAccess": "Full access"
     },
@@ -4094,7 +4094,6 @@
         "device_host_service": "its device services may run on the person's own machine outside the sandbox",
         "device_site_access": "its device services may ask to run scripts or read or change site data, subject to the conversation's permission profile",
         "raw_egress": "opens network connections itself, outside the platform's network rules (full access on the server)",
-        "device_engine": "Can create and control containers, run commands and manage volumes, networks and images on the named device Engine.",
         "private_endpoint": "reaches a private address an operator's alias grants it, outside organizations"
       },
       "warnings": "Migration warnings",
@@ -7365,7 +7364,6 @@
           "migration_warnings": "Database migration warnings",
           "permissions_fullaccess_rawegress": "Unproxied outbound network",
           "unknown": "Unrecognized permissions",
-          "permissions_net_deviceengine": "Device Engines — Can create and control containers, run commands and manage volumes, networks and images on the named device Engine.",
           "permissions_net_privateendpoints": "Private endpoints"
         },
         "realmName": {

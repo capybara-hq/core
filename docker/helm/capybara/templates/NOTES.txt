@@ -1,0 +1,23 @@
+Capybara {{ .Chart.AppVersion }} is installed as release "{{ .Release.Name }}" in namespace "{{ .Release.Namespace }}".
+{{- range $img, $v := .Values.images }}
+{{- if eq $v.digest "sha256:0000000000000000000000000000000000000000000000000000000000000000" }}
+
+WARNING: images.{{ $img }}.digest is the all-zero placeholder. A released chart carries the real
+digests; for a checkout set your own with --set images.{{ $img }}.digest=sha256:<digest>.
+{{- end }}
+{{- end }}
+
+Web:  {{ .Values.publicUrl }}
+{{- if not .Values.ingress.enabled }}
+No Ingress was created. To try it from your machine:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "capybara.fullname" . }}-web 3000:3000
+(publicUrl must match the origin you open, or sign-in and OAuth redirects fail.)
+{{- end }}
+{{- if not .Values.migrations.admin.enabled }}
+
+No super admin was created: open the web app and use the setup page{{ if .Values.secrets.setupToken.existingSecret }} (it asks for the token in the Secret {{ .Values.secrets.setupToken.existingSecret }}){{ end }},
+or enable migrations.admin on the next upgrade.
+{{- end }}
+
+The chart created no Secret. Secrets it mounts: {{ range $k, $v := .Values.secrets }}{{ if and (kindIs "map" $v) $v.existingSecret }}{{ $v.existingSecret }} {{ end }}{{ end }}
+Migrations ran as a pre-install / pre-upgrade hook Job ({{ include "capybara.fullname" . }}-migrate); a failed Job stays for `kubectl logs`.

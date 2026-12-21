@@ -1,6 +1,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join, relative } from "node:path";
-import { envOverrides, KernelConfigSchema } from "@capybara-hq/kernel";
+import { envForProvenance, KernelConfigSchema } from "@capybara-hq/kernel";
 import { parseDocument } from "yaml";
 import type { Finding } from "./source.js";
 
@@ -50,7 +50,7 @@ function environmentOf(service: unknown): Record<string, string> {
 export function unknownKernelEnv(env: Record<string, string>): string[] {
   let overrides: Record<string, unknown>;
   try {
-    overrides = envOverrides(env);
+    overrides = envForProvenance(env);
   } catch (e) {
     return [(e as Error).message];
   }

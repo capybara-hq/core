@@ -11,7 +11,10 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
-import { NetworkModeSchema, PlatformNetworkHostsSchema } from "../orgs/device-network-setting.js";
+import {
+  NetworkModeSchema,
+  StoredPlatformNetworkHostsSchema,
+} from "../orgs/device-network-setting.js";
 import {
   AllowedProfilesSchema,
   type ConfiguredDeviceSandbox,
@@ -36,7 +39,7 @@ const ProjectionSchema = z.strictObject({
   allowedProfiles: AllowedProfilesSchema.optional(),
   network: z.strictObject({
     mode: SettingSource(NetworkModeSchema),
-    hosts: SettingSource(PlatformNetworkHostsSchema),
+    hosts: SettingSource(StoredPlatformNetworkHostsSchema),
   }),
 });
 export type PermissionConfigProjection = z.infer<typeof ProjectionSchema>;

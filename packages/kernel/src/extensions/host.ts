@@ -2867,6 +2867,10 @@ export class ExtensionHost {
           continue;
         }
         if (placement.placement === "unavailable") {
+          if (placement.unavailableReason) {
+            rejected.set(d.name, placement.unavailableReason);
+            continue;
+          }
           if (placement.decision.server.mode !== "unavailable") {
             rejected.set(
               d.name,

@@ -44,6 +44,7 @@ Create `.env` from `.env.example` with the eleven required values generated. Run
 on the Docker host (do not paste it into `.env`: compose does not run `$(...)`):
 
 ```bash
+umask 077
 grep -vE '^(POSTGRES_PASSWORD|CAPYBARA_DB_(OWNER|RUNTIME|PROVISIONER)_PASSWORD|CAPYBARA_MASTER_KEY|CAPYBARA_S3_ACCESS_KEY|CAPYBARA_S3_SECRET_KEY|CAPYBARA_SETUP_TOKEN|CAPYBARA_DEPLOYMENT_ID|CAPYBARA_DEVICE_ENGINE_CALLER_SECRET|CAPYBARA_DOCKER_GID)=' \
   .env.example > .env
 {
@@ -65,6 +66,17 @@ grep '^CAPYBARA_DEVICE_ENGINE_CALLER_SECRET=' .env | cut -d= -f2- | tr -d '\n' \
 sudo chown 10003:10003 secrets/device_engine_caller_secret
 sudo chmod 0400 secrets/device_engine_caller_secret
 ```
+
+Keep `.env` at mode 0600. Compose copies three values into the container writable layer at
+creation. The master key goes to `/run/secrets/master_key` in init, api, worker and gateway.
+The caller secret goes to `/run/secrets/kernel_caller_secret` in api, worker and gateway.
+Only api receives the setup token at `/run/secrets/setup_token`.
+Each file has mode 0400 and belongs to the service user (uid 10001, or root for init).
+The web container gets none of them. No extra host file is needed for these copies.
+Protect access to the Docker daemon and its storage, including stopped containers and exports.
+Database URLs and the S3 credentials (`CAPYBARA_S3_ACCESS_KEY` and `CAPYBARA_S3_SECRET_KEY`)
+remain visible through `docker inspect`. Extension deployment config has no file input yet. Compose builds the URLs from
+the database passwords and init checks them before migration.
 
 What the values are:
 
@@ -118,8 +130,7 @@ There are two ways to create the first super admin:
   super admin and, optionally, the first organization. It asks for the setup token:
   `CAPYBARA_SETUP_TOKEN` from `.env`, which compose passes to `api` as `auth.setupToken`. Without the
   right token, setup is refused (403 `setup.token_invalid`), so whoever reaches the port first can't
-  take the deployment over. If you leave `CAPYBARA_SETUP_TOKEN` empty, no token is needed and the
-  first visitor becomes the super admin.
+  take the deployment over. Compose requires a nonempty setup token even after setup.
 - **Password file.** `init` creates the admin before anything is reachable, so the setup page is
   already closed and the setup token is moot:
 
@@ -1240,8 +1251,9 @@ details; the same list applies on [Kubernetes](#isolated-extensions-on-kubernete
   routes), and list that proxy in `http.trustProxy`. See
   [HTTPS, the public URL and cookies](#https-the-public-url-and-cookies).
 - **Shared paths.** `extensionHost.isolation.socketDir` is the guard's `stage` directory at the
-  same absolute path in the kernel and the guard, and `extensionHost.isolation.postgresSocket` is
-  a PostgreSQL Unix socket the kernel process can open. See
+  same absolute path in the kernel and the guard. `extensionHost.isolation.postgresSocket` is
+  optional: when set, it is a PostgreSQL Unix socket the kernel process can open; unset, the
+  multiplexer uses TCP with `sslmode=verify-full` on `db.url`. See
   [Configure the Engine and runtime](#configure-the-engine-and-runtime).
 
 #### Host preflight
@@ -1829,7 +1841,7 @@ Background jobs cannot accept the update for the owner.
 
 ## Conversation sandboxes
 
-Catalog 19 requires the reviewed Docker and E2B releases described in the
+Catalog 21 requires the reviewed Docker and E2B releases described in the
 [rollout order](release.md#one-commit-pins-what-core-takes-from-capybara-hqplugins).
 On an isolated host, enroll the paired Docker Engine and configure runsc with OCI seccomp.
 A device-only Engine requires a reviewed `host.no-isolation` deployment. The runc example
@@ -1840,8 +1852,8 @@ the latest recorded bootstrap pin can differ from the running kernel's built-in 
 **An operator manifest run with `capybara bootstrap --manifest` is a Docker trust root.**
 Use only a reviewed release manifest. The kernel checks the recorded archive's npm name
 (`@capybara-hq/plugin-device-docker`) and integrity against the package bytes.
-Third-party engine and cloud providers run in process only after review of server full
-access, including providers that combine dial-in and engine access. They receive no broker rows.
+Third-party cloud providers require reviewed server full access and receive no broker rows.
+Revisions declaring named Engine access cannot run. See the [upgrade steps](upgrade.md#remove-named-engine-access).
 
 Compose starts `sandbox-proxy` and `device-engine-guard` by default and configures the preinstalled
 `device-docker` plugin with `tcp://sandbox-proxy:2375`. The kernel transport uses the published images
@@ -2332,8 +2344,12 @@ services:
   gateway: { environment: *extra-env }
 ```
 
-The master key is read at start, so each step below takes effect only after every replica has
-restarted with it. Without downtime, in this order:
+For Compose, recreate each replica after every change to either key. A restart reuses the
+old file. Run `docker compose up -d --no-deps --force-recreate init` first and check that it exits
+successfully. Then run `docker compose up -d --no-deps --force-recreate <service>` for
+`api`, `worker` and `gateway` one service at a time,
+preserving any worker scale options. The temporary previous-key environment variable above
+is visible to Docker inspection. Without downtime, in this order:
 
 1. **Back up** the current key and the database. Generate the new key: `openssl rand -base64 32`.
 2. **Teach every replica the new key.** Keep `masterKey` unchanged and set
@@ -2605,9 +2621,13 @@ There is no chart for the isolation profile either. The compose overlay
   subdirectory into the kernel pods as `hostPath` volumes at the same absolute path on both, with
   the ownership and modes the compose section gives (guard UID and GID 10002, `stage` group
   10001, mode 0770). Kernel pods need supplemental group 10001 (`securityContext.supplementalGroups`).
-- **PostgreSQL by a Unix socket.** `extensionHost.isolation.postgresSocket` is a Unix socket path in
-  the kernel pod. With PostgreSQL elsewhere, provide that socket on the node (for example a
-  PostgreSQL instance or a socket-to-TCP forwarder that keeps SCRAM-SHA-256 end to end) and mount
-  it into the kernel pods; the multiplexer refuses any other authentication method.
+  `stage` also holds each lane's PostgreSQL socket, the one the sandbox connects to, so it stays a
+  shared `hostPath` whatever the upstream.
+- **PostgreSQL over TCP with TLS.** The multiplexer reaches the database over TCP with full TLS
+  verification, so no PostgreSQL socket or forwarder runs on the nodes: leave
+  `extensionHost.isolation.postgresSocket` unset, set `sslmode=verify-full&sslrootcert=<path>` on
+  `db.url` and mount the CA file into the kernel pods (see [Kubernetes](#kubernetes), "Isolated
+  extensions with database access"). Set `postgresSocket` only when the kernel pod can open a real
+  PostgreSQL Unix socket of the same database; the upstream must ask for SCRAM-SHA-256 either way.
 - **Connection limit.** Count every kernel pod the HPAs may reach, not today's replicas, when you
   compute `db.extensionConnectionLimit` (see the [deployment checklist](#deployment-checklist)).

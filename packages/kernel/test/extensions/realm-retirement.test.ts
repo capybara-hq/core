@@ -483,14 +483,14 @@ describe("ForcingKeyRetirement: extension points marked isolatable (2.5b)", () =
     expect(await grants.live(rev)).toEqual(before);
   });
 
-  it("retires dial-in at floor 17 and only brokered engine and cloud at floor 19", async () => {
+  it("retires dial-in at floor 17 and only brokered cloud at floor 19", async () => {
     await clearReplicas();
     const rev = revision("device-docker");
     const third = revision("third-party");
     const base = "execution.provider.unsupported:device-provider@2";
     const dial = `${base}:dial-in`;
-    await record(third, { server: [`${base}:engine`, `${base}:cloud`] });
-    await record(rev, { server: [dial, `${base}:engine`, `${base}:cloud`] });
+    await record(third, { server: [`${base}:cloud`] });
+    await record(rev, { server: [dial, `${base}:cloud`] });
     await replica("old", { catalog: 16, status: true });
     await replica("current", { catalog: 17, status: true });
     const before = await grants.live(rev);
@@ -514,7 +514,7 @@ describe("ForcingKeyRetirement: extension points marked isolatable (2.5b)", () =
     await retirement.retireIsolatedPoints();
     expect((await grants.live(third))?.retiredForcing.server ?? []).toEqual([]);
     expect((await grants.live(rev))?.retiredForcing.server?.slice().sort()).toEqual(
-      [dial, `${base}:engine`, `${base}:cloud`].sort(),
+      [dial, `${base}:cloud`].sort(),
     );
   });
 

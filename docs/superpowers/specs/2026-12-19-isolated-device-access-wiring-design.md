@@ -824,7 +824,10 @@ The report reads the revision's state over RPC without a work step, control, dev
 transport publication or instance write. The first report establishes the baseline. A changed
 stored revision publishes once. An unconfirmed, revoked or replaced connection cannot publish
 a late report. The host records a service event transactionally and ACKs once after the child
-returns, pinned to that connection. The child has no device or dial-in broker for these effects.
+returns, pinned to that connection. If confirmation crosses a grant epoch after commit and
+returns false, the host withholds the ACK. The device can resend the unacknowledged event
+on the same open socket. The store deduplicates by device, extension, service and sequence.
+The child has no device or dial-in broker for these effects.
 
 Only the callback queue is paced. Replies (including service ACK responses), stream data and
 network observations keep their own paths. A 128/s token bucket with a burst of 32 gates

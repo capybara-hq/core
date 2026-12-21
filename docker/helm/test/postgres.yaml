@@ -1,0 +1,52 @@
+# Same pinned image as docker/compose.yaml (PostgreSQL 17 with pgvector). TLS from the Secret
+# postgres-tls (server.crt, server.key, ca.crt: README.md); the key is root:999 0640 through fsGroup.
+apiVersion: v1
+kind: Service
+metadata: { name: postgres }
+spec:
+  selector: { app: postgres }
+  ports: [{ name: pg, port: 5432, targetPort: pg }]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: postgres }
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector: { matchLabels: { app: postgres } }
+  template:
+    metadata: { labels: { app: postgres } }
+    spec:
+      securityContext: { fsGroup: 999 }
+      containers:
+        - name: postgres
+          image: pgvector/pgvector:1.0.0-pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
+          args:
+            - -c
+            - ssl=on
+            - -c
+            - ssl_cert_file=/etc/postgres-tls/server.crt
+            - -c
+            - ssl_key_file=/etc/postgres-tls/server.key
+          ports: [{ name: pg, containerPort: 5432 }]
+          env:
+            - { name: POSTGRES_USER, value: capybara }
+            - { name: POSTGRES_DB, value: capybara }
+            - { name: PGDATA, value: /var/lib/postgresql/data/pgdata }
+            - name: POSTGRES_PASSWORD
+              valueFrom: { secretKeyRef: { name: capybara-postgres-admin, key: password } }
+          readinessProbe:
+            exec: { command: [pg_isready, -h, 127.0.0.1, -U, capybara, -d, capybara] }
+            periodSeconds: 3
+            failureThreshold: 60
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/postgresql/data }
+            - { name: tls, mountPath: /etc/postgres-tls, readOnly: true }
+      volumes:
+        - name: tls
+          secret: { secretName: postgres-tls, defaultMode: 0640 }
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: { requests: { storage: 5Gi } }
