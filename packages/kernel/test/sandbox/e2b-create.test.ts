@@ -272,7 +272,12 @@ const deps = () => ({
 });
 const profile = { alias: TEMPLATE, templateID: "", timeout: 300 };
 const templateID = () => fake.templates.get(TEMPLATE)?.templateID as string;
-const begin = (deviceId: string, owner = org, call = bound(deviceId, owner)) =>
+const begin = (
+  deviceId: string,
+  owner = org,
+  call = bound(deviceId, owner),
+  apiKey = fake.apiKey,
+) =>
   withOrgScope(owner, () =>
     intents.begin({
       orgId: owner,
@@ -281,7 +286,7 @@ const begin = (deviceId: string, owner = org, call = bound(deviceId, owner)) =>
       deploymentId: DEPLOYMENT,
       apiOrigin: API,
       domain: DOMAIN,
-      apiKey: fake.apiKey,
+      apiKey,
       profile: { ...profile, templateID: templateID() },
     }),
   );
@@ -721,6 +726,15 @@ describe("the lost-create reconcile", () => {
   });
 
   it("recovers a dropped reconcile job on the locked inventory tick and skips live claims", async () => {
+    const retired = await begin(await device(), org, undefined, randomUUID());
+    await pastFence(retired.allocationId);
+    await sql`UPDATE capybara.device_cleanup_credentials SET retired_at=now() WHERE version_id=(
+      SELECT platform_version FROM capybara.device_create_intents WHERE allocation_id=${retired.allocationId})`.execute(
+      pool,
+    );
+    await sql`UPDATE capybara.device_create_intents SET phase='abandoned_unresolved' WHERE allocation_id=${retired.allocationId}`.execute(
+      pool,
+    );
     const lost = await begin(await device());
     const frozen = await begin(await device());
     await pastFence(frozen.allocationId, 169);
@@ -748,6 +762,7 @@ describe("the lost-create reconcile", () => {
     const listed = vi.spyOn(inventory, "run").mockResolvedValue({} as never);
     try {
       await tick();
+      expect(jobs.some((j) => j.jobId.endsWith(retired.allocationId))).toBe(false);
       const job = jobs.find((j) => j.jobId.endsWith(lost.allocationId));
       expect(jobs.some((j) => j.jobId.endsWith(frozen.allocationId))).toBe(true);
       expect(job).toMatchObject({
@@ -764,6 +779,14 @@ describe("the lost-create reconcile", () => {
       jobs.length = 0;
       await tick();
       expect(jobs).toContainEqual(job);
+      expect(jobs.some((j) => j.jobId.endsWith(frozen.allocationId))).toBe(false);
+      expect(await row(frozen.allocationId)).toMatchObject({ phase: "abandoned_unresolved" });
+      await sql`UPDATE capybara.device_e2b_backstop SET retry_at=now() WHERE allocation_id=${frozen.allocationId}`.execute(
+        pool,
+      );
+      jobs.length = 0;
+      await tick();
+      expect(jobs.some((j) => j.jobId.endsWith(frozen.allocationId))).toBe(true);
       expect(await run(lost.allocationId)).toBe("no_effect");
       jobs.length = 0;
       await tick();
@@ -2718,6 +2741,23 @@ describe("frozen create recovery", () => {
       );
     expect(rows).toEqual([]);
   });
+  it("refuses a nested terminal rewrite from an unrelated trigger", async () => {
+    const { allocation } = await transferred();
+    await expect(
+      pool.transaction().execute(async (tx) => {
+        await sql`CREATE TEMP TABLE test_nested(id uuid)`.execute(tx);
+        await sql`CREATE FUNCTION pg_temp.rewrite_intent() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          UPDATE capybara.device_create_intents SET phase='deleted' WHERE allocation_id=NEW.id;
+          RETURN NEW;
+        END $$`.execute(tx);
+        await sql`CREATE TRIGGER nested AFTER INSERT ON test_nested FOR EACH ROW EXECUTE FUNCTION pg_temp.rewrite_intent()`.execute(
+          tx,
+        );
+        await sql`INSERT INTO test_nested VALUES (${allocation})`.execute(tx);
+      }),
+    ).rejects.toMatchObject({ code: "23514", message: "Cannot rewrite device request" });
+  });
   it("refuses a direct terminal rewrite without a receipt", async () => {
     const { allocation } = await transferred();
     await expect(
@@ -2737,7 +2777,12 @@ describe("frozen create recovery", () => {
       code: "23514",
     });
     await receipt(randomUUID(), id).execute(pool);
-    await receipt("", "wrongid").execute(pool);
+    await pool.transaction().execute(async (tx) => {
+      await receipt("", "wrongid").execute(tx);
+      const { rows } =
+        await sql`SELECT current_setting('capybara.e2b_receipt',true) AS marker`.execute(tx);
+      expect(rows).toEqual([{ marker: "" }]);
+    });
     expect(await row(allocation)).toMatchObject({ phase: "transferred", intent_resource: id });
   });
   it("never substitutes a head key for a missing allocation pin", async () => {
