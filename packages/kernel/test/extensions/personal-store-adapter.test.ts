@@ -59,10 +59,10 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-async function dial(slot = "control"): Promise<Socket> {
+async function dial(slot = "control", allowHalfOpen = false): Promise<Socket> {
   const end = performance.now() + 2000;
   while (performance.now() < end) {
-    const s = createConnection(join(root, slot, "role"));
+    const s = createConnection({ path: join(root, slot, "role"), allowHalfOpen });
     s.on("error", () => {});
     try {
       await once(s, "connect");
@@ -86,6 +86,28 @@ function hello(receipt = "-", id = boot, slot = "control") {
     (++connection).toString(16).padStart(32, "0"),
     receipt,
   ].join(" ")}\n`;
+}
+async function answerPing(
+  receipt: string,
+  reply?: (s: Socket, pong: string) => void,
+  line = hello(receipt),
+) {
+  const s = await dial("control", true);
+  let ping = "";
+  s.on("data", (chunk: Buffer) => {
+    ping += chunk.toString();
+  });
+  const ended = once(s, "end");
+  s.write(line);
+  await ended;
+  const fields = ping.trim().split(" ");
+  expect(fields.slice(0, 4)).toEqual(["PS1", "PING", boot, line.split(" ")[7]]);
+  expect(fields[4]).toMatch(/^[a-f0-9]{32}$/);
+  expect(ping).toBe(`${fields.slice(0, 5).join(" ")}\n`);
+  const pong = ping.replace(" PING ", " PONG ");
+  if (reply) reply(s, pong);
+  else s.end(pong);
+  return pong;
 }
 async function admit(slot = "control", receipt = "-") {
   const s = await dial(slot);
@@ -116,6 +138,9 @@ it("charges until exact retirement on a fresh connection and holds exclusive own
   const wrong = await dial();
   wrong.end(hello(debt, "b".repeat(32)));
   await expect(closing).rejects.toThrow();
+  expect(b.capacity()?.admits("control")).toBe(false);
+  await slots.checkControl();
+  expect(slots.confirmed()).toBe(false);
   expect(b.capacity()?.admits("control")).toBe(false);
   const retry = lane.close();
   (await dial()).end(hello(debt));
@@ -269,7 +294,7 @@ it("accepts no replayed HELLO, even after an abandoned grant read", async () => 
   const exact = err.retryRemove();
   (await dial()).end(hello(debt));
   await exact;
-  expect(slots.confirmed()).toBe(true);
+  expect(slots.confirmed()).toBe(false);
 });
 
 it("refuses a bad credential echo and reconciles the charged START", async () => {
@@ -288,7 +313,7 @@ it("refuses a bad credential echo and reconciles the charged START", async () =>
   const closing = error.retryRemove();
   (await dial()).end(hello(startLine.trim().split(" ").slice(4).join(" ")));
   await closing;
-  expect(slots.confirmed()).toBe(true);
+  expect(slots.confirmed()).toBe(false);
 });
 
 it("cancels a waiting listener without accepting a later connection", async () => {
@@ -376,7 +401,7 @@ it("requires the same live grant after authentication before exposure to RPC", a
 });
 
 const name = "object-store-s3";
-function storageHost(failProbe = false, wrongReceipt = false) {
+function storageHost(failProbe = false, wrongReceipt = false, legacy = false) {
   const host = Object.create(ExtensionHost.prototype);
   const registry = new ExtensionRegistry();
   const events: string[] = [];
@@ -521,7 +546,12 @@ function storageHost(failProbe = false, wrongReceipt = false) {
     rawConfigOf: async () => ({ bucket: "new" }),
     applyInstalls: async () => {
       const inst = await host.setupReplacement(spec);
-      await host.prepareStorage(inst);
+      const preparing = host.prepareStorage(inst);
+      if (!slots.confirmed()) {
+        if (legacy) (await dial()).end(hello(control));
+        else await answerPing(control);
+      }
+      await preparing;
       host.specs.set(name, spec);
       host.switchGeneration(inst);
       return new Map();
@@ -574,7 +604,8 @@ it("expires idle control evidence and requires a new probe after same-boot recov
   }
   for (const id of ["b".repeat(32), boot]) {
     const checking = slots.checkControl();
-    (await dial()).end(hello(control(), id));
+    if (id === boot) await answerPing(control());
+    else (await dial()).end(hello(control(), id));
     await checking;
     expect(slots.confirmed()).toBe(id === boot);
     expect(() => host.assertStorageReady()).toThrow();
@@ -613,3 +644,79 @@ it("checks idle control automatically, yields to setup and stops on lease loss",
     vi.useRealTimers();
   }
 });
+
+it("never publishes storage on HELLO alone from a legacy slot", async () => {
+  const { load, events, host } = storageHost(false, false, true);
+  await expect(load()).rejects.toThrow();
+  expect(events).toEqual(["register1"]);
+  expect(() => host.assertStorageReady()).toThrow();
+});
+it("bounds idle history, rejects old responses across rotation and preserves admission receipts", async () => {
+  const { load, control } = storageHost();
+  await load();
+  const state = (
+    slots as unknown as {
+      slots: { control: { observations: Set<unknown>; connections: Set<string> } };
+    }
+  ).slots.control;
+  const charged = state.connections.size;
+  const seen = new Set();
+  let old = "";
+  const original = hello(control());
+  for (let i = 0; i < 70; i++) {
+    const check = Promise.all([slots.checkControl(), slots.checkControl()]);
+    const pong = await answerPing(control(), undefined, i ? hello(control()) : original);
+    old ||= pong;
+    expect(seen.has(pong.split(" ")[4])).toBe(false);
+    seen.add(pong.split(" ")[4]);
+    await check;
+    expect(slots.confirmed()).toBe(true);
+    expect(state.observations.size).toBeLessThanOrEqual(64);
+    expect(state.connections.size).toBe(charged);
+  }
+  const duplicate = hello(control());
+  const accepted = slots.checkControl();
+  await answerPing(control(), undefined, duplicate);
+  await accepted;
+  const repeated = slots.checkControl();
+  (await dial()).end(duplicate);
+  await repeated;
+  expect(slots.confirmed()).toBe(false);
+  const replay = slots.checkControl();
+  await answerPing(control(), (s) => s.end(old), original);
+  await replay;
+  expect(slots.confirmed()).toBe(false);
+  const recover = slots.checkControl();
+  await answerPing(control());
+  await recover;
+  expect(slots.confirmed()).toBe(true);
+});
+it.each(["wrong", "trailing", "split", "timeout", "closed"])(
+  "rejects %s PONG and recovers on fresh proof",
+  async (fault) => {
+    const { load, control, host } = storageHost();
+    await load();
+    const checking = slots.checkControl();
+    let peer: Socket | undefined;
+    await answerPing(control(), (s, pong) => {
+      peer = s;
+      if (fault === "timeout") return;
+      if (fault === "closed") return s.end();
+      if (fault === "wrong") return s.end(pong.replace(boot, "d".repeat(32)));
+      if (fault === "split") {
+        s.write(pong);
+        void setImmediate().then(() => s.end("x"));
+        return;
+      }
+      s.end(`${pong}x`);
+    });
+    await checking;
+    peer?.destroy();
+    expect(slots.confirmed()).toBe(false);
+    const recovered = slots.checkControl();
+    await answerPing(control());
+    await recovered;
+    expect(slots.confirmed()).toBe(true);
+    expect(() => host.assertStorageReady()).toThrow();
+  },
+);

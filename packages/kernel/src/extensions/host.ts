@@ -4749,6 +4749,9 @@ export class ExtensionHost {
         !recover &&
         (!this.workersOpen || !!inst.personalStorage) &&
         !this.registry.current(inst.name);
+      // A legacy supervisor can retire a worker but cannot prove idle liveness.
+      if (!recover && inst.personalStorage && !this.personalSlots?.confirmed())
+        await this.personalSlots?.checkControl();
       const controlEpoch = this.personalSlots?.controlEpoch();
       const controlLive = () =>
         !inst.personalStorage ||

@@ -32,12 +32,12 @@ function absent(path: string) {
 }
 
 // No payload, environment, path or credential from the caller is forwarded.
-function receive(s: Socket, signal: AbortSignal): Promise<string> {
+function receive(s: Socket, signal: AbortSignal, terminal = false): Promise<string> {
   return new Promise((resolve, reject) => {
     const finish = (value?: string) => {
       s.off("readable", read);
       s.off("close", fail);
-      s.off("end", fail);
+      s.off("end", end);
       s.off("error", fail);
       signal.removeEventListener("abort", fail);
       if (value === undefined)
@@ -46,13 +46,20 @@ function receive(s: Socket, signal: AbortSignal): Promise<string> {
     };
     const fail = () => finish();
     let text = "";
+    let complete = false;
+    const end = () => finish(complete ? text : undefined);
     const read = () => {
       const data: Buffer | null = s.read();
       if (!data) return;
+      if (complete) return fail();
       // Both control lines are below 512 bytes. Reject pipelining across a challenge.
       if (text.length + data.length > 512) return fail();
       for (const [index, c] of data.entries()) {
-        if (c === 10 && index === data.length - 1) return finish(text);
+        if (c === 10 && index === data.length - 1) {
+          if (!terminal) return finish(text);
+          complete = true;
+          return;
+        }
         if (c < 32 || c > 126) return fail();
         text += String.fromCharCode(c);
       }
@@ -60,7 +67,7 @@ function receive(s: Socket, signal: AbortSignal): Promise<string> {
     if (signal.aborted || s.destroyed || s.readableEnded) return fail();
     s.on("readable", read);
     s.once("close", fail);
-    s.once("end", fail);
+    s.once("end", end);
     s.once("error", fail);
     signal.addEventListener("abort", fail, { once: true });
   });
@@ -71,7 +78,9 @@ class PrivateSlot {
   private proof?: { wall: number; mono: number };
   private retiredTree?: string;
   private checking: AbortController | undefined;
-  private readonly observations = new Set<bigint>();
+  // Reject recent duplicates immediately. Freshness always depends on a new
+  // challenge, even after an old HELLO has left this bounded cache.
+  private readonly observations = new Set<string>();
   private reportLoss: (() => void) | undefined;
   watch(lost: () => void) {
     this.reportLoss = lost;
@@ -94,12 +103,13 @@ class PrivateSlot {
     this.live();
     this.proof = { wall: Date.now(), mono: performance.now() };
   }
-  // Idle PID 1 reconnects with its last receipt. Close after HELLO without
-  // issuing START. A real control launch has priority over this listener.
+  // Idle PID 1 reconnects with its last receipt. The terminal exchange never
+  // issues START. A real control launch has priority over this listener.
   async check() {
     const tree = this.retiredTree;
     this.live();
     if (!this.idle() || this.checking || !tree) return;
+    const started = { wall: Date.now(), mono: performance.now() };
     const checking = new AbortController();
     this.checking = checking;
     // abort-any(rare): one bounded idle control handshake per role
@@ -107,8 +117,15 @@ class PrivateSlot {
     let s: Socket | undefined;
     try {
       s = await this.accept(signal);
-      await this.hello(s, tree, signal, true);
+      const pair = await this.hello(s, tree, signal, true);
       signal.throwIfAborted();
+      if (s.destroyed || s.readableEnded || s.readableLength) refused();
+      const tuple = `${pair} ${randomBytes(16).toString("hex")}`;
+      s.end(`PS1 PING ${tuple}\n`);
+      if ((await receive(s, signal, true)) !== `PS1 PONG ${tuple}`) refused();
+      signal.throwIfAborted();
+      const elapsed = Date.now() - started.wall;
+      if (elapsed < 0 || elapsed >= 1000 || performance.now() - started.mono >= 1000) refused();
       this.observe();
     } catch {
       if (!checking.signal.aborted) this.invalidate();
@@ -214,15 +231,20 @@ class PrivateSlot {
       !hex.test(boot) ||
       !hex.test(connection) ||
       (this.boot && this.boot !== boot) ||
-      (observation ? this.observations.size >= 4194304 : this.connections.size >= 65536) ||
-      this.observations.has(BigInt(`0x${connection}`)) ||
+      (!observation && this.connections.size >= 65536) ||
+      this.observations.has(connection) ||
       this.connections.has(connection) ||
       line !== [this.prefix, tree, boot, connection, this.debt ?? this.receipt].join(" ")
     )
       refused();
     this.boot = boot;
-    if (observation) this.observations.add(BigInt(`0x${connection}`));
-    else this.connections.add(connection);
+    if (observation) {
+      if (this.observations.size === 64) {
+        const oldest = this.observations.values().next().value;
+        if (oldest) this.observations.delete(oldest);
+      }
+      this.observations.add(connection);
+    } else this.connections.add(connection);
     return `${boot} ${connection}`;
   }
   private retire(debt: string, tree: string): Promise<void> {
@@ -239,7 +261,6 @@ class PrivateSlot {
         this.observations.clear();
         this.receipt = debt;
         this.retiredTree = tree;
-        this.observe();
         this.debt = undefined;
         this.channel = undefined;
       } finally {
@@ -400,8 +421,13 @@ export class PersonalStoreSlots {
     this.monitor ??= setInterval(() => void this.checkControl(), 3000).unref();
     this.fence.signal.addEventListener("abort", this.stop, { once: true });
   }
-  async checkControl() {
-    if (!this.fence.signal.aborted) await this.slots.control.check();
+  private heartbeat: Promise<void> | undefined;
+  checkControl() {
+    if (this.fence.signal.aborted) return Promise.resolve();
+    this.heartbeat ??= this.slots.control.check().finally(() => {
+      this.heartbeat = undefined;
+    });
+    return this.heartbeat;
   }
   assertRetired() {
     if (!this.slots.standard.idle() || !this.slots.control.idle()) refused();
