@@ -156,7 +156,7 @@ controls, and on ACK this doubles the VMs per device; `runc` is not offered.
 
 ### 2.4 Network (spec §7.4, made exact)
 
-- `capybara-devices` has `default-deny` (Ingress and Egress, `podSelector: {}`), installed by
+- `capybara-devices` has `default-deny` (`policyTypes: [Ingress, Egress]`, `podSelector: {}`), installed by
   the chart (H2).
 - Create two policies with the pods and delete both with them. Each policy has one selector.
   Check the device id, role and exact rules independently. A partial create cannot admit a
@@ -303,7 +303,7 @@ start and every 10 min, and stores its result in PG:
   | Fixture | Change | Refused by |
   | --- | --- | --- |
   | `runtime-runc` | `runtimeClassName` names a class whose handler is `runc` (the chart's probe class `capybara-probe-runc`) | VAP |
-  | `runtime-foreign` | `runtimeClassName` outside the configured set | VAP |
+  | `runtime-foreign` | `runtimeClassName` is `capybara-probe-foreign`, an existing class with handler `runsc` outside the configured set | VAP |
   | `runtime-missing` | no `runtimeClassName` | VAP |
   | `cap-extra` | `add` gains `SYS_ADMIN` (outside baseline) | PSA and VAP |
   | `cap-baseline-extra` | `add` gains `NET_RAW` (inside baseline, outside the four) | VAP |
@@ -836,7 +836,7 @@ digests, or the attest refuses (§4.1).
 | --- | --- | --- |
 | DK1 | core | The migration and code sites below; `provider-transports/kubernetes.ts` (§2, §5, §6); the stop and retirement routes with the first production `verifyStop` (§8); the keyless seam and `cloudStopCredentialRef` (§8.2); the engine table, both CLI paths and their audit (§7); `DeviceKubernetesInventory` and its sightings (§9); a Kubernetes `CloudErasureHost` for org erasure; the device steps and positive controls of the K3 probe job (§4.2); the canonical VAP source and the fixtures shared with H2 (§3) |
 | DK2 | plugins | `@capybara-hq/plugin-device-kubernetes` (declarations §2.5, config §10, `images.json`). Image contract additions, each with violating-image tests: `layout` (§5.3), `RLIMIT_NPROC` (§5.4), `version`'s `seccomp` report (§5.5), and `incarnation` on every frame (§5.1). The egress image is unchanged. |
-| H2 | core | The device VAP and binding, **generated from DK1's canonical source**, and its parameter ConfigMap. Also: the PSA labels (`enforce=baseline`, `warn` / `audit=restricted`); the namespace claim annotation; the probe RuntimeClass `capybara-probe-runc`, which only dry-runs use (no `scheduling`, no `overhead`); default deny; the `capybara-device` SA and PriorityClass; the Role of spec §7.6 plus the read-only ClusterRole of §4.1. |
+| H2 | core | The device VAP and binding, **generated from DK1's canonical source**, and its parameter ConfigMap. Also: the PSA labels (`enforce=baseline`, `warn` / `audit=restricted`); the namespace claim annotation; the probe RuntimeClasses `capybara-probe-runc` and `capybara-probe-foreign`, which only dry-runs use (no `scheduling`, no `overhead`); default deny; the `capybara-device` SA and PriorityClass; the Role of spec §7.6 plus the read-only ClusterRole of §4.1. |
 | K2 | core | The `devices.kubernetes` fields of §10 in `config/schema.ts` |
 | (scope item) | both | Services, `openStream`, `privateHosts` (per-grant policy holes) and the in-place network update on Kubernetes. Not committed: the coordinator raises it at the phase 2 milestone. Not in DK1 or DK2. |
 

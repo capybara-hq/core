@@ -298,6 +298,13 @@ expired or repeated tokens. Never treat an incomplete inventory as evidence of a
 
 ### H2: chart isolation and device objects (high)
 
+Render two dry-run RuntimeClasses, `capybara-probe-runc` (handler `runc`) and
+`capybara-probe-foreign` (handler `runsc`), both without scheduling or overhead. Reject
+either reserved name in extension and device runtime settings in the chart and kernel.
+Test both fixtures against an existing class and require rejection by the intended VAP.
+A missing class or another admission error fails the probe. Render device default-deny
+with `podSelector: {}` and `policyTypes: [Ingress, Egress]` in that order.
+
 Generate the `capybara-device-shape` ConfigMap with exactly `sandboxImage`, `egressImage`,
 `agentDigest`, `imagePullSecret`, `runtimeClass`, `storageClass` and `serviceAccount` data
 keys. Grant get by name only. Use the DK1 rules label encoding, the unpadded base64url
