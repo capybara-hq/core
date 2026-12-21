@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "name": "h3-probe",
+  "displayName": { "en": "H3 probe", "zh": "H3 测试" },
+  "version": "0.1.0",
+  "publisher": "H3 Test",
+  "description": { "en": "Disposable deployment conformance fixture.", "zh": "临时部署协议测试。" }
+}
