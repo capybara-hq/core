@@ -21,10 +21,14 @@ import WebSocket from "ws";
 import { closeKernelApp, kernelAppHttp, kernelAppPort, startKernelApp } from "../../src/app.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { ServiceEvents } from "../../src/device-access/service-events.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
 import { CallbackQueue } from "../../src/dial-in/callback-limits.js";
 import { DEVICE_CLOSE, DialInGateway } from "../../src/dial-in/gateway.js";
-import { isolatedConnections } from "../../src/dial-in/isolated-connections.js";
+import {
+  type ConnectedCallbacks,
+  isolatedConnections,
+} from "../../src/dial-in/isolated-connections.js";
 import { deviceLeaseKey } from "../../src/dial-in/keys.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { DialInRelay } from "../../src/dial-in/relay.js";
@@ -49,7 +53,15 @@ import { helloEnvelope } from "../helpers/dial-in-machine.js";
 import { asUser, cookieJar } from "../helpers/http.js";
 import { accountsFor, legacyDbFor } from "../helpers/identity.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
-import { createOrg, enableExtensions, gate, PW, runConfig, waitFor } from "../helpers/runs.js";
+import {
+  createOrg,
+  enableExtensions,
+  gate,
+  observeFixtureGrants,
+  PW,
+  runConfig,
+  waitFor,
+} from "../helpers/runs.js";
 
 vi.mock(import("../../src/db/extension-db.js"), async (original) => ({
   ...(await original()),
@@ -240,6 +252,9 @@ beforeAll(async () => {
     .id;
   orgId = await createOrg(await sessionOn(appA(), "owner"));
   await enableExtensions(raw, orgId, PROVIDER);
+  // This one-shot sender does not replay unacknowledged events like the device.
+  // Observe the fixture grant before a delayed poll can fence an in-flight ACK.
+  await Promise.all(apps.map((app) => observeFixtureGrants({ app })));
 });
 const sockets = new Set<WebSocket>();
 afterAll(async () => {
@@ -332,12 +347,13 @@ async function connect() {
 it("refuses an unbound report refresh", async () => {
   await expect(appB().get(DeviceReports).connected({})).rejects.toThrow("refused");
 });
-it("commits a burst once and acknowledges every host event without stalling replies", async () => {
-  const m = await connect();
+const burstSize = 48;
+const sequences = Array.from({ length: burstSize }, (_, i) => i + 1);
+async function burst(m: Machine, replayFirst = false) {
+  const expected = replayFirst ? [...sequences.slice(1), 1] : sequences;
   const acks: number[] = [];
   const sent: number[] = [];
 
-  const count = 48;
   let peak = 0;
   const done = gate();
   await withOrgScope(orgId, () =>
@@ -352,17 +368,18 @@ it("commits a burst once and acknowledges every host event without stalling repl
       })
       .execute(),
   );
+  const send = (seq: number) =>
+    m.ws.send(
+      JSON.stringify({
+        type: "event",
+        body: { op: "service.event", name: "demo.echo", seq, body: "YQ==" },
+      }),
+    );
   const fill = () => {
-    while (sent.length < count && sent.length - acks.length < 15) {
+    while (sent.length < burstSize && sent.length - acks.length < 15) {
       sent.push(sent.length + 1);
-
       peak = Math.max(peak, sent.length - acks.length);
-      m.ws.send(
-        JSON.stringify({
-          type: "event",
-          body: { op: "service.event", name: "demo.echo", seq: sent.length, body: "YQ==" },
-        }),
-      );
+      send(sent.length);
     }
   };
   m.ws.on("message", (raw) => {
@@ -371,14 +388,19 @@ it("commits a burst once and acknowledges every host event without stalling repl
     m.ws.send(JSON.stringify({ type: "res", id: f.id, body: { ok: true, result: null } }));
     if (f.body.op === "service.event.ack") {
       acks.push(f.body.seq);
-      fill();
-      if (acks.length === count) done.open();
+      // Delivery is serial. A gap already fails the ordered ACK assertion below.
+      if (f.body.seq !== expected[acks.length - 1] || acks.length === burstSize) done.open();
+      else if (replayFirst && f.body.seq === burstSize && !acks.includes(1)) {
+        // HostServiceEvents.resendProven: later ACKs prove the first send was handled.
+        // Model the next resend tick on this same socket, only for the missing sequence.
+        send(1);
+      } else fill();
     }
   });
   fill();
   await Promise.race([m.closed, done.promise]);
-  expect(acks).toEqual(sent);
-  expect(acks).toHaveLength(count);
+  expect(acks).toEqual(expected);
+  expect(acks).toHaveLength(burstSize);
   expect(m.ws.readyState).toBe(WebSocket.OPEN);
   expect(peak).toBe(15);
   const rows = await withOrgScope(orgId, () =>
@@ -391,10 +413,14 @@ it("commits a burst once and acknowledges every host event without stalling repl
       .execute(),
   );
   expect(rows.map((r) => Number(r.seq))).toEqual(sent);
+}
+it("commits a burst once and acknowledges every host event without stalling replies", async () => {
+  const m = await connect();
+  await burst(m);
   // An uncooperative producer fills all the replayable slots. The consent
   // arriving behind it must still be mirrored and passed to the provider.
   reports.mockClear();
-  for (let seq = count + 1; seq <= count + 40; seq++)
+  for (let seq = burstSize + 1; seq <= burstSize + 40; seq++)
     m.ws.send(
       JSON.stringify({
         type: "event",
@@ -422,6 +448,82 @@ it("commits a burst once and acknowledges every host event without stalling repl
   expect(m.ws.readyState).toBe(WebSocket.OPEN);
   m.ws.close();
   await m.closed;
+});
+it("recovers a committed event on the same socket after confirm crosses an epoch", async () => {
+  const host = appB().get(ExtensionHost);
+  // biome-ignore lint/complexity/useLiteralKeys: drive the gateway's real grant checks.
+  const grants = host["isolatedGrants"];
+  // biome-ignore lint/complexity/useLiteralKeys: observe the gateway's real poll.
+  const epoch = host["grantEpoch"];
+  const issue = vi.spyOn(grants, "issue");
+  const m = await connect();
+  const conn = connection(m.deviceId);
+  await conn.handled;
+  const issued = await Promise.all(issue.mock.results.map((r) => r.value));
+  issue.mockRestore();
+  const live = issued.find((g) => g && !g.signal.aborted);
+  const callbacks = conn.isolated;
+  if (!live?.confirm || !callbacks?.handler.onFrame)
+    throw Error("Missing gateway grant or handler");
+  const frames = vi.spyOn(callbacks.handler, "onFrame");
+  const confirm = live.confirm.bind(live);
+  const check = vi.spyOn(live, "confirm");
+  const events = appB().get(ServiceEvents);
+  const record = events.record.bind(events);
+  const read = authorization.readIsolatedGrant;
+  const reads = vi.spyOn(authorization, "readIsolatedGrant");
+  const crossed = gate();
+  const checking = gate();
+  let during: string | undefined;
+  let result: Promise<boolean> | undefined;
+  const saved = vi.spyOn(events, "record").mockImplementationOnce(async (...args) => {
+    const outcome = await record(...args);
+    // Finish any previous periodic sweep before staging the next one.
+    await grants.revalidate();
+    check.mockImplementationOnce(async () => {
+      reads.mockImplementationOnce(async (...params) => {
+        checking.open();
+        await crossed.promise;
+        return read(...params);
+      });
+      const sweep = grants.revalidate();
+      during = epoch.fresh();
+      result = confirm();
+      await sweep;
+      return result;
+    });
+    return outcome;
+  });
+  try {
+    const unrelated = await pluginTgz({ manifest: { name: "burst-fixture" }, extension: {} });
+    const before = await epoch.refreshAfterCommit();
+    const sent = burst(m, true);
+    await Promise.race([checking.promise, sent, m.closed]);
+    expect(result).toBeDefined();
+    await grantPackageRevision(appA(), unrelated, { host: "available" });
+    const after = await epoch.refreshAfterCommit();
+    crossed.open();
+    expect(before).toBeDefined();
+    expect(during).toBe(before);
+    expect(after).toBeDefined();
+    expect(after).not.toEqual(before);
+    await expect(result).resolves.toBe(false);
+    await sent;
+    await conn.callbackQueue?.drained();
+    await expect(saved.mock.results[0]?.value).resolves.toBe("stored");
+    await expect(frames.mock.results[0]?.value).rejects.toMatchObject({ code: "cancelled" });
+    expect(live.signal.aborted).toBe(false);
+    expect(saved.mock.calls.map(([, event]) => event.seq)).toEqual([...sequences, 1]);
+    expect(m.ws.readyState).toBe(WebSocket.OPEN);
+  } finally {
+    crossed.open();
+    saved.mockRestore();
+    reads.mockRestore();
+    check.mockRestore();
+    frames.mockRestore();
+    m.ws.close();
+    await m.closed;
+  }
 });
 it("closes an oversized callback before dispatch", async () => {
   const invoke = vi.spyOn(IsolatedLanes.prototype, "invoke");
@@ -464,7 +566,7 @@ function connection(id: string) {
   return conn as unknown as {
     handled: Promise<void>;
     callbackQueue?: CallbackQueue;
-    isolated?: object;
+    isolated?: ConnectedCallbacks;
     state: string;
     onFrame(text: string): Promise<void>;
   };
