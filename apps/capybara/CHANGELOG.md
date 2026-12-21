@@ -1,5 +1,13 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.239
+
+### Patch Changes
+
+- 5e91f48: Mark the engine and cloud device transports at permission catalog 19. Require verified Docker and E2B brokers for isolated work. Keep third-party cloud providers on reviewed server full access in the kernel and plugin checks. Refresh Compose approvals and remove the device fixture placement override. Pin device-docker rc.46 and the matching sandbox and egress images. Enable the five Docker service methods for the reviewed plugin and agent pair. Use the rc.46 private h1 template when installing device-e2b from the marketplace.
+- Updated dependencies [5e91f48]
+  - @capybara-hq/kernel@0.1.0-rc.210
+
 ## 0.1.0-rc.238
 
 ### Patch Changes
