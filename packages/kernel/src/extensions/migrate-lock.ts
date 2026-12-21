@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { type PluginExtensionSection, staticPermissionDeclarations } from "@capybara-hq/plugin-sdk";
 import { type QueryExecutorProvider, sql } from "kysely";
 import pg from "pg";
 import { pluginSchemaName } from "../ctx/create-ctx.js";
@@ -11,6 +12,30 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { migrate, type ReviewedMigrationFiles } from "../db/migrator.js";
 import { pgConnectOptions } from "../db/pool.js";
 import { type InstallWarmPermit, warmInstallQuery } from "./approved-permissions.js";
+import { grantHostServices } from "./revision-grants.js";
+import { readGrantSurfacesByLeaseKey } from "./revocation-leases.js";
+
+/** Expand purpose annotations and grouped declarations before comparing service names. */
+export function migrationHostServices(section: PluginExtensionSection): readonly string[] {
+  if (!section.manifest.permissions?.deviceAccess?.hostServices?.length) return [];
+  return (
+    staticPermissionDeclarations(section.manifest).permissions.deviceAccess?.hostServices ?? []
+  );
+}
+
+/** Ordinary migrations can contract a schema, so a preflight decision cannot authorize SQL. */
+export async function assertHostMigrationGrant(
+  db: KernelSchemaDb,
+  name: string,
+  key: string,
+  services: readonly string[],
+): Promise<void> {
+  if (!services.length) return;
+  const live = (await readGrantSurfacesByLeaseKey(db, [key])).get(key);
+  const covered = new Set(live && grantHostServices(live));
+  if (!services.every((service) => covered.has(service)))
+    throw new Error(`plugin ${name}: migrating host services requires device full access`);
+}
 
 /** An extension connection, or a function resolving it when it is first needed. */
 export type ExtensionDbSource = ExtensionDbConnection | (() => Promise<ExtensionDbConnection>);
@@ -23,6 +48,8 @@ function connectionOf(source: ExtensionDbSource): Promise<ExtensionDbConnection>
 export interface ReviewedMigrationSource {
   dir: string;
   reviewed: ReviewedMigrationFiles;
+  /** From the package's reviewed manifest, never the unpacked files. */
+  hostServices: readonly string[];
 }
 
 /** 插件迁移完成（kernel bus 主题，频道 `cap:kernel:plugins.migrated`，payload `{ plugin, sha256 }`）。 */
@@ -121,9 +148,11 @@ export async function ensureMigrated(
       const timeout = d.timeoutMs === undefined ? undefined : AbortSignal.timeout(d.timeoutMs);
       const signals = [d.signal, timeout].filter((x): x is AbortSignal => x !== undefined);
       const extensionDb = await connectionOf(d.extensionDb);
-      // abort-any(rare): once per extension migration
-      const run = (connection: ExtensionDbConnection) =>
-        migrate(
+      const run = async (connection: ExtensionDbConnection) => {
+        // Staged review intents authorize only expansion. They cannot start a host service.
+        if (!staged) await assertHostMigrationGrant(d.db, name, sha256, migrations.hostServices);
+        // abort-any(rare): once per extension migration
+        return migrate(
           connection.url,
           { schema: pluginSchemaName(name), dir: migrations.dir, reviewed: migrations.reviewed },
           {
@@ -137,6 +166,7 @@ export async function ensureMigrated(
             }),
           },
         );
+      };
       try {
         await withExtensionCredential(extensionDb, d.extensionCandidates, run, {
           connectTimeoutMs: d.connectTimeoutMs,

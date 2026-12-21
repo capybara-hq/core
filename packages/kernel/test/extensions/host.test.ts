@@ -34,6 +34,7 @@ import {
 } from "../helpers/approve-configured-fixture.js";
 import { prepareHostTestDb, testExtensionIdentity, testHost } from "../helpers/extensions.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
+import { migrationLocksFree, migrationState } from "../helpers/reviewed-migrations.js";
 
 vi.mock("../../src/db/migrator.js", { spy: true });
 
@@ -104,6 +105,7 @@ beforeAll(async () => {
     "late-sub",
     "ctx-test",
     "archive-sql",
+    "archive-host",
   ]);
   redis = new Redis(rd.url);
   sub = createBusSubscriber(() => new Redis(rd.url));
@@ -592,6 +594,110 @@ describe("ExtensionHost.migrateOnly", () => {
     } finally {
       await migrationPool.destroy();
       await migrationDb.stop();
+    }
+  });
+
+  it("rechecks the device grant before migrating a configured host service", async () => {
+    const root = await mkdtemp(join(tmpdir(), "host-archive-grant-"));
+    const archive = join(root, "archive-host.tgz");
+    const name = "archive-host";
+    const identity = testExtensionIdentity(deps.db, deps.dbUrl);
+    try {
+      await writeFile(
+        archive,
+        await pluginTgz({
+          manifest: { name },
+          extension: {
+            manifest: {
+              tables: ["items"],
+              permissions: { deviceAccess: { services: ["echo"], hostServices: ["echo"] } },
+            },
+            section: { migrations: "./migrations" },
+          },
+          files: { "migrations/0001_items.sql": "CREATE TABLE IF NOT EXISTS items (id int);" },
+        }),
+      );
+      const [declared] = await ExtensionHost.inspect([archive], {});
+      if (!declared) throw new Error("The archive was not inspected");
+      const grant = await grantDeclaredRevision(deps.db, declared.facts, { host: "available" });
+      expect(grant.realms).toEqual({ device: ["permissions.deviceaccess.host:echo"] });
+      const resolve = identity.resolve.bind(identity);
+      const withdraw = async (plugin: string) => {
+        const target = await resolve(plugin);
+        // Withdraw just the device realm between initial admission and the SQL boundary.
+        await sql`UPDATE capybara.extension_revision_grants
+          SET disabled_keys = '["execution.full-access:device"]'::jsonb, state = 'partially_revoked'
+          WHERE plugin = ${name} AND sha512 = ${grant.revision.sha512}`.execute(deps.db);
+        return target;
+      };
+      const login = vi.spyOn(identity, "resolve").mockImplementationOnce(withdraw);
+      const opts = {
+        dbUrl: deps.dbUrl,
+        extensionIdentity: identity,
+        isolationConfigured: true,
+        packageCacheDir: join(root, "cache"),
+      };
+      const db = kernelDb(deps.db);
+      const before = await migrationState(db, "plugin_archive_host");
+      const calls = vi.mocked(migrate).mock.calls.length;
+      await expect(ExtensionHost.migrateOnly([archive], opts)).rejects.toThrow(
+        /requires device full access/,
+      );
+      expect(login).toHaveBeenCalledWith(name);
+      expect(await migrationState(db, "plugin_archive_host")).toEqual(before);
+      expect(await migrationLocksFree(deps.dbUrl, name, "plugin_archive_host")).toBe(true);
+      expect(migrate).toHaveBeenCalledTimes(calls);
+      const restore = () =>
+        sql`UPDATE capybara.extension_revision_grants
+        SET disabled_keys = '[]'::jsonb, state = 'approved'
+        WHERE plugin = ${name} AND sha512 = ${grant.revision.sha512}`.execute(deps.db);
+      await restore();
+      // Startup resolves the login again after activation admission. Withdraw at that boundary.
+      const h = host();
+      const writeStatus = vi.fn();
+      const setup = vi.fn();
+      // biome-ignore lint/complexity/useLiteralKeys: supply only the migration settings to this host fixture.
+      const base = h["config"].get();
+      Object.assign(h, {
+        config: {
+          extensionFiles: [],
+          get: () => ({
+            ...base,
+            extensionHost: { ...base.extensionHost, isolation: {}, migrationTimeoutSeconds: 60 },
+          }),
+        },
+        dbIdentity: identity,
+        writeStatus,
+        setup,
+      });
+      login.mockImplementationOnce(withdraw);
+      // biome-ignore lint/complexity/useLiteralKeys: exercise startup after initial permission admission without starting a sandbox.
+      await h["activate"]({
+        manifest: declared.manifest,
+        source: "config",
+        sha256: null,
+        isolated: { section: declared.facts.section, sha512: grant.revision.sha512, root },
+        migrationsDir: join(root, "migrations"),
+        set: declared.facts.set,
+        decision: { action: "load" },
+        fatal: true,
+      } as never);
+      expect(writeStatus).toHaveBeenCalledWith(
+        expect.objectContaining({
+          reason: "migration_failed",
+          detail: expect.stringContaining("requires device full access"),
+        }),
+      );
+      expect(setup).not.toHaveBeenCalled();
+      expect(await migrationState(db, "plugin_archive_host")).toEqual(before);
+      expect(await migrationLocksFree(deps.dbUrl, name, "plugin_archive_host")).toBe(true);
+      expect(migrate).toHaveBeenCalledTimes(calls);
+      await restore();
+      expect(await ExtensionHost.migrateOnly([archive], opts)).toMatchObject([
+        { plugin: name, applied: ["0001_items.sql"] },
+      ]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
     }
   });
 

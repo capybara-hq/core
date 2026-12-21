@@ -56,9 +56,7 @@ export interface IsolationSeamsInput {
    * `objectStoreFixture` since catalog 15 marks `object-store@1`; they stay accepted until callers
    * stop passing them. `browserFullAccess` lets a plugin's client run in the page beside its
    * isolated server. `deviceProviderFixture` substitutes test archive provenance or enables the device-local test gateway. It never changes placement.
-   * `deviceAccessFixture` admits an isolated server whose host services run on devices with
-   * full access (5.1e): the harness records the device realm in the revision's grant, as a
-   * super admin's acknowledgement would, and the kernel derives the device access from that grant.
+   * Device full access requires an explicit revision grant outside this harness.
    */
   admission?: Record<string, IsolationTestAdmission>;
   /**
@@ -90,7 +88,6 @@ const ADMISSION_FLAGS = new Set([
   "connectorFixture",
   "webFetchFixture",
   "embedsFixture",
-  "deviceAccessFixture",
 ]);
 const HOSTNAME =
   /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/i;
@@ -266,15 +263,12 @@ export function admissionPoints(flags: IsolationTestAdmission | undefined): stri
   const points: string[] = [];
   if (flags?.identitySourceFixture === true) points.push("identity-source@1");
   if (flags?.pushProviderFixture === true) points.push("push-provider@1");
-  // the kernel's DEVICE_ACCESS_SEAM_ENTRY
-  if (flags?.deviceAccessFixture === true) points.push("device-access");
   return points.length > 0 ? points : undefined;
 }
 
 /**
  * The full-access realms of a reviewed revision the harness does not grant: every realm except
- * `browser` when the plugin's admission says `browserFullAccess`, and `device` when it says
- * `deviceAccessFixture`. The server realm is never granted: the server stays isolated. Empty when
+ * `browser` when the plugin's admission says `browserFullAccess`. Empty when
  * the revision can be granted for isolated placement.
  */
 export function ungrantedRealms(
@@ -282,11 +276,7 @@ export function ungrantedRealms(
   flags: IsolationTestAdmission | undefined,
 ): string[] {
   return Object.keys(realms)
-    .filter(
-      (realm) =>
-        !(realm === "browser" && flags?.browserFullAccess === true) &&
-        !(realm === "device" && flags?.deviceAccessFixture === true),
-    )
+    .filter((realm) => !(realm === "browser" && flags?.browserFullAccess === true))
     .sort();
 }
 

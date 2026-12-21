@@ -410,6 +410,11 @@ A failed supervisor never authorizes a switch to in-process execution.
   links and compare it with the digest at launch.
   Keep the code tree read-only to services and commands. The kernel cannot resolve remote links.
   Honor the busy roll check and never roll back to a draining revision.
+- **Device access placement.** From catalog 22, services, loopback and site access can run
+  through the isolated tool broker. Keep the permission checks on every call. A host service
+  requires its own device full-access acknowledgement even when the server is isolated.
+  Check the live grant on activation and when signing a launch. A structural boot check
+  cannot authorize either. Revoking the device realm owes stops in the same transaction.
 - **Host services.** Check live owner authority, personal device, platform plugin placement,
   extension grant and service declaration. Check the enrollment's local host services limit,
   the server switch and owner consent for the named service and exact files digest.

@@ -13,9 +13,16 @@ import {
   MIGRATE_LOCK_PREFIX,
   unrunMigrations,
 } from "../../src/extensions/migrate-lock.js";
+import { ExtensionRevisionGrants } from "../../src/extensions/revision-grants.js";
+import { createLogger } from "../../src/log.js";
+import { databaseHandles, NO_OUTBOX } from "../helpers/database.js";
 import { truncateTables } from "../helpers/db.js";
 import { prepareHostTestDb, testExtensionIdentity } from "../helpers/extensions.js";
-import { reviewedMigrationDir } from "../helpers/reviewed-migrations.js";
+import {
+  migrationLocksFree,
+  migrationState,
+  reviewedMigrationDir,
+} from "../helpers/reviewed-migrations.js";
 
 /**
  * 插件迁移的持锁协调（C16，F-P）：独立连接上的 `pg_try_advisory_lock`，拿不到返回 busy；拿到后复核
@@ -115,6 +122,43 @@ beforeEach(async () => {
 });
 
 describe("ensureMigrated", () => {
+  it("requires a live device acknowledgement at ordinary install migration", async () => {
+    const name = "ml-a";
+    await seed(name, SHA1, null);
+    const key = "permissions.deviceaccess.host:echo";
+    const revision = { plugin: name, version: "1.0.0", sha512: SHA1 + SHA1 };
+    await db
+      .updateTable("extension_packages")
+      .set({ sha512: revision.sha512 })
+      .where("sha256", "=", SHA1)
+      .execute();
+    const source = { ...(await reviewedMigrationDir(dir)), hostServices: ["echo"] };
+    const before = await migrationState(db, "plugin_ml_a");
+    await expect(ensureMigrated(deps(name), name, SHA1, source)).rejects.toThrow(
+      /requires device full access/,
+    );
+    expect(await migrationState(db, "plugin_ml_a")).toEqual(before);
+    expect(await migratedSha(name)).toBeNull();
+    expect(published).toEqual([]);
+    expect(await migrationLocksFree(pgc.url, name, "plugin_ml_a")).toBe(true);
+    const h = databaseHandles(db, createLogger("error"));
+    const grants = new ExtensionRevisionGrants(h.db, h.txHost, NO_OUTBOX);
+    await grants.record({
+      revision,
+      reviewHash: "review",
+      publisher: { evidence: "none" },
+      source: "operator_cli",
+      approvedBy: null,
+      approvalScope: { mode: "all" },
+      realms: { device: [key] },
+      purposes: [key, "permissions.deviceaccess:echo", "execution.full-access:device"].map(
+        (key) => ({ key, en: "Run echo", zh: "运行服务" }),
+      ),
+    });
+    expect(await ensureMigrated(deps(name), name, SHA1, source)).toBe("migrated");
+    expect(await migratedSha(name)).toBe(SHA1);
+  });
+
   it("拿到锁：执行迁移、写 migrated_sha、发布 plugins.migrated；再调一次不重复执行", async () => {
     await seed("ml-a", SHA1, null);
     expect(await ensureMigrated(deps("ml-a"), "ml-a", SHA1, await reviewedMigrationDir(dir))).toBe(

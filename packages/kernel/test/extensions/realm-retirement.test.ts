@@ -74,7 +74,8 @@ const record = (
           (key) =>
             key.startsWith("requires:") ||
             key.startsWith("ui.embed:") ||
-            key.startsWith("permissions.hooks.policy:"),
+            key.startsWith("permissions.hooks.policy:") ||
+            key.startsWith("permissions.deviceaccess"),
         )
         .map((key) => ({ key, zh: "读取上下文", en: "Reads context" })),
     ],
@@ -516,6 +517,29 @@ describe("ForcingKeyRetirement: extension points marked isolatable (2.5b)", () =
     expect((await grants.live(rev))?.retiredForcing.server?.slice().sort()).toEqual(
       [dial, `${base}:cloud`].sort(),
     );
+  });
+
+  it("keeps the catalog 21 service acknowledgement until every replica reaches 22", async () => {
+    await clearReplicas();
+    const rev = revision("service-rollout");
+    const server = [
+      "permissions.deviceaccess:browser",
+      "permissions.deviceaccess.loopbackports",
+      "permissions.deviceaccess.siteaccess",
+    ];
+    await record(rev, { server });
+    await replica("old", { catalog: 21, status: true });
+    await replica("new", { catalog: 22, status: true });
+    const before = await grants.live(rev);
+    expect(before?.realms.server?.slice().sort()).toEqual([...server].sort());
+    await retirement.retireIsolatedPoints();
+    expect(await grants.live(rev)).toEqual(before);
+    await sql`UPDATE capybara.extension_replica_isolation SET catalog_version = 22,
+      heartbeat_at = now(), catalog_reported_at = now() WHERE replica_id = 'old'`.execute(raw);
+    await retirement.retireIsolatedPoints();
+    const after = await grants.live(rev);
+    expect(after?.retiredForcing.server?.slice().sort()).toEqual([...server].sort());
+    expect(after?.retiredKeys).toEqual([fullAccessKey("server")]);
   });
 
   it("retires the model provider reason only at catalog floor 18", async () => {

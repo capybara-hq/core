@@ -80,7 +80,7 @@ import {
   type ExtensionDbPoolControl,
   withExtensionCredential,
 } from "../db/extension-db-pool.js";
-import { kernelDb } from "../db/kernel-schema.js";
+import { type KernelSchemaDb, kernelDb } from "../db/kernel-schema.js";
 import { migrate } from "../db/migrator.js";
 import { createDb } from "../db/pool.js";
 import type { ServiceEventsBackend } from "../device-access/service-events.js";
@@ -186,6 +186,7 @@ import {
   warnUpgrades,
 } from "./instance.js";
 import {
+  assertIsolatedBootSection,
   assertIsolatedSection,
   type IsolatedSectionGrant,
   inProcessE2bRefused,
@@ -239,7 +240,6 @@ import {
   assertPlacementFits,
   BOOTSTRAP_PIN_MOVED,
   BootstrapPinMovedError,
-  bootAdmission,
   decidePlacement,
   deviceReviewDetail,
   type ExtensionTier,
@@ -259,6 +259,7 @@ import {
   testIsolatedPointsFor,
   testModelLoadMemberFor,
 } from "./isolation-test-seam.js";
+import { assertHostMigrationGrant, migrationHostServices } from "./migrate-lock.js";
 import { parseLoadGate } from "./org-levels.js";
 import {
   declaredDisplayName,
@@ -777,6 +778,16 @@ function isLoginNotReady(error: unknown): boolean {
   return error instanceof ApiError && error.code === "extension.db_login_not_ready";
 }
 
+function hasHostServices(source: IsolatedSource): boolean {
+  return (source.section.manifest.permissions?.deviceAccess?.hostServices?.length ?? 0) > 0;
+}
+
+function archiveKey(manifest: { name: string; version: string }, source: IsolatedSource): string {
+  if (!source.sha512)
+    throw new Error(`plugin ${manifest.name}: a host service archive requires a revision sha512`);
+  return revisionLeaseKey(manifest.name, { version: manifest.version, sha512: source.sha512 });
+}
+
 /**
  * Runs one extension's migrations (`migrationsDir` is the absolute migrations directory, undefined
  * when there are none) and returns the applied files, or undefined without migrations. The
@@ -784,6 +795,7 @@ function isLoginNotReady(error: unknown): boolean {
  * one runs them and the others then find them all applied.
  */
 async function migratePlugin(
+  db: KernelSchemaDb,
   connection: ExtensionDbConnection,
   manifest: ExtensionManifest,
   migrationsDir: string | undefined,
@@ -792,6 +804,16 @@ async function migratePlugin(
   archive?: IsolatedSource,
 ): Promise<{ schema: string; applied: string[] } | undefined> {
   if (!migrationsDir) return undefined;
+  // The initial admission predates login resolution. Recheck the exact archive before SQL
+  // on both the migration command and activation, including credential changes.
+  if (archive && hasHostServices(archive)) {
+    await assertHostMigrationGrant(
+      db,
+      manifest.name,
+      archiveKey(manifest, archive),
+      migrationHostServices(archive.section),
+    );
+  }
   const schema = pluginSchemaName(manifest.name);
   try {
     const { applied } = await migrate(
@@ -1150,79 +1172,75 @@ export class ExtensionHost {
     );
     for (const manifest of ordered) assertSecretsReachable(manifest);
     const identity = opts.extensionIdentity;
-    let toMigrate = ordered;
-    if (ordered.length > 0) {
-      const sets = await permissionSets(ordered, dirs, isolation);
-      const raw = createDb(opts.dbUrl, 1, () => {}, { connectTimeoutMs: opts.connectTimeoutMs });
-      const host = opts.isolationConfigured ? "available" : "not_configured";
-      const grants = new Map<string, AdmissionGrant>();
-      try {
-        for (const manifest of ordered) {
-          const facts = declaredRevisionFacts(
-            manifest,
-            sets.get(manifest.name) as PermissionSet,
-            isolation.get(manifest.name),
-          );
-          const own = await readLiveGrant(kernelDb(raw), {
-            ...facts.revision,
-            sha512: facts.revision.sha512 as string,
-          });
-          grants.set(
-            manifest.name,
-            admissionGrantOf(
-              revisionDecision(
-                facts,
-                { own },
-                host,
-                autoGrantRefusal(),
-                testIsolatedPointsFor(opts, facts.revision),
-              ),
+    if (!ordered.length) return [];
+    const sets = await permissionSets(ordered, dirs, isolation);
+    const raw = createDb(opts.dbUrl, 1, () => {}, { connectTimeoutMs: opts.connectTimeoutMs });
+    const host = opts.isolationConfigured ? "available" : "not_configured";
+    const grants = new Map<string, AdmissionGrant>();
+    try {
+      for (const manifest of ordered) {
+        const facts = declaredRevisionFacts(
+          manifest,
+          sets.get(manifest.name) as PermissionSet,
+          isolation.get(manifest.name),
+        );
+        const own = await readLiveGrant(kernelDb(raw), {
+          ...facts.revision,
+          sha512: facts.revision.sha512 as string,
+        });
+        grants.set(
+          manifest.name,
+          admissionGrantOf(
+            revisionDecision(
+              facts,
+              { own },
+              host,
+              autoGrantRefusal(),
+              testIsolatedPointsFor(opts, facts.revision),
             ),
-          );
-        }
-      } finally {
-        await raw.destroy();
+          ),
+        );
       }
       const decisions = planAdmission(ordered, grants);
       const pending = decisions.flatMap((d) => (d.action === "pending" ? [d.pending] : []));
       if (pending.length > 0) opts.onPending?.(pending);
       const skip = new Set(pending.map((p) => p.plugin));
-      toMigrate = ordered.filter((m) => !skip.has(m.name));
-    }
-    const out: { plugin: string; schema: string; applied: string[] }[] = [];
-    const waiting: string[] = [];
-    for (const manifest of toMigrate) {
-      const name = manifest.name;
-      let target: ExtensionDbConnection;
-      try {
-        target = await identity.resolve(name);
-      } catch (error) {
-        // the start gate's rule: no migration before the login is ready, never another login
-        if (!isLoginNotReady(error)) throw error;
-        waiting.push(name);
-        continue;
-      }
-      const source = isolation.get(name);
-      if (source) {
-        assertIsolatedSection(
-          source.section,
-          bootAdmission(source.section, testAdmissionFor(opts, name)),
+      const toMigrate = ordered.filter((m) => !skip.has(m.name));
+      const out: { plugin: string; schema: string; applied: string[] }[] = [];
+      const waiting: string[] = [];
+      for (const manifest of toMigrate) {
+        const name = manifest.name;
+        let target: ExtensionDbConnection;
+        try {
+          target = await identity.resolve(name);
+        } catch (error) {
+          // the start gate's rule: no migration before the login is ready, never another login
+          if (!isLoginNotReady(error)) throw error;
+          waiting.push(name);
+          continue;
+        }
+        const source = isolation.get(name);
+        if (source) {
+          assertIsolatedBootSection(source.section, testAdmissionFor(opts, name));
+        }
+        const r = await migratePlugin(
+          kernelDb(raw),
+          target,
+          source ? isolatedManifestOf(source.section) : manifest,
+          source?.section.migrations
+            ? join(source.root, packagePath(source.section.migrations))
+            : migrationsDirOf(manifest, dirs.get(name) as string),
+          opts.connectTimeoutMs,
+          source ? AbortSignal.timeout(opts.migrationTimeoutMs ?? 300_000) : undefined,
+          source,
         );
+        if (r) out.push({ plugin: manifest.name, ...r });
       }
-      const r = await migratePlugin(
-        target,
-        source ? isolatedManifestOf(source.section) : manifest,
-        source?.section.migrations
-          ? join(source.root, packagePath(source.section.migrations))
-          : migrationsDirOf(manifest, dirs.get(name) as string),
-        opts.connectTimeoutMs,
-        source ? AbortSignal.timeout(opts.migrationTimeoutMs ?? 300_000) : undefined,
-        source,
-      );
-      if (r) out.push({ plugin: manifest.name, ...r });
+      if (waiting.length > 0) opts.onLoginPending?.(waiting);
+      return out;
+    } finally {
+      await raw.destroy();
     }
-    if (waiting.length > 0) opts.onLoginPending?.(waiting);
-    return out;
   }
 
   /** Reads configured package identities for bootstrap without starting extension code. */
@@ -2140,7 +2158,7 @@ export class ExtensionHost {
       const test = testAdmissionFor(this.options, manifest.name);
       try {
         // the device realm of host services is checked at activation, from the live grant
-        assertIsolatedSection(isolated.section, bootAdmission(isolated.section, test));
+        assertIsolatedBootSection(isolated.section, test);
       } catch (cause) {
         await this.reportAdmissionRefusal(
           manifest.name,
@@ -2679,26 +2697,26 @@ export class ExtensionHost {
 
   /**
    * What the isolated admission of an instance start takes from its grant, read again at each
-   * start: a reload follows a revoked browser realm.
+   * start. A reload follows revocation of either the browser or the device realm.
    */
   private async isolatedGrantFor(spec: {
     manifest: { name: string; version: string };
-    sha256?: string | null | undefined;
+    source: ExtensionSource;
+    sha256: string | null;
     isolated?: IsolatedSource | undefined;
   }): Promise<IsolatedSectionGrant | undefined> {
     const isolated = spec.isolated;
     if (!isolated) return undefined;
     // a config-declared archive's grant is keyed by its revision, an install's by its package
     let grant: GrantSurface | undefined;
-    if (isolated.sha512 !== undefined) {
-      const key = revisionLeaseKey(spec.manifest.name, {
-        version: spec.manifest.version,
-        sha512: isolated.sha512,
-      });
+    // A config archive also has a package digest. Never use it as an install identity.
+    if (isolated.sha512 !== undefined || (spec.source === "config" && hasHostServices(isolated))) {
+      const key = archiveKey(spec.manifest, isolated);
       grant = (await readGrantSurfacesByLeaseKey(kernelDb(this.deps.db), [key])).get(key);
     } else if (spec.sha256) {
       grant = await readGrantSurfaceBySha256(kernelDb(this.deps.db), spec.sha256);
     } else {
+      if (hasHostServices(isolated)) throw new Error("Missing host service installation digest");
       return isolated.grant;
     }
     const granted = isolatedSectionGrant(
@@ -3764,14 +3782,10 @@ export class ExtensionHost {
     }
     if (a.isolated && decision.action !== "pending") {
       try {
-        // a config-declared archive's host services take the device realm from its live grant
-        // (#2278 L1: the boot check left it to activation; the seam's flags never give it)
+        // Neither a cached placement nor a declaration flag authorizes host services.
         assertIsolatedSection(
           a.isolated.section,
-          a.isolated.sha512 !== undefined &&
-            (a.isolated.section.manifest.permissions?.deviceAccess?.hostServices?.length ?? 0) > 0
-            ? await this.isolatedGrantFor({ manifest, isolated: a.isolated })
-            : a.isolated.grant,
+          hasHostServices(a.isolated) ? await this.isolatedGrantFor(a) : a.isolated.grant,
         );
         manifest = isolatedManifestOf(a.isolated.section);
       } catch (error) {
@@ -3945,6 +3959,7 @@ export class ExtensionHost {
             () => this.dbIdentity.candidates(name),
             (connection) =>
               migratePlugin(
+                kernelDb(this.deps.db),
                 connection,
                 manifest,
                 a.migrationsDir,
@@ -5907,8 +5922,7 @@ export class ExtensionHost {
           // a staged start reuses the convergence's admission, except the device realm of host
           // services, read again from the live grant (#2278 L5; the lease refuses per call too)
           grant:
-            stage &&
-            !(spec.isolated.section.manifest.permissions?.deviceAccess?.hostServices?.length ?? 0)
+            stage && !hasHostServices(spec.isolated)
               ? spec.isolated.grant
               : await this.isolatedGrantFor(spec),
           // the kernel's permission set (tables parsed from the migration SQL), never the author's

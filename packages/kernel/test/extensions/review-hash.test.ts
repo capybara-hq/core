@@ -140,8 +140,8 @@ describe("revisionReviewHash", () => {
       permissions: {},
     });
     const display = reviewDisplay(input({ set }));
-    expect(display.catalog).toBe(21);
-    expect(hash({ set })).not.toBe(revisionReviewHash({ ...display, catalog: 20 }));
+    expect(display.catalog).toBe(22);
+    expect(hash({ set })).not.toBe(revisionReviewHash({ ...display, catalog: 21 }));
     expect(display.execution).toMatchObject({
       server: "full-access",
       realms: { server: ["execution.provider.unsupported:device-provider@2:cloud"] },

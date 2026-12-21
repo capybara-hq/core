@@ -4,7 +4,6 @@ import { OFFICIAL_MARKETPLACE_ID } from "../../catalog/publisher-policy.js";
 import type { ExtensionBlobs } from "../blobs.js";
 import type { LoadedBootstrapManifest } from "../bootstrap-extra.js";
 import {
-  DEVICE_ACCESS_SEAM_ENTRY,
   deviceBrokerName,
   type ExecutionDecision,
   executionDecision,
@@ -626,10 +625,7 @@ export function assertPlacementFits(
     );
   }
   if (placement.decision.server.mode === "isolated") {
-    assertIsolatedSection(extension.section, {
-      ...isolatedSectionGrant(extension, grant),
-      ...(testIsolatedPoints?.includes(DEVICE_ACCESS_SEAM_ENTRY) && { deviceAccessFixture: true }),
-    });
+    assertIsolatedSection(extension.section, isolatedSectionGrant(extension, grant));
   }
 }
 
@@ -661,22 +657,6 @@ export function isolatedSectionGrant(
         placement.uncovered.device === undefined,
     }),
   };
-}
-
-/**
- * The admission a config-declared archive is checked with before any grant is read (its boot and
- * migrate checks; tests only, under the seam's `deviceAccessFixture`): the device realm of its host
- * services is left to activation, whose admission reads the live grant ({@link isolatedSectionGrant}
- * through `isolatedGrantFor`) and refuses without it (#2278 L1). Never stored as a grant: the
- * declared archive keeps only the seam's flags.
- */
-export function bootAdmission(
-  section: Pick<PluginExtensionSection, "manifest">,
-  test: IsolatedSectionGrant | undefined,
-): IsolatedSectionGrant | undefined {
-  const host = (section.manifest.permissions?.deviceAccess?.hostServices?.length ?? 0) > 0;
-  if (!host || test?.deviceAccessFixture !== true) return test;
-  return { ...test, deviceFullAccess: true };
 }
 
 /**

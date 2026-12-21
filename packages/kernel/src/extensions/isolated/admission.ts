@@ -474,8 +474,6 @@ export interface IsolatedSectionGrant {
   pushProviderFixture?: true;
   /** No-op since catalog 15. Kept for existing isolation harness callers. */
   objectStoreFixture?: true;
-  /** Test-only until the device access marking. */
-  deviceAccessFixture?: true;
   /**
    * The live grant covers the device realm the host services force. Only then
    * may an isolated server declare `hostServices`. Only from the grant
@@ -535,6 +533,21 @@ export function assertIsolatedSection(
   grant: IsolatedSectionGrant = {},
   deviceTransports: readonly DeviceTransport[] = ISOLATED_DEVICE_TRANSPORTS,
 ): void {
+  if (
+    (section.manifest.permissions?.deviceAccess?.hostServices?.length ?? 0) > 0 &&
+    grant.deviceFullAccess !== true
+  )
+    throw new Error("This extension declares a capability that requires trusted execution");
+  assertIsolatedBootSection(section, grant, deviceTransports);
+}
+
+/** Config archives are checked before reading grants. Activation must call assertIsolatedSection
+ * with the current revision's device realm before starting any child. */
+export function assertIsolatedBootSection(
+  section: PluginExtensionSection,
+  grant: IsolatedSectionGrant = {},
+  deviceTransports: readonly DeviceTransport[] = ISOLATED_DEVICE_TRANSPORTS,
+): void {
   const { manifest, client } = section;
   const mismatched = secretMarkMismatches(section);
   if (mismatched.length > 0) {
@@ -587,10 +600,6 @@ export function assertIsolatedSection(
       (route) => !Object.hasOwn(ISOLATED_SURFACE_SINCE, `permissions.http.${route.access}`),
     ) ||
     (permissions?.dialIn && !deviceProvider) ||
-    (permissions?.deviceAccess &&
-      (grant.deviceAccessFixture !== true ||
-        ((permissions.deviceAccess.hostServices?.length ?? 0) > 0 &&
-          grant.deviceFullAccess !== true))) ||
     // raw egress opens its own connections: only the server full-access realm carries it
     permissions?.fullAccess?.rawEgress ||
     // a secret no reviewed broker uses would have to reach the child (3.3a prerequisite (b))
