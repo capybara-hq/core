@@ -126,7 +126,7 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 // 0304 (2026-12-21) adds device_e2b_backstop. Org-owned scheduling metadata has no
 // account reference and cascades with its intent. Receipt functions add no subject data.
 // 0306 keeps platform engine, probe and opaque recovery identity across org deletion.
-// Sightings cascade with allocations. Binding and incarnation pins add no account references.
+// Sightings cascade with allocations. Device loss, binding and incarnation pins add no account references.
 // The fingerprint includes relation/column identities and ordered PK, UNIQUE and inbound/outbound FK
 // columns and actions, including FKs from outside the kernel schema.
 export async function orgCatalogDrift(db: KernelSchemaDb): Promise<string | undefined> {
@@ -158,5 +158,5 @@ WITH catalog AS (
 SELECT md5(string_agg(entry, chr(10) ORDER BY entry COLLATE "C")) AS fingerprint FROM catalog
 `.execute(db);
 
-  return rows[0]?.fingerprint === "bef1eb3786dcb0dd68d47e9590607ca0" ? undefined : "schema-drift";
+  return rows[0]?.fingerprint === "c3fad2a7573f817d0638211e21429868" ? undefined : "schema-drift";
 }

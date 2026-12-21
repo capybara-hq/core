@@ -1,4 +1,5 @@
 import { sql } from "kysely";
+import type { KernelSchemaDb } from "../../db/kernel-schema.js";
 import { recordOrphan, retireCloud, strandAllocation } from "../../erasure/cloud-outcomes.js";
 import type { KernelDb } from "../../infra/database/kernel-db.js";
 import { asPlatform } from "../../infra/database/org-scope.js";
@@ -47,6 +48,13 @@ export function strandCluster(db: KernelDb, engineId: string, deploymentId: stri
       if (devices.has(key)) continue;
       devices.add(key);
       await db
+        .updateTable("devices")
+        .set({ kubernetes_lost_allocation_id: a.allocation_id })
+        .where("org_id", "=", a.org_id)
+        .where("id", "=", a.device_id)
+        .where("provider", "=", provider)
+        .execute();
+      await db
         .updateTable("device_instances")
         .set({
           fs_status: "lost",
@@ -91,4 +99,32 @@ export function strandCluster(db: KernelDb, engineId: string, deploymentId: stri
       lookups: lookups.length,
     };
   });
+}
+
+// d and x are the device and its current instance. Expiring orphan records cannot
+// authorize reset or erasure. Both callers lock the device before consuming this proof.
+export const kubernetesLossProof = sql<boolean>`
+ d.provider='device-kubernetes' AND d.engine_unauthorized_at IS NOT NULL
+ AND x.provider=d.provider AND x.fs_status='lost' AND x.status='none'
+ AND x.handle IS NULL AND x.fs_handle IS NULL AND x.prev_provider IS NULL AND x.prev_handle IS NULL
+ AND EXISTS (
+   SELECT FROM capybara.device_provider_allocations a JOIN capybara.device_kubernetes_engines e
+   ON e.engine_id::text=a.engine_id AND e.deployment_id::text=a.deployment_id
+   WHERE a.org_id=d.org_id AND a.device_id=d.id AND a.provider=d.provider
+     AND a.allocation_id=d.kubernetes_lost_allocation_id AND a.state='retired'
+     AND e.retired_at IS NOT NULL AND e.retired_reason='cluster_lost')
+ AND NOT EXISTS (SELECT FROM capybara.device_provider_allocations a
+   WHERE a.org_id=d.org_id AND a.device_id=d.id AND (a.state<>'retired' OR a.provider<>d.provider))
+ AND NOT EXISTS (SELECT FROM capybara.device_provider_stop_evidence s
+   WHERE s.org_id=d.org_id AND s.device_id=d.id AND s.settled_at IS NULL AND s.retired_at IS NULL)`;
+
+export async function hasKubernetesClusterLoss(
+  db: KernelSchemaDb,
+  orgId: string,
+  deviceId: string,
+): Promise<boolean> {
+  const result = await sql`SELECT FROM capybara.devices d JOIN capybara.device_instances x
+ ON x.org_id=d.org_id AND x.device_id=d.id
+ WHERE d.org_id=${orgId} AND d.id=${deviceId} AND ${kubernetesLossProof}`.execute(db);
+  return result.rows.length === 1;
 }

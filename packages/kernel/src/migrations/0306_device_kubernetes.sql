@@ -276,3 +276,18 @@ BEGIN
   RETURN NEW;
 END
 $$;
+
+-- Retain the exact loss anchor until explicit reset or org handoff. No FK: org erasure
+-- deletes allocations before devices and preserves the handoff on the private request.
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS kubernetes_lost_allocation_id uuid
+  CHECK (kubernetes_lost_allocation_id IS NULL OR
+    (provider IS NOT DISTINCT FROM 'device-kubernetes' AND engine_unauthorized_at IS NOT NULL));
+
+CREATE TABLE IF NOT EXISTS device_kubernetes_probe_cleanup (
+  deployment_id text NOT NULL,
+  cluster_uid text NOT NULL,
+  namespace text NOT NULL,
+  run_id uuid PRIMARY KEY,
+  objects jsonb NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);

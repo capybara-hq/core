@@ -1441,6 +1441,7 @@ export interface DevicesTable {
   logged_out_at: TsNullable;
   /** 0293: when the cloud key that created it was retired as dead (`device.engine_unauthorized`). */
   engine_unauthorized_at: TsNullable;
+  kubernetes_lost_allocation_id: NullableText;
   created_at: Ts;
   updated_at: Ts;
   deleted_at: TsNullable;
