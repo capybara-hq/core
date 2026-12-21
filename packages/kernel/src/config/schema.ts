@@ -654,6 +654,15 @@ export const KernelConfigSchema = z.strictObject({
         ),
       isolation: z
         .strictObject({
+          runtime: z
+            .enum(["userns", "runsc"])
+            .default("userns")
+            .meta(
+              meta({
+                description:
+                  "Extension isolation runtime required from the guard. Use userns on the dedicated Engine or runsc with --oci-seccomp on the shared Engine.",
+              }),
+            ),
           engineUrl: z
             .url({ protocol: /^http$/ })
             .refine((value) => {

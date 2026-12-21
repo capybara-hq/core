@@ -52,6 +52,7 @@ let bootstrap: ReturnType<typeof deferred<Buffer>>;
 let candidates: Socket[];
 let requests: string[];
 let options: Record<string, unknown>;
+let runtimeFacts: object;
 let securityOptions: string[];
 let imageVolumes: Record<string, object> | null;
 let createWarning: string[];
@@ -97,6 +98,7 @@ beforeEach(async () => {
   packageRoot = join(root, "package");
   await mkdir(packageRoot);
   postgresSocket = join(root, `.pg-${SANDBOX_ID}.5432`);
+  runtimeFacts = {};
   requests = [];
   worker = undefined;
   workerReady = deferred<Socket>();
@@ -139,6 +141,7 @@ beforeEach(async () => {
           CpuCfsQuota: true,
           PidsLimit: true,
           SecurityOptions: securityOptions,
+          ...runtimeFacts,
         }),
       );
     } else if (path.startsWith("/images/")) {
@@ -255,6 +258,25 @@ describe("supervisor readiness checks (plan task 1.4j)", () => {
       allowInsecureLoopback: false,
       ...over,
     });
+
+  it("requires matching runsc guard evidence without relaxing cgroups or seccomp", async () => {
+    const runsc = () => probe({ runtime: "runsc" });
+    expect(await runsc()).toMatchObject({ check: "engine_runtime" });
+    securityOptions = ["name=seccomp,profile=builtin"];
+    runtimeFacts = {
+      ExtensionRuntime: "runsc",
+      Runtimes: { runsc: { path: "runsc", runtimeArgs: ["--oci-seccomp"] } },
+    };
+    expect(await runsc()).toEqual({ ok: true });
+    expect(await probe()).toMatchObject({ check: "engine_runtime" });
+    securityOptions.push("name=selinux");
+    expect(await runsc()).toMatchObject({ check: "engine_runtime" });
+    securityOptions = [];
+    expect(await runsc()).toMatchObject({ check: "engine_runtime" });
+    securityOptions = ["name=seccomp,profile=builtin"];
+    runtimeFacts = { ...runtimeFacts, PidsLimit: false };
+    expect(await runsc()).toMatchObject({ check: "engine_runtime" });
+  });
 
   it("passes every check on a ready supervisor", async () => {
     expect(await probe()).toEqual({ ok: true });

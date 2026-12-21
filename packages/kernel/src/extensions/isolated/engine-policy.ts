@@ -89,7 +89,9 @@ export function extensionContainerOptions(
   owner: string,
   cls: SandboxClass,
   capacity: GuardCapacity,
+  runtime: EngineRuntime = "userns",
 ) {
+  if (runtime !== "runsc" && runtime !== "userns") throw new Error("Invalid extension runtime");
   const resources = capacity.classes[cls];
   return {
     Image: image,
@@ -99,9 +101,9 @@ export function extensionContainerOptions(
     Entrypoint: ["/usr/local/bin/node", "/app/sandbox-entry.mjs"],
     Labels: { [SANDBOX_LABEL]: "1", [OWNER_LABEL]: owner, [CLASS_LABEL]: cls },
     // Only the guard builds PID 1's arguments. The worker starts with a separate argv and env.
-    Cmd: [resources.memoryBytes, resources.nanoCpus, capacity.budgetBytes, capacity.nodeCpus].map(
-      String,
-    ),
+    Cmd: [resources.memoryBytes, resources.nanoCpus, capacity.budgetBytes, capacity.nodeCpus]
+      .map(String)
+      .concat(runtime === "runsc" ? ["engine-runsc"] : []),
     Env: [],
     Healthcheck: { Test: ["NONE"] },
     OpenStdin: true,
@@ -111,6 +113,7 @@ export function extensionContainerOptions(
     AttachStderr: true,
     Tty: false,
     HostConfig: {
+      ...(runtime === "runsc" && { Runtime: "runsc" }),
       AutoRemove: true,
       NetworkMode: "none",
       IpcMode: "none",
@@ -141,4 +144,60 @@ export function extensionContainerOptions(
       Mounts: mounts,
     },
   };
+}
+
+export type EngineRuntime = "userns" | "runsc";
+
+export interface EngineInfo {
+  ExtensionRuntime?: EngineRuntime;
+  Runtimes?: {
+    runsc?: { path?: string; runtimeArgs?: string[]; runtimeType?: unknown; options?: unknown };
+  };
+  OSType?: string;
+  CgroupDriver?: string;
+  CgroupVersion?: string;
+  SecurityOptions?: string[];
+  CpuCfsQuota?: boolean;
+  CpuCfsPeriod?: boolean;
+  MemoryLimit?: boolean;
+  SwapLimit?: boolean;
+  PidsLimit?: boolean;
+}
+
+/** Both profiles require the same resource controllers and Docker's built-in seccomp. */
+export function supportsEngineRuntime(
+  info: EngineInfo | undefined,
+  runtime: EngineRuntime,
+): boolean {
+  const security = info?.SecurityOptions;
+  if (
+    info?.OSType !== "linux" ||
+    info.CgroupVersion !== "2" ||
+    info.CpuCfsQuota !== true ||
+    info.CpuCfsPeriod !== true ||
+    info.MemoryLimit !== true ||
+    info.SwapLimit !== true ||
+    info.PidsLimit !== true ||
+    !Array.isArray(security) ||
+    !security.every((option) => typeof option === "string") ||
+    !security.includes("name=seccomp,profile=builtin")
+  )
+    return false;
+  if (runtime === "userns")
+    return (
+      security.includes("name=userns") ||
+      (security.includes("name=rootless") && info.CgroupDriver === "systemd")
+    );
+  const runsc = info.Runtimes?.runsc;
+  return (
+    runtime === "runsc" &&
+    !security.some((option) => option.split(",").includes("name=selinux")) &&
+    typeof runsc?.path === "string" &&
+    runsc.path.trim().length > 0 &&
+    runsc.runtimeType === undefined &&
+    runsc.options === undefined &&
+    Array.isArray(runsc.runtimeArgs) &&
+    runsc.runtimeArgs.length === 1 &&
+    runsc.runtimeArgs[0] === "--oci-seccomp"
+  );
 }

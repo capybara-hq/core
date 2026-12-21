@@ -16,6 +16,27 @@ import { KernelConfigSchema, meta } from "../../src/config/schema.js";
 const masterKey = Buffer.alloc(32, 1).toString("base64");
 
 describe("configFields", () => {
+  it("defaults to userns and accepts only explicit isolation runtime names", () => {
+    const input = {
+      db: { url: "postgres://a" },
+      redis: { url: "redis://a" },
+      masterKey,
+      extensionHost: {
+        isolation: {
+          image: `sha256:${"a".repeat(64)}`,
+          engineUrl: "http://guard:2375",
+          socketDir: "/stage",
+        },
+      },
+    };
+    const load = (runtime: string) =>
+      resolveConfig(input, { CAPYBARA_EXTENSION_HOST__ISOLATION__RUNTIME: runtime }).extensionHost
+        .isolation?.runtime;
+    expect(resolveConfig(input, {}).extensionHost.isolation?.runtime).toBe("userns");
+    expect(load("runsc")).toBe("runsc");
+    for (const runtime of ["runc", "engine-runsc", "kubernetes", "null", ""])
+      expect(() => load(runtime)).toThrow();
+  });
   it("lists the leaf fields with their hot / secret marks from the schema meta", () => {
     const fields = configFields(KernelConfigSchema);
     const byPath = new Map(fields.map((f) => [f.path, f.meta]));

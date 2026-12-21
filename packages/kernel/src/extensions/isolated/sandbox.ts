@@ -32,6 +32,8 @@ import { MAX_STAGED_ARCHIVE, MAX_STAGED_UNPACKED } from "./engine-binds.js";
 import {
   ATTACH_QUERY,
   CONTAINER_ID,
+  type EngineInfo,
+  type EngineRuntime,
   EXTENSION_ENGINE_API,
   EXTENSION_ENGINE_CAPACITY_CODE,
   EXTENSION_ENGINE_CAPACITY_KINDS,
@@ -44,6 +46,7 @@ import {
   rpcStageName,
   SANDBOX_LABEL,
   SHA256,
+  supportsEngineRuntime,
 } from "./engine-policy.js";
 import type { UpstreamTarget } from "./pg-upstream.js";
 import { PgUpstreamConfigError, resolveUpstreamTarget } from "./pg-upstream-target.js";
@@ -64,6 +67,7 @@ export interface ExtensionSandboxOptions {
   session?: string;
   /** The private restricted HTTP Engine API proxy origin. */
   engineUrl: string;
+  runtime?: EngineRuntime | undefined;
   /** The operator-reviewed, preloaded immutable image digest or image ID. */
   image: string;
   /** The verified package tree at the same absolute path on the daemon host. */
@@ -256,18 +260,6 @@ class Engine {
   }
 }
 
-interface EngineInfo {
-  OSType?: string;
-  CgroupDriver?: string;
-  CgroupVersion?: string;
-  SecurityOptions?: string[];
-  CpuCfsQuota?: boolean;
-  CpuCfsPeriod?: boolean;
-  MemoryLimit?: boolean;
-  SwapLimit?: boolean;
-  PidsLimit?: boolean;
-}
-
 interface StoppedContainer {
   Id?: string;
   State?: string;
@@ -325,6 +317,7 @@ export async function sweepExtensionSandboxOrphans(engineUrl: string): Promise<v
  */
 export async function probeExtensionSandboxChecks(isolation: {
   engineUrl: string;
+  runtime?: EngineRuntime | undefined;
   image: string;
   socketDir: string;
   /** `extensionHost.isolation.postgresSocket`; absent: the upstream follows `databaseUrl`. */
@@ -350,7 +343,7 @@ export async function probeExtensionSandboxChecks(isolation: {
     return failed("guard_reachability", err);
   }
   try {
-    assertEngineRuntime(info);
+    assertEngineRuntime(info, isolation.runtime);
   } catch (err) {
     return failed("engine_runtime", err);
   }
@@ -386,28 +379,22 @@ export async function probeExtensionSandboxChecks(isolation: {
   return { ok: true };
 }
 
-async function checkEngine(engine: Engine, image: string, signal?: AbortSignal): Promise<void> {
+async function checkEngine(
+  engine: Engine,
+  image: string,
+  runtime: EngineRuntime | undefined,
+  signal?: AbortSignal,
+): Promise<void> {
   const info = await engine.json<EngineInfo>("GET", "/info", [200], undefined, signal);
-  assertEngineRuntime(info);
+  assertEngineRuntime(info, runtime);
   await checkImage(engine, image, signal);
 }
 
-function assertEngineRuntime(info: EngineInfo | undefined): void {
-  const security = new Set(info?.SecurityOptions ?? []);
-  if (
-    info?.OSType !== "linux" ||
-    info.CgroupVersion !== "2" ||
-    !info.CpuCfsQuota ||
-    !info.CpuCfsPeriod ||
-    !info.MemoryLimit ||
-    !info.SwapLimit ||
-    !info.PidsLimit ||
-    !security.has("name=seccomp,profile=builtin") ||
-    !(
-      security.has("name=userns") ||
-      (security.has("name=rootless") && info.CgroupDriver === "systemd")
-    )
-  ) {
+function assertEngineRuntime(
+  info: EngineInfo | undefined,
+  runtime: EngineRuntime = "userns",
+): void {
+  if ((info?.ExtensionRuntime ?? "userns") !== runtime || !supportsEngineRuntime(info, runtime)) {
     throw new ExtensionSandboxError(
       "The Docker daemon does not provide mandatory extension isolation",
     );
@@ -727,7 +714,7 @@ export async function startExtensionSandbox(
   let channel: Duplex | undefined;
   let lane: Awaited<ReturnType<typeof listenForLane>> | undefined;
   try {
-    await checkEngine(engine, options.image, options.signal);
+    await checkEngine(engine, options.image, options.runtime, options.signal);
     lane = await listenForLane(staging, name);
     const listener = lane;
     launching = true;
@@ -737,6 +724,7 @@ export async function startExtensionSandbox(
       [201],
       {
         digest,
+        ...(options.runtime === "runsc" && { runtime: options.runtime }),
         incarnation: options.session ?? SANDBOX_OWNER,
         class: options.laneClass,
         priority: options.priority,

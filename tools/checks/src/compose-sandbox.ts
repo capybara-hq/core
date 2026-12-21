@@ -5,12 +5,14 @@ import type { Finding } from "./source.js";
 
 /**
  * The Compose models the check renders, each a base file and the overlays loaded after it, as an
- * operator runs them: the quickstart alone, and an isolation host (the isolated extension tier and
+ * operator runs them: the quickstart alone, the single-Engine runsc overlay, and an isolation host (the isolated extension tier and
  * its host settings). `compose.dev.yaml` is local development only (it publishes the proxy on
  * 127.0.0.1 on purpose) and is not a deployment model.
  */
+const RUNSC_OVERLAY = "docker/compose.extension-runsc.yaml";
 export const SANDBOX_MODELS: readonly (readonly string[])[] = [
   ["docker/compose.yaml"],
+  ["docker/compose.yaml", RUNSC_OVERLAY],
   [
     "docker/compose.yaml",
     "docker/compose.extension-isolation.yaml",
@@ -85,7 +87,7 @@ interface Service {
   capAdd: string[];
   securityOpt: string[];
   /** Environment variable names, merged. */
-  env: Set<string>;
+  env: Map<string, unknown>;
   /** By target, as Compose merges them. */
   mounts: Map<string, Mount>;
 }
@@ -145,7 +147,7 @@ async function render(root: string, files: readonly string[]): Promise<Model> {
           capDrop: [],
           capAdd: [],
           securityOpt: [],
-          env: new Set(),
+          env: new Map(),
           mounts: new Map(),
         };
         model.services.set(name, service);
@@ -162,9 +164,12 @@ async function render(root: string, files: readonly string[]): Promise<Model> {
       if (Array.isArray(svc.security_opt))
         service.securityOpt.push(...svc.security_opt.map(String));
       if (Array.isArray(svc.environment))
-        for (const entry of svc.environment) service.env.add(String(entry).split("=")[0] ?? "");
+        for (const entry of svc.environment) {
+          const [key, ...value] = String(entry).split("=");
+          service.env.set(key ?? "", value.join("="));
+        }
       else if (isObject(svc.environment))
-        for (const key of Object.keys(svc.environment)) service.env.add(key);
+        for (const [key, value] of Object.entries(svc.environment)) service.env.set(key, value);
       for (const entry of Array.isArray(svc.volumes) ? svc.volumes : []) {
         const mount = mountOf(entry);
         if (mount) service.mounts.set(mount.target, mount);
@@ -209,8 +214,8 @@ const reaches = (networks: string[], name: string) =>
  * - `compose-sandbox-internal`: the `sandbox` network keeps `internal: true`;
  * - `compose-sandbox-members`: its members are exactly api, worker, gateway and sandbox-proxy;
  * - `compose-sandbox-guard-network`: the guard is on no network (`network_mode: none`);
- * - `compose-sandbox-socket`: only the guard mounts the host Docker socket, and it does, the socket
- *   itself: a parent directory (`/`, `/var`, `/var/run`, `/run`) counts as the socket;
+ * - `compose-sandbox-socket`: only the device guard and the opt-in runsc guard mount the host Docker socket directly.
+ *   A parent mount is forbidden: a parent directory (`/`, `/var`, `/var/run`, `/run`) counts as the socket;
  * - `compose-sandbox-read-only`: sandbox-proxy and both Engine guards keep `read_only: true`;
  * - `compose-sandbox-guard-socket`: only sandbox-proxy, the guard and its one-shot mount the
  *   guard's socket volume;
@@ -218,7 +223,7 @@ const reaches = (networks: string[], name: string) =>
  *   default is: the variable only turns the route off);
  * - `compose-sandbox-groups`: sandbox-proxy joins exactly the socket group 10005, the guard the
  *   Docker socket's group (CAPYBARA_DOCKER_GID) and at most the probe group 10006; nobody else
- *   joins 10005 or the Docker group, and only extension-engine-guard joins K's group 10004;
+ *   joins 10005 or the Docker group (except the runsc guard for Docker), and only extension-engine-guard joins K's group 10004;
  * - `compose-sandbox-test-source`: no service sets DEVICE_ENGINE_ALLOW_MISSING_SOURCE_FOR_TESTS;
  * - `compose-sandbox-one-shot-caps`: device-engine-guard-volumes drops ALL, adds exactly CHOWN,
  *   FOWNER, DAC_OVERRIDE and FSETID, and sets no-new-privileges;
@@ -283,9 +288,27 @@ export async function checkComposeSandbox(root: string): Promise<Finding[]> {
       add("compose-sandbox-guard-network", `${GUARD} must be on no network (network_mode: none)`);
     for (const [name, service] of model.services) {
       const mounts = [...service.mounts.values()];
+      const sharedGuard = files.includes(RUNSC_OVERLAY) && name === "extension-engine-guard";
+      if (
+        sharedGuard &&
+        (service.env.get("EXTENSION_ENGINE_RUNTIME") !== "runsc" ||
+          !mounts.some(
+            (m) =>
+              m.target === "/run/extension-engine/engine.sock" &&
+              m.source === "/var/run/docker.sock",
+          ))
+      )
+        add(
+          "compose-sandbox-socket",
+          `${name} must select runsc and mount the shared Engine socket`,
+        );
       for (const m of mounts) {
         const kind = dockerSocketMount(m.source);
-        if (kind && name !== GUARD)
+        if (
+          kind &&
+          name !== GUARD &&
+          !(sharedGuard && kind === "socket" && m.target === "/run/extension-engine/engine.sock")
+        )
           add(
             "compose-sandbox-socket",
             `${name} mounts ${m.source}, which exposes the host Docker socket; only ${GUARD} may mount the socket (sandbox-proxy reaches it through the guard)`,
@@ -334,6 +357,9 @@ export async function checkComposeSandbox(root: string): Promise<Finding[]> {
             "compose-sandbox-groups",
             `${GUARD} joins ${other.join(", ")}: only the Docker socket's group and ${PROBE_GROUP}`,
           );
+      } else if (sharedGuard) {
+        if (!groups.some(isDockerGroup))
+          add("compose-sandbox-groups", `${name} must join the shared Engine socket group`);
       } else if (groups.some(isDockerGroup))
         add("compose-sandbox-groups", `${name} joins the Docker socket's group: only ${GUARD} may`);
       if (joins(KEY_GROUP) && name !== "extension-engine-guard")
