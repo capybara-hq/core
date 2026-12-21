@@ -1,0 +1,168 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "required": ["images", "secrets", "gateway"],
+  "properties": {
+    "publicUrl": { "type": "string", "pattern": "^(https?://[^/?#]+)?$" },
+    "cookieSecure": { "type": "boolean" },
+    "deploymentId": { "type": "string" },
+    "imagePullSecrets": { "type": "array" },
+    "imagePullPolicy": { "enum": ["Always", "IfNotPresent", "Never"] },
+    "images": {
+      "type": "object",
+      "required": ["api", "worker", "gateway", "web"],
+      "additionalProperties": false,
+      "properties": {
+        "api": { "$ref": "#/definitions/image" },
+        "worker": { "$ref": "#/definitions/image" },
+        "gateway": { "$ref": "#/definitions/image" },
+        "web": { "$ref": "#/definitions/image" }
+      }
+    },
+    "config": { "type": "object" },
+    "postgresCA": {
+      "type": "object",
+      "properties": {
+        "existingConfigMap": { "type": "string" },
+        "existingSecret": { "type": "string" },
+        "key": { "type": "string", "minLength": 1 }
+      }
+    },
+    "secrets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "masterKey": { "$ref": "#/definitions/secretRef" },
+        "dbUrl": { "$ref": "#/definitions/secretRef" },
+        "dbProvisionerUrl": { "$ref": "#/definitions/secretRef" },
+        "redisUrl": { "$ref": "#/definitions/secretRef" },
+        "dbMigrationUrl": { "$ref": "#/definitions/secretRef" },
+        "setupToken": { "$ref": "#/definitions/secretRef" },
+        "engineGuardCallerSecret": { "$ref": "#/definitions/secretRef" },
+        "extra": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "env", "existingSecret", "key"],
+            "additionalProperties": false,
+            "properties": {
+              "name": { "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" },
+              "env": {
+                "type": "string",
+                "pattern": "^CAPYBARA_[A-Z0-9_]+$",
+                "not": { "pattern": "_FILE$" }
+              },
+              "existingSecret": { "type": "string", "minLength": 1 },
+              "key": { "type": "string", "minLength": 1 },
+              "roles": {
+                "type": "array",
+                "items": { "enum": ["api", "worker", "gateway", "migrate"] }
+              }
+            }
+          }
+        },
+        "extensionEnv": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "existingSecret", "key"],
+            "additionalProperties": false,
+            "properties": {
+              "name": { "type": "string", "pattern": "^CAPYBARA_EXTENSION_CONFIG__[A-Z0-9_]+$" },
+              "existingSecret": { "type": "string", "minLength": 1 },
+              "key": { "type": "string", "minLength": 1 },
+              "roles": {
+                "type": "array",
+                "items": { "enum": ["api", "worker", "gateway", "migrate"] }
+              }
+            }
+          }
+        }
+      }
+    },
+    "api": { "$ref": "#/definitions/role" },
+    "worker": { "$ref": "#/definitions/role" },
+    "web": { "$ref": "#/definitions/role" },
+    "gateway": {
+      "type": "object",
+      "properties": {
+        "replicas": { "type": "integer", "minimum": 2 },
+        "autoscaling": false
+      }
+    },
+    "terminationGracePeriodSeconds": { "type": "integer", "minimum": 40 },
+    "migrations": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "backoffLimit": { "type": "integer", "minimum": 0 },
+        "activeDeadlineSeconds": { "type": "integer", "minimum": 60 },
+        "approveBootstrap": { "type": "boolean" },
+        "admin": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "login": { "type": "string", "minLength": 1 },
+            "displayName": { "type": "string", "minLength": 1 },
+            "passwordSecret": { "$ref": "#/definitions/secretRef" }
+          }
+        }
+      }
+    },
+    "networkPolicy": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "api": { "type": "object", "properties": { "extraFrom": { "type": "array" } } },
+        "gateway": { "type": "object", "properties": { "ingressFrom": { "type": "array" } } },
+        "extraIngress": { "type": "array" },
+        "gatewayExtraIngress": { "type": "array" },
+        "egress": { "type": "array" }
+      }
+    },
+    "ingress": { "type": "object" },
+    "isolation": { "type": "object", "properties": { "enabled": { "type": "boolean" } } },
+    "devices": { "type": "object", "properties": { "enabled": { "type": "boolean" } } }
+  },
+  "definitions": {
+    "image": {
+      "type": "object",
+      "required": ["repository", "digest"],
+      "properties": {
+        "repository": { "type": "string", "minLength": 1, "not": { "pattern": "[:@]sha256|@" } },
+        "digest": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" }
+      }
+    },
+    "secretRef": {
+      "type": "object",
+      "required": ["existingSecret", "key"],
+      "properties": {
+        "existingSecret": { "type": "string" },
+        "key": { "type": "string", "minLength": 1 }
+      }
+    },
+    "role": {
+      "type": "object",
+      "properties": {
+        "replicas": { "type": "integer", "minimum": 1 },
+        "autoscaling": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "minReplicas": { "type": "integer", "minimum": 1 },
+            "maxReplicas": { "type": "integer", "minimum": 1 },
+            "targetCPUUtilizationPercentage": { "type": "integer", "minimum": 1, "maximum": 100 }
+          }
+        },
+        "podDisruptionBudget": { "type": "object" },
+        "resources": {
+          "type": "object",
+          "required": ["requests"],
+          "properties": {
+            "requests": { "type": "object", "required": ["cpu"] }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,8 @@
+# The smallest complete input: every required value, with names of Secrets that exist in the
+# cluster. Used by lint and by the rendered snapshots (docker/helm/render-snapshots.sh).
+publicUrl: https://capybara.example.com
+secrets:
+  masterKey: { existingSecret: capybara-master-key, key: master-key }
+  dbUrl: { existingSecret: capybara-db, key: url }
+  dbProvisionerUrl: { existingSecret: capybara-db, key: provisioner-url }
+  redisUrl: { existingSecret: capybara-redis, key: url }

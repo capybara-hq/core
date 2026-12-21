@@ -103,7 +103,11 @@ export function resolveConfig(raw: unknown, env: NodeJS.ProcessEnv): KernelConfi
       const paths = parsed.error.issues.flatMap((issue) =>
         issue.code === "unrecognized_keys"
           ? issue.keys.map((key) => [...issue.path, key].join("."))
-          : [issue.path.join(".")],
+          : [
+              issue.code === "custom" && issue.params?.publicSuffixWildcard
+                ? `${issue.path.join(".")}: ${issue.message}`
+                : issue.path.join("."),
+            ],
       );
       throw new ConfigError(`invalid configuration: ${paths.join(", ")}`);
     }

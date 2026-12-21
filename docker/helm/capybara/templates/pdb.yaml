@@ -1,0 +1,19 @@
+{{- /* A budget on a single replica would block every node drain: only for two or more. */}}
+{{- range $role := list "api" "worker" "gateway" "web" }}
+{{- $cfg := index $.Values $role }}
+{{- if and $cfg.podDisruptionBudget.enabled (ge (int (include "capybara.minReplicas" (dict "cfg" $cfg))) 2) }}
+{{- $ctx := dict "root" $ "component" $role }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "capybara.fullname" $ }}-{{ $role }}
+  labels:
+    {{- include "capybara.labels" $ctx | nindent 4 }}
+spec:
+  minAvailable: {{ $cfg.podDisruptionBudget.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "capybara.selectorLabels" $ctx | nindent 6 }}
+{{- end }}
+{{- end }}

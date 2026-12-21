@@ -28,6 +28,7 @@ import { ownerRefusalOpts } from "./machine-write-roots.js";
 import { NetworkGrants } from "./network-grants.js";
 import { assertAuthorityHeld, PermissionAuthorityLock } from "./permission-authority-lock.js";
 import { PermissionFacts } from "./permission-facts.js";
+import { effectiveHosts } from "./public-network.js";
 import { withinDirectory } from "./review/permission-candidate.js";
 
 /**
@@ -97,7 +98,7 @@ export function baselineRules(
     publicNetwork:
       declarations.owner || network.kind === "open-public"
         ? "open"
-        : { allowlist: [...network.hosts] },
+        : { allowlist: effectiveHosts(network.hosts) },
   });
 }
 

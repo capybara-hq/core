@@ -12,6 +12,13 @@ export function parseWithZod<S extends z.ZodType>(schema: S, value: unknown): z.
   throw new ApiError(
     "validation_failed",
     "Request validation failed",
-    r.error.issues.map((i) => ({ path: i.path.map(String).join("."), message: i.message })),
+    r.error.issues.map((i) => ({
+      path: i.path.map(String).join("."),
+      message: i.message,
+      // Only expose this validated pattern, never arbitrary refinement parameters.
+      ...(i.code === "custom" && typeof i.params?.publicSuffixWildcard === "string"
+        ? { publicSuffixWildcard: i.params.publicSuffixWildcard }
+        : {}),
+    })),
   );
 }

@@ -74,7 +74,9 @@ const IGNORED = [
   "CAPYBARA_VISUAL_",
   "CAPYBARA_DEV_UI",
   "CAPYBARA_KERNEL_URL",
-  "CAPYBARA_GATEWAY_",
+  // Compose interpolation variables only: CAPYBARA_GATEWAY__* is the gateway config section.
+  "CAPYBARA_GATEWAY_TRUST_PROXY",
+  "CAPYBARA_GATEWAY_PORT",
   "CAPYBARA_VERSION",
   "CAPYBARA_IMAGE_PREFIX",
 ];
