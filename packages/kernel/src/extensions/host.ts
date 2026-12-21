@@ -195,6 +195,8 @@ import {
   type IsolatedRevocation,
   readIsolatedGrant,
 } from "./isolated/authorization.js";
+import type { SandboxBackend, SandboxProbe } from "./isolated/backend.js";
+import { EngineBackend } from "./isolated/backends/engine.js";
 import { CapacityOverrides } from "./isolated/capacity-overrides.js";
 import { CodecSinkBudget } from "./isolated/codecs/index.js";
 import {
@@ -213,20 +215,11 @@ import {
   IsolationObserver,
   OrgLabels,
   observeGrantEpochLag,
-  observeNodeSandboxBytes,
   recordGrantFence,
 } from "./isolated/metrics.js";
 import { isolatedDestinationAllowed } from "./isolated/network-allowance.js";
 import { NetworkPolicyCache } from "./isolated/network-policy-cache.js";
-import { NodeBudgetReader } from "./isolated/node-budget.js";
 import { isolatedRevision } from "./isolated/revision.js";
-import {
-  endSandboxSession,
-  probeExtensionSandboxChecks,
-  readNodeBudget,
-  type SandboxProbe,
-  sweepExtensionSandboxOrphans,
-} from "./isolated/sandbox.js";
 import type { ReplicaIsolationRecord } from "./isolated/status.js";
 import {
   loadStorageFirst,
@@ -372,6 +365,9 @@ const CUTOVER_LANE_WARMUP_MS = 120_000;
 /** 部署已知插件名（配置声明 / 安装记录）缓存的有效期：路由闸门 503 / 404 用，跨副本靠它收敛。 */
 const KNOWN_NAMES_TTL_MS = 5_000;
 const ISOLATION_DIAGNOSTIC_TTL_MS = 2_000;
+
+/** `extensionHost.isolation` when configured. */
+type IsolationConfig = NonNullable<KernelConfig["extensionHost"]["isolation"]>;
 
 type StorageStartup = {
   signal: AbortSignal;
@@ -1347,10 +1343,11 @@ export class ExtensionHost {
   private readonly usageFlusher: ExtensionUsageFlusher;
   private readonly unobserveEpochLag: () => void;
   private readonly sandboxSession = randomUUID();
-  /** This replica's view of its node's sandbox budget (3.1b), started with the first isolated instance. */
-  private nodeBudget:
-    | { engineUrl: string; reader: NodeBudgetReader; unobserve: () => void }
-    | undefined;
+  /**
+   * This replica's sandbox backend, built from `extensionHost.isolation` on first use (its fields
+   * need a restart). Its capacity view (3.1b) starts with the first isolated instance.
+   */
+  private backend: SandboxBackend | undefined;
   private capacityCache: { from: unknown; limits: IsolatedCapacity } | undefined;
   private readonly executionTier = new Map<string, ExtensionTier>();
   private policyExpected = new Map<string, readonly string[]>();
@@ -2116,9 +2113,11 @@ export class ExtensionHost {
     this.installLoader = p.installs;
     const isolation = this.config.get().extensionHost.isolation;
     if (isolation) {
-      await sweepExtensionSandboxOrphans(isolation.engineUrl).catch(() => {
-        this.log.error("Could not sweep exited isolated extension sandboxes");
-      });
+      await this.sandboxBackend(isolation)
+        .sweep()
+        .catch(() => {
+          this.log.error("Could not sweep exited isolated extension sandboxes");
+        });
       // before any install is placed: a revision that runs isolated is placed by the supervisor's
       // state, and an unprobed supervisor counts as failing (it would start unavailable)
       await this.probeIsolation().catch((err: unknown) => {
@@ -2299,12 +2298,7 @@ export class ExtensionHost {
     }
     let result: SandboxProbe;
     try {
-      const config = this.config.get();
-      result = await probeExtensionSandboxChecks({
-        ...isolation,
-        databaseUrl: config.db.url,
-        allowInsecureLoopback: config.net.allowInsecureLoopback,
-      });
+      result = await this.sandboxBackend(isolation).probe();
     } catch (err) {
       // a probe that could not run is no readiness signal: never keep an earlier `available`
       this.isolationState = "failing";
@@ -5681,7 +5675,8 @@ export class ExtensionHost {
           this.quota.set(name, quota);
         }
         this.usageFlusher.start();
-        const nodeBudget = this.startNodeBudget(isolation.engineUrl);
+        const backend = this.sandboxBackend(isolation);
+        const nodeBudget = backend.capacity();
         const revision = spec.sha256 ?? spec.entryUrl;
         const observer = new IsolationObserver(
           name,
@@ -5892,13 +5887,12 @@ export class ExtensionHost {
           identity,
           // the revision's gate follows rotations: the hint and the 28P01 path re-read the row
           credentials: this.dbCredentials(name),
-          sandbox: {
-            session: this.sandboxSession,
-            engineUrl: isolation.engineUrl,
-            image: isolation.image,
-            postgresSocket: isolation.postgresSocket,
-            packageRoot: spec.isolated.root,
-            packageFiles: await this.reviewedPackageFilesOf(spec),
+          backend,
+          session: this.sandboxSession,
+          postgresSocket: isolation.postgresSocket,
+          package: {
+            root: spec.isolated.root,
+            files: await this.reviewedPackageFilesOf(spec),
           },
           // a TCP upstream without TLS only for a loopback PostgreSQL in dev and tests
           allowInsecureLoopback: this.config.get().net.allowInsecureLoopback,
@@ -7055,10 +7049,8 @@ export class ExtensionHost {
     this.grantEpoch.stop();
     const demandStopped = this.laneDemand?.stop();
     this.unobserveEpochLag();
-    const engineUrl = this.nodeBudget?.engineUrl;
-    this.nodeBudget?.reader.stop();
-    this.nodeBudget?.unobserve();
-    this.nodeBudget = undefined;
+    const backend = this.backend;
+    backend?.stop();
     await this.epochReader
       .close()
       .catch((err: unknown) => this.log.warn("closing the grant epoch connection failed", { err }));
@@ -7105,30 +7097,27 @@ export class ExtensionHost {
         this.log.error("plugin close failed", { plugin: inst.name, err: e });
       }
     }
-    if (engineUrl) {
-      await endSandboxSession(engineUrl, this.sandboxSession).catch(() => {
-        this.log.warn("Could not confirm the end of the extension sandbox session");
-      });
-    }
+    await backend?.endSession().catch(() => {
+      this.log.warn("Could not confirm the end of the extension sandbox session");
+    });
     // Every isolated call has ended: book and flush this replica's last usage increments.
     await this.usageFlusher.stop();
   }
 
-  /** The replica's node budget reader for `engineUrl`, started once (the guard of this node). */
-  private startNodeBudget(engineUrl: string): NodeBudgetReader {
-    if (!this.nodeBudget) {
-      const reader = new NodeBudgetReader({
-        read: () => readNodeBudget(engineUrl),
-        onError: (err) => this.log.warn("reading the node's sandbox budget failed", { err }),
+  /** The replica's sandbox backend for `isolation`, built once (the guard of this node). */
+  private sandboxBackend(isolation: IsolationConfig): SandboxBackend {
+    if (!this.backend) {
+      const config = this.config.get();
+      this.backend = new EngineBackend({
+        isolation,
+        session: this.sandboxSession,
+        databaseUrl: config.db.url,
+        allowInsecureLoopback: config.net.allowInsecureLoopback,
+        onCapacityError: (err) =>
+          this.log.warn("reading the node's sandbox budget failed", { err }),
       });
-      reader.start();
-      this.nodeBudget = {
-        engineUrl,
-        reader,
-        unobserve: observeNodeSandboxBytes(() => reader.bytes()),
-      };
     }
-    return this.nodeBudget.reader;
+    return this.backend;
   }
 
   /**

@@ -138,7 +138,7 @@ async function child(
   token: string | undefined,
   packet = allowed(),
 ): Promise<Child> {
-  const socket = createConnection(lane.socket);
+  const socket = createConnection(lane.socketPath);
   socket.on("error", () => {});
   await once(socket, "connect");
   const result: Child = { socket, outcome: "closed", messages: [], received: Buffer.alloc(0) };

@@ -117,7 +117,7 @@ async function laneOn(upstream: UpstreamTarget): Promise<{ mux: PgMultiplexer; d
   const dir = join(root, `child-${randomUUID()}`);
   await mkdir(dir);
   // the child's socket keeps the upstream's port in its name
-  await symlink(lane.socket, join(dir, `.s.PGSQL.${upstream.port}`));
+  await symlink(lane.socketPath, join(dir, `.s.PGSQL.${upstream.port}`));
   lanes.set(dir, lane);
   return { mux, dir };
 }

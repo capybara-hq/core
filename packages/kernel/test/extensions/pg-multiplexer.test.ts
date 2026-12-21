@@ -236,7 +236,7 @@ describe.each(["socket", "tcp+tls"] as const)("over a %s upstream", (transport) 
   async function laneDir(on: PgLaneSocket, name: string): Promise<string> {
     const dir = join(root, `${transport === "socket" ? "s" : "t"}-${name}`);
     await mkdir(dir);
-    await symlink(on.socket, join(dir, `.s.PGSQL.${upstream.port}`));
+    await symlink(on.socketPath, join(dir, `.s.PGSQL.${upstream.port}`));
     return dir;
   }
 
