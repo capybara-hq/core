@@ -225,7 +225,7 @@ export class E2bDispatch {
         );
       if (await outstanding.executeTakeFirst())
         throw new Error(
-          "An unresolved E2B create may still hold files. Reconcile the device's E2B allocations before retrying removal.",
+          "An unresolved E2B create may still hold files. Restore access with the pinned E2B key or follow the documented E2B cleanup procedure, then retry after the inventory sweep.",
         );
     }
     if (row)

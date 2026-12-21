@@ -60,7 +60,7 @@ export const OUTBOX_JOBS = {
   "device-create-reconcile": {
     queue: "cap-kernel-maintenance",
     idempotent:
-      "Acts only past the PG time gate under the intent's claim generation; a settled intent is skipped.",
+      "Claims pending creates after the time gate. Frozen cleanup rechecks the pin and phase on receipt.",
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
     opts: {
       attempts: 5,

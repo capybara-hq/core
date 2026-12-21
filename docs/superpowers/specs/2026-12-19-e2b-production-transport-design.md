@@ -612,6 +612,17 @@ and an adopted sandbox gets its network re-applied before any work.
    - Reason: a platform-origin intent needs a terminal "could not tell" state. Without one it
      stays pending forever and keeps its version pinned.
 
+**Frozen creates.** The ten-minute inventory backstop schedules create reconciliation for
+retired platform allocations in `abandoned_unresolved` or `transferred`. After the dispatch fence,
+the worker must complete the running and paused team listing filtered by the deterministic
+allocation name under the original route and credential. It checks both markers. A single
+match requires exact inspection against the request digest and any stored ID, followed by
+confirmed confined deletion before recording `deleted`. Zero matches without a recorded ID
+allow `no_effect`. For a transferred ID, zero matches also require an E2B-format 404 from
+`GET /sandboxes/<id>` before recording `deleted` with that ID. Such a 404 proves absence only
+under the per-allocation credential pin, which assumes the same E2B team. Partial or ambiguous
+evidence and unavailable pins leave reset blocked.
+
 **The vendor assumption (D4, H2).** The fence assumes E2B never commits a create more than
 180 s after receiving it. This is **assumed**, and the live suite measures it:
 

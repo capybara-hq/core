@@ -243,11 +243,11 @@ export class E2bInventory {
    * reconcile still checks the dispatch fence, claim and phase under row lock. */
   @Transactional()
   private async recoverCreates(cursor?: string): Promise<string | undefined> {
-    // org-filter: deployment-wide recover pending E2B create jobs across all orgs.
+    // org-filter: deployment-wide recover pending and frozen E2B creates across all orgs.
     return asPlatform("restore missing E2B create reconciliation jobs", async () => {
       const { rows } = await sql<{ org_id: string; allocation_id: string }>`
         SELECT org_id,allocation_id FROM capybara.device_create_intents
-        WHERE provider='device-e2b' AND credential_origin='platform' AND phase='pending'
+        WHERE provider='device-e2b' AND credential_origin='platform' AND phase IN ('pending','abandoned_unresolved','transferred')
           AND dispatch_until<=now() AND retry_at<=now()
           AND (claim_until IS NULL OR claim_until<=now())
           ${cursor ? sql`AND allocation_id>${cursor}` : sql``}

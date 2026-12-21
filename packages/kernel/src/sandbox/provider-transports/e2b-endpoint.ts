@@ -473,7 +473,11 @@ export class E2bEndpoint {
         type === "application/connect+json" &&
         response.headers.get("content-type")?.startsWith("application/connect+json");
       const decoded = streamed ? await firstMessage(response) : await json(response);
-      return { status: response.status, body: decoded, ...(nextToken && { nextToken }) };
+      return {
+        status: response.status,
+        body: decoded,
+        ...(nextToken !== undefined && { nextToken }),
+      };
     } catch (error) {
       if (error instanceof E2bEndpointError) throw error;
       if (error instanceof NetDeniedError)

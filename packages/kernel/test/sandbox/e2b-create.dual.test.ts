@@ -9,6 +9,7 @@ import { CloudCredentials } from "../../src/erasure/cloud-credentials.js";
 import { CloudKeys } from "../../src/erasure/cloud-keys.js";
 import type { CloudSchedule } from "../../src/erasure/cloud-schedule.js";
 import { E2bCreateReconcile } from "../../src/erasure/e2b-create-reconcile.js";
+import { E2bInventoryHost } from "../../src/erasure/e2b-inventory.js";
 import { orgCatalogDrift } from "../../src/erasure/org-catalog.js";
 import type { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
@@ -82,9 +83,18 @@ function replica(pool: ReturnType<typeof createDb>): Replica {
       new E2bCreateLock(h.xactLock, h.txHost),
       new E2bRouteLock(h.xactLock, h.txHost),
     ),
-    reconcile: new E2bCreateReconcile(h.db, h.txHost, keys, schedule, markers, outbox, {
-      e2bEndpoint: () => endpoint,
-    }),
+    reconcile: new E2bCreateReconcile(
+      h.db,
+      h.txHost,
+      keys,
+      schedule,
+      markers,
+      outbox,
+      new E2bInventoryHost({ e2bEndpoint: () => endpoint }),
+      {
+        e2bEndpoint: () => endpoint,
+      },
+    ),
   };
 }
 
