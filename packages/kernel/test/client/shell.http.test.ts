@@ -1,4 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { PluginIcons } from "../../src/extensions/plugin-icons.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { type OrgEnv, startOrgEnv } from "../catalog/org-env.js";
 import { accountsFor } from "../helpers/identity.js";
 import { createOrg, enableExtensions, PW, type Req } from "../helpers/runs.js";
@@ -63,6 +65,7 @@ beforeAll(async () => {
       { id: "fx", slot: "shell.overlay" },
     ],
     decorated: true,
+    namedIcon: true,
   });
   const plain = await clientPlugin({
     name: PLAIN,
@@ -115,6 +118,82 @@ const componentsOf = (s: Shell) =>
   Object.fromEntries(s.items.map((i) => [i.plugin, i.components.map((c) => c.id)]));
 
 describe("client shell reads", () => {
+  it("selects the installed version when two icon maps share one build", async () => {
+    const current = await env.db
+      .selectFrom("catalog_item_versions")
+      .selectAll()
+      .where("extension_sha256", "=", pageSha)
+      .executeTakeFirstOrThrow();
+    await env.db
+      .insertInto("catalog_item_versions")
+      .values({
+        ...current,
+        version: "2.0.0",
+        content_digest: null,
+        icons: JSON.stringify({ alternate: current.icons.brand }),
+        manifest: JSON.stringify(current.manifest),
+        source_detail: JSON.stringify(current.source_detail),
+        files: JSON.stringify(current.files),
+        translation: JSON.stringify(current.translation),
+        automation_templates: JSON.stringify(current.automation_templates),
+      })
+      .execute();
+    const read = async () => (await adminRead()).items.find((i) => i.plugin === PAGE);
+    const install = async (version: string) =>
+      env.db.updateTable("extension_installs").set({ version }).where("name", "=", PAGE).execute();
+    try {
+      expect(await read()).toMatchObject({
+        icons: { brand: { light: expect.stringContaining("?v=1.0.0&") } },
+      });
+      await install("2.0.0");
+      expect(await read()).toMatchObject({
+        icons: { alternate: { light: expect.stringContaining("?v=2.0.0&") } },
+      });
+    } finally {
+      await install(current.version);
+      await env.db
+        .deleteFrom("catalog_item_versions")
+        .where("item_id", "=", current.item_id)
+        .where("version", "=", "2.0.0")
+        .execute();
+    }
+  });
+
+  it("pairs each plugin with its serving digest even when two valid builds are swapped", async () => {
+    const icons = env.k.app.get(PluginIcons);
+    const viewer = { kind: "viewer" as const, orgId: env.orgId, accountId: env.memId };
+    await withOrgScope(env.orgId, async () => {
+      const correct = await icons.named(
+        new Map([
+          [PAGE, pageSha],
+          [PLAIN, plainSha],
+        ]),
+        viewer,
+      );
+      expect(correct.get(PAGE)?.brand?.light).toContain("/icons/brand?v=1.0.0&scheme=light");
+      expect(correct.get(PLAIN)).toEqual({});
+      const swapped = await icons.named(
+        new Map([
+          [PAGE, plainSha],
+          [PLAIN, pageSha],
+        ]),
+        viewer,
+      );
+      expect(swapped.size).toBe(0);
+    });
+  });
+
+  it("restricts named icons to the selected build and catalog readers", async () => {
+    const org = await orgRead(env.mem);
+    expect(org.items.find((x) => x.plugin === PAGE)).toMatchObject({
+      icons: { brand: { light: expect.stringContaining(`/orgs/${env.orgId}/catalog/`) } },
+    });
+    expect(org.items.find((x) => x.plugin === PLAIN)).not.toHaveProperty("icons");
+    expect((await orgRead(guest)).items.find((x) => x.plugin === PAGE)).not.toHaveProperty("icons");
+    expect((await adminRead()).items.find((x) => x.plugin === PAGE)).toMatchObject({
+      icons: { brand: { light: expect.stringContaining("/admin/catalog/items/") } },
+    });
+  });
   it("the org read lists enabled running plugins with urls and integrity", async () => {
     const s = await orgRead(env.mem);
     const page = await integrity(pageSha);
@@ -128,6 +207,7 @@ describe("client shell reads", () => {
         {
           plugin: PAGE,
           build: pageSha,
+          icons: { brand: { light: expect.stringContaining("/icons/brand?v=1.0.0&scheme=light") } },
           entry: {
             url: `/api/v1/client/${PAGE}/${pageSha}/client.mjs`,
             integrity: page["./dist/client/client.mjs"],
@@ -286,6 +366,7 @@ describe("client shell reads", () => {
         integrity: page["./dist/client/client.mjs"],
       },
       styles: [],
+      icons: { brand: { light: expect.stringContaining("/icons/brand?v=1.0.0&scheme=light") } },
       components: [{ id: "page", slot: "platform.page" }],
       signInId: SIGN_IN_ID,
     };

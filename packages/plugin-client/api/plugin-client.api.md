@@ -47,7 +47,9 @@ export interface AvatarProps {
     name: string;
     shape?: "square" | "circle";
     size: 16 | 24 | 28 | 40 | 64;
-    value: AvatarValue;
+    value: AvatarValue | {
+        pluginIcon: string;
+    };
 }
 
 // @public

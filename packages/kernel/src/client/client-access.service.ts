@@ -7,6 +7,7 @@ import { ApiError } from "../errors.js";
 import { approvedClientBuild } from "../extensions/approved-permissions.js";
 import { enabledExtensionsQuery } from "../extensions/enabled.js";
 import { STALE_RECONCILE_PERIODS } from "../extensions/lifecycle-topics.js";
+import { orgIconScope, type PluginIconScope, PluginIcons } from "../extensions/plugin-icons.js";
 import {
   CLIENT_EXTENSIONS_SETTING,
   type ClientExtensionsKillSwitch,
@@ -18,7 +19,7 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
-import type { OrgRole } from "../orgs/roles.js";
+import { can, type OrgRole } from "../orgs/roles.js";
 import { StorageService } from "../storage/storage.service.js";
 import { canUseSlot } from "../ui/registry.js";
 import { killedBuildCondition } from "./browser-kill.js";
@@ -141,11 +142,20 @@ const supported = (r: { api_version: number }) => r.api_version === CLIENT_API_V
 @Injectable()
 export class ClientAccess {
   constructor(
+    @Inject(PluginIcons) private readonly icons: Pick<PluginIcons, "named">,
     @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(KernelConfigService) private readonly config: Pick<KernelConfigService, "get">,
     @Inject(StorageService) private readonly storage: StorageService,
     @Inject(KERNEL_LOGGER) private readonly log: Pick<KernelLogger, "warn">,
   ) {}
+
+  private async attachIcons(items: ClientExtensionItem[], scope: PluginIconScope) {
+    const byPlugin = await this.icons.named(new Map(items.map((i) => [i.plugin, i.build])), scope);
+    for (const item of items) {
+      const icons = byPlugin.get(item.plugin);
+      if (icons && Object.keys(icons).length) item.icons = icons;
+    }
+  }
 
   /**
    * The client file a delivery request names (`path`: the raw path after `/api/v1/client/`, see
@@ -459,6 +469,7 @@ export class ClientAccess {
           signInId: signInId(r.plugin),
         }),
       );
+    if (can(role, "catalog.read")) await this.attachIcons(items, orgIconScope({ orgId, role }));
     const byPlugin = new Map(items.map((item) => [item.plugin, item]));
     for (const row of standalone) {
       const section = standaloneClientOf(row.manifest);
@@ -525,6 +536,7 @@ export class ClientAccess {
         },
       ];
     });
+    await this.attachIcons(items, { kind: "admin" });
     return { enabled: true, apiVersion: CLIENT_API_VERSION, items, killed };
   }
 }

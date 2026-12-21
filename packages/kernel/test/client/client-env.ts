@@ -39,6 +39,7 @@ export async function clientPlugin(o: {
   components: TestComponent[];
   /** Adds `styles/a.css` (which uses the svg) and `assets/logo.svg`. */
   decorated?: boolean;
+  namedIcon?: boolean;
   inlinePurposes?: boolean;
   /** The extension's setup throws (its load fails after approval). */
   setupThrows?: boolean;
@@ -47,6 +48,7 @@ export async function clientPlugin(o: {
 }): Promise<Uint8Array> {
   const version = o.version ?? "1.0.0";
   const files: Record<string, Uint8Array> = {};
+  if (o.namedIcon) files["brand.svg"] = enc('<svg xmlns="http://www.w3.org/2000/svg"/>');
   const integrity: Record<string, string> = {};
   const add = (path: string, data: Uint8Array) => {
     files[`dist/client/${path}`] = data;
@@ -89,7 +91,7 @@ export async function clientPlugin(o: {
       : { client: true, ui: { components: ids } };
   const base = { name: o.name, version, sdk: "^0.1.0-rc.0", provides: [], permissions, ui };
   return pluginTgz({
-    manifest: { name: o.name, version },
+    manifest: { name: o.name, version, ...(o.namedIcon && { icons: { brand: "./brand.svg" } }) },
     files,
     extension: {
       manifest: { permissions, ui },
