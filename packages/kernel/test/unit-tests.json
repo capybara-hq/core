@@ -315,6 +315,7 @@
   "sandbox/isolated-device-calls.test.ts",
   "sandbox/isolated-device-reports.test.ts",
   "sandbox/isolated-widening.test.ts",
+  "sandbox/kubernetes-device.test.ts",
   "sandbox/lifecycle.test.ts",
   "sandbox/loopback-review.unit.test.ts",
   "sandbox/modes.test.ts",

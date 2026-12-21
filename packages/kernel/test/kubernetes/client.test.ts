@@ -486,3 +486,41 @@ describe("in-cluster authentication", () => {
     expect(JSON.stringify(client.connection.token)).not.toContain(token);
   });
 });
+it("rejects repeated tokens and expired pages without returning partial results", async () => {
+  const { listAll } = await import("../../src/kubernetes/client.js");
+  const page = { metadata: { resourceVersion: "1", continue: "opaque" }, items: ["one"] };
+  await expect(listAll({ list: async () => page }, NS, {})).rejects.toThrow();
+  await expect(
+    listAll(
+      {
+        list: async (_, o) => {
+          if (o?.continue) throw new KubernetesError("gone", "expired");
+          return page;
+        },
+      },
+      NS,
+      {},
+    ),
+  ).rejects.toThrow("expired");
+});
+it("reads every page and dry runs claims and policies without persistence", async () => {
+  const { listAll } = await import("../../src/kubernetes/client.js");
+  const client = track(await clientFor(fake));
+  for (const name of ["a", "b", "c"]) await client.pods.create("paged", podManifest(name));
+  expect((await listAll(client.pods, "paged", { limit: 1 })).map((p) => p.metadata.name)).toEqual([
+    "a",
+    "b",
+    "c",
+  ]);
+  await client.persistentVolumeClaims.dryRunCreate(NS, {
+    metadata: { name: "dry" },
+    spec: { accessModes: ["ReadWriteOnce"], resources: { requests: { storage: "1Gi" } } },
+  });
+  await client.networkPolicies.dryRunCreate(NS, {
+    metadata: { name: "dry" },
+    spec: { podSelector: {}, policyTypes: ["Ingress", "Egress"] },
+  });
+  expect(fake.objects("persistentvolumeclaims", NS)).toEqual([]);
+  expect(fake.objects("networkpolicies", NS)).toEqual([]);
+  expect((await caught(client.configMaps.get(NS, "capybara-device-shape"))).kind).toBe("not_found");
+});

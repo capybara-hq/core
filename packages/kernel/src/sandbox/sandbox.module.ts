@@ -16,7 +16,10 @@ import { OperationAuthorityModule } from "./operation-authority.module.js";
 import { OperationIntentsModule } from "./operation-intents.module.js";
 import { PermissionAuthorityModule } from "./permission-authority.module.js";
 import { PermissionFactsModule } from "./permission-facts.module.js";
-import { SandboxProviderRegistryModule } from "./providers.module.js";
+import {
+  DeviceKubernetesEnrollmentModule,
+  SandboxProviderRegistryModule,
+} from "./providers.module.js";
 import { CommandReviewService } from "./review/review.service.js";
 import { SandboxService } from "./sandbox.service.js";
 import { ServiceNetworkAuthority } from "./service-network-authority.js";
@@ -36,6 +39,7 @@ import { NetworkLedger } from "./service-network-ledger.js";
     // which providers serve an org: a use needs the device's provider on in its org
     DeviceProviderSelectionModule,
     SandboxProviderRegistryModule,
+    DeviceKubernetesEnrollmentModule,
     // whether a dial-in device's machine is connected before a dispatch is recorded
     DialInRelayModule,
     DeviceReportsModule,
@@ -64,6 +68,7 @@ import { NetworkLedger } from "./service-network-ledger.js";
   ],
   exports: [
     SandboxProviderRegistryModule,
+    DeviceKubernetesEnrollmentModule,
     PermissionAuthorityModule,
     SandboxService,
     ServiceNetworkDelivery,
