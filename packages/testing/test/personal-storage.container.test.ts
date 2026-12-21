@@ -254,6 +254,7 @@ describe.skipIf(process.env.CAPYBARA_TEST_PERSONAL_STORAGE !== "1")(
       ] as const;
       for (const [r, hold] of transfers)
         expect(await r.objects({ op: "hold", hold })).toEqual({ state: "pending" });
+      expect(gw.traffic.multipart()).toMatchObject({ deletes: 0, responses: 0, invalid: false });
       const sent = performance.now();
       expect(await a.ask("revoke", revision)).toBe(200);
       await Promise.all(
