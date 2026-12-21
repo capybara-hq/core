@@ -96,7 +96,7 @@ export interface PgMultiplexerLimits {
 
 export interface PgMultiplexerOptions {
   /** A kernel-owned local directory at the same absolute path on the daemon host. */
-  directory: string;
+  directory: string | undefined;
   /** The server: a Unix socket, or TCP with verified TLS (`pg-upstream-target.ts`). */
   upstream: UpstreamTarget;
   login: string;
@@ -157,6 +157,7 @@ export interface PgLease {
  * same admission and lease-token authentication.
  */
 export interface PgLaneSocket extends PgLaneAttachment {
+  /** Empty for a stream-only lane, which never binds a local listener. */
   readonly socketPath: string;
   /**
    * A single-use token for one connection of this lane, bound to `lease`, sent by the child as its
@@ -1844,7 +1845,7 @@ class Lane {
         if (this.server.listening) this.server.close(() => resolve());
         else resolve();
       });
-      await rm(this.socketPath, { force: true });
+      if (this.socketPath) await rm(this.socketPath, { force: true });
     })();
     return this.closing;
   }
@@ -1856,7 +1857,7 @@ export async function startPgMultiplexer(options: PgMultiplexerOptions): Promise
   const port = upstream.port;
   if (
     options.signal?.aborted ||
-    !isAbsolute(options.directory) ||
+    (options.directory !== undefined && !isAbsolute(options.directory)) ||
     !Number.isInteger(port) ||
     port < 1 ||
     port > 65535 ||
@@ -1874,7 +1875,7 @@ export async function startPgMultiplexer(options: PgMultiplexerOptions): Promise
   ) {
     throw new Error("invalid PostgreSQL multiplexer configuration");
   }
-  const directory = await realpath(options.directory);
+  const directory = options.directory && (await realpath(options.directory));
   const pool = new BackendPool(options);
   const lanes = new Set<Lane>();
   const buffers = new BufferBudget(
@@ -1897,7 +1898,7 @@ export async function startPgMultiplexer(options: PgMultiplexerOptions): Promise
 
   const openLane = async (sandboxId: string): Promise<PgLaneSocket> => {
     if (stopping) throw new Error("The isolated PostgreSQL multiplexer is closed");
-    const socketPath = join(directory, `.pg-${sandboxId || randomUUID()}.${port}`);
+    const socketPath = directory ? join(directory, `.pg-${sandboxId || randomUUID()}.${port}`) : "";
     let lane: Lane | undefined;
     /** One child connection of this lane, from its socket or another transport. */
     const accept = (client: ClientStream) => {
@@ -1914,14 +1915,15 @@ export async function startPgMultiplexer(options: PgMultiplexerOptions): Promise
     const server = createServer({ pauseOnConnect: true }, accept);
     server.maxConnections = MAX_LANE_CLIENTS;
     lane = new Lane(sandboxId, socketPath, server);
-    try {
-      server.listen(socketPath);
-      await once(server, "listening");
-      await chmod(socketPath, 0o666);
-    } catch {
-      await lane.close().catch(() => undefined);
-      throw new Error("The isolated PostgreSQL lane socket could not be prepared");
-    }
+    if (socketPath)
+      try {
+        server.listen(socketPath);
+        await once(server, "listening");
+        await chmod(socketPath, 0o666);
+      } catch {
+        await lane.close().catch(() => undefined);
+        throw new Error("The isolated PostgreSQL lane socket could not be prepared");
+      }
     server.on("error", () => void lane?.close().catch(() => undefined));
     lanes.add(lane);
     const owned = lane;

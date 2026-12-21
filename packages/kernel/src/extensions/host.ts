@@ -17,7 +17,6 @@ import {
   type ObjectStore,
   type PluginExtensionSection,
   POLICY_HOOK_KEY_PREFIX,
-  PRIVATE_ENDPOINT_KEY_PREFIX,
   parseExtensionPoint,
   SDK_VERSION,
   type StaticExtensionManifest,
@@ -199,6 +198,7 @@ import {
 } from "./isolated/authorization.js";
 import type { SandboxBackend, SandboxProbe } from "./isolated/backend.js";
 import { EngineBackend } from "./isolated/backends/engine.js";
+import { KubernetesBackend } from "./isolated/backends/kubernetes.js";
 import { CapacityOverrides } from "./isolated/capacity-overrides.js";
 import { CodecSinkBudget } from "./isolated/codecs/index.js";
 import {
@@ -2132,11 +2132,12 @@ export class ExtensionHost {
     this.installLoader = p.installs;
     const isolation = this.config.get().extensionHost.isolation;
     if (isolation) {
-      await this.sandboxBackend(isolation)
-        .sweep()
-        .catch(() => {
-          this.log.error("Could not sweep exited isolated extension sandboxes");
-        });
+      if (isolation.backend !== "kubernetes")
+        await this.sandboxBackend(isolation)
+          .sweep()
+          .catch(() => {
+            this.log.error("Could not sweep exited isolated extension sandboxes");
+          });
       // before any install is placed: a revision that runs isolated is placed by the supervisor's
       // state, and an unprobed supervisor counts as failing (it would start unavailable)
       await this.probeIsolation().catch((err: unknown) => {
@@ -5582,7 +5583,7 @@ export class ExtensionHost {
   // A full-access grant, pin-only exception or ordinary npm source is insufficient.
   private async devicePublisherFor(spec: InstanceSpec, staging: boolean) {
     const { name, version } = spec.manifest;
-    if (!deviceBrokerName(name)) return;
+    if (name !== "device-kubernetes" && !deviceBrokerName(name)) return;
     if (
       spec.source === "config" &&
       spec.isolated &&
@@ -5662,7 +5663,14 @@ export class ExtensionHost {
       beforeBind: (lanes: IsolatedLanes, policy: boolean) => Promise<void>;
     },
   ): Promise<ExtensionInstance> {
+    if (
+      spec.manifest.name === "device-kubernetes" &&
+      (!spec.isolated || this.config.get().extensionHost.isolation?.backend !== "kubernetes")
+    )
+      throw new Error(ISOLATION_UNAVAILABLE);
     const devicePublisher = await this.devicePublisherFor(spec, !!stage);
+    if (spec.manifest.name === "device-kubernetes" && !devicePublisher)
+      throw new Error(ISOLATION_UNAVAILABLE);
     if (this.imports.record(spec.manifest.name, spec.entryUrl)) {
       warnUpgrades(this.log, this.imports);
     }
@@ -6030,6 +6038,13 @@ export class ExtensionHost {
           codecSinkBudget: this.codecSinkBudget,
           devicePublisher,
           deviceEngines: {
+            ...(devicePublisher?.plugin === "device-kubernetes" && {
+              kubernetes: () => ({
+                db: this.kernelDbHandle,
+                config: this.config.get().devices.kubernetes,
+                deploymentId: this.config.get().deployment.id,
+              }),
+            }),
             ...(devicePublisher?.plugin === "device-docker" && { docker: takeDockerRow }),
             ...(devicePublisher?.plugin === "device-e2b" && {
               e2b: () => ({
@@ -7151,16 +7166,34 @@ export class ExtensionHost {
   private sandboxBackend(isolation: IsolationConfig): SandboxBackend {
     if (!this.backend) {
       const config = this.config.get();
-      this.backend = new EngineBackend({
-        isolation,
-        session: this.sandboxSession,
-        databaseUrl: config.db.url,
-        allowInsecureLoopback: config.net.allowInsecureLoopback,
-        onCapacityError: (err) =>
-          this.log.warn("reading the node's sandbox budget failed", { err }),
-      });
+      if (isolation.backend === "kubernetes") {
+        if (!isolation.kubernetes) throw new Error(ISOLATION_UNAVAILABLE);
+        this.backend = new KubernetesBackend({
+          config: isolation.kubernetes,
+          image: isolation.image,
+          session: this.sandboxSession,
+        });
+      } else {
+        if (!isolation.engineUrl || !isolation.socketDir) throw new Error(ISOLATION_UNAVAILABLE);
+        this.backend = new EngineBackend({
+          isolation: {
+            ...isolation,
+            engineUrl: isolation.engineUrl,
+            socketDir: isolation.socketDir,
+          },
+          session: this.sandboxSession,
+          databaseUrl: config.db.url,
+          allowInsecureLoopback: config.net.allowInsecureLoopback,
+          onCapacityError: (err) =>
+            this.log.warn("reading the node's sandbox budget failed", { err }),
+        });
+      }
     }
     return this.backend;
+  }
+  async sweepKubernetesSandboxes(signal?: AbortSignal) {
+    const isolation = this.config.get().extensionHost.isolation;
+    if (isolation?.backend === "kubernetes") await this.sandboxBackend(isolation).sweep(signal);
   }
 
   /**

@@ -440,3 +440,18 @@ describe("withoutSecrets (3.3a)", () => {
     expect(withoutSecrets(schema, { region: "eu" })).toEqual({ region: "eu" });
   });
 });
+it.each(["capybara-probe-foreign", "capybara-probe-runc"])(
+  "rejects dry-run RuntimeClass %s for both workloads",
+  (runtimeClass) => {
+    const kubernetes = { runtimeClass };
+    const sandbox = KernelConfigSchema.shape.extensionHost.safeParse({
+      isolation: {
+        backend: "kubernetes",
+        image: `sha256:${"a".repeat(64)}`,
+        kubernetes: { ...kubernetes, podIp: "10.2.3.4" },
+      },
+    });
+    const device = KernelConfigSchema.shape.devices.safeParse({ kubernetes });
+    expect([sandbox.success, device.success]).toEqual([false, false]);
+  },
+);

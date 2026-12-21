@@ -819,7 +819,7 @@ interface RevisionOptions {
    * the rotation hint and the `28P01` path through it.
    */
   credentials?: ExtensionDbCredentials | undefined;
-  socketDir: string;
+  socketDir: string | undefined;
   /** The replica's node budget reading (3.1b); see `IsolatedLaneOptions.nodeBudget`. */
   nodeBudget?: IsolatedLaneOptions["nodeBudget"];
   runtimeUrl: string;

@@ -1,0 +1,202 @@
+{
+  "apiVersion": "v1",
+  "kind": "Pod",
+  "metadata": {
+    "name": "capybara-ext-11111111-1111-4111-8111-111111111111",
+    "labels": {
+      "capybara.dev/sandbox": "true",
+      "capybara.dev/lane": "11111111-1111-4111-8111-111111111111"
+    },
+    "annotations": { "capybara.dev/launch-wait-ms": "5000" },
+    "ownerReferences": [
+      {
+        "kind": "Lease",
+        "apiVersion": "coordination.k8s.io/v1",
+        "name": "capybara-replica-22222222-2222-4222-8222-222222222222",
+        "uid": "33333333-3333-4333-8333-333333333333"
+      }
+    ]
+  },
+  "spec": {
+    "runtimeClassName": "capybara-gvisor",
+    "priorityClassName": "capybara-sandbox-demand",
+    "restartPolicy": "Never",
+    "serviceAccountName": "capybara-sandbox",
+    "automountServiceAccountToken": false,
+    "enableServiceLinks": false,
+    "hostNetwork": false,
+    "hostPID": false,
+    "hostIPC": false,
+    "shareProcessNamespace": false,
+    "hostname": "extension",
+    "dnsPolicy": "None",
+    "dnsConfig": {
+      "nameservers": ["127.0.0.1"]
+    },
+    "terminationGracePeriodSeconds": 1,
+    "securityContext": {
+      "runAsNonRoot": true,
+      "runAsUser": 10001,
+      "runAsGroup": 10001,
+      "seccompProfile": {
+        "type": "RuntimeDefault"
+      },
+      "fsGroup": 10001
+    },
+    "imagePullSecrets": [],
+    "initContainers": [
+      {
+        "name": "fetch",
+        "image": "ghcr.io/capybara-hq/capybara-extension-runtime@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "imagePullPolicy": "IfNotPresent",
+        "args": [
+          "fetch",
+          "10.2.3.4",
+          "7443",
+          "AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA",
+          "11111111-1111-4111-8111-111111111111",
+          "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        ],
+        "securityContext": {
+          "runAsNonRoot": true,
+          "runAsUser": 10002,
+          "runAsGroup": 10001,
+          "seccompProfile": {
+            "type": "RuntimeDefault"
+          },
+          "capabilities": {
+            "drop": ["ALL"]
+          },
+          "allowPrivilegeEscalation": false,
+          "readOnlyRootFilesystem": true
+        },
+        "resources": {
+          "requests": {
+            "memory": "192Mi",
+            "cpu": "500m",
+            "ephemeral-storage": "128Mi"
+          },
+          "limits": {
+            "memory": "192Mi",
+            "cpu": "500m",
+            "ephemeral-storage": "128Mi"
+          }
+        },
+        "volumeMounts": [
+          {
+            "name": "package",
+            "mountPath": "/app/extension",
+            "readOnly": false
+          },
+          {
+            "name": "token",
+            "mountPath": "/var/run/capybara",
+            "readOnly": true
+          }
+        ]
+      }
+    ],
+    "containers": [
+      {
+        "name": "extension",
+        "image": "ghcr.io/capybara-hq/capybara-extension-runtime@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "imagePullPolicy": "IfNotPresent",
+        "args": [
+          "201326592",
+          "500000000",
+          "805306368",
+          "1",
+          "kubernetes",
+          "10.2.3.4",
+          "7443",
+          "AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA",
+          "11111111-1111-4111-8111-111111111111",
+          "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "0"
+        ],
+        "securityContext": {
+          "runAsNonRoot": true,
+          "runAsUser": 10001,
+          "runAsGroup": 10001,
+          "seccompProfile": {
+            "type": "RuntimeDefault"
+          },
+          "capabilities": {
+            "drop": ["ALL"]
+          },
+          "allowPrivilegeEscalation": false,
+          "readOnlyRootFilesystem": true
+        },
+        "resources": {
+          "requests": {
+            "memory": "192Mi",
+            "cpu": "500m",
+            "ephemeral-storage": "128Mi"
+          },
+          "limits": {
+            "memory": "192Mi",
+            "cpu": "500m",
+            "ephemeral-storage": "128Mi"
+          }
+        },
+        "volumeMounts": [
+          {
+            "name": "package",
+            "mountPath": "/app/extension",
+            "readOnly": true
+          },
+          {
+            "name": "run",
+            "mountPath": "/run"
+          },
+          {
+            "name": "tmp",
+            "mountPath": "/tmp"
+          },
+          {
+            "name": "token",
+            "mountPath": "/var/run/capybara",
+            "readOnly": true
+          }
+        ]
+      }
+    ],
+    "volumes": [
+      {
+        "name": "package",
+        "emptyDir": {
+          "sizeLimit": "96Mi"
+        }
+      },
+      {
+        "name": "tmp",
+        "emptyDir": {
+          "medium": "Memory",
+          "sizeLimit": "16Mi"
+        }
+      },
+      {
+        "name": "run",
+        "emptyDir": {
+          "medium": "Memory",
+          "sizeLimit": "1Mi"
+        }
+      },
+      {
+        "name": "token",
+        "projected": {
+          "defaultMode": 420,
+          "sources": [
+            {
+              "serviceAccountToken": {
+                "audience": "capybara-sandbox",
+                "expirationSeconds": 600,
+                "path": "token"
+              }
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

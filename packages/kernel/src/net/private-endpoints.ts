@@ -277,7 +277,7 @@ export function httpForm(url: URL): URL {
  */
 export function privateEndpointEngineProblem(config: {
   net: { privateEndpoints: Readonly<Record<string, { origin: string }>> };
-  extensionHost: { isolation?: { engineUrl: string } | undefined };
+  extensionHost: { isolation?: { engineUrl?: string | undefined } | undefined };
 }): string | null {
   const engineUrl = config.extensionHost.isolation?.engineUrl;
   if (engineUrl === undefined) return null;
