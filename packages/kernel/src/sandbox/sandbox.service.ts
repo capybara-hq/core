@@ -828,6 +828,20 @@ export type OperationSessionInvocation = Omit<OperationInvocation, "ordinal"> & 
   ) => Promise<void>;
 };
 
+function emptyResetCandidate(row: Row) {
+  return (
+    row.provider === "device-kubernetes" &&
+    row.fs_resets > 0 &&
+    (row.status === "none" || row.status === "creating") &&
+    row.fs_status === "none" &&
+    row.handle === null &&
+    row.fs_handle === null &&
+    row.prev_handle === null &&
+    row.prev_provider === null &&
+    row.instance_limits === null
+  );
+}
+
 /**
  * Lifecycle work on an instance row runs only with the row's own provider (a device is bound to
  * its provider for life; an instance row of another provider is never written by this kernel).
@@ -3662,6 +3676,126 @@ export class SandboxService {
     }
   }
 
+  // A reset can be followed by a crash between publishing "creating" and
+  // reserving the first PVC. No name on the replacement cluster belongs to
+  // this attempt. Only the locked ledger can establish that absence.
+  @Transactional({ propagation: "requires_new" })
+  private async finishEmptyReset(row: Row, lease: SandboxLease, mode: "reset" | "device") {
+    const id = row.device_id;
+    const orgId = row.org_id;
+    const engine = await this.db
+      .selectFrom("device_kubernetes_engines")
+      .select(["engine_id", "deployment_id", "namespace"])
+      .where("retired_at", "is", null)
+      .forShare()
+      .executeTakeFirst();
+    const interrupted = row.status === "creating";
+    if (interrupted) {
+      const settings = this.config.get();
+      if (
+        !engine ||
+        engine.deployment_id !== settings.deployment.id ||
+        engine.namespace !== settings.devices.kubernetes.namespace
+      )
+        return false;
+    }
+    const org = await this.db
+      .selectFrom("orgs")
+      .select("deleted_at")
+      .where("id", "=", orgId)
+      .forShare()
+      .executeTakeFirstOrThrow();
+    const device = await this.db
+      .selectFrom("devices")
+      .select([
+        "deleted_at",
+        "engine_unauthorized_at",
+        "kubernetes_lost_allocation_id",
+        "demoted_from_provider",
+      ])
+      .where("id", "=", id)
+      .where("org_id", "=", orgId)
+      .where("provider", "=", "device-kubernetes")
+      .forUpdate()
+      .executeTakeFirstOrThrow();
+    if (device.engine_unauthorized_at !== null || device.kubernetes_lost_allocation_id !== null)
+      throw deviceEngineUnauthorized();
+    const gone = org.deleted_at !== null || device.deleted_at !== null;
+    if (mode === "reset" && gone) throw deviceNotFound();
+    if (device.demoted_from_provider !== null || (mode === "device" && !gone)) return false;
+    const current = await this.db
+      .selectFrom("device_instances")
+      .selectAll()
+      .where("device_id", "=", id)
+      .where("org_id", "=", orgId)
+      .forUpdate()
+      .executeTakeFirstOrThrow();
+    if (
+      current.generation !== row.generation ||
+      current.fs_resets !== row.fs_resets ||
+      current.status !== row.status ||
+      !emptyResetCandidate(current)
+    )
+      throw new SandboxLockLostError(id, "generation");
+
+    // Reservation also locks the instance. Read allocations in a new statement
+    // after obtaining that lock, so a reservation that just committed is visible.
+    const proof = await sql`SELECT 1
+      WHERE NOT EXISTS (
+        SELECT FROM capybara.device_provider_allocations a
+        WHERE a.org_id=${orgId} AND a.device_id=${id}
+          AND (a.state<>'retired' OR a.provider<>'device-kubernetes'
+            OR a.credential_origin<>'keyless' OR a.cleanup_credential_ref IS NOT NULL
+            ${engine ? sql`OR a.engine_id=${engine.engine_id} OR a.deployment_id<>${engine.deployment_id}` : sql``})
+      ) AND NOT EXISTS (
+        SELECT FROM capybara.device_provider_stop_evidence s
+        WHERE s.org_id=${orgId} AND s.device_id=${id}
+          AND s.settled_at IS NULL AND s.retired_at IS NULL
+      ) AND (${!interrupted} OR EXISTS (
+        SELECT FROM capybara.device_provider_allocations a JOIN capybara.device_kubernetes_engines e
+          ON e.engine_id::text=a.engine_id AND e.deployment_id::text=a.deployment_id
+        WHERE a.org_id=${orgId} AND a.device_id=${id} AND a.resource_role='workspace'
+          AND a.state='retired' AND e.retired_at IS NOT NULL AND e.retired_reason='cluster_lost'
+      ))`.execute(this.db.db);
+    if (proof.rows.length !== 1) return false;
+
+    if (mode === "reset") {
+      await this.db
+        .updateTable("device_instances")
+        .set({
+          generation: row.generation + 1,
+          fs_resets: row.fs_resets + 1,
+          status: "none",
+          running_since: null,
+          suspended_at: null,
+          destroyed_at: sql<Date>`now()`,
+          sweep_failed_at: null,
+        })
+        .where("device_id", "=", id)
+        .where("org_id", "=", orgId)
+        .where("generation", "=", row.generation)
+        .returning("device_id")
+        .executeTakeFirstOrThrow();
+    } else {
+      await this.db
+        .deleteFrom("device_instances")
+        .where("device_id", "=", id)
+        .where("org_id", "=", orgId)
+        .where("generation", "=", row.generation)
+        .returning("device_id")
+        .executeTakeFirstOrThrow();
+      await this.db
+        .updateTable("devices")
+        .set({ files_destroyed_at: sql<Date>`now()` })
+        .where("id", "=", id)
+        .where("org_id", "=", orgId)
+        .returning("id")
+        .executeTakeFirstOrThrow();
+    }
+    if (lease.signal.aborted) throw new SandboxLockLostError(id);
+    return true;
+  }
+
   // Reset and erasure consume the same proof under the same device lock.
   // A replacement cluster has no authority over the lost workspace.
   @Transactional({ propagation: "requires_new" })
@@ -3754,6 +3888,7 @@ export class SandboxService {
       if (row.provider === "device-kubernetes") {
         if (!(await lease.renew())) throw new SandboxLockLostError(deviceId);
         if (await this.resetLostCluster(row, lease)) return;
+        if (emptyResetCandidate(row) && (await this.finishEmptyReset(row, lease, "reset"))) return;
       }
       const fence = { gen: row.generation };
       // the fenced increment first: the provider calls carry this holder's own token (§3.2)
@@ -4789,28 +4924,12 @@ export class SandboxService {
     // A gone device on the isolated device-local point: the kernel deletes the row itself, with
     // no provider call and its erasure unconfirmed (as a dial-in provider leaves an offline
     // machine's files), so the sweep neither fails nor retries it every tick.
-    let kernelOnly = direct && mode === "device" && (await this.deviceGoneNow(row));
+    const kernelOnly = direct && mode === "device" && (await this.deviceGoneNow(row));
     if (mode === "device" && row.provider === "device-kubernetes") {
       if (await this.preserveClusterLoss(row)) return;
-      // A completed reset before the next create has no objects to destroy.
-      if (
-        row.fs_resets > 0 &&
-        row.status === "none" &&
-        row.fs_status === "none" &&
-        !row.handle &&
-        !row.fs_handle &&
-        !row.prev_handle &&
-        !row.prev_provider &&
-        (await this.deviceGoneNow(row))
-      ) {
-        const active = await this.db
-          .selectFrom("device_provider_allocations")
-          .select("allocation_id")
-          .where("org_id", "=", row.org_id)
-          .where("device_id", "=", id)
-          .where("state", "!=", "retired")
-          .executeTakeFirst();
-        kernelOnly = !active;
+      if (emptyResetCandidate(row)) {
+        if (!(await held.renew())) throw new SandboxLockLostError(id);
+        if (await this.finishEmptyReset(row, held, "device")) return;
       }
     }
     // Only an interrupted create can be destroyed by name. A missing handle on
