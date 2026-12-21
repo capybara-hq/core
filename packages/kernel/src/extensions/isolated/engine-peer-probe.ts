@@ -25,6 +25,7 @@ export const PROBE_DEADLINE_MS = 2_000;
 export interface EnginePeerProbeOptions {
   /** The Unix socket the two guards share. */
   listen: string;
+  runtime?: "userns" | "runsc";
   /** The isolation Engine I. */
   engineSocket: string;
   /** The group that must own I's socket. */
@@ -66,7 +67,9 @@ async function isolationEngineId(
       `${DEVICE_ENGINE_API}/info`,
     );
     if (response.status !== 200) refuse("info_invalid");
-    return parseEngineInfo(response.body).id;
+    const info = parseEngineInfo(response.body);
+    if (options.runtime === "runsc" && !info.sharedRunsc) refuse("facts_missing");
+    return info.id;
   } finally {
     socket.destroy();
   }
@@ -75,7 +78,7 @@ async function isolationEngineId(
 /**
  * The isolation guard's peer probe (spec §2.3): a server of its own, with no path into the
  * guard's forwarding router. Its one verb takes a fixed 32-byte nonce and answers a fixed 64 bytes,
- * `tagI = HMAC(K_cmp, "engine-id" ‖ ID_I)` then `kc = HMAC(K_kc, nonce ‖ tagI)`. Anything else, a
+ * `tagI = HMAC(K_cmp, "engine-id" ‖ ID_I)` then the key confirmation over nonce, tag and runtime domain. Anything else, a
  * missing or unreadable K, an ambiguous `/info` or the deadline closes the connection without an
  * answer.
  */
@@ -88,7 +91,8 @@ export async function startEnginePeerProbe(options: EnginePeerProbeOptions) {
   async function answer(socket: Socket, nonce: Buffer, signal: AbortSignal) {
     const keys = deriveEngineKeys(await readEngineKey(options.keyPath));
     const tag = engineTag(keys.cmp, await isolationEngineId(options, signal));
-    if (!socket.destroyed) socket.end(Buffer.concat([tag, keyConfirm(keys.kc, nonce, tag)]));
+    if (!socket.destroyed)
+      socket.end(Buffer.concat([tag, keyConfirm(keys.kc, nonce, tag, options.runtime)]));
   }
 
   const server = createServer((socket) => {

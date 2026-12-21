@@ -265,8 +265,14 @@ class Route {
         routeNotSent();
       throw error;
     }
+    // After automatic promotion, a ledger stop may still owe a kill on an older runc instance.
+    // Attest the shared Engine as runsc. The transport still checks this.runtime and the entire
+    // historical profile before the tag-bound kill. No other route can take this path.
+    const currentEngine: EngineRequirement =
+      this.ledger && answer.peerSharedRunsc ? { mode: required.mode, runtime: "runsc" } : required;
     const missing =
-      testSourceRefusal(answer, this.acceptTestSource) ?? requiredFactsRefusal(answer, required);
+      testSourceRefusal(answer, this.acceptTestSource) ??
+      requiredFactsRefusal(answer, currentEngine);
     if (missing) this.fail(missing);
     if (answer.deploymentId !== this.deploymentId) this.fail("deployment_mismatch");
     let row: Awaited<ReturnType<DeviceEnginePairings["forAttest"]>>;

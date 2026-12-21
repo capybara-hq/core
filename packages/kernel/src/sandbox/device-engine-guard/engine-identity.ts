@@ -2,6 +2,7 @@ import { createHmac, hkdfSync, randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import { link, open, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { supportsEngineRuntime } from "../../extensions/isolated/engine-policy.js";
 import { MAX_JSON_RESPONSE } from "./engine-wire.js";
 import { refuse } from "./reasons.js";
 import { isStrictObject, parseStrictJson } from "./strict-json.js";
@@ -34,9 +35,16 @@ export function engineTag(cmp: Buffer, id: string): Buffer {
   return createHmac("sha256", cmp).update(TAG_DOMAIN).update(id, "utf8").digest();
 }
 
-/** HMAC(K_kc, nonce ‖ tag): proves the same K and binds the nonce and the tag. */
-export function keyConfirm(kc: Buffer, nonce: Buffer, tag: Buffer): Buffer {
-  return createHmac("sha256", kc).update(nonce).update(tag).digest();
+/** Only the runsc guard signs the extra domain. The Engine tag is stable across profiles. */
+export function keyConfirm(
+  kc: Buffer,
+  nonce: Buffer,
+  tag: Buffer,
+  runtime: "userns" | "runsc" = "userns",
+): Buffer {
+  const proof = createHmac("sha256", kc).update(nonce).update(tag);
+  if (runtime === "runsc") proof.update("cap extension runsc v1");
+  return proof.digest();
 }
 
 /**
@@ -167,6 +175,7 @@ export function engineVersionSupported(version: string | undefined): boolean {
 
 export function parseEngineInfo(body: Buffer): {
   id: string;
+  sharedRunsc: boolean;
   facts: EngineFacts;
   version: string | undefined;
 } {
@@ -187,6 +196,7 @@ export function parseEngineInfo(body: Buffer): {
   return {
     id,
     version,
+    sharedRunsc: supportsEngineRuntime(info, "runsc"),
     facts: {
       seccomp: parsed.some((o) => o.name === "seccomp" && o.profile === "builtin"),
       apparmor: parsed.some((o) => o.name === "apparmor"),

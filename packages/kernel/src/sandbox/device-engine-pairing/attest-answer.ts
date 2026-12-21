@@ -14,6 +14,7 @@ export interface AttestAnswer {
   deploymentId: string;
   mode: EngineMode;
   peerDistinct: boolean;
+  peerSharedRunsc?: true;
   seccomp: boolean;
   apparmor: boolean;
   cgroupV2: boolean;
@@ -31,6 +32,7 @@ const TAG = /^[0-9a-f]{64}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const FACTS = ["peerDistinct", "seccomp", "apparmor", "cgroupV2", "runsc", "userns"] as const;
 const KEYS = new Set<string>([
+  "peerSharedRunsc",
   "engineTag",
   "deploymentId",
   "mode",
@@ -59,6 +61,11 @@ export function parseAttestAnswer(body: Buffer): AttestAnswer {
   if (typeof engineTag !== "string" || !TAG.test(engineTag)) refuseRoute("answer_invalid");
   if (typeof deploymentId !== "string" || !UUID.test(deploymentId)) refuseRoute("answer_invalid");
   if (mode !== "paired" && mode !== "device-only") refuseRoute("answer_invalid");
+  if (
+    value.peerSharedRunsc !== undefined &&
+    (value.peerSharedRunsc !== true || mode !== "paired" || value.peerDistinct !== false)
+  )
+    refuseRoute("answer_invalid");
   const images = isStrictObject(value.images) ? value.images : {};
   const fact = (name: (typeof FACTS)[number]) => value[name] === true;
   return {
@@ -66,6 +73,7 @@ export function parseAttestAnswer(body: Buffer): AttestAnswer {
     deploymentId,
     mode,
     peerDistinct: fact("peerDistinct"),
+    ...(value.peerSharedRunsc === true && { peerSharedRunsc: true }),
     seccomp: fact("seccomp"),
     apparmor: fact("apparmor"),
     cgroupV2: fact("cgroupV2"),
@@ -97,7 +105,7 @@ export interface EngineRequirement {
 /**
  * The facts every placement requires, refused when false (never "ok"): seccomp with the builtin
  * profile, AppArmor and cgroup v2 always; the mode the placement requires; in paired mode a
- * verified distinct peer; runsc registered when the placement forces it. The pinned images are
+ * verified distinct peer or a shared runsc Engine; runsc registered when the placement forces it. The pinned images are
  * checked per request ({@link imagesReady}), because the image pull may run before they exist.
  */
 export function requiredFactsRefusal(
@@ -106,7 +114,12 @@ export function requiredFactsRefusal(
 ): EngineRouteReason | undefined {
   if (!answer.seccomp || !answer.apparmor || !answer.cgroupV2) return "facts_missing";
   if (answer.mode !== required.mode) return "mode_mismatch";
-  if (required.mode === "paired" && !answer.peerDistinct) return "peer_unverified";
+  if (
+    required.mode === "paired" &&
+    !answer.peerDistinct &&
+    !(answer.peerSharedRunsc === true && required.runtime === "runsc")
+  )
+    return "peer_unverified";
   if (required.runtime === "runsc" && !answer.runsc) return "runsc_missing";
   return undefined;
 }

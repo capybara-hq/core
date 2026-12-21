@@ -99,6 +99,13 @@ describe("capybara device-engine enroll", () => {
     expect(() => parseCli(["device-engine", "enroll", "x"])).toThrow(/unexpected argument "x"/);
   });
 
+  it("identifies a measured shared runsc Engine at enrollment", async () => {
+    const { cli } = fakeCli({ peerDistinct: false, peerSharedRunsc: true });
+    const { io: streams, out } = io("no");
+    await runDeviceEngineEnroll({ yes: false }, streams, async () => cli);
+    expect(out().stdout).toContain("isolation Engine: shared (runsc)");
+  });
+
   it("shows the measured facts and the impact, never a tag or an ID, and asks first", async () => {
     const { cli, calls } = fakeCli();
     const { io: streams, out } = io("no");
