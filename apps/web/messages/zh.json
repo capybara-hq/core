@@ -407,6 +407,7 @@
     "network": "无法连接服务器，请检查网络。",
     "http_error": "服务器返回了异常响应。",
     "upstream_unavailable": "后端服务暂不可用。",
+    "publicSuffixWildcard": "{host} 覆盖整个公共后缀。请使用更具体的域名。",
     "validation_failed": "输入内容不符合要求。",
     "rate_limited": "请求过于频繁，请稍后再试。",
     "forbidden": "没有权限执行此操作。",

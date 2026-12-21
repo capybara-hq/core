@@ -652,6 +652,31 @@ describe("SettingsService devicesNetwork", () => {
     });
   });
 
+  it("allows a mode-only narrowing without resubmitting a legacy wildcard", async () => {
+    await db.deleteFrom("deployment_settings").execute();
+    const admin = await adminFor("network-legacy");
+    const hosts = ["*.github.io", "ok.example.org"];
+    await db
+      .insertInto("deployment_settings")
+      .values({
+        key: "devicesNetwork",
+        value: JSON.stringify({ mode: "open", hosts }),
+        updated_by: admin.id,
+      })
+      .execute();
+    const settings = serviceWith();
+    await settings.update({ devicesNetwork: { mode: "allowlist" } }, admin.id, "token");
+    // Repeating the mode must not require the token to edit a stored list.
+    await settings.update({ devicesNetwork: { mode: "allowlist" } }, admin.id, "token");
+    expect((await settings.view()).devicesNetwork).toMatchObject({ mode: "allowlist", hosts });
+    await expect(
+      settings.update({ devicesNetwork: { mode: "open" } }, admin.id, "token"),
+    ).rejects.toMatchObject({ code: "deployment.network_not_allowed" });
+    await expect(
+      settings.update({ devicesNetwork: { hosts: ["tenant.github.io"] } }, admin.id, "token"),
+    ).rejects.toMatchObject({ code: "deployment.network_not_allowed" });
+  });
+
   it("denies public access on corrupt storage even under a configured open mode", async () => {
     await db.deleteFrom("deployment_settings").execute();
     const admin = await adminFor("network-invalid");

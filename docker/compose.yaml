@@ -46,7 +46,7 @@
 # Super admin: with CAPYBARA_INIT_ADMIN_PASSWORD_FILE set in .env, init creates the admin
 # (login CAPYBARA_INIT_ADMIN_LOGIN) on the first start and skips on every later start. Without it,
 # init only migrates and bootstraps, and the admin is created on the web setup page, which then requires
-# CAPYBARA_SETUP_TOKEN from .env (when set). With the password file the token is moot: setup is
+# CAPYBARA_SETUP_TOKEN from .env. With the password file the token is moot: setup is
 # already complete when web comes up.
 
 name: capybara
@@ -56,10 +56,11 @@ x-images:
   # (capybara-api:<version>, as built by compose.build.yaml).
   api: &api-image ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-api:${CAPYBARA_VERSION:-0.1.0-rc.240}
 
-# The caller secret api, worker and gateway prove to device-engine-guard before every attest (from
-# .env; the installer generates it). init never calls the guard, so it does not get it.
+# Compose copies environment-backed secrets into each container at creation.
+# Only the kernel image user (or root in init) needs to read them.
+# init never calls the guard, so it does not get the caller secret.
 x-engine-guard-env: &engine-guard-env
-  CAPYBARA_SANDBOX__ENGINE_GUARD__CALLER_SECRET: ${CAPYBARA_DEVICE_ENGINE_CALLER_SECRET:?set CAPYBARA_DEVICE_ENGINE_CALLER_SECRET in .env (openssl rand -base64 32)}
+  CAPYBARA_SANDBOX__ENGINE_GUARD__CALLER_SECRET_FILE: /run/secrets/kernel_caller_secret
 
 x-kernel-env: &kernel-env
   # The serving login (no ownership, no RLS bypass); passwords are hex: they go into URLs. No
@@ -71,7 +72,7 @@ x-kernel-env: &kernel-env
   # The platform's sandbox size maxima; device-engine-guard gets the same values.
   CAPYBARA_SANDBOX__LIMITS__MAX_MEMORY_MB: ${CAPYBARA_SANDBOX_MAX_MEMORY_MB:-262144}
   CAPYBARA_SANDBOX__LIMITS__MAX_CPU: ${CAPYBARA_SANDBOX_MAX_CPUS:-64}
-  CAPYBARA_MASTER_KEY: ${CAPYBARA_MASTER_KEY:?set CAPYBARA_MASTER_KEY in .env (openssl rand -base64 32)}
+  CAPYBARA_MASTER_KEY_FILE: /run/secrets/master_key
   # api is reachable only from web (the "frontend" network holds just web and api), so the client
   # address is exactly one proxy hop away. worker serves only health checks. gateway overrides
   # this below: a service reachable any other way must never trust a hop count. Extension routes
@@ -125,6 +126,17 @@ x-kernel-env: &kernel-env
   CAPYBARA_BOOTSTRAP__APPROVED_REVIEWS: '${CAPYBARA_BOOTSTRAP_APPROVED_REVIEWS:-["bootstrap:v1:3787f4cc6895d7754fd6a8138731469f274a15c98b2e49ddcd70e9b122c001b5","bootstrap:v1:295cfc66b78b0baec66c41ccd641c03f7e50aabb05f95a91033d881467d27a25"]}'
 
 x-kernel: &kernel
+  secrets:
+    - &kernel-master-key
+      source: master_key
+      uid: "10001"
+      gid: "10001"
+      mode: 0400
+    - &kernel-caller-secret
+      source: kernel_caller_secret
+      uid: "10001"
+      gid: "10001"
+      mode: 0400
   # An init process forwards signals to node and reaps zombies; the grace period outlasts the
   # kernel's drain of in-flight work (extensionHost.drainSeconds, default 30).
   init: true
@@ -353,6 +365,10 @@ services:
       CAPYBARA_INIT_ADMIN_NAME: ${CAPYBARA_INIT_ADMIN_NAME:-Administrator}
     secrets:
       - admin_password
+      - source: master_key
+        uid: "0"
+        gid: "0"
+        mode: 0400
     healthcheck:
       disable: true
     entrypoint:
@@ -360,6 +376,10 @@ services:
       - -c
       - |
         set -e
+        if [ ! -s "$${CAPYBARA_MASTER_KEY_FILE}" ]; then
+          echo "init: restore CAPYBARA_MASTER_KEY in .env (new installs only: openssl rand -base64 32)" >&2
+          exit 1
+        fi
         # A URL built from a password missing in .env has an empty password: refuse before
         # anything connects (an override's own URLs pass)
         empty_password() {
@@ -413,12 +433,20 @@ services:
 
   api:
     <<: *kernel
+    secrets:
+      - *kernel-master-key
+      - *kernel-caller-secret
+      - source: CAPYBARA_SETUP_TOKEN
+        target: setup_token
+        uid: "10001"
+        gid: "10001"
+        mode: 0400
     image: *api-image
     environment:
       <<: [*kernel-env, *engine-guard-env]
       # The web setup page (creating the first super admin) asks for this token, so whoever
-      # reaches the port first can't take the deployment over. Empty: no token is required.
-      CAPYBARA_AUTH__SETUP_TOKEN: ${CAPYBARA_SETUP_TOKEN:-}
+      # reaches the port first can't take the deployment over.
+      CAPYBARA_AUTH__SETUP_TOKEN_FILE: /run/secrets/setup_token
       # Webhook inbound (optional): the public https origin that reaches the gateway's webhook
       # route. api reads it (it validates the inbound-mode switch and shows each connection's
       # webhook URL); see the gateway service below.
@@ -668,6 +696,14 @@ networks:
 
 
 secrets:
+  # Expand to the variable name only. If missing or empty, the secret has no source
+  # and compose config refuses it by name without putting the value in the model.
+  CAPYBARA_SETUP_TOKEN:
+    environment: ${CAPYBARA_SETUP_TOKEN:+CAPYBARA_SETUP_TOKEN}
+  master_key:
+    environment: CAPYBARA_MASTER_KEY
+  kernel_caller_secret:
+    environment: CAPYBARA_DEVICE_ENGINE_CALLER_SECRET
   admin_password:
     # Unset: /dev/null (not a regular file), and init skips creating the admin.
     file: ${CAPYBARA_INIT_ADMIN_PASSWORD_FILE:-/dev/null}

@@ -310,3 +310,12 @@ describe("machineWriteRootRefusal with the caller's own free root", () => {
       expect(machineWriteRootRefusal(path, home, { ownFreeRoot }), path).toBe("denied");
   });
 });
+
+it.each(["*.co.uk", "*.amazonaws.com", "*.github.io"])(
+  "refuses the public suffix %s in new operation rules",
+  (host) => {
+    const parse = () => parseOperationRules({ ...rules, publicNetwork: { allowlist: [host] } });
+    expect(parse).toThrow(/allowlist\[0\].*narrower domain/);
+    expect(parse).toThrow(host);
+  },
+);
