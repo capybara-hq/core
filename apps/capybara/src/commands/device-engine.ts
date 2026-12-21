@@ -39,7 +39,9 @@ function describe(m: DeviceEngineMeasurement, state: DeviceEnginePairingState): 
       "not registered with --oci-seccomp (isolated placement refuses)",
     )}`,
     ...(m.mode === "paired"
-      ? [`  isolation Engine: ${present(m.peerDistinct, "distinct", "not verified")}`]
+      ? [
+          `  isolation Engine: ${m.peerSharedRunsc ? "shared (runsc)" : present(m.peerDistinct, "distinct", "not verified")}`,
+        ]
       : []),
     `  sandbox image: ${present(m.images.sandbox, "present", "missing")}`,
     `  egress image: ${present(m.images.egress, "present", "missing")}`,

@@ -802,8 +802,12 @@ interface RevisionOptions {
    * SQL): only then does an invocation's request carry a database lease (#1519).
    */
   declaresTables?: boolean | undefined;
-  /** `postgresSocket`: `extensionHost.isolation.postgresSocket`, absent for a TCP upstream. */
-  sandbox: IsolatedLaneOptions["sandbox"] & { postgresSocket?: string | undefined };
+  /** The host's sandbox backend, the extension host incarnation and the reviewed package tree. */
+  backend: IsolatedLaneOptions["backend"];
+  session: IsolatedLaneOptions["session"];
+  package: IsolatedLaneOptions["package"];
+  /** `extensionHost.isolation.postgresSocket`, absent for a TCP upstream. */
+  postgresSocket?: string | undefined;
   /**
    * `net.allowInsecureLoopback` as loaded: a loopback PostgreSQL without TLS (dev and tests only;
    * `pg-upstream-target.ts`).
@@ -946,11 +950,10 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
     )
       throw new IsolatedRpcError("refused");
   }
-  const { postgresSocket, ...sandbox } = options.sandbox;
   // a configuration that would reach PostgreSQL without verified TLS refuses the start here
   const upstream = await resolveUpstreamTarget({
     url: identity.url,
-    socket: postgresSocket,
+    socket: options.postgresSocket,
     allowInsecureLoopback: options.allowInsecureLoopback ?? false,
   });
   await verifyDatabase(options, upstream);
@@ -1072,7 +1075,9 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
       // abort-any(cached): built once per revision setup; lives as long as the instance
       const instance = new IsolatedLanes({
         ...(model && { modelProvider: model }),
-        sandbox,
+        backend: options.backend,
+        session: options.session,
+        package: options.package,
         postgres: upstream,
         revision: options.revision,
         socketDir: options.socketDir,

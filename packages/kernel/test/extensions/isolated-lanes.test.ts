@@ -79,6 +79,7 @@ import {
 import { readSandboxCheck } from "../../src/extensions/isolated/sandbox-diagnostic.js";
 import { ExtensionUsageCounters } from "../../src/extensions/isolated/usage.js";
 import { createLogger } from "../../src/log.js";
+import { testEngineBackend } from "../helpers/engine-backend.js";
 
 vi.mock("../../src/extensions/isolated/pg-multiplexer.js", () => ({
   PgLeaseLimitError: class extends Error {},
@@ -95,7 +96,7 @@ vi.mock("../../src/extensions/isolated/pg-multiplexer.js", () => ({
         };
         dbLanes.push(lane);
         return {
-          socket: "/gate/.s.PGSQL.5432",
+          socketPath: "/gate/.s.PGSQL.5432",
           lease: (lease: PgLease) => {
             lane.leases.push(lease);
             return `lease-token-${++issued}`;
@@ -157,12 +158,8 @@ function supervisor(
   const lanes = new IsolatedLanes({
     entry: "index.js",
     manifest,
-    sandbox: {
-      engineUrl: "http://engine-proxy",
-      image: "test-image",
-      packageRoot: "/test-extension",
-      packageFiles: new Map(),
-    },
+    backend: testEngineBackend({ image: "test-image", socketDir: "/test-gates" }),
+    package: { root: "/test-extension", files: new Map() },
     postgres: { kind: "socket", path: "/db/.s.PGSQL.5432", port: 5432 },
     credential: {
       login: "test",
@@ -172,6 +169,7 @@ function supervisor(
       source: gateCredential,
     },
     databaseTimeouts: { statementMs: 60_000, idleInTransactionMs: 30_000 },
+    session: "test-host",
     socketDir: "/test-gates",
     rls: "enforce",
     signal: new AbortController().signal,
@@ -598,6 +596,45 @@ it("drops an org's pending warm authorization and waits for the other org", asyn
   await expect(warm).resolves.toBe(true);
   expect(created.filter((lane) => lane.org === "a")).toHaveLength(0);
   expect(lanes.warmTargets()).toEqual([{ mode: "org", orgId: "b", count: 1 }]);
+});
+
+describe("sandbox entry diagnostics", () => {
+  function parse(name: string, observed: string) {
+    const stream = new PassThrough();
+    const check = readSandboxCheck(stream);
+    stream.end(
+      `The extension sandbox failed its mandatory Linux isolation check: ${name} (${observed}).\n`,
+    );
+    return check();
+  }
+
+  it.each([
+    ["sandbox_kernel", "pid=1 uid=10001 version=true sentry=false"],
+    ["sandbox_kernel", "pid=2 uid=0 version=false sentry=true"],
+    ["nproc", "nproc=32/unlimited"],
+    ["nproc", "nproc=absent"],
+    ["nproc", "nproc=invalid/33"],
+    ["network", "external addresses=2"],
+    ["network", "external interfaces=0"],
+  ])("accepts bounded %s observations (%s)", (name, observed) => {
+    expect(parse(name, observed)).toEqual({ name, observed });
+    expect(parse(name, `${observed} extra`)).toBeUndefined();
+    expect(parse(name, `prefix ${observed}`)).toBeUndefined();
+  });
+
+  it.each([
+    ["sandbox_kernel", "pid=1 uid=10001 version=true sentry=Starting gVisor..."],
+    ["sandbox_kernel", "pid=12345678901 uid=0 version=true sentry=false"],
+    ["sandbox_kernel", "pid=1 uid=10001 version=1 sentry=true"],
+    ["nproc", "nproc=32/123456789012345678901"],
+    ["nproc", "nproc=absent/32"],
+    ["nproc", "nproc=32/fixture-secret"],
+    ["network", "external interfaces=12345678901"],
+    ["network", "external interfaces=-1"],
+    ["network", "external interfaces=eth0"],
+  ])("rejects malformed or sensitive %s observations (%s)", (name, observed) => {
+    expect(parse(name, observed)).toBeUndefined();
+  });
 });
 
 it("accepts bounded CPU counter deltas and keeps startup checks separate", () => {
@@ -4725,4 +4762,10 @@ it("invalidates an opening seed when the second slot loses authorization", async
   expect(lanes.warmStatus(targets)).toBe(0);
   expect(outcome).toBe(false);
   expect(created.at(-1)?.peer.closed).toBe(true);
+});
+
+it("refuses a multiplexer directory outside the Engine staging directory", () => {
+  expect(() =>
+    supervisor(undefined, undefined, undefined, undefined, undefined, { socketDir: "/other" }),
+  ).toThrow("staging directory");
 });

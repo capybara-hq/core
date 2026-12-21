@@ -126,6 +126,25 @@ describe("the required facts", () => {
     expect(requiredFactsRefusal(parse(answer), isolated)).toBeUndefined();
   });
 
+  it("requires explicit shared proof and the forced device runtime", () => {
+    const shared = { ...answer, peerDistinct: false, peerSharedRunsc: true };
+    expect(requiredFactsRefusal(parse(shared), isolated)).toBeUndefined();
+    expect(requiredFactsRefusal(parse(shared), { mode: "paired", runtime: "runc" })).toBe(
+      "peer_unverified",
+    );
+    expect(requiredFactsRefusal(parse({ ...shared, runsc: false }), isolated)).toBe(
+      "runsc_missing",
+    );
+    for (const invalid of [
+      { peerDistinct: true },
+      { peerDistinct: undefined },
+      { peerSharedRunsc: "true" },
+      { mode: "device-only" },
+    ]) {
+      expect(reason(() => parse({ ...shared, ...invalid }))).toBe("answer_invalid");
+    }
+  });
+
   it("treats the images as ready only when both pinned images are present", () => {
     expect(imagesReady(parse(answer))).toBe(true);
     expect(imagesReady(parse({ ...answer, images: { sandbox: true, egress: false } }))).toBe(false);

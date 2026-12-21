@@ -33,6 +33,7 @@ import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { receiveMultipart } from "../channels/multipart-receiver.js";
 import { recordChannelMeasurement } from "../helpers/channel-measurement.js";
+import { testEngineBackend } from "../helpers/engine-backend.js";
 
 vi.mock("pg", async (importOriginal) => {
   const real = (await importOriginal<typeof import("pg")>()).default;
@@ -59,7 +60,7 @@ vi.mock("../../src/extensions/isolated/pg-multiplexer.js", () => ({
   PgLeaseLimitError: class extends Error {},
   startPgMultiplexer: async () => ({
     openLane: async () => ({
-      socket: "/gate/.s.PGSQL.5432",
+      socketPath: "/gate/.s.PGSQL.5432",
       lease: () => "lease-token",
       close: async () => {},
     }),
@@ -470,15 +471,12 @@ async function realChannel(uploadProbe: boolean) {
       login: "ext_test_channel",
       url: "postgresql://ext_test_channel:dedicated-password@localhost/db",
     },
-    sandbox: {
-      postgresSocket: "/tmp/.s.PGSQL.5432",
-      engineUrl: "http://engine-proxy",
-      image: "sandbox",
-      packageRoot: "/package",
-      // a mocked sandbox stages nothing
-      packageFiles: new Map(),
-    },
+    backend: testEngineBackend({ image: "sandbox", socketDir: "/socket" }),
+    postgresSocket: "/tmp/.s.PGSQL.5432",
+    // a mocked sandbox stages nothing
+    package: { root: "/package", files: new Map() },
     runtimeUrl: "postgresql://runtime:runtime-password@localhost/db",
+    session: "test-host",
     socketDir: "/socket",
     signal: lifetime.signal,
     quota,

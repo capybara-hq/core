@@ -37,6 +37,30 @@ function replaceOnce(text: string, from: string, to: string) {
 }
 
 describe("compose-sandbox", () => {
+  it("pins the shared socket to the runsc guard and rejects parent mounts", async () => {
+    const file = "docker/compose.extension-runsc.yaml";
+    for (const source of ["/var/run", "/tmp/other.sock"]) {
+      expect(
+        await violating(file, (t) =>
+          replaceOnce(t, "source: /var/run/docker.sock", `source: ${source}`),
+        ),
+      ).toEqual(
+        expect.arrayContaining([
+          expect.stringMatching(/^compose-sandbox-socket: .*extension-engine-guard/),
+        ]),
+      );
+    }
+    expect(
+      await violating(file, (t) =>
+        replaceOnce(t, "EXTENSION_ENGINE_RUNTIME: runsc", "EXTENSION_ENGINE_RUNTIME: userns"),
+      ),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^compose-sandbox-socket: .*extension-engine-guard/),
+      ]),
+    );
+  });
+
   it("passes for the shipped compose files", async () => {
     expect(await checkComposeSandbox(repo)).toEqual([]);
   });

@@ -6,11 +6,13 @@ const hex = "(?:[0-9a-f]{1,16}|absent|invalid)";
 const mode = "(?:ro|not-ro|absent)";
 const bool = "(?:true|false)";
 const pair = `(?:absent|${count}/${count})`;
+const processLimit = "(?:[0-9]{1,20}|max|unlimited|invalid)";
 const observations = {
+  sandbox_kernel: new RegExp(`^pid=\\d{1,10} uid=\\d{1,10} version=${bool} sentry=${bool}$`),
   user_namespace: new RegExp(`^pid=\\d{1,10} uid=\\d{1,10} remapped=${bool}$`),
   capabilities: new RegExp(`^CapEff=${hex} CapBnd=${hex}$`),
   no_new_privs_seccomp: new RegExp(`^NoNewPrivs=${hex} Seccomp=${hex}$`),
-  network: /^external addresses=\d{1,10}$/,
+  network: /^external (?:addresses|interfaces)=\d{1,10}$/,
   read_only_mounts: new RegExp(`^(?:/=${mode} /app/extension=${mode}|malformed mountinfo)$`),
   tmp_mount: new RegExp(
     `^noexec=${bool} nosuid=${bool} nodev=${bool} tmpfs=${bool} bytes=${count}$`,
@@ -19,6 +21,7 @@ const observations = {
   memory_limit: new RegExp(`^memory\\.max=${count} memory\\.swap\\.max=${count}$`),
   process_limit: new RegExp(`^pids\\.max=${count}$`),
   cpu_limit: new RegExp(`^cpu\\.max=${count} ${count}$`),
+  nproc: new RegExp(`^nproc=(?:absent|${processLimit}/${processLimit})$`),
   open_files: new RegExp(`^nofile=${pair}$`),
   core_size: new RegExp(`^core=${pair}$`),
   startup_check: /^unavailable$/,

@@ -15,12 +15,13 @@ import {
 import { request } from "node:http";
 import { createServer, type Socket } from "node:net";
 import { basename, isAbsolute, join, sep } from "node:path";
-import { type Duplex, PassThrough, type Readable, type Writable } from "node:stream";
+import { type Duplex, PassThrough } from "node:stream";
 import { HOST_PROVIDED_PACKAGES } from "@capybara-hq/plugin-sdk";
 import { packPackageTgz } from "../../packages/tgz.js";
 import { writeFileExact } from "../exact-mode.js";
 import type { PackageFileDigests } from "../package-files.js";
 import { MARKER } from "../sync.js";
+import type { ExtensionSandbox, SandboxCheck, SandboxProbe } from "./backend.js";
 import {
   type LaunchPriority,
   type NodeBudgetView,
@@ -31,6 +32,8 @@ import { MAX_STAGED_ARCHIVE, MAX_STAGED_UNPACKED } from "./engine-binds.js";
 import {
   ATTACH_QUERY,
   CONTAINER_ID,
+  type EngineInfo,
+  type EngineRuntime,
   EXTENSION_ENGINE_API,
   EXTENSION_ENGINE_CAPACITY_CODE,
   EXTENSION_ENGINE_CAPACITY_KINDS,
@@ -43,11 +46,13 @@ import {
   rpcStageName,
   SANDBOX_LABEL,
   SHA256,
+  supportsEngineRuntime,
 } from "./engine-policy.js";
 import type { UpstreamTarget } from "./pg-upstream.js";
 import { PgUpstreamConfigError, resolveUpstreamTarget } from "./pg-upstream-target.js";
 import { RPC_CREDENTIAL_BYTES, readRpcCredential } from "./rpc.js";
 
+export type { ExtensionSandbox, SandboxCheck, SandboxProbe } from "./backend.js";
 export { SANDBOX_POSTGRES_DIR } from "./engine-policy.js";
 
 const ENGINE_TIMEOUT_MS = 5_000;
@@ -62,6 +67,7 @@ export interface ExtensionSandboxOptions {
   session?: string;
   /** The private restricted HTTP Engine API proxy origin. */
   engineUrl: string;
+  runtime?: EngineRuntime | undefined;
   /** The operator-reviewed, preloaded immutable image digest or image ID. */
   image: string;
   /** The verified package tree at the same absolute path on the daemon host. */
@@ -81,17 +87,6 @@ export interface ExtensionSandboxOptions {
   priority: LaunchPriority;
   /** Cancels admission only. The supervisor owns the resulting sandbox lifetime. */
   signal?: AbortSignal;
-}
-
-export interface ExtensionSandbox {
-  input: Writable;
-  output: Readable;
-  stderr: Readable;
-  /** Settles when the private transport ends. `close` acknowledges OCI cleanup. */
-  exited: Promise<void>;
-  close(): Promise<void>;
-  /** The guard requests the start made, up to the authenticated socket (diagnostics only). */
-  engineRequests?: number;
 }
 
 export class ExtensionSandboxError extends Error {
@@ -265,18 +260,6 @@ class Engine {
   }
 }
 
-interface EngineInfo {
-  OSType?: string;
-  CgroupDriver?: string;
-  CgroupVersion?: string;
-  SecurityOptions?: string[];
-  CpuCfsQuota?: boolean;
-  CpuCfsPeriod?: boolean;
-  MemoryLimit?: boolean;
-  SwapLimit?: boolean;
-  PidsLimit?: boolean;
-}
-
 interface StoppedContainer {
   Id?: string;
   State?: string;
@@ -323,12 +306,6 @@ export async function sweepExtensionSandboxOrphans(engineUrl: string): Promise<v
   }
 }
 
-/** A supervisor readiness check, in the order {@link probeExtensionSandboxChecks} runs them. */
-export type SandboxCheck = "guard_reachability" | "engine_runtime" | "image" | "postgres_socket";
-
-/** The outcome of {@link probeExtensionSandboxChecks}: ready, or the first check that failed. */
-export type SandboxProbe = { ok: true } | { ok: false; check: SandboxCheck; message: string };
-
 /**
  * The supervisor's readiness as named checks (plan task 1.4j's isolation status), read-only and
  * under the Engine deadline: the Engine guard answers (`guard_reachability`), the daemon provides
@@ -340,6 +317,7 @@ export type SandboxProbe = { ok: true } | { ok: false; check: SandboxCheck; mess
  */
 export async function probeExtensionSandboxChecks(isolation: {
   engineUrl: string;
+  runtime?: EngineRuntime | undefined;
   image: string;
   socketDir: string;
   /** `extensionHost.isolation.postgresSocket`; absent: the upstream follows `databaseUrl`. */
@@ -365,7 +343,7 @@ export async function probeExtensionSandboxChecks(isolation: {
     return failed("guard_reachability", err);
   }
   try {
-    assertEngineRuntime(info);
+    assertEngineRuntime(info, isolation.runtime);
   } catch (err) {
     return failed("engine_runtime", err);
   }
@@ -401,28 +379,22 @@ export async function probeExtensionSandboxChecks(isolation: {
   return { ok: true };
 }
 
-async function checkEngine(engine: Engine, image: string, signal?: AbortSignal): Promise<void> {
+async function checkEngine(
+  engine: Engine,
+  image: string,
+  runtime: EngineRuntime | undefined,
+  signal?: AbortSignal,
+): Promise<void> {
   const info = await engine.json<EngineInfo>("GET", "/info", [200], undefined, signal);
-  assertEngineRuntime(info);
+  assertEngineRuntime(info, runtime);
   await checkImage(engine, image, signal);
 }
 
-function assertEngineRuntime(info: EngineInfo | undefined): void {
-  const security = new Set(info?.SecurityOptions ?? []);
-  if (
-    info?.OSType !== "linux" ||
-    info.CgroupVersion !== "2" ||
-    !info.CpuCfsQuota ||
-    !info.CpuCfsPeriod ||
-    !info.MemoryLimit ||
-    !info.SwapLimit ||
-    !info.PidsLimit ||
-    !security.has("name=seccomp,profile=builtin") ||
-    !(
-      security.has("name=userns") ||
-      (security.has("name=rootless") && info.CgroupDriver === "systemd")
-    )
-  ) {
+function assertEngineRuntime(
+  info: EngineInfo | undefined,
+  runtime: EngineRuntime = "userns",
+): void {
+  if ((info?.ExtensionRuntime ?? "userns") !== runtime || !supportsEngineRuntime(info, runtime)) {
     throw new ExtensionSandboxError(
       "The Docker daemon does not provide mandatory extension isolation",
     );
@@ -742,7 +714,7 @@ export async function startExtensionSandbox(
   let channel: Duplex | undefined;
   let lane: Awaited<ReturnType<typeof listenForLane>> | undefined;
   try {
-    await checkEngine(engine, options.image, options.signal);
+    await checkEngine(engine, options.image, options.runtime, options.signal);
     lane = await listenForLane(staging, name);
     const listener = lane;
     launching = true;
@@ -752,6 +724,7 @@ export async function startExtensionSandbox(
       [201],
       {
         digest,
+        ...(options.runtime === "runsc" && { runtime: options.runtime }),
         incarnation: options.session ?? SANDBOX_OWNER,
         class: options.laneClass,
         priority: options.priority,

@@ -13,13 +13,13 @@ import type {
   ReplicaIsolation,
 } from "../permissions.schemas.js";
 import { replicaReportId, replicaServing } from "../sources.js";
-import type { SandboxProbe } from "./sandbox.js";
+import type { SandboxProbe } from "./backend.js";
 import type { RevisionPlacement } from "./tier.js";
 
 /**
  * The isolation status projection (extension permission model plan task 1.4j). Each replica
- * probes its own isolation supervisor (`ExtensionHost.probeIsolation`, the named checks of
- * `probeExtensionSandboxChecks`) and records its revision placements in memory. The status route
+ * probes its own isolation supervisor (`ExtensionHost.probeIsolation`, the named checks of its
+ * `SandboxBackend.probe`) and records its revision placements in memory. The status route
  * and permission reviews read them deployment-wide, so each replica writes its
  * row after its probe and convergence (`extension_replica_isolation`), refreshes it with its
  * heartbeat, removes it on a clean stop, and rows of replicas gone stale are pruned like

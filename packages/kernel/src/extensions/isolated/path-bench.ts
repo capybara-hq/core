@@ -3,6 +3,7 @@ import { PassThrough } from "node:stream";
 import type { StaticExtensionManifest } from "@capybara-hq/plugin-sdk";
 import { isolatedConfigFingerprint } from "../effective-config.js";
 import { type GrantEpochView, IsolatedInvocationGrants } from "./authorization.js";
+import type { ExtensionSandbox, SandboxBackend } from "./backend.js";
 import { createIsolatedBroker } from "./broker.js";
 import {
   ISOLATED_STAGE_DIAGNOSTICS,
@@ -14,7 +15,6 @@ import { configJson } from "./lane-config.js";
 import { type Invocation, IsolatedExtensionQuota, IsolatedLanes } from "./lanes.js";
 import { pgBorrowBenchmark } from "./pg-multiplexer.js";
 import { IsolatedRpcPeer, MAX_ISOLATED_RPC_IN_FLIGHT } from "./rpc.js";
-import type { ExtensionSandbox } from "./sandbox.js";
 
 /**
  * The `path` benchmarks of the hardware-derived expectations (#1519, capacity design §1 item 2):
@@ -238,19 +238,26 @@ async function inProcessSandbox(): Promise<ExtensionSandbox> {
   };
 }
 
+/** Every lane's sandbox in process: nothing to probe, sweep, read or retire. */
+const IN_PROCESS_BACKEND: SandboxBackend = {
+  kind: "engine",
+  probe: async () => ({ ok: true }),
+  start: inProcessSandbox,
+  capacity: () => undefined,
+  sweep: async () => {},
+  stop: () => {},
+  endSession: async () => {},
+};
+
 function supervisor(): { lanes: IsolatedLanes; stop: AbortController } {
   const stop = new AbortController();
   const lanes = new IsolatedLanes({
     entry: "index.js",
     manifest: MANIFEST,
+    backend: IN_PROCESS_BACKEND,
+    session: "path-bench",
     // the in-process sandbox stages nothing
-    sandbox: {
-      engineUrl: "http://path-bench",
-      image: "path-bench",
-      packageRoot: "/path-bench",
-      packageFiles: new Map(),
-    },
-    startSandbox: inProcessSandbox,
+    package: { root: "/path-bench", files: new Map() },
     credential: {
       login: "path_bench",
       url: "postgresql://path_bench@localhost/path_bench",

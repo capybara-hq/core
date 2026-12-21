@@ -56,7 +56,20 @@ const validProcFiles = {
 
 const standard = ["201326592", "500000000", "4294967296", "4"];
 
-function runEntry(procFiles: Record<string, string>, args = standard) {
+function runEntry(
+  procFiles: Record<string, string>,
+  args = standard,
+  options: {
+    interfaces?: number;
+    fsType?: number;
+    blocks?: number;
+    dmesg?: string;
+    status?: number;
+    pid?: number;
+    uid?: number;
+    first?: boolean;
+  } = {},
+) {
   const entry = fileURLToPath(
     new URL("../../../docker/extension-sandbox-entry.mjs", import.meta.url),
   );
@@ -64,20 +77,33 @@ function runEntry(procFiles: Record<string, string>, args = standard) {
   const script = String.raw`
     import { readFileSync } from "node:fs";
     import { runInNewContext } from "node:vm";
-    const files = JSON.parse(process.argv[2]);
+    const { files, options } = JSON.parse(process.argv[2]);
     const source = readFileSync(process.argv[1], "utf8");
     runInNewContext(source.replace(/^import .*$/gm, ""), {
       readFileSync: (path) => files[path],
-      statfsSync: () => ({ type: 0x01021994, bsize: 4096, blocks: 4096 }),
-      networkInterfaces: () => ({}),
+      statfsSync: () => ({ type: options.fsType ?? 0x01021994, bsize: 4096, blocks: options.blocks ?? 4096 }),
+      networkInterfaces: () => Object.fromEntries([
+        ["lo", [{ internal: true }]],
+        ...Array.from({length: options.interfaces ?? 0}, (_, i) =>
+          ["eth" + i, [{ internal: false }, { internal: false }]]),
+      ]),
+      spawnSync: (path, args) => {
+        if (path !== "/usr/bin/dmesg" || args.join(" ") !== "--syslog --notime") throw Error();
+        return { status: options.status ?? 0, stdout: options.dmesg ?? "Starting gVisor...\n" };
+      },
       spawn: (_path, args) => {
         process.stdout.write(JSON.stringify(args));
         process.exit(0);
       },
       process: {
         argv: process.argv.slice(0, 2).concat(process.argv.slice(3)),
-        pid: 1,
-        getuid: () => 10001,
+        pid: options.pid ?? 1,
+        getuid: () => options.uid ?? 10001,
+        env: options.first ? {} : { CAPYBARA_ENTRY_LIMITED: "1" },
+        execve: (path, args, env) => {
+          process.stdout.write(JSON.stringify({path, args, env}));
+          process.exit(0);
+        },
         stderr: process.stderr,
         set exitCode(code) { process.exitCode = code; },
       },
@@ -88,7 +114,7 @@ function runEntry(procFiles: Record<string, string>, args = standard) {
     "-e",
     script,
     entry,
-    JSON.stringify({ ...validProcFiles, ...procFiles }),
+    JSON.stringify({ files: { ...validProcFiles, ...procFiles }, options }),
     ...args,
   ]);
 }
@@ -125,6 +151,12 @@ it("exits 78 when class memory exceeds a quarter of the node sandbox budget", as
 
 it.each([
   { args: [] },
+  { args: [...standard, ""] },
+  { args: [...standard, "userns"] },
+  { args: [...standard, "runsc"] },
+  { args: [...standard, "engine-runsc", "kubernetes"] },
+  { args: [...standard, "kubernetes "] },
+  { args: ["0", ...standard.slice(1), "engine-runsc"] },
   { args: [...standard, "1"] },
   { args: ["0", ...standard.slice(1)] },
   { args: ["201326592", "0", "4294967296", "4"] },
@@ -177,7 +209,7 @@ it.each([
 
 it("exits 78 on a malformed mountinfo record even when the required mounts are present", async () => {
   await expect(
-    runEntry({ "/proc/self/mountinfo": mountinfo + "\n4 1 0:4 / /incomplete" }),
+    runEntry({ "/proc/self/mountinfo": `${mountinfo}\n4 1 0:4 / /incomplete` }),
   ).rejects.toMatchObject({
     code: 78,
     stderr: expect.stringContaining("read_only_mounts (malformed mountinfo)"),
@@ -216,6 +248,108 @@ it("refuses unlimited swap even with the correct memory limit", async () => {
   await expect(runEntry({ "/sys/fs/cgroup/memory.swap.max": "max" })).rejects.toMatchObject({
     code: 78,
     stderr: expect.stringContaining("memory_limit (memory.max=201326592 memory.swap.max=max)"),
+  });
+});
+
+// Sentry release strings before and after ee08a593ac. Neither release alone proves isolation.
+const sentry = {
+  "/proc/self/uid_map": "0 0 4294967295",
+  "/proc/version": "Linux version 4.19.0-gvisor (sandbox)",
+  "/proc/self/limits": `${validProcFiles["/proc/self/limits"]}\nMax processes 32 32 processes`,
+};
+
+describe.each(["userns", "engine-runsc", "kubernetes"])("%s profile", (profile) => {
+  const legacy = profile === "userns";
+  const args = legacy ? standard : [...standard, profile];
+  const interfaces = profile === "kubernetes" ? 1 : 0;
+  const files = legacy ? validProcFiles : { ...validProcFiles, ...sentry };
+  const identity = legacy ? "user_namespace" : "sandbox_kernel";
+  const reject = (
+    check: string,
+    overrides: Record<string, string>,
+    options: Parameters<typeof runEntry>[2] = {},
+  ) =>
+    expect(
+      runEntry({ ...files, ...overrides }, args, { interfaces, ...options }),
+    ).rejects.toMatchObject({
+      code: 78,
+      stderr: expect.stringContaining(check),
+    });
+
+  it("starts the worker after checking the profile", async () => {
+    const { stdout } = await runEntry(files, args, { interfaces, first: legacy });
+    expect(JSON.parse(stdout)).toEqual([
+      "--single-threaded-gc",
+      "/app/dist/extensions/isolated/child.js",
+    ]);
+  });
+  it("requires PID 1 and UID 10001", async () => {
+    await reject(identity, {}, { pid: 2 });
+    await reject(identity, {}, { uid: 0 });
+  });
+  it("counts interfaces once for dual-stack and excludes loopback", async () => {
+    await reject("network", {}, { interfaces: interfaces + 1 });
+    if (interfaces) await reject("network", {}, { interfaces: 0 });
+  });
+
+  it("requires a bounded tmpfs", async () => {
+    await reject("tmp_mount", {}, { fsType: 0 });
+    await reject("tmp_mount", {}, { blocks: 4097 });
+  });
+
+  const status = files["/proc/self/status"];
+  const limits = files["/proc/self/limits"];
+  it.each([
+    ["capabilities", "/proc/self/status", status.replace("CapEff: 0", "CapEff: 1")],
+    ["capabilities", "/proc/self/status", status.replace("CapBnd: 0", "CapBnd: 1")],
+    ["no_new_privs_seccomp", "/proc/self/status", status.replace("NoNewPrivs: 1", "NoNewPrivs: 0")],
+    ["no_new_privs_seccomp", "/proc/self/status", status.replace("Seccomp: 2", "Seccomp: 0")],
+    ["read_only_mounts", "/proc/self/mountinfo", mountinfo.replace("/ ro", "/ rw")],
+    ["read_only_mounts", "/proc/self/mountinfo", mountinfo.replace("extension ro", "extension rw")],
+    ["tmp_mount", "/proc/self/mountinfo", mountinfo.replace(",noexec", "")],
+    ["tmp_mount", "/proc/self/mountinfo", mountinfo.replace(",nodev", "")],
+    ["tmp_mount", "/proc/self/mountinfo", mountinfo.replace(",nosuid", "")],
+    ["memory_limit", "/sys/fs/cgroup/memory.max", "201326593"],
+    ["memory_limit", "/sys/fs/cgroup/memory.swap.max", "1"],
+    ["process_limit", "/sys/fs/cgroup/pids.max", "33"],
+    ["cpu_limit", "/sys/fs/cgroup/cpu.max", "5001 10000"],
+    ["open_files", "/proc/self/limits", limits.replace("128 128", "128 129")],
+    ["core_size", "/proc/self/limits", limits.replace("0 0", "0 1")],
+  ])("enforces %s on %s = %s", (name, path, value) => reject(name, { [path]: value }));
+
+  if (legacy) {
+    it("requires remapping even with Sentry evidence", () => reject(identity, sentry));
+    return;
+  }
+  it("execs the limit wrapper with the original argv before rechecking limits", async () => {
+    const { stdout } = await runEntry(files, args, { interfaces, first: true });
+    expect(JSON.parse(stdout)).toEqual({
+      path: "/usr/bin/prlimit",
+      args: [
+        "/usr/bin/prlimit",
+        "--nofile=128:128",
+        "--core=0:0",
+        "--nproc=32:32",
+        "--",
+        process.execPath,
+        expect.stringMatching(/extension-sandbox-entry\.mjs$/),
+        ...args,
+      ],
+      env: { CAPYBARA_ENTRY_LIMITED: "1" },
+    });
+  });
+  it("requires the process ceiling after exec", async () => {
+    await reject("nproc", { "/proc/self/limits": limits.replace("32 32", "32 33") });
+    await reject("nproc", { "/proc/self/limits": validProcFiles["/proc/self/limits"] });
+  });
+  it("requires both Sentry signals and a successful read", async () => {
+    await runEntry({ ...files, "/proc/version": "Linux version 4.4.0 (sandbox)" }, args, {
+      interfaces,
+    });
+    await reject(identity, { "/proc/version": "Linux version 4.19.0-gvisor-fake" });
+    await reject(identity, { "/proc/version": "Linux version 4.4.01" });
+    await reject(identity, {}, { dmesg: "Not Starting gVisor..." });
+    await reject(identity, {}, { status: 1 });
   });
 });
 

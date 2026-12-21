@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { readFileSync, statfsSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 
@@ -72,12 +72,17 @@ function mountOptionsOf(mountinfo) {
   );
 }
 
-// Docker supplies the guard's Cmd before any worker code runs. Never read limits from RPC.
+// The launcher supplies these arguments before any worker code runs. Never read limits from RPC.
 function resourceProfile(args) {
-  const [memoryBytes, nanoCpus, budgetBytes, nodeCpus] = args.map(Number);
+  const limits = args.slice(0, 4);
+  const profile = args[4];
+  const [memoryBytes, nanoCpus, budgetBytes, nodeCpus] = limits.map(Number);
   if (
-    args.length !== 4 ||
-    !args.every((arg) => /^[1-9][0-9]{0,15}$/.test(arg) && Number.isSafeInteger(Number(arg))) ||
+    !(
+      args.length === 4 ||
+      (args.length === 5 && (profile === "engine-runsc" || profile === "kubernetes"))
+    ) ||
+    !limits.every((arg) => /^[1-9][0-9]{0,15}$/.test(arg) && Number.isSafeInteger(Number(arg))) ||
     memoryBytes < 64 * 1024 * 1024 ||
     memoryBytes > budgetBytes / 4 ||
     nanoCpus < 100_000_000 ||
@@ -85,11 +90,10 @@ function resourceProfile(args) {
   ) {
     throw new IsolationCheckError("resource_profile", "invalid");
   }
-  return { memoryBytes, nanoCpus };
+  return { memoryBytes, nanoCpus, profile };
 }
 
-function verifySandbox() {
-  const { memoryBytes, nanoCpus } = resourceProfile(process.argv.slice(2));
+function verifyUserNamespace() {
   check("user_namespace", () => {
     const identity = read("/proc/self/uid_map")
       .split("\n")
@@ -100,6 +104,44 @@ function verifySandbox() {
       observed: `pid=${process.pid} uid=${process.getuid()} remapped=${Boolean(mapping && mapping[0] !== mapping[1])}`,
     };
   });
+}
+
+function verifySandboxKernel() {
+  check("sandbox_kernel", () => {
+    // Before ee08a593ac the Sentry advertised a generic Linux release. Require its
+    // synthetic boot message on both sides of that change and never log the kernel ring.
+    const version = /^Linux version (?:4\.4\.0|4\.19\.0-gvisor)(?: |$)/.test(read("/proc/version"));
+    const log = spawnSync("/usr/bin/dmesg", ["--syslog", "--notime"], {
+      encoding: "utf8",
+      maxBuffer: 64 * 1024,
+      timeout: 1000,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const sentry = !log.error && log.status === 0 && /^Starting gVisor\.\.\.$/m.test(log.stdout);
+    return {
+      ok: process.pid === 1 && process.getuid() === USER && version && sentry,
+      observed: `pid=${process.pid} uid=${process.getuid()} version=${version} sentry=${sentry}`,
+    };
+  });
+}
+
+function verifySandbox() {
+  const { memoryBytes, nanoCpus, profile } = resourceProfile(process.argv.slice(2));
+  if (profile === undefined) {
+    verifyUserNamespace();
+  } else {
+    // Re-exec PID 1 so the worker inherits both soft and hard limits. The marker only
+    // prevents recursion. Admission always checks the resulting /proc/self/limits below.
+    if (process.env.CAPYBARA_ENTRY_LIMITED !== "1") {
+      const wrapper = "/usr/bin/prlimit";
+      process.execve(
+        wrapper,
+        [wrapper, "--nofile=128:128", "--core=0:0", "--nproc=32:32", "--", ...process.argv],
+        { ...process.env, CAPYBARA_ENTRY_LIMITED: "1" },
+      );
+    }
+    verifySandboxKernel();
+  }
 
   const status = readFor("capabilities", "/proc/self/status");
   check("capabilities", () => ({
@@ -111,9 +153,15 @@ function verifySandbox() {
     observed: `NoNewPrivs=${statusLine(status, "NoNewPrivs")} Seccomp=${statusLine(status, "Seccomp")}`,
   }));
   check("network", () => {
-    const external = Object.values(networkInterfaces())
-      .flat()
-      .filter((info) => !info.internal);
+    const interfaces = Object.values(networkInterfaces());
+    if (profile === "kubernetes") {
+      // Dual-stack addresses on the same interface count once.
+      const count = interfaces.filter((addresses) =>
+        addresses.some((info) => !info.internal),
+      ).length;
+      return { ok: count === 1, observed: `external interfaces=${count}` };
+    }
+    const external = interfaces.flat().filter((info) => !info.internal);
     return { ok: external.length === 0, observed: `external addresses=${external.length}` };
   });
 
@@ -179,6 +227,12 @@ function verifySandbox() {
     ok: /^Max core file size\s+0\s+0\s+bytes\s*$/m.test(limits),
     observed: `core=${limitLine(limits, "Max core file size")}`,
   }));
+  if (profile !== undefined) {
+    check("nproc", () => ({
+      ok: /^Max processes\s+32\s+32\s+processes\s*$/m.test(limits),
+      observed: `nproc=${limitLine(limits, "Max processes")}`,
+    }));
+  }
 }
 
 function sampleCpu() {
