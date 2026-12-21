@@ -262,15 +262,30 @@ it("fences convergence and recovery before using stale placement", async () => {
 it("accepts no replayed HELLO, even after an abandoned grant read", async () => {
   const abort = new AbortController();
   const line = hello();
+  let enter!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    enter = resolve;
+  });
   const reading = slots
-    .bind(identity, () => new Promise(() => {}))
+    .bind(identity, () => {
+      enter();
+      return new Promise<string>(() => {});
+    })
     .start({ ...start(), signal: abort.signal }, context);
   const s = await dial();
   s.write(line);
   const disconnected = once(s, "close");
+  await entered;
   abort.abort();
   await expect(reading).rejects.toThrow();
   await disconnected;
+  expect(s.bytesRead).toBe(0);
+  const authorize = vi.fn(async () => generation);
+  const repeated = slots.bind(identity, authorize).start(start(), context);
+  const again = await dial();
+  again.end(line);
+  await expect(repeated).rejects.toThrow();
+  expect(authorize).not.toHaveBeenCalled();
   expect(backend().capacity()?.admits("control")).toBe(true);
   const pending = backend().start(start(), context);
   const peer = await dial();
