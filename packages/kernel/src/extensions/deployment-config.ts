@@ -32,6 +32,7 @@ import type { KernelLogger } from "../log.js";
 import type { PublishBus } from "./admin-view.js";
 import {
   type ConfigIssue,
+  extensionFileIssues,
   issuePaths,
   toIssues,
   withoutUntouchedMissing,
@@ -611,9 +612,9 @@ export class ExtensionDeploymentConfigService {
       info.fields.map((f) => f.path),
     );
     let effective: unknown = raw;
-    let valid = true;
-    let issues: ConfigIssue[] = [];
-    if (info.schema) {
+    let issues = extensionFileIssues(this.config.extensionFiles, plugin, info.fields);
+    let valid = issues.length === 0;
+    if (valid && info.schema) {
       // the load gate: overridable fields may stay empty (spec A §5.4a)
       const r = parseLoadGate(info.schema as z.ZodTypeAny, raw);
       if (r.success) effective = r.data;
@@ -636,12 +637,18 @@ export class ExtensionDeploymentConfigService {
         if (value === undefined && d.has) value = d.value;
         source = value === undefined ? "unset" : "default";
       }
+      // A file can supply a field the schema marks public. Hide it and any containing
+      // record in the admin view without changing the extension's schema or grant.
+      const path = `${plugin}.${f.path}`;
+      const fileBacked = this.config.extensionFiles.some(
+        (p) => p === path || p.startsWith(path + ".") || path.startsWith(p + "."),
+      );
       const base = {
         path: f.path,
-        secret: f.secret,
+        secret: f.secret || fileBacked,
         hot: f.hot,
         source,
-        readonly: from !== undefined,
+        readonly: from !== undefined || fileBacked,
         // a schema with no top-level keys (not an object) has nothing an org could override
         level: levels.get(f.path.split(".")[0] as string) ?? ("platform" as const),
       };
@@ -651,7 +658,7 @@ export class ExtensionDeploymentConfigService {
         // record keys are item names, never values
         return { ...base, set, keys: set && isObj(value) ? Object.keys(value).sort() : [] };
       }
-      if (f.secret) return { ...base, set };
+      if (base.secret) return { ...base, set };
       return value === undefined ? base : { ...base, value: structuredClone(value) };
     });
     return {

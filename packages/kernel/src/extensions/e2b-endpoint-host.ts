@@ -8,7 +8,9 @@ import {
   type E2bPrivateDecision,
   e2bEndpointNet,
 } from "../sandbox/provider-transports/e2b-endpoint.js";
+import { extensionFileIssues } from "./config-issues.js";
 import type { GrantEpochView } from "./isolated/authorization.js";
+import { reviewedE2bFields } from "./isolated/e2b-config.js";
 import {
   type GrantSurface,
   leaseAllows,
@@ -16,6 +18,12 @@ import {
   type RevisionLeases,
   readGrantSurfaceBySha256,
 } from "./revocation-leases.js";
+
+/** Raw endpoint and cleanup reads bypass extension activation, including after uninstall. */
+export function assertE2bFileFields(files: readonly string[]): void {
+  const [issue] = extensionFileIssues(files, E2B_PLUGIN, reviewedE2bFields);
+  if (issue) throw new Error(issue.message);
+}
 
 /**
  * The grant of `device-e2b`'s enabled install, deployment-wide (no org): the decision a worker

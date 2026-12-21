@@ -134,6 +134,8 @@ fail() {
 
 hex() { head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 SETUP_TOKEN="$(hex 16)"
+S3_ACCESS_KEY="$(hex 12)"
+S3_SECRET_KEY="$(hex 24)"
 # A free host port for web: the public URL (and so the presigned URLs) must name it.
 WEB_PORT="$(node -e 'const s = require("node:net").createServer().listen(0, "127.0.0.1", () => {
   console.log(s.address().port); s.close(); });')"
@@ -156,8 +158,8 @@ CAPYBARA_DB_OWNER_PASSWORD=$(hex 24)
 CAPYBARA_DB_RUNTIME_PASSWORD=$(hex 24)
 CAPYBARA_DB_PROVISIONER_PASSWORD=$(hex 24)
 CAPYBARA_MASTER_KEY=$MASTER_KEY
-CAPYBARA_S3_ACCESS_KEY=$(hex 12)
-CAPYBARA_S3_SECRET_KEY=$(hex 24)
+CAPYBARA_S3_ACCESS_KEY=$S3_ACCESS_KEY
+CAPYBARA_S3_SECRET_KEY=$S3_SECRET_KEY
 CAPYBARA_INIT_ADMIN_LOGIN=$ADMIN
 CAPYBARA_INIT_ADMIN_NAME=Root
 CAPYBARA_SETUP_TOKEN=$SETUP_TOKEN
@@ -218,6 +220,15 @@ for (const role of ["init", "api", "worker", "gateway"]) {
     role === "init" ? undefined : "/run/secrets/kernel_caller_secret", role);
   assert.equal(Object.hasOwn(env, "CAPYBARA_AUTH__SETUP_TOKEN"), false, role);
   assert.equal(env.CAPYBARA_AUTH__SETUP_TOKEN_FILE, role === "api" ? "/run/secrets/setup_token" : undefined, role);
+  for (const [field, secret] of [["ACCESS_KEY_ID", "s3_access_key"], ["SECRET_ACCESS_KEY", "s3_secret_key"]]) {
+    const key = "CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__" + field;
+    assert.equal(Object.hasOwn(env, key), false, role);
+    assert.equal(env[key + "_FILE"], "/run/secrets/" + secret, role);
+    const mount = defaults[role].secrets.find((entry) => entry.source === secret);
+    assert.equal(mount.uid, role === "init" ? "0" : "10001", role);
+    assert.equal(mount.gid, role === "init" ? "0" : "10001", role);
+    assert.equal(mount.mode === "0400" ? 0o400 : mount.mode, 0o400, role);
+  }
   assert.equal(env.CAPYBARA_DB__RLS, "enforce", role);
   assert.equal(login(env.CAPYBARA_DB__URL), "capybara_runtime", role);
   // the bootstrap review preseed (plan task 1.3f) reaches init and every kernel role
@@ -428,18 +439,20 @@ for role in api worker gateway web init; do
   [ -n "$ids" ] || fail "missing $role for secret inspection"
   while read -r id; do
     metadata="$(docker inspect "$id")"
-    if [[ "$metadata" == *"$MASTER_KEY"* || "$metadata" == *"$CALLER_SECRET"* || "$metadata" == *"$SETUP_TOKEN"* ]]; then
+    if [[ "$metadata" == *"$MASTER_KEY"* || "$metadata" == *"$CALLER_SECRET"* || "$metadata" == *"$SETUP_TOKEN"* ||
+          "$metadata" == *"$S3_ACCESS_KEY"* || "$metadata" == *"$S3_SECRET_KEY"* ]]; then
       fail "$role exposes a kernel secret in docker inspect"
     fi
   done <<<"$ids"
 done
 unset metadata
-for secret in master_key kernel_caller_secret setup_token; do
+for secret in master_key kernel_caller_secret setup_token s3_access_key s3_secret_key; do
   [ "$(dc exec -T api stat -c '%a %u:%g' "/run/secrets/$secret")" = "400 10001:10001" ] \
     || fail "unexpected api permissions for $secret"
 done
-[ "$(dc run --rm --no-deps -T --entrypoint stat init -c '%a %u:%g' /run/secrets/master_key)" = "400 0:0" ] \
-  || fail "unexpected init permissions for master_key"
+[ "$(dc run --rm --no-deps -T --entrypoint stat init -c '%a %u:%g' \
+  /run/secrets/master_key /run/secrets/s3_access_key /run/secrets/s3_secret_key)" = \
+  "$(printf '400 0:0\n400 0:0\n400 0:0')" ] || fail "unexpected init secret permissions"
 split_roles "init" dc
 init_log_has "Every active extension login is ready" || fail "init did not reconcile every extension login"
 # The serving roles hold runtime sessions; init has exited, so nothing connects as the owner

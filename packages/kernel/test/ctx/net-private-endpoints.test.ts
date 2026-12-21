@@ -1,3 +1,4 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import {
   createServer as createHttpServer,
   type IncomingMessage,
@@ -6,6 +7,8 @@ import {
 } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { type AddressInfo, connect as netConnect, type Socket } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import {
   ARK_DISCOVERY_KEY,
@@ -1145,6 +1148,45 @@ describe("the generic platform URL check (warnings only)", () => {
       extensions: [{ name: "gateway", version: "1.0.0", schema, stored: o.stored }],
       lookup,
     });
+
+  it("never sends file-backed input to DNS or reports it as a public endpoint before activation", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "preflight-secret-"));
+    try {
+      const file = join(dir, "value");
+      writeFileSync(file, "https://gw.internal:8333");
+      const config = resolveConfig(
+        {
+          db: { url: "postgres://localhost/db" },
+          redis: { url: "redis://localhost:6379" },
+          masterKey: Buffer.alloc(32, 1).toString("base64"),
+        },
+        {
+          CAPYBARA_EXTENSION_CONFIG__GATEWAY__BASE_URL_FILE: file,
+          CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__ENDPOINT_FILE: file,
+        },
+      );
+      const queries: string[] = [];
+      const probe: LookupFn = async (host) => {
+        queries.push(host);
+        return lookup(host);
+      };
+      const generic = await platformUrlGaps({
+        config,
+        extensions: [{ name: "gateway", version: "1.0.0", schema, stored: undefined }],
+        lookup: probe,
+      });
+      const pinned = await privateEndpointGaps({
+        config,
+        pins: [{ name: "object-store-s3", version: "1.0.0" }],
+        storedConfig: async () => undefined,
+        lookup: probe,
+      });
+      expect(queries).toEqual([]);
+      expect([...generic, ...pinned]).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   it("finds URL fields by the schema's url format, through arrays and $refs", () => {
     expect(
