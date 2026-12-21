@@ -812,34 +812,22 @@ describe("lost files", () => {
     return { id, device, s: service(() => provider, plugin), allocation, engine, deployment };
   }
 
-  async function beforeWorkspaceReservation() {
+  async function currentCluster(id: string, deployment: string) {
     const { KubernetesAllocations } = await import("../../src/sandbox/kubernetes-allocations.js");
     const { handlesFor } = await import("../helpers/identity.js");
     const { withOrgScope } = await import("../../src/infra/database/org-scope.js");
-    const { id, s, allocation, engine, deployment, device } = await lostCluster();
     config = { ...config, deployment: { id: deployment } };
-    const oldPod = randomUUID(),
-      name = `cap-device-${id}`;
-    await sql`INSERT INTO capybara.device_provider_allocations(org_id,allocation_id,device_id,provider,deployment_id,engine_id,profile_digest,resource_role,instance_generation,fence,credential_origin,parent_fs_allocation_id,state,engine_resource_id,created_at)
-    VALUES(${orgId},gen_random_uuid(),${id},'device-kubernetes',${deployment},${engine},repeat('b',64),'instance',gen_random_uuid(),1,'keyless',${allocation},'retired',${oldPod},now()-interval '1 hour')`.execute(
-      raw,
-    );
-    await db
-      .updateTable("device_instances")
-      .set({ had_instance: true, generation: 2 })
-      .where("device_id", "=", id)
-      .execute();
-    await s.resetFileSystem(id, 0);
     const engineId = randomUUID(),
       namespace = "capybara-devices";
     await sql`INSERT INTO capybara.device_kubernetes_engines(engine_id,deployment_id,cluster_uid,namespace,enrolled_by)
      VALUES(${engineId},${deployment},${randomUUID()},${namespace},'operator')`.execute(raw);
     const h = handlesFor(db);
+    const current = vi.fn(async () => ({ engineId, deploymentId: deployment }));
     const allocations = new KubernetesAllocations(
       h.db,
       h.txHost,
       {
-        current: async () => ({ engineId, deploymentId: deployment }),
+        current,
       } as never,
       {
         get: () => ({
@@ -872,6 +860,24 @@ describe("lost files", () => {
           false,
         ),
       );
+    return { prepare, current, engineId };
+  }
+
+  async function beforeWorkspaceReservation() {
+    const { id, s, allocation, engine, deployment, device } = await lostCluster();
+    const oldPod = randomUUID(),
+      name = `cap-device-${id}`;
+    await sql`INSERT INTO capybara.device_provider_allocations(org_id,allocation_id,device_id,provider,deployment_id,engine_id,profile_digest,resource_role,instance_generation,fence,credential_origin,parent_fs_allocation_id,state,engine_resource_id,created_at)
+    VALUES(${orgId},gen_random_uuid(),${id},'device-kubernetes',${deployment},${engine},repeat('b',64),'instance',gen_random_uuid(),1,'keyless',${allocation},'retired',${oldPod},now()-interval '1 hour')`.execute(
+      raw,
+    );
+    await db
+      .updateTable("device_instances")
+      .set({ had_instance: true, generation: 2 })
+      .where("device_id", "=", id)
+      .execute();
+    await s.resetFileSystem(id, 0);
+    const { prepare, engineId } = await currentCluster(id, deployment);
     // The worker committed creating but has not yet reserved a workspace.
     await db
       .updateTable("device_instances")
@@ -899,6 +905,118 @@ describe("lost files", () => {
     };
   }
 
+  async function eraseAfterSweep(s: SandboxService) {
+    const { orgDeviceBlocker } = await import("../../src/erasure/device-cleanup.js");
+    const { withOrgScope } = await import("../../src/infra/database/org-scope.js");
+    const blocker = () => withOrgScope(orgId, () => orgDeviceBlocker(db, orgId));
+    await db.deleteFrom("devices").where("id", "=", envId).execute();
+    await db.updateTable("orgs").set({ deleted_at: new Date() }).where("id", "=", orgId).execute();
+    expect(await blocker()).toBe("device-destruction-unverified");
+    expect(await s.destroyInactive(new Date())).toBe(1);
+    expect(await blocker()).toBeUndefined();
+  }
+
+  async function bindWorkspace(
+    id: string,
+    name: string,
+    prepare: Awaited<ReturnType<typeof currentCluster>>["prepare"],
+  ) {
+    const fs = await prepare({
+      method: "createFileSystem",
+      args: { name, limits: { cpu: 1, memoryMb: 512, diskMb: 2048, maxCommandSeconds: 60 } },
+    });
+    if (!fs) throw new Error("Missing workspace");
+    await fs.deps.bind(fs.binding.generation, name, signal());
+    await db
+      .updateTable("device_instances")
+      .set({ fs_status: "ready", fs_handle: JSON.stringify({ id: name }) })
+      .where("device_id", "=", id)
+      .execute();
+    const p = provider as DeviceProvider;
+    const drop = vi.spyOn(p, "destroyFileSystem").mockImplementation(async (fileSystem) => {
+      const result = await prepare({ method: "destroyFileSystem", args: { fileSystem } });
+      if (!result) throw new Error("Missing workspace cleanup");
+      await result.finish();
+    });
+    return { drop, allocationId: fs.binding.generation };
+  }
+
+  it.each(["delete", "org erasure", "pending stop"])(
+    "handles %s offline after an ordinary Kubernetes reset with retired history",
+    async (action) => {
+      await truncateTables(raw, "capybara.device_kubernetes_engines");
+      const plugin = "device-kubernetes";
+      const id = await seedDevice(raw, orgId, accountId, plugin);
+      const name = `cap-device-${id}`;
+      const { prepare, current, engineId } = await currentCluster(id, randomUUID());
+      await db
+        .insertInto("device_instances")
+        .values({
+          org_id: orgId,
+          device_id: id,
+          provider: plugin,
+          status: "creating",
+          generation: 1,
+        })
+        .execute();
+      const { drop, allocationId } = await bindWorkspace(id, name, prepare);
+      await db
+        .updateTable("device_instances")
+        .set({ status: "none" })
+        .where("device_id", "=", id)
+        .execute();
+      const destroyed = async () =>
+        (
+          await db
+            .selectFrom("devices")
+            .select("files_destroyed_at")
+            .where("id", "=", id)
+            .executeTakeFirstOrThrow()
+        ).files_destroyed_at;
+      const p = provider as DeviceProvider;
+      const s = service(() => p, plugin);
+      await s.resetFileSystem(id, 0);
+      expect(drop).toHaveBeenCalledOnce();
+      expect(await row(id)).toMatchObject({ status: "none", fs_status: "none", fs_resets: 1 });
+      expect(
+        await db
+          .selectFrom("device_provider_allocations")
+          .select(["state", "engine_id"])
+          .where("device_id", "=", id)
+          .execute(),
+      ).toEqual([{ state: "retired", engine_id: engineId }]);
+
+      current.mockClear().mockRejectedValue(new Error("Cluster offline"));
+      const byName = vi.spyOn(p, "destroyFileSystemByName").mockImplementation(async (resource) => {
+        await prepare({ method: "destroyFileSystemByName", args: { name: resource } });
+      });
+      if (action === "org erasure") {
+        await eraseAfterSweep(s);
+      } else {
+        await db
+          .updateTable("devices")
+          .set({ deleted_at: new Date() })
+          .where("id", "=", id)
+          .execute();
+        if (action === "pending stop") {
+          await sql`INSERT INTO capybara.device_provider_stop_evidence(org_id,device_id,source_kind,source_id,target_kind,target_id,allocation_id)
+          VALUES(${orgId},${id},'retirement','stop','instance',${randomUUID()},${allocationId})`.execute(
+            raw,
+          );
+          await expect(s.destroyDevice(id)).rejects.toThrow();
+          expect(await row(id)).toBeDefined();
+          expect(await destroyed()).toBeNull();
+          return;
+        }
+        await s.destroyDevice(id);
+      }
+      expect(await row(id)).toBeUndefined();
+      expect(await destroyed()).not.toBeNull();
+      expect(byName).not.toHaveBeenCalled();
+      expect(current).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(["reset", "delete", "org erasure"])(
     "finishes %s locally after a reset crashes before Kubernetes workspace reservation",
     async (action) => {
@@ -923,18 +1041,7 @@ describe("lost files", () => {
             .execute();
           await s.destroyDevice(id);
         } else {
-          const { orgDeviceBlocker } = await import("../../src/erasure/device-cleanup.js");
-          const { withOrgScope } = await import("../../src/infra/database/org-scope.js");
-          const blocker = () => withOrgScope(orgId, () => orgDeviceBlocker(db, orgId));
-          await db.deleteFrom("devices").where("id", "=", envId).execute();
-          await db
-            .updateTable("orgs")
-            .set({ deleted_at: new Date() })
-            .where("id", "=", orgId)
-            .execute();
-          expect(await blocker()).toBe("device-destruction-unverified");
-          expect(await s.destroyInactive(new Date())).toBe(1);
-          expect(await blocker()).toBeUndefined();
+          await eraseAfterSweep(s);
         }
         expect(await row(id)).toBeUndefined();
         expect((await device()).files_destroyed_at).not.toBeNull();
@@ -1017,23 +1124,7 @@ describe("lost files", () => {
   async function interruptedAfterReset() {
     const { id, s, name, oldPod, allocation, prepare, p, byName } =
       await beforeWorkspaceReservation();
-    const workspace = await prepare({
-      method: "createFileSystem",
-      args: { name, limits: { cpu: 1, memoryMb: 512, diskMb: 2048, maxCommandSeconds: 60 } },
-    });
-    if (!workspace) throw new Error("Missing workspace reservation");
-    await workspace.deps.bind(workspace.binding.generation, name, signal());
-    await db
-      .updateTable("device_instances")
-      .set({ fs_status: "ready", fs_handle: JSON.stringify({ id: name }) })
-      .where("device_id", "=", id)
-      .execute();
-    const drop = vi.spyOn(p, "destroyFileSystem").mockImplementation(async (fileSystem) => {
-      const result = await prepare({ method: "destroyFileSystem", args: { fileSystem } });
-      if (!result || result.binding.generation !== workspace.binding.generation)
-        throw new Error("Wrong workspace");
-      await result.finish();
-    });
+    const { drop, allocationId } = await bindWorkspace(id, name, prepare);
     const create = vi
       .spyOn(p, "create")
       .mockImplementation(async ({ name, limits, fileSystem, rules, fence }) => {
@@ -1041,7 +1132,7 @@ describe("lost files", () => {
           method: "create",
           args: { name, limits, fileSystem, rules, fence },
         });
-        if (!result || result.deps.profile.fileSystem.allocationId !== workspace.binding.generation)
+        if (!result || result.deps.profile.fileSystem.allocationId !== allocationId)
           throw new Error("Wrong parent");
         const pod = randomUUID();
         await result.deps.bind(result.binding.generation, pod, signal());

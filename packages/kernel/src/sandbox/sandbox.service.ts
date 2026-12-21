@@ -3740,13 +3740,16 @@ export class SandboxService {
 
     // Reservation also locks the instance. Read allocations in a new statement
     // after obtaining that lock, so a reservation that just committed is visible.
+    // A completed reset retains retired allocations on its own engine. Only
+    // interrupted creation needs proof that this engine never reserved anything.
     const proof = await sql`SELECT 1
       WHERE NOT EXISTS (
         SELECT FROM capybara.device_provider_allocations a
         WHERE a.org_id=${orgId} AND a.device_id=${id}
           AND (a.state<>'retired' OR a.provider<>'device-kubernetes'
             OR a.credential_origin<>'keyless' OR a.cleanup_credential_ref IS NOT NULL
-            ${engine ? sql`OR a.engine_id=${engine.engine_id} OR a.deployment_id<>${engine.deployment_id}` : sql``})
+            ${engine ? sql`OR a.deployment_id<>${engine.deployment_id}` : sql``}
+            ${interrupted && engine ? sql`OR a.engine_id=${engine.engine_id}` : sql``})
       ) AND NOT EXISTS (
         SELECT FROM capybara.device_provider_stop_evidence s
         WHERE s.org_id=${orgId} AND s.device_id=${id}
