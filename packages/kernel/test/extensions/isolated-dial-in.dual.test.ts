@@ -1,0 +1,515 @@
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { EventEmitter, once } from "node:events";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { stripTypeScriptTypes } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { DEVICE_DIAL_IN_PROTOCOL } from "@capybara-hq/plugin-sdk/device-protocol";
+import {
+  grantPackageRevision,
+  prepareRlsTestDb,
+  registerTestExtensionNames,
+  startTestPostgres,
+  startTestRedis,
+  type TestContainer,
+} from "@capybara-hq/testing";
+import { sql } from "kysely";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import WebSocket from "ws";
+import { closeKernelApp, kernelAppHttp, kernelAppPort, startKernelApp } from "../../src/app.js";
+import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
+import { createDb } from "../../src/db/pool.js";
+import { DevicesService } from "../../src/devices/devices.service.js";
+import { DEVICE_CLOSE } from "../../src/dial-in/gateway.js";
+import { DialInMachines } from "../../src/dial-in/machines.js";
+import { DialInRelay } from "../../src/dial-in/relay.js";
+import { openExtensionCli } from "../../src/extensions/cli.js";
+import { ExtensionHost } from "../../src/extensions/host.js";
+import { IsolatedLanes } from "../../src/extensions/isolated/lanes.js";
+import { NodeBudgetReader } from "../../src/extensions/isolated/node-budget.js";
+import { resolveUpstreamTarget } from "../../src/extensions/isolated/pg-upstream-target.js";
+import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js";
+import type { RevisionIdentity } from "../../src/extensions/revision-grants.js";
+import { ExtensionRevocations } from "../../src/extensions/revocation.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
+import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { createLogger } from "../../src/log.js";
+import { DeviceReports } from "../../src/sandbox/device-reports.js";
+import { helloEnvelope } from "../helpers/dial-in-machine.js";
+import { asUser, cookieJar } from "../helpers/http.js";
+import { accountsFor, legacyDbFor } from "../helpers/identity.js";
+import { pluginTgz } from "../helpers/plugin-packages.js";
+import { createOrg, enableExtensions, gate, PW, runConfig, waitFor } from "../helpers/runs.js";
+
+vi.mock(import("../../src/db/extension-db.js"), async (original) => ({
+  ...(await original()),
+  assertExtensionSchemaOwner: async () => {},
+  assertExtensionSession: async () => {},
+}));
+vi.mock("../../src/extensions/isolated/pg-upstream-target.js", { spy: true });
+vi.mock("../../src/extensions/isolated/pg-multiplexer.js", () => ({
+  PgLeaseLimitError: class extends Error {},
+  startPgMultiplexer: async () => ({
+    openLane: async () => ({
+      socket: "/gate/.s.PGSQL.5432",
+      lease: () => "test",
+      close: async () => {},
+    }),
+    stats: () => ({}),
+    close: async () => {},
+  }),
+}));
+vi.mock("../../src/extensions/isolated/sandbox.js", async (original) => ({
+  ...(await original<typeof import("../../src/extensions/isolated/sandbox.js")>()),
+  sweepExtensionSandboxOrphans: async () => {},
+  readNodeBudget: async () => ({
+    budgetBytes: 2 ** 30,
+    reservedBytes: 0,
+    sandboxes: 0,
+    maxSandboxes: 10,
+    admits: { standard: true, stream: true, control: true },
+  }),
+  probeExtensionSandboxChecks: async () => ({ ok: true }),
+  startExtensionSandbox: vi.fn(),
+}));
+
+const PROVIDER = "device-local";
+let pgc: TestContainer;
+let rdc: TestContainer;
+let root: string;
+let raw: ReturnType<typeof createDb>;
+let db: KernelSchemaDb;
+let cli: Awaited<ReturnType<typeof openExtensionCli>>;
+const apps: Awaited<ReturnType<typeof startKernelApp>>[] = [];
+const children = new Set<ReturnType<typeof spawn>>();
+let orgId: string;
+let ownerId: string;
+let revisionA: RevisionIdentity;
+const appA = () => apps[0] as (typeof apps)[number];
+const appB = () => apps[1] as (typeof apps)[number];
+
+const reports = vi.spyOn(DeviceReports.prototype, "connected");
+beforeAll(async () => {
+  [pgc, rdc] = await Promise.all([startTestPostgres(), startTestRedis()]);
+  root = await mkdtemp(join(tmpdir(), "capybara-host-"));
+  raw = createDb(pgc.url, 3);
+  db = legacyDbFor(raw);
+  const url = new URL(pgc.url);
+  vi.mocked(resolveUpstreamTarget).mockResolvedValue({
+    kind: "tcp",
+    host: url.hostname,
+    port: Number(url.port),
+    tls: false,
+  });
+  vi.spyOn(NodeBudgetReader.prototype, "admits").mockReturnValue(true);
+  // Only the test-owned packages run on local pipes: real child sessions, RPC, lanes, registry
+  // and grants (as isolated-conversation-target.dual.test.ts).
+  const preload = async () => {
+    const worker = spawn(
+      process.execPath,
+      [
+        "--conditions=@capybara-hq/source",
+        "--import",
+        import.meta.resolve("tsx"),
+        fileURLToPath(new URL("../helpers/policy-child.ts", import.meta.url)),
+      ],
+      {
+        stdio: ["pipe", "pipe", "pipe", "ipc"],
+        env: {
+          TARGET_FIXTURE_PRELOAD: "1",
+          TSX_TSCONFIG_PATH: fileURLToPath(
+            new URL("../../../../tsconfig.base.json", import.meta.url),
+          ),
+        },
+      },
+    );
+    if (!worker.stdin || !worker.stdout || !worker.stderr) throw new Error("Missing child pipes");
+    children.add(worker);
+    await Promise.race([
+      once(worker, "message"),
+      once(worker, "exit").then(() => {
+        throw Error("Child exited before readiness");
+      }),
+    ]);
+    return worker;
+  };
+  const pool: Awaited<ReturnType<typeof preload>>[] = [];
+  vi.mocked(startExtensionSandbox).mockImplementation(async (options) => {
+    const worker = pool.pop() ?? (await preload());
+    const ready = once(worker, "message");
+
+    worker.send(options.packageRoot);
+    await ready;
+    if (!worker.stdin || !worker.stdout || !worker.stderr) throw Error("Missing pipes");
+    const exited = new Promise<void>((resolve) =>
+      worker.once("exit", () => {
+        children.delete(worker);
+        resolve();
+      }),
+    );
+    return {
+      input: worker.stdin,
+      output: worker.stdout,
+      stderr: worker.stderr,
+      exited,
+      close: async () => {
+        worker.kill();
+        await exited;
+      },
+    };
+  });
+
+  const source = await readFile(
+    new URL("../fixtures/plugins/isolated-device-provider/index.ts", import.meta.url),
+    "utf8",
+  );
+  const bytes = await pluginTgz({
+    manifest: { name: PROVIDER },
+    extension: {
+      manifest: {
+        provides: ["device-provider@2"],
+        permissions: { dialIn: { protocol: DEVICE_DIAL_IN_PROTOCOL } },
+      } as never,
+      entry: `const defineExtension = x=>x;\n${stripTypeScriptTypes(source.replace('sdk: "*"', 'sdk: "^0.1.0-rc.0"').replace("export default {", "export default defineExtension({").replace("} satisfies ExtensionManifest;", "});"))}`,
+    },
+  });
+  await writeFile(join(root, "provider.tgz"), bytes);
+  const config = runConfig(
+    { pg: pgc.url, redis: rdc.url },
+    {
+      extensions: [join(root, "provider.tgz")],
+      extensionPermissions: { autoApprove: false },
+      extensionHost: {
+        dir: join(root, "cache"),
+        isolation: {
+          engineUrl: "http://127.0.0.1:1",
+          postgresSocket: join(root, "postgres"),
+          socketDir: join(root, "sockets"),
+          image: `sha256:${"0".repeat(64)}`,
+        },
+      },
+    },
+  );
+  await registerTestExtensionNames([PROVIDER]);
+  config.db = await prepareRlsTestDb(config.db);
+  const log = createLogger("error");
+  cli = await openExtensionCli(config, log);
+  revisionA = (await grantPackageRevision(cli.app as never, bytes, { host: "available" })).revision;
+  for (const index of [0, 1]) {
+    apps.push(
+      await startKernelApp(
+        {
+          ...config,
+          roles: index === 0 ? ["api", "worker"] : ["gateway"],
+          extensionHost: { ...config.extensionHost, dir: join(root, `app-${index}`) },
+        },
+        { logger: log, env: {} },
+        { signals: new EventEmitter() },
+      ),
+    );
+  }
+  pool.push(...(await Promise.all(Array.from({ length: 3 }, preload))));
+  ownerId = (await accountsFor(db).createLocal({ login: "owner", password: PW, displayName: "O" }))
+    .id;
+  orgId = await createOrg(await sessionOn(appA(), "owner"));
+  await enableExtensions(raw, orgId, PROVIDER);
+});
+const sockets = new Set<WebSocket>();
+afterAll(async () => {
+  for (const ws of sockets) ws.terminate();
+  await Promise.allSettled(apps.map((app) => closeKernelApp(app)));
+  await cli?.close();
+  for (const child of children) child.kill();
+  await raw?.destroy();
+  await Promise.all([pgc?.stop(), rdc?.stop(), rm(root, { recursive: true, force: true })]);
+  vi.restoreAllMocks();
+});
+async function sessionOn(app: (typeof apps)[number], login: string) {
+  const req = asUser(kernelAppHttp(app), cookieJar());
+  const res = await req({
+    method: "POST",
+    url: "/api/v1/auth/login",
+    payload: { login, password: PW },
+  });
+  expect(res.statusCode).toBe(200);
+  return req;
+}
+
+async function connect() {
+  const api = appA();
+  const device = await withOrgScope(orgId, () =>
+    api.get(TransactionHost).run(async () => {
+      const { id: deviceId } = await api
+        .get(DevicesService)
+        .createDialIn(orgId, ownerId, PROVIDER, randomUUID());
+      const issued = await api.get(DialInMachines).issue({
+        orgId,
+        deviceId,
+        accountId: ownerId,
+        name: "test",
+        os: "linux",
+        arch: "x64",
+        programVersion: "0.1.0",
+      });
+      return { deviceId, ...issued };
+    }),
+  );
+  const ws = new WebSocket(`ws://127.0.0.1:${kernelAppPort(appB())}/device/connect`, {
+    headers: {
+      Authorization: `Bearer ${device.credential}`,
+      "X-Capybara-Device-Protocol": DEVICE_DIAL_IN_PROTOCOL,
+    },
+  });
+  sockets.add(ws);
+  const closed = once(ws, "close").then(([code]) => code);
+  await once(ws, "open");
+  const consent = { epoch: randomUUID(), revision: 1, hostServices: true, outsideSandbox: true };
+  const first = once(ws, "message").then(([data]) => JSON.parse(data.toString()));
+  ws.send(
+    JSON.stringify({
+      ...helloEnvelope({ bootId: randomUUID(), programRunId: randomUUID() }),
+      protocol: DEVICE_DIAL_IN_PROTOCOL,
+      transport: { maxFrameBytes: 65536 },
+      body: {
+        roots: { workspace: "/w", skills: "/s", tmp: "/t" },
+        sessionIsolation: false,
+        consent,
+      },
+    }),
+  );
+  expect(await Promise.race([first, closed])).toMatchObject({
+    type: "ready",
+    machineId: device.machineId,
+  });
+  const stored = await withOrgScope(orgId, () =>
+    db
+      .selectFrom("devices")
+      .select("report")
+      .where("org_id", "=", orgId)
+      .where("id", "=", device.deviceId)
+      .executeTakeFirstOrThrow(),
+  );
+  expect(stored.report).toHaveProperty("revision");
+  expect(await withOrgScope(orgId, () => appA().get(DialInRelay).online(device.deviceId))).toBe(
+    true,
+  );
+  return { ws, closed, consent, ...device };
+}
+it("refuses an unbound report refresh", async () => {
+  await expect(appB().get(DeviceReports).connected({})).rejects.toThrow("refused");
+});
+it("commits a burst once and acknowledges every host event without stalling replies", async () => {
+  const m = await connect();
+  const acks: number[] = [];
+  const sent: number[] = [];
+
+  const count = 48;
+  let peak = 0;
+  const done = gate();
+  await withOrgScope(orgId, () =>
+    db
+      .insertInto("device_service_event_cursors")
+      .values({
+        org_id: orgId,
+        device_id: m.deviceId,
+        extension: "demo",
+        service: "echo",
+        delivered_seq: 0,
+      })
+      .execute(),
+  );
+  const fill = () => {
+    while (sent.length < count && sent.length - acks.length < 15) {
+      sent.push(sent.length + 1);
+
+      peak = Math.max(peak, sent.length - acks.length);
+      m.ws.send(
+        JSON.stringify({
+          type: "event",
+          body: { op: "service.event", name: "demo.echo", seq: sent.length, body: "YQ==" },
+        }),
+      );
+    }
+  };
+  m.ws.on("message", (raw) => {
+    const f = JSON.parse(raw.toString());
+    if (f.type !== "req") return;
+    m.ws.send(JSON.stringify({ type: "res", id: f.id, body: { ok: true, result: null } }));
+    if (f.body.op === "service.event.ack") {
+      acks.push(f.body.seq);
+      fill();
+      if (acks.length === count) done.open();
+    }
+  });
+  fill();
+  await Promise.race([m.closed, done.promise]);
+  expect(acks).toEqual(sent);
+  expect(acks).toHaveLength(count);
+  expect(m.ws.readyState).toBe(WebSocket.OPEN);
+  expect(peak).toBe(15);
+  const rows = await withOrgScope(orgId, () =>
+    db
+      .selectFrom("device_service_events")
+      .select("seq")
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", m.deviceId)
+      .orderBy("seq")
+      .execute(),
+  );
+  expect(rows.map((r) => Number(r.seq))).toEqual(sent);
+  // An uncooperative producer fills all the replayable slots. The consent
+  // arriving behind it must still be mirrored and passed to the provider.
+  reports.mockClear();
+  for (let seq = count + 1; seq <= count + 40; seq++)
+    m.ws.send(
+      JSON.stringify({
+        type: "event",
+        body: { op: "service.event", name: "demo.echo", seq, body: "YQ==" },
+      }),
+    );
+  m.ws.send(
+    JSON.stringify({
+      type: "event",
+      body: { type: "consent", consent: { ...m.consent, revision: 2, outsideSandbox: false } },
+    }),
+  );
+  await waitFor(async () => reports.mock.calls.length > 0);
+  await reports.mock.results[0]?.value;
+  expect(
+    await withOrgScope(orgId, () =>
+      db
+        .selectFrom("device_machines")
+        .select("consent_revision")
+        .where("org_id", "=", orgId)
+        .where("id", "=", m.machineId)
+        .executeTakeFirstOrThrow(),
+    ),
+  ).toMatchObject({ consent_revision: 2 });
+  expect(m.ws.readyState).toBe(WebSocket.OPEN);
+  m.ws.close();
+  await m.closed;
+});
+it("closes an oversized callback before dispatch", async () => {
+  const invoke = vi.spyOn(IsolatedLanes.prototype, "invoke");
+  try {
+    const m = await connect();
+    m.ws.send(
+      JSON.stringify({
+        type: "event",
+        body: { op: "service.event", name: "demo.echo", seq: 1, body: "A".repeat(65536) },
+      }),
+    );
+    expect(await m.closed).toBe(1009);
+    // A previous machine's close can still be draining when this hello arrives.
+    const calls = () =>
+      invoke.mock.calls.flatMap(([id, args], index) => {
+        const request = Array.isArray(args) ? args[0] : undefined;
+        return id.startsWith("device-provider.dialIn.") && request?.deviceId === m.deviceId
+          ? [{ id, result: invoke.mock.results[index]?.value }]
+          : [];
+      });
+    const close = await waitFor(async () =>
+      calls().find((call) => call.id === "device-provider.dialIn.onClose"),
+    );
+    await expect(close.result).resolves.toMatchObject({ done: true });
+    expect(calls().map(({ id }) => id)).toEqual([
+      "device-provider.dialIn.onHello",
+      "device-provider.dialIn.onClose",
+    ]);
+  } finally {
+    invoke.mockRestore();
+  }
+});
+it("fences an idle socket when its grant epoch expires", async () => {
+  const m = await connect();
+  await raw.connection().execute(async (conn) => {
+    await sql`BEGIN`.execute(conn);
+    try {
+      await sql`LOCK TABLE capybara.extension_grant_epoch IN ACCESS EXCLUSIVE MODE`.execute(conn);
+      expect(await m.closed).toBe(1013);
+    } finally {
+      await sql`ROLLBACK`.execute(conn);
+    }
+  });
+  // biome-ignore lint/complexity/useLiteralKeys: restore the epoch after the outage.
+  await appB().get(ExtensionHost)["grantEpoch"].refreshAfterCommit();
+});
+it("keeps the gateway on unrelated grants and fences a live connection on revocation", async () => {
+  reports.mockClear();
+  const m = await connect();
+  expect(reports).toHaveBeenCalledTimes(1);
+  await expect(
+    appB()
+      .get(DeviceReports)
+      .connected(reports.mock.calls[0]?.[0] ?? {}),
+  ).rejects.toThrow("refused");
+  reports.mockClear();
+  await grantPackageRevision(
+    appA(),
+    await pluginTgz({ manifest: { name: "unrelated-fixture" }, extension: {} }),
+    { host: "available" },
+  );
+  // biome-ignore lint/complexity/useLiteralKeys: observe the unrelated commit on the gateway.
+  await appB().get(ExtensionHost)["grantEpoch"].refreshAfterCommit();
+  m.ws.send(
+    JSON.stringify({
+      type: "event",
+      body: { type: "consent", consent: { ...m.consent, revision: 2 } },
+    }),
+  );
+  await waitFor(async () => reports.mock.calls.length >= 1);
+  expect(reports).toHaveBeenCalledTimes(1);
+  await reports.mock.results[0]?.value;
+  expect(m.ws.readyState).toBe(WebSocket.OPEN);
+  const reportAt = async () =>
+    withOrgScope(orgId, () =>
+      db
+        .selectFrom("devices")
+        .select("report_at")
+        .where("org_id", "=", orgId)
+        .where("id", "=", m.deviceId)
+        .executeTakeFirstOrThrow(),
+    );
+  const before = await reportAt();
+  const arrived = gate();
+  const release = gate();
+  const invoke = IsolatedLanes.prototype.invoke;
+  const blocked = vi.spyOn(IsolatedLanes.prototype, "invoke").mockImplementation(async function (
+    this: IsolatedLanes,
+    id,
+    args,
+    scope,
+  ) {
+    const value = await invoke.call(this, id, args, scope);
+    if (id === "device-provider.report") {
+      arrived.open();
+      await release.promise;
+    }
+    return value;
+  });
+  try {
+    m.ws.send(
+      JSON.stringify({
+        type: "event",
+        body: { type: "consent", consent: { ...m.consent, revision: 3, outsideSandbox: false } },
+      }),
+    );
+    await arrived.promise;
+    const late = expect(reports.mock.results[1]?.value).rejects.toBeDefined();
+    await asPlatform("revoke the connected revision", () =>
+      appA().get(ExtensionRevocations).revoke(revisionA, { accountId: null }),
+    );
+    // A revision withdrawal does not necessarily switch off the provider. Only an
+    // actual switch-off may send 4004 and owe destructive stops.
+    const code = await m.closed;
+    release.open();
+    await late;
+    expect([1013, DEVICE_CLOSE.providerOff]).toContain(code);
+    expect(await reportAt()).toEqual(before);
+  } finally {
+    release.open();
+    blocked.mockRestore();
+  }
+});

@@ -42,6 +42,12 @@ import type { KernelLogger } from "../log.js";
 import { ServiceNetworks } from "../sandbox/service-networks.js";
 import { DialInAccess } from "./access.js";
 import { verifyAdmission } from "./admission-mac.js";
+import {
+  CallbackBytes,
+  CallbackQueue,
+  HELLO_TIMEOUT_MS,
+  MAX_EVENTS_IN_FLIGHT,
+} from "./callback-limits.js";
 import { DeviceSettingsPush } from "./device-settings.js";
 import {
   cleanupBody,
@@ -62,6 +68,7 @@ import {
   wireFrameOf,
 } from "./envelope.js";
 import { DialInHandlers, type DialInServing, type DialInUnavailable } from "./handlers.js";
+import { type ConnectedCallbacks, isolatedConnections } from "./isolated-connections.js";
 import {
   DEVICE_TAKEN_PREFIX,
   deviceHolderAddrKey,
@@ -99,6 +106,8 @@ import {
 import { DEVICES_STOP_MS } from "./stop-budget.js";
 import { DialInStreams, isStreamFrame, STREAM_OPEN_TIMEOUT_MS } from "./streams.js";
 
+export { HELLO_TIMEOUT_MS, MAX_EVENTS_IN_FLIGHT };
+
 /** WebSocket close codes the gateway uses (the program reads 4002, 4003 and 4004). */
 export const DEVICE_CLOSE = {
   /** The kernel is shutting down: reconnect (another gateway replica takes over). */
@@ -128,8 +137,6 @@ export const DEVICE_CLOSE = {
   claimTimeout: 4409,
 } as const;
 
-/** How long the program has to send `hello` after the upgrade, and the provider to answer it. */
-export const HELLO_TIMEOUT_MS = 10_000;
 /** How often a connection is pinged; two pings without a pong close it. */
 export const PING_INTERVAL_MS = 20_000;
 /** How long a new connection retries the lease after asking the holder to let go. */
@@ -143,16 +150,6 @@ const TOUCH_EVERY_MS = 30_000;
  * transport key lives three pings, so two misses still leave it readable).
  */
 const MAX_PUBLISH_FAILURES = 3;
-/**
- * The most `event` frames a connection may have waiting for the provider (received, not yet
- * handled): a machine sending faster than its provider handles them is closed (4400) instead of
- * growing the gateway's memory. A host service event (`{ op: "service.event" }`) beyond it is
- * dropped instead, the connection kept: capybara-device keeps every such event until the provider
- * acknowledges it and sends it again, so a dropped one is only late. The device keeps its host
- * service events in flight below the cap (`SERVICE_EVENT_WINDOW`,
- * `packages/device/src/services/host-events.ts`); change both together.
- */
-export const MAX_EVENTS_IN_FLIGHT = 32;
 /** One replay batch including the active transaction. The device retains unacknowledged reports. */
 const MAX_ACCESS_IN_FLIGHT = 32;
 /** How often a held connection re-checks its credential (membership, org, device). */
@@ -332,6 +329,17 @@ class DeviceConnection {
   /** Aborted when the connection closes: the provider's `onHello` stops waiting. */
   private readonly ended = new AbortController();
   /** The provider whose `onHello` accepted this connection: it gets `onClose`. */
+  private isolated?: ConnectedCallbacks;
+  private callbackQueue?: CallbackQueue;
+  private async deliverCallback(text: string) {
+    if (this.state !== "holding") return;
+    const frame = parseDialInMachineFrame(text, this.effectiveCap ?? 0);
+    if (frame.type !== "event") throw new Error("Expected event");
+    await this.dispatchEvent(
+      frame.body,
+      isMachineSecurityEvent(frame.body) ? parseDeviceFrame(frame.body, "event") : undefined,
+    );
+  }
   private accepted: DialInServing | undefined;
   /** `event` frames received and not yet handled ({@link MAX_EVENTS_IN_FLIGHT}). */
   private eventsInFlight = 0;
@@ -781,6 +789,10 @@ class DeviceConnection {
   }
 
   private async onFrame(text: string): Promise<void> {
+    if (Buffer.byteLength(text) > (this.effectiveCap ?? this.gw.maxFrameBytes())) {
+      await this.close(1009, "frame too large");
+      return;
+    }
     let frame: DialInMachineFrame;
     try {
       // the envelope only (the body is the provider's), bounded by the negotiated capacity once
@@ -896,6 +908,17 @@ class DeviceConnection {
           });
         return this.accessWrites;
       }
+      if (this.isolated) {
+        this.callbackQueue ??= new CallbackQueue(
+          this.gw.callbackBytes,
+          (text) => this.inOrg(() => this.deliverCallback(text)),
+          (code) => {
+            void this.close(code, "provider callback capacity");
+          },
+        );
+        this.callbackQueue.push(text, event === undefined && isServiceEvent(frame.body));
+        return;
+      }
       if (this.eventsInFlight >= MAX_EVENTS_IN_FLIGHT) {
         if (isServiceEvent(frame.body)) {
           // the device keeps it until acknowledged and sends it again: dropping loses nothing
@@ -995,6 +1018,55 @@ class DeviceConnection {
     if ("unavailable" in serving || serving.protocol !== this.protocol) {
       await this.close(DEVICE_CLOSE.protocol, "the device's provider is unavailable");
       return;
+    }
+    const bind = isolatedConnections.get(serving.handler);
+    if (bind) {
+      const original = serving;
+      try {
+        this.isolated = await bind({
+          protocol: original.protocol,
+          orgId: this.identity.orgId,
+          deviceId: this.deviceId,
+          maxFrameBytes: this.effectiveCap ?? 0,
+          signal: this.ended.signal,
+          connection: {
+            machineId: this.identity.machineId,
+            connectionId: this.connectionId,
+            leaseGeneration: leaseDigest(this.token),
+          },
+          current: () =>
+            this.inOrg(async () => {
+              const now = await this.gw.handlers.forDevice(this.deviceId);
+              return (
+                !("unavailable" in now) &&
+                now.handler === original.handler &&
+                now.plugin === original.plugin &&
+                this.current(true)
+              );
+            }),
+          released: async () =>
+            this.ended.signal.aborted &&
+            (await this.gw.redis.get(deviceLeaseKey(this.deviceId))) !== this.token,
+          fence: (uncertain) => {
+            if (uncertain) void this.close(1013, "provider unavailable");
+            else
+              void this.inOrg(async () => {
+                // A retired revision need not mean the provider was switched off.
+                if (
+                  await this.gw.handlers
+                    .switchedOff(this.identity.orgId, this.provider)
+                    .catch(() => false)
+                )
+                  await this.closeProviderOff();
+                else await this.close(1013, "provider retired");
+              }).catch(() => this.close(1013, "provider unavailable"));
+          },
+        });
+        serving = { ...original, handler: this.isolated.handler };
+      } catch {
+        await this.close(1013, "provider unavailable");
+        return;
+      }
     }
     const verdict = await this.askProvider(serving, hello.body);
     if (this.state !== "holding") return;
@@ -1159,7 +1231,8 @@ class DeviceConnection {
         return;
       }
       if ("unavailable" in serving || serving.plugin !== this.accepted.plugin) return;
-      await serving.handler.onFrame?.(this.deviceId, body, this.info());
+      if (!this.isolated && isolatedConnections.has(serving.handler)) return;
+      await (this.isolated?.handler ?? serving.handler).onFrame?.(this.deviceId, body, this.info());
     } catch (e) {
       this.gw.log.warn("device provider failed a frame", {
         deviceId: this.deviceId,
@@ -1301,6 +1374,8 @@ class DeviceConnection {
     // published before ready: a reader that sees the machine ready also finds its capacity
     if (!(await this.current(true))) throw new Error("Enrollment changed before ready");
     await this.publishCapacity();
+    if (this.isolated && !(await this.isolated.confirm()))
+      throw new Error("Connection changed before ready");
     if (this.state !== "holding") return;
     this.gw.log.info("device connected", {
       deviceId: this.deviceId,
@@ -1904,6 +1979,7 @@ class DeviceConnection {
   shutdown(): Promise<void> {
     if (this.released) return this.released;
     this.state = "closed";
+    this.callbackQueue?.dispose();
     this.ready = false;
     clearTimeout(this.helloTimer);
     clearTimeout(this.pingTimer);
@@ -2017,6 +2093,7 @@ export type DialInAdmission =
  */
 @Injectable()
 export class DialInGateway {
+  readonly callbackBytes = new CallbackBytes();
   private installation: { db: KernelDb; signal: AbortSignal } | undefined;
   private boot: { dispose: () => Promise<void> } | undefined;
   isolatedFixture() {

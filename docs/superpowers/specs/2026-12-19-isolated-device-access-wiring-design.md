@@ -760,6 +760,55 @@ owes nothing for a superseded generation or a fresh review. For a still-pending 
 deterministic delivery job to the outbox in the same transaction. The worker delivers
 the stop. Repeated convergence leaves the mark and job unchanged.
 
+### M2 isolated hello callbacks (2026-12-21)
+
+The gateway binds the reviewed provider's dial-in handler once per authenticated machine
+connection. The direct registry methods still refuse calls. The host preserves the provider
+permission gate when binding its private adapter. Only registered `dialIn.onHello`,
+`dialIn.onFrame` and `dialIn.onClose` methods run on the org's gateway lane. The device work
+method set stays unchanged. A one-use callback ID binds the response. The child pulls only
+the validated body through an invocation-scoped handle, in chunks of at most 64 KiB. It gets
+the device ID and SDK connection info. Credentials, lease tokens, sockets, program facts and
+settlement proofs stay in the gateway.
+
+An idle connection retains an in-flight grant. Epoch changes revalidate it. An unrelated
+grant change leaves a confirmed socket open. Withdrawal or an unconfirmed grant at the
+epoch fence ends the connection. A provider switch-off retains its existing stop obligations.
+Before effects and ready, check the original handler, owner, org, device, machine, live
+credential, Redis lease and grant again. A replacement cannot inherit a verdict. Close uses
+the original connection identity after hand-back, under an independent stop deadline and a
+fresh admission of the same revision. A missing confirmation refuses the callback.
+
+The first hello precedes capacity publication and may precede instance creation. After a
+successful hello or consent write, the host issues one private report ticket bound to
+`device-local`, `report`, revision, device and original connection. Only this adapter issues
+it. Ordinary `DeviceReports.changed`, tools and HTTP have no ticket. The result goes through
+the existing shared command lease, report parser, device row lock and authority writer.
+Check the connection and grant before dispatch, after the reply and under the write locks.
+The report reads the revision's state over RPC without a work step, control, device request,
+transport publication or instance write. The first report establishes the baseline. A changed
+stored revision publishes once. An unconfirmed, revoked or replaced connection cannot publish
+a late report. The host records a service event transactionally and ACKs once after the child
+returns, pinned to that connection. The child has no device or dial-in broker for these effects.
+
+Only the callback queue is paced. Replies (including service ACK responses), stream data and
+network observations keep their own paths. A 128/s token bucket with a burst of 32 gates
+serial dispatch. The active frame plus queued wire buffers cost at most 32 frames and 12 MiB
+per connection. This fits 32 base64-encoded 256 KiB event bodies with envelope headroom.
+Reserve one slot and 64 KiB for non-replayable reports. Across one gateway, 64 MiB bounds
+retained callback payloads independently of connection count, enough for five full queues
+and one quarter of the separate 256 MiB codec sink allowance. Object overhead, the running
+decoder, codec copies and transport buffers are separate. Existing Redis limits and callback
+quotas still apply.
+
+Only unacknowledged service events can fall back to device replay. If the blocked frame
+still cannot fit after five seconds of continuous pressure, close with 1013. A non-replayable
+event that cannot fit closes immediately with 1013 so a new hello brings current consent.
+Oversize frames close with 1009. No lifetime frame limit applies. In the rc.33 pipe trial,
+the device simulator's 96 service events peaked at 31 and 39 per rolling second in two runs, with 15 outstanding.
+Exec and file replies and viewer data consumed zero callback slots. These figures describe
+the local sample. Recheck with a real machine in X1/E1.
+
 ## PR split (each PR gets its own security review; all seam-gated until 5.3a)
 
 0. **Slice fix (L8).** `surfacePrefix` keeps a key without a colon whole, in `execution-realm.ts`

@@ -2,6 +2,13 @@ import { randomUUID } from "node:crypto";
 import * as sdk from "@capybara-hq/plugin-sdk";
 import { DEVICE_DIAL_IN_PROTOCOL } from "@capybara-hq/plugin-sdk/device-protocol";
 import { expect, it, vi } from "vitest";
+import {
+  CallbackBytes,
+  CallbackQueue,
+  CONNECTION_BYTES,
+  OVERLOAD_MS,
+  REPLICA_BYTES,
+} from "../../src/dial-in/callback-limits.js";
 import { localCallbacks, receiveDeviceCallback } from "../../src/dial-in/control-callback.js";
 import { DialInStreams, isStreamFrame } from "../../src/dial-in/streams.js";
 import { CallbackScheduler } from "../../src/extensions/isolated/callback-scheduler.js";
@@ -906,10 +913,10 @@ it("awaits event recording and handler in order before ack and closes only the r
   const first = cb.onFrame("d7", event, info);
   const next = cb.onFrame("d7", { type: "consent", consent: lower }, info);
   await started.promise;
-  expect(calls).toEqual(["store"]);
+  expect(calls).toEqual(["report", "store"]);
   commit.open();
   await Promise.all([first, next]);
-  expect(calls).toEqual(["store", "frame", "ack", "report", "frame"]);
+  expect(calls).toEqual(["report", "store", "frame", "ack", "frame", "report"]);
   expect(acks).toHaveBeenCalledWith(
     "d7",
     { op: "service.event.ack", name, seq: 1 },
@@ -1322,3 +1329,91 @@ it.each(cases)(
     }
   },
 );
+
+it("holds one place for consent and limits a sustained callback backlog", async () => {
+  vi.useFakeTimers();
+  const blocked = gate();
+  const close = vi.fn();
+  const seen: string[] = [];
+  const bytes = new CallbackBytes();
+  const queue = new CallbackQueue(
+    bytes,
+    async (text) => {
+      await blocked.promise;
+      seen.push(text);
+    },
+    close,
+  );
+  try {
+    for (let n = 0; n < 90; n++) queue.push("event", true);
+    queue.push("consent", false);
+    expect(queue.frames).toBe(32);
+    expect(bytes.used).toBe(31 * 5 + 7);
+    await vi.advanceTimersByTimeAsync(OVERLOAD_MS - 1);
+    expect(close).not.toHaveBeenCalled();
+    blocked.open();
+    await queue.drained();
+    expect(seen).toEqual([...Array(31).fill("event"), "consent"]);
+    expect(bytes.used).toBe(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(close).not.toHaveBeenCalled();
+  } finally {
+    blocked.open();
+    queue.dispose();
+    vi.useRealTimers();
+  }
+});
+it("bounds bytes on one connection and across a gateway and closes only sustained pressure", async () => {
+  vi.useFakeTimers();
+  const blocked = gate();
+  const close = vi.fn();
+  const bytes = new CallbackBytes();
+  const queues = Array.from(
+    { length: 8 },
+    () => new CallbackQueue(bytes, () => blocked.promise, close),
+  );
+  try {
+    const chunk = "x".repeat(1024 * 1024);
+    const first = queues[0] as CallbackQueue;
+    for (let n = 0; n < 20; n++) first.push(chunk, true);
+    expect(first.bytes).toBeLessThanOrEqual(CONNECTION_BYTES);
+    expect(first.frames).toBeLessThan(20);
+    for (const q of queues.slice(1)) for (let n = 0; n < 10; n++) q.push(chunk, true);
+    expect(bytes.used).toBeLessThanOrEqual(REPLICA_BYTES);
+    expect(queues.at(-1)?.frames).toBeLessThan(10);
+    await vi.advanceTimersByTimeAsync(OVERLOAD_MS - 1);
+    expect(close).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(close).toHaveBeenCalledWith(1013);
+    const full = vi.fn();
+    new CallbackQueue(bytes, () => blocked.promise, full).push(chunk, false);
+    expect(full).toHaveBeenCalledWith(1013);
+  } finally {
+    blocked.open();
+    for (const q of queues) q.dispose();
+    await Promise.all(queues.map((q) => q.drained()));
+    expect(bytes.used).toBe(0);
+    vi.useRealTimers();
+  }
+});
+
+it("paces the 33rd callback without closing the socket or blocking its replies", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  const close = vi.fn();
+  const deliver = vi.fn(async () => {});
+  const q = new CallbackQueue(new CallbackBytes(), deliver, close);
+  try {
+    for (let n = 0; n < 32; n++) q.push("event", false);
+    await q.drained();
+    q.push("event", false);
+    await vi.advanceTimersByTimeAsync(7);
+    expect(deliver).toHaveBeenCalledTimes(32);
+    await vi.advanceTimersByTimeAsync(1);
+    await q.drained();
+    expect(deliver).toHaveBeenCalledTimes(33);
+    expect(close).not.toHaveBeenCalled();
+  } finally {
+    q.dispose();
+    vi.useRealTimers();
+  }
+});

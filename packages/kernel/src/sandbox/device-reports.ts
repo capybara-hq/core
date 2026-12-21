@@ -6,6 +6,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import { sql } from "kysely";
+import { type ConnectionReport, takeConnectionReport } from "../dial-in/isolated-connections.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform, currentScope, withOrgScope } from "../infra/database/org-scope.js";
@@ -132,6 +133,28 @@ export class DeviceReports {
     deviceId: string,
     signal: AbortSignal = new AbortController().signal,
   ): Promise<DeviceReportChange> {
+    return this.refreshChanged(plugin, deviceId, signal);
+  }
+  async connected(ticket: object): Promise<void> {
+    const report = takeConnectionReport(ticket);
+    const { socket } = report;
+    const scope = currentScope();
+    if (scope?.kind !== "org" || scope.orgId !== socket.orgId || !(await report.confirm()))
+      throw new Error("Connection refused");
+    const outcome = await this.refreshChanged(
+      report.provider,
+      socket.deviceId,
+      report.callbackSignal,
+      report,
+    );
+    if (outcome === "not-served") throw new Error("Connection refused");
+  }
+  private async refreshChanged(
+    plugin: string,
+    deviceId: string,
+    signal: AbortSignal,
+    report?: ConnectionReport,
+  ): Promise<DeviceReportChange> {
     return runOutsideTransaction(async () => {
       const scope = currentScope();
       const lookup = () => {
@@ -165,6 +188,8 @@ export class DeviceReports {
           entry,
           { deviceId, orgId: device.org_id },
           signal,
+          undefined,
+          report,
         );
         return published ? "bumped" : "same";
       });
@@ -259,9 +284,11 @@ export class DeviceReports {
     device: DeviceRef | Pick<DeviceRef, "deviceId" | "orgId">,
     signal: AbortSignal,
     held?: SandboxLease,
+    report?: ConnectionReport,
   ): Promise<{ changed: boolean; published: boolean }> {
     const { deviceId, orgId } = device;
     const isolated = this.providers.isolatedReport(entry);
+    if (report && !isolated) throw new Error("Connection refused");
     // Create and resume lend their exclusive lease. Standalone reports share the command cap.
     const acquired =
       isolated && !held
@@ -281,7 +308,10 @@ export class DeviceReports {
       lifetime.throwIfAborted();
       let answer: DeviceReport;
       if (isolated && lease) {
-        answer = await untilAborted(isolated(ref, lease, lifetime), lifetime);
+        answer = await untilAborted(
+          report ? report.read(ref, lifetime) : isolated(ref, lease, lifetime),
+          lifetime,
+        );
         if (!(await this.leases.holderLive(deviceId, lease.token)))
           throw new SandboxLockLostError(deviceId);
       } else {
@@ -293,7 +323,8 @@ export class DeviceReports {
         ref,
         parseDeviceReport(answer),
         undefined,
-        lease?.signal,
+        report ? lifetime : lease?.signal,
+        report?.confirm,
       );
     } finally {
       if (acquired) {
@@ -331,6 +362,7 @@ export class DeviceReports {
     answer: DeviceReport,
     pin?: { id: string; generation: string; signal: AbortSignal },
     leaseSignal?: AbortSignal,
+    confirm?: () => Promise<boolean>,
   ): Promise<{ changed: boolean; published: boolean }> {
     const subject = { orgId: ref.orgId, deviceId: ref.deviceId };
     const row = await this.db
@@ -364,6 +396,7 @@ export class DeviceReports {
       pin.signal.throwIfAborted();
     }
     // The lease may have expired while waiting for the connection or either lock.
+    if (confirm && !(await confirm())) throw new Error("Connection refused");
     leaseSignal?.throwIfAborted();
     const report = answer;
     await this.db
