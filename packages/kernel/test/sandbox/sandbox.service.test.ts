@@ -11,10 +11,12 @@ import {
   deviceExecTagTime,
   isSandboxGoneError,
   isSandboxOperationOutcomeUnknownError,
+  type OperationRules,
   SandboxGoneError,
   type SandboxHandle,
   type SandboxLimits,
   SandboxOperationOutcomeUnknownError,
+  StaleFenceError,
 } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
@@ -60,6 +62,7 @@ import {
 } from "../fixtures/plugins/device-fake/index.js";
 import { fakeNetwork } from "../fixtures/plugins/device-fake/v2.js";
 import { truncateTables } from "../helpers/db.js";
+import { kubernetesFixture } from "../helpers/kubernetes-fixture.js";
 import {
   managedUse,
   type SandboxServiceDeps,
@@ -248,6 +251,97 @@ describe("organization network settings for ownerless instances", () => {
   const networkOf = async (s: SandboxService, id = envId) =>
     fakeNetwork(root, (await use(s, id)).h.id);
 
+  it("dispatches the first shared Kubernetes command after create, refresh and resume without republishing", async () => {
+    const { invoke, p, verbs, close } = await kubernetesFixture();
+    const plugin = "device-kubernetes";
+    const id = await seedDevice(raw, orgId, accountId, plugin);
+    const base = createFakeSandbox(root);
+    config.devices.network = { mode: "open" };
+    let publicNetwork: OperationRules["publicNetwork"] = "open";
+    const impl: DeviceProvider = {
+      ...base,
+      async create(args) {
+        p.identity = { ...p.identity, fence: String(args.fence.token) };
+        publicNetwork = args.rules.publicNetwork;
+        await invoke({ method: "createFileSystem" });
+        await invoke({ method: "create", publicNetwork });
+        return base.create(args);
+      },
+      async stat(h, args, signal) {
+        publicNetwork = args.rules.publicNetwork;
+        await invoke({
+          method: "stat",
+          path: args.path,
+          publicNetwork,
+          networkFence: String(h.networkFence?.token),
+        });
+        return base.stat(h, args, signal);
+      },
+      async resume(h, args, signal) {
+        publicNetwork = args.rules.publicNetwork;
+        await invoke({
+          method: "resume",
+          live: [],
+          publicNetwork,
+          networkFence: String(h.networkFence?.token),
+        });
+        return base.resume(h, args, signal);
+      },
+    };
+    const s = service(() => impl, plugin);
+    const command = (networkFence: string, method: "exec" | "startBackground") =>
+      invoke(
+        {
+          method,
+          networkFence,
+          req: {
+            command: "echo ok",
+            timeoutMs: 5000,
+            maxOutputBytes: 1000,
+            tag: "00000000-0000-7000-8000-000000000001",
+            rules: { writeRoots: "instance", publicNetwork, privateHosts: [] },
+            ...(method === "startBackground" && {
+              background: {
+                outputPath: "/workspace/.out/task.log",
+                retainUntilMs: Date.now() + 60000,
+                taskId: "bt_abcdef",
+              },
+            }),
+          },
+        },
+        false,
+      );
+    const first = async (method: "exec" | "startBackground") =>
+      managedUse(
+        s,
+        at(id),
+        async (h) => {
+          const token = h.networkFence?.token;
+          if (token === undefined) throw new Error("Missing network token");
+          await command(String(token), method);
+          expect(await row(id)).toMatchObject({
+            generation: token + 1,
+            instance_limits: { networkGeneration: token },
+          });
+          return token;
+        },
+        signal(),
+      );
+    try {
+      const created = await first("exec");
+      expect(verbs).not.toContain("file.stat");
+      await setOrg({ outsideSandbox: "allowed", deviceNetwork: { hosts: ["example.com"] } });
+      const updated = await first("startBackground");
+      expect(updated).toBeGreaterThan(created);
+      expect(verbs.filter((v) => v === "file.stat")).toHaveLength(1);
+      await expect(command(String(created), "exec")).rejects.toBeInstanceOf(StaleFenceError);
+      expect(await s.suspendIdle(later(11 * MIN))).toBe(1);
+      expect(await first("exec")).toBeGreaterThan(updated);
+      expect(verbs.filter((v) => v === "file.stat")).toHaveLength(1);
+    } finally {
+      await close();
+    }
+  });
   it("new instances receive the effective host list for each organization setting", async () => {
     config.devices.network = { mode: "allowlist", hosts: ["example.com", "other.example.com"] };
     const s = service();

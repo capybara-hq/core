@@ -336,9 +336,19 @@ function unsupportedNetwork(p: DeviceProviderEntry, want: DeviceLimits): boolean
   return !owner && !egressAllowlist && want.network.kind === "allowlist";
 }
 
-function publishedLimits(want: DeviceLimits, fence: Fence) {
-  // The fenced write that records success commits this generation.
-  return instanceLimitsJson(appliedOf(want), undefined, undefined, fence.gen + 1);
+// Kubernetes labels the proxy with the token of the provider call. The subsequent
+// CAS advances the row once without publishing a new proxy.
+function publicationToken(provider: string, committedGeneration: number) {
+  return provider === "device-kubernetes" ? committedGeneration - 1 : committedGeneration;
+}
+
+function publishedLimits(provider: string, want: DeviceLimits, fence: Fence) {
+  return instanceLimitsJson(
+    appliedOf(want),
+    undefined,
+    undefined,
+    publicationToken(provider, fence.gen + 1),
+  );
 }
 
 function confirmedPublication(
@@ -1888,7 +1898,7 @@ export class SandboxService {
             instance_limits: retainDockerResources(
               p.plugin,
               prior?.instance_limits,
-              publishedLimits(want, fence),
+              publishedLimits(p.plugin, want, fence),
             ),
           })
           .where("org_id", "=", job.orgId)
@@ -2937,7 +2947,7 @@ export class SandboxService {
     const sig = AbortSignal.any([signal, lease.signal]);
     try {
       const s = await this.ensure(ctx, p, lease, sig, gone);
-      s.handle = forDispatch(s.handle, s.publication ?? s.fence.gen);
+      s.handle = forDispatch(s.handle, s.publication ?? publicationToken(p.plugin, s.fence.gen));
       // the dead holders' records are forgotten only after their revocation is owed (on a fresh
       // instance too: their intents still name them); a resume delivers what `ensure` revoked
       await this.takeOver(
@@ -4031,7 +4041,7 @@ export class SandboxService {
         fsResets,
         info: { fresh: false, restarted: false },
         fence,
-        publication: refresh ? fence.gen : (networkGeneration(row) ?? fence.gen),
+        ...(!refresh && { publication: networkGeneration(row) ?? fence.gen }),
       };
     }
     if (handle && row.status === "suspended") {
@@ -4077,7 +4087,7 @@ export class SandboxService {
             instance_limits: retainDockerResources(
               p.plugin,
               row.instance_limits,
-              publishedLimits(want, fence),
+              publishedLimits(p.plugin, want, fence),
             ),
             running_since: sql<Date>`now()`,
             suspended_at: null,
@@ -4398,7 +4408,7 @@ export class SandboxService {
             instance_limits: retainDockerResources(
               p.plugin,
               { docker: limits },
-              publishedLimits(wanted, fence),
+              publishedLimits(p.plugin, wanted, fence),
             ),
           },
           held.signal,
@@ -4564,7 +4574,7 @@ export class SandboxService {
         instance_limits: retainDockerResources(
           p.plugin,
           row.instance_limits,
-          publishedLimits(want, fence),
+          publishedLimits(p.plugin, want, fence),
         ),
       });
     return null;
