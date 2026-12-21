@@ -4082,6 +4082,7 @@ export interface DeviceProviderAllocationsTable {
   docker_config: ColumnType<unknown | null, string | null | undefined, string | null>;
   e2b_template_alias: ColumnType<string | null, string | null | undefined, never>;
   e2b_template_id: ColumnType<string | null, string | null | undefined, never>;
+  e2b_timeout_seconds: ColumnType<number | null, number | null | undefined, never>;
   docker_disk_mb: ColumnType<number | null, number | null | undefined, never>;
   org_id: string;
   allocation_id: string;

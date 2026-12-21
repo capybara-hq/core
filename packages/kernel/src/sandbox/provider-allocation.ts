@@ -6,6 +6,7 @@ import { currentStore } from "../infra/database/transaction-host.js";
 interface Reservation {
   e2b_template_alias?: string;
   e2b_template_id?: string;
+  e2b_timeout_seconds?: number;
   docker_disk_mb?: number;
   org_id: string;
   device_id: string;
@@ -71,6 +72,7 @@ export async function reserveDeviceAllocation(db: KernelDb, input: Reservation) 
       allocation_id: input.allocation_id ?? randomUUID(),
       e2b_template_alias: input.e2b_template_alias ?? null,
       e2b_template_id: input.e2b_template_id ?? null,
+      e2b_timeout_seconds: input.e2b_timeout_seconds ?? null,
       docker_disk_mb: input.docker_disk_mb ?? null,
       deployment_id,
       engine_id,
@@ -106,6 +108,7 @@ export async function reserveDeviceAllocation(db: KernelDb, input: Reservation) 
     row.profile_digest !== profile_digest ||
     row.e2b_template_alias !== (input.e2b_template_alias ?? null) ||
     row.e2b_template_id !== (input.e2b_template_id ?? null) ||
+    row.e2b_timeout_seconds !== (input.e2b_timeout_seconds ?? null) ||
     row.docker_disk_mb !== (input.docker_disk_mb ?? null) ||
     Number(row.fence) !== fence ||
     row.credential_origin !== credential_origin ||

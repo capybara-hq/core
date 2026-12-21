@@ -905,7 +905,9 @@ it("binds service launches, chunks requests, closes revoked viewers and enforces
   await withdrawn.closed;
   expect.soft(revokedDuringSend).toBe(true);
   const stopped = await open();
+  const beforeStop = fake.calls.length;
   await a.run("stopService", { h, name: service }, key.deviceId);
+  expect(fake.calls.slice(beforeStop).some((c) => c.path.startsWith("/templates/"))).toBe(false);
   expect(services.relays.size).toBe(0);
   expect(await a.run("serviceStatus", { h, name: service }, key.deviceId)).toMatchObject({
     state: "stopped",

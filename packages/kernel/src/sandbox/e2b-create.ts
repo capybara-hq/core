@@ -449,6 +449,7 @@ export class E2bCreateIntents implements E2bCreateBackend {
       profile_digest: profileDigest,
       e2b_template_alias: request.profile.alias,
       e2b_template_id: request.profile.templateID,
+      e2b_timeout_seconds: request.profile.timeout,
       resource_role: "instance",
       instance_generation: instanceGeneration,
       fence: 1,

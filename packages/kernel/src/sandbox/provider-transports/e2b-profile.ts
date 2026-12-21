@@ -20,6 +20,8 @@ const templateID = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
 export const e2bTemplateReply = z.object({
   templateID,
   public: z.literal(false),
+  // E2B OpenAPI TemplateAliasResponse and fake-e2b return only templateID and public.
+  // Creation proves the template was usable. Reject any explicit non-ready status.
   status: z.literal("ready").optional(),
 });
 

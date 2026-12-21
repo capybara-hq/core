@@ -20,9 +20,9 @@ import {
 import { type E2bRowDeps, e2bHostRoute } from "./device-e2b-host.js";
 import { IsolatedRpcError } from "./rpc-frame.js";
 
-class E2bTemplatePinError extends IsolatedRpcError {
+export class E2bTemplatePinError extends IsolatedRpcError {
   constructor() {
-    super("refused");
+    super("e2b_template_pin");
     this.name = "E2bTemplatePinError";
   }
 }
@@ -68,24 +68,13 @@ async function allocation(deps: E2bRowDeps, bound: BoundDeviceCall) {
 }
 
 /** The sandbox name never goes to E2B. Resolve only the device's one live instance. */
-export async function e2bInstance(
-  deps: E2bRowDeps,
-  bound: BoundDeviceCall,
-  attempt: () => void,
-  timeoutSeconds: number,
-) {
+export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, attempt: () => void) {
   const row = await allocation(deps, bound);
   if (!row) return;
   const alias = row.e2b_template_alias;
   const templateID = row.e2b_template_id;
-  // Validate the stored alias before using it as a path segment.
-  if (
-    !alias ||
-    !templateID ||
-    !e2bTemplateAlias.safeParse(alias).success ||
-    e2bProfileDigest({ alias, templateID, timeout: timeoutSeconds }) !== row.profile_digest
-  )
-    throw new E2bTemplatePinError();
+  const createTimeout = row.e2b_timeout_seconds;
+  const profileDigest = row.profile_digest;
   const backend = deps.create ?? refuse();
   const id = row.engine_resource_id ?? refuse();
   const route = await e2bHostRoute(deps, bound);
@@ -132,7 +121,8 @@ export async function e2bInstance(
       live.engine_id !== route.engineId ||
       live.e2b_template_alias !== alias ||
       live.e2b_template_id !== templateID ||
-      live.profile_digest !== row.profile_digest
+      live.e2b_timeout_seconds !== createTimeout ||
+      live.profile_digest !== profileDigest
     )
       refuse();
   };
@@ -182,12 +172,27 @@ export async function e2bInstance(
     }
   }
   const readyPrefix = "ready:" + bound.generation + ":";
-  const reply = await api("GET", `/templates/aliases/${alias}`).catch((error) => {
-    if (error instanceof E2bEndpointError) throw new E2bTemplatePinError();
-    throw error;
-  });
-  const template = e2bTemplateReply.safeParse(reply);
-  if (!template.success || template.data.templateID !== templateID) throw new E2bTemplatePinError();
+  // Stops authenticate the sandbox by ID and markers even if its template is gone.
+  let workTemplateID: string | undefined;
+  async function verifyWorkTemplate() {
+    // Validate the stored alias before using it as a path segment.
+    if (
+      !createTimeout ||
+      !alias ||
+      !templateID ||
+      !e2bTemplateAlias.safeParse(alias).success ||
+      e2bProfileDigest({ alias, templateID, timeout: createTimeout }) !== profileDigest
+    )
+      throw new E2bTemplatePinError();
+    const reply = await api("GET", `/templates/aliases/${alias}`).catch((error) => {
+      if (error instanceof E2bEndpointError) throw new E2bTemplatePinError();
+      throw error;
+    });
+    const template = e2bTemplateReply.safeParse(reply);
+    if (!template.success || template.data.templateID !== templateID)
+      throw new E2bTemplatePinError();
+    workTemplateID = templateID;
+  }
   let pinnedToken: string | undefined;
   async function inspect(signal = bound.signal) {
     const value = await api("GET", path, undefined, signal);
@@ -195,7 +200,7 @@ export async function e2bInstance(
     const state = z
       .object({
         sandboxID: z.literal(id),
-        templateID: z.literal(templateID),
+        templateID: z.string(),
         domain: e2bResponseDomain(route.domain),
         metadata: z.object({
           "capybara-sandbox-name": z.literal(markers.sandbox(allocationId)),
@@ -207,6 +212,7 @@ export async function e2bInstance(
         envdAccessToken: z.string().min(1).optional(),
       })
       .parse(value);
+    if (workTemplateID && state.templateID !== workTemplateID) throw new E2bTemplatePinError();
     if (state.state === "running") {
       if (!state.envdAccessToken || (pinnedToken && pinnedToken !== state.envdAccessToken))
         refuse();
@@ -330,6 +336,7 @@ export async function e2bInstance(
     path,
     api,
     inspect,
+    verifyWorkTemplate,
     pause,
     network,
     check,

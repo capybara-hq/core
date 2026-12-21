@@ -127,7 +127,7 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 // account reference and cascades with its intent. Receipt functions add no subject data.
 // 0305 records named icon hashes on each catalog version. They have no subject references
 // and are erased with the version by the existing catalog_item_versions rule.
-// 0306 adds the E2B template alias and ID. Neither references an account. Both are
+// 0306 adds the E2B alias, template ID and timeout. All are account-independent and
 // erased with device_provider_allocations under its existing ownership rule.
 // The fingerprint includes relation/column identities and ordered PK, UNIQUE and inbound/outbound FK
 // columns and actions, including FKs from outside the kernel schema.
@@ -160,5 +160,5 @@ WITH catalog AS (
 SELECT md5(string_agg(entry, chr(10) ORDER BY entry COLLATE "C")) AS fingerprint FROM catalog
 `.execute(db);
 
-  return rows[0]?.fingerprint === "40b8e2ad5fd7cea69575705132372048" ? undefined : "schema-drift";
+  return rows[0]?.fingerprint === "f790bfcb2c86e374f79cf07a31603411" ? undefined : "schema-drift";
 }

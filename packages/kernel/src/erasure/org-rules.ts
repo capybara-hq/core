@@ -94,7 +94,7 @@ export const rowRules: OrgRule[] = [
   rule("device_e2b_backstop", "allocation_id"),
   rule("device_create_intents", "allocation_id"),
   rule("device_provider_stop_evidence", "obligation_id"),
-  // Includes the Docker workspace quota and E2B template alias and ID.
+  // Includes the Docker workspace quota and E2B template alias, ID and create timeout.
   rule("device_provider_allocations", "parent_fs_allocation_id NULLS LAST, allocation_id"),
   rule("device_enrollment_debts", "machine_id, id"),
   rule("device_service_placements", "device_id, extension, service"),
