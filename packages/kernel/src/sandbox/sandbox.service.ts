@@ -850,7 +850,7 @@ export class SandboxService {
     /** The providers (read at every call: providers are ready after the extension load). */
     @Inject(DeviceProviders)
     private readonly providers: Pick<DeviceProviders, "forDevice" | "all"> &
-      Partial<Pick<DeviceProviders, "bound" | "isolatedLocal">>,
+      Partial<Pick<DeviceProviders, "bound" | "isolatedLocal" | "isolatedE2b">>,
     /** Whether a device's provider serves its org now (read at every use, never cached). */
     @Inject(DeviceProviderSelection)
     private readonly selection: Pick<DeviceProviderSelection, "isOnInOrg">,
@@ -1391,11 +1391,12 @@ export class SandboxService {
       await release();
       throw abortReason(sig);
     }
-    // Docker and isolated device-local points open only a bound stream: the viewer mints the binding for
+    // Docker and isolated device points open only a bound stream: the viewer mints the binding for
     // this hold (its marker written before the open), and the point is bound to it, acting for
     // the binding's account. Without a binder it is refused like any unbound call.
-    let streamImpl: Pick<DeviceProvider, "openStream"> = impl;
-    if (p.plugin === "device-docker" || this.providers.isolatedLocal?.(p)) {
+    let streamImpl: Pick<DeviceProvider, "openStream" | "ensureService"> = impl;
+    const isolatedE2b = this.providers.isolatedE2b?.(p);
+    if (p.plugin === "device-docker" || isolatedE2b || this.providers.isolatedLocal?.(p)) {
       try {
         if (!bind) throw streamUnavailable();
         const holdToken = lease.token;
@@ -1414,6 +1415,8 @@ export class SandboxService {
         throw err;
       }
     }
+    // E2B verifies the running service's baseline under the same viewer hold before open.
+    const reach = isolatedE2b ? streamImpl : impl;
     const open = streamImpl.openStream;
     if (!open) {
       await release();
@@ -1424,7 +1427,7 @@ export class SandboxService {
       p: {
         openStream: open.bind(streamImpl),
         declarations: impl.declarations,
-        ...(impl.ensureService && { ensureService: impl.ensureService.bind(impl) }),
+        ...(reach.ensureService && { ensureService: reach.ensureService.bind(reach) }),
       },
       signal: sig,
       release,

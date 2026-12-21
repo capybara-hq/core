@@ -118,22 +118,36 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
     await check();
     attempt();
     try {
-      return (
-        await route.send(
-          JSON.stringify({
-            origin: route.apiOrigin,
-            path: target,
-            method,
-            query: {},
-            headers: {
-              "X-API-Key": apiKey,
-              ...(body !== undefined && { "Content-Type": "application/json" }),
-            },
-            body,
-          }),
-          signal,
-        )
-      ).body;
+      const reply = route.send(
+        JSON.stringify({
+          origin: route.apiOrigin,
+          path: target,
+          method,
+          query: {},
+          headers: {
+            "X-API-Key": apiKey,
+            ...(body !== undefined && { "Content-Type": "application/json" }),
+          },
+          body,
+        }),
+        signal,
+      );
+      // Pin the host response before a revocation can end the RPC. A proxy's
+      // bare 404 and a failed send provide no evidence of removal.
+      if (
+        bound.observeE2bRemoval &&
+        target === path &&
+        id === bound.instanceId &&
+        (method === "GET" || method === "DELETE")
+      ) {
+        bound.observeE2bRemoval(
+          reply.then(
+            (result) => method === "DELETE" && result.body === null,
+            (error) => error instanceof E2bEndpointError && error.status === 404 && error.e2bFormat,
+          ),
+        );
+      }
+      return (await reply).body;
     } finally {
       await check();
     }

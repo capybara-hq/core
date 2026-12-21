@@ -3,7 +3,6 @@ import {
   DEVICE_PROVIDER_EXTENSION_POINT,
   type DeviceProvider,
   type DeviceStream,
-  deviceServiceFilesDigest,
   isDeviceRequestNotSent,
   SandboxScopeDeniedError,
 } from "@capybara-hq/plugin-sdk";
@@ -27,7 +26,7 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { currentScope } from "../infra/database/org-scope.js";
 import type { KernelIsolationTestSeams } from "../lifecycle/tokens.js";
 import { linkSignals } from "../linked-signal.js";
-import { authorityGrant, type NarrowOwner } from "./device-call-authority.js";
+import { authorityGrant } from "./device-call-authority.js";
 import {
   type DeviceCallScope,
   type IsolatedDeviceWrap,
@@ -41,6 +40,7 @@ import {
   isAuthorityChecked,
 } from "./isolated-widening.js";
 import type { SandboxLeases } from "./leases.js";
+import { narrowAllows } from "./narrow-device-call.js";
 import type { BoundDeviceCall } from "./provider-dispatch.js";
 import { WORKER_METHODS } from "./provider-transports/local.js";
 import {
@@ -134,38 +134,6 @@ function wrapFor(installation: Installation): IsolatedDeviceWrap {
 /** Whether `value` came from {@link installIsolatedDeviceCalls}. */
 export function isInstallation(value: unknown): value is Installation {
   return typeof value === "object" && value !== null && installations.has(value as Installation);
-}
-
-/** What a narrow owner entry binds: its device, provider and, per entry, the service and spec. */
-function narrowAllows(
-  narrow: NarrowOwner,
-  plugin: string,
-  deviceId: string,
-  method: DeviceHostMethod,
-  named: Record<string, unknown>,
-): boolean {
-  if (narrow.deviceId !== deviceId || narrow.provider !== plugin) return false;
-  const spec = method === "ensureService" ? (named.spec as Record<string, unknown>) : undefined;
-  // the loopback refresh only reapplies a running service's baseline, never starts one
-  if (narrow.entry === "loopbackRefresh" && named.ifRunning !== true) return false;
-  // a rotation or an approved start starts exactly the recorded spec (and never one without it)
-  if (narrow.spec) {
-    if (!spec || spec.name !== narrow.spec.service) return false;
-    try {
-      if (deviceServiceFilesDigest(spec.files as never) !== narrow.spec.digest) return false;
-    } catch {
-      return false;
-    }
-  }
-  // a reconcile status read names only its operation's own tag
-  if (narrow.entry === "operationReconcile" && (!narrow.tag || named.tag !== narrow.tag))
-    return false;
-  // a conversation target reaches only its own plugin's services
-  if (narrow.plugin !== undefined) {
-    const service = spec ? spec.name : named.name;
-    if (typeof service !== "string" || !service.startsWith(`${narrow.plugin}.`)) return false;
-  }
-  return true;
 }
 
 function captureFor(method: DeviceHostMethod, args: Record<string, unknown>) {

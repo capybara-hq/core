@@ -113,7 +113,7 @@ interface Harness {
 
 function harness(
   o: {
-    docker?: boolean;
+    cloud?: string;
     isolated?: boolean;
     openFails?: boolean;
     openError?: unknown;
@@ -160,7 +160,7 @@ function harness(
   const viewers = new DeviceStreamViewers(
     {
       takeTicket: vi.fn(async () =>
-        o.docker ? { ...record, providerName: "device-docker" } : record,
+        o.cloud ? { ...record, providerName: o.cloud } : record,
       ) as never,
       ticketCheck: ticketCheck as never,
     },
@@ -174,7 +174,7 @@ function harness(
       holderAddress,
       servingConnectionId: () => ("servingConnection" in o ? o.servingConnection : "connection-1"),
     },
-    { forDevice: (async () => (o.docker ? {} : { plugin: "device-local" })) as never },
+    { forDevice: (async () => (o.cloud ? {} : { plugin: "device-local" })) as never },
     { db: {} } as never,
     {
       lease: vi.fn(async (key: string, _v: string, ttl: number) => {
@@ -378,16 +378,19 @@ it("ends a bound view with 1012 when a send reaches the byte cap", async () => {
   expect(x.release).toHaveBeenCalledOnce();
 });
 
-it("binds a Docker viewer to its hold without a machine connection", async () => {
-  const x = harness({ docker: true, servingConnection: undefined, openFails: true });
-  const v = await view(x, ticket());
-  await v.served;
-  expect(x.order).toEqual(["hold", "marker", "open"]);
-  expect(x.bindings[0]).toMatchObject({
-    provider: "device-docker",
-    holdToken: "hold-1",
-    service: "demo.echo",
-  });
-  expect(x.holderAddress).not.toHaveBeenCalled();
-  expect(x.release).toHaveBeenCalledOnce();
-});
+it.each(["device-docker", "device-e2b"])(
+  "binds a %s viewer to its hold without a machine connection",
+  async (cloud) => {
+    const x = harness({ cloud, servingConnection: undefined, openFails: true });
+    const v = await view(x, ticket());
+    await v.served;
+    expect(x.order).toEqual(["hold", "marker", "open"]);
+    expect(x.bindings[0]).toMatchObject({
+      provider: cloud,
+      holdToken: "hold-1",
+      service: "demo.echo",
+    });
+    expect(x.holderAddress).not.toHaveBeenCalled();
+    expect(x.release).toHaveBeenCalledOnce();
+  },
+);

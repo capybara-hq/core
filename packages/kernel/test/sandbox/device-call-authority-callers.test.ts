@@ -113,9 +113,10 @@ describe("device call authority callers", () => {
     expect(using(name)).toEqual([module]);
   });
 
-  it("pins both isolated device facades and their call sites", () => {
+  it("pins the isolated device facades and their call sites", () => {
     expect(using("invokeIsolatedDevice", "extensions/isolated/revision.ts")).toEqual([
       "sandbox/docker-dispatch.ts",
+      "sandbox/e2b-dispatch.ts",
       "sandbox/isolated-device-calls.ts",
     ]);
     // Docker checks authority, lease and revision before both report and work.
@@ -123,6 +124,9 @@ describe("device call authority callers", () => {
     const docker = files.find((f) => f.path === "sandbox/docker-dispatch.ts")?.text ?? "";
     expect(count(docker, /\brevision\.invokeIsolatedDevice\(/g)).toBe(1);
     expect(count(docker, /(?<![.\w])invokeIsolatedDevice\(/g)).toBe(3);
+    // E2B enters only for bound work. Reports stay in the host.
+    const e2b = files.find((f) => f.path === "sandbox/e2b-dispatch.ts")?.text ?? "";
+    expect(count(e2b, /\binvokeIsolatedDevice\(/g)).toBe(1);
     const local = files.find((f) => f.path === "sandbox/isolated-device-calls.ts")?.text ?? "";
     expect(count(local, /\binvokeIsolatedDevice\(/g)).toBe(1);
   });

@@ -52,6 +52,8 @@ export interface BoundDeviceCall<Method extends DeviceMethod = DeviceMethod> {
   /** The host releases the binding in finally, after the last stream or callback. */
   readonly dispose: () => void;
   readonly check: () => Promise<void>;
+  /** Host-only receipt for the exact E2B filesystem removal, before the post-send grant check. */
+  readonly observeE2bRemoval?: (confirmed: Promise<boolean>) => void;
   /** A bound isolated stream's binding (`openStream` only): its lifetime and byte cap. */
   readonly stream?: StreamBinding;
 }
