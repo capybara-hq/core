@@ -618,10 +618,12 @@ grace as Docker's.
 
 ### 7.6 RBAC (kernel ServiceAccount, `capybara-devices` only)
 
-`pods` create/get/list/watch/delete, `pods/exec` create, `persistentvolumeclaims`
+`pods` create/get/list/watch/delete, `pods/exec` get/create, `persistentvolumeclaims`
 create/get/list/delete, `networkpolicies` create/get/list/delete (per-device policy only; the VAP
 restricts their shape too), `resourcequotas` get/list/watch. Read the device policy parameter
 ConfigMap by name only for the comparison in the device addendum §4.1.
+The WebSocket handshake uses GET. The API server can also check create permission on
+upgrade. Grant both verbs only in the device namespace. Extension lanes receive neither.
 
 ### 7.7 What the device line decides
 

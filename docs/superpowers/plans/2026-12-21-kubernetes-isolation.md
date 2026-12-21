@@ -348,6 +348,10 @@ Compare rendered resources against the integrated builders before publishing.
 Ship `images.json` at the reviewed package root. Require exactly `sandboxImage` and
 `egressImage` as complete digest-pinned image references and `agentDigest` as 64 lowercase
 hex characters. DK1 reads only the verified revision. Test the packed archive with the broker.
+Select both platform manifests for the same target architecture from verified release
+indexes. Keep the index and config digests as provenance. Pin the platform manifests in
+the package and render those exact references in H2. K4 checks the device, layout and
+egress container image IDs against those pins. A mismatch blocks admission.
 Keep the instance image contract for `/usr/bin/python3 -I` with the socket module.
 Verify the pinned image through exec in K4. A missing interpreter fails the device probe.
 
