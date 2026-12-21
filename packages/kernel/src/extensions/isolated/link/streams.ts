@@ -4,6 +4,7 @@ import type { TLSSocket } from "node:tls";
 import type { PgLaneAttachment } from "../backend.js";
 import { MAX_STAGED_ARCHIVE } from "../engine-binds.js";
 import { MAX_LANE_CLIENTS } from "../pg-multiplexer.js";
+import { SANDBOX_CHECK_RECEIVED } from "../sandbox-diagnostic.js";
 import {
   authenticate,
   type Hello,
@@ -36,7 +37,14 @@ function diagnostics(socket: TLSSocket, stderr: PassThrough, destroy: () => void
   const ping = setInterval(() => {
     if (performance.now() - last >= 15000 || !socket.write(Buffer.from([0]))) destroy();
   }, 5000);
-  socket.once("close", () => clearInterval(ping));
+  const acknowledge = () => {
+    if (!socket.destroyed && !socket.write(Buffer.from([1]))) destroy();
+  };
+  stderr.once(SANDBOX_CHECK_RECEIVED, acknowledge);
+  socket.once("close", () => {
+    stderr.off(SANDBOX_CHECK_RECEIVED, acknowledge);
+    clearInterval(ping);
+  });
   let remaining = 0;
   socket.on("readable", () => {
     while (!socket.destroyed) {

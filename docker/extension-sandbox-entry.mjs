@@ -2,6 +2,8 @@ import { spawn, spawnSync } from "node:child_process";
 import { readFileSync, statfsSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 
+import { fetchPackage, startLinked } from "./dist/extensions/isolated/link/entry.js";
+
 const USER = 10001;
 const SCRATCH = 16 * 1024 * 1024;
 const WORKER = "/app/dist/extensions/isolated/child.js";
@@ -80,7 +82,8 @@ function resourceProfile(args) {
   if (
     !(
       args.length === 4 ||
-      (args.length === 5 && (profile === "engine-runsc" || profile === "kubernetes"))
+      (args.length === 5 && profile === "engine-runsc") ||
+      (args.length === 11 && profile === "kubernetes")
     ) ||
     !limits.every((arg) => /^[1-9][0-9]{0,15}$/.test(arg) && Number.isSafeInteger(Number(arg))) ||
     memoryBytes < 64 * 1024 * 1024 ||
@@ -235,8 +238,8 @@ function verifySandbox() {
   }
 }
 
-function sampleCpu() {
-  if (process.stderr.writableNeedDrain) return;
+function sampleCpu(diagnostic) {
+  if (!diagnostic && process.stderr.writableNeedDrain) return;
   try {
     const [quota, period] = read("/sys/fs/cgroup/cpu.max").split(/\s+/);
     const values = Object.fromEntries(
@@ -249,21 +252,48 @@ function sampleCpu() {
     const counters = [values.usage_usec, values.throttled_usec, quota, period];
     if (!counters.every((value) => /^[0-9]{1,16}$/.test(value ?? ""))) return;
     const stamp = process.hrtime.bigint() / 1000n;
-    process.stderr.write(`capybara-cpu-v2 ${stamp} ${counters.join(" ")}\n`);
+    const sample = `capybara-cpu-v2 ${stamp} ${counters.join(" ")}\n`;
+    if (diagnostic) diagnostic(sample);
+    else process.stderr.write(sample);
   } catch {
     // CPU accounting is advisory; an unavailable counter leaves ordinary admission in place.
   }
 }
 
-function supervise() {
-  verifySandbox();
+function spawnWorker() {
   // One GC thread: parallel helpers can spend the lane's CPU quota at once and stall the worker's
   // event loop for the rest of the CFS period (#1519). Worker heaps are small.
-  const child = spawn(process.execPath, ["--single-threaded-gc", WORKER], {
+  return spawn(process.execPath, ["--single-threaded-gc", WORKER], {
     env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/tmp", TMPDIR: "/tmp" },
     // A worker can access startup config and connection data before it answers initialize.
     stdio: ["pipe", "pipe", "ignore"],
   });
+}
+
+async function supervise() {
+  const args = process.argv.slice(2);
+  if (args[0] === "fetch") {
+    if (process.pid !== 1 || process.getuid() !== 10002) throw Error("Invalid fetch identity");
+    return fetchPackage(args.slice(1));
+  }
+  try {
+    verifySandbox();
+  } catch (error) {
+    if (args[4] !== "kubernetes" || args.length !== 11) throw error;
+    const message = failureLine(error);
+    process.exitCode = 78;
+    process.stderr.write(message);
+    await startLinked(args.slice(5), spawnWorker, (code) => process.exit(code), undefined, message);
+    return;
+  }
+  if (args[4] === "kubernetes") {
+    const link = await startLinked(args.slice(5), spawnWorker, (code) => process.exit(code));
+    process.on("SIGTERM", () => link.stop());
+    process.on("SIGINT", () => link.stop());
+    setInterval(() => sampleCpu(link.diagnostic), 1000).unref();
+    return;
+  }
+  const child = spawnWorker();
   setInterval(sampleCpu, 1000).unref();
   // PID 1 exits on transport loss, so a child cannot keep its namespace alive by ignoring EOF.
   const stop = (code) => {
@@ -283,15 +313,15 @@ function supervise() {
   child.stdout.pipe(process.stdout, { end: false });
 }
 
-try {
-  supervise();
-} catch (error) {
+function failureLine(error) {
   const detail =
     error instanceof IsolationCheckError
       ? `: ${error.check}${error.observed ? ` (${String(error.observed).slice(0, OBSERVED_CHARS)})` : ""}`
       : ": startup_check (unavailable)";
-  process.stderr.write(
-    `The extension sandbox failed its mandatory Linux isolation check${detail}.\n`,
-  );
-  process.exitCode = 78;
+  return `The extension sandbox failed its mandatory Linux isolation check${detail}.\n`;
 }
+
+supervise().catch((error) => {
+  if (process.exitCode !== 78) process.stderr.write(failureLine(error));
+  process.exitCode = 78;
+});

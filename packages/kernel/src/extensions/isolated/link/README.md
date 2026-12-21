@@ -6,6 +6,14 @@ uppercase colon-separated SHA-256 of DER) in argv. K1b must require TLS 1.3,
 compare the peer certificate pin before sending anything, and never reuse sessions
 across connections. Use TCP keepalive with 10 s initial delay.
 
+The shared argv suffix is the literal pod IP, decimal link port, fingerprint,
+lane UUID and lowercase hex archive SHA-256, in that order. Fetch takes
+`fetch` followed by the suffix. PID 1 takes the four Engine resource arguments,
+`kubernetes`, the suffix and the decimal PostgreSQL port (0 disables PG).
+Both read the projected token at `/var/run/capybara/token`. The worker must
+present its 32-byte stdin credential on the local RPC socket within 5 s.
+The entry consumes the credential locally before bridging raw RPC bytes.
+
 Register immediately after pod creation, before waiting for Running (fetch is an
 init container). Use `register({lane, podName, podUid, archive, postgres})` with
 a fresh sandboxId, name and UID from the create response, the reviewed staged
@@ -23,7 +31,9 @@ and one concurrent review per lane. Refusal closes without a response.
 1. Fetch sends `{"lane":"…","stream":"package","token":"…"}`. Read raw archive
    through EOF, verify digest and enforce extraction limits before successful
    exit. One transfer only, 30 s idle timeout. A failed write ends the lane
-   before RPC admission.
+   before RPC admission. Fetch verifies the packed bytes (64 MiB limit) before
+   streaming gzip and tar into the empty volume (96 MiB inflated, 5000 entries).
+   Failure at any point prevents worker startup, including a late gzip error.
 2. Entry sends the same shape with stream `rpc`. Read one JSON line containing
    `secret` (32 random bytes as 64 lowercase hex digits). Keep it in memory only.
    All following bytes are raw worker RPC after local credential handling.
@@ -35,6 +45,12 @@ and one concurrent review per lane. Refusal closes without a response.
    Reply with a zero-length frame. Both sides terminate on 15 s heartbeat
    silence. Diagnostic buffer exhaustion terminates the lane. Preserve bytes
    after response delimiters.
+
+   On a failed startup check, entry uses the pinned RPC and diag handshakes
+   solely to report one sanitized line (at most 384 bytes). No local sockets
+   or worker start. The kernel sends byte 1 once the stderr reader accepts a
+   complete allowlisted failure line. Byte 0 is still a ping. Entry exits 78
+   on acknowledgement, link loss or a 5 s deadline, without reconnecting.
 4. For each local PG connection use the same secret shape with stream `pg`.
    Wait for `OK\n`, then bridge raw PG including lease authentication. At most
    64 concurrent clients. Losing one PG connection only closes that client.

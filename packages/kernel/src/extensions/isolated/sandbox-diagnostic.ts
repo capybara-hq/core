@@ -95,6 +95,9 @@ function startupCheck(line: string): SandboxCheck | undefined {
   if (observations[name].test(observed) || readFailure.test(observed)) return { name, observed };
 }
 
+/** Local transport acknowledgement, after a complete allowlisted failure line. */
+export const SANDBOX_CHECK_RECEIVED = Symbol("sandboxCheckReceived");
+
 /** Drain stderr with bounded memory. Both the failure line and CPU samples are advisory data. */
 export function readSandboxCheck(
   stream: Readable,
@@ -121,6 +124,7 @@ export function readSandboxCheck(
       if (pressure) onPressure(pressure, time);
     } else if (!check) {
       check = startupCheck(line);
+      if (check) stream.emit(SANDBOX_CHECK_RECEIVED);
     }
   };
   stream.on("data", (chunk: Buffer) => {
