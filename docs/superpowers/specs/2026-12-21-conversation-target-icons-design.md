@@ -120,8 +120,8 @@ A new optional field `icons` maps an icon key to a file:
 
 ## AGENTS.md rules touched
 
-- **Before 0.1.0:** A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
-  The inline `data:` / URL target icons are removed outright.
+- A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
+- **Before 0.1.0:** the inline `data:` / URL target icons are removed outright.
 - **Plugins and the catalog:** display files are verified and stored at import; no new path
   serves plugin bytes outside kernel routes.
 - **Platform tool:** two new routes, both exclusions with a reason (icon bytes).
