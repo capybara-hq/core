@@ -1851,6 +1851,12 @@ export interface DeviceE2bTagsTable {
   stopped: boolean;
 }
 
+export interface DeviceE2bBackstopTable {
+  org_id: ColumnType<string, string, never>;
+  allocation_id: ColumnType<string, string, never>;
+  retry_at: Date;
+}
+
 /** A listed late-create E2B orphan the inventory sweep saw (migration 0294). */
 export interface DeviceE2bInventorySightingsTable {
   org_id: ColumnType<string, string, never>;
@@ -3054,6 +3060,7 @@ export interface KernelDatabase {
   device_e2b_network: DeviceE2bNetworkTable;
   device_docker_service_tags: DeviceDockerServiceTagsTable;
   device_e2b_tags: DeviceE2bTagsTable;
+  device_e2b_backstop: DeviceE2bBackstopTable;
   device_e2b_inventory_sightings: DeviceE2bInventorySightingsTable;
   device_service_events: DeviceServiceEventsTable;
   device_service_event_cursors: DeviceServiceEventCursorsTable;

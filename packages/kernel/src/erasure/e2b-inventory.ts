@@ -249,12 +249,26 @@ export class E2bInventory {
     // org-filter: deployment-wide recover pending and frozen E2B creates across all orgs.
     return asPlatform("restore missing E2B create reconciliation jobs", async () => {
       const { rows } = await sql<{ org_id: string; allocation_id: string }>`
-        SELECT org_id,allocation_id FROM capybara.device_create_intents
-        WHERE provider='device-e2b' AND credential_origin='platform' AND phase IN ('pending','abandoned_unresolved','transferred')
-          AND dispatch_until<=now() AND retry_at<=now()
-          AND (claim_until IS NULL OR claim_until<=now())
-          ${cursor ? sql`AND allocation_id>${cursor}` : sql``}
-        ORDER BY allocation_id LIMIT 256`.execute(this.db.db);
+        WITH due AS (
+          SELECT i.org_id,i.allocation_id,i.phase FROM capybara.device_create_intents i
+          WHERE i.provider='device-e2b' AND i.credential_origin='platform'
+            AND i.dispatch_until<=now() AND i.retry_at<=now()
+            AND (i.claim_until IS NULL OR i.claim_until<=now())
+            AND (i.phase='pending' OR (
+              i.phase IN ('abandoned_unresolved','transferred') AND i.source_id IS NOT NULL
+              AND EXISTS (SELECT FROM capybara.device_cleanup_credentials c
+                WHERE c.version_id=i.platform_version AND c.route_version=i.route_version AND c.retired_at IS NULL)
+              AND NOT EXISTS (SELECT FROM capybara.device_e2b_backstop b
+                WHERE b.org_id=i.org_id AND b.allocation_id=i.allocation_id AND b.retry_at>now())
+            ))
+            ${cursor ? sql`AND i.allocation_id>${cursor}` : sql``}
+          ORDER BY i.allocation_id LIMIT 256 FOR KEY SHARE
+        ), scheduled AS (
+          INSERT INTO capybara.device_e2b_backstop(org_id,allocation_id,retry_at)
+          SELECT org_id,allocation_id,now()+interval '24 hours' FROM due WHERE phase<>'pending'
+          ON CONFLICT (org_id,allocation_id) DO UPDATE SET retry_at=excluded.retry_at
+        )
+        SELECT org_id,allocation_id FROM due ORDER BY allocation_id`.execute(this.db.db);
       if (rows.length) await this.schedule.recoverCreates(rows);
       return rows.length === 256 ? rows.at(-1)?.allocation_id : undefined;
     });

@@ -482,7 +482,6 @@ export interface IsolatedSectionGrant {
    * (`isolatedSectionGrant`), never a harness flag.
    */
   deviceFullAccess?: boolean;
-  channelFixture?: true;
   /** No-op since catalog 12. Kept for existing isolation harness callers. */
   httpRoutesFixture?: true;
   /** No-op since catalog 12. Kept for existing isolation harness callers. */
@@ -562,8 +561,7 @@ export function assertIsolatedSection(
     (point !== "device-provider@2" && ISOLATED_EXTENSION_POINTS.includes(point)) ||
     (grant.identitySourceFixture === true && point === "identity-source@1" && identitySource) ||
     (deviceProvider && point === "device-provider@2") ||
-    (grant.pushProviderFixture === true && point === "push-provider@1") ||
-    (grant.channelFixture === true && point === "channel@1");
+    (grant.pushProviderFixture === true && point === "push-provider@1");
   // Mixed sign-in, channel and directory registrations share this predicate with placement.
   if (
     identitySource &&

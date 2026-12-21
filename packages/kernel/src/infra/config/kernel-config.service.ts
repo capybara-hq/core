@@ -1,6 +1,6 @@
 import { Inject, Injectable } from "@nestjs/common";
 import { CAPACITY_HOT_PATHS, takeConfigFallbacks } from "../../config/capacity-presets.js";
-import { envOverrides } from "../../config/env.js";
+import { envForProvenance } from "../../config/env.js";
 import { changedPaths, configFields, getPath, secretValues, setPath } from "../../config/fields.js";
 import { resolveConfig } from "../../config/load.js";
 import { type KernelConfig, KernelConfigSchema } from "../../config/schema.js";
@@ -121,7 +121,7 @@ const HOT_APPLIERS: Record<string, (k: { log: KernelLogger }, value: unknown) =>
 const fields = configFields(KernelConfigSchema);
 // Keep provenance with the applied values, without retaining an extra copy of environment secrets.
 function fieldSources(env: NodeJS.ProcessEnv) {
-  const overrides = envOverrides(env);
+  const overrides = envForProvenance(env);
   return {
     kind: configSourceKind(env),
     envPaths: new Set(

@@ -215,8 +215,9 @@ export function permissionKeys(set: PermissionKeyInput): string[] {
  * object-store@1. Version 17 marks dial-in device providers and conversation-target@1.
  * Version 18 marks model-provider@2.
  * Version 19 marks engine and cloud under the reviewed device brokers.
+ * Version 20 marks channel@1.
  */
-export const PERMISSION_CATALOG_VERSION = 19;
+export const PERMISSION_CATALOG_VERSION = 20;
 
 /** Risk levels shown during permission review. */
 export type PermissionRisk =
@@ -665,6 +666,8 @@ export const ISOLATED_SURFACE_SINCE: Readonly<Record<string, number>> = Object.f
 export const ISOLATED_SINCE: Readonly<Record<string, number>> = Object.freeze({
   "conversation-target@1": 17,
   "model-provider@2": 18,
+  // #1519 B3: brokered channels (Slack and Telegram in plugins#561, Lark in plugins#565).
+  "channel@1": 20,
   "connector@1": 12,
   "web-fetch@1": 12,
   "trigger-source@1": 2,

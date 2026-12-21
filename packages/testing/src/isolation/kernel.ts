@@ -56,7 +56,6 @@ export interface IsolationSeamsInput {
    * `objectStoreFixture` since catalog 15 marks `object-store@1`; they stay accepted until callers
    * stop passing them. `browserFullAccess` lets a plugin's client run in the page beside its
    * isolated server. `deviceProviderFixture` substitutes test archive provenance or enables the device-local test gateway. It never changes placement.
-   * `channelFixture` admits `channel@1` before its catalog marking.
    * `deviceAccessFixture` admits an isolated server whose host services run on devices with
    * full access (5.1e): the harness records the device realm in the revision's grant, as a
    * super admin's acknowledgement would, and the kernel derives the device access from that grant.
@@ -86,7 +85,6 @@ const ADMISSION_FLAGS = new Set([
   "identitySourceFixture",
   "pushProviderFixture",
   "objectStoreFixture",
-  "channelFixture",
   "deviceProviderFixture",
   "httpRoutesFixture",
   "connectorFixture",
@@ -267,7 +265,6 @@ function isolatedConfigArgs(
 export function admissionPoints(flags: IsolationTestAdmission | undefined): string[] | undefined {
   const points: string[] = [];
   if (flags?.identitySourceFixture === true) points.push("identity-source@1");
-  if (flags?.channelFixture === true) points.push("channel@1");
   if (flags?.pushProviderFixture === true) points.push("push-provider@1");
   // the kernel's DEVICE_ACCESS_SEAM_ENTRY
   if (flags?.deviceAccessFixture === true) points.push("device-access");

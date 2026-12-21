@@ -800,7 +800,7 @@ it.each(["larksuite.com", "feishu.cn"])(
   },
 );
 
-it("permits KV and directory only beside a reviewed channel and keeps the production point closed", () => {
+it("isolates KV and directory alongside a reviewed channel without a fixture", () => {
   const keys = permissionKeys({
     provides: ["identity-source@1", "channel@1", "directory@1"],
     permissions: {
@@ -824,11 +824,5 @@ it("permits KV and directory only beside a reviewed channel and keeps the produc
   ).toBe(false);
   for (const key of ["permissions.bus", "permissions.queue", "permissions.tools:extra"])
     expect(identitySourceShapeFits([...keys, key])).toBe(false);
-  expect(executionDecision({ keys, server: true, host: "available" }).server.mode).toBe(
-    "full-access",
-  );
-  expect(
-    executionDecision({ keys, server: true, host: "available", testIsolatedPoints: ["channel@1"] })
-      .server.mode,
-  ).toBe("isolated");
+  expect(executionDecision({ keys, server: true, host: "available" }).server.mode).toBe("isolated");
 });

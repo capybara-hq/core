@@ -90,6 +90,8 @@ export const rowRules: OrgRule[] = [
   rule("device_e2b_tags", "device_id, tag"),
   rule("device_e2b_network", "device_id"),
   rule("device_e2b_inventory_sightings", "allocation_id, sandbox_id"),
+  // Only frozen intents get retry deadlines. Live debt remains delegated below.
+  rule("device_e2b_backstop", "allocation_id"),
   rule("device_create_intents", "allocation_id"),
   rule("device_provider_stop_evidence", "obligation_id"),
   // Includes docker_disk_mb, the workspace quota recorded by 0300.

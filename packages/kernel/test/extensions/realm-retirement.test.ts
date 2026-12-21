@@ -281,6 +281,8 @@ describe("the forcing keys of an extension point", () => {
   });
 
   it("is retirable only when its point is marked at a version every live replica runs", () => {
+    expect(retirableForcingKey(CHANNEL, 19)).toBe(false);
+    expect(retirableForcingKey(CHANNEL, 20)).toBe(true);
     expect(retirableForcingKey(PUSH, 10, MARKED)).toBe(true);
     expect(retirableForcingKey(PUSH, 9, MARKED)).toBe(false);
     expect(retirableForcingKey(CHANNEL, 99, MARKED)).toBe(false);
@@ -624,10 +626,10 @@ describe("ForcingKeyRetirement: extension points marked isolatable (2.5b)", () =
     if (after) expect(leaseStateOf(after).realmsRevoked).toEqual([]);
   });
 
-  it("retires only the identity and directory keys of a Lark-shaped grant: the channel keeps the realm", async () => {
+  it("retires the last Lark provider key only when every replica reaches catalog 20", async () => {
     await clearReplicas();
-    await replica("new", { catalog: 11, status: true });
-    const CHANNEL = "execution.provider.unsupported:channel@1";
+    await replica("new", { catalog: 19, status: true });
+    await replica("latest", { catalog: 20, status: true });
     const DIRECTORY = "execution.provider.unsupported:directory@1";
     const IDENTITY = "execution.provider.unsupported:identity-source@1";
     const rev = revision("lark-shaped");
@@ -642,6 +644,14 @@ describe("ForcingKeyRetirement: extension points marked isolatable (2.5b)", () =
     const after = await grants.live(rev);
     expect(after?.retiredKeys).toEqual([]);
     if (after) expect(leaseStateOf(after).realmsRevoked).toEqual([]);
+    await clearReplicas();
+    await replica("latest", { catalog: 20, status: true });
+    const final = await retirement.retireIsolatedPoints();
+    expect(final.find((r) => r.revision.plugin === rev.plugin)).toMatchObject({
+      retired: [CHANNEL],
+      realmRetired: true,
+    });
+    expect((await grants.live(rev))?.retiredKeys).toEqual([fullAccessKey("server")]);
   });
 
   it("retires nothing without a marked point", async () => {
