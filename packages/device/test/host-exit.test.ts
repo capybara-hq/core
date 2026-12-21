@@ -197,6 +197,7 @@ async function fixture(
           }),
           ...(failure === "ambiguous" && {
             onSpawn: (c: ChildProcess) => {
+              onSpawn?.(c);
               const pipe = c.stdio[3] as Writable;
               const write = pipe.write.bind(pipe);
               pipe.write = () => {
@@ -538,15 +539,53 @@ it("persists a never-released exit when consent changes at the final gate", asyn
   expect(await serveServiceOp(restart, stopHost, signal())).toEqual({ ok: true, result: hostStop });
 });
 it("keeps an ambiguous release byte pending even after group exit", async () => {
-  const { records, supervisor, open } = await fixture(undefined, "ambiguous");
+  // Only process-group containment lacks an independent empty-tree proof after an ambiguous release.
+  const { records, supervisor, open } = await fixture(
+    undefined,
+    "ambiguous",
+    new HostContainment("darwin"),
+  );
   expect(await serveServiceOp(supervisor, hostEnsure("// entry"), signal())).toMatchObject({
     ok: false,
     error: { message: expect.stringContaining("release uncertain") },
   });
-  expect(JSON.parse(readFileSync(join(records, KEY + ".json"), "utf8")).observation).toBe(
-    "pending",
-  );
+  expect(JSON.parse(readFileSync(join(records, KEY + ".json"), "utf8"))).toMatchObject({
+    containment: "process-group",
+    observation: "pending",
+  });
   await expect(open().stopAll({ includeHost: true })).rejects.toThrow(/unverified/);
+});
+it("settles an ambiguous cgroup release only once the cgroup is recursively empty", async () => {
+  let isEmpty = false;
+  const driver: GroupDriver = {
+    attach: (kind, _pid, token) => ({
+      kind,
+      path: `/sys/fs/cgroup/capybara-${token}`,
+      inode: "42",
+      device: "1",
+    }),
+    empty: vi.fn(() => isEmpty),
+    release: vi.fn(),
+  };
+  const { records, supervisor, open } = await fixture(
+    visibleLeader,
+    "ambiguous",
+    new HostContainment("linux", driver),
+  );
+  expect(await serveServiceOp(supervisor, hostEnsure("// entry"), signal())).toMatchObject({
+    ok: false,
+    error: { message: expect.stringContaining("release uncertain") },
+  });
+  expect(JSON.parse(readFileSync(join(records, KEY + ".json"), "utf8"))).toMatchObject({
+    containment: "cgroup",
+    observation: "pending",
+  });
+  await expect(open().stopAll({ includeHost: true })).rejects.toThrow(/unverified/);
+  expect(driver.release).not.toHaveBeenCalled();
+  isEmpty = true;
+  await open().stopAll({ includeHost: true });
+  expect(driver.release).toHaveBeenCalledOnce();
+  await expect(stat(join(records, KEY + ".json"))).rejects.toMatchObject({ code: "ENOENT" });
 });
 it
   .runIf(process.platform === "linux")
