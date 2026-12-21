@@ -35,6 +35,18 @@ describe("Status messages in errors", () => {
     }
   });
 
+  it("sanitizes and bounds the reason in HTTP and streaming error messages", () => {
+    const reason = `Denied\n\u202e${"x".repeat(5000)}`;
+    const body = Buffer.from(JSON.stringify({ kind: "Status", reason }));
+    for (const error of [
+      errorFromResponse("GET /x", 403, body),
+      errorFromStatus("exec", { reason }),
+    ]) {
+      expect(error.message).toContain("Denied x");
+      expect(error.message.length).toBeLessThan(1200);
+    }
+  });
+
   it("caps a long Status message", () => {
     const body = Buffer.from(JSON.stringify({ kind: "Status", message: "m".repeat(5000) }));
     expect(errorFromResponse("GET /x", 500, body).message.length).toBeLessThan(1200);

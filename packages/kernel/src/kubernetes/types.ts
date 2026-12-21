@@ -3,7 +3,8 @@ import { z } from "zod";
 /**
  * Hand-written types for the fields the kernel writes and reads, nothing generated. Manifests
  * (what the kernel sends) are plain interfaces; responses are parsed with the schemas below,
- * which check only the fields the kernel relies on and drop the rest. A response that does not
+ * which check the fields the kernel reads. Pod, admission policy and binding specs preserve all
+ * fields at every depth for exact comparisons (device addendum §§4.1, 5.2). A response that does not
  * match is refused (`malformed`), never passed on half-read.
  */
 
@@ -170,13 +171,13 @@ const containerStatusSchema = z.object({
 
 export const podSchema = z.object({
   metadata: objectMetaSchema,
-  spec: z.object({
+  spec: z.looseObject({
     nodeName: z.string().optional(),
     runtimeClassName: z.string().optional(),
     priorityClassName: z.string().optional(),
     serviceAccountName: z.string().optional(),
-    containers: z.array(z.object({ name: z.string(), image: z.string() })),
-    initContainers: z.array(z.object({ name: z.string(), image: z.string() })).optional(),
+    containers: z.array(z.looseObject({ name: z.string(), image: z.string() })),
+    initContainers: z.array(z.looseObject({ name: z.string(), image: z.string() })).optional(),
   }),
   status: z
     .object({
@@ -398,11 +399,11 @@ export const namespaceSchema = z.object({
 });
 export type Namespace = z.infer<typeof namespaceSchema>;
 
-const labelSelectorSchema = z.object({
+const labelSelectorSchema = z.looseObject({
   matchLabels: z.record(z.string(), z.string()).optional(),
   matchExpressions: z
     .array(
-      z.object({
+      z.looseObject({
         key: z.string(),
         operator: z.string(),
         values: z.array(z.string()).max(256).optional(),
@@ -419,14 +420,14 @@ const labelSelectorSchema = z.object({
  */
 export const validatingAdmissionPolicySchema = z.object({
   metadata: clusterMetaSchema,
-  spec: z.object({
+  spec: z.looseObject({
     failurePolicy: z.enum(["Fail", "Ignore"]).optional(),
-    paramKind: z.object({ apiVersion: z.string(), kind: z.string() }).nullish(),
+    paramKind: z.looseObject({ apiVersion: z.string(), kind: z.string() }).nullish(),
     matchConstraints: z
-      .object({
+      .looseObject({
         resourceRules: z
           .array(
-            z.object({
+            z.looseObject({
               apiGroups: z.array(z.string()).optional(),
               apiVersions: z.array(z.string()).optional(),
               operations: z.array(z.string()).optional(),
@@ -440,7 +441,7 @@ export const validatingAdmissionPolicySchema = z.object({
       .nullish(),
     validations: z
       .array(
-        z.object({
+        z.looseObject({
           expression: z.string(),
           message: z.string().optional(),
           messageExpression: z.string().optional(),
@@ -459,18 +460,18 @@ export type ValidatingAdmissionPolicy = z.infer<typeof validatingAdmissionPolicy
  */
 export const validatingAdmissionPolicyBindingSchema = z.object({
   metadata: clusterMetaSchema,
-  spec: z.object({
+  spec: z.looseObject({
     policyName: z.string().min(1),
     validationActions: z.array(z.enum(["Deny", "Warn", "Audit"])).min(1),
     paramRef: z
-      .object({
+      .looseObject({
         name: z.string().optional(),
         namespace: z.string().optional(),
         parameterNotFoundAction: z.enum(["Allow", "Deny"]).optional(),
       })
       .nullish(),
     matchResources: z
-      .object({
+      .looseObject({
         namespaceSelector: labelSelectorSchema.nullish(),
         objectSelector: labelSelectorSchema.nullish(),
       })

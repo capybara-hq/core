@@ -124,7 +124,7 @@ export function errorFromResponse(what: string, status: number, body: Buffer): K
   }
   const kind = KIND_OF_STATUS[status] ?? "status";
   const suffix = parsed?.message ? `: ${cleanMessage(parsed.message)}` : "";
-  const reason = parsed?.reason ? ` ${parsed.reason}` : "";
+  const reason = parsed?.reason ? ` ${cleanMessage(parsed.reason)}` : "";
   return new KubernetesError(kind, `${what}: HTTP ${status}${reason}${suffix}`, {
     status,
     reason: parsed?.reason,
@@ -136,7 +136,7 @@ export function errorFromResponse(what: string, status: number, body: Buffer): K
 export function errorFromStatus(what: string, status: KubernetesStatus): KubernetesError {
   const kind = (status.code !== undefined && KIND_OF_STATUS[status.code]) || "status";
   const suffix = status.message ? `: ${cleanMessage(status.message)}` : "";
-  const reason = status.reason ? ` ${status.reason}` : "";
+  const reason = status.reason ? ` ${cleanMessage(status.reason)}` : "";
   return new KubernetesError(kind, `${what}:${reason || " Failure"}${suffix}`, {
     status: status.code,
     reason: status.reason,

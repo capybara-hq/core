@@ -129,6 +129,30 @@ describe("validatingAdmissionPolicies.get and validatingAdmissionPolicyBindings.
     });
   });
 
+  it("preserves policy and binding restrictions for exact admission checks", async () => {
+    const name = "device-shape";
+    const policy = {
+      failurePolicy: "Fail",
+      matchConditions: [{ name: "skip", expression: "false" }],
+      matchConstraints: {
+        resourceRules: [{ operations: ["CREATE"], scope: "Namespaced" }],
+        excludeResourceRules: [{ resources: ["pods"] }],
+      },
+    };
+    const binding = {
+      policyName: name,
+      validationActions: ["Deny"],
+      matchResources: { resourceRules: [{ operations: ["UPDATE"] }] },
+    };
+    fake.setClusterObject("validatingadmissionpolicies", { metadata: { name }, spec: policy });
+    fake.setClusterObject("validatingadmissionpolicybindings", {
+      metadata: { name },
+      spec: binding,
+    });
+    expect((await client.validatingAdmissionPolicies.get(name)).spec).toStrictEqual(policy);
+    expect((await client.validatingAdmissionPolicyBindings.get(name)).spec).toStrictEqual(binding);
+  });
+
   it("maps missing objects to not_found and refuses malformed ones", async () => {
     expect((await caught(client.validatingAdmissionPolicies.get("absent"))).kind).toBe("not_found");
     expect((await caught(client.validatingAdmissionPolicyBindings.get("absent"))).kind).toBe(

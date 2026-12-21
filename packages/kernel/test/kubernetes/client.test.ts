@@ -62,6 +62,18 @@ describe("resources", () => {
     await client.pods.delete(NS, "crud-b");
   });
 
+  it("preserves pod and container fields for comparison after admission", async () => {
+    const client = track(await clientFor(fake));
+    const manifest = podManifest("inspect");
+    manifest.spec.hostNetwork = true;
+    for (const container of manifest.spec.containers) {
+      container.securityContext = { allowPrivilegeEscalation: true };
+    }
+    const created = await client.pods.create(NS, manifest);
+    expect(created.spec).toStrictEqual(manifest.spec);
+    await client.pods.delete(NS, "inspect");
+  });
+
   it("dry-run create runs admission without persisting", async () => {
     const client = track(await clientFor(fake));
     const seen: boolean[] = [];
