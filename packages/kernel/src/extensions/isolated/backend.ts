@@ -29,7 +29,10 @@ export type SandboxCheck =
   | "postgres_socket";
 
 /** The outcome of {@link SandboxBackend.probe}: ready, or the first check that failed. */
-export type SandboxProbe = { ok: true } | { ok: false; check: SandboxCheck; message: string };
+export type SandboxProbe = ({ ok: true } | { ok: false; check: SandboxCheck; message: string }) & {
+  /** The original shared observation, absent for a local check performed on this call. */
+  checkedAt?: Date;
+};
 
 /**
  * The lane's PostgreSQL attachment from its multiplexer: the multiplexer accepts the child's

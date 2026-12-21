@@ -195,6 +195,7 @@ export async function checkCluster(
   }
 }
 export interface ProbeRow {
+  checked_at: Date;
   ok: boolean;
   fresh: boolean;
   cluster_uid: string;
@@ -208,14 +209,16 @@ export function probeResult(
   ns: string,
   digest: string,
 ): SandboxProbe {
-  if (!row?.fresh) return failed("network_policy");
-  if (!row.ok) return failed(row.failed_check ?? "network_policy");
+  if (!row || !Number.isFinite(row.checked_at?.getTime())) return failed("network_policy");
+  const checkedAt = row.checked_at;
+  if (!row.fresh) return { ...failed("network_policy"), checkedAt };
+  if (!row.ok) return { ...failed(row.failed_check ?? "network_policy"), checkedAt };
   if (
     row.cluster_uid !== uid ||
     row.namespace !== ns ||
     row.policy_digest !== digest ||
     row.failed_check !== null
   )
-    return failed("network_policy");
-  return { ok: true };
+    return { ...failed("network_policy"), checkedAt };
+  return { ok: true, checkedAt };
 }

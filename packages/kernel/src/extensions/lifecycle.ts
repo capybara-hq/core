@@ -247,6 +247,8 @@ export class ExtensionLifecycle {
   private probedIsolation: HostIsolation | undefined;
   /** Consecutive readiness probes this replica saw `available` (reset by any other result). */
   private readyStreak = 0;
+  private lastEvidenceMs: number | undefined;
+  private observedEvidenceMs: number | undefined;
 
   /**
    * The generation swap when the isolation supervisor becomes available (plan task 1.3b; spec
@@ -270,7 +272,25 @@ export class ExtensionLifecycle {
       }
       // Retirement is final and deployment-wide, so one good probe is not enough: the supervisor
       // must stay ready across a stability window of consecutive periodic probes.
-      this.readyStreak += 1;
+      if (this.config.get().extensionHost.isolation?.backend === "kubernetes") {
+        // Reconciliation can read the same deployment-wide result many times.
+        // Keep the high-water mark across failures so a replay cannot start a new streak.
+        const next = this.observedEvidenceMs;
+        if (
+          next === undefined ||
+          !Number.isFinite(next) ||
+          (this.lastEvidenceMs !== undefined && next < this.lastEvidenceMs)
+        ) {
+          this.readyStreak = 0;
+          return;
+        }
+        if (next !== this.lastEvidenceMs) {
+          if (this.lastEvidenceMs !== undefined && next - this.lastEvidenceMs > 20 * 60000)
+            this.readyStreak = 0;
+          this.lastEvidenceMs = next;
+          this.readyStreak++;
+        }
+      } else this.readyStreak += 1;
       if (this.readyStreak < RETIREMENT_STABLE_PROBES) return;
       const retired = await this.retirement.retireHostReason();
       if (retired.length === 0) return;
@@ -447,6 +467,9 @@ export class ExtensionLifecycle {
         this.log.error("Could not probe the isolation supervisor", { err });
         return "failing" as const;
       });
+      if (this.config.get().extensionHost.isolation?.backend === "kubernetes") {
+        this.observedEvidenceMs = this.host.isolationRecord().probe?.result.checkedAt?.getTime();
+      }
     }
     try {
       await this.joinCutovers().catch((err: unknown) =>

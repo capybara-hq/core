@@ -2332,7 +2332,7 @@ export class ExtensionHost {
       this.isolationState = "failing";
       throw err;
     }
-    this.lastProbe = { result, at: new Date() };
+    this.lastProbe = { result, at: result.checkedAt ?? new Date() };
     this.isolationState = result.ok ? "available" : "failing";
     return this.isolationState;
   }

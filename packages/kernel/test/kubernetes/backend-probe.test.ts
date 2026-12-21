@@ -1,14 +1,21 @@
+import { createSocket } from "node:dgram";
+import { once } from "node:events";
 import { startFakeKubernetes } from "@capybara-hq/testing";
 import { expect, it, vi } from "vitest";
 import { KernelConfigSchema } from "../../src/config/schema.js";
+import { ExtensionHost } from "../../src/extensions/host.js";
 import {
   checkCluster,
   probeResult,
 } from "../../src/extensions/isolated/backends/kubernetes-probe.js";
+import { sweepSandboxes } from "../../src/extensions/isolated/backends/ownership.js";
+import { ExtensionLifecycle } from "../../src/extensions/lifecycle.js";
 import type { KubernetesClient } from "../../src/kubernetes/client.js";
+import * as controls from "../../src/kubernetes/device-controls.js";
 import { checkDeviceControls } from "../../src/kubernetes/device-controls.js";
 import { KubernetesError } from "../../src/kubernetes/errors.js";
 import type { PodManifest } from "../../src/kubernetes/types.js";
+import { createLogger } from "../../src/log.js";
 import { clientFor } from "./helpers.js";
 
 const image = `sha256:${"a".repeat(64)}`;
@@ -121,6 +128,7 @@ it("rejects missing, stale, replaced and superseded results", () => {
     namespace: "ns",
     policy_digest: "p",
     failed_check: null,
+    checked_at: new Date(1234),
   };
   for (const patch of [
     { fresh: false },
@@ -154,6 +162,10 @@ it("requires all authorized device controls and rejects embedded denied IPs befo
 it("exercises real SSAR, admission, status and UID cleanup through the fake API", async () => {
   const fake = await startFakeKubernetes();
   const client = await clientFor(fake);
+  const lease = await client.leases.create(config.namespace, {
+    metadata: { name: "capybara-replica-test", labels: { "capybara.dev/sandbox": "true" } },
+    spec: { holderIdentity: "test", renewTime: new Date().toISOString() },
+  });
   const run = () =>
     checkCluster(
       client,
@@ -164,7 +176,7 @@ it("exercises real SSAR, admission, status and UID cleanup through the fake API"
           apiVersion: "coordination.k8s.io/v1",
           kind: "Lease",
           name: "capybara-replica-test",
-          uid: "lease",
+          uid: lease.metadata.uid,
         },
         listener: { fingerprint: "pin" },
         signal: new AbortController().signal,
@@ -205,7 +217,9 @@ it("exercises real SSAR, admission, status and UID cleanup through the fake API"
         containerStatuses: status("extension"),
         initContainerStatuses: status("fetch"),
       });
-      return client.pods.get(ns, created.metadata.name, opts);
+      // Race the other worker's sweep against the probe's next status GET.
+      await sweepSandboxes(client, ns);
+      return created;
     });
     expect(await run()).toEqual({ ok: true });
     expect(fake.objects("pods", config.namespace)).toHaveLength(0);
@@ -214,3 +228,124 @@ it("exercises real SSAR, admission, status and UID cleanup through the fake API"
     await fake.close();
   }
 });
+
+it("expires the terminal probe hold even while the owner is live", async () => {
+  const owner = {
+    apiVersion: "coordination.k8s.io/v1",
+    kind: "Lease",
+    name: "capybara-replica-live",
+    uid: "live",
+  };
+  const pod = (age: number) => ({
+    metadata: {
+      name: `capybara-ext-${age}`,
+      uid: String(age),
+      ownerReferences: [owner],
+      creationTimestamp: new Date(Date.now() - age).toISOString(),
+    },
+    spec: {
+      activeDeadlineSeconds: 90,
+      containers: [{ name: "extension", args: ["1", "2", "3", "4", "kubernetes", "probe"] }],
+    },
+    status: { phase: "Succeeded" },
+  });
+  const pods = { list: async () => ({ items: [pod(1000), pod(181000)] }), delete: vi.fn() };
+  const leases = {
+    list: async () => ({
+      items: [{ metadata: owner, spec: { renewTime: new Date().toISOString() } }],
+    }),
+  };
+  await sweepSandboxes({ pods, leases } as unknown as KubernetesClient, "ns");
+  expect(pods.delete.mock.calls.map((c) => c[1])).toEqual(["capybara-ext-181000"]);
+});
+
+function lifecycleFixture() {
+  const config = {
+    get: () => ({
+      extensionHost: { isolation: { backend: "kubernetes" }, reconcileIntervalSeconds: 60 },
+    }),
+  };
+  const host = Object.create(ExtensionHost.prototype) as ExtensionHost;
+  let row = {
+    ok: true,
+    fresh: true,
+    cluster_uid: "a",
+    namespace: "ns",
+    policy_digest: "p",
+    failed_check: null,
+    checked_at: new Date(1000),
+  };
+  const set = (time: number, ok = true) => {
+    row = { ...row, ok, checked_at: new Date(time) };
+  };
+  Object.assign(host, {
+    config,
+    sandboxBackend: () => ({ probe: async () => probeResult(row, "a", "ns", "p") }),
+    converge: async () => {},
+    configurablePlugins: () => [],
+    declared: () => new Map(),
+  });
+  const retire = vi.fn(async () => []);
+  const lifecycle = new ExtensionLifecycle(
+    host,
+    { publish: async () => {}, subscribe: async () => async () => {} },
+    { heartbeat: async () => {}, prune: async () => {}, replicaId: "r" } as never,
+    { installedNames: async () => [] } as never,
+    config as never,
+    createLogger("error"),
+    { invalidate: () => {} },
+    { on: () => () => {} } as never,
+    { retireHostReason: retire, retireIsolatedPoints: async () => [] },
+  );
+  return { host, lifecycle, set, retire };
+}
+it("keeps the database observation time on the card for success and failure", async () => {
+  const { host, set } = lifecycleFixture();
+  for (const ok of [true, false]) {
+    set(1000, ok);
+    await host.probeIsolation();
+    expect(host.isolationRecord().probe?.at).toEqual(new Date(1000));
+  }
+});
+it("counts three distinct successful probes after the most recent failure", async () => {
+  const { lifecycle, set, retire } = lifecycleFixture();
+  await lifecycle.start();
+  try {
+    for (const time of [1000, 1000, 1000, 2000, 3000, 4000, 4000, 5000]) {
+      set(time, time !== 3000);
+      await lifecycle.reconcile("periodic");
+      expect(retire).not.toHaveBeenCalled();
+    }
+    set(6000);
+    await lifecycle.reconcile("periodic");
+    expect(retire).toHaveBeenCalledOnce();
+  } finally {
+    await lifecycle.stop();
+  }
+});
+it.each(["127.0.0.1", "::1"])(
+  "checks an address-independent DNS response over UDP on %s",
+  async (host) => {
+    const server = createSocket(host === "::1" ? "udp6" : "udp4");
+    server.bind(0, host);
+    await once(server, "listening");
+    let valid = false;
+    let question = "";
+    server.on("message", (msg, peer) => {
+      question = msg.subarray(12).toString("hex");
+      msg[2] = 0x80;
+      if (!valid) msg[0] = (msg[0] ?? 0) ^ 1;
+      server.send(msg, peer.port, peer.address);
+    });
+    try {
+      const run = () =>
+        controls.verifyDnsUdp({ host, port: server.address().port }, AbortSignal.timeout(3000));
+      await expect(run()).rejects.toThrow();
+      valid = true;
+      await run();
+      expect(question).toBe("0000020001");
+    } finally {
+      server.close();
+    }
+  },
+);

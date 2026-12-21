@@ -129,7 +129,7 @@ export class KubernetesReadiness {
     try {
       const latest = async () =>
         (
-          await sql<ProbeRow>`SELECT ok,failed_check,cluster_uid,namespace,policy_digest,
+          await sql<ProbeRow>`SELECT ok,failed_check,cluster_uid,namespace,policy_digest,checked_at,
  checked_at BETWEEN clock_timestamp()-interval '20 minutes' AND clock_timestamp() AS fresh
  FROM capybara.extension_kubernetes_probe WHERE deployment_id=${id}`.execute(db.db)
         ).rows[0];

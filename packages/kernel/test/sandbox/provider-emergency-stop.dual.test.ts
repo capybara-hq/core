@@ -91,7 +91,11 @@ it("shares ordered readiness evidence, projects failures and runs each ten-minut
   try {
     await store.write(id, record);
     expect((await a.app.get(IsolationStatusReader).replicas()).replicas).toContainEqual(
-      expect.objectContaining({ state: "failing", failedCheck: "admission_policy" }),
+      expect.objectContaining({
+        state: "failing",
+        failedCheck: "admission_policy",
+        probedAt: stamp(0),
+      }),
     );
   } finally {
     await store.remove(id);
