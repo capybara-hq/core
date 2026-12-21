@@ -30,12 +30,16 @@ spec:
         {{- end }}
       labels:
         {{- include "capybara.labels" $ctx | nindent 8 }}
+        {{- if $.Values.isolation.enabled }}
+        capybara.dev/isolation-link: "true"
+        {{- end }}
         {{- with $cfg.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
     spec:
       serviceAccountName: {{ include "capybara.serviceAccountName" $ }}
-      automountServiceAccountToken: {{ $.Values.serviceAccount.automount }}
+      enableServiceLinks: false
+      automountServiceAccountToken: {{ or $.Values.isolation.enabled $.Values.serviceAccount.automount }}
       terminationGracePeriodSeconds: {{ $.Values.terminationGracePeriodSeconds }}
       {{- with $.Values.imagePullSecrets }}
       imagePullSecrets:
@@ -53,6 +57,9 @@ spec:
             - name: http
               containerPort: 8080
               protocol: TCP
+            {{- if $.Values.isolation.enabled }}
+            - { name: isolation-link, containerPort: {{ $.Values.isolation.kubernetes.linkPort }}, protocol: TCP }
+            {{- end }}
           env:
             - name: CAPYBARA_HTTP__PORT
               value: "8080"
@@ -89,6 +96,9 @@ spec:
           resources:
             {{- toYaml $cfg.resources | nindent 12 }}
           volumeMounts:
+            {{- if $.Values.devices.enabled }}
+            - { name: probe-targets, mountPath: /run/capybara, readOnly: true }
+            {{- end }}
             - { name: config, mountPath: /etc/capybara/config, readOnly: true }
             - { name: secrets, mountPath: /etc/capybara/secrets, readOnly: true }
             # extensionHost.dir lives under it; an emptyDir cache, never shared between pods.
@@ -96,6 +106,10 @@ spec:
             - { name: tmp, mountPath: /tmp }
             {{- include "capybara.caMount" $ | nindent 12 }}
       volumes:
+        {{- if $.Values.devices.enabled }}
+        - name: probe-targets
+          configMap: { name: {{ include "capybara.targetsName" $ }} }
+        {{- end }}
         - name: config
           configMap:
             name: {{ include "capybara.fullname" $ }}-config

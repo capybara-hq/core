@@ -1,0 +1,57 @@
+{{- range $key := list "isolation" "devices" }}
+{{- $v := index $.Values $key }}
+{{- if $v.enabled }}
+{{- $ns := $v.kubernetes.namespace }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ if eq $key "devices" }}{{ $v.kubernetes.serviceAccount }}{{ else }}capybara-sandbox{{ end }}
+  namespace: {{ $ns }}
+automountServiceAccountToken: false
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: default-deny, namespace: {{ $ns }} }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: capybara-kernel, namespace: {{ $ns }} }
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [create, get, list, watch, delete]
+  - apiGroups: [""]
+    resources: [resourcequotas]
+    verbs: [get, list, watch]
+  {{- if eq $key "devices" }}
+  - apiGroups: [""]
+    resources: [pods/exec]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    verbs: [create, get, list, delete]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [create, get, list, delete]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [capybara-device-shape]
+    verbs: [get]
+  {{- else }}
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [create, get, list, update, delete]
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: capybara-kernel, namespace: {{ $ns }} }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: capybara-kernel }
+subjects:
+  - { kind: ServiceAccount, name: {{ include "capybara.serviceAccountName" $ }}, namespace: {{ $.Release.Namespace }} }
+{{- end }}
+{{- end }}

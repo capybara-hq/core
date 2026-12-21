@@ -1,0 +1,100 @@
+{{- if .Values.isolation.enabled }}
+{{- $k := .Values.isolation.kubernetes }}
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: capybara-sandbox-shape, namespace: {{ $k.namespace }} }
+data:
+  image: {{ printf "%s@%s" $k.imageRepository .Values.isolation.image | quote }}
+  runtimeClass: {{ $k.runtimeClass | quote }}
+{{- if .Values.isolation.installClusterObjects }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: { name: capybara-sandbox-shape }
+spec:
+  failurePolicy: Fail
+  paramKind: { apiVersion: v1, kind: ConfigMap }
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: [CREATE, UPDATE]
+        resources: [pods, pods/ephemeralcontainers]
+        scope: Namespaced
+  validations:
+    - message: capybara-sandbox-shape requires the configured RuntimeClass
+      expression: >-
+        has(object.spec.runtimeClassName) && object.spec.runtimeClassName == params.data.runtimeClass
+    - message: capybara-sandbox-shape requires an owned sandbox lane
+      expression: >-
+        object.metadata.labels['capybara.dev/sandbox']=='true' &&
+        object.metadata.labels['capybara.dev/lane'].matches('^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$') &&
+        object.metadata.name=='capybara-ext-'+object.metadata.labels['capybara.dev/lane'] &&
+        object.metadata.ownerReferences.size()==1 &&
+        object.metadata.ownerReferences.all(o,o.kind=='Lease' && o.apiVersion=='coordination.k8s.io/v1' &&
+        o.name.startsWith('capybara-replica-') && o.uid!='')
+    - message: capybara-sandbox-shape requires an isolated identity
+      expression: >-
+        object.spec.serviceAccountName=='capybara-sandbox' && !object.spec.automountServiceAccountToken &&
+        !object.spec.enableServiceLinks && object.spec.dnsPolicy=='None' &&
+        object.spec.dnsConfig.nameservers==['127.0.0.1'] &&
+        object.spec.restartPolicy=='Never' && object.spec.terminationGracePeriodSeconds==1 &&
+        object.spec.priorityClassName in ['capybara-sandbox-demand','capybara-sandbox-prewarm'] &&
+        request.subResource!='ephemeralcontainers' && !has(object.spec.ephemeralContainers) &&
+        (!has(object.spec.shareProcessNamespace) || !object.spec.shareProcessNamespace)
+    - message: capybara-sandbox-shape requires fetch and extension
+      expression: >-
+        object.spec.initContainers.size()==1 && object.spec.initContainers[0].name=='fetch' &&
+        object.spec.initContainers[0].securityContext.runAsUser==10002 &&
+        object.spec.containers.size()==1 && object.spec.containers[0].name=='extension' &&
+        object.spec.containers[0].securityContext.runAsUser==10001
+    {{- range $field := list "containers" "initContainers" }}
+    - message: capybara-sandbox-shape requires pinned images and equal limits in {{ $field }}
+      expression: >-
+        object.spec.{{ $field }}.all(c,c.image==params.data.image &&
+        !has(c.command) && !has(c.env) && !has(c.envFrom) && !has(c.lifecycle) &&
+        !has(c.startupProbe) && !has(c.livenessProbe) && !has(c.readinessProbe) && !has(c.restartPolicy) &&
+        c.securityContext.readOnlyRootFilesystem &&
+        c.resources.requests==c.resources.limits && 'cpu' in c.resources.limits && 'memory' in c.resources.limits &&
+        'ephemeral-storage' in c.resources.limits &&
+        c.volumeMounts.all(m,!has(m.subPath) && !has(m.subPathExpr) && !has(m.mountPropagation)))
+    {{- end }}
+    - message: capybara-sandbox-shape requires only the package, tmp, run and token volumes
+      expression: >-
+        object.spec.volumes.size()==4 && object.spec.volumes.all(v,
+        v.name=='package' ? has(v.emptyDir) && v.emptyDir.sizeLimit=='96Mi' :
+        v.name in ['tmp','run'] ? v.emptyDir.medium=='Memory' && v.emptyDir.sizeLimit==(v.name=='tmp'?'16Mi':'1Mi') :
+        v.name=='token' && v.projected.sources.size()==1 && v.projected.defaultMode==420 &&
+        v.projected.sources.all(s,s.serviceAccountToken.audience=='capybara-sandbox' &&
+        s.serviceAccountToken.expirationSeconds==600 && s.serviceAccountToken.path=='token'))
+    - message: capybara-sandbox-shape requires the fixed mount order
+      expression: >-
+        object.spec.initContainers[0].volumeMounts.size()==2 &&
+        object.spec.initContainers[0].volumeMounts[0].name=='package' &&
+        object.spec.initContainers[0].volumeMounts[0].mountPath=='/app/extension' &&
+        object.spec.containers[0].volumeMounts.size()==4 &&
+        object.spec.containers[0].volumeMounts[0].name=='package' &&
+        object.spec.containers[0].volumeMounts[0].mountPath=='/app/extension' &&
+        object.spec.containers[0].volumeMounts[0].readOnly &&
+        object.spec.containers[0].volumeMounts[1].name=='run' &&
+        object.spec.containers[0].volumeMounts[1].mountPath=='/run' &&
+        object.spec.containers[0].volumeMounts[2].name=='tmp' &&
+        object.spec.containers[0].volumeMounts[2].mountPath=='/tmp' &&
+        [object.spec.initContainers[0].volumeMounts[1],object.spec.containers[0].volumeMounts[3]].all(m,
+        m.name=='token' && m.mountPath=='/var/run/capybara' && m.readOnly)
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: { name: capybara-sandbox-shape }
+spec:
+  policyName: capybara-sandbox-shape
+  validationActions: [Deny]
+  paramRef:
+    name: capybara-sandbox-shape
+    namespace: {{ $k.namespace }}
+    parameterNotFoundAction: Deny
+  matchResources:
+    namespaceSelector:
+      matchLabels: { kubernetes.io/metadata.name: {{ $k.namespace | quote }} }
+{{- end }}
+{{- end }}

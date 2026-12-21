@@ -1,0 +1,17 @@
+deploymentId: 11111111-1111-4111-8111-111111111111
+isolation:
+  enabled: true
+  image: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+devices:
+  enabled: true
+  sandboxImage: registry.example/device@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  egressImage: registry.example/egress@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+  agentDigest: dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+  kubernetes:
+    egressDeniedCidrs: [203.0.114.0/24, "2001:db9::/32"]
+    apiServerPublicCidrs: [203.0.115.1/32]
+  probeTargets:
+    kernel: {host: 10.43.0.25, port: 8080}
+    private: {host: 10.43.0.26, port: 9000}
+    dns: {host: 10.43.0.10, port: 53}
+    public: {host: 203.0.113.42, port: 443}

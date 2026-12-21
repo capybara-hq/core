@@ -87,7 +87,16 @@ app.kubernetes.io/part-of: capybara
 {{- define "capybara.config" -}}
 {{- $base := dict "http" (dict "publicUrl" (required "publicUrl is required (the origin browsers use, e.g. https://capybara.example.com)" .Values.publicUrl)) "auth" (dict "cookieSecure" .Values.cookieSecure) -}}
 {{- if .Values.deploymentId -}}{{- $_ := set $base "deployment" (dict "id" .Values.deploymentId) -}}{{- end -}}
-{{- toYaml (mustMergeOverwrite $base (deepCopy .Values.config)) -}}
+{{- $config := mustMergeOverwrite $base (deepCopy .Values.config) -}}
+{{- if .Values.isolation.enabled -}}
+{{- $iso := dict "backend" "kubernetes" "image" .Values.isolation.image "kubernetes" .Values.isolation.kubernetes -}}
+{{- $_ := set $config "extensionHost" (set (default dict $config.extensionHost) "isolation" $iso) -}}
+{{- $_ := set $config "deployment" (dict "id" .Values.deploymentId) -}}
+{{- if .Values.devices.enabled -}}
+{{- $_ := set $config "devices" (set (default dict $config.devices) "kubernetes" .Values.devices.kubernetes) -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml $config -}}
 {{- end -}}
 
 {{- define "capybara.configMapData" -}}
@@ -121,6 +130,9 @@ Secrets read from mounted files. One list of every candidate entry:
 {{- range $e := $s.extra -}}
 {{- $list = append $list (dict "file" $e.name "env" (printf "%s_FILE" $e.env) "ref" (dict "existingSecret" $e.existingSecret "key" $e.key) "roles" (default $kernel $e.roles) "required" true "what" (printf "secrets.extra[%s]" $e.name)) -}}
 {{- end -}}
+{{- range $e := $s.extensionEnv -}}
+{{- $list = append $list (dict "file" $e.name "env" (printf "%s_FILE" $e.name) "ref" $e "roles" (default $kernel $e.roles) "required" true "what" $e.name) -}}
+{{- end -}}
 {{- $seen := dict -}}
 {{- range $e := $list -}}
 {{- if hasKey $seen $e.file -}}{{- fail (printf "secret file name %q is used twice (secrets.extra[].name must differ from the built-in names master-key, db-url, db-provisioner-url, redis-url, db-migration-url, setup-token, engine-guard-caller-secret, admin-password and from each other)" $e.file) -}}{{- end -}}
@@ -147,22 +159,18 @@ Secrets read from mounted files. One list of every candidate entry:
 
 {{/* Environment of one workload: config file, *_FILE variables, extension credential refs. */}}
 {{- define "capybara.kernelEnv" -}}
+{{- if .root.Values.isolation.enabled -}}
+- name: CAPYBARA_DEPLOYMENT__ID
+  value: {{ .root.Values.deploymentId | quote }}
+- name: CAPYBARA_EXTENSION_HOST__ISOLATION__KUBERNETES__POD_IP
+  valueFrom: { fieldRef: { fieldPath: status.podIP } }
+{{ end -}}
 - name: CAPYBARA_CONFIG_FILE
   value: /etc/capybara/config/config.yaml
 {{- range $e := (include "capybara.secretEntries" . | fromYamlArray) }}
 {{- if $e.env }}
 - name: {{ $e.env }}
   value: {{ printf "/etc/capybara/secrets/%s" $e.file | quote }}
-{{- end }}
-{{- end }}
-{{- $role := .role }}
-{{- range $x := .root.Values.secrets.extensionEnv }}
-{{- if has $role (default (list "api" "worker" "gateway" "migrate") $x.roles) }}
-- name: {{ $x.name }}
-  valueFrom:
-    secretKeyRef:
-      name: {{ $x.existingSecret }}
-      key: {{ $x.key }}
 {{- end }}
 {{- end }}
 {{- end -}}

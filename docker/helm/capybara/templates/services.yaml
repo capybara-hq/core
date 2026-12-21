@@ -10,6 +10,9 @@ metadata:
     {{- include "capybara.labels" $ctx | nindent 4 }}
 spec:
   type: ClusterIP
+  {{- if and $.Values.devices.enabled (eq $c.role "api") }}
+  clusterIP: {{ $.Values.devices.probeTargets.kernel.host | quote }}
+  {{- end }}
   ports:
     - name: http
       port: {{ $c.port }}

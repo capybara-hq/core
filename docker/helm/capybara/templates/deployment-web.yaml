@@ -32,7 +32,9 @@ spec:
         {{- end }}
     spec:
       # The web app never calls the Kubernetes API and holds no secret.
+      {{- if not .Values.isolation.enabled }}
       serviceAccountName: {{ include "capybara.serviceAccountName" . }}
+      {{- end }}
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
       {{- with .Values.imagePullSecrets }}

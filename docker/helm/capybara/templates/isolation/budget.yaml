@@ -1,0 +1,28 @@
+{{- if .Values.isolation.enabled }}
+{{- $ns := .Values.isolation.kubernetes.namespace }}
+{{- $q := .Values.isolation.quota }}
+apiVersion: v1
+kind: LimitRange
+metadata: { name: sandboxes, namespace: {{ $ns }} }
+spec:
+  limits:
+    - type: Container
+      min: { cpu: 1m, memory: 1Mi }
+      maxLimitRequestRatio: { cpu: "1", memory: "1" }
+{{- range $name, $n := dict "sandboxes" 4 "prewarm" 3 }}
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata: { name: {{ $name }}, namespace: {{ $ns }} }
+spec:
+  hard:
+    pods: {{ div (mul $q.pods $n) 4 | quote }}
+    limits.cpu: "{{ div (mul $q.cpuMillis $n) 4 }}m"
+    limits.memory: "{{ div (mul $q.memoryMi $n) 4 }}Mi"
+  {{- if eq $name "prewarm" }}
+  scopeSelector:
+    matchExpressions:
+      - { scopeName: PriorityClass, operator: In, values: [capybara-sandbox-prewarm] }
+  {{- end }}
+{{- end }}
+{{- end }}

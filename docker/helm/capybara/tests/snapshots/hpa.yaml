@@ -414,6 +414,7 @@ spec:
         app.kubernetes.io/part-of: capybara
     spec:
       serviceAccountName: capybara
+      enableServiceLinks: false
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: 45
       securityContext:
@@ -454,11 +455,8 @@ spec:
               value: "/etc/capybara/secrets/setup-token"
             - name: CAPYBARA_PACKAGES__NPM_TOKEN_FILE
               value: "/etc/capybara/secrets/npm-token"
-            - name: CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__SECRET_ACCESS_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: capybara-s3
-                  key: secret-key
+            - name: CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__SECRET_ACCESS_KEY_FILE
+              value: "/etc/capybara/secrets/CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__SECRET_ACCESS_KEY"
           startupProbe:
             httpGet: { path: /healthz, port: http }
             periodSeconds: 5
@@ -520,6 +518,11 @@ spec:
                   items:
                     - key: token
                       path: npm-token
+              - secret:
+                  name: capybara-s3
+                  items:
+                    - key: secret-key
+                      path: CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__SECRET_ACCESS_KEY
         - name: state
           emptyDir:
             sizeLimit: 2Gi
@@ -565,6 +568,7 @@ spec:
         app.kubernetes.io/part-of: capybara
     spec:
       serviceAccountName: capybara
+      enableServiceLinks: false
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: 45
       securityContext:
@@ -605,11 +609,8 @@ spec:
               value: "/etc/capybara/secrets/redis-url"
             - name: CAPYBARA_PACKAGES__NPM_TOKEN_FILE
               value: "/etc/capybara/secrets/npm-token"
-            - name: CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__SECRET_ACCESS_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: capybara-s3
-                  key: secret-key
+            - name: CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__SECRET_ACCESS_KEY_FILE
+              value: "/etc/capybara/secrets/CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__SECRET_ACCESS_KEY"
           startupProbe:
             httpGet: { path: /healthz, port: http }
             periodSeconds: 5
@@ -671,6 +672,11 @@ spec:
                   items:
                     - key: token
                       path: npm-token
+              - secret:
+                  name: capybara-s3
+                  items:
+                    - key: secret-key
+                      path: CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__SECRET_ACCESS_KEY
         - name: state
           emptyDir:
             sizeLimit: 2Gi
@@ -717,6 +723,7 @@ spec:
         app.kubernetes.io/part-of: capybara
     spec:
       serviceAccountName: capybara
+      enableServiceLinks: false
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: 45
       securityContext:
@@ -762,11 +769,8 @@ spec:
               value: "/etc/capybara/secrets/redis-url"
             - name: CAPYBARA_PACKAGES__NPM_TOKEN_FILE
               value: "/etc/capybara/secrets/npm-token"
-            - name: CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__SECRET_ACCESS_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: capybara-s3
-                  key: secret-key
+            - name: CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__SECRET_ACCESS_KEY_FILE
+              value: "/etc/capybara/secrets/CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__SECRET_ACCESS_KEY"
           startupProbe:
             httpGet: { path: /healthz, port: http }
             periodSeconds: 5
@@ -823,6 +827,11 @@ spec:
                   items:
                     - key: token
                       path: npm-token
+              - secret:
+                  name: capybara-s3
+                  items:
+                    - key: secret-key
+                      path: CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__SECRET_ACCESS_KEY
         - name: state
           emptyDir:
             sizeLimit: 2Gi
@@ -1068,6 +1077,7 @@ spec:
     spec:
       restartPolicy: Never
       # The Job needs no Kubernetes API token, and a hook runs before the chart's ServiceAccount exists.
+      enableServiceLinks: false
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: 45
       securityContext:
@@ -1124,11 +1134,8 @@ spec:
               value: "/etc/capybara/secrets/db-migration-url"
             - name: CAPYBARA_PACKAGES__NPM_TOKEN_FILE
               value: "/etc/capybara/secrets/npm-token"
-            - name: CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__SECRET_ACCESS_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: capybara-s3
-                  key: secret-key
+            - name: CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__SECRET_ACCESS_KEY_FILE
+              value: "/etc/capybara/secrets/CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__SECRET_ACCESS_KEY"
           resources:
             limits:
               memory: 1Gi
@@ -1184,6 +1191,11 @@ spec:
                   items:
                     - key: token
                       path: npm-token
+              - secret:
+                  name: capybara-s3
+                  items:
+                    - key: secret-key
+                      path: CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__SECRET_ACCESS_KEY
         - name: state
           emptyDir:
             sizeLimit: 2Gi
