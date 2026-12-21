@@ -248,14 +248,15 @@ device Engine D           isolation guard ◄── probe socket (§2.3), paired
 - **The caller secret.** The installer generates `sandbox.engineGuard.callerSecret` as 32 random
   bytes in base64 and prefers the `_FILE` form, because an env value is visible in
   `docker inspect`.
-- **SELinux hosts.** The attest refuses without AppArmor, so it fails closed on SELinux hosts.
-  `capybara doctor isolation` says so and gives the fix.
+- **AppArmor.** Refuse when absent except for the
+  [verified shared runsc placement](2026-12-12-device-engine-pairing-design.md#2026-12-22-amendment-for-apparmor-on-a-shared-runsc-engine).
+  Keep reporting its actual availability. SELinux labelling cannot substitute for this proof.
 
 | Fact | How | Kind |
 | --- | --- | --- |
 | `engineTag` | `HMAC(K_cmp, "engine-id" ‖ ID_D)` from the held connection's `/info` | measured |
 | `deploymentId` | the guard's env, from install config | configured |
-| seccomp and AppArmor active | `/info` `SecurityOptions` lists `name=seccomp` with the builtin profile and `name=apparmor` | measured |
+| builtin seccomp and AppArmor availability | `/info` `SecurityOptions` lists `name=seccomp` with the builtin profile and `name=apparmor` | measured |
 | cgroup v2 | `/info` `CgroupVersion` = `2` | measured |
 | Engine ≥ 26.0.0 | `/info` `ServerVersion`, parsed strictly; a missing, malformed or lower version refuses with `engine_too_old`. Older Engines forward DNS from internal networks to the host's resolvers (moby/moby#47589, CVE-2024-29018), a path out of the sandbox past the egress proxy. The fix was backported to 25.0.5, but 26.0.0 is the one floor (C4b) | measured |
 | runtime | `/info` `Runtimes` includes `runsc` (needed under S7 (b)) | measured |

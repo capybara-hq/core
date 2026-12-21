@@ -78,7 +78,8 @@ worktree. It is moved to the phase 2 integration worktree when phase 2 opens.
 | 3 | K3 readiness probes | K2 | high | isolation kernel |
 | 3 | H2 chart isolation and device objects | H1, K2, DK1 | high | platform |
 | 3 | DK2 plugin `device-kubernetes` (plugins repo) | DK1 | high | device |
-| 3 | E4 dedicated-server acceptance (Alibaba Cloud Linux 4 + Ubuntu) | E1, E2, E3 | acceptance | platform + coordinator |
+| 3 | E3b shared runsc admission | E3 | high | device |
+| 3 | E4 dedicated-server acceptance (Alibaba Cloud Linux 4 + Ubuntu) | E1, E2, E3, E3b | acceptance | platform + coordinator |
 | 4 | H3 CI: `helm`, `check:helm-chart`, `helm-smoke`, chart release | H1, H2 | normal | platform |
 | 4 | E5 remove the dedicated userns Engine | E4 | normal | isolation kernel |
 | 5 | K4 k3s + gVisor acceptance; docs rewrite | K1b, K2, K3, H2, H3, DK2 | acceptance | platform + coordinator |
@@ -294,6 +295,29 @@ Phase 1 qualifies B1 and E1–E3 together in E4 before retiring the dedicated En
   - chart packaging in `release.yml`.
 - **Tests:** the check's fixtures; `affected.ts` unit tests for the new paths.
 
+### E3b: qualify the shared runsc placement without AppArmor (high, before E4)
+
+Follow the [pairing amendment](../specs/2026-12-12-device-engine-pairing-design.md#2026-12-22-amendment-for-apparmor-on-a-shared-runsc-engine).
+The device owner covers `device-engine-guard/guard.ts`, the answer parser,
+pairing enrollment and routes in `device-engine-pairing/`, `infra/cli/device-engine.ts`,
+the CLI commands, tests and deployment documentation.
+Review the design independently before implementation. Change both the device
+guard and kernel decision, CLI diagnostics and deployment documentation. Keep
+the measured fact and wire format. Use independent code review before E4.
+
+- Test with and without AppArmor across the entire placement table. Exercise real
+  guard and kernel decisions, including missing, malformed and contradictory facts,
+  stale peer results, wrong runtime settings, missing seccomp or cgroups, SELinux
+  labels and old stop records. Refused attestations must authorize no work.
+- With otherwise valid shared proof, reject missing or non-boolean AppArmor fields.
+  Test manual first enrollment and replacement, including a changed measurement
+  after confirmation. Failed checks must leave both the row and generation intact.
+- Check E4 on dedicated Ubuntu and Alibaba Cloud Linux 4 test hosts. Record
+  at least one real successful pairing with `apparmor: false`. Record measured facts,
+  inspect all three runtime placements and verify rejection
+  of mixed runtimes. Verify the legacy layout on an AppArmor host. Retain the
+  E5 gate until both hosts pass. A missing host or unsupported kernel is a gap.
+
 ### E5: remove the dedicated userns Engine (normal, after E4)
 
 - **Removes:**
@@ -306,7 +330,8 @@ Phase 1 qualifies B1 and E1–E3 together in E4 before retiring the dedicated En
 
 ## Acceptance (from spec §10)
 
-- **E4:** an Alibaba Cloud Linux 4 test host and an Ubuntu host from the maintainer. The coordinator
+- **E4:** an Alibaba Cloud Linux 4 test host and an Ubuntu host from the maintainer. Only E4
+  may use the explicitly reassigned load1 and load3 hosts. The coordinator
   runs it with the platform owner. Results go in `docs/superpowers/plans/kubernetes-isolation-live-acceptance-checklist.md`
   (written in wave 3).
 - **K4:** k3s + gVisor on a disposable VM, steps 1–8.

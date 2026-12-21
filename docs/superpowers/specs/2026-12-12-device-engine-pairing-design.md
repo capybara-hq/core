@@ -24,7 +24,7 @@ container builder. A caller cannot select a profile through the probe.
 - Different authenticated tags retain the distinct-peer path.
 - Equal tags require the runsc confirmation and an independent check of the extension runsc
   requirements on D, including a path registration with exactly `["--oci-seccomp"]`, no SELinux
-  labelling and all cgroup controllers. Device AppArmor and all other device checks still apply.
+  labelling and all cgroup controllers. The shared admission rule below governs AppArmor. All other device checks still apply.
   Registration alone never authorizes a userns guard to share. A stale nonce or wrong key refuses.
 - The shared answer has `mode: "paired"`, `peerDistinct: false` and `peerSharedRunsc: true`.
   The kernel requires the explicit shared proof and forced runsc placement. The device guard
@@ -40,6 +40,59 @@ The route cannot create, start or unpause a container, publish an endpoint or ex
 
 The original design below describes the dedicated layout. Real host qualification of the
 shared layout belongs to E4.
+
+## 2026-12-22 amendment for AppArmor on a shared runsc Engine
+
+The daemon reports whether AppArmor is available. That fact alone cannot attest
+enforcement inside gVisor. The [qualified runsc source](https://github.com/google/gvisor/blob/release-20261221.0/runsc/specutils/specutils.go#L188-L191)
+logs and ignores the OCI AppArmor profile. A host without AppArmor loses any
+host-side protection it would otherwise supply. The maintainer accepts this
+difference only for the authenticated shared runsc placement. Keep any existing
+host policy active. No installer disables an LSM or requests an unconfined profile.
+
+| Current placement | AppArmor absent |
+| --- | --- |
+| Device only, even with runsc installed | Refuse |
+| Distinct Engines, including a dedicated userns Engine | Refuse |
+| Unknown or inconsistent peer, missing runtime proof or any runc work placement | Refuse |
+| Same authenticated Engine, paired, forced runsc for extension, device and egress | Eligible only after all checks below |
+
+1. Always measure the real AppArmor fact. Tighten the answer parser before any
+   boolean coercion. Require an explicit boolean `apparmor` field even if every
+   shared proof is valid. Missing, null, string and numeric values are invalid.
+   Keep the existing omission of `peerDistinct` in device-only answers. Keep the minimum Docker version, builtin seccomp, cgroup
+   v2 and all existing ACL, caller, tag, enrollment, lease and image requirements.
+   Never synthesize a positive fact or infer the exception from OS or runtime registration.
+2. Before the device guard marks a connection attested, verify the fresh shared-runsc
+   peer proof described above, including the independent runtime checks on D and I.
+   Without AppArmor require paired mode, successful shared proof and runsc on D.
+   Refuse a missing or failed proof before allowing business traffic, including pulls.
+   Preserve the existing refusal of nonempty SELinux labels, missing controllers,
+   changed runtime arguments and any alternate container runtime on creation.
+3. The kernel independently requires a paired runsc placement, paired measured mode,
+   explicit `peerDistinct: false`, `peerSharedRunsc: true` and `runsc: true` before
+   accepting `apparmor: false`. Only the guard derives the shared proof. Recheck on
+   every business attest, including automatic enrollment, reconnect and stop routing. Keep the old
+   pull-only exception for missing images after all non-image checks pass.
+4. Manual enrollment measures identity without a workload placement. It never
+   authorizes business traffic. For an explicit negative AppArmor fact, the CLI
+   and the pairing write boundary must validate the measured answer against a
+   fixed minimum of paired mode and forced runsc using the same shared proof
+   predicate as step 3. This minimum comes from this policy, never from a caller
+   flag or the measured mode. Require builtin seccomp, cgroup v2, matching
+   deployment, a production source and the existing enrollment checks. A failed
+   measurement invalidates any earlier candidate. Require a fresh measurement
+   for the confirmed write and reject a changed Engine or proof. On failure
+   neither insert nor update the pairing or advance its generation. A later
+   business call must still check its actual placement on its own connection.
+5. The exception grants no new operations. Verify each workload's actual runtime
+   before starting or reusing it, including the egress proxy. Preserve exact historical
+   stop proof for already owed cleanup as described above. No historical runtime
+   authorizes new work. An old guard or kernel that still requires AppArmor may
+   reject this deployment during rollout. Never retry through another runtime.
+6. Report the actual fact in the CLI. Explain the shared requirement without claiming
+   readiness from local OS checks. No global opt-out, additional permission, new
+   attestation field or change to Docker-only enrollment is introduced.
 
 ## 1. Decision and scope
 

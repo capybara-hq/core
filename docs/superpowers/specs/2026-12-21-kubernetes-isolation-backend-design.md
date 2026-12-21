@@ -227,6 +227,8 @@ when they are the same daemon (paired mode, compose overlay comment). With one E
 Engine identity. Owner: the device line; task E3 writes the delta to
 [Engine pairing](2026-12-12-device-engine-pairing-design.md). Until E3 passes, a single Engine refuses paired
 device-docker and the two-Engine layout stays the default (§4.1).
+The [shared runsc amendment](2026-12-12-device-engine-pairing-design.md#2026-12-22-amendment-for-apparmor-on-a-shared-runsc-engine)
+allows an absent daemon AppArmor fact only for verified shared runsc pairing.
 
 ## 5. The Kubernetes backend (scenario B1)
 
@@ -735,7 +737,8 @@ confirm the same deployment and conversation, then exercise port conflict and mi
 failures on a disposable copy. No startup step may widen a grant.
 
 **Dedicated server (E4).** Run on an Alibaba Cloud Linux 4 test host and a current Ubuntu
-host, never prod, dev or load1/2/3. Run `setup.sh precheck` and `preflight`, then steps 3–7
+host. The maintainer has reassigned load1 and load3 for E4 only. Never use load2,
+prod or dev for acceptance. Run `setup.sh precheck` and `preflight`, then steps 3–7
 below on Compose with runsc. Exercise paired Docker devices on the same Engine, including
 refusal when either path uses runc. Check the legacy two-Engine layout before E5.
 
