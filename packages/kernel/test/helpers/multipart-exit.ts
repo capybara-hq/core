@@ -1,9 +1,13 @@
+import { rejects } from "node:assert/strict";
 import { createExtensionNet } from "../../src/ctx/net.js";
 import { createDb } from "../../src/db/pool.js";
 import { CleanupOwners } from "../../src/extensions/isolated/cleanup-guard.js";
 import { MultipartOwner } from "../../src/extensions/isolated/multipart-owner.js";
 import { PluginInstallLock } from "../../src/extensions/locks.js";
-import { StorageCleanupPolicy } from "../../src/extensions/storage-cleanup-policy.js";
+import {
+  CleanupFenceError,
+  StorageCleanupPolicy,
+} from "../../src/extensions/storage-cleanup-policy.js";
 import { listenForStorageFences } from "../../src/extensions/storage-cleanup-watch.js";
 import { createLogger } from "../../src/log.js";
 import { databaseHandles } from "./database.js";
@@ -12,6 +16,7 @@ type Input = {
   url: string;
   incarnation: string;
   point: "before" | "after" | "restart";
+  prior?: { operation: string; incarnation: string };
   port: number;
   ca: string;
   key: string;
@@ -20,7 +25,7 @@ type Input = {
 
 // Exit deliberately from inside the claim boundary without running any finally
 // blocks. A real client connection, a private TLS socket and the attempt die apart.
-async function run({ url, incarnation, point, port, ca, key, config }: Input) {
+async function run({ url, incarnation, point, prior, port, ca, key, config }: Input) {
   const pool = createDb(url, 3);
   const { db, txHost, xactLock } = databaseHandles(pool, createLogger("error"));
   const store = new StorageCleanupPolicy(db, txHost, new PluginInstallLock(xactLock, txHost));
@@ -39,6 +44,17 @@ async function run({ url, incarnation, point, port, ca, key, config }: Input) {
   if (point === "restart") {
     await attempt.check();
     await attempt.finish();
+    if (prior) {
+      // Use the decorated PG verifier behind check and claim. A replacement
+      // cannot adopt the old operation or impersonate its expired owner.
+      for (const owner of [incarnation, prior.incarnation]) {
+        const old = { ...p, incarnation: owner, operation: prior.operation };
+        for (const claim of [false, true]) {
+          // biome-ignore lint/complexity/useLiteralKeys: exercise the private verifier without exporting a production entry point.
+          await rejects(store["verify"](old, claim), CleanupFenceError);
+        }
+      }
+    }
     if (owners.size !== 0 || !(await owners.drain(1000))) throw Error("Unexpected recovery work");
     await pool.destroy();
     process.exit(0);

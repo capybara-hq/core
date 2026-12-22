@@ -815,7 +815,11 @@ it.each(["before", "after"] as const)(
     await using f = await fixture();
     const p = await f.live();
     await using tls = await loopback(valid, 200, p.alias);
-    const start = async (phase: typeof point | "restart", incarnation: string) => {
+    const start = async (
+      phase: typeof point | "restart",
+      incarnation: string,
+      prior?: { operation: string; incarnation: string },
+    ) => {
       const worker = fork(
         fileURLToPath(new URL("../helpers/multipart-exit.ts", import.meta.url)),
         [],
@@ -831,6 +835,7 @@ it.each(["before", "after"] as const)(
         url: f.url,
         incarnation,
         point: phase,
+        prior,
         port: tls.ports.get(`${host}:443`)?.port,
         ca: tls.ca,
         config,
@@ -857,8 +862,22 @@ it.each(["before", "after"] as const)(
     await sql`insert into capybara.extension_profile_leases values(${next},1,clock_timestamp()+interval '1 hour')`.execute(
       f.db,
     );
-    expect(await start("restart", next)).toBe(0);
+    const prior = previous[0];
+    if (!prior) throw Error("Missing original operation");
+    expect(
+      await start("restart", next, { operation: prior.operation, incarnation: prior.incarnation }),
+    ).toBe(0);
     expect(await read()).toEqual(previous);
+    // Refusal must not be explained by expiry of the operation itself.
+    expect(
+      await f.kdb.db
+        .selectFrom("extension_storage_cleanup_attempts")
+        .select("operation")
+        .where("expires_at", ">", sql<Date>`clock_timestamp()`)
+        .execute(),
+    ).toEqual([{ operation: prior.operation }]);
+    expect(tls.connections()).toBe(1);
+    expect(tls.requests.map((r) => r.method)).toEqual(["POST"]);
     await sql`update capybara.extension_storage_cleanup_attempts set expires_at=clock_timestamp()`.execute(
       f.db,
     );

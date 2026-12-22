@@ -117,6 +117,24 @@ export async function delivery(
     }
     await originalClaim();
   });
+  // The first ready call ends before(). The second is the synchronous
+  // submit fence after the socket check, while refresh is still gated.
+  const ready = CleanupGuard.prototype.ready;
+  const submissions: { live: boolean; rejected: boolean }[] = [];
+  const submit = vi.spyOn(CleanupGuard.prototype, "ready").mockImplementation(function (
+    this: CleanupGuard,
+    method,
+  ) {
+    if (method !== "DELETE") return ready.call(this, method);
+    try {
+      ready.call(this, method);
+      submissions.push({ live: !this.signal.aborted, rejected: false });
+    } catch (error) {
+      if (error instanceof CleanupFenceError)
+        submissions.push({ live: !this.signal.aborted, rejected: true });
+      throw error;
+    }
+  });
   const before = CleanupGuard.prototype.before;
   const gateSend = vi.spyOn(CleanupGuard.prototype, "before").mockImplementation(async function (
     this: CleanupGuard,
@@ -200,6 +218,8 @@ export async function delivery(
       expect(result).toEqual({ drain: "pending", epoch: String(BigInt(p.epoch) + 1n) });
       await withdrawNotice.promise;
       expect(forwarded).toHaveBeenCalledTimes(delayed ? 1 : 2);
+      if (window === "observed" || window === "delayed")
+        expect(submissions).toEqual([{ live: true, rejected: false }]);
       resume.open();
       if (window === "before claim")
         await expect(claim.mock.results[0]?.value).rejects.toThrow(CleanupFenceError);
@@ -214,6 +234,11 @@ export async function delivery(
     }
     expect(await attempt()).toEqual([{ epoch: p.epoch, spent }]);
     expect(await b.store.drain(p.epoch)).toBe("pending");
+    if (window === "observed" || window === "delayed")
+      expect(submissions).toEqual([
+        { live: true, rejected: false },
+        { live: true, rejected: window === "observed" },
+      ]);
     expect(owners.size).toBe(1);
     expect(terminal).toEqual([]);
     release.open();
@@ -255,6 +280,7 @@ export async function delivery(
     await transaction;
     await owners.drain(0);
     await primary.close();
+    submit.mockRestore();
     gateSend.mockRestore();
     storageDiagnostics.unsubscribe(observe);
   }
