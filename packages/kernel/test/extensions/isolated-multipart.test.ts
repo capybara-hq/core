@@ -2,10 +2,12 @@ import { createServer } from "node:https";
 import type { AddressInfo, Socket } from "node:net";
 import { expect, it, vi } from "vitest";
 import { createExtensionNet } from "../../src/ctx/net.js";
+import { CleanupGuard, CleanupOwners } from "../../src/extensions/isolated/cleanup-guard.js";
 import {
   type ExchangeGuard,
   ReservedMultipart,
 } from "../../src/extensions/isolated/reserved-multipart.js";
+import { CleanupReservation } from "../../src/extensions/storage-cleanup-policy.js";
 import { selfSigned } from "../net/self-signed.js";
 
 const host = "storage.example.test";
@@ -119,6 +121,57 @@ async function fixture(
     },
   };
 }
+
+it.each(["invalid", "disconnect"])(
+  "never claims or sends DELETE on %s during credential verification",
+  async (mode) => {
+    await using f = await fixture();
+    const owners = new CleanupOwners(
+      f.stop.signal,
+      () => {},
+      () => 2,
+      () => ({ events: new EventTarget(), ready: Promise.resolve(), close: async () => {} }),
+    );
+    const verify = vi.fn(async (_claim: boolean) => {});
+    const revalidate = vi.fn(async () => {});
+    const reservation = new CleanupReservation(
+      verify,
+      async () => {},
+      null,
+      async () => {},
+      revalidate,
+    );
+    const guard = new CleanupGuard(
+      owners,
+      reservation,
+      60000,
+      () => true,
+      () => {},
+    );
+    const exchange = new ReservedMultipart(f.net, config, key, guard);
+    try {
+      await guard.start();
+      expect(await exchange.create("text/plain")).toBe(id);
+      guard.cancel();
+      revalidate.mockImplementationOnce(async () => {
+        if (mode === "invalid") throw Error("stale");
+        f.requests[0]?.socket.destroy();
+        await vi.waitFor(() => expect(exchange.lost).toBe(true));
+      });
+      await expect(exchange.abort()).rejects.toThrow();
+      expect(revalidate).toHaveBeenCalledTimes(2);
+      if (mode === "disconnect") expect(exchange.lost).toBe(true);
+      expect(verify).not.toHaveBeenCalledWith(true);
+      expect(guard.claimed).toBe(false);
+      expect(f.connections()).toBe(1);
+      expect(f.requests.map((r) => r.method)).toEqual(["POST"]);
+    } finally {
+      exchange.close();
+      guard.finish(true);
+      await owners.drain(100);
+    }
+  },
+);
 
 it.each([null, "object-store"])(
   "pins one signed multipart pair through retirement (%s)",

@@ -20,6 +20,7 @@ import { PersonalStorageAdmission } from "../../src/extensions/isolated/storage-
 import { ensureMigrated } from "../../src/extensions/migrate-lock.js";
 import { profileKey } from "../../src/extensions/personal-storage.js";
 import { ExtensionRevisionGrants } from "../../src/extensions/revision-grants.js";
+import { StorageCleanupConsent } from "../../src/extensions/storage-cleanup-consent.js";
 import { StorageCleanupPolicy } from "../../src/extensions/storage-cleanup-policy.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { asPlatform } from "../../src/infra/database/org-scope.js";
@@ -470,51 +471,102 @@ it.each(scenarios)(
               } finally {
                 await sweep.finish();
               }
-              const withdrawn = await store.txHost.run(() => store.withdraw(restored));
-              expect(withdrawn.drain).toBe("drained");
-              expect(
-                await db.selectFrom("extension_storage_cleanup_attempts").select("epoch").execute(),
-              ).toEqual([]);
-              await incumbent.stop(true);
-              let prior = withdrawn.epoch;
-              for (const update of [writer.write, writer.clear, writer.write]) {
-                await update();
-                const current = await policy();
-                expect(current).toMatchObject({
-                  state: "disabled",
-                  cause: "credential",
-                  withdrawn_epoch: restored.epoch,
-                  epoch: String(BigInt(prior) + 1n),
+              const pin = personal.entries.find((e) => e.name === name)?.display?.personalStorage;
+              if (!pin) throw Error("Missing reviewed pin");
+              const consent = cli.app.get(StorageCleanupConsent);
+              const reserveWith = (incarnation: string) =>
+                consent.reserve(
+                  pin,
+                  restored.grant_generation,
+                  "api",
+                  { incarnation, profile_generation: restored.profile_generation },
+                  storage,
+                  60000,
+                );
+              const held = await reserveWith(ownerLease.incarnation);
+              if (!held.revalidate) throw Error("Missing credential verification");
+              let resume!: () => void, entered!: () => void;
+              const ready = new Promise<void>((r) => {
+                entered = r;
+              });
+              const poolWait = new Promise<void>((r) => {
+                resume = r;
+              });
+              const capture = consent.checkReplica.bind(consent);
+              const paused = vi
+                .spyOn(consent, "checkReplica")
+                .mockImplementationOnce(async (expected) => {
+                  entered();
+                  await poolWait;
+                  return capture(expected);
                 });
-                const before = await snapshot();
-                await expect(approve(prior)).rejects.toMatchObject({ code: "stale" });
-                expect(await snapshot()).toEqual(before);
-                prior = current.epoch;
-              }
-              await expect(approve(prior)).resolves.toMatchObject({ cleanup: "approved" });
-              const approved = await policy();
-              expect(approved).toMatchObject({ state: "enabled", withdrawn_epoch: null });
-              expect(approved.credential_tag).not.toBe(enabled.credential_tag);
-              const restarted = await openCatalogCli(config, createLogger("error"));
-              const serving = restarted.app.get(DeploymentProfileLease);
+              const late = held.revalidate();
               try {
-                await serving.start(profile);
-                serving.assertFresh();
-                const local = await db
-                  .selectFrom("extension_profile_leases")
-                  .select("incarnation")
-                  .executeTakeFirstOrThrow();
-                await expect(store.reserve({ ...enabled, ...local }, 60000)).rejects.toThrow(
+                await ready;
+                await held.finish();
+                const withdrawn = await store.txHost.run(() => store.withdraw(restored));
+                expect(withdrawn.drain).toBe("drained");
+                expect(
+                  await db
+                    .selectFrom("extension_storage_cleanup_attempts")
+                    .select("epoch")
+                    .execute(),
+                ).toEqual([]);
+                await incumbent.stop(true);
+                let prior = withdrawn.epoch;
+                for (const update of [writer.write, writer.clear, writer.write]) {
+                  await update();
+                  const current = await policy();
+                  expect(current).toMatchObject({
+                    state: "disabled",
+                    cause: "credential",
+                    withdrawn_epoch: restored.epoch,
+                    epoch: String(BigInt(prior) + 1n),
+                  });
+                  const before = await snapshot();
+                  await expect(approve(prior)).rejects.toMatchObject({ code: "stale" });
+                  expect(await snapshot()).toEqual(before);
+                  prior = current.epoch;
+                }
+                await expect(approve(prior)).resolves.toMatchObject({ cleanup: "approved" });
+                const approved = await policy();
+                expect(approved).toMatchObject({ state: "enabled", withdrawn_epoch: null });
+                expect(approved.credential_tag).not.toBe(enabled.credential_tag);
+                resume();
+                await expect(late).rejects.toThrow(/cleanup authority/);
+                expect(await policy()).toEqual(approved);
+                await expect(reserveWith(ownerLease.incarnation)).rejects.toThrow(
                   /cleanup authority/,
                 );
-                const fresh = await store.reserve({ ...approved, ...local }, 60000);
-                await fresh.finish();
+                expect(await policy()).toEqual(approved);
+                const restarted = await openCatalogCli(config, createLogger("error"));
+                const serving = restarted.app.get(DeploymentProfileLease);
+                try {
+                  await serving.start(profile);
+                  serving.assertFresh();
+                  const local = await db
+                    .selectFrom("extension_profile_leases")
+                    .select("incarnation")
+                    .executeTakeFirstOrThrow();
+                  await expect(reserveWith(local.incarnation)).rejects.toThrow(/cleanup authority/);
+                  expect(await policy()).toEqual(approved);
+                  await expect(store.reserve({ ...enabled, ...local }, 60000)).rejects.toThrow(
+                    /cleanup authority/,
+                  );
+                  const fresh = await store.reserve({ ...approved, ...local }, 60000);
+                  await fresh.finish();
+                } finally {
+                  await serving.stop(true);
+                  await restarted.close();
+                }
+                await writer.clear();
+                await expect(approve((await policy()).epoch)).rejects.toThrow(/cleanup authority/);
               } finally {
-                await serving.stop(true);
-                await restarted.close();
+                resume();
+                await late.catch(() => {});
+                paused.mockRestore();
+                await held.finish();
               }
-              await writer.clear();
-              await expect(approve((await policy()).epoch)).rejects.toThrow(/cleanup authority/);
               return;
             } finally {
               await oldUpload.finish();

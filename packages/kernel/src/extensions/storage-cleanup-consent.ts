@@ -36,6 +36,14 @@ function digest(value: unknown) {
   return createHash("sha256").update(canonicalJson(value)).digest("hex");
 }
 
+type Capture = {
+  pin: PersonalStorageIdentity;
+  signing: unknown;
+  lease: { incarnation: string; profile_generation: string };
+  generation: number;
+  original?: { epoch: string; credential_generation: string };
+};
+
 @Injectable()
 export class StorageCleanupConsent {
   constructor(
@@ -139,15 +147,14 @@ export class StorageCleanupConsent {
   }
 
   /** No raw config, signing key or comparison tag crosses the operator boundary. */
-  async snapshot(schemaInput: unknown, signing?: unknown) {
+  private async snapshot(schemaInput: unknown, signing?: string) {
     try {
       const { schema, stored, startup, merged, cfg } = await this.effective(schemaInput);
       const deployment = cfg.deployment.id;
       const parsed = parseLoadGate(schema, merged);
       if (!deployment || !parsed.success) throw new CleanupFenceError();
       const value = reviewedStorageConfig(schema, parsed.data);
-      if (signing !== undefined && canonicalJson(value) !== canonicalJson(signing))
-        throw new CleanupFenceError();
+
       const scope = deploymentCleanupScope({
         ...cfg,
         extensionConfig: { [STORAGE_PLUGIN]: value },
@@ -180,11 +187,14 @@ export class StorageCleanupConsent {
         )
         .digest("hex");
       return {
-        deployment,
-        alias: scope.scope === "private" ? scope.alias : null,
-        key_id: key.currentId,
-        credential_tag: tag,
-        policy_digest: digest(clause),
+        signingMatches: signing === undefined || canonicalJson(value) === signing,
+        binding: {
+          deployment,
+          alias: scope.scope === "private" ? scope.alias : null,
+          key_id: key.currentId,
+          credential_tag: tag,
+          policy_digest: digest(clause),
+        },
       };
     } catch {
       throw new CleanupFenceError();
@@ -199,9 +209,22 @@ export class StorageCleanupConsent {
 
   /** The caller must return normally on disagreement, without creating a lease. */
   @Transactional({ propagation: "mandatory" })
-  async checkReplica(expected?: { pin: PersonalStorageIdentity; signing: unknown }) {
+  async checkReplica(expected?: Capture) {
     await this.lockBatch([]);
     const p = await this.policy.current();
+    if (expected) {
+      const { original, lease, generation } = expected;
+      if (
+        !p ||
+        p.profile_generation !== lease.profile_generation ||
+        p.grant_generation !== generation ||
+        (original &&
+          (p.epoch !== original.epoch ||
+            p.credential_generation !== original.credential_generation))
+      )
+        throw new CleanupFenceError();
+      await this.policy.lockCapture({ ...p, ...lease }, !original);
+    }
     // Pending has no installed schema and cannot serve. Acquisition requires installation.
     // A withdrawn binding still constrains new leases. Otherwise a mismatched
     // replica could outlive withdrawal and share a later same-config approval.
@@ -247,9 +270,11 @@ export class StorageCleanupConsent {
         expected.pin.integrity !== `sha512-${Buffer.from(p.sha512, "hex").toString("base64")}`)
     )
       throw new CleanupFenceError();
-    const local = await this.snapshot(section?.configSchemas?.deployment, expected?.signing).catch(
-      () => undefined,
-    );
+    const snapshot = await this.snapshot(
+      section?.configSchemas?.deployment,
+      expected ? canonicalJson(expected.signing) : undefined,
+    ).catch(() => undefined);
+    const local = snapshot?.binding;
     if (
       local &&
       local.deployment === p.deployment &&
@@ -257,8 +282,11 @@ export class StorageCleanupConsent {
       local.key_id === p.key_id &&
       local.credential_tag === p.credential_tag &&
       local.policy_digest === p.policy_digest
-    )
+    ) {
+      // Stale request material does not imply a divergent replica.
+      if (!snapshot.signingMatches) throw new CleanupFenceError();
       return { valid: true, policy: p };
+    }
     if (p.state === "disabled") return { valid: false };
     await this.kdb.db
       .insertInto("extension_storage_cleanup_changes")
@@ -269,8 +297,8 @@ export class StorageCleanupConsent {
 
   /** Commit any divergence independently. reserve() compares this exact snapshot again. */
   @Transactional({ propagation: "requires_new" })
-  private async capture(pin: PersonalStorageIdentity, signing: unknown) {
-    return (await this.checkReplica({ pin, signing })).policy;
+  private async capture(expected: Capture) {
+    return (await this.checkReplica(expected)).policy;
   }
 
   async reserve(
@@ -291,7 +319,8 @@ export class StorageCleanupConsent {
       !signing
     )
       throw new CleanupFenceError();
-    const p = await this.capture(pin, signing);
+    const expected = { pin, signing, lease, generation };
+    const p = await this.capture(expected);
     if (
       p?.state !== "enabled" ||
       p.profile_generation !== lease.profile_generation ||
@@ -299,7 +328,7 @@ export class StorageCleanupConsent {
     )
       throw new CleanupFenceError();
     return this.policy.reserve({ ...p, ...lease }, remainingMs, async () => {
-      const current = await this.capture(pin, signing);
+      const current = await this.capture({ ...expected, original: p });
       if (
         !current ||
         current.epoch !== p.epoch ||
@@ -326,7 +355,9 @@ export class StorageCleanupConsent {
     );
     if (input?.artifact.kind !== "extension" || !input.artifact.personalStorage)
       throw new CleanupFenceError();
-    const snapshot = await this.snapshot(input.artifact.pkg.section.configSchemas?.deployment);
+    const { binding: snapshot } = await this.snapshot(
+      input.artifact.pkg.section.configSchemas?.deployment,
+    );
     if (snapshot.policy_digest !== digest(clause)) throw new CleanupFenceError();
     const db = this.kdb.db;
     const grant = await db
