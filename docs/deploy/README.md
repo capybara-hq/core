@@ -1144,12 +1144,29 @@ Rollout steps: [release.md](release.md#permission-model-rollout).
     Only `drained` confirms no remaining tracked work in the old epoch. Neither
     `pending` nor `unknown` proves completion. Check the object store separately for
     incomplete multipart uploads.
-- **Upgrading while rotating storage credentials.** Before changing the pin or the
-  configuration, explicitly withdraw cleanup with `cleanupOnly` on the old release.
-  Confirm `drained` for the withdrawn epoch and stop all replicas. Wait for the old
-  profile leases to clear. A disabled status alone does not establish withdrawal
-  and drain. If the drain is unknown, keep the rotation paused and investigate
-  outstanding uploads before proceeding.
+- **Changing storage settings or credentials.** The same drain checks apply with
+  or without a version upgrade. Quiesce uploads, explicitly withdraw cleanup with
+  `cleanupOnly` on the old release and stop all replicas. Wait for profile leases
+  to clear. Automatic disablement does not count as explicit withdrawal. Every
+  outstanding reservation blocks rotation, even after its deadline.
+  - For `pending`, let the original owners finish and release their reservations.
+    Check the object store for incomplete uploads. Approval rechecks the drain
+    under lock. Do not repeat a withdrawal against a disabled binding.
+  - For `unknown`, a lost owner or automatic disablement, pause rotation. Reconcile
+    outstanding uploads at the store and stop divergent replicas. If the original
+    settings and credentials are still safe, explicitly reapprove that exact
+    configuration on the original installed release using a fresh bootstrap review
+    hash and current epoch. Normal admissions can reclaim expired rows. This leaves
+    the earlier epoch unconfirmed and cannot restore its upload handles. Quiesce
+    again and explicitly withdraw the newly approved binding with fresh inventory.
+    Require a clean drain before rotating. If you cannot verify the old settings
+    or account for outstanding uploads, keep rotation blocked. Never clear tracking
+    rows or edit epochs by hand.
+  - For a same-version change after drain, run `capybara bootstrap review` with
+    the new settings and `capybara bootstrap approve --review-hash <hash>
+    --cleanup-epoch <epoch>` using that review. Start only matching replicas.
+- **Upgrading while rotating storage credentials.** Complete the withdrawal and
+  drain above before changing the pin.
   1. With the new pin and exact target settings, run `capybara bootstrap review`.
      Use its hash and epoch with `capybara bootstrap approve --review-hash <hash>
      --cleanup-epoch <epoch>`. A deferred result records the target configuration

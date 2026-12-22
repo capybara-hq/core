@@ -296,24 +296,8 @@ export class StorageCleanupPolicy {
     }
     const rotating = !sameConfiguration(old, b);
     if (rotating) {
-      // Only a deliberate withdrawal of the preceding release qualifies. The profile
-      // transaction owns all leases and this policy lock excludes new reservations.
-      // An expired row is not proof of a successful drain.
-      requireProof(
-        upgrade &&
-          old.state === "disabled" &&
-          old.cause === "withdrawal" &&
-          old.grant_generation === install.approved_generation &&
-          BigInt(old.unknown_through) < BigInt(old.epoch) - 1n &&
-          !(await this.kdb.db
-            .selectFrom("extension_profile_leases")
-            .select("incarnation")
-            .executeTakeFirst()) &&
-          !(await this.kdb.db
-            .selectFrom("extension_storage_cleanup_attempts")
-            .select("operation")
-            .executeTakeFirst()),
-      );
+      requireProof(upgrade && old.grant_generation === install.approved_generation);
+      await this.requireDrainedWithdrawal(old);
     }
     const next = await this.settle();
     requireProof(next?.state === "disabled" && BigInt(next.epoch) > BigInt(old.epoch));
@@ -339,6 +323,26 @@ export class StorageCleanupPolicy {
     return true;
   }
 
+  // Both review paths hold the profile and policy locks after pruning leases.
+  // Withdrawal increments the epoch once. A swept attempt leaves uncertainty for
+  // the preceding epoch, and any remaining row still needs its owner's release.
+  private async requireDrainedWithdrawal(p: Policy) {
+    const db = this.kdb.db;
+    requireProof(
+      p.state === "disabled" &&
+        p.cause === "withdrawal" &&
+        BigInt(p.unknown_through) < BigInt(p.epoch) - 1n &&
+        !(await db
+          .selectFrom("extension_profile_leases")
+          .select("incarnation")
+          .executeTakeFirst()) &&
+        !(await db
+          .selectFrom("extension_storage_cleanup_attempts")
+          .select("operation")
+          .executeTakeFirst()),
+    );
+  }
+
   /** The review transaction has locked all affected installs, grants and the profile. */
   @Transactional({ propagation: "mandatory" })
   async approve(binding: CleanupBinding, expectedEpoch?: string) {
@@ -357,20 +361,7 @@ export class StorageCleanupPolicy {
             observed.sha256 === binding.sha256 &&
             observed.sha512 === binding.sha512,
         );
-        // Profile approval has locked and pruned all leases. Changing routes or signing
-        // material requires prior withdrawal and a drain, including outstanding attempts.
-        requireProof(
-          observed.state === "disabled" &&
-            !(await db
-              .selectFrom("extension_profile_leases")
-              .select("incarnation")
-              .executeTakeFirst()) &&
-            !(await db
-              .selectFrom("extension_storage_cleanup_attempts")
-              .select("operation")
-              .where("expires_at", ">", sql<Date>`clock_timestamp()`)
-              .executeTakeFirst()),
-        );
+        await this.requireDrainedWithdrawal(observed);
       }
     }
     const previous = await this.settle();

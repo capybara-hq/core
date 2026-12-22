@@ -44,6 +44,10 @@ const scenarios = [
   "reopen-private",
   "rotate-public",
   "rotate-private",
+  "same-public",
+  "same-private",
+  "unknown-public",
+  "implicit-private",
   "held-public",
   "unwithdrawn-private",
 ] as const;
@@ -417,12 +421,89 @@ it.each(scenarios)(
             .select("incarnation")
             .executeTakeFirstOrThrow();
           const oldUpload = await store.reserve({ ...enabled, ...ownerLease }, 60000);
-          const disabled = await store.txHost.run(() => store.withdraw(enabled));
           const divergent = await openCatalogCli(
             { ...config, extensionConfig: { [name]: { ...storage, bucket: "other-storage" } } },
             createLogger("error"),
           );
           const otherLease = divergent.app.get(DeploymentProfileLease);
+          if (
+            scenario.startsWith("same-") ||
+            scenario === "unknown-public" ||
+            scenario === "implicit-private"
+          ) {
+            const changed = divergent.bootstrapReview;
+            const rotate = async (epoch: string) => {
+              const review = await changed.review(inputs);
+              return changed.approve(inputs, review.hash, "cli", { cleanupEpoch: epoch });
+            };
+            try {
+              if (scenario === "implicit-private") {
+                await oldUpload.finish();
+                await incumbent.stop(true);
+                await expect(otherLease.start(profile)).rejects.toThrow(/cleanup authority/);
+                expect(await policy()).toMatchObject({ state: "disabled", cause: "credential" });
+                expect(await store.drain(enabled.epoch)).toBe("drained");
+              } else {
+                const expire = () =>
+                  db
+                    .updateTable("extension_storage_cleanup_attempts")
+                    .set({ expires_at: new Date(0) })
+                    .where("epoch", "=", enabled.epoch)
+                    .execute();
+                if (scenario === "unknown-public") {
+                  await expire();
+                  const sweep = await store.reserve({ ...enabled, ...ownerLease }, 60000);
+                  await sweep.finish();
+                }
+                await store.txHost.run(() => store.withdraw(enabled));
+                await incumbent.stop(true);
+                if (scenario.startsWith("same-")) await expire();
+                expect(await store.drain(enabled.epoch)).toBe(
+                  scenario === "unknown-public" ? "unknown" : "pending",
+                );
+              }
+              const disabled = await policy();
+              const before = await snapshot();
+              await expect(rotate(disabled.epoch)).rejects.toThrow(/cleanup authority/);
+              expect(await snapshot()).toEqual(before);
+              let epoch = disabled.epoch;
+              if (!scenario.startsWith("same-")) {
+                const original = await service.review(inputs);
+                await service.approve(inputs, original.hash, "cli", { cleanupEpoch: epoch });
+                await expect(oldUpload.claim()).rejects.toThrow(/cleanup authority/);
+                const restored = await policy();
+                expect(restored.state).toBe("enabled");
+                const withdrawn = await store.txHost.run(() => store.withdraw(restored));
+                expect(withdrawn.drain).toBe("drained");
+                if (scenario === "unknown-public")
+                  expect(await store.drain(enabled.epoch)).toBe("unknown");
+                epoch = withdrawn.epoch;
+              } else {
+                await oldUpload.finish();
+                expect(await store.drain(enabled.epoch)).toBe("drained");
+              }
+              await rotate(epoch);
+              const replacement = await policy();
+              expect(replacement.state).toBe("enabled");
+              expect(replacement.credential_tag).not.toBe(enabled.credential_tag);
+              await otherLease.start(profile);
+              otherLease.assertFresh();
+              await otherLease.stop(true);
+              const stale = new DeploymentProfileLease(cli.app.get(ProfileStore));
+              try {
+                await expect(stale.start(profile)).rejects.toThrow(/cleanup authority/);
+              } finally {
+                await stale.stop(true);
+              }
+              return;
+            } finally {
+              await otherLease.stop(true);
+              await divergent.close();
+              await oldUpload.finish();
+              await incumbent.stop(true);
+            }
+          }
+          const disabled = await store.txHost.run(() => store.withdraw(enabled));
           try {
             expect(disabled.drain).toBe("pending");
             await expect(oldUpload.check()).rejects.toThrow(/cleanup authority/);
