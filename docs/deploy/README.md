@@ -1141,39 +1141,55 @@ Rollout steps: [release.md](release.md#permission-model-rollout).
     withdrawal leaves the revoked grant closed.
   - On HTTP 409, reread inventory and review the new binding before deciding again.
     A successful response reports `cleanup.fenced`, the new epoch and `cleanup.drain`.
-    Only `drained` confirms no remaining tracked work in the old epoch. Neither
-    `pending` nor `unknown` proves completion. Check the object store separately for
-    incomplete multipart uploads.
+    `drained` means no tracked reservations remain through the withdrawn epoch,
+    including earlier epochs. A later upload does not affect that historical check.
+    `pending` includes expired reservations awaiting release. `unknown` means
+    completion could not be established. Check the object store separately for
+    incomplete multipart uploads, including those from earlier epochs.
 - **Changing storage settings or credentials.** The same drain checks apply with
-  or without a version upgrade. Quiesce uploads, explicitly withdraw cleanup with
-  `cleanupOnly` on the old release and finish any admin writes below. Stop all replicas
-  and wait for profile leases to clear. Automatic disablement does not count as
-  explicit withdrawal. Every outstanding reservation blocks rotation, even after
-  its deadline.
+  or without a version upgrade. Quiesce uploads and explicitly withdraw cleanup
+  with `cleanupOnly` on the old release. Record the epoch from the request and
+  the new epoch from the response. Keep the original settings and an admin API
+  replica available until you have verified the drain. Coordinate with other
+  admins to prevent concurrent changes.
+  - **Before saving or clearing any PostgreSQL settings**, use a read-only
+    connection to the primary to check all epochs in one snapshot.
+
+    ```sql
+    SELECT p.epoch, p.withdrawn_epoch, p.state, p.unknown_through,
+           (SELECT count(*) FROM capybara.extension_storage_cleanup_attempts) AS outstanding
+    FROM capybara.extension_storage_cleanup_policy AS p
+    WHERE p.singleton;
+    ```
+
+    Require exactly one disabled row. Match `withdrawn_epoch` to the request
+    epoch and `epoch` to the response epoch. Require `unknown_through` strictly
+    below `withdrawn_epoch` and `outstanding = 0`. Missing evidence, a changed
+    epoch or any remaining row blocks rotation. A deadline never proves release.
   - For `pending`, let the original owners finish and release their reservations.
-    Check the object store for incomplete uploads. Approval rechecks the drain
-    under lock. Do not repeat a withdrawal against a disabled binding.
-  - For `unknown`, a lost owner or automatic disablement, pause rotation. Reconcile
-    outstanding uploads at the store and stop divergent replicas. If the original
-    settings and credentials are still safe, explicitly reapprove that exact
-    configuration on the original installed release using a fresh bootstrap review
-    hash and current epoch. Normal admissions can reclaim expired rows. This leaves
-    the earlier epoch unconfirmed and cannot restore its upload handles. Quiesce
-    again and explicitly withdraw the newly approved binding with fresh inventory.
-    Require a clean drain before rotating. If you cannot verify the old settings
-    or account for outstanding uploads, keep rotation blocked. Never clear tracking
-    rows or edit epochs by hand.
-  - For settings stored in PostgreSQL, keep one admin API replica available to
-    save or clear the settings after explicit withdrawal, with uploads quiesced.
-    Then stop that replica too. Each committed configuration change advances the
-    epoch. Pure configuration writes preserve the original withdrawal for the
-    drain check. Grant, installation or profile changes and bulk resets invalidate
-    that proof.
-    Read inventory and review again after the last write, even if you restored
-    the previous values. An earlier review epoch will be rejected.
-    If settings were changed before withdrawal, restore the exact previous
-    stored and startup settings while the admin API is still available. Follow
-    the same-configuration recovery above before attempting a new rotation.
+    Repeat the read-only check. Do not repeat withdrawal on a disabled binding.
+    Approval rechecks the drain under lock.
+  - For `unknown`, a lost owner or automatic disablement, pause rotation. Stop
+    divergent replicas and reconcile outstanding uploads at the store. If the
+    original settings and credentials are still safe, explicitly reapprove that
+    exact configuration on the original installed release using a fresh bootstrap
+    review hash and current epoch. Reapproval alone leaves old reservations in
+    place. Normal upload admissions can sweep expired rows in bounded batches.
+    Let those uploads finish, quiesce again and verify zero outstanding rows
+    before withdrawing the new binding with fresh inventory. Repeat the full
+    check above. Swept epochs remain unconfirmed and their handles stay invalid.
+    If the original settings cannot be verified or uploads remain unaccounted
+    for, keep rotation blocked. Never edit tracking rows or epochs by hand.
+  - After verification, save or clear the PostgreSQL settings through the admin
+    API with uploads still quiesced. Each committed configuration change advances
+    the epoch. Pure configuration writes preserve the original withdrawal.
+    Grant, installation or profile changes and bulk resets invalidate that proof.
+    Read inventory again and repeat the check against the latest epoch and the
+    same withdrawal before stopping the last admin API replica. If settings were
+    changed prematurely, restore the exact previous stored and startup settings
+    while that API remains available and follow the recovery procedure above.
+    Stop all replicas and wait for profile leases to clear. Review again after
+    the last write, even if the values were restored.
   - For a same-version change after drain, run `capybara bootstrap review` with
     the new settings and `capybara bootstrap approve --review-hash <hash>
     --cleanup-epoch <epoch>` using that review. Start only matching replicas.

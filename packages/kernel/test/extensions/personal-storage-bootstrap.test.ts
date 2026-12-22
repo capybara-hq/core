@@ -442,14 +442,40 @@ it.each(scenarios)(
           if (scenario.startsWith("stored-")) {
             const writer = await configWriter();
             try {
-              const withdrawn = await store.txHost.run(() => store.withdraw(enabled));
-              await oldUpload.finish();
-              await incumbent.stop(true);
-              expect(await store.drain(enabled.epoch)).toBe("drained");
               const approve = async (epoch: string) => {
                 const fresh = await service.review(inputs);
                 return service.approve(inputs, fresh.hash, "cli", { cleanupEpoch: epoch });
               };
+              await db
+                .updateTable("extension_storage_cleanup_attempts")
+                .set({ expires_at: new Date(0) })
+                .where("epoch", "=", enabled.epoch)
+                .execute();
+              const first = await store.txHost.run(() => store.withdraw(enabled));
+              expect(first.drain).toBe("pending");
+              await approve(first.epoch);
+              const unswept = await policy();
+              // Same-config approval did not admit another upload or sweep the old owner.
+              const second = await store.txHost.run(() => store.withdraw(unswept));
+              expect(second.drain).toBe("pending");
+              expect(await store.drain(unswept.epoch)).toBe("pending");
+              await approve(second.epoch);
+              const restored = await policy();
+              const sweep = await store.reserve({ ...restored, ...ownerLease }, 60000);
+              try {
+                expect(await store.drain(enabled.epoch)).toBe("unknown");
+                expect(await store.drain(unswept.epoch)).toBe("drained");
+                expect(await store.drain(restored.epoch)).toBe("pending");
+                await expect(oldUpload.claim()).rejects.toThrow(/cleanup authority/);
+              } finally {
+                await sweep.finish();
+              }
+              const withdrawn = await store.txHost.run(() => store.withdraw(restored));
+              expect(withdrawn.drain).toBe("drained");
+              expect(
+                await db.selectFrom("extension_storage_cleanup_attempts").select("epoch").execute(),
+              ).toEqual([]);
+              await incumbent.stop(true);
               let prior = withdrawn.epoch;
               for (const update of [writer.write, writer.clear, writer.write]) {
                 await update();
@@ -457,7 +483,7 @@ it.each(scenarios)(
                 expect(current).toMatchObject({
                   state: "disabled",
                   cause: "credential",
-                  withdrawn_epoch: enabled.epoch,
+                  withdrawn_epoch: restored.epoch,
                   epoch: String(BigInt(prior) + 1n),
                 });
                 const before = await snapshot();

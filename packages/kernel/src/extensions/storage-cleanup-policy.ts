@@ -437,11 +437,12 @@ export class StorageCleanupPolicy {
   }
 
   async drain(epoch: string) {
-    // One snapshot prevents a concurrent sweep from appearing to confirm drain.
+    // Use one snapshot for sweep evidence and every outstanding owner through
+    // this withdrawal. Reapproval can leave older rows and admit newer uploads.
     const row = (
       await sql<{ status: "unknown" | "pending" | "drained" }>`
       select case when ${epoch}::bigint <= unknown_through or ${epoch}::bigint > epoch then 'unknown'
-        when exists(select 1 from capybara.extension_storage_cleanup_attempts where epoch=${epoch}::bigint) then 'pending'
+        when exists(select 1 from capybara.extension_storage_cleanup_attempts where epoch <= ${epoch}::bigint) then 'pending'
         else 'drained' end as status from capybara.extension_storage_cleanup_policy where singleton
     `.execute(this.kdb.db)
     ).rows[0];
