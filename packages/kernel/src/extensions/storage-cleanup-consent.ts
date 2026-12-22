@@ -206,13 +206,34 @@ export class StorageCleanupConsent {
     // A withdrawn binding still constrains new leases. Otherwise a mismatched
     // replica could outlive withdrawal and share a later same-config approval.
     if (!p || p.state === "pending") return { valid: true };
+    // During a deferred upgrade the disabled policy keeps the predecessor's receipt.
+    // Parse the new signing configuration with the installed target's reviewed schema.
+    const installed =
+      p.state === "disabled"
+        ? await this.kdb.db
+            .selectFrom("extension_installs")
+            .select(["version", "sha256", "approved_sha512", "migrated_sha"])
+            .where("name", "=", STORAGE_PLUGIN)
+            .where("source", "=", "bootstrap")
+            .where("required", "=", true)
+            .where("candidate_version", "is", null)
+            .whereRef("approved_version", "=", "version")
+            .executeTakeFirst()
+        : undefined;
+    const upgrading = installed && installed.version !== p.version;
+    if (
+      upgrading &&
+      (!installed.approved_sha512 ||
+        (installed.migrated_sha !== p.sha256 && installed.migrated_sha !== installed.sha256))
+    )
+      return { valid: false };
     const pkg = await this.kdb.db
       .selectFrom("extension_packages")
       .select(["section", "package_name"])
       .where("name", "=", STORAGE_PLUGIN)
-      .where("version", "=", p.version)
-      .where("sha256", "=", p.sha256)
-      .where("sha512", "=", p.sha512)
+      .where("version", "=", upgrading ? installed.version : p.version)
+      .where("sha256", "=", upgrading ? installed.sha256 : p.sha256)
+      .where("sha512", "=", upgrading ? (installed.approved_sha512 ?? "") : p.sha512)
       .where("blob_store", "=", "pg")
       .executeTakeFirst();
     const section = pkg?.section as PluginExtensionSection | undefined;

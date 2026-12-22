@@ -8,7 +8,7 @@ import {
   staticManifestOf,
 } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis } from "@capybara-hq/testing";
-import { expect, it, vi } from "vitest";
+import { beforeAll, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { openCatalogCli } from "../../src/catalog/cli.js";
 import { migrate } from "../../src/db/migrator.js";
@@ -27,7 +27,27 @@ import { createLogger } from "../../src/log.js";
 import { bootstrapFixture, pluginTgz } from "../helpers/plugin-packages.js";
 import { runConfig } from "../helpers/runs.js";
 
-it.each(["public", "private", "pending", "installing", "reopen-public", "reopen-private"] as const)(
+// Bus subscriptions are file-local. Each sequential scenario uses its own logical
+// database on this file's dedicated Valkey server and its own PostgreSQL database.
+let redis: Awaited<ReturnType<typeof startTestRedis>>;
+beforeAll(async () => {
+  redis = await startTestRedis();
+  return () => redis.stop();
+});
+
+const scenarios = [
+  "public",
+  "private",
+  "pending",
+  "installing",
+  "reopen-public",
+  "reopen-private",
+  "rotate-public",
+  "rotate-private",
+  "held-public",
+  "unwithdrawn-private",
+] as const;
+it.each(scenarios)(
   "binds %s consent to the first required installation, exact credentials and reviewed generation",
   async (scenario) => {
     const scope = scenario.endsWith("private") ? "private" : "public";
@@ -101,11 +121,11 @@ it.each(["public", "private", "pending", "installing", "reopen-public", "reopen-
       ),
     };
     const mock = vi.spyOn(manifests, "readBootstrapManifest").mockResolvedValue(manifest);
-    const [pg, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
+    const pg = await startTestPostgres();
     try {
       await migrate(pg.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
       const config = runConfig(
-        { pg: pg.url, redis: redis.url },
+        { pg: pg.url, redis: `${redis.url}/${scenarios.indexOf(scenario)}` },
         {
           extensions: [],
           roles: ["api"],
@@ -156,7 +176,7 @@ it.each(["public", "private", "pending", "installing", "reopen-public", "reopen-
               .orderBy("id")
               .execute(),
           });
-          const transition = async (batch: typeof pins) => {
+          const transition = async (batch: typeof pins, approvals = cli.bootstrapReview) => {
             const review = await approvals.review(batch);
             const before = await snapshot();
             await expect(
@@ -189,17 +209,18 @@ it.each(["public", "private", "pending", "installing", "reopen-public", "reopen-
             ).rejects.toMatchObject({ code: "stale" });
             expect(await snapshot()).toEqual(after);
           };
-          const migrateAndApprove = async (batch: typeof pins, version: string) => {
+          const migrateAndApprove = async (batch: typeof pins, version: string, target = cli) => {
+            const approvals = target.bootstrapReview;
             const installed = await database
               .selectFrom("extension_installs")
               .selectAll()
               .where("name", "=", name)
               .executeTakeFirstOrThrow();
             expect(installed.version).toBe(version);
-            const currentLease = new DeploymentProfileLease(cli.app.get(ProfileStore));
+            const currentLease = new DeploymentProfileLease(target.app.get(ProfileStore));
             await currentLease.start(await profileKey("personal_storage"));
             try {
-              if (scenario.startsWith("reopen-")) {
+              if (scenario.startsWith("reopen-") || scenario.startsWith("rotate-")) {
                 const disabled = await policyStore.current();
                 if (!disabled) throw new Error("Missing prior policy");
                 const leaseRow = await database
@@ -246,6 +267,14 @@ it.each(["public", "private", "pending", "installing", "reopen-public", "reopen-
             }
             const updated = await approvals.review(batch);
             const stale = await snapshot();
+            if (scenario.startsWith("rotate-")) {
+              await expect(
+                cli.bootstrapReview.approve(batch, updated.hash, "cli", {
+                  cleanupEpoch: updated.cleanupEpoch as string,
+                }),
+              ).rejects.toThrow(/cleanup authority/);
+              expect(await snapshot()).toEqual(stale);
+            }
             await expect(approvals.approve(batch, updated.hash, "config")).rejects.toThrow();
             expect(await snapshot()).toEqual(stale);
             expect(
@@ -651,6 +680,21 @@ it.each(["public", "private", "pending", "installing", "reopen-public", "reopen-
                 : p,
             ),
           };
+          const predecessor = await policy();
+          const reservePrior = async () => {
+            const serving = new DeploymentProfileLease(cli.app.get(ProfileStore));
+            await serving.start(profile);
+            try {
+              const row = await db
+                .selectFrom("extension_profile_leases")
+                .select("incarnation")
+                .executeTakeFirstOrThrow();
+              return await store.reserve({ ...predecessor, ...row }, 60000);
+            } finally {
+              await serving.stop(true);
+            }
+          };
+          const held = scenario === "held-public" ? await reservePrior() : undefined;
           mock.mockResolvedValue(nextManifest);
           const nextInputs = await bootstrapPinInputs(
             nextManifest,
@@ -689,19 +733,151 @@ it.each(["public", "private", "pending", "installing", "reopen-public", "reopen-
             ]),
           );
           first.mockRestore();
-          const upgrade = () =>
-            cli.bootstrap.run({
+          const upgrade = (target = cli) =>
+            target.bootstrap.run({
               manifest: nextManifest,
               packages: new Map([
                 [name, next],
                 [other, unrelated],
               ]),
-              imports: cli.imports,
-              updater: cli.updater,
+              imports: target.imports,
+              updater: target.updater,
             });
           await expect(upgrade()).rejects.toMatchObject({
             failures: expect.arrayContaining([expect.objectContaining({ name, held: true })]),
           });
+          if (scenario.startsWith("rotate-") || held || scenario === "unwithdrawn-private") {
+            const changedConfig = {
+              ...config,
+              extensionConfig: { [name]: { ...storage, secretAccessKey: "NEXT-CANARY" } },
+            };
+            const target = await openCatalogCli(changedConfig, createLogger("error"));
+            try {
+              if (scenario !== "unwithdrawn-private") {
+                const withdrawn = await store.txHost.run(() => store.withdraw(predecessor));
+                expect(withdrawn.drain).toBe(held ? "pending" : "drained");
+              }
+              expect(
+                await db.selectFrom("extension_profile_leases").select("incarnation").execute(),
+              ).toEqual([]);
+              const changed = target.bootstrapReview;
+              if (held || scenario === "unwithdrawn-private") {
+                const before = await snapshot();
+                const review = await changed.review(nextInputs);
+                await expect(
+                  changed.approve(nextInputs, review.hash, "cli", {
+                    cleanupEpoch: review.cleanupEpoch as string,
+                  }),
+                ).rejects.toThrow(/cleanup authority/);
+                expect(await snapshot()).toEqual(before);
+                if (held) {
+                  // Simulate a swept attempt for which no acknowledgement was recorded.
+                  await held.finish();
+                  await db
+                    .updateTable("extension_storage_cleanup_policy")
+                    .set({ unknown_through: predecessor.epoch })
+                    .where("singleton", "=", true)
+                    .execute();
+                  expect(await store.drain(predecessor.epoch)).toBe("unknown");
+                  const unknown = await snapshot();
+                  await expect(
+                    changed.approve(nextInputs, review.hash, "cli", {
+                      cleanupEpoch: review.cleanupEpoch as string,
+                    }),
+                  ).rejects.toThrow(/cleanup authority/);
+                  expect(await snapshot()).toEqual(unknown);
+                }
+                return;
+              }
+              await transition(nextInputs, changed);
+              await upgrade(target);
+              const verifyTarget = async () => {
+                const migration = new DeploymentProfileLease(target.app.get(ProfileStore));
+                try {
+                  await migration.start(await profileKey("personal_storage"));
+                  migration.assertFresh();
+                } finally {
+                  await migration.stop(true);
+                }
+              };
+              await verifyTarget();
+              await expect(
+                changed.atStart({
+                  manifest: nextManifest,
+                  network: false,
+                  declared: false,
+                  enforce: true,
+                }),
+              ).resolves.toMatchObject({ missingRequired: [] });
+              const old = await policy();
+              expect(old).toMatchObject({
+                version: predecessor.version,
+                sha256: predecessor.sha256,
+                state: "disabled",
+                grant_generation: predecessor.grant_generation,
+              });
+              expect(old.credential_tag).not.toBe(predecessor.credential_tag);
+              const wrong = await openCatalogCli(
+                {
+                  ...changedConfig,
+                  extensionConfig: {
+                    [name]: { ...storage, secretAccessKey: "NEXT-CANARY", bucket: "different" },
+                  },
+                },
+                createLogger("error"),
+              );
+              try {
+                for (const other of [cli, wrong]) {
+                  await expect(
+                    other.bootstrapReview.atStart({
+                      manifest: nextManifest,
+                      network: false,
+                      declared: false,
+                    }),
+                  ).rejects.toThrow(/cleanup authority/);
+                  await expect(
+                    new DeploymentProfileLease(other.app.get(ProfileStore)).start(
+                      await profileKey("personal_storage"),
+                    ),
+                  ).rejects.toThrow(/cleanup authority/);
+                }
+                expect(await policy()).toEqual(old);
+              } finally {
+                await wrong.close();
+              }
+              const installed = await db
+                .selectFrom("extension_installs")
+                .selectAll()
+                .where("name", "=", name)
+                .executeTakeFirstOrThrow();
+              expect(installed.migrated_sha).toBe(predecessor.sha256);
+              if (!installed.approved_sha512) throw new Error("Missing v2 grant");
+              await db
+                .updateTable("extension_installs")
+                .set({ migrated_sha: "f".repeat(64) })
+                .where("name", "=", name)
+                .execute();
+              await expect(verifyTarget()).rejects.toThrow(/cleanup authority/);
+              await db
+                .updateTable("extension_installs")
+                .set({ migrated_sha: predecessor.sha256 })
+                .where("name", "=", name)
+                .execute();
+              for (let i = 0; i < 2; i++) {
+                await grants.revoke(
+                  { plugin: name, version: installed.version, sha512: installed.approved_sha512 },
+                  null,
+                );
+                await transition(nextInputs, changed);
+                await verifyTarget();
+              }
+              await migrateAndApprove(nextInputs, installed.version, target);
+              return;
+            } finally {
+              await held?.finish();
+              await target.close();
+            }
+          }
           await transition(nextInputs);
           await upgrade();
           if (scenario.startsWith("reopen-")) {
@@ -800,7 +976,7 @@ it.each(["public", "private", "pending", "installing", "reopen-public", "reopen-
       }
     } finally {
       mock.mockRestore();
-      await Promise.all([pg.stop(), redis.stop(), fx.cleanup()]);
+      await Promise.all([pg.stop(), fx.cleanup()]);
     }
   },
 );
