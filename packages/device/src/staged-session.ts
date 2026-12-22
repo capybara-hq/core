@@ -30,6 +30,7 @@ import type { ServiceEventMessage } from "./services/host-events.js";
 import { isServiceOpBody, type ServiceOpAnswer, serveServiceOp } from "./services/ops.js";
 import { DialInStreamBridge, isKernelStreamFrame } from "./services/stream-bridge.js";
 import type { ServiceSupervisor } from "./services/supervisor.js";
+import { ServiceUploads } from "./services/uploads.js";
 import type { Credential } from "./state.js";
 
 /**
@@ -177,7 +178,7 @@ function holdAnswer(state: StagedSessionState, res: DeviceResponse): void {
   state.pending.set(res.id, { res, expires: now + state.graceMs });
 }
 
-const LAUNCHES = new Set(["exec", "backgroundStart", "service.ensure"]);
+const LAUNCHES = new Set(["exec", "backgroundStart", "service.ensure", "service.upload"]);
 const REDUCTIONS = new Set([
   "kill",
   "lowerCeiling",
@@ -387,6 +388,7 @@ export function serveStagedSession(
   const debt = debtKeys?.open(bootId);
   const cap = credential.maxFrameBytes;
   const launches = new AbortController();
+  const uploads = new ServiceUploads(launches.signal);
   // offered unless a kernel already refused the offer (an older kernel: it stays JSON there)
   const offerBinary = !state.binaryStreamDataRefused;
   const hello = {
@@ -719,6 +721,7 @@ export function serveStagedSession(
               };
           }
           return serveServiceOp(services, envelope.body, ctl.signal, {
+            uploads,
             ...(timing && { timing }),
             ...(launch && { launchSignal: launches.signal }),
             deadlineMs: envelope.deadlineMs,
@@ -726,7 +729,7 @@ export function serveStagedSession(
         };
         const done = dispatch()
           .then((answer) => {
-            if (request?.op === "service.network") {
+            if (request?.op === "service.network" || request?.op === "service.upload") {
               // An ack for an old socket can never certify the replacement connection.
               if (state.current === deliverHere && ready && socket.readyState === socket.OPEN)
                 send(wire({ type: "res", id, ...answer } as DeviceResponse));
