@@ -441,50 +441,93 @@ it("startup commits configured profiles before rejecting a different candidate",
   );
   expect(await state()).toEqual(committed);
 });
-it.each(["lost commit acknowledgement", "before candidate"])(
-  "startup retries only forward after %s",
-  async (phase) => {
-    const before = await restoreMigration();
-    const abort = new AbortController();
-    const original = pg.Client.prototype.query;
-    const spy = vi.spyOn(pg.Client.prototype, "query").mockImplementation(function (
-      this: pg.Client,
-      ...args: unknown[]
-    ) {
-      const result = Reflect.apply(original, this, args);
-      if (phase === "lost commit acknowledgement" && args[0] === "commit")
-        return (result as Promise<unknown>).then((value) => {
-          abort.abort();
-          return value;
-        });
-      return result;
-    } as typeof original);
-    const ceilings = a.app.get(PermissionCeilingWrites),
-      lock = ceilings.lock.bind(ceilings);
-    let locks = 0;
-    const fault = vi.spyOn(ceilings, "lock").mockImplementation(async (...args) => {
-      await lock(...args);
-      if (phase === "before candidate" && ++locks === 2) throw new Error("between commits");
-    });
-    try {
-      const result = candidate(a, { mode: "open" }).initialize({
-        startup: { signal: abort.signal, remainingMs: () => 30000 },
-        activation: { expectedActiveHash: legacy.baseline.hash },
+// Use the independent fixture connection even inside a startup transaction.
+async function unrelatedCommit() {
+  await admin.query("begin");
+  await admin.query("commit");
+}
+
+// Each startup transaction owns a fresh client. Hold only the acknowledgement of
+// the compare-and-set we observed, after PostgreSQL has committed it.
+function interceptPublicationCommit(
+  previous: string,
+  next: string,
+  onCommit: () => void | Promise<void>,
+) {
+  let writer: pg.Client | undefined;
+  const original = pg.Client.prototype.query;
+  return vi.spyOn(pg.Client.prototype, "query").mockImplementation(function (
+    this: pg.Client,
+    ...args: unknown[]
+  ) {
+    const result = Reflect.apply(original, this, args);
+    const [sql, values] = args;
+    if (
+      typeof sql === "string" &&
+      /^update .*"permission_config_publication" set /i.test(sql) &&
+      Array.isArray(values) &&
+      values.includes(previous) &&
+      values.includes(next)
+    )
+      writer = this;
+    if (sql === "commit" && this === writer)
+      return (result as Promise<unknown>).then(async (value) => {
+        await onCommit();
+        return value;
       });
-      if (phase === "before candidate") {
-        await expect(result).rejects.toMatchObject({ outcome: "rolled-back" });
-        expect(locks).toBe(2);
-      } else await expect(result).rejects.toMatchObject({ outcome: "uncertain" });
-    } finally {
-      spy.mockRestore();
-      fault.mockRestore();
+    return result;
+  } as typeof original);
+}
+
+it.each([
+  ["lost commit acknowledgement", "earlier"],
+  ["lost commit acknowledgement", "interleaved"],
+  ["before candidate", "none"],
+])("startup retries only forward after %s (unrelated commit: %s)", async (phase, interference) => {
+  const before = await restoreMigration();
+  const abort = new AbortController();
+  const spy =
+    phase === "lost commit acknowledgement"
+      ? interceptPublicationCommit(legacy.v3.hash, legacy.baseline.hash, () => abort.abort())
+      : undefined;
+  const ceilings = a.app.get(PermissionCeilingWrites),
+    lock = ceilings.lock.bind(ceilings);
+  let locks = 0;
+  const fault = vi.spyOn(ceilings, "lock").mockImplementation(async (...args) => {
+    await lock(...args);
+    if (phase === "before candidate" && ++locks === 2) throw new Error("between commits");
+  });
+  const outbox = a.app.get(OutboxService);
+  const add = outbox.add.bind(outbox);
+  let interleaved = false;
+  const effects = vi.spyOn(outbox, "add").mockImplementation(async (job) => {
+    if (interference === "interleaved" && job.name === "sandbox-network-apply") {
+      await unrelatedCommit();
+      interleaved = true;
     }
-    const committed = await state();
-    checkConversion(before, committed);
-    expect((await candidate(b).initialize(startup())).outcome).toBe("matching");
-    expect(await state()).toEqual(committed);
-  },
-);
+    return add(job);
+  });
+  try {
+    if (interference === "earlier") await unrelatedCommit();
+    const result = candidate(a, { mode: "open" }).initialize({
+      startup: { signal: abort.signal, remainingMs: () => 30000 },
+      activation: { expectedActiveHash: legacy.baseline.hash },
+    });
+    if (phase === "before candidate") {
+      await expect(result).rejects.toMatchObject({ outcome: "rolled-back" });
+      expect(locks).toBe(2);
+    } else await expect(result).rejects.toMatchObject({ outcome: "uncertain" });
+  } finally {
+    spy?.mockRestore();
+    fault.mockRestore();
+    effects.mockRestore();
+  }
+  if (interference === "interleaved") expect(interleaved).toBe(true);
+  const committed = await state();
+  checkConversion(before, committed);
+  expect((await candidate(b).initialize(startup())).outcome).toBe("matching");
+  expect(await state()).toEqual(committed);
+});
 it("startup allows only one of two different activations and replays its target", async () => {
   await candidate(a).initialize();
   const options = { ...startup(), activation: { expectedActiveHash: legacy.baseline.hash } };
@@ -1132,33 +1175,24 @@ it("lost COMMIT acknowledgment across replicas preserves exactly one semantic an
   const abort = new AbortController(),
     committed = gate(),
     ack = gate();
-  let commits = 0;
-  const original = pg.Client.prototype.query;
-  const spy = vi.spyOn(pg.Client.prototype, "query").mockImplementation(function (
-    this: pg.Client,
-    ...args: unknown[]
-  ) {
-    const result = Reflect.apply(original, this, args);
-    if (args[0] === "commit" && ++commits === 2)
-      return (result as Promise<unknown>).then(async (value) => {
-        committed.resolve();
-        await ack.promise;
-        return value;
-      });
-    return result;
-  } as typeof original);
-  const run = pub(b).initialize({
-    ...activation(),
-    startup: { signal: abort.signal, remainingMs: () => 30_000 },
+  const spy = interceptPublicationCommit(hashA(), hashB(), () => {
+    committed.resolve();
+    return ack.promise;
   });
-  const outcome = run.catch((e: unknown) => e);
   try {
-    await committed.promise;
+    await unrelatedCommit();
+    const run = pub(b).initialize({
+      ...activation(),
+      startup: { signal: abort.signal, remainingMs: () => 30_000 },
+    });
+    const outcome = run.catch((e: unknown) => e);
+    await Promise.race([committed.promise, run]);
     abort.abort();
     expect(await outcome).toMatchObject({ outcome: "uncertain" });
     spy.mockRestore();
     ack.resolve();
     const before = await state();
+    expect(before.publication).toMatchObject([{ fingerprint: hashB() }]);
     expect(
       before.outbox.filter((row) => row.job_id === `sandbox-operation-revoke-${operationId}`),
     ).toHaveLength(1);
