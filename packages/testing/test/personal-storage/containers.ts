@@ -147,6 +147,7 @@ export async function images(dir: string, cleanup: AsyncDisposableStack) {
     net: Gateway["net"],
     socketDir: string,
     fault?: Fault,
+    traceRole?: "A" | "B",
   ) {
     if (fault === "wrong pin") await writeFile(join(dir, "wrong-tree"), "0".repeat(64));
     const mounts: string[] = [];
@@ -208,6 +209,9 @@ export async function images(dir: string, cleanup: AsyncDisposableStack) {
       ...roleMounts(dir, socketDir),
       ...mounts,
       current,
+      ...(traceRole
+        ? ["--import", "/repo/packages/testing/test/personal-storage/proof-preload.ts"]
+        : []),
       "/repo/packages/testing/test/personal-storage/role.mjs",
     );
     const child = spawn("docker", ["start", "-ai", id], { stdio: ["pipe", "pipe", "pipe"] });
@@ -227,7 +231,9 @@ export async function images(dir: string, cleanup: AsyncDisposableStack) {
     });
     const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
     // Commands are sequential per kernel. Held transfers continue inside replicaOps.
+    let finalized = false;
     async function ask<T>(op: string, arg?: unknown): Promise<T> {
+      if (finalized) throw Error("Closed role channel");
       child.stdin.write(`${JSON.stringify({ op, arg })}\n`);
       const timer = setTimeout(() => {
         category = "timeout";
@@ -253,6 +259,7 @@ export async function images(dir: string, cleanup: AsyncDisposableStack) {
       }
     }
     const startup = await ask<Startup>("start", {
+      ...(traceRole && { traceRole }),
       config: {
         ...config,
         deployment: { id: deployment },
@@ -290,6 +297,16 @@ export async function images(dir: string, cleanup: AsyncDisposableStack) {
     }
     return {
       ask,
+      async proof() {
+        if (!traceRole || finalized) throw Error("Unavailable diagnostic role");
+        finalized = true;
+        const { finalTrace } = await import("./proof-read.ts");
+        child.stdin.write(`${JSON.stringify({ op: "proof" })}\n`);
+        return finalTrace(traceRole, lines, () => {
+          child.stdin.end();
+          child.stdout.destroy();
+        });
+      },
       idle,
       port: startup.port,
       objects: (arg: ObjectCommand) => ask("objects", arg),
