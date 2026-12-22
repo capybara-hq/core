@@ -31,6 +31,7 @@ export class E2bTemplateStatus {
         "created_at",
         "updated_at",
         "recipe_digest",
+        "recipe_release",
         "config_version",
         "endpoint_digest",
       ])
@@ -39,7 +40,7 @@ export class E2bTemplateStatus {
       .executeTakeFirst();
     const installed = alias
       ? await builds
-          .select("recipe_digest")
+          .select(["recipe_digest", "recipe_release"])
           .where("phase", "=", "applied")
           .where("alias", "=", alias)
           .where("endpoint_digest", "=", endpointDigest ?? "")
@@ -66,10 +67,12 @@ export class E2bTemplateStatus {
       state: reason ? ("unavailable" as const) : stale ? ("outdated" as const) : state,
       unavailable: reason,
       alias,
-      release: KERNEL_VERSION,
+      release: installed?.recipe_release ?? null,
+      currentRelease: KERNEL_VERSION,
       latest: latest
         ? {
             id: latest.id,
+            release: latest.recipe_release,
             alias: latest.alias,
             phase: latest.phase,
             failure: latest.failure,

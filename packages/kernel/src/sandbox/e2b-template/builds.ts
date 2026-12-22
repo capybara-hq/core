@@ -9,6 +9,7 @@ import { TransactionHost } from "../../infra/database/transaction-host.js";
 import { Transactional } from "../../infra/database/transactional.decorator.js";
 import { OutboxService } from "../../infra/outbox/outbox.service.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../runtime/maintenance-queue.js";
+import { KERNEL_VERSION } from "../../version.js";
 import { E2bTemplateConfig } from "./config.js";
 import { E2B_RECIPE_DIGEST } from "./recipe.js";
 import { advance, failed, recovery, type Transition } from "./steps.js";
@@ -68,6 +69,7 @@ export class E2bTemplateBuilds {
         id: randomUUID(),
         alias: prefix + (Number(count) + 1),
         recipe_digest: E2B_RECIPE_DIGEST,
+        recipe_release: KERNEL_VERSION,
         endpoint_digest: config.endpointDigest,
         config_version: config.configVersion,
         requested_by: requestedBy,

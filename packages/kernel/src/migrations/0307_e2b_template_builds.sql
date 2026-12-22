@@ -3,6 +3,7 @@ CREATE TABLE IF NOT EXISTS device_e2b_template_builds (
   id uuid PRIMARY KEY,
   alias text NOT NULL UNIQUE CHECK (alias ~ '^capybara-[0-9a-f]{12}-[1-9][0-9]*$'),
   recipe_digest text NOT NULL,
+  recipe_release text NOT NULL,
   endpoint_digest text NOT NULL CHECK (endpoint_digest ~ '^[0-9a-f]{64}$'),
   config_version text NOT NULL,
   requested_by text REFERENCES accounts(id) ON DELETE SET NULL,

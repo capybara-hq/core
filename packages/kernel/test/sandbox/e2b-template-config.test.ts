@@ -161,6 +161,7 @@ it("builds before activation, fences key rotation and applies only with current 
     expect(await config.availability()).toMatchObject({ alias: build.alias });
     const builds = k.app.get(E2bTemplateBuilds);
     const status = k.app.get(E2bTemplateStatus);
+    expect(await status.get()).toMatchObject({ state: "manual", release: null });
     const request = await builds.request(admin.id);
     await db
       .updateTable("device_e2b_template_builds")
@@ -171,4 +172,10 @@ it("builds before activation, fences key rotation and applies only with current 
     expect((await builds.request(admin.id)).id).toBe(request.id);
     await builds.process({ id: request.id, attempt: 0 });
     expect(await status.get()).toMatchObject({ state: "ready", alias: request.alias });
+    await db
+      .updateTable("device_e2b_template_builds")
+      .set({ recipe_release: "0.1.0-rc.1", recipe_digest: "0".repeat(64) })
+      .where("id", "=", request.id)
+      .execute();
+    expect(await status.get()).toMatchObject({ state: "outdated", release: "0.1.0-rc.1" });
   }));

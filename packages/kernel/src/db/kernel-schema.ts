@@ -2946,6 +2946,7 @@ export interface E2bTemplateBuildTable {
   id: string;
   alias: string;
   recipe_digest: string;
+  recipe_release: string;
   endpoint_digest: string;
   config_version: string;
   requested_by: string | null;

@@ -3,6 +3,7 @@ import { E2B_RECIPE_DIGEST } from "../../src/sandbox/e2b-template/recipe.js";
 import { advance } from "../../src/sandbox/e2b-template/steps.js";
 import type { E2bTemplateBuild } from "../../src/sandbox/e2b-template/types.js";
 import type { E2bEndpoint } from "../../src/sandbox/provider-transports/e2b-endpoint.js";
+import { KERNEL_VERSION } from "../../src/version.js";
 import { waitFor } from "../helpers/runs.js";
 
 // Run the kernel's provider steps on an explicitly selected test team. An independent
@@ -13,6 +14,7 @@ export async function buildLiveTemplate(endpoint: E2bEndpoint, pin: Uint8Array, 
     id: randomUUID(),
     alias: `capybara-live-${randomUUID()}`,
     recipe_digest: E2B_RECIPE_DIGEST,
+    recipe_release: KERNEL_VERSION,
     endpoint_digest: Buffer.from(pin).toString("hex"),
     config_version: "live",
     requested_by: null,
