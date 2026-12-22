@@ -793,10 +793,15 @@ following sequence online and freeze each transition at its call site.
 4. **Local destruction.** In `multipart-exchange.ts` observe the original
    DELETE submit catch immediately around its one existing `req.destroy()`.
    Require `submitted === false`, no headers or body sent, no `req.end()`,
-   no claim or handoff and no earlier destroy attempt. Before the call
-   require a live, attached, readable, writable, undestroyed original
-   socket and request, no readable or writable end, no pending socket
-   error, no prior close, and a connected exchange. Observe the synchronous
+   no claim or handoff and no earlier destroy attempt. Immediately before
+   the call require a connected exchange and a live original TLS socket
+   with `readable === true`, `writable === true`, `readableEnded === false`,
+   `writableEnded === false`, `destroyed === false`, no pending socket
+   error and no prior close. Only the TLS socket has a read-side check.
+   For the DELETE `ClientRequest`, require `req.socket === socket` by
+   reference, `req.writable === true`, `req.writableEnded === false`,
+   `req.destroyed === false`, `req.headersSent === false`, no body write
+   and no prior request error or close. Observe the synchronous
    destroy call on this very request and destruction of its assigned socket
    within that call. Reject another initiator or a reentrant destroy.
    On return require both destroyed, the same captured socket, no remote
