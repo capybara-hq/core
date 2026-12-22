@@ -1,5 +1,9 @@
 import * as sdk from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
+import {
+  SERVICE_REQUEST_BUDGET_TEXT,
+  SERVICE_REQUEST_TIMEOUT_TEXT,
+} from "../../../sandbox/service-request-budget.js";
 import { SandboxProviderUnreachableError } from "../../../sandbox/unreachable.js";
 import { IsolatedRpcError, sanitizeChildErrorDetail } from "../rpc-frame.js";
 import { deviceJson } from "./device-controls.js";
@@ -122,12 +126,20 @@ const publicMessages = {
   replacement: "Device instance replacement is required",
 };
 
+function brokerAccessMessage(error: sdk.DeviceAccessError) {
+  if (error.code === "invalid_request") {
+    if (error.message === SERVICE_REQUEST_TIMEOUT_TEXT) return SERVICE_REQUEST_TIMEOUT_TEXT;
+    if (error.message === SERVICE_REQUEST_BUDGET_TEXT) return SERVICE_REQUEST_BUDGET_TEXT;
+  }
+  return "Device access was refused";
+}
+
 function projectFailure(error: unknown, source: "provider" | "broker"): DeviceFailure {
   const broker = source === "broker";
   if (error instanceof sdk.DeviceAccessError)
     return parseDeviceError({
       kind: "access",
-      message: broker ? "Device access was refused" : error.message,
+      message: broker ? brokerAccessMessage(error) : error.message,
       code: error.code,
       ...(error.details !== undefined && { details: error.details }),
     });

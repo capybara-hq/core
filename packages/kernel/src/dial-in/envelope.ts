@@ -11,6 +11,10 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { parseDeviceFrame, parseDeviceServiceRules } from "@capybara-hq/plugin-sdk/device-protocol";
 import { z } from "zod";
+import {
+  SERVICE_REQUEST_MAX_MS,
+  SERVICE_REQUEST_OVERHEAD_MS,
+} from "../sandbox/service-request-budget.js";
 import { serviceSpecIssue } from "../sandbox/service-spec.js";
 
 /**
@@ -337,7 +341,7 @@ const isolatedPin = z.strictObject({
     }),
 });
 export type IsolatedPin = z.infer<typeof isolatedPin>;
-/** The longest isolated request but an exec (one unary request). */
+/** The default isolated request cap (one unary request). */
 export const ISOLATED_UNARY_DEADLINE_MS = 60_000;
 /** The longest isolated exec: the isolated RPC's hard maximum for a leased call. */
 export const ISOLATED_EXEC_DEADLINE_MS = 24 * 60 * 60 * 1000;
@@ -349,10 +353,15 @@ const isolatedItem = z.strictObject({
   pin: isolatedPin,
   request: z
     .strictObject({ deadlineMs: positive.max(ISOLATED_EXEC_DEADLINE_MS), body: z.unknown() })
-    // only an exec outlasts a unary request (the isolated RPC's leased bound, 24 h)
+    // Only host-built execs and service requests may outlast a unary request.
     .refine(
       (r) =>
-        r.deadlineMs <= ISOLATED_UNARY_DEADLINE_MS || (isRecord(r.body) && r.body.op === "exec"),
+        r.deadlineMs <= ISOLATED_UNARY_DEADLINE_MS ||
+        (isRecord(r.body) &&
+          (r.body.op === "exec" ||
+            (r.body.op === "service.request" &&
+              typeof r.body.timeoutMs === "number" &&
+              r.deadlineMs <= r.body.timeoutMs + SERVICE_REQUEST_OVERHEAD_MS))),
     ),
 });
 export type IsolatedItem = z.infer<typeof isolatedItem>;
@@ -422,7 +431,7 @@ const serviceBodies = {
       op: z.literal("service.request"),
       name: serviceName,
       body: base64,
-      timeoutMs: z.int().positive().max(600000),
+      timeoutMs: z.int().positive().max(SERVICE_REQUEST_MAX_MS),
       admission: z.unknown().optional(),
       route: z.unknown().optional(),
     })
