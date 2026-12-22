@@ -9,6 +9,7 @@ import type {
 import { ExtensionPointUnavailableError } from "@capybara-hq/plugin-sdk";
 import { linkSignals } from "../../linked-signal.js";
 import { untilAborted } from "../../until-aborted.js";
+import type { CleanupReservation } from "../storage-cleanup-policy.js";
 import type { CodecInvocation, CodecScope, CodecSinkBudget } from "./codecs/index.js";
 import {
   refuseStore,
@@ -19,6 +20,7 @@ import {
 import type { CallLabels, IsolationObserver } from "./metrics.js";
 import { IsolatedRpcError } from "./rpc-frame.js";
 import { type reviewedStorageConfig, type S3Transport, storageFailure } from "./s3-transport.js";
+import { PersonalStorageAdmission, releaseReservation } from "./storage-admission.js";
 import { MAX_PARTS, MultipartSource, PART_SIZE, storageStream } from "./storage-stream.js";
 
 export const storageDiagnostics = channel("capybara.isolation.storage");
@@ -43,6 +45,7 @@ export class StorageBinding {
   readonly operation: StorageOperation;
   private readonly lifetime = linkSignals();
   private source: MultipartSource | undefined;
+  private reservation?: CleanupReservation;
   private uploadId: string | undefined;
   private readonly parts: { PartNumber: number; ETag: string }[] = [];
   private transfer: ReturnType<typeof storageStream> | undefined;
@@ -70,6 +73,7 @@ export class StorageBinding {
     private readonly telemetry?: Telemetry,
     generation?: AbortSignal,
     private readonly budget?: CodecSinkBudget,
+    private readonly personal?: PersonalStorageAdmission,
   ) {
     this.operation = storageOperation(value);
     this.lifetime.follow(generation);
@@ -141,6 +145,31 @@ export class StorageBinding {
     try {
       await this.check(codec);
       active.signal.throwIfAborted();
+      if (
+        this.personal &&
+        this.operation.method === "put" &&
+        this.operation.size === undefined &&
+        action === "beginMultipart" &&
+        !this.transfer
+      ) {
+        try {
+          const reservation = await PersonalStorageAdmission.reserve(
+            this.personal,
+            this.config,
+            active.signal,
+            codec.remainingMs(),
+          );
+          if (active.signal.aborted || this.failed || !this.current()) {
+            await releaseReservation(reservation, this.telemetry?.log);
+            return refuseStore();
+          }
+          this.reservation = reservation;
+          await this.check(codec);
+          active.signal.throwIfAborted();
+        } catch {
+          return refuseStore();
+        }
+      }
       const count = await this.perform(action, active.signal, () => this.check(codec));
       await this.check(codec);
       active.signal.throwIfAborted();
@@ -249,6 +278,18 @@ export class StorageBinding {
         return;
       }
       this.source = new MultipartSource(input.stream);
+      // Codec confirmation permits draining work. A new Create must still belong
+      // to the serving instance at handoff, with no intervening asynchronous check.
+      if (
+        this.personal &&
+        (!this.reservation ||
+          !PersonalStorageAdmission.serving(this.personal) ||
+          !this.current() ||
+          this.failed ||
+          signal.aborted ||
+          this.lifetime.signal.aborted)
+      )
+        return refuseStore();
       try {
         this.uploadId = await this.transport.begin(key, contentType, signal);
       } catch (error) {
@@ -422,7 +463,11 @@ export class StorageBinding {
         this.operation.method === "put" ? "upload" : "storage",
       );
     this.streaming = false;
-    await this.abortUpload();
+    try {
+      await this.abortUpload();
+    } finally {
+      if (this.reservation) await releaseReservation(this.reservation, this.telemetry?.log);
+    }
   }
 }
 

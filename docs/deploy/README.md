@@ -1110,12 +1110,21 @@ Rollout steps: [release.md](release.md#permission-model-rollout).
   for the exact reviewed archive.
   If a whole grant was revoked before that receipt or you are upgrading an enabled
   storage release, the CLI may report that multipart cleanup remains disabled. This
-  approval advances only the reviewed grant and deployment profile. The old cleanup
-  authority expires in the same transaction. Finish bootstrap and let the host record
+  approval advances the reviewed grant and deployment profile without authorizing
+  cleanup. Finish bootstrap and let the host record
   the exact migration, even for a package with no migrations. Run
   `capybara bootstrap review` again and repeat the approval command with the hash and
   current epoch from that review. A preseed or ordinary key restore cannot complete
   this second approval.
+- **Replica agreement.** Use the same deployment UUID, current master key, resolved
+  storage settings, secret sources and egress settings on the approval host and every
+  serving role. A disagreement at startup can disable cleanup across the deployment
+  even though the divergent process never gets a lease. Correct the configuration and
+  review the current epoch before approving again. Personal multipart uploads require
+  an enabled binding. An old upload cannot use a replacement approval.
+  Before changing credentials or routes, withdraw cleanup, drain outstanding uploads
+  and stop all serving roles. Wait for their leases to expire before approving the new
+  configuration. Restart each role with the reviewed settings.
 - **Personal storage revocation.** Read `GET /api/v1/admin/extension-permissions` as the
   super admin. To revoke the whole `object-store-s3` grant, send the entry's `revision`
   and numeric `grant.generation` as `generation` to the revoke route above. Omit `keys`.
@@ -1135,6 +1144,24 @@ Rollout steps: [release.md](release.md#permission-model-rollout).
     Only `drained` confirms no remaining tracked work in the old epoch. Neither
     `pending` nor `unknown` proves completion. Check the object store separately for
     incomplete multipart uploads.
+- **Upgrading while rotating storage credentials.** Before changing the pin or the
+  configuration, explicitly withdraw cleanup with `cleanupOnly` on the old release.
+  Confirm `drained` for the withdrawn epoch and stop all replicas. Wait for the old
+  profile leases to clear. A disabled status alone does not establish withdrawal
+  and drain. If the drain is unknown, keep the rotation paused and investigate
+  outstanding uploads before proceeding.
+  1. With the new pin and exact target settings, run `capybara bootstrap review`.
+     Use its hash and epoch with `capybara bootstrap approve --review-hash <hash>
+     --cleanup-epoch <epoch>`. A deferred result records the target configuration
+     for migration while preserving the previous archive's receipt. Multipart
+     reservations remain disabled.
+  2. Run `capybara bootstrap` and start the host with those same settings. If startup
+     rejects a replica, correct its credentials, route and bucket to match the target.
+     If the new grant was revoked before migration, repeat the review and explicit
+     approval with the same target settings. Never edit migration receipts.
+  3. Once the host has recorded the target archive's migration, run
+     `capybara bootstrap review` again and explicitly approve cleanup with its
+     current hash and epoch. The old credentials cannot complete this approval.
 - **Reading state.** `GET /api/v1/admin/extension-permissions` (Platform operation
   `extensions.permission-inventory`) lists every revision with its grant status and decision;
   `GET /api/v1/admin/extension-isolation` (`extensions.isolation-status`) shows each live

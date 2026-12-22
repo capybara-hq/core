@@ -56,6 +56,7 @@ import {
   type RevisionIdentity,
 } from "./revision-grants.js";
 import { StorageCleanupConsent } from "./storage-cleanup-consent.js";
+import { CleanupFenceError } from "./storage-cleanup-policy.js";
 import {
   type StorageCleanupReview,
   type StorageCleanupScope,
@@ -1320,6 +1321,9 @@ export class BootstrapReviewService {
      */
     network?: boolean;
   }): Promise<(BootstrapStartGate & { granted: number }) | undefined> {
+    // The optional first review may warn on missing pins, but never on replica divergence.
+    if (this.config.get().extensionHost?.personalStorage && !(await this.consent?.checkStartup()))
+      throw new CleanupFenceError();
     let granted = 0;
     try {
       const inputs = await this.collect({ ...o, network: o.network ?? false });

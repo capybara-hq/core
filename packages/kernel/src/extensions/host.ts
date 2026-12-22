@@ -17,7 +17,6 @@ import {
   type ObjectStore,
   type PluginExtensionSection,
   POLICY_HOOK_KEY_PREFIX,
-  PRIVATE_ENDPOINT_KEY_PREFIX,
   parseExtensionPoint,
   SDK_VERSION,
   type StaticExtensionManifest,
@@ -6057,7 +6056,30 @@ export class ExtensionHost {
         this.warnConnectionBudget();
         // abort-any(cached): built once when an isolated instance is set up; lives as long as the
         // instance
+        const slots = this.personalSlots;
+        const storageAdmission =
+          pin && personalStorage && slots && this.profile
+            ? this.profile.bindStorage(
+                pin,
+                personalStorage.generation,
+                this.config.get().roles[0] ?? "",
+                {
+                  checkGrant: () => checkWarmGrant(),
+                  serving: () =>
+                    current() &&
+                    this.personalSlots === slots &&
+                    active !== undefined &&
+                    !this.drainingInstances.has(active) &&
+                    !this.predecessors.has(active) &&
+                    active.personalStorage === pin &&
+                    active.personalStorageGeneration === personalStorage.generation &&
+                    !!active.storageReady?.(),
+                },
+              )
+            : undefined;
+        if (pin && !storageAdmission) throw new Error("Missing personal storage admission");
         manifest = await isolatedRevision({
+          storageAdmission,
           storageGate,
           staged: true,
           beforeBind: stage
@@ -6505,7 +6527,9 @@ export class ExtensionHost {
       );
       const configHash = deploymentConfigHash(schema, next);
       const replacement = { ...spec, config: next, configHash };
-      if (changed.every((p) => hot.has(p))) {
+      // The personal signing snapshot belongs to one instance. Close its gate and
+      // retire that generation even when the package describes a field as hot.
+      if (!inst.personalStorage && changed.every((p) => hot.has(p))) {
         this.cancelWarmCutover(plugin);
         this.specs.set(plugin, replacement);
         inst.updateConfig(next, configHash);

@@ -68,6 +68,23 @@ const candidate = {
   files,
 } as unknown as StorageCandidate;
 describe("personal storage", () => {
+  it("cannot bind a cleanup owner to the same pin on a generic profile", async () => {
+    const lease = new DeploymentProfileLease({
+      acquire: async () => "1",
+      release: async () => {},
+    } as unknown as ProfileStore);
+    await lease.start(["available", identity.npm, identity.version, identity.integrity].join(":"));
+    try {
+      expect(() =>
+        lease.bindStorage(identity, 1, "api", {
+          serving: () => true,
+          checkGrant: async () => true,
+        }),
+      ).toThrow(/cleanup authority/);
+    } finally {
+      await lease.stop(true);
+    }
+  });
   it("never interprets incomplete or mixed cleanup intentions as a whole revoke", () => {
     const p = {
       singleton: true,

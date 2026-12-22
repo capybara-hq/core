@@ -49,6 +49,14 @@ function sameFence(p: Policy, f: CleanupFence) {
     p.alias === f.alias
   );
 }
+function sameConfiguration(p: Policy, b: CleanupBinding) {
+  return (
+    p.alias === b.alias &&
+    p.policy_digest === b.policy_digest &&
+    p.key_id === b.key_id &&
+    p.credential_tag === b.credential_tag
+  );
+}
 function matches(p: Policy, b: CleanupBinding) {
   return (
     p.deployment === b.deployment &&
@@ -59,10 +67,7 @@ function matches(p: Policy, b: CleanupBinding) {
     p.sha256 === b.sha256 &&
     p.tree_digest === b.tree_digest &&
     p.grant_generation === b.grant_generation &&
-    p.alias === b.alias &&
-    p.policy_digest === b.policy_digest &&
-    p.key_id === b.key_id &&
-    p.credential_tag === b.credential_tag
+    sameConfiguration(p, b)
   );
 }
 
@@ -289,8 +294,48 @@ export class StorageCleanupPolicy {
           old.grant_generation < b.grant_generation,
       );
     }
+    const rotating = !sameConfiguration(old, b);
+    if (rotating) {
+      // Only a deliberate withdrawal of the preceding release qualifies. The profile
+      // transaction owns all leases and this policy lock excludes new reservations.
+      // An expired row is not proof of a successful drain.
+      requireProof(
+        upgrade &&
+          old.state === "disabled" &&
+          old.cause === "withdrawal" &&
+          old.grant_generation === install.approved_generation &&
+          BigInt(old.unknown_through) < BigInt(old.epoch) - 1n &&
+          !(await this.kdb.db
+            .selectFrom("extension_profile_leases")
+            .select("incarnation")
+            .executeTakeFirst()) &&
+          !(await this.kdb.db
+            .selectFrom("extension_storage_cleanup_attempts")
+            .select("operation")
+            .executeTakeFirst()),
+      );
+    }
     const next = await this.settle();
     requireProof(next?.state === "disabled" && BigInt(next.epoch) > BigInt(old.epoch));
+    if (rotating) {
+      // The profile and live grant pin the migration target. Preserve the predecessor
+      // revision and generation for checking the old receipt on a repeated reopen.
+      await this.kdb.db
+        .updateTable("extension_storage_cleanup_policy")
+        .set({
+          credential_tag: b.credential_tag,
+          key_id: b.key_id,
+          alias: b.alias,
+          policy_digest: b.policy_digest,
+          epoch: sql`epoch+1`,
+          credential_generation: sql`credential_generation+1`,
+        })
+        .where("singleton", "=", true)
+        .where("state", "=", "disabled")
+        .where("epoch", "=", next.epoch)
+        .returning("epoch")
+        .executeTakeFirstOrThrow();
+    }
     return true;
   }
 
@@ -305,6 +350,28 @@ export class StorageCleanupPolicy {
       requireProof(
         observed && observed.epoch === expectedEpoch && observed.deployment === binding.deployment,
       );
+      if (!sameConfiguration(observed, binding)) {
+        // A migration may only be completed under the configuration that admitted it.
+        requireProof(
+          observed.version === binding.version &&
+            observed.sha256 === binding.sha256 &&
+            observed.sha512 === binding.sha512,
+        );
+        // Profile approval has locked and pruned all leases. Changing routes or signing
+        // material requires prior withdrawal and a drain, including outstanding attempts.
+        requireProof(
+          observed.state === "disabled" &&
+            !(await db
+              .selectFrom("extension_profile_leases")
+              .select("incarnation")
+              .executeTakeFirst()) &&
+            !(await db
+              .selectFrom("extension_storage_cleanup_attempts")
+              .select("operation")
+              .where("expires_at", ">", sql<Date>`clock_timestamp()`)
+              .executeTakeFirst()),
+        );
+      }
     }
     const previous = await this.settle();
     const state = pending ? "pending" : installing || awaitingMigration ? "installing" : "enabled";

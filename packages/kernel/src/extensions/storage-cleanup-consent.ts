@@ -1,4 +1,5 @@
 import { createHash, createHmac } from "node:crypto";
+import type { PluginExtensionSection } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import type { Keyring } from "../ctx/secrets.js";
 import { audit } from "../identity/audit.js";
@@ -138,21 +139,45 @@ export class StorageCleanupConsent {
   }
 
   /** No raw config, signing key or comparison tag crosses the operator boundary. */
-  async snapshot(schemaInput: unknown) {
+  async snapshot(schemaInput: unknown, signing?: unknown) {
     try {
       const { schema, stored, startup, merged, cfg } = await this.effective(schemaInput);
       const deployment = cfg.deployment.id;
       const parsed = parseLoadGate(schema, merged);
       if (!deployment || !parsed.success) throw new CleanupFenceError();
       const value = reviewedStorageConfig(schema, parsed.data);
+      if (signing !== undefined && canonicalJson(value) !== canonicalJson(signing))
+        throw new CleanupFenceError();
       const scope = deploymentCleanupScope({
         ...cfg,
         extensionConfig: { [STORAGE_PLUGIN]: value },
       });
       const clause = storageCleanupReview(scope);
       const key = this.keyring.deriveKey("personal-storage-cleanup-v1");
+      const files = this.config.extensionFiles
+        .filter((p) => p === STORAGE_PLUGIN || p.startsWith(`${STORAGE_PLUGIN}.`))
+        .sort();
+      const { httpsProxy, noProxy, proxyResolvesNames, allowPrivateHosts, allowInsecureLoopback } =
+        cfg.net;
+      const transport = {
+        httpsProxy,
+        noProxy,
+        proxyResolvesNames,
+        allowPrivateHosts,
+        allowInsecureLoopback,
+      };
       const tag = createHmac("sha256", key.current)
-        .update(canonicalJson({ deployment, plugin: STORAGE_PLUGIN, startup, stored, value }))
+        .update(
+          canonicalJson({
+            deployment,
+            plugin: STORAGE_PLUGIN,
+            files,
+            startup,
+            stored,
+            value,
+            transport,
+          }),
+        )
         .digest("hex");
       return {
         deployment,
@@ -164,6 +189,116 @@ export class StorageCleanupConsent {
     } catch {
       throw new CleanupFenceError();
     }
+  }
+
+  /** Use a separate commit so a failed bootstrap cannot undo the credential fence. */
+  @Transactional({ propagation: "requires_new" })
+  async checkStartup() {
+    return (await this.checkReplica()).valid;
+  }
+
+  /** The caller must return normally on disagreement, without creating a lease. */
+  @Transactional({ propagation: "mandatory" })
+  async checkReplica(expected?: { pin: PersonalStorageIdentity; signing: unknown }) {
+    await this.lockBatch([]);
+    const p = await this.policy.current();
+    // Pending has no installed schema and cannot serve. Acquisition requires installation.
+    // A withdrawn binding still constrains new leases. Otherwise a mismatched
+    // replica could outlive withdrawal and share a later same-config approval.
+    if (!p || p.state === "pending") return { valid: true };
+    // During a deferred upgrade the disabled policy keeps the predecessor's receipt.
+    // Parse the new signing configuration with the installed target's reviewed schema.
+    const installed =
+      p.state === "disabled"
+        ? await this.kdb.db
+            .selectFrom("extension_installs")
+            .select(["version", "sha256", "approved_sha512", "migrated_sha"])
+            .where("name", "=", STORAGE_PLUGIN)
+            .where("source", "=", "bootstrap")
+            .where("required", "=", true)
+            .where("candidate_version", "is", null)
+            .whereRef("approved_version", "=", "version")
+            .executeTakeFirst()
+        : undefined;
+    const upgrading = installed && installed.version !== p.version;
+    if (
+      upgrading &&
+      (!installed.approved_sha512 ||
+        (installed.migrated_sha !== p.sha256 && installed.migrated_sha !== installed.sha256))
+    )
+      return { valid: false };
+    const pkg = await this.kdb.db
+      .selectFrom("extension_packages")
+      .select(["section", "package_name"])
+      .where("name", "=", STORAGE_PLUGIN)
+      .where("version", "=", upgrading ? installed.version : p.version)
+      .where("sha256", "=", upgrading ? installed.sha256 : p.sha256)
+      .where("sha512", "=", upgrading ? (installed.approved_sha512 ?? "") : p.sha512)
+      .where("blob_store", "=", "pg")
+      .executeTakeFirst();
+    const section = pkg?.section as PluginExtensionSection | undefined;
+    if (
+      expected &&
+      (pkg?.package_name !== expected.pin.npm ||
+        section?.entry !== expected.pin.entry ||
+        p.sha256 !== expected.pin.sha256 ||
+        p.version !== expected.pin.version ||
+        p.tree_digest !== expected.pin.treeDigest ||
+        expected.pin.integrity !== `sha512-${Buffer.from(p.sha512, "hex").toString("base64")}`)
+    )
+      throw new CleanupFenceError();
+    const local = await this.snapshot(section?.configSchemas?.deployment, expected?.signing).catch(
+      () => undefined,
+    );
+    if (
+      local &&
+      local.deployment === p.deployment &&
+      local.alias === p.alias &&
+      local.key_id === p.key_id &&
+      local.credential_tag === p.credential_tag &&
+      local.policy_digest === p.policy_digest
+    )
+      return { valid: true, policy: p };
+    if (p.state === "disabled") return { valid: false };
+    await this.kdb.db
+      .insertInto("extension_storage_cleanup_changes")
+      .values({ kind: "credential" })
+      .execute();
+    return { valid: false };
+  }
+
+  /** Commit any divergence independently. reserve() compares this exact snapshot again. */
+  @Transactional({ propagation: "requires_new" })
+  private async capture(pin: PersonalStorageIdentity, signing: unknown) {
+    return (await this.checkReplica({ pin, signing })).policy;
+  }
+
+  async reserve(
+    pin: PersonalStorageIdentity,
+    generation: number,
+    role: string,
+    lease: { incarnation: string; profile_generation: string },
+    signing: unknown,
+    remainingMs: number,
+  ) {
+    const cfg = this.config.get();
+    if (
+      !cfg.extensionHost.personalStorage ||
+      cfg.extensionHost.isolation ||
+      cfg.roles.length !== 1 ||
+      cfg.roles[0] !== role ||
+      !["api", "worker", "gateway"].includes(role) ||
+      !signing
+    )
+      throw new CleanupFenceError();
+    const p = await this.capture(pin, signing);
+    if (
+      p?.state !== "enabled" ||
+      p.profile_generation !== lease.profile_generation ||
+      p.grant_generation !== generation
+    )
+      throw new CleanupFenceError();
+    return this.policy.reserve({ ...p, ...lease }, remainingMs);
   }
 
   @Transactional({ propagation: "mandatory" })

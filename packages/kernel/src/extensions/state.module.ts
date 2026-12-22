@@ -5,7 +5,6 @@ import { OrgLockModule } from "../orgs/org-lock.js";
 import { StorageModule } from "../storage/storage.module.js";
 import { ExtensionBlobs } from "./blobs.js";
 import { ExtensionDbLogins } from "./db-logins.js";
-import { DeploymentProfileLease, ProfileStore } from "./deployment-profile.js";
 import { EffectiveConfigs } from "./effective-config.js";
 import { ExtensionInstalls } from "./installs.js";
 import { IsolationStatusReader, ReplicaIsolationStore } from "./isolated/status.js";
@@ -33,8 +32,6 @@ import { ReplicaStatusStore } from "./sources.js";
     ClientModule,
   ],
   providers: [
-    ProfileStore,
-    DeploymentProfileLease,
     ExtensionBlobs,
     ExtensionInstalls,
     EffectiveConfigs,
@@ -50,8 +47,6 @@ import { ReplicaStatusStore } from "./sources.js";
   ],
   exports: [
     ExtensionRegistryModule,
-    ProfileStore,
-    DeploymentProfileLease,
     ExtensionBlobs,
     ExtensionInstalls,
     EffectiveConfigs,
