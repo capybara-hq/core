@@ -23,18 +23,21 @@ function CountField({
   disabled: boolean;
   onChange(value: number): void;
 }) {
-  const [draft, setDraft] = useState<string | null>(null);
+  const [draft, setDraft] = useState<{ text: string; original: number } | null>(null);
   return (
     <Field label={label}>
       <Input
-        value={draft ?? String(value)}
+        value={draft?.text ?? String(value)}
         inputMode="numeric"
         disabled={disabled}
         onChange={(e) => {
           const text = e.target.value;
-          setDraft(text);
+          const original = draft?.original ?? value;
+          setDraft({ text, original });
           const count = Number(text);
-          if (/^\d+$/.test(text) && count >= 2 && count <= 32) onChange(count);
+          // Reject the entire edit if a later digit invalidates a previously valid prefix.
+          const next = /^\d+$/.test(text) && count >= 2 && count <= 32 ? count : original;
+          if (next !== value) onChange(next);
         }}
         onBlur={() => setDraft(null)}
       />

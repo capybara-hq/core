@@ -1,4 +1,6 @@
+import { sql } from "kysely";
 import type { EventPayload } from "../conversations/events.js";
+import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import type { KernelDb } from "../infra/database/kernel-db.js";
 import type { QuestionsService } from "../tools/questions.service.js";
 import { resolveLoopSettings } from "./compaction-settings.service.js";
@@ -17,6 +19,36 @@ export type LoopGuard = (
   ctx: LoopContext,
   boundary: LoopBoundary,
 ) => Promise<LoopFingerprint[] | WaitingFor | "stop">;
+
+/** Compare archived content without fetching large outputs or attachment bytes into the worker. */
+async function resultIdentities(
+  db: KernelSchemaDb,
+  ctx: LoopContext,
+  results: EventPayload<"tool_result">[],
+) {
+  const ids = new Map<string,string>();
+  const outputs = results.flatMap(r => r.outputId ? [r.outputId] : []);
+  if (outputs.length) {
+    const rows = await db.selectFrom("tool_outputs")
+      .select(["id", sql<string>`encode(sha256(convert_to(content,'UTF8')), 'hex')`.as("digest")])
+      .where("org_id", "=", ctx.orgId)
+      .where("conversation_id", "=", ctx.conversationId)
+      .where("id", "in", outputs)
+      .execute();
+    for (const row of rows) ids.set(row.id,row.digest);
+  }
+  const images = results.flatMap(r => r.media?.map(m=>m.attachmentId) ?? []);
+  if (images.length) {
+    const rows = await db.selectFrom("attachments")
+      .select(["id","etag"])
+      .where("org_id","=",ctx.orgId)
+      .where("conversation_id","=",ctx.conversationId)
+      .where("id","in",images)
+      .execute();
+    for (const row of rows) if (row.etag) ids.set(row.id,row.etag);
+  }
+  return ids;
+}
 
 // Only the previous completed tool batch is read. A checkpoint retains the last 64
 // fingerprints (32 pairs), never text or tool input. Retrying prepare starts with the
@@ -40,10 +72,12 @@ async function completedStep(
     .where("type", "=", "tool_result")
     .orderBy("seq")
     .execute();
-  return fingerprintStep(
-    assistant.payload,
-    rows.map((row) => row.payload as EventPayload<"tool_result">),
-  );
+  const results = rows.map((row) => row.payload as EventPayload<"tool_result">);
+  // The tools node has already returned done. An id reused across steps can hit a
+  // prior result in the pipeline and leave the new batch unpaired. Never redispatch.
+  if (assistant.payload.content.filter(b=>b.type==="tool_call").length !== results.length)
+    throw new RunError("run.provider_error", "The model returned duplicate or unmatched tool call identifiers.");
+  return fingerprintStep(assistant.payload,results,await resultIdentities(deps.db,ctx,results));
 }
 
 export function liveLoopGuard(

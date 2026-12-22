@@ -326,6 +326,10 @@ describe("Loop detection settings", () => {
     await user.tab();
     expect(field.value).toBe("5");
     await user.clear(field);
+    await user.type(field, "33");
+    await user.tab();
+    expect(field.value).toBe("5");
+    await user.clear(field);
     await user.type(field, "8");
     await user.click(screen.getByRole("button", { name: en.admin.settings.save }));
     await waitFor(() =>
