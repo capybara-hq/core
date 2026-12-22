@@ -68,6 +68,7 @@ async function completedStep(
   const rows = await deps.db
     .selectFrom("conversation_events")
     .select("payload")
+    .where("org_id", "=", ctx.orgId)
     .where("conversation_id", "=", ctx.conversationId)
     .where("run_id", "=", ctx.runId)
     .where("seq", ">", String(assistant.seq))
