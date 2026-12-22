@@ -161,6 +161,14 @@ export class DeploymentProfileLease {
   drainStorage(ms: number) {
     return this.owners.drain(ms);
   }
+  // The watchdog and every renewal must use the same clocks and timer handles
+  // for the lifetime of this lease, even if the global timers are replaced.
+  private readonly clock = {
+    now: performance.now.bind(performance),
+    wall: Date.now,
+    setTimeout,
+    clearTimeout,
+  };
   private heartbeat?: NodeJS.Timeout;
   private watchdog?: NodeJS.Timeout;
   private deadline = 0;
@@ -175,8 +183,8 @@ export class DeploymentProfileLease {
     @Inject(KERNEL_LOGGER) private readonly log?: KernelLogger,
   ) {}
   async start(profile: string) {
-    const started = performance.now(),
-      wall = Date.now();
+    const started = this.clock.now(),
+      wall = this.clock.wall();
     this.current = await this.store.acquire(profile, this.incarnation);
     this.profile = profile;
     this.arm(started, wall);
@@ -247,22 +255,23 @@ export class DeploymentProfileLease {
     this.deadline = started + FENCE_DEADLINE_MS;
     this.wallDeadline = wall + FENCE_DEADLINE_MS;
     this.assertFresh();
-    clearTimeout(this.watchdog);
-    this.watchdog = setTimeout(
-      () => this.close(),
-      Math.min(this.deadline - performance.now(), this.wallDeadline - Date.now()),
-    ).unref();
-    this.heartbeat = setTimeout(
-      () => void this.renew().catch(() => this.close()),
-      GRANT_EPOCH_POLL_MS,
-    ).unref();
+    this.clock.clearTimeout(this.watchdog);
+    this.watchdog = this.clock
+      .setTimeout(
+        () => this.close(),
+        Math.min(this.deadline - this.clock.now(), this.wallDeadline - this.clock.wall()),
+      )
+      .unref();
+    this.heartbeat = this.clock
+      .setTimeout(() => void this.renew().catch(() => this.close()), GRANT_EPOCH_POLL_MS)
+      .unref();
   }
   assertFresh() {
     if (
       this.signal.aborted ||
       !this.current ||
-      performance.now() >= this.deadline ||
-      Date.now() >= this.wallDeadline
+      this.clock.now() >= this.deadline ||
+      this.clock.wall() >= this.wallDeadline
     ) {
       this.close();
       throw new Error("Deployment profile lease is unavailable");
@@ -271,9 +280,9 @@ export class DeploymentProfileLease {
   async renew() {
     try {
       this.assertFresh();
-      clearTimeout(this.heartbeat);
-      const started = performance.now(),
-        wall = Date.now();
+      this.clock.clearTimeout(this.heartbeat);
+      const started = this.clock.now(),
+        wall = this.clock.wall();
       if (!this.current || !this.profile) throw new Error("Missing profile generation");
       await this.store.renew(this.incarnation, this.current, this.profile);
       this.assertFresh();
@@ -284,8 +293,8 @@ export class DeploymentProfileLease {
     }
   }
   private close() {
-    clearTimeout(this.watchdog);
-    clearTimeout(this.heartbeat);
+    this.clock.clearTimeout(this.watchdog);
+    this.clock.clearTimeout(this.heartbeat);
     this.controller.abort();
   }
   /** A failed drain or a lost fence leaves its row until database expiry. */
