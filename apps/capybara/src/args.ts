@@ -26,6 +26,7 @@ export type Command =
       reviewHash?: string;
       /** Also restore the revoked keys of these entries' grants (needs --review-hash). */
       restore?: string[];
+      cleanupEpoch?: string;
     }
   | {
       command: "admin-create";
@@ -93,7 +94,7 @@ export const USAGE = `Usage:
                                                its batch hash; --print-review prints only the
                                                hash and the bootstrap.approvedReviews entry an
                                                operator can preseed
-  capybara bootstrap approve [--review-hash <hash>] [--restore <plugin>[,…]] [--dir <path>]
+  capybara bootstrap approve [--review-hash <hash>] [--cleanup-epoch <epoch>] [--restore <plugin>[,…]] [--dir <path>]
                          [--manifest <path>] [--extra-manifest <path>]
                                                Grant the reviewed batch in one transaction (a
                                                stale hash is refused); without --review-hash,
@@ -308,6 +309,17 @@ export function parseCli(argv: string[]): Command {
   if (v["print-review"] !== undefined && bootstrapSub !== "review") {
     throw new UsageError("--print-review is only valid for bootstrap review");
   }
+  const cleanupEpoch = v["cleanup-epoch"];
+  if (
+    cleanupEpoch !== undefined &&
+    (bootstrapSub !== "approve" ||
+      !v["review-hash"] ||
+      !/^[1-9][0-9]{0,18}$/.test(cleanupEpoch) ||
+      BigInt(cleanupEpoch) > 9223372036854775807n)
+  )
+    throw new UsageError(
+      "--cleanup-epoch requires bootstrap approve with --review-hash and the current positive decimal cleanup epoch",
+    );
   const extensionsApprove = command === "extensions" && rest[0] === "approve";
   if (v["review-hash"] !== undefined && bootstrapSub !== "approve" && !extensionsApprove) {
     throw new UsageError(
@@ -579,6 +591,7 @@ export function parseCli(argv: string[]): Command {
       ...paths,
       ...(reviewHash !== undefined && { reviewHash }),
       ...(restore !== undefined && { restore }),
+      ...(cleanupEpoch !== undefined && { cleanupEpoch }),
     };
   }
   if (rest.length > 0) throw new UsageError(`unexpected argument "${rest[0]}"`);
@@ -652,6 +665,7 @@ function parse(argv: string[]) {
       "print-review": { type: "boolean" },
       "review-hash": { type: "string" },
       restore: { type: "string" },
+      "cleanup-epoch": { type: "string" },
       "acknowledge-full-access": { type: "string" },
       "compose-dir": { type: "string" },
       "pg-socket": { type: "string" },

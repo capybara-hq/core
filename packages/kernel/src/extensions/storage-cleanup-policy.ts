@@ -115,12 +115,34 @@ export class StorageCleanupPolicy {
     return this.current();
   }
 
+  // Compare the caller's epoch before this transaction's own grant and profile
+  // changes are folded into a new fence. Hold both locks through settlement.
+  private async lockBeforeSettlement() {
+    const db = this.kdb.db;
+    requireProof(
+      (await sql`select 1 from capybara.extension_grant_epoch where id=1 for update`.execute(db))
+        .rows.length,
+    );
+    return db
+      .selectFrom("extension_storage_cleanup_policy")
+      .selectAll()
+      .where("singleton", "=", true)
+      .forUpdate()
+      .executeTakeFirst();
+  }
+
   /** The review transaction has locked all affected installs, grants and the profile. */
   @Transactional({ propagation: "mandatory" })
   async approve(binding: CleanupBinding, expectedEpoch?: string) {
     const { pending, installing, awaitingMigration, revoked } = await this.authority(binding);
     requireProof(!revoked);
     const db = this.kdb.db;
+    if (expectedEpoch !== undefined) {
+      const observed = await this.lockBeforeSettlement();
+      requireProof(
+        observed && observed.epoch === expectedEpoch && observed.deployment === binding.deployment,
+      );
+    }
     const previous = await this.settle();
     const state = pending ? "pending" : installing || awaitingMigration ? "installing" : "enabled";
     if (previous && expectedEpoch === undefined) {
@@ -139,7 +161,9 @@ export class StorageCleanupPolicy {
         .returningAll()
         .executeTakeFirstOrThrow();
     }
-    requireProof(previous.epoch === expectedEpoch && previous.deployment === binding.deployment);
+    requireProof(
+      expectedEpoch !== undefined && previous.deployment === binding.deployment && !pending,
+    );
     return db
       .updateTable("extension_storage_cleanup_policy")
       .set({
@@ -149,7 +173,7 @@ export class StorageCleanupPolicy {
         epoch: sql`epoch+1`,
         credential_generation: sql`credential_generation+1`,
       })
-      .where("epoch", "=", expectedEpoch)
+      .where("epoch", "=", previous.epoch)
       .returningAll()
       .executeTakeFirstOrThrow();
   }
@@ -158,17 +182,7 @@ export class StorageCleanupPolicy {
    * shared finalizer consumes it. No earlier-stage writes are allowed afterwards. */
   @Transactional({ propagation: "mandatory" })
   async finishAliasWithdrawal(f: CleanupFence) {
-    const db = this.kdb.db;
-    requireProof(
-      (await sql`select 1 from capybara.extension_grant_epoch where id=1 for update`.execute(db))
-        .rows.length,
-    );
-    const before = await db
-      .selectFrom("extension_storage_cleanup_policy")
-      .selectAll()
-      .where("singleton", "=", true)
-      .forUpdate()
-      .executeTakeFirst();
+    const before = await this.lockBeforeSettlement();
     requireProof(before && sameFence(before, f));
     const next = await this.settle();
     requireProof(next && next.state === "disabled" && BigInt(next.epoch) === BigInt(f.epoch) + 1n);

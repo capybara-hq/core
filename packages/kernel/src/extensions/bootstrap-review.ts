@@ -55,8 +55,8 @@ import {
   RevisionGrantError,
   type RevisionIdentity,
 } from "./revision-grants.js";
+import { StorageCleanupConsent } from "./storage-cleanup-consent.js";
 import {
-  deploymentCleanupScope,
   type StorageCleanupReview,
   type StorageCleanupScope,
   storageCleanupReview,
@@ -181,6 +181,7 @@ export interface BootstrapReviewEntry {
 
 export interface BootstrapReview {
   cleanup?: StorageCleanupReview;
+  cleanupEpoch?: string;
   /** `bootstrap:v<contract>:<sha256 hex>`. */
   hash: string;
   host: BootstrapProfile;
@@ -616,6 +617,7 @@ export class BootstrapReviewService {
     @Inject(KERNEL_APP_OPTIONS)
     private readonly appOptions?: KernelIsolationTestSeams,
     @Optional() @Inject(ProfileStore) private readonly profiles?: ProfileStore,
+    @Inject(StorageCleanupConsent) private readonly consent?: StorageCleanupConsent,
   ) {}
 
   /**
@@ -776,11 +778,14 @@ export class BootstrapReviewService {
     const host = await this.host();
     const entries: BootstrapReviewEntry[] = [];
     for (const input of inputs) entries.push(await this.entry(input, host, "operator"));
-    return reviewedBatch(
-      host,
-      entries,
-      host === "personal_storage" ? deploymentCleanupScope(this.config.get()) : undefined,
-    );
+    if (host !== "personal_storage") return reviewedBatch(host, entries);
+    if (!this.consent)
+      throw new BootstrapReviewError("incomplete", "Personal storage requires a cleanup review");
+    const epoch = await this.consent.epoch();
+    return {
+      ...reviewedBatch(host, entries, await this.consent.scope(inputs)),
+      ...(epoch && { cleanupEpoch: epoch }),
+    };
   }
 
   private async entry(
@@ -966,10 +971,15 @@ export class BootstrapReviewService {
      * the named entries' grants serve again. Each name must be an entry the review shows with
      * revoked keys; the batch hash binds what is revoked.
      */
-    opts: { restore?: readonly string[] } = {},
+    opts: { restore?: readonly string[]; cleanupEpoch?: string } = {},
   ): Promise<BootstrapApproval> {
     // One batch approval at a time: replicas applying the same preseed do not audit twice
     await this.xactLock.lock("capybara.bootstrap-approve");
+    if ((await this.host()) === "personal_storage") {
+      if (!this.consent)
+        throw new BootstrapReviewError("incomplete", "Missing personal storage consent service");
+      await this.consent.lockBatch(inputs);
+    }
     const review = await this.review(inputs);
     if (!validProfile(review.host, review.entries))
       throw new BootstrapReviewError(
@@ -1005,18 +1015,49 @@ export class BootstrapReviewService {
         `--restore names ${unknown.join(", ")}, which the review shows with no revoked key; restorable: ${[...restorable.keys()].join(", ") || "none"}`,
       );
     }
-    const { reopened, ...done } = await this.grantAll(review, inputs, via, restore);
-    const store = review.entries.find(
-      (e) => e.name === STORAGE_PLUGIN && e.origin === "manifest" && e.required,
-    );
     if (
-      this.profiles &&
-      store &&
-      (via === "cli" || done.granted.some((g) => g.name === STORAGE_PLUGIN))
-    ) {
-      await this.profiles.approve(await profileKey(review.host), review.hash);
+      opts.cleanupEpoch !== undefined &&
+      (via !== "cli" || !review.cleanup || review.cleanupEpoch !== opts.cleanupEpoch)
+    )
+      throw new BootstrapReviewError(
+        "stale",
+        "Read the current personal cleanup epoch and review again",
+      );
+    const { reopened, ...done } = await this.grantAll(review, inputs, via, restore);
+    const finish = async () => {
+      const store = review.entries.find(
+        (e) => e.name === STORAGE_PLUGIN && e.origin === "manifest" && e.required,
+      );
+      if (
+        this.profiles &&
+        store &&
+        (via === "cli" || done.granted.some((g) => g.name === STORAGE_PLUGIN))
+      ) {
+        await this.profiles.approve(await profileKey(review.host), review.hash);
+      }
+      if (review.host === "personal_storage") {
+        // A key restore is never implicit cleanup consent. Its queued changes
+        // invalidate the former authority even when the revision stays live.
+        if (restore.length && opts.cleanupEpoch === undefined) return;
+        if (!this.consent || !this.profiles || !review.cleanup || !store?.display?.personalStorage)
+          throw new BootstrapReviewError(
+            "incomplete",
+            "Missing personal storage approval evidence",
+          );
+        await this.consent.approve(
+          inputs,
+          store.display.personalStorage,
+          review.cleanup,
+          review.hash,
+          via,
+          opts.cleanupEpoch,
+        );
+      }
+    };
+    if (restore.length === 0) {
+      await finish();
+      return done;
     }
-    if (restore.length === 0) return done;
     // read again: a generation this approval just opened carries the revocations it restores
     const after = new Map((await this.review(inputs)).entries.map((e) => [e.name, e] as const));
     const restored: NonNullable<BootstrapApproval["restored"]> = [];
@@ -1093,6 +1134,7 @@ export class BootstrapReviewService {
         await this.promoteIfRunning(revision);
       }
     }
+    await finish();
     // an entry restored here is not also reported as left revoked
     const back = new Set(restored.map((r) => r.name));
     return {

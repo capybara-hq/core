@@ -316,6 +316,12 @@ export function reviewLines(review: BootstrapReview, gate: BootstrapStartGate): 
         "The independent private route grant can be withdrawn even after the extension is revoked.",
       );
     out.push(JSON.stringify(review.cleanup), "");
+    if (review.cleanupEpoch)
+      out.push(
+        `Cleanup epoch: ${review.cleanupEpoch}`,
+        `To replace or restore cleanup consent: capybara bootstrap approve --review-hash ${review.hash} --cleanup-epoch ${review.cleanupEpoch}`,
+        "",
+      );
   }
   for (const e of review.entries) {
     const role =
@@ -441,7 +447,7 @@ export async function runBootstrapReview(
  * Exit code 0 (also when nothing was left to grant), 1 when refused or failed.
  */
 export async function runBootstrapApprove(
-  opts: BootstrapReviewOpts & { reviewHash?: string; restore?: string[] },
+  opts: BootstrapReviewOpts & { reviewHash?: string; restore?: string[]; cleanupEpoch?: string },
   log: KernelLogger,
   env: NodeJS.ProcessEnv,
   io: BootstrapIo = { stdout: process.stdout, stderr: process.stderr },
@@ -462,7 +468,10 @@ export async function runBootstrapApprove(
       }
       const done = await cli.bootstrapReview.approve(inputs, hash, via, {
         ...(opts.restore !== undefined && { restore: opts.restore }),
+        ...(opts.cleanupEpoch !== undefined && { cleanupEpoch: opts.cleanupEpoch }),
       });
+      if (opts.cleanupEpoch)
+        io.stdout.write(`Reviewed personal storage cleanup at epoch ${opts.cleanupEpoch}.\n`);
       for (const g of done.granted) {
         io.stdout.write(`${g.name} ${g.version}: approved (grant generation ${g.generation})\n`);
       }

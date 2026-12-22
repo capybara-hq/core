@@ -285,6 +285,17 @@ describe("parseCli", () => {
     expect(() => parseCli(["extensions", "list", "x"])).toThrow(/unexpected argument/);
   });
 
+  it("requires an explicit bootstrap hash and a lossless cleanup epoch", () => {
+    const hash = "bootstrap:v1:" + "0".repeat(64);
+    const args = ["bootstrap", "approve", "--review-hash", hash, "--cleanup-epoch"];
+    expect(parseCli([...args, "9007199254740993"])).toMatchObject({
+      cleanupEpoch: "9007199254740993",
+    });
+    for (const invalid of ["0", "1.5", "01", "9223372036854775808"])
+      expect(() => parseCli([...args, invalid])).toThrow(UsageError);
+    for (const prefix of [["bootstrap", "approve"], ["bootstrap", "review"], ["start"]])
+      expect(() => parseCli([...prefix, "--cleanup-epoch", "1"])).toThrow(UsageError);
+  });
   it("bootstrap review [--print-review] and approve [--review-hash]", () => {
     const hash = `bootstrap:v1:${"a".repeat(64)}`;
     expect(parseCli(["bootstrap", "review"])).toEqual({
