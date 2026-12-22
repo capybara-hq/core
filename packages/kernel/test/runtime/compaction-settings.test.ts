@@ -334,7 +334,7 @@ describe("Run loop detection", () => {
     const org = await orgsFor(raw, platform, apiTokensFor(raw)).create({ name: "Loop" }, owner);
     await createOrg("other-loop-org");
     const service = orgSettingsFor(raw, () => ({}));
-    const read = (id = org.id) => resolveLoopSettings(platform, db, id);
+    const read = (id = org.id) => resolveLoopSettings(db, id);
     await platform.update({ loopDetection: { sameToolThreshold: 10 } }, owner.id);
     await service.update(org.id, { loopDetection: { enabled: false } }, owner.id);
     await service.update(org.id, { loopDetection: { sameToolThreshold: 2 } }, owner.id);

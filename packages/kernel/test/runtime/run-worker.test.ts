@@ -13,6 +13,7 @@ import { runOutsideTransaction } from "../../src/infra/database/transaction-host
 import { createLogger, type KernelLogger } from "../../src/log.js";
 import { ModelPurposesService } from "../../src/models/purposes.js";
 import { LangGraphLoop } from "../../src/runtime/langgraph-loop.js";
+import { Waits } from "../../src/runtime/waits.js";
 import type { AgentLoop, LoopContext, LoopOutcome } from "../../src/runtime/loop.js";
 import {
   type ModelStepDeps,
@@ -552,7 +553,7 @@ describe.each(LOOPS)("RunWorker（%s）", (_name, loopFactory) => {
   it("no step or duration limit by default: a run goes past 50 steps without a step-limit reminder or wrap-up, and ends when the model stops calling tools", async () => {
     await worker();
     const { orgId, convId } = await setup(LOOPER);
-    await postMessage(req, orgId, convId, "loop:0");
+    await postMessage(req, orgId, convId, "sequence:0");
     await waitFor(
       async () =>
         (await eventsOf(db, convId)).filter((e) => e.type === "assistant_message").length >= 55
@@ -1029,6 +1030,37 @@ async function orphanRunning(convId: string, triggerSeq: number): Promise<string
 describe("RunWorker（默认 loop、R29 失败与孤儿运行）", () => {
   beforeAll(() => {
     defaultLoop = langgraph;
+  });
+
+  it("expires a loop before absorbing an interjection and leaves that message for the next run", async () => {
+    const paused = gate();
+    const resume = gate();
+    const kernel = await worker({}, {
+      loop: (deps, checkpoints) => new LangGraphLoop(checkpoints, deps, {
+        async afterModelStep(_run, step) {
+          if (step === 4) {
+            paused.open();
+            await resume.promise;
+          }
+        },
+      }),
+    });
+    const { orgId, convId } = await setup(LOOPER);
+    await postMessage(req, orgId, convId, "loop:0");
+    await paused.promise;
+    const next = await postMessage(req, orgId, convId, "hello").finally(() => resume.open());
+    const asked = await waitForEvent(db, convId, e => e.type === "question_asked");
+    if (asked.type !== "question_asked") throw new Error("missing decision");
+    const id = asked.payload.questionId;
+    await waitFor(async () => (await runsOf(db,convId))[0]?.status === "waiting", 10000, "loop wait");
+    await sql`UPDATE capybara.questions SET expires_at = now() WHERE id = ${id}`.execute(raw);
+    await withOrgScope(orgId, () => kernel.app.get(Waits).expire("input", id));
+    const terms = await waitForTerminal(db,convId,2);
+    expect(terms[0]).toMatchObject({ type: "run_failed", payload:{error:{code:"run.loop_detected"}} });
+    expect(terms[1]).toMatchObject({ type: "run_finished", payload:{consumedUpToSeq:next} });
+    const events = await eventsOf(db,convId);
+    expect(events.filter(e=>e.type==="tool_result")).toHaveLength(4);
+    expect(events.filter(e=>e.type==="assistant_message").map(textOf).at(-1)).toBe("You said: hello");
   });
 
   it("不传 loop 的 worker 内核默认用 LangGraphLoop；运行结束后该 thread 的 checkpoint 全部删除", async () => {

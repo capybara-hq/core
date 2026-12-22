@@ -964,6 +964,42 @@ describe("reconstructRequest：基线零漂移", () => {
     await expectZeroDrift(conv, await snapshotOf(conv));
   });
 
+  it("a channel loop fails before the next request and the next turn replays its outcome note", async () => {
+    reset();
+    const agentId = await createAgent(
+      { provider: "model-looper", model: "loop-1" },
+      { tools: PROBE_TOOLS },
+    );
+    const conv = await createConv(owner, orgId, agentId);
+    await db
+      .updateTable("orgs")
+      .set({
+        settings: sql`settings || '{"loopDetection":{"repeatedErrorThreshold":2,"sameToolThreshold":2}}'::jsonb`,
+      })
+      .where("id", "=", orgId)
+      .execute();
+    try {
+      await sql`update capybara.conversations set source='channel_dm' where id=${conv}`.execute(db);
+      await postMessage(owner, orgId, conv, "loop:0");
+      const [end] = await waitForTerminal(db, conv, 1);
+      expect(end).toMatchObject({
+        type: "run_failed",
+        payload: { error: { code: "run.loop_detected" } },
+      });
+      expect(sent).toHaveLength(2);
+      await postMessage(owner, orgId, conv, "done");
+      await waitForTerminal(db, conv, 2);
+      expect(JSON.stringify(sent.at(-1)?.messages)).toContain("repeating without progress");
+      await expectZeroDrift(conv, await snapshotOf(conv));
+    } finally {
+      await db
+        .updateTable("orgs")
+        .set({ settings: sql`settings - 'loopDetection'` })
+        .where("id", "=", orgId)
+        .execute();
+    }
+  });
+
   it("a question skipped by a message: the skipped result, then the message; zero drift and equal to what the provider received", async () => {
     reset();
     const agentId = await createAgent(

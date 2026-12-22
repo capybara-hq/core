@@ -30,6 +30,10 @@ export interface LoopContext {
    */
   shutdown: AbortSignal;
   sink: StreamSink;
+  /** Restore the last durable cursor before a guard can end this run without absorbing new input. */
+  restoreConsumed?(seq: number): void;
+  /** Only live web chat roots triggered by a person's message may ask to continue. */
+  humanRoot?: boolean;
   /**
    * 下一个步骤间隙要吸收的事件：返回 seq > afterSeq 的可吸收事件（`user_message`、
    * `background_task_finished` 与 `subagent_delivery`, `isAbsorbable`；且只含本轮开始时尚未被消费的，
@@ -126,7 +130,7 @@ export type LoopOutcome =
       kind: "completed" | "max_steps" | "max_duration" | "budget" | "max_output";
       consumedUpToSeq: number;
     }
-  | { kind: "aborted" }
+  | { kind: "aborted"; byAccountId?: string }
   /** 停机：已在步骤边界保存好进度，任务需要回到队列。 */
   | { kind: "interrupted" }
   /** 等待人处理：checkpoint 停在 tools 节点之前，处理后从这里续跑。 */

@@ -517,6 +517,7 @@ export class RunWorker {
         "agent_version",
         "trigger_account_id",
         "trigger_seq",
+        "automation_run_id",
         "started_at",
         "waited_ms",
         "budget_run_id",
@@ -729,6 +730,7 @@ export class RunWorker {
       agent_version: number;
       trigger_account_id: string;
       trigger_seq: string;
+      automation_run_id: string | null;
       started_at: Date | null;
       waited_ms: string;
       budget_run_id: string | null;
@@ -1014,7 +1016,21 @@ export class RunWorker {
       let outcome: LoopOutcome;
       try {
         // abort-any(short): both roots are controllers of this run and end with it
+        const trigger =
+          conv.kind === "chat" && conv.source === "web" && run.automation_run_id === null
+            ? (await this.eventLog.readAfter(conversationId, Number(run.trigger_seq) - 1, 1))[0]
+            : undefined;
         outcome = await this.loop.run({
+          humanRoot:
+            trigger?.type === "user_message" &&
+            trigger.seq === Number(run.trigger_seq) &&
+            trigger.payload.authorAccountId === run.trigger_account_id &&
+            !trigger.payload.schedule &&
+            !trigger.payload.automationEvent &&
+            !trigger.payload.dispatch,
+          restoreConsumed: (seq) => {
+            absorbed = Math.max(absorbed, seq);
+          },
           orgId: conv.org_id,
           conversationId,
           runId,
@@ -1096,7 +1112,7 @@ export class RunWorker {
           await this.finish(conversationId, runId, "aborted", absorbed, {
             type: "run_aborted",
             payload: {
-              byAccountId: abortedBy ?? null,
+              byAccountId: abortedBy === undefined ? outcome.byAccountId ?? null : abortedBy,
               reason: "user",
               ...(abortDetail !== undefined && { detail: abortDetail }),
             },

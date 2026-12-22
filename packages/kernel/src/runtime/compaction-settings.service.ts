@@ -7,6 +7,7 @@ import {
   LOOP_SETTINGS,
   type LoopSettings,
   type PromptCacheSettings,
+  readPlatformLoopSettings,
   SettingsService,
 } from "../identity/settings.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -81,10 +82,9 @@ export class CompactionSettingsService {
 
 /** Live settings at a completed step boundary, before the next absorption. */
 export async function resolveLoopSettings(
-  settings: Pick<SettingsService, "get">,
   db: KernelSchemaDb,
   orgId: string,
 ): Promise<LoopSettings> {
-  const [platform, org] = await Promise.all([settings.get(), readOrgSettings(db, orgId)]);
-  return LOOP_SETTINGS.parse({ ...platform.loopDetection, ...org.loopDetection });
+  const [platform, org] = await Promise.all([readPlatformLoopSettings(db), readOrgSettings(db, orgId)]);
+  return LOOP_SETTINGS.parse({ ...platform, ...org.loopDetection });
 }

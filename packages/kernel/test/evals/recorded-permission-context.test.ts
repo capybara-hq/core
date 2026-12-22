@@ -517,6 +517,9 @@ describe("replay loop deps strip the live recorder (structural)", () => {
     eventLog: {},
     log: {},
     hooks: { live: true },
+    loopGuard: async () => {
+      throw new Error("live loop detection in replay");
+    },
     subagentProgress: async () => {},
     compactionProgress: {},
     skillForks: {},
@@ -535,6 +538,7 @@ describe("replay loop deps strip the live recorder (structural)", () => {
     expect(out.permissionContext).toBe(recorded);
     expect(out.hooks).toBeUndefined();
     expect(out.subagentProgress).toBeUndefined();
+    expect(out.loopGuard).toBeUndefined();
     expect(out.compactionProgress).toBeUndefined();
     expect(out.skillForks).toBeUndefined();
     expect(out.db).toBe("live-db");

@@ -10,6 +10,7 @@ import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { ModelPurposesService } from "../models/purposes.js";
 import { ToolPipeline } from "../tools/pipeline.js";
+import { QuestionsService } from "../tools/questions.service.js";
 import { ToolRegistry } from "../tools/registry.js";
 import { KyselyCheckpointSaver } from "./checkpointer.js";
 import { compactionModelPort } from "./compaction-model.js";
@@ -17,6 +18,7 @@ import { CompactionProgressService } from "./compaction-progress.js";
 import { CompactionSettingsService } from "./compaction-settings.service.js";
 import { LangGraphLoop, type LoopDeps } from "./langgraph-loop.js";
 import type { AgentLoop } from "./loop.js";
+import { liveLoopGuard } from "./loop-guard.js";
 import { PermissionContextRecorder } from "./permission-context.service.js";
 import { ProviderRegistry } from "./providers.js";
 import { StepLog } from "./step-log.js";
@@ -61,6 +63,7 @@ export class RunSteps {
     @Inject(KernelDb) kdb: KernelDb,
     @Inject(EventLog) eventLog: EventLog,
     @Inject(StepLog) stepLog: StepLog,
+    @Inject(QuestionsService) questions: QuestionsService,
     @Inject(ProviderRegistry) registry: ProviderRegistry,
     @Inject(ToolRegistry) tools: ToolRegistry,
     @Inject(KernelConfigService) config: KernelConfigService,
@@ -81,6 +84,7 @@ export class RunSteps {
       get db(): KernelSchemaDb {
         return kdb.db;
       },
+      loopGuard: liveLoopGuard(kdb, eventLog, questions),
       eventLog,
       stepLog,
       registry,
