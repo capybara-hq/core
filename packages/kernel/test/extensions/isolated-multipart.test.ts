@@ -30,8 +30,10 @@ async function fixture(
   alias: string | null = null,
   keep = 75,
   abortStatus = 204,
+  virtual = false,
 ) {
-  const tls = selfSigned([host], ["127.0.0.1"]);
+  const authority = virtual ? `${config.bucket}.${host}` : host;
+  const tls = selfSigned([authority], ["127.0.0.1"]);
   const requests: {
     method?: string | undefined;
     url?: string | undefined;
@@ -54,7 +56,7 @@ async function fixture(
   server.keepAliveTimeout = keep * 1000;
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const port = (server.address() as AddressInfo).port;
-  const ports = new Map([[`${host}:443`, { address: "127.0.0.1", port }]]);
+  const ports = new Map([[`${authority}:${virtual ? 9443 : 443}`, { address: "127.0.0.1", port }]]);
   const ctx = new AbortController();
   const lease = new AbortController();
   const stop = new AbortController();
@@ -91,7 +93,12 @@ async function fixture(
     read: vi.fn(async () => {}),
     event: vi.fn(),
   };
-  const exchange = new ReservedMultipart(net, config, key, guard);
+  const exchange = new ReservedMultipart(
+    net,
+    virtual ? { ...config, endpoint: `https://${host}:9443`, forcePathStyle: false } : config,
+    key,
+    guard,
+  );
   return {
     net,
     requests,
@@ -184,7 +191,7 @@ it.each(["dns", "policy", "claim", "connection", "deadline", "redirect", "alias"
 
 it.each([1, 75])("observes the smaller of the server timeout (%is) and 70s", async (seconds) => {
   await using f = await fixture(valid, 200, null, seconds);
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
   try {
     expect(await f.exchange.create("text/plain")).toBe(id);
     vi.advanceTimersByTime(Math.min(seconds, 70) * 1000 - 1);
@@ -199,7 +206,7 @@ it.each([1, 75])("observes the smaller of the server timeout (%is) and 70s", asy
 });
 it("retains the exclusive socket through a sixty second upload", async () => {
   await using f = await fixture();
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
   try {
     await f.exchange.create("text/plain");
     vi.advanceTimersByTime(60000);
@@ -271,4 +278,53 @@ it("never selects a route from the response or the browser endpoint", async () =
   await f.exchange.abort();
   expect(f.requests[0]?.socket).toBe(f.requests[1]?.socket);
   expect(f.connections()).toBe(1);
+});
+
+it.each(["read", "before claim", "claim", "handoff"] as const)(
+  "does not renew idle eligibility while waiting for %s",
+  async (phase) => {
+    await using f = await fixture(valid, 200, null, 2);
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    try {
+      if (phase === "read")
+        vi.mocked(f.guard.read).mockImplementationOnce(async () => {
+          vi.advanceTimersByTime(2100);
+        });
+      expect(await f.exchange.create("text/plain")).toBe(id);
+      // Simulate a suspended event loop without dispatching the pending timeout.
+      let elapsed = 0;
+      const clock = vi
+        .spyOn(performance, "now")
+        .mockImplementation(() => elapsed + 2100 * (phase === "read" ? 1 : 0));
+      try {
+        if (phase === "before claim") elapsed = 2001;
+        vi.mocked(f.guard.before).mockImplementation(async (method) => {
+          if (phase === "claim" && method === "DELETE") elapsed = 2001;
+        });
+        vi.mocked(f.guard.ready).mockImplementation((method) => {
+          if (phase === "handoff" && method === "DELETE") elapsed = 2001;
+        });
+        await expect(f.exchange.abort()).rejects.toThrow();
+        expect(f.exchange.lost).toBe(true);
+        expect(f.guard.before).toHaveBeenCalledTimes(
+          phase === "read" || phase === "before claim" ? 1 : 2,
+        );
+        expect(f.connections()).toBe(1);
+        expect(f.requests.map((r) => r.method)).toEqual(["POST"]);
+      } finally {
+        clock.mockRestore();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+it("binds a 1024-byte ID to a virtual bucket on a nondefault TLS port", async () => {
+  const full = "é".repeat(512);
+  await using f = await fixture(result(`<UploadId>${full}</UploadId>`), 200, null, 75, 204, true);
+  expect(await f.exchange.create("text/plain")).toBe(full);
+  expect(await f.exchange.abort()).toBe(204);
+  expect(f.connections()).toBe(1);
+  expect(f.requests[0]?.url).toBe("/deployment/prefix/a%20%2B%25.bin?uploads=");
+  expect(f.requests[1]?.url).toContain(`?uploadId=${encodeURIComponent(full)}&`);
 });

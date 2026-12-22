@@ -96,6 +96,7 @@ export class MultipartExchange {
   private id?: string;
   private location?: string;
   private idle?: NodeJS.Timeout;
+  private idleUntil = Number.POSITIVE_INFINITY;
   private disconnected = false;
   private readonly stop = () => this.close();
   private readonly disconnect = () => {
@@ -103,6 +104,7 @@ export class MultipartExchange {
     this.socket?.destroy();
   };
   get lost() {
+    if (!this.disconnected && performance.now() >= this.idleUntil) this.disconnect();
     return this.disconnected;
   }
   private status = 0;
@@ -226,7 +228,10 @@ export class MultipartExchange {
     const socket = this.socket;
     if (!socket) return refuse();
     this.check(socket, create);
-    const response = await new Promise<IncomingMessage>((resolve, reject) => {
+    const { response, receivedAt } = await new Promise<{
+      response: IncomingMessage;
+      receivedAt: number;
+    }>((resolve, reject) => {
       let submitted = false;
       const req = request(
         {
@@ -244,7 +249,7 @@ export class MultipartExchange {
             reject(new Error("Early storage response"));
             return;
           }
-          resolve(response);
+          resolve({ response, receivedAt: performance.now() });
         },
       );
       req.once("error", reject);
@@ -259,8 +264,10 @@ export class MultipartExchange {
           await this.guard.before(method);
           this.check(socket, create);
           this.guard.ready(method);
+          this.check(socket, create);
           if (req.socket !== socket || req.destroyed) return refuse();
           clearTimeout(this.idle);
+          this.idleUntil = Number.POSITIVE_INFINITY;
           submitted = true;
           req.end();
           this.guard.event(create ? "create" : "delete");
@@ -273,7 +280,6 @@ export class MultipartExchange {
     });
     const code = response.statusCode ?? 0;
     if (!create && code >= 100 && code <= 599) this.status = code;
-    await this.guard.read();
     const keepAlive = response.headers["keep-alive"];
     const seconds =
       typeof keepAlive === "string"
@@ -281,6 +287,8 @@ export class MultipartExchange {
         : undefined;
     const keepAliveSeconds =
       seconds === undefined || !Number.isSafeInteger(Number(seconds)) ? null : Number(seconds);
+    const deadline = receivedAt + Math.min(IDLE, (keepAliveSeconds ?? 70) * 1000);
+    await this.guard.read();
     const http11 = response.httpVersion === "1.1";
     if (create) this.guard.event("response", { http11, keepAliveSeconds });
     if (
@@ -305,12 +313,18 @@ export class MultipartExchange {
     const bytes = Buffer.concat(chunks);
     if (create) {
       this.id = parseCreate(bytes, this.bucket, this.key);
+      // Only reuse expires. Preserve a successful Create even if the response
+      // consumed the entire peer window or the socket disappeared meanwhile.
+      this.idleUntil = deadline;
+      const remaining = deadline - performance.now();
       if (
+        this.disconnected ||
+        remaining <= 0 ||
         response.headers.connection?.toLowerCase() === "close" ||
         (keepAlive !== undefined && !keepAliveSeconds)
       )
         this.disconnect();
-      else this.idle = setTimeout(this.disconnect, Math.min(IDLE, (keepAliveSeconds ?? 70) * 1000));
+      else this.idle = setTimeout(this.disconnect, Math.ceil(remaining));
     }
     return new Response(create ? new Uint8Array(bytes) : null, {
       status: code,
