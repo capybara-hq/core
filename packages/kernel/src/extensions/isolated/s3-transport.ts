@@ -76,7 +76,7 @@ function disposition(mode = "attachment", name?: string) {
 }
 
 /** Fixed destinations. An explicit endpoint also prevents ambient SDK endpoint overrides. */
-function destination(config: Config, browser: boolean) {
+export function storageDestination(config: Config, browser: boolean) {
   const suffix = config.region.startsWith("cn-") ? "amazonaws.com.cn" : "amazonaws.com";
   const base = new URL(
     (browser ? config.publicEndpoint : undefined) ??
@@ -105,7 +105,7 @@ export class S3Transport {
   constructor(config: Config, net: Pick<ExtensionNet, "fetch">) {
     this.bucket = config.bucket;
     const make = (browser: boolean) => {
-      const { base, check } = destination(config, browser);
+      const { base, check } = storageDestination(config, browser);
       return new S3Client({
         region: config.region,
         endpoint: base.origin,
@@ -128,7 +128,7 @@ export class S3Transport {
     };
     this.backend = make(false);
     this.signer = make(true);
-    this.checkBrowser = destination(config, true).check;
+    this.checkBrowser = storageDestination(config, true).check;
   }
   close() {
     this.backend.destroy();
@@ -332,11 +332,11 @@ export class S3Transport {
     );
     return response.ETag?.replaceAll('"', "");
   }
-  async abort(key: string, id: string) {
+  async abort(key: string, id: string, signal = AbortSignal.timeout(5000)) {
     // A cancelled upload has lost its request signal. Only cleanup can use this bounded call.
     await this.backend.send(
       new AbortMultipartUploadCommand({ Bucket: this.bucket, Key: key, UploadId: id }),
-      { abortSignal: AbortSignal.timeout(5000) },
+      { abortSignal: signal },
     );
   }
 
