@@ -319,68 +319,270 @@ claim and one signed DELETE. Repeat with withdrawal, stale generation, lease
 loss and delayed delivery and require zero sends. Keep the existing 100 ms
 proof and claim limits, five-second total, original socket and no retries.
 
-### Linux-only phase trace proposal (pending review)
+### Linux-only phase trace proposal R1 (pending review)
 
-Scope the probe to the Linux personal-storage test role command in
-`packages/testing/test/personal-storage/containers.ts`. Load a test preload
-before `role.mjs` imports the kernel. Instrument only the in-memory test role's
-allowlisted compiled modules at audited statement boundaries. Verify unique
-anchor matches and module identity before startup. Refuse a diagnostic run on
-drift. Use no production flag, persistent image edit, new listener, extra
-authority or change to the extension process. Arm only during the existing
-held transfers. Keep the original acceptance predicates and deadlines.
+This is a test design only. Keep the existing Linux acceptance unmodified as
+the authority. Run a traced copy with no injection and separate fault controls
+in fresh deployments. A control can demonstrate a failure signature. It cannot
+substitute for a passing acceptance run or identify the cause of a past job.
 
-Use a test-local weak map from owner to guard and reservation. Resolve the
-existing sequence internally to the fixed label `known | pending | lost`.
-Return just those slots in the existing test reply. Never export sequence,
-operation, process or connection IDs. Use signed integer milliseconds from
-each owner's first cancellation on the role's monotonic clock, retaining
-pre-cancel observations as negative offsets. Preserve array order for ties.
-Keep at most 256 events per slot plus a fixed first-settlement snapshot,
-terminal and overflow flag. Treat overflow or missing attribution as incomplete.
+#### Entry point and clock
 
-Each event has only `phase`, `edge`, `ms` and optional `wait` from closed sets.
-Reject extra fields. Never serialize arguments, SQL, identifiers, signing
-material, network details, exception strings or stacks.
+Only the Linux personal-storage role command in
+`packages/testing/test/personal-storage/containers.ts` would load a test
+preload before `role.mjs` imports the kernel. Match the exact in-memory
+compiled modules and unique audited statement anchors or refuse the diagnostic
+run. No persistent image edits, production flags, extension hooks, extra
+authority or listeners. The passive probe must add no await, replacement
+promise, logging or PG call on the observed path. Only the separate controls
+below may gate an operation. Keep all locks, proofs, budgets and retries as
+shipped.
 
-- Phase values are `initial`, `refresh`, `revalidate`, `claim`, `handoff`,
-  `reply`, `finish` and `terminal`. Record the first post-cancel check as
-  initial and every further check as refresh. Separate pre-cancel Create
-  checks from DELETE by the method at the call site.
-- Edge values are `due`, `start`, `ok`, `denied`, `error`, `consume`, `accepted`,
-  `invalidated`, `proof_expired`, `claim_expired`, `budget_expired`,
-  `pending_at_expiry`, `blocked`, `submitted`, `received` and `closed`.
-  Observe PG call entry and actual completion inside the operation, including
-  late completion after the abort race. Mark consume only in the original
-  continuation after the await. Mark accepted after freshness and revision
-  checks. Do not add an await or chain a replacement promise. Record a
-  refresh's scheduled due offset and actual start separately (edge `due`
-  carries the scheduled offset). A late callback alone cannot identify CPU load.
-- Record denial only at a verified negative authority or credential decision.
-  A generic fence exception, interrupted wait or uncertain commit cannot
-  establish denial. At the guard's actual expiry branch freeze any outstanding
-  phase as pending_at_expiry. Keep a returned but unconsumed success distinct
-  from a pending PG result. Record invalidation separately on notification or
-  subscription loss. At first finish entry freeze the last return and consumption
-  state of each phase before release I/O. Late results cannot rewrite history.
-- Record successful claim return separately from local DELETE submission
-  immediately after request end returns. Record reply arrival and consumption
-  separately. Match gateway receipt, socket equality, upstream response and
-  gate release by fixed label on the gateway's own clock. Never infer wire
-  receipt from a local call or subtract clocks across processes.
-- For lock evidence, associate the active PG client with the current phase
-  internally at checkout and clear it on release. Sample from a separate
-  test connection with the existing database role and one outstanding sample
-  at most every 10 ms during cleanup. Use PG blocking edges and ungranted
-  locks. Emit only `install_shared | install_exclusive | config | row |
-  transaction | other | unavailable` as wait classes. Require compatible
-  lock keys and live checkout ownership across the sample. Attribute a
-  config-to-install chain only with both edges in the same sample. Never
-  infer row identity from a transaction wait. Missing samples prove nothing.
-  Keep sampling off the request path and stop at terminal or the original
-  deadline, whichever comes first.
+Bind the owner, guard and reservation in weak maps in the test role. Resolve
+upload sequences internally to fixed slots A (known, pending) and B (lost).
+Reuse the exact `at` captured by `MultipartOwner.cancel()` before
+`guard.cancel()`. That value is published later as cancel and passed to
+cleanup. Buffer the first synchronous events until this origin is available.
+Never start a second clock on notification, polling or receipt of the cancel
+event. Cross-check against terminal cancelledAtMs. Missing or inconsistent
+origins mean incomplete evidence. Use integer milliseconds from this origin
+on the role's monotonic clock, rounded only for export. Retain pre-cancel
+Create facts separately. Keep gateway durations relative to its own gate
+start and correlate by slot, never by subtracting clocks across processes.
 
-Compare an uninstrumented control with traced normal, lock-held, delayed
-consumption and explicit withdrawal controls. Check that the same rejection,
-single-send, socket and drain invariants hold and unknown fields are refused.
-Trace loss makes attribution incomplete and must never turn a failure green.
+#### Fixed record and retention for the entire five seconds
+
+Use a fixed object per slot, with no append-only event list. The following
+closed vocabularies and bounded counters define the projection.
+
+- Phases are `initial | refresh | revalidate | claim | handoff | reply |
+  settle | reservation_finish | guard_finish | terminal`. Initial is the
+  first cleanup check. Classify subsequent checks by
+  `periodic | notification | revision_retry | read` at the actual initiating
+  call site. Revalidate here means DELETE credentials only.
+- Each phase retains a first and most recent round, including an in-flight
+  round. Keep the last completed refresh separately. A round has fixed
+  optional offsets for `due | start | bodyOk | committed | returned |
+  consumed | accepted | failed` and outcome
+  `pending | ok | denied | error | uncertain | invalidated`. Record only
+  applicable fields. Count starts, body successes, confirmed commits,
+  successful returns, consumptions, acceptances, denials, errors, uncertain
+  results and invalidations per phase. Rolling out an intermediate round
+  preserves its counts. A late callback updates only its matching round or
+  aggregate counters, never the latest unrelated round.
+- Freeze the first failure or expiry with its phase, offset, reason
+  `denied | error | invalidated | subscription_lost | proof_expired |
+  claim_stale | budget_expired | socket_lost` and per-phase state
+  `not_started | pending | returned_unconsumed | consumed | accepted |
+  denied | error | uncertain`. Keep that snapshot, the separate settle-entry
+  snapshot and terminal outside rolling data. Late completions cannot turn
+  pending-at-expiry into an earlier refusal. A lost commit acknowledgement
+  stays uncertain unless independent evidence establishes its outcome.
+- Count wait samples per fixed class, plus contiguous runs, first and last
+  observed offsets and maximum observed run span. Merge adjacent equal
+  samples for the same phase and round. A gap or failed sample ends the run.
+  Record observations only, never infer continuous blocking between samples.
+  Preserve first and latest run plus the class seen at first failure.
+- Accept only safe integer offsets in 0..240000 and counters in 0..65535.
+  Saturation sets an incomplete flag. Never truncate normal five-second
+  coverage. Exercise at least 101 refresh rounds and 501 sample ticks in a
+  synthetic reducer test, including alternating classes, late callbacks and a
+  failure near the end. Assert exact totals, retained first and latest rounds,
+  immutable snapshots and a bounded serialized size. Also exercise a real
+  single-send control through the whole deadline below.
+
+#### Observation boundaries
+
+Record scheduled refresh due time from the actual scheduled delay and start
+from callback entry. A gap measures scheduling delay without identifying its
+cause. Mark PG body success inside the transactional method. For verify,
+capture and release, mark commit only on successful resolution of the owning
+`requires_new` transaction, never at a nested mandatory method's return.
+Record the enclosing reservation's result separately, including checks made
+after the transaction. A successful capture transaction can still return a
+negative decision. Record denial only at a specific failed authority,
+credential or policy predicate. A generic fence error is insufficient.
+
+Record consumption in the existing continuation after the guard's await,
+including its rejection branch. Distinguish abort winning the race from a
+negative result. Record acceptance after the corresponding freshness,
+revision and local checks. Preserve the actual initial or rolling proof
+expiry branch separately from overall budget expiry. The claim's local
+100 ms horizon is checked **only after its await returns**. Record
+`claim_stale` only at that check, separately from a changed revision.
+There is no 100 ms claim timer. If a proof aborts a waiting claim, freeze
+the pending claim and separately count any later commit or error.
+
+Record handoff immediately after the original DELETE `req.end()` returns,
+then gateway receipt, matched original socket, upstream status and reply
+gate release independently. Observe transport reply arrival and the owner's
+actual abort result consumption separately. Submission cannot prove receipt.
+
+Freeze all phase states at the first instruction of `CleanupGuard.settle()`,
+before it clears proof state or starts release I/O. Record
+`reservation.finish()` entry and return only if called, plus release commit
+evidence separately. An exhausted budget can skip it. Record
+`guard.finish(clean)` at owner removal even on failed settlement. Record
+terminal only at the existing owner publication. Settlement, local removal
+and wire acknowledgement are independent facts.
+
+#### Lock sampling
+
+Use a separate test connection under the same existing PG role. Keep at most
+one outstanding query, no faster than once per 10 ms, with a bounded query
+timeout and independent disconnect. Stop at the last active slot's terminal
+or its original deadline, whichever comes first. Expire each slot separately.
+Collect only while the phase owns the checked-out client. Verify the same
+checkout at both ends of the query. A pool wait has no assigned backend.
+Sample `pg_locks` and `pg_blocking_pids` together in one statement. Classify
+`none_seen | install_shared | install_exclusive | config | row |
+transaction | other | unavailable`. A transaction wait cannot name a row.
+
+Emit only one additional closed chain field
+`not_observed | config_blocks_install_reader | unavailable`. Require all
+of the following in **one sample** for the positive value.
+
+1. The tracked proof reader queues an ungranted advisory ShareLock on the
+   exact installation resource. Its blocker list contains the middle session.
+2. That same middle session belongs to a tracked credential recheck, holds
+   a granted ExclusiveLock on that installation resource and queues an
+   ungranted ExclusiveLock on the exact configuration resource.
+3. A distinct session in the middle session's blocker list holds a granted
+   conflicting lock on that configuration resource. Match database, lock
+   type and full advisory key including its namespace on both joins.
+
+Reject ambiguous attribution, changed checkouts, different middle sessions,
+wrong modes, soft queue edges without a holder and joins across samples.
+Do not export the graph or backend identifiers. No sample establishes what
+happened between polls.
+
+#### Role protocol and safe failure projection
+
+- In `observations.ts`, keep the normal `RoleEvidence` and `readReport`
+  contract. Define a separate strict trace parser shared by role and harness.
+  Reject unknown keys at every depth, unexpected role slots, missing required
+  fields, arbitrary labels, inconsistent order or totals, non-finite numbers
+  and offsets or counts outside the bounds. Validate snapshots against their
+  own capture point, allowing later completions. Require terminal or an
+  explicit incomplete status. Never coerce malformed values to success.
+- In `diagnostics.ts` define a strict discriminated reply envelope with
+  either validated trace data or one fixed failure category
+  `missing | malformed | exited | timeout | sampler_lost | sampler_timeout |
+  incomplete`. Validate before writing in `role.mjs` and reparse untrusted
+  replies in `containers.ts` before use. Bound the dedicated reply to 64 KiB
+  per role and test the largest valid shape. Reject oversize, malformed JSON,
+  duplicate replies and mismatched command or role. Never echo input.
+- Ordinary `multipart` polls carry no trace. In `acceptance.ts`, retain
+  existing gate and before-release snapshots without additional round trips.
+  Fetch one final trace per role on the serialized command channel after
+  releasing gates, including failure paths, outside timed acceptance. Use a
+  bounded command timeout. On exit, EOF, timeout or a bad frame, stop using
+  that channel, discard late frames and keep other role, wire and residue
+  evidence. Never wait for a diagnostic read before releasing a lock.
+  On sampler loss or timeout stop polling, mark waits unavailable, preserve
+  validated independent phase data and mark the trace incomplete.
+- In `failure.ts`, project validated scalars again into fixed role slots,
+  alongside the existing gate, wire and residue projection. Copy no arbitrary
+  object or exception. In `acceptance.ts` collect diagnostic failures
+  separately, preserving the first original failing stage and all existing
+  failure categories. Missing or invalid evidence fails the diagnostic run.
+  Never erase a failed acceptance, infer zero sends from missing data or log
+  values from rejected payloads. Exclude IDs, keys, URLs, clock origins,
+  credentials, query text, driver errors and stacks throughout.
+- Exercise both parser boundaries and the final error text with extra fields,
+  injected secret sentinels, missing replies, role exit, sampler disconnect
+  and timeouts. Check that broken sampling cannot produce a positive chain.
+
+#### Acceptance and independent fault controls
+
+Run the existing positive flow first. No injection, no trace dependency and
+no change to its clock. A traced clean copy must show the same result. Before
+`driveReplies`, `check pending Create` requires the pending response to be
+held and neither terminal present. Deliver the ID, wait for both upstream
+DELETE responses, verify the wire and blocked owners, release known, confirm
+known alone and then release pending. Both original sockets must deliver one
+signed DELETE and both owners must consume 204 and confirm release.
+
+Run each fault below separately with test-only latches. Use the same stage
+names and save the original acceptance failure before evaluating the control.
+Never count a timeout alone as a successful injection. Require proof of the
+specified intermediate state. An unintended earlier failure, missed barrier
+or watchdog release makes the control inconclusive and fails that control.
+The original run stays red if any original predicate failed.
+
+| Run | First expected original failure | DELETEs known / pending | Active uploads known / pending before disposal |
+| --- | --- | --- | --- |
+| Clean, traced or untraced | None | 1 / 1 | 0 / 0 |
+| Initial proof blocked, early failure | check pending Create | 0 / 0 | 1 / 1 |
+| Both credential checks blocked | wait for both DELETE replies | 0 / 0 | 1 / 1 |
+| Pending result delivery held | wait for both DELETE replies | 1 / 0 | 0 / 1 |
+| Independent withdrawal | wait for both DELETE replies | 0 / 0 | 1 / 1 |
+
+For every row require zero completed objects on these keys. B's disconnected
+lost socket must send zero DELETEs and leave one matched active upload.
+Keep B's healthy upload and released GET checks separate. Require one matched
+upstream 204 per sent DELETE, original socket identity, no new connections
+and zero claims on unsent sides. Verify active uploads against gateway
+receipts with operator inspection before disposal. Never derive residue
+from request counts.
+
+1. **Initial proof.** In the isolated control pause both initial reads and
+   known's DELETE revalidation before they acquire authority locks. After
+   whole revocation commits, take the installation advisory lock exclusively
+   on a dedicated session and open the latches. Verify two blocked shared
+   readers. Keep the pending Create response gated. Roll back immediately
+   upon observing both proof expiries at the guard, before waiting for any
+   terminal. Only after rollback let the driver take its pre-delivery report
+   once early settlement is visible. Require known bound and pending unbound.
+   This deliberately tests the early stage. If a real run already passed
+   that checkpoint before expiry, retain its actual later stage.
+2. **Both credentials.** Hold A's DELETE revalidations before capture, with
+   no open transaction in either latch. Pass the pre-delivery checkpoint and
+   open the Create gate. After both initial reads succeed and both IDs bind,
+   acquire the configuration advisory lock exclusively on a separate session.
+   Release both captures and require the shared-reader chain above. Roll back
+   on both observed proof expiries, independently of settlement. Verify no
+   claim even if the credentials later validate.
+3. **One missing send with the other reply held for the full budget.**
+   Leave known and all its refreshes untouched. After ID delivery, withhold
+   pending's successful revalidation and first successful refresh after their
+   outer transactions resolve but before the guard receives the results.
+   Use no PG lock. Release both result latches at pending's settle entry,
+   after freezing both successes. Require zero pending handoffs. Keep the
+   original gateway double gate. Known's upstream 204 must stay held while
+   the other DELETE never arrives. Verify successful ongoing refreshes until
+   known exhausts its five-second budget, no premature acknowledgement and
+   no second send. Check the actual expiry and settlement evidence even if
+   the final reason is `release_unconfirmed`. Record the upstream 204
+   separately from the owner's unconfirmed result. The original gate timeout
+   releases the held reply in cleanup. The later observation window must
+   supply no additional authority.
+4. **Independent denial.** Arm both DELETE latches before revocation so
+   known cannot claim while pending still awaits its ID. Pause each call
+   immediately before capture. After both initial proofs, ID binding and
+   both latch arrivals, use a separate authorized test client to withdraw
+   the exact current cleanup binding through
+   the existing reviewed withdrawal path after whole revocation. Verify
+   committed disabled state and open the calls immediately on commit. Require
+   a real negative predicate and no claims. Record any notification winning
+   the guard race independently. Do not manufacture a denial from the
+   notification or run a new check on behalf of an aborted owner.
+
+Arm a bounded independent watchdog before every injection. For lock controls
+use a test controller inside the role with a dedicated holder and local
+guard-expiry signals independent of the serialized role command queue.
+Use a 500 ms injection watchdog and a one-second idle transaction backstop
+for the two lock controls. Neither changes the owner's deadline. Keep the
+original double gate on its own deadline even after result latches open.
+Release on the stated signal or earlier on failure, disconnect or watchdog.
+Never wait for terminal, drain, a blocked query or trace retrieval to unlock.
+In nested finally blocks independently open all injected latches, roll back
+and close holders, release gateway gates, stop and disconnect sampling, and
+collect available evidence before operator disposal. Give each action its
+own bound so an exception cannot skip the next action. Preserve the original
+failure and report cleanup failures by fixed categories. The existing
+operator disposes only lost. In the isolated controls also abort only exact
+matched test-owned known and pending residues through the operator, outside
+wire counters. Re-list all three and require zero active uploads and objects.
+On ambiguous ownership or failed inspection do not guess an ID. Fail the
+control and tear down its isolated resources.
