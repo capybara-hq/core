@@ -249,10 +249,25 @@ describe("an org UI action's or query's host service calls (5.1e PR 4p)", () => 
       scope,
       signal,
     );
+    await expect(
+      broker(
+        "broker.deviceAccess.hostRequest",
+        [{ at: at(), service: "agents", timeoutMs: 600_001 }],
+        scope,
+        signal,
+      ),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: {
+        code: "invalid_request",
+        message: "Set the device service request timeout to an integer from 1 through 600000 ms.",
+      },
+    });
+    expect(hostRequest).not.toHaveBeenCalled();
     hostRequest.mockResolvedValueOnce(new Uint8Array([7, 8]));
     const reply = await broker(
       "broker.deviceAccess.hostRequest",
-      [{ at: at(), service: "agents", timeoutMs: 60_000, upload: id }],
+      [{ at: at(), service: "agents", timeoutMs: 600_000, upload: id }],
       scope,
       signal,
     );

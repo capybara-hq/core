@@ -400,11 +400,26 @@ describe("the byte methods of an isolated child's device access (5.1e PR 2b)", (
 
   it("sends a one-chunk body beside the frame and clamps the timeout to the deadline", async () => {
     const call = liveCall();
+    await expect(
+      broker(
+        "broker.deviceAccess.request",
+        [frame({ timeoutMs: 600_001 })],
+        invocation(call),
+        signal,
+      ),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: {
+        code: "invalid_request",
+        message: "Set the device service request timeout to an integer from 1 through 600000 ms.",
+      },
+    });
+    expect(request).not.toHaveBeenCalled();
     request.mockResolvedValueOnce(bytes(10, 7));
     const body = bytes(DEVICE_TRANSFER_CHUNK);
     const reply = await broker(
       "broker.deviceAccess.request",
-      [frame({ timeoutMs: 2_000_000_000 }), body],
+      [frame({ timeoutMs: 600_000 }), body],
       invocation(call),
       signal,
     );
