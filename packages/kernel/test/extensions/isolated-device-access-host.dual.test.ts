@@ -9,6 +9,9 @@ import {
   DEVICE_HOST_KEY_PREFIX,
   DEVICE_SERVICE_FILES_MAX_BYTES,
   type DeviceServiceSpec,
+  type DeviceServiceUploadChunk,
+  type DeviceServiceUploadRef,
+  deviceServiceFilesDigest,
   type PersonalDeviceView,
   type ToolCallContext,
 } from "@capybara-hq/plugin-sdk";
@@ -447,6 +450,8 @@ async function connect(m: Machine, app = appA(), useLoginLimit = false): Promise
   machines.push(socket);
   m.socket = socket;
   const handler = hostMachine(m.deviceId, m.machineId, m.ext);
+  // Independently reconstruct the cold start on the receiving side of the real socket.
+  let upload: { id: string; name: string; digest: string; bytes: Buffer; next: number } | undefined;
   socket.onRequest(async (raw) => {
     const body = raw as Body;
     if (typeof body.op === "string") m.ops.push(hostStart(body) ? "host.start" : body.op);
@@ -456,17 +461,56 @@ async function connect(m: Machine, app = appA(), useLoginLimit = false): Promise
       held.reached();
       await held.released;
     }
+    if (body.op === "service.upload") {
+      const chunk = raw as DeviceServiceUploadChunk;
+      expect(chunk.total).toBe(64 * 1024 * 1024);
+      upload ??= {
+        id: chunk.id,
+        name: chunk.name,
+        digest: chunk.filesDigest,
+        bytes: Buffer.alloc(chunk.total),
+        next: 0,
+      };
+      expect(chunk.id).toBe(upload.id);
+      expect(chunk.name).toBe(upload.name);
+      expect(chunk.filesDigest).toBe(upload.digest);
+      expect(chunk.offset).toBe(upload.next);
+      const bytes = Buffer.from(chunk.data, "base64");
+      expect(bytes.length).toBeGreaterThan(0);
+      upload.bytes.set(bytes, chunk.offset);
+      upload.next += bytes.length;
+      return { ok: true, result: { id: chunk.id, next: upload.next } };
+    }
     if (body.op === "service.ensure" && !body.host && !body.ifRunning) {
-      const { spec, filesDigest } = raw as {
-        spec: { name: string; files: Record<string, string> };
+      const {
+        spec,
+        filesDigest,
+        upload: ref,
+      } = raw as {
+        spec: { name: string };
         filesDigest: string;
+        upload: DeviceServiceUploadRef;
       };
-      const files = Object.values(spec.files);
+      if (!upload || !ref) throw Error("Missing cold upload");
+      expect(spec).not.toHaveProperty("files");
+      expect(ref.id).toBe(upload.id);
+      expect(spec.name).toBe(upload.name);
+      expect(filesDigest).toBe(upload.digest);
+      expect(upload.next).toBe(upload.bytes.length);
+      let offset = 0;
+      const files: Record<string, Uint8Array> = {};
+      for (const [path, length] of ref.files) {
+        files[path] = upload.bytes.subarray(offset, offset + length);
+        offset += length;
+      }
+      expect(offset).toBe(upload.next);
+      expect(deviceServiceFilesDigest(files)).toBe(filesDigest);
       m.cold = {
-        paths: files.length,
-        total: files.reduce((sum, file) => sum + Buffer.byteLength(file, "base64"), 0),
-        last: Buffer.from(spec.files["lib/1023.mjs"] ?? "", "base64").at(-1),
+        paths: Object.keys(files).length,
+        total: offset,
+        last: files["lib/1023.mjs"]?.at(-1),
       };
+      upload = undefined;
       return {
         ok: true,
         result: {
@@ -742,7 +786,8 @@ describe("isolated host services on two replicas (5.1e PR 5)", () => {
       const result = await withOrgScope(orgId, () => tool.handler({}, call));
       expect(invoke.mock.calls.some(([id]) => id === "tool:cold")).toBe(true);
       expect(result).toMatchObject({ content: [{ type: "text", text: "running" }] });
-      expect(machine.cold).toEqual({ paths: 1024, total: 10 * 1024 * 1024, last: 1023 % 251 });
+      expect(machine.ops.filter((op) => op === "service.upload").length).toBeGreaterThan(1);
+      expect(machine.cold).toEqual({ paths: 1024, total: 64 * 1024 * 1024, last: 1023 % 251 });
     } finally {
       invoke.mockRestore();
       endCall(call);

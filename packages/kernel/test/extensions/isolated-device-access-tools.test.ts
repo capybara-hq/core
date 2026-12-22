@@ -689,7 +689,7 @@ describe("the byte methods of an isolated child's device access (5.1e PR 2b)", (
     ).rejects.toMatchObject({ code: "refused" });
   });
 
-  const maxFiles = 10 * 1024 * 1024;
+  const maxFiles = 64 * 1024 * 1024;
   const service = { name: "browser", runtime: "node" as const, entry: "main.js", args: [] };
   function child(scope: Invocation, charge?: (bytes: number) => void, childSignal = scope.signal) {
     return childDeviceAccess(
@@ -712,7 +712,7 @@ describe("the byte methods of an isolated child's device access (5.1e PR 2b)", (
     );
   }
 
-  it.each([8 * 1024 * 1024 + 2048, maxFiles])(
+  it.each([8 * 1024 * 1024 + 2048, 10 * 1024 * 1024])(
     "uploads %i service file bytes through the child and broker",
     async (size) => {
       useBudget(new CodecSinkBudget());
@@ -850,7 +850,7 @@ describe("the byte methods of an isolated child's device access (5.1e PR 2b)", (
     ).rejects.toMatchObject({
       code: "invalid_request",
       message:
-        "Service files total 10485761 bytes. Reduce the combined file size to 10485760 bytes or less.",
+        "Service files total 67108865 bytes. Reduce the combined file size to 67108864 bytes or less.",
     });
     expect(ensureService).not.toHaveBeenCalled();
     expect(budget.usedBytes).toBe(0);

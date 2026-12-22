@@ -450,7 +450,7 @@ describe("ctx.deviceAccess", () => {
 
   it("rejects oversized service file totals in process before device dispatch", async () => {
     const spec = echoServiceSpec();
-    const half = new Uint8Array(5 * 1024 * 1024);
+    const half = new Uint8Array(32 * 1024 * 1024);
     await expect(
       ensureServiceInOrg(CALLER, callOf(), {
         ...spec,
@@ -459,7 +459,7 @@ describe("ctx.deviceAccess", () => {
     ).rejects.toMatchObject({
       code: "invalid_request",
       message:
-        "Service files total 10485761 bytes. Reduce the combined file size to 10485760 bytes or less.",
+        "Service files total 67108865 bytes. Reduce the combined file size to 67108864 bytes or less.",
     });
   });
 
