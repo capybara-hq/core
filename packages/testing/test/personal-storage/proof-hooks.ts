@@ -38,8 +38,9 @@ export function instrument(target: Target, source: string) {
         `if(op==="proof"){
  const {frame,drain}=await __proof.final();
  process.stdout.write("PS6 "+frame+"\\nDRAIN "+drain+"\\n");
- break;
- }`,
+ continue;
+ }
+ if(op==="proofEnd"){process.stdout.write("PROOF-END\\n");break;}`,
       );
       break;
     case "extensions/deployment-profile.js":
@@ -113,13 +114,7 @@ export function instrument(target: Target, source: string) {
       }
       after("this.proof = fresh;", '__proof.step(this,"check","accepted");');
       before("await this.read();", '__proof.step(this,"revalidate","accepted");');
-      replace(
-        "if (fresh() <= 0 || this.claimRevision !== this.revision)\n                throw new CleanupFenceError();",
-        `
- if (fresh() <= 0){__proof.fail(this,"claim_stale");throw new CleanupFenceError();}
- if(this.claimRevision!==this.revision){__proof.fail(this,"invalidated");throw new CleanupFenceError();}
- __proof.step(this,"claim","accepted");`,
-      );
+      code = instrumentClaim(code);
       after("async settle() {", "__proof.settle(this);");
       replace(
         "await Promise.race([this.reservation.finish(), deadline]);",
@@ -135,15 +130,37 @@ export function instrument(target: Target, source: string) {
       break;
     }
     case "extensions/storage-cleanup-policy.js": {
-      after("function requireProof(ok) {", 'if(!ok)__proof.edge("denied");');
-      after(
-        "await this.verify(false);\n        requireProof(!this.closed);",
-        '__proof.edge("returned");',
+      // Only database authorization predicates can attest to a denial.
+      // Local reservation lifecycle checks also call requireProof.
+      for (const [start, end, count] of [
+        ["async lockBeforeSettlement() {", "async deferForInstall(b, expectedEpoch) {", 5],
+        ["async authority(b, incarnation) {", "async reserve(input, remainingMs, revalidate) {", 6],
+        ["async verify(b, claim, create = false) {", "async finish(b) {", 3],
+      ] as const) {
+        const begin = code.indexOf(start),
+          stop = code.indexOf(end);
+        const span = code.slice(begin, stop);
+        if (
+          begin < 0 ||
+          stop <= begin ||
+          begin !== code.lastIndexOf(start) ||
+          stop !== code.lastIndexOf(end) ||
+          span.split("requireProof(").length !== count + 1
+        )
+          throw Error("Unexpected observation anchor");
+        replace(span, span.replaceAll("requireProof(", "requireAuthority("));
+      }
+      before(
+        "function requireProof(ok) {",
+        'function requireAuthority(ok){if(!ok)__proof.edge("denied");requireProof(ok);}',
       );
-      after(
-        "await this.verify(true);\n        requireProof(!this.closed);",
-        '__proof.edge("returned");',
-      );
+      for (const claim of [false, true]) {
+        const call = `await this.verify(${claim});`;
+        replace(
+          `${call}\n        requireProof(!this.closed);`,
+          `${call} if(this.closed)__proof.edge("closed"); requireProof(!this.closed); __proof.edge("returned");`,
+        );
+      }
       after("await this.release();", '__proof.edge("returned");');
       const reservation =
         "new CleanupReservation((claim) => this.verify(b, claim), () => this.finish(b), b.alias, () => this.verify(b, false, true), revalidate)";
@@ -164,6 +181,17 @@ export function instrument(target: Target, source: string) {
       break;
     }
     case "extensions/storage-cleanup-consent.js":
+      for (const predicate of [
+        "p.credential_generation !== original.credential_generation)))",
+        `expected.pin.integrity !== \`sha512-\${Buffer.from(p.sha512, "hex").toString("base64")}\`))`,
+        "if (!snapshot.signingMatches)",
+      ]) {
+        const indent = predicate.startsWith("expected.") ? "            " : "                ";
+        replace(
+          `${predicate}\n${indent}throw new CleanupFenceError();`,
+          `${predicate}{__proof.edge("denied");throw new CleanupFenceError();}`,
+        );
+      }
       replace(
         "return (await this.checkReplica(expected)).policy;",
         'const result=(await this.checkReplica(expected)).policy; __proof.edge("bodyOk"); return result;',
@@ -197,4 +225,18 @@ export function instrument(target: Target, source: string) {
       break;
   }
   return code;
+}
+
+// The transaction and even the claim horizon may succeed while the
+// preceding proof has expired. Only the final ready check accepts a claim.
+export function instrumentClaim(source: string) {
+  const anchor =
+    "if (fresh() <= 0 || this.claimRevision !== this.revision)\n                throw new CleanupFenceError();\n        }\n        this.ready(method);";
+  const parts = source.split(anchor);
+  if (parts.length !== 2) throw Error("Unexpected observation anchor");
+  return parts.join(`if (fresh() <= 0){__proof.fail(this,"claim_stale");throw new CleanupFenceError();}
+ if(this.claimRevision!==this.revision){__proof.fail(this,"invalidated");throw new CleanupFenceError();}
+ }
+ this.ready(method);
+ if(method==="DELETE")__proof.step(this,"claim","accepted");`);
 }

@@ -19,6 +19,8 @@ type Observed = {
   trace: ProofTrace;
   intent: Intent;
   started: boolean;
+  verified?: boolean;
+  awaiting?: Phase;
   ops: Partial<Record<Phase, Operation>>;
   terminal?: unknown;
   clean?: boolean;
@@ -123,14 +125,15 @@ export class PassiveProbe {
     if (!s?.started) return fn();
     const phase = kind === "check" ? (s.ops.initial ? "refresh" : "initial") : kind;
     const op = this.begin(s, phase, phase === "refresh" ? trigger : undefined);
+    if (phase === "claim" || phase === "revalidate") s.awaiting = phase;
     return this.scope.run(op, fn);
   }
   // These taps execute in the original transaction and reservation continuations.
-  edge(kind: "bodyOk" | "committed" | "returned" | "denied" | "error") {
+  edge(kind: "bodyOk" | "committed" | "returned" | "denied" | "closed" | "error") {
     const op = this.scope.getStore();
     if (!op || op.failed) return;
     if (kind === "bodyOk") op.body = true;
-    if (kind === "error" || kind === "denied") op.failed = true;
+    if (kind === "error" || kind === "denied" || kind === "closed") op.failed = true;
     op.mark(kind === "error" && op.body ? "uncertain" : kind, now());
   }
   step(
@@ -145,6 +148,8 @@ export class PassiveProbe {
       this.invalid = true;
       return;
     }
+    if (phase === "check" && edge === "accepted") s.verified = true;
+    if (s.awaiting === op.phase && (edge === "consumed" || edge === "error")) delete s.awaiting;
     if (edge === "error") {
       if (!op.failed) op.mark("error", now());
       op.mark("consumed", now());
@@ -153,20 +158,22 @@ export class PassiveProbe {
   fail(guard: Guard, reason: Parameters<ProofTrace["fail"]>[1]) {
     const s = this.guards.get(guard);
     if (!s?.started || s.ops.settle) return;
-    const stage = s.ops.handoff
-      ? "reply"
-      : s.ops.claim
-        ? "claim"
-        : s.ops.refresh
-          ? "refresh"
-          : s.ops.revalidate
-            ? "revalidate"
-            : "initial";
+    // A rolling proof can expire concurrently with any transport phase.
+    const proof = s.verified ? "refresh" : "initial";
+    const stage =
+      reason === "proof_expired"
+        ? proof
+        : reason === "claim_stale" || reason === "invalidated"
+          ? "claim"
+          : (s.awaiting ?? proof);
     s.trace.fail(stage, reason, now());
   }
   handoff(guard: Guard) {
     const s = this.guards.get(guard);
-    if (s?.started) this.begin(s, "handoff");
+    if (s?.started) {
+      this.begin(s, "handoff");
+      s.awaiting = "reply";
+    }
   }
   reply(guard: Guard) {
     const s = this.guards.get(guard);

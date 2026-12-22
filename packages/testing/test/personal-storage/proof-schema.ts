@@ -140,6 +140,21 @@ const trace = z
   .refine((t) => {
     const p = t.phases;
     if (!phases.every((k) => consistent(k, p[k], t.incomplete))) return false;
+    for (const k of phases) {
+      const { counts, latest } = p[k];
+      if (!counts.closed) continue;
+      if (
+        !["initial", "refresh", "claim"].includes(k) ||
+        counts.closed !== 1 ||
+        latest?.outcome !== "closed" ||
+        latest.failed === undefined ||
+        latest.failed < t.settlement.ms ||
+        latest.committed === undefined ||
+        latest.returned !== undefined ||
+        t.settlement.states[k] !== "pending"
+      )
+        return false;
+    }
     const consumed = t.withdrawalConsumedAtDisconnect;
     if (t.withdrawalDisconnect !== undefined || consumed !== undefined) {
       const r = p.refresh.completed;

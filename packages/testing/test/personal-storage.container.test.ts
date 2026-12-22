@@ -245,7 +245,10 @@ describe.skipIf(process.env.CAPYBARA_TEST_PERSONAL_STORAGE !== "1")(
   },
 );
 
-async function cancelTransfers(stack: Awaited<ReturnType<typeof setup>>) {
+async function cancelTransfers(
+  stack: Awaited<ReturnType<typeof setup>>,
+  wrapDispose?: (dispose: () => Promise<void>) => () => Promise<void>,
+) {
   const { a, b, gw, authorize, revision, s3 } = stack;
   await authorize();
   const { gates, traffic } = gw;
@@ -429,10 +432,12 @@ async function cancelTransfers(stack: Awaited<ReturnType<typeof setup>>) {
     idle: (role) => replicas[role].idle(),
     read: (role) => report(replicas[role]),
     inspect: inspector.inspect,
-    dispose: inspector.dispose,
+    dispose: wrapDispose ? wrapDispose(inspector.dispose) : inspector.dispose,
   });
-  await using resources = new AsyncDisposableStack();
-  await stack.start(resources, "revoked");
+  if (!wrapDispose) {
+    await using resources = new AsyncDisposableStack();
+    await stack.start(resources, "revoked");
+  }
   console.log("Personal storage cancellation", JSON.stringify(summary));
 }
 
@@ -450,14 +455,13 @@ if (
     });
     afterAll(() => resources.disposeAsync());
     it("observes proof phases in a separate Linux deployment", async () => {
-      const { inspectRoles } = await import("./personal-storage/proof-read.ts");
-      let evidence: Awaited<ReturnType<typeof inspectRoles>>;
-      try {
-        await cancelTransfers(traced);
-      } finally {
-        evidence = await inspectRoles(traced.a, traced.b);
-        console.log("Multipart proof observations", JSON.stringify(evidence));
-      }
+      const { diagnose } = await import("./personal-storage/proof-read.ts");
+      const evidence = await diagnose(
+        traced.a,
+        traced.b,
+        (wrap) => cancelTransfers(traced, wrap),
+        (report) => console.log("Multipart proof observations", JSON.stringify(report)),
+      );
       expect(evidence.A.issues).toEqual([]);
       expect(evidence.B.issues).toEqual([]);
     });

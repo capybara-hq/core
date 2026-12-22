@@ -301,7 +301,7 @@ export async function images(dir: string, cleanup: AsyncDisposableStack) {
         if (!traceRole || finalized) throw Error("Unavailable diagnostic role");
         finalized = true;
         const { finalTrace } = await import("./proof-read.ts");
-        child.stdin.write(`${JSON.stringify({ op: "proof" })}\n`);
+        child.stdin.write('{"op":"proof"}\n{"op":"proofEnd"}\n');
         return finalTrace(traceRole, lines, () => {
           child.stdin.end();
           child.stdout.destroy();

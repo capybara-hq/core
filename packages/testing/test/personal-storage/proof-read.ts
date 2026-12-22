@@ -1,16 +1,19 @@
 import { checkControl, projectDrain, projectTrace, TraceReceiver } from "./proof-report.ts";
 import type { TraceRole } from "./proof-schema.ts";
 
-// One final command on a dedicated role. The fixed drain line terminates
-// the reply. Never reuse the channel after success, timeout or a bad frame.
+// The next sequential command fences all output of the one proof request.
+// Do not treat a complete pair as proof that it was the only pair.
 export async function finalTrace(role: TraceRole, lines: AsyncIterator<string>, close: () => void) {
   const receiver = new TraceReceiver(role);
   let timer: NodeJS.Timeout | undefined;
   async function read() {
     let trace: ReturnType<TraceReceiver["read"]> | undefined;
+    let drain: ReturnType<typeof projectDrain> | undefined;
     for (;;) {
       const line = await lines.next();
       if (line.done) return receiver.stop("exited");
+      if (line.value === "PROOF-END")
+        return trace && drain ? { trace, drain } : receiver.stop("malformed");
       if (line.value.startsWith("PS6 ")) {
         if (trace) return receiver.stop("malformed");
         trace = receiver.read(line.value.slice(4));
@@ -19,9 +22,9 @@ export async function finalTrace(role: TraceRole, lines: AsyncIterator<string>, 
       }
       if (line.value.startsWith("DRAIN ")) {
         const value = line.value.slice(6);
-        if (!trace || !["drained", "pending", "unknown", "unavailable"].includes(value))
+        if (drain || !trace || !["drained", "pending", "unknown", "unavailable"].includes(value))
           return receiver.stop("malformed");
-        return { trace, drain: projectDrain(value) };
+        drain = projectDrain(value);
       }
     }
   }
@@ -41,11 +44,45 @@ export async function finalTrace(role: TraceRole, lines: AsyncIterator<string>, 
 type Source = { proof: () => ReturnType<typeof finalTrace> };
 export async function inspectRoles(a: Source, b: Source) {
   async function inspect(role: TraceRole, source: Source) {
-    const result = await source.proof().catch(() => ({ error: "exited" }) as const);
+    const result = await Promise.resolve()
+      .then(() => source.proof())
+      .catch(() => ({ error: "exited" }) as const);
     const drain = "drain" in result ? projectDrain(result.drain) : "unavailable";
     const trace = projectTrace(role, "trace" in result ? result.trace : result);
     return { trace, drain, issues: checkControl("clean", role, trace, drain) };
   }
   const [A, B] = await Promise.all([inspect("A", a), inspect("B", b)]);
   return { A, B };
+}
+
+type Dispose = () => Promise<void>;
+export async function diagnose(
+  a: Source,
+  b: Source,
+  run: (wrap: (dispose: Dispose) => Dispose) => Promise<void>,
+  publish: (evidence: Awaited<ReturnType<typeof inspectRoles>>) => void,
+) {
+  let pending: ReturnType<typeof inspectRoles> | undefined;
+  function once() {
+    pending ??= inspectRoles(a, b).then((evidence) => {
+      publish(evidence);
+      return evidence;
+    });
+    return pending;
+  }
+  try {
+    await run((dispose) => async () => {
+      try {
+        await once();
+      } finally {
+        await dispose();
+      }
+    });
+  } catch (error) {
+    // Preparation can fail before the operator is installed. Preserve the
+    // original acceptance error even if the diagnostic channel failed too.
+    await once().catch(() => {});
+    throw error;
+  }
+  return once();
 }

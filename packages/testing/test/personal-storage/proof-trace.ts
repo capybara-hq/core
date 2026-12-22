@@ -13,7 +13,7 @@ export const phases = [
 ] as const;
 export const triggers = ["periodic", "notification", "revision_retry", "read"] as const;
 export const edges = ["start", "bodyOk", "committed", "returned", "consumed", "accepted"] as const;
-export const failures = ["denied", "error", "uncertain", "invalidated"] as const;
+export const failures = ["closed", "denied", "error", "uncertain", "invalidated"] as const;
 export const reasons = [
   "denied",
   "error",
@@ -211,6 +211,7 @@ export class ProofTrace {
         return;
       }
       switch (edge) {
+        case "closed":
         case "denied":
         case "invalidated":
         case "uncertain":
@@ -226,7 +227,13 @@ export class ProofTrace {
             this.deniedNotification = r;
           r.failed = time;
           r.outcome = edge;
-          this.fail(phase, edge === "uncertain" ? "error" : edge, time);
+          // A late continuation cannot explain an already frozen outcome.
+          // Retain its round and counters even after terminal publication.
+          if (
+            !this.settlement ||
+            (phase === "reservation_finish" && !this.phases.guard_finish.first)
+          )
+            this.fail(phase, edge === "uncertain" || edge === "closed" ? "error" : edge, time);
           break;
         default:
           if (r[edge] !== undefined) {
