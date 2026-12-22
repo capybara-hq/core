@@ -210,6 +210,12 @@ describe("supplied required store preparation", () => {
       vi.spyOn(containers, "startTestRedis").mockRejectedValue(new Error("unexpected Redis"));
     });
 
+    it("rejects an unknown deviceHostServices plugin before allocating services", async () => {
+      await expect(
+        start({ ...input, deviceHostServices: { unknown: ["agents"] } }),
+      ).rejects.toThrow("unknown plugin unknown");
+    });
+
     it.each(["packageName", "name", "version"] as const)(
       "checks pinned %s independently",
       async (key) => {
