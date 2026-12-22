@@ -1,7 +1,10 @@
+import { fork } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { copyFile, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createFreshDatabase, startTestPostgres } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { Client } from "pg";
@@ -9,6 +12,7 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { orgCatalogDrift } from "../../src/erasure/org-catalog.js";
+import { ProfileStore } from "../../src/extensions/deployment-profile.js";
 import { PluginInstallLock } from "../../src/extensions/locks.js";
 import { ensureMigrated } from "../../src/extensions/migrate-lock.js";
 import { lockRevocationGeneration } from "../../src/extensions/permissions.service.js";
@@ -21,6 +25,15 @@ import {
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
 import { databaseHandles, NO_OUTBOX } from "../helpers/database.js";
+import { delivery, replica, windows } from "../helpers/multipart-delivery.js";
+import {
+  config,
+  gate,
+  host,
+  key,
+  fixture as loopback,
+  valid,
+} from "../helpers/multipart-loopback.js";
 
 let pg: Awaited<ReturnType<typeof startTestPostgres>>;
 beforeAll(async () => {
@@ -34,7 +47,7 @@ const sha256 = "b".repeat(64);
 const tree = "c".repeat(64);
 const aliasKey = "permissions.net.privateendpoints:object-store";
 
-async function fixture(upgrade = false) {
+async function fixture(upgrade = false, extraKey = false) {
   const resources = new AsyncDisposableStack();
   try {
     const fresh = await createFreshDatabase(pg.url);
@@ -64,7 +77,10 @@ async function fixture(upgrade = false) {
       grants.record({
         revision,
         personalStorage: personal ? tree : undefined,
-        purposes: [{ key: aliasKey, zh: "存储", en: "Store" }],
+        purposes: [
+          { key: aliasKey, zh: "存储", en: "Store" },
+          ...(extraKey ? [{ key: "permissions.kv", zh: "键值", en: "Key-value" }] : []),
+        ],
         realms: {},
         reviewHash: "test",
         approvalScope: { mode: "all" },
@@ -787,3 +803,237 @@ it("invalidates a mismatched migration receipt even after the correct digest is 
   expect((await f.policy()).state).toBe("disabled");
   await expect(f.approve()).rejects.toThrow(CleanupFenceError);
 });
+it.each(windows)("separates claim, observation and dispatch (%s)", async (window) => {
+  await using f = await fixture();
+  const p = await f.live();
+  await delivery(window, f.url, f.store, p, revision);
+});
+
+it.each(["before", "after"] as const)(
+  "cannot replay after a replica dies %s claim commit",
+  async (point) => {
+    await using f = await fixture();
+    const p = await f.live();
+    await using tls = await loopback(valid, 200, p.alias);
+    const start = async (phase: typeof point | "restart", incarnation: string) => {
+      const worker = fork(
+        fileURLToPath(new URL("../helpers/multipart-exit.ts", import.meta.url)),
+        [],
+        {
+          cwd: fileURLToPath(new URL("../../../../", import.meta.url)),
+          timeout: 15000,
+          execArgv: ["--import", "tsx", "--conditions=@capybara-hq/source"],
+          env: { ...process.env, TSX_TSCONFIG_PATH: "tsconfig.base.json" },
+        },
+      );
+      const exit = once(worker, "exit");
+      worker.send({
+        url: f.url,
+        incarnation,
+        point: phase,
+        port: tls.ports.get(`${host}:443`)?.port,
+        ca: tls.ca,
+        config,
+        key,
+      });
+      return (await exit)[0];
+    };
+    expect(await start(point, p.incarnation)).toBe(point === "before" ? 41 : 42);
+    const read = () =>
+      f.kdb.db.selectFrom("extension_storage_cleanup_attempts").selectAll().execute();
+    const previous = await read();
+    expect(previous).toEqual([
+      expect.objectContaining({
+        spent: point === "after",
+        incarnation: p.incarnation,
+        epoch: p.epoch,
+      }),
+    ]);
+    expect(await f.store.drain(p.epoch)).toBe("pending");
+    const next = randomUUID();
+    await sql`update capybara.extension_profile_leases set expires_at=clock_timestamp()`.execute(
+      f.db,
+    );
+    await sql`insert into capybara.extension_profile_leases values(${next},1,clock_timestamp()+interval '1 hour')`.execute(
+      f.db,
+    );
+    expect(await start("restart", next)).toBe(0);
+    expect(await read()).toEqual(previous);
+    await sql`update capybara.extension_storage_cleanup_attempts set expires_at=clock_timestamp()`.execute(
+      f.db,
+    );
+    expect(await f.store.drain(p.epoch)).toBe("pending");
+    expect(await start("restart", next)).toBe(0);
+    expect(await read()).toEqual([]);
+    expect(await f.store.drain(p.epoch)).toBe("unknown");
+    expect((await f.policy()).unknown_through).toBe(p.epoch);
+    expect(tls.requests.map((r) => r.method)).toEqual(["POST"]);
+    expect(tls.connections()).toBe(1);
+  },
+);
+
+it.each(["alias first", "whole first", "same transaction", "alias ABA"] as const)(
+  "fences a reserved attempt on %s",
+  async (order) => {
+    await using f = await fixture(false, true);
+    await using b = replica(f.url);
+    const p = await f.live();
+    const attempt = await f.store.reserve(p, 60000);
+    const alias = () => b.grants.revokeKeys(revision, [aliasKey], null);
+    const whole = () => f.grants.revoke(revision, null);
+    if (order === "same transaction") {
+      await b.txHost.run(async () => {
+        await alias();
+        await b.grants.revoke(revision, null);
+      });
+    } else if (order === "alias ABA") {
+      await b.txHost.run(async () => {
+        const row = await alias();
+        await b.grants.restoreKeys(revision, [aliasKey], null, {
+          generation: row.generation,
+          disabledKeys: row.disabledKeys,
+        });
+      });
+      expect(await f.grants.live(revision)).toMatchObject({ state: "approved", disabledKeys: [] });
+    } else {
+      const aliasFirst = order === "alias first";
+      const ready = gate(),
+        commit = gate();
+      const holder = aliasFirst ? b.txHost : f.txHost;
+      const db = aliasFirst ? b.db : f.kdb;
+      let pid = 0;
+      const first = holder.run(async () => {
+        pid =
+          (await sql<{ pid: number }>`select pg_backend_pid() pid`.execute(db.db)).rows[0]?.pid ??
+          0;
+        await lockRevocationGeneration(
+          db,
+          aliasFirst ? b.install : f.installLock,
+          revision,
+          p.grant_generation,
+          true,
+        );
+        if (aliasFirst) {
+          await alias();
+          await b.store.finishAliasWithdrawal(p);
+        } else await whole();
+        ready.open();
+        await commit.promise;
+      });
+      await Promise.race([first, ready.promise]);
+      const second = aliasFirst
+        ? f.txHost.run(async () => {
+            await lockRevocationGeneration(
+              f.kdb,
+              f.installLock,
+              revision,
+              p.grant_generation,
+              true,
+            );
+            return whole();
+          })
+        : b.txHost.run(async () => {
+            await lockRevocationGeneration(
+              b.db,
+              b.install,
+              revision,
+              p.grant_generation,
+              true,
+              true,
+            );
+            return b.store.withdraw(p);
+          });
+      const verified = aliasFirst
+        ? expect(second).resolves.toMatchObject({ state: "revoked" })
+        : expect(second).rejects.toThrow(CleanupFenceError);
+      try {
+        await vi.waitFor(async () => {
+          const { rows } =
+            await sql`select pid from pg_stat_activity where datname=current_database() and ${pid}=any(pg_blocking_pids(pid))`.execute(
+              f.db,
+            );
+          expect(rows).toHaveLength(1);
+        });
+      } finally {
+        commit.open();
+        await first;
+        await verified;
+      }
+      if (!aliasFirst) {
+        const current = await f.policy();
+        expect(current.state).toBe("whole");
+        expect(await b.txHost.run(() => b.store.withdraw(current))).toMatchObject({
+          drain: "pending",
+        });
+      }
+    }
+    expect(await f.policy()).toMatchObject({
+      state: "disabled",
+      epoch: String(BigInt(p.epoch) + (order === "alias first" ? 2n : 1n)),
+    });
+    await expect(attempt.claim()).rejects.toThrow(CleanupFenceError);
+    expect(
+      await b.db.selectFrom("extension_storage_cleanup_attempts").select("spent").execute(),
+    ).toEqual([{ spent: false }]);
+    await attempt.finish();
+    expect(await b.store.drain(p.epoch)).toBe("drained");
+  },
+);
+
+it.each(["profile switch", "config clear"] as const)(
+  "rechecks %s after a concurrent claim wait",
+  async (kind) => {
+    await using f = await fixture();
+    await using b = replica(f.url);
+    if (kind === "config clear")
+      await sql`insert into capybara.extension_deployment_configs(plugin) values('object-store-s3')`.execute(
+        f.db,
+      );
+    const p = await f.live();
+    const reserved = await f.store.reserve(p, 60000);
+    const ready = gate(),
+      commit = gate();
+    let pid = 0;
+    const change = b.txHost.run(async () => {
+      pid =
+        (await sql<{ pid: number }>`select pg_backend_pid() pid`.execute(b.db.db)).rows[0]?.pid ??
+        0;
+      if (kind === "profile switch") {
+        await sql`update capybara.extension_profile_leases set expires_at=clock_timestamp()`.execute(
+          b.db.db,
+        );
+        await new ProfileStore(b.db, b.txHost).approve("available", "new-batch");
+      } else {
+        await sql`delete from capybara.extension_deployment_configs where plugin='object-store-s3'`.execute(
+          b.db.db,
+        );
+        await sql`select capybara.settle_storage_cleanup()`.execute(b.db.db);
+      }
+      ready.open();
+      await commit.promise;
+    });
+    await Promise.race([ready.promise, change]);
+    const denied = expect(reserved.claim()).rejects.toThrow(CleanupFenceError);
+    try {
+      await vi.waitFor(async () => {
+        const { rows } =
+          await sql`select pid from pg_stat_activity where datname=current_database() and ${pid}=any(pg_blocking_pids(pid))`.execute(
+            f.db,
+          );
+        expect(rows).toHaveLength(1);
+      });
+    } finally {
+      commit.open();
+      await change;
+      await denied;
+    }
+    expect(await f.policy()).toMatchObject({
+      state: "disabled",
+      epoch: String(BigInt(p.epoch) + 1n),
+    });
+    expect(
+      await b.db.selectFrom("extension_storage_cleanup_attempts").select("spent").execute(),
+    ).toEqual([{ spent: false }]);
+    await reserved.finish();
+  },
+);
