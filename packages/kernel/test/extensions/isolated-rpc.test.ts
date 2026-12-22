@@ -9,6 +9,7 @@ import {
 import {
   diagnosticCall,
   diagnosticCallContext,
+  diagnosticClock,
   isolationStageDiagnostics,
   publishStage,
   stageStamp,
@@ -1060,10 +1061,15 @@ describe("traced frame coding (#1519)", () => {
     const observeStage = (event: unknown) => stages.push(event as (typeof stages)[number]);
     const one = new PassThrough();
     const two = new PassThrough();
+    let tracedWaitMs = 0;
     const kernel = new IsolatedRpcPeer(one, two, {
       frameCoding: kernelCoding,
-      handle: async () => {
+      handle: async (_method, payload) => {
+        // PassThrough can enter the handler inside write(). Measure only after write returns.
+        await Promise.resolve();
+        const start = diagnosticClock();
         await new Promise((resolve) => setImmediate(resolve));
+        if ((payload as { call?: string }).call === "c") tracedWaitMs += diagnosticClock() - start;
         return "callback reply";
       },
     });
@@ -1102,8 +1108,9 @@ describe("traced frame coding (#1519)", () => {
     expect(hops?.count).toBe(2);
     for (const field of framing.CALLBACK_HOP_FIELDS)
       expect(hops?.[field]).toBeGreaterThanOrEqual(0);
-    // the wait holds the kernel's turnaround, whose handler waits a turn of the loop
-    expect(hops?.waitMs).toBeGreaterThan(hops?.preMs ?? Infinity);
+    // Each wait contains its callback's asynchronous work, regardless of pre-encode cost.
+    expect(tracedWaitMs).toBeGreaterThan(0);
+    expect(hops?.waitMs).toBeGreaterThanOrEqual(tracedWaitMs);
     // the request's own way through the child: its handler holds both callbacks' waits
     const request = reports[0]?.request;
     expect(request?.arrivedAt).toBeGreaterThan(0);

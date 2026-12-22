@@ -18,6 +18,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { HelperLauncher } from "../src/exec/helper-launcher.js";
 import { SandboxRuntimeError } from "../src/exec/operation-types.js";
+import { discardSpareWorker } from "../src/exec/operation-worker.js";
 import {
   canonicalEnvironment,
   canonicalManifest,
@@ -40,6 +41,8 @@ import { acquireSealedRuntime } from "../src/exec/runtime-source.js";
 const sha = (s: string | Buffer) => createHash("sha256").update(s).digest("hex");
 const dirs: string[] = [];
 afterEach(async () => {
+  // A completed command may still be staging a spare in the fixture's state directory.
+  await discardSpareWorker();
   for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true });
 });
 
