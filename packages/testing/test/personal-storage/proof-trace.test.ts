@@ -9,7 +9,7 @@ import {
 import { ProofTrace, phases, waits } from "./proof-trace.ts";
 
 const base = 1234567;
-function held() {
+function held(variant?: "tail" | "deadline" | "fresh") {
   const t = new ProofTrace();
   const first = t.start("initial", base);
   t.cancel(base);
@@ -27,11 +27,17 @@ function held() {
   }
   t.start("reply", base + 4);
   for (let i = 0; i <= 100; i++) {
+    if (variant === "tail" && i < 99) continue;
     const at = base + 50 * i + 5;
     const refresh = t.start("refresh", at, "periodic", at - 1);
     if (i < 100)
       for (const edge of ["bodyOk", "committed", "returned", "consumed", "accepted"] as const)
-        refresh(edge, at + 1);
+        refresh(
+          edge,
+          i === 1 && (variant === "deadline" || variant === "fresh")
+            ? at + (variant === "deadline" ? 50 : 49.99)
+            : at + 1,
+        );
     for (let j = 0; j < (i === 100 ? 1 : 5); j++)
       t.sample("refresh", i % 2 ? "none_seen" : "install_shared", at + j * 10);
   }
@@ -146,18 +152,24 @@ it("preserves independent release, removal and drain mismatches", () => {
     expect.arrayContaining(["pending.release", "known.removal", "local_drain", "pg_drain"]),
   );
 });
-function pending() {
+function pending(earlier = false) {
   const t = new ProofTrace();
   t.cancel(base);
   const complete = t.start("initial", base);
   for (const edge of ["bodyOk", "committed", "returned", "consumed", "accepted"] as const)
     complete(edge, base + 5);
   for (const phase of ["revalidate", "refresh"] as const) {
+    if (earlier && phase === "refresh") {
+      const prior = t.start("refresh", base + 20, "notification");
+      for (const edge of ["bodyOk", "committed", "returned", "consumed", "accepted"] as const)
+        prior(edge, base + 21);
+    }
     const mark =
       phase === "refresh"
         ? t.start(phase, base + 50, "periodic", base + 50)
         : t.start(phase, base + 7);
-    for (const edge of ["bodyOk", "committed", "returned"] as const) mark(edge, base + 60);
+    for (const edge of ["bodyOk", "committed", "returned"] as const)
+      if (!(earlier && phase === "refresh" && edge === "committed")) mark(edge, base + 60);
   }
   t.fail("refresh", "proof_expired", base + 100);
   t.start("settle", base + 100);
@@ -336,7 +348,11 @@ it("does not attribute a late return to a newer refresh", () => {
 });
 
 // Construct role evidence without a kernel, a Docker daemon or a database.
-function controlSlot(mode: "clean" | "initial" | "pair" | "withdrawal" | "lost", pending = false) {
+function controlSlot(
+  mode: "clean" | "initial" | "pair" | "withdrawal" | "lost",
+  pending = false,
+  prior?: "proof_expired" | "socket_lost" | "notification",
+) {
   const t = new ProofTrace();
   t.cancel(base);
   function done(phase: "initial" | "revalidate" | "claim" | "reservation_finish", delta: number) {
@@ -374,7 +390,17 @@ function controlSlot(mode: "clean" | "initial" | "pair" | "withdrawal" | "lost",
       t.sample("refresh", "install_shared", base + 70);
       t.fail("refresh", "proof_expired", base + 100);
     } else if (mode === "withdrawal") {
-      t.start("revalidate", base + 10)("denied", base + 15);
+      const reject = t.start("revalidate", base + 10);
+      t.withdrawal("confirmed", base + 11);
+      if (prior === "notification") {
+        const notify = t.start("refresh", base + 11, "notification");
+        notify("denied", base + 12);
+        notify("consumed", base + 13);
+        t.withdrawal("disconnect", base + 14);
+      }
+      if (prior && prior !== "notification") t.fail("refresh", prior, base + 12);
+      reject("denied", base + 15);
+      if (!prior) reject("consumed", base + 16);
     } else t.fail("handoff", "socket_lost", base + 2);
   }
   t.start("settle", base + 101);
@@ -433,6 +459,7 @@ it.each(["clean", "initial", "pair", "withdrawal"] as const)(
       s.terminal.reason = "connection_lost";
       expect(checkControl(mode, "A", data, "drained")).toContain("pending.proof");
       s.withdrawalLost = true;
+      s.trace = controlSlot("withdrawal", true, "notification").trace;
       expect(checkControl(mode, "A", data, "drained")).toEqual([]);
       s.trace = controlSlot("lost").trace;
       expect(checkControl(mode, "A", data, "drained")).toContain("pending.proof");
@@ -517,4 +544,156 @@ it("requires real proof waits and continuous refresh evidence in the controlled 
     for (const r of [phase.first, phase.latest]) if (r) r.start = 20001;
   }
   expect(checkControl("held", "A", data, "pending")).toContain("known.proof");
+});
+
+it.each(["proof_expired", "socket_lost"] as const)(
+  "cannot replace initial %s with a later withdrawal denial",
+  (reason) => {
+    const data = {
+      role: "A",
+      localDrain: true,
+      sampler: "ok",
+      chain: "not_observed",
+      slots: { known: controlSlot("withdrawal"), pending: controlSlot("withdrawal", true, reason) },
+    };
+    expect(checkControl("withdrawal", "A", data, "drained")).toContain("pending.proof");
+  },
+);
+it("rejects a disconnected result backed only by a withdrawal flag", () => {
+  const s = controlSlot("withdrawal");
+  s.withdrawalLost = true;
+  s.beforeRelease = "connection_lost";
+  s.terminal.reason = "connection_lost";
+  const data = {
+    role: "A",
+    localDrain: true,
+    sampler: "ok",
+    chain: "not_observed",
+    slots: { known: s, pending: controlSlot("withdrawal") },
+  };
+  expect(checkControl("withdrawal", "A", data, "drained")).toContain("known.proof");
+});
+it.each(["tail", "deadline"] as const)(
+  "rejects a broken refresh chain even after valid late refreshes (%s)",
+  (variant) => {
+    const data = packet();
+    data.slots.known.trace = held(variant);
+    expect(checkControl("held", "A", data, "pending")).toContain("known.proof");
+  },
+);
+it("uses unrounded acceptance before the previous horizon", () => {
+  const data = packet();
+  data.slots.known.trace = held("fresh");
+  expect(checkControl("held", "A", data, "pending")).toEqual([]);
+});
+it("cannot borrow an earlier consumed refresh commit for a withheld result", () => {
+  const data = packet();
+  data.slots.pending.trace = pending(true);
+  expect(checkControl("held", "A", data, "pending")).toContain("pending.proof");
+});
+it("retains exactly one rejection consumption without moving the first failure", () => {
+  const t = new ProofTrace();
+  t.cancel(base);
+  const reject = t.start("revalidate", base + 1);
+  reject("denied", base + 2);
+  reject("consumed", base + 3);
+  expect(t.report()).toMatchObject({
+    incomplete: false,
+    failure: { ms: 2, states: { revalidate: "denied" } },
+    phases: {
+      revalidate: {
+        counts: { consumed: 1, denied: 1 },
+        latest: { failed: 2, consumed: 3, outcome: "denied" },
+      },
+    },
+  });
+  reject("consumed", base + 4);
+  expect(t.report()).toMatchObject({
+    incomplete: true,
+    phases: { revalidate: { counts: { consumed: 1 }, latest: { consumed: 3 } } },
+  });
+});
+it("rejects a release confirmed only after guard removal", () => {
+  const data = packet();
+  const release = data.slots.pending.trace.phases.reservation_finish;
+  for (const r of [release.first, release.latest])
+    Object.assign(r ?? {}, { returned: 110, consumed: 110, accepted: 110 });
+  expect(projectTrace("A", data)).toEqual({ error: "malformed" });
+});
+it("checks a snapshot against the first of two refreshes before the second starts", () => {
+  const data = packet();
+  const t = new ProofTrace();
+  t.cancel(base);
+  const first = t.start("refresh", base + 1, "read");
+  first("returned", base + 2);
+  first("consumed", base + 3);
+  first("accepted", base + 4);
+  t.fail("claim", "error", base + 5);
+  t.start("refresh", base + 6, "notification");
+  t.start("settle", base + 7);
+  t.start("guard_finish", base + 8);
+  t.start("terminal", base + 9);
+  data.slots.known.trace = t.report();
+  expect(projectTrace("A", data)).toEqual(data);
+  if (!data.slots.known.trace.failure) throw Error("Missing snapshot");
+  data.slots.known.trace.failure.states.refresh = "pending";
+  expect(projectTrace("A", data)).toEqual({ error: "malformed" });
+});
+
+it("preserves a late PG release without confirming it retroactively", () => {
+  const data = packet();
+  const t = new ProofTrace();
+  t.cancel(base);
+  t.start("settle", base + 100);
+  const mark = t.start("reservation_finish", base + 101);
+  mark("bodyOk", base + 102);
+  t.start("guard_finish", base + 103);
+  t.start("terminal", base + 104);
+  mark("committed", base + 110);
+  mark("returned", base + 111);
+  const s = data.slots.known;
+  s.trace = t.report();
+  expect(s.trace.releaseBeforeRemoval).toBe(false);
+  expect(new TraceReceiver("A").read(encodeTrace("A", data))).toEqual(data);
+  s.terminal.releaseConfirmed = true;
+  expect(projectTrace("A", data)).toEqual({ error: "malformed" });
+});
+it("cannot confirm a release that finishes just after removal at the same rounded offset", () => {
+  const data = packet();
+  const t = new ProofTrace();
+  t.cancel(base);
+  t.start("settle", base + 100);
+  const mark = t.start("reservation_finish", base + 101);
+  mark("bodyOk", base + 102);
+  t.start("guard_finish", base + 103);
+  for (const edge of ["committed", "returned", "consumed", "accepted"] as const)
+    mark(edge, base + 103.1);
+  t.start("terminal", base + 104);
+  data.slots.pending.trace = t.report();
+  expect(projectTrace("A", data)).toEqual({ error: "malformed" });
+});
+it("cannot attribute an already observed denial to later withdrawal confirmation", () => {
+  const s = controlSlot("withdrawal");
+  const t = new ProofTrace();
+  t.cancel(base);
+  const initial = t.start("initial", base);
+  for (const edge of ["bodyOk", "committed", "returned", "consumed", "accepted"] as const)
+    initial(edge, base + 1);
+  t.start("revalidate", base + 2)("denied", base + 10);
+  t.withdrawal("confirmed", base + 10.1);
+  t.start("settle", base + 11);
+  const release = t.start("reservation_finish", base + 12);
+  for (const edge of ["bodyOk", "committed", "returned", "consumed", "accepted"] as const)
+    release(edge, base + 13);
+  t.start("guard_finish", base + 14);
+  t.start("terminal", base + 15);
+  s.trace = t.report();
+  const data = {
+    role: "A",
+    localDrain: true,
+    sampler: "ok",
+    chain: "not_observed",
+    slots: { known: s, pending: controlSlot("withdrawal") },
+  };
+  expect(checkControl("withdrawal", "A", data, "drained")).toContain("known.proof");
 });

@@ -69,6 +69,49 @@ type Control = "clean" | "initial" | "pair" | "held" | "withdrawal";
 export function projectDrain(value: unknown) {
   return value === "drained" || value === "pending" || value === "unknown" ? value : "unavailable";
 }
+function withdrawalMatches(s: TraceSlot) {
+  const {
+    failure: f,
+    withdrawalConfirmed: confirmed,
+    withdrawalDisconnect: lost,
+    settlement,
+    phases: p,
+  } = s.trace;
+  const credential = p.revalidate.first;
+  if (
+    !f ||
+    confirmed === undefined ||
+    f.reason !== "denied" ||
+    credential?.outcome !== "denied" ||
+    credential.failed === undefined ||
+    confirmed > f.ms ||
+    f.ms > credential.failed ||
+    f.ms > settlement.ms ||
+    f.states.initial !== "accepted"
+  )
+    return false;
+  // An unrelated loss or timeout cannot be reclassified by a later denial.
+  const notification = p.refresh.completed;
+  const byNotification =
+    f.phase === "refresh" &&
+    notification?.trigger === "notification" &&
+    notification.outcome === "denied" &&
+    notification.failed === f.ms &&
+    f.states.refresh === "denied" &&
+    f.states.revalidate === "pending";
+  const direct =
+    f.phase === "revalidate" && credential.failed === f.ms && f.states.revalidate === "denied";
+  if (s.withdrawalLost)
+    return (
+      byNotification &&
+      lost !== undefined &&
+      lost >= f.ms &&
+      lost <= settlement.ms &&
+      s.beforeRelease === "connection_lost"
+    );
+  return lost === undefined && (direct || byNotification) && s.beforeRelease === "route_refused";
+}
+
 function proofMatches(mode: Control, s: TraceSlot, sent: boolean, unclean: boolean, lost: boolean) {
   const p = s.trace.phases;
   const f = s.trace.failure;
@@ -85,16 +128,13 @@ function proofMatches(mode: Control, s: TraceSlot, sent: boolean, unclean: boole
   if (lost) return s.beforeRelease === "connection_lost";
   if (mode === "clean")
     return s.beforeRelease === "abort_acknowledged" && !f && p.reply.counts.consumed === 1;
-  if (mode === "withdrawal" && p.initial.counts.accepted !== 1) return false;
-  if (mode === "withdrawal")
-    return (
-      p.revalidate.counts.denied === 1 &&
-      s.beforeRelease === (s.withdrawalLost ? "connection_lost" : "route_refused")
-    );
+  if (mode === "withdrawal") return withdrawalMatches(s);
   if (unclean)
     return (
       s.beforeRelease === "deadline_expired" &&
       f?.reason === "budget_expired" &&
+      s.trace.coveredBudget &&
+      !s.trace.proofBroken &&
       f.ms >= 5000 &&
       p.reply.counts.consumed === 0 &&
       p.refresh.completed?.accepted !== undefined &&
@@ -114,6 +154,14 @@ function proofMatches(mode: Control, s: TraceSlot, sent: boolean, unclean: boole
       f.states.revalidate === "pending"
     );
   return (
+    p.refresh.counts.start === 1 &&
+    [p.refresh.first, p.revalidate.first].every(
+      (r) =>
+        r?.committed !== undefined &&
+        r.returned !== undefined &&
+        r.returned <= s.trace.settlement.ms &&
+        (r.consumed === undefined || r.consumed >= s.trace.settlement.ms),
+    ) &&
     s.trace.settlement.states.refresh === "returned_unconsumed" &&
     s.trace.settlement.states.revalidate === "returned_unconsumed" &&
     p.revalidate.counts.committed === 1 &&
@@ -163,7 +211,8 @@ export function checkControl(mode: Control, role: TraceRole, input: unknown, dra
       s.clean === unclean ||
       trace.phases.reservation_finish.counts.start !== (unclean ? 0 : 1) ||
       (!unclean &&
-        (trace.phases.reservation_finish.counts.committed !== 1 ||
+        (!trace.releaseBeforeRemoval ||
+          trace.phases.reservation_finish.counts.committed !== 1 ||
           trace.phases.reservation_finish.counts.accepted !== 1))
     )
       issues.push(`${label}.release`);

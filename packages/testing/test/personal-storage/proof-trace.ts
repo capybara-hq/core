@@ -81,10 +81,60 @@ export class ProofTrace {
     counts: table(counters, () => 0),
   }));
   private readonly waits = table<Wait, Samples>(waits, () => ({ samples: 0, runs: 0, maxSpan: 0 }));
-  private incomplete = false;
   private failure?: Snapshot & { phase: Phase; reason: Reason };
   private settlement?: Snapshot;
   private last: { kind: Wait; round: Round } | undefined;
+  private incomplete = false;
+  private proofUntil?: number;
+  private broken = false;
+  private coveredBudget = false;
+  private releaseBeforeRemoval = false;
+  private withdrawalConfirmed?: number;
+  private withdrawalDisconnect?: number;
+
+  // Called only for a locally observed, committed withdrawal of the exact
+  // original binding and the exchange loss observed before outcome selection.
+  withdrawal(edge: "confirmed" | "disconnect", at: number) {
+    if (
+      edge === "confirmed" &&
+      this.withdrawalConfirmed === undefined &&
+      !this.failure &&
+      !this.settlement
+    )
+      this.withdrawalConfirmed = at;
+    else if (
+      edge === "disconnect" &&
+      this.withdrawalDisconnect === undefined &&
+      this.failure?.phase === "refresh" &&
+      this.failure.reason === "denied" &&
+      this.withdrawalConfirmed !== undefined &&
+      !this.settlement &&
+      at >= this.failure.ms
+    )
+      this.withdrawalDisconnect = at;
+    else this.incomplete = true;
+  }
+
+  // Each accepted proof replaces its predecessor and is dated from start.
+  // Quantizing first would erase a sub-millisecond gap. Never bridge a gap
+  // with a later success, even when the intervening rounds have rolled out.
+  private acceptProof(phase: "initial" | "refresh", round: Round, at: number) {
+    const previous =
+      phase === "initial" && this.origin !== undefined ? this.origin + 100 : this.proofUntil;
+    if (
+      previous === undefined ||
+      !Number.isFinite(at) ||
+      at >= previous ||
+      at < round.start ||
+      at >= round.start + 100 ||
+      round.committed === undefined ||
+      round.consumed === undefined ||
+      (phase === "refresh" && this.phases.initial.counts.accepted !== 1)
+    )
+      this.broken = true;
+    this.proofUntil = round.start + 100;
+  }
+
   // The cancel publication follows synchronous guard work. Keep absolute
   // readings private until we have the owner's exact cancellation timestamp.
   cancel(at: number) {
@@ -106,10 +156,23 @@ export class ProofTrace {
     };
   }
   fail(phase: Phase, reason: Reason, at: number) {
-    this.failure ??= { ...this.freeze(at), phase, reason };
+    if (this.failure) return;
+    if (reason === "budget_expired" && this.origin !== undefined) {
+      const deadline = this.origin + 5000;
+      this.coveredBudget =
+        !this.broken &&
+        at >= deadline &&
+        this.proofUntil !== undefined &&
+        this.proofUntil >= deadline;
+    }
+    this.failure = { ...this.freeze(at), phase, reason };
   }
   start(phase: Phase, at: number, trigger?: Trigger, due?: number) {
     if (phase === "settle") this.settlement ??= this.freeze(at);
+    if (phase === "guard_finish") {
+      const release = this.phases.reservation_finish.first;
+      this.releaseBeforeRemoval = release?.accepted !== undefined && release.accepted <= at;
+    }
     const summary = this.phases[phase];
     const r: Round = { start: at, outcome: "pending" };
     if (trigger !== undefined) r.trigger = trigger;
@@ -120,6 +183,18 @@ export class ProofTrace {
     // Keep only three round references. A late callback cannot update a
     // different round, even after the rolling window advances.
     return (edge: Exclude<Edge, "start"> | Failure, time: number) => {
+      // The rejection continuation is observed after the decision. It
+      // consumes the error once without replacing the decision or its time.
+      if (
+        r.failed !== undefined &&
+        edge === "consumed" &&
+        r.consumed === undefined &&
+        time >= r.failed
+      ) {
+        r.consumed = time;
+        summary.counts.consumed = this.increment(summary.counts.consumed);
+        return;
+      }
       if (r.failed !== undefined || r.accepted !== undefined) {
         this.incomplete = true;
         return;
@@ -141,6 +216,8 @@ export class ProofTrace {
           r[edge] = time;
           if (edge === "returned" || edge === "accepted") r.outcome = "ok";
       }
+      if (edge === "accepted" && (phase === "initial" || phase === "refresh"))
+        this.acceptProof(phase, r, time);
       summary.counts[edge] = this.increment(summary.counts[edge]);
       if (
         phase === "refresh" &&
@@ -196,6 +273,15 @@ export class ProofTrace {
       phases: phaseData,
       waits: samples,
       incomplete: this.incomplete,
+      proofBroken: this.broken,
+      coveredBudget: this.coveredBudget,
+      releaseBeforeRemoval: this.releaseBeforeRemoval,
+      ...(this.withdrawalConfirmed !== undefined && {
+        withdrawalConfirmed: offset(this.withdrawalConfirmed),
+      }),
+      ...(this.withdrawalDisconnect !== undefined && {
+        withdrawalDisconnect: offset(this.withdrawalDisconnect),
+      }),
       ...(this.failure && {
         failure: { ...structuredClone(this.failure), ms: offset(this.failure.ms) },
       }),

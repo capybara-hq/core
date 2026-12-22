@@ -28,7 +28,14 @@ const round = z
     outcome: z.enum(["pending", "ok", ...failures]),
   })
   .refine((r) => {
-    if (!ordered(r.start, r.bodyOk, r.committed, r.returned, r.consumed, r.accepted, r.failed))
+    if (
+      !ordered(r.start, r.bodyOk, r.committed, r.returned, r.consumed, r.accepted) ||
+      !ordered(r.start, r.bodyOk, r.committed, r.returned, r.failed) ||
+      (r.failed !== undefined &&
+        r.returned === undefined &&
+        r.consumed !== undefined &&
+        r.consumed < r.failed)
+    )
       return false;
     if (r.committed !== undefined && r.bodyOk === undefined) return false;
     if (r.accepted !== undefined && (r.consumed === undefined || r.failed !== undefined))
@@ -121,6 +128,11 @@ const trace = z
     phases: z.record(phase, summary),
     waits: z.record(z.enum(waits), samples),
     incomplete: z.boolean(),
+    proofBroken: z.boolean(),
+    coveredBudget: z.boolean(),
+    releaseBeforeRemoval: z.boolean(),
+    withdrawalConfirmed: ms.optional(),
+    withdrawalDisconnect: ms.optional(),
     failure: failure.optional(),
     settlement: snapshot,
   })
@@ -153,6 +165,22 @@ const trace = z
       )
     )
       return false;
+    if (
+      t.coveredBudget &&
+      (t.proofBroken ||
+        t.failure?.reason !== "budget_expired" ||
+        t.failure.ms < 5000 ||
+        p.initial.counts.accepted !== 1 ||
+        !p.refresh.completed ||
+        p.refresh.completed.start < 4900)
+    )
+      return false;
+    if (
+      t.releaseBeforeRemoval &&
+      (p.reservation_finish.first?.accepted === undefined ||
+        p.reservation_finish.first.accepted > p.guard_finish.first.start)
+    )
+      return false;
     for (const sample of Object.values(t.waits)) {
       for (const r of [sample.first, sample.latest]) {
         if (!r) continue;
@@ -174,7 +202,9 @@ const trace = z
           continue;
         }
         if (!s.first || s.first.start > snap.ms) return false;
-        const r = s.latest;
+        // When there are exactly two rounds, the first is the only
+        // possible source of a snapshot taken before the latest started.
+        const r = s.counts.start === 2 && s.latest && s.latest.start > snap.ms ? s.first : s.latest;
         if (!r || r.start > snap.ms) continue;
         if (!possible(r, state, snap.ms)) return false;
       }
@@ -212,23 +242,35 @@ const terminal = z.strictObject({
   acknowledged: z.boolean(),
   httpStatus: z.union([z.literal(0), z.int().min(100).max(599)]),
 });
-export const slot = z.strictObject({
-  trace,
-  terminal,
-  beforeRelease: z.enum([
-    "not_sent",
-    "abort_acknowledged",
-    "id_unavailable",
-    "route_refused",
-    "deadline_expired",
-    "abort_unconfirmed",
-    "connection_lost",
-  ]),
-  withdrawalLost: z.boolean(),
-  removed: z.boolean(),
-  clean: z.boolean(),
-  present: z.boolean().nullable(),
-});
+export const slot = z
+  .strictObject({
+    trace,
+    terminal,
+    beforeRelease: z.enum([
+      "not_sent",
+      "abort_acknowledged",
+      "id_unavailable",
+      "route_refused",
+      "deadline_expired",
+      "abort_unconfirmed",
+      "connection_lost",
+    ]),
+    withdrawalLost: z.boolean(),
+    removed: z.boolean(),
+    clean: z.boolean(),
+    present: z.boolean().nullable(),
+  })
+  .refine((s) => {
+    if (!s.terminal.releaseConfirmed) return true;
+    const release = s.trace.phases.reservation_finish.first;
+    const removal = s.trace.phases.guard_finish.first;
+    return (
+      !release ||
+      (s.trace.releaseBeforeRemoval &&
+        !!removal &&
+        ordered(release.returned, release.consumed, release.accepted, removal.start))
+    );
+  });
 export type TraceSlot = z.infer<typeof slot>;
 const fields = {
   localDrain: z.boolean().nullable(),
