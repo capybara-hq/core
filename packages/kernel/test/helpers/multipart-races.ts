@@ -105,14 +105,22 @@ export async function raceReopen(
   // Exercise exactly the two bootstrap prelocks in opposite request order.
   const batch = (replica: CatalogCli, entries: readonly BootstrapRevisionInput[]) =>
     replica.permissions.txHost.run(() => replica.app.get(StorageCleanupConsent).lockBatch(entries));
-  expect(
-    await contend(
-      a,
-      () => batch(a, inputs),
-      () => batch(b, [...inputs].reverse()),
-      "independent",
-    ),
-  ).toEqual({ value: undefined });
+  const ascending = [...inputs].sort((x, y) => x.name.localeCompare(y.name));
+  expect(ascending.map((entry) => entry.name)).toEqual(["independent", name]);
+  const descending = [...ascending].reverse();
+  for (const [first, request, second, opposite] of [
+    [a, ascending, b, descending],
+    [b, descending, a, ascending],
+  ] as const) {
+    expect(
+      await contend(
+        first,
+        () => batch(first, request),
+        () => batch(second, opposite),
+        "independent",
+      ),
+    ).toEqual({ value: undefined });
+  }
   if (p.alias) {
     expect(await contend(b, withdrawOld, approve)).toMatchObject({ error: { code: "stale" } });
     const withdrawn = await policy.current();
@@ -151,7 +159,40 @@ export async function raceReopen(
   });
   const committed = await audit();
   const added = committed.filter((row) => !previous.some((before) => before.id === row.id));
-  expect(added.filter((r) => r.action === "extension.permissions_approved")).toHaveLength(2);
+  const details = added
+    .filter((r) => r.action === "extension.permissions_approved")
+    .map((row) => row.detail);
+  const identity = {
+    ...inventory.revision,
+    generation: p.grant_generation + 1,
+    batchHash: after?.batch,
+  };
+  expect(details).toHaveLength(2);
+  const cleanupRow = (detail: unknown) =>
+    !!detail && typeof detail === "object" && Object.hasOwn(detail, "cleanup");
+  expect(details.filter((detail) => !cleanupRow(detail))).toEqual([
+    expect.objectContaining({
+      ...identity,
+      source: "operator_cli",
+      personalStorage: p.tree_digest,
+      reviewHash: expect.any(String),
+    }),
+  ]);
+  expect(details.filter(cleanupRow)).toEqual([
+    expect.objectContaining({
+      ...identity,
+      cleanup: review.cleanup,
+      epoch: after?.epoch,
+      previousEpoch: String(BigInt(p.epoch) + (p.alias ? 1n : 0n)),
+      deployment: p.deployment,
+      profileGeneration: p.profile_generation,
+    }),
+  ]);
+  expect(await pointer(b)).toEqual({
+    approved_version: p.version,
+    approved_sha512: p.sha512,
+    approved_generation: identity.generation,
+  });
   expect(added.filter((r) => r.action === "extension.storage_cleanup_revoked")).toHaveLength(
     p.alias ? 1 : 0,
   );
@@ -202,6 +243,15 @@ export async function prepareWholeRace(
   };
 }
 
+function pointer(replica: CatalogCli) {
+  return replica.app
+    .get(KernelDb)
+    .selectFrom("extension_installs")
+    .select(["approved_generation", "approved_version", "approved_sha512"])
+    .where("name", "=", "object-store-s3")
+    .executeTakeFirstOrThrow();
+}
+
 export async function restoreWithLeases(
   a: CatalogCli,
   b: CatalogCli,
@@ -210,36 +260,87 @@ export async function restoreWithLeases(
 ) {
   const profile = await profileKey("personal_storage");
   const store = b.app.get(ProfileStore);
-  const old = new DeploymentProfileLease(store),
-    fresh = new DeploymentProfileLease(store);
-  await old.start(profile);
-  try {
-    await revoke();
-    const outcome = await contend(
-      a,
-      restore,
-      () => Promise.all([fresh.start(profile), old.renew()]),
-      "object-store-s3",
-      true,
-    );
-    expect(outcome).toEqual({ value: [undefined, undefined] });
-    old.assertFresh();
-    fresh.assertFresh();
-    expect(old.generation).toBe(fresh.generation);
-    const policy = b.app.get(StorageCleanupPolicy);
-    const current = await policy.current();
-    if (current?.state !== "disabled") throw Error("Restore granted cleanup");
-    const leases = await b.app
-      .get(KernelDb)
-      .selectFrom("extension_profile_leases")
-      .select("incarnation")
-      .execute();
-    expect(leases).toHaveLength(2);
-    for (const row of leases)
-      await expect(policy.reserve({ ...current, ...row }, 60000)).rejects.toThrow(
-        /cleanup authority/,
-      );
-  } finally {
-    await Promise.all([old.stop(true), fresh.stop(true)]);
+  for (const reopen of [false, true]) {
+    const old = new DeploymentProfileLease(store),
+      fresh = new DeploymentProfileLease(store);
+    await old.start(profile);
+    try {
+      const baseline = await a.app.get(StorageCleanupPolicy).current();
+      if (!baseline?.alias) throw Error("Expected active private binding");
+      const grants = a.app.get(ExtensionRevisionGrants);
+      const revision = {
+        plugin: "object-store-s3",
+        version: baseline.version,
+        sha512: baseline.sha512,
+      };
+      const original = {
+        approved_generation: baseline.grant_generation,
+        approved_version: baseline.version,
+        approved_sha512: baseline.sha512,
+      };
+      const key = PRIVATE_ENDPOINT_KEY_PREFIX + baseline.alias;
+      expect(await pointer(b)).toEqual(original);
+      expect(await grants.live(revision)).toMatchObject({
+        state: "approved",
+        generation: baseline.grant_generation,
+      });
+      await revoke();
+      if (reopen) await grants.revoke(revision, null);
+      expect(await grants.get(revision)).toMatchObject({
+        state: reopen ? "revoked" : "partially_revoked",
+        generation: baseline.grant_generation,
+        disabledKeys: [key],
+      });
+      expect(await pointer(b)).toEqual(original);
+      const next = baseline.grant_generation + Number(reopen);
+      // Key-only restoration stays on the row. Whole revocation forces a new
+      // generation carrying the disabled key before the same restore call.
+      const restoreKeys = grants.restoreKeys.bind(grants);
+      const check = vi.spyOn(grants, "restoreKeys").mockImplementationOnce(async (...args) => {
+        expect(args[3]).toEqual({ generation: next, disabledKeys: [key] });
+        expect(await grants.get(revision)).toMatchObject({
+          generation: next,
+          state: "partially_revoked",
+        });
+        return restoreKeys(...args);
+      });
+      try {
+        const outcome = await contend(
+          a,
+          restore,
+          () => Promise.all([fresh.start(profile), old.renew()]),
+          "object-store-s3",
+          true,
+        );
+        expect(outcome).toEqual({ value: [undefined, undefined] });
+        expect(check).toHaveBeenCalledOnce();
+      } finally {
+        check.mockRestore();
+      }
+      expect(await b.app.get(ExtensionRevisionGrants).live(revision)).toMatchObject({
+        generation: next,
+        state: "approved",
+        disabledKeys: [],
+      });
+      expect(await pointer(b)).toEqual({ ...original, approved_generation: next });
+      old.assertFresh();
+      fresh.assertFresh();
+      expect(old.generation).toBe(fresh.generation);
+      const policy = b.app.get(StorageCleanupPolicy);
+      const current = await policy.current();
+      if (current?.state !== "disabled") throw Error("Restore granted cleanup");
+      const leases = await b.app
+        .get(KernelDb)
+        .selectFrom("extension_profile_leases")
+        .select("incarnation")
+        .execute();
+      expect(leases).toHaveLength(2);
+      for (const row of leases)
+        await expect(policy.reserve({ ...current, ...row }, 60000)).rejects.toThrow(
+          /cleanup authority/,
+        );
+    } finally {
+      await Promise.all([old.stop(true), fresh.stop(true)]);
+    }
   }
 }
