@@ -599,6 +599,7 @@
       "config_invalid": "配置不正确：",
       "dependency_missing": "请先启用它依赖的扩展。",
       "has_dependents": "还有其他已启用的扩展依赖它。",
+      "e2b_template_unavailable": "请刷新 E2B 模板状态并核对已保存的平台设置，然后重试。",
       "config_readonly": "这个字段由启动配置给出，只读。",
       "config_declared": "同名扩展已由启动配置声明，不能在网页上安装。",
       "required": "这是部署必需的扩展（引导插件）：在每个组织都启用，不能停用或卸载。",
@@ -6077,6 +6078,48 @@
       }
     },
     "extensions": {
+      "e2bTemplate": {
+        "title": "沙箱模板",
+        "description": "构建会使用平台配置的 E2B 账号，可能产生费用。新模板只用于新建设备，已有设备继续使用原模板。",
+        "status": "状态",
+        "alias": "当前模板",
+        "release": "构建对应版本",
+        "current": "内核版本",
+        "candidate": "新模板",
+        "build": "构建模板",
+        "rebuild": "重新构建模板",
+        "apply": "使用此模板",
+        "progress": "构建中…",
+        "unsaved": "请先保存或放弃修改。",
+        "retained": "E2B 中可能保留了私有模板，请先检查账号再重试。",
+        "conflict": "配置或构建已变化，请确认最新状态后重试。",
+        "state": {
+          "not_built": "尚未构建",
+          "manual": "手动配置",
+          "building": "构建中",
+          "ready": "已就绪",
+          "outdated": "需要更新",
+          "failed": "构建失败",
+          "awaiting_apply": "待应用",
+          "unavailable": "不可用"
+        },
+        "unavailable": {
+          "not_installed": "请先安装并启用 E2B 插件。",
+          "not_approved": "请先批准 E2B 插件权限。",
+          "startup_config": "当前设置来自启动配置，请手动构建模板并在启动配置中填写模板别名。",
+          "missing_config": "请先保存 API 密钥、接口地址和沙箱域名。模板可暂时留空。"
+        },
+        "failure": {
+          "alias_taken": "模板名称已被占用，重试将使用新名称。",
+          "alias_mismatch": "无法确认 E2B 私有模板的身份。",
+          "concurrent_build": "E2B 检测到此模板还有其他构建任务。",
+          "build_failed": "E2B 未能完成构建。",
+          "timeout": "构建超过了 20 分钟。",
+          "config_changed": "构建期间平台配置已变化。",
+          "endpoint_refused": "内核拒绝了 E2B 请求，请检查接口地址和网络权限。",
+          "provider_error": "E2B 返回异常，请检查密钥和账号配额。"
+        }
+      },
       "browserKills": {
         "title": "浏览器停用记录",
         "description": "查看已停用浏览器构建的暴露情况。",

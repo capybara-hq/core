@@ -35,6 +35,7 @@ import type {
 import type { BrowserKillExposure } from "../client/kill-exposure.js";
 import type { BrowserKillEvidence } from "../client/kill-snapshot.js";
 import type { AccountAvatar } from "../identity/account-avatar.js";
+import type { BuildStep, E2bBuildFailure, E2bBuildPhase } from "../sandbox/e2b-template/types.js";
 import type { StartingExecutionGrants } from "../sandbox/operation-authority-types.js";
 import type { AuthorityEpochVector } from "../sandbox/permission-authority-epochs.js";
 import type {
@@ -2993,7 +2994,30 @@ export interface RetentionCoverageTable {
   runs_incomplete_through: TsNullable;
 }
 
+export interface E2bTemplateBuildTable {
+  id: string;
+  alias: string;
+  recipe_digest: string;
+  recipe_release: string;
+  endpoint_digest: string;
+  config_version: string;
+  requested_by: string | null;
+  phase: E2bBuildPhase;
+  step: BuildStep;
+  attempt: Generated<number>;
+  inventory: Generated<string[]>;
+  cursor_token: string | null;
+  logs_offset: Generated<number>;
+  template_id: string | null;
+  build_id: string | null;
+  failure: E2bBuildFailure | null;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+  deadline_at: Generated<Date>;
+}
+
 export interface KernelDatabase {
+  device_e2b_template_builds: E2bTemplateBuildTable;
   data_erasure_requests: DataErasureRequestsTable;
   retention_work: RetentionWorkTable;
   usage_report_obligations: UsageReportObligationsTable;

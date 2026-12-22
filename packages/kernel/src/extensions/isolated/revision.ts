@@ -142,6 +142,7 @@ import {
   parseDeviceCall,
   parseDeviceDescriptor,
   parseDeviceOutcome,
+  scheduledDeviceMethod,
 } from "./codecs/device-provider.js";
 import { decodeDeviceError, encodeDeviceBrokerError } from "./codecs/device-provider-errors.js";
 import { directoryCodec, directoryReply, directoryRequest } from "./codecs/directory.js";
@@ -2260,7 +2261,10 @@ async function bind(
               orgIngress: true,
               codecCall: {
                 point: deviceProviderCodec.point,
-                method,
+                method: scheduledDeviceMethod(
+                  method,
+                  bound.provider === "device-local" ? io?.timeoutMs : undefined,
+                ),
                 roles: deviceProviderRoles(bound, io, dialIn),
                 deadline: bound.parentDeadline,
                 device: {

@@ -239,7 +239,7 @@ describe("isolated queue v1", () => {
     request: { deadlineMs: 2000, body },
   };
   const list = isolatedKeys(deviceId, connectionId).list;
-  it("lets only an exec outlast a unary request, up to the leased bound (PR2b)", () => {
+  it("lets an exec or a bounded service request outlast a unary request, up to the leased bound (PR2b)", () => {
     const exec = {
       op: "exec",
       args: {
@@ -264,7 +264,10 @@ describe("isolated queue v1", () => {
     expect(encodeIsolated(at(ISOLATED_EXEC_DEADLINE_MS, exec)).item.request.deadlineMs).toBe(
       ISOLATED_EXEC_DEADLINE_MS,
     );
-    // past the leased bound, or any other work past one unary request: refused
+    const service = { op: "service.request", name: "demo.echo", body: "b2sK", timeoutMs: 90_000 };
+    expect(encodeIsolated(at(150_000, service)).item.request.deadlineMs).toBe(150_000);
+    expect(() => encodeIsolated(at(180_001, service))).toThrow();
+    expect(() => encodeIsolated(at(660_000, { ...service, timeoutMs: 600_001 }))).toThrow();
     expect(() => encodeIsolated(at(ISOLATED_EXEC_DEADLINE_MS + 1, exec))).toThrow();
     expect(encodeIsolated(at(ISOLATED_UNARY_DEADLINE_MS, body)).item.request.deadlineMs).toBe(
       ISOLATED_UNARY_DEADLINE_MS,
@@ -272,7 +275,7 @@ describe("isolated queue v1", () => {
     for (const other of [
       body,
       { op: "kill", args: { tags: ["t"] } },
-      { op: "service.request", name: "demo.echo", body: "b2sK", timeoutMs: 5000 },
+      { op: "service.stop", name: "demo.echo" },
     ])
       expect(() => encodeIsolated(at(ISOLATED_UNARY_DEADLINE_MS + 1, other))).toThrow();
   });

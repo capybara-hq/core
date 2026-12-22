@@ -30,6 +30,7 @@ import { linkSignals } from "../../linked-signal.js";
 import { untilAborted } from "../../until-aborted.js";
 import type { BoundDeviceCall } from "../provider-dispatch.js";
 import { LOCAL_DEVICE_PROVIDER } from "../providers.js";
+import { SERVICE_REQUEST_MAX_MS, ServiceRequestBudgetError } from "../service-request-budget.js";
 import type { DeviceMethod, DeviceTransport, ProcessIdentity, StopTransport } from "./contracts.js";
 
 interface Route {
@@ -427,7 +428,7 @@ function build(
     case "serviceRequest": {
       const { name, body, timeoutMs, admission, route } = c.args;
       if (
-        timeoutMs > 600000 ||
+        timeoutMs > SERVICE_REQUEST_MAX_MS ||
         (route &&
           (principal.kind !== "account" || route.conversationId !== principal.conversationId)) ||
         (admission &&
@@ -479,10 +480,12 @@ function machineWorkMs(c: DeviceCall): number | undefined {
   }
 }
 
-/** Whether the machine's work on `c` and its answer fit `budget` (ms). */
-function fitsBudget(c: DeviceCall, g: { answerMarginMs: number }, budget: number): boolean {
+/** Refuse before dispatch when the machine's work and its answer cannot both fit. */
+function requireBudget(c: DeviceCall, g: { answerMarginMs: number }, budget: number): void {
   const work = machineWorkMs(c);
-  return work === undefined || work + g.answerMarginMs <= budget;
+  if (work === undefined || work + g.answerMarginMs <= budget) return;
+  if (c.method === "serviceRequest") throw new ServiceRequestBudgetError();
+  refuse();
 }
 
 function decoded(text: string) {
@@ -540,7 +543,7 @@ export function prepareLocal(call: BoundDeviceCall, options: Options): Prepared 
   // The whole request, answer included, must fit the budget: refuse a command, a service
   // request or a service start that could still be running when the host gives up, before any
   // frame leaves.
-  if (!fitsBudget(c, g, timeoutMs)) refuse();
+  requireBudget(c, g, timeoutMs);
   if (secretEnv && c.method !== "exec" && c.method !== "startBackground") refuse();
   const localIds = c.method === "create" ? [] : [randomBytes(16).toString("hex")];
   const step = { step: c.method, localIds: [...localIds] };
@@ -634,7 +637,7 @@ export function prepareLocal(call: BoundDeviceCall, options: Options): Prepared 
           if (budget < 1) refuse();
           // The send budget can be shorter than the admitted one near the parent deadline:
           // the command and its answer must still fit, before any frame leaves.
-          if (!fitsBudget(c, g, budget)) refuse();
+          requireBudget(c, g, budget);
           const reply = await request(final, budget, signal);
           await verify(signal);
           if (!reply.ok) error = machineFailure(c, reply.error);

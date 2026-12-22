@@ -153,6 +153,32 @@ Regenerate the SDK API and Compose approval preseed for the final pins. Roll out
 paired runsc and E2B checks pass. Only the reserved Docker and E2B cloud grant reasons retire when every live
 replica reports catalog 19 or later. Unqualified legacy provider grants need fresh review.
 
+When pinning a sandbox release, review `AGENT_DIGEST` in
+`packages/kernel/src/sandbox/provider-transports/agent-digest.ts` and update the Linux amd64
+image digest in [the kernel recipe](../../packages/kernel/src/sandbox/e2b-template/recipe.json)
+together. The manual builder reads this recipe from the same checkout. If the hardening
+step changes, regenerate its packaged bytes from the repository root.
+
+```sh
+(
+  cd packages/kernel/src/sandbox/e2b-template || exit 1
+  node -p 'JSON.stringify(require("node:fs").readFileSync("step.py", "utf8"))' > step.generated.json
+)
+```
+
+Review the resulting recipe digest and update its pin in
+`packages/kernel/test/sandbox/e2b-template-recipe.test.ts`. Run the offline checks.
+
+```sh
+python3 -m unittest discover -s packages/kernel/src/sandbox/e2b-template
+python3 -m unittest discover -s docs/deploy/e2b-template
+pnpm exec vitest run packages/kernel/test/sandbox/e2b-template-recipe.test.ts
+```
+
+In the approved test team, build a fresh template through the kernel and use its alias for
+[the live E2B suite](README.md#e2b-template). Verify the sandbox reports the pinned agent digest.
+Keep older templates available to their existing devices.
+
 `marketplace.commit` in `packages/kernel/bootstrap.json` pins the npm versions and SHA-512 values
 in the marketplace, both Compose sandbox build contexts, the device-docker socket-proxy test
 config, and the digests of the runtime files staged into the sandbox image.

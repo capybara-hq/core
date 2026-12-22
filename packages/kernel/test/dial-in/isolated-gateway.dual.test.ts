@@ -74,7 +74,6 @@ import {
   type ExpectedWork,
   expectedWork,
   isWorkOp,
-  ONCE_SPENT_MESSAGE,
   onceApprovalOf,
   onceMarkerKey,
   onceMarkerValue,
@@ -2126,9 +2125,54 @@ async function instanceStatus(deviceId: string, status: "creating" | "running" |
     .execute();
 }
 
+it("binds a long service capture to its host timeout and refuses insufficient budgets before send", async () => {
+  const x = await workSetup();
+  const child = await childRevision();
+  try {
+    const h = { id: x.deviceId };
+    const owner = {
+      kind: "account",
+      accountId: x.m.who.accountId,
+      conversationId: randomUUID(),
+    } as const;
+    // A service lease cannot be borrowed by another op, used without a binding, or changed.
+    const service = { op: "service.request", timeoutMs: 90_000 } as const;
+    const captureService = (ms: number, timeoutMs: number = service.timeoutMs) =>
+      scoped(() => x.caller.capture(x.deviceId, "work", ms, undefined, { ...service, timeoutMs }));
+    await expect(captureService(150_001)).rejects.toThrow();
+    const beforeService = requests(x.socket).length;
+    const ask = {
+      method: "serviceRequest",
+      args: { h, name: "demo.echo", body: new Uint8Array([1]), timeoutMs: 80_000 },
+    } as never;
+    await expect(child.work(await captureService(150_000), ask, owner, 150_000)).rejects.toThrow();
+    await expect(child.work(await x.capture(150_000), ask, owner, 150_000)).rejects.toThrow();
+    await expect(
+      child.work(
+        await captureService(150_000),
+        { method: "stat", args: { h, path: "/w/a.txt", rules: workRules } } as never,
+        owner,
+        150_000,
+      ),
+    ).rejects.toThrow();
+    // Refuse both at preparation and after lane time has reduced an exact fit.
+    for (const ms of [60_000, 110_000])
+      await expect(
+        child.work(await captureService(ms, 80_000), ask, owner, ms),
+      ).rejects.toMatchObject({
+        code: "invalid_request",
+        message:
+          "The device service request cannot fit the remaining time. Retry with a shorter timeout.",
+      });
+    expect(requests(x.socket)).toHaveLength(beforeService);
+  } finally {
+    await child.close();
+  }
+});
+
 // PR2b: an exec may outlast a unary request, to its command's own timeout; a change of its
 // authority while it runs ends it then, never at the command's deadline.
-it("lets only an exec outlast a unary request, and ends it when its authority goes", async () => {
+it("lets an exec outlast a unary request, and ends it when its authority goes", async () => {
   const x = await workSetup();
   const child = await childRevision();
   try {
@@ -2153,7 +2197,7 @@ it("lets only an exec outlast a unary request, and ends it when its authority go
     };
     // the command's bound and the answer margin (30 s here), past one unary request
     const budget = timeoutMs + 40_000;
-    // any other work refuses a capture longer than a unary request, before any frame
+    // Unbound work refuses a capture longer than a unary request, before any frame.
     const stat = { method: "stat", args: { h, path: "/w/a.txt", rules: workRules } } as never;
     const before = requests(x.socket).length;
     const refusedStat = await child.work(await x.capture(budget), stat, owner, budget).then(
@@ -3579,11 +3623,13 @@ it("sends the deletion notice as the owner for its request only", async () => {
   const sent = await s.drive(
     () =>
       s.as(authority)((p, sig) =>
-        p.serviceRequest?.(s.h, name, body, { timeoutMs: 5000, signal: sig }),
+        p.serviceRequest?.(s.h, name, body, { timeoutMs: 90_000, signal: sig }),
       ),
     { "service.request": { body: Buffer.from("ok").toString("base64") } },
   );
-  expect(sent.bodies).toEqual([expect.objectContaining({ op: "service.request", name })]);
+  expect(sent.bodies).toEqual([
+    expect.objectContaining({ op: "service.request", name, timeoutMs: 90_000 }),
+  ]);
   expect(sent.outcome.ok).toBe(true);
   // the same entry starts nothing
   await s.silent(() =>

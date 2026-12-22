@@ -1,3 +1,14 @@
+# Testing a fresh kernel-built E2B template
+
+Only in an approved test team, set `CAPYBARA_TEST_E2B_API_KEY` and explicitly set
+`CAPYBARA_TEST_E2B_BUILD=1` for one invocation. Leave sweep mode unset. The suite spends
+account resources and keeps the new private template. It creates a sandbox from that alias,
+checks the agent digest and removes the test sandbox. Run with the build deadline included.
+
+```sh
+pnpm exec vitest run packages/kernel/test/sandbox/e2b.live.test.ts --hookTimeout=1260000
+```
+
 # Cleaning up an interrupted E2B live test
 
 A killed runner can leave a sandbox paused indefinitely. From the repository root,

@@ -61,6 +61,7 @@ import { DeviceProviders } from "../sandbox/providers.js";
 import { CommandReviewService, LOOPBACK_UNATTENDED_WHY } from "../sandbox/review/review.service.js";
 import { launchCommand } from "../sandbox/review/service-launch.js";
 import { BROWSER_SERVICE } from "../sandbox/service-networks.js";
+import { serviceRequestTimeout } from "../sandbox/service-request-budget.js";
 import { assertServiceSpec } from "../sandbox/service-spec.js";
 import type { SandboxUseContext } from "../sandbox/use-context.js";
 import { ApprovalsService } from "../tools/approvals.service.js";
@@ -276,11 +277,12 @@ export class DeviceAccessService {
     return this.host.ensure(caller, at, spec);
   }
   /** `ctx.deviceAccess.hostRequest` ({@link HostServiceAccess.request}). */
-  hostRequest(
+  async hostRequest(
     caller: DeviceAccessCaller,
     at: DeviceToolScope | DevicePersonScope,
     req: Parameters<DeviceAccessCtx["hostRequest"]>[1],
   ): Promise<Uint8Array> {
+    serviceRequestTimeout(req.timeoutMs);
     return this.host.request(caller, at, req);
   }
 
@@ -636,6 +638,7 @@ export class DeviceAccessService {
     req: { service: string; body: Uint8Array; timeoutMs: number; ifRunning?: boolean },
   ): Promise<Uint8Array> {
     assertDeclared(caller, req.service);
+    serviceRequestTimeout(req.timeoutMs);
     if (!isToolCall(at)) return this.viewerRequest(caller, at, req);
     const call = at;
     const service = req.service;

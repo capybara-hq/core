@@ -10,7 +10,8 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlencode
 
-IMAGE = "ghcr.io/capybara-hq/capybara-sandbox@sha256:49cfbc83d2f01691a59a2a13706081a652649e8ea6682f59e7b5497ecd59d305"
+RECIPE_DIR = Path(__file__).resolve().parents[3] / "packages/kernel/src/sandbox/e2b-template"
+RECIPE = json.loads((RECIPE_DIR / "recipe.json").read_bytes())
 
 
 def request(path, expected, body=None, *, idempotency_key=None, paginated=False):
@@ -72,12 +73,12 @@ def build(alias):
     lookup = f"/templates/aliases/{alias}"
     if request(lookup, 404).get("code") != 404:
         raise SystemExit("Cannot establish that the alias is free")
-    source = Path(__file__).with_name("step.py").read_text()
+    source = (RECIPE_DIR / "step.py").read_bytes().decode("utf-8")
     command = "/usr/bin/python3 -I - --build <<'PYTHON'\n" + source + "\nPYTHON"
     existing = ids("/v2/templates", "templateID")
     target = f"alias {alias}"
     try:
-        info = request("/v3/templates", 202, {"name": alias, "cpuCount": 1, "memoryMB": 2048},
+        info = request("/v3/templates", 202, {"name": alias, "cpuCount": RECIPE["cpu"], "memoryMB": RECIPE["memory"]},
                        idempotency_key=str(uuid.uuid4()))
         template, job = info.get("templateID"), info.get("buildID")
         if not isinstance(template, str) or not re.fullmatch(r"[a-z0-9]{1,56}", template):
@@ -95,7 +96,7 @@ def build(alias):
         print(f"Template {template}, build {job}", flush=True)
         path += "/" + job
         request("/v2" + path, 202, {
-            "fromImage": IMAGE,
+            "fromImage": RECIPE["image"],
             "steps": [{"type": "RUN", "args": [command, "root"], "force": True}],
         })
     except (Exception, SystemExit):

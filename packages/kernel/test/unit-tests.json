@@ -310,6 +310,8 @@
   "sandbox/e2b-endpoint.test.ts",
   "sandbox/e2b-production-closed.test.ts",
   "sandbox/e2b-profile.test.ts",
+  "sandbox/e2b-template-recipe.test.ts",
+  "sandbox/e2b-template-status.test.ts",
   "sandbox/exec-intents.test.ts",
   "sandbox/instance.test.ts",
   "sandbox/isolated-device-calls.test.ts",

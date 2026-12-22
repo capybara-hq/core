@@ -49,6 +49,7 @@ import { DialInRelayModule } from "../dial-in/relay.module.js";
 import { CLOUD_SWEEP } from "../erasure/cloud-schedule.js";
 import { DATA_ERASURE_JOB } from "../erasure/jobs.js";
 import { ErasureWorker, ErasureWorkerModule } from "../erasure/worker.js";
+import { ExtensionsModule } from "../extensions/extensions.module.js";
 import {
   BLOB_DELETE_JOB,
   type BlobDeleteData,
@@ -84,6 +85,7 @@ import { OrgsModule } from "../orgs/orgs.module.js";
 import { RETENTION_JOB } from "../retention/jobs.js";
 import { RetentionWorker, RetentionWorkerModule } from "../retention/worker.js";
 import { E2B_CREATE_RECONCILE } from "../sandbox/e2b-create.js";
+import { E2bTemplateBuilds } from "../sandbox/e2b-template/builds.js";
 import {
   runSandboxDestroyFor,
   runSandboxResetFiles,
@@ -227,6 +229,7 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     @Inject(GrantWorker) private readonly grants: Pick<GrantWorker, "process" | "lower">,
     @Inject(BackgroundMachineRevoked)
     private readonly machineRevoked: Pick<BackgroundMachineRevoked, "finishTasks">,
+    @Inject(E2bTemplateBuilds) private readonly templates: Pick<E2bTemplateBuilds, "process">,
     @Inject(ProviderEmergencyStop) private readonly emergency?: ProviderEmergencyStop,
   ) {
     super();
@@ -234,7 +237,10 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
 
   process(job: Job, token?: string): Promise<void> {
     return runJob(MAINTENANCE_QUEUE_NAME, job, () => this.dispatch(job, token), {
-      platform: "maintenance job (deployment-wide sweeps)",
+      platform:
+        job.name === "e2b-template-build"
+          ? "e2b template build"
+          : "maintenance job (deployment-wide sweeps)",
     });
   }
 
@@ -291,6 +297,8 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
 
   private async dispatch(job: Job, token: string | undefined): Promise<void> {
     switch (job.name) {
+      case "e2b-template-build":
+        return this.templates.process(job.data);
       case CLOUD_SWEEP:
         return this.erasure.cloud.run();
       case E2B_CREATE_RECONCILE: {
@@ -572,6 +580,7 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
   imports: [
     // the periodic jobs' bodies (a periodic job's name enqueued here runs it once)
     KernelScheduleModule,
+    ExtensionsModule,
     // the exact stop a revoked background start owes (SandboxOperationReconcileJob)
     BackgroundModule,
     // the background list hint after reconciling a start (SandboxOperationReconcileJob)

@@ -15,6 +15,7 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { rejectAnonymousGuest } from "../orgs/members.service.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import { can, type OrgRole, roleAtLeast } from "../orgs/roles.js";
+import { OPERATION_ID } from "../platform/operation.js";
 import { ProviderRegistry } from "../runtime/providers.js";
 import { SkillChangesService } from "../skills/changes.service.js";
 import { assertDisabledSkills } from "../skills/skills.service.js";
@@ -111,7 +112,7 @@ const pinnedThemeAvatar = (p: OrgAvatarPreset): ThemeAvatar => ({
 });
 
 /** A per-operation policy key of the `Platform` tool (Platform tool spec §6.2). */
-const PLATFORM_POLICY_KEY = /^Platform:[a-z][a-z-]*\.[a-z][a-z-]*$/;
+const PLATFORM_PREFIX = "Platform:";
 
 /**
  * May `toolPolicies` hold this key: one of the agent's tool keys, or `Platform:<operation>` when
@@ -119,7 +120,12 @@ const PLATFORM_POLICY_KEY = /^Platform:[a-z][a-z-]*\.[a-z][a-z-]*$/;
  * harmless).
  */
 function isToolPolicyKey(key: string, toolKeys: ReadonlySet<string>): boolean {
-  return toolKeys.has(key) || (toolKeys.has("Platform") && PLATFORM_POLICY_KEY.test(key));
+  return (
+    toolKeys.has(key) ||
+    (toolKeys.has("Platform") &&
+      key.startsWith(PLATFORM_PREFIX) &&
+      OPERATION_ID.test(key.slice(PLATFORM_PREFIX.length)))
+  );
 }
 
 /** 键排序后的 JSON：jsonb 不保留键顺序，比较定义是否变化时用。 */

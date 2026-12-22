@@ -2924,13 +2924,14 @@ export class SandboxService {
     const sig = AbortSignal.any([signal, lease.signal]);
     try {
       const s = await this.ensure(ctx, p, lease, sig, gone);
-      s.handle = forDispatch(s.handle, s.publication ?? s.fence.gen);
+      // Reports use the stored instance identity. Only dispatch carries the network fence.
+      const dispatchHandle = forDispatch(s.handle, s.publication ?? s.fence.gen);
       // the dead holders' records are forgotten only after their revocation is owed (on a fresh
       // instance too: their intents still name them); a resume delivers what `ensure` revoked
       await this.takeOver(
         env,
         { provider: p.plugin, generation: String(s.createdAt) },
-        s.handle,
+        dispatchHandle,
         p,
         signal,
         lease,
@@ -2963,7 +2964,7 @@ export class SandboxService {
       return {
         lease: shared,
         generation: s.fence.gen,
-        handle: s.handle,
+        handle: dispatchHandle,
         createdAt: s.createdAt,
         fsResets: s.fsResets,
         info: s.info,
@@ -4291,7 +4292,7 @@ export class SandboxService {
         await runOutsideTransaction(() =>
           this.reports.refresh(
             p,
-            { deviceId: id, orgId: ctx.orgId, handle: forDispatch(handle, fence.gen) },
+            { deviceId: id, orgId: ctx.orgId, handle: { ...handle } },
             signal,
             held,
           ),

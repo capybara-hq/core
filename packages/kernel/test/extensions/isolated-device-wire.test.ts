@@ -727,6 +727,12 @@ it("projects broker errors to public copy without exposing host diagnostics", ()
     if (kind === "scope")
       expect(sdk.outsideSandboxConsentOf(decoded)).toEqual({ reason: "disabled" });
   }
+  expect(
+    encodeDeviceBrokerError(new sdk.DeviceAccessError("invalid_request", diagnostic)),
+  ).toMatchObject({
+    code: "invalid_request",
+    message: "Device access was refused",
+  });
   expect(encodeDeviceBrokerError(123)).toEqual(encodeDeviceBrokerError(new Error(diagnostic)));
   expect(encodeDeviceBrokerError(consent)).toMatchObject({
     code: "host_consent_missing",

@@ -314,9 +314,19 @@ describe("route viewer methods of an isolated child (5.1e PR 3b)", () => {
   });
 
   it("runs a viewer request ifRunning on the host's scope, only with the route's viewer", async () => {
+    await expect(
+      call("request", { service: "browser", timeoutMs: 600_001 }, routed()),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: {
+        code: "invalid_request",
+        message: "Set the device service request timeout to an integer from 1 through 600000 ms.",
+      },
+    });
+    expect(backend.request).not.toHaveBeenCalled();
     const reply = await call(
       "request",
-      { service: "browser", timeoutMs: 2_000_000_000 },
+      { service: "browser", timeoutMs: 600_000 },
       routed(),
       new Uint8Array([1]),
     );

@@ -101,6 +101,7 @@
   "sandbox/approval-only-profiles.dual.test.ts",
   "sandbox/concurrent.dual.test.ts",
   "sandbox/e2b-create.dual.test.ts",
+  "sandbox/e2b-template.dual.test.ts",
   "sandbox/e2b.live.test.ts",
   "sandbox/exec-intents.dual.test.ts",
   "sandbox/mode-limits.dual.test.ts",

@@ -226,6 +226,13 @@ export const OUTBOX_JOBS = {
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
     opts: { attempts: 5, backoff: { type: "exponential", delay: 5000 }, removeOnComplete: true },
   },
+  "e2b-template-build": {
+    queue: "cap-kernel-maintenance",
+    idempotent:
+      "The stored attempt fences duplicate deliveries. Create reuses the durable build ID as its idempotency key.",
+    processedIn: "packages/kernel/src/runtime/maintenance.ts",
+    opts: { attempts: 5, backoff: { type: "exponential", delay: 5000 }, removeOnComplete: true },
+  },
   "sandbox-operation-reconcile": {
     queue: "cap-kernel-maintenance",
     idempotent:

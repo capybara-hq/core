@@ -823,6 +823,7 @@ export const keys = {
         "outboxDead",
         after,
       ],
+      e2bTemplate: (): readonly unknown[] => [...all, "extension", "device-e2b", "template"],
       browserKills: (plugin: string): readonly unknown[] => [...all, "browserKills", plugin],
       browserKill: (plugin: string, id: string): readonly unknown[] => [
         ...all,

@@ -1,5 +1,12 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.217
+
+### Patch Changes
+
+- 10854d3: Allow isolated local devices to accept Browser service requests with a 90-second timeout. Reject request timeouts over the device's ten-minute limit before dispatch and report an actionable error.
+- 66eab4e: Keep per-operation network fences out of device reports so isolated providers can refresh reports after instance creation and resume.
+
 ## 0.1.0-rc.216
 
 ### Patch Changes

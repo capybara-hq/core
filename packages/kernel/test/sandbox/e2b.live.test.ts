@@ -25,7 +25,7 @@ import { removeOwned, sweep } from "./e2b-live-cleanup.js";
 
 // For interrupted runs, see e2b-live.md beside this file.
 // Load the local test environment only in the vitest command. Never log a wire object,
-// response, configured endpoint, template or credential. Never build a template here.
+// response, configured endpoint, template or credential. A fresh build needs a separate opt-in.
 // Run this file as a whole. Each sequential suite shares one private sandbox and
 // its afterAll verifies absence even when a supervisor or policy assertion fails.
 const env = process.env;
@@ -68,7 +68,7 @@ function controlPlane(live: boolean) {
       const apiUrl = !live
         ? "https://api.e2b.invalid"
         : env.CAPYBARA_TEST_E2B_API_URL || `https://api.${domain}`;
-      const template = !live
+      let template = !live
         ? "e2b-test"
         : env.CAPYBARA_TEST_E2B_TEMPLATE || "capybara-sandbox-0-1-0-rc-46-h1";
       const lifetime = new AbortController();
@@ -372,6 +372,13 @@ function controlPlane(live: boolean) {
           );
         });
         return;
+      }
+      if (live && env.CAPYBARA_TEST_E2B_BUILD === "1") {
+        beforeAll(async () => {
+          if (!liveKey) throw Error("Missing E2B test credential");
+          const { buildLiveTemplate } = await import("./e2b-live-build.js");
+          template = await buildLiveTemplate(endpoint, pin, liveKey);
+        });
       }
       it("checks the private template alias", async () => {
         verified = await profile();

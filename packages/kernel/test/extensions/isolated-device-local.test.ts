@@ -438,6 +438,11 @@ it.each([
   }
 });
 
+const serviceBudgetRefusal = {
+  code: "invalid_request",
+  message:
+    "The device service request cannot fit the remaining time. Retry with a shorter timeout.",
+};
 it.each([
   [9000, true],
   [9001, false],
@@ -448,7 +453,7 @@ it.each([
   try {
     const prepare = () => prepareLocal(call, options);
     if (fits) expect(prepare().step.step).toBe("serviceRequest");
-    else refused(prepare);
+    else expect(prepare).toThrow(expect.objectContaining(serviceBudgetRefusal));
     expect(send).not.toHaveBeenCalled();
   } finally {
     call.dispose();
@@ -513,7 +518,7 @@ it("refuses a service request at send when the parent deadline leaves too little
   const call = { ...base, parentDeadline: performance.now() + 9500 };
   try {
     const t = prepareLocal(call, options);
-    await expect(t.dispatch(call, t.step)).rejects.toMatchObject({ code: "refused" });
+    await expect(t.dispatch(call, t.step)).rejects.toMatchObject(serviceBudgetRefusal);
     expect(send).not.toHaveBeenCalled();
   } finally {
     base.dispose();

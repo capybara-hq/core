@@ -621,3 +621,47 @@ describe("extensions.platform-set-config through the Platform tool", () => {
     expect(lines.join("\n")).not.toContain(AUTO_TOKEN);
   });
 });
+
+describe("E2B template control", () => {
+  const url = "/api/v1/admin/extensions/device-e2b/template";
+  const build = `${url}/builds`;
+  const apply = `${build}/${randomUUID()}/apply`;
+  it("reserves status, build and apply for super admins", async () => {
+    for (const req of [env.mem, env.boss]) {
+      expect((await req({ method: "GET", url })).statusCode).toBe(403);
+      for (const path of [build, apply])
+        expect((await req({ method: "POST", url: path, payload: {} })).statusCode).toBe(403);
+    }
+  });
+  it("takes no recipe or destination arguments and reports unavailable builds", async () => {
+    for (const path of [build, apply]) {
+      expect(
+        (await env.root({ method: "POST", url: path, payload: { image: "custom" } })).statusCode,
+      ).toBe(400);
+      const result = await env.root({ method: "POST", url: path, payload: {} });
+      expect(result.statusCode).toBe(409);
+      expect(result.body).toContain("extension.e2b_template_unavailable");
+    }
+    expect(
+      (await env.root({ method: "POST", url: `${build}/bad/apply`, payload: {} })).statusCode,
+    ).toBe(400);
+  });
+  it("uses the same status and requires platform confirmation for both writes", async () => {
+    const read = "extensions.e2b-template-status";
+    const write = op("extensions.e2b-template-build");
+    const ctx = ctxOf(env.rootId);
+    const response = await env.root({ method: "GET", url });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({ state: "unavailable", unavailable: "not_installed" });
+    expect(await run(read, {}, ctx)).toEqual(response.json());
+    expect(op(read).authz).toEqual({ superAdmin: true });
+    expect(write.authz).toEqual({ superAdmin: true });
+    expect(write.confirm).toBe("platform");
+    expect(write.input.safeParse({ image: "custom" }).success).toBe(false);
+    for (const input of [{}, { id: randomUUID() }]) {
+      expect(
+        await inTestOperationScope(write, ctx, () => write.precheck?.(input, ctx)),
+      ).toMatchObject({ ok: false, code: "extension.e2b_template_unavailable" });
+    }
+  });
+});

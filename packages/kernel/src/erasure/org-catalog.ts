@@ -129,6 +129,7 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 // and are erased with the version by the existing catalog_item_versions rule.
 // 0306 adds the E2B alias, template ID and timeout. All are account-independent and
 // erased with device_provider_allocations under its existing ownership rule.
+// 0307 keeps deployment template history. Account erasure clears requested_by.
 // 0308 adds extension_profile and extension_profile_leases. Profile hashes, replica
 // incarnations, generations and expiry are deployment state without subject references.
 // extension_revision_grants.personal_storage is a package tree digest. Existing grant
@@ -168,5 +169,5 @@ WITH catalog AS (
 SELECT md5(string_agg(entry, chr(10) ORDER BY entry COLLATE "C")) AS fingerprint FROM catalog
 `.execute(db);
 
-  return rows[0]?.fingerprint === "0edee42fefe7bef790a280e82c050fd6" ? undefined : "schema-drift";
+  return rows[0]?.fingerprint === "59297b58dd36380e995611932698067c" ? undefined : "schema-drift";
 }

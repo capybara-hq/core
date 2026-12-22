@@ -11,6 +11,9 @@ import { ModelsModule } from "../models/models.module.js";
 import { OrgNetworkAllowancesModule } from "../orgs/network-allowances.service.js";
 import { OrgLockModule } from "../orgs/org-lock.js";
 import { DeviceReportsModule } from "../sandbox/device-reports.module.js";
+import { E2bTemplateBuilds } from "../sandbox/e2b-template/builds.js";
+import { E2bTemplateConfig } from "../sandbox/e2b-template/config.js";
+import { E2bTemplateStatus } from "../sandbox/e2b-template/status.js";
 import { ShareLivenessModule } from "../shares/liveness.js";
 import { StorageModule } from "../storage/storage.module.js";
 import { ConnectorReferencesModule } from "../tools/connector-references.js";
@@ -107,6 +110,9 @@ import { UsageSubscribersModule } from "./usage-subscribers.js";
     ExtensionDisplayNames,
     PluginGuides,
     ExtensionDeploymentConfigService,
+    E2bTemplateStatus,
+    E2bTemplateBuilds,
+    E2bTemplateConfig,
     CapacityOverrides,
     LaneDemandStore,
     OrgExtensionConfigs,
@@ -140,6 +146,9 @@ import { UsageSubscribersModule } from "./usage-subscribers.js";
     PluginIconsModule,
     PluginGuides,
     ExtensionDeploymentConfigService,
+    E2bTemplateStatus,
+    E2bTemplateBuilds,
+    E2bTemplateConfig,
     CapacityOverrides,
     OrgExtensionConfigs,
     OrgOverrides,
