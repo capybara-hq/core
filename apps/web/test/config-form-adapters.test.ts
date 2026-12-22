@@ -361,3 +361,28 @@ describe("the org form drawn from the kernel's schema", () => {
     expect(opened.problems.map((p) => p.label)).toEqual(["apiKey"]);
   });
 });
+
+it("saves E2B credentials before the first template while preserving runtime requirements", () => {
+  const schema = {
+    type: "object",
+    required: ["template", "domain"],
+    properties: { template: { type: "string" }, domain: { type: "string" } },
+  };
+  const field = {
+    path: "template",
+    level: "platform" as const,
+    hot: false,
+    secret: false,
+    source: "unset" as const,
+    readonly: false,
+  };
+  const view = { ...VIEW, plugin: "device-e2b", schema, fields: [field] };
+  expect(deploymentForm(view).schema.required).toEqual(["domain"]);
+  expect(
+    deploymentForm({ ...view, fields: [{ ...field, value: "old", source: "db" }] }).schema.required,
+  ).toEqual(["template", "domain"]);
+  expect(deploymentForm({ ...view, plugin: "other" }).schema.required).toEqual([
+    "template",
+    "domain",
+  ]);
+});

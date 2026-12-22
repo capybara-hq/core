@@ -80,6 +80,7 @@ import {
   channelSummaryQuery,
   deploymentRequestsQuery,
   deploymentSettingsQuery,
+  e2bTemplateQuery,
   erasureRequestQuery,
   extensionConfigQuery,
   extensionPermissionReviewQuery,
@@ -377,6 +378,7 @@ async function prefetchPlatformExtensionTab(
   const guidesQuery = deploymentGuidesQuery(name, labelLocale(locale));
   await Promise.all([
     qc.prefetchQuery({ ...adminExtensionOrgCountsQuery([name]), retry: false }),
+    ...(name === "device-e2b" ? [qc.prefetchQuery({ ...e2bTemplateQuery(), retry: false })] : []),
     qc.prefetchQuery({ ...browserKillsQuery(name), retry: false }),
     // the revision's grant state: the callout leading to the confirm page (#1512)
     qc.prefetchQuery({ ...permissionInventoryQuery(), retry: false }),

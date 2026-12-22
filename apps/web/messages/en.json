@@ -6084,6 +6084,48 @@
       }
     },
     "extensions": {
+      "e2bTemplate": {
+        "title": "Sandbox template",
+        "description": "Building uses the deployment’s E2B account and may incur charges. The new template applies to new devices only. Existing devices keep their template.",
+        "status": "Status",
+        "alias": "Current template",
+        "release": "Built for",
+        "current": "Kernel version",
+        "candidate": "New template",
+        "build": "Build template",
+        "rebuild": "Rebuild template",
+        "apply": "Use this template",
+        "progress": "Building…",
+        "unsaved": "Save or discard your changes first.",
+        "retained": "A private template may remain in E2B. Check your account before retrying.",
+        "conflict": "The configuration or build changed. Check the latest status and try again.",
+        "state": {
+          "not_built": "Not built",
+          "manual": "Manually configured",
+          "building": "Building",
+          "ready": "Ready",
+          "outdated": "Outdated",
+          "failed": "Build failed",
+          "awaiting_apply": "Ready to apply",
+          "unavailable": "Unavailable"
+        },
+        "unavailable": {
+          "not_installed": "Install and enable the E2B plugin first.",
+          "not_approved": "Approve the E2B plugin permissions first.",
+          "startup_config": "Startup settings control this configuration. Build the template manually and set its alias in the startup configuration.",
+          "missing_config": "Save the API key, API URL and sandbox domain first. You can leave the template blank."
+        },
+        "failure": {
+          "alias_taken": "This template name is already in use. Retry to get a new name.",
+          "alias_mismatch": "E2B could not confirm the private template identity.",
+          "concurrent_build": "E2B reported another build for this template.",
+          "build_failed": "E2B could not finish the build.",
+          "timeout": "The build exceeded 20 minutes.",
+          "config_changed": "The deployment configuration changed during the build.",
+          "endpoint_refused": "The kernel refused the E2B request. Check the endpoint and network permissions.",
+          "provider_error": "E2B returned an unexpected response. Check your credentials and quota."
+        }
+      },
       "browserKills": {
         "title": "Browser kills",
         "description": "Review exposure for disabled browser builds.",
