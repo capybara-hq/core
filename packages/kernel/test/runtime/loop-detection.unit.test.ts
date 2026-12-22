@@ -82,7 +82,57 @@ describe("loop fingerprints", () => {
     expect(fingerprintStep(batch, [result("a", "a"), result("a", "a")])).toBeNull();
     expect(fingerprintStep({ ...batch, step: 2 }, outputs)).toBeNull();
     expect(fingerprintStep({ ...batch, stopReason: "aborted" }, outputs)).toBeNull();
-    expect(fingerprintStep({ ...batch, content: [] }, [])).toBeNull();
+  });
+
+  it("detects text-only and empty tool_use replies without inventing tool calls", () => {
+    const reply = (text: string) => {
+      const fp = fingerprintStep(
+        { ...batch, content: text ? [{ type: "text", text }] : [] },
+        [],
+      );
+      if (!fp) throw new Error("Expected a reply");
+      return fp;
+    };
+    for (const text of ["", "waiting"]) {
+      const fp = reply(text);
+      expect(detectLoop([fp, fp, fp], thresholds)).toBeNull();
+      expect(detectLoop([fp, fp, fp, fp], thresholds)).toBe("repeated_text");
+    }
+    expect(detectLoop(["1", "2", "3", "4", "5"].map(reply), thresholds)).toBeNull();
+    const pair = [reply("waiting"), step(1)];
+    expect(detectLoop([...pair, ...pair, ...pair, ...pair], thresholds)).toBeNull();
+  });
+
+  it("compares stable output and media evidence, falling back to preview and metadata", () => {
+    function stored(id: string, preview: string, size: number, hashes?: [string, string]) {
+      const outputId = `output-${id}`;
+      const attachmentId = `attachment-${id}`;
+      const content = `${preview} ${outputId} {"$output":"${outputId}"} ${attachmentId}`;
+      return fingerprintStep(
+        { ...batch, content: [call("a", 1)] },
+        [
+          {
+            ...result("a", content),
+            outputId,
+            media: [{ attachmentId, name: "plot.png", mediaType: "image/png", size }],
+          },
+        ],
+        hashes
+          ? new Map([
+              [outputId, hashes[0]],
+              [attachmentId, hashes[1]],
+            ])
+          : undefined,
+      );
+    }
+    const a = stored("a", "preview", 100);
+    expect(a).toEqual(stored("b", "preview", 100));
+    expect(a).not.toEqual(stored("b", "changed", 100));
+    expect(a).not.toEqual(stored("b", "preview", 101));
+    const b = stored("a", "preview", 100, ["data", "plot"]);
+    expect(b).toEqual(stored("b", "preview", 100, ["data", "plot"]));
+    expect(b).not.toEqual(stored("b", "preview", 100, ["new", "plot"]));
+    expect(b).not.toEqual(stored("b", "preview", 100, ["data", "new"]));
   });
 });
 

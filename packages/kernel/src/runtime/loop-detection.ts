@@ -21,12 +21,27 @@ function digest(value: unknown): string {
   return createHash("sha256").update(canonicalJson(value)).digest("hex");
 }
 
+const NO_CALLS = digest([]);
+
+/** Replace only references declared on this result. Unrelated ids may indicate progress. */
+function resultEvidence(result: EventPayload<"tool_result">, hashes?: ReadonlyMap<string, string>) {
+  let content = result.content;
+  const output = result.outputId;
+  if (output) content = content.replaceAll(output, "<output>");
+  const media = (result.media ?? []).map(({ attachmentId, ...metadata }, i) => {
+    content = content.replaceAll(attachmentId, `<attachment-${i}>`);
+    return [metadata, hashes?.get(attachmentId) ?? null];
+  });
+  return [content, output ? hashes?.get(output) ?? null : null, result.loadedTools ?? [], media];
+}
+
 /** Pair a finished batch in model order, even if the tools completed out of order. */
 export function fingerprintStep(
   assistant: EventPayload<"assistant_message">,
   results: readonly EventPayload<"tool_result">[],
+  hashes?: ReadonlyMap<string, string>,
 ): LoopFingerprint | null {
-  if (assistant.stopReason !== "tool_use" || !results.length) return null;
+  if (assistant.stopReason !== "tool_use") return null;
   const calls = assistant.content.filter((block) => block.type === "tool_call");
   if (calls.length !== results.length) return null;
   const byId = new Map(results.map((r) => [r.callId, r]));
@@ -39,10 +54,11 @@ export function fingerprintStep(
     byId.delete(call.id);
     const signature = digest([call.name, call.input]);
     signatures.push(signature);
-    if (result.isError) failures.push([call.name, result.content]);
+    const evidence = resultEvidence(result, hashes);
+    if (result.isError) failures.push([call.name, evidence]);
     // Include the successful operation so a series of different edits returning "ok"
     // still advances, even with the same commentary or a failing sibling.
-    else successes.push([signature, result.content, result.loadedTools ?? [], result.media ?? []]);
+    else successes.push([signature, evidence]);
   }
   const text = assistant.content
     .filter((b) => b.type === "text")
@@ -53,7 +69,9 @@ export function fingerprintStep(
     calls: digest(signatures),
     success: successes.length ? digest(successes) : null,
     error: failures.length ? digest(failures) : null,
-    text: text ? digest(text) : null,
+    // Empty tool_use replies can keep a run alive without taking any action. Count
+    // these as repeated empty replies, never as repeated tool calls.
+    text: text || !calls.length ? digest(text) : null,
   };
 }
 
@@ -75,12 +93,14 @@ export function detectLoop(
 
   if (repeats(settings.repeatedErrorThreshold, "error")) return "repeated_error";
   if (repeats(settings.repeatedTextThreshold, "text")) return "repeated_text";
+  if (last.calls === NO_CALLS) return null;
   if (repeats(settings.sameToolThreshold, "calls")) return "same_tool";
 
   const previous = history.at(-2);
   const count = 2 * settings.alternatingCycles;
   if (
     previous &&
+    previous.calls !== NO_CALLS &&
     previous.calls !== last.calls &&
     history.length >= count &&
     history.slice(-count).every((s, i) => sameOperation(s, i % 2 === 0 ? previous : last))
