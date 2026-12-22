@@ -1,0 +1,47 @@
+name: Personal storage withdrawal diagnostics
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - .github/workflows/personal-storage-proof.yml
+      - packages/testing/test/personal-storage.container.test.ts
+      - packages/testing/test/personal-storage/**
+
+permissions:
+  contents: read
+
+jobs:
+  trace:
+    if: github.event.pull_request.draft == false && github.head_ref == 'test/runtime-withdrawal-linux' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - run: pnpm install --frozen-lockfile
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - run: pnpm exec tsc -b packages/plugin-tools packages/testing
+      - name: Observe the isolated withdrawal control
+        env:
+          CAPYBARA_TEST_PERSONAL_STORAGE: '1'
+          CAPYBARA_TEST_PERSONAL_STORAGE_PROOF: '1'
+          CAPYBARA_TEST_PERSONAL_STORAGE_CREDENTIAL_DESTROY: '1'
+        shell: bash
+        run: |
+          pnpm exec vitest run --project testing-container --maxWorkers=1 --silent=false --passWithNoTests=false \
+            --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/withdrawal.json" \
+            packages/testing/test/personal-storage.container.test.ts \
+            -t 'observes isolated credential_destroy'
+          node --input-type=module <<'NODE'
+          import {readFileSync} from 'node:fs';
+          const report = JSON.parse(readFileSync(process.env.RUNNER_TEMP + '/withdrawal.json','utf8'));
+          const passed = report.testResults.flatMap(s => s.assertionResults).filter(t => t.status === 'passed');
+          if (!report.success || passed.length !== 1 || passed[0].title !== 'observes isolated credential_destroy') {
+            throw new Error('Expected exactly one successful withdrawal diagnostic');
+          }
+          NODE
