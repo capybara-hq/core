@@ -1,5 +1,9 @@
 # @capybara-hq/web
 
+## 0.1.0-rc.246
+
+No changes in this release.
+
 ## 0.1.0-rc.245
 
 No changes in this release.

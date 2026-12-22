@@ -1,5 +1,14 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.246
+
+### Patch Changes
+
+- c9020a3: Keep existing E2B devices on their original private template when the deployment switches templates. Recreate devices that predate template recording.
+- Updated dependencies [10854d3]
+- Updated dependencies [66eab4e]
+  - @capybara-hq/kernel@0.1.0-rc.217
+
 ## 0.1.0-rc.245
 
 ### Patch Changes
