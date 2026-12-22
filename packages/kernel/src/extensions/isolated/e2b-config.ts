@@ -86,3 +86,13 @@ export function reviewedE2bConfig(
   const config = codecValue(schema, value);
   return { ...config, apiOrigin: new URL(config.apiUrl).origin };
 }
+
+// Building precedes the first template and does not start a device. The routing fields
+// and credential still have to pass exactly the runtime checks.
+const buildSchema = schema.partial({ template: true, timeoutSeconds: true, domainAllowlist: true });
+
+export function reviewedE2bBuildConfig(deployment: z.core.$ZodType | undefined, value: unknown) {
+  if (!e2bConfigShapeFits(deployment)) refuse();
+  const config = codecValue(buildSchema, value);
+  return { ...config, apiOrigin: new URL(config.apiUrl).origin };
+}

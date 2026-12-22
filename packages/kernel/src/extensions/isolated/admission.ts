@@ -376,7 +376,7 @@ type SecretSection = Pick<PluginExtensionSection, "configSchemas"> & {
  * a deployment schema of the reviewed shape ({@link e2bConfigShapeFits}). The runtime half is the
  * registration check (only `{ transport: "e2b" }`). A renamed fork keeps the key unbrokered.
  */
-function e2bKeyBrokered(section: SecretSection): boolean {
+export function e2bKeyBrokered(section: SecretSection): boolean {
   const { manifest } = section;
   const provides = extensionPointRefs(manifest.provides ?? []);
   if (
