@@ -671,3 +671,197 @@ matched test-owned known and pending residues through the operator, outside
 wire counters. Re-list all three and require zero active uploads and objects.
 On ambiguous ownership or failed inspection do not guess an ID. Fail the
 control and tear down its isolated resources.
+
+### Appendix: Local DELETE destruction after a consumed credential denial
+
+**Status.** Proposed test-only follow-up to `328161322`. Review this contract
+before implementing it. Keep the ordinary acceptance, passive copy, four
+controls, their exit statuses and all shipped authorization checks unchanged.
+Keep the original failing withdrawal replay as a regression. A separate
+explicit diagnostic selection may evaluate the additional explanation below
+on the same observations. Never retry a failed run to select a cause.
+
+#### Scope and motivation
+
+In the single-worker PG and loopback TLS replay of `a6bf2ef44`, both owners
+consumed a failed credential recheck. In each DELETE submission catch the
+socket changed from live to destroyed during `req.destroy()`. The outcome
+getter observed destruction before the socket close callback. Both
+notification refreshes returned denials after the terminals, without guard
+consumption. The original withdrawal evaluation correctly lacked its
+notification witness and stayed red. This replay used a direct permissions
+service call, explicit owner cancellation and a local upstream substitute.
+It establishes neither the reason for any historical Linux failure nor an
+effect of the probe on CI timing.
+
+Record two independent verdicts. Preserve the entire original report,
+including its first failure, incomplete flags and failed categories. Preserve
+the existing direct `route_refused` case. For a `connection_lost` outcome:
+
+- The existing notification path still requires confirmation of the exact
+  withdrawal, the first denial by the matching notification refresh while
+  revalidation is outstanding, and consumption of that same denial before
+  the first disconnect. Keep its frozen round, credential denial and every
+  original ordering check. A notification arriving or a refresh starting
+  supplies no consumption evidence.
+- The proposed local path requires the entire chain below for **each**
+  affected slot. The first failed predicate must be its DELETE credential
+  revalidation. A consumed refresh denial cannot fill any link. Keep the
+  local witness separate from `withdrawalLost`, `withdrawalDisconnect` and
+  `withdrawalConsumedAtDisconnect`. Never set or repair those fields from
+  the local path. A missing notification witness remains missing.
+
+Classify each side independently. Report a mixed run as mixed with separate
+slot verdicts. Require two complete local witnesses for the paired local
+positive control. Do not accept a union of partial histories or convert an
+original red result to green. Any unrelated incomplete evidence fails the
+new control too. Track completeness of the common observations separately
+from the original notification-specific failure so no generic incomplete
+flag needs to be cleared or ignored.
+
+#### Identity and observation boundaries
+
+Use the same isolated A and B deployment, latches, watchdogs and explicit
+test-only preload as the withdrawal control. Bind references in role-local
+weak maps at construction and the existing reserved event. Link the exact
+`MultipartOwner`, its guard and reservation, the reserved wrapper, underlying
+exchange, original Create TLS socket and bound upload. Bind the single
+DELETE request and its submit closure at construction and socket assignment.
+Require the existing original destination, bucket, full key and upload
+identity checks, `req.reusedSocket`, and reference equality of assigned,
+request, captured and exchange sockets. Keep the slot association immutable.
+A label, matching ID text, peer port or common error class cannot establish
+identity.
+
+Carry a private operation token through the existing asynchronous observation
+scope for this exact guard's DELETE `before` invocation, its original
+revalidation promise and credential capture transaction. Record the actual
+exception object at the rejecting predicate, its propagation through the
+original promise, the guard's rejection continuation and the matching
+`submit().catch(error)`. Require reference equality at every boundary. Use
+the original throw and rethrow the original object unchanged. Reject
+substituted, wrapped, duplicated or uncorrelated errors. Exclude admin,
+sampler, Create, refresh, claim, release and other owners' work from this
+scope. Do not add an await, replace a promise, reissue a check, manufacture
+an exception or call a side-effecting getter to obtain evidence.
+
+#### Required local sequence
+
+Use callback order and unrounded monotonic samples in the same role. Give
+each event a strictly increasing local ordinal, even for equal clock
+readings. Reject a clock regression. Anchor durations to the existing
+owner cancel timestamp. Pre-cancel facts retain their own order. Check the
+following sequence online and freeze each transition at its call site.
+
+1. **Exact withdrawal.** Retain the reviewed inventory and the original
+   epoch from each reservation. Require the successful whole revoke, both
+   accepted initial proofs, bound IDs and both unsent DELETE calls paused
+   before credential capture. Use a separate authorized client and the
+   existing cleanup-only CAS for the matching deployment, revision, grant
+   generation, profile generation, alias, whole state and original epoch.
+   Require the outer transaction's commit acknowledgment and successful
+   fenced receipt for the next epoch before opening either latch. Record
+   the confirmation synchronously before release. Verify the committed
+   disabled binding and original withdrawal epoch on the primary. Reject
+   rollback, lost acknowledgment, stale binding or intervening change.
+   A later read may veto the result but cannot backdate confirmation.
+2. **Predicate and consumption.** After release require the original
+   credential transaction to observe that precise withdrawal fence under
+   its existing locks. At the `checkReplica` comparison in
+   `storage-cleanup-consent.ts`, require the matching original tuple and
+   disabled successor, cause `withdrawal`, matching `withdrawn_epoch`,
+   unchanged credential generation and the expected epoch mismatch.
+   Distinguish this predicate from missing rows, credential or configuration
+   drift, profile or grant mismatch, policy or signing errors, transaction
+   errors and local closure. Record the first denial and then the actual
+   guard consumption of its rejection through `untilAborted`. Require the
+   guard still active and the same rejection reaching the DELETE submit
+   catch. A pending, discarded or late result is insufficient.
+3. **Live guard and request.** At consumption, catch entry, immediately
+   before and after destruction, and at first loss and outcome selection,
+   check the same live owner, guard, reservation and exchange. Require no
+   prior abort, owner release, settlement, invalidated proof round,
+   subscription or lease loss, independent fence, shutdown or expiry.
+   Observe the existing proof horizon, remaining total and shorter stop
+   limits, and socket idle deadline synchronously, including the existing
+   wall-clock safeguards. All must remain positive. A delayed timer or
+   `expired === false` alone proves nothing. Record revision changes and
+   in-flight notification work separately. A notification may have arrived
+   without its result being consumed. It confers no freshness, cannot
+   authorize a send and cannot excuse a failed validity check. Do not
+   invoke `ready`, advance a revision or refresh any proof for the probe.
+4. **Local destruction.** In `multipart-exchange.ts` observe the original
+   DELETE submit catch immediately around its one existing `req.destroy()`.
+   Require `submitted === false`, no headers or body sent, no `req.end()`,
+   no claim or handoff and no earlier destroy attempt. Before the call
+   require a live, attached, readable, writable, undestroyed original
+   socket and request, no readable or writable end, no pending socket
+   error, no prior close, and a connected exchange. Observe the synchronous
+   destroy call on this very request and destruction of its assigned socket
+   within that call. Reject another initiator or a reentrant destroy.
+   On return require both destroyed, the same captured socket, no remote
+   end or error, no intervening disconnect and no submission. A destroyed
+   flag observed only later cannot establish the transition.
+5. **First loss and selection.** Observe the original socket's end, error
+   and close callbacks, request failure, idle timeout, guard abort,
+   exchange close and every disconnect entry from before any candidate
+   loss. In the owner's existing outcome expression in `multipart-owner.ts`,
+   require the first transition to disconnected to be the `lost` getter
+   calling `disconnect()` solely because that socket is destroyed. Require
+   the exchange open and previously connected, idle deadline unexpired,
+   no readable end, and no earlier end, error, close callback or other
+   loss source. Bind the getter invocation and its return to this outcome
+   evaluation. Earlier getters that returned false are ordinary checks.
+   Reject any earlier getter, timer, abort or event that caused loss. Require immediate selection of `connection_lost` before
+   release and settle. Record the later socket close and guard teardown
+   separately. They cannot supply a missing first-loss witness.
+
+Freeze the first competing cause and the local verdict before settlement.
+Later socket events, refresh denials, guard consumption, terminal publication
+or log inspection cannot repair a missing transition. A different first
+failure, ambiguous callback origin, duplicate observation, absent hook or
+unverifiable state fails closed. Retain the original notification path's
+own independent freeze at disconnect.
+
+#### Projection, controls and review
+
+Keep one bounded record per fixed slot in the separate diagnostic envelope.
+Use a discriminated local result of `credential_destroy`, `competing_cause`
+or `incomplete`. Require the full sequence of fixed milestones
+`confirmed`, `denied`, `consumed`, `catch`, `destroyEnter`, `socketDestroy`,
+`destroyReturn`, `getterDisconnect`, `outcome` and `settle` for a positive.
+Freeze eligibility at the first disconnect, confirm it only at the original
+outcome, and check the subsequent settle boundary without rewriting either
+snapshot. Export only closed enums, fixed milestone ordinals and rounded
+relative milliseconds, and validated boolean checks for identity, freshness,
+submission and liveness. Preserve
+raw ordering privately until the verdict freezes. Reparse both role and
+harness envelopes strictly, check ordinals and time order against the
+existing first failure, settle and terminal snapshots, reject missing or
+contradictory fields, and retain the 64 KiB limit and one final bounded
+read per role. Avoid any event list, object reference, error text, stack,
+identifier, key, URL, header, SQL, credential or absolute time in output.
+A failed projection cannot substitute for a negative verdict.
+
+Keep the first gate failure at `wait for both DELETE replies` and every
+original wire, owner, drain and operator assertion. Both A sides require bound IDs, zero claim attempts,
+zero handoffs, zero DELETEs or new connections, status zero, no acknowledgment,
+one terminal, confirmed reservation finish and clean owner removal. Require
+no matching PG attempts, successful local drains and `drained` through the
+original epoch. Require zero objects and exactly one matched active upload
+per A key before disposal. Keep B's lost socket, healthy upload and released
+GET checks. Preserve independent evidence collection before disposal,
+bounded finally cleanup of only exact test receipts, and the final empty
+re-list. No new network permission, dispatch, retry or deadline is allowed.
+
+After independent design review, add failing offline cases first. Exercise
+same-tick order reversals, missing or late consumption, a lookalike error,
+cross-slot and cross-round swaps, stale or rolled-back withdrawal, expired
+proof with a delayed timer, abort, remote end or error first, wrong socket,
+already destroyed request, unrelated or asynchronous destruction, prior
+submission, idle loss, an earlier getter and late backfill. Retain the
+original notification positives and negatives. Test strict projection,
+redaction, mixed slots and failed cleanup independently. In a separately
+scheduled single-worker PG and loopback TLS replay, record the original
+red verdict alongside the new local verdict. Report actual coverage and
+any inconclusive run for review before considering a separate Linux run.
