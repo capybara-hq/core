@@ -139,6 +139,7 @@ import {
   ExtensionSandboxUnconfirmedCleanupError,
 } from "./sandbox.js";
 import { readSandboxCheck, type SandboxCheck } from "./sandbox-diagnostic.js";
+import { serviceUploadSignal } from "./service-upload.js";
 import { UnaryPacing } from "./unary-pacing.js";
 
 /**
@@ -604,6 +605,11 @@ interface PendingRemoval {
   running: boolean;
 }
 
+interface UploadWaiter {
+  charge(): number;
+  finish(error?: IsolatedRpcError): void;
+}
+
 /**
  * Every peer of this extension draws from a one-second frame and byte allowance. A stream-class
  * frame costs one quarter as much as a standard-class frame, even when the two classes overlap
@@ -613,6 +619,8 @@ class SharedIngress {
   private frames = 1;
   private bytes = 1;
   private updated = performance.now();
+  private readonly uploads = new Set<UploadWaiter>();
+  private timer: NodeJS.Timeout | undefined;
 
   constructor(private readonly limits: () => IsolatedCapacity) {}
 
@@ -625,27 +633,69 @@ class SharedIngress {
         bytes: size / (limits.ingressBytesPerSecond * factor),
       };
     };
-    return {
-      take: (size) => {
-        this.refill();
-        const cost = costs(size);
-        const precision = 1e-12;
-        if (this.frames + precision < cost.frame || this.bytes + precision < cost.bytes)
-          return false;
+    const charge = (size: number, spend: boolean) => {
+      this.refill();
+      const cost = costs(size);
+      if (cost.bytes > 1 || cost.frame > 1) return Infinity;
+      const deficit = Math.max(cost.frame - this.frames, cost.bytes - this.bytes);
+      if (deficit > 1e-12) return Math.ceil(deficit * 1_000);
+      if (spend) {
         this.frames = Math.max(0, this.frames - cost.frame);
         this.bytes = Math.max(0, this.bytes - cost.bytes);
-        return true;
-      },
-      retryAfter: (size) => {
-        this.refill();
-        const cost = costs(size);
-        if (cost.bytes > 1) return Infinity;
-        return Math.max(
-          1,
-          Math.ceil(Math.max(cost.frame - this.frames, cost.bytes - this.bytes) * 1_000),
-        );
-      },
+      }
+      return 0;
     };
+    return {
+      take: (size, upload) => (!upload || this.uploads.size === 0) && charge(size, true) === 0,
+      retryAfter: (size) => Math.max(1, charge(size, false)),
+      ...(requests && {
+        waitForUpload: (size: number, signal: AbortSignal) =>
+          costs(size).bytes <= 1
+            ? this.enqueue(size, signal, () => charge(size, true))
+            : Promise.reject(new IsolatedRpcError("overloaded")),
+      }),
+    };
+  }
+
+  /** One FIFO across all process leases and classes. A waiter retains one decoded
+   * frame, capped at a control plus its RPC wrapper. Whole files keep their original
+   * separate transfer reservations. An impossible frame cannot stall followers. */
+  private enqueue(size: number, signal: AbortSignal, charge: () => number): Promise<void> {
+    return new Promise((resolve, reject) => {
+      if (signal.aborted) throw new IsolatedRpcError("cancelled");
+      if (this.uploads.size >= 32 || size > 260 * 1024) throw new IsolatedRpcError("overloaded");
+      const cancel = () => {
+        waiter.finish(new IsolatedRpcError("cancelled"));
+        this.drainUploads();
+      };
+      const waiter: UploadWaiter = {
+        charge,
+        finish: (error) => {
+          this.uploads.delete(waiter);
+          signal.removeEventListener("abort", cancel);
+          if (error) reject(error);
+          else resolve();
+        },
+      };
+      signal.addEventListener("abort", cancel, { once: true });
+      this.uploads.add(waiter);
+      if (this.uploads.size === 1) this.drainUploads();
+    });
+  }
+
+  private drainUploads(): void {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    for (const waiter of this.uploads) {
+      const delay = waiter.charge();
+      if (!Number.isFinite(delay)) waiter.finish(new IsolatedRpcError("overloaded"));
+      else if (delay === 0) waiter.finish();
+      else {
+        this.timer = setTimeout(() => this.drainUploads(), delay);
+        this.timer.unref();
+        return;
+      }
+    }
   }
 
   private refill(): void {
@@ -3407,6 +3457,7 @@ export class IsolatedLanes {
         acceptErrorDetail: true,
         ...(kind === "serving" && {
           limits: { inFlight: slots.unary + slots.stream },
+          uploadSignal: (method, payload) => serviceUploadSignal(invocations, method, payload),
           reservedCallback: (method, payload) => {
             if (
               method !== "broker.device.control" ||

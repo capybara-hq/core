@@ -14,6 +14,7 @@ import {
   isolatedWorkBody,
   readStoredResult,
   sameSocket,
+  stagedLaunchFits,
   storedResult,
   timedBody,
   timedFrame,
@@ -278,6 +279,30 @@ describe("isolated queue v1", () => {
       { op: "service.stop", name: "demo.echo" },
     ])
       expect(() => encodeIsolated(at(ISOLATED_UNARY_DEADLINE_MS + 1, other))).toThrow();
+  });
+  it("gives a staged launch only the remaining machine time at final send", () => {
+    const body = {
+      op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+      spec: { name: "demo.echo", entry: "main.js", args: [] },
+      filesDigest: `sha256:${"1".repeat(64)}`,
+      upload: { id: randomUUID(), files: [["main.js", 1]] },
+    };
+    const staged = encodeIsolated({ ...item, request: { ...item.request, body } }).item;
+    const launch = {
+      ...staged,
+      expiresAt: 61000,
+      request: { ...staged.request, deadlineMs: 60000 },
+    };
+    expect(stagedLaunchFits(launch, 45000, 1000)).toBe(true);
+    expect(stagedLaunchFits(launch, 45001, 1000)).toBe(false);
+    const host = { ...launch, request: { ...launch.request, body: { ...body, host: true } } };
+    expect(stagedLaunchFits(host, 30000, 1000)).toBe(true);
+    expect(stagedLaunchFits(host, 30001, 1000)).toBe(false);
+    expect(isolatedFrame(staged, 2300).deadlineMs).toBe(700);
+    expect(isolatedFrame(staged).deadlineMs).toBe(2000);
+    expect(() => isolatedFrame(staged, 3000)).toThrow();
+    expect(() => isolatedFrame(staged, 999)).toThrow();
   });
   it("projects exactly the SDK frame and authenticates the original bytes and list", () => {
     const { raw } = encodeIsolated(item);

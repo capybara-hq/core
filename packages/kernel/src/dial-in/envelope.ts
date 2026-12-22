@@ -1,4 +1,5 @@
 import {
+  DEVICE_SERVICE_FILES_MAX_BYTES,
   DEVICE_SERVICE_ID_RE,
   type DialInKernelFrame,
   parseHostServiceStop,
@@ -12,10 +13,12 @@ import {
 import { parseDeviceFrame, parseDeviceServiceRules } from "@capybara-hq/plugin-sdk/device-protocol";
 import { z } from "zod";
 import {
+  HOST_SERVICE_START_MACHINE_MS,
   SERVICE_REQUEST_MAX_MS,
   SERVICE_REQUEST_OVERHEAD_MS,
+  SERVICE_START_MACHINE_MS,
 } from "../sandbox/service-request-budget.js";
-import { serviceSpecIssue } from "../sandbox/service-spec.js";
+import { SERVICE_SPEC_MAX_FILES, serviceSpecIssue } from "../sandbox/service-spec.js";
 
 /**
  * The dial-in envelope as it crosses Redis between the relay (any replica) and the gateway replica
@@ -401,6 +404,7 @@ export type IsolatedWorkOp = (typeof ISOLATED_WORK_OPS)[number];
 /** The flat service bodies (`{ op, name, … }`) a host-built isolated call may carry (5.1b T14). */
 export const ISOLATED_SERVICE_OPS = [
   "service.ensure",
+  "service.upload",
   "service.status",
   "service.stop",
   "service.stopHost",
@@ -415,7 +419,41 @@ const serviceRules = z.unknown().refine((v) => {
   parseDeviceServiceRules(v);
   return true;
 });
+const digest = z.string().regex(/^sha256:[0-9a-f]{64}$/);
+const fileBytes = z.int().min(0).max(DEVICE_SERVICE_FILES_MAX_BYTES);
+const uploadRef = z
+  .strictObject({
+    id: z.uuid(),
+    files: z
+      .array(z.tuple([plain, fileBytes]))
+      .min(1)
+      .max(SERVICE_SPEC_MAX_FILES),
+  })
+  .refine(({ files }) => {
+    let total = 0;
+    let previous = "";
+    for (const [path, size] of files) {
+      if (path <= previous) return false;
+      previous = path;
+      total += size;
+    }
+    return total > 0 && total <= DEVICE_SERVICE_FILES_MAX_BYTES;
+  });
 const serviceBodies = {
+  "service.upload": z
+    .strictObject({
+      op: z.literal("service.upload"),
+      id: z.uuid(),
+      name: serviceName,
+      filesDigest: digest,
+      total: z.int().positive().max(DEVICE_SERVICE_FILES_MAX_BYTES),
+      offset: fileBytes,
+      data: base64,
+    })
+    .refine(({ offset, data, total }) => {
+      const length = Buffer.byteLength(data, "base64");
+      return length > 0 && length <= 2 * 1024 * 1024 && offset + length <= total;
+    }),
   "service.status": z.strictObject({ op: z.literal("service.status"), name: serviceName }),
   "service.stop": z.strictObject({ op: z.literal("service.stop"), name: serviceName }),
   "service.stopHost": z
@@ -460,22 +498,24 @@ const serviceBodies = {
           files: z.record(z.string(), base64).optional(),
           env: z.record(z.string(), plain).optional(),
         }),
-        filesDigest: z.string().regex(/^sha256:[0-9a-f]{64}$/),
+        filesDigest: digest,
         host: z.literal(true).optional(),
         placement: z.unknown().optional(),
+        upload: uploadRef.optional(),
       })
       .refine((v) => {
         parseServicePlacement(v.placement, v.host ? { host: true } : {});
         // The kernel's own spec rules: file keys relative plain paths, env names valid and not
         // reserved, both counts capped (the values are bounded by the frame cap).
         const { name, entry, args, files, env } = v.spec;
+        if (v.upload && files !== undefined) return false;
         const issue = serviceSpecIssue({
           name,
           entry,
           args,
           // A body without files reuses the stored ones (the digest names them): only the entry
           // path is checked then.
-          files: files ?? { [entry]: "" },
+          files: v.upload ? Object.fromEntries(v.upload.files) : (files ?? { [entry]: "" }),
           ...(env && { env }),
         });
         return issue === null && !(v.host && v.spec.env);
@@ -499,8 +539,29 @@ export function isolatedWorkBody(body: unknown) {
   return JSON.parse(JSON.stringify(parsed)) as Extract<typeof parsed, { op: IsolatedWorkOp }>;
 }
 
-export function isolatedFrame({ id, request }: IsolatedItem) {
-  return { type: "req" as const, id, deadlineMs: request.deadlineMs, body: request.body };
+/** A queued launch still needs its readiness window and the relay answer margin. */
+export function stagedLaunchFits(item: IsolatedItem, now: number, answerMarginMs: number) {
+  const { body } = item.request;
+  if (!isRecord(body) || body.op !== "service.ensure" || body.upload === undefined) return true;
+  const readiness = body.host === true ? HOST_SERVICE_START_MACHINE_MS : SERVICE_START_MACHINE_MS;
+  return now >= item.queuedAt && item.expiresAt - now >= readiness + answerMarginMs;
+}
+
+export function isolatedFrame({ id, request, queuedAt, expiresAt }: IsolatedItem, sendAt?: number) {
+  const { body } = request;
+  let { deadlineMs } = request;
+  // The launch shares its original capture with the staging interval. Only the
+  // socket projection subtracts that interval from the authenticated duration.
+  if (
+    sendAt !== undefined &&
+    isRecord(body) &&
+    body.op === "service.ensure" &&
+    body.upload !== undefined
+  ) {
+    if (!Number.isSafeInteger(sendAt) || sendAt < queuedAt || sendAt >= expiresAt) malformed();
+    deadlineMs = expiresAt - sendAt;
+  }
+  return { type: "req" as const, id, deadlineMs, body };
 }
 
 function malformed(): never {

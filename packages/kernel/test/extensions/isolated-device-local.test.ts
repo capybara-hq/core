@@ -1721,3 +1721,117 @@ it("keeps stored binding generations specific to device-local inputs", () => {
   });
   expect(storedHandle.generation).toBe("1797860000000");
 });
+
+it("refuses oversized service metadata before the first upload with the frame limit", () => {
+  const args = { h, spec: { ...spec, args: ["例".repeat(24000)] }, rules: baseline };
+  const { call, options, send } = setup("ensureService", args);
+  try {
+    expect(() => prepareLocal(call, options)).toThrow(/65536-byte frame limit.*Reduce file paths/);
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    call.dispose();
+  }
+});
+
+it.each(["receipt", "connection", "abort"] as const)(
+  "never starts after a failed service upload %s",
+  async (failure) => {
+    const files = { "main.js": new Uint8Array(70000) };
+    const { call, options, send } = setup("ensureService", {
+      h,
+      spec: { ...spec, files },
+      rules: baseline,
+    });
+    const dispose = vi.fn();
+    const stage = vi.fn(async (wire: string) => {
+      const { frame } = JSON.parse(wire);
+      const next = frame.body.offset + Buffer.byteLength(frame.body.data, "base64");
+      if (failure === "abort" && next === frame.body.total) call.dispose();
+      return {
+        type: "res",
+        id: frame.id,
+        body: { ok: true, result: { id: frame.body.id, next: failure === "receipt" ? 0 : next } },
+      };
+    });
+    options.gateway.captureUpload = async () => ({
+      gateway: {
+        ...options.gateway,
+        send: stage,
+        ...(failure === "connection" && { connectionId: "00000000-0000-4000-a000-000000000002" }),
+      },
+      dispose,
+    });
+    try {
+      const t = prepareLocal(call, options);
+      await expect(t.dispatch(call, t.step)).rejects.toBeDefined();
+      expect(send).not.toHaveBeenCalled();
+      expect(stage).toHaveBeenCalledTimes({ connection: 0, receipt: 1, abort: 2 }[failure]);
+      expect(dispose).toHaveBeenCalledTimes(failure === "abort" ? 2 : 1);
+    } finally {
+      call.dispose();
+    }
+  },
+);
+
+it.each([
+  [0, 44000, true],
+  [0, 44001, false],
+  [5000, 34000, true],
+  [5000, 39000, false],
+] as const)(
+  "charges preparation (%i ms) and staging (%i ms) against the capture before launch",
+  async (preparationMs, stagingMs, fits) => {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const files = { "main.js": new Uint8Array(70000) };
+    const { call, options, send } = setup(
+      "ensureService",
+      { h, spec: { ...spec, files }, rules: baseline },
+      1,
+      () => ({
+        type: "res",
+        id: "r1",
+        body: {
+          ok: true,
+          result: { ...running, filesDigest: sdk.deviceServiceFilesDigest(files) },
+        },
+      }),
+    );
+    options.timeoutMs = 60000;
+    options.gateway.now = () => options.gateway.queuedAt + performance.now();
+    options.gateway.captureUpload = async () => ({
+      gateway: {
+        ...options.gateway,
+        send: async (wire) => {
+          const { frame } = JSON.parse(wire);
+          const next = frame.body.offset + Buffer.byteLength(frame.body.data, "base64");
+          if (next === frame.body.total) vi.advanceTimersByTime(stagingMs);
+          return {
+            type: "res",
+            id: frame.id,
+            body: { ok: true, result: { id: frame.body.id, next } },
+          };
+        },
+      },
+      dispose: vi.fn(),
+    });
+    try {
+      const t = prepareLocal(call, options);
+      vi.advanceTimersByTime(preparationMs);
+      // Sandbox readiness takes 15 s and its answer margin takes another second.
+      // Preparation shortens the original admitted duration, which starts at queuedAt.
+      if (fits) {
+        await expect(t.dispatch(call, t.step)).resolves.toMatchObject({ ok: true });
+        expect(send).toHaveBeenCalledOnce();
+        expect(JSON.parse(send.mock.calls[0]?.[0] ?? "").frame.deadlineMs).toBe(
+          60000 - preparationMs,
+        );
+      } else {
+        await expect(t.dispatch(call, t.step)).rejects.toBeDefined();
+        expect(send).not.toHaveBeenCalled();
+      }
+    } finally {
+      call.dispose();
+      vi.useRealTimers();
+    }
+  },
+);

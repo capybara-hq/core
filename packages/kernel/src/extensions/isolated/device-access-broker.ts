@@ -56,6 +56,7 @@ import {
   LoopbackListing,
 } from "./loopback-listing.js";
 import { IsolatedRpcError, RpcByteChunk } from "./rpc.js";
+import { type Transfer, transfers } from "./service-upload.js";
 
 // The tool-scoped device access methods of an isolated child (5.1e PR 2, wiring design
 // docs/superpowers/specs/2026-12-19-isolated-device-access-wiring-design.md). The child sends only
@@ -223,26 +224,6 @@ async function answer(
 
 /** Per invocation: the `reportBlockedHosts` frames and hosts taken so far. */
 const reported = new WeakMap<Invocation, { frames: number; hosts: number }>();
-
-/**
- * The bytes of one upload or answer of an invocation (5.1e PR 2b), reserved whole in the
- * replica's codec sink budget and its lane's share ({@link TransferBudget}) before any byte is
- * kept. It counts toward
- * {@link DEVICE_TRANSFERS_PER_CALL} until it is released: when the call that took it settled, when
- * it was read to the end, refused or closed, or when the invocation ends. A call that misses its
- * deadline or is aborted releases its upload at once, while the backend may still hold the body
- * until its own timeout (clamped to the same deadline): a bounded overlap.
- */
-interface Transfer {
-  kind: "files" | "message" | "answer";
-  data: Uint8Array;
-  offset: number;
-  /** Taken by a call: no longer writable or takeable, still counted and reserved. */
-  taken: boolean;
-  release: () => undefined;
-}
-
-const transfers = new WeakMap<Invocation, Map<string, Transfer>>();
 
 /**
  * The bytes one lane's device access uploads and answers may hold together: a quarter of the

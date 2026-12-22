@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  assertDeviceServiceFrame,
+  assertDeviceServiceUploadAck,
   DEVICE_SERVICE_EVENT_SOCKET_ENV,
   DEVICE_SERVICE_FILES_DIGEST_VECTOR,
   DEVICE_SERVICE_FILES_MAX_BYTES,
@@ -26,6 +28,7 @@ import {
   parseServicePlacement,
   parseServiceRequestEnvelope,
   parseViewerContext,
+  planDeviceServiceUpload,
   SERVICE_CONNECTION_KINDS,
   ServiceMessageDecoder,
 } from "../src/index.js";
@@ -105,7 +108,7 @@ describe("device service framing", () => {
     expect(DEVICE_SERVICE_STATE_ENV).toBe("CAPYBARA_SERVICE_STATE");
     expect(DEVICE_SERVICE_PLACEMENT_ENV).toBe("CAPYBARA_SERVICE_PLACEMENT");
     expect(LOCAL_AGENT_PLACEMENT_TREE_LIMIT).toBe(4096);
-    expect(DEVICE_SERVICE_FILES_MAX_BYTES).toBe(10 * 1024 * 1024);
+    expect(DEVICE_SERVICE_FILES_MAX_BYTES).toBe(64 * 1024 * 1024);
     expect(DEVICE_SERVICE_MAX_MESSAGE).toBe(8 * 1024 * 1024);
     expect(SERVICE_CONNECTION_KINDS).toEqual(["request", "stream", "stopTree", "network"]);
   });
@@ -485,5 +488,100 @@ describe("service event frames", () => {
     expect(parseServiceFrameFromService(encodeRaw({ seq: 1.5, body: "" }))).toBeNull();
     expect(parseServiceFrameFromService(encodeRaw({ seq: 1, body: "!!" }))).toBeNull();
     expect(parseServiceFrameFromService(new Uint8Array([0, 0, 0, 9, 1]))).toBeNull();
+  });
+});
+
+describe("device service upload planning", () => {
+  const id = "78ffb4d2-bf2a-49ca-93c4-d6e9004ce713";
+  const deadline = 30000;
+  const files = {
+    "lib/é": new Uint8Array(1801).fill(255),
+    empty: new Uint8Array(),
+    "a.js": new Uint8Array(1011).fill(47),
+  };
+  const body = {
+    op: "service.ensure",
+    filesDigest: deviceServiceFilesDigest(files),
+    spec: { name: "test.cold", entry: "a.js", args: ['"\\'], env: { NOTE: "a🚀" } },
+    rules: { writeRoots: [] },
+  };
+  const size = (body: unknown) =>
+    Buffer.byteLength(JSON.stringify({ type: "req", id, deadlineMs: deadline, body }));
+
+  it("keeps all inline files at the exact wire limit and chunks one byte below it", () => {
+    const inline = Object.fromEntries(
+      Object.entries(files).map(([key, value]) => [key, Buffer.from(value).toString("base64")]),
+    );
+    const limit = size({ ...body, spec: { ...body.spec, files: inline } });
+    const plan = planDeviceServiceUpload(body, files, id, limit, deadline);
+    expect(plan.inline).toEqual(inline);
+    expect(plan.upload).toBeUndefined();
+    expect([...plan.chunks]).toEqual([]);
+    expect(planDeviceServiceUpload(body, files, id, limit - 1, deadline).upload?.id).toBe(id);
+  });
+
+  it("packs sorted bytes across file boundaries with bounded frames and exact acknowledgements", () => {
+    const cap = 1024;
+    const { upload, inline, chunks } = planDeviceServiceUpload(body, files, id, cap, deadline);
+    expect(inline).toBeUndefined();
+    expect(upload).toEqual({
+      id,
+      files: [
+        ["a.js", 1011],
+        ["empty", 0],
+        ["lib/é", 1801],
+      ],
+    });
+    expect(size({ ...body, upload })).toBeLessThanOrEqual(cap);
+    const parts: Buffer[] = [];
+    let next = 0;
+    for (const chunk of chunks) {
+      expect(chunk).toMatchObject({
+        op: "service.upload",
+        id,
+        name: body.spec.name,
+        filesDigest: body.filesDigest,
+        total: 2812,
+        offset: next,
+      });
+      expect(size(chunk)).toBeLessThanOrEqual(cap);
+      const bytes = Buffer.from(chunk.data, "base64");
+      expect(bytes.toString("base64")).toBe(chunk.data);
+      parts.push(bytes);
+      next += bytes.length;
+      assertDeviceServiceUploadAck(chunk, { id, next });
+      for (const bad of [
+        null,
+        { id, next: next - 1 },
+        { id: "other", next },
+        { id, next, extra: true },
+      ]) {
+        expect(() => assertDeviceServiceUploadAck(chunk, bad)).toThrow();
+      }
+    }
+    expect(parts.length).toBeGreaterThan(1);
+    expect(Buffer.concat(parts)).toEqual(Buffer.concat([files["a.js"], files["lib/é"]]));
+  });
+
+  it("preflights control and manifest metadata without exposing values", () => {
+    const cap = size(body);
+    assertDeviceServiceFrame(body, cap, deadline);
+    expect(() => assertDeviceServiceFrame(body, cap - 1, deadline)).toThrow(/reduce/i);
+    const secret = "private-value".repeat(100);
+    const oversized = { ...body, spec: { ...body.spec, args: [secret] } };
+    for (const attempt of [
+      () => planDeviceServiceUpload(oversized, files, id, 1024, deadline),
+      () =>
+        planDeviceServiceUpload(
+          body,
+          { ...files, [secret]: new Uint8Array(1) },
+          id,
+          1024,
+          deadline,
+        ),
+    ]) {
+      expect(attempt).toThrow(/1024/);
+      expect(attempt).not.toThrow(/private-value/);
+    }
   });
 });

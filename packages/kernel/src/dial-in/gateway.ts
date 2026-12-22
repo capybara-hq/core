@@ -60,6 +60,7 @@ import {
   isolatedKeys,
   type RequestFrame,
   sameSocket,
+  stagedLaunchFits,
   storedResult,
   TRANSPORT_BOUND_MS,
   timedBody,
@@ -94,6 +95,7 @@ import {
 } from "./once-approval.js";
 import {
   type AdmittedIsolated,
+  answerMarginMs,
   isolatedCommand,
   isolatedFacts,
   isolatedOwner,
@@ -1731,20 +1733,17 @@ class DeviceConnection {
   ) {
     const clock = await transitClock(() => this.gw.redis.time());
     const drain = this.draining;
-    if (!(await this.authenticated(item)) || !valid() || clock("end") >= item.expiresAt)
-      throw Error();
+    const fits = (now: number) =>
+      now < item.expiresAt &&
+      stagedLaunchFits(item, now, answerMarginMs(this.gw.graceMs(), this.gw.leaseTtlMs()));
+    if (!(await this.authenticated(item)) || !valid() || !fits(clock("end"))) throw Error();
     if ((await run(RESERVE)) !== 1) throw Error();
     // No yield from the final socket checks through send. A spent reservation stays uncertain.
     const end = clock("end");
-    if (!this.localPin(item.pin) || drain !== this.draining || !valid() || end >= item.expiresAt)
-      return;
-    const req = isolatedFrame(item);
+    if (!this.localPin(item.pin) || drain !== this.draining || !valid() || !fits(end)) return;
+    const req = isolatedFrame(item, end);
     const text = JSON.stringify(timedBody(req.body) ? timedFrame(req, item.queuedAt, end) : req);
-    if (
-      Buffer.byteLength(text) <= item.pin.maxFrameBytes &&
-      clock("end") < item.expiresAt &&
-      valid()
-    )
+    if (Buffer.byteLength(text) <= item.pin.maxFrameBytes && fits(clock("end")) && valid())
       this.socket.send(text);
   }
 

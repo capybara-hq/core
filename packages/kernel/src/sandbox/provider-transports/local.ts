@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import * as sdk from "@capybara-hq/plugin-sdk";
 import {
@@ -30,7 +30,12 @@ import { linkSignals } from "../../linked-signal.js";
 import { untilAborted } from "../../until-aborted.js";
 import type { BoundDeviceCall } from "../provider-dispatch.js";
 import { LOCAL_DEVICE_PROVIDER } from "../providers.js";
-import { SERVICE_REQUEST_MAX_MS, ServiceRequestBudgetError } from "../service-request-budget.js";
+import {
+  HOST_SERVICE_START_MACHINE_MS,
+  SERVICE_REQUEST_MAX_MS,
+  SERVICE_START_MACHINE_MS,
+  ServiceRequestBudgetError,
+} from "../service-request-budget.js";
 import type { DeviceMethod, DeviceTransport, ProcessIdentity, StopTransport } from "./contracts.js";
 
 interface Route {
@@ -59,7 +64,18 @@ export interface LocalGateway extends Route {
   requestId: () => string;
   queuedAt: number;
   now: () => number;
+  /** Long uploads can outlive the first transit clock sample. */
+  uploadNow?: () => Promise<number>;
+  /** Each inert piece gets a new one-use capture. Only the original capture may start a service. */
+  captureUpload?: (remainingMs: number) => Promise<{ gateway: LocalGateway; dispose: () => void }>;
   openStream?: sdk.DialInChannel["openStream"];
+}
+
+/** Public preflight error raised only by this host before it has sent anything. */
+export class ServiceFrameError extends sdk.DeviceAccessError {
+  constructor(message: string) {
+    super("invalid_request", message);
+  }
 }
 
 function refuse(): never {
@@ -166,10 +182,7 @@ function pin(source: LocalGateway) {
     g.maxFrameBytes < 1024
   )
     refuse();
-  async function check(signal: AbortSignal) {
-    signal.throwIfAborted();
-    const live = await g.current();
-    signal.throwIfAborted();
+  function sameRoute(live: Route | null) {
     if (!live || !isDeepStrictEqual(live.processIdentity, g.processIdentity)) refuse();
     for (const k of [
       "orgId",
@@ -184,6 +197,12 @@ function pin(source: LocalGateway) {
       "maxFrameBytes",
     ] as const)
       if (live[k] !== g[k]) refuse();
+  }
+  async function check(signal: AbortSignal) {
+    signal.throwIfAborted();
+    const live = await g.current();
+    signal.throwIfAborted();
+    sameRoute(live);
   }
   async function send(frame: sdk.DialInKernelFrame, signal: AbortSignal) {
     const { deviceId, connectionId: expectedConnectionId, maxFrameBytes } = g;
@@ -222,7 +241,7 @@ function pin(source: LocalGateway) {
     if (!result) refuse();
     return result;
   }
-  return { g, check, send, request };
+  return { g, check, send, request, sameRoute };
 }
 
 function match(
@@ -288,11 +307,22 @@ export const WORKER_METHODS = [
   "stopTree",
 ] as const;
 
+function preflight<T>(plan: () => T): T {
+  try {
+    return plan();
+  } catch (error) {
+    if (error instanceof RangeError) throw new ServiceFrameError(error.message);
+    throw error;
+  }
+}
+
 function build(
   call: BoundDeviceCall,
   c: DeviceCall,
   g: Route,
-  ceiling?: sdk.MachineConsent,
+  ceiling: sdk.MachineConsent | undefined,
+  timeoutMs: number,
+  stage: (chunks: Iterable<sdk.DeviceServiceUploadChunk>) => void,
   storedDigest?: string,
 ) {
   const { principal } = call;
@@ -390,7 +420,11 @@ function build(
       const { rules, spec, placement, ifRunning } = c.args;
       const { name, entry, args, files, env, host } = spec;
       const op = "service.ensure";
-      if (ifRunning) return { op, rules, spec: { name }, ifRunning: true };
+      if (ifRunning) {
+        const probe = { op, rules, spec: { name }, ifRunning: true };
+        preflight(() => sdk.assertDeviceServiceFrame(probe, g.maxFrameBytes, timeoutMs));
+        return probe;
+      }
       const filesDigest = sdk.deviceServiceFilesDigest(files);
       if (
         (storedDigest !== undefined && storedDigest !== filesDigest) ||
@@ -400,18 +434,26 @@ function build(
         Object.values(env ?? {}).some((v) => v.length > 65536)
       )
         refuse();
-      const encoded = storedDigest
-        ? undefined
-        : Object.fromEntries(
-            Object.entries(files).map(([key, data]) => [key, Buffer.from(data).toString("base64")]),
-          );
-      return {
+      const body = {
         op,
         rules,
-        spec: { name, entry, args, ...(encoded && { files: encoded }), ...(env && { env }) },
+        spec: { name, entry, args, ...(env && { env }) },
         filesDigest,
         ...(host && { host: true, placement }),
       };
+      if (storedDigest) {
+        preflight(() => sdk.assertDeviceServiceFrame(body, g.maxFrameBytes, timeoutMs));
+        return body;
+      }
+      const plan = preflight(() =>
+        sdk.planDeviceServiceUpload(body, files, randomUUID(), g.maxFrameBytes, timeoutMs),
+      );
+      if (plan.upload) {
+        stage(plan.chunks);
+        return { ...body, upload: plan.upload };
+      }
+      // Preserve the envelope schema's canonical key order for inline files.
+      return { ...body, spec: { name, entry, args, files: plan.inline, ...(env && { env }) } };
     }
     case "serviceStatus":
       return { op: "service.status", name: c.args.name };
@@ -455,15 +497,6 @@ function build(
       return refuse();
   }
 }
-
-/**
- * The longest the machine works on one service start before it answers (packages/device
- * `services/supervisor.ts`): a host service start is bounded by `HOST_SERVICE_START_TIMEOUT_MS`
- * (30 s), a sandbox service by its ready wait `SERVICE_READY_TIMEOUT_MS` (15 s). An `ifRunning`
- * ensure starts nothing and only reapplies the rules.
- */
-export const HOST_SERVICE_START_MACHINE_MS = 30_000;
-export const SERVICE_START_MACHINE_MS = 15_000;
 
 /** How long the machine may work on `c` before it answers; undefined for a bounded quick act. */
 function machineWorkMs(c: DeviceCall): number | undefined {
@@ -527,7 +560,7 @@ type Prepared = DeviceTransport<DeviceMethod, Step, DeviceOutcome> & {
  * control ticket, body, final-hop environment or an authenticated connection object. */
 export function prepareLocal(call: BoundDeviceCall, options: Options): Prepared {
   const { controls, protocol, timeoutMs, secretEnv } = options;
-  const { g, check, request } = pin(options.gateway);
+  const { g, check, request, sameRoute } = pin(options.gateway);
   match(call, controls, g, "work");
   if (
     protocol !== DEVICE_DIAL_IN_PROTOCOL ||
@@ -539,7 +572,18 @@ export function prepareLocal(call: BoundDeviceCall, options: Options): Prepared 
     refuse();
   const c = parseDeviceCall({ method: call.method, args: options.args }, options);
   const ceiling = options.ceiling && sdk.parseMachineConsent(options.ceiling);
-  const body = build(call, c, g, ceiling, options.storedDigest);
+  let upload: Iterable<sdk.DeviceServiceUploadChunk> = [];
+  const body = build(
+    call,
+    c,
+    g,
+    ceiling,
+    timeoutMs,
+    (chunks) => {
+      upload = chunks;
+    },
+    options.storedDigest,
+  );
   // The whole request, answer included, must fit the budget: refuse a command, a service
   // request or a service start that could still be running when the host gives up, before any
   // frame leaves.
@@ -629,16 +673,60 @@ export function prepareLocal(call: BoundDeviceCall, options: Options): Prepared 
               "req",
             );
           }
-          const budget = Math.min(
+          // Relay deadlines start at capture, so the final request must retain its
+          // pre-upload duration. Admission still needs the actual residual time.
+          const launchStart = performance.now();
+          const admitted = Math.min(
             opts.timeoutMs,
             controls.invocation.remainingMs(),
-            Math.floor(call.parentDeadline - performance.now()),
+            Math.floor(call.parentDeadline - launchStart),
           );
+          const remaining = () =>
+            Math.min(
+              Math.floor(launchStart + admitted - performance.now()),
+              controls.invocation.remainingMs(),
+              Math.floor(call.parentDeadline - performance.now()),
+            );
+          let staged = false;
+          for (const piece of upload) {
+            staged = true;
+            await verify(signal);
+            const ms = remaining();
+            if (!g.captureUpload || ms < 1) refuse();
+            requireBudget(c, g, ms);
+            const capture = await g.captureUpload(ms);
+            try {
+              const sub = pin(capture.gateway);
+              sameRoute(sub.g);
+              await sub.check(signal);
+              await verify(signal);
+              const left = remaining();
+              if (left < 1) refuse();
+              const reply = await sub.request(piece, left, signal);
+              if (!reply.ok) refuse();
+              sdk.assertDeviceServiceUploadAck(piece, reply.result);
+              await sub.check(signal);
+              await verify(signal);
+            } finally {
+              capture.dispose();
+            }
+          }
+          let budget = admitted;
+          if (staged) {
+            // The relay expires this item at queuedAt + admitted, even when
+            // preparing the original ticket took time before staging began.
+            const now = g.uploadNow ? await g.uploadNow() : g.now();
+            active();
+            signal.throwIfAborted();
+            const elapsed = now - g.queuedAt;
+            if (!Number.isSafeInteger(elapsed) || elapsed < 0) refuse();
+            budget = Math.min(remaining(), admitted - elapsed);
+          }
           if (budget < 1) refuse();
           // The send budget can be shorter than the admitted one near the parent deadline:
           // the command and its answer must still fit, before any frame leaves.
           requireBudget(c, g, budget);
-          const reply = await request(final, budget, signal);
+          const reply = await request(final, admitted, signal);
           await verify(signal);
           if (!reply.ok) error = machineFailure(c, reply.error);
           else value = projection(c, reply.result, call.instanceId);

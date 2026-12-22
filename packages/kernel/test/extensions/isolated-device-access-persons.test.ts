@@ -585,7 +585,7 @@ describe("the child's host service methods (5.1e PR 4p)", () => {
   });
 
   it("rejects oversized service file totals before opening a host upload", async () => {
-    const half = new Uint8Array(5 * 1024 * 1024);
+    const half = new Uint8Array(32 * 1024 * 1024);
     await expect(
       access.ensureHostService(
         { person: facade, deviceId: "dev-1" },
@@ -594,7 +594,7 @@ describe("the child's host service methods (5.1e PR 4p)", () => {
     ).rejects.toMatchObject({
       code: "invalid_request",
       message:
-        "Service files total 10485761 bytes. Reduce the combined file size to 10485760 bytes or less.",
+        "Service files total 67108865 bytes. Reduce the combined file size to 67108864 bytes or less.",
     });
     expect(sent).toHaveLength(0);
   });
