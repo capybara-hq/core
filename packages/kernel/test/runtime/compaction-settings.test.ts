@@ -10,6 +10,7 @@ import {
   COMPACTION_SETTINGS,
   CompactionSettingsService,
   effectiveCompactionSettings,
+  resolveLoopSettings,
 } from "../../src/runtime/compaction-settings.service.js";
 import {
   accountsFor,
@@ -302,5 +303,52 @@ describe("OrgSettingsService.update compaction", () => {
     expect((await svc.update(org.id, { compaction: null }, owner.id)).compaction).toBeUndefined();
     // an empty object is the same as none: it does not store an empty override
     expect((await svc.update(org.id, { compaction: {} }, owner.id)).compaction).toBeUndefined();
+  });
+});
+
+describe("Run loop detection", () => {
+  it("rejects out-of-range, fractional and misspelled counts at both boundaries", () => {
+    for (const schema of [DEPLOYMENT_SETTINGS_PATCH, OrgSettingsPatchSchema]) {
+      for (const loopDetection of [
+        { sameToolThreshold: 1 },
+        { alternatingCycles: 33 },
+        { repeatedTextThreshold: 3.1 },
+        { repeatedErrorThreshold: "5" },
+        { sameToolCount: 4 },
+        { enabled: 0 },
+      ])
+        expect(schema.safeParse({ loopDetection }).success).toBe(false);
+      const loopDetection = { sameToolThreshold: 2, repeatedTextThreshold: 32 };
+      expect(schema.parse({ loopDetection }).loopDetection).toEqual(loopDetection);
+    }
+  });
+
+  it("merges live platform and org patches independently and resets to inheritance", async () => {
+    const owner = await accountsFor(raw).createLocal({
+      login: "loop-owner",
+      password: "correct horse battery",
+      displayName: "O",
+      superAdmin: true,
+    });
+    const platform = settingsFor(raw);
+    const org = await orgsFor(raw, platform, apiTokensFor(raw)).create({ name: "Loop" }, owner);
+    await createOrg("other-loop-org");
+    const service = orgSettingsFor(raw, () => ({}));
+    const read = (id = org.id) => resolveLoopSettings(platform, db, id);
+    await platform.update({ loopDetection: { sameToolThreshold: 10 } }, owner.id);
+    await service.update(org.id, { loopDetection: { enabled: false } }, owner.id);
+    await service.update(org.id, { loopDetection: { sameToolThreshold: 2 } }, owner.id);
+    await platform.update({ loopDetection: { alternatingCycles: 6 } }, owner.id);
+    const inherited = {
+      enabled: true,
+      sameToolThreshold: 10,
+      alternatingCycles: 6,
+      repeatedTextThreshold: 4,
+      repeatedErrorThreshold: 4,
+    };
+    expect(await read("other-loop-org")).toEqual(inherited);
+    expect(await read()).toEqual({ ...inherited, enabled: false, sameToolThreshold: 2 });
+    await service.update(org.id, { loopDetection: null }, owner.id);
+    expect(await read()).toEqual(inherited);
   });
 });

@@ -320,6 +320,7 @@ export class OrgsOperations implements OnModuleInit {
           "devicesDefaultProvider",
           "attribution",
           "compaction",
+          "loopDetection",
           "promptCache",
           "externalSharing",
           "shareMaxExpiryDays",

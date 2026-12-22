@@ -428,6 +428,13 @@ describe("org deviceNetwork", () => {
       publicUrl: false,
       // the platform's compaction defaults the org page follows (context compaction spec §4.8)
       compaction: COMPACTION_SETTINGS.parse({}),
+      loopDetection: {
+        enabled: true,
+        sameToolThreshold: 5,
+        alternatingCycles: 4,
+        repeatedTextThreshold: 4,
+        repeatedErrorThreshold: 4,
+      },
       promptCache: { longTtl: false },
       externalSharing: { value: "deny", source: "default" },
       shareMaxExpiryDays: 30,

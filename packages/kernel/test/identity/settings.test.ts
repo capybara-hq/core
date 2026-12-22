@@ -218,6 +218,13 @@ describe("SettingsService", () => {
         idleMinWindowRatio: 0.3,
         idleDelayMinutes: 30,
       },
+      loopDetection: {
+        enabled: true,
+        sameToolThreshold: 5,
+        alternatingCycles: 4,
+        repeatedTextThreshold: 4,
+        repeatedErrorThreshold: 4,
+      },
       promptCache: { longTtl: false },
       htmlRenderCdnAllowlist: [...HTML_CDN_ALLOWLIST_DEFAULT],
     });

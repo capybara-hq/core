@@ -118,6 +118,13 @@ const DEFAULT_SHARING = {
 };
 
 /** The compaction settings with no stored platform value or org override (spec §4.8). */
+const DEFAULT_LOOP = {
+  enabled: true,
+  sameToolThreshold: 5,
+  alternatingCycles: 4,
+  repeatedTextThreshold: 4,
+  repeatedErrorThreshold: 4,
+};
 const DEFAULT_COMPACTION = {
   enabled: true,
   threshold: 0.8,
@@ -668,6 +675,7 @@ describe("超级管理员端点", () => {
       devicesDefaultProvider: DEFAULT_DEVICE_PROVIDER,
       attribution: DEFAULT_ATTRIBUTION,
       compaction: DEFAULT_COMPACTION,
+      loopDetection: DEFAULT_LOOP,
       promptCache: { longTtl: false },
       ...DEFAULT_SHARING,
     });
@@ -702,6 +710,7 @@ describe("超级管理员端点", () => {
       devicesDefaultProvider: DEFAULT_DEVICE_PROVIDER,
       attribution: DEFAULT_ATTRIBUTION,
       compaction: DEFAULT_COMPACTION,
+      loopDetection: DEFAULT_LOOP,
       promptCache: { longTtl: false },
       ...DEFAULT_SHARING,
     });
@@ -756,6 +765,7 @@ describe("超级管理员端点", () => {
       devicesDefaultProvider: DEFAULT_DEVICE_PROVIDER,
       attribution: DEFAULT_ATTRIBUTION,
       compaction: DEFAULT_COMPACTION,
+      loopDetection: DEFAULT_LOOP,
       promptCache: { longTtl: false },
       ...DEFAULT_SHARING,
     });
@@ -798,6 +808,7 @@ describe("超级管理员端点", () => {
       devicesDefaultProvider: DEFAULT_DEVICE_PROVIDER,
       attribution: DEFAULT_ATTRIBUTION,
       compaction: DEFAULT_COMPACTION,
+      loopDetection: DEFAULT_LOOP,
       promptCache: { longTtl: false },
       ...DEFAULT_SHARING,
     });
@@ -841,6 +852,7 @@ describe("超级管理员端点", () => {
       devicesDefaultProvider: DEFAULT_DEVICE_PROVIDER,
       attribution: DEFAULT_ATTRIBUTION,
       compaction: DEFAULT_COMPACTION,
+      loopDetection: DEFAULT_LOOP,
       promptCache: { longTtl: false },
       ...DEFAULT_SHARING,
     });
