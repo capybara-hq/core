@@ -87,6 +87,9 @@ export const MAX_SERVICE_SOCKET_PATH_BYTES = 103;
 const SOCKET_NAME = "s";
 /** The service's temporary directory inside the state directory. */
 const TMP_NAME = "tmp";
+/** Linux sun_path includes the terminating NUL. Chromium appends this suffix to TMPDIR. */
+const LINUX_SOCKET_BYTES = 108;
+const SINGLETON_SOCKET = "org.chromium.Chromium.XXXXXX/SingletonSocket";
 /** The file in the code directory holding the digest the spec files were written under. */
 const DIGEST_NAME = ".files-digest";
 /** A provider's opaque digest of a service's files (`service.ensure` `filesDigest`). */
@@ -161,6 +164,10 @@ export const serviceInstallRoot = (deviceDir: string) => join(deviceDir, "svc-in
  * state directory (a hash of its path) made by this program in its private alias root
  * (`/tmp/capybara-svc-<uid>` by default, 0700): the socket file still lives in the state
  * directory, only the name it is bound and reached by is short.
+ *
+ * Chromium also binds a socket below TMPDIR. A Linux sandbox service may need the same
+ * short spelling for tmp even when its own listening socket fits. Keep the actual temp
+ * directory and all sandbox mounts on their original paths.
  */
 export function servicePaths(
   deviceDir: string,
@@ -168,18 +175,29 @@ export function servicePaths(
   aliasRoot: string,
   /** A host service: its state directory is under {@link serviceHostRoot}. */
   host = false,
-): { stateDir: string; socket: string; alias?: string } {
+  platform: NodeJS.Platform = process.platform,
+): { stateDir: string; socket: string; alias?: string; tmpAlias?: string } {
   const stateDir = join(host ? serviceHostRoot(deviceDir) : serviceRoot(deviceDir), name);
   const direct = join(stateDir, SOCKET_NAME);
-  if (Buffer.byteLength(direct) <= MAX_SERVICE_SOCKET_PATH_BYTES)
-    return { stateDir, socket: direct };
+  const shortSocket = Buffer.byteLength(direct) > MAX_SERVICE_SOCKET_PATH_BYTES;
+  const shortTmp =
+    !host &&
+    platform === "linux" &&
+    Buffer.byteLength(join(stateDir, TMP_NAME, SINGLETON_SOCKET)) >= LINUX_SOCKET_BYTES;
+  if (!shortSocket && !shortTmp) return { stateDir, socket: direct };
   const alias = join(aliasRoot, createHash("sha256").update(stateDir).digest("hex").slice(0, 16));
-  const socket = join(alias, SOCKET_NAME);
+  const socket = shortSocket ? join(alias, SOCKET_NAME) : direct;
+  // A custom alias root may itself be deep. Do not break unrelated services in that case.
+  const tmpAlias =
+    shortTmp && Buffer.byteLength(join(alias, TMP_NAME, SINGLETON_SOCKET)) < LINUX_SOCKET_BYTES
+      ? join(alias, TMP_NAME)
+      : undefined;
+  if (!shortSocket && !tmpAlias) return { stateDir, socket };
   if (Buffer.byteLength(socket) > MAX_SERVICE_SOCKET_PATH_BYTES)
     throw new Error(
       `The service socket alias root ${aliasRoot} is too long for a unix socket path; use a shorter one`,
     );
-  return { stateDir, socket, alias };
+  return { stateDir, socket, alias, ...(tmpAlias && { tmpAlias }) };
 }
 
 /** The default private alias root of {@link servicePaths}. */
@@ -232,7 +250,7 @@ export interface ServiceLaunch {
   readRoots: string[];
   /** Where the service may bind its unix socket (the state directory, and its alias if any). */
   unixSockets: string[];
-  /** A temporary directory inside the state directory (TMPDIR). */
+  /** The real temporary directory. TMPDIR may reach it through the private state alias. */
   tmpDir: string;
   /**
    * The device's network as the deployment holds it (the provider's limits), applied by the
@@ -2003,7 +2021,7 @@ export class ServiceSupervisor {
       );
     // a socket left by an earlier run would make the bind fail
     await removeEntry(join(stateDir, SOCKET_NAME));
-    if (paths.alias) await this.makeAlias(paths.alias, stateDir);
+    if (spec.host && paths.alias) await this.makeAlias(paths.alias, stateDir);
     // a host service writes its events to a socket of this program's, beside its own socket (the
     // same short name through the alias); a sandboxed service gets none
     const eventSocket =
@@ -2012,6 +2030,8 @@ export class ServiceSupervisor {
       // a host service takes no env from the request (refused at the ensure): only the files are
       // consented, and env could make them load other code
       ...(spec.host === true ? {} : spec.env),
+      // The worker exports these after its canonical sandbox temp directory.
+      ...(paths.tmpAlias && { TMPDIR: paths.tmpAlias, TMP: paths.tmpAlias, TEMP: paths.tmpAlias }),
       [DEVICE_SERVICE_SOCKET_ENV]: paths.socket,
       [DEVICE_SERVICE_STATE_ENV]: stateDir,
       [DEVICE_SERVICE_INSTALL_ENV]: install.dir,
@@ -2034,6 +2054,7 @@ export class ServiceSupervisor {
       eventSocket !== undefined ? await this.hostEvents.listen(spec.name, eventSocket) : undefined;
     let hostToken: string | undefined;
     let proc: ServiceProcess;
+    let sandboxAlias: string | undefined;
     try {
       signal.throwIfAborted();
       if (spec.host) {
@@ -2062,6 +2083,10 @@ export class ServiceSupervisor {
         signal.throwIfAborted();
       }
       o.launchSignal?.throwIfAborted();
+      if (!spec.host && paths.alias) {
+        await this.makeAlias(paths.alias, stateDir);
+        sandboxAlias = paths.alias;
+      }
       proc = await launcher.launch(
         {
           name: spec.name,
@@ -2099,7 +2124,10 @@ export class ServiceSupervisor {
             this.o.workspace,
             ...(paths.alias ? [paths.alias] : []),
           ],
-          unixSockets: [realState, ...(paths.alias ? [paths.alias] : [])],
+          unixSockets: [
+            realState,
+            ...(paths.alias && dirname(paths.socket) === paths.alias ? [paths.alias] : []),
+          ],
           tmpDir,
           ...(network && { network }),
         },
@@ -2107,6 +2135,7 @@ export class ServiceSupervisor {
       );
     } catch (error) {
       events?.close();
+      if (sandboxAlias) await this.removeAlias(sandboxAlias, stateDir).catch(() => {});
       throw error;
     }
     const { files: _files, ...launched } = spec;
@@ -2142,8 +2171,8 @@ export class ServiceSupervisor {
       record.events?.close();
       // published (or let go) before the name is free: the next start finds the sealed install
       await lease?.release();
-      if (this.running.get(spec.name) === record) this.running.delete(spec.name);
       if (paths.alias) await this.removeAlias(paths.alias, stateDir).catch(() => {});
+      if (this.running.get(spec.name) === record) this.running.delete(spec.name);
     });
     this.running.set(spec.name, record);
     try {

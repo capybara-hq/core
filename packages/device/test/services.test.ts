@@ -512,7 +512,13 @@ it("state dir path length stays under 104 bytes for the longest service id", asy
   expect(MAX_SERVICE_SOCKET_PATH_BYTES).toBeLessThan(104);
   // a typical device directory, ~/capybara-device/<uuid>: a short name binds in the state dir
   const typicalDir = "/Users/someone/capybara-device/0b9c7a52-3f1e-4f43-9d55-3f0e9b6e2a11";
-  const short = servicePaths(typicalDir, "browser.browser", "/tmp/capybara-svc-501");
+  const short = servicePaths(
+    typicalDir,
+    "browser.browser",
+    "/tmp/capybara-svc-501",
+    false,
+    "darwin",
+  );
   expect(short).toEqual({
     stateDir: `${typicalDir}/svc/browser.browser`,
     socket: `${typicalDir}/svc/browser.browser/s`,
@@ -532,6 +538,59 @@ it("state dir path length stays under 104 bytes for the longest service id", asy
   expect(long.socket).toBe(`${long.alias}/s`);
   expect(Buffer.byteLength(long.socket)).toBeLessThanOrEqual(MAX_SERVICE_SOCKET_PATH_BYTES);
 });
+
+it("shortens a Linux sandbox service temp name when only its nested socket is too long", () => {
+  const device = "/home/w5103dev/.capybara/devices/0b9c7a52-3f1e-4f43-9d55-3f0e9b6e2a11";
+  const root = "/tmp/capybara-svc-1000";
+  const paths = servicePaths(device, "browser.browser", root, false, "linux");
+  const socket = "org.chromium.Chromium.3uUwXp/SingletonSocket";
+  expect(paths.socket).toBe(join(paths.stateDir, "s"));
+  expect(Buffer.byteLength(join(paths.stateDir, "tmp", socket))).toBeGreaterThan(107);
+  expect(paths.tmpAlias).toMatch(/^\/tmp\/capybara-svc-1000\/[0-9a-f]{16}\/tmp$/);
+  expect(Buffer.byteLength(join(paths.tmpAlias as string, socket))).toBeLessThanOrEqual(107);
+  expect(servicePaths(device, "other.service", join(device, "a"), false, "linux")).toEqual({
+    stateDir: join(device, "svc", "other.service"),
+    socket: join(device, "svc", "other.service", "s"),
+  });
+  expect(servicePaths("/d", "other.service", root, false, "linux").alias).toBeUndefined();
+  expect(servicePaths(device, "other.service", root, true, "linux").tmpAlias).toBeUndefined();
+  expect(servicePaths(device, "other.service", root, false, "darwin").tmpAlias).toBeUndefined();
+  expect(
+    servicePaths(`/${"é".repeat(23)}`, "other.service", root, false, "linux").tmpAlias,
+  ).toBeDefined();
+});
+
+it.each([true, false])(
+  "only removes a failed launch's alias after verifying the root (private=%s)",
+  async (isPrivate) => {
+    const f = await fixture();
+    const deviceDir = join(f.root, "deep".repeat(24));
+    await mkdir(deviceDir);
+    const aliasRoot = await realpath(await mkdtemp("/tmp/cap-a-"));
+    cleanups.push(() => rm(aliasRoot, { recursive: true, force: true }));
+    const supervisor = new ServiceSupervisor({
+      deviceDir,
+      workspace: f.workspace,
+      socketAliasRoot: aliasRoot,
+      launcher: () => ({
+        async launch() {
+          throw Error("failed launch");
+        },
+      }),
+    });
+    const paths = servicePaths(deviceDir, "browser.browser", aliasRoot);
+    const alias = paths.alias as string;
+    if (!isPrivate) {
+      await symlink(paths.stateDir, alias);
+      await chmod(aliasRoot, 0o755);
+    }
+    await expect(
+      supervisor.ensure({ ...spec(), files: { "main.js": bytes("//") } }, undefined, signal()),
+    ).rejects.toThrow(isPrivate ? "failed launch" : "not a private directory");
+    if (isPrivate) await expect(lstat(alias)).rejects.toThrow(/ENOENT/);
+    else expect(await realpath(alias)).toBe(paths.stateDir);
+  },
+);
 
 it("a long device directory still serves the socket inside the state dir", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "cap-svc-")));
@@ -562,6 +621,34 @@ it("a long device directory still serves the socket inside the state dir", async
   expect((await stat(join(deviceDir, "svc", name, "s"))).isSocket()).toBe(true);
   // the alias is a read root of the service (it resolves the path through it)
   expect(echo.calls[0]?.readRoots).toContain(socket.slice(0, -2));
+  const launch = echo.calls[0];
+  const tmp = join(socket.slice(0, -2), "tmp");
+  if (process.platform === "linux")
+    expect(launch?.env).toMatchObject({ TMPDIR: tmp, TMP: tmp, TEMP: tmp });
+  expect(launch?.tmpDir).toBe(join(deviceDir, "svc", name, "tmp"));
+  expect(await realpath(tmp)).toBe(launch?.tmpDir);
+  expect(launch?.writeRoots).toEqual([
+    join(deviceDir, "svc", name),
+    join(workspace, "downloads"),
+    join(deviceDir, "svc-install", name),
+  ]);
+  const nested = join(tmp, "org.chromium.Chromium.3uUwXp");
+  await mkdir(nested);
+  const singleton = await listenEcho(join(nested, "SingletonSocket"));
+  try {
+    const actual = join(
+      deviceDir,
+      "svc",
+      name,
+      "tmp",
+      "org.chromium.Chromium.3uUwXp",
+      "SingletonSocket",
+    );
+    expect((await stat(actual)).isSocket()).toBe(true);
+  } finally {
+    singleton.exit(null);
+    await singleton.exited;
+  }
   const reply = await supervisor.request(name, bytes("hi"), { timeoutMs: 5000, signal: signal() });
   expect(text(reply)).toBe("echo:hi");
   // a plain connection works too (the device program is outside the sandbox)
