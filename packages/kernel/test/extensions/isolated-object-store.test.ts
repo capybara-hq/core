@@ -25,6 +25,7 @@ import {
   storageDiagnostics,
   storageInvocation,
 } from "../../src/extensions/isolated/object-store-broker.js";
+import { isolatedRevision } from "../../src/extensions/isolated/revision.js";
 import { IsolatedRpcError, STREAM_FRAME_BYTES } from "../../src/extensions/isolated/rpc-frame.js";
 import { STREAM_WINDOW_BYTES } from "../../src/extensions/isolated/rpc-stream.js";
 import {
@@ -32,12 +33,14 @@ import {
   S3Transport,
   StorageClients,
 } from "../../src/extensions/isolated/s3-transport.js";
+import { PersonalStorageAdmission } from "../../src/extensions/isolated/storage-admission.js";
 import { PART_SIZE, storageStream } from "../../src/extensions/isolated/storage-stream.js";
 import {
   type GrantSurface,
   leaseStateOf,
   RevisionLeases,
 } from "../../src/extensions/revocation-leases.js";
+import { CleanupReservation } from "../../src/extensions/storage-cleanup-policy.js";
 
 const scope = {
   mode: "deployment",
@@ -76,6 +79,7 @@ function fixture(
   io: ConstructorParameters<typeof StorageBinding>[4] = {},
   budget = new CodecSinkBudget(),
   owner?: ReturnType<StorageClients["acquire"]>,
+  personal?: ConstructorParameters<typeof StorageBinding>[8],
 ) {
   let live = true;
   let current = true;
@@ -105,6 +109,7 @@ function fixture(
     { log, observer, transient, unavailable },
     owner?.stop.signal,
     budget,
+    personal,
   );
   const request = binding.request(codec, async () => live);
   const frames: unknown[] = [request];
@@ -400,6 +405,86 @@ function expectUnconfirmedCleanup(f: ReturnType<typeof fixture>) {
 }
 
 describe("revoked multipart cleanup", () => {
+  it.each([true, false])(
+    "refuses inconsistent deployment-only admission (%s) before binding",
+    async (deploymentOnly) => {
+      await expect(
+        isolatedRevision({
+          deploymentOnly,
+          storageAdmission: deploymentOnly ? undefined : {},
+        } as never),
+      ).rejects.toMatchObject({ code: "refused" });
+    },
+  );
+
+  it.each([true, false])(
+    "holds Create until reservation commits and releases on close (retired %s)",
+    async (retired) => {
+      let enter!: () => void, release!: () => void;
+      const entered = new Promise<void>((resolve) => {
+        enter = resolve;
+      });
+      const committed = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const finish = vi.fn(async () => {});
+      const issue = vi.fn(async () => {
+        enter();
+        await committed;
+        return new CleanupReservation(async () => {}, finish);
+      });
+      const fetch = vi.fn(async (_url: string, init?: RequestInit) =>
+        init?.method === "DELETE"
+          ? new Response(null, { status: 204 })
+          : new Response(
+              "<InitiateMultipartUploadResult><UploadId>CANARY</UploadId></InitiateMultipartUploadResult>",
+            ),
+      );
+      const f = fixture(
+        { method: "put", key, contentType: "text/plain" },
+        fetch,
+        { body: new Uint8Array([1]) },
+        undefined,
+        undefined,
+        new PersonalStorageAdmission(issue),
+      );
+      try {
+        const step = f.step("beginMultipart");
+        await Promise.race([entered, step]);
+        expect(fetch).not.toHaveBeenCalled();
+        if (retired) await f.binding.close();
+        release();
+        if (retired) await expect(step).rejects.toThrow();
+        else await step;
+        expect(issue).toHaveBeenCalledOnce();
+        expect(fetch).toHaveBeenCalledTimes(retired ? 0 : 1);
+        await f.binding.close();
+        expect(finish).toHaveBeenCalledOnce();
+        assertControlOnly(f);
+      } finally {
+        release();
+        f.close();
+      }
+    },
+  );
+  it("rejects forged personal admission before Create and never calls its methods", async () => {
+    const reserve = vi.fn();
+    const f = fixture(
+      { method: "put", key, contentType: "text/plain" },
+      undefined,
+      { body: new Uint8Array([1]) },
+      undefined,
+      undefined,
+      { reserve } as never,
+    );
+    try {
+      await expect(f.step("beginMultipart")).rejects.toThrow();
+      expect(f.fetch).not.toHaveBeenCalled();
+      expect(reserve).not.toHaveBeenCalled();
+    } finally {
+      f.close();
+    }
+  });
   // The generic constructor has no trusted personal admission proof. Never
   // authorize a post-revocation DELETE in these fixtures to satisfy cleanup.
   it.each(["codec", "grant", "generation", "caller"] as const)(

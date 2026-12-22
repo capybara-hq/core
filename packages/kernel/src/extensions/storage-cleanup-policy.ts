@@ -305,6 +305,26 @@ export class StorageCleanupPolicy {
       requireProof(
         observed && observed.epoch === expectedEpoch && observed.deployment === binding.deployment,
       );
+      if (
+        observed.credential_tag !== binding.credential_tag ||
+        observed.key_id !== binding.key_id ||
+        observed.policy_digest !== binding.policy_digest
+      ) {
+        // Profile approval has locked and pruned all leases. Changing routes or signing
+        // material requires prior withdrawal and a drain, including outstanding attempts.
+        requireProof(
+          observed.state === "disabled" &&
+            !(await db
+              .selectFrom("extension_profile_leases")
+              .select("incarnation")
+              .executeTakeFirst()) &&
+            !(await db
+              .selectFrom("extension_storage_cleanup_attempts")
+              .select("operation")
+              .where("expires_at", ">", sql<Date>`clock_timestamp()`)
+              .executeTakeFirst()),
+        );
+      }
     }
     const previous = await this.settle();
     const state = pending ? "pending" : installing || awaitingMigration ? "installing" : "enabled";

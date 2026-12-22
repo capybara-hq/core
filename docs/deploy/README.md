@@ -1116,6 +1116,15 @@ Rollout steps: [release.md](release.md#permission-model-rollout).
   `capybara bootstrap review` again and repeat the approval command with the hash and
   current epoch from that review. A preseed or ordinary key restore cannot complete
   this second approval.
+- **Replica agreement.** Use the same deployment UUID, current master key, resolved
+  storage settings, secret sources and egress settings on the approval host and every
+  serving role. A disagreement at startup can disable cleanup across the deployment
+  even though the divergent process never gets a lease. Correct the configuration and
+  review the current epoch before approving again. Personal multipart uploads require
+  an enabled binding. An old upload cannot use a replacement approval.
+  Before changing credentials or routes, withdraw cleanup, drain outstanding uploads
+  and stop all serving roles. Wait for their leases to expire before approving the new
+  configuration. Restart each role with the reviewed settings.
 - **Personal storage revocation.** Read `GET /api/v1/admin/extension-permissions` as the
   super admin. To revoke the whole `object-store-s3` grant, send the entry's `revision`
   and numeric `grant.generation` as `generation` to the revoke route above. Omit `keys`.

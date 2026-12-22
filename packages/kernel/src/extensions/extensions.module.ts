@@ -21,6 +21,7 @@ import { BootstrapService } from "./bootstrap.js";
 import { BootstrapReviewService } from "./bootstrap-review.js";
 import { CapabilityAvailabilityModule } from "./capability-availability.js";
 import { ExtensionDeploymentConfigService } from "./deployment-config.js";
+import { DeploymentProfileLease, ProfileStore } from "./deployment-profile.js";
 import { ExtensionDisplayNames } from "./display-name.js";
 import { ExtensionHost } from "./host.js";
 import { InstallAttempts } from "./install-attempts.js";
@@ -88,6 +89,8 @@ import { UsageSubscribersModule } from "./usage-subscribers.js";
     PluginInstallLock,
     StorageCleanupPolicy,
     StorageCleanupConsent,
+    ProfileStore,
+    DeploymentProfileLease,
     PluginDeploymentConfigLock,
     SingleProviderLock,
     SingleProviderGuard,
@@ -121,6 +124,8 @@ import { UsageSubscribersModule } from "./usage-subscribers.js";
     PluginInstallLock,
     StorageCleanupPolicy,
     StorageCleanupConsent,
+    ProfileStore,
+    DeploymentProfileLease,
     ConfiguredExtensionDbIdentity,
     ExtensionHost,
     ExtensionEffects,

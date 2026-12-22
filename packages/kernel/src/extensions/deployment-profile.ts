@@ -5,14 +5,23 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { FENCE_DEADLINE_MS, GRANT_EPOCH_POLL_MS } from "./grant-epoch.js";
-import { STORAGE_PLUGIN, storagePin } from "./personal-storage.js";
+import { PersonalStorageAdmission } from "./isolated/storage-admission.js";
+import { type PersonalStorageIdentity, STORAGE_PLUGIN, storagePin } from "./personal-storage.js";
+import { StorageCleanupConsent } from "./storage-cleanup-consent.js";
+import { CleanupFenceError } from "./storage-cleanup-policy.js";
 
 @Injectable()
 export class ProfileStore {
   constructor(
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
+    @Inject(StorageCleanupConsent) private readonly consent?: StorageCleanupConsent,
   ) {}
+
+  async reserve(...args: Parameters<StorageCleanupConsent["reserve"]>) {
+    if (!this.consent) throw new CleanupFenceError();
+    return this.consent.reserve(...args);
+  }
 
   private async lock(profile: string, batch: string | null) {
     const db = this.kdb.db;
@@ -56,10 +65,17 @@ export class ProfileStore {
     }
   }
 
-  @Transactional()
   async acquire(profile: string, incarnation: string) {
+    const generation = await this.tryAcquire(profile, incarnation);
+    if (!generation) throw new CleanupFenceError();
+    return generation;
+  }
+
+  @Transactional({ propagation: "requires_new" })
+  private async tryAcquire(profile: string, incarnation: string) {
     // Match the install and the live grant under the same locks used by promotion.
     if (profile.startsWith("personal_storage:")) {
+      if (!this.consent || !(await this.consent.checkReplica()).valid) return undefined;
       const pin = await storagePin();
       const sha512 = Buffer.from(pin.integrity.slice(7), "base64").toString("hex");
       const installed = (
@@ -136,6 +152,51 @@ export class DeploymentProfileLease {
     this.profile = profile;
     this.arm(started, wall);
   }
+  /** Captured only by the host after exact personal placement. Publication and
+   * live revision checks run on each Create, never during setup or a probe. */
+  bindStorage(
+    pin: PersonalStorageIdentity,
+    generation: number,
+    role: string,
+    live: () => Promise<boolean>,
+  ) {
+    this.assertFresh();
+    const profile_generation = this.current;
+    if (
+      !profile_generation ||
+      this.profile !== ["personal_storage", pin.npm, pin.version, pin.integrity].join(":")
+    )
+      throw new CleanupFenceError();
+    const lease = { profile_generation, incarnation: this.incarnation };
+    return new PersonalStorageAdmission(async (signing, signal, remainingMs) => {
+      const deadline = performance.now() + remainingMs;
+      const check = async () => {
+        signal.throwIfAborted();
+        this.assertFresh();
+        if (!(await live()) || this.current !== profile_generation || performance.now() >= deadline)
+          throw new CleanupFenceError();
+        this.assertFresh();
+        signal.throwIfAborted();
+      };
+      await check();
+      const reservation = await this.store.reserve(
+        pin,
+        generation,
+        role,
+        lease,
+        signing,
+        deadline - performance.now(),
+      );
+      try {
+        await check();
+        return reservation;
+      } catch (error) {
+        await reservation.finish();
+        throw error;
+      }
+    });
+  }
+
   private arm(started: number, wall: number) {
     this.deadline = started + FENCE_DEADLINE_MS;
     this.wallDeadline = wall + FENCE_DEADLINE_MS;

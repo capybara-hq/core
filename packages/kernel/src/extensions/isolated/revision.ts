@@ -282,6 +282,7 @@ import { PushBroker, PushDeliveryBinding } from "./push-broker.js";
 import { IsolatedRpcError, MAX_RPC_LEASE_MS } from "./rpc.js";
 import { reviewedStorageConfig, StorageClients } from "./s3-transport.js";
 import { SANDBOX_POSTGRES_DIR } from "./sandbox.js";
+import type { PersonalStorageAdmission } from "./storage-admission.js";
 import type { StorageReadiness } from "./storage-readiness.js";
 import { type ServiceEventDispatch, TargetExchange } from "./target-exchange.js";
 
@@ -847,6 +848,7 @@ interface RevisionOptions {
   roles: readonly ServingRole[];
   broker: Omit<BrokerOptions, "ctx" | "redactLog" | "revision">;
   storageGate?: StorageReadiness | undefined;
+  storageAdmission?: PersonalStorageAdmission | undefined;
   authorize: (
     orgId?: string,
     storage?: { signal: AbortSignal | undefined },
@@ -920,6 +922,8 @@ async function verifyDatabase(options: RevisionOptions, upstream: UpstreamTarget
 
 /** A manifest whose setup only installs reviewed kernel adapters and whose dispose closes its lanes. */
 export async function isolatedRevision(options: RevisionOptions): Promise<ExtensionManifest> {
+  if (Boolean(options.deploymentOnly) !== Boolean(options.storageAdmission))
+    throw new IsolatedRpcError("refused");
   assertIsolatedSection(options.section, options.grant);
   // a model provider binds to the reviewed archive, never to a child descriptor or a test pin
   const model = isolatedModelLanes(
@@ -1175,6 +1179,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
             deviceEngines: options.deviceEngines,
             network: options.broker.network,
             storageGate: options.storageGate,
+            storageAdmission: options.storageAdmission,
             deploymentSchema: config?.deployment,
           },
         );
@@ -1588,6 +1593,7 @@ async function bind(
     network,
     deploymentSchema,
     storageGate,
+    storageAdmission,
     readOrgAdmissionPolicy,
     webFetchMaxChars,
     codecSinkBudget,
@@ -1603,6 +1609,7 @@ async function bind(
     | "deviceEngines"
     | "policyInputBudget"
     | "storageGate"
+    | "storageAdmission"
   > & {
     pushBroker: PushBroker | undefined;
     network: RevisionOptions["broker"]["network"];
@@ -3269,6 +3276,8 @@ async function bind(
       const call: Parameters<typeof storageAdapter>[1] = async (op, signal, io) => {
         if (!storageGate || (!storageGate.isProbe(signal) && !storageGate.ready()))
           throw new IsolatedRpcError("refused");
+        if (storageAdmission && op.method === "put" && storageGate.isProbe(signal))
+          throw new IsolatedRpcError("refused");
         const generation = ctx.config;
         const config = reviewedStorageConfig(deploymentSchema, generation);
         const owner = clients.acquire(config, generation);
@@ -3288,6 +3297,7 @@ async function bind(
           },
           owner.stop.signal,
           codecSinkBudget,
+          storageAdmission,
         );
         return storageInvocation(storage, signal, owner.stop.signal, () =>
           send(

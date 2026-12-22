@@ -15,6 +15,7 @@ import { migrate } from "../../src/db/migrator.js";
 import * as manifests from "../../src/extensions/bootstrap-manifest.js";
 import { bootstrapPinInputs, freshBootstrapReview } from "../../src/extensions/bootstrap-review.js";
 import { DeploymentProfileLease, ProfileStore } from "../../src/extensions/deployment-profile.js";
+import { PersonalStorageAdmission } from "../../src/extensions/isolated/storage-admission.js";
 import { ensureMigrated } from "../../src/extensions/migrate-lock.js";
 import { profileKey } from "../../src/extensions/personal-storage.js";
 import { ExtensionRevisionGrants } from "../../src/extensions/revision-grants.js";
@@ -107,6 +108,7 @@ it.each(["public", "private", "pending", "installing", "reopen-public", "reopen-
         { pg: pg.url, redis: redis.url },
         {
           extensions: [],
+          roles: ["api"],
           deployment: { id: deployment },
           extensionConfig: { [name]: storage },
           ...(scope === "private" && { net: { privateEndpoints: { [alias]: endpoint } } as never }),
@@ -406,6 +408,151 @@ it.each(["public", "private", "pending", "installing", "reopen-public", "reopen-
           expect(JSON.stringify(audit)).not.toContain(initial.credential_tag);
           expect(JSON.stringify(audit)).not.toContain("CANARY");
           expect(audit.filter((e) => Object.hasOwn(e.detail as object, "cleanup"))).toHaveLength(2);
+          if (scenario === "public" || scenario === "private") {
+            const a = new DeploymentProfileLease(cli.app.get(ProfileStore));
+            await a.start(profile);
+            try {
+              const local = await db
+                .selectFrom("extension_profile_leases")
+                .select("incarnation")
+                .executeTakeFirstOrThrow();
+              const pin = personal.entries.find((e) => e.name === name)?.display?.personalStorage;
+              if (!pin) throw new Error("Missing storage identity");
+              const grant = initial.grant_generation;
+              const current = async () => true;
+              const reserve = (owner: PersonalStorageAdmission) =>
+                PersonalStorageAdmission.reserve(
+                  owner,
+                  storage,
+                  new AbortController().signal,
+                  60000,
+                );
+              const owner = a.bindStorage(pin, grant, "api", current);
+              await expect(reserve(a.bindStorage(pin, grant, "worker", current))).rejects.toThrow();
+              await expect(
+                reserve(a.bindStorage(pin, grant + 1, "api", current)),
+              ).rejects.toThrow();
+              await expect(
+                reserve(a.bindStorage({ ...pin, entry: "./other.js" }, grant, "api", current)),
+              ).rejects.toThrow();
+              await expect(
+                reserve(a.bindStorage(pin, grant, "api", async () => false)),
+              ).rejects.toThrow();
+              let visible = true;
+              await expect(
+                reserve(
+                  a.bindStorage(pin, grant, "api", async () => {
+                    const seen = visible;
+                    visible = false;
+                    return seen;
+                  }),
+                ),
+              ).rejects.toThrow();
+              expect(
+                await db
+                  .selectFrom("extension_storage_cleanup_attempts")
+                  .select("operation")
+                  .execute(),
+              ).toEqual([]);
+              const variants = [
+                { extensionConfig: { [name]: { ...storage, secretAccessKey: "ROTATED-CANARY" } } },
+                { extensionConfig: { [name]: { ...storage, bucket: "test-other" } } },
+                { masterKey: Buffer.alloc(32, 8).toString("base64") },
+                {
+                  net:
+                    scope === "public"
+                      ? { ...config.net, noProxy: ["s3.example.test"] }
+                      : { ...config.net, privateEndpoints: {} },
+                },
+                {
+                  deployment: { ...config.deployment, id: "51dccd13-29ba-4fab-8f9b-536fa0f1705a" },
+                },
+              ];
+              for (const [index, change] of variants.entries()) {
+                const baseline = await policy();
+                const pending = await reserve(owner);
+                await pending.check();
+                expect(
+                  await db
+                    .selectFrom("extension_storage_cleanup_attempts")
+                    .select("incarnation")
+                    .execute(),
+                ).toEqual([local]);
+                const replica = await openCatalogCli(
+                  { ...config, ...change },
+                  createLogger("error"),
+                );
+                const b = replica.app.get(DeploymentProfileLease);
+                try {
+                  if (!index)
+                    await expect(
+                      replica.bootstrapReview.atStart({
+                        manifest,
+                        network: false,
+                        declared: false,
+                      }),
+                    ).rejects.toThrow(/cleanup authority/);
+                  await expect(b.start(profile)).rejects.toThrow(/cleanup authority/);
+                  expect(
+                    await db.selectFrom("extension_profile_leases").select("incarnation").execute(),
+                  ).toEqual([local]);
+                  const invalid = await policy();
+                  expect(invalid).toMatchObject({
+                    state: "disabled",
+                    cause: "credential",
+                    epoch: String(BigInt(baseline.epoch) + 1n),
+                    credential_generation: String(BigInt(baseline.credential_generation) + 1n),
+                  });
+                  await expect(pending.check()).rejects.toThrow(/cleanup authority/);
+                  await expect(reserve(owner)).rejects.toThrow(/cleanup authority/);
+                  const replacement = await replica.bootstrapReview.review(inputs);
+                  await expect(
+                    replica.bootstrapReview.approve(inputs, replacement.hash, "cli", {
+                      cleanupEpoch: invalid.epoch,
+                    }),
+                  ).rejects.toThrow(/cleanup authority/);
+                  expect(await policy()).toEqual(invalid);
+                  await expect(service.approve(inputs, personal.hash, "config")).rejects.toThrow();
+                  await expect(
+                    service.approve(inputs, personal.hash, "cli", { cleanupEpoch: baseline.epoch }),
+                  ).rejects.toMatchObject({ code: "stale" });
+                  await service.approve(inputs, personal.hash, "cli", {
+                    cleanupEpoch: invalid.epoch,
+                  });
+                  await expect(pending.claim()).rejects.toThrow(/cleanup authority/);
+                  expect((await policy()).state).toBe("enabled");
+                } finally {
+                  await pending.finish();
+                  await b.stop(true);
+                  await replica.close();
+                }
+              }
+              // A replacement process must obtain its own proof even for the identical pin.
+              const replacement = await openCatalogCli(config, createLogger("error"));
+              const fresh = replacement.app.get(DeploymentProfileLease);
+              try {
+                await fresh.start(profile);
+                await a.stop(true);
+                await expect(reserve(owner)).rejects.toThrow(/profile lease/);
+                const accepted = await reserve(fresh.bindStorage(pin, grant, "api", current));
+                try {
+                  await accepted.check();
+                  const attempt = await db
+                    .selectFrom("extension_storage_cleanup_attempts")
+                    .select("incarnation")
+                    .executeTakeFirstOrThrow();
+                  expect(attempt.incarnation).not.toBe(local.incarnation);
+                } finally {
+                  await accepted.finish();
+                }
+              } finally {
+                await fresh.stop(true);
+                await replacement.close();
+              }
+            } finally {
+              await a.stop(true);
+            }
+          }
           const grants = cli.app.get(ExtensionRevisionGrants);
           await grants.revoke(
             { plugin: name, version: initial.version, sha512: initial.sha512 },
