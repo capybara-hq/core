@@ -120,7 +120,7 @@ export class CleanupGuard implements ExchangeGuard {
   private readonly ceiling: () => number;
   private stopRemaining?: () => number;
   private cleanup?: () => number;
-  private proof?: () => number;
+  private proof: (() => number) | undefined;
   private periodic: NodeJS.Timeout | undefined;
   private timer: NodeJS.Timeout | undefined;
   private checking: Promise<void> | undefined;
@@ -128,6 +128,8 @@ export class CleanupGuard implements ExchangeGuard {
   private verified = -1;
   private started = false;
   private finished = false;
+  private settling = false;
+  private endSettlement: (() => void) | undefined;
   private complete!: () => void;
   readonly done = new Promise<void>((resolve) => {
     this.complete = resolve;
@@ -162,6 +164,7 @@ export class CleanupGuard implements ExchangeGuard {
     clearTimeout(this.timer);
     clearTimeout(this.periodic);
     this.controller.abort(new CleanupFenceError());
+    this.endSettlement?.();
   };
   private left() {
     return Math.min(
@@ -209,7 +212,7 @@ export class CleanupGuard implements ExchangeGuard {
     this.arm();
   }
   private refresh() {
-    if (this.signal.aborted || this.checking) return;
+    if (this.settling || this.signal.aborted || this.checking) return;
     clearTimeout(this.periodic);
     const run = async () => {
       do {
@@ -217,6 +220,7 @@ export class CleanupGuard implements ExchangeGuard {
         const version = this.revision;
         const fresh = horizon(100);
         await untilAborted(this.reservation.check(), this.signal);
+        if (this.settling) return;
         this.current();
         if (fresh() <= 0) throw new CleanupFenceError();
         if (version !== this.revision) continue;
@@ -228,7 +232,9 @@ export class CleanupGuard implements ExchangeGuard {
       } while (!this.signal.aborted);
     };
     this.checking = run()
-      .catch(this.fail)
+      .catch(() => {
+        if (!this.settling) this.fail();
+      })
       .finally(() => {
         this.checking = undefined;
         if (this.verified !== this.revision && !this.signal.aborted) this.refresh();
@@ -288,6 +294,29 @@ export class CleanupGuard implements ExchangeGuard {
       this.verified !== this.revision
     )
       throw new CleanupFenceError();
+  }
+  // After socket close no further proof can authorize I/O. Stop periodic reads
+  // before deleting the attempt, but keep release within the same drain budget.
+  async settle() {
+    this.settling = true;
+    clearTimeout(this.periodic);
+    clearTimeout(this.timer);
+    this.proof = undefined;
+    const budget = horizon(Math.min(1000, this.left()));
+    if (budget() <= 0) throw new CleanupFenceError();
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const deadline = new Promise<never>((_, reject) => {
+        this.endSettlement = () => reject(new CleanupFenceError());
+        timer = setTimeout(this.endSettlement, Math.max(0, budget()));
+      });
+      await Promise.race([this.reservation.finish(), deadline]);
+      // A delayed event loop can deliver the PG reply before an overdue timer.
+      if (budget() <= 0 || this.left() <= 0) throw new CleanupFenceError();
+    } finally {
+      this.endSettlement = undefined;
+      clearTimeout(timer);
+    }
   }
   finish(clean: boolean) {
     if (this.finished) return;
