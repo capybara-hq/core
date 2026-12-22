@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { PRIVATE_ENDPOINT_KEY_PREFIX } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { type Selectable, sql } from "kysely";
+import semver from "semver";
 import type { StorageCleanupPolicyTable } from "../db/kernel-schema.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
@@ -131,6 +132,99 @@ export class StorageCleanupPolicy {
       .executeTakeFirst();
   }
 
+  private async reviewedGrant(b: CleanupBinding) {
+    const db = this.kdb.db;
+    const grant = await db
+      .selectFrom("extension_revision_grants")
+      .selectAll()
+      .where("plugin", "=", STORAGE_PLUGIN)
+      .where("version", "=", b.version)
+      .where("sha512", "=", b.sha512)
+      .orderBy("generation", "desc")
+      .limit(1)
+      .forShare()
+      .executeTakeFirst();
+    requireProof(
+      grant &&
+        grant.generation === b.grant_generation &&
+        grant.personal_storage === b.tree_digest &&
+        grant.approval_scope === "all" &&
+        ["operator_cli", "operator_config", "review"].includes(grant.source) &&
+        Object.keys(grant.realms).length === 0 &&
+        grant.disabled_keys.length === 0 &&
+        !grant.revoked_by_keys &&
+        (grant.state === "approved" || grant.state === "revoked"),
+    );
+    if (b.alias !== null) {
+      const key = PRIVATE_ENDPOINT_KEY_PREFIX + b.alias;
+      requireProof(grant.keys.includes(key) && !grant.retired_keys.includes(key));
+    }
+    const profile = await db
+      .selectFrom("extension_profile")
+      .selectAll()
+      .where("singleton", "=", true)
+      .forShare()
+      .executeTakeFirst();
+    requireProof(
+      profile?.profile.startsWith("personal_storage:") &&
+        profile.batch === b.batch &&
+        profile.generation === b.profile_generation,
+    );
+    return grant;
+  }
+
+  /** Only a fresh CLI grant can unblock an unfinished first install or a pinned upgrade.
+   * Settle its invalidation without binding the new grant to cleanup. */
+  @Transactional({ propagation: "mandatory" })
+  async deferForInstall(b: CleanupBinding, expectedEpoch: string) {
+    const install = await this.kdb.db
+      .selectFrom("extension_installs")
+      .selectAll()
+      .where("name", "=", STORAGE_PLUGIN)
+      .forShare()
+      .executeTakeFirst();
+    const upgrade = install && install.version !== b.version;
+    if (install && !upgrade && install.migrated_sha !== null) return false;
+    if (upgrade) {
+      requireProof(
+        install.source === "bootstrap" &&
+          install.required &&
+          install.desired_state === "enabled" &&
+          install.candidate_version === null &&
+          install.approved_version === install.version &&
+          install.approved_generation !== null &&
+          install.migrated_sha === install.sha256 &&
+          semver.valid(install.version) &&
+          semver.valid(b.version) &&
+          semver.lt(install.version, b.version),
+      );
+      requireProof((await this.reviewedGrant(b)).state === "approved");
+    } else {
+      requireProof(!(await this.authority(b)).revoked);
+    }
+    const old = await this.lockBeforeSettlement();
+    requireProof(old && old.epoch === expectedEpoch && old.deployment === b.deployment);
+    if (upgrade) {
+      requireProof(
+        old.version === install.version &&
+          old.sha256 === install.sha256 &&
+          old.sha512 === install.approved_sha512,
+      );
+    } else {
+      requireProof(
+        old.state === "disabled" &&
+          old.version === b.version &&
+          old.sha512 === b.sha512 &&
+          old.sha256 === b.sha256 &&
+          old.tree_digest === b.tree_digest &&
+          old.grant_generation < b.grant_generation,
+      );
+    }
+    const next = await this.settle();
+    requireProof(next?.state === "disabled" && BigInt(next.epoch) > BigInt(old.epoch));
+    return true;
+  }
+
   /** The review transaction has locked all affected installs, grants and the profile. */
   @Transactional({ propagation: "mandatory" })
   async approve(binding: CleanupBinding, expectedEpoch?: string) {
@@ -254,42 +348,7 @@ export class StorageCleanupPolicy {
           .executeTakeFirst(),
       );
     } else requireProof(!incarnation);
-    const grant = await db
-      .selectFrom("extension_revision_grants")
-      .selectAll()
-      .where("plugin", "=", STORAGE_PLUGIN)
-      .where("version", "=", b.version)
-      .where("sha512", "=", b.sha512)
-      .orderBy("generation", "desc")
-      .limit(1)
-      .forShare()
-      .executeTakeFirst();
-    requireProof(
-      grant &&
-        grant.generation === b.grant_generation &&
-        grant.personal_storage === b.tree_digest &&
-        grant.approval_scope === "all" &&
-        ["operator_cli", "operator_config", "review"].includes(grant.source) &&
-        Object.keys(grant.realms).length === 0 &&
-        grant.disabled_keys.length === 0 &&
-        !grant.revoked_by_keys &&
-        (grant.state === "approved" || grant.state === "revoked"),
-    );
-    if (b.alias !== null) {
-      const key = PRIVATE_ENDPOINT_KEY_PREFIX + b.alias;
-      requireProof(grant.keys.includes(key) && !grant.retired_keys.includes(key));
-    }
-    const profile = await db
-      .selectFrom("extension_profile")
-      .selectAll()
-      .where("singleton", "=", true)
-      .forShare()
-      .executeTakeFirst();
-    requireProof(
-      profile?.profile.startsWith("personal_storage:") &&
-        profile.batch === b.batch &&
-        profile.generation === b.profile_generation,
-    );
+    const grant = await this.reviewedGrant(b);
     if (incarnation)
       requireProof(
         await db

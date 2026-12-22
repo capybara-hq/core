@@ -173,8 +173,9 @@ export class StorageCleanupConsent {
     clause: StorageCleanupReview,
     batch: string,
     via: "config" | "cli",
+    newlyGranted: number | undefined,
     expectedEpoch?: string,
-  ) {
+  ): Promise<"approved" | "deferred"> {
     const input = inputs.find(
       (i) => i.name === STORAGE_PLUGIN && i.origin === "manifest" && i.required,
     );
@@ -197,19 +198,24 @@ export class StorageCleanupConsent {
       .where("singleton", "=", true)
       .executeTakeFirstOrThrow();
     const before = await this.epoch();
-    const approved = await this.policy.approve(
-      {
-        ...snapshot,
-        batch,
-        profile_generation: profile.generation,
-        version: input.version,
-        sha512: input.sha512,
-        sha256: identity.sha256,
-        tree_digest: identity.treeDigest,
-        grant_generation: grant.generation,
-      },
-      expectedEpoch,
-    );
+    const binding = {
+      ...snapshot,
+      batch,
+      profile_generation: profile.generation,
+      version: input.version,
+      sha512: input.sha512,
+      sha256: identity.sha256,
+      tree_digest: identity.treeDigest,
+      grant_generation: grant.generation,
+    };
+    if (
+      via === "cli" &&
+      expectedEpoch !== undefined &&
+      newlyGranted === grant.generation &&
+      (await this.policy.deferForInstall(binding, expectedEpoch))
+    )
+      return "deferred";
+    const approved = await this.policy.approve(binding, expectedEpoch);
     if (approved.epoch !== before)
       await audit(db, {
         action: "extension.permissions_approved",
@@ -227,5 +233,6 @@ export class StorageCleanupConsent {
           deployment: snapshot.deployment,
         },
       });
+    return "approved";
   }
 }

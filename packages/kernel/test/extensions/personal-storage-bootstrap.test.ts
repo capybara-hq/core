@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
   configJsonSchema,
   defineExtension,
+  PRIVATE_ENDPOINT_KEY_PREFIX,
   platformOnly,
   secret,
   staticManifestOf,
@@ -14,6 +15,7 @@ import { migrate } from "../../src/db/migrator.js";
 import * as manifests from "../../src/extensions/bootstrap-manifest.js";
 import { bootstrapPinInputs, freshBootstrapReview } from "../../src/extensions/bootstrap-review.js";
 import { DeploymentProfileLease, ProfileStore } from "../../src/extensions/deployment-profile.js";
+import { ensureMigrated } from "../../src/extensions/migrate-lock.js";
 import { profileKey } from "../../src/extensions/personal-storage.js";
 import { ExtensionRevisionGrants } from "../../src/extensions/revision-grants.js";
 import { StorageCleanupPolicy } from "../../src/extensions/storage-cleanup-policy.js";
@@ -24,9 +26,10 @@ import { createLogger } from "../../src/log.js";
 import { bootstrapFixture, pluginTgz } from "../helpers/plugin-packages.js";
 import { runConfig } from "../helpers/runs.js";
 
-it.each(["public", "private"] as const)(
+it.each(["public", "private", "pending", "installing"] as const)(
   "binds %s consent to the first required installation, exact credentials and reviewed generation",
-  async (scope) => {
+  async (scenario) => {
+    const scope = scenario === "private" ? "private" : "public";
     const name = "object-store-s3";
     const npm = "@capybara-hq/plugin-object-store-s3";
     const purpose = { en: "Configure personal storage", zh: "配置个人存储" };
@@ -126,6 +129,134 @@ it.each(["public", "private"] as const)(
             scope === "public" ? { scope } : { scope, alias, endpoint },
           );
           expect(personal.complete, personal.entries[0]?.problem).toBe(true);
+          const database = cli.app.get(KernelDb);
+          const policyStore = cli.app.get(StorageCleanupPolicy);
+          const approvals = cli.bootstrapReview;
+          const snapshot = async () => ({
+            policy: await policyStore.current(),
+            installs: await database
+              .selectFrom("extension_installs")
+              .selectAll()
+              .orderBy("name")
+              .execute(),
+            grants: await database
+              .selectFrom("extension_revision_grants")
+              .selectAll()
+              .orderBy("plugin")
+              .orderBy("version")
+              .orderBy("generation")
+              .execute(),
+            profiles: await database.selectFrom("extension_profile").selectAll().execute(),
+            audit: await database
+              .selectFrom("audit_events")
+              .select(["id", "detail"])
+              .where("target", "=", name)
+              .orderBy("id")
+              .execute(),
+          });
+          const transition = async (batch: typeof pins) => {
+            const review = await approvals.review(batch);
+            const before = await snapshot();
+            await expect(
+              approvals.approve(batch, review.hash, "cli", { cleanupEpoch: "9007199254740993" }),
+            ).rejects.toMatchObject({ code: "stale" });
+            expect(await snapshot()).toEqual(before);
+            await expect(approvals.approve(batch, review.hash, "config")).rejects.toThrow();
+            expect(await snapshot()).toEqual(before);
+            const done = await approvals.approve(batch, review.hash, "cli", {
+              cleanupEpoch: review.cleanupEpoch as string,
+            });
+            expect(done).toMatchObject({
+              cleanup: "deferred",
+              granted: expect.arrayContaining([expect.objectContaining({ name })]),
+            });
+            const after = await snapshot();
+            expect(after.policy).toMatchObject({
+              state: "disabled",
+              version: before.policy?.version,
+              grant_generation: before.policy?.grant_generation,
+            });
+            expect(after.audit.filter((e) => Object.hasOwn(e.detail as object, "cleanup"))).toEqual(
+              before.audit.filter((e) => Object.hasOwn(e.detail as object, "cleanup")),
+            );
+            const fresh = await approvals.review(batch);
+            await expect(
+              approvals.approve(batch, fresh.hash, "cli", {
+                cleanupEpoch: review.cleanupEpoch as string,
+              }),
+            ).rejects.toMatchObject({ code: "stale" });
+            expect(await snapshot()).toEqual(after);
+          };
+          const migrateAndApprove = async (batch: typeof pins, version: string) => {
+            const installed = await database
+              .selectFrom("extension_installs")
+              .selectAll()
+              .where("name", "=", name)
+              .executeTakeFirstOrThrow();
+            expect(installed.version).toBe(version);
+            const currentLease = new DeploymentProfileLease(cli.app.get(ProfileStore));
+            await currentLease.start(await profileKey("personal_storage"));
+            try {
+              const pre = await approvals.review(batch);
+              expect((await approvals.gate(pre)).missingRequired).toEqual([]);
+              await expect(approvals.approve(batch, pre.hash, "config")).rejects.toThrow();
+              await expect(approvals.approve(batch, pre.hash, "cli")).rejects.toThrow();
+              if (installed.migrated_sha !== installed.sha256) {
+                await expect(
+                  approvals.approve(batch, pre.hash, "cli", {
+                    cleanupEpoch: pre.cleanupEpoch as string,
+                  }),
+                ).rejects.toThrow(/cleanup authority/);
+              }
+              expect((await policyStore.current())?.state).toBe("disabled");
+              await ensureMigrated(
+                {
+                  db: database.db,
+                  dbUrl: pg.url,
+                  extensionDb: () => {
+                    throw new Error("Unexpected migration login");
+                  },
+                  bus: { publish: async () => {} },
+                },
+                name,
+                installed.sha256,
+                undefined,
+              );
+            } finally {
+              await currentLease.stop(true);
+            }
+            const updated = await approvals.review(batch);
+            const stale = await snapshot();
+            await expect(approvals.approve(batch, updated.hash, "config")).rejects.toThrow();
+            expect(await snapshot()).toEqual(stale);
+            expect(
+              await approvals.approve(batch, updated.hash, "cli", {
+                cleanupEpoch: updated.cleanupEpoch as string,
+              }),
+            ).toMatchObject({ cleanup: "approved" });
+            expect(await policyStore.current()).toMatchObject({
+              version,
+              sha256: installed.sha256,
+              state: "enabled",
+              grant_generation: installed.approved_generation,
+            });
+          };
+          if (scenario === "pending" || scenario === "installing") {
+            const install = () =>
+              cli.bootstrap.run({ manifest, packages, imports: cli.imports, updater: cli.updater });
+            if (scenario === "installing") await install();
+            await approvals.approve(pins, personal.hash, "config");
+            const first = await policyStore.current();
+            if (!first) throw new Error("Missing initial policy");
+            expect(first.state).toBe(scenario);
+            await cli.app
+              .get(ExtensionRevisionGrants)
+              .revoke({ plugin: name, version: first.version, sha512: first.sha512 }, null);
+            await transition(pins);
+            if (scenario === "pending") await install();
+            await migrateAndApprove(pins, first.version);
+            return;
+          }
           const enable = cli.ops.enableUnlessOccupied.bind(cli.ops);
           const first = vi
             .spyOn(cli.ops, "enableUnlessOccupied")
@@ -338,17 +469,51 @@ it.each(["public", "private"] as const)(
               }),
             ]),
           );
-          mock.mockResolvedValue(manifest);
+          first.mockRestore();
+          const upgrade = () =>
+            cli.bootstrap.run({
+              manifest: nextManifest,
+              packages: new Map([
+                [name, next],
+                [other, unrelated],
+              ]),
+              imports: cli.imports,
+              updater: cli.updater,
+            });
+          await expect(upgrade()).rejects.toMatchObject({
+            failures: expect.arrayContaining([expect.objectContaining({ name, held: true })]),
+          });
+          await transition(nextInputs);
+          await upgrade();
+          await migrateAndApprove(nextInputs, "2.0.0");
+          if (scope === "private") {
+            const active = await policy();
+            const key = PRIVATE_ENDPOINT_KEY_PREFIX + alias;
+            await grants.revokeKeys(
+              { plugin: name, version: active.version, sha512: active.sha512 },
+              [key],
+              null,
+            );
+            const restore = await service.review(nextInputs);
+            const result = await service.approve(nextInputs, restore.hash, "cli", {
+              restore: [name],
+            });
+            expect(result.restored).toContainEqual({ name, version: active.version, keys: [key] });
+            expect(result.cleanup).toBeUndefined();
+            expect((await policy()).state).toBe("disabled");
+          }
           await db
             .updateTable("extension_installs")
             .set({ required: false })
             .where("name", "=", name)
             .execute();
           await expect(
-            new DeploymentProfileLease(cli.app.get(ProfileStore)).start(profile),
+            new DeploymentProfileLease(cli.app.get(ProfileStore)).start(
+              await profileKey("personal_storage"),
+            ),
           ).rejects.toThrow(/profile/);
           expect(
-            (await service.gate(await service.review(inputs))).missingRequired.length,
+            (await service.gate(await service.review(nextInputs))).missingRequired.length,
           ).toBeGreaterThan(0);
         });
       } finally {

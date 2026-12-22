@@ -210,6 +210,8 @@ export interface BootstrapStartGate {
 export type ApprovalVia = "cli" | "config" | "auto";
 
 export interface BootstrapApproval {
+  /** A new storage grant can unblock installation before cleanup can be approved. */
+  cleanup?: "deferred" | "approved";
   hash: string;
   /** Revoked keys the operator restored (`--restore`), per entry. */
   restored?: { name: string; version: string; keys: string[] }[];
@@ -1044,12 +1046,13 @@ export class BootstrapReviewService {
             "incomplete",
             "Missing personal storage approval evidence",
           );
-        await this.consent.approve(
+        done.cleanup = await this.consent.approve(
           inputs,
           store.display.personalStorage,
           review.cleanup,
           review.hash,
           via,
+          done.granted.find((g) => g.name === STORAGE_PLUGIN)?.generation,
           opts.cleanupEpoch,
         );
       }
@@ -1448,10 +1451,12 @@ export class BootstrapReviewService {
         keys: e.revocations?.disabledKeys ?? [],
       }));
     const unavailable = unavailablePinNames(review);
+    // Direct a personal replacement to the review that explains the separate epoch decision.
     // the restore names exactly the entries it lists, never another plugin's revocations
-    const command = review.complete
-      ? `capybara bootstrap approve --review-hash ${review.hash}${revoked.length > 0 ? ` --restore ${revoked.map((r) => r.name).join(",")}` : ""}`
-      : "capybara bootstrap review";
+    const command =
+      review.complete && (!review.cleanupEpoch || revoked.length > 0)
+        ? `capybara bootstrap approve --review-hash ${review.hash}${revoked.length > 0 ? ` --restore ${revoked.map((r) => r.name).join(",")}` : ""}`
+        : "capybara bootstrap review";
     return {
       missingRequired: [...missing].sort(),
       ...(revoked.length > 0 && { revoked }),
