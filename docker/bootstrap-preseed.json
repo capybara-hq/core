@@ -1,4 +1,13 @@
 {
+  "personalStorage": {
+    "npm": "@capybara-hq/plugin-object-store-s3",
+    "version": "0.1.0-rc.18",
+    "integrity": "sha512-V9n2/Ah8RwJj1mIP9zgafrKTS84KOGEmcZgCjdJSNzDeRM/gkCUeYwi8ecpe0XUx8NGKbNLffke0vbrmFfcOwA==",
+    "sha256": "9b9e27b8d0ebb7892bd0fb88b63f5ee97ceb0faef9f73e00a701ec29dda0d2d9",
+    "entry": "./dist/index.mjs",
+    "treeDigest": "6940878a5671e2e33ab791011229155d14e290950e4eaebcaade2f340459fe55",
+    "sdkVersion": "0.1.0-rc.149"
+  },
   "manifestSha256": "ab1da2f48d3238e39c73d6a4acba889ee1bc9bb0989428cd2325e55d63f666db",
   "batchContract": 1,
   "reviewContract": 1,
@@ -37,6 +46,7 @@
   },
   "reviews": {
     "not_configured": "bootstrap:v1:9f91dbc35dfcec3aecc12b8282df18ce0dd8651e2eeeffcdcb6d703b5ef3f6b3",
-    "available": "bootstrap:v1:8f31104200ca239b128b10020c2c13eb14d9da278f29a78059610bf37074ea6f"
+    "available": "bootstrap:v1:8f31104200ca239b128b10020c2c13eb14d9da278f29a78059610bf37074ea6f",
+    "personal_storage": "bootstrap:v1:0d0f2025bd4ce1a1f85b108872322d0dc52bc69602314a57428142409aeaaed6"
   }
 }

@@ -1,4 +1,3 @@
-import { channel } from "node:diagnostics_channel";
 import type {
   Logger,
   ObjectHead,
@@ -6,7 +5,10 @@ import type {
   StorageOperation,
   StorageStep,
 } from "@capybara-hq/plugin-sdk";
+import { ExtensionPointUnavailableError } from "@capybara-hq/plugin-sdk";
 import { linkSignals } from "../../linked-signal.js";
+import { untilAborted } from "../../until-aborted.js";
+import type { CleanupReservation } from "../storage-cleanup-policy.js";
 import type { CodecInvocation, CodecScope, CodecSinkBudget } from "./codecs/index.js";
 import {
   refuseStore,
@@ -15,11 +17,14 @@ import {
   storageStep,
 } from "./codecs/object-store.js";
 import type { CallLabels, IsolationObserver } from "./metrics.js";
+import { MultipartOwner, storageDiagnostics } from "./multipart-owner.js";
 import { IsolatedRpcError } from "./rpc-frame.js";
 import { type reviewedStorageConfig, type S3Transport, storageFailure } from "./s3-transport.js";
+import { PersonalStorageAdmission, releaseReservation } from "./storage-admission.js";
 import { MAX_PARTS, MultipartSource, PART_SIZE, storageStream } from "./storage-stream.js";
 
-export const storageDiagnostics = channel("capybara.isolation.storage");
+export { storageDiagnostics };
+
 type Download = { head: ObjectHead; body: ReadableStream<Uint8Array> };
 type Transfer = {
   body?: Uint8Array | ReadableStream<Uint8Array>;
@@ -41,6 +46,8 @@ export class StorageBinding {
   readonly operation: StorageOperation;
   private readonly lifetime = linkSignals();
   private source: MultipartSource | undefined;
+  private reservation: CleanupReservation | undefined;
+  private owner?: MultipartOwner;
   private uploadId: string | undefined;
   private readonly parts: { PartNumber: number; ETag: string }[] = [];
   private transfer: ReturnType<typeof storageStream> | undefined;
@@ -68,14 +75,39 @@ export class StorageBinding {
     private readonly telemetry?: Telemetry,
     generation?: AbortSignal,
     private readonly budget?: CodecSinkBudget,
+    private readonly personal?: PersonalStorageAdmission,
   ) {
     this.operation = storageOperation(value);
+    this.lifetime.signal.addEventListener("abort", () => this.owner?.cancel(), { once: true });
     this.lifetime.follow(generation);
+  }
+  private readonly cancelled = new AbortController();
+  private detachCodec?: () => void;
+  get cancellation(): AbortSignal {
+    return this.cancelled.signal;
+  }
+  /** Observe only active work. Normal codec disposal after a result is not a withdrawal. */
+  watchCancellation(signal: AbortSignal, codec = false) {
+    const cancel = () => {
+      if (codec && signal.reason instanceof IsolatedRpcError && signal.reason.code === "closed")
+        return;
+      this.cancelled.abort();
+      this.lifetime.abort();
+    };
+    if (signal.aborted) cancel();
+    else signal.addEventListener("abort", cancel, { once: true });
+    return () => signal.removeEventListener("abort", cancel);
+  }
+  finishedCodec() {
+    this.detachCodec?.();
+  }
+  followInvocation(signal: AbortSignal) {
+    this.lifetime.follow(signal);
   }
   request(codec: Invocation, confirm: Confirm) {
     if (this.confirm || codec.laneScope().mode !== "deployment") return refuseStore();
     this.confirm = confirm;
-    this.lifetime.follow(codec.signal);
+    this.detachCodec = this.watchCancellation(codec.signal, true);
     this.labels = {
       mode: "deployment",
       role: codec.laneScope().role,
@@ -116,7 +148,37 @@ export class StorageBinding {
     try {
       await this.check(codec);
       active.signal.throwIfAborted();
-      const count = await this.perform(action, active.signal, () => this.check(codec));
+      if (
+        this.personal &&
+        this.operation.method === "put" &&
+        this.operation.size === undefined &&
+        action === "beginMultipart" &&
+        !this.transfer
+      ) {
+        try {
+          const reservation = await PersonalStorageAdmission.reserve(
+            this.personal,
+            this.config,
+            active.signal,
+            codec.remainingMs(),
+          );
+          if (active.signal.aborted || this.failed || !this.current()) {
+            await releaseReservation(reservation, this.telemetry?.log);
+            return refuseStore();
+          }
+          this.reservation = reservation;
+          await this.check(codec);
+          active.signal.throwIfAborted();
+        } catch {
+          return refuseStore();
+        }
+      }
+      const count = await this.perform(
+        action,
+        active.signal,
+        () => this.check(codec),
+        () => codec.remainingMs(),
+      );
       await this.check(codec);
       active.signal.throwIfAborted();
       ok = true;
@@ -126,7 +188,7 @@ export class StorageBinding {
       return { done: true, instruction: codec.issueHandle(this) };
     } catch (error) {
       this.failed = true;
-      if (!(error instanceof IsolatedRpcError)) {
+      if (!(error instanceof IsolatedRpcError) && !(this.owner && active.signal.aborted)) {
         const failure = storageFailure(error);
         if (!active.signal.aborted) {
           const { httpStatus, s3Code } = failure;
@@ -168,9 +230,18 @@ export class StorageBinding {
       this.busy = false;
       signal.removeEventListener("abort", cancel);
       active.dispose();
-      if (storageDiagnostics.hasSubscribers) storageDiagnostics.publish({ action, ok });
+      if (storageDiagnostics.hasSubscribers)
+        storageDiagnostics.publish({
+          action,
+          ok,
+          ...(this.owner && { uploadSeq: this.owner.uploadSeq }),
+        });
     }
   }
+  private readonly stopUpload = () => {
+    this.lifetime.abort();
+    this.cancelled.abort();
+  };
   private openStream(
     source: ReadableStream<Uint8Array>,
     size: number | undefined,
@@ -188,6 +259,7 @@ export class StorageBinding {
       size ?? PART_SIZE * MAX_PARTS,
       () => this.telemetry?.observer?.streamFrame(labels, kind),
       () => this.lifetime.abort(),
+      this.owner ? this.stopUpload : undefined,
     );
     return this.transfer;
   }
@@ -197,6 +269,7 @@ export class StorageBinding {
     action: StorageStep,
     signal: AbortSignal,
     check: () => Promise<void>,
+    remaining: () => number,
   ) {
     const { key, size, contentType } = op;
     if (!this.transfer) {
@@ -216,6 +289,30 @@ export class StorageBinding {
               },
             })
           : body;
+      if (this.personal && size === undefined) {
+        const personal = this.personal;
+        const live = () =>
+          PersonalStorageAdmission.serving(personal) &&
+          this.current() &&
+          !this.failed &&
+          !signal.aborted &&
+          !this.lifetime.signal.aborted;
+        if (!this.reservation || !personal.owners || !live()) return refuseStore();
+        this.owner = new MultipartOwner(
+          personal.owners,
+          this.reservation,
+          remaining(),
+          this.transport.net,
+          this.config,
+          key,
+          {
+            live,
+            stop: this.stopUpload,
+          },
+          this.telemetry?.log,
+        );
+        this.reservation = undefined;
+      }
       const input = this.openStream(source, size, this.lifetime.signal);
       if (size !== undefined) {
         if (size === 0) await input.done;
@@ -224,7 +321,22 @@ export class StorageBinding {
         return;
       }
       this.source = new MultipartSource(input.stream);
-      this.uploadId = await this.transport.begin(key, contentType, signal);
+      if (this.owner) {
+        signal.throwIfAborted();
+        this.uploadId = await untilAborted(this.owner.create(contentType), signal);
+        return 0;
+      }
+      try {
+        this.uploadId = await this.transport.begin(key, contentType, signal);
+      } catch (error) {
+        // A cancelled Create may have reached the store without returning its ID.
+        if (signal.aborted || this.lifetime.signal.aborted)
+          this.telemetry?.log.warn(
+            "Object storage multipart cleanup failed",
+            storageFailure(error),
+          );
+        throw error;
+      }
       if (this.lifetime.signal.aborted) {
         await this.abortUpload();
         return refuseStore();
@@ -266,16 +378,28 @@ export class StorageBinding {
     if (this.total !== this.transfer.size) return refuseStore();
     await check();
     signal.throwIfAborted();
-    const etag = await this.transport.complete(key, id, this.parts, signal);
+    this.owner?.startCompletion();
+    const completion = this.transport.complete(key, id, this.parts, signal);
+    const etag = this.owner ? await untilAborted(completion, signal) : await completion;
     this.uploadId = undefined;
+    this.owner?.complete();
     this.result = { key, size: this.total, contentType, ...(etag && { etag }) };
   }
 
   private async abortUpload() {
+    if (this.owner) {
+      this.owner.cancel();
+      return;
+    }
     const id = this.uploadId;
     if (id && this.operation.method === "put") {
       this.uploadId = undefined;
       try {
+        if (!this.current())
+          return this.telemetry?.log.warn(
+            "Object storage multipart cleanup failed",
+            storageFailure(undefined),
+          );
         await this.transport.abort(this.operation.key, id);
       } catch (error) {
         this.telemetry?.log.warn("Object storage multipart cleanup failed", storageFailure(error));
@@ -286,9 +410,10 @@ export class StorageBinding {
     action: StorageStep,
     signal: AbortSignal,
     check: () => Promise<void>,
+    remaining: () => number,
   ): Promise<number | undefined> {
     const op = this.operation;
-    if (op.method === "put") return this.write(op, action, signal, check);
+    if (op.method === "put") return this.write(op, action, signal, check, remaining);
     if (op.method === "deletePrefix") {
       if (action === "listForDeletion" && !this.page) {
         const { items } = await this.transport.list(op.prefix, 1000, undefined, signal);
@@ -372,6 +497,7 @@ export class StorageBinding {
     }
   }
   async close() {
+    this.finishedCodec();
     this.failed = true;
     this.lifetime.abort();
     this.transfer?.fail();
@@ -381,7 +507,11 @@ export class StorageBinding {
         this.operation.method === "put" ? "upload" : "storage",
       );
     this.streaming = false;
-    await this.abortUpload();
+    try {
+      await this.abortUpload();
+    } finally {
+      if (this.reservation) await releaseReservation(this.reservation, this.telemetry?.log);
+    }
   }
 }
 
@@ -397,6 +527,45 @@ export async function dispatchStorageStep(
   const binding = codec.resolveHandle(id, scope);
   if (!(binding instanceof StorageBinding)) return refuseStore();
   return binding.step(codec, scope, id, storageStep(args[1]), signal);
+}
+
+/** Public revision call boundary, including teardown after the codec exits. */
+export async function storageInvocation<T>(
+  storage: StorageBinding,
+  signal: AbortSignal | undefined,
+  generation: AbortSignal,
+  invoke: () => Promise<T>,
+): Promise<T> {
+  const stop = linkSignals([signal]);
+  const internal = linkSignals([generation, storage.cancellation]);
+  const refuse = () =>
+    stop.abort(signal?.aborted ? signal.reason : new IsolatedRpcError("refused"));
+  if (internal.signal.aborted) refuse();
+  else internal.signal.addEventListener("abort", refuse, { once: true });
+  storage.followInvocation(stop.signal);
+  const run = async () => {
+    try {
+      stop.signal.throwIfAborted();
+      return await invoke();
+    } catch (error) {
+      // Only host-observed backend failures can request a retry.
+      if (storage.retryable)
+        throw new ExtensionPointUnavailableError(
+          "storage.unavailable: temporary object storage failure",
+        );
+      throw error;
+    } finally {
+      await storage.close();
+    }
+  };
+  try {
+    // Keep observing teardown even when the caller has already left.
+    return await untilAborted(run(), stop.signal);
+  } finally {
+    internal.signal.removeEventListener("abort", refuse);
+    internal.dispose();
+    stop.dispose();
+  }
 }
 
 export function storageAdapter(

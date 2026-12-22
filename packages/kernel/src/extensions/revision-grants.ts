@@ -91,6 +91,7 @@ export interface NewRevisionGrant {
    * {@link fullAccessKey} among the purposes, and that key needs a realm here.
    */
   realms?: Partial<Record<ExecutionRealm, readonly string[]>>;
+  personalStorage?: string | undefined;
   reviewHash: string;
   approvalScope: ApprovalScope;
   source: GrantSource;
@@ -109,6 +110,7 @@ export interface RevisionGrant {
   purposes: PurposeRow[];
   purposesDigest: string;
   realms: Partial<Record<ExecutionRealm, string[]>>;
+  personalStorage?: string | undefined;
   reviewHash: string;
   approvalScope: ApprovalScope;
   source: GrantSource;
@@ -405,6 +407,7 @@ type GrantRow = {
   purposes: PurposeRow[];
   purposes_digest: string;
   realms: Record<string, string[]>;
+  personal_storage: string | null;
   review_hash: string;
   approval_scope: "all" | "optional" | "named";
   source: GrantSource;
@@ -434,6 +437,7 @@ function toGrant(row: GrantRow, orgs: readonly string[]): RevisionGrant {
     purposesDigest: row.purposes_digest,
     realms: row.realms as Partial<Record<ExecutionRealm, string[]>>,
     reviewHash: row.review_hash,
+    ...(row.personal_storage && { personalStorage: row.personal_storage }),
     approvalScope:
       row.approval_scope === "named"
         ? { mode: "named", orgs: [...orgs].sort() }
@@ -797,6 +801,7 @@ export class ExtensionRevisionGrants {
         purposes_digest: purposesDigest(purposes),
         realms: JSON.stringify(realms),
         review_hash: input.reviewHash,
+        personal_storage: input.personalStorage ?? null,
         approval_scope: input.approvalScope.mode,
         source: input.source,
         authority,
@@ -1035,6 +1040,14 @@ export class ExtensionRevisionGrants {
   @Transactional()
   async revoke(revision: RevisionIdentity, actor: string | null): Promise<RevisionGrant> {
     const row = await this.requireLive(revision);
+    if (row.plugin === "object-store-s3" && row.personal_storage !== null) {
+      // Only this explicit whole-revision transition can preserve a prior reservation.
+      // The trigger consumes the exact transaction and generation once.
+      await sql`select set_config('capybara.storage_whole_revoke',
+        concat_ws(':',txid_current(),${row.sha512}::text,${row.generation}::int,${row.version}::text),true)`.execute(
+        this.db,
+      );
+    }
     return this.update(row, actor, { state: "revoked", revoked_by_keys: false });
   }
 

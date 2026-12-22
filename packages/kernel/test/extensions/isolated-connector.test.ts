@@ -46,6 +46,7 @@ import { ConnectorReferences, connectorAuth } from "../../src/tools/connector-re
 import type { AuthInjection } from "../../src/tools/credentials.js";
 import { listChangedJobId, ToolDrift } from "../../src/tools/drift.js";
 import { ElicitationSession } from "../../src/tools/elicitation.js";
+import { testEngineBackend } from "../helpers/engine-backend.js";
 import { selfSigned } from "../net/self-signed.js";
 
 // connector@1 on the isolated tier (plan task 3.2d), end to end on the mocked tier: the real revision
@@ -80,7 +81,7 @@ vi.mock("../../src/extensions/isolated/pg-multiplexer.js", () => ({
   PgLeaseLimitError: class extends Error {},
   startPgMultiplexer: async () => ({
     openLane: async () => ({
-      socket: "/gate/.s.PGSQL.5432",
+      socketPath: "/gate/.s.PGSQL.5432",
       lease: () => "lease-token",
       close: async () => {},
     }),
@@ -334,15 +335,12 @@ async function revision(capacity = STANDARD_CAPACITY) {
       login: "ext_fake_connector",
       url: "postgresql://ext_fake_connector:dedicated-password@localhost/db",
     },
-    sandbox: {
-      postgresSocket: "/tmp/.s.PGSQL.5432",
-      engineUrl: "http://engine-proxy",
-      image: "sandbox",
-      packageRoot: "/package",
-      // a mocked sandbox stages nothing
-      packageFiles: new Map(),
-    },
+    backend: testEngineBackend({ image: "sandbox", socketDir: "/socket" }),
+    postgresSocket: "/tmp/.s.PGSQL.5432",
+    // a mocked sandbox stages nothing
+    package: { root: "/package", files: new Map() },
     runtimeUrl: "postgresql://runtime:runtime-password@localhost/db",
+    session: "test-host",
     socketDir: "/socket",
     signal: lifetime.signal,
     quota: new IsolatedExtensionQuota(() => capacity),

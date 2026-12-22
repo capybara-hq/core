@@ -172,6 +172,7 @@ describe("planImageRelease", () => {
       "capybara-gateway": true,
       "capybara-web": false,
       "capybara-extension-runtime": true,
+      "capybara-personal-store": true,
     });
   });
 
@@ -293,6 +294,7 @@ describe("imageOutputs", () => {
       [
         "version=0.1.1",
         "push=true",
+        "all_tagged=false",
         "latest=true",
         "build=true",
         'matrix=[{"image":"capybara-api","dockerfile":"docker/kernel.Dockerfile","roles":"api","cache":"kernel","latest":true}]',

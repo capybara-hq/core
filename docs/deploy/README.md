@@ -1098,6 +1098,115 @@ Rollout steps: [release.md](release.md#permission-model-rollout).
   revoked keys (handles close, registrations are withdrawn), and a revoked whole grant or a
   revoked server full access the remaining grant cannot run without unloads the extension until a
   new review. A review never restores a revoked key.
+- **Personal storage consent.** Run `capybara bootstrap review` with the deployment UUID,
+  keyring, storage configuration and approved private route used by the serving roles.
+  Check the cleanup scope and alias separately from the extension permissions. The
+  personal batch hash includes that scope. A fresh deployment can use the matching
+  preseed. Existing consent cannot be replaced or restored by a preseed or key restore.
+  To approve a replacement after draining the old configuration, use
+  `capybara bootstrap approve --review-hash <hash> --cleanup-epoch <epoch>` with both
+  values from a fresh review. A stale epoch cancels the entire transaction. The first
+  installation cannot reserve cleanup until the host records the migration receipt
+  for the exact reviewed archive.
+  If a whole grant was revoked before that receipt or you are upgrading an enabled
+  storage release, the CLI may report that multipart cleanup remains disabled. This
+  approval advances the reviewed grant and deployment profile without authorizing
+  cleanup. Finish bootstrap and let the host record
+  the exact migration, even for a package with no migrations. Run
+  `capybara bootstrap review` again and repeat the approval command with the hash and
+  current epoch from that review. A preseed or ordinary key restore cannot complete
+  this second approval.
+- **Replica agreement.** Use the same deployment UUID, current master key, resolved
+  storage settings, secret sources and egress settings on the approval host and every
+  serving role. A disagreement at startup can disable cleanup across the deployment
+  even though the divergent process never gets a lease. Correct the configuration and
+  review the current epoch before approving again. Personal multipart uploads require
+  an enabled binding. An old upload cannot use a replacement approval.
+  Before changing credentials or routes, withdraw cleanup, drain outstanding uploads
+  and stop all serving roles. Wait for their leases to expire before approving the new
+  configuration. Restart each role with the reviewed settings.
+- **Personal storage revocation.** Read `GET /api/v1/admin/extension-permissions` as the
+  super admin. To revoke the whole `object-store-s3` grant, send the entry's `revision`
+  and numeric `grant.generation` as `generation` to the revoke route above. Omit `keys`.
+  Whole revocation can leave a separate cleanup binding for uploads already in progress.
+  Read inventory again after revocation, even if the epoch appears unchanged.
+  When the top-level `storageCleanup` is present, copy its `revision`, `generation` and
+  entire `cleanup` object into a fresh request to that same route. Preserve the decimal
+  strings in `cleanup.epoch` and `cleanup.profileGeneration`.
+  - To cancel only cleanup consent, add `"cleanupOnly": true` and omit `keys`. This works
+    for public and private bindings, including pending first installation.
+  - To withdraw the bound private alias, add only the single key
+    `permissions.net.privateendpoints:<alias>` in `keys`. Use the exact alias in
+    `cleanup.alias`. This also withdraws the key from a live grant. A historical
+    withdrawal leaves the revoked grant closed.
+  - On HTTP 409, reread inventory and review the new binding before deciding again.
+    A successful response reports `cleanup.fenced`, the new epoch and `cleanup.drain`.
+    `drained` means no tracked reservations remain through the withdrawn epoch,
+    including earlier epochs. A later upload does not affect that historical check.
+    `pending` includes expired reservations awaiting release. `unknown` means
+    completion could not be established. Check the object store separately for
+    incomplete multipart uploads, including those from earlier epochs.
+- **Changing storage settings or credentials.** The same drain checks apply with
+  or without a version upgrade. Quiesce uploads and explicitly withdraw cleanup
+  with `cleanupOnly` on the old release. Record the epoch from the request and
+  the new epoch from the response. Keep the original settings and an admin API
+  replica available until you have verified the drain. Coordinate with other
+  admins to prevent concurrent changes.
+  - **Before saving or clearing any PostgreSQL settings**, use a read-only
+    connection to the primary to check all epochs in one snapshot.
+
+    ```sql
+    SELECT p.epoch, p.withdrawn_epoch, p.state, p.unknown_through,
+           (SELECT count(*) FROM capybara.extension_storage_cleanup_attempts) AS outstanding
+    FROM capybara.extension_storage_cleanup_policy AS p
+    WHERE p.singleton;
+    ```
+
+    Require exactly one disabled row. Match `withdrawn_epoch` to the request
+    epoch and `epoch` to the response epoch. Require `unknown_through` strictly
+    below `withdrawn_epoch` and `outstanding = 0`. Missing evidence, a changed
+    epoch or any remaining row blocks rotation. A deadline never proves release.
+  - For `pending`, let the original owners finish and release their reservations.
+    Repeat the read-only check. Do not repeat withdrawal on a disabled binding.
+    Approval rechecks the drain under lock.
+  - For `unknown`, a lost owner or automatic disablement, pause rotation. Stop
+    divergent replicas and reconcile outstanding uploads at the store. If the
+    original settings and credentials are still safe, explicitly reapprove that
+    exact configuration on the original installed release using a fresh bootstrap
+    review hash and current epoch. Reapproval alone leaves old reservations in
+    place. Normal upload admissions can sweep expired rows in bounded batches.
+    Let those uploads finish, quiesce again and verify zero outstanding rows
+    before withdrawing the new binding with fresh inventory. Repeat the full
+    check above. Swept epochs remain unconfirmed and their handles stay invalid.
+    If the original settings cannot be verified or uploads remain unaccounted
+    for, keep rotation blocked. Never edit tracking rows or epochs by hand.
+  - After verification, save or clear the PostgreSQL settings through the admin
+    API with uploads still quiesced. Each committed configuration change advances
+    the epoch. Pure configuration writes preserve the original withdrawal.
+    Grant, installation or profile changes and bulk resets invalidate that proof.
+    Read inventory again and repeat the check against the latest epoch and the
+    same withdrawal before stopping the last admin API replica. If settings were
+    changed prematurely, restore the exact previous stored and startup settings
+    while that API remains available and follow the recovery procedure above.
+    Stop all replicas and wait for profile leases to clear. Review again after
+    the last write, even if the values were restored.
+  - For a same-version change after drain, run `capybara bootstrap review` with
+    the new settings and `capybara bootstrap approve --review-hash <hash>
+    --cleanup-epoch <epoch>` using that review. Start only matching replicas.
+- **Upgrading while rotating storage credentials.** Complete the withdrawal and
+  drain above before changing the pin.
+  1. With the new pin and exact target settings, run `capybara bootstrap review`.
+     Use its hash and epoch with `capybara bootstrap approve --review-hash <hash>
+     --cleanup-epoch <epoch>`. A deferred result records the target configuration
+     for migration while preserving the previous archive's receipt. Multipart
+     reservations remain disabled.
+  2. Run `capybara bootstrap` and start the host with those same settings. If startup
+     rejects a replica, correct its credentials, route and bucket to match the target.
+     If the new grant was revoked before migration, repeat the review and explicit
+     approval with the same target settings. Never edit migration receipts.
+  3. Once the host has recorded the target archive's migration, run
+     `capybara bootstrap review` again and explicitly approve cleanup with its
+     current hash and epoch. The old credentials cannot complete this approval.
 - **Reading state.** `GET /api/v1/admin/extension-permissions` (Platform operation
   `extensions.permission-inventory`) lists every revision with its grant status and decision;
   `GET /api/v1/admin/extension-isolation` (`extensions.isolation-status`) shows each live

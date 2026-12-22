@@ -113,7 +113,7 @@ export type ObjectScope =
 /**
  * One call on the replica's kernel object storage (`objects`). Bodies are JSON-safe: `text`
  * (UTF-8) or `pattern` (that many deterministic bytes). `holdPut` starts a write whose body sends
- * one chunk and then waits forever; `holdGet` reads the first chunk of a download and keeps reading
+ * one chunk and waits for cancellation or `finishPut`; `holdGet` reads the first chunk of a download and keeps reading
  * in the background. Either resolves once its call is in flight; `hold` reports how it ended.
  */
 export type ObjectCommand =
@@ -137,6 +137,7 @@ export type ObjectCommand =
     }
   | { op: "holdPut"; scope: ObjectScope; key: string; contentType: string; hold: string }
   | { op: "holdGet"; scope: ObjectScope; key: string; hold: string }
+  | { op: "finishPut"; hold: string }
   | { op: "hold"; hold: string };
 
 /** How a held call ({@link ObjectCommand} `holdPut` / `holdGet`) stands. */
@@ -192,21 +193,35 @@ function scopedObjects(storage: StorageService, scope: ObjectScope): ObjectStore
   };
 }
 
+type ObservePut = (hold: string, event: "cancel" | "reject", at: number) => void;
+
 /**
  * Runs {@link ObjectCommand}s on the kernel's `StorageService`, keeping the held calls of this
  * replica (test state in the replica child, never in the kernel).
  */
-function objectCommands(storage: StorageService) {
+function objectCommands(storage: StorageService, observe?: ObservePut) {
+  const finishes = new Map<string, () => void>();
   const holds = new Map<string, HeldCall>();
-  const track = (hold: string, work: Promise<unknown>) => {
+  const track = (hold: string, work: Promise<unknown>, write = false) => {
     if (holds.has(hold)) throw new Error(`hold ${hold} already exists`);
     holds.set(hold, { state: "pending" });
     void work.then(
       (value) => holds.set(hold, { state: "completed", value: value ?? null }),
-      (error: unknown) => holds.set(hold, { state: "failed", error: message(error) }),
+      (error: unknown) => {
+        if (write) observe?.(hold, "reject", performance.now());
+        finishes.delete(hold);
+        holds.set(hold, { state: "failed", error: message(error) });
+      },
     );
   };
   return async (command: ObjectCommand): Promise<unknown> => {
+    if (command.op === "finishPut") {
+      const finish = finishes.get(command.hold);
+      if (!finish) throw new Error("No live held write");
+      finishes.delete(command.hold);
+      finish();
+      return true;
+    }
     if (command.op === "hold") {
       const held = holds.get(command.hold);
       if (!held) throw new Error(`no hold ${command.hold}`);
@@ -257,7 +272,7 @@ function objectCommands(storage: StorageService) {
         const released = new Promise<void>((resolve) => {
           release = resolve;
         });
-        // One chunk, then a pull that only a cancellation ends: the write stays in flight.
+        // The second pull holds the write open until the caller finishes or the host cancels.
         const body = new ReadableStream<Uint8Array>(
           {
             pull(controller) {
@@ -266,17 +281,23 @@ function objectCommands(storage: StorageService) {
                 controller.enqueue(patternBytes(16 * 1024));
                 return;
               }
+              finishes.set(command.hold, () => {
+                controller.close();
+                release();
+              });
               inFlight();
               return released;
             },
             cancel() {
+              observe?.(command.hold, "cancel", performance.now());
+              finishes.delete(command.hold);
               release();
             },
           },
           { highWaterMark: 0 },
         );
         const work = store.put(command.key, body, { contentType: command.contentType });
-        track(command.hold, work);
+        track(command.hold, work, true);
         await Promise.race([reached, work]);
         return { pulls };
       }
@@ -385,7 +406,7 @@ function storeOwner(host: ExtensionHost, binding: RequiredStoreBinding) {
  * assertion, and the fence and hint seams isolation-load's replicas use (plan 1.1a: the grant
  * epoch must act alone once the hints are gone).
  */
-export function replicaOps(app: KernelApp, binding?: RequiredStoreBinding) {
+export function replicaOps(app: KernelApp, binding?: RequiredStoreBinding, observe?: ObservePut) {
   const host = app.get(ExtensionHost);
   if (binding) storeOwner(host, binding);
   let objects: ReturnType<typeof objectCommands> | undefined;
@@ -515,7 +536,7 @@ export function replicaOps(app: KernelApp, binding?: RequiredStoreBinding) {
           if (!isPlainObject(command) || typeof command.op !== "string") {
             throw new Error("Expected one object command");
           }
-          objects ??= objectCommands(app.get(StorageService));
+          objects ??= objectCommands(app.get(StorageService), observe);
           const run = objects;
           return asPlatform("exercise the kernel object storage on an isolated replica", () =>
             run(command as ObjectCommand),

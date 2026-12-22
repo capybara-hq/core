@@ -420,6 +420,12 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Check the personal launcher offline
+        run: sh docker/test/personal-smoke.sh
+      - name: Exercise personal storage on the runner Engine
+        run: |
+          pnpm exec tsc -b packages/plugin-tools packages/testing
+          CAPYBARA_TEST_PERSONAL_STORAGE=1 pnpm exec vitest run --project testing-container --maxWorkers=1 packages/testing/test/personal-storage.container.test.ts
       # The api and web images are independent, so build them at the same time. The builder keeps
       # layers between steps, so the worker and gateway below reuse the kernel image's cache.
       - name: Build capybara-api and capybara-web

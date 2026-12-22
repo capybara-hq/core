@@ -39,6 +39,57 @@ through plugins.
 
 ## Quickstart
 
+### Personal trial on a laptop
+
+Choose a [published release](https://github.com/capybara-hq/core/releases) with both
+`personal.json` and `personal.sigstore.json`. Download its source archive or check out its
+exact tag. From its root on a Mac with Docker Desktop running and the system shell, Perl,
+OpenSSL, uuidgen and curl, run
+
+```sh
+./docker/personal.sh
+```
+
+Startup needs internet access and can take several minutes. Before creating local state,
+the launcher checks the signed release, its source files and the image digests for your
+architecture. It runs a separate, digest-pinned Sigstore Cosign verifier in Docker. The
+verifier has no network or Docker socket and sees only public verification files.
+Only the web app publishes a port. Stick to `127.0.0.1` throughout setup and sign-in.
+This trial uses plain HTTP and sets `auth.cookieSecure=false` locally. Use a laptop
+and Docker Engine you control.
+
+**Only the required storage provider runs in restricted containers.** Each kernel role
+has two private slots for that pinned provider. It shares the Docker Desktop VM kernel
+and receives no storage credentials or network access. This provides no gVisor guarantee
+or general isolation for other extensions. An operator with Docker access controls the trial.
+
+Approving full access lets that revision run inside the kernel, read the master key, stored
+credentials and every organization's data, and reach your network. Only approve authors you
+trust with the whole deployment. Use the [deployment guide](docs/deploy/README.md) for a shared server.
+
+1. Open <http://127.0.0.1:3080/setup>. Open `~/.capybara-personal/setup-token` privately and
+   enter its contents on the page. Create the super admin and first organization.
+2. As super admin, open [Admin → Plugins → Upload plugin package](http://127.0.0.1:3080/admin/plugins/import).
+   Choose npm and enter `@capybara-hq/plugin-model-fake` and the version from
+   `plugins/model-fake/package.json` in your checkout. Check the source, revision and
+   permissions. If you trust this revision, acknowledge server full access and confirm the
+   import with **Organizations choose**.
+3. As the organization admin, install or enable **Fake model** in **Plugins**. Create an agent
+   with `model-fake/fake-1`. Send `echo:hello` and expect `hello`. No API key or device is needed.
+   Connecting your laptop through `capybara-device` is optional and requires separate owner
+   consent. Docker devices on Docker Desktop are unsupported.
+
+Run `./docker/personal.sh stop` to stop, even offline. Run `./docker/personal.sh` from the
+same release to resume. The launcher retires old containers before replacing their private
+socket volumes. A failure leaves private files and data in place. Free port 3080 or check
+Docker Desktop resources, then retry. After a forced interruption, confirm that no launcher
+is active before removing the empty `~/.capybara-personal.lock` directory. Keep the
+`capybara-personal` Docker volumes and the private `~/.capybara-personal` directory together.
+Back up the directory securely. If a key is missing, restore the matching backup before
+restarting. Deleting volumes, pruning Docker data or resetting Docker Desktop can lose the trial.
+
+### Server deployment
+
 Run a complete deployment on one machine with Docker Compose: PostgreSQL, Valkey, S3 storage, the
 kernel, the web app and conversation sandbox support. You need Docker with Compose v2.23 or
 newer, git and openssl. The sandbox proxy uses the host Docker socket. The first sandbox use pulls

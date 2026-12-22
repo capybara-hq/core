@@ -5,6 +5,7 @@ import { createServer, type Server, type Socket } from "node:net";
 import { basename, isAbsolute, join } from "node:path";
 import { Duplex } from "node:stream";
 import pg from "pg";
+import type { PgLaneAttachment } from "./backend.js";
 import {
   diagnosticClock,
   type IsolatedPgBorrowDiagnostic,
@@ -150,8 +151,13 @@ export interface PgLease {
   diagnosticCallId?: string | undefined;
 }
 
-export interface PgLaneSocket {
-  socket: string;
+/**
+ * One lane of the multiplexer: its Unix socket in the stage dir is one way to reach it, and
+ * {@link PgLaneAttachment.accept} serves a child connection from any other transport, with the
+ * same admission and lease-token authentication.
+ */
+export interface PgLaneSocket extends PgLaneAttachment {
+  readonly socketPath: string;
   /**
    * A single-use token for one connection of this lane, bound to `lease`, sent by the child as its
    * password. Not a database credential: only this lane's socket accepts it, once, within
@@ -1268,6 +1274,9 @@ class ReadingTimer {
   }
 }
 
+/** A child connection: a Unix socket's `destroySoon` flushes before it closes, if it has one. */
+type ClientStream = Duplex & { destroySoon?: () => void };
+
 class ClientConnection {
   readonly fakeKey = Buffer.concat([randomBytes(4), randomBytes(4)]);
   private record: LeaseRecord | undefined;
@@ -1319,7 +1328,8 @@ class ClientConnection {
   private readonly idleTimer = new ReadingTimer(() => this.timedOut("idle"));
 
   constructor(
-    private readonly socket: Socket,
+    /** A lane socket's connection, or a stream a backend accepted for the lane (paused until start). */
+    private readonly socket: ClientStream,
     private readonly lane: Lane,
     private readonly pool: BackendPool,
     private readonly options: PgMultiplexerOptions,
@@ -1809,9 +1819,13 @@ class Lane {
   constructor(
     /** The lane's sandbox id: its traces' lane. */
     readonly id: string,
-    readonly socket: string,
+    readonly socketPath: string,
     private readonly server: Server,
   ) {}
+
+  get closed(): boolean {
+    return this.closing !== undefined;
+  }
 
   cancel(key: Buffer): void {
     for (const client of this.clients) {
@@ -1830,7 +1844,7 @@ class Lane {
         if (this.server.listening) this.server.close(() => resolve());
         else resolve();
       });
-      await rm(this.socket, { force: true });
+      await rm(this.socketPath, { force: true });
     })();
     return this.closing;
   }
@@ -1883,23 +1897,27 @@ export async function startPgMultiplexer(options: PgMultiplexerOptions): Promise
 
   const openLane = async (sandboxId: string): Promise<PgLaneSocket> => {
     if (stopping) throw new Error("The isolated PostgreSQL multiplexer is closed");
-    const socket = join(directory, `.pg-${sandboxId || randomUUID()}.${port}`);
+    const socketPath = join(directory, `.pg-${sandboxId || randomUUID()}.${port}`);
     let lane: Lane | undefined;
-    const server = createServer({ pauseOnConnect: true }, (client) => {
-      if (!lane || stopping || lane.clients.size >= MAX_LANE_CLIENTS) {
+    /** One child connection of this lane, from its socket or another transport. */
+    const accept = (client: ClientStream) => {
+      if (!lane || lane.closed || stopping || lane.clients.size >= MAX_LANE_CLIENTS) {
         client.destroy();
         return;
       }
+      // as the lane socket's `pauseOnConnect`: nothing is read before the connection's start
+      client.pause();
       const connection = new ClientConnection(client, lane, pool, options, buffers);
       lane.clients.add(connection);
       connection.start();
-    });
+    };
+    const server = createServer({ pauseOnConnect: true }, accept);
     server.maxConnections = MAX_LANE_CLIENTS;
-    lane = new Lane(sandboxId, socket, server);
+    lane = new Lane(sandboxId, socketPath, server);
     try {
-      server.listen(socket);
+      server.listen(socketPath);
       await once(server, "listening");
-      await chmod(socket, 0o666);
+      await chmod(socketPath, 0o666);
     } catch {
       await lane.close().catch(() => undefined);
       throw new Error("The isolated PostgreSQL lane socket could not be prepared");
@@ -1911,7 +1929,9 @@ export async function startPgMultiplexer(options: PgMultiplexerOptions): Promise
       for (const client of [...record.clients]) client.close();
     };
     return {
-      socket,
+      port,
+      socketPath,
+      accept,
       lease: (lease) => {
         if (stopping) throw new Error("The isolated PostgreSQL multiplexer is closed");
         return owned.leases.issue(lease, endLease);

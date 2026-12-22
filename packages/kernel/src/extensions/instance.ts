@@ -129,6 +129,19 @@ export interface ExtensionInstanceInit {
 export class ExtensionInstance {
   /** Only isolated storage binds a local readiness postcondition. */
   storageReady?: () => boolean;
+  personalStorage?: import("./personal-storage.js").PersonalStorageIdentity;
+  verifyStorageGrant?: () => Promise<boolean>;
+  async confirmPersonalStorage(generation: number): Promise<boolean> {
+    const lease = this.permissionLease;
+    return (
+      !!lease &&
+      (await this.verifyStorageGrant?.()) === true &&
+      (await lease.confirm("provides:object-store@1")) &&
+      lease.current()?.generation === generation &&
+      this.confirmedForCutover()
+    );
+  }
+  personalStorageGeneration?: number;
   readonly name: string;
   readonly version: string;
   readonly sha256: string | null;

@@ -3,10 +3,9 @@
  *
  * A fresh deployment has no grants and no previous approval, so its bootstrap batch hash depends
  * only on the pinned archives, the host profile and the kernel's review contract and permission
- * catalog. This module computes that hash for both host profiles the official Compose files run
- * (`not_configured`: `compose.yaml` alone; `available`: with docker/isolation-host's settings), records it in
- * `docker/bootstrap-preseed.json` and writes it into `docker/compose.yaml` as the default of
- * `bootstrap.approvedReviews`. Compose init then runs `capybara bootstrap approve`, which applies
+ * catalog. Record both server hashes and a separate personal storage review in
+ * `docker/bootstrap-preseed.json`. Only the server hashes go into `docker/compose.yaml` as the
+ * default of `bootstrap.approvedReviews`. Compose init runs `capybara bootstrap approve`, which applies
  * the preseed when the deployment's own review has one of these hashes.
  *
  * An existing deployment where a pinned plugin has a live grant on another revision has a
@@ -21,6 +20,7 @@ import {
   bootstrapPinInputs,
   freshBootstrapReview,
   type MergedBootstrapManifest,
+  personalComposeCleanup,
   REVIEW_CONTRACT_VERSION,
 } from "@capybara-hq/kernel";
 import {
@@ -28,6 +28,7 @@ import {
   ISOLATED_SINCE,
   ISOLATED_SURFACE_SINCE,
   PERMISSION_CATALOG_VERSION,
+  SDK_VERSION,
 } from "@capybara-hq/plugin-sdk";
 
 /** The preseed record, next to the compose files. */
@@ -55,7 +56,16 @@ export interface BootstrapPreseed {
   isolatedSurfaceSince: Record<string, number>;
   isolatedDeviceTransportsSince: Record<string, number>;
   /** The fresh batch hash per host profile. */
-  reviews: Record<(typeof PRESEED_HOSTS)[number], string>;
+  reviews: Record<(typeof PRESEED_HOSTS)[number] | "personal_storage", string>;
+  personalStorage: {
+    npm: string;
+    version: string;
+    integrity: string;
+    entry: string;
+    sha256: string;
+    treeDigest: string;
+    sdkVersion: string;
+  };
 }
 
 /** Thrown when a pin cannot be reviewed: no preseed is written for an incomplete batch. */
@@ -84,7 +94,14 @@ export async function computePreseed(o: {
     }
     reviews[host] = review.hash;
   }
+  const personal = freshBootstrapReview(inputs, "personal_storage", personalComposeCleanup());
+  const identity = personal.entries.find((e) => e.name === "object-store-s3")?.display
+    ?.personalStorage;
+  if (!personal.complete || !identity)
+    throw new PreseedError("missing or invalid required personal storage pin");
+  reviews.personal_storage = personal.hash;
   return {
+    personalStorage: { ...identity, sdkVersion: SDK_VERSION },
     manifestSha256: bootstrapManifestSha256(o.manifest),
     batchContract: BOOTSTRAP_REVIEW_CONTRACT,
     reviewContract: REVIEW_CONTRACT_VERSION,

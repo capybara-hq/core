@@ -304,9 +304,26 @@ const REALM_TEXT = {
 /** The review's lines: per revision its identity, status, full access first, then the rows. */
 export function reviewLines(review: BootstrapReview, gate: BootstrapStartGate): string[] {
   const out = [
-    `Bootstrap review (host profile: ${review.host === "available" ? "isolation supervisor configured" : "no isolation supervisor: every server extension needs full access (host.no-isolation)"})`,
+    `Bootstrap review (host profile: ${review.host === "personal_storage" ? "personal storage isolated, no general isolation supervisor" : review.host === "available" ? "isolation supervisor configured" : "no isolation supervisor: every server extension needs full access (host.no-isolation)"})`,
     "",
   ];
+  if (review.cleanup) {
+    out.push(
+      "Personal storage allows the kernel to finish the original Create response and abort that upload once on the same guarded connection within five seconds of cancellation.",
+    );
+    if (review.cleanup.scope === "private")
+      out.push(
+        "The independent private route grant can be withdrawn even after the extension is revoked.",
+      );
+    out.push(JSON.stringify(review.cleanup), "");
+    if (review.cleanupEpoch)
+      out.push(
+        `Cleanup epoch: ${review.cleanupEpoch}`,
+        "A new grant may only unblock bootstrap. If cleanup is deferred, review and approve again after migration.",
+        `To replace or restore cleanup consent: capybara bootstrap approve --review-hash ${review.hash} --cleanup-epoch ${review.cleanupEpoch}`,
+        "",
+      );
+  }
   for (const e of review.entries) {
     const role =
       e.origin === "config"
@@ -356,7 +373,8 @@ export function reviewLines(review: BootstrapReview, gate: BootstrapStartGate): 
         `  ${r.name} ${r.version} is granted but does not serve: revoked ${r.keys.join(", ")}`,
       );
     }
-    out.push(`  Run: ${gate.command}`);
+    if (!review.cleanupEpoch || gate.command !== "capybara bootstrap review")
+      out.push(`  Run: ${gate.command}`);
   } else {
     out.push("Start gate: every required revision has a grant.");
   }
@@ -367,7 +385,10 @@ export function reviewLines(review: BootstrapReview, gate: BootstrapStartGate): 
     return out;
   }
   out.push(`Batch hash: ${review.hash}`);
-  if (review.entries.some((e) => e.status === "approvable" || e.status === "revoked")) {
+  if (
+    !review.cleanupEpoch &&
+    review.entries.some((e) => e.status === "approvable" || e.status === "revoked")
+  ) {
     out.push(`Approve with: capybara bootstrap approve --review-hash ${review.hash}`);
   }
   return out;
@@ -431,7 +452,7 @@ export async function runBootstrapReview(
  * Exit code 0 (also when nothing was left to grant), 1 when refused or failed.
  */
 export async function runBootstrapApprove(
-  opts: BootstrapReviewOpts & { reviewHash?: string; restore?: string[] },
+  opts: BootstrapReviewOpts & { reviewHash?: string; restore?: string[]; cleanupEpoch?: string },
   log: KernelLogger,
   env: NodeJS.ProcessEnv,
   io: BootstrapIo = { stdout: process.stdout, stderr: process.stderr },
@@ -452,7 +473,14 @@ export async function runBootstrapApprove(
       }
       const done = await cli.bootstrapReview.approve(inputs, hash, via, {
         ...(opts.restore !== undefined && { restore: opts.restore }),
+        ...(opts.cleanupEpoch !== undefined && { cleanupEpoch: opts.cleanupEpoch }),
       });
+      if (done.cleanup === "deferred")
+        io.stdout.write(
+          "Approved the storage grant and deployment profile only. Multipart cleanup remains disabled. Finish bootstrap and the exact storage migration, run capybara bootstrap review again, then run capybara bootstrap approve --review-hash <new hash> --cleanup-epoch <current epoch>.\n",
+        );
+      else if (done.cleanup === "approved" && opts.cleanupEpoch)
+        io.stdout.write(`Reviewed personal storage cleanup at epoch ${opts.cleanupEpoch}.\n`);
       for (const g of done.granted) {
         io.stdout.write(`${g.name} ${g.version}: approved (grant generation ${g.generation})\n`);
       }
@@ -464,6 +492,7 @@ export async function runBootstrapApprove(
           `capybara: bootstrap approve: ${s.name} ${s.version}: not approved: ${s.reason}\n`,
         );
       }
+      if (done.cleanup === "deferred") return 0;
       io.stdout.write(
         `${done.granted.length > 0 ? "Approved" : (done.restored?.length ?? 0) > 0 ? "Restored revoked keys in" : "Nothing left to approve in"} the bootstrap batch ${done.hash}${via === "config" ? " (operator config)" : ""}.\n`,
       );

@@ -45,6 +45,10 @@ import {
 import { RevisionReviews } from "../../src/extensions/revision-review.js";
 import { ExtensionRevocations } from "../../src/extensions/revocation.js";
 import { ReplicaStatusStore, replicaReportId } from "../../src/extensions/sources.js";
+import {
+  CleanupFenceError,
+  StorageCleanupPolicy,
+} from "../../src/extensions/storage-cleanup-policy.js";
 import { ApiTokenService } from "../../src/identity/api-tokens.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
@@ -851,6 +855,11 @@ describe("inventory and revocation", () => {
         payload,
       });
     const revision = { version: "1.0.0", sha512: digest };
+    const generation = (await entryOf()).grant.generation;
+    const successor = await revoke({ revision, generation: generation + 1 });
+    expect(successor.statusCode, successor.body).toBe(409);
+    expect(successor.json().error.code).toBe("extension.permission_review_stale");
+    expect((await entryOf()).grant).toMatchObject({ generation, state: "approved" });
     const unknown = await revoke({ revision, keys: ["permissions.secrets"] });
     expect(unknown.statusCode, unknown.body).toBe(409);
     expect(unknown.json()).toMatchObject({ error: { code: "extension.permission_keys_unknown" } });
@@ -877,7 +886,7 @@ describe("inventory and revocation", () => {
     const whole = await k.http.inject({
       method: "POST",
       url: "/api/v1/admin/extension-permissions/pr-revoke/revoke",
-      payload: { revision },
+      payload: { revision, generation },
       headers: { authorization: `Bearer ${pat.token}` },
     });
     expect(whole.statusCode, whole.body).toBe(200);
@@ -2994,4 +3003,266 @@ describe("install candidates", () => {
     expect(await candidate(name)).toMatchObject({ version: next.revision.version });
     expect((await getReview(name)).revision).toMatchObject({ sha512: next.revision.sha512 });
   });
+});
+
+it("withdraws only the observed storage authority across session, platform and token callers", async () => {
+  await reauthenticate(admin);
+  const name = "object-store-s3";
+  const revision = { version: "1.0.0", sha512: "a".repeat(128) };
+  const key = "permissions.net.privateendpoints:object-store";
+  const grant = () =>
+    asPlatform("seed a reviewed personal grant", () =>
+      k.app.get(ExtensionRevisionGrants).record({
+        revision: { plugin: name, ...revision },
+        personalStorage: "tree",
+        purposes: [
+          { key, ...purpose },
+          { key: "permissions.kv", ...purpose },
+        ],
+        realms: {},
+        reviewHash: "test",
+        approvalScope: { mode: "all" },
+        source: "operator_cli",
+        publisher: { evidence: "none" },
+        approvedBy: null,
+      }),
+    );
+  const deployment = randomUUID();
+  const seed = async (
+    generation: number,
+    state: "enabled" | "pending",
+    epoch: string,
+    alias: string | null = "object-store",
+  ) => {
+    const row = {
+      deployment,
+      profile_generation: "1",
+      batch: "test",
+      ...revision,
+      grant_generation: generation,
+      sha256: "b".repeat(64),
+      tree_digest: "tree",
+      alias,
+      policy_digest: "c".repeat(64),
+      key_id: "test",
+      credential_tag: "d".repeat(64),
+      state,
+      epoch,
+      withdrawn_epoch: null,
+      cause: "approval",
+    };
+    await db
+      .insertInto("extension_storage_cleanup_policy")
+      .values(row)
+      .onConflict((oc) => oc.column("singleton").doUpdateSet(row))
+      .execute();
+  };
+  const inventory = async () => {
+    const r = await admin({ method: "GET", url: "/api/v1/admin/extension-permissions" });
+    expect(r.statusCode, r.body).toBe(200);
+    return r.json().storageCleanup;
+  };
+  const url = "/api/v1/admin/extension-permissions/object-store-s3/revoke";
+  const post = (payload: Record<string, unknown>) => admin({ method: "POST", url, payload });
+  const auditRows = () =>
+    db
+      .selectFrom("audit_events")
+      .select(["actor_account_id", "actor_token_id", "detail"])
+      .where("action", "=", "extension.storage_cleanup_revoked")
+      .where("target", "=", name)
+      .execute();
+  await grant();
+  await seed(1, "pending", "1");
+  const pending = await inventory();
+  expect(pending).toEqual({
+    revision,
+    generation: 1,
+    cleanup: {
+      state: "pending",
+      deployment,
+      profileGeneration: "1",
+      epoch: "1",
+      alias: "object-store",
+    },
+  });
+  const policyOnly = { ...pending, cleanupOnly: true };
+  expect((await member({ method: "POST", url, payload: policyOnly })).statusCode).toBe(403);
+  for (const body of [
+    pending,
+    { ...policyOnly, keys: [key] },
+    { revision, generation: 1, keys: [key] },
+    { revision, cleanupOnly: true, generation: 1 },
+    { revision },
+  ])
+    expect((await post(body)).statusCode).toBe(409);
+  expect(await auditRows()).toHaveLength(0);
+  const op = k.app.get(PlatformOperations).get("extensions.revoke-permissions");
+  if (!op) throw new Error("Missing revocation operation");
+  const token = await k.app
+    .get(ApiTokenService)
+    .createPersonal(rootId, { name: "cleanup preconditions" });
+  const viaToken = (payload: Record<string, unknown>) =>
+    k.http.inject({
+      method: "POST",
+      url,
+      payload,
+      headers: { authorization: `Bearer ${token.token}` },
+    });
+  const snapshot = async () => ({
+    policy: await db.selectFrom("extension_storage_cleanup_policy").selectAll().execute(),
+    grants: await db
+      .selectFrom("extension_revision_grants")
+      .selectAll()
+      .where("plugin", "=", name)
+      .orderBy("generation")
+      .execute(),
+    events: await db
+      .selectFrom("audit_events")
+      .select("id")
+      .where("target", "=", name)
+      .orderBy("id")
+      .execute(),
+  });
+  const missingPreconditions = async (
+    observed: typeof pending,
+    intent: Record<string, unknown>,
+  ) => {
+    const before = await snapshot();
+    for (const field of ["epoch", "alias", "profileGeneration", "state", "deployment"]) {
+      const cleanup = { ...observed.cleanup };
+      delete cleanup[field];
+      const request = { ...observed, ...intent, cleanup };
+      for (const send of [post, viaToken]) {
+        const refused = await send(request);
+        expect(refused.statusCode, refused.body).toBe(409);
+        expect(refused.json().error).toMatchObject({
+          code: "extension.permission_review_stale",
+          message: expect.stringMatching(/inventory/),
+        });
+      }
+      const parsed = op.input.parse({ name, ...request });
+      await expect(
+        asPlatform("check incomplete storage preconditions", () =>
+          op.run(parsed as never, { actorAccountId: rootId, orgId: orgA } as never),
+        ),
+      ).rejects.toMatchObject({
+        code: "extension.permission_review_stale",
+        status: 409,
+        message: expect.stringMatching(/inventory/),
+      });
+    }
+    expect(await snapshot()).toEqual(before);
+  };
+  await missingPreconditions(pending, { cleanupOnly: true });
+  for (const patch of [
+    { epoch: 1 },
+    { epoch: "00" },
+    { alias: 42 },
+    { state: "expired" },
+    { deployment: "bad" },
+    { profileGeneration: null },
+    { extra: true },
+  ]) {
+    const request = { ...policyOnly, cleanup: { ...pending.cleanup, ...patch } };
+    expect((await post(request)).statusCode).toBe(400);
+    expect((await viaToken(request)).statusCode).toBe(400);
+    expect(op.input.safeParse({ name, ...request }).success).toBe(false);
+  }
+  expect(await auditRows()).toHaveLength(0);
+  const input = op.input.parse({ name, ...policyOnly });
+  const result = await asPlatform("withdraw a pending consent", () =>
+    op.run(input as never, { actorAccountId: rootId, orgId: orgA } as never),
+  );
+  expect(result).toMatchObject({
+    withdrawn: [],
+    grant: { state: "approved" },
+    cleanup: { fenced: true, epoch: "2", drain: "drained" },
+  });
+  expect((await post(policyOnly)).statusCode).toBe(409);
+  const disabled = await inventory();
+  const policy = k.app.get(StorageCleanupPolicy);
+  const finish = policy.finishAliasWithdrawal.bind(policy);
+  const intercepted = vi
+    .spyOn(policy, "finishAliasWithdrawal")
+    .mockImplementationOnce(async (p) => {
+      await finish(p);
+      throw new CleanupFenceError();
+    });
+  try {
+    expect((await post({ ...disabled, keys: [key] })).statusCode).toBe(409);
+    expect(intercepted).toHaveBeenCalledOnce();
+    expect(await inventory()).toEqual(disabled);
+    expect(await auditRows()).toHaveLength(1);
+  } finally {
+    intercepted.mockRestore();
+  }
+  const alias = await post({ ...disabled, keys: [key] });
+  expect(alias.statusCode, alias.body).toBe(200);
+  expect(alias.json()).toMatchObject({ withdrawn: [key], cleanup: { fenced: true, epoch: "3" } });
+  expect((await post({ ...disabled, keys: [key] })).statusCode).toBe(409);
+  expect((await post({ revision, generation: 1 })).statusCode).toBe(200);
+  await grant();
+  await asPlatform("restore the independently revoked key before a new approval", () =>
+    k.app.get(ExtensionRevisionGrants).restoreKeys({ plugin: name, ...revision }, [key], null, {
+      generation: 2,
+      disabledKeys: [key],
+    }),
+  );
+  await seed(2, "enabled", "10");
+  const live = await inventory();
+  expect((await post({ revision, generation: 2 })).statusCode).toBe(200);
+  const historical = await inventory();
+  expect(historical.cleanup).toMatchObject({ state: "whole", epoch: "10" });
+  await missingPreconditions(historical, { keys: [key] });
+  expect((await post({ ...live, keys: [key] })).statusCode).toBe(409);
+  const pat = await k.app.get(ApiTokenService).createPersonal(rootId, { name: "historical" });
+  const payload = { ...historical, keys: [key], reason: "close original alias" };
+  const response = await k.http.inject({
+    method: "POST",
+    url,
+    payload,
+    headers: { authorization: `Bearer ${pat.token}` },
+  });
+  expect(response.statusCode, response.body).toBe(200);
+  expect(response.json()).toMatchObject({
+    grant: { state: "revoked", generation: 2 },
+    withdrawn: [],
+    cleanup: { fenced: true, epoch: "11", drain: "drained" },
+  });
+  expect((await post(payload)).statusCode).toBe(409);
+  await grant();
+  await seed(3, "enabled", "20", null);
+  const publicPolicy = await inventory();
+  expect((await post(payload)).statusCode).toBe(409);
+  const withdrawn = await post({ ...publicPolicy, cleanupOnly: true });
+  expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+  expect(withdrawn.json()).toMatchObject({
+    grant: { state: "approved", generation: 3 },
+    withdrawn: [],
+    cleanup: { epoch: "21", fenced: true },
+  });
+  await seed(3, "enabled", "22");
+  const bound = await inventory();
+  expect((await post({ ...bound, keys: [key, "permissions.kv"] })).statusCode).toBe(409);
+  const removed = await post({ ...bound, keys: [key] });
+  expect(removed.statusCode, removed.body).toBe(200);
+  expect(removed.json()).toMatchObject({
+    grant: { state: "partially_revoked", generation: 3 },
+    withdrawn: [key],
+    cleanup: { epoch: "23", fenced: true },
+  });
+  const rows = await auditRows();
+  expect(rows).toHaveLength(5);
+  expect(rows).toContainEqual(
+    expect.objectContaining({
+      actor_account_id: rootId,
+      actor_token_id: expect.any(String),
+      detail: expect.objectContaining({
+        reason: payload.reason,
+        oldEpoch: "10",
+        generation: 2,
+        mode: "historical",
+      }),
+    }),
+  );
 });

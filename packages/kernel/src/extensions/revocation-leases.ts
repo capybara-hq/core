@@ -147,7 +147,14 @@ export function unrevocableKeys(keys: readonly string[]): string[] {
 /** The grant fields revocation reads. */
 export type GrantSurface = Pick<
   RevisionGrant,
-  "keys" | "disabledKeys" | "retiredKeys" | "realms" | "retiredForcing" | "state" | "generation"
+  | "personalStorage"
+  | "keys"
+  | "disabledKeys"
+  | "retiredKeys"
+  | "realms"
+  | "retiredForcing"
+  | "state"
+  | "generation"
 >;
 
 /**
@@ -303,6 +310,7 @@ export async function readGrantSurfacesBySha256(
     .select([
       "p.sha256",
       "g.generation",
+      "g.personal_storage",
       "g.keys",
       "g.disabled_keys",
       "g.retired_keys",
@@ -316,6 +324,7 @@ export async function readGrantSurfacesBySha256(
   for (const row of rows) {
     if (out.has(row.sha256)) continue;
     out.set(row.sha256, {
+      ...(row.personal_storage && { personalStorage: row.personal_storage }),
       generation: row.generation,
       keys: row.keys as string[],
       disabledKeys: row.disabled_keys,
@@ -363,6 +372,7 @@ export async function readGrantSurfacesByLeaseKey(
       "g.version",
       "g.sha512",
       "g.generation",
+      "g.personal_storage",
       "g.keys",
       "g.disabled_keys",
       "g.retired_keys",
@@ -387,6 +397,7 @@ export async function readGrantSurfacesByLeaseKey(
     const key = revisionLeaseKey(row.plugin, row);
     if (out.has(key)) continue;
     out.set(key, {
+      ...(row.personal_storage && { personalStorage: row.personal_storage }),
       generation: row.generation,
       keys: row.keys as string[],
       disabledKeys: row.disabled_keys,

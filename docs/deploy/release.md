@@ -11,7 +11,7 @@ never on pull requests. One run publishes:
   from core: every other official plugin is published by `capybara-hq/plugins` with the same code
   (`capybara-plugin release`), and its provenance names that repository.
 - **Container images:** `ghcr.io/capybara-hq/capybara-api`, `capybara-worker`, `capybara-gateway`,
-  `capybara-web` and `capybara-extension-runtime`, for linux/amd64 and linux/arm64. Each has SLSA provenance (mode=max) and an SBOM.
+  `capybara-web`, `capybara-personal-store` and `capybara-extension-runtime`, for linux/amd64 and linux/arm64. Each has SLSA provenance (mode=max) and an SBOM.
   - The tag is the version of `apps/capybara` (`@capybara-hq/capybara`, private and versioned by
     changesets), plus `latest` (see below).
   - **Image gate:** while `packages/kernel/bootstrap.json` has a `"source": "workspace"` entry, the
@@ -558,10 +558,26 @@ or `libc`, because the release runner would otherwise choose them for every plat
 
 ### Git tags and GitHub releases
 
-The `release-tag` job runs after `images-publish`, only in the run that pushed images. It tags
-`github.sha` `v<version>` and creates a GitHub release; when the release already exists it does
-nothing. If it fails, re-run the failed job: it tags the same commit. A later push with the same
-version doesn't tag, because it would point the tag at a newer tree than the images.
+After both architectures build, each `images-publish` job records the index digest returned by
+Buildx in its own `published-index-*` artifact. The `personal-manifest` job requires the five
+personal image records from that run and commit. It checks each version tag against its recorded
+index and resolves the Linux platform manifests by digest. It checks the storage package identity,
+then signs `personal.json` with GitHub OIDC and verifies `personal.sigstore.json` using the same
+trust root and workflow identity as the launcher. The `release-tag` job creates the GitHub release
+at `github.sha`, verifies `v<version>`, uploads only missing assets and compares both downloads.
+
+**Recover a missing signature or asset.** Open the original Release run on main. Use **Re-run
+failed jobs** first. If the version tags already exist and you need to regenerate the signed
+manifest or repair an attachment, use **Re-run all jobs** on that same run within the artifact
+retention period (30 days, subject to repository limits). A matching existing bundle is verified
+and reused. A different tag target, file or signature blocks the release. Never overwrite an
+existing attachment or move the tag.
+
+A fresh dispatch or later push cannot recover personal release evidence from another run.
+If an index artifact expired, or publication stopped between writing a version tag and saving
+its digest, prepare a new reviewed image version with a changeset on `@capybara-hq/capybara`.
+This applies even if only one of the five personal images lacks evidence. Keep the earlier
+version unavailable for personal trials. Dry runs never sign or publish.
 
 ### Image versions and the fixed group
 
@@ -607,16 +623,16 @@ version never installs an rc or a backport, and npm >= 11 (which refuses an unta
 - **Self-healing (every push):** a push doesn't check whether it bumped a version. It publishes
   whatever committed versions are missing from npm, and builds whatever image tags are missing from
   ghcr.io. GitHub keeps only one pending run per concurrency group, so a queued run can be cancelled
-  by a newer one; the newer run still publishes what the cancelled one would have. A failed run is
-  caught up by the next push to `main`.
+  by a newer one; the newer run still publishes what the cancelled one would have. For personal release
+  signatures and attachments, follow [the same-run recovery procedure](#git-tags-and-github-releases).
 - **Re-running a failed run** (Actions → the run → "Re-run failed jobs") is safe.
   - npm versions already published are skipped.
   - The image jobs rebuild only the `apps/capybara` version of that run's own commit, so an old run
     never builds a newer, unreleased tree.
-  - `images-publish` tags an image only when both architectures built, so one run never tags half the
-    images.
-- **A manual run (`dry_run: false`)** publishes whatever is missing for `main`'s HEAD. It also finishes
-  a release that failed halfway.
+  - `images-publish` tags an image only when both architectures built, so each image tag covers
+    both architectures.
+- **A manual run (`dry_run: false`)** publishes whatever is missing for `main`'s HEAD. Repair personal
+  attachments from the original workflow run as described above.
 - **First release with no image at all:** if the first manual run published npm but every image build
   failed, the packages don't exist yet. ghcr.io then answers `denied`, and push runs fail until a
   manual run publishes the images. Once every package has at least one image, push runs catch up by
@@ -636,4 +652,4 @@ correct.
 ## Appendix: the release workflow in brief
 
 - **npm release** (`.github/workflows/release.yml`, `pnpm release`): never on PRs; runs on push to `main` and on `workflow_dispatch`, in two jobs that share nothing: `version-pr` (push only, changesets/action, no npm token or id-token) opens / updates the "Version Packages" PR and turns it back into a draft (a person marks it ready to release, which starts its CI), using the optional `RELEASE_PR_TOKEN` so the PR's CI runs; its version command `pnpm version-packages` runs `changeset version`, then `sync:plugin-versions` (`capybara-plugin sync-versions`: copies each plugin's `package.json` version into its `plugin.json` and extension manifest, which the packer requires equal), `sync:sdk-version` (`SDK_VERSION` from the SDK's `package.json`, then `gen:sdk-api`), `sync:image-tag` and `check:bootstrap --write` (the bootstrap pins in `packages/kernel/bootstrap.json` are a release artifact; `tools/release/test/workflow.test.ts` pins this order); `publish` (fresh checkout of `github.sha`, `contents: read` + `id-token`) publishes, on every push (`pnpm release --auto`), the versions of the committed main tree that are not on npm yet (they only change when the reviewed Version Packages PR merges; no per-push bump check, so a cancelled queued run is caught up by the next), refusing while nothing is on npm yet, and refusing (publishing nothing) when a package would be promoted from a release candidate (a stable version whose highest npm version is a prerelease of it): the first release and each promotion are manual. While the release is a candidate, changesets run in pre mode with the tag `rc` (`.changeset/pre.json`), so a changeset versions `0.1.0-rc.N` to `-rc.N+1`; promotion is a reviewed PR running `changeset pre exit` and `pnpm version-packages` (see `docs/deploy/release.md`). `tools/release/test/workflow.test.ts` pins this layout. The first release (the release candidate `0.1.0-rc.0`; acceptance, then further rcs and the final 0.1.0 follow as ordinary releases) is published only by a manual `workflow_dispatch`. Publishes the SDK, kernel, testing and plugin-tools, in that order (`pnpm pack` then `npm publish`; `pnpm build` runs first), then `model-fake` as its plugin tgz (the root `release` script passes `--plugins plugins/model-fake`: every other official plugin is published by `capybara-hq/plugins`), with `--provenance`, skipping versions already on npm; a prerelease goes to the dist-tag `next` once a stable exists (`latest` before any), a backport to `release-<major>.<minor>`, anything else to `latest` (`distTagFor`). `pnpm release` is `capybara-plugin release` of `packages/plugin-tools` (the npm half; the plugins repository reuses it), run from source.
-- **Image release** (same workflow, jobs `images-plan` -> `images-build` -> `images-publish`, after `publish` succeeds): never on PRs. Pushes `ghcr.io/capybara-hq/capybara-{api,worker,gateway,web,extension-runtime}` for linux/amd64 + arm64 (native `ubuntu-24.04` / `ubuntu-24.04-arm` runners, pushed by digest, then joined with `docker buildx imagetools create`), tagged with the `apps/capybara` version plus `latest` (only for a version without a prerelease part and not lower than any stable semver tag already in ghcr.io, so re-running an old release never moves it back; not for an image whose tag lookup was denied after the first release), with provenance (mode=max), SBOM and the `org.opencontainers.image.source` label. `pnpm release:images` (`tools/release/src/images.ts`) plans it: nothing at all (a run notice says why; a dry run still builds) while `packages/kernel/bootstrap.json` has a `"source": "workspace"` entry, because a released kernel downloads its bootstrap plugins from npm and could not obtain a workspace entry, or when a stable `apps/capybara` version would pin a prerelease npm package; on push also nothing for a stable version whose highest image tag is a prerelease of it (promotion is manual); on push nothing until the first npm release exists (the first release, npm and images, is the manual run), then every image whose version tag is missing in ghcr.io (self-healing like npm; a run builds only the `apps/capybara` version of its own commit, so re-running an old failed run rebuilds that version from that commit); a manual run builds the missing tags; a dry run builds the full image matrix and pushes nothing. If the first manual run published npm but no digest of some image (its builds all failed, or, as in the first rc round, the workspace gate held them back), that package doesn't exist yet, ghcr.io answers "denied" and push runs fail until a manual run publishes it; once every package exists, push runs catch up. Uses only `GITHUB_TOKEN` (`packages`). **A change that only affects the images** (Dockerfiles, `.dockerignore`, runtime files baked into an image) **needs a changeset on `@capybara-hq/capybara`**, otherwise no new tag is ever built; `@capybara-hq/web` is in the same `fixed` group, so web changes bump the tag by themselves.
+- **Image release** (same workflow, jobs `images-plan` -> `images-build` -> `images-publish`, after `publish` succeeds): never on PRs. Pushes `ghcr.io/capybara-hq/capybara-{api,worker,gateway,web,extension-runtime,personal-store}` for linux/amd64 + arm64 (native `ubuntu-24.04` / `ubuntu-24.04-arm` runners, pushed by digest, then joined with `docker buildx imagetools create`), tagged with the `apps/capybara` version plus `latest` (only for a version without a prerelease part and not lower than any stable semver tag already in ghcr.io, so re-running an old release never moves it back; not for an image whose tag lookup was denied after the first release), with provenance (mode=max), SBOM and the `org.opencontainers.image.source` label. `pnpm release:images` (`tools/release/src/images.ts`) plans it: nothing at all (a run notice says why; a dry run still builds) while `packages/kernel/bootstrap.json` has a `"source": "workspace"` entry, because a released kernel downloads its bootstrap plugins from npm and could not obtain a workspace entry, or when a stable `apps/capybara` version would pin a prerelease npm package; on push also nothing for a stable version whose highest image tag is a prerelease of it (promotion is manual); on push nothing until the first npm release exists (the first release, npm and images, is the manual run), then every image whose version tag is missing in ghcr.io (self-healing like npm; a run builds only the `apps/capybara` version of its own commit, so re-running an old failed run rebuilds that version from that commit); a manual run builds the missing tags; a dry run builds the full image matrix and pushes nothing. If the first manual run published npm but no digest of some image (its builds all failed, or, as in the first rc round, the workspace gate held them back), that package doesn't exist yet, ghcr.io answers "denied" and push runs fail until a manual run publishes it; once every package exists, push runs catch up. Uses only `GITHUB_TOKEN` (`packages`). **A change that only affects the images** (Dockerfiles, `.dockerignore`, runtime files baked into an image) **needs a changeset on `@capybara-hq/capybara`**, otherwise no new tag is ever built; `@capybara-hq/web` is in the same `fixed` group, so web changes bump the tag by themselves.

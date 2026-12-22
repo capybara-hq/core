@@ -44,6 +44,7 @@ import {
 } from "../../src/sandbox/stream-binding.js";
 import { capture } from "../fixtures/plugins/isolated-device-provider/capture.js";
 import fixture from "../fixtures/plugins/isolated-device-provider/index.js";
+import { testEngineBackend } from "../helpers/engine-backend.js";
 
 vi.mock("pg", () => ({
   default: {
@@ -67,7 +68,7 @@ vi.mock("../../src/extensions/isolated/pg-multiplexer.js", () => ({
   PgLeaseLimitError: class extends Error {},
   startPgMultiplexer: async () => ({
     openLane: async () => ({
-      socket: "/gate/.s.PGSQL.5432",
+      socketPath: "/gate/.s.PGSQL.5432",
       lease: () => "test",
       close: async () => {},
     }),
@@ -160,15 +161,12 @@ it("registers a dial-in device child without a fixture grant", async () => {
       login: "extension_login",
       url: "postgresql://extension_login:dedicated-password@localhost/db",
     },
-    sandbox: {
-      postgresSocket: "/tmp/.s.PGSQL.5432",
-      engineUrl: "http://engine-proxy",
-      image: "sandbox",
-      packageRoot: root,
-      // a mocked sandbox stages nothing
-      packageFiles: new Map(),
-    },
+    backend: testEngineBackend({ image: "sandbox", socketDir: root }),
+    postgresSocket: "/tmp/.s.PGSQL.5432",
+    // a mocked sandbox stages nothing
+    package: { root: root, files: new Map() },
     runtimeUrl: "postgresql://runtime:runtime-password@localhost/db",
+    session: "test-host",
     socketDir: root,
     signal: controller.signal,
     codecSinkBudget: new CodecSinkBudget(),
@@ -252,7 +250,9 @@ it("registers a dial-in device child without a fixture grant", async () => {
     const before = launches.mock.calls.length;
     adapter = await isolatedRevision({
       ...options,
-      sandbox: { ...options.sandbox, packageRoot: missingRoot },
+      backend: testEngineBackend({ image: "sandbox", socketDir: missingRoot }),
+      package: { ...options.package, root: missingRoot },
+      session: "test-host",
       socketDir: missingRoot,
       quota: new IsolatedExtensionQuota(),
     });

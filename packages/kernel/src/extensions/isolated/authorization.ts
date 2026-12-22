@@ -9,6 +9,7 @@ import { IsolatedRpcError } from "./rpc-frame.js";
 export async function readIsolatedGrant(
   db: KernelSchemaDb,
   grant: {
+    personalStorage?: { treeDigest: string; generation: number } | undefined;
     sameGrant?: ((identity: string) => boolean) | undefined;
     plugin: string;
     installedSha: string | null | undefined;

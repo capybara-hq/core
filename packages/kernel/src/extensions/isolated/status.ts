@@ -6,26 +6,59 @@ import { KernelConfigService } from "../../infra/config/kernel-config.service.js
 import { KernelDb } from "../../infra/database/kernel-db.js";
 import { freshReplica, replicaStaleSeconds } from "../approved-permissions.js";
 import type { HostIsolation } from "../execution-realm.js";
+import type { ExtensionInstance } from "../instance.js";
 import { CUTOVER_PROTOCOL } from "../lifecycle-topics.js";
 import type {
   IsolationPausedPlugin,
   PermissionReplicaPlacement,
+  PersonalStorageStatus,
   ReplicaIsolation,
 } from "../permissions.schemas.js";
+import type { PersonalStorageIdentity } from "../personal-storage.js";
 import { replicaReportId, replicaServing } from "../sources.js";
-import type { SandboxProbe } from "./sandbox.js";
+import type { SandboxProbe } from "./backend.js";
 import type { RevisionPlacement } from "./tier.js";
 
 /**
  * The isolation status projection (extension permission model plan task 1.4j). Each replica
- * probes its own isolation supervisor (`ExtensionHost.probeIsolation`, the named checks of
- * `probeExtensionSandboxChecks`) and records its revision placements in memory. The status route
+ * probes its own isolation supervisor (`ExtensionHost.probeIsolation`, the named checks of its
+ * `SandboxBackend.probe`) and records its revision placements in memory. The status route
  * and permission reviews read them deployment-wide, so each replica writes its
  * row after its probe and convergence (`extension_replica_isolation`), refreshes it with its
  * heartbeat, removes it on a clean stop, and rows of replicas gone stale are pruned like
  * `extension_replica_status`. Not configured, nothing is probed. The table has no org: its
  * reads and writes are deployment-wide by construction.
  */
+
+/** Local only. A sibling's placement report is never evidence for this process. */
+export function personalStorageStatus(
+  instance:
+    | Pick<
+        ExtensionInstance,
+        "personalStorage" | "isolated" | "version" | "sha256" | "storageReady"
+      >
+    | undefined,
+  expected?: PersonalStorageIdentity,
+): PersonalStorageStatus {
+  const pin = instance?.personalStorage;
+  const plugin = "object-store-s3";
+  if (
+    !pin ||
+    !instance?.isolated ||
+    instance.version !== pin.version ||
+    instance.sha256 !== pin.sha256 ||
+    (expected &&
+      (pin.npm !== expected.npm ||
+        pin.version !== expected.version ||
+        pin.integrity !== expected.integrity ||
+        pin.sha256 !== expected.sha256 ||
+        pin.entry !== expected.entry ||
+        pin.treeDigest !== expected.treeDigest)) ||
+    !instance.storageReady?.()
+  )
+    return { state: "unavailable", plugin };
+  return { state: "verified", plugin, version: pin.version };
+}
 
 /** What a replica records after its probe and convergence. */
 export interface ReplicaIsolationRecord {
@@ -178,6 +211,7 @@ export class IsolationStatusReader {
    * probed (a mixed configuration answers the same on every replica).
    */
   private deploymentConfigured(rows: readonly { state: string }[]): boolean {
+    if (this.config.get().extensionHost.personalStorage) return false;
     return this.configured() || rows.some((row) => row.state !== "not_configured");
   }
 
@@ -189,6 +223,7 @@ export class IsolationStatusReader {
    * review ({@link deployment}).
    */
   async reviewProfile(): Promise<HostIsolation> {
+    if (this.config.get().extensionHost.personalStorage) return "not_configured";
     // the deployment's configuration, not just this replica's: a prepare and a confirm served by
     // two replicas of a mixed configuration bind the same profile
     if (this.configured()) return "available";

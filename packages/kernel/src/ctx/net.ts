@@ -1,5 +1,6 @@
 import { createHmac, randomBytes } from "node:crypto";
 import type { Socket } from "node:net";
+import { isDeepStrictEqual } from "node:util";
 import type {
   CredentialPlacementDeclaration,
   ExtensionUpgradeInit,
@@ -358,6 +359,27 @@ export function unavailableUpgrades(
       throw error();
     },
   };
+}
+
+type StorageRoute = {
+  checked: Awaited<ReturnType<typeof checkEgress>>;
+  resolution: TestResolution | undefined;
+  current(create: boolean): void;
+  recheck(url: string, headers: Headers, signal: AbortSignal): Promise<void>;
+};
+type StoragePreflight = (
+  url: string,
+  headers: Headers,
+  alias: string | null,
+  signal: AbortSignal,
+) => Promise<StorageRoute>;
+const storageRoutes = new WeakMap<object, StoragePreflight>();
+
+/** Host-only authorization of the original Create. No fetch capability on the returned route. */
+export function storageCreateRoute(net: object, ...args: Parameters<StoragePreflight>) {
+  const authorize = storageRoutes.get(net);
+  if (!authorize) throw new Error("Storage route unavailable");
+  return authorize(...args);
 }
 
 const networkFences = new WeakMap<KernelExtensionNet, (org?: string) => void>();
@@ -756,6 +778,71 @@ export function createExtensionNet(
       }
     };
     deps.bindPlatform?.(transport);
+  }
+  if (deps.isolated && deps.plugin === "object-store-s3") {
+    storageRoutes.set(api, async (url, headers, alias, signal) => {
+      const cfg = deps.config;
+      const settings = () => ({
+        net: cfg.get().net,
+        engine: cfg.get().extensionHost?.isolation?.engineUrl,
+      });
+      const snapshot = structuredClone(settings());
+      const { policy, match, grantSignal } = await authorize(
+        url,
+        "POST",
+        headers,
+        undefined,
+        [signal],
+        undefined,
+        "fetch",
+      );
+      const refused = () => {
+        throw new Error("Storage route refused");
+      };
+      if ((match?.alias ?? null) !== alias || (alias !== null && !grantSignal)) return refused();
+      const instance = deps.signal;
+      const seams = deps.seams ?? {};
+      const current = (create: boolean) => {
+        if (
+          !isDeepStrictEqual(snapshot, settings()) ||
+          (create && (instance.aborted || grantSignal?.aborted))
+        )
+          refused();
+      };
+      const checked = await checkEgress(url, policy, seams, signal);
+      current(true);
+      return {
+        checked,
+        current,
+        resolution: seams.testResolution,
+        async recheck(target, headers, signal) {
+          current(false);
+          const matches = matchPrivateEndpoints(
+            snapshot.net.privateEndpoints ?? {},
+            "object-store-s3",
+            target,
+            "DELETE",
+            headers,
+            (name) => name === alias,
+          );
+          if (
+            alias === null
+              ? matches.length !== 0
+              : matches.length !== 1 || matches[0]?.alias !== alias
+          )
+            refused();
+          const next = await checkEgress(target, policy, seams, signal);
+          if (
+            next.target.origin !== checked.target.origin ||
+            next.target.pathname !== checked.target.pathname ||
+            next.mapped !== checked.mapped ||
+            !isDeepStrictEqual(next.route, checked.route)
+          )
+            refused();
+          current(false);
+        },
+      };
+    });
   }
   networkFences.set(api, (org) => {
     for (const [controller, orgs] of pending) {

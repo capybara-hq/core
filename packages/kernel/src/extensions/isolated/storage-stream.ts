@@ -9,6 +9,7 @@ export function storageStream(
   ceiling: number,
   frame: () => void,
   cancel: () => void,
+  inputFailed?: () => void,
 ) {
   const stop = new AbortController();
   const reader = source.getReader();
@@ -118,6 +119,7 @@ export function storageStream(
       ended = true;
       drain();
     } catch {
+      if (!settled) inputFailed?.();
       fail();
     } finally {
       reader.releaseLock();

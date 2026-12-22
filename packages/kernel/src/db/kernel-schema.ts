@@ -2171,8 +2171,60 @@ export interface ExtensionInstallParticipantsTable {
   frozen_at: TsNullable;
 }
 
+/** 0308: deployment-wide profile and serving process incarnations. */
+export interface ExtensionProfileTable {
+  singleton: Generated<boolean>;
+  profile: string;
+  generation: Generated<string>;
+  batch: string | null;
+}
+
+/** 0309. Epochs are PostgreSQL bigint values kept as decimal strings. */
+export interface StorageCleanupPolicyTable {
+  singleton: Generated<boolean>;
+  deployment: string;
+  profile_generation: string;
+  batch: string;
+  version: string;
+  sha512: string;
+  sha256: string;
+  tree_digest: string;
+  grant_generation: number;
+  alias: string | null;
+  policy_digest: string;
+  key_id: string;
+  credential_tag: string;
+  credential_generation: Generated<string>;
+  epoch: Generated<string>;
+  state: "pending" | "installing" | "enabled" | "whole" | "disabled";
+  cause: string;
+  withdrawn_epoch: string | null;
+  unknown_through: Generated<string>;
+}
+export interface StorageCleanupAttemptTable {
+  operation: string;
+  incarnation: string;
+  epoch: string;
+  spent: Generated<boolean>;
+  expires_at: Ts;
+}
+export interface StorageCleanupChangeTable {
+  xid: Generated<string>;
+  seq: Generated<string>;
+  kind: string;
+  version: string | null;
+  sha512: string | null;
+  generation: number | null;
+}
+export interface ExtensionProfileLeasesTable {
+  incarnation: string;
+  generation: string;
+  expires_at: Ts;
+}
+
 /** 0235: one admin approval bound to an exact package revision (see extensions/revision-grants.ts). */
 export interface ExtensionRevisionGrantsTable {
+  personal_storage: Generated<string | null>;
   plugin: string;
   version: string;
   /** Lowercase hex sha512 of the package archive. */
@@ -3127,6 +3179,11 @@ export interface KernelDatabase {
   extension_installs: ExtensionInstallsTable;
   extension_install_attempts: ExtensionInstallAttemptsTable;
   extension_install_participants: ExtensionInstallParticipantsTable;
+  extension_storage_cleanup_policy: StorageCleanupPolicyTable;
+  extension_storage_cleanup_attempts: StorageCleanupAttemptTable;
+  extension_storage_cleanup_changes: StorageCleanupChangeTable;
+  extension_profile: ExtensionProfileTable;
+  extension_profile_leases: ExtensionProfileLeasesTable;
   extension_revision_grants: ExtensionRevisionGrantsTable;
   extension_revision_grant_orgs: ExtensionRevisionGrantOrgsTable;
   extension_replica_status: ExtensionReplicaStatusTable;

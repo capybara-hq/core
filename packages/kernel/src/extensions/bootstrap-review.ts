@@ -21,7 +21,8 @@ import { ExtensionBlobs } from "./blobs.js";
 import type { MergedBootstrapEntry, MergedBootstrapManifest } from "./bootstrap-extra.js";
 import { resolveBootstrapPackages, scanOfflineDir } from "./bootstrap-packages.js";
 import { ExtensionDbLogins } from "./db-logins.js";
-import type { HostIsolation } from "./execution-realm.js";
+import { ProfileStore } from "./deployment-profile.js";
+import { type HostIsolation, placementHost } from "./execution-realm.js";
 import { deploymentConfigIsolatable, unbrokeredSecretFields } from "./isolated/admission.js";
 import { readConfiguredExtensionPackage } from "./isolated/configured-package.js";
 import { IsolationStatusReader } from "./isolated/status.js";
@@ -33,6 +34,12 @@ import {
   permissionSetOfPackage,
   readExtensionPackage,
 } from "./package.js";
+import {
+  type PersonalStorageIdentity,
+  profileKey,
+  STORAGE_PLUGIN,
+  verifyStorageArchive,
+} from "./personal-storage.js";
 import { readPlatformReview } from "./platform-route-review.js";
 import { type ReviewDisplay, reviewDisplay, revisionReviewHash } from "./review-hash.js";
 import { ExtensionRevisionApprovals } from "./revision-approvals.js";
@@ -48,6 +55,13 @@ import {
   RevisionGrantError,
   type RevisionIdentity,
 } from "./revision-grants.js";
+import { StorageCleanupConsent } from "./storage-cleanup-consent.js";
+import { CleanupFenceError } from "./storage-cleanup-policy.js";
+import {
+  type StorageCleanupReview,
+  type StorageCleanupScope,
+  storageCleanupReview,
+} from "./storage-cleanup-review.js";
 
 /**
  * The bootstrap review (extension permission model spec, "Bootstrap and offline installs"; plan
@@ -86,12 +100,13 @@ import {
 /** Bump when the batch's shape or the meaning of a field changes. */
 export const BOOTSTRAP_REVIEW_CONTRACT = 1;
 
+export type BootstrapProfile = HostIsolation | "personal_storage";
 /** Where a reviewed revision comes from. */
 export type BootstrapRevisionOrigin = "manifest" | "extra" | "config";
 
 /** A revision's archive as the review read it. */
 export type BootstrapArtifact =
-  | { kind: "extension"; pkg: ExtensionPackage }
+  | { kind: "extension"; pkg: ExtensionPackage; personalStorage?: PersonalStorageIdentity }
   | { kind: "declarative" }
   | { kind: "unavailable"; problem: string };
 
@@ -166,9 +181,11 @@ export interface BootstrapReviewEntry {
 }
 
 export interface BootstrapReview {
+  cleanup?: StorageCleanupReview;
+  cleanupEpoch?: string;
   /** `bootstrap:v<contract>:<sha256 hex>`. */
   hash: string;
-  host: HostIsolation;
+  host: BootstrapProfile;
   entries: BootstrapReviewEntry[];
   /** Every archive was read: only a complete review can be approved. */
   complete: boolean;
@@ -194,6 +211,8 @@ export interface BootstrapStartGate {
 export type ApprovalVia = "cli" | "config" | "auto";
 
 export interface BootstrapApproval {
+  /** A new storage grant can unblock installation before cleanup can be approved. */
+  cleanup?: "deferred" | "approved";
   hash: string;
   /** Revoked keys the operator restored (`--restore`), per entry. */
   restored?: { name: string; version: string; keys: string[] }[];
@@ -305,7 +324,7 @@ function scopeOf(input: Pick<BootstrapRevisionInput, "scope">): ApprovalScope {
 export function bootstrapRevisionDisplay(
   input: BootstrapRevisionInput & { artifact: { kind: "extension" } },
   o: {
-    host: HostIsolation;
+    host: BootstrapProfile;
     origins?: PlatformReview;
     authority: GrantAuthority;
     previous: RevisionGrant | undefined;
@@ -316,10 +335,23 @@ export function bootstrapRevisionDisplay(
   },
 ): ReviewDisplay {
   const { section } = input.artifact.pkg;
+  const identity = input.artifact.personalStorage;
+  const personalStorage =
+    o.host === "personal_storage" &&
+    input.origin === "manifest" &&
+    input.required &&
+    input.name === STORAGE_PLUGIN &&
+    identity?.version === input.version &&
+    identity.sha256 === input.artifact.pkg.sha256 &&
+    identity.entry === section.entry &&
+    integrityHex(identity.integrity) === input.sha512
+      ? identity
+      : undefined;
   return reviewDisplay({
     revision: { plugin: input.name, version: input.version, sha512: input.sha512 },
     set: permissionSetOfPackage(input.artifact.pkg),
-    host: o.host,
+    host: placementHost(o.host, personalStorage),
+    personalStorage,
     ...o.origins,
     server: true,
     client: section.client !== undefined ? {} : undefined,
@@ -386,11 +418,13 @@ export async function bootstrapPinInputs(
  * The review of a fresh deployment (no grants, no previous approval), without a database: its
  * hash is the one {@link BootstrapReviewService.review} computes for the same inputs and host on
  * a deployment where no pinned plugin has a live grant on another revision. The
+ * personal_storage profile requires the explicit cleanup scope of the deployment. The
  * release publishes it as the quickstart's `bootstrap.approvedReviews` preseed (plan task 1.3f).
  */
 export function freshBootstrapReview(
   inputs: readonly BootstrapRevisionInput[],
-  host: HostIsolation,
+  host: BootstrapProfile,
+  scope?: StorageCleanupScope,
 ): BootstrapReview {
   const entries: BootstrapReviewEntry[] = inputs.map((input) => {
     const base = {
@@ -414,12 +448,38 @@ export function freshBootstrapReview(
     const status = ungrantedStatus(display);
     return { ...base, status, display, reviewHash: revisionReviewHash(display) };
   });
+  return reviewedBatch(host, entries, scope);
+}
+
+function reviewedBatch(
+  host: BootstrapProfile,
+  entries: BootstrapReviewEntry[],
+  scope?: StorageCleanupScope,
+): BootstrapReview {
+  const cleanup = scope && storageCleanupReview(scope);
   return {
-    hash: bootstrapBatchHash(host, entries),
+    hash: bootstrapBatchHash(host, entries, cleanup),
     host,
     entries,
-    complete: entries.every((e) => e.status !== "unavailable"),
+    ...(cleanup && { cleanup }),
+    complete: validProfile(host, entries) && entries.every((e) => e.status !== "unavailable"),
   };
+}
+
+/** Personal batches must have exactly one verified required store. */
+function validProfile(host: BootstrapProfile, entries: BootstrapReviewEntry[]) {
+  if (host !== "personal_storage") return true;
+  const stores = entries.filter((e) => e.name === STORAGE_PLUGIN);
+  const store = stores[0];
+  return (
+    stores.length === 1 &&
+    !!store?.display?.personalStorage &&
+    store.origin === "manifest" &&
+    store.required &&
+    store.display.execution.server === "isolated" &&
+    store.display.execution.confirmable &&
+    !Object.keys(store.display.execution.realms).length
+  );
 }
 
 /** The status of a reviewed revision without a grant of its own (the live and fresh reviews share it). */
@@ -433,7 +493,7 @@ function ungrantedStatus(display: ReviewDisplay): BootstrapEntryStatus {
 
 /** The batch hash: the ordered batch, each revision's identity and display hash, the host. */
 export function bootstrapBatchHash(
-  host: HostIsolation,
+  host: BootstrapProfile,
   entries: readonly Pick<
     BootstrapReviewEntry,
     | "name"
@@ -449,7 +509,10 @@ export function bootstrapBatchHash(
     | "replaces"
     | "revocations"
   >[],
+  cleanup?: StorageCleanupReview,
 ): string {
+  if ((host === "personal_storage") !== !!cleanup)
+    throw new Error("Only personal storage requires an explicit cleanup scope");
   const body = canonicalJson({
     contract: BOOTSTRAP_REVIEW_CONTRACT,
     host,
@@ -476,20 +539,45 @@ export function bootstrapBatchHash(
       revocations: e.revocations ?? null,
     })),
   });
-  return `bootstrap:v${BOOTSTRAP_REVIEW_CONTRACT}:${createHash("sha256").update(body).digest("hex")}`;
+  const digest = (text: string) =>
+    `bootstrap:v${BOOTSTRAP_REVIEW_CONTRACT}:${createHash("sha256").update(text).digest("hex")}`;
+  const batch = digest(body);
+  // Domain-separate personal consent while keeping the ordinary batch contract unchanged.
+  return cleanup ? digest(canonicalJson({ batch, cleanup })) : batch;
 }
 
 /** The pin's archive read as an extension, a declarative plugin, or unavailable. */
 export async function classifyBootstrapArchive(
-  e: Pick<MergedBootstrapEntry, "source">,
+  e: Pick<MergedBootstrapEntry, "source"> & Partial<MergedBootstrapEntry>,
   bytes: Uint8Array,
   maxBytes: number,
 ): Promise<BootstrapArtifact> {
   try {
-    return {
-      kind: "extension",
-      pkg: await readExtensionPackage(bytes, { maxBytes, hostSdkVersion: SDK_VERSION }),
-    };
+    const pkg = await readExtensionPackage(bytes, { maxBytes, hostSdkVersion: SDK_VERSION });
+    if (
+      e.name === STORAGE_PLUGIN &&
+      e.required &&
+      e.source === "npm" &&
+      e.version &&
+      e.integrity &&
+      e.npm === pkg.packageJson.name
+    ) {
+      const identity = await verifyStorageArchive(
+        {
+          name: e.name,
+          version: e.version,
+          source: "bootstrap",
+          required: true,
+          sha256: pkg.sha256,
+          sha512: integrityHex(e.integrity),
+          section: pkg.section,
+        },
+        bytes,
+        maxBytes,
+      ).catch(() => undefined);
+      if (identity) return { kind: "extension", pkg, personalStorage: identity };
+    }
+    return { kind: "extension", pkg };
   } catch (err) {
     if (err instanceof ExtensionPackageError && err.code === "extension.no_extension") {
       return { kind: "declarative" };
@@ -531,6 +619,8 @@ export class BootstrapReviewService {
     @Optional()
     @Inject(KERNEL_APP_OPTIONS)
     private readonly appOptions?: KernelIsolationTestSeams,
+    @Optional() @Inject(ProfileStore) private readonly profiles?: ProfileStore,
+    @Inject(StorageCleanupConsent) private readonly consent?: StorageCleanupConsent,
   ) {}
 
   /**
@@ -538,7 +628,8 @@ export class BootstrapReviewService {
    * IsolationStatusReader.reviewProfile}: the isolation supervisor configured on any live replica),
    * as the permission reviews and the start gate read it; without the reader, this process's config.
    */
-  async host(): Promise<HostIsolation> {
+  async host(): Promise<BootstrapProfile> {
+    if (this.config.get().extensionHost?.personalStorage) return "personal_storage";
     if (this.isolation) return this.isolation.reviewProfile();
     return this.config.get().extensionHost.isolation ? "available" : "not_configured";
   }
@@ -690,17 +781,19 @@ export class BootstrapReviewService {
     const host = await this.host();
     const entries: BootstrapReviewEntry[] = [];
     for (const input of inputs) entries.push(await this.entry(input, host, "operator"));
+    if (host !== "personal_storage") return reviewedBatch(host, entries);
+    if (!this.consent)
+      throw new BootstrapReviewError("incomplete", "Personal storage requires a cleanup review");
+    const epoch = await this.consent.epoch();
     return {
-      hash: bootstrapBatchHash(host, entries),
-      host,
-      entries,
-      complete: entries.every((e) => e.status !== "unavailable"),
+      ...reviewedBatch(host, entries, await this.consent.scope(inputs)),
+      ...(epoch && { cleanupEpoch: epoch }),
     };
   }
 
   private async entry(
     input: BootstrapRevisionInput,
-    host: HostIsolation,
+    host: BootstrapProfile,
     authority: GrantAuthority,
   ): Promise<BootstrapReviewEntry> {
     const base = {
@@ -741,7 +834,8 @@ export class BootstrapReviewService {
     // newer kernel derives from the same package)
     const reviewGap =
       live !== undefined &&
-      (Object.keys(unreviewedForcing({ fullAccess: display.execution.realms }, live)).length > 0 ||
+      (live.personalStorage !== display.personalStorage?.treeDigest ||
+        Object.keys(unreviewedForcing({ fullAccess: display.execution.realms }, live)).length > 0 ||
         display.rows.some((row) => !live.keys.includes(row.key)));
     // a grant narrower than the scope of an entry that serves every org (a named grant of a plugin
     // now required, builtin or config-declared): reviewed again for every org. Such an entry
@@ -774,8 +868,10 @@ export class BootstrapReviewService {
         ...withdrawn,
         // admission serves it only while it covers every forced realm (none revoked)
         serving:
+          (!display.personalStorage ||
+            (live.state === "approved" && !Object.keys(live.realms).length)) &&
           Object.keys(uncoveredForcing({ fullAccess: display.execution.realms }, live)).length ===
-          0,
+            0,
       };
     }
     if (live) {
@@ -878,11 +974,21 @@ export class BootstrapReviewService {
      * the named entries' grants serve again. Each name must be an entry the review shows with
      * revoked keys; the batch hash binds what is revoked.
      */
-    opts: { restore?: readonly string[] } = {},
+    opts: { restore?: readonly string[]; cleanupEpoch?: string } = {},
   ): Promise<BootstrapApproval> {
     // One batch approval at a time: replicas applying the same preseed do not audit twice
     await this.xactLock.lock("capybara.bootstrap-approve");
+    if ((await this.host()) === "personal_storage") {
+      if (!this.consent)
+        throw new BootstrapReviewError("incomplete", "Missing personal storage consent service");
+      await this.consent.lockBatch(inputs);
+    }
     const review = await this.review(inputs);
+    if (!validProfile(review.host, review.entries))
+      throw new BootstrapReviewError(
+        "incomplete",
+        "Personal storage requires the verified built-in storage pin and an isolated contract",
+      );
     if (!review.complete) {
       throw new BootstrapReviewError(
         "incomplete",
@@ -912,8 +1018,50 @@ export class BootstrapReviewService {
         `--restore names ${unknown.join(", ")}, which the review shows with no revoked key; restorable: ${[...restorable.keys()].join(", ") || "none"}`,
       );
     }
+    if (
+      opts.cleanupEpoch !== undefined &&
+      (via !== "cli" || !review.cleanup || review.cleanupEpoch !== opts.cleanupEpoch)
+    )
+      throw new BootstrapReviewError(
+        "stale",
+        "Read the current personal cleanup epoch and review again",
+      );
     const { reopened, ...done } = await this.grantAll(review, inputs, via, restore);
-    if (restore.length === 0) return done;
+    const finish = async () => {
+      const store = review.entries.find(
+        (e) => e.name === STORAGE_PLUGIN && e.origin === "manifest" && e.required,
+      );
+      if (
+        this.profiles &&
+        store &&
+        (via === "cli" || done.granted.some((g) => g.name === STORAGE_PLUGIN))
+      ) {
+        await this.profiles.approve(await profileKey(review.host), review.hash);
+      }
+      if (review.host === "personal_storage") {
+        // A key restore is never implicit cleanup consent. Its queued changes
+        // invalidate the former authority even when the revision stays live.
+        if (restore.length && opts.cleanupEpoch === undefined) return;
+        if (!this.consent || !this.profiles || !review.cleanup || !store?.display?.personalStorage)
+          throw new BootstrapReviewError(
+            "incomplete",
+            "Missing personal storage approval evidence",
+          );
+        done.cleanup = await this.consent.approve(
+          inputs,
+          store.display.personalStorage,
+          review.cleanup,
+          review.hash,
+          via,
+          done.granted.find((g) => g.name === STORAGE_PLUGIN)?.generation,
+          opts.cleanupEpoch,
+        );
+      }
+    };
+    if (restore.length === 0) {
+      await finish();
+      return done;
+    }
     // read again: a generation this approval just opened carries the revocations it restores
     const after = new Map((await this.review(inputs)).entries.map((e) => [e.name, e] as const));
     const restored: NonNullable<BootstrapApproval["restored"]> = [];
@@ -990,6 +1138,7 @@ export class BootstrapReviewService {
         await this.promoteIfRunning(revision);
       }
     }
+    await finish();
     // an entry restored here is not also reported as left revoked
     const back = new Set(restored.map((r) => r.name));
     return {
@@ -1011,6 +1160,8 @@ export class BootstrapReviewService {
     const host = await this.host();
     const entries: BootstrapReviewEntry[] = [];
     for (const input of inputs) entries.push(await this.entry(input, host, "auto"));
+    if (host === "personal_storage")
+      throw new BootstrapReviewError("incomplete", "Personal storage requires operator approval");
     const review = { hash: bootstrapBatchHash(host, entries), host, entries, complete: true };
     const { reopened: _reopened, ...done } = await this.grantAll(review, inputs, "auto");
     return done;
@@ -1083,6 +1234,7 @@ export class BootstrapReviewService {
           purposes: e.display.rows.map(({ key, zh, en }) => ({ key, zh, en })),
           realms: e.display.execution.realms,
           reviewHash: e.reviewHash,
+          personalStorage: e.display.personalStorage?.treeDigest,
           approvalScope: scopeOf(input),
           source: SOURCE[via],
           publisher: { evidence: e.origin === "config" ? "none" : "pin_only" },
@@ -1136,6 +1288,7 @@ export class BootstrapReviewService {
           actor: via === "auto" ? "auto" : `operator (${via})`,
           batchHash: review.hash,
           reviewHash: e.reviewHash,
+          personalStorage: e.display.personalStorage?.treeDigest,
           realms: grant.realms,
           keys: grant.keys,
         },
@@ -1168,6 +1321,9 @@ export class BootstrapReviewService {
      */
     network?: boolean;
   }): Promise<(BootstrapStartGate & { granted: number }) | undefined> {
+    // The optional first review may warn on missing pins, but never on replica divergence.
+    if (this.config.get().extensionHost?.personalStorage && !(await this.consent?.checkStartup()))
+      throw new CleanupFenceError();
     let granted = 0;
     try {
       const inputs = await this.collect({ ...o, network: o.network ?? false });
@@ -1279,6 +1435,7 @@ export class BootstrapReviewService {
         )
         .map((e) => `${e.name}@${e.version}`),
     );
+    if (!validProfile(review.host, review.entries)) missing.add(STORAGE_PLUGIN);
     const installs = await this.approvals.startGate();
     for (const d of installs.missingRequired) {
       missing.add(`${d.revision.plugin}@${d.revision.version}`);
@@ -1298,10 +1455,12 @@ export class BootstrapReviewService {
         keys: e.revocations?.disabledKeys ?? [],
       }));
     const unavailable = unavailablePinNames(review);
+    // Direct a personal replacement to the review that explains the separate epoch decision.
     // the restore names exactly the entries it lists, never another plugin's revocations
-    const command = review.complete
-      ? `capybara bootstrap approve --review-hash ${review.hash}${revoked.length > 0 ? ` --restore ${revoked.map((r) => r.name).join(",")}` : ""}`
-      : "capybara bootstrap review";
+    const command =
+      review.complete && (!review.cleanupEpoch || revoked.length > 0)
+        ? `capybara bootstrap approve --review-hash ${review.hash}${revoked.length > 0 ? ` --restore ${revoked.map((r) => r.name).join(",")}` : ""}`
+        : "capybara bootstrap review";
     return {
       missingRequired: [...missing].sort(),
       ...(revoked.length > 0 && { revoked }),

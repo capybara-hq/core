@@ -135,6 +135,14 @@ export function resolveConfig(
   if (webhookProblem !== null) {
     throw new ConfigError(`invalid configuration:\n  - channels.webhookBaseUrl: ${webhookProblem}`);
   }
+  if (
+    result.data.extensionHost.personalStorage &&
+    (result.data.extensionHost.isolation || result.data.extensionPermissions.autoApprove)
+  ) {
+    throw new ConfigError(
+      "Personal storage requires general isolation and automatic approval to be disabled",
+    );
+  }
   const engineProblem = privateEndpointEngineProblem(result.data);
   if (engineProblem !== null) throw new ConfigError(`invalid configuration:\n  - ${engineProblem}`);
   // Outside production only: an official image or NODE_ENV=production refuses the setting

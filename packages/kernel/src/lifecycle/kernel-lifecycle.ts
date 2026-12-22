@@ -39,6 +39,7 @@ import {
 } from "../extensions/bootstrap-extra.js";
 import { recordedBootstrapPins } from "../extensions/bootstrap-recorded-pins.js";
 import { BootstrapReviewService } from "../extensions/bootstrap-review.js";
+import { DeploymentProfileLease } from "../extensions/deployment-profile.js";
 import { ExtensionHost } from "../extensions/host.js";
 import { ExtensionInstalls } from "../extensions/installs.js";
 import { ReplicaIsolationStore } from "../extensions/isolated/status.js";
@@ -51,6 +52,11 @@ import {
 import { ExtensionLifecycle } from "../extensions/lifecycle.js";
 import { ensureMigrated, migrationHostServices } from "../extensions/migrate-lock.js";
 import { reviewedPackageFiles } from "../extensions/package-files.js";
+import {
+  profileKey,
+  STORAGE_PLUGIN,
+  verifyStorageArchive,
+} from "../extensions/personal-storage.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
 import { ExtensionRevocations } from "../extensions/revocation.js";
 import { ReplicaStatusStore } from "../extensions/sources.js";
@@ -160,6 +166,7 @@ export class KernelLifecycle
     @Inject(ExtensionRegistry) private readonly registry: ExtensionRegistry,
     @Inject(ExtensionInstalls) private readonly installs: ExtensionInstalls,
     @Inject(ExtensionBlobs) private readonly blobs: ExtensionBlobs,
+    @Inject(DeploymentProfileLease) private readonly profile: DeploymentProfileLease,
     @Inject(ExtensionLifecycle) private readonly extensionLifecycle: ExtensionLifecycle,
     @Inject(ExtensionRevocations) private readonly revocations: ExtensionRevocations,
     @Inject(ReplicaStatusStore) private readonly replicaStatus: ReplicaStatusStore,
@@ -215,8 +222,12 @@ export class KernelLifecycle
     return this.httpApp;
   }
 
-  attachHttp(http: KernelHttpApp): void {
+  private startupComplete = false;
+  private closeApp?: () => Promise<void>;
+
+  attachHttp(http: KernelHttpApp, closeApp: () => Promise<void>): void {
     this.httpApp = http;
+    this.closeApp = closeApp;
   }
 
   /** The gateway role's HTTP routes (the channel webhook), when the roles include `gateway`. */
@@ -250,6 +261,16 @@ export class KernelLifecycle
     if (this.shutdown.isShuttingDown()) throw new Error("kernel is stopped");
     const { config, options: opts } = this;
     const { worker, gateway } = this;
+    if (
+      config.extensionHost.personalStorage &&
+      (config.roles.length !== 1 ||
+        config.extensionHost.isolation ||
+        config.extensionPermissions.autoApprove ||
+        !opts.bootstrap)
+    )
+      throw new Error(
+        "Personal storage requires one serving role, bootstrap and no general isolation or automatic approval",
+      );
     if (config.roles.includes("worker") !== (worker !== undefined)) {
       throw new Error("the worker role's module does not match the roles");
     }
@@ -349,6 +370,13 @@ export class KernelLifecycle
       resolveFrom: opts.resolveFrom,
     });
     await this.bootstrapReview.atStart(await reviewInput());
+    const mode = config.extensionHost.personalStorage
+      ? "personal_storage"
+      : config.extensionHost.isolation
+        ? "available"
+        : "not_configured";
+    await this.profile.start(await profileKey(mode));
+    this.watchProfile();
     this.checkpoint();
     // no extension job runs on this replica before its enforcing start gate below
     this.host.holdWorkers();
@@ -365,7 +393,22 @@ export class KernelLifecycle
     await this.host.load({
       config: config.extensions,
       installs: {
-        desired: () => this.installs.desired(),
+        desired: async () => {
+          const desired = await this.installs.desired();
+          if (config.extensionHost.personalStorage) {
+            this.profile.assertFresh();
+            const store = desired.find((d) => d.name === STORAGE_PLUGIN);
+            if (store?.blobStore !== "pg")
+              throw new Error("Missing required personal storage installation");
+            store.personalStorage = await verifyStorageArchive(
+              store,
+              await this.blobs.get(store.sha256),
+              config.packages.maxBytes,
+            );
+            this.profile.assertFresh();
+          }
+          return desired;
+        },
         tier: (d, verifyBytes) =>
           installedExtensionTier(
             d,
@@ -478,6 +521,7 @@ export class KernelLifecycle
     this.checkpoint();
     // the extension queue workers the load defined start only now
     this.host.assertStorageReady();
+    this.profile.assertFresh();
     this.shutdown.openStartupGate();
     this.host.openWorkers();
     // The role parts (nest kernel spec §4): the worker role's queue consumers and schedules (the
@@ -505,13 +549,33 @@ export class KernelLifecycle
         (err) => this.log.error("config watch error", { error: err.message }),
       );
     }
+    this.checkpoint();
     // Last: the process says it is alive (in its roles) only once its start went through
     this.presence.start({
       replicaId: this.replicaStatus.replicaId,
       channelsHeld: () => gateway?.channelsHeld() ?? 0,
       devicesConnected: () => gateway?.devicesConnected() ?? 0,
     });
+    this.startupComplete = true;
   }
+
+  private watchProfile(): void {
+    const lost = () => {
+      this.shutdown.begin();
+      // A fenced replica has no grace period for already dispatched calls.
+      this.httpApp?.finishPluginDrain();
+      for (const instance of this.registry.all()) instance.inflight.abort();
+      this.host.revokeIsolatedInvocations({});
+      // During init the failed checkpoint owns app.close(). Never wait for Nest
+      // from inside its own bootstrap hook. Stop the role phases immediately.
+      const stopping = this.startupComplete && this.closeApp ? this.closeApp() : this.stop();
+      void stopping.catch((err) => this.log.error("profile loss shutdown failed", { err }));
+    };
+    if (this.profile.signal.aborted) lost();
+    else this.profile.signal.addEventListener("abort", lost, { once: true });
+    this.unwatchProfile = () => this.profile.signal.removeEventListener("abort", lost);
+  }
+  private unwatchProfile?: () => void;
 
   /**
    * Listens on `port` at `http.host` (0.0.0.0 by default; every role listens: worker-only serves
@@ -640,13 +704,20 @@ export class KernelLifecycle
    */
   stop(): Promise<void> {
     this.shutdown.begin();
-    this.stopPromise ??= this.onlyRelease ? Promise.resolve() : this.runStopPhases();
+    this.stopPromise ??= this.onlyRelease
+      ? Promise.resolve()
+      : this.runStopPhases().catch(async (err) => {
+          this.unwatchProfile?.();
+          await this.profile.stop(false);
+          throw err;
+        });
     return this.stopPromise;
   }
 
   private async runStopPhases(): Promise<void> {
     const log = this.log;
     const shutdown = this.shutdown;
+    let drained = this.startupComplete;
     /** Waits for p within `min(budgetMs, what is left of the total)`; a timeout warns and returns false. */
     const within = async (
       label: string,
@@ -656,13 +727,18 @@ export class KernelLifecycle
       try {
         const remaining = Math.max(0, shutdown.remainingMs() - 2000);
         if (!remaining) {
+          drained = false;
           void p.catch((err) => log.error("shutdown step failed", { step: label, err }));
           return false;
         }
         const done = await waitWithin(p, Math.min(budgetMs, remaining));
-        if (!done) log.warn("shutdown step timed out", { step: label });
+        if (!done) {
+          drained = false;
+          log.warn("shutdown step timed out", { step: label });
+        }
         return done;
       } catch (e) {
+        drained = false;
         log.error("shutdown step failed", { step: label, err: e });
         return false;
       }
@@ -674,7 +750,11 @@ export class KernelLifecycle
     // setup in progress; the other start steps exit at their checkpoints. A listen in progress is
     // waited for in the http phase (closing while listening would leave the port open).
     // Preserve dispatched isolated requests while revocation hints and the broker remain live.
-    const isolatedDrain = within("isolated-drain", this.host.drainReplica(shutdown.remainingMs()));
+    const storageDrain = this.profile.drainStorage(Math.max(0, shutdown.remainingMs() - 1000));
+    const isolatedDrain = within(
+      "isolated-drain",
+      this.host.drainReplica(this.profile.signal.aborted ? 0 : shutdown.remainingMs()),
+    );
     this.httpApp?.abortPluginRequests();
     // Leave the replica presence first: the admin console stops counting this process at once
     await within("presence", this.presence.stop(), 1_000);
@@ -683,17 +763,14 @@ export class KernelLifecycle
     const { worker, gateway } = this;
     const scheduledStopped = worker?.stopSchedules(STOP_BUDGET_MS.http + STOP_BUDGET_MS.runs);
     if (!this.listenStarted)
-      await shutdown.drain(
-        Math.min(STOP_BUDGET_MS.migrate, Math.max(0, shutdown.remainingMs() - 2000)),
-      );
+      drained =
+        (await shutdown.drain(
+          Math.min(STOP_BUDGET_MS.migrate, Math.max(0, shutdown.remainingMs() - 2000)),
+        )) && drained;
     this.unwatchConfig?.();
     this.unwatchConfig = undefined;
     gateway?.unwatch();
-    await within(
-      "webhooks-unsubscribe",
-      (gateway?.unsubscribe() ?? Promise.resolve()).catch(() => {}),
-      1_000,
-    );
+    await within("webhooks-unsubscribe", gateway?.unsubscribe() ?? Promise.resolve(), 1_000);
     // Device connections: closed (1001) and their leases handed back before the HTTP server
     // closes, so the machines reconnect to another gateway replica at once
     await within("devices", gateway?.stopDevices() ?? Promise.resolve(), DEVICES_STOP_MS);
@@ -703,9 +780,10 @@ export class KernelLifecycle
     // Listen and ordinary HTTP close share a deadline. Preserve only draining transports.
     const httpDeadline = Date.now() + STOP_BUDGET_MS.http;
     if (this.listenStarted)
-      await shutdown.drain(
-        Math.min(STOP_BUDGET_MS.http, Math.max(0, shutdown.remainingMs() - 2000)),
-      );
+      drained =
+        (await shutdown.drain(
+          Math.min(STOP_BUDGET_MS.http, Math.max(0, shutdown.remainingMs() - 2000)),
+        )) && drained;
     const http = this.httpApp;
     if (
       http &&
@@ -766,7 +844,11 @@ export class KernelLifecycle
     await isolatedDrain;
     http?.finishPluginDrain();
     await within("grant-revocation-hints", this.revocations.stop(), 1_000);
-    await within("plugins", this.host.close(), STOP_BUDGET_MS.plugins);
+    await within(
+      "plugins",
+      Promise.resolve().then(() => this.host.close()),
+      STOP_BUDGET_MS.plugins,
+    );
     // 删掉本副本的加载状态行（尽力而为；崩溃副本心跳过期的行由 reconcile 清理）
     await within("plugin-status", this.replicaStatus.removeAll(), 1_000);
     if (this.isolationStatus) {
@@ -776,5 +858,8 @@ export class KernelLifecycle
         1_000,
       );
     }
+    if (!(await storageDrain)) drained = false;
+    this.unwatchProfile?.();
+    await within("profile", this.profile.stop(drained && shutdown.remainingMs() > 2000), 1000);
   }
 }

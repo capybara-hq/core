@@ -26,6 +26,7 @@ import type {
 } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
 import { configFields } from "../../config/fields.js";
+import { MultipartCreateFailure, storageCode } from "../../net/storage-code.js";
 import { platformField } from "../org-levels.js";
 import { codecValue } from "./codecs/index.js";
 import { refuseStore, storageOperation } from "./codecs/object-store.js";
@@ -76,7 +77,7 @@ function disposition(mode = "attachment", name?: string) {
 }
 
 /** Fixed destinations. An explicit endpoint also prevents ambient SDK endpoint overrides. */
-function destination(config: Config, browser: boolean) {
+export function storageDestination(config: Config, browser: boolean) {
   const suffix = config.region.startsWith("cn-") ? "amazonaws.com.cn" : "amazonaws.com";
   const base = new URL(
     (browser ? config.publicEndpoint : undefined) ??
@@ -102,10 +103,13 @@ export class S3Transport {
   private readonly signer: S3Client;
   private readonly checkBrowser: (url: URL) => void;
   private readonly bucket: string;
-  constructor(config: Config, net: Pick<ExtensionNet, "fetch">) {
+  constructor(
+    config: Config,
+    readonly net: Pick<ExtensionNet, "fetch">,
+  ) {
     this.bucket = config.bucket;
     const make = (browser: boolean) => {
-      const { base, check } = destination(config, browser);
+      const { base, check } = storageDestination(config, browser);
       return new S3Client({
         region: config.region,
         endpoint: base.origin,
@@ -128,7 +132,7 @@ export class S3Transport {
     };
     this.backend = make(false);
     this.signer = make(true);
-    this.checkBrowser = destination(config, true).check;
+    this.checkBrowser = storageDestination(config, true).check;
   }
   close() {
     this.backend.destroy();
@@ -332,11 +336,11 @@ export class S3Transport {
     );
     return response.ETag?.replaceAll('"', "");
   }
-  async abort(key: string, id: string) {
+  async abort(key: string, id: string, signal = AbortSignal.timeout(5000)) {
     // A cancelled upload has lost its request signal. Only cleanup can use this bounded call.
     await this.backend.send(
       new AbortMultipartUploadCommand({ Bucket: this.bucket, Key: key, UploadId: id }),
-      { abortSignal: AbortSignal.timeout(5000) },
+      { abortSignal: signal },
     );
   }
 
@@ -456,28 +460,12 @@ export class StorageClients {
 }
 
 export function storageFailure(error: unknown) {
+  if (error instanceof MultipartCreateFailure)
+    return { httpStatus: error.httpStatus, s3Code: error.s3Code };
   const status = error instanceof S3ServiceException ? error.$metadata.httpStatusCode : undefined;
   const code = error instanceof S3ServiceException ? error.name : "";
-  const known = [
-    "AccessDenied",
-    "InvalidAccessKeyId",
-    "SignatureDoesNotMatch",
-    "RequestTimeTooSkewed",
-    "NoSuchBucket",
-    "NoSuchKey",
-    "NoSuchUpload",
-    "InvalidRange",
-    "SlowDown",
-    "ServiceUnavailable",
-    "InternalError",
-    "InvalidPart",
-    "InvalidPartOrder",
-    "EntityTooSmall",
-    "RequestTimeout",
-    "NotFound",
-  ];
   return {
     httpStatus: status && Number.isInteger(status) && status >= 100 && status <= 599 ? status : 0,
-    s3Code: known.includes(code) ? code : "Unknown",
+    s3Code: storageCode(code),
   };
 }

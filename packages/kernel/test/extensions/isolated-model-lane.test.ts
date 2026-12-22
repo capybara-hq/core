@@ -45,6 +45,7 @@ import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { packagePath } from "../../src/packages/tgz.js";
 import { prepareModelStream } from "../../src/runtime/providers.js";
 import { ExecutionRevoked, RunExecution } from "../../src/runtime/run-execution.js";
+import { testEngineBackend } from "../helpers/engine-backend.js";
 import { providerRegistryFor } from "../helpers/runtime.js";
 import { packModelFixture } from "./isolated-model-archive.js";
 import { type CredentialTrace, credentialCases } from "./isolated-model-credential-lane.js";
@@ -54,7 +55,7 @@ vi.mock("../../src/extensions/isolated/sandbox.js", { spy: true });
 vi.mock("../../src/extensions/isolated/pg-multiplexer.js", () => ({
   PgLeaseLimitError: class extends Error {},
   startPgMultiplexer: async () => ({
-    openLane: async () => ({ socket: "/gate/.s.PGSQL.5432", close: async () => {} }),
+    openLane: async () => ({ socketPath: "/gate/.s.PGSQL.5432", close: async () => {} }),
     close: async () => {},
   }),
 }));
@@ -205,12 +206,8 @@ async function launch(
     manifest: section.manifest,
     entry: packagePath(section.entry),
     configSchemas: section.configSchemas,
-    sandbox: {
-      engineUrl: "http://engine-proxy",
-      image: "fixture",
-      packageRoot: root,
-      packageFiles: new Map(),
-    },
+    backend: testEngineBackend({ image: "fixture", socketDir: dir }),
+    package: { root: root, files: new Map() },
     postgres: { kind: "socket", path: "/db/.s.PGSQL.5432", port: 5432 },
     credential: {
       login: "test",
@@ -223,6 +220,7 @@ async function launch(
       },
     },
     databaseTimeouts: { statementMs: 60000, idleInTransactionMs: 30000 },
+    session: "test-host",
     socketDir: dir,
     rls: "enforce",
     signal: lifecycle.signal,

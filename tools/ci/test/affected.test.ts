@@ -204,6 +204,32 @@ describe("planFromFiles: by diff", () => {
     expect(plan("packages/kernel/test/kernel.test.ts").testDirs).not.toContain("apps/web");
   });
 
+  it("runs the personal launcher and required storage tests on the Docker runner", () => {
+    for (const file of [
+      "docker/test/personal-smoke.sh",
+      "docker/personal-store/slot.c",
+      "packages/testing/test/personal-storage.container.test.ts",
+      "packages/testing/fixtures/extensions/isolation-object-store/src/index.ts",
+    ]) {
+      expect(plan(file).docker, file).toBe(true);
+    }
+    expect(plan("tools/release/src/personal-manifest.ts")).toMatchObject({
+      all: false,
+      docker: true,
+    });
+    expect(plan("tools/release/src/unrelated.ts").docker).toBe(false);
+    const workflow = readFileSync(
+      new URL("../../../.github/workflows/ci.yml", import.meta.url),
+      "utf8",
+    );
+    const docker = workflow.split("\n  docker:\n")[1]?.split(/\n {2}[a-z-]+:\n/)[0] ?? "";
+    expect(docker).toContain("sh docker/test/personal-smoke.sh");
+    expect(docker).toContain("pnpm exec tsc -b packages/plugin-tools packages/testing");
+    expect(docker).toContain(
+      "CAPYBARA_TEST_PERSONAL_STORAGE=1 pnpm exec vitest run --project testing-container --maxWorkers=1 packages/testing/test/personal-storage.container.test.ts",
+    );
+  });
+
   it("docker: the images' inputs (CLI and web closures) and the plugin the smoke test installs", () => {
     for (const f of [
       "apps/capybara/src/cli.ts",
@@ -402,11 +428,11 @@ describe("planFromFiles: by diff", () => {
     expect(plan("docs/config.md").testDirs).toEqual(["tools/checks"]);
   });
 
-  it("release.yml runs only tools/release, whose workflow tests read it", () => {
+  it("release.yml selects release tests and the personal launcher smoke", () => {
     expect(plan(".github/workflows/release.yml")).toMatchObject({
       all: false,
       testDirs: ["tools/checks", "tools/release"],
-      docker: false,
+      docker: true,
       e2e: false,
     });
   });
@@ -579,6 +605,14 @@ describe("isolationLoadPlan", () => {
         "docker/kernel.Dockerfile",
       ]),
     ).toMatchObject({ run: true, tier: "smoke" });
+  });
+
+  it.each([
+    "packages/testing/test/storage-gateway.ts",
+    "packages/testing/test/personal-storage/gates.ts",
+  ])("runs both storage suites for a shared gateway change in %s", (file) => {
+    expect(plan(file).docker).toBe(true);
+    expect(pr([file])).toMatchObject({ run: true, tier: "smoke" });
   });
 
   it.each(FULL_LOAD_INPUTS)("runs the full ci profile on a PR that touches %s", (glob) => {

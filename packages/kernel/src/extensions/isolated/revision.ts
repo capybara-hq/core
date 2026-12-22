@@ -16,7 +16,6 @@ import {
   type Directory,
   type ExtensionManifest,
   type ExtensionPointRef,
-  ExtensionPointUnavailableError,
   extensionPointRefs,
   type FilePreviewProvider,
   HOOKS_AVAILABLE,
@@ -271,7 +270,7 @@ import {
 } from "./lanes.js";
 import type { IsolationObserver } from "./metrics.js";
 import { bindIsolatedModelProvider, isolatedModelLanes } from "./model-lane.js";
-import { StorageBinding, storageAdapter } from "./object-store-broker.js";
+import { StorageBinding, storageAdapter, storageInvocation } from "./object-store-broker.js";
 import { IsolatedDbCredential, refusalWarnings } from "./pg-credential.js";
 import {
   PgUpstreamAuthError,
@@ -284,6 +283,7 @@ import { PushBroker, PushDeliveryBinding } from "./push-broker.js";
 import { IsolatedRpcError, MAX_RPC_LEASE_MS } from "./rpc.js";
 import { reviewedStorageConfig, StorageClients } from "./s3-transport.js";
 import { SANDBOX_POSTGRES_DIR } from "./sandbox.js";
+import type { PersonalStorageAdmission } from "./storage-admission.js";
 import type { StorageReadiness } from "./storage-readiness.js";
 import { type ServiceEventDispatch, TargetExchange } from "./target-exchange.js";
 
@@ -803,8 +803,15 @@ interface RevisionOptions {
    * SQL): only then does an invocation's request carry a database lease (#1519).
    */
   declaresTables?: boolean | undefined;
-  /** `postgresSocket`: `extensionHost.isolation.postgresSocket`, absent for a TCP upstream. */
-  sandbox: IsolatedLaneOptions["sandbox"] & { postgresSocket?: string | undefined };
+  /** The host's sandbox backend, the extension host incarnation and the reviewed package tree. */
+  backend: IsolatedLaneOptions["backend"];
+  profile?: IsolatedLaneOptions["profile"];
+  /** Verify the dedicated login, but never construct a PostgreSQL lane for this provider. */
+  deploymentOnly?: boolean;
+  session: IsolatedLaneOptions["session"];
+  package: IsolatedLaneOptions["package"];
+  /** `extensionHost.isolation.postgresSocket`, absent for a TCP upstream. */
+  postgresSocket?: string | undefined;
   /**
    * `net.allowInsecureLoopback` as loaded: a loopback PostgreSQL without TLS (dev and tests only;
    * `pg-upstream-target.ts`).
@@ -842,6 +849,7 @@ interface RevisionOptions {
   roles: readonly ServingRole[];
   broker: Omit<BrokerOptions, "ctx" | "redactLog" | "revision">;
   storageGate?: StorageReadiness | undefined;
+  storageAdmission?: PersonalStorageAdmission | undefined;
   authorize: (
     orgId?: string,
     storage?: { signal: AbortSignal | undefined },
@@ -915,6 +923,8 @@ async function verifyDatabase(options: RevisionOptions, upstream: UpstreamTarget
 
 /** A manifest whose setup only installs reviewed kernel adapters and whose dispose closes its lanes. */
 export async function isolatedRevision(options: RevisionOptions): Promise<ExtensionManifest> {
+  if (Boolean(options.deploymentOnly) !== Boolean(options.storageAdmission))
+    throw new IsolatedRpcError("refused");
   assertIsolatedSection(options.section, options.grant);
   // a model provider binds to the reviewed archive, never to a child descriptor or a test pin
   const model = isolatedModelLanes(
@@ -947,14 +957,14 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
     )
       throw new IsolatedRpcError("refused");
   }
-  const { postgresSocket, ...sandbox } = options.sandbox;
   // a configuration that would reach PostgreSQL without verified TLS refuses the start here
   const upstream = await resolveUpstreamTarget({
     url: identity.url,
-    socket: postgresSocket,
+    socket: options.postgresSocket,
     allowInsecureLoopback: options.allowInsecureLoopback ?? false,
   });
   await verifyDatabase(options, upstream);
+  options.profile?.assertFresh();
   const database = new URL(identity.url);
   // The password stays in the host: the gate logs in upstream with it, the child gets tokens.
   const childUrl = childSocketUrl(identity.url, upstream.port);
@@ -1073,8 +1083,11 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
       // abort-any(cached): built once per revision setup; lives as long as the instance
       const instance = new IsolatedLanes({
         ...(model && { modelProvider: model }),
-        sandbox,
-        postgres: upstream,
+        backend: options.backend,
+        profile: options.profile,
+        session: options.session,
+        package: options.package,
+        postgres: options.deploymentOnly ? undefined : upstream,
         revision: options.revision,
         socketDir: options.socketDir,
         manifest: section.manifest,
@@ -1167,6 +1180,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
             deviceEngines: options.deviceEngines,
             network: options.broker.network,
             storageGate: options.storageGate,
+            storageAdmission: options.storageAdmission,
             deploymentSchema: config?.deployment,
           },
         );
@@ -1580,6 +1594,7 @@ async function bind(
     network,
     deploymentSchema,
     storageGate,
+    storageAdmission,
     readOrgAdmissionPolicy,
     webFetchMaxChars,
     codecSinkBudget,
@@ -1595,6 +1610,7 @@ async function bind(
     | "deviceEngines"
     | "policyInputBudget"
     | "storageGate"
+    | "storageAdmission"
   > & {
     pushBroker: PushBroker | undefined;
     network: RevisionOptions["broker"]["network"];
@@ -1904,9 +1920,10 @@ async function bind(
               codecCall?.device ? grant.authoritySignal : undefined,
             ])
           : undefined;
+      const signal = caller?.signal ?? grant.signal;
+      const detachStorage = codecCall?.storage?.watchCancellation(signal);
       try {
         codec?.remainingMs();
-        const signal = caller?.signal ?? grant.signal;
         // Scheduling identity comes only from trusted tool dispatch metadata. Callback
         // arguments and child frames cannot choose the account or root conversation bucket.
         const scope: Invocation = {
@@ -2144,6 +2161,7 @@ async function bind(
         return (await lanes.invoke(id, args, scope)) as T;
       } finally {
         const end = () => {
+          detachStorage?.();
           caller?.dispose();
           admitted.release();
         };
@@ -2169,6 +2187,7 @@ async function bind(
         codec.complete();
         return value;
       } finally {
+        codecCall?.storage?.finishedCodec();
         if (codecCall?.device?.hold) codecCall.device.hold.release(() => codec.close());
         else codec.close();
         if (gatewaySettled) await settleGateway(gatewaySettled);
@@ -3261,6 +3280,8 @@ async function bind(
       const call: Parameters<typeof storageAdapter>[1] = async (op, signal, io) => {
         if (!storageGate || (!storageGate.isProbe(signal) && !storageGate.ready()))
           throw new IsolatedRpcError("refused");
+        if (storageAdmission && op.method === "put" && storageGate.isProbe(signal))
+          throw new IsolatedRpcError("refused");
         const generation = ctx.config;
         const config = reviewedStorageConfig(deploymentSchema, generation);
         const owner = clients.acquire(config, generation);
@@ -3280,9 +3301,10 @@ async function bind(
           },
           owner.stop.signal,
           codecSinkBudget,
+          storageAdmission,
         );
-        try {
-          return await send(
+        return storageInvocation(storage, signal, owner.stop.signal, () =>
+          send(
             id,
             [],
             { config: {}, signal },
@@ -3295,18 +3317,8 @@ async function bind(
                 storage,
               },
             },
-          );
-        } catch (error) {
-          // Only host-observed backend failures can request a retry. The child
-          // sees the same opaque RPC failure for every vendor error.
-          if (storage.retryable)
-            throw new ExtensionPointUnavailableError(
-              "storage.unavailable: temporary object storage failure",
-            );
-          throw error;
-        } finally {
-          await storage.close();
-        }
+          ),
+        );
       };
       storageGate?.bind(
         (signal) => call({ method: "list", prefix: "deployment/.readiness/", limit: 1 }, signal),

@@ -96,6 +96,7 @@ export interface ExtensionInstallRow {
 
 /** 期望启用的安装记录（各副本据此同步并加载）。 */
 export interface DesiredExtension {
+  personalStorage?: import("./personal-storage.js").PersonalStorageIdentity;
   name: string;
   sha256: string;
   version: string;

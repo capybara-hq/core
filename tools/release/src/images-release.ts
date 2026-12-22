@@ -132,6 +132,7 @@ export function imageOutputs(plan: ImagePlan): string {
   const outputs: Record<string, string> = {
     version: plan.version,
     push: String(plan.push),
+    all_tagged: String(plan.allTagged === true),
     latest: String(plan.latest),
     build: String(plan.build.length > 0),
     matrix: JSON.stringify(plan.build),

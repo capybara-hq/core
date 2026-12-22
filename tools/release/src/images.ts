@@ -69,6 +69,13 @@ export const IMAGES: readonly ImageTarget[] = [
     target: "extension-runtime",
     cache: "kernel",
   },
+  {
+    image: "capybara-personal-store",
+    dockerfile: "docker/kernel.Dockerfile",
+    roles: "",
+    target: "personal-store",
+    cache: "kernel",
+  },
 ];
 
 export const imageRef = (image: string) => `${REGISTRY}/${NAMESPACE}/${image}`;
@@ -122,6 +129,8 @@ export interface PlannedImage extends ImageTarget {
 }
 
 export interface ImagePlan {
+  /** Eligible for same-run evidence recovery. Never true on dry runs or closed release gates. */
+  allTagged?: boolean;
   version: string;
   /** Push to ghcr.io (false: build only, or nothing to do). */
   push: boolean;
@@ -224,7 +233,7 @@ export function planImages(input: PlanImagesInput): ImagePlan {
     build.length === 0
       ? `every image already has tag ${version}`
       : `missing tag ${version}: ${build.map((t) => t.image).join(", ")}`;
-  return { version, push: build.length > 0, latest, build, reason };
+  return { version, push: build.length > 0, allTagged: build.length === 0, latest, build, reason };
 }
 
 /** Follows a registry `Link: <...>; rel="next"` header (relative to the registry). */

@@ -15,6 +15,7 @@ import { liveDelegation } from "../../src/devices/live-delegation.js";
 import type { Account, AccountsService } from "../../src/identity/accounts.js";
 import { SessionService } from "../../src/identity/sessions.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { GracefulShutdown } from "../../src/infra/lifecycle/graceful-shutdown.service.js";
 import { credentialRedisKey } from "../../src/infra/throttler/credential-throttler.js";
 import { NAMED_THROTTLERS } from "../../src/infra/throttler/named-throttlers.js";
 import { createLogger } from "../../src/log.js";
@@ -1063,7 +1064,7 @@ describe("M2 收尾：登录限流按登录名 + IP、改密码吊销 PAT、守�
     expect(row.revoked_at).not.toBeNull();
   });
 
-  it("PG 断开时访问 @Public 路由并携带 Cookie → 500（不是被当作匿名放行）", async () => {
+  it("fails closed on a public route when session lookup fails and stops on database loss", async () => {
     const fixture = await createFreshDatabase(pgc.url);
     const kk = await buildKernel(
       KernelConfigSchema.parse({
@@ -1083,7 +1084,6 @@ describe("M2 收尾：登录限流按登录名 + IP、改密码吊销 PAT、守�
         password: PW,
         displayName: "Bob",
       });
-      await brk.destroy();
       const jar = cookieJar();
       const res = await asUser(
         kk.http,
@@ -1093,11 +1093,20 @@ describe("M2 收尾：登录限流按登录名 + IP、改密码吊销 PAT、守�
       const cookie = jar.header() as string;
       const up = await kk.http.inject({ method: "GET", url: "/healthz", headers: { cookie } });
       expect(up.statusCode).toBe(200);
-      await fixture.drop();
+      // Break session lookup without racing the profile heartbeat on the same database.
+      await sql`ALTER TABLE capybara.sessions RENAME TO sessions_unavailable`.execute(brk);
       const down = await kk.http.inject({ method: "GET", url: "/healthz", headers: { cookie } });
       expect(down.statusCode).toBe(500);
-      // 不带 Cookie 的公开路由不受影响
       expect((await kk.http.inject({ method: "GET", url: "/healthz" })).statusCode).toBe(200);
+
+      // A full outage also prevents lease renewal and must close the HTTP server.
+      const closed = new Promise<void>((resolve) => {
+        kk.app.get(GracefulShutdown).closeLast(async () => resolve());
+      });
+      await brk.destroy();
+      await fixture.drop();
+      await closed;
+      expect(kk.port).toBeUndefined();
     } finally {
       await kk.close();
       await brk.destroy().catch(() => {});
