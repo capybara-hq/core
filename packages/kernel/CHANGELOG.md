@@ -1,5 +1,19 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.219
+
+### Minor Changes
+
+- 36a24b6: Run the release-pinned personal object store in dedicated control and deployment slots. Report the responding replica's verified storage readiness separately from general extension isolation.
+- 36a24b6: Bind personal storage approvals to the required release archive and guard serving replicas with a PostgreSQL profile lease. Drain older binaries before enabling the profile or changing the storage pin.
+
+### Patch Changes
+
+- 36a24b6: Build a dedicated personal storage image with a pinned provider, a restricted worker and per-lane retirement receipts.
+- 7781102: Route isolated extension launches through the Engine backend and check session ownership and PostgreSQL socket directory consistency before launch.
+- 6a73df1: Keep the deployment profile lease on its original clocks and timers across renewals so replacing global timers cannot cause a spurious shutdown.
+- fd4c4d7: Reject cancelled storage calls promptly and report unconfirmed multipart cleanup without reopening a retired network client.
+
 ## 0.1.0-rc.218
 
 ### Patch Changes
