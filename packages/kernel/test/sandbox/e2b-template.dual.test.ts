@@ -181,3 +181,17 @@ it("recovers a lost create even when a replay reports a conflict", async () => {
   expect((await run(build.id)).phase).toBe("applied");
   expect(fake.calls.filter((c) => c.idempotencyKey === build.id)).toHaveLength(2);
 });
+
+it("expires an undelivered request and fences a late delivery", async () => {
+  const lost = await a.builds.request(admin);
+  await a.db
+    .updateTable("device_e2b_template_builds")
+    .set({ deadline_at: sql<Date>`clock_timestamp() - interval '1 second'` })
+    .where("id", "=", lost.id)
+    .execute();
+  const next = await b.builds.request(admin);
+  expect(next.id).not.toBe(lost.id);
+  await a.builds.process({ id: lost.id, attempt: 0 });
+  expect((await run(lost.id)).failure).toBe("timeout");
+  expect((await run(next.id)).phase).toBe("applied");
+});

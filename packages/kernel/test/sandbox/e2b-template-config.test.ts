@@ -10,8 +10,10 @@ import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { asPlatform } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
+import { E2bTemplateBuilds } from "../../src/sandbox/e2b-template/builds.js";
 import { E2bTemplateConfig } from "../../src/sandbox/e2b-template/config.js";
 import { E2B_RECIPE_DIGEST } from "../../src/sandbox/e2b-template/recipe.js";
+import { E2bTemplateStatus } from "../../src/sandbox/e2b-template/status.js";
 import { accountsFor } from "../helpers/identity.js";
 import { PW, startKernel, type TestKernel } from "../helpers/runs.js";
 
@@ -157,4 +159,16 @@ it("builds before activation, fences key rotation and applies only with current 
     build.config_version = current.configVersion;
     expect(await apply(admin.id)).toBe(true);
     expect(await config.availability()).toMatchObject({ alias: build.alias });
+    const builds = k.app.get(E2bTemplateBuilds);
+    const status = k.app.get(E2bTemplateStatus);
+    const request = await builds.request(admin.id);
+    await db
+      .updateTable("device_e2b_template_builds")
+      .set({ phase: "ready", step: "apply" })
+      .where("id", "=", request.id)
+      .execute();
+    expect((await status.get()).state).toBe("building");
+    expect((await builds.request(admin.id)).id).toBe(request.id);
+    await builds.process({ id: request.id, attempt: 0 });
+    expect(await status.get()).toMatchObject({ state: "ready", alias: request.alias });
   }));

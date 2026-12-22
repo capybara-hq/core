@@ -39,12 +39,23 @@ export class E2bTemplateBuilds {
     await this.admins.lockAndAuthorize(requestedBy);
     const config = await this.config.read();
     if (!config) throw new E2bTemplateUnavailableError();
+    // Even a delivery that exhausted its retries before claim must not block future clicks.
     const active = await this.db
       .selectFrom(table)
       .selectAll()
-      .where("phase", "in", ["requested", "submitted", "building"])
+      .select(sql<boolean>`deadline_at <= clock_timestamp()`.as("expired"))
+      .where((eb) =>
+        eb.or([
+          eb("phase", "in", ["requested", "submitted", "building"]),
+          eb("step", "=", "apply"),
+        ]),
+      )
+      .forUpdate()
       .executeTakeFirst();
-    if (active) return active;
+    if (active) {
+      if (!active.expired) return active;
+      await this.update(active, active.step === "apply" ? { step: "done" } : failed("timeout"));
+    }
     const prefix = `capybara-${E2B_RECIPE_DIGEST.slice(0, 12)}-`;
     const { count } = await this.db
       .selectFrom(table)
@@ -136,7 +147,11 @@ export class E2bTemplateBuilds {
       .forUpdate()
       .executeTakeFirst();
     if (!row || row.step === "done") return;
-    if (row.step === "apply") return row;
+    if (row.step === "apply") {
+      if (!row.expired) return row;
+      await this.update(row, { step: "done" });
+      return;
+    }
     if (row.expired) {
       await this.update(row, failed("timeout"));
       return;
