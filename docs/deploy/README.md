@@ -1146,9 +1146,10 @@ Rollout steps: [release.md](release.md#permission-model-rollout).
     incomplete multipart uploads.
 - **Changing storage settings or credentials.** The same drain checks apply with
   or without a version upgrade. Quiesce uploads, explicitly withdraw cleanup with
-  `cleanupOnly` on the old release and stop all replicas. Wait for profile leases
-  to clear. Automatic disablement does not count as explicit withdrawal. Every
-  outstanding reservation blocks rotation, even after its deadline.
+  `cleanupOnly` on the old release and finish any admin writes below. Stop all replicas
+  and wait for profile leases to clear. Automatic disablement does not count as
+  explicit withdrawal. Every outstanding reservation blocks rotation, even after
+  its deadline.
   - For `pending`, let the original owners finish and release their reservations.
     Check the object store for incomplete uploads. Approval rechecks the drain
     under lock. Do not repeat a withdrawal against a disabled binding.
@@ -1162,6 +1163,17 @@ Rollout steps: [release.md](release.md#permission-model-rollout).
     Require a clean drain before rotating. If you cannot verify the old settings
     or account for outstanding uploads, keep rotation blocked. Never clear tracking
     rows or edit epochs by hand.
+  - For settings stored in PostgreSQL, keep one admin API replica available to
+    save or clear the settings after explicit withdrawal, with uploads quiesced.
+    Then stop that replica too. Each committed configuration change advances the
+    epoch. Pure configuration writes preserve the original withdrawal for the
+    drain check. Grant, installation or profile changes and bulk resets invalidate
+    that proof.
+    Read inventory and review again after the last write, even if you restored
+    the previous values. An earlier review epoch will be rejected.
+    If settings were changed before withdrawal, restore the exact previous
+    stored and startup settings while the admin API is still available. Follow
+    the same-configuration recovery above before attempting a new rotation.
   - For a same-version change after drain, run `capybara bootstrap review` with
     the new settings and `capybara bootstrap approve --review-hash <hash>
     --cleanup-epoch <epoch>` using that review. Start only matching replicas.

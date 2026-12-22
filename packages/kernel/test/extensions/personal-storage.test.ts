@@ -100,6 +100,7 @@ describe("personal storage", () => {
       key_id: "private",
       credential_generation: "42",
       unknown_through: "0",
+      withdrawn_epoch: null,
       batch: "batch",
       tree_digest: "tree",
       cause: "whole",

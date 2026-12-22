@@ -13,7 +13,13 @@ import { STORAGE_PLUGIN } from "./personal-storage.js";
 type Policy = Selectable<StorageCleanupPolicyTable>;
 export type CleanupBinding = Omit<
   Policy,
-  "singleton" | "epoch" | "credential_generation" | "unknown_through" | "state" | "cause"
+  | "singleton"
+  | "epoch"
+  | "credential_generation"
+  | "unknown_through"
+  | "withdrawn_epoch"
+  | "state"
+  | "cause"
 >;
 export type CleanupFence = Pick<
   Policy,
@@ -324,14 +330,14 @@ export class StorageCleanupPolicy {
   }
 
   // Both review paths hold the profile and policy locks after pruning leases.
-  // Withdrawal increments the epoch once. A swept attempt leaves uncertainty for
-  // the preceding epoch, and any remaining row still needs its owner's release.
+  // Config writes may have advanced the epoch since withdrawal. Check the
+  // original epoch for swept attempts and require every owner to release its row.
   private async requireDrainedWithdrawal(p: Policy) {
     const db = this.kdb.db;
     requireProof(
       p.state === "disabled" &&
-        p.cause === "withdrawal" &&
-        BigInt(p.unknown_through) < BigInt(p.epoch) - 1n &&
+        p.withdrawn_epoch !== null &&
+        BigInt(p.unknown_through) < BigInt(p.withdrawn_epoch) &&
         !(await db
           .selectFrom("extension_profile_leases")
           .select("incarnation")
@@ -391,6 +397,7 @@ export class StorageCleanupPolicy {
         ...binding,
         state,
         cause: "approval",
+        withdrawn_epoch: null,
         epoch: sql`epoch+1`,
         credential_generation: sql`credential_generation+1`,
       })
@@ -417,7 +424,12 @@ export class StorageCleanupPolicy {
     requireProof(p && p.state !== "disabled" && sameFence(p, f));
     const next = await this.kdb.db
       .updateTable("extension_storage_cleanup_policy")
-      .set({ state: "disabled", cause: "withdrawal", epoch: sql`epoch+1` })
+      .set({
+        state: "disabled",
+        cause: "withdrawal",
+        withdrawn_epoch: p.epoch,
+        epoch: sql`epoch+1`,
+      })
       .where("epoch", "=", f.epoch)
       .returning("epoch")
       .executeTakeFirstOrThrow();

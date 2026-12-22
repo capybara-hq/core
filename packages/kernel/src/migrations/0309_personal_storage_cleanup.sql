@@ -20,6 +20,9 @@ CREATE TABLE IF NOT EXISTS extension_storage_cleanup_policy (
   epoch bigint NOT NULL DEFAULT 1 CHECK (epoch > 0),
   state text NOT NULL CHECK (state IN ('pending','installing','enabled','whole','disabled')),
   cause text NOT NULL CHECK (cause <> ''),
+  -- Original epoch of a cleanup-only withdrawal, independent of later config fences.
+  withdrawn_epoch bigint CHECK (withdrawn_epoch IS NULL OR
+    (state='disabled' AND cause IN ('withdrawal','credential') AND withdrawn_epoch > 0 AND withdrawn_epoch < epoch)),
   unknown_through bigint NOT NULL DEFAULT 0 CHECK (unknown_through >= 0)
 );
 
@@ -78,7 +81,8 @@ BEGIN
     -- Preserve the existing immediate grant-epoch bump on TRUNCATE. The whole
     -- cleanup binding is invalid even when the table contained no matching row.
     -- A cascading statement visits multiple tables, possibly with constraints
-    -- already immediate. A single conservative credential fence covers them all.
+    -- already immediate. A single credential fence covers them all. The transaction
+    -- marker also distinguishes a bulk reset from ordinary config writes at settlement.
     IF current_setting('capybara.storage_truncated',true) IS DISTINCT FROM txid_current()::text THEN
       PERFORM set_config('capybara.storage_truncated',txid_current()::text,true);
       INSERT INTO extension_storage_cleanup_changes(kind) VALUES ('credential');
@@ -194,7 +198,12 @@ BEGIN
     ELSIF 'credential' = ANY(kinds) THEN
       reason := 'credential';
     END IF;
+    -- Only isolated credential changes preserve an existing withdrawal. Mixed
+    -- transactions invalidate it even when the final reason is credential.
     UPDATE extension_storage_cleanup_policy SET state=transition, cause=reason,
+      withdrawn_epoch=CASE WHEN current_setting('capybara.storage_truncated',true) IS DISTINCT FROM txid_current()::text
+                            AND array_remove(kinds,'credential')=ARRAY[]::text[]
+                           THEN p.withdrawn_epoch ELSE NULL END,
       epoch=epoch+CASE WHEN transition='whole' THEN 0 ELSE 1 END,
       credential_generation=credential_generation+CASE WHEN 'credential'=ANY(kinds) THEN 1 ELSE 0 END
     WHERE singleton;

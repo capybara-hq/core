@@ -8,6 +8,7 @@ import { Client } from "pg";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
+import { orgCatalogDrift } from "../../src/erasure/org-catalog.js";
 import { PluginInstallLock } from "../../src/extensions/locks.js";
 import { ensureMigrated } from "../../src/extensions/migrate-lock.js";
 import { lockRevocationGeneration } from "../../src/extensions/permissions.service.js";
@@ -47,8 +48,12 @@ async function fixture(upgrade = false) {
       }
       await migrate(fresh.url, { schema: "capybara", dir });
     }
-    await migrate(fresh.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
-    if (upgrade) await migrate(fresh.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
+    const options = { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR };
+    const { applied } = await migrate(fresh.url, options);
+    if (upgrade) {
+      expect(applied[0]).toBe("0309_personal_storage_cleanup.sql");
+      expect((await migrate(fresh.url, options)).applied).toEqual([]);
+    }
     const db = createDb(fresh.url, 4);
     resources.defer(() => db.destroy());
     const { db: kdb, txHost, xactLock } = databaseHandles(db, createLogger("error"));
@@ -173,6 +178,7 @@ it("requires the observed personal generation even after a generic reopen", asyn
 
 it("upgrades 0308 twice, admits only after first promotion and spends a pre-existing reservation once", async () => {
   await using f = await fixture(true);
+  expect(await orgCatalogDrift(f.kdb.db)).toBeUndefined();
   expect(await f.store.current()).toBeUndefined();
   const pending = await f.approve();
   expect(pending.state).toBe("pending");
@@ -500,6 +506,35 @@ it("denies missing, stale or mismatched admission and a second claim from anothe
   await expect(attempt.claim()).rejects.toThrow(CleanupFenceError);
   await attempt.finish();
 });
+
+it.each(["mixed", "truncate"])(
+  "discards withdrawal proof on a %s authority reset",
+  async (kind) => {
+    await using f = await fixture();
+    const p = await f.live();
+    await f.txHost.run(() => f.store.withdraw(p));
+    expect((await f.policy()).withdrawn_epoch).toBe(p.epoch);
+    if (kind === "truncate") {
+      await f.txHost.run(async () => {
+        await sql`truncate capybara.extension_revision_grant_orgs`.execute(f.kdb.db);
+        await sql`truncate capybara.extension_revision_grant_orgs`.execute(f.kdb.db);
+      });
+    } else {
+      await f.txHost.run(async () => {
+        await sql`insert into capybara.extension_deployment_configs(plugin) values ('object-store-s3')`.execute(
+          f.kdb.db,
+        );
+        await f.grants.revokeKeys(revision, [aliasKey], null);
+      });
+    }
+    expect(await f.policy()).toMatchObject({
+      state: "disabled",
+      epoch: "3",
+      credential_generation: "2",
+      withdrawn_epoch: null,
+    });
+  },
+);
 
 it("preserves global truncation semantics and withdraws cleanup on a bulk reset", async () => {
   await using f = await fixture();

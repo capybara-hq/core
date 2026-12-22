@@ -3048,6 +3048,7 @@ it("withdraws only the observed storage authority across session, platform and t
       credential_tag: "d".repeat(64),
       state,
       epoch,
+      withdrawn_epoch: null,
       cause: "approval",
     };
     await db

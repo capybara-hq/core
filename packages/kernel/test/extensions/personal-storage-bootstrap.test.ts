@@ -14,6 +14,7 @@ import { openCatalogCli } from "../../src/catalog/cli.js";
 import { migrate } from "../../src/db/migrator.js";
 import * as manifests from "../../src/extensions/bootstrap-manifest.js";
 import { bootstrapPinInputs, freshBootstrapReview } from "../../src/extensions/bootstrap-review.js";
+import { ExtensionDeploymentConfigService } from "../../src/extensions/deployment-config.js";
 import { DeploymentProfileLease, ProfileStore } from "../../src/extensions/deployment-profile.js";
 import { PersonalStorageAdmission } from "../../src/extensions/isolated/storage-admission.js";
 import { ensureMigrated } from "../../src/extensions/migrate-lock.js";
@@ -24,6 +25,7 @@ import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { asPlatform } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
+import { accountsFor } from "../helpers/identity.js";
 import { bootstrapFixture, pluginTgz } from "../helpers/plugin-packages.js";
 import { runConfig } from "../helpers/runs.js";
 
@@ -44,6 +46,8 @@ const scenarios = [
   "reopen-private",
   "rotate-public",
   "rotate-private",
+  "stored-public",
+  "stored-private",
   "same-public",
   "same-private",
   "unknown-public",
@@ -421,6 +425,76 @@ it.each(scenarios)(
             .select("incarnation")
             .executeTakeFirstOrThrow();
           const oldUpload = await store.reserve({ ...enabled, ...ownerLease }, 60000);
+          const configWriter = async () => {
+            const actor = await accountsFor(db.db).createLocal({
+              login: "root",
+              displayName: "Root",
+              password: "Personal-test-123!",
+              superAdmin: true,
+            });
+            const configs = cli.app.get(ExtensionDeploymentConfigService);
+            return {
+              write: () =>
+                configs.put(name, { publicEndpoint: "https://files.example.test" }, actor.id),
+              clear: () => configs.clear(name, actor.id),
+            };
+          };
+          if (scenario.startsWith("stored-")) {
+            const writer = await configWriter();
+            try {
+              const withdrawn = await store.txHost.run(() => store.withdraw(enabled));
+              await oldUpload.finish();
+              await incumbent.stop(true);
+              expect(await store.drain(enabled.epoch)).toBe("drained");
+              const approve = async (epoch: string) => {
+                const fresh = await service.review(inputs);
+                return service.approve(inputs, fresh.hash, "cli", { cleanupEpoch: epoch });
+              };
+              let prior = withdrawn.epoch;
+              for (const update of [writer.write, writer.clear, writer.write]) {
+                await update();
+                const current = await policy();
+                expect(current).toMatchObject({
+                  state: "disabled",
+                  cause: "credential",
+                  withdrawn_epoch: enabled.epoch,
+                  epoch: String(BigInt(prior) + 1n),
+                });
+                const before = await snapshot();
+                await expect(approve(prior)).rejects.toMatchObject({ code: "stale" });
+                expect(await snapshot()).toEqual(before);
+                prior = current.epoch;
+              }
+              await expect(approve(prior)).resolves.toMatchObject({ cleanup: "approved" });
+              const approved = await policy();
+              expect(approved).toMatchObject({ state: "enabled", withdrawn_epoch: null });
+              expect(approved.credential_tag).not.toBe(enabled.credential_tag);
+              const restarted = await openCatalogCli(config, createLogger("error"));
+              const serving = restarted.app.get(DeploymentProfileLease);
+              try {
+                await serving.start(profile);
+                serving.assertFresh();
+                const local = await db
+                  .selectFrom("extension_profile_leases")
+                  .select("incarnation")
+                  .executeTakeFirstOrThrow();
+                await expect(store.reserve({ ...enabled, ...local }, 60000)).rejects.toThrow(
+                  /cleanup authority/,
+                );
+                const fresh = await store.reserve({ ...approved, ...local }, 60000);
+                await fresh.finish();
+              } finally {
+                await serving.stop(true);
+                await restarted.close();
+              }
+              await writer.clear();
+              await expect(approve((await policy()).epoch)).rejects.toThrow(/cleanup authority/);
+              return;
+            } finally {
+              await oldUpload.finish();
+              await incumbent.stop(true);
+            }
+          }
           const divergent = await openCatalogCli(
             { ...config, extensionConfig: { [name]: { ...storage, bucket: "other-storage" } } },
             createLogger("error"),
@@ -461,6 +535,12 @@ it.each(scenarios)(
                 expect(await store.drain(enabled.epoch)).toBe(
                   scenario === "unknown-public" ? "unknown" : "pending",
                 );
+              }
+              if (scenario !== "same-public") {
+                const writer = await configWriter();
+                await writer.write();
+                await expect(rotate((await policy()).epoch)).rejects.toThrow(/cleanup authority/);
+                await writer.clear();
               }
               const disabled = await policy();
               const before = await snapshot();
