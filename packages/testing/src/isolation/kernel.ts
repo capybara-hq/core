@@ -31,6 +31,8 @@ import {
 import {
   type BootstrapManifest,
   bootstrapFileName,
+  DEVICE_HOST_KEY_PREFIX,
+  DEVICE_SERVICE_NAME_RE,
   extensionPointRefs,
   SDK_VERSION,
 } from "@capybara-hq/plugin-sdk";
@@ -56,7 +58,6 @@ export interface IsolationSeamsInput {
    * `objectStoreFixture` since catalog 15 marks `object-store@1`; they stay accepted until callers
    * stop passing them. `browserFullAccess` lets a plugin's client run in the page beside its
    * isolated server. `deviceProviderFixture` substitutes test archive provenance or enables the device-local test gateway. It never changes placement.
-   * Device full access requires an explicit revision grant outside this harness.
    */
   admission?: Record<string, IsolationTestAdmission>;
   /**
@@ -266,17 +267,36 @@ export function admissionPoints(flags: IsolationTestAdmission | undefined): stri
   return points.length > 0 ? points : undefined;
 }
 
-/**
- * The full-access realms of a reviewed revision the harness does not grant: every realm except
- * `browser` when the plugin's admission says `browserFullAccess`. Empty when
- * the revision can be granted for isolated placement.
- */
+/** Return the realms the test operator has not explicitly acknowledged. */
 export function ungrantedRealms(
   realms: Readonly<Record<string, unknown>>,
   flags: IsolationTestAdmission | undefined,
+  services?: readonly string[],
 ): string[] {
+  if (services !== undefined) {
+    if (!Array.isArray(services) || !services.length)
+      throw new Error("deviceHostServices requires a non-empty array of service names");
+    const expected = new Set<string>();
+    for (const name of services) {
+      if (typeof name !== "string" || !DEVICE_SERVICE_NAME_RE.test(name))
+        throw new Error("deviceHostServices requires valid service names");
+      const key = DEVICE_HOST_KEY_PREFIX + name;
+      if (expected.has(key)) throw new Error(`deviceHostServices: duplicate service ${name}`);
+      expected.add(key);
+    }
+    const actual = realms.device;
+    if (
+      !Array.isArray(actual) ||
+      actual.length !== expected.size ||
+      !Array.from(actual).every((key) => expected.delete(key))
+    )
+      throw new Error(
+        `deviceHostServices (${services.join(", ")}) must match the reviewed device keys exactly (${JSON.stringify(actual ?? [])})`,
+      );
+  }
   return Object.keys(realms)
     .filter((realm) => !(realm === "browser" && flags?.browserFullAccess === true))
+    .filter((realm) => !(realm === "device" && services !== undefined))
     .sort();
 }
 
@@ -298,6 +318,7 @@ export async function grantIsolatedRevisions(
   archives: readonly string[],
   admission: Readonly<Record<string, IsolationTestAdmission>>,
   logger: KernelLogger,
+  deviceHostServices: IsolatedTestKernelInput["deviceHostServices"] = {},
 ): Promise<UngrantedRevision[]> {
   const ungranted: UngrantedRevision[] = [];
   const cli = await openExtensionCli(config, logger, {
@@ -333,7 +354,11 @@ export async function grantIsolatedRevisions(
           ...(points !== undefined && { testIsolatedPoints: points }),
         },
       );
-      const refused = ungrantedRealms(display.execution.realms, flags);
+      const refused = ungrantedRealms(
+        display.execution.realms,
+        flags,
+        Object.hasOwn(deviceHostServices, name) ? deviceHostServices[name] : undefined,
+      );
       if (refused.length > 0) {
         ungranted.push({ plugin: name, realms: refused });
         continue;
@@ -379,6 +404,11 @@ export interface IsolatedTestKernel extends TestKernel {
 }
 
 export interface IsolatedTestKernelInput extends IsolationSeamsInput {
+  /**
+   * Exact host service names acknowledged for device full access per caller archive.
+   * Omit a plugin to refuse device full access. Never grants server or browser access.
+   */
+  deviceHostServices?: Readonly<Record<string, readonly string[]>>;
   /** The running stack ({@link startIsolationStack}). */
   stack: Pick<IsolationStack, "isolation" | "postgresAdminUrl">;
   /** Absolute paths of packed plugin archives (`packPluginArchive`), loaded as config entries. */
@@ -676,12 +706,16 @@ export async function prepareIsolatedKernel(
   cleanups: (() => Promise<unknown>)[],
   supplied?: SuppliedStore,
 ): Promise<PreparedIsolatedKernel> {
+  const deviceHostServices = structuredClone(input.deviceHostServices ?? {});
   assertArchivePaths(input.extensions);
   const extensions = supplied
     ? await stageDeclarations(input.extensions, cleanups)
     : input.extensions;
   const declared = await Promise.all(extensions.map(declaredPlugin));
   const plugins = declared.map((section) => section.name);
+  for (const plugin of Object.keys(deviceHostServices)) {
+    if (!plugins.includes(plugin)) throw new Error(`deviceHostServices: unknown plugin ${plugin}`);
+  }
   if (supplied) {
     const names = new Set([supplied.name]);
     for (const { name, manifest } of declared) {
@@ -744,7 +778,13 @@ export async function prepareIsolatedKernel(
   const logger = createLogger(input.log?.level ?? "error", {
     write: input.log?.write ?? (() => {}),
   });
-  const ungranted = await grantIsolatedRevisions(config, extensions, input.admission ?? {}, logger);
+  const ungranted = await grantIsolatedRevisions(
+    config,
+    extensions,
+    input.admission ?? {},
+    logger,
+    deviceHostServices,
+  );
   if (storage !== undefined) await approveStoragePin(config, storage, seams, logger);
   return {
     plugins,
@@ -789,8 +829,8 @@ export function startedDespiteRefusal(refusal: string): Error {
  * from `admission` and `net` ({@link isolationTestSeams}).
  *
  * Nothing is auto-approved: before the start the harness records an operator grant for each
- * archive that its review places isolated (`browser` full access only with `browserFullAccess`).
- * An archive that needs full access gets no grant, so the kernel's start gate refuses to serve it
+ * archive with isolated server placement and only explicitly acknowledged browser or device keys.
+ * An archive that needs additional full access gets no grant, so the kernel's start gate refuses to serve it
  * and this function throws, naming the realms. After the start it asserts {@link expectIsolated}
  * for every archive and, if one does not run isolated, closes the kernel and throws. `close()`
  * stops the kernel, drops the database and stops what it started.

@@ -18,7 +18,7 @@ const stack = await startIsolationStack({
   stateDir: process.env.ISOLATION_STATE_DIRECTORY!, // the guard state directory
 });
 const { file } = await packPluginArchive("plugins/my-plugin", outDir);
-// throws unless every archive runs isolated (full access is never granted)
+// throws unless every archive runs isolated (the server always runs isolated)
 const kernel = await startIsolatedTestKernel({ stack, extensions: [file] });
 await expectIsolated(kernel, "my-plugin"); // also callable mid-test
 // ... drive the kernel over kernel.http as with startTestKernel ...
@@ -56,14 +56,14 @@ await stack.stop();
     only its Engine API policy to the guard, and nothing from the guard outward).
     It waits until the Engine answers through both;
   - unless `postgres: false`, starts a PostgreSQL whose Unix socket the isolated lanes reach.
-- `startIsolatedTestKernel({ stack, extensions, admission?, net?, config?, redisUrl?, postgres?, log? })`
+- `startIsolatedTestKernel({ stack, extensions, admission?, deviceHostServices?, net?, config?, redisUrl?, postgres?, log? })`
   starts an in-process kernel with `extensionHost.isolation` from the stack and the archives as
   config-declared extensions, **without** `KERNEL_FIXTURE_TRUST`, on a fresh database prepared for
   split roles with row-level security enforced and each plugin's own login.
   - **Nothing is auto-approved** (`extensionPermissions.autoApprove` is off and cannot be turned
     on). Before the start the harness records an operator grant (as `capybara bootstrap approve`
     would) for each archive whose review, on this isolation host and with the admission's fixture
-    points, needs no full access (`browser` only with `browserFullAccess`). An archive that needs
+    points, needs only explicitly acknowledged browser or device access. An archive that needs
     more gets no grant: the kernel refuses to start it and the call throws, naming the realms.
   - After the start it asserts `expectIsolated` for every archive; if one does not run isolated it
     closes the kernel and throws. A returned kernel runs every archive isolated.
@@ -76,6 +76,10 @@ await stack.stop();
     Catalog 20 marks `channel@1` isolatable.
     `browserFullAccess` lets a client entry run in the page beside an isolated server. Nothing widens
     the server realm.
+  - `deviceHostServices: { "local-agents": ["agents"] }` acknowledges device full access for
+    the named host services in that test archive. Each list must match all reviewed device keys
+    exactly. Omission refuses device access. Unknown plugins, duplicates and mismatches fail the
+    test setup. Both harnesses still require device owner consent to run a host service.
   - `net`: `{ hosts: { "api.vendor.example": ["127.0.0.1"] }, ca }` maps reviewed hostnames to
     local fakes (and their TLS CA) for `ctx.net`, the identity broker and push egress; every other
     destination follows the ordinary checks.

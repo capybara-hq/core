@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -26,6 +26,7 @@ import {
 import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { grantIsolatedRevisions } from "../../../testing/src/isolation/kernel.js";
 import { closeKernelApp, kernelAppHttp, kernelAppPort, startKernelApp } from "../../src/app.js";
 import { resolveCapacity, STANDARD_CAPACITY } from "../../src/config/capacity-presets.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
@@ -42,7 +43,11 @@ import { NodeBudgetReader } from "../../src/extensions/isolated/node-budget.js";
 import { resolveUpstreamTarget } from "../../src/extensions/isolated/pg-upstream-target.js";
 import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
-import { fullAccessKey, type RevisionIdentity } from "../../src/extensions/revision-grants.js";
+import {
+  ExtensionRevisionGrants,
+  fullAccessKey,
+  type RevisionIdentity,
+} from "../../src/extensions/revision-grants.js";
 import { ExtensionRevocations } from "../../src/extensions/revocation.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
@@ -346,10 +351,27 @@ beforeAll(async () => {
   await registerTestExtensionNames([EXT, EXT_B, PROVIDER]);
   config.db = await prepareRlsTestDb(config.db);
   const log = createLogger("info", { write: (line) => void logLines.push(line) });
+  // Exercise the same operator review used before either isolated test harness starts.
+  const archives = [join(root, "a.tgz")];
+  expect(await grantIsolatedRevisions(config, archives, {}, log)).toEqual([
+    { plugin: EXT, realms: ["device"] },
+  ]);
+  expect(await grantIsolatedRevisions(config, archives, {}, log, { [EXT]: [SVC] })).toEqual([]);
+  revisionA = {
+    plugin: EXT,
+    version: "1.0.0",
+    sha512: createHash("sha512").update(bytesA).digest("hex"),
+  };
   cli = await openExtensionCli(config, log);
-  // the device realm of the host services comes from each revision's reviewed grant
-  revisionA = (await grantPackageRevision(cli.app as never, bytesA, { host: "available" }))
-    .revision;
+  const reviewed = await asPlatform("inspect the test operator grant", () =>
+    cli.app.get(ExtensionRevisionGrants).get(revisionA),
+  );
+  expect(reviewed).toMatchObject({
+    source: "operator_cli",
+    generation: 1,
+    realms: { device: [HOST_KEY] },
+  });
+  expect(reviewed?.realms.server).toBeUndefined();
   revisionB = (await grantPackageRevision(cli.app as never, bytesB, { host: "available" }))
     .revision;
   await grantPackageRevision(cli.app as never, dialIn, { host: "available" });
