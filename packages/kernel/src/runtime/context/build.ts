@@ -1391,6 +1391,7 @@ export function buildModelRequest(input: BuildModelRequestInput): {
       // Adding an event type fails typecheck here until it is listed with how it renders.
       case "tool_result":
       case "run_started":
+      case "loop_check":
       case "usage":
       case "tool_call_started":
       case "connection_required":

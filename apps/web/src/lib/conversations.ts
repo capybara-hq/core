@@ -378,6 +378,7 @@ type EventBody =
           | "review"
           | "image"
           | "vision"
+          | "loop_check"
           | "suggestion";
         /** A chunked compaction call's 1-based chunk and the calls the compaction attempted. */
         chunk?: number;

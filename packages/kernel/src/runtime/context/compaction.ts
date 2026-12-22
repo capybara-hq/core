@@ -549,7 +549,8 @@ function transcriptLine(e: ConversationEvent, notes: ReadonlyMap<number, string>
     // after the summary (build.ts). Adding an event type fails typecheck until it is listed.
     case "model_call":
     case "run_started":
-    case "usage":
+    case "loop_check":
+      case "usage":
     case "device_paths":
     case "project_root":
     case "run_context":

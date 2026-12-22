@@ -1487,7 +1487,7 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
       ...ModelUsageShape,
       priceSnapshot: PriceSnapshotSchema.optional(),
       purpose: z
-        .enum(["compaction", "title", "web_fetch", "review", "image", "vision", "suggestion"])
+        .enum(["compaction", "title", "web_fetch", "review", "image", "vision", "suggestion", "loop_check"])
         .optional(),
       /**
        * The chunk a chunked compaction call summarised (1-based), with the number of chunks the
@@ -1502,6 +1502,25 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
       callId: z.string().optional(),
     }),
   ),
+  // The auxiliary classifier has its own request and outcome. Neither belongs in
+  // the main model history, including after compaction or during replay.
+  ev("loop_check", z.discriminatedUnion("phase", [
+    z.object({
+      phase: z.literal("dispatch"),
+      step: count,
+      provider: z.string(),
+      model: z.string(),
+      system: z.string(),
+      summary: z.string().max(4096),
+      maxOutputTokens: count,
+      params: z.record(z.string(), z.unknown()),
+    }),
+    z.object({
+      phase: z.literal("result"),
+      step: count,
+      outcome: z.enum(["stuck","progress","invalid","failed","denied","unavailable","unknown"]),
+    }),
+  ])),
   ev("reminder", z.object({ step: count, text: z.string() })),
   /**
    * Who the agent is and the facts of the day (run context spec §3.1), written at run start
