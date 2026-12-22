@@ -599,6 +599,7 @@
       "config_invalid": "配置不正确：",
       "dependency_missing": "请先启用它依赖的扩展。",
       "has_dependents": "还有其他已启用的扩展依赖它。",
+      "e2b_template_unavailable": "请刷新 E2B 模板状态并核对已保存的平台设置，然后重试。",
       "config_readonly": "这个字段由启动配置给出，只读。",
       "config_declared": "同名扩展已由启动配置声明，不能在网页上安装。",
       "required": "这是部署必需的扩展（引导插件）：在每个组织都启用，不能停用或卸载。",

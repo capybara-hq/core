@@ -599,6 +599,7 @@
       "config_invalid": "The config is invalid:",
       "dependency_missing": "Enable the extensions it depends on first.",
       "has_dependents": "Other enabled extensions depend on this extension.",
+      "e2b_template_unavailable": "Refresh the E2B template status and check the saved platform settings before trying again.",
       "config_readonly": "This field comes from the startup config and is read-only.",
       "config_declared": "An extension with this name is declared in the startup config and cannot be installed here.",
       "required": "This extension is required by this deployment (a bootstrap plugin): it is enabled in every organization and cannot be disabled or uninstalled.",
