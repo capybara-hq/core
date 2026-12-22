@@ -320,6 +320,19 @@ export const roleData = z
     z.strictObject({
       ...fields,
       role: z.literal("A"),
+      injection: z
+        .strictObject({
+          mode: z.enum(["initial", "pair", "held", "withdrawal"]),
+          result: z.enum([
+            "observed",
+            "failed",
+            "missed",
+            "watchdog",
+            "rollback_failed",
+            "close_failed",
+          ]),
+        })
+        .optional(),
       slots: z.strictObject({ known: slot, pending: slot }),
     }),
     z.strictObject({ ...fields, role: z.literal("B"), slots: z.strictObject({ lost: slot }) }),

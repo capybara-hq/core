@@ -134,11 +134,11 @@ export function operator(s3: TestS3, orgId: string, gates: MultipartGates) {
   });
   const full = (key: string) => `kernel/${orgId}/${key}`;
   const path = (key: string) => `/${Bucket}/${full(key)}`;
-  async function list(key: string) {
+  async function list(key: string, signal?: AbortSignal) {
     const target = { Bucket, Prefix: full(key) };
     const [objects, uploads] = await Promise.all([
-      client.send(new ListObjectsV2Command(target)),
-      client.send(new ListMultipartUploadsCommand(target)),
+      client.send(new ListObjectsV2Command(target), signal ? { abortSignal: signal } : {}),
+      client.send(new ListMultipartUploadsCommand(target), signal ? { abortSignal: signal } : {}),
     ]).catch(() => {
       throw new Error("Operator inspection failed");
     });
@@ -167,6 +167,37 @@ export function operator(s3: TestS3, orgId: string, gates: MultipartGates) {
     );
     return { known, pending, lost };
   }
+  // Fault deployments may leave A uploads too. Only abort a unique receipt
+  // on its original key. Always inspect all three keys independently.
+  async function disposeControl() {
+    async function cleanup(key: string) {
+      const Key = full(key);
+      const { uploads } = await list(key, AbortSignal.timeout(3000));
+      if (uploads.length) {
+        const UploadId = lostUpload(gates, Bucket, Key, uploads);
+        if (uploads.length !== 1 || !UploadId) throw Error("Ambiguous control upload");
+        const response = await client.send(
+          new AbortMultipartUploadCommand({ Bucket, Key, UploadId }),
+          { abortSignal: AbortSignal.timeout(3000) },
+        );
+        if (response.$metadata.httpStatusCode !== 204) throw Error("Control abort failed");
+      }
+    }
+    try {
+      const keys = [knownKey, pendingKey, lostKey];
+      const removals = await Promise.allSettled(keys.map(cleanup));
+      const final = await Promise.allSettled(
+        keys.map((key) => list(key, AbortSignal.timeout(3000))),
+      );
+      if (
+        removals.some((r) => r.status === "rejected") ||
+        final.some((r) => r.status === "rejected" || r.value.objects || r.value.uploads.length)
+      )
+        throw Error("Control disposal failed");
+    } finally {
+      client.destroy();
+    }
+  }
   async function dispose() {
     try {
       const Key = full(lostKey);
@@ -186,12 +217,22 @@ export function operator(s3: TestS3, orgId: string, gates: MultipartGates) {
       client.destroy();
     }
   }
-  return { path, inspect, dispose };
+  return { path, inspect, dispose, disposeControl };
 }
 
 type ReplicaName = "A" | "B";
 type Inspection = Awaited<ReturnType<ReturnType<typeof operator>["inspect"]>>;
+export type FailedControl = {
+  error: Error;
+  failures: ReadonlySet<string>;
+  gate: ReturnType<typeof gateEvidence> | undefined;
+  create: ReturnType<typeof roleFailureEvidence>;
+  reports: Partial<Record<ReplicaName, Report>>;
+  wire: ReturnType<typeof wireEvidence>;
+  inspection: Inspection | undefined;
+};
 type Observations = {
+  record?: (failure: FailedControl) => void;
   gw: Pick<Gateway, "traffic" | "counts" | "gates">;
   prepare: () => Promise<void>;
   gate: (stage: MarkStage) => Promise<void>;
@@ -377,9 +418,19 @@ export async function collectEvidence(steps: Observations) {
         },
       },
     };
-    throw new Error(
+    const error = new Error(
       `Multipart acceptance failed (${[...failures].sort().join(", ")})\n${JSON.stringify(diagnostic)}`,
     );
+    steps.record?.({
+      error,
+      failures,
+      gate,
+      create: beforeRelease.create?.A,
+      reports,
+      wire: diagnostic.final.wire,
+      inspection,
+    });
+    throw error;
   }
   return result;
 }

@@ -137,6 +137,7 @@ function proofMatches(mode: Control, s: TraceSlot, sent: boolean, unclean: boole
     return (
       s.beforeRelease === "deadline_expired" &&
       f?.reason === "budget_expired" &&
+      f.phase === "reply" &&
       s.trace.coveredBudget &&
       !s.trace.proofBroken &&
       f.ms >= 5000 &&
@@ -148,9 +149,11 @@ function proofMatches(mode: Control, s: TraceSlot, sent: boolean, unclean: boole
   if (f?.reason !== "proof_expired" || s.beforeRelease !== s.terminal.reason) return false;
   if (mode === "initial")
     return (
-      f.states.initial === "pending" && s.trace.waits.install_shared.first?.phase === "initial"
+      f.phase === "initial" &&
+      f.states.initial === "pending" &&
+      s.trace.waits.install_shared.first?.phase === "initial"
     );
-  if (f.states.initial !== "accepted") return false;
+  if (f.phase !== "refresh" || f.states.initial !== "accepted") return false;
   if (mode === "pair")
     return (
       s.trace.waits.install_shared.latest?.phase === "refresh" &&

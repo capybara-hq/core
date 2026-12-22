@@ -14,12 +14,14 @@ import {
 } from "../src/containers.js";
 import { createLocalAccount, testKernelConfigInput, waitFor } from "../src/kernel-helpers.js";
 import { prepareRlsTestDb, registerTestExtensionNames } from "../src/rls-test-db.js";
+import type { FailedControl } from "./personal-storage/acceptance.js";
 import { collectEvidence, driveReplies, operator } from "./personal-storage/acceptance.js";
 import { type Fault, images, type Replica } from "./personal-storage/containers.js";
 import type { GateStage, MarkStage } from "./personal-storage/failure.js";
 import { store } from "./personal-storage/fixture.js";
 import { healthyKey, knownKey, lostKey, pendingKey } from "./personal-storage/gates.js";
 import { readReport } from "./personal-storage/observations.ts";
+import type { Injection } from "./personal-storage/proof-control.ts";
 import {
   browser,
   gateway,
@@ -49,7 +51,7 @@ async function unavailable(r: Replica) {
   expect(await r.ask("admission")).not.toMatchObject({ tier: "in_process" });
 }
 
-async function setup(cleanup: AsyncDisposableStack, trace = false) {
+async function setup(cleanup: AsyncDisposableStack, trace = false, injection?: Injection) {
   expect(process.platform).toBe("linux");
   const dir = await mkdtemp(join(tmpdir(), "ps6-"));
   cleanup.defer(() => rm(dir, { recursive: true, force: true }));
@@ -103,7 +105,7 @@ async function setup(cleanup: AsyncDisposableStack, trace = false) {
   const start = (resources: AsyncDisposableStack, fault?: Fault) =>
     launch(resources, config, fault === "endpoint" ? bad.net : gw.net, socketDir, fault);
   const serving = (role: "A" | "B") =>
-    trace ? launch(cleanup, config, gw.net, socketDir, undefined, role) : start(cleanup);
+    trace ? launch(cleanup, config, gw.net, socketDir, undefined, role, injection) : start(cleanup);
   const a = await serving("A");
   const b = await serving("B");
   expect(a.port).not.toBe(b.port);
@@ -248,6 +250,7 @@ describe.skipIf(process.env.CAPYBARA_TEST_PERSONAL_STORAGE !== "1")(
 async function cancelTransfers(
   stack: Awaited<ReturnType<typeof setup>>,
   wrapDispose?: (dispose: () => Promise<void>) => () => Promise<void>,
+  control?: { mode: Injection; record: (failure: FailedControl) => void },
 ) {
   const { a, b, gw, authorize, revision, s3 } = stack;
   await authorize();
@@ -413,6 +416,19 @@ async function cancelTransfers(
       stage(firstFailure);
       throw new Error("Cancellation barrier failed");
     }
+    if (control?.mode === "initial") {
+      // The holder rolls back directly on guard expiry, independently of
+      // this command queue. Capture the early failure before ID delivery.
+      await waitFor(
+        async () => {
+          if ((await a.ask("holderReleased")) !== true) return false;
+          const { uploads } = await report(a);
+          return uploads.known?.terminal && uploads.pending?.terminal;
+        },
+        REVOCATION_BOUND_MS,
+        "early control settlement",
+      );
+    }
     stage("check pending Create");
     const before = await report(a);
     stage("check pending Create", before);
@@ -432,7 +448,10 @@ async function cancelTransfers(
     idle: (role) => replicas[role].idle(),
     read: (role) => report(replicas[role]),
     inspect: inspector.inspect,
-    dispose: wrapDispose ? wrapDispose(inspector.dispose) : inspector.dispose,
+    ...(control && { record: control.record }),
+    dispose: wrapDispose
+      ? wrapDispose(control ? inspector.disposeControl : inspector.dispose)
+      : inspector.dispose,
   });
   if (!wrapDispose) {
     await using resources = new AsyncDisposableStack();
@@ -464,6 +483,63 @@ if (
       );
       expect(evidence.A.issues).toEqual([]);
       expect(evidence.B.issues).toEqual([]);
+    });
+  });
+}
+
+// Each explicit counterexample owns a fresh deployment. Never turn a
+// failure of the baseline or passive run into an expected failure here.
+const selected = process.env.CAPYBARA_TEST_PERSONAL_STORAGE_CONTROL;
+if (
+  process.env.CAPYBARA_TEST_PERSONAL_STORAGE === "1" &&
+  process.env.CAPYBARA_TEST_PERSONAL_STORAGE_PROOF === "1" &&
+  selected !== undefined
+) {
+  if (
+    selected !== "initial" &&
+    selected !== "pair" &&
+    selected !== "held" &&
+    selected !== "withdrawal"
+  )
+    throw Error("Unknown proof control");
+  const mode: Injection = selected;
+  describe("personal storage fault control", () => {
+    const resources = new AsyncDisposableStack();
+    let stack: Awaited<ReturnType<typeof setup>>;
+    beforeAll(async () => {
+      stack = await setup(resources, true, mode);
+    });
+    afterAll(() => resources.disposeAsync());
+    it(`observes isolated multipart control ${mode}`, async () => {
+      const { diagnose } = await import("./personal-storage/proof-read.ts");
+      const { verdict } = await import("./personal-storage/proof-verdict.ts");
+      let original: FailedControl | undefined;
+      let evidence: Parameters<typeof verdict>[2] | undefined;
+      try {
+        await diagnose(
+          stack.a,
+          stack.b,
+          (wrap) =>
+            cancelTransfers(stack, wrap, {
+              mode,
+              record: (failure) => {
+                original = failure;
+              },
+            }),
+          (value) => {
+            evidence = value;
+            console.log("Multipart control observations", mode, JSON.stringify(value));
+          },
+          mode,
+        );
+      } catch (error) {
+        if (!original || original.error !== error || !evidence) throw error;
+        console.log("Original control acceptance", mode, original.error.message);
+        const issues = verdict(mode, original, evidence);
+        expect(issues).toEqual([]);
+        return;
+      }
+      throw Error("Control did not produce its expected failure");
     });
   });
 }

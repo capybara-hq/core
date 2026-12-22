@@ -1,3 +1,4 @@
+import type { Injection } from "./proof-control.ts";
 import { checkControl, projectDrain, projectTrace, TraceReceiver } from "./proof-report.ts";
 import type { TraceRole } from "./proof-schema.ts";
 
@@ -42,14 +43,23 @@ export async function finalTrace(role: TraceRole, lines: AsyncIterator<string>, 
 }
 
 type Source = { proof: () => ReturnType<typeof finalTrace> };
-export async function inspectRoles(a: Source, b: Source) {
+export async function inspectRoles(a: Source, b: Source, mode: Injection | "clean" = "clean") {
   async function inspect(role: TraceRole, source: Source) {
     const result = await Promise.resolve()
       .then(() => source.proof())
       .catch(() => ({ error: "exited" }) as const);
     const drain = "drain" in result ? projectDrain(result.drain) : "unavailable";
     const trace = projectTrace(role, "trace" in result ? result.trace : result);
-    return { trace, drain, issues: checkControl("clean", role, trace, drain) };
+    const issues = checkControl(mode, role, trace, drain);
+    if (!("error" in trace) && trace.role === "A") {
+      if (
+        mode === "clean"
+          ? trace.injection !== undefined
+          : trace.injection?.mode !== mode || trace.injection.result !== "observed"
+      )
+        issues.push("injection");
+    }
+    return { trace, drain, issues };
   }
   const [A, B] = await Promise.all([inspect("A", a), inspect("B", b)]);
   return { A, B };
@@ -61,10 +71,11 @@ export async function diagnose(
   b: Source,
   run: (wrap: (dispose: Dispose) => Dispose) => Promise<void>,
   publish: (evidence: Awaited<ReturnType<typeof inspectRoles>>) => void,
+  mode: Injection | "clean" = "clean",
 ) {
   let pending: ReturnType<typeof inspectRoles> | undefined;
   function once() {
-    pending ??= inspectRoles(a, b).then((evidence) => {
+    pending ??= inspectRoles(a, b, mode).then((evidence) => {
       publish(evidence);
       return evidence;
     });

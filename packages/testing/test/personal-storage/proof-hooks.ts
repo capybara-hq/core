@@ -30,12 +30,22 @@ export function instrument(target: Target, source: string) {
     case "role.mjs":
       after(
         "const config = KernelConfigSchema.parse(arg.config);",
-        "await __proof.open(arg.traceRole,config.db.url);",
+        "await __proof.open(arg.traceRole,config.db.url,arg.injection);",
+      );
+      after(
+        'admin = await login({ http: kernelAppHttp(app) }, "ps6-admin", arg);',
+        'if(__proof.injection==="withdrawal")await __proof.authorize(await login({http:kernelAppHttp(app)},"ps6-admin",arg));',
+      );
+      before("const response = await admin({", "__proof.control?.arm();");
+      before(
+        "reply({ value: response.statusCode });",
+        "if(response.statusCode===200)__proof.control?.revoked();else __proof.control?.fail();",
       );
       after("multipart.start(arg.hold);", "__proof.watch(arg.hold);");
       before(
         'if (op === "start")',
-        `if(op==="proof"){
+        `if(op==="holderReleased"&&__proof.injection==="initial"){reply({value:__proof.control.released});continue;}
+ if(op==="proof"){
  const {frame,drain}=await __proof.final();
  process.stdout.write("PS6 "+frame+"\\nDRAIN "+drain+"\\n");
  continue;
@@ -217,6 +227,7 @@ export function instrument(target: Target, source: string) {
       after('pool.on("acquire", traceCheckout);', "__proof.pool(pool);");
       break;
     case "net/multipart-exchange.js":
+      before("this.disconnected = true;", "if(!this.disconnected)__proof.disconnect(this.guard);");
       after("req.end();", "if(!create)__proof.handoff(this.guard);");
       before(
         "resolve({ response, receivedAt: performance.now() });",

@@ -148,6 +148,7 @@ export async function images(dir: string, cleanup: AsyncDisposableStack) {
     socketDir: string,
     fault?: Fault,
     traceRole?: "A" | "B",
+    injection?: import("./proof-control.ts").Injection,
   ) {
     if (fault === "wrong pin") await writeFile(join(dir, "wrong-tree"), "0".repeat(64));
     const mounts: string[] = [];
@@ -260,6 +261,7 @@ export async function images(dir: string, cleanup: AsyncDisposableStack) {
     }
     const startup = await ask<Startup>("start", {
       ...(traceRole && { traceRole }),
+      ...(traceRole === "A" && injection && { injection }),
       config: {
         ...config,
         deployment: { id: deployment },

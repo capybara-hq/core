@@ -1,4 +1,5 @@
 import { Client, type Pool, type PoolClient } from "pg";
+import type { Control } from "./proof-control.ts";
 import type { ProofTrace } from "./proof-trace.ts";
 
 type Phase = Parameters<ProofTrace["start"]>[0];
@@ -13,7 +14,7 @@ export type Lock = {
 
 // The SQL classifies the complete bigint advisory key, including the
 // namespace, in this database. Never join edges from different polls.
-export function classify(graph: Lock[], pid: number, captures: Set<number>) {
+export function classify(graph: Lock[], pid: number, captures: Set<number>, holder?: number) {
   const waiting = graph.filter((r) => r.pid === pid && !r.granted);
   const w = waiting[0];
   if (!w || waiting.length !== 1)
@@ -34,7 +35,10 @@ export function classify(graph: Lock[], pid: number, captures: Set<number>) {
     next.length === 1 &&
     m?.kind === "config" &&
     m.mode === "ExclusiveLock" &&
-    m.blockers.some((p) => p !== pid && p !== m.pid && held(p, "config"));
+    m.blockers.some(
+      (p) =>
+        p !== pid && p !== m.pid && (holder === undefined || holder === p) && held(p, "config"),
+    );
   return { wait: "install_shared" as const, chain };
 }
 const query = `
@@ -50,7 +54,35 @@ from pg_locks l left join keys on l.locktype='advisory' and l.objsubid=1
  and l.database=(select oid from pg_database where datname=current_database())
 where (not l.granted and l.pid=any($1::int[])) or keys.kind is not null`;
 
+export function pairedWait(
+  rows: Lock[],
+  live: [number, Active][],
+  mode: "initial" | "pair",
+  holder: number,
+) {
+  const captures = new Set(live.filter(([, v]) => v.phase === "revalidate").map(([pid]) => pid));
+  const phase = mode === "initial" ? "initial" : "refresh";
+  const readers = live.filter(([, v]) => v.phase === phase);
+  if (readers.length !== 2 || new Set(readers.map(([, v]) => v.trace)).size !== 2) return false;
+  const owners = rows.filter(
+    (r) => r.granted && r.mode === "ExclusiveLock" && r.kind === "install",
+  );
+  if (owners.length !== 1) return false;
+  if (mode === "pair") return readers.every(([pid]) => classify(rows, pid, captures, holder).chain);
+  return (
+    rows.some(
+      (r) => r.pid === holder && r.granted && r.mode === "ExclusiveLock" && r.kind === "install",
+    ) &&
+    readers.every(
+      ([pid]) =>
+        classify(rows, pid, captures).wait === "install_shared" &&
+        rows.some((r) => r.pid === pid && !r.granted && r.blockers.includes(holder)),
+    )
+  );
+}
+
 export class Sampler {
+  control?: Control;
   private readonly active = new Map<number, Active>();
   private readonly deadlines = new Map<ProofTrace, number>();
   private timer?: NodeJS.Timeout;
@@ -76,6 +108,7 @@ export class Sampler {
   }
   private lost(reason: NonNullable<Sampler["fault"]>) {
     if (this.stopped) return;
+    this.control?.fail();
     this.fault ??= reason;
     clearTimeout(this.timer);
     for (const t of this.deadlines.keys()) t.gap();
@@ -129,6 +162,13 @@ export class Sampler {
         const live = [...before].filter(
           ([pid, v]) => v === this.active.get(pid) && at < (this.deadlines.get(v.trace) ?? 0),
         );
+        const ctrl = this.control;
+        if (
+          ctrl?.pid !== undefined &&
+          (ctrl.mode === "initial" || ctrl.mode === "pair") &&
+          pairedWait(rows, live, ctrl.mode, ctrl.pid)
+        )
+          ctrl.sampled();
         const captures = new Set(
           live.filter(([, v]) => v.phase === "revalidate").map(([pid]) => pid),
         );

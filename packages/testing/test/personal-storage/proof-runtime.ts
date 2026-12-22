@@ -1,5 +1,14 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Pool } from "pg";
+import {
+  type Admin,
+  binding,
+  Control,
+  connectHolder,
+  type Injection,
+  injections,
+  withdraw,
+} from "./proof-control.ts";
 import { encodeTrace, projectDrain } from "./proof-report.ts";
 import { Sampler } from "./proof-sample.ts";
 import type { TraceRole } from "./proof-schema.ts";
@@ -10,11 +19,13 @@ type Mark = ReturnType<ProofTrace["start"]>;
 type Operation = { trace: ProofTrace; phase: Phase; mark: Mark; body?: boolean; failed?: boolean };
 type Guard = {
   reservation: object;
+  signal?: AbortSignal;
   owners: { active: Set<object>; size: number; drain: (ms: number) => Promise<boolean> };
 };
 type Intent = { epoch: string; present: () => Promise<boolean>; drain: () => Promise<unknown> };
 type Label = "known" | "pending" | "lost";
 type Observed = {
+  label: Label;
   guard: Guard;
   trace: ProofTrace;
   intent: Intent;
@@ -56,9 +67,46 @@ export class PassiveProbe {
   private next: Label | undefined;
   private role: TraceRole | undefined;
   private invalid = false;
-  async open(role: TraceRole, url: string) {
+  control?: Control;
+  injection?: Injection;
+  private original?: Awaited<ReturnType<typeof binding>>;
+  private client?: Admin;
+  async authorize(admin: Admin) {
+    this.original = await binding(admin);
+    this.client = admin;
+  }
+  async open(role: TraceRole, url: string, injection?: Injection) {
     this.role = role;
     await this.sampler.open(url);
+    if (injection === undefined) return;
+    if (role !== "A" || !injections.includes(injection)) throw Error("Unexpected injection");
+    this.injection = injection;
+    const holder =
+      injection === "initial" || injection === "pair"
+        ? await connectHolder(url, () => this.control?.fail())
+        : undefined;
+    this.control = new Control(
+      injection,
+      holder,
+      async (confirmed) => {
+        const epoch = this.slots.get("known")?.intent.epoch;
+        if (
+          !this.original ||
+          !this.client ||
+          !epoch ||
+          this.slots.get("pending")?.intent.epoch !== epoch
+        )
+          throw Error("Missing binding");
+        await withdraw(this.client, this.original, epoch, confirmed);
+      },
+      () => {
+        const at = now();
+        for (const s of this.slots.values()) s.trace.withdrawal("confirmed", at);
+      },
+    );
+    this.sampler.control = this.control;
+    process.stdin.once("end", () => this.control?.fail());
+    process.stdin.once("error", () => this.control?.fail());
   }
   pool(pool: Pool) {
     this.sampler.attach(pool, () => this.scope.getStore());
@@ -87,7 +135,14 @@ export class PassiveProbe {
       this.invalid = true;
       return;
     }
-    const item: Observed = { guard, intent, trace: new ProofTrace(), started: false, ops: {} };
+    const item: Observed = {
+      label: this.next,
+      guard,
+      intent,
+      trace: new ProofTrace(),
+      started: false,
+      ops: {},
+    };
     this.slots.set(this.next, item);
     this.guards.set(guard, item);
     this.next = undefined;
@@ -126,6 +181,21 @@ export class PassiveProbe {
     const phase = kind === "check" ? (s.ops.initial ? "refresh" : "initial") : kind;
     const op = this.begin(s, phase, phase === "refresh" ? trigger : undefined);
     if (phase === "claim" || phase === "revalidate") s.awaiting = phase;
+    const label = s.label,
+      control = this.control;
+    if (
+      control &&
+      label !== "lost" &&
+      (phase === "initial" || phase === "refresh" || phase === "revalidate")
+    )
+      // A control may start its own admin request. Only the original
+      // reservation call belongs to this transaction observation.
+      return this.scope.exit(() =>
+        control.run(label, phase, () => {
+          guard.signal?.throwIfAborted();
+          return this.scope.run(op, fn) as Promise<unknown>;
+        }),
+      ) as T;
     return this.scope.run(op, fn);
   }
   // These taps execute in the original transaction and reservation continuations.
@@ -154,6 +224,11 @@ export class PassiveProbe {
       if (!op.failed) op.mark("error", now());
       op.mark("consumed", now());
     } else op.mark(edge, now());
+    if (op.phase === "initial" && edge === "accepted" && s.label !== "lost" && this.control) {
+      const label = s.label;
+      this.scope.exit(() => this.control?.verified(label));
+    }
+    if (edge === "error" && this.injection !== "withdrawal") this.control?.fail();
   }
   fail(guard: Guard, reason: Parameters<ProofTrace["fail"]>[1]) {
     const s = this.guards.get(guard);
@@ -167,6 +242,14 @@ export class PassiveProbe {
           ? "claim"
           : (s.awaiting ?? proof);
     s.trace.fail(stage, reason, now());
+    if (reason === "proof_expired" && s.label !== "lost") this.control?.expired(s.label);
+    else if (reason === "subscription_lost") this.control?.fail();
+  }
+  disconnect(guard: Guard) {
+    const s = this.guards.get(guard);
+    if (!s || !this.control || s.beforeRelease) return;
+    if (this.injection === "withdrawal" && s.started) s.trace.withdrawal("disconnect", now());
+    else this.control.fail();
   }
   handoff(guard: Guard) {
     const s = this.guards.get(guard);
@@ -187,7 +270,10 @@ export class PassiveProbe {
   }
   settle(guard: Guard) {
     const s = this.guards.get(guard);
-    if (s?.started) this.begin(s, "settle");
+    if (s?.started) {
+      this.begin(s, "settle");
+      if (s.label !== "lost") this.control?.settle(s.label);
+    }
   }
   removed(guard: Guard, clean: boolean) {
     const s = this.guards.get(guard);
@@ -208,6 +294,7 @@ export class PassiveProbe {
   async final() {
     const role = this.role;
     if (!role) throw Error("Missing trace role");
+    const injection = await this.control?.stop();
     const sampling = await this.sampler.stop();
     const first = this.slots.values().next().value;
     if (
@@ -228,18 +315,28 @@ export class PassiveProbe {
     const slots: Partial<Record<Label, unknown>> = {};
     for (const [label, s] of this.slots) {
       const present = await s.intent.present().catch(() => null);
+      const trace = s.trace.report();
       slots[label] = {
-        trace: s.trace.report(),
+        trace,
         terminal: s.terminal,
         clean: s.clean,
         removed: s.removed,
         beforeRelease: s.beforeRelease,
-        withdrawalLost: false,
+        withdrawalLost: trace.withdrawalDisconnect !== undefined,
         present,
       };
     }
     const drain = projectDrain(await first.intent.drain().catch(() => undefined));
-    return { frame: encodeTrace(role, { role, slots, ...sampling, localDrain }), drain };
+    return {
+      frame: encodeTrace(role, {
+        role,
+        slots,
+        ...sampling,
+        localDrain,
+        ...(injection && { injection }),
+      }),
+      drain,
+    };
   }
 }
 export const probe = new PassiveProbe();
