@@ -13,6 +13,7 @@ import {
   publishStage,
   stageStamp,
 } from "../../src/extensions/isolated/diagnostics.js";
+import { IsolatedExtensionQuota } from "../../src/extensions/isolated/lanes.js";
 import {
   createRpcBudget,
   ISOLATED_REQUEST_SUBSCRIPTIONS_PER_LANE,
@@ -394,6 +395,87 @@ describe("isolated extension RPC", () => {
     expect(refused).toEqual(["budget/test.second"]);
     now = 1_000;
     await expect(caller.call("test.later", null)).resolves.toBe(true);
+  });
+});
+
+describe("service upload request quota (#2485)", () => {
+  function depleted() {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const capacity = { ...STANDARD_CAPACITY, ingressBytesPerSecond: 200_000 };
+    const quota = new IsolatedExtensionQuota(() => capacity);
+    const acquire = () => {
+      const lease = quota.process("serving");
+      if (!lease) throw Error("Missing lease");
+      return lease.requestBudget;
+    };
+    const a = acquire();
+    const b = acquire();
+    expect(a.take(100_000)).toBe(true);
+    return { capacity, a, b };
+  }
+
+  it("charges each upload once in shared FIFO order, including a later smaller frame", async () => {
+    const { a, b } = depleted();
+    const signal = new AbortController().signal;
+    const order: number[] = [];
+    const first = a.waitForUpload!(80_000, signal).then(() => order.push(1));
+    await vi.advanceTimersByTimeAsync(100);
+    const next = b.waitForUpload!(10_000, signal).then(() => order.push(2));
+    await vi.advanceTimersByTimeAsync(700);
+    expect(order).toEqual([1]);
+    expect(a.take(1)).toBe(false);
+    await vi.advanceTimersByTimeAsync(100);
+    await Promise.all([first, next]);
+    expect(order).toEqual([1, 2]);
+    expect(b.take(1)).toBe(false);
+  });
+
+  it("applies a lower live limit, drops impossible frames and removes a cancelled head", async () => {
+    const { a, b, capacity } = depleted();
+    const ctrl = new AbortController();
+    const signal = new AbortController().signal;
+    const cancelled = expect(a.waitForUpload!(90_000, ctrl.signal)).rejects.toMatchObject({
+      code: "cancelled",
+    });
+    const impossible = expect(b.waitForUpload!(70_000, signal)).rejects.toMatchObject({
+      code: "overloaded",
+    });
+    const last = b.waitForUpload!(5_000, signal);
+    await vi.advanceTimersByTimeAsync(100);
+    capacity.ingressBytesPerSecond = 100_000;
+    ctrl.abort();
+    await Promise.all([cancelled, impossible, last]);
+    expect(a.take(1)).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("keeps replies and cancellation live while file callbacks wait before dispatch", async () => {
+    const { a } = depleted();
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const scope = new AbortController();
+    const handle = vi.fn(() => true);
+    const caller = new IsolatedRpcPeer(output, input, { handle: () => "reply" });
+    const receiver = new IsolatedRpcPeer(input, output, {
+      requestBudget: a,
+      uploadSignal: (method) => (method === "test.file" ? scope.signal : undefined),
+      handle,
+    });
+    peers.push(caller, receiver);
+    const stop = new AbortController();
+    const first = expect(
+      caller.call("test.file", 1, { signal: stop.signal }),
+    ).rejects.toMatchObject({ code: "cancelled" });
+    await expect(caller.call("test.other", null)).rejects.toMatchObject({ code: "overloaded" });
+    await expect(receiver.call("test.reverse", null)).resolves.toBe("reply");
+    stop.abort();
+    await first;
+    const second = expect(caller.call("test.file", 2)).rejects.toMatchObject({ code: "cancelled" });
+    await expect(receiver.call("test.reverse", null)).resolves.toBe("reply");
+    scope.abort();
+    await second;
+    expect(handle).not.toHaveBeenCalled();
+    expect(receiver.closed).toBe(false);
   });
 });
 
