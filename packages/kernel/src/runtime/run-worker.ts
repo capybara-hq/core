@@ -1015,11 +1015,11 @@ export class RunWorker {
 
       let outcome: LoopOutcome;
       try {
-        // abort-any(short): both roots are controllers of this run and end with it
         const trigger =
           conv.kind === "chat" && conv.source === "web" && run.automation_run_id === null
             ? (await this.eventLog.readAfter(conversationId, Number(run.trigger_seq) - 1, 1))[0]
             : undefined;
+        // abort-any(short): both roots are controllers of this run and end with it
         outcome = await this.loop.run({
           humanRoot:
             trigger?.type === "user_message" &&
