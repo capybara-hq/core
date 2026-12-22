@@ -389,7 +389,10 @@ closed vocabularies and bounded counters define the projection.
   synthetic reducer test, including alternating classes, late callbacks and a
   failure near the end. Assert exact totals, retained first and latest rounds,
   immutable snapshots and a bounded serialized size. Also exercise a real
-  single-send control through the whole deadline below.
+  single-send control through the whole deadline below. Check that flipping
+  either release flag, dropping a removal, replacing a false local drain
+  with true or changing PG pending to unknown each fails its own assertion
+  without hiding the other observations.
 
 #### Observation boundaries
 
@@ -517,6 +520,88 @@ The original run stays red if any original predicate failed.
 | Both credential checks blocked | wait for both DELETE replies | 0 / 0 | 1 / 1 |
 | Pending result delivery held | wait for both DELETE replies | 1 / 0 | 0 / 1 |
 | Independent withdrawal | wait for both DELETE replies | 0 / 0 | 1 / 1 |
+
+The second matrix is mandatory for the traced copy and each fault control.
+Read each slot as `terminal.reason / releaseConfirmed`. Require exactly one
+terminal per cancelled owner. No Complete is in flight. Preserve the
+pre-release outcome separately because a failed release overrides it with
+`release_unconfirmed`. A matching wire count or S3 inspection cannot satisfy
+a terminal, removal or drain assertion.
+
+| Run | A known | A pending | A owners removed known / pending | A local drain | PG drain through original epoch |
+| --- | --- | --- | --- | --- | --- |
+| Clean traced copy | `abort_acknowledged / true` | `abort_acknowledged / true` | yes / yes | true | `drained` |
+| Initial proof blocked | `route_refused / true` | `id_unavailable / true` | yes / yes | true | `drained` |
+| Both credential checks blocked | `route_refused / true` | `route_refused / true` | yes / yes | true | `drained` |
+| Pending result delivery held through known expiry | `release_unconfirmed / false` | `route_refused / true` | yes / yes | false | `pending` with known attempt retained |
+| Independent withdrawal | `route_refused / true` or evidenced `connection_lost / true` | `route_refused / true` or evidenced `connection_lost / true` | yes / yes | true | `drained` |
+
+For every traced row B lost must report `connection_lost / true`, bound ID,
+no claim or handoff, no acknowledgement and status zero. Require its owner
+removed, its attempt absent and B local drain true. PG drain is shared across
+replicas. Do not report B as independently PG-drained while A has debt.
+
+- Clean A requires bound IDs, claims, handoffs, role acknowledgement and
+  status 204 on both sides. Every unsent A side requires no claim, handoff
+  or acknowledgement and role status zero. Only the early pending side
+  lacks an ID. Require all confirmed releases to have completed settlement
+  and no matching attempt left. Unexpected release failure on either side
+  fails that control even if a late commit eventually clears the attempt.
+- For the initial block require both first proofs outstanding at expiry.
+  For the double credential block require both IDs already bound, both
+  rechecks outstanding, first proofs accepted and refreshes blocked by
+  the observed chain. Neither result permits a settlement failure or an
+  unrelated disconnect as a substitute for the proof expiry.
+- For withdrawal require both IDs bound and the committed, exact withdrawal.
+  Per side require a real negative decision. Allow `connection_lost` only
+  when the withdrawal invalidation wins the race and the exchange records
+  loss before outcome selection. Require the outstanding credential call's
+  negative result separately, even if late. An unrelated socket drop, mere
+  notification, unobserved result or timer expiry fails this control.
+- For the held reply require known bound, claimed and handed off on its
+  original socket. The upstream 204 stays behind the gate. The role must
+  have `acknowledged=false` and `httpStatus=0`. Require observed overall
+  budget expiry, pre-release `deadline_expired`, no remaining settlement
+  budget, skipped reservation finish and unclean guard removal. This is the
+  sole expected unconfirmed release. A role-confirmed 204, an earlier proof
+  lapse or a different settlement error fails the full-budget control.
+  Pending must have both successful PG results at settle entry without
+  consuming them in time. These signatures target the distinct first and
+  repeat observations in jobs 157519392535 and 157535989492. They do not
+  establish the historical lock, owner removal or PG drain results.
+
+Measure removal by observing the exact guard leave its owner's active set
+once, with the actual clean flag, before terminal. Require zero remaining
+owners per role after all controlled uploads finish. Record the real boolean
+from `CleanupOwners.drain` via `drainStorage` once per role during teardown
+of each isolated traced deployment, after releasing injections and gates,
+observing all terminals and completing acceptance checks, before fetching
+the single final trace and destroying the role. Never initiate drain as a
+poll or to force a terminal. An empty set can still return false because
+unclean removal is sticky. Preserve a false result and leave profile release
+to the existing lifecycle rules. If teardown already initiated drain, observe
+that same result. Do not call it again to replace the evidence.
+
+In the same final evidence pass, use a fresh primary read after settlement
+and before disposal or any new reservation. Check each original attempt's
+presence internally and call `StorageCleanupPolicy.drain` with the original
+reservation epoch even after withdrawal. Export only per-slot presence
+booleans and the actual aggregate `drained | pending | unknown`. A remaining
+row through that epoch counts even after expiry. A sweep watermark covering
+the epoch takes precedence and yields `unknown`. Preserve observed unknown
+or unexpected pending as independent failures against the matrix. Never
+equate unknown with drained, synthesize a sweep, delete debt or infer PG
+state from operator cleanup. If a later observation exists, keep it separate
+from the first result.
+
+Extend both strict parsers and the final projection with these bounded
+fields. Collect `terminal | release | removal | local_drain | pg_attempt |
+pg_drain` mismatches independently by applicable slot, role or deployment
+alongside gate, wire and residue failures. Preserve actual false values and
+unexpected outcomes, including a late confirmed PG commit after a failed
+release. A missing terminal, role exit, failed read or timeout makes the
+affected evidence unavailable and fails the control. Continue collecting
+the other dimensions without waiting indefinitely or inferring success.
 
 For every row require zero completed objects on these keys. B's disconnected
 lost socket must send zero DELETEs and leave one matched active upload.
