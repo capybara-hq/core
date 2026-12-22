@@ -25,6 +25,7 @@ const terminal = z.object({
   releaseConfirmed: z.boolean(),
   connectAttempts: count,
   cancelledAtMs: time,
+  elapsedMs: time.optional(),
 });
 const upload = z.strictObject({
   begun: count,

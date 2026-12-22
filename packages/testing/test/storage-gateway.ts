@@ -161,7 +161,11 @@ export async function gateway(
             traffic.response(req.method, url, status, xml, socket);
             if (creating && status >= 200 && status < 300)
               await gates.created(url, socket, /<UploadId>([^<]+)<\/UploadId>/.exec(xml)?.[1]);
-            if (aborting) await gates.holdReply(url);
+            if (aborting) {
+              await gates.holdReply(url, status);
+              // A downstream finish is not proof that the owner acknowledged it.
+              res.once("finish", () => gates.forwarded(url));
+            }
             res.writeHead(status, headers).end(body);
           };
           void forward().catch(() => res.destroy());

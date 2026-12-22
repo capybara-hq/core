@@ -7,7 +7,13 @@ import { expect, it, vi } from "vitest";
 import { resolveUpstreamTarget } from "../../../kernel/src/extensions/isolated/pg-upstream-target.js";
 import { waitFor } from "../../src/kernel-helpers.js";
 import { browser, gateway, host, StorageTraffic } from "../storage-gateway.js";
-import { collectEvidence, knownConfirmed, lostUpload, verifyOwners } from "./acceptance.js";
+import {
+  collectEvidence,
+  driveReplies,
+  knownConfirmed,
+  lostUpload,
+  verifyOwners,
+} from "./acceptance.js";
 import { createOwned, roleMounts, slotMount } from "./containers.js";
 import {
   commandFailure,
@@ -18,6 +24,7 @@ import {
   roleFailure,
   safeReport,
 } from "./diagnostics.ts";
+import type { MarkStage } from "./failure.js";
 import { MultipartGates } from "./gates.js";
 import { checkTiming, RoleEvidence, readReport } from "./observations.ts";
 
@@ -334,23 +341,47 @@ it("holds the ID and abort replies independently on persistent downstream TLS", 
   });
   await waitFor(async () => gw.gates.pendingHeld, 1000);
   gw.gates.watchConnections();
-  const abort = first("DELETE").then(() => acknowledged++);
+  let knownReceived = false;
+  const abort = first("DELETE").then(() => {
+    knownReceived = true;
+    acknowledged++;
+  });
   await waitFor(async () => gw.gates.heldReplies === 1, 1000);
   expect(delivered).toBe(false);
-  gw.gates.deliverId();
-  await id;
-  const other = second("DELETE").then(() => acknowledged++);
-  await waitFor(async () => gw.gates.heldReplies === 2, 1000);
-  expect(acknowledged).toBe(0);
+  // The downstream clients only act on bytes actually received. Drive the
+  // same release sequence as Linux, including the known-only terminal check.
+  const other = id.then(() => second("DELETE")).then(() => acknowledged++);
+  const { role, emit } = trace();
+  let confirmed = false;
+  await driveReplies(
+    gw,
+    async () => {
+      expect(delivered).toBe(true);
+      expect(gw.gates.waiting("pending")).toBe(true);
+      if (gw.gates.waiting("known")) expect(acknowledged).toBe(0);
+      if (knownReceived && !confirmed) {
+        expect(acknowledged).toBe(1);
+        confirmed = true;
+        emit(7, "terminal", 150, terminal);
+      }
+      return role.report();
+    },
+    () => {},
+  );
+  expect(confirmed).toBe(true);
   expect(gw.traffic.complete()).toBe(true);
   expect(gw.gates.newConnections).toBe(0);
-  gw.gates.acknowledge("known");
-  await abort;
-  expect(acknowledged).toBe(1);
-  expect(gw.gates.waiting("pending")).toBe(true);
-  gw.gates.acknowledge("pending");
   await Promise.all([abort, other]);
   expect(acknowledged).toBe(2);
+  for (const label of ["known", "pending"] as const)
+    expect(gw.gates.observed(label)).toEqual({
+      deletes: 1,
+      matched: true,
+      sameSocket: true,
+      responses: 1,
+      status: 204,
+      forwarded: 1,
+    });
 });
 
 it("does not let a pre-window TLS handshake hide a failed reconnect", async () => {
@@ -480,7 +511,7 @@ it("does not echo unexpected fields in a role response", () => {
 function owners() {
   const { role, emit } = trace();
   emit(9, "response", 130, response);
-  emit(9, "terminal", 140, { ...terminal, cancelledAtMs: 112 });
+  emit(9, "terminal", 140, { ...terminal, cancelledAtMs: 112, elapsedMs: 28 });
   role.step({ action: "beginMultipart", ok: false, uploadSeq: 9 });
   emit(7, "terminal", 150, terminal);
   const a = role.report();
@@ -674,7 +705,7 @@ function observation() {
   return {
     gw: { traffic, gates: new MultipartGates(), counts: { held: 1, released: 1 } },
     prepare: vi.fn(async () => {}),
-    gate: vi.fn(async () => {}),
+    gate: vi.fn(async (_stage: MarkStage) => {}),
     unavailable: vi.fn(async () => {}),
     idle: vi.fn(async () => {}),
     read: vi.fn(async (replica: "A" | "B") => (replica === "A" ? a : b)),
@@ -745,7 +776,7 @@ it("inspects before disposing even after a preparation failure", async () => {
   steps.prepare.mockRejectedValue(new Error("secret"));
   steps.dispose.mockRejectedValue(new Error("sensitive"));
   await expect(collectEvidence(steps)).rejects.toThrow(
-    /^Multipart acceptance failed \(operator dispose, preparation\)$/,
+    /^Multipart acceptance failed \(operator dispose, preparation\)\n/,
   );
   expect(steps.gate).not.toHaveBeenCalled();
   expect(steps.read).toHaveBeenCalledTimes(2);
@@ -765,6 +796,166 @@ it("preserves concurrent wire, owner and residue failures when disposal also fai
   steps.inspect.mockResolvedValue(state);
   steps.dispose.mockRejectedValue(new Error("private"));
   await expect(collectEvidence(steps)).rejects.toThrow(
-    /^Multipart acceptance failed \(operator dispose, residue, terminal A, wire\)$/,
+    /^Multipart acceptance failed \(operator dispose, residue, terminal A, wire\)\n/,
   );
+});
+
+it("preserves the failed gate before release and reports a missing pending DELETE", async () => {
+  const steps = observation();
+  const { a, b } = owners();
+  const pending = a.uploads.pending;
+  if (!pending?.terminal) throw new Error("Missing terminal");
+  Object.assign(pending.terminal, {
+    reason: "route_refused",
+    httpStatus: 0,
+    claimed: false,
+    handedOff: false,
+    acknowledged: false,
+  });
+  const { traffic, gates } = steps.gw;
+  gates.arm("/revoke/partial.bin", "/revoke/pending.bin");
+  const target = new URL("https://private.test/revoke/partial.bin?uploadId=private");
+  await gates.created(target, socket, "private");
+  gates.request(socket, "DELETE", target);
+  const one = gates.holdReply(target, 204);
+  vi.spyOn(traffic, "complete").mockReturnValue(false);
+  vi.spyOn(traffic, "multipart").mockReturnValue({
+    ...traffic.multipart(),
+    deletes: 1,
+    responses: 1,
+    matched: 1,
+  });
+  steps.read.mockImplementation(async (role) => (role === "A" ? a : b));
+  const inspect = await steps.inspect();
+  inspect.pending.active = 1;
+  steps.inspect.mockResolvedValue(inspect);
+  steps.gate.mockImplementation(async (stage) => {
+    await driveReplies(steps.gw, () => steps.read("A"), stage);
+  });
+  vi.useFakeTimers();
+  const outcome = collectEvidence(steps).then(
+    () => "",
+    (e) => e.message,
+  );
+  try {
+    await vi.advanceTimersByTimeAsync(15100);
+  } finally {
+    vi.useRealTimers();
+  }
+  const failure = await outcome;
+  await one;
+  expect(failure).not.toContain("private");
+  expect(failure).toContain("abort replies, gate, residue, terminal A, wire");
+  const report = JSON.parse(failure.split("\n")[1]);
+  expect(report.gate).toMatchObject({
+    stage: "wait for both DELETE replies",
+    knownHeld: true,
+    pendingHeld: false,
+  });
+  expect(report.gate.known).toEqual({
+    deletes: 1,
+    matched: true,
+    sameSocket: true,
+    responses: 1,
+    status: 204,
+    forwarded: 0,
+  });
+  expect(report.gate.pending).toEqual({ deletes: 0, responses: 0, forwarded: 0 });
+  expect(report.final.A.pending).toMatchObject({
+    inputCancelled: true,
+    rejectionMs: 28,
+    cleanupMs: 28,
+    cancelled: true,
+    terminal: { elapsedMs: 28, reason: "route_refused", httpStatus: 0, claimed: false },
+  });
+  expect(report.final.B.lost.terminal.reason).toBe("connection_lost");
+  expect(report.final.wire).toMatchObject({ deletes: 1, matched: 1 });
+  expect(report.final.residue.pending.active).toBe(1);
+});
+
+it("never serializes unexpected labels, values or exceptions in a failure snapshot", async () => {
+  const steps = observation();
+  const { a, b } = owners();
+  const poison = "https://private.test/key?uploadId=secret";
+  Object.assign(a.uploads.known ?? {}, {
+    begun: 99999999,
+    cleanupMs: -1,
+    rejectionMs: Infinity,
+    http11: poison,
+    uploadSeq: 88888888,
+  });
+  Object.assign(a.uploads.known?.terminal ?? {}, {
+    reason: poison,
+    httpStatus: 999,
+    claimed: poison,
+    elapsedMs: poison,
+    secret: poison,
+  });
+  Object.assign(a.uploads, { [poison]: poison });
+  const wire = steps.gw.gates.observed("known");
+  Object.assign(wire, {
+    status: 700,
+    matched: poison,
+    deletes: -1,
+    sameSocket: poison,
+    extra: poison,
+  });
+  const residue = await steps.inspect();
+  Object.assign(residue.known, { active: 99999999, matched: poison, extra: poison });
+  steps.inspect.mockResolvedValue(residue);
+  steps.read.mockImplementation(async (role) => (role === "A" ? a : b));
+  steps.gate.mockRejectedValue(new Error(poison));
+  const failure = await collectEvidence(steps).then(
+    () => "",
+    (e) => e.message,
+  );
+  expect(failure).not.toMatch(/private|secret|uploadSeq|:(99999999|88888888)\b|Infinity/);
+  const report = JSON.parse(failure.split("\n")[1]);
+  expect(report.final.wire.known).toEqual({ responses: 0, forwarded: 0 });
+  expect(report.final.residue.known).toEqual({ objects: 0 });
+  expect(report.final.A.known.terminal).toMatchObject({ acknowledged: true });
+  for (const field of ["reason", "httpStatus", "claimed", "elapsedMs"])
+    expect(report.final.A.known.terminal).not.toHaveProperty(field);
+  for (const field of ["begun", "cleanupMs", "rejectionMs", "http11"])
+    expect(report.final.A.known).not.toHaveProperty(field);
+});
+
+it("distinguishes a claimed but unsent abort from a confirmed pending abort", async () => {
+  const steps = observation();
+  const { a, b } = owners();
+  const { role, emit } = trace();
+  const before = role.report();
+  emit(7, "terminal", 150, {
+    ...terminal,
+    reason: "connection_lost",
+    httpStatus: 0,
+    claimed: true,
+    handedOff: false,
+    acknowledged: false,
+    elapsedMs: 40,
+  });
+  const known = role.report().uploads.known;
+  if (!known) throw new Error("Missing known upload");
+  a.uploads.known = known;
+  steps.read.mockImplementation(async (r) => (r === "A" ? a : b));
+  steps.gate.mockImplementation(async (stage) => {
+    stage("check pending Create", before);
+    stage("wait for both DELETE replies");
+    throw new Error("private");
+  });
+  const failure = await collectEvidence(steps).then(
+    () => "",
+    (e) => e.message,
+  );
+  const report = JSON.parse(failure.split("\n")[1]);
+  expect(report.beforeRelease.create.A.known).not.toHaveProperty("terminal");
+  expect(report.final.A.known.terminal).toMatchObject({
+    reason: "connection_lost",
+    httpStatus: 0,
+    claimed: true,
+    handedOff: false,
+    acknowledged: false,
+    elapsedMs: 40,
+  });
+  expect(report.final.A.pending.terminal).toMatchObject({ httpStatus: 204, acknowledged: true });
 });

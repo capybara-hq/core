@@ -14,8 +14,9 @@ import {
 } from "../src/containers.js";
 import { createLocalAccount, testKernelConfigInput, waitFor } from "../src/kernel-helpers.js";
 import { prepareRlsTestDb, registerTestExtensionNames } from "../src/rls-test-db.js";
-import { collectEvidence, knownConfirmed, operator } from "./personal-storage/acceptance.js";
+import { collectEvidence, driveReplies, operator } from "./personal-storage/acceptance.js";
 import { type Fault, images, type Replica } from "./personal-storage/containers.js";
+import type { GateStage, MarkStage } from "./personal-storage/failure.js";
 import { store } from "./personal-storage/fixture.js";
 import { healthyKey, knownKey, lostKey, pendingKey } from "./personal-storage/gates.js";
 import { readReport } from "./personal-storage/observations.ts";
@@ -340,7 +341,7 @@ describe.skipIf(process.env.CAPYBARA_TEST_PERSONAL_STORAGE !== "1")(
         expect(gates.pendingHeld).toBe(true);
         expect(gates.invalid).toBe(false);
       };
-      const gate = async () => {
+      const gate = async (stage: MarkStage) => {
         const cancelled = async (r: Replica, holds: string[]) => {
           for (const hold of holds) {
             await waitFor(
@@ -380,48 +381,43 @@ describe.skipIf(process.env.CAPYBARA_TEST_PERSONAL_STORAGE !== "1")(
           );
           expect(performance.now() - sent).toBeLessThanOrEqual(REVOCATION_BOUND_MS);
         };
+        stage("mark B");
         expect(await b.ask("mark")).toBe(true);
+        stage("revoke A");
         const sent = performance.now();
         expect(await a.ask("revoke", revision)).toBe(200);
 
         // IPC commands are sequential within a replica. Do not unblock
         // either transport until both callers and the download have stopped.
-        const results = await Promise.allSettled([
-          cancelled(a, ["known", "pending"]),
-          cancelled(b, ["read", "lost"]),
-          waitFor(async () => gw.counts.released === 1, REVOCATION_BOUND_MS, "held GET to close"),
+        stage("cancel callers");
+        // Keep waiting for all three barriers, but capture the first failure
+        // in settlement order, independent of replica order.
+        let firstFailure: GateStage | undefined;
+        const barrier = (name: GateStage, task: Promise<unknown>) =>
+          task.catch(() => {
+            firstFailure ??= name;
+          });
+        await Promise.all([
+          barrier("reject A", cancelled(a, ["known", "pending"])),
+          barrier("reject B", cancelled(b, ["read", "lost"])),
+          barrier(
+            "release GET",
+            waitFor(async () => gw.counts.released === 1, REVOCATION_BOUND_MS, "held GET to close"),
+          ),
         ]);
-        for (const result of results) if (result.status === "rejected") throw result.reason;
+        if (firstFailure) {
+          stage(firstFailure);
+          throw new Error("Cancellation barrier failed");
+        }
+        stage("check pending Create");
         const before = await report(a);
+        stage("check pending Create", before);
         expect(before.uploads.pending?.responseAt).toBeUndefined();
         expect(before.uploads.known?.terminal).toBeUndefined();
         expect(before.uploads.pending?.terminal).toBeUndefined();
         expect(gates.pendingHeld).toBe(true);
         expect(gates.live(path(pendingKey))).toBe(true);
-        gates.deliverId();
-        // Both acknowledgement checks share one deadline. The owner also
-        // enforces the earlier deadline measured from its first cancellation.
-        const until = performance.now() + REVOCATION_BOUND_MS;
-        await waitFor(
-          async () => gates.waiting("known") && gates.waiting("pending"),
-          until - performance.now(),
-          "two DELETE replies held",
-        );
-        expect(traffic.complete()).toBe(true);
-        const blocked = await report(a);
-        expect(blocked.uploads.known?.terminal).toBeUndefined();
-        expect(blocked.uploads.pending?.terminal).toBeUndefined();
-        expect(gates.waiting("known") && gates.waiting("pending")).toBe(true);
-        gates.acknowledge("known");
-        await waitFor(
-          async () => knownConfirmed(await report(a)),
-          until - performance.now(),
-          "only the known owner confirmed",
-        );
-        expect(performance.now()).toBeLessThanOrEqual(until);
-        expect(gates.waiting("known")).toBe(false);
-        expect(gates.waiting("pending")).toBe(true);
-        gates.acknowledge("pending");
+        await driveReplies(gw, () => report(a), stage);
       };
       const replicas = { A: a, B: b };
       const summary = await collectEvidence({

@@ -18,9 +18,35 @@ function gate() {
   return { promise, resolve };
 }
 
+type Reply = "known" | "pending" | "lost";
+type AbortTrace = {
+  deletes: number;
+  matched?: boolean;
+  sameSocket?: boolean;
+  responses: number;
+  status?: number;
+  forwarded: number;
+};
+function trace(): AbortTrace {
+  return { deletes: 0, responses: 0, forwarded: 0 };
+}
+
 // Only the gateway sees the opaque IDs and actual downstream socket objects.
 export class MultipartGates {
   private readonly creates = new Map<string, { socket: Socket; id: string }>();
+  private readonly traces = { known: trace(), pending: trace(), lost: trace() };
+  private label(url: URL): Reply | undefined {
+    if (url.pathname === this.known) return "known";
+    if (url.pathname === this.pending) return "pending";
+    if (url.pathname.endsWith(`/${lostKey}`)) return "lost";
+  }
+  observed(label: Reply) {
+    return this.traces[label];
+  }
+  forwarded(url: URL) {
+    const label = this.label(url);
+    if (label) this.traces[label].forwarded++;
+  }
   private readonly delivery = gate();
   private readonly replies = { known: gate(), pending: gate() };
   private readonly blocked = new Set<"known" | "pending">();
@@ -66,6 +92,17 @@ export class MultipartGates {
   }
   request(socket: Socket, method: string | undefined, url: URL) {
     if (!this.known) return;
+    const label = this.label(url);
+    if (method === "DELETE" && label) {
+      const event = this.traces[label];
+      event.deletes++;
+      const create = this.creates.get(url.pathname);
+      if (create && event.deletes === 1) {
+        const ids = url.searchParams.getAll("uploadId");
+        event.matched = ids.length === 1 && ids[0] === create.id;
+        event.sameSocket = socket === create.socket;
+      }
+    }
     const abort = method === "DELETE" && url.searchParams.has("uploadId");
     if (abort && url.pathname === this.pending && this.pendingHeld) this.invalid = true;
     if (method === "DELETE" && url.pathname.endsWith(`/${lostKey}`)) this.lostDeletes++;
@@ -115,10 +152,13 @@ export class MultipartGates {
     socket.destroy();
     await closed;
   }
-  async holdReply(url: URL) {
-    const label =
-      url.pathname === this.known ? "known" : url.pathname === this.pending ? "pending" : undefined;
+  async holdReply(url: URL, status: number) {
+    const label = this.label(url);
     if (!label) return;
+    const event = this.traces[label];
+    event.responses++;
+    if (event.responses === 1) event.status = status;
+    if (label === "lost") return;
     if (this.blocked.has(label)) this.invalid = true;
     this.blocked.add(label);
     await this.replies[label].promise;

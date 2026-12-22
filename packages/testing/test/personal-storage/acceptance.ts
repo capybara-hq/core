@@ -7,7 +7,15 @@ import {
 import { expect } from "vitest";
 import type { TestS3 } from "../../src/containers.js";
 import { waitFor } from "../../src/kernel-helpers.js";
-import type { Gateway } from "../storage-gateway.js";
+import { type Gateway, REVOCATION_BOUND_MS } from "../storage-gateway.js";
+import {
+  type GateStage,
+  gateEvidence,
+  type MarkStage,
+  residualEvidence,
+  roleFailureEvidence,
+  wireEvidence,
+} from "./failure.js";
 import { knownKey, lostKey, type MultipartGates, pendingKey } from "./gates.js";
 import { checkTiming, type Report } from "./observations.ts";
 
@@ -54,6 +62,48 @@ function verifyOwner(replica: "A" | "B", report: Report) {
     });
     verifyTerminal(report, "lost");
   }
+}
+
+export async function driveReplies(
+  { gates, traffic }: Pick<Gateway, "gates" | "traffic">,
+  read: () => Promise<Report>,
+  stage: MarkStage,
+) {
+  stage("wait for both DELETE replies");
+  gates.deliverId();
+  // Both acknowledgement checks share one deadline. The owner also
+  // enforces the earlier deadline measured from its first cancellation.
+  const until = performance.now() + REVOCATION_BOUND_MS;
+  await waitFor(
+    async () => gates.waiting("known") && gates.waiting("pending"),
+    until - performance.now(),
+    "two DELETE replies held",
+  );
+  stage("check wire");
+  expect(traffic.complete()).toBe(true);
+  stage("check blocked owners");
+  const blocked = await read();
+  stage("check blocked owners", blocked);
+  expect(blocked.uploads.known?.terminal).toBeUndefined();
+  expect(blocked.uploads.pending?.terminal).toBeUndefined();
+  expect(gates.waiting("known") && gates.waiting("pending")).toBe(true);
+  stage("confirm known");
+  gates.acknowledge("known");
+  await waitFor(
+    async () => {
+      const observed = await read();
+      stage("confirm known", observed);
+      return knownConfirmed(observed);
+    },
+    until - performance.now(),
+    "only the known owner confirmed",
+  );
+  expect(performance.now()).toBeLessThanOrEqual(until);
+  expect(gates.waiting("known")).toBe(false);
+  expect(gates.waiting("pending")).toBe(true);
+  stage("release pending");
+  gates.acknowledge("pending");
+  stage("released");
 }
 
 export function verifyOwners(a: Report, b: Report) {
@@ -144,7 +194,7 @@ type Inspection = Awaited<ReturnType<ReturnType<typeof operator>["inspect"]>>;
 type Observations = {
   gw: Pick<Gateway, "traffic" | "counts" | "gates">;
   prepare: () => Promise<void>;
-  gate: () => Promise<void>;
+  gate: (stage: MarkStage) => Promise<void>;
   unavailable: (role: ReplicaName) => Promise<void>;
   idle: (role: ReplicaName) => Promise<void>;
   read: (role: ReplicaName) => Promise<Report>;
@@ -198,6 +248,25 @@ export async function collectEvidence(steps: Observations) {
   const { gw } = steps;
   const { gates, traffic } = gw;
   const roles = ["A", "B"] as const;
+  let stage: GateStage = "prepare";
+  let gate: ReturnType<typeof gateEvidence> | undefined;
+  const beforeRelease: Partial<
+    Record<
+      "create" | "known" | "pending",
+      ReturnType<typeof gateEvidence> & { A: ReturnType<typeof roleFailureEvidence> }
+    >
+  > = {};
+  const reports: Partial<Record<ReplicaName, Report>> = {};
+  const read = async (role: ReplicaName) => {
+    const report = await steps.read(role);
+    reports[role] = report;
+    return report;
+  };
+  let inspection: Inspection | undefined;
+  const inspect = async () => {
+    inspection = await steps.inspect();
+    return inspection;
+  };
   let result: ReturnType<typeof summary> | undefined;
   try {
     await collect("preparation", steps.prepare);
@@ -206,11 +275,32 @@ export async function collectEvidence(steps: Observations) {
       // available snapshots before removing any control upload.
       gates.releaseAll();
       await Promise.all([
-        collect("operator inspection", steps.inspect),
-        ...roles.map((role) => collect(`read ${role}`, () => steps.read(role))),
+        collect("operator inspection", inspect),
+        ...roles.map((role) => collect(`read ${role}`, () => read(role))),
       ]);
     } else {
-      await collect("gate", steps.gate);
+      const start = performance.now();
+      await collect("gate", () =>
+        steps.gate((next, snapshot) => {
+          stage = next;
+          if (!snapshot) return;
+          const point =
+            next === "check pending Create"
+              ? "create"
+              : next === "check blocked owners"
+                ? "known"
+                : next === "confirm known"
+                  ? "pending"
+                  : undefined;
+          if (point)
+            beforeRelease[point] = {
+              ...gateEvidence(gw, next, performance.now() - start),
+              A: roleFailureEvidence("A", snapshot),
+            };
+        }),
+      );
+      // Preserve the blocked side before failure cleanup opens all gates.
+      gate = gateEvidence(gw, stage, performance.now() - start);
       gates.releaseAll();
       await Promise.all(
         roles.map(async (role) => {
@@ -226,7 +316,7 @@ export async function collectEvidence(steps: Observations) {
         ...roles.map((role) =>
           collect(`terminal ${role}`, () =>
             waitFor(async () => {
-              const current = await collect(`read ${role}`, () => steps.read(role));
+              const current = await collect(`read ${role}`, () => read(role));
               if (!current) throw new Error("Missing role report");
               const u = current.uploads;
               return role === "A" ? u.known?.terminal && u.pending?.terminal : u.lost?.terminal;
@@ -235,9 +325,9 @@ export async function collectEvidence(steps: Observations) {
         ),
       ]);
       const [store, left, right] = await Promise.all([
-        collect("operator inspection", steps.inspect),
-        collect("read A", () => steps.read("A")),
-        collect("read B", () => steps.read("B")),
+        collect("operator inspection", inspect),
+        collect("read A", () => read("A")),
+        collect("read B", () => read("B")),
       ]);
       if (left) await collect("terminal A", () => verifyOwner("A", left));
       if (right) await collect("terminal B", () => verifyOwner("B", right));
@@ -272,7 +362,24 @@ export async function collectEvidence(steps: Observations) {
     gates.releaseAll();
     await collect("operator dispose", steps.dispose);
   }
-  if (failures.size || !result)
-    throw new Error(`Multipart acceptance failed (${[...failures].sort().join(", ")})`);
+  if (failures.size || !result) {
+    const diagnostic = {
+      gate,
+      beforeRelease,
+      final: {
+        A: roleFailureEvidence("A", reports.A),
+        B: roleFailureEvidence("B", reports.B),
+        wire: wireEvidence(gw),
+        residue: {
+          known: residualEvidence(inspection?.known),
+          pending: residualEvidence(inspection?.pending),
+          lost: residualEvidence(inspection?.lost),
+        },
+      },
+    };
+    throw new Error(
+      `Multipart acceptance failed (${[...failures].sort().join(", ")})\n${JSON.stringify(diagnostic)}`,
+    );
+  }
   return result;
 }
