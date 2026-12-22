@@ -1203,10 +1203,10 @@ it.each(["earlier", "interleaved"])(
       const outcome = run.catch((e: unknown) => e);
       await Promise.race([committed.promise, run]);
       abort.abort();
-      ack.resolve();
       if (interference === "interleaved") expect(interleaved).toBe(true);
       expect(await outcome).toMatchObject({ outcome: "uncertain" });
       spy.mockRestore();
+      ack.resolve();
       const before = await state();
       expect(before.publication).toMatchObject([{ fingerprint: hashB() }]);
       expect(
