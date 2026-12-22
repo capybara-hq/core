@@ -327,6 +327,10 @@ export const slot = z
     );
   });
 export type TraceSlot = z.infer<typeof slot>;
+
+export function hasExactCounts(trace: TraceSlot["trace"]) {
+  return phases.every((k) => consistent(k, trace.phases[k], false));
+}
 const fields = {
   localDrain: z.boolean().nullable(),
   sampler: z.enum(["ok", "sampler_lost", "sampler_timeout"]),

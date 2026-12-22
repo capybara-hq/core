@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { encodeTrace, projectTrace, TraceReceiver } from "./proof-report.ts";
-import type { TraceSlot } from "./proof-schema.ts";
+import { hasExactCounts, type TraceSlot } from "./proof-schema.ts";
 
 const steps = [
   "confirmed",
@@ -169,6 +169,8 @@ export function matchesLocal(s: TraceSlot, item: z.infer<typeof pair>[Label]) {
     e = item.events;
   return (
     r.incomplete &&
+    // Missing notification evidence cannot excuse conflicting phase counts.
+    hasExactCounts(r) &&
     !s.withdrawalLost &&
     r.withdrawalDisconnect === undefined &&
     r.withdrawalConsumedAtDisconnect === undefined &&

@@ -5,6 +5,7 @@ import {
   localVerdict,
   projectLocal,
   readLocal,
+  receiveLocal,
   Witness,
 } from "./proof-destroy.ts";
 import { finalTrace } from "./proof-read.ts";
@@ -167,4 +168,17 @@ it("keeps the original withdrawal failure and requires two separate local chains
   }
   a.slots.pending.terminal.releaseConfirmed = false;
   expect(localVerdict(issues, pair, a)).toBe("failed");
+});
+
+it("rejects conflicting outcomes even when only the notification witness is missing", () => {
+  const a = fixture();
+  const pair = { known: run(), pending: run("", "pending") };
+  a.slots.known.trace.phases.revalidate.counts.error = 1;
+  const original = encodeTrace("A", a);
+  const issues = checkControl("withdrawal", "A", a, "drained").map((i) => `A.${i}`);
+  expect(issues).toHaveLength(6);
+  expect.soft(localVerdict(issues, pair, a)).toBe("failed");
+  expect.soft(JSON.parse(envelope(original, pair)).local).toEqual({ error: "malformed" });
+  const frame = JSON.stringify({ op: "credential_destroy", original, local: pair });
+  expect.soft(receiveLocal(frame)).toMatchObject({ trace: a, local: { error: "malformed" } });
 });
