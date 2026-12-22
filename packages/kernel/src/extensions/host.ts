@@ -6054,8 +6054,6 @@ export class ExtensionHost {
         refreshFloor();
         const declared = spec.manifest.permissions?.network ?? [];
         this.warnConnectionBudget();
-        // abort-any(cached): built once when an isolated instance is set up; lives as long as the
-        // instance
         const slots = this.personalSlots;
         const storageAdmission =
           pin && personalStorage && slots && this.profile
@@ -6078,6 +6076,7 @@ export class ExtensionHost {
               )
             : undefined;
         if (pin && !storageAdmission) throw new Error("Missing personal storage admission");
+        // abort-any(cached): created once per isolated instance and retained for its lifetime.
         manifest = await isolatedRevision({
           storageAdmission,
           storageGate,
