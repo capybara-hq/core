@@ -20,6 +20,7 @@ function verifyTerminal(report: Report, label: "known" | "pending" | "lost") {
     claimed: positive,
     handedOff: positive,
     acknowledged: positive,
+    releaseConfirmed: true,
   });
 }
 

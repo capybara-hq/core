@@ -12,6 +12,8 @@ const terminal = z.object({
     "route_refused",
     "deadline_expired",
     "abort_unconfirmed",
+    "completion_unconfirmed",
+    "release_unconfirmed",
     "connection_lost",
   ]),
   createDispatched: z.boolean(),
@@ -20,6 +22,7 @@ const terminal = z.object({
   claimed: z.boolean(),
   handedOff: z.boolean(),
   acknowledged: z.boolean(),
+  releaseConfirmed: z.boolean(),
   connectAttempts: count,
   cancelledAtMs: time,
 });

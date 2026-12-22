@@ -389,6 +389,7 @@ it("does not let a pre-window TLS handshake hide a failed reconnect", async () =
 
 const response = { http11: true, keepAliveSeconds: 70 };
 const terminal = {
+  releaseConfirmed: true,
   createDispatched: true,
   httpStatus: 204,
   reason: "abort_acknowledged",
@@ -519,6 +520,45 @@ it("requires separate terminal proofs for both confirmations and the lost connec
   b.current.cleanupFailed = 2;
   expect(() => verifyOwners(a, b)).toThrow();
 });
+
+it.each(["known", "pending", "lost"] as const)("requires a confirmed release for %s", (label) => {
+  const { a, b } = owners();
+  const item = (label === "lost" ? b : a).uploads[label];
+  if (!item?.terminal) throw new Error("Missing terminal proof");
+  item.terminal.releaseConfirmed = false;
+  expect(() => verifyOwners(a, b)).toThrow();
+});
+
+it.each([undefined, null, 1, "true"])(
+  "rejects missing or mistyped release evidence (%j)",
+  (value) => {
+    const { role, emit } = trace();
+    const event = { ...terminal, releaseConfirmed: value };
+    emit(7, "terminal", 150, event);
+    const snapshot = role.report();
+    expect(snapshot.invalid).toBe(true);
+    expect(snapshot.uploads.known?.terminal).toBeUndefined();
+    expect(() => knownConfirmed(snapshot)).toThrow();
+  },
+);
+
+it.each([
+  ["completion_unconfirmed", true],
+  ["release_unconfirmed", false],
+  // Completion uncertainty takes precedence when both outcomes are unknown.
+  ["completion_unconfirmed", false],
+] as const)(
+  "retains the DELETE acknowledgement but refuses %s with releaseConfirmed=%s",
+  (reason, releaseConfirmed) => {
+    const { role, emit } = trace();
+    const event = { ...terminal, reason, releaseConfirmed };
+    emit(7, "terminal", 150, event);
+    const snapshot = readReport(JSON.parse(JSON.stringify(role.report())));
+    expect(snapshot.invalid).toBe(false);
+    expect(snapshot.uploads.known?.terminal).toEqual(event);
+    expect(() => knownConfirmed(snapshot)).toThrow();
+  },
+);
 
 it("never selects an unrelated residual upload for operator cleanup", async () => {
   const gates = new MultipartGates();
