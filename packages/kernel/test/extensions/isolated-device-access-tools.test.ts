@@ -770,6 +770,38 @@ describe("the byte methods of an isolated child's device access (5.1e PR 2b)", (
     },
   );
 
+  it("streams sorted service files without retaining a second full-size backing buffer", async () => {
+    const call = liveCall();
+    const writes: Uint8Array[] = [];
+    const access = childDeviceAccess(
+      async <T>(
+        _domain: string,
+        method: string,
+        _args: unknown[],
+        _signal?: AbortSignal | null,
+        data?: Uint8Array,
+      ) => {
+        if (method === "openUpload") return "upload" as T;
+        if (method === "write" && data) {
+          writes.push(data);
+          return undefined as T;
+        }
+        return { ok: true, value: status } as T;
+      },
+      () => ({ toolCall: identity, reports: [] }),
+    );
+    const files = {
+      "z.js": new Uint8Array([3, 4]),
+      "main.js": new Uint8Array(DEVICE_TRANSFER_CHUNK - 1).fill(2),
+      empty: new Uint8Array(),
+    };
+    await access.ensureService(call, { ...service, files });
+    expect(writes.map((part) => part.byteLength)).toEqual([DEVICE_TRANSFER_CHUNK, 1]);
+    expect(writes.every((part) => part.buffer.byteLength <= DEVICE_TRANSFER_CHUNK)).toBe(true);
+    expect(writes[0]?.slice(-2)).toEqual(new Uint8Array([2, 3]));
+    expect(writes[1]).toEqual(new Uint8Array([4]));
+  });
+
   it("paces consecutive Browser-sized uploads across children sharing the default quota", async () => {
     useBudget(new CodecSinkBudget());
     const quota = new IsolatedExtensionQuota(() => STANDARD_CAPACITY);
