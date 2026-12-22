@@ -236,6 +236,8 @@ function OrganizationSettings({ orgId }: { orgId: string }) {
               { control: "input" },
               { control: "input" },
               { control: "input" },
+              { control: "switch" },
+              { control: "input" },
             ],
           }}
         />

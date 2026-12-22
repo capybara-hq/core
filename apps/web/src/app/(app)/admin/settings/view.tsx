@@ -262,6 +262,8 @@ function AdminSettingsRead() {
               { control: "input" },
               { control: "input" },
               { control: "input" },
+              { control: "switch" },
+              { control: "input" },
             ],
           }}
         />

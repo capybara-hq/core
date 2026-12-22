@@ -164,6 +164,7 @@ function chatForOrg(...args: Parameters<ModelPurposesService["chat"]>) {
 
 const KERNEL = [
   "eval",
+  "loop_check",
   "title",
   "review",
   "web_fetch",
@@ -179,6 +180,7 @@ describe("purpose list", () => {
   it("lists localized descriptions for kernel and plugin purposes, with null when omitted", async () => {
     expect(KERNEL_PURPOSES).toMatchObject([
       { purpose: "eval", kind: "chat", label: { zh: "评测评委", en: "Eval judge" } },
+      { purpose: "loop_check", kind: "chat", label: { zh: "循环检测", en: "Loop detection" } },
       { purpose: "title", kind: "chat", label: { zh: "会话标题", en: "Conversation titles" } },
       { purpose: "review", kind: "chat", label: { zh: "命令审查", en: "Command review" } },
       { purpose: "web_fetch", kind: "chat", label: { zh: "网页提取", en: "Web page extraction" } },

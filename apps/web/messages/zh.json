@@ -3692,6 +3692,9 @@
     "platformOff": "平台已关闭"
   },
   "loopDetection": {
+    "sideModelEnabled": "使用辅助模型检查停滞的运行",
+    "sideModelHint": "请在模型用途中选择循环检测模型。检查只发送重复模式和工具成功标记，可能产生额外费用。",
+    "noProgressSteps": "连续无进展多少步后检查",
     "title": "循环检测",
     "description": "运行重复执行且没有进展时，从网页发起运行的人有 30 分钟选择继续或停止。其他运行将自动结束。每项次数可设为 2 到 32。",
     "follow": "跟随平台设置",

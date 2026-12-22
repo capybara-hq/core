@@ -212,6 +212,8 @@ const LOOP_FIELDS = {
   alternatingCycles: loopCount,
   repeatedTextThreshold: loopCount,
   repeatedErrorThreshold: loopCount,
+  sideModelEnabled:z.boolean(),
+  noProgressSteps:loopCount,
 };
 
 export const LOOP_SETTINGS = z.object({
@@ -220,6 +222,8 @@ export const LOOP_SETTINGS = z.object({
   alternatingCycles: loopCount.default(4),
   repeatedTextThreshold: loopCount.default(4),
   repeatedErrorThreshold: loopCount.default(4),
+  sideModelEnabled:z.boolean().default(false),
+  noProgressSteps:loopCount.default(12),
 });
 export type LoopSettings = z.infer<typeof LOOP_SETTINGS>;
 // A partial override must never fill in defaults for fields the organization inherits.

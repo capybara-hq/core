@@ -434,6 +434,8 @@ describe("org deviceNetwork", () => {
         alternatingCycles: 4,
         repeatedTextThreshold: 4,
         repeatedErrorThreshold: 4,
+    sideModelEnabled:false,
+    noProgressSteps:12,
       },
       promptCache: { longTtl: false },
       externalSharing: { value: "deny", source: "default" },

@@ -354,6 +354,12 @@ type EventBody =
       payload: { step: number; content: ContentBlock[]; stopReason: StopReason };
     }
   | {
+      type: "loop_check";
+      payload:
+        | {phase:"dispatch"; step:number; provider:string; model:string; system:string; summary:string; maxOutputTokens:number; params:Record<string,unknown>}
+        | {phase:"result"; step:number; outcome:"stuck"|"progress"|"invalid"|"failed"|"denied"|"unavailable"|"unknown"};
+    }
+  | {
       type: "usage";
       payload: {
         step: number;
