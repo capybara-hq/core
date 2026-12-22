@@ -94,8 +94,9 @@ Tool and route invocations have no `CodecInvocation`, so each call's deadline is
   execution tiers, sandbox and host service specs allow `DEVICE_SERVICE_FILES_MAX_BYTES`
   (10 MiB) across all files. The RPC rate budget and device frame limit still apply. An uncached
   dial-in start carries all base64 files in one frame (16 MiB by default).
-  The child paces each file upload at 90% of the default standard request rate with 512 KiB
-  reserved for control frames. Its receive budget cannot reveal a lower host setting (#2485).
+  The child paces file uploads from the first chunk at 90% of the default standard request
+  rate, leaving room for headers and control frames. Consecutive calls share the host budget
+  across children. The child's receive budget cannot reveal a lower host setting (#2485).
   Cancellation interrupts the wait. The host remains authoritative and overloads are never retried.
   The isolated broker binds each upload to its purpose and checks that purpose on consumption.
   Up to one 64 KiB message chunk travels beside the frame. Larger bodies and service files
