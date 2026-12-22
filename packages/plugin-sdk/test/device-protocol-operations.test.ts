@@ -318,6 +318,7 @@ describe("protocol 10 operations", () => {
   it("names the service operations, which keep their own flat body", () => {
     expect([...DEVICE_SERVICE_OPS]).toEqual([
       "service.ensure",
+      "service.upload",
       "service.stop",
       "service.stopHost",
       "service.status",

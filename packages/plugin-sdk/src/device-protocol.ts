@@ -109,6 +109,7 @@ export type DeviceOp =
  */
 export const DEVICE_SERVICE_OPS = Object.freeze([
   "service.ensure",
+  "service.upload",
   "service.stop",
   "service.stopHost",
   "service.status",

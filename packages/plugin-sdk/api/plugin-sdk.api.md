@@ -233,6 +233,12 @@ export function asCode(s: string): string;
 export function assertDeviceProviderDeclarations(d: unknown): DeviceProviderDeclarations;
 
 // @public
+export function assertDeviceServiceFrame(body: unknown, maxFrameBytes: number, deadlineMs: number): void;
+
+// @public
+export function assertDeviceServiceUploadAck(chunk: DeviceServiceUploadChunk, ack: unknown): void;
+
+// @public
 export function assertLocalAgentSpecs(table: readonly LocalAgentSpec[]): void;
 
 // @public
@@ -2025,6 +2031,34 @@ export interface DeviceServiceStatus {
     startedAt: string | null;
     state: "running" | "stopped";
     stateDir: string;
+}
+
+// @public
+export interface DeviceServiceUploadChunk {
+    data: string;
+    filesDigest: string;
+    id: string;
+    name: string;
+    offset: number;
+    op: "service.upload";
+    total: number;
+}
+
+// @public
+export type DeviceServiceUploadPlan = {
+    chunks: Iterable<DeviceServiceUploadChunk>;
+} & ({
+    inline: Record<string, string>;
+    upload?: never;
+} | {
+    inline?: never;
+    upload: DeviceServiceUploadRef;
+});
+
+// @public
+export interface DeviceServiceUploadRef {
+    files: [string, number][];
+    id: string;
 }
 
 // @public
@@ -5620,6 +5654,14 @@ export function pickImageSize(info: ModelImageGenerationInfo, opts: {
     ok: false;
     error: string;
 };
+
+// @public
+export function planDeviceServiceUpload(body: {
+    spec: {
+        name: string;
+    };
+    filesDigest: string;
+}, files: Record<string, Uint8Array>, id: string, maxFrameBytes: number, deadlineMs: number): DeviceServiceUploadPlan;
 
 // @public
 export interface PlatformEmbedClaims extends EmbedClaimsBase {
