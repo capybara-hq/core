@@ -124,8 +124,8 @@ const DEFAULT_LOOP = {
   alternatingCycles: 4,
   repeatedTextThreshold: 4,
   repeatedErrorThreshold: 4,
-    sideModelEnabled:false,
-    noProgressSteps:12,
+  sideModelEnabled: false,
+  noProgressSteps: 12,
 };
 const DEFAULT_COMPACTION = {
   enabled: true,

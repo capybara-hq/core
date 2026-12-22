@@ -1002,36 +1002,59 @@ describe("reconstructRequest：基线零漂移", () => {
 
   it("checks a stalled run with only ordinal labels, bills once and leaves the main replay unchanged", async () => {
     reset();
-    const model = {provider:"model-looper",model:"loop-1"};
-    const agentId = await createAgent(model,{tools:PROBE_TOOLS});
-    const conv = await createConv(owner,orgId,agentId);
-    const mapping=await owner({method:"PUT",url:`/api/v1/orgs/${orgId}/model-purposes/loop_check`,payload:{target:{model,params:{}}}});
-    expect(mapping.statusCode,mapping.body).toBe(200);
+    const model = { provider: "model-looper", model: "loop-1" };
+    const agentId = await createAgent(model, { tools: PROBE_TOOLS });
+    const conv = await createConv(owner, orgId, agentId);
+    const mapping = await owner({
+      method: "PUT",
+      url: `/api/v1/orgs/${orgId}/model-purposes/loop_check`,
+      payload: { target: { model, params: {} } },
+    });
+    expect(mapping.statusCode, mapping.body).toBe(200);
     try {
-      await sql`INSERT INTO capybara.model_prices (provider,model,input_per_mtok,output_per_mtok) VALUES ('model-looper','loop-1',2,3)`.execute(db);
-      await sql`UPDATE capybara.orgs SET settings=settings || '{"loopDetection":{"sideModelEnabled":true,"noProgressSteps":2}}'::jsonb WHERE id=${orgId}`.execute(db);
-      await postMessage(owner,orgId,conv,"loop:0");
-      const asked=await waitForEvent(db,conv,e=>e.type==="question_asked");
-      if(asked.type!=="question_asked") throw new Error("missing loop confirmation");
+      await sql`INSERT INTO capybara.model_prices (provider,model,input_per_mtok,output_per_mtok) VALUES ('model-looper','loop-1',2,3)`.execute(
+        db,
+      );
+      await sql`UPDATE capybara.orgs SET settings=settings || '{"loopDetection":{"sideModelEnabled":true,"noProgressSteps":2}}'::jsonb WHERE id=${orgId}`.execute(
+        db,
+      );
+      await postMessage(owner, orgId, conv, "loop:0");
+      const asked = await waitForEvent(db, conv, (e) => e.type === "question_asked");
+      if (asked.type !== "question_asked") throw new Error("missing loop confirmation");
       expect(capture.loopChecks).toHaveLength(1);
       expect(capture.loopChecks[0]).toMatchObject({
-        tools:[],toolChoice:"none",messages:[{role:"user",content:[{type:"text",text:"[[1,0,2,0],[1,0,2,0]]"}]}]
+        tools: [],
+        toolChoice: "none",
+        messages: [{ role: "user", content: [{ type: "text", text: "[[1,0,2,0],[1,0,2,0]]" }] }],
       });
-      const decision=await owner({method:"POST",url:`/api/v1/orgs/${orgId}/questions/${asked.payload.questionId}/answer`, payload:{answer:{continue:false}}});
-      expect(decision.statusCode,decision.body).toBe(200);
-      await waitForTerminal(db,conv,1);
-      const evs=await eventsOf(db,conv);
-      expect(evs.filter(e=>e.type==="loop_check").map(e=>e.payload.phase)).toEqual(["dispatch","result"]);
-      const billed = evs.filter(e=>e.type==="usage" && e.payload.purpose==="loop_check");
+      const decision = await owner({
+        method: "POST",
+        url: `/api/v1/orgs/${orgId}/questions/${asked.payload.questionId}/answer`,
+        payload: { answer: { continue: false } },
+      });
+      expect(decision.statusCode, decision.body).toBe(200);
+      await waitForTerminal(db, conv, 1);
+      const evs = await eventsOf(db, conv);
+      expect(evs.filter((e) => e.type === "loop_check").map((e) => e.payload.phase)).toEqual([
+        "dispatch",
+        "result",
+      ]);
+      const billed = evs.filter((e) => e.type === "usage" && e.payload.purpose === "loop_check");
       expect(billed).toHaveLength(1);
-      expect(billed[0]?.payload).toMatchObject({inputTokens:10,outputTokens:5,priceSnapshot:{status:"priced",currency:"USD",inputPerMTok:"2",outputPerMTok:"3"}});
+      expect(billed[0]?.payload).toMatchObject({
+        inputTokens: 10,
+        outputTokens: 5,
+        priceSnapshot: { status: "priced", currency: "USD", inputPerMTok: "2", outputPerMTok: "3" },
+      });
       expect(sent).toHaveLength(2);
-      await expectZeroDrift(conv,await snapshotOf(conv));
+      await expectZeroDrift(conv, await snapshotOf(conv));
       expect(capture.loopChecks).toHaveLength(1);
     } finally {
-      await db.deleteFrom("model_purpose_mappings").where("purpose","=","loop_check").execute();
-      await db.deleteFrom("model_prices").where("provider","=","model-looper").execute();
-      await sql`UPDATE capybara.orgs SET settings=settings - 'loopDetection' WHERE id=${orgId}`.execute(db);
+      await db.deleteFrom("model_purpose_mappings").where("purpose", "=", "loop_check").execute();
+      await db.deleteFrom("model_prices").where("provider", "=", "model-looper").execute();
+      await sql`UPDATE capybara.orgs SET settings=settings - 'loopDetection' WHERE id=${orgId}`.execute(
+        db,
+      );
     }
   });
 

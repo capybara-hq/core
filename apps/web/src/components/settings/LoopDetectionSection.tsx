@@ -90,12 +90,14 @@ export function LoopDetectionSection({
           disabled={locked || !value.enabled}
           onChange={(sideModelEnabled) => onChange({ sideModelEnabled })}
         />
-        <Text variant="small" tone="muted">{t("sideModelHint")}</Text>
+        <Text variant="small" tone="muted">
+          {t("sideModelHint")}
+        </Text>
         <CountField
           label={t("noProgressSteps")}
           value={value.noProgressSteps}
           disabled={locked || !value.enabled || !value.sideModelEnabled}
-          onChange={(noProgressSteps) => onChange({noProgressSteps})}
+          onChange={(noProgressSteps) => onChange({ noProgressSteps })}
         />
       </Stack>
     </FormSection>

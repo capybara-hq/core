@@ -550,7 +550,7 @@ function transcriptLine(e: ConversationEvent, notes: ReadonlyMap<number, string>
     case "model_call":
     case "run_started":
     case "loop_check":
-      case "usage":
+    case "usage":
     case "device_paths":
     case "project_root":
     case "run_context":

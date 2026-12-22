@@ -4,8 +4,8 @@ export interface LoopSettings {
   alternatingCycles: number;
   repeatedTextThreshold: number;
   repeatedErrorThreshold: number;
-  sideModelEnabled:boolean;
-  noProgressSteps:number;
+  sideModelEnabled: boolean;
+  noProgressSteps: number;
 }
 
 export const LOOP_DEFAULTS: LoopSettings = {
@@ -14,6 +14,6 @@ export const LOOP_DEFAULTS: LoopSettings = {
   alternatingCycles: 4,
   repeatedTextThreshold: 4,
   repeatedErrorThreshold: 4,
-  sideModelEnabled:false,
-  noProgressSteps:12,
+  sideModelEnabled: false,
+  noProgressSteps: 12,
 };

@@ -89,7 +89,12 @@ export default defineExtension(
         },
         async *stream(req, { signal }): AsyncGenerator<ModelStreamEvent> {
           if (req.purpose === "loop_check") {
-            yield {type:"message_complete",content:[{type:"text",text:"STUCK"}],stopReason:"end_turn",usage};
+            yield {
+              type: "message_complete",
+              content: [{ type: "text", text: "STUCK" }],
+              stopReason: "end_turn",
+              usage,
+            };
             return;
           }
           const last = req.messages.at(-1);

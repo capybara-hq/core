@@ -86,7 +86,8 @@ export class RunSteps {
         return kdb.db;
       },
       loopGuard: liveLoopGuard(kdb, eventLog, questions, (ctx, step, summary) =>
-        checkProgress({eventLog,stepLog,purposes,hooks:host.hooks,log},ctx,step,summary)) ,
+        checkProgress({ eventLog, stepLog, purposes, hooks: host.hooks, log }, ctx, step, summary),
+      ),
       eventLog,
       stepLog,
       registry,

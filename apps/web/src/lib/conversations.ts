@@ -356,8 +356,28 @@ type EventBody =
   | {
       type: "loop_check";
       payload:
-        | {phase:"dispatch"; step:number; provider:string; model:string; system:string; summary:string; maxOutputTokens:number; params:Record<string,unknown>}
-        | {phase:"result"; step:number; outcome:"stuck"|"progress"|"invalid"|"failed"|"denied"|"unavailable"|"unknown"};
+        | {
+            phase: "dispatch";
+            step: number;
+            provider: string;
+            model: string;
+            system: string;
+            summary: string;
+            maxOutputTokens: number;
+            params: Record<string, unknown>;
+          }
+        | {
+            phase: "result";
+            step: number;
+            outcome:
+              | "stuck"
+              | "progress"
+              | "invalid"
+              | "failed"
+              | "denied"
+              | "unavailable"
+              | "unknown";
+          };
     }
   | {
       type: "usage";

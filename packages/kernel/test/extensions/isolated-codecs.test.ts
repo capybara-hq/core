@@ -577,7 +577,10 @@ describe("single-response provider codecs", () => {
     expect(counterRequest(event)).toEqual(counterRequest(event));
     expect(counterRequest(event)).toMatchObject({ eventId: "conversation/7", usage: event.usage });
     expect(counterRequest(event)).not.toHaveProperty("prompt");
-    expect(counterRequest({...event, purpose:"loop_check"})).toMatchObject({purpose:"loop_check",usage:event.usage});
+    expect(counterRequest({ ...event, purpose: "loop_check" })).toMatchObject({
+      purpose: "loop_check",
+      usage: event.usage,
+    });
     expect(() => counterRequest([event, event])).toThrow(IsolatedRpcError);
     expect(() => counterAck("ignored output")).toThrow(IsolatedRpcError);
   });
