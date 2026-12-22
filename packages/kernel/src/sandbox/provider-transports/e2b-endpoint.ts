@@ -178,6 +178,65 @@ const wire = z.strictObject({
   query: z.record(z.string().regex(/^[a-zA-Z]{1,32}$/), z.string().max(1024)),
   body: z.unknown().optional(),
 });
+const aliasPath = /^\/templates\/aliases\/[a-z0-9][a-z0-9_-]{0,127}$/;
+const templatePage = z.strictObject({
+  limit: z
+    .string()
+    .regex(/^[1-9]\d{0,2}$/)
+    .optional(),
+  nextToken: z.string().min(1).max(1024).optional(),
+});
+const templateRequest = z.strictObject({
+  method: z.enum(["GET", "POST"]),
+  path: z.string(),
+  apiKey: z.string().min(1),
+  query: wire.shape.query.optional(),
+  body: z.unknown().optional(),
+  idempotencyKey: z.uuid().optional(),
+});
+const registration = z.strictObject({
+  name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
+  cpuCount: z.int().positive(),
+  memoryMB: z.int().positive(),
+});
+const startBuild = z.strictObject({
+  fromImage: z.string().min(1),
+  steps: z.tuple([
+    z.strictObject({
+      type: z.literal("RUN"),
+      args: z.tuple([z.string().min(1), z.literal("root")]),
+      force: z.literal(true),
+    }),
+  ]),
+});
+
+function allowedTemplateRequest({
+  method,
+  path,
+  query = {},
+  body,
+  idempotencyKey,
+}: z.infer<typeof templateRequest>) {
+  const empty = Object.keys(query).length === 0;
+  if (method === "POST") {
+    if (!empty) return false;
+    if (path === "/v3/templates") return !!idempotencyKey && registration.safeParse(body).success;
+    return (
+      !idempotencyKey &&
+      /^\/v2\/templates\/[a-z0-9]{1,56}\/builds\/[a-f0-9-]{36}$/.test(path) &&
+      startBuild.safeParse(body).success
+    );
+  }
+  if (body !== undefined || idempotencyKey) return false;
+  if (aliasPath.test(path)) return empty;
+  if (path === "/v2/templates" || /^\/templates\/[a-z0-9]{1,56}\/builds$/.test(path))
+    return templatePage.safeParse(query).success;
+  return (
+    /^\/templates\/[a-z0-9]{1,56}\/builds\/[a-f0-9-]{36}\/status$/.test(path) &&
+    z.strictObject({ logsOffset: z.string().regex(/^\d+$/) }).safeParse(query).success
+  );
+}
+
 const upload = z
   .array(
     z.strictObject({
@@ -396,7 +455,7 @@ export class E2bEndpoint {
     signal: AbortSignal,
   ): Promise<E2bReply> {
     const resolved = await this.resolve(endpointDigest);
-    const { apiOrigin, domain } = resolved;
+    const { apiOrigin } = resolved;
     const request = build(resolved);
     let parsed: z.infer<typeof wire>;
     try {
@@ -404,6 +463,60 @@ export class E2bEndpoint {
     } catch {
       throw new E2bEndpointError("wire");
     }
+    // Existing allocations verify their alias. Other template calls belong only to the build job.
+    if (
+      /^\/(?:v\d+\/)?templates(?:\/|$)/i.test(parsed.path) &&
+      !(
+        parsed.origin === apiOrigin &&
+        parsed.method === "GET" &&
+        aliasPath.test(parsed.path) &&
+        parsed.body === undefined &&
+        Object.keys(parsed.query).length === 0
+      )
+    )
+      throw new E2bEndpointError("wire");
+    return this.send(resolved, parsed, signal);
+  }
+
+  /** Kernel build job only. The live pin supplies the origin, never the build payload. */
+  async templateBuild(
+    pin: Uint8Array,
+    request: z.input<typeof templateRequest>,
+    signal: AbortSignal,
+  ): Promise<E2bReply> {
+    const resolved = await this.resolve(pin);
+    const parsed = templateRequest.safeParse(request);
+    if (!parsed.success || !allowedTemplateRequest(parsed.data)) throw new E2bEndpointError("wire");
+    const { method, path, apiKey, query, body, idempotencyKey } = parsed.data;
+    const reply = await this.send(
+      resolved,
+      {
+        origin: resolved.apiOrigin,
+        method,
+        path,
+        query: query ?? {},
+        body,
+        headers: {
+          "X-API-Key": apiKey,
+          ...(body !== undefined && { "Content-Type": "application/json" }),
+        },
+      },
+      signal,
+      idempotencyKey,
+    );
+    if (reply.status >= 200 && reply.status < 300) return reply;
+    return {
+      status: reply.status,
+      body: reply.status === 404 && isE2bError(reply) ? { code: 404 } : null,
+    };
+  }
+
+  private async send(
+    { apiOrigin, domain }: E2bEndpointConfig,
+    parsed: z.infer<typeof wire>,
+    signal: AbortSignal,
+    idempotencyKey?: string,
+  ): Promise<E2bReply> {
     const { origin, method, path, headers, query, body } = parsed;
     const envd = origin !== apiOrigin;
     if (envd) {
@@ -431,6 +544,7 @@ export class E2bEndpoint {
     const url = new URL(path, origin);
     for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value);
     const sent: Record<string, string> = {};
+    if (idempotencyKey) sent["Idempotency-Key"] = idempotencyKey;
     for (const [key, value] of Object.entries(headers))
       if (value !== undefined && key !== "Content-Type") sent[key] = value;
     let payload: string | Uint8Array | FormData | undefined;

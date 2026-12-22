@@ -334,6 +334,16 @@ describe("E2bEndpoint: device-e2b's private-endpoint decision", () => {
     };
   });
 
+  it("requires a live private grant for a template build", async () => {
+    await denied(
+      endpointWith(revoked).templateBuild(
+        privatePin,
+        { method: "GET", path: "/v2/templates", apiKey: "secret" },
+        signal,
+      ),
+    );
+    expect(pinned).toEqual([]);
+  });
   it("reaches a private E2B only through the e2b alias under a standing decision", async () => {
     // The positive control: the request is checked and pinned to the alias address.
     await endpointWith(granted)
@@ -699,4 +709,93 @@ it("preserves an empty pipe for E2B without registering an empty echo sentinel",
   expect(pinCredentials({ secureInput: () => "" }, protect, true).secureInput?.()).toBe("");
   expect(protect).not.toHaveBeenCalled();
   expect(() => pinCredentials({ secureInput: () => "" }).secureInput?.()).toThrow();
+});
+
+describe("kernel-only E2B template build view", () => {
+  const id = "ed037612-1160-4237-a89b-06392cd349ba";
+  const path = "/v3/templates";
+  const create = {
+    method: "POST" as const,
+    path,
+    apiKey: "key",
+    body: { name: "capybara-123-1", cpuCount: 1, memoryMB: 2048 },
+    idempotencyKey: id,
+  };
+  const list = { method: "GET" as const, path: "/v2/templates", apiKey: "key" };
+  it("uses the pinned origin and confines the idempotency header to create", async () => {
+    const net = fakeNet();
+    const client = new E2bEndpoint({ net, config: async () => config });
+    await client.templateBuild(pin, create, signal);
+    expect(net.fetch).toHaveBeenCalledWith(
+      config.apiUrl + path,
+      expect.objectContaining({
+        headers: { "X-API-Key": "key", "Content-Type": "application/json", "Idempotency-Key": id },
+        method: "POST",
+        redirect: "manual",
+      }),
+    );
+    const build = `/templates/t1/builds/${id}`;
+    for (const request of [
+      { ...list, query: { limit: "100", nextToken: "a/b" } },
+      { ...list, path: "/templates/aliases/capybara-123-1" },
+      { ...list, path: "/templates/t1/builds" },
+      { ...list, path: `${build}/status`, query: { logsOffset: "0" } },
+      {
+        method: "POST" as const,
+        path: `/v2${build}`,
+        apiKey: "key",
+        body: {
+          fromImage: "image",
+          steps: [{ type: "RUN", args: ["command", "root"], force: true }],
+        },
+      },
+    ]) {
+      await client.templateBuild(pin, request, signal);
+      expect(net.fetch.mock.calls.at(-1)?.[1]?.headers).not.toHaveProperty("Idempotency-Key");
+    }
+    expect(net.fetch).toHaveBeenCalledTimes(6);
+  });
+
+  it("rejects wrong pins, paths, methods, queries and credentials before sending", async () => {
+    const net = fakeNet();
+    const client = new E2bEndpoint({ net, config: async () => config });
+    expect(await reason(client.templateBuild(Buffer.alloc(32), create, signal))).toBe("endpoint");
+    for (const request of [
+      { ...list, origin: "https://other.invalid" },
+      { ...list, path: "//other.invalid/templates" },
+      { ...list, path: "/templates/aliases/.." },
+      { ...list, path: "/v2/sandboxes" },
+      { ...list, path },
+      { ...list, query: { other: "value" } },
+      { ...list, body: {} },
+      { ...list, idempotencyKey: id },
+      { ...create, idempotencyKey: "bad" },
+      { ...create, body: { ...create.body, public: true } },
+    ])
+      expect(await reason(client.templateBuild(pin, request, signal))).toBe("wire");
+    for (const request of [
+      api({ path: "/v2/templates" }),
+      api({ method: "POST", path }),
+      api({ headers: { "X-API-Key": "key", "Idempotency-Key": id } }),
+    ])
+      expect(await reason(client.sender(pin)(request, signal))).toBe("wire");
+    expect(
+      await reason(
+        client
+          .cleanup(pin, null)
+          .requestFor(pin, () => api({ path: "/templates/aliases/capybara" }), signal),
+      ),
+    ).toBe("wire");
+    expect(net.fetch).not.toHaveBeenCalled();
+  });
+
+  it("returns only evidence of an E2B 404 and never a provider error message", async () => {
+    for (const body of [{ code: 404, message: "private" }, { error: "private" }]) {
+      const net = fakeNet(() => new Response(JSON.stringify(body), { status: 404 }));
+      const client = new E2bEndpoint({ net, config: async () => config });
+      expect(
+        await client.templateBuild(pin, { ...list, path: "/templates/aliases/free" }, signal),
+      ).toEqual({ status: 404, body: body.code ? { code: 404 } : null });
+    }
+  });
 });

@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -96,6 +96,7 @@ export interface FakeE2BSandbox {
 
 /** 服务收到的一次请求。 */
 export interface FakeE2BCall {
+  idempotencyKey?: string;
   method: string;
   path: string;
   query: Record<string, string>;
@@ -127,6 +128,8 @@ export interface FakeE2BServer {
    * （模拟前面的代理 / 错配地址回的裸错误）。
    */
   failNext(match: FakeE2BMatch, status: number, message?: string, opts?: { raw?: boolean }): void;
+  /** Replace the next matching reply, without running the handler. */
+  replyNext(match: FakeE2BMatch, status: number, body: unknown): void;
   /** 以 `memory: false` connect（冷启动，进程全部结束）的次数，按沙箱 id。 */
   reboots: Map<string, number>;
   /** 下一个匹配的请求一直不回，直到客户端断开。 */
@@ -252,6 +255,9 @@ export async function startFakeE2B(opts: FakeE2BOptions = {}): Promise<FakeE2BSe
   const templates = new Map<string, FakeE2BTemplate>();
   for (const alias of opts.templates ?? [])
     templates.set(alias, { templateID: `t${randomBytes(6).toString("hex")}`, alias });
+  const registrations = new Map<string, { request: string; reply: unknown }>();
+  const histories = new Map<string, string[]>();
+  const replies: { match: FakeE2BMatch; status: number; body: unknown }[] = [];
   const buildMs = opts.templateBuildMs ?? 0;
   const templateByRef = (ref: string) =>
     templates.get(ref) ?? [...templates.values()].find((t) => t.templateID === ref);
@@ -459,7 +465,34 @@ export async function startFakeE2B(opts: FakeE2BOptions = {}): Promise<FakeE2BSe
       sendJson(res, 204);
       return;
     }
+    const builds = /^\/templates\/([^/]+)\/builds$/.exec(path);
+    if (method === "GET" && (path === "/v2/templates" || builds)) {
+      const all = builds
+        ? (histories.get(builds[1] as string) ?? []).map((buildID) => ({ buildID }))
+        : [...templates.values()].map(({ templateID }) => ({ templateID }));
+      const limit = Math.min(pageSize, Number(query.limit) || pageSize);
+      const offset = Number(query.nextToken) || 0;
+      const end = offset + limit;
+      sendJson(
+        res,
+        200,
+        all.slice(offset, end),
+        end < all.length ? { "x-next-token": String(end) } : {},
+      );
+      return;
+    }
     if (method === "POST" && path === "/v3/templates") {
+      const key = req.headers["idempotency-key"];
+      const prior = typeof key === "string" ? registrations.get(key) : undefined;
+      if (prior) {
+        if (prior.request !== JSON.stringify(body))
+          sendJson(res, 409, {
+            code: 409,
+            message: "Idempotency key reused with different parameters",
+          });
+        else sendJson(res, 202, prior.reply);
+        return;
+      }
       const name = typeof body.name === "string" ? body.name : "";
       if (name === "") {
         sendJson(res, 400, { code: 400, message: "name is required" });
@@ -471,18 +504,21 @@ export async function startFakeE2B(opts: FakeE2BOptions = {}): Promise<FakeE2BSe
         templateID: `t${randomBytes(6).toString("hex")}`,
         alias,
       };
-      t.buildID = randomBytes(8).toString("hex");
+      t.buildID = randomUUID();
+      histories.set(t.templateID, [...(histories.get(t.templateID) ?? []), t.buildID]);
       t.readyAt = undefined;
       t.image = undefined;
       templates.set(alias, t);
-      sendJson(res, 202, {
+      const reply = {
         templateID: t.templateID,
         buildID: t.buildID,
         names: [name],
         aliases: [alias],
         tags,
         public: false,
-      });
+      };
+      if (typeof key === "string") registrations.set(key, { request: JSON.stringify(body), reply });
+      sendJson(res, 202, reply);
       return;
     }
     m = /^\/templates\/([^/]+)\/files\/([^/]+)$/.exec(path);
@@ -786,7 +822,15 @@ export async function startFakeE2B(opts: FakeE2BOptions = {}): Promise<FakeE2BSe
           call.body = null;
         }
       }
+      const key = req.headers["idempotency-key"];
+      if (typeof key === "string") call.idempotencyKey = key;
       calls.push(call);
+      const ri = replies.findIndex((r) => matches(r.match, call));
+      if (ri >= 0) {
+        const [r] = replies.splice(ri, 1);
+        if (r) sendJson(res, r.status, r.body);
+        return;
+      }
       const fi = fails.findIndex((f) => matches(f.match, call));
       if (fi >= 0) {
         const [f] = fails.splice(fi, 1);
@@ -837,6 +881,9 @@ export async function startFakeE2B(opts: FakeE2BOptions = {}): Promise<FakeE2BSe
     sandboxes,
     templates,
     calls,
+    replyNext(match, status, body) {
+      replies.push({ match, status, body });
+    },
     failNext(match, status, message = `fake failure ${status}`, opts = {}) {
       fails.push({ match, status, message, raw: opts.raw === true });
     },
