@@ -6,15 +6,14 @@ import { z } from "zod";
 import { resolveConfig } from "../../src/config/load.js";
 import { migrate } from "../../src/db/migrator.js";
 import { ExtensionDeploymentConfigService } from "../../src/extensions/deployment-config.js";
+import { AccountsService } from "../../src/identity/accounts.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { asPlatform } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { E2bTemplateBuilds } from "../../src/sandbox/e2b-template/builds.js";
 import { E2bTemplateConfig } from "../../src/sandbox/e2b-template/config.js";
-import { E2B_RECIPE_DIGEST } from "../../src/sandbox/e2b-template/recipe.js";
 import { E2bTemplateStatus } from "../../src/sandbox/e2b-template/status.js";
-import { accountsFor } from "../helpers/identity.js";
 import { PW, startKernel, type TestKernel } from "../helpers/runs.js";
 
 let pg: TestContainer, redis: TestContainer, k: TestKernel;
@@ -43,24 +42,25 @@ afterAll(async () => {
   await k?.close();
   await Promise.all([pg?.stop(), redis?.stop()]);
 });
-it("builds before activation, fences key rotation and applies only with current authority", () =>
-  asPlatform("test E2B deployment settings", async () => {
-    const db = k.app.get(KernelDb).db;
-    const config = k.app.get(E2bTemplateConfig);
-    const deployment = k.app.get(ExtensionDeploymentConfigService);
-    const tx = k.app.get(TransactionHost);
-    const admin = await accountsFor(db).createLocal({
-      login: "root",
-      displayName: "Admin",
-      password: PW,
-      superAdmin: true,
-    });
-    const member = await accountsFor(db).createLocal({
-      login: "other",
-      displayName: "Other",
-      password: PW,
-    });
-    expect(await config.availability()).toMatchObject({ reason: "not_installed" });
+async function fixture() {
+  const db = k.app.get(KernelDb).db;
+  const config = k.app.get(E2bTemplateConfig);
+  const deployment = k.app.get(ExtensionDeploymentConfigService);
+
+  const admin = await k.app.get(AccountsService).createLocal({
+    login: "root" + randomUUID().slice(0, 8),
+    displayName: "Admin",
+    password: PW,
+    superAdmin: true,
+  });
+  const member = await k.app.get(AccountsService).createLocal({
+    login: "other" + randomUUID().slice(0, 8),
+    displayName: "Other",
+    password: PW,
+  });
+  const builds = k.app.get(E2bTemplateBuilds);
+  const status = k.app.get(E2bTemplateStatus);
+  async function install() {
     const fields = {
       apiKey: secret(z.string()),
       apiUrl: z.string(),
@@ -108,7 +108,8 @@ it("builds before activation, fences key rotation and applies only with current 
       .insertInto("extension_installs")
       .values({ name, version, sha256, source: "file", desired_state: "enabled" })
       .execute();
-    expect(await config.availability()).toMatchObject({ reason: "not_approved" });
+  }
+  async function approve() {
     await db
       .insertInto("extension_revision_grants")
       .values({
@@ -127,7 +128,10 @@ it("builds before activation, fences key rotation and applies only with current 
         approved_by: admin.id,
       })
       .execute();
-    expect(await config.availability()).toMatchObject({ reason: "missing_config" });
+  }
+  async function configure() {
+    await install();
+    await approve();
     await deployment.put(
       name,
       {
@@ -139,35 +143,83 @@ it("builds before activation, fences key rotation and applies only with current 
       },
       admin.id,
     );
-    const before = await config.read();
-    if (!before) throw Error("Missing first build config");
-    expect(await config.availability()).not.toHaveProperty("apiKey");
-    const build = {
-      id: randomUUID(),
-      alias: "capybara-test",
-      recipe_digest: E2B_RECIPE_DIGEST,
-      endpoint_digest: before.endpointDigest,
-      config_version: before.configVersion,
-      phase: "ready" as const,
-    };
-    const apply = (actor: string) => tx.run(() => config.apply(build, actor));
-    expect(await apply(member.id)).toBe(false);
-    await deployment.put(name, { apiKey: "rotated" }, admin.id);
-    expect(await apply(admin.id)).toBe(false);
-    const current = await config.read();
-    if (!current) throw Error("Missing rotated config");
-    build.config_version = current.configVersion;
-    expect(await apply(admin.id)).toBe(true);
-    expect(await config.availability()).toMatchObject({ alias: build.alias });
-    const builds = k.app.get(E2bTemplateBuilds);
-    const status = k.app.get(E2bTemplateStatus);
-    expect(await status.get()).toMatchObject({ state: "manual", release: null });
+  }
+  async function ready() {
+    await configure();
     const request = await builds.request(admin.id);
     await db
       .updateTable("device_e2b_template_builds")
       .set({ phase: "ready", step: "apply" })
       .where("id", "=", request.id)
       .execute();
+    return request;
+  }
+  return {
+    db,
+    config,
+    deployment,
+    admin,
+    member,
+    builds,
+    status,
+    install,
+    approve,
+    configure,
+    ready,
+  };
+}
+
+// Keep each simulated installation local to the test, including its audit and outbox rows.
+async function scenario(check: (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>) {
+  const rollback = new Error("rollback E2B test fixture");
+  await asPlatform("test E2B deployment settings", async () => {
+    try {
+      await k.app.get(TransactionHost).run(async () => {
+        await check(await fixture());
+        throw rollback;
+      });
+    } catch (error) {
+      if (error !== rollback) throw error;
+    }
+  });
+}
+it("requires an enabled install and its current grant", () =>
+  scenario(async ({ config, install, approve }) => {
+    expect(await config.availability()).toMatchObject({ reason: "not_installed" });
+    await install();
+    expect(await config.availability()).toMatchObject({ reason: "not_approved" });
+    await approve();
+    expect(await config.availability()).toMatchObject({ reason: "missing_config" });
+  }));
+it("supports a first build without exposing the key in status", () =>
+  scenario(async ({ status, configure }) => {
+    await configure();
+    const value = await status.get();
+    expect(value).toMatchObject({ state: "not_built", alias: null });
+    expect(JSON.stringify(value)).not.toContain("sample-key");
+  }));
+it("checks administrator authority again at apply", () =>
+  scenario(async ({ config, member, ready }) => {
+    const build = await ready();
+    expect(await config.apply({ ...build, phase: "ready" }, member.id)).toBe(false);
+    expect((await config.availability()).alias).toBeNull();
+  }));
+it("refuses applying an alias to a different endpoint", () =>
+  scenario(async ({ deployment, admin, ready, builds, status }) => {
+    const request = await ready();
+    await deployment.put(name, { apiUrl: "https://new.example.com" }, admin.id);
+    await builds.process({ id: request.id, attempt: 0 });
+    expect(await status.get()).toMatchObject({ state: "outdated", alias: null });
+  }));
+it("does not invent a release for a manual alias", () =>
+  scenario(async ({ deployment, admin, configure, status }) => {
+    await configure();
+    await deployment.put(name, { template: "manual" }, admin.id);
+    expect(await status.get()).toMatchObject({ state: "manual", release: null });
+  }));
+it("polls until automatic apply and retains the original release on upgrade", () =>
+  scenario(async ({ ready, db, builds, status, admin }) => {
+    const request = await ready();
     expect((await status.get()).state).toBe("building");
     expect((await builds.request(admin.id)).id).toBe(request.id);
     await builds.process({ id: request.id, attempt: 0 });
@@ -178,4 +230,13 @@ it("builds before activation, fences key rotation and applies only with current 
       .where("id", "=", request.id)
       .execute();
     expect(await status.get()).toMatchObject({ state: "outdated", release: "0.1.0-rc.1" });
+  }));
+
+it("rejects a build if the key rotates in a later transaction", () =>
+  asPlatform("rotate E2B test credential", async () => {
+    const f = await fixture();
+    const request = await f.ready();
+    await f.deployment.put(name, { apiKey: "rotated" }, f.admin.id);
+    await f.builds.process({ id: request.id, attempt: 0 });
+    expect(await f.status.get()).toMatchObject({ state: "outdated", alias: null });
   }));
