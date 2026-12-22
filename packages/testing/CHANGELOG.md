@@ -1,5 +1,19 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.126
+
+### Patch Changes
+
+- 9b5c91b: Allow isolated kernel tests to acknowledge the exact host services of each plugin with `deviceHostServices`. The server stays isolated and device full access remains opt-in.
+- Updated dependencies [36a24b6]
+- Updated dependencies [7781102]
+- Updated dependencies [36a24b6]
+- Updated dependencies [36a24b6]
+- Updated dependencies [6a73df1]
+- Updated dependencies [fd4c4d7]
+  - @capybara-hq/kernel@0.1.0-rc.219
+  - @capybara-hq/plugin-tools@0.1.0-rc.50
+
 ## 0.1.0-rc.125
 
 ### Patch Changes
