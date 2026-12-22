@@ -27,6 +27,7 @@ import { asPlatform } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
 import { accountsFor } from "../helpers/identity.js";
+import { prepareWholeRace, raceReopen, restoreWithLeases } from "../helpers/multipart-races.js";
 import { exerciseRevocation } from "../helpers/multipart-revocation.js";
 import { bootstrapFixture, pluginTgz } from "../helpers/plugin-packages.js";
 import { runConfig } from "../helpers/runs.js";
@@ -885,7 +886,7 @@ it.each(scenarios)(
                     serving: () => true,
                     checkGrant,
                   }),
-                  revoke,
+                  revoke: await prepareWholeRace(cli, replacement, inputs),
                   checkGrant,
                   attempts: () =>
                     db.selectFrom("extension_storage_cleanup_attempts").select("spent").execute(),
@@ -901,9 +902,17 @@ it.each(scenarios)(
           const revoked = await service.review(inputs);
           expect((await policy()).state).toBe("whole");
           expect(revoked.cleanupEpoch).toBeDefined();
-          await service.approve(inputs, revoked.hash, "cli", {
-            cleanupEpoch: revoked.cleanupEpoch as string,
-          });
+          if (scenario === "public" || scenario === "private") {
+            const other = await openCatalogCli(config, createLogger("error"));
+            try {
+              await raceReopen(cli, other, inputs);
+            } finally {
+              await other.close();
+            }
+          } else
+            await service.approve(inputs, revoked.hash, "cli", {
+              cleanupEpoch: revoked.cleanupEpoch as string,
+            });
           expect(await policy()).toMatchObject({
             state: "enabled",
             grant_generation: 2,
@@ -1199,17 +1208,35 @@ it.each(scenarios)(
           if (scope === "private") {
             const active = await policy();
             const key = PRIVATE_ENDPOINT_KEY_PREFIX + alias;
-            await grants.revokeKeys(
-              { plugin: name, version: active.version, sha512: active.sha512 },
-              [key],
-              null,
-            );
-            const restore = await service.review(nextInputs);
-            const result = await service.approve(nextInputs, restore.hash, "cli", {
-              restore: [name],
-            });
-            expect(result.restored).toContainEqual({ name, version: active.version, keys: [key] });
-            expect(result.cleanup).toBeUndefined();
+            const revokeAlias = () =>
+              grants.revokeKeys(
+                { plugin: name, version: active.version, sha512: active.sha512 },
+                [key],
+                null,
+              );
+            const restoreAlias = async () => {
+              const restore = await service.review(nextInputs);
+              const result = await service.approve(nextInputs, restore.hash, "cli", {
+                restore: [name],
+              });
+              expect(result.restored).toContainEqual({
+                name,
+                version: active.version,
+                keys: [key],
+              });
+              expect(result.cleanup).toBeUndefined();
+            };
+            if (scenario === "private") {
+              const b = await openCatalogCli(config, createLogger("error"));
+              try {
+                await restoreWithLeases(cli, b, revokeAlias, restoreAlias);
+              } finally {
+                await b.close();
+              }
+            } else {
+              await revokeAlias();
+              await restoreAlias();
+            }
             expect((await policy()).state).toBe("disabled");
           }
           await db

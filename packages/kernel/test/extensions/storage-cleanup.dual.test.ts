@@ -348,7 +348,16 @@ it("burns an ambiguous claim even if its observed commit fails", async () => {
   expect(verify).toHaveBeenCalledTimes(1);
 });
 
-it.each(["explicit first", "explicit second", "both deferred", "reverse deferred"] as const)(
+it.each([
+  "explicit first",
+  "explicit second",
+  "both deferred",
+  "reverse deferred",
+  "natural A",
+  "natural B",
+  "rollback A",
+  "rollback B",
+] as const)(
   "locks the global grant epoch before cleanup policy across tables (%s)",
   async (mode) => {
     await using f = await fixture();
@@ -407,25 +416,73 @@ it.each(["explicit first", "explicit second", "both deferred", "reverse deferred
       const reverse = mode === "reverse deferred" || mode === "explicit second";
       await write(a, "1.0.0", !reverse);
       await write(b, "2.0.0", reverse);
-      // Fire only the existing deferred bumps. B owns the epoch but has yet to settle policy.
-      await b.query("set constraints grant_epoch immediate");
-      const blocked = a
-        .query(mode === "explicit first" ? "select settle_storage_cleanup();commit" : "commit")
-        .then(
-          () => null,
-          (err: unknown) => err,
-        );
-      await vi.waitFor(async () => {
-        const row = (
-          await b.query("select pg_backend_pid() = any(pg_blocking_pids($1)) waiting", [pid])
-        ).rows[0];
-        expect(row.waiting).toBe(true);
-      });
-      await b.query("select singleton from extension_storage_cleanup_policy for update nowait");
-      if (mode === "explicit second") await b.query("select settle_storage_cleanup()");
-      await b.query("commit");
-      expect(await blocked).toBeNull();
-      expect((await epoch()) - initial).toBe(2n);
+      const rollback = mode.startsWith("rollback");
+      if (rollback || mode.startsWith("natural")) {
+        // The observer holds only the epoch. Leave the deferred constraint
+        // queues untouched, and order the two real COMMITs behind it.
+        const firstA = mode === "natural A" || mode === "rollback B";
+        const first = firstA ? a : b,
+          second = firstA ? b : a;
+        const commits: Promise<unknown>[] = [];
+        await f.db.transaction().execute(async (observer) => {
+          await sql`select 1 from capybara.extension_grant_epoch for update`.execute(observer);
+          // PostgreSQL reports the tuple queue leader as the direct blocker
+          // for later writers, while the leader waits for the observer's xid.
+          let blocker = (await sql<{ pid: number }>`select pg_backend_pid() pid`.execute(observer))
+            .rows[0]?.pid;
+          const queue = async (c: Client) => {
+            const target = (await c.query("select pg_backend_pid() pid")).rows[0].pid;
+            commits.push(
+              c.query("commit").then(
+                () => null,
+                (error: unknown) => error,
+              ),
+            );
+            await vi.waitFor(async () => {
+              const { rows } = await sql<{
+                waiting: boolean;
+              }>`select ${blocker}::int=any(pg_blocking_pids(${target})) waiting`.execute(observer);
+              expect(rows[0]?.waiting).toBe(true);
+            });
+            blocker = target;
+          };
+          await queue(first);
+          if (rollback) await second.query("rollback");
+          else await queue(second);
+        });
+        expect(await Promise.all(commits)).toEqual(rollback ? [null] : [null, null]);
+        const versions = await f.kdb.db
+          .selectFrom("extension_revision_grants")
+          .select(["version", "state"])
+          .orderBy("version")
+          .execute();
+        expect(versions.map((v) => v.state)).toEqual([
+          mode === "rollback A" ? "approved" : "revoked",
+          mode === "rollback B" ? "approved" : "revoked",
+        ]);
+      } else {
+        // Fire only the existing deferred bumps. B owns the epoch but has yet to settle policy.
+        await b.query("set constraints grant_epoch immediate");
+        const blocked = a
+          .query(mode === "explicit first" ? "select settle_storage_cleanup();commit" : "commit")
+          .then(
+            () => null,
+            (err: unknown) => err,
+          );
+        await vi.waitFor(async () => {
+          const row = (
+            await b.query("select pg_backend_pid() = any(pg_blocking_pids($1)) waiting", [pid])
+          ).rows[0];
+          expect(row.waiting).toBe(true);
+        });
+        await b.query("select singleton from extension_storage_cleanup_policy for update nowait");
+        if (mode === "explicit second") await b.query("select settle_storage_cleanup()");
+        await b.query("commit");
+        expect(await blocked).toBeNull();
+      }
+      const delta = rollback ? 1n : 2n;
+      expect((await epoch()) - initial).toBe(delta);
+      expect(BigInt((await f.policy()).epoch) - BigInt(p.epoch)).toBe(delta);
       expect((await f.policy()).state).toBe("disabled");
       await expect(attempt.check()).rejects.toThrow(CleanupFenceError);
       expect(
