@@ -260,7 +260,7 @@ async function cutover(
           .execute(),
       );
     };
-    const failures: string[] = [];
+    const failures: string[][] = apps.map(() => []);
     for (const [index, app] of apps.entries()) {
       if (mode === "file") {
         // Introduce a bad startup input after the old revision has started serving.
@@ -273,7 +273,11 @@ async function cutover(
           try {
             return await stage(...args);
           } catch (err) {
-            failures.push((err as Error).message);
+            // The first rejection aborts the shared attempt. Keep it live until both
+            // hosts have checked the file, or the slower one sees only lost authority.
+            failures[index]?.push((err as Error).message);
+            if (failures.every((errors) => errors.length > 0)) both.open();
+            await both.promise;
             throw err;
           }
         });
@@ -354,11 +358,9 @@ async function cutover(
       ).toEqual([]);
       if (mode === "file") {
         expect(prepared).toBe(0);
-        expect(new Set(failures)).toEqual(
-          new Set([
-            "extensionConfig.revocation-fixture.unknown is supplied from a file but is not a secret field. Set it in configuration instead.",
-          ]),
-        );
+        const expected =
+          "extensionConfig.revocation-fixture.unknown is supplied from a file but is not a secret field. Set it in configuration instead.";
+        expect(failures).toEqual([[expected], [expected]]);
         expect([...serving.values()]).toEqual(["1.0.0", "1.0.0"]);
       }
       if (mode === "churn") expect(Math.max(...checks)).toBe(2);
