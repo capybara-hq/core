@@ -76,10 +76,16 @@ export class MultipartOwner {
     this.bound = true;
     return id;
   }
+  private completing = false;
+  startCompletion() {
+    this.completing = true;
+  }
   complete() {
     if (!this.binding) return;
     this.binding = undefined;
-    void this.release();
+    void this.release().then((confirmed) => {
+      if (!confirmed) this.log?.warn("Object storage multipart reservation release unconfirmed");
+    });
   }
   cancel() {
     if (!this.binding) return;
@@ -101,7 +107,7 @@ export class MultipartOwner {
       // Only the bounded evidence below may leave the exchange.
     }
     const httpStatus = exchange.httpStatus;
-    const reason = !this.dispatched
+    const outcome = !this.dispatched
       ? "not_sent"
       : acknowledged
         ? "abort_acknowledged"
@@ -114,8 +120,17 @@ export class MultipartOwner {
               : this.handedOff
                 ? "abort_unconfirmed"
                 : "route_refused";
+    // Abort only acknowledges the multipart ID. A concurrent Complete could
+    // already have committed the object, even when DELETE returns 204.
+    const releaseConfirmed = await this.release();
+    const reason = this.completing
+      ? "completion_unconfirmed"
+      : !releaseConfirmed
+        ? "release_unconfirmed"
+        : outcome;
     const at = performance.now();
     this.publish("terminal", at, {
+      releaseConfirmed,
       reason,
       createDispatched: this.dispatched,
       httpStatus,
@@ -127,9 +142,12 @@ export class MultipartOwner {
       cancelledAtMs,
       elapsedMs: at - cancelledAtMs,
     });
-    if (this.dispatched && !acknowledged)
-      this.log?.warn("Object storage multipart cleanup failed", { httpStatus });
-    await this.release();
+    if (this.completing || !releaseConfirmed || (this.dispatched && !acknowledged))
+      this.log?.warn("Object storage multipart cleanup failed", {
+        reason,
+        releaseConfirmed,
+        httpStatus,
+      });
   }
   private async release() {
     this.exchange.close();
@@ -138,8 +156,9 @@ export class MultipartOwner {
     try {
       await this.guard.settle();
       clean = true;
+      return true;
     } catch {
-      this.log?.warn("Object storage multipart reservation release unconfirmed");
+      return false;
     } finally {
       this.guard.finish(clean);
     }

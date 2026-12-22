@@ -26,6 +26,7 @@ import type {
 } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
 import { configFields } from "../../config/fields.js";
+import { MultipartCreateFailure, storageCode } from "../../net/storage-code.js";
 import { platformField } from "../org-levels.js";
 import { codecValue } from "./codecs/index.js";
 import { refuseStore, storageOperation } from "./codecs/object-store.js";
@@ -459,28 +460,12 @@ export class StorageClients {
 }
 
 export function storageFailure(error: unknown) {
+  if (error instanceof MultipartCreateFailure)
+    return { httpStatus: error.httpStatus, s3Code: error.s3Code };
   const status = error instanceof S3ServiceException ? error.$metadata.httpStatusCode : undefined;
   const code = error instanceof S3ServiceException ? error.name : "";
-  const known = [
-    "AccessDenied",
-    "InvalidAccessKeyId",
-    "SignatureDoesNotMatch",
-    "RequestTimeTooSkewed",
-    "NoSuchBucket",
-    "NoSuchKey",
-    "NoSuchUpload",
-    "InvalidRange",
-    "SlowDown",
-    "ServiceUnavailable",
-    "InternalError",
-    "InvalidPart",
-    "InvalidPartOrder",
-    "EntityTooSmall",
-    "RequestTimeout",
-    "NotFound",
-  ];
   return {
     httpStatus: status && Number.isInteger(status) && status >= 100 && status <= 599 ? status : 0,
-    s3Code: known.includes(code) ? code : "Unknown",
+    s3Code: storageCode(code),
   };
 }

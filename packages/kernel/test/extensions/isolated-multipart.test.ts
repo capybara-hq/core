@@ -9,6 +9,7 @@ import {
 } from "../../src/extensions/isolated/object-store-broker.js";
 import { ReservedMultipart } from "../../src/extensions/isolated/reserved-multipart.js";
 import { StorageClients } from "../../src/extensions/isolated/s3-transport.js";
+import { PersonalStorageAdmission } from "../../src/extensions/isolated/storage-admission.js";
 import { CleanupReservation } from "../../src/extensions/storage-cleanup-policy.js";
 import {
   config,
@@ -292,8 +293,15 @@ it.each([
   "shutdown",
   "healthy",
   "completing",
+  "late-failure",
+  "both",
+  "release-timeout",
   "bad-input",
 ] as const)("owns the %s Create through terminal settlement", async (kind) => {
+  const pendingComplete = kind === "completing" || kind === "late-failure" || kind === "both";
+  const releaseFails = kind === "release-timeout" || kind === "both";
+  const releaseGate = gate(),
+    terminal = gate();
   const created = gate(),
     deliver = gate(),
     deleted = gate(),
@@ -318,10 +326,13 @@ it.each([
   });
   const finish = vi.fn(async () => {
     released.open();
+    if (kind === "known" || kind === "release-timeout") await releaseGate.promise;
+    if (kind === "both") throw Error("PG-CANARY");
   });
+  const releaseLease = vi.fn(async () => {});
   const profile = new DeploymentProfileLease({
     acquire: async () => "1",
-    release: async () => {},
+    release: releaseLease,
     renew: async () => {},
     reserve: async () => new CleanupReservation(verify, finish, alias, async () => {}),
     cleanupCapacity: () => 2,
@@ -364,6 +375,7 @@ it.each([
   const commit = vi.spyOn(owner.transport, "complete").mockImplementation(async () => {
     completing.open();
     await complete.promise;
+    if (kind === "late-failure") throw Error("Complete-CANARY");
     return "committed";
   });
   const binding = new StorageBinding(
@@ -390,7 +402,15 @@ it.each([
   const step = (action: "beginMultipart" | "uploadPart" | "completeMultipart") =>
     binding.step(codec, scope, req.handle, action, codec.signal);
   const events: Record<string, unknown>[] = [];
-  const observe = (event: unknown) => events.push(event as Record<string, unknown>);
+  const ownerCounts: number[] = [];
+  const observe = (event: unknown) => {
+    const record = event as Record<string, unknown>;
+    events.push(record);
+    if (record.phase === "terminal") {
+      ownerCounts.push(admission.owners?.size ?? -1);
+      terminal.open();
+    }
+  };
   storageDiagnostics.subscribe(observe);
   const sending = vi.spyOn(ReservedMultipart.prototype, "create");
   const rejected = vi.fn(() => performance.now());
@@ -399,11 +419,11 @@ it.each([
       await step("beginMultipart");
       part.open();
       await step("uploadPart");
-      if (kind === "healthy" || kind === "completing") await step("completeMultipart");
+      if (kind === "healthy" || pendingComplete) await step("completeMultipart");
     }).catch(() => rejected());
     await Promise.race([created.promise, result]);
     expect(f.requests).toHaveLength(1);
-    if (kind === "known" || kind === "lost" || kind === "healthy" || kind === "completing") {
+    if (kind === "known" || kind === "lost" || kind === "healthy" || pendingComplete) {
       deliver.open();
       await Promise.race([part.promise, result]);
       if (kind === "lost" || kind === "healthy") {
@@ -417,7 +437,7 @@ it.each([
         );
       }
     }
-    if (kind === "healthy" || kind === "completing") {
+    if (kind === "healthy" || pendingComplete) {
       input.enqueue(new Uint8Array([1]));
       input.close();
       await Promise.race([completing.promise, result]);
@@ -445,14 +465,14 @@ it.each([
     }
     await result;
     expect(rejected).toHaveBeenCalledOnce();
-    if (kind !== "completing") expect(cancel).toHaveBeenCalledOnce();
+    if (!pendingComplete) expect(cancel).toHaveBeenCalledOnce();
     await expect(step("uploadPart")).rejects.toThrow();
     await binding.close();
     await binding.close();
     expect(events.find((e) => e.phase === "cancel")?.atMs).toBeLessThanOrEqual(
       rejected.mock.results[0]?.value,
     );
-    if (kind !== "completing")
+    if (!pendingComplete)
       expect(events.find((e) => e.phase === "cancel")?.atMs).toBeLessThanOrEqual(
         cancel.mock.results[0]?.value,
       );
@@ -467,12 +487,39 @@ it.each([
       expect(f.requests.map((r) => r.method)).toEqual(["POST", "DELETE"]);
       expect(f.requests[0]?.socket).toBe(f.requests[1]?.socket);
       expect(finish).not.toHaveBeenCalled();
+      if (kind === "release-timeout") vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       ack.open();
     }
     await released.promise;
+    if (kind === "known" || kind === "release-timeout") {
+      expect(events.some((e) => e.phase === "terminal")).toBe(false);
+      expect(admission.owners?.size).toBe(1);
+      if (kind === "known") releaseGate.open();
+      else {
+        await vi.advanceTimersByTimeAsync(1001);
+        vi.useRealTimers();
+      }
+    }
     if (stopping) expect(await stopping).toBe(true);
+    await terminal.promise;
+    const beforeLate = events.filter((e) => e.phase === "terminal");
+    releaseGate.open();
     complete.open();
-    await vi.waitFor(() => expect(admission.owners?.size).toBe(0));
+    if (pendingComplete) {
+      const completion = commit.mock.results[0]?.value;
+      if (kind === "late-failure") await expect(completion).rejects.toThrow("Complete-CANARY");
+      else await expect(completion).resolves.toBe("committed");
+    }
+    if (kind === "release-timeout") await finish.mock.results[0]?.value;
+    if (pendingComplete)
+      await vi.waitFor(() =>
+        expect(events.some((e) => e.action === "completeMultipart")).toBe(true),
+      );
+    await profile.stop(true);
+    expect(releaseLease).toHaveBeenCalledTimes(releaseFails ? 0 : 1);
+    expect(ownerCounts).toEqual([0]);
+    expect(events.filter((e) => e.phase === "terminal")).toEqual(beforeLate);
+    expect(admission.owners?.size).toBe(0);
     expect(finish).toHaveBeenCalledOnce();
     expect(f.connections()).toBe(1);
     expect(f.requests).toHaveLength(success ? 2 : 1);
@@ -486,15 +533,29 @@ it.each([
         claimed: success,
         handedOff: success,
         acknowledged: success,
+        releaseConfirmed: !releaseFails,
+        ...(pendingComplete
+          ? { reason: "completion_unconfirmed" }
+          : releaseFails
+            ? { reason: "release_unconfirmed" }
+            : success
+              ? { reason: "abort_acknowledged" }
+              : {}),
         ...(kind === "lost" && { reason: "connection_lost" }),
       }),
     ]);
     expect(events.find((e) => e.action === "beginMultipart")?.uploadSeq).toBe(reserved?.uploadSeq);
     expect(
       log.warn.mock.calls.filter(([msg]) => msg === "Object storage multipart cleanup failed"),
-    ).toHaveLength(success ? 0 : 1);
+    ).toHaveLength(success && !pendingComplete && !releaseFails ? 0 : 1);
+    if (pendingComplete || releaseFails) expect(log.warn).toHaveBeenCalledOnce();
+    expect(JSON.stringify(log.warn.mock.calls)).not.toMatch(
+      /CANARY|opaque|test-secret|storage.example/,
+    );
     expect(JSON.stringify(events)).not.toMatch(/opaque|deployment|test-secret|storage.example/);
   } finally {
+    vi.useRealTimers();
+    releaseGate.open();
     complete.open();
     ack.open();
     deliver.open();
@@ -505,3 +566,96 @@ it.each([
     await profile.stop(false);
   }
 });
+
+it.each([
+  [403, "AccessDenied", false],
+  [404, "NoSuchBucket", false],
+  [503, "SlowDown", true],
+  [503, "AccessDenied", true],
+] as const)(
+  "classifies Create HTTP %i %s without binding a reflected upload ID",
+  async (status, code, transient) => {
+    await using f = await fixture(
+      `<Error><Code>${code}</Code><Message>ERROR-CANARY</Message><UploadId>opaque</UploadId></Error>`,
+      status,
+    );
+    const owners = new CleanupOwners(
+      f.stop.signal,
+      () => {},
+      () => 1,
+      () => ({ events: new EventTarget(), ready: Promise.resolve(), close: async () => {} }),
+    );
+    const admission = new PersonalStorageAdmission(
+      async () =>
+        new CleanupReservation(
+          async () => {},
+          async () => {},
+          null,
+          async () => {},
+        ),
+      () => true,
+      owners,
+    );
+    const scope = {
+      mode: "deployment",
+      role: "api",
+      invocation: "call",
+      revision: "rev",
+      lane: "lane",
+    } as const;
+    const codec = new CodecInvocation<unknown, unknown>(scope, {
+      now: () => performance.now(),
+      parentDeadline: performance.now() + 60000,
+      maxTimeoutMs: 60000,
+      maxReferences: 1,
+    });
+    const client = new StorageClients(f.net, f.ctx.signal).acquire(config, config);
+    const telemetry = { log: { warn: vi.fn() }, transient: vi.fn(), unavailable: vi.fn() };
+    const binding = new StorageBinding(
+      { method: "put", key, contentType: "text/plain" },
+      config,
+      client.transport,
+      () => true,
+      { body: new Uint8Array([1]) },
+      telemetry,
+      client.stop.signal,
+      new CodecSinkBudget(),
+      admission,
+    );
+    const req = binding.request(codec, async () => true);
+    const events: Record<string, unknown>[] = [];
+    const observe = (e: unknown) => events.push(e as Record<string, unknown>);
+    storageDiagnostics.subscribe(observe);
+    try {
+      await expect(
+        binding.step(codec, scope, req.handle, "beginMultipart", codec.signal),
+      ).rejects.toMatchObject({ code: "failed" });
+      await binding.close();
+      expect(await owners.drain(1000)).toBe(true);
+      expect(telemetry.log.warn).toHaveBeenCalledWith("Object storage request failed", {
+        httpStatus: status,
+        s3Code: code,
+      });
+      expect(binding.retryable).toBe(transient);
+      expect(telemetry.transient).toHaveBeenCalledTimes(transient ? 1 : 0);
+      expect(telemetry.unavailable).toHaveBeenCalledTimes(transient ? 0 : 1);
+      expect(events.filter((e) => e.phase === "terminal")).toEqual([
+        expect.objectContaining({
+          idBound: false,
+          claimed: false,
+          handedOff: false,
+          httpStatus: 0,
+        }),
+      ]);
+      expect(JSON.stringify([events, telemetry.log.warn.mock.calls])).not.toMatch(
+        /CANARY|opaque|test-secret/,
+      );
+      expect(f.requests.map((r) => r.method)).toEqual(["POST"]);
+      expect(f.connections()).toBe(1);
+    } finally {
+      storageDiagnostics.unsubscribe(observe);
+      codec.close();
+      await binding.close();
+    }
+  },
+);

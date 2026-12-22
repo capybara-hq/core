@@ -120,7 +120,7 @@ export class CleanupGuard implements ExchangeGuard {
   private readonly ceiling: () => number;
   private stopRemaining?: () => number;
   private cleanup?: () => number;
-  private proof?: () => number;
+  private proof: (() => number) | undefined;
   private periodic: NodeJS.Timeout | undefined;
   private timer: NodeJS.Timeout | undefined;
   private checking: Promise<void> | undefined;
@@ -129,6 +129,7 @@ export class CleanupGuard implements ExchangeGuard {
   private started = false;
   private finished = false;
   private settling = false;
+  private endSettlement: (() => void) | undefined;
   private complete!: () => void;
   readonly done = new Promise<void>((resolve) => {
     this.complete = resolve;
@@ -163,6 +164,7 @@ export class CleanupGuard implements ExchangeGuard {
     clearTimeout(this.timer);
     clearTimeout(this.periodic);
     this.controller.abort(new CleanupFenceError());
+    this.endSettlement?.();
   };
   private left() {
     return Math.min(
@@ -298,19 +300,21 @@ export class CleanupGuard implements ExchangeGuard {
   async settle() {
     this.settling = true;
     clearTimeout(this.periodic);
-    const release = this.reservation.finish();
+    clearTimeout(this.timer);
+    this.proof = undefined;
+    const budget = horizon(Math.min(1000, this.left()));
+    if (budget() <= 0) throw new CleanupFenceError();
     let timer: NodeJS.Timeout | undefined;
     try {
-      await Promise.race([
-        release,
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(
-            () => reject(new CleanupFenceError()),
-            Math.max(0, Math.min(1000, this.left())),
-          );
-        }),
-      ]);
+      const deadline = new Promise<never>((_, reject) => {
+        this.endSettlement = () => reject(new CleanupFenceError());
+        timer = setTimeout(this.endSettlement, Math.max(0, budget()));
+      });
+      await Promise.race([this.reservation.finish(), deadline]);
+      // A delayed event loop can deliver the PG reply before an overdue timer.
+      if (budget() <= 0 || this.left() <= 0) throw new CleanupFenceError();
     } finally {
+      this.endSettlement = undefined;
       clearTimeout(timer);
     }
   }

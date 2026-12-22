@@ -188,7 +188,7 @@ export class StorageBinding {
       return { done: true, instruction: codec.issueHandle(this) };
     } catch (error) {
       this.failed = true;
-      if (!(error instanceof IsolatedRpcError)) {
+      if (!(error instanceof IsolatedRpcError) && !(this.owner && active.signal.aborted)) {
         const failure = storageFailure(error);
         if (!active.signal.aborted) {
           const { httpStatus, s3Code } = failure;
@@ -378,7 +378,9 @@ export class StorageBinding {
     if (this.total !== this.transfer.size) return refuseStore();
     await check();
     signal.throwIfAborted();
-    const etag = await this.transport.complete(key, id, this.parts, signal);
+    this.owner?.startCompletion();
+    const completion = this.transport.complete(key, id, this.parts, signal);
+    const etag = this.owner ? await untilAborted(completion, signal) : await completion;
     this.uploadId = undefined;
     this.owner?.complete();
     this.result = { key, size: this.total, contentType, ...(etag && { etag }) };

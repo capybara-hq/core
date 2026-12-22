@@ -3,6 +3,7 @@ import type { Socket } from "node:net";
 import { SaxesParser } from "saxes";
 import type { storageCreateRoute } from "../ctx/net.js";
 import { urlPort } from "./safe-fetch.js";
+import { MultipartCreateFailure } from "./storage-code.js";
 import { dialChecked } from "./upgrade.js";
 
 const LIMIT = 16 * 1024;
@@ -19,8 +20,7 @@ function encode(value: string) {
   );
 }
 
-/** Only the original signed path and ID can identify the upload. No response-selected URL. */
-function parseCreate(bytes: Buffer, bucket: string, key: string) {
+function parseFields(bytes: Buffer, expectedRoot: string) {
   const parser = new SaxesParser({ xmlns: true });
   let depth = 0;
   let field = "";
@@ -35,7 +35,7 @@ function parseCreate(bytes: Buffer, bucket: string, key: string) {
   parser.on("opentag", (tag) => {
     depth++;
     if (depth === 1) {
-      if (tag.name !== root || (tag.uri && tag.uri !== xmlns)) refuse();
+      if (tag.name !== expectedRoot || (tag.uri && tag.uri !== xmlns)) refuse();
       namespace = tag.uri;
     } else {
       if (depth !== 2 || tag.prefix || tag.uri !== namespace || fields.has(tag.name)) refuse();
@@ -53,6 +53,12 @@ function parseCreate(bytes: Buffer, bucket: string, key: string) {
     depth--;
   });
   parser.write(new TextDecoder("utf-8", { fatal: true }).decode(bytes)).close();
+  return fields;
+}
+
+/** Only the original signed path and ID can identify the upload. No response-selected URL. */
+function parseCreate(bytes: Buffer, bucket: string, key: string) {
+  const fields = parseFields(bytes, root);
   const id = fields.get("UploadId");
   if (
     !id?.trim() ||
@@ -296,13 +302,15 @@ export class MultipartExchange {
     await this.guard.read();
     const http11 = response.httpVersion === "1.1";
     if (create) this.guard.event("response", { http11, keepAliveSeconds });
+    const serviceFailure = create && http11 && code >= 400 && code <= 599;
     if (
       !http11 ||
-      code !== (create ? 200 : 204) ||
+      (!serviceFailure && code !== (create ? 200 : 204)) ||
       Number(response.headers["content-length"]) > LIMIT ||
       (response.headers["content-encoding"] ?? "identity") !== "identity"
     ) {
       response.destroy();
+      if (serviceFailure) throw new MultipartCreateFailure(code, "");
       return refuse();
     }
     const chunks: Buffer[] = [];
@@ -310,12 +318,24 @@ export class MultipartExchange {
     for await (const chunk of response) {
       await this.guard.read();
       length += chunk.length;
-      if (length > LIMIT) return refuse();
+      if (length > LIMIT) {
+        if (serviceFailure) throw new MultipartCreateFailure(code, "");
+        return refuse();
+      }
       chunks.push(chunk);
     }
     await this.guard.read();
     if (!response.complete || this.closed) return refuse();
     const bytes = Buffer.concat(chunks);
+    if (serviceFailure) {
+      let serviceCode = "";
+      try {
+        serviceCode = parseFields(bytes, "Error").get("Code") ?? "";
+      } catch {
+        // Malformed or non-XML errors retain only their HTTP status.
+      }
+      throw new MultipartCreateFailure(code, serviceCode);
+    }
     if (create) {
       this.id = parseCreate(bytes, this.bucket, this.key);
       // Only reuse expires. Preserve a successful Create even if the response

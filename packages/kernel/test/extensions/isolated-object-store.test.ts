@@ -599,7 +599,12 @@ describe("revoked multipart cleanup", () => {
         expect(f.binding.retryable).toBe(false);
         expect(finish).toHaveBeenCalledOnce();
         expect(f.log.warn.mock.calls).toEqual([
-          ["Object storage multipart reservation release unconfirmed"],
+          committed
+            ? ["Object storage multipart reservation release unconfirmed"]
+            : [
+                "Object storage multipart cleanup failed",
+                { reason: "release_unconfirmed", releaseConfirmed: false, httpStatus: 0 },
+              ],
         ]);
         assertControlOnly(f);
       } finally {

@@ -9,7 +9,7 @@ function gate() {
   });
   return { resolve, promise };
 }
-function fixture(limit = 2) {
+function fixture(limit = 2, release: () => Promise<void> = async () => {}) {
   const profile = new AbortController();
   let fresh = true;
   const notice = new EventTarget();
@@ -23,12 +23,7 @@ function fixture(limit = 2) {
     () => ({ events: notice, ready: subscribe(), close: async () => {} }),
   );
   const verify = vi.fn(async (_claim: boolean) => {});
-  const reservation = new CleanupReservation(
-    verify,
-    async () => {},
-    null,
-    async () => {},
-  );
+  const reservation = new CleanupReservation(verify, release, null, async () => {});
   const guard = new CleanupGuard(
     owners,
     reservation,
@@ -70,6 +65,38 @@ it("leaves only 100ms after 4.9s of response ownership and never resets cancella
   expect(() => guard.ready("DELETE")).toThrow();
   guard.finish(true);
 });
+it.each(["timer", "late reply", "shorter shutdown"] as const)(
+  "bounds release by the original deadline on %s",
+  async (kind) => {
+    const reply = gate();
+    const release = vi.fn(() => reply.promise);
+    const { guard, owners } = fixture(1, release);
+    await guard.start();
+    guard.cancel();
+    await vi.advanceTimersByTimeAsync(4900);
+    await guard.before("DELETE");
+    const settled = vi.fn();
+    const finished = guard.settle().then(
+      () => settled(true),
+      () => settled(false),
+    );
+    if (kind === "shorter shutdown") guard.shutdown(30);
+    const remaining = kind === "shorter shutdown" ? 30 : 100;
+    await vi.advanceTimersByTimeAsync(remaining - 1);
+    expect(settled).not.toHaveBeenCalled();
+    expect(owners.size).toBe(1);
+    if (kind === "late reply") {
+      vi.setSystemTime(Date.now() + 2);
+      reply.resolve();
+    } else await vi.advanceTimersByTimeAsync(1);
+    await finished;
+    expect(settled.mock.calls).toEqual([[false]]);
+    guard.finish(false);
+    reply.resolve();
+    expect(await owners.drain(100)).toBe(false);
+    expect(release).toHaveBeenCalledOnce();
+  },
+);
 it.each(["lost", "notification", "stall", "profile", "suspended"] as const)(
   "fences a pending reader on %s",
   async (kind) => {
