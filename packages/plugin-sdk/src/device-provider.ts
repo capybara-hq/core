@@ -1072,7 +1072,7 @@ export interface DeviceServiceSpec {
    * provider separates code from state, else the state directory), keyed by relative path: no
    * absolute path, no `..` or `.` segment, no empty segment, no backslash, no NUL (the kernel
    * refuses a spec that breaks this before any provider call). The combined size must not exceed
-   * DEVICE_SERVICE_FILES_MAX_BYTES (10 MiB).
+   * DEVICE_SERVICE_FILES_MAX_BYTES (64 MiB).
    */
   files: Record<string, Uint8Array>;
   /**
