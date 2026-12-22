@@ -144,6 +144,7 @@ export function useCapabilityConfig(
     // the login methods (an identity source may start or stop waiting for its config).
     onChanged: () => {
       for (const queryKey of [
+        ...(p.name === "device-e2b" ? [keys.deployment().e2bTemplate()] : []),
         keys.deployment().extensions(),
         keys.deployment().catalog(),
         keys.deployment().adminModels(),

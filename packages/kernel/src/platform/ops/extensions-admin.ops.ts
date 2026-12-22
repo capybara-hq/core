@@ -5,6 +5,8 @@ import {
   AdminExtensionConfigBody,
   AdminExtensionNamePathParams,
   AdminExtensionOrgCountsQuery,
+  E2bTemplateApplyParams,
+  E2bTemplateInput,
   EXTENSION_ORG_COUNT_PAGE_SIZE,
 } from "../../admin/extensions.schemas.js";
 import { type CatalogItemView, CatalogService } from "../../catalog/catalog.service.js";
@@ -42,6 +44,8 @@ import {
   AdminDirectoryOrgsQuery,
 } from "../../orgs/directory-sync.schemas.js";
 import { DirectorySyncStates } from "../../orgs/directory-sync-state.js";
+import { E2bTemplateBuilds } from "../../sandbox/e2b-template/builds.js";
+import { E2bTemplateStatus } from "../../sandbox/e2b-template/status.js";
 import {
   DeploymentCheckPathParams,
   DeploymentCheckRunBody,
@@ -250,6 +254,8 @@ export class ExtensionsAdminOperations implements OnModuleInit {
     @Inject(KernelConfigService) private readonly config: KernelConfigService,
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(CatalogService) private readonly catalog: CatalogService,
+    @Inject(E2bTemplateBuilds) private readonly templateBuilds: E2bTemplateBuilds,
+    @Inject(E2bTemplateStatus) private readonly templateStatus: E2bTemplateStatus,
     @Inject(ExtensionDeploymentConfigService)
     private readonly deploymentConfigs: ExtensionDeploymentConfigService,
     @Inject(ExtensionInstalls) private readonly installs: ExtensionInstalls,
@@ -879,6 +885,67 @@ export class ExtensionsAdminOperations implements OnModuleInit {
           const setup = configGuides(view, guides);
           const next = platformConfigNext(setup.next, login);
           return { ...view, ...setup, ...(next !== undefined ? { next } : {}) };
+        },
+      }),
+      defineOperation({
+        id: "extensions.e2b-template-status",
+        description:
+          "Read the private E2B sandbox template status, release and latest build for the deployment (super admin).",
+        input: E2bTemplateInput,
+        example: {},
+        authz: { superAdmin: true },
+        mirrors: ["GET /api/v1/admin/extensions/device-e2b/template"],
+        confirm: "read",
+        errors: [],
+        run: () => this.templateStatus.get(),
+      }),
+      defineOperation({
+        id: "extensions.e2b-template-build",
+        description:
+          "Build a private E2B template using the deployment account, or pass the latest awaiting_apply build id to apply it without rebuilding (super admin). A new build can incur charges and automatically sets the template for new devices. Check extensions.e2b-template-status first.",
+        input: E2bTemplateInput.extend(E2bTemplateApplyParams.partial().shape),
+        example: {},
+        authz: { superAdmin: true },
+        confirm: "platform",
+        mirrors: [
+          "POST /api/v1/admin/extensions/device-e2b/template/builds",
+          "POST /api/v1/admin/extensions/device-e2b/template/builds/:id/apply",
+        ],
+        loosens: { id: "Only apply takes a build id. Omit it to request a build." },
+        errors: [
+          {
+            code: "extension.e2b_template_unavailable",
+            next: "Refresh extensions.e2b-template-status. Check device-e2b installation, approval and saved platform config. Only apply the latest build awaiting approval.",
+          },
+        ],
+        precheck: async ({ id }) => {
+          const status = await this.templateStatus.get();
+          if (
+            status.unavailable ||
+            (id && (status.state !== "awaiting_apply" || status.latest?.id !== id))
+          )
+            return {
+              ok: false,
+              code: "extension.e2b_template_unavailable",
+              message: "Refresh the E2B template status and check the deployment config.",
+            };
+          return { ok: true };
+        },
+        summary: async ({ id }) =>
+          id
+            ? {
+                zh: "为新设备应用已构建的 E2B 沙箱模板",
+                en: "Apply the built E2B sandbox template to new devices",
+              }
+            : {
+                zh: "使用平台账号构建并为新设备应用 E2B 沙箱模板，可能产生费用",
+                en: "Build and apply an E2B sandbox template for new devices. The platform account may incur charges.",
+              },
+        run: async ({ id }, ctx) => {
+          const detail = viaAgent("extensions.e2b-template-build", ctx);
+          if (id) await this.templateBuilds.apply(id, ctx.actorAccountId, undefined, detail);
+          else await this.templateBuilds.request(ctx.actorAccountId, undefined, detail);
+          return this.templateStatus.get();
         },
       }),
       defineOperation({

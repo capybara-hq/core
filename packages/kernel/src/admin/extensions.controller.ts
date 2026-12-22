@@ -40,6 +40,8 @@ import {
   AdminDirectoryOrgsQuery,
 } from "../orgs/directory-sync.schemas.js";
 import { type DirectorySyncOrgRow, DirectorySyncStates } from "../orgs/directory-sync-state.js";
+import { E2bTemplateBuilds } from "../sandbox/e2b-template/builds.js";
+import { E2bTemplateStatus } from "../sandbox/e2b-template/status.js";
 import type { SetupCheckState } from "../setup/setup-check-registry.js";
 import {
   DeploymentCheckPathParams,
@@ -55,7 +57,15 @@ import {
   AdminExtensionDeleteDataBody,
   AdminExtensionNamePathParams,
   AdminExtensionOrgCountsQuery,
+  E2bTemplateApplyParams,
+  E2bTemplateInput,
 } from "./extensions.schemas.js";
+
+class E2bTemplateInputDto extends createZodDto(E2bTemplateInput, "E2bTemplateInput") {}
+class E2bTemplateApplyParamsDto extends createZodDto(
+  E2bTemplateApplyParams,
+  "E2bTemplateApplyParams",
+) {}
 
 const InstallSchema = z.object({
   /** 包存储里的包（上传 / npm 导入返回的 sha256）。 */
@@ -133,6 +143,8 @@ export class AdminExtensionsController {
     @Inject(ExtensionInstalls) private readonly installs: ExtensionInstalls,
     @Inject(ExtensionAdmin) private readonly admin: ExtensionAdmin,
     @Inject(ExtensionAdminOps) private readonly ops: ExtensionAdminOps,
+    @Inject(E2bTemplateBuilds) private readonly templateBuilds: E2bTemplateBuilds,
+    @Inject(E2bTemplateStatus) private readonly templateStatus: E2bTemplateStatus,
     @Inject(ExtensionDeploymentConfigService)
     private readonly deploymentConfigs: ExtensionDeploymentConfigService,
     // 字段名不能与路由方法同名（如 `config`）：实例字段会遮住原型上的处理函数
@@ -146,6 +158,34 @@ export class AdminExtensionsController {
     @Inject(ChannelConnectionSummaries)
     private readonly channelSummaries: ChannelConnectionSummaries,
   ) {}
+
+  @Get("device-e2b/template")
+  e2bTemplate(@ZQuery(E2bTemplateInputDto) _query: z.infer<typeof E2bTemplateInput>) {
+    return this.templateStatus.get();
+  }
+
+  @Post("device-e2b/template/builds")
+  @HttpCode(202)
+  async buildE2bTemplate(
+    @CurrentPrincipal() principal: Principal,
+    @ZBody(E2bTemplateInputDto) _body: z.infer<typeof E2bTemplateInput>,
+  ) {
+    const actor = requireUser(principal);
+    await this.templateBuilds.request(actor.account.id, patTokenId(actor));
+    return this.templateStatus.get();
+  }
+
+  @Post("device-e2b/template/builds/:id/apply")
+  @HttpCode(200)
+  async applyE2bTemplate(
+    @CurrentPrincipal() principal: Principal,
+    @ZParam(E2bTemplateApplyParamsDto) { id }: z.infer<typeof E2bTemplateApplyParams>,
+    @ZBody(E2bTemplateInputDto) _body: z.infer<typeof E2bTemplateInput>,
+  ) {
+    const actor = requireUser(principal);
+    await this.templateBuilds.apply(id, actor.account.id, patTokenId(actor));
+    return this.templateStatus.get();
+  }
 
   /**
    * Every extension on the deployment (built in, config-declared, install records) with its state,

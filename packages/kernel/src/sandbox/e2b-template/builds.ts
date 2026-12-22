@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
+import { ApiError } from "../../errors.js";
 import { ExtensionHost } from "../../extensions/host.js";
 import { audit } from "../../identity/audit.js";
 import { SuperAdminLock } from "../../identity/super-admin.js";
@@ -18,9 +19,12 @@ import type { E2bTemplateBuild } from "./types.js";
 const table = "device_e2b_template_builds";
 const name = "e2b-template-build";
 type Delivery = { id: string; attempt: number };
-export class E2bTemplateUnavailableError extends Error {
+export class E2bTemplateUnavailableError extends ApiError {
   constructor() {
-    super("E2B template build unavailable");
+    super(
+      "extension.e2b_template_unavailable",
+      "Refresh the E2B template status and check the approved deployment config before trying again.",
+    );
   }
 }
 
@@ -36,7 +40,11 @@ export class E2bTemplateBuilds {
   ) {}
 
   @Transactional()
-  async request(requestedBy: string): Promise<E2bTemplateBuild> {
+  async request(
+    requestedBy: string,
+    actorTokenId?: string,
+    detail?: Record<string, unknown>,
+  ): Promise<E2bTemplateBuild> {
     await this.admins.lockAndAuthorize(requestedBy);
     const config = await this.config.read();
     if (!config) throw new E2bTemplateUnavailableError();
@@ -85,9 +93,10 @@ export class E2bTemplateBuilds {
     await this.schedule(row, 0);
     await audit(this.db.db, {
       actorAccountId: requestedBy,
+      ...(actorTokenId && { actorTokenId }),
       action: "extension.e2b_template_build_requested",
       target: row.id,
-      detail: { alias: row.alias, recipeDigest: row.recipe_digest },
+      detail: { ...detail, alias: row.alias, recipeDigest: row.recipe_digest },
     });
     return row;
   }
@@ -107,10 +116,20 @@ export class E2bTemplateBuilds {
   }
 
   @Transactional()
-  async apply(id: string, actor: string): Promise<E2bTemplateBuild> {
+  async apply(
+    id: string,
+    actor: string,
+    actorTokenId?: string,
+    detail?: Record<string, unknown>,
+  ): Promise<E2bTemplateBuild> {
     await this.admins.lockAndAuthorize(actor);
     const row = await this.latest();
-    if (!row || row.id !== id || row.phase !== "ready" || !(await this.config.apply(row, actor)))
+    if (
+      !row ||
+      row.id !== id ||
+      row.phase !== "ready" ||
+      !(await this.config.apply(row, actor, actorTokenId, detail))
+    )
       throw new E2bTemplateUnavailableError();
     return this.update(row, { phase: "applied", step: "done" });
   }

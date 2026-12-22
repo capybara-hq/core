@@ -2136,8 +2136,29 @@ enforce tests pass. Keep Device Local trusted and its policies dark until a rele
 
 ## E2B template
 
-Build a fresh **private** template in the deployment's E2B team before configuring
-`device-e2b`. Use Python 3.10+ and inject `E2B_API_KEY` into the builder process from
+### Build on the platform
+
+Enable the installed `device-e2b` plugin and approve its permissions. Configure the
+[marker secret](#the-e2b-marker-secret) before creating devices. A super admin can then
+build a **private** template from the plugin's platform tab.
+
+1. Save the team's API key, HTTPS API origin and domain. Set the timeout and domain
+   allowlist support for your deployment. Leave the template empty for the first build.
+   Saving settings does not start a build.
+2. Under **Sandbox template**, choose **Build template**. This consumes E2B resources.
+   A worker builds the pinned recipe in the background. You can leave the page.
+3. Check the resulting alias. The kernel fills `template` after verifying the private alias.
+   If the requester lost super admin access, another super admin can choose
+   **Use this template**. If the key or endpoint changed, review the settings and build again.
+
+When the recipe changes, rebuild from the same section. Existing devices keep their
+previous template. Keep those aliases intact. The kernel never deletes templates.
+After a failed registration, check the alias in E2B for a possible empty template.
+
+### Build manually for startup configuration
+
+If startup configuration supplies any of `apiKey`, `apiUrl`, `domain` or `template`,
+the platform button is unavailable. Use Python 3.10+ and inject `E2B_API_KEY` into the builder process from
 your secret store. Run this from the repository root with an unused alias.
 
 ```sh
@@ -2159,7 +2180,7 @@ Reserve the alias for one operator during the build. If registration stops, insp
 the reported ID or alias in E2B for a possible empty template. The builder never
 deletes a template. Use a fresh alias for another attempt.
 
-### Verify a new alias
+### Verify a manually built alias
 
 Confirm the private alias points to the builder's reported ID. Before running any
 workload, use a disposable secure VM from that ID in the same team. With the E2B

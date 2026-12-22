@@ -291,6 +291,27 @@ describe("agent definition tools (tools default-on spec §2)", () => {
 });
 
 describe("Platform per-operation policy keys (Platform tool spec §6.2)", () => {
+  it("accepts E2B operations but still requires lowercase domains and a letter first", async () => {
+    const policies = {
+      "Platform:extensions.e2b-template-build": "deny",
+      "Platform:extensions.e2b-template-status": "ask",
+    };
+    const valid = await createAgent({ toolPolicies: policies });
+    expect(valid.statusCode, valid.body).toBe(201);
+    expect((valid.json() as AgentRes).agent.definition.toolPolicies).toEqual(policies);
+    for (const id of [
+      "extensions.2build",
+      "e2b.build",
+      "extensions.e2b.build",
+      "extensions.e2b_build",
+    ]) {
+      const key = `Platform:${id}`;
+      const invalid = await createAgent({ toolPolicies: { [key]: "deny" } });
+      expect(invalid.statusCode).toBe(400);
+      expect(detailPaths(invalid)).toEqual([`toolPolicies.${key}`]);
+    }
+  });
+
   it("Platform:<op> keys are accepted (Platform is a builtin every agent can have); a malformed one is refused", async () => {
     const withPlatform = await createAgent({
       toolPolicies: { "Platform:skills.create": "deny" },

@@ -482,3 +482,46 @@ export const reviewSensitive = (r: {
   permissions: PermissionGroup[];
   warnings: PackageWarning[];
 }): boolean => r.permissions.some((g) => g.sensitive) || r.warnings.length > 0;
+
+export interface E2bTemplateStatus {
+  state:
+    | "not_built"
+    | "manual"
+    | "building"
+    | "ready"
+    | "outdated"
+    | "failed"
+    | "awaiting_apply"
+    | "unavailable";
+  unavailable: "not_installed" | "not_approved" | "missing_config" | "startup_config" | null;
+  alias: string | null;
+  release: string | null;
+  currentRelease: string;
+  latest: null | {
+    id: string;
+    alias: string;
+    release: string;
+    phase: "requested" | "submitted" | "building" | "ready" | "applied" | "failed";
+    failure:
+      | "alias_taken"
+      | "alias_mismatch"
+      | "concurrent_build"
+      | "build_failed"
+      | "timeout"
+      | "config_changed"
+      | "endpoint_refused"
+      | "provider_error"
+      | null;
+    createdAt: string;
+    updatedAt: string;
+  };
+}
+const templatePath = "/api/v1/admin/extensions/device-e2b/template";
+export const getE2bTemplate = () => apiFetch<E2bTemplateStatus>(templatePath);
+export const buildE2bTemplate = (applyId: string | null) =>
+  apiFetch<E2bTemplateStatus>(
+    applyId === null
+      ? `${templatePath}/builds`
+      : `${templatePath}/builds/${encodeURIComponent(applyId)}/apply`,
+    { method: "POST", body: JSON.stringify({}) },
+  );

@@ -58,7 +58,17 @@ export const AdminExtensionOrgCountsQuery = z
   })
   .strict();
 
+export const E2bTemplateInput = z.strictObject({});
+export const E2bTemplateApplyParams = z.strictObject({ id: z.uuid() });
+
 export const ADMIN_EXTENSION_ROUTES: readonly RouteSchemas[] = [
+  { route: "GET /api/v1/admin/extensions/device-e2b/template", query: E2bTemplateInput },
+  { route: "POST /api/v1/admin/extensions/device-e2b/template/builds", body: E2bTemplateInput },
+  {
+    route: "POST /api/v1/admin/extensions/device-e2b/template/builds/:id/apply",
+    body: E2bTemplateInput,
+    params: E2bTemplateApplyParams,
+  },
   // the extension package is the raw body (no schema)
   { route: "POST /api/v1/admin/extensions/packages/file" },
   { route: "GET /api/v1/admin/extensions" },

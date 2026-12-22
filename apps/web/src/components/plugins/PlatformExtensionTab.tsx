@@ -70,6 +70,7 @@ import { SetupGuideSection } from "../SetupGuideSection";
 import { BrowserKillsSection } from "./BrowserKillsSection";
 import { useDirtySections } from "./capability-frame";
 import { DirectoryOrgsSection } from "./DirectoryOrgs";
+import { E2bTemplateSection } from "./E2bTemplateSection";
 import { ExtensionCapabilitySection } from "./ExtensionCapabilitySection";
 import {
   DbLoginNotice,
@@ -257,7 +258,9 @@ export function PlatformExtensionTab({
     () => capabilitySections(schema, p.provides, guidePoints),
     [schema, p.provides, guidePoints],
   );
-  const dirtyOf = useDirtySections(onDirty);
+  const [dirty, setDirty] = useState(false);
+  const dirtyOf = useDirtySections(setDirty);
+  useEffect(() => onDirty?.(dirty), [dirty, onDirty]);
   // `…#capability-identity-source` (the 登录 Sheet's link): the section comes into view once (english-comments-ok: zh UI label)
   // the sections are drawn
   const sectionCount = groups.length;
@@ -300,6 +303,7 @@ export function PlatformExtensionTab({
           ? { revocable: { version: entry.revision.version, sha512: entry.revision.sha512 } }
           : {})}
       />
+      {p.name === "device-e2b" && <E2bTemplateSection dirty={dirty} orgId={orgId} />}
       {approval && (
         <ExtensionConfigSection
           id="extension-permissions"
@@ -448,6 +452,7 @@ export function usePlatformExtensionActions({
   const clear = useAppMutation({
     fn: () => clearExtensionConfig(p.name),
     invalidates: () => [
+      ...(p.name === "device-e2b" ? [keys.deployment().e2bTemplate()] : []),
       keys.deployment().extensionOrgOverrides(p.name),
       keys.deployment().extensions(),
       keys.deployment().catalog(),

@@ -134,6 +134,8 @@ export class E2bTemplateConfig {
       "phase" | "recipe_digest" | "config_version" | "endpoint_digest" | "id" | "alias"
     >,
     actor: string,
+    actorTokenId?: string,
+    detail?: Record<string, unknown>,
   ): Promise<boolean> {
     if (build.phase !== "ready" || build.recipe_digest !== E2B_RECIPE_DIGEST) return false;
     try {
@@ -145,7 +147,8 @@ export class E2bTemplateConfig {
         value.configVersion !== build.config_version
       )
         return false;
-      await this.deployment.put(E2B_PLUGIN, { template: build.alias }, actor, undefined, [], {
+      await this.deployment.put(E2B_PLUGIN, { template: build.alias }, actor, actorTokenId, [], {
+        ...detail,
         e2bTemplateBuild: build.id,
       });
       return true;

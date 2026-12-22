@@ -140,6 +140,7 @@ export const ERROR_CODES = {
   "extension.bad_response": 502,
   "extension.config_invalid": 400,
   "extension.config_readonly": 409,
+  "extension.e2b_template_unavailable": 409,
   "extension.field_not_overridable": 400,
   "extension.no_org_override": 404,
   "extension.needs_config": 409,

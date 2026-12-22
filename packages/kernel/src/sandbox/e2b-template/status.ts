@@ -80,6 +80,6 @@ export class E2bTemplateStatus {
             updatedAt: latest.updated_at.toISOString(),
           }
         : null,
-    };
+    } as const;
   }
 }

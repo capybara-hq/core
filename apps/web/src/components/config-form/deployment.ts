@@ -81,7 +81,21 @@ export function deploymentForm(view: DeploymentConfigView): DeploymentForm {
       level: f.level,
     };
   }
-  return { schema: view.schema ?? fieldsSchema(view.fields), value, meta };
+  const schema = view.schema ?? fieldsSchema(view.fields);
+  // Before the first build the administrator must save the credentials and endpoint.
+  // Only the form can omit this field. Activation still needs a verified template.
+  if (
+    view.plugin === "device-e2b" &&
+    view.fields.some((f) => f.path === "template" && f.source === "unset") &&
+    Array.isArray(schema.required)
+  ) {
+    return {
+      schema: { ...schema, required: schema.required.filter((key) => key !== "template") },
+      value,
+      meta,
+    };
+  }
+  return { schema, value, meta };
 }
 
 /**

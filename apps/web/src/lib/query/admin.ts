@@ -22,6 +22,7 @@ import {
   getAdminExtension,
   getChannelSummary,
   getDeleteDataPreflight,
+  getE2bTemplate,
   getExtensionConfig,
   getExtensionPermissionReview,
   listAdminExtensions,
@@ -57,6 +58,9 @@ import { keys } from "./keys";
 // `"deployment"` and they are fresh for `deployment` (web query cache spec §5).
 
 const d = () => keys.deployment();
+
+export const e2bTemplateQuery = () =>
+  defineQuery({ key: d().e2bTemplate(), fn: getE2bTemplate, freshness: "live" });
 
 export const browserKillsQuery = (plugin: string) =>
   defineQuery({

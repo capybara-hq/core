@@ -240,8 +240,8 @@ export function defineOperation<I>(op: PlatformOperation<I>): PlatformOperation<
   return op;
 }
 
-/** The shape of an operation id: `<domain>.<verb>`, lower case words joined by `-`. */
-export const OPERATION_ID = /^[a-z][a-z-]*\.[a-z][a-z-]*$/;
+/** The shape of an operation id: `<domain>.<verb>`, a lowercase verb can include digits after its first letter. */
+export const OPERATION_ID = /^[a-z][a-z-]*\.[a-z][a-z0-9-]*$/;
 
 /** The domain part of an operation id (`skills` of `skills.list`). */
 export const operationDomain = (id: string): string => id.slice(0, id.indexOf("."));
