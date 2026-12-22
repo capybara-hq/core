@@ -73,6 +73,7 @@ export * from "./model-params.js";
 export * from "./native-failure.js";
 export * from "./net.js";
 export * from "./network-classes.js";
+export * from "./network-rules.js";
 export * from "./permission-catalog.js";
 export {
   type ExtensionPermissionDeclarations,

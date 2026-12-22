@@ -1397,6 +1397,9 @@ export interface CounterProvider extends Partial<UsageCounterProvider>, Partial<
 export function coversHost(pattern: string, host: string): boolean;
 
 // @public
+export function coversNetworkRule(grant: unknown, requested: unknown): boolean;
+
+// @public
 export const CREDENTIAL_OPERATIONS: readonly ["directory.listMembers", "web-search.search", "web-fetch.fetch", "model-provider.listModels", "model-provider.stream", "model-provider.embed", "model-provider.generateImage"];
 
 // @public
@@ -3975,6 +3978,9 @@ export interface InputRequired {
 }
 
 // @public
+export function intersectNetworkRules(left: unknown, right: unknown): NetworkRule | null;
+
+// @public
 export function isAttachmentId(s: unknown): s is string;
 
 // @public
@@ -4377,6 +4383,9 @@ export type MarketplaceSource = {
 export function matchesFilter(filter: EventFilter, facts: Record<string, TriggerFactValue>): boolean;
 
 // @public
+export function matchesNetworkRule(grant: unknown, destination: unknown): boolean;
+
+// @public
 export const MAX_DEVICE_LIST_ENTRIES = 1000;
 
 // @public
@@ -4757,7 +4766,28 @@ export class NetDeniedError extends Error {
 }
 
 // @public
+export const NETWORK_RULE_VECTORS: readonly (readonly [
+grant: NetworkRule,
+requested: NetworkRule,
+covered: boolean
+])[];
+
+// @public
 export type NetworkBlockLayer = "device" | "org" | "address" | "unknown";
+
+// @public
+export type NetworkRule = Readonly<{
+    scope: "public" | "private";
+    host: string;
+    port: number;
+    protocol: "http" | "https" | "ws" | "wss" | "tcp";
+}>;
+
+// @public
+export function networkRuleForUrl(scope: NetworkRule["scope"], url: URL): NetworkRule;
+
+// @public
+export function networkRuleKey(rule: NetworkRule): string;
 
 // @public
 export interface NotifyCapabilityV1 {
@@ -5058,6 +5088,9 @@ export function parseMachineConsent(value: unknown): MachineConsent;
 export function parseMarketplaceManifest(json: unknown, opts?: MarketplaceParseOptions): MarketplaceManifest | {
     errors: string[];
 };
+
+// @public
+export function parseNetworkRule(value: unknown): NetworkRule;
 
 // @public
 export function parseOperationRules(x: unknown): OperationRules;
