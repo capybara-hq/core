@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { PRIVATE_ENDPOINT_KEY_PREFIX } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { type Selectable, sql } from "kysely";
+import semver from "semver";
 import type { StorageCleanupPolicyTable } from "../db/kernel-schema.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
@@ -115,12 +116,196 @@ export class StorageCleanupPolicy {
     return this.current();
   }
 
+  // Compare the caller's epoch before this transaction's own grant and profile
+  // changes are folded into a new fence. Hold both locks through settlement.
+  private async lockBeforeSettlement() {
+    const db = this.kdb.db;
+    requireProof(
+      (await sql`select 1 from capybara.extension_grant_epoch where id=1 for update`.execute(db))
+        .rows.length,
+    );
+    return db
+      .selectFrom("extension_storage_cleanup_policy")
+      .selectAll()
+      .where("singleton", "=", true)
+      .forUpdate()
+      .executeTakeFirst();
+  }
+
+  private async reviewedGrant(b: CleanupBinding) {
+    const db = this.kdb.db;
+    const grant = await db
+      .selectFrom("extension_revision_grants")
+      .selectAll()
+      .where("plugin", "=", STORAGE_PLUGIN)
+      .where("version", "=", b.version)
+      .where("sha512", "=", b.sha512)
+      .orderBy("generation", "desc")
+      .limit(1)
+      .forShare()
+      .executeTakeFirst();
+    requireProof(
+      grant &&
+        grant.generation === b.grant_generation &&
+        grant.personal_storage === b.tree_digest &&
+        grant.approval_scope === "all" &&
+        ["operator_cli", "operator_config", "review"].includes(grant.source) &&
+        Object.keys(grant.realms).length === 0 &&
+        grant.disabled_keys.length === 0 &&
+        !grant.revoked_by_keys &&
+        (grant.state === "approved" || grant.state === "revoked"),
+    );
+    if (b.alias !== null) {
+      const key = PRIVATE_ENDPOINT_KEY_PREFIX + b.alias;
+      requireProof(grant.keys.includes(key) && !grant.retired_keys.includes(key));
+    }
+    const profile = await db
+      .selectFrom("extension_profile")
+      .selectAll()
+      .where("singleton", "=", true)
+      .forShare()
+      .executeTakeFirst();
+    requireProof(
+      profile?.profile.startsWith("personal_storage:") &&
+        profile.batch === b.batch &&
+        profile.generation === b.profile_generation,
+    );
+    return grant;
+  }
+
+  private async requireArchive(b: CleanupBinding) {
+    requireProof(
+      await this.kdb.db
+        .selectFrom("extension_packages")
+        .select("sha256")
+        .where("name", "=", STORAGE_PLUGIN)
+        .where("sha256", "=", b.sha256)
+        .where("version", "=", b.version)
+        .where("sha512", "=", b.sha512)
+        .where("blob_store", "=", "pg")
+        .executeTakeFirst(),
+    );
+  }
+
+  /** Only a fresh CLI grant can unblock an unfinished first install or a pinned upgrade.
+   * Settle its invalidation without binding the new grant to cleanup. */
+  @Transactional({ propagation: "mandatory" })
+  async deferForInstall(b: CleanupBinding, expectedEpoch: string) {
+    const install = await this.kdb.db
+      .selectFrom("extension_installs")
+      .selectAll()
+      .where("name", "=", STORAGE_PLUGIN)
+      .forShare()
+      .executeTakeFirst();
+    const upgrade = install && install.version !== b.version;
+    if (install && !upgrade && install.migrated_sha === b.sha256) return false;
+    // Bootstrap has switched the installed archive, but the host has not migrated it.
+    // Only the preceding disabled policy can identify a legitimate old receipt.
+    const reopening = install && !upgrade && install.migrated_sha !== null;
+    let predecessor: Policy | undefined;
+    if (upgrade) {
+      requireProof(
+        install.source === "bootstrap" &&
+          install.required &&
+          install.desired_state === "enabled" &&
+          install.candidate_version === null &&
+          install.approved_version === install.version &&
+          install.approved_generation !== null &&
+          install.migrated_sha === install.sha256 &&
+          semver.valid(install.version) &&
+          semver.valid(b.version) &&
+          semver.lt(install.version, b.version),
+      );
+      requireProof((await this.reviewedGrant(b)).state === "approved");
+    } else if (reopening) {
+      requireProof(
+        install.source === "bootstrap" &&
+          install.required &&
+          install.desired_state === "enabled" &&
+          install.candidate_version === null &&
+          install.candidate_sha512 === null &&
+          install.sha256 === b.sha256 &&
+          install.approved_version === b.version &&
+          install.approved_sha512 === b.sha512 &&
+          install.approved_generation === b.grant_generation,
+      );
+      await this.requireArchive(b);
+      // Match the historical grant locked by the review batch without requiring it to serve.
+      predecessor = await this.current();
+      requireProof(
+        predecessor &&
+          predecessor.state === "disabled" &&
+          predecessor.sha256 === install.migrated_sha &&
+          semver.valid(predecessor.version) &&
+          semver.valid(b.version) &&
+          semver.lt(predecessor.version, b.version),
+      );
+      requireProof(
+        await this.kdb.db
+          .selectFrom("extension_revision_grants")
+          .select("generation")
+          .where("plugin", "=", STORAGE_PLUGIN)
+          .where("version", "=", predecessor.version)
+          .where("sha512", "=", predecessor.sha512)
+          .where("generation", "=", predecessor.grant_generation)
+          .where("personal_storage", "=", predecessor.tree_digest)
+          .executeTakeFirst(),
+      );
+      const grant = await this.reviewedGrant(b);
+      requireProof(grant.state === "approved" && grant.source === "operator_cli");
+      requireProof(
+        await this.kdb.db
+          .selectFrom("extension_revision_grants")
+          .select("generation")
+          .where("plugin", "=", STORAGE_PLUGIN)
+          .where("version", "=", b.version)
+          .where("sha512", "=", b.sha512)
+          .where("generation", "=", b.grant_generation - 1)
+          .where("personal_storage", "=", b.tree_digest)
+          .where("state", "=", "revoked")
+          .where("revoked_by_keys", "=", false)
+          .executeTakeFirst(),
+      );
+    } else {
+      requireProof(!(await this.authority(b)).revoked);
+    }
+    const old = await this.lockBeforeSettlement();
+    requireProof(old && old.epoch === expectedEpoch && old.deployment === b.deployment);
+    if (upgrade) {
+      requireProof(
+        old.version === install.version &&
+          old.sha256 === install.sha256 &&
+          old.sha512 === install.approved_sha512,
+      );
+    } else if (reopening) {
+      requireProof(predecessor && sameFence(old, predecessor) && matches(old, predecessor));
+    } else {
+      requireProof(
+        old.state === "disabled" &&
+          old.version === b.version &&
+          old.sha512 === b.sha512 &&
+          old.sha256 === b.sha256 &&
+          old.tree_digest === b.tree_digest &&
+          old.grant_generation < b.grant_generation,
+      );
+    }
+    const next = await this.settle();
+    requireProof(next?.state === "disabled" && BigInt(next.epoch) > BigInt(old.epoch));
+    return true;
+  }
+
   /** The review transaction has locked all affected installs, grants and the profile. */
   @Transactional({ propagation: "mandatory" })
   async approve(binding: CleanupBinding, expectedEpoch?: string) {
     const { pending, installing, awaitingMigration, revoked } = await this.authority(binding);
     requireProof(!revoked);
     const db = this.kdb.db;
+    if (expectedEpoch !== undefined) {
+      const observed = await this.lockBeforeSettlement();
+      requireProof(
+        observed && observed.epoch === expectedEpoch && observed.deployment === binding.deployment,
+      );
+    }
     const previous = await this.settle();
     const state = pending ? "pending" : installing || awaitingMigration ? "installing" : "enabled";
     if (previous && expectedEpoch === undefined) {
@@ -139,7 +324,9 @@ export class StorageCleanupPolicy {
         .returningAll()
         .executeTakeFirstOrThrow();
     }
-    requireProof(previous.epoch === expectedEpoch && previous.deployment === binding.deployment);
+    requireProof(
+      expectedEpoch !== undefined && previous.deployment === binding.deployment && !pending,
+    );
     return db
       .updateTable("extension_storage_cleanup_policy")
       .set({
@@ -149,7 +336,7 @@ export class StorageCleanupPolicy {
         epoch: sql`epoch+1`,
         credential_generation: sql`credential_generation+1`,
       })
-      .where("epoch", "=", expectedEpoch)
+      .where("epoch", "=", previous.epoch)
       .returningAll()
       .executeTakeFirstOrThrow();
   }
@@ -158,17 +345,7 @@ export class StorageCleanupPolicy {
    * shared finalizer consumes it. No earlier-stage writes are allowed afterwards. */
   @Transactional({ propagation: "mandatory" })
   async finishAliasWithdrawal(f: CleanupFence) {
-    const db = this.kdb.db;
-    requireProof(
-      (await sql`select 1 from capybara.extension_grant_epoch where id=1 for update`.execute(db))
-        .rows.length,
-    );
-    const before = await db
-      .selectFrom("extension_storage_cleanup_policy")
-      .selectAll()
-      .where("singleton", "=", true)
-      .forUpdate()
-      .executeTakeFirst();
+    const before = await this.lockBeforeSettlement();
     requireProof(before && sameFence(before, f));
     const next = await this.settle();
     requireProof(next && next.state === "disabled" && BigInt(next.epoch) === BigInt(f.epoch) + 1n);
@@ -228,54 +405,9 @@ export class StorageCleanupPolicy {
               install.approved_sha512 === null)) &&
           (!incarnation || (!installing && install.migrated_sha === b.sha256)),
       );
-      requireProof(
-        await db
-          .selectFrom("extension_packages")
-          .select("sha256")
-          .where("name", "=", STORAGE_PLUGIN)
-          .where("sha256", "=", b.sha256)
-          .where("version", "=", b.version)
-          .where("sha512", "=", b.sha512)
-          .where("blob_store", "=", "pg")
-          .executeTakeFirst(),
-      );
+      await this.requireArchive(b);
     } else requireProof(!incarnation);
-    const grant = await db
-      .selectFrom("extension_revision_grants")
-      .selectAll()
-      .where("plugin", "=", STORAGE_PLUGIN)
-      .where("version", "=", b.version)
-      .where("sha512", "=", b.sha512)
-      .orderBy("generation", "desc")
-      .limit(1)
-      .forShare()
-      .executeTakeFirst();
-    requireProof(
-      grant &&
-        grant.generation === b.grant_generation &&
-        grant.personal_storage === b.tree_digest &&
-        grant.approval_scope === "all" &&
-        ["operator_cli", "operator_config", "review"].includes(grant.source) &&
-        Object.keys(grant.realms).length === 0 &&
-        grant.disabled_keys.length === 0 &&
-        !grant.revoked_by_keys &&
-        (grant.state === "approved" || grant.state === "revoked"),
-    );
-    if (b.alias !== null) {
-      const key = PRIVATE_ENDPOINT_KEY_PREFIX + b.alias;
-      requireProof(grant.keys.includes(key) && !grant.retired_keys.includes(key));
-    }
-    const profile = await db
-      .selectFrom("extension_profile")
-      .selectAll()
-      .where("singleton", "=", true)
-      .forShare()
-      .executeTakeFirst();
-    requireProof(
-      profile?.profile.startsWith("personal_storage:") &&
-        profile.batch === b.batch &&
-        profile.generation === b.profile_generation,
-    );
+    const grant = await this.reviewedGrant(b);
     if (incarnation)
       requireProof(
         await db

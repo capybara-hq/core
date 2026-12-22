@@ -29,6 +29,9 @@ export class ProfileStore {
       )
     ).rows[0];
     if (!row) throw new Error("Missing deployment profile");
+    await sql`select incarnation from capybara.extension_profile_leases order by incarnation for update`.execute(
+      db,
+    );
     await sql`delete from capybara.extension_profile_leases where expires_at<=clock_timestamp()`.execute(
       db,
     );
@@ -59,14 +62,20 @@ export class ProfileStore {
     if (profile.startsWith("personal_storage:")) {
       const pin = await storagePin();
       const sha512 = Buffer.from(pin.integrity.slice(7), "base64").toString("hex");
-      const match = await sql`select 1 from capybara.extension_installs i
-join capybara.extension_packages p on p.sha256=i.sha256 and p.name=i.name and p.version=i.version
-join capybara.extension_revision_grants g on g.plugin=i.name and g.version=i.version and g.sha512=p.sha512
+      const installed = (
+        await sql<{ generation: number }>`select i.approved_generation as generation
+from capybara.extension_installs i join capybara.extension_packages p on p.sha256=i.sha256 and p.name=i.name and p.version=i.version
 where i.name=${STORAGE_PLUGIN} and i.required and i.source='bootstrap' and i.desired_state='enabled'
 and i.version=${pin.version} and p.sha512=${sha512} and p.blob_store='pg'
+and i.approved_version=i.version and i.approved_sha512=p.sha512 and i.candidate_version is null
+for share of i`.execute(this.kdb.db)
+      ).rows[0];
+      if (!installed) throw new Error("Personal storage profile needs the reviewed installation");
+      const match = await sql`select 1 from capybara.extension_revision_grants g
+where g.plugin=${STORAGE_PLUGIN} and g.version=${pin.version} and g.sha512=${sha512} and g.generation=${installed.generation}
 and g.personal_storage is not null and g.approval_scope='all' and g.state='approved' and g.realms='{}'::jsonb
 and g.source in ('operator_config','operator_cli','review')
-for share of i,g`.execute(this.kdb.db);
+for share of g`.execute(this.kdb.db);
       if (!match.rows.length)
         throw new Error("Personal storage profile needs an approved required installation");
     }

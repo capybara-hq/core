@@ -40,6 +40,7 @@ import { ExtensionRegistryModule } from "./registry.js";
 import { ExtensionRevocations } from "./revocation.js";
 import { SingleProviderGuard } from "./single-provider.js";
 import { ExtensionStateModule } from "./state.module.js";
+import { StorageCleanupConsent } from "./storage-cleanup-consent.js";
 import { StorageCleanupPolicy } from "./storage-cleanup-policy.js";
 import { ExtensionAvailability } from "./unavailable.js";
 import { UsageSubscribersModule } from "./usage-subscribers.js";
@@ -86,6 +87,7 @@ import { UsageSubscribersModule } from "./usage-subscribers.js";
     InstallAttempts,
     PluginInstallLock,
     StorageCleanupPolicy,
+    StorageCleanupConsent,
     PluginDeploymentConfigLock,
     SingleProviderLock,
     SingleProviderGuard,
@@ -118,6 +120,7 @@ import { UsageSubscribersModule } from "./usage-subscribers.js";
     ExtensionStateModule,
     PluginInstallLock,
     StorageCleanupPolicy,
+    StorageCleanupConsent,
     ConfiguredExtensionDbIdentity,
     ExtensionHost,
     ExtensionEffects,

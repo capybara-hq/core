@@ -1098,6 +1098,24 @@ Rollout steps: [release.md](release.md#permission-model-rollout).
   revoked keys (handles close, registrations are withdrawn), and a revoked whole grant or a
   revoked server full access the remaining grant cannot run without unloads the extension until a
   new review. A review never restores a revoked key.
+- **Personal storage consent.** Run `capybara bootstrap review` with the deployment UUID,
+  keyring, storage configuration and approved private route used by the serving roles.
+  Check the cleanup scope and alias separately from the extension permissions. The
+  personal batch hash includes that scope. A fresh deployment can use the matching
+  preseed. Existing consent cannot be replaced or restored by a preseed or key restore.
+  To approve a replacement after draining the old configuration, use
+  `capybara bootstrap approve --review-hash <hash> --cleanup-epoch <epoch>` with both
+  values from a fresh review. A stale epoch cancels the entire transaction. The first
+  installation cannot reserve cleanup until the host records the migration receipt
+  for the exact reviewed archive.
+  If a whole grant was revoked before that receipt or you are upgrading an enabled
+  storage release, the CLI may report that multipart cleanup remains disabled. This
+  approval advances only the reviewed grant and deployment profile. The old cleanup
+  authority expires in the same transaction. Finish bootstrap and let the host record
+  the exact migration, even for a package with no migrations. Run
+  `capybara bootstrap review` again and repeat the approval command with the hash and
+  current epoch from that review. A preseed or ordinary key restore cannot complete
+  this second approval.
 - **Personal storage revocation.** Read `GET /api/v1/admin/extension-permissions` as the
   super admin. To revoke the whole `object-store-s3` grant, send the entry's `revision`
   and numeric `grant.generation` as `generation` to the revoke route above. Omit `keys`.
