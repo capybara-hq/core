@@ -1,4 +1,5 @@
 import type { Readable, Writable } from "node:stream";
+import { linkSignals } from "../../linked-signal.js";
 import {
   diagnosticClock,
   type IsolatedChildFrameCodingDiagnostic,
@@ -99,7 +100,9 @@ export function readRpcCredential(input: Readable, signal: AbortSignal): Promise
 
 export interface RpcBudget {
   /** Charge a frame before allocating its body or dispatching its method. */
-  take(bytes: number): boolean;
+  take(bytes: number, upload?: boolean): boolean;
+  /** A finite queue for host-recognized file requests only. Success includes the charge. */
+  waitForUpload?(bytes: number, signal: AbortSignal): Promise<void>;
   retryAfter?(bytes: number): number;
 }
 
@@ -220,6 +223,8 @@ export interface IsolatedRpcOptions {
   limits?: Partial<RpcLimits>;
   budget?: RpcBudget;
   requestBudget?: RpcBudget;
+  /** The host invocation owning this service file transfer, if eligible to wait. */
+  uploadSignal?: (method: string, payload: unknown) => AbortSignal | undefined;
   handle?: RpcHandler;
   /** Streaming handlers are opt-in. No unary method implicitly accepts stream frames. */
   streams?: ReadonlyMap<string, StreamHandler>;
@@ -847,7 +852,16 @@ export class IsolatedRpcPeer {
           this.options.onOverloaded?.("in_flight", frame.method);
           return;
         }
-        if (this.options.requestBudget?.take(bytes) === false) {
+        const upload = this.options.uploadSignal?.(frame.method, frame.payload);
+        const budget = this.options.requestBudget;
+        if (budget?.take(bytes, !!upload) === false) {
+          if (upload && budget.waitForUpload) {
+            void this.dispatch(frame, reserved, received, diagnosticCallId, coding, {
+              bytes,
+              upload,
+            });
+            return;
+          }
           this.writeOrClose({ v: VERSION, t: "error", id: frame.id, code: "overloaded" });
           this.options.onOverloaded?.("budget", frame.method);
           return;
@@ -1022,6 +1036,7 @@ export class IsolatedRpcPeer {
     received?: FrameReceipt,
     diagnosticCallId?: string,
     decoded?: FrameCoding,
+    wait?: { bytes: number; upload: AbortSignal },
   ): Promise<void> {
     // a reporting peer's traced request: its totals start with its own decode (#1519)
     const reporting =
@@ -1082,6 +1097,23 @@ export class IsolatedRpcPeer {
     const attached: RpcTerminal = {};
     if (stamped) handleAt = diagnosticClock();
     try {
+      if (wait) {
+        // Incoming cancellation, timeout and peer close are already armed. Do not stall
+        // reading replies or acquire a serving callback permit until the charge succeeds.
+        const life = linkSignals([ctrl.signal, wait.upload]);
+        try {
+          const budget = this.options.requestBudget;
+          if (!budget?.waitForUpload) throw new IsolatedRpcError("overloaded");
+          await budget.waitForUpload(wait.bytes, life.signal);
+          if (life.signal.aborted) throw new IsolatedRpcError("cancelled");
+        } catch (error) {
+          if (error instanceof IsolatedRpcError && error.code === "overloaded")
+            this.options.onOverloaded?.("budget", frame.method);
+          throw error;
+        } finally {
+          life.dispose();
+        }
+      }
       const handler = (this.accepted ?? this.options.streams)?.get(frame.method);
       let result: unknown;
       if (handler) {

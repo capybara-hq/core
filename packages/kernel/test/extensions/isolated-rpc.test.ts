@@ -25,6 +25,7 @@ import {
 } from "../../src/extensions/isolated/rpc.js";
 import * as framing from "../../src/extensions/isolated/rpc-frame.js";
 import type { StreamWriter } from "../../src/extensions/isolated/rpc-stream.js";
+import { serviceUploadSignal, transfers } from "../../src/extensions/isolated/service-upload.js";
 
 const peers: IsolatedRpcPeer[] = [];
 afterEach(() => {
@@ -406,7 +407,9 @@ describe("service upload request quota (#2485)", () => {
     const acquire = () => {
       const lease = quota.process("serving");
       if (!lease) throw Error("Missing lease");
-      return lease.requestBudget;
+      const { waitForUpload } = lease.requestBudget;
+      if (!waitForUpload) throw Error("Missing upload scheduler");
+      return { ...lease.requestBudget, waitForUpload };
     };
     const a = acquire();
     const b = acquire();
@@ -418,9 +421,10 @@ describe("service upload request quota (#2485)", () => {
     const { a, b } = depleted();
     const signal = new AbortController().signal;
     const order: number[] = [];
-    const first = a.waitForUpload!(80_000, signal).then(() => order.push(1));
+    const first = a.waitForUpload(80_000, signal).then(() => order.push(1));
     await vi.advanceTimersByTimeAsync(100);
-    const next = b.waitForUpload!(10_000, signal).then(() => order.push(2));
+    expect(b.take(10_000, true)).toBe(false);
+    const next = b.waitForUpload(10_000, signal).then(() => order.push(2));
     await vi.advanceTimersByTimeAsync(700);
     expect(order).toEqual([1]);
     expect(a.take(1)).toBe(false);
@@ -434,19 +438,68 @@ describe("service upload request quota (#2485)", () => {
     const { a, b, capacity } = depleted();
     const ctrl = new AbortController();
     const signal = new AbortController().signal;
-    const cancelled = expect(a.waitForUpload!(90_000, ctrl.signal)).rejects.toMatchObject({
+    const cancelled = expect(a.waitForUpload(90_000, ctrl.signal)).rejects.toMatchObject({
       code: "cancelled",
     });
-    const impossible = expect(b.waitForUpload!(70_000, signal)).rejects.toMatchObject({
+    const impossible = expect(b.waitForUpload(70_000, signal)).rejects.toMatchObject({
       code: "overloaded",
     });
-    const last = b.waitForUpload!(5_000, signal);
+    const last = b.waitForUpload(5_000, signal);
     await vi.advanceTimersByTimeAsync(100);
     capacity.ingressBytesPerSecond = 100_000;
     ctrl.abort();
     await Promise.all([cancelled, impossible, last]);
     expect(a.take(1)).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("bounds the queue and releases every waiter on cancellation", async () => {
+    const { a } = depleted();
+    const controllers = Array.from({ length: 32 }, () => new AbortController());
+    const waiting = controllers.map((c) =>
+      expect(a.waitForUpload(100_000, c.signal)).rejects.toMatchObject({ code: "cancelled" }),
+    );
+    await expect(a.waitForUpload(1, new AbortController().signal)).rejects.toMatchObject({
+      code: "overloaded",
+    });
+    for (const c of controllers) c.abort();
+    await Promise.all(waiting);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("restricts writes and final service callbacks to the invocation holding the files", () => {
+    const { signal } = new AbortController();
+    const scope = { mode: "org" as const, signal };
+    const invocations = new Map([
+      ["live", scope],
+      ["other", { ...scope }],
+    ]);
+    const entry = {
+      kind: "files" as const,
+      data: new Uint8Array(1),
+      offset: 0,
+      taken: false,
+      release: () => undefined,
+    };
+    transfers.set(scope, new Map([["id", entry]]));
+    const classify = (method: string, args: unknown[], invocation = "live") => {
+      const env = { args, invocation };
+      return serviceUploadSignal(
+        invocations,
+        `broker.deviceAccess.${method}`,
+        method === "write" ? new RpcByteChunk(env, entry.data) : env,
+      );
+    };
+    expect(classify("openUpload", [{ files: true, size: 1, call: {} }])).toBe(signal);
+    expect(classify("openUpload", [{ size: 1 }])).toBeUndefined();
+    expect(classify("write", ["id", 0])).toBe(signal);
+    expect(classify("write", ["id", 0], "other")).toBeUndefined();
+    expect(classify("close", ["id"])).toBe(signal);
+    expect(classify("request", [{ upload: "id" }])).toBeUndefined();
+    expect(classify("ensureService", [{ upload: "id" }])).toBe(signal);
+    expect(classify("ensureHostService", [{ upload: "id" }])).toBe(signal);
+    entry.taken = true;
+    expect(classify("write", ["id", 0])).toBeUndefined();
   });
 
   it("keeps replies and cancellation live while file callbacks wait before dispatch", async () => {
