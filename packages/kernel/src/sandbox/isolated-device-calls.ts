@@ -347,6 +347,17 @@ export function isolatedDeviceFacade(
         c.dispose();
       },
     };
+    const serviceGateway = {
+      ...g,
+      captureUpload: async (remainingMs: number) => {
+        const sub = await installation.relay.capture(deviceId, "work", remainingMs);
+        if (sub.dispatchGeneration !== c.dispatchGeneration) {
+          sub.dispose();
+          refused();
+        }
+        return sub;
+      },
+    };
     const invoked = invokeIsolatedDevice(
       point,
       bound,
@@ -354,7 +365,11 @@ export function isolatedDeviceFacade(
       method === "report"
         ? undefined
         : {
-            gateway: stream ? boundStreamGateway(g, bound, stream, installation) : g,
+            gateway: stream
+              ? boundStreamGateway(g, bound, stream, installation)
+              : method === "ensureService"
+                ? serviceGateway
+                : g,
             timeoutMs: captureMs,
             ...(method === "lowerCeiling" && c.ceiling && { ceiling: c.ceiling }),
           },

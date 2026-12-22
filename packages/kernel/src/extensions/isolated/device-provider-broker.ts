@@ -27,7 +27,7 @@ import {
   isDockerFrameRefusal,
 } from "../../sandbox/provider-transports/docker.js";
 import { e2bTransport } from "../../sandbox/provider-transports/e2b.js";
-import { prepareLocal } from "../../sandbox/provider-transports/local.js";
+import { prepareLocal, ServiceFrameError } from "../../sandbox/provider-transports/local.js";
 import { ServiceRequestBudgetError } from "../../sandbox/service-request-budget.js";
 import { untilAborted } from "../../until-aborted.js";
 import { deviceControlFor } from "./child-protocol.js";
@@ -595,6 +595,7 @@ async function invokeBound(
         // Kept host-side: the child sees only a public failure, and its reply cannot make one.
         if (
           republishRefusal(error) ||
+          (bound.method === "ensureService" && !attempted && error instanceof ServiceFrameError) ||
           (bound.method === "serviceRequest" &&
             !attempted &&
             error instanceof ServiceRequestBudgetError) ||
