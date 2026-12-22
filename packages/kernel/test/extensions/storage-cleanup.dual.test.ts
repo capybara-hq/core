@@ -190,7 +190,9 @@ it("upgrades 0308 twice, admits only after first promotion and spends a pre-exis
   expect(p.state).toBe("enabled");
   const proof = { ...p, incarnation: f.incarnation };
   const attempt = await f.store.reserve(proof, 60000);
+  await attempt.create();
   await f.grants.revoke(revision, null);
+  await expect(attempt.create()).rejects.toThrow(CleanupFenceError);
   expect(await f.policy()).toMatchObject({ state: "whole", epoch: p.epoch });
   await expect(f.store.reserve(proof, 60000)).rejects.toThrow(CleanupFenceError);
   await attempt.check();

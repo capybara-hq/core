@@ -750,6 +750,7 @@ export class KernelLifecycle
     // setup in progress; the other start steps exit at their checkpoints. A listen in progress is
     // waited for in the http phase (closing while listening would leave the port open).
     // Preserve dispatched isolated requests while revocation hints and the broker remain live.
+    const storageDrain = this.profile.drainStorage(Math.max(0, shutdown.remainingMs() - 1000));
     const isolatedDrain = within(
       "isolated-drain",
       this.host.drainReplica(this.profile.signal.aborted ? 0 : shutdown.remainingMs()),
@@ -857,6 +858,7 @@ export class KernelLifecycle
         1_000,
       );
     }
+    if (!(await storageDrain)) drained = false;
     this.unwatchProfile?.();
     await within("profile", this.profile.stop(drained && shutdown.remainingMs() > 2000), 1000);
   }

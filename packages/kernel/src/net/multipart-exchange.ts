@@ -69,7 +69,7 @@ type Method = "POST" | "DELETE";
 export interface ExchangeGuard {
   readonly alias: string | null;
   readonly signal: AbortSignal;
-  before(method: Method): Promise<void>;
+  before(method: Method, checkSocket: () => void): Promise<void>;
   ready(method: Method): void;
   read(): Promise<void>;
   event(
@@ -261,7 +261,7 @@ export class MultipartExchange {
         const submit = async () => {
           if (assigned !== socket || (!create && !req.reusedSocket)) return refuse();
           this.check(socket, create);
-          await this.guard.before(method);
+          await this.guard.before(method, () => this.check(socket, create));
           this.check(socket, create);
           this.guard.ready(method);
           this.check(socket, create);

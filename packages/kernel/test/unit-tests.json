@@ -198,6 +198,7 @@
   "extensions/route-review-continuity.test.ts",
   "extensions/routes-policy.test.ts",
   "extensions/secret-wrappers.test.ts",
+  "extensions/storage-cleanup-guard.test.ts",
   "extensions/storage-readiness.test.ts",
   "extensions/sync.test.ts",
   "extensions/tracked-calls.test.ts",

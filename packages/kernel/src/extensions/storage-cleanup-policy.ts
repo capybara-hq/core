@@ -84,7 +84,15 @@ export class CleanupReservation {
   constructor(
     private readonly verify: (claim: boolean) => Promise<void>,
     private readonly release: () => Promise<void>,
+    readonly alias: string | null = null,
+    private readonly verifyCreate?: () => Promise<void>,
+    readonly revalidate?: () => Promise<void>,
   ) {}
+  async create() {
+    requireProof(!this.closed && !this.claimed && this.verifyCreate);
+    await this.verifyCreate();
+    requireProof(!this.closed && !this.claimed);
+  }
   async check() {
     requireProof(!this.closed);
     await this.verify(false);
@@ -498,6 +506,19 @@ export class StorageCleanupPolicy {
     };
   }
 
+  // A queued capture can outlive both its caller and the replica. Only a
+  // current owner may turn actual local divergence into a credential fence.
+  @Transactional({ propagation: "mandatory" })
+  async lockCapture(b: Admission, create: boolean) {
+    const { revoked } = await this.authority(b, b.incarnation);
+    const p = await this.lockBeforeSettlement();
+    this.requireAdmission(b, p, revoked, create);
+    requireProof(
+      (await sql<{ live: boolean }>`select ${this.freshLease(b)} as live`.execute(this.kdb.db))
+        .rows[0]?.live,
+    );
+  }
+
   private async admitted(b: Admission, create: boolean) {
     await this.installs.shared(STORAGE_PLUGIN);
     const { revoked } = await this.authority(b, b.incarnation);
@@ -507,6 +528,10 @@ export class StorageCleanupPolicy {
       .where("singleton", "=", true)
       .forUpdate()
       .executeTakeFirst();
+    this.requireAdmission(b, p, revoked, create);
+  }
+
+  private requireAdmission(b: Admission, p: Policy | undefined, revoked: boolean, create: boolean) {
     requireProof(
       p &&
         matches(p, b) &&
@@ -518,7 +543,7 @@ export class StorageCleanupPolicy {
 
   // authority() already holds this lease FOR SHARE. Re-read the PG clock after
   // downstream lock waits without acquiring a lock in reverse order.
-  private freshLease(b: Attempt) {
+  private freshLease(b: Admission) {
     return sql<boolean>`exists(select 1 from capybara.extension_profile_leases
       where incarnation=${b.incarnation} and generation=${b.profile_generation}
         and expires_at>clock_timestamp())`;
@@ -538,7 +563,7 @@ export class StorageCleanupPolicy {
 
   /** A new transaction must commit intent before the caller can receive a handle. */
   @Transactional({ propagation: "requires_new" })
-  async reserve(input: Admission, remainingMs: number) {
+  async reserve(input: Admission, remainingMs: number, revalidate?: () => Promise<void>) {
     requireProof(Number.isFinite(remainingMs) && remainingMs > 0 && !!input.incarnation);
     const b: Attempt = { ...input, operation: randomUUID() };
     await this.admitted(b, true);
@@ -568,12 +593,15 @@ export class StorageCleanupPolicy {
     return new CleanupReservation(
       (claim) => this.verify(b, claim),
       () => this.finish(b),
+      b.alias,
+      () => this.verify(b, false, true),
+      revalidate,
     );
   }
 
   @Transactional({ propagation: "requires_new" })
-  private async verify(b: Attempt, claim: boolean) {
-    await this.admitted(b, false);
+  private async verify(b: Attempt, claim: boolean, create = false) {
+    await this.admitted(b, create);
     const db = this.kdb.db;
     const exists = await db
       .selectFrom("extension_storage_cleanup_attempts")
@@ -584,7 +612,7 @@ export class StorageCleanupPolicy {
       .where("expires_at", ">", sql<Date>`clock_timestamp()`)
       .forUpdate()
       .executeTakeFirst();
-    requireProof(exists);
+    requireProof(exists && (!create || !exists.spent));
     if (claim) {
       requireProof(!exists.spent);
       const changed = await db
