@@ -352,6 +352,7 @@ function controlSlot(
   mode: "clean" | "initial" | "pair" | "withdrawal" | "lost",
   pending = false,
   prior?: "proof_expired" | "socket_lost" | "notification",
+  order: "before" | "after" | "missing" | "other" | "backdated" | "future" = "before",
 ) {
   const t = new ProofTrace();
   t.cancel(base);
@@ -395,8 +396,16 @@ function controlSlot(
       if (prior === "notification") {
         const notify = t.start("refresh", base + 11, "notification");
         notify("denied", base + 12);
-        notify("consumed", base + 13);
-        t.withdrawal("disconnect", base + 14);
+        if (order === "before") notify("consumed", base + 12.1);
+        if (order === "future") notify("consumed", base + 12.3);
+        if (order === "other") {
+          const other = t.start("refresh", base + 12.01, "notification");
+          other("denied", base + 12.02);
+          other("consumed", base + 12.03);
+        }
+        t.withdrawal("disconnect", base + (order === "before" ? 12.2 : 12.1));
+        if (order === "after") notify("consumed", base + 12.2);
+        if (order === "backdated") notify("consumed", base + 12.05);
       }
       if (prior && prior !== "notification") t.fail("refresh", prior, base + 12);
       reject("denied", base + 15);
@@ -462,7 +471,7 @@ it.each(["clean", "initial", "pair", "withdrawal"] as const)(
       s.trace = controlSlot("withdrawal", true, "notification").trace;
       expect(checkControl(mode, "A", data, "drained")).toEqual([]);
       s.trace = controlSlot("lost").trace;
-      expect(checkControl(mode, "A", data, "drained")).toContain("pending.proof");
+      expect(checkControl(mode, "A", data, "drained")).toEqual(["malformed"]);
     }
   },
 );
@@ -571,7 +580,7 @@ it("rejects a disconnected result backed only by a withdrawal flag", () => {
     chain: "not_observed",
     slots: { known: s, pending: controlSlot("withdrawal") },
   };
-  expect(checkControl("withdrawal", "A", data, "drained")).toContain("known.proof");
+  expect(checkControl("withdrawal", "A", data, "drained")).toEqual(["malformed"]);
 });
 it.each(["tail", "deadline"] as const)(
   "rejects a broken refresh chain even after valid late refreshes (%s)",
@@ -696,4 +705,52 @@ it("cannot attribute an already observed denial to later withdrawal confirmation
     slots: { known: s, pending: controlSlot("withdrawal") },
   };
   expect(checkControl("withdrawal", "A", data, "drained")).toContain("known.proof");
+});
+
+function disconnected(order: Parameters<typeof controlSlot>[3]) {
+  const pending = controlSlot("withdrawal", true, "notification", order);
+  pending.beforeRelease = "connection_lost";
+  pending.terminal.reason = "connection_lost";
+  pending.withdrawalLost = true;
+  return {
+    role: "A",
+    localDrain: true,
+    sampler: "ok",
+    chain: "not_observed",
+    slots: { known: controlSlot("withdrawal"), pending },
+  };
+}
+it.each(["after", "missing", "other", "backdated", "future"] as const)(
+  "refuses disconnect without contemporaneous consumption of the original notification (%s)",
+  (order) => {
+    const data = disconnected(order);
+    expect(data.slots.pending.trace.incomplete).toBe(true);
+    expect(data.slots.pending.trace.withdrawalConsumedAtDisconnect).toBeUndefined();
+    expect(checkControl("withdrawal", "A", data, "drained")).toContain("pending.proof");
+  },
+);
+it("keeps same-millisecond denial consumption before disconnect and rejects inconsistent projections", () => {
+  const data = disconnected("before");
+  const trace = data.slots.pending.trace;
+  expect(trace.phases.refresh.completed).toMatchObject({ failed: 12, consumed: 12 });
+  expect(
+    checkControl("withdrawal", "A", new TraceReceiver("A").read(encodeTrace("A", data)), "drained"),
+  ).toEqual([]);
+  for (const value of [undefined, 11, 13]) {
+    const bad = structuredClone(data);
+    if (value === undefined)
+      Reflect.deleteProperty(bad.slots.pending.trace, "withdrawalConsumedAtDisconnect");
+    else Object.assign(bad.slots.pending.trace, { withdrawalConsumedAtDisconnect: value });
+    expect(projectTrace("A", bad)).toEqual({ error: "malformed" });
+    expect(new TraceReceiver("A").read(JSON.stringify({ op: "proof", value: bad }))).toEqual({
+      error: "malformed",
+    });
+  }
+});
+it("rejects a complete disconnect report stripped of both frozen offsets", () => {
+  const data = disconnected("before");
+  const trace = data.slots.pending.trace;
+  delete trace.withdrawalDisconnect;
+  delete trace.withdrawalConsumedAtDisconnect;
+  expect(projectTrace("A", data)).toEqual({ error: "malformed" });
 });

@@ -74,6 +74,7 @@ function withdrawalMatches(s: TraceSlot) {
     failure: f,
     withdrawalConfirmed: confirmed,
     withdrawalDisconnect: lost,
+    withdrawalConsumedAtDisconnect: consumed,
     settlement,
     phases: p,
   } = s.trace;
@@ -105,7 +106,10 @@ function withdrawalMatches(s: TraceSlot) {
     return (
       byNotification &&
       lost !== undefined &&
-      lost >= f.ms &&
+      consumed !== undefined &&
+      notification.consumed === consumed &&
+      consumed >= f.ms &&
+      consumed <= lost &&
       lost <= settlement.ms &&
       s.beforeRelease === "connection_lost"
     );

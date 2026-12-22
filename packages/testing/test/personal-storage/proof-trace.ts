@@ -90,7 +90,9 @@ export class ProofTrace {
   private coveredBudget = false;
   private releaseBeforeRemoval = false;
   private withdrawalConfirmed?: number;
-  private withdrawalDisconnect?: number;
+  private deniedNotification?: Round;
+  private disconnectSeen = false;
+  private withdrawalDisconnect?: { at: number; consumed: number };
 
   // Called only for a locally observed, committed withdrawal of the exact
   // original binding and the exchange loss observed before outcome selection.
@@ -102,17 +104,26 @@ export class ProofTrace {
       !this.settlement
     )
       this.withdrawalConfirmed = at;
-    else if (
-      edge === "disconnect" &&
-      this.withdrawalDisconnect === undefined &&
-      this.failure?.phase === "refresh" &&
-      this.failure.reason === "denied" &&
-      this.withdrawalConfirmed !== undefined &&
-      !this.settlement &&
-      at >= this.failure.ms
-    )
-      this.withdrawalDisconnect = at;
-    else this.incomplete = true;
+    else if (edge === "disconnect" && !this.disconnectSeen) {
+      // Freeze the first loss in callback order. A later continuation can
+      // update its round but cannot retroactively explain the disconnect.
+      this.disconnectSeen = true;
+      const r = this.deniedNotification;
+      if (
+        r &&
+        r === this.phases.refresh.completed &&
+        r === this.phases.refresh.latest &&
+        r.failed !== undefined &&
+        r.consumed !== undefined &&
+        this.withdrawalConfirmed !== undefined &&
+        !this.settlement &&
+        this.withdrawalConfirmed <= r.failed &&
+        r.failed <= r.consumed &&
+        r.consumed <= at
+      )
+        this.withdrawalDisconnect = { at, consumed: r.consumed };
+      else this.incomplete = true;
+    } else this.incomplete = true;
   }
 
   // Each accepted proof replaces its predecessor and is dated from start.
@@ -204,6 +215,15 @@ export class ProofTrace {
         case "invalidated":
         case "uncertain":
         case "error":
+          if (
+            !this.failure &&
+            phase === "refresh" &&
+            r.trigger === "notification" &&
+            edge === "denied" &&
+            r.consumed === undefined &&
+            this.withdrawalConfirmed !== undefined
+          )
+            this.deniedNotification = r;
           r.failed = time;
           r.outcome = edge;
           this.fail(phase, edge === "uncertain" ? "error" : edge, time);
@@ -280,7 +300,8 @@ export class ProofTrace {
         withdrawalConfirmed: offset(this.withdrawalConfirmed),
       }),
       ...(this.withdrawalDisconnect !== undefined && {
-        withdrawalDisconnect: offset(this.withdrawalDisconnect),
+        withdrawalDisconnect: offset(this.withdrawalDisconnect.at),
+        withdrawalConsumedAtDisconnect: offset(this.withdrawalDisconnect.consumed),
       }),
       ...(this.failure && {
         failure: { ...structuredClone(this.failure), ms: offset(this.failure.ms) },

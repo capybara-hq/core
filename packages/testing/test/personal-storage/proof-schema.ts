@@ -133,12 +133,31 @@ const trace = z
     releaseBeforeRemoval: z.boolean(),
     withdrawalConfirmed: ms.optional(),
     withdrawalDisconnect: ms.optional(),
+    withdrawalConsumedAtDisconnect: ms.optional(),
     failure: failure.optional(),
     settlement: snapshot,
   })
   .refine((t) => {
     const p = t.phases;
     if (!phases.every((k) => consistent(k, p[k], t.incomplete))) return false;
+    const consumed = t.withdrawalConsumedAtDisconnect;
+    if (t.withdrawalDisconnect !== undefined || consumed !== undefined) {
+      const r = p.refresh.completed;
+      if (
+        t.withdrawalDisconnect === undefined ||
+        consumed === undefined ||
+        t.withdrawalConfirmed === undefined ||
+        t.failure?.phase !== "refresh" ||
+        t.failure.reason !== "denied" ||
+        r?.trigger !== "notification" ||
+        r.outcome !== "denied" ||
+        r.failed !== t.failure.ms ||
+        r.consumed !== consumed ||
+        !isDeepStrictEqual(r, p.refresh.latest) ||
+        !ordered(t.withdrawalConfirmed, r.failed, consumed, t.withdrawalDisconnect, t.settlement.ms)
+      )
+        return false;
+    }
     if (t.failure?.reason === "claim_stale") {
       const claim = p.claim.first;
       // Only the real post-await check may stamp this reason. Elapsed time
@@ -261,6 +280,10 @@ export const slot = z
     present: z.boolean().nullable(),
   })
   .refine((s) => {
+    // An incomplete trace can explain why attribution failed, but a
+    // complete loss attribution must carry both frozen offsets.
+    if (!s.trace.incomplete && s.withdrawalLost !== (s.trace.withdrawalDisconnect !== undefined))
+      return false;
     if (!s.terminal.releaseConfirmed) return true;
     const release = s.trace.phases.reservation_finish.first;
     const removal = s.trace.phases.guard_finish.first;
