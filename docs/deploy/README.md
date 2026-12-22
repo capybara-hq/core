@@ -1286,12 +1286,13 @@ other plugins) go through the catalog:
   in the URL go out as Basic `Proxy-Authorization` and never appear in logs or errors. The standard
   `HTTPS_PROXY` / `NODE_USE_ENV_PROXY` variables are not read. With a proxy:
   - By default the kernel resolves the target locally before each CONNECT and refuses any
-    private, reserved, loopback or link-local answer. CONNECT still carries the hostname, so
+    private, reserved, loopback or link-local answer. Ordinary CONNECT requests carry the hostname, so
     configure the proxy to deny private and metadata addresses on its own DNS answers as well.
     Hosts granted by `net.allowPrivateHosts` (or an organization's equivalent host grants for
     `ctx.net`) and reviewed private endpoint aliases go direct with local checks and pinning.
-  - **Lark bots** cannot currently use a long connection through an outbound proxy. The proxy
-    resolves the WebSocket hostname independently, so the gateway cannot pin the destination IP.
+  - **Lark bots** and other reviewed public-only sockets require a proxy that accepts CONNECT
+    to a locally checked IP address. The gateway keeps the reviewed hostname for TLS and the
+    WebSocket handshake. These sockets refuse proxied routes with `net.proxyResolvesNames` enabled.
     If the connection reports `socket_address_unpinned`, [configure webhook inbound](#webhook-optional)
     and switch the connection's **Inbound mode** to **Webhook**. Register the webhook URL for
     both events and card callbacks in Lark.
