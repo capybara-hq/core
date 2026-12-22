@@ -437,3 +437,21 @@ it("rejects a paused process before its watchdog fires and cannot revive on late
     vi.useRealTimers();
   }
 });
+
+it("keeps a running profile lease on its original clock across renewal", async () => {
+  const lease = new DeploymentProfileLease({
+    acquire: async () => "1",
+    renew: async () => {},
+  } as unknown as ProfileStore);
+  await lease.start("available");
+  vi.useFakeTimers();
+  try {
+    await lease.renew();
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(10_000);
+    lease.assertFresh();
+  } finally {
+    vi.useRealTimers();
+    await lease.stop(false);
+  }
+});

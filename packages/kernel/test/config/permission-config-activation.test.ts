@@ -504,14 +504,23 @@ it("shutdown-after-commit-dispatch-lost-ack resolves by idempotent authoritative
   const abort = new AbortController();
   const committed = deferred();
   const ack = deferred();
-  let commits = 0;
+  const candidate = permissionConfigFingerprint(config("open"));
+  let writer: pg.Client | undefined;
   const original = pg.Client.prototype.query;
   const spy = vi.spyOn(pg.Client.prototype, "query").mockImplementation(function (
     this: pg.Client,
     ...args: unknown[]
   ) {
     const result = Reflect.apply(original, this, args);
-    if (args[0] === "commit" && ++commits === 2)
+    const [sql, values] = args;
+    if (
+      typeof sql === "string" &&
+      /^update .*"permission_config_publication" set /i.test(sql) &&
+      Array.isArray(values) &&
+      values.includes(candidate)
+    )
+      writer = this;
+    if (sql === "commit" && this === writer)
       return (result as Promise<unknown>).then(async (value) => {
         committed.resolve();
         await ack.promise;
@@ -519,18 +528,21 @@ it("shutdown-after-commit-dispatch-lost-ack resolves by idempotent authoritative
       });
     return result;
   } as typeof original);
-  const b = publisher(config("open"));
-  const activation = { expectedActiveHash: permissionConfigFingerprint(config()) };
-  const run = b.initialize({
-    activation,
-    startup: { signal: abort.signal, remainingMs: () => 30_000 },
-  });
-  const result = run.catch((e: unknown) => e);
   try {
-    await committed.promise;
+    // An unrelated transaction can commit before the activation starts.
+    await k.app.get(TransactionHost).run(async () => {});
+    const b = publisher(config("open"));
+    const activation = { expectedActiveHash: permissionConfigFingerprint(config()) };
+    const run = b.initialize({
+      activation,
+      startup: { signal: abort.signal, remainingMs: () => 30_000 },
+    });
+    const result = run.catch((e: unknown) => e);
+    await Promise.race([committed.promise, run]);
     abort.abort();
     expect(await result).toMatchObject({ outcome: "uncertain" });
     const before = await snapshot();
+    expect(before.active).toMatchObject([{ fingerprint: candidate }]);
     spy.mockRestore();
     ack.resolve();
     expect((await b.initialize({ activation })).outcome).toBe("already-active");
