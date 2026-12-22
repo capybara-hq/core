@@ -1,6 +1,6 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": { "rootDir": "src", "outDir": "dist", "types": ["node"] },
-  "include": ["src", "src/packages/*.json"],
+  "include": ["src", "src/packages/*.json", "src/sandbox/e2b-template/*.json"],
   "references": [{ "path": "../plugin-sdk" }]
 }

@@ -111,7 +111,13 @@ class BuildTests(unittest.TestCase):
         command, user = step["args"]
         self.assertEqual(user, "root")
         self.assertIn("--build", command)
-        self.assertIn(Path(__file__).with_name("step.py").read_text(), command)
+        directory = Path(__file__).resolve().parents[3] / "packages/kernel/src/sandbox/e2b-template"
+        recipe = json.loads((directory / "recipe.json").read_bytes())
+        self.assertEqual(body["fromImage"], recipe["image"])
+        self.assertEqual(self.posts[0][1], {"name": "fresh", "cpuCount": 1, "memoryMB": 2048})
+        self.assertTrue(step["force"])
+        source = (directory / "step.py").read_bytes().decode("utf-8")
+        self.assertEqual(command, f"/usr/bin/python3 -I - --build <<'PYTHON'\n{source}\nPYTHON")
 
 
 if __name__ == "__main__":

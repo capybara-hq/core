@@ -337,6 +337,7 @@ describe("MaintenanceProcessor (the one consumer)", () => {
           return 0;
         },
       },
+      { process: async (d) => void calls.push(["e2b-template-build", d]) },
     );
     const job = (name: string, data: unknown) => ({ name, data, id: `${name}-1` }) as never;
     await processor.process(job("retention-batch", { workId: "row" }));

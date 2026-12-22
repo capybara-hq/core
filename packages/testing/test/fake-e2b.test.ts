@@ -186,3 +186,35 @@ describe("fake E2B create and inspect", () => {
     expect((await api(f, "GET", "/sandboxes/missing")).status).toBe(404);
   });
 });
+
+it("replays a lost template registration and paginates the resulting inventory", async () => {
+  const f = await fake({ templates: ["seed"] });
+  const path = "/v3/templates";
+  const create = () =>
+    fetch(f.url + path, {
+      method: "POST",
+      headers: {
+        "X-API-Key": f.apiKey,
+        "Idempotency-Key": "build-key",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ name: "new" }),
+    });
+  f.dropReplyNext({ path: /^\/v3\/templates$/ });
+  await expect(create()).rejects.toThrow();
+  const first = f.templates.get("new");
+  const buildID = first?.buildID;
+  expect(buildID).toBeDefined();
+  expect(await (await create()).json()).toMatchObject({ templateID: first?.templateID, buildID });
+  expect(f.calls.map((c) => c.idempotencyKey)).toEqual(["build-key", "build-key"]);
+  const page = await api(f, "GET", "/v2/templates?limit=1");
+  expect(page.headers.get("x-next-token")).toBe("1");
+  expect(await (await api(f, "GET", "/v2/templates?limit=1&nextToken=1")).json()).toEqual([
+    { templateID: first?.templateID },
+  ]);
+  const builds = `/templates/${first?.templateID}/builds`;
+  expect(await (await api(f, "GET", builds)).json()).toEqual([{ buildID }]);
+  f.replyNext({ path: /\/builds$/ }, 200, []);
+  expect(await (await api(f, "GET", builds)).json()).toEqual([]);
+  expect(await (await api(f, "GET", builds)).json()).toEqual([{ buildID }]);
+});

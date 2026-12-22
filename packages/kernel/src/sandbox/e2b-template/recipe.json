@@ -1,0 +1,5 @@
+{
+  "image": "ghcr.io/capybara-hq/capybara-sandbox@sha256:49cfbc83d2f01691a59a2a13706081a652649e8ea6682f59e7b5497ecd59d305",
+  "cpu": 1,
+  "memory": 2048
+}

@@ -2147,7 +2147,7 @@ python3 docs/deploy/e2b-template/build.py capybara-sandbox-0-1-0-rc-46-h1
 The [builder](e2b-template/build.py) requests 1 CPU, 2048 MiB and **no start command**.
 It pins the Linux amd64 image for 0.1.0-rc.46 to
 `ghcr.io/capybara-hq/capybara-sandbox@sha256:49cfbc83d2f01691a59a2a13706081a652649e8ea6682f59e7b5497ecd59d305`.
-E2B adds two privileged helpers during base provisioning. The single [root build step](e2b-template/step.py)
+E2B adds two privileged helpers during base provisioning. The single [root build step](../../packages/kernel/src/sandbox/e2b-template/step.py)
 checks that `/usr/sbin/mount.nfs` and `/usr/bin/fusermount3` are root-owned regular files
 with mode 4755, owned by `nfs-common` and `fuse3` respectively according to `dpkg -S`.
 It clears only their setuid bits. The build fails on any unexpected or missing setid file.
@@ -2178,7 +2178,7 @@ from e2b import Sandbox
 
 template = "<template-id>"
 marker = {"capybara-sandbox-name": "w2312-" + str(uuid.uuid4())}
-source = Path("docs/deploy/e2b-template/step.py").read_bytes()
+source = Path("packages/kernel/src/sandbox/e2b-template/step.py").read_bytes()
 vm = Sandbox.create(template=template, secure=True, allow_internet_access=False,
                     metadata=marker, timeout=300)
 try:
