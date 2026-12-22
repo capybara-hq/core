@@ -1168,43 +1168,61 @@ async function admittedIntent(
   });
 }
 
-it("lost COMMIT acknowledgment across replicas preserves exactly one semantic and revoke transition", async () => {
-  await pub(a).initialize();
-  const f = await consent();
-  const operationId = await admittedIntent(f);
-  const abort = new AbortController(),
-    committed = gate(),
-    ack = gate();
-  const spy = interceptPublicationCommit(hashA(), hashB(), () => {
-    committed.resolve();
-    return ack.promise;
-  });
-  try {
-    await unrelatedCommit();
-    const run = pub(b).initialize({
-      ...activation(),
-      startup: { signal: abort.signal, remainingMs: () => 30_000 },
+it.each(["earlier", "interleaved"])(
+  "lost COMMIT acknowledgment across replicas preserves exactly one semantic and revoke transition (unrelated commit: %s)",
+  async (interference) => {
+    await pub(a).initialize();
+    const f = await consent();
+    const operationId = await admittedIntent(f);
+    const abort = new AbortController(),
+      committed = gate(),
+      ack = gate();
+    const spy = interceptPublicationCommit(hashA(), hashB(), () => {
+      committed.resolve();
+      return ack.promise;
     });
-    const outcome = run.catch((e: unknown) => e);
-    await Promise.race([committed.promise, run]);
-    abort.abort();
-    expect(await outcome).toMatchObject({ outcome: "uncertain" });
-    spy.mockRestore();
-    ack.resolve();
-    const before = await state();
-    expect(before.publication).toMatchObject([{ fingerprint: hashB() }]);
-    expect(
-      before.outbox.filter((row) => row.job_id === `sandbox-operation-revoke-${operationId}`),
-    ).toHaveLength(1);
-    expect((await pub(b).initialize(activation())).outcome).toBe("already-active");
-    expect(await state()).toEqual(before);
-    await expect(f.admit(a)).rejects.toThrow(/current permission configuration/);
-    expect((await f.admit(b)).profile).toBe("approve-for-me");
-  } finally {
-    ack.resolve();
-    spy.mockRestore();
-  }
-});
+    const ceilings = b.app.get(PermissionCeilingWrites);
+    const publish = ceilings.publishNetworkLocked.bind(ceilings);
+    let interleaved = false;
+    const effects = vi
+      .spyOn(ceilings, "publishNetworkLocked")
+      .mockImplementation(async (change) => {
+        // The publication CAS has completed, but its transaction has not committed yet.
+        if (interference === "interleaved" && change.origin === "config") {
+          interleaved = true;
+          await unrelatedCommit();
+        }
+        return publish(change);
+      });
+    try {
+      if (interference === "earlier") await unrelatedCommit();
+      const run = pub(b).initialize({
+        ...activation(),
+        startup: { signal: abort.signal, remainingMs: () => 30_000 },
+      });
+      const outcome = run.catch((e: unknown) => e);
+      await Promise.race([committed.promise, run]);
+      abort.abort();
+      ack.resolve();
+      if (interference === "interleaved") expect(interleaved).toBe(true);
+      expect(await outcome).toMatchObject({ outcome: "uncertain" });
+      spy.mockRestore();
+      const before = await state();
+      expect(before.publication).toMatchObject([{ fingerprint: hashB() }]);
+      expect(
+        before.outbox.filter((row) => row.job_id === `sandbox-operation-revoke-${operationId}`),
+      ).toHaveLength(1);
+      expect((await pub(b).initialize(activation())).outcome).toBe("already-active");
+      expect(await state()).toEqual(before);
+      await expect(f.admit(a)).rejects.toThrow(/current permission configuration/);
+      expect((await f.admit(b)).profile).toBe("approve-for-me");
+    } finally {
+      ack.resolve();
+      spy.mockRestore();
+      effects.mockRestore();
+    }
+  },
+);
 
 it("delegated DB writer serializes before frozen startup activation using current stored semantics", async () => {
   await pub(a).initialize();
