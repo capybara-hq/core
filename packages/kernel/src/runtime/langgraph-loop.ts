@@ -240,6 +240,13 @@ export class LangGraphLoop implements AgentLoop {
         if (check === "stop") return { outcome: "aborted", stoppedByInitiator: true };
         if (!Array.isArray(check)) throw new LoopSuspended(check);
         fingerprints = check;
+        if (ctx.shutdown.aborted) throw new LoopInterrupted();
+        if (timedOut()) return {outcome:"max_duration"};
+        if (ctx.signal.aborted) return {outcome:"aborted"};
+        // A billed auxiliary check can consume the remaining budget of a child tree.
+        if (check.at(-1)?.checked && ctx.parent && await subagentBudgetUsedUp(
+          deps.db,deps.config,ctx.orgId,ctx.parent.budgetRunId ?? await budgetRunOf(deps.db,ctx.parent.runId)
+        )) return {step:s.step+1,budgetWrapUp:true};
       }
       let consumed = s.consumedUpToSeq;
       // the run's first prepare (also when it runs again after a suspend on its fork's sub-agent)

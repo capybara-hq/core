@@ -4,6 +4,8 @@ import { canonicalJson } from "../tools/canonical-json.js";
 
 /** Digests only. No argument, provider id or output is copied into the checkpoint. */
 export interface LoopFingerprint {
+  /** An auxiliary call consumed this window, even when its verdict was unavailable. */
+  checked?: true;
   calls: string;
   success: string | null;
   error: string | null;

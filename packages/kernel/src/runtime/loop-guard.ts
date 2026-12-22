@@ -5,6 +5,7 @@ import type { KernelDb } from "../infra/database/kernel-db.js";
 import type { QuestionsService } from "../tools/questions.service.js";
 import { resolveLoopSettings } from "./compaction-settings.service.js";
 import type { LoopContext, WaitingFor } from "./loop.js";
+import {checkSummary} from "./loop-check.js";
 import { loopConfirmation } from "./loop-confirmation.js";
 import { detectLoop, fingerprintStep, type LoopFingerprint } from "./loop-detection.js";
 import { assistantIdemKey, type ModelStepDeps, RunError } from "./model-call.js";
@@ -90,6 +91,7 @@ export function liveLoopGuard(
   kdb: Pick<KernelDb, "db">,
   eventLog: ModelStepDeps["eventLog"],
   questions: Pick<QuestionsService, "loopDecision">,
+  classify:(ctx:LoopContext,step:number,summary:string)=>Promise<boolean>,
 ): LoopGuard {
   return async (ctx, { step, consumedUpToSeq, fingerprints }) => {
     const db = kdb.db;
@@ -109,6 +111,20 @@ export function liveLoopGuard(
           "The run was repeating without progress and no one responded within 30 minutes.",
         );
       if (decision) return decision;
+    }
+    if (!detected && current && policy.sideModelEnabled) {
+      const summary = checkSummary(window,policy.noProgressSteps);
+      if(summary !== null) {
+        const stuck = await classify(ctx,step,summary);
+        current.checked = true;
+        if(!stuck || ctx.signal.aborted || ctx.shutdown.aborted) return window;
+        if(ctx.humanRoot) {
+          const decision = await loopConfirmation(questions,ctx,step,true,consumedUpToSeq);
+          if(decision === "continue") return [];
+          if(decision && decision!=="expired") return decision;
+        }
+        throw new RunError("run.loop_detected","The run stopped because it was repeating without progress.");
+      }
     }
     if (detected)
       throw new RunError(
