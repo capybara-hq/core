@@ -279,6 +279,20 @@ describe("isolated queue v1", () => {
     ])
       expect(() => encodeIsolated(at(ISOLATED_UNARY_DEADLINE_MS + 1, other))).toThrow();
   });
+  it("gives a staged launch only the remaining machine time at final send", () => {
+    const body = {
+      op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+      spec: { name: "demo.echo", entry: "main.js", args: [] },
+      filesDigest: "sha256:" + "1".repeat(64),
+      upload: { id: randomUUID(), files: [["main.js", 1]] },
+    };
+    const staged = encodeIsolated({ ...item, request: { ...item.request, body } }).item;
+    expect(isolatedFrame(staged, 2300).deadlineMs).toBe(700);
+    expect(isolatedFrame(staged).deadlineMs).toBe(2000);
+    expect(() => isolatedFrame(staged, 3000)).toThrow();
+    expect(() => isolatedFrame(staged, 999)).toThrow();
+  });
   it("projects exactly the SDK frame and authenticates the original bytes and list", () => {
     const { raw } = encodeIsolated(item);
     // stands in for the admission MAC (admission-mac.test.ts): only the admitted item verifies

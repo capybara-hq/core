@@ -1745,11 +1745,12 @@ it.each(["receipt", "connection", "abort"] as const)(
     const dispose = vi.fn();
     const stage = vi.fn(async (wire: string) => {
       const { frame } = JSON.parse(wire);
-      if (failure === "abort") call.dispose();
+      const next = frame.body.offset + Buffer.byteLength(frame.body.data, "base64");
+      if (failure === "abort" && next === frame.body.total) call.dispose();
       return {
         type: "res",
         id: frame.id,
-        body: { ok: true, result: { id: frame.body.id, next: 0 } },
+        body: { ok: true, result: { id: frame.body.id, next: failure === "receipt" ? 0 : next } },
       };
     });
     options.gateway.captureUpload = async () => ({
@@ -1764,10 +1765,63 @@ it.each(["receipt", "connection", "abort"] as const)(
       const t = prepareLocal(call, options);
       await expect(t.dispatch(call, t.step)).rejects.toBeDefined();
       expect(send).not.toHaveBeenCalled();
-      expect(stage).toHaveBeenCalledTimes(failure === "connection" ? 0 : 1);
-      expect(dispose).toHaveBeenCalledOnce();
+      expect(stage).toHaveBeenCalledTimes({ connection: 0, receipt: 1, abort: 2 }[failure]);
+      expect(dispose).toHaveBeenCalledTimes(failure === "abort" ? 2 : 1);
     } finally {
       call.dispose();
+    }
+  },
+);
+
+it.each([44000, 44001])(
+  "charges %i ms of staging once and preserves the launch margin",
+  async (stagingMs) => {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const files = { "main.js": new Uint8Array(70000) };
+    const { call, options, send } = setup(
+      "ensureService",
+      { h, spec: { ...spec, files }, rules: baseline },
+      1,
+      () => ({
+        type: "res",
+        id: "r1",
+        body: {
+          ok: true,
+          result: { ...running, filesDigest: sdk.deviceServiceFilesDigest(files) },
+        },
+      }),
+    );
+    options.timeoutMs = 60000;
+    options.gateway.captureUpload = async () => ({
+      gateway: {
+        ...options.gateway,
+        send: async (wire) => {
+          const { frame } = JSON.parse(wire);
+          const next = frame.body.offset + Buffer.byteLength(frame.body.data, "base64");
+          if (next === frame.body.total) vi.advanceTimersByTime(stagingMs);
+          return {
+            type: "res",
+            id: frame.id,
+            body: { ok: true, result: { id: frame.body.id, next } },
+          };
+        },
+      },
+      dispose: vi.fn(),
+    });
+    try {
+      const t = prepareLocal(call, options);
+      // Sandbox readiness takes 15 s and its answer margin takes another second.
+      if (stagingMs === 44000) {
+        await expect(t.dispatch(call, t.step)).resolves.toMatchObject({ ok: true });
+        expect(send).toHaveBeenCalledOnce();
+        expect(JSON.parse(send.mock.calls[0]?.[0] ?? "").frame.deadlineMs).toBe(60000);
+      } else {
+        await expect(t.dispatch(call, t.step)).rejects.toBeDefined();
+        expect(send).not.toHaveBeenCalled();
+      }
+    } finally {
+      call.dispose();
+      vi.useRealTimers();
     }
   },
 );
