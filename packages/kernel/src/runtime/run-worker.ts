@@ -1112,7 +1112,7 @@ export class RunWorker {
           await this.finish(conversationId, runId, "aborted", absorbed, {
             type: "run_aborted",
             payload: {
-              byAccountId: abortedBy === undefined ? outcome.byAccountId ?? null : abortedBy,
+              byAccountId: abortedBy === undefined ? (outcome.byAccountId ?? null) : abortedBy,
               reason: "user",
               ...(abortDetail !== undefined && { detail: abortDetail }),
             },

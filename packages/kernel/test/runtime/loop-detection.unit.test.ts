@@ -86,10 +86,7 @@ describe("loop fingerprints", () => {
 
   it("detects text-only and empty tool_use replies without inventing tool calls", () => {
     const reply = (text: string) => {
-      const fp = fingerprintStep(
-        { ...batch, content: text ? [{ type: "text", text }] : [] },
-        [],
-      );
+      const fp = fingerprintStep({ ...batch, content: text ? [{ type: "text", text }] : [] }, []);
       if (!fp) throw new Error("Expected a reply");
       return fp;
     };

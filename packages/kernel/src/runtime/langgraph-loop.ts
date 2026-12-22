@@ -233,11 +233,7 @@ export class LangGraphLoop implements AgentLoop {
         return s.step > 0 ? { step: s.step + 1, budgetWrapUp: true } : { outcome: "budget" };
       }
       let fingerprints: LoopFingerprint[] = [];
-      if (
-        deps.loopGuard &&
-        ctx.conversationKind !== "eval" &&
-        s.lastStopReason === "tool_use"
-      ) {
+      if (deps.loopGuard && ctx.conversationKind !== "eval" && s.lastStopReason === "tool_use") {
         ctx.restoreConsumed?.(s.consumedUpToSeq);
         if (ctx.signal.aborted) return { outcome: "aborted" };
         const check = await deps.loopGuard(ctx, s);
@@ -275,7 +271,8 @@ export class LangGraphLoop implements AgentLoop {
             !e.payload.automationEvent &&
             !e.payload.dispatch,
         )
-      ) fingerprints = [];
+      )
+        fingerprints = [];
       return { step: s.step + 1, consumedUpToSeq: consumed, outcome: null, fingerprints };
     };
 

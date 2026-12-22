@@ -85,6 +85,9 @@ export async function resolveLoopSettings(
   db: KernelSchemaDb,
   orgId: string,
 ): Promise<LoopSettings> {
-  const [platform, org] = await Promise.all([readPlatformLoopSettings(db), readOrgSettings(db, orgId)]);
+  const [platform, org] = await Promise.all([
+    readPlatformLoopSettings(db),
+    readOrgSettings(db, orgId),
+  ]);
   return LOOP_SETTINGS.parse({ ...platform, ...org.loopDetection });
 }

@@ -26,26 +26,28 @@ async function resultIdentities(
   ctx: LoopContext,
   results: EventPayload<"tool_result">[],
 ) {
-  const ids = new Map<string,string>();
-  const outputs = results.flatMap(r => r.outputId ? [r.outputId] : []);
+  const ids = new Map<string, string>();
+  const outputs = results.flatMap((r) => (r.outputId ? [r.outputId] : []));
   if (outputs.length) {
-    const rows = await db.selectFrom("tool_outputs")
+    const rows = await db
+      .selectFrom("tool_outputs")
       .select(["id", sql<string>`encode(sha256(convert_to(content,'UTF8')), 'hex')`.as("digest")])
       .where("org_id", "=", ctx.orgId)
       .where("conversation_id", "=", ctx.conversationId)
       .where("id", "in", outputs)
       .execute();
-    for (const row of rows) ids.set(row.id,row.digest);
+    for (const row of rows) ids.set(row.id, row.digest);
   }
-  const images = results.flatMap(r => r.media?.map(m=>m.attachmentId) ?? []);
+  const images = results.flatMap((r) => r.media?.map((m) => m.attachmentId) ?? []);
   if (images.length) {
-    const rows = await db.selectFrom("attachments")
-      .select(["id","etag"])
-      .where("org_id","=",ctx.orgId)
-      .where("conversation_id","=",ctx.conversationId)
-      .where("id","in",images)
+    const rows = await db
+      .selectFrom("attachments")
+      .select(["id", "etag"])
+      .where("org_id", "=", ctx.orgId)
+      .where("conversation_id", "=", ctx.conversationId)
+      .where("id", "in", images)
       .execute();
-    for (const row of rows) if (row.etag) ids.set(row.id,row.etag);
+    for (const row of rows) if (row.etag) ids.set(row.id, row.etag);
   }
   return ids;
 }
@@ -75,9 +77,12 @@ async function completedStep(
   const results = rows.map((row) => row.payload as EventPayload<"tool_result">);
   // The tools node has already returned done. An id reused across steps can hit a
   // prior result in the pipeline and leave the new batch unpaired. Never redispatch.
-  if (assistant.payload.content.filter(b=>b.type==="tool_call").length !== results.length)
-    throw new RunError("run.provider_error", "The model returned duplicate or unmatched tool call identifiers.");
-  return fingerprintStep(assistant.payload,results,await resultIdentities(deps.db,ctx,results));
+  if (assistant.payload.content.filter((b) => b.type === "tool_call").length !== results.length)
+    throw new RunError(
+      "run.provider_error",
+      "The model returned duplicate or unmatched tool call identifiers.",
+    );
+  return fingerprintStep(assistant.payload, results, await resultIdentities(deps.db, ctx, results));
 }
 
 export function liveLoopGuard(
@@ -89,7 +94,8 @@ export function liveLoopGuard(
     const db = kdb.db;
     const policy = await resolveLoopSettings(db, ctx.orgId);
     const wrappingUp = ctx.limits.maxSteps !== undefined && step >= ctx.limits.maxSteps;
-    const current = policy.enabled && !wrappingUp ? await completedStep({db,eventLog}, ctx, step) : null;
+    const current =
+      policy.enabled && !wrappingUp ? await completedStep({ db, eventLog }, ctx, step) : null;
     const window = current ? [...fingerprints.slice(-63), current] : [];
     const detected = current !== null && detectLoop(window, policy) !== null;
     // An existing decision wins even if detection has since been switched off.

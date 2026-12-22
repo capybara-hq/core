@@ -32,7 +32,7 @@ function resultEvidence(result: EventPayload<"tool_result">, hashes?: ReadonlyMa
     content = content.replaceAll(attachmentId, `<attachment-${i}>`);
     return [metadata, hashes?.get(attachmentId) ?? null];
   });
-  return [content, output ? hashes?.get(output) ?? null : null, result.loadedTools ?? [], media];
+  return [content, output ? (hashes?.get(output) ?? null) : null, result.loadedTools ?? [], media];
 }
 
 /** Pair a finished batch in model order, even if the tools completed out of order. */
