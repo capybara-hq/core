@@ -318,3 +318,69 @@ then release the config lock while authority is still valid and prove one
 claim and one signed DELETE. Repeat with withdrawal, stale generation, lease
 loss and delayed delivery and require zero sends. Keep the existing 100 ms
 proof and claim limits, five-second total, original socket and no retries.
+
+### Linux-only phase trace proposal (pending review)
+
+Scope the probe to the Linux personal-storage test role command in
+`packages/testing/test/personal-storage/containers.ts`. Load a test preload
+before `role.mjs` imports the kernel. Instrument only the in-memory test role's
+allowlisted compiled modules at audited statement boundaries. Verify unique
+anchor matches and module identity before startup. Refuse a diagnostic run on
+drift. Use no production flag, persistent image edit, new listener, extra
+authority or change to the extension process. Arm only during the existing
+held transfers. Keep the original acceptance predicates and deadlines.
+
+Use a test-local weak map from owner to guard and reservation. Resolve the
+existing sequence internally to the fixed label `known | pending | lost`.
+Return just those slots in the existing test reply. Never export sequence,
+operation, process or connection IDs. Use signed integer milliseconds from
+each owner's first cancellation on the role's monotonic clock, retaining
+pre-cancel observations as negative offsets. Preserve array order for ties.
+Keep at most 256 events per slot plus a fixed first-settlement snapshot,
+terminal and overflow flag. Treat overflow or missing attribution as incomplete.
+
+Each event has only `phase`, `edge`, `ms` and optional `wait` from closed sets.
+Reject extra fields. Never serialize arguments, SQL, identifiers, signing
+material, network details, exception strings or stacks.
+
+- Phase values are `initial`, `refresh`, `revalidate`, `claim`, `handoff`,
+  `reply`, `finish` and `terminal`. Record the first post-cancel check as
+  initial and every further check as refresh. Separate pre-cancel Create
+  checks from DELETE by the method at the call site.
+- Edge values are `due`, `start`, `ok`, `denied`, `error`, `consume`, `accepted`,
+  `invalidated`, `proof_expired`, `claim_expired`, `budget_expired`,
+  `pending_at_expiry`, `blocked`, `submitted`, `received` and `closed`.
+  Observe PG call entry and actual completion inside the operation, including
+  late completion after the abort race. Mark consume only in the original
+  continuation after the await. Mark accepted after freshness and revision
+  checks. Do not add an await or chain a replacement promise. Record a
+  refresh's scheduled due offset and actual start separately (edge `due`
+  carries the scheduled offset). A late callback alone cannot identify CPU load.
+- Record denial only at a verified negative authority or credential decision.
+  A generic fence exception, interrupted wait or uncertain commit cannot
+  establish denial. At the guard's actual expiry branch freeze any outstanding
+  phase as pending_at_expiry. Keep a returned but unconsumed success distinct
+  from a pending PG result. Record invalidation separately on notification or
+  subscription loss. At first finish entry freeze the last return and consumption
+  state of each phase before release I/O. Late results cannot rewrite history.
+- Record successful claim return separately from local DELETE submission
+  immediately after request end returns. Record reply arrival and consumption
+  separately. Match gateway receipt, socket equality, upstream response and
+  gate release by fixed label on the gateway's own clock. Never infer wire
+  receipt from a local call or subtract clocks across processes.
+- For lock evidence, associate the active PG client with the current phase
+  internally at checkout and clear it on release. Sample from a separate
+  test connection with the existing database role and one outstanding sample
+  at most every 10 ms during cleanup. Use PG blocking edges and ungranted
+  locks. Emit only `install_shared | install_exclusive | config | row |
+  transaction | other | unavailable` as wait classes. Require compatible
+  lock keys and live checkout ownership across the sample. Attribute a
+  config-to-install chain only with both edges in the same sample. Never
+  infer row identity from a transaction wait. Missing samples prove nothing.
+  Keep sampling off the request path and stop at terminal or the original
+  deadline, whichever comes first.
+
+Compare an uninstrumented control with traced normal, lock-held, delayed
+consumption and explicit withdrawal controls. Check that the same rejection,
+single-send, socket and drain invariants hold and unknown fields are refused.
+Trace loss makes attribution incomplete and must never turn a failure green.
