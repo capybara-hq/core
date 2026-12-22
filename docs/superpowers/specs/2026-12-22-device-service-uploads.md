@@ -50,3 +50,4 @@ rules, RPC quotas, transfer counts and memory budgets unchanged.
   socket's transient bytes and the host's quota stays local to its existing RPC peers.
 - Update the SDK report and changesets with the contract. Test with real dial-in,
   deterministic budget and lifecycle cases, including cancellation. Use no fixed sleeps.
+- A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
