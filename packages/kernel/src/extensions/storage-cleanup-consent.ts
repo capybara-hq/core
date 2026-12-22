@@ -203,8 +203,9 @@ export class StorageCleanupConsent {
     await this.lockBatch([]);
     const p = await this.policy.current();
     // Pending has no installed schema and cannot serve. Acquisition requires installation.
-    if (!p || (p.state === "disabled" && p.cause !== "credential") || p.state === "pending")
-      return { valid: true };
+    // A withdrawn binding still constrains new leases. Otherwise a mismatched
+    // replica could outlive withdrawal and share a later same-config approval.
+    if (!p || p.state === "pending") return { valid: true };
     const pkg = await this.kdb.db
       .selectFrom("extension_packages")
       .select(["section", "package_name"])

@@ -6063,8 +6063,9 @@ export class ExtensionHost {
                 pin,
                 personalStorage.generation,
                 this.config.get().roles[0] ?? "",
-                async () => {
-                  const serving = () =>
+                {
+                  checkGrant: () => checkWarmGrant(),
+                  serving: () =>
                     current() &&
                     this.personalSlots === slots &&
                     active !== undefined &&
@@ -6072,8 +6073,7 @@ export class ExtensionHost {
                     !this.predecessors.has(active) &&
                     active.personalStorage === pin &&
                     active.personalStorageGeneration === personalStorage.generation &&
-                    !!active.storageReady?.();
-                  return serving() && (await checkWarmGrant()) && serving();
+                    !!active.storageReady?.(),
                 },
               )
             : undefined;

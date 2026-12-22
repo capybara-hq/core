@@ -20,7 +20,7 @@ import {
 import type { CallLabels, IsolationObserver } from "./metrics.js";
 import { IsolatedRpcError } from "./rpc-frame.js";
 import { type reviewedStorageConfig, type S3Transport, storageFailure } from "./s3-transport.js";
-import { PersonalStorageAdmission } from "./storage-admission.js";
+import { PersonalStorageAdmission, releaseReservation } from "./storage-admission.js";
 import { MAX_PARTS, MultipartSource, PART_SIZE, storageStream } from "./storage-stream.js";
 
 export const storageDiagnostics = channel("capybara.isolation.storage");
@@ -160,7 +160,7 @@ export class StorageBinding {
             codec.remainingMs(),
           );
           if (active.signal.aborted || this.failed || !this.current()) {
-            await reservation.finish();
+            await releaseReservation(reservation, this.telemetry?.log);
             return refuseStore();
           }
           this.reservation = reservation;
@@ -278,6 +278,18 @@ export class StorageBinding {
         return;
       }
       this.source = new MultipartSource(input.stream);
+      // Codec confirmation permits draining work. A new Create must still belong
+      // to the serving instance at handoff, with no intervening asynchronous check.
+      if (
+        this.personal &&
+        (!this.reservation ||
+          !PersonalStorageAdmission.serving(this.personal) ||
+          !this.current() ||
+          this.failed ||
+          signal.aborted ||
+          this.lifetime.signal.aborted)
+      )
+        return refuseStore();
       try {
         this.uploadId = await this.transport.begin(key, contentType, signal);
       } catch (error) {
@@ -454,7 +466,7 @@ export class StorageBinding {
     try {
       await this.abortUpload();
     } finally {
-      await this.reservation?.finish();
+      if (this.reservation) await releaseReservation(this.reservation, this.telemetry?.log);
     }
   }
 }

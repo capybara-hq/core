@@ -75,9 +75,12 @@ describe("personal storage", () => {
     } as unknown as ProfileStore);
     await lease.start(["available", identity.npm, identity.version, identity.integrity].join(":"));
     try {
-      expect(() => lease.bindStorage(identity, 1, "api", async () => true)).toThrow(
-        /cleanup authority/,
-      );
+      expect(() =>
+        lease.bindStorage(identity, 1, "api", {
+          serving: () => true,
+          checkGrant: async () => true,
+        }),
+      ).toThrow(/cleanup authority/);
     } finally {
       await lease.stop(true);
     }

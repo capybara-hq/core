@@ -10,10 +10,27 @@ type Issue = (
  * copy can supply its private issuance function. */
 export class PersonalStorageAdmission {
   readonly #issue: Issue;
-  constructor(issue: Issue) {
+  readonly #serving: () => boolean;
+  constructor(issue: Issue, serving: () => boolean) {
+    this.#serving = serving;
     this.#issue = issue;
+  }
+  static serving(owner: PersonalStorageAdmission) {
+    return owner.#serving();
   }
   static reserve(owner: PersonalStorageAdmission, ...args: Parameters<Issue>) {
     return owner.#issue(...args);
+  }
+}
+
+/** A lost release reply leaves the durable attempt to expire. Never retry the upload. */
+export async function releaseReservation(
+  reservation: CleanupReservation,
+  log?: { warn(message: string): void },
+) {
+  try {
+    await reservation.finish();
+  } catch {
+    log?.warn("Object storage multipart reservation release unconfirmed");
   }
 }

@@ -381,7 +381,59 @@ it.each(["public", "private", "pending", "installing", "reopen-public", "reopen-
             .execute();
           const enabled = await policy();
           expect(enabled.state).toBe("enabled");
+          const incumbent = new DeploymentProfileLease(cli.app.get(ProfileStore));
+          await incumbent.start(profile);
+          const ownerLease = await db
+            .selectFrom("extension_profile_leases")
+            .select("incarnation")
+            .executeTakeFirstOrThrow();
+          const oldUpload = await store.reserve({ ...enabled, ...ownerLease }, 60000);
           const disabled = await store.txHost.run(() => store.withdraw(enabled));
+          const divergent = await openCatalogCli(
+            { ...config, extensionConfig: { [name]: { ...storage, bucket: "other-storage" } } },
+            createLogger("error"),
+          );
+          const otherLease = divergent.app.get(DeploymentProfileLease);
+          try {
+            expect(disabled.drain).toBe("pending");
+            await expect(oldUpload.check()).rejects.toThrow(/cleanup authority/);
+            await expect(otherLease.start(profile)).rejects.toThrow(/cleanup authority/);
+            await expect(
+              divergent.bootstrapReview.atStart({ manifest, declared: false, network: false }),
+            ).rejects.toThrow(/cleanup authority/);
+            expect(
+              await db.selectFrom("extension_profile_leases").select("incarnation").execute(),
+            ).toEqual([ownerLease]);
+            incumbent.assertFresh();
+            await expect(
+              divergent.bootstrapReview.approve(inputs, personal.hash, "cli", {
+                cleanupEpoch: disabled.epoch,
+              }),
+            ).rejects.toThrow(/cleanup authority/);
+            await incumbent.stop(true);
+            // A pending upload alone still blocks activation of different signing material.
+            await expect(
+              divergent.bootstrapReview.approve(inputs, personal.hash, "cli", {
+                cleanupEpoch: disabled.epoch,
+              }),
+            ).rejects.toThrow(/cleanup authority/);
+            await oldUpload.finish();
+            expect(await store.drain(enabled.epoch)).toBe("drained");
+            await expect(otherLease.start(profile)).rejects.toThrow(/cleanup authority/);
+            expect(
+              await db.selectFrom("extension_profile_leases").select("incarnation").execute(),
+            ).toEqual([]);
+            expect(await policy()).toMatchObject({
+              state: "disabled",
+              epoch: disabled.epoch,
+              cause: "withdrawal",
+            });
+          } finally {
+            await otherLease.stop(true);
+            await divergent.close();
+            await oldUpload.finish();
+            await incumbent.stop(true);
+          }
           expect((await service.review(inputs)).cleanupEpoch).toBe(disabled.epoch);
           await expect(service.approve(inputs, personal.hash, "config")).rejects.toThrow();
           await expect(
@@ -419,7 +471,7 @@ it.each(["public", "private", "pending", "installing", "reopen-public", "reopen-
               const pin = personal.entries.find((e) => e.name === name)?.display?.personalStorage;
               if (!pin) throw new Error("Missing storage identity");
               const grant = initial.grant_generation;
-              const current = async () => true;
+              const current = { serving: () => true, checkGrant: async () => true };
               const reserve = (owner: PersonalStorageAdmission) =>
                 PersonalStorageAdmission.reserve(
                   owner,
@@ -436,15 +488,18 @@ it.each(["public", "private", "pending", "installing", "reopen-public", "reopen-
                 reserve(a.bindStorage({ ...pin, entry: "./other.js" }, grant, "api", current)),
               ).rejects.toThrow();
               await expect(
-                reserve(a.bindStorage(pin, grant, "api", async () => false)),
+                reserve(a.bindStorage(pin, grant, "api", { ...current, serving: () => false })),
               ).rejects.toThrow();
               let visible = true;
               await expect(
                 reserve(
-                  a.bindStorage(pin, grant, "api", async () => {
-                    const seen = visible;
-                    visible = false;
-                    return seen;
+                  a.bindStorage(pin, grant, "api", {
+                    ...current,
+                    checkGrant: async () => {
+                      const seen = visible;
+                      visible = false;
+                      return seen;
+                    },
                   }),
                 ),
               ).rejects.toThrow();
