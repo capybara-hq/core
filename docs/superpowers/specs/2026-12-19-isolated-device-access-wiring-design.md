@@ -553,9 +553,26 @@ and G2c. The create/exec relaxation (G2a) stays closed under isolated placement.
     keys, catalog 17, the surface and point marks, retirement, the regenerated bootstrap
     preseed and compose hashes, and the changeset (old grants re-review). It moves to ready only
     with the X1 and E1 run IDs.
-- **Evidence for M2.** On load2 (not this Mac, never production): a real kernel stack with
-  isolated placement and a real `capybara-device` dialing in. The Browser site report (E2)
-  belongs to the later device access marking.
+- **Evidence for M2.** The dedicated Linux lab ran two replicas with a real
+  `capybara-device` under a separate OS account. Run `w5103-d64786a46d` on
+  `6a1bd1970` passed X1 and E1 with `device-local` rc.33 isolated on both replicas.
+  Automatic and one-time approvals ran one command each. Replaying the approval and
+  requesting an outside-sandbox command each produced zero device frames. Revocation
+  stopped the running command in 194 ms in this run and blocked the next command.
+  The authenticated dial-in path covered report, create, resume, file I/O, background
+  jobs, service start and stop, and a bound viewer stream. The device also delivered
+  eight consent callbacks.
+- **Browser site report (E2).** Run `w5103-e56e449a36` on candidate `debac2159` and
+  run `w5103-197449328d` on release commit `e0cc32c1b` (kernel rc.218, device rc.78)
+  both passed on load2. The lab built the runtime image from each tested commit.
+  Browser rc.36 and device-local rc.33 ran isolated on both replicas. Neither plugin
+  had a full-access realm. A session grant opened one loopback port. In a separate
+  conversation, the owner approved one exact private host for one run. Navigation
+  and a separately approved `document.title` evaluation ran within that grant.
+  The stored approval and its API view identified the site origin. Neither exposed
+  a loopback grant port or token. A second private host was denied and received
+  zero requests. The lab has no direct egress, so the harness populated the device's
+  Chromium install cache through the host proxy before starting the Browser.
 
 ### D2's resolution: no widening under isolated placement (G2a, coordinator rulings and maintainer decision 2026-12-19)
 
