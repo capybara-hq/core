@@ -27,6 +27,7 @@ import { asPlatform } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
 import { accountsFor } from "../helpers/identity.js";
+import { exerciseProofWindow, proofWindows } from "../helpers/multipart-proof.js";
 import { prepareWholeRace, raceReopen, restoreWithLeases } from "../helpers/multipart-races.js";
 import { exerciseRevocation } from "../helpers/multipart-revocation.js";
 import { bootstrapFixture, pluginTgz } from "../helpers/plugin-packages.js";
@@ -34,11 +35,22 @@ import { runConfig } from "../helpers/runs.js";
 
 // Bus subscriptions are file-local. Each sequential scenario uses its own logical
 // database on this file's dedicated Valkey server and its own PostgreSQL database.
-let redis: Awaited<ReturnType<typeof startTestRedis>>;
-beforeAll(async () => {
-  redis = await startTestRedis();
-  return () => redis.stop();
+let redis: Awaited<ReturnType<typeof startTestRedis>> | undefined;
+let group = -1;
+beforeAll(() => async () => {
+  await redis?.stop();
 });
+
+// Keep a single dedicated server and never reuse a logical database.
+async function scenarioRedis(index: number) {
+  const next = Math.floor(index / 16);
+  if (!redis || group !== next) {
+    await redis?.stop();
+    redis = await startTestRedis();
+    group = next;
+  }
+  return `${redis.url}/${index % 16}`;
+}
 
 const scenarios = [
   "public",
@@ -57,6 +69,7 @@ const scenarios = [
   "implicit-private",
   "held-public",
   "unwithdrawn-private",
+  ...proofWindows,
 ] as const;
 it.each(scenarios)(
   "binds %s consent to the first required installation, exact credentials and reviewed generation",
@@ -135,8 +148,10 @@ it.each(scenarios)(
     const pg = await startTestPostgres();
     try {
       await migrate(pg.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
+      const proof = proofWindows.find((mode) => mode === scenario);
+      const redisUrl = await scenarioRedis(scenarios.indexOf(scenario));
       const config = runConfig(
-        { pg: pg.url, redis: `${redis.url}/${scenarios.indexOf(scenario)}` },
+        { pg: pg.url, redis: redisUrl },
         {
           extensions: [],
           roles: ["api"],
@@ -421,6 +436,25 @@ it.each(scenarios)(
             .execute();
           const enabled = await policy();
           expect(enabled.state).toBe("enabled");
+          if (proof) {
+            const pin = personal.entries.find((e) => e.name === name)?.display?.personalStorage;
+            if (!pin) throw Error("Missing personal storage proof");
+            const fresh = new DeploymentProfileLease(cli.app.get(ProfileStore));
+            await fresh.start(profile);
+            try {
+              await exerciseProofWindow(
+                proof,
+                config.db.url,
+                fresh,
+                cli.app.get(ProfileStore),
+                storage,
+                pin,
+              );
+            } finally {
+              await fresh.stop(true);
+            }
+            return;
+          }
           const incumbent = new DeploymentProfileLease(cli.app.get(ProfileStore));
           await incumbent.start(profile);
           const ownerLease = await db

@@ -254,3 +254,67 @@ status and reason `connection_lost`. Reject missing or malformed fields.
 - [ ] Report the exact SHA, commands, run ID, sanitized counts, failure
   cases and any missing evidence. Return the resource window and wait for
   independent review. No production rollout is part of this plan.
+
+## Follow-up experiment on fb820e3e0
+
+Run the six private-route controls with one worker and temporary PG and Valkey.
+
+```sh
+CAPYBARA_TEST_WORKERS=1 pnpm exec vitest run --project kernel-integration --maxWorkers=1 packages/kernel/test/extensions/personal-storage-bootstrap.test.ts -t 'proof-'
+```
+
+Two owners share a role, lease and subscription. Each uses its own loopback TLS
+socket. One Create has returned its ID and the other response is gated. After a
+second PG client commits whole-grant revocation and the role observes a change,
+the test cancels both owners together and opens the response gate. This isolates
+proof handling from host propagation. The gateway answers DELETE immediately.
+The single-wait controls permit the known DELETE to finish first. They do not
+model a gateway withholding that reply until both requests arrive.
+
+One instrumented local sample follows. Times are rounded milliseconds since
+cancellation, in known / pending order. They describe one schedule and are
+never test thresholds. A check return means the real PG call succeeded, even
+if the test held delivery to the guard.
+
+| Control | Observed evidence | Outcome |
+| --- | --- | --- |
+| Normal | Credential checks succeeded at 8 / 18 | Two signed same-socket DELETEs, both 204 |
+| Config lock, both | First reads returned at 3 / 4. Periodic reads started at 49 / 50. Credential checks succeeded only after unlock at 120 / 114 | Both IDs bound, both route_refused at 107 / 107 |
+| Config lock, pending | Pending first read returned at 10. Refresh started at 50. Credential check succeeded after unlock at 108 | Known 204, pending route_refused at 101 |
+| Install lock before cancellation | Neither first proof returned before settlement | Known route_refused, pending id_unavailable at 106 / 106 |
+| Held result delivery | Pending credentials succeeded at 20 and the periodic read returned at 52. Both results stayed behind a test gate | Known 204, pending route_refused at 101 |
+| Independent withdrawal | Disabled policy committed before pending credential validation. Validation rejected at 19 | Known 204, pending denied without a claim |
+
+Every unsent case checks zero claim calls and zero DELETEs on that socket.
+All owners must confirm release and drain. The delivery control demonstrates
+late consumption of successful work. It does not measure CPU starvation.
+For the lock controls, the third PG session holds only a transaction advisory
+lock and rolls back after both terminals. PG blocking edges show the credential
+transaction waiting for configuration while holding the exclusive install lock.
+The shared periodic readers queue behind it. The guard dates each 100 ms proof
+from its start and schedules refresh near halfway. A delayed refresh can exhaust
+that proof long before the five-second ceiling. No claim wait is needed.
+
+The symptoms overlap jobs 157444975931, 157492465370, 157519392535 and
+157535989492. None of these experiments identifies a CI blocker. In particular,
+a gateway waiting for both DELETEs can hold a successful upstream reply past
+settlement when the other request never arrives.
+
+### Proposed next step for review
+
+First record bounded per-upload phase counts and relative start, return and
+guard-consumption times for proof, credential check and claim. Separate a
+confirmed denial from an outstanding call at expiry. Correlate with test-only
+PG blocking edges by lock class and with gateway reply gates on their own clock.
+Exclude IDs, query text, addresses, credentials and raw errors.
+
+If configuration contention is confirmed, evaluate shared install advisory
+**and** install row locks for an existing reservation's credential recheck.
+Keep the install-before-config order, exact authority and credential checks,
+and serialized policy settlement. Audit concurrent writers and divergence
+invalidation before changing lock modes. Avoid in-place lock upgrades.
+Require the periodic read to progress under controlled config contention,
+then release the config lock while authority is still valid and prove one
+claim and one signed DELETE. Repeat with withdrawal, stale generation, lease
+loss and delayed delivery and require zero sends. Keep the existing 100 ms
+proof and claim limits, five-second total, original socket and no retries.
