@@ -1,0 +1,36 @@
+name: Personal storage proof diagnostics
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - .github/workflows/personal-storage-proof.yml
+      - packages/testing/test/personal-storage.container.test.ts
+      - packages/testing/test/personal-storage/**
+
+permissions:
+  contents: read
+
+jobs:
+  trace:
+    if: github.event.pull_request.draft == false && github.head_ref == 'test/runtime-proof-linux' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - run: pnpm install --frozen-lockfile
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - run: pnpm exec tsc -b packages/plugin-tools packages/testing
+      - name: Observe the isolated diagnostic deployment
+        env:
+          CAPYBARA_TEST_PERSONAL_STORAGE: '1'
+          CAPYBARA_TEST_PERSONAL_STORAGE_PROOF: '1'
+        run: |
+          pnpm exec vitest run --project testing-container --maxWorkers=1 --silent=false \
+            packages/testing/test/personal-storage.container.test.ts \
+            -t 'observes proof phases in a separate Linux deployment'
