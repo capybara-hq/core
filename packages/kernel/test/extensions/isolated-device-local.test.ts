@@ -1721,3 +1721,53 @@ it("keeps stored binding generations specific to device-local inputs", () => {
   });
   expect(storedHandle.generation).toBe("1797860000000");
 });
+
+it("refuses oversized service metadata before the first upload with the frame limit", () => {
+  const args = { h, spec: { ...spec, args: ["例".repeat(24000)] }, rules: baseline };
+  const { call, options, send } = setup("ensureService", args);
+  try {
+    expect(() => prepareLocal(call, options)).toThrow(/65536-byte frame limit.*Reduce file paths/);
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    call.dispose();
+  }
+});
+
+it.each(["receipt", "connection", "abort"] as const)(
+  "never starts after a failed service upload %s",
+  async (failure) => {
+    const files = { "main.js": new Uint8Array(70000) };
+    const { call, options, send } = setup("ensureService", {
+      h,
+      spec: { ...spec, files },
+      rules: baseline,
+    });
+    const dispose = vi.fn();
+    const stage = vi.fn(async (wire: string) => {
+      const { frame } = JSON.parse(wire);
+      if (failure === "abort") call.dispose();
+      return {
+        type: "res",
+        id: frame.id,
+        body: { ok: true, result: { id: frame.body.id, next: 0 } },
+      };
+    });
+    options.gateway.captureUpload = async () => ({
+      gateway: {
+        ...options.gateway,
+        send: stage,
+        ...(failure === "connection" && { connectionId: "00000000-0000-4000-a000-000000000002" }),
+      },
+      dispose,
+    });
+    try {
+      const t = prepareLocal(call, options);
+      await expect(t.dispatch(call, t.step)).rejects.toBeDefined();
+      expect(send).not.toHaveBeenCalled();
+      expect(stage).toHaveBeenCalledTimes(failure === "connection" ? 0 : 1);
+      expect(dispose).toHaveBeenCalledOnce();
+    } finally {
+      call.dispose();
+    }
+  },
+);
