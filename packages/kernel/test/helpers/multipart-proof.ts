@@ -137,7 +137,7 @@ export async function exerciseProofWindow(
     let reads = 0;
     const record = {
       capture: "none",
-
+      atFinish: undefined as { credentialOk: boolean; refreshOk: boolean } | undefined,
       late: false,
       readAt: [] as number[],
       returnedAt: [] as number[],
@@ -163,6 +163,15 @@ export async function exerciseProofWindow(
         })(),
       ),
     );
+    const finish = reservation.finish.bind(reservation);
+    vi.spyOn(reservation, "finish").mockImplementation(() => {
+      // Freeze the first settlement boundary before any release I/O.
+      record.atFinish ??= {
+        credentialOk: record.capture === "ok",
+        refreshOk: record.returnedAt.length > 1,
+      };
+      return finish();
+    });
     const claim = vi.spyOn(reservation, "claim");
     vi.spyOn(reservation as { revalidate: () => Promise<void> }, "revalidate").mockImplementation(
       () =>
@@ -273,8 +282,7 @@ export async function exerciseProofWindow(
       }
     }
     if (mode === "proof-late-private") {
-      expect(pending.record.late).toBe(true);
-      expect(pending.record.capture).toBe("ok");
+      expect(pending.record.atFinish).toEqual({ credentialOk: true, refreshOk: true });
     }
     releaseReply.open();
     if (lock) await holder.query("rollback");
@@ -330,10 +338,22 @@ export async function exerciseProofWindow(
     deliver.open();
     allowCapture.open();
     releaseReply.open();
-    await holder.end();
-    await owners.drain(0);
-    await Promise.all(waits);
-    subscription.mockRestore();
-    storageDiagnostics.unsubscribe(observe);
+    try {
+      try {
+        await holder.end();
+      } finally {
+        try {
+          await owners.drain(0);
+        } finally {
+          await Promise.all(waits);
+        }
+      }
+    } finally {
+      try {
+        subscription.mockRestore();
+      } finally {
+        storageDiagnostics.unsubscribe(observe);
+      }
+    }
   }
 }
