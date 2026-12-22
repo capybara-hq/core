@@ -35,6 +35,7 @@ import {
   DeviceRequestNotSentError,
   isDeviceRequestNotSent,
 } from "../sandbox/request-not-sent.js";
+import { wireScope } from "../sandbox/service-network-snapshot.js";
 import {
   SERVICE_REQUEST_MAX_MS,
   SERVICE_REQUEST_OVERHEAD_MS,
@@ -988,11 +989,12 @@ export async function isolatedFacts(
     };
     return { pin, generation, body: { op: "lowerCeiling" as const, args }, expected };
   }
-  if (!row.service || !row.expires_at || row.epoch !== base.epoch) refused();
+  if (!row.service || !row.expires_at || !row.scopes || row.epoch !== base.epoch) refused();
   const snapshot = parseServiceNetworkSnapshot({
     service: row.service,
     epoch: row.epoch,
-    scopes: row.scopes,
+    // The ledger keeps authority and activity metadata that the machine must never receive.
+    scopes: row.scopes.map(wireScope),
     revision: Number(row.revision),
     expiresAt: row.expires_at.getTime(),
   });

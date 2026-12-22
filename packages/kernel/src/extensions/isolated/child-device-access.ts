@@ -23,8 +23,6 @@ import { IsolatedRpcError, RpcByteChunk } from "./rpc.js";
 // only raises it, so it cannot reveal the current host quota. Pace at 90% of the default
 // request rate. The host still enforces its own shared, possibly lower, limits (#2485).
 const FILE_BYTES_PER_SECOND = (STANDARD_CAPACITY.ingressBytesPerSecond / 2) * 0.9;
-// Reserve the final control frame plus room for openUpload and the 160 write headers.
-const FILE_BURST_BYTES = FILE_BYTES_PER_SECOND - 512 * 1024;
 
 const DEVICE_ACCESS_UNAVAILABLE = "Device access is unavailable to isolated extensions";
 
@@ -128,8 +126,10 @@ export function childDeviceAccess(
       for (let offset = 0; offset < bytes.byteLength; offset += DEVICE_TRANSFER_CHUNK) {
         const chunk = bytes.subarray(offset, offset + DEVICE_TRANSFER_CHUNK);
         if (owner.files) {
-          const excess = offset + chunk.byteLength - FILE_BURST_BYTES;
-          const wait = started + (excess * 1000) / FILE_BYTES_PER_SECOND - performance.now();
+          // Another child may have just uploaded the same files before an approval.
+          // Charge from the first chunk instead of assuming a fresh shared bucket.
+          const sentThrough = offset + chunk.byteLength;
+          const wait = started + (sentThrough * 1000) / FILE_BYTES_PER_SECOND - performance.now();
           if (wait > 0) await delay(Math.ceil(wait), undefined, { signal });
           signal?.throwIfAborted();
         }

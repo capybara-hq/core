@@ -735,6 +735,35 @@ describe("the byte methods of an isolated child's device access (5.1e PR 2b)", (
     },
   );
 
+  it("paces consecutive Browser-sized uploads across children sharing the default quota", async () => {
+    useBudget(new CodecSinkBudget());
+    const quota = new IsolatedExtensionQuota(() => STANDARD_CAPACITY);
+    const files = { "main.js": new Uint8Array(8 * 1024 * 1024 + 2048) };
+    // The invocation after approval can immediately follow the one that requested it.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const lease = quota.process("serving");
+      if (!lease) throw Error("No serving lease");
+      const call = liveCall();
+      const scope = withCleanup(call);
+      // Allow 1 KiB for each write header and for each of the two control frames.
+      const charge = (size: number) => {
+        if (!lease.requestBudget.take(size + 1024)) throw new IsolatedRpcError("overloaded");
+      };
+      try {
+        charge(0); // openUpload
+        await expect(
+          child(scope, charge).ensureService(call, { ...service, files }),
+        ).resolves.toEqual(status);
+        charge(0); // ensureService
+        expect(budget.usedBytes).toBe(0);
+      } finally {
+        await end(scope);
+        lease.release();
+      }
+    }
+    expect(ensureService).toHaveBeenCalledTimes(2);
+  });
+
   it("explains a service file rate refusal from a smaller host bucket without retry", async () => {
     const quota = new IsolatedExtensionQuota(() => ({
       ...STANDARD_CAPACITY,
