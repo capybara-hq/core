@@ -826,6 +826,12 @@ done
 [ "$(probe web /_capybara/challenge)" = "0" ] || fail "web reaches sandbox-proxy"
 echo "    no published port; api, worker and gateway reach the guard's challenge, /containers/json and an unattested /v1.44/version get 403; web can't reach it"
 
+# The Web image checks send SIGTERM to web last. Isolate their variables and
+# cleanup trap from the remaining Compose projects.
+(
+  source "$ROOT/docker/test/compose-web.bash"
+)
+
 # Each project below takes its own networks: free the main project's first (Docker has a limited
 # number of address pools)
 dc down -v --remove-orphans >/dev/null 2>&1
