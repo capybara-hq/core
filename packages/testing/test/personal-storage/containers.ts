@@ -149,6 +149,7 @@ export async function images(dir: string, cleanup: AsyncDisposableStack) {
     fault?: Fault,
     traceRole?: "A" | "B",
     injection?: import("./proof-control.ts").Injection,
+    destroy = false,
   ) {
     if (fault === "wrong pin") await writeFile(join(dir, "wrong-tree"), "0".repeat(64));
     const mounts: string[] = [];
@@ -214,6 +215,7 @@ export async function images(dir: string, cleanup: AsyncDisposableStack) {
         ? ["--import", "/repo/packages/testing/test/personal-storage/proof-preload.ts"]
         : []),
       "/repo/packages/testing/test/personal-storage/role.mjs",
+      ...(destroy ? ["credential_destroy"] : []),
     );
     const child = spawn("docker", ["start", "-ai", id], { stdio: ["pipe", "pipe", "pipe"] });
     let category = "unknown failure";
@@ -304,10 +306,15 @@ export async function images(dir: string, cleanup: AsyncDisposableStack) {
         finalized = true;
         const { finalTrace } = await import("./proof-read.ts");
         child.stdin.write('{"op":"proof"}\n{"op":"proofEnd"}\n');
-        return finalTrace(traceRole, lines, () => {
-          child.stdin.end();
-          child.stdout.destroy();
-        });
+        return finalTrace(
+          traceRole,
+          lines,
+          () => {
+            child.stdin.end();
+            child.stdout.destroy();
+          },
+          destroy,
+        );
       },
       idle,
       port: startup.port,

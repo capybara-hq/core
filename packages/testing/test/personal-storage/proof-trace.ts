@@ -112,6 +112,10 @@ export class ProofTrace {
   private withdrawalConfirmed?: number;
   private deniedNotification?: Round;
   private disconnectSeen = false;
+  private missingNotification = false;
+  get notificationMissingOnly() {
+    return this.missingNotification && !this.incomplete;
+  }
   private withdrawalDisconnect?: { at: number; consumed: number };
 
   // Called only for a locally observed, committed withdrawal of the exact
@@ -142,7 +146,7 @@ export class ProofTrace {
         r.consumed <= at
       )
         this.withdrawalDisconnect = { at, consumed: r.consumed };
-      else this.incomplete = true;
+      else this.missingNotification = true;
     } else this.incomplete = true;
   }
 
@@ -319,7 +323,7 @@ export class ProofTrace {
     return {
       phases: phaseData,
       waits: samples,
-      incomplete: this.incomplete,
+      incomplete: this.incomplete || this.missingNotification,
       proofBroken: this.broken,
       coveredBudget: this.coveredBudget,
       releaseBeforeRemoval: this.releaseBeforeRemoval,

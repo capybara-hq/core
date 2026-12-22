@@ -71,6 +71,13 @@ export class PassiveProbe {
   injection?: Injection;
   private original?: Awaited<ReturnType<typeof binding>>;
   private client?: Admin;
+  onConfirmed?: (guard: Guard, b: Awaited<ReturnType<typeof binding>>, at: number) => void;
+  operation() {
+    return this.scope.getStore();
+  }
+  entry(g: Guard) {
+    return this.guards.get(g);
+  }
   async authorize(admin: Admin) {
     this.original = await binding(admin);
     this.client = admin;
@@ -101,7 +108,10 @@ export class PassiveProbe {
       },
       () => {
         const at = now();
-        for (const s of this.slots.values()) s.trace.withdrawal("confirmed", at);
+        for (const s of this.slots.values()) {
+          s.trace.withdrawal("confirmed", at);
+          if (this.original) this.onConfirmed?.(s.guard, this.original, at);
+        }
       },
     );
     this.sampler.control = this.control;
@@ -206,17 +216,18 @@ export class PassiveProbe {
     return this.scope.run(op, fn);
   }
   // These taps execute in the original transaction and reservation continuations.
-  edge(kind: "bodyOk" | "committed" | "returned" | "denied" | "closed" | "error") {
+  edge(kind: "bodyOk" | "committed" | "returned" | "denied" | "closed" | "error", at = now()) {
     const op = this.scope.getStore();
     if (!op || op.failed) return;
     if (kind === "bodyOk") op.body = true;
     if (kind === "error" || kind === "denied" || kind === "closed") op.failed = true;
-    op.mark(kind === "error" && op.body ? "uncertain" : kind, now());
+    op.mark(kind === "error" && op.body ? "uncertain" : kind, at);
   }
   step(
     guard: Guard,
     phase: Phase | "check",
     edge: "consumed" | "accepted" | "invalidated" | "error",
+    at?: number,
   ) {
     const s = this.guards.get(guard);
     if (!s?.started) return;
@@ -229,7 +240,7 @@ export class PassiveProbe {
     if (s.awaiting === op.phase && (edge === "consumed" || edge === "error")) delete s.awaiting;
     if (edge === "error") {
       if (!op.failed) op.mark("error", now());
-      op.mark("consumed", now());
+      op.mark("consumed", at ?? now());
     } else op.mark(edge, now());
     if (op.phase === "initial" && edge === "accepted" && s.label !== "lost" && this.control) {
       const label = s.label;
@@ -275,10 +286,10 @@ export class PassiveProbe {
     if (outcome === "connection_lost") this.fail(guard, "socket_lost");
     s.beforeRelease = outcome;
   }
-  settle(guard: Guard) {
+  settle(guard: Guard, at?: number) {
     const s = this.guards.get(guard);
     if (s?.started) {
-      this.begin(s, "settle");
+      this.begin(s, "settle", undefined, at);
       if (s.label !== "lost") this.control?.settle(s.label);
     }
   }

@@ -7,18 +7,22 @@ import { instrument, targets } from "./proof-hooks.ts";
 const dir = "/repo/packages/testing/test/personal-storage/";
 if (process.platform !== "linux" || process.argv[1] !== `${dir}role.mjs`)
   throw Error("Unexpected diagnostic entry");
+const local =
+  process.argv[2] === "credential_destroy" ? await import("./proof-destroy-hooks.ts") : undefined;
+const imports = local ? `import {local as __local} from "${dir}proof-destroy-runtime.ts";\n` : "";
 const prepared = new Map<string, { original: string; patched: string }>();
 for (const target of targets) {
   const path = target === "role.mjs" ? dir + target : `/repo/packages/kernel/dist/${target}`;
   const original = readFileSync(path, "utf8");
-  const body = instrument(target, original);
+  let body = instrument(target, original);
+  if (local) body = local.instrumentDestroy(target, body);
   const verify =
     target === "role.mjs"
       ? `import { verifyTargets } from "${dir}proof-preload.ts"; verifyTargets();\n`
       : "";
   prepared.set(`file://${path}`, {
     original,
-    patched: `${verify}import { probe as __proof } from "${dir}proof-runtime.ts";\n${body}`,
+    patched: `${verify}${imports}import { probe as __proof } from "${dir}proof-runtime.ts";\n${body}`,
   });
 }
 registerHooks({

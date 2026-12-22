@@ -51,7 +51,12 @@ async function unavailable(r: Replica) {
   expect(await r.ask("admission")).not.toMatchObject({ tier: "in_process" });
 }
 
-async function setup(cleanup: AsyncDisposableStack, trace = false, injection?: Injection) {
+async function setup(
+  cleanup: AsyncDisposableStack,
+  trace = false,
+  injection?: Injection,
+  destroy = false,
+) {
   expect(process.platform).toBe("linux");
   const dir = await mkdtemp(join(tmpdir(), "ps6-"));
   cleanup.defer(() => rm(dir, { recursive: true, force: true }));
@@ -105,7 +110,18 @@ async function setup(cleanup: AsyncDisposableStack, trace = false, injection?: I
   const start = (resources: AsyncDisposableStack, fault?: Fault) =>
     launch(resources, config, fault === "endpoint" ? bad.net : gw.net, socketDir, fault);
   const serving = (role: "A" | "B") =>
-    trace ? launch(cleanup, config, gw.net, socketDir, undefined, role, injection) : start(cleanup);
+    trace
+      ? launch(
+          cleanup,
+          config,
+          gw.net,
+          socketDir,
+          undefined,
+          role,
+          injection,
+          destroy && role === "A",
+        )
+      : start(cleanup);
   const a = await serving("A");
   const b = await serving("B");
   expect(a.port).not.toBe(b.port);
@@ -541,6 +557,58 @@ if (
         return;
       }
       throw Error("Control did not produce its expected failure");
+    });
+  });
+}
+
+// This deployment retains the original withdrawal verdict alongside
+// a separate local explanation. The original control still asserts zero issues.
+if (
+  process.env.CAPYBARA_TEST_PERSONAL_STORAGE === "1" &&
+  process.env.CAPYBARA_TEST_PERSONAL_STORAGE_PROOF === "1" &&
+  process.env.CAPYBARA_TEST_PERSONAL_STORAGE_CREDENTIAL_DESTROY === "1" &&
+  selected === undefined
+) {
+  describe("personal storage credential destruction", () => {
+    const resources = new AsyncDisposableStack();
+    let stack: Awaited<ReturnType<typeof setup>>;
+    beforeAll(async () => {
+      stack = await setup(resources, true, "withdrawal", true);
+    });
+    afterAll(() => resources.disposeAsync());
+    it("observes isolated credential_destroy", async () => {
+      const { diagnose } = await import("./personal-storage/proof-read.ts");
+      const { verdict } = await import("./personal-storage/proof-verdict.ts");
+      const { localVerdict } = await import("./personal-storage/proof-destroy.ts");
+      let original: FailedControl | undefined;
+      let evidence: Parameters<typeof verdict>[2] | undefined;
+      try {
+        await diagnose(
+          stack.a,
+          stack.b,
+          (wrap) =>
+            cancelTransfers(stack, wrap, {
+              mode: "withdrawal",
+              record: (value) => {
+                original = value;
+              },
+            }),
+          (value) => {
+            evidence = value;
+            console.log("Credential destruction observations", JSON.stringify(value));
+          },
+          "withdrawal",
+        );
+      } catch (error) {
+        if (!original || original.error !== error || !evidence) throw error;
+        console.log("Original control acceptance", "withdrawal", original.error.message);
+        const issues = verdict("withdrawal", original, evidence);
+        const local = localVerdict(issues, evidence.A.local, evidence.A.trace);
+        console.log("Independent verdicts", JSON.stringify({ withdrawal: issues, local }));
+        expect(local).toBe("paired");
+        return;
+      }
+      throw Error("Missing withdrawal failure");
     });
   });
 }
