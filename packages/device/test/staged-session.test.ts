@@ -3,7 +3,13 @@ import { once } from "node:events";
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseDialInMachineFrame } from "@capybara-hq/plugin-sdk";
+import {
+  assertDeviceServiceUploadAck,
+  DEVICE_SERVICE_FILES_MAX_BYTES,
+  deviceServiceFilesDigest,
+  parseDialInMachineFrame,
+  planDeviceServiceUpload,
+} from "@capybara-hq/plugin-sdk";
 import type { DeviceHello, DeviceResponse } from "@capybara-hq/plugin-sdk/device-protocol";
 import { afterEach, expect, it, vi } from "vitest";
 import WebSocket, { WebSocketServer } from "ws";
@@ -541,6 +547,108 @@ function serviceFixture() {
   } as unknown as ServiceSupervisor;
   return { request, services };
 }
+function coldService() {
+  const files = {
+    "main.js": new Uint8Array(3001).fill(91),
+    empty: new Uint8Array(),
+    "lib/data": new Uint8Array(2002).fill(13),
+  };
+  const body = {
+    op: "service.ensure",
+    rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+    spec: { name: "browser.browser", entry: "main.js", args: [] },
+    filesDigest: deviceServiceFilesDigest(files),
+  };
+  const plan = planDeviceServiceUpload(body, files, randomUUID(), 2048, 10000);
+  if (!plan.upload) throw Error("Expected multiple frames");
+  return { files, start: { ...body, upload: plan.upload }, chunks: [...plan.chunks] };
+}
+
+async function receiving() {
+  const { services } = serviceFixture();
+  const ensure = vi.fn(async () => ({ state: "running" }));
+  Object.assign(services, { ensure });
+  return { ...(await fixture(true, { services, readyCap: 2048 })), ensure };
+}
+
+it("stages SDK chunks on one socket and consumes verified files once at launch", async () => {
+  const f = await receiving();
+  const { files, start, chunks } = coldService();
+  expect(chunks.length).toBeGreaterThan(1);
+  for (const chunk of chunks) {
+    const answer = await f.serviceRequest(chunk);
+    expect(answer).toMatchObject({ ok: true });
+    assertDeviceServiceUploadAck(chunk, (answer as { result: unknown }).result);
+  }
+  expect(f.ensure).not.toHaveBeenCalled();
+  expect(await f.serviceRequest(start)).toMatchObject({ ok: true });
+  expect(f.ensure).toHaveBeenCalledWith(
+    { ...start.spec, files },
+    "open",
+    expect.anything(),
+    expect.objectContaining({ filesDigest: start.filesDigest }),
+  );
+  expect(await f.serviceRequest(start)).toMatchObject({ ok: false });
+  expect(f.ensure).toHaveBeenCalledOnce();
+});
+
+it("rejects invalid ranges, changed bytes, mixed representations and stale connections", async () => {
+  const f = await receiving();
+  const { chunks, start } = coldService();
+  const first = chunks[0]!;
+  const second = chunks[1]!;
+  const denied = async (body: unknown) =>
+    expect(await f.serviceRequest(body)).toMatchObject({ ok: false, error: { kind: "invalid" } });
+  await denied(second);
+  await denied({ ...first, data: "YR==" });
+  await denied({ ...first, total: DEVICE_SERVICE_FILES_MAX_BYTES + 1 });
+  expect(await f.serviceRequest(first)).toMatchObject({ ok: true });
+  await denied(first);
+  await denied({ ...second, offset: second.offset + 1 });
+  await denied({ ...second, name: "browser.other" });
+  await denied({ ...second, total: first.total + 1 });
+  await denied({ ...second, filesDigest: "sha256:" + "0".repeat(64) });
+  await denied(start);
+  await f.disconnect();
+  await f.reconnect();
+  await denied(second);
+  const corrupt = coldService();
+  for (const chunk of corrupt.chunks) {
+    const data = Buffer.from(chunk.data, "base64");
+    data[0] = 42;
+    expect(await f.serviceRequest({ ...chunk, data: data.toString("base64") })).toMatchObject({
+      ok: true,
+    });
+  }
+  await denied(corrupt.start);
+  const fresh = coldService();
+  for (const chunk of fresh.chunks)
+    expect(await f.serviceRequest(chunk)).toMatchObject({ ok: true });
+  await denied({ ...fresh.start, spec: { ...fresh.start.spec, files: {} } });
+  await denied({ ...fresh.start, ifRunning: true });
+  await f.disconnect();
+  await f.reconnect();
+  await denied(fresh.start);
+  expect(f.ensure).not.toHaveBeenCalled();
+});
+
+it("bounds outstanding uploads and expires abandoned bytes on the same connection", async () => {
+  const f = await receiving();
+  const { chunks } = coldService();
+  const first = { ...chunks[0], total: DEVICE_SERVICE_FILES_MAX_BYTES };
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    expect(await f.serviceRequest(first)).toMatchObject({ ok: true });
+    const next = coldService().chunks[0];
+    expect(await f.serviceRequest(next)).toMatchObject({ ok: false });
+    vi.advanceTimersByTime(60000);
+    expect(await f.serviceRequest(next)).toMatchObject({ ok: true });
+    await f.disconnect();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 const serviceBody = (op: string) => ({
   op: "service.request",
   name: "local-agents.agents",
