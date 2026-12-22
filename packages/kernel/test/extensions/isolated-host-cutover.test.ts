@@ -394,7 +394,7 @@ it("runs ordinary stop alongside leased requests and leaves two seconds for infr
       gateway,
       listenStarted: true,
       presence: { stop },
-      profile: { stop, signal: new AbortController().signal },
+      profile: { stop, signal: new AbortController().signal, drainStorage: async () => true },
       extensionLifecycle: { stop },
       revocations: { stop },
       titles: { stop },

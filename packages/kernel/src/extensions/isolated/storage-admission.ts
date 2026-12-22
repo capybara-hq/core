@@ -1,4 +1,5 @@
 import type { CleanupReservation } from "../storage-cleanup-policy.js";
+import type { CleanupOwners } from "./cleanup-guard.js";
 
 type Issue = (
   config: unknown,
@@ -11,7 +12,11 @@ type Issue = (
 export class PersonalStorageAdmission {
   readonly #issue: Issue;
   readonly #serving: () => boolean;
-  constructor(issue: Issue, serving: () => boolean) {
+  constructor(
+    issue: Issue,
+    serving: () => boolean,
+    readonly owners?: CleanupOwners,
+  ) {
     this.#serving = serving;
     this.#issue = issue;
   }

@@ -1,16 +1,20 @@
 import { randomUUID } from "node:crypto";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
+import { resolveCapacity } from "../config/capacity-presets.js";
+import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { FENCE_DEADLINE_MS, GRANT_EPOCH_POLL_MS } from "./grant-epoch.js";
+import { CleanupOwners } from "./isolated/cleanup-guard.js";
 import { PersonalStorageAdmission, releaseReservation } from "./isolated/storage-admission.js";
 import { type PersonalStorageIdentity, STORAGE_PLUGIN, storagePin } from "./personal-storage.js";
 import { StorageCleanupConsent } from "./storage-cleanup-consent.js";
 import { CleanupFenceError } from "./storage-cleanup-policy.js";
+import { listenForStorageFences } from "./storage-cleanup-watch.js";
 
 @Injectable()
 export class ProfileStore {
@@ -18,7 +22,18 @@ export class ProfileStore {
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(StorageCleanupConsent) private readonly consent?: StorageCleanupConsent,
+    @Inject(KernelConfigService) private readonly config?: KernelConfigService,
   ) {}
+
+  cleanupCapacity() {
+    if (!this.config) throw new CleanupFenceError();
+    const limits = resolveCapacity(this.config.get().extensionHost.capacity);
+    return Math.min(limits.callsPerLane, limits.standardStreamsPerLane);
+  }
+  watchCleanup() {
+    if (!this.config) throw new CleanupFenceError();
+    return listenForStorageFences(this.config);
+  }
 
   async reserve(...args: Parameters<StorageCleanupConsent["reserve"]>) {
     if (!this.consent) throw new CleanupFenceError();
@@ -137,6 +152,15 @@ export class DeploymentProfileLease {
   private readonly incarnation = randomUUID();
   private readonly controller = new AbortController();
   readonly signal: AbortSignal = this.controller.signal;
+  private readonly owners = new CleanupOwners(
+    this.signal,
+    () => this.assertFresh(),
+    () => this.store.cleanupCapacity(),
+    () => this.store.watchCleanup(),
+  );
+  drainStorage(ms: number) {
+    return this.owners.drain(ms);
+  }
   private heartbeat?: NodeJS.Timeout;
   private watchdog?: NodeJS.Timeout;
   private deadline = 0;
@@ -181,33 +205,42 @@ export class DeploymentProfileLease {
         return false;
       }
     };
-    return new PersonalStorageAdmission(async (signing, signal, remainingMs) => {
-      const deadline = performance.now() + remainingMs;
-      const check = async () => {
-        signal.throwIfAborted();
-        this.assertFresh();
-        if (!serving() || !(await live.checkGrant()) || !serving() || performance.now() >= deadline)
-          throw new CleanupFenceError();
-        this.assertFresh();
-        signal.throwIfAborted();
-      };
-      await check();
-      const reservation = await this.store.reserve(
-        pin,
-        generation,
-        role,
-        lease,
-        signing,
-        deadline - performance.now(),
-      );
-      try {
+    return new PersonalStorageAdmission(
+      async (signing, signal, remainingMs) => {
+        const deadline = performance.now() + remainingMs;
+        const check = async () => {
+          signal.throwIfAborted();
+          this.assertFresh();
+          if (
+            !serving() ||
+            !(await live.checkGrant()) ||
+            !serving() ||
+            performance.now() >= deadline
+          )
+            throw new CleanupFenceError();
+          this.assertFresh();
+          signal.throwIfAborted();
+        };
         await check();
-        return reservation;
-      } catch (error) {
-        await releaseReservation(reservation, this.log);
-        throw error;
-      }
-    }, serving);
+        const reservation = await this.store.reserve(
+          pin,
+          generation,
+          role,
+          lease,
+          signing,
+          deadline - performance.now(),
+        );
+        try {
+          await check();
+          return reservation;
+        } catch (error) {
+          await releaseReservation(reservation, this.log);
+          throw error;
+        }
+      },
+      serving,
+      this.owners,
+    );
   }
 
   private arm(started: number, wall: number) {
@@ -258,7 +291,9 @@ export class DeploymentProfileLease {
   /** A failed drain or a lost fence leaves its row until database expiry. */
   async stop(drained: boolean) {
     if (this.signal.aborted) return;
+    const clean = await this.drainStorage(0);
+    if (this.signal.aborted) return;
     this.close();
-    if (drained && this.current) await this.store.release(this.incarnation);
+    if (clean && drained && this.current) await this.store.release(this.incarnation);
   }
 }

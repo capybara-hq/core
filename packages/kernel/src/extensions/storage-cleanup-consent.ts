@@ -298,7 +298,17 @@ export class StorageCleanupConsent {
       p.grant_generation !== generation
     )
       throw new CleanupFenceError();
-    return this.policy.reserve({ ...p, ...lease }, remainingMs);
+    return this.policy.reserve({ ...p, ...lease }, remainingMs, async () => {
+      const current = await this.capture(pin, signing);
+      if (
+        !current ||
+        current.epoch !== p.epoch ||
+        current.credential_generation !== p.credential_generation ||
+        current.credential_tag !== p.credential_tag ||
+        current.policy_digest !== p.policy_digest
+      )
+        throw new CleanupFenceError();
+    });
   }
 
   @Transactional({ propagation: "mandatory" })
