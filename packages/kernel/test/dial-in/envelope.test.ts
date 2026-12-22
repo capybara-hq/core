@@ -14,6 +14,7 @@ import {
   isolatedWorkBody,
   readStoredResult,
   sameSocket,
+  stagedLaunchFits,
   storedResult,
   timedBody,
   timedFrame,
@@ -288,6 +289,16 @@ describe("isolated queue v1", () => {
       upload: { id: randomUUID(), files: [["main.js", 1]] },
     };
     const staged = encodeIsolated({ ...item, request: { ...item.request, body } }).item;
+    const launch = {
+      ...staged,
+      expiresAt: 61000,
+      request: { ...staged.request, deadlineMs: 60000 },
+    };
+    expect(stagedLaunchFits(launch, 45000, 1000)).toBe(true);
+    expect(stagedLaunchFits(launch, 45001, 1000)).toBe(false);
+    const host = { ...launch, request: { ...launch.request, body: { ...body, host: true } } };
+    expect(stagedLaunchFits(host, 30000, 1000)).toBe(true);
+    expect(stagedLaunchFits(host, 30001, 1000)).toBe(false);
     expect(isolatedFrame(staged, 2300).deadlineMs).toBe(700);
     expect(isolatedFrame(staged).deadlineMs).toBe(2000);
     expect(() => isolatedFrame(staged, 3000)).toThrow();

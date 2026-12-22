@@ -1773,9 +1773,14 @@ it.each(["receipt", "connection", "abort"] as const)(
   },
 );
 
-it.each([44000, 44001])(
-  "charges %i ms of staging once and preserves the launch margin",
-  async (stagingMs) => {
+it.each([
+  [0, 44000, true],
+  [0, 44001, false],
+  [5000, 34000, true],
+  [5000, 39000, false],
+] as const)(
+  "charges preparation (%i ms) and staging (%i ms) against the capture before launch",
+  async (preparationMs, stagingMs, fits) => {
     vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
     const files = { "main.js": new Uint8Array(70000) };
     const { call, options, send } = setup(
@@ -1792,6 +1797,7 @@ it.each([44000, 44001])(
       }),
     );
     options.timeoutMs = 60000;
+    options.gateway.now = () => options.gateway.queuedAt + performance.now();
     options.gateway.captureUpload = async () => ({
       gateway: {
         ...options.gateway,
@@ -1810,11 +1816,15 @@ it.each([44000, 44001])(
     });
     try {
       const t = prepareLocal(call, options);
+      vi.advanceTimersByTime(preparationMs);
       // Sandbox readiness takes 15 s and its answer margin takes another second.
-      if (stagingMs === 44000) {
+      // Preparation shortens the original admitted duration, which starts at queuedAt.
+      if (fits) {
         await expect(t.dispatch(call, t.step)).resolves.toMatchObject({ ok: true });
         expect(send).toHaveBeenCalledOnce();
-        expect(JSON.parse(send.mock.calls[0]?.[0] ?? "").frame.deadlineMs).toBe(60000);
+        expect(JSON.parse(send.mock.calls[0]?.[0] ?? "").frame.deadlineMs).toBe(
+          60000 - preparationMs,
+        );
       } else {
         await expect(t.dispatch(call, t.step)).rejects.toBeDefined();
         expect(send).not.toHaveBeenCalled();
