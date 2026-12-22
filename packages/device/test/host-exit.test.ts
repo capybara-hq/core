@@ -510,7 +510,13 @@ it("requires independent boot evidence for an unobserved exit", async () => {
 });
 
 it("persists a never-released exit when consent changes at the final gate", async () => {
-  const { root, records, supervisor, ledger, open } = await fixture(undefined, "withdraw");
+  // This receipt needs the process-group path. A cgroup can still be busy
+  // after child exit and supply independent empty-tree evidence on restart.
+  const { root, records, supervisor, ledger, open } = await fixture(
+    undefined,
+    "withdraw",
+    new HostContainment("darwin"),
+  );
   const marker = join(root, "executed");
   const confirm = vi.spyOn(Placements.prototype, "confirmExit").mockImplementationOnce(() => {
     throw Error("restart before confirmation");
@@ -530,6 +536,7 @@ it("persists a never-released exit when consent changes at the final gate", asyn
     confirm.mockRestore();
   }
   const rec = JSON.parse(readFileSync(join(records, KEY + ".json"), "utf8"));
+  expect(rec.containment).toBe("process-group");
   expect(rec.observation).toBe("neverReleased");
   expect(ledger.read(KEY)?.launch).toEqual({ token: rec.token });
   expect(() => process.kill(rec.pid, 0)).toThrow();
@@ -537,6 +544,60 @@ it("persists a never-released exit when consent changes at the final gate", asyn
   const restart = open();
   await restart.stopAll({ includeHost: true });
   expect(await serveServiceOp(restart, stopHost, signal())).toEqual({ ok: true, result: hostStop });
+});
+it("confirms a withdrawn launch once when its initially busy cgroup empties on restart", async () => {
+  const driver: GroupDriver = {
+    attach: (kind, _pid, token) => ({
+      kind,
+      path: `/sys/fs/cgroup/capybara-${token}`,
+      inode: "42",
+      device: "1",
+    }),
+    empty: vi.fn(() => true).mockReturnValueOnce(false),
+    release: vi.fn(),
+  };
+  const { root, records, supervisor, ledger, open } = await fixture(
+    undefined,
+    "withdraw",
+    new HostContainment("linux", driver),
+  );
+  const marker = join(root, "executed");
+  const file = join(records, `${KEY}.json`);
+  const confirm = vi.spyOn(Placements.prototype, "confirmExit");
+  try {
+    const result = await serveServiceOp(
+      supervisor,
+      hostEnsure(`require("node:fs").writeFileSync(${JSON.stringify(marker)},"ran")`),
+      signal(),
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      error: { message: expect.stringContaining("Host authority withdrawn") },
+    });
+    const rec = JSON.parse(readFileSync(file, "utf8"));
+    expect(rec).toMatchObject({ containment: "cgroup", observation: "pending" });
+    expect(driver.empty).toHaveBeenCalledExactlyOnceWith(rec.group, rec.token, true);
+    expect(driver.release).not.toHaveBeenCalled();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(ledger.read(KEY)?.launch).toEqual({ token: rec.token });
+    expect(() => process.kill(rec.pid, 0)).toThrow();
+    await expect(stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
+
+    const restart = open();
+    await restart.stopAll({ includeHost: true });
+    expect(driver.empty).toHaveBeenCalledTimes(2);
+    expect(driver.empty).toHaveBeenLastCalledWith(rec.group, rec.token, true);
+    expect(ledger.read(KEY)?.launch).toBe("exited");
+    await expect(stat(file)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await serveServiceOp(restart, stopHost, signal())).toEqual({
+      ok: true,
+      result: hostStop,
+    });
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(KEY, rec.token);
+    expect(driver.release).toHaveBeenCalledExactlyOnceWith(rec.group, rec.token);
+  } finally {
+    confirm.mockRestore();
+  }
 });
 it("keeps an ambiguous release byte pending even after group exit", async () => {
   // Only process-group containment lacks an independent empty-tree proof after an ambiguous release.
