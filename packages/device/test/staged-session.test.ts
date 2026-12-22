@@ -595,8 +595,8 @@ it("stages SDK chunks on one socket and consumes verified files once at launch",
 it("rejects invalid ranges, changed bytes, mixed representations and stale connections", async () => {
   const f = await receiving();
   const { chunks, start } = coldService();
-  const first = chunks[0]!;
-  const second = chunks[1]!;
+  const [first, second] = chunks;
+  if (!first || !second) throw Error("Expected at least two chunks");
   const denied = async (body: unknown) =>
     expect(await f.serviceRequest(body)).toMatchObject({ ok: false, error: { kind: "invalid" } });
   await denied(second);
@@ -607,7 +607,7 @@ it("rejects invalid ranges, changed bytes, mixed representations and stale conne
   await denied({ ...second, offset: second.offset + 1 });
   await denied({ ...second, name: "browser.other" });
   await denied({ ...second, total: first.total + 1 });
-  await denied({ ...second, filesDigest: "sha256:" + "0".repeat(64) });
+  await denied({ ...second, filesDigest: `sha256:${"0".repeat(64)}` });
   await denied(start);
   await f.disconnect();
   await f.reconnect();
@@ -626,6 +626,20 @@ it("rejects invalid ranges, changed bytes, mixed representations and stale conne
     expect(await f.serviceRequest(chunk)).toMatchObject({ ok: true });
   await denied({ ...fresh.start, spec: { ...fresh.start.spec, files: {} } });
   await denied({ ...fresh.start, ifRunning: true });
+  for (const files of [
+    [["../main.js", 5003]],
+    [
+      ["main.js", 4000],
+      ["main.js", 1003],
+    ],
+    [
+      ["main.js", 5003],
+      ["empty", 0],
+    ],
+    [["main.js", -1]],
+  ]) {
+    await denied({ ...fresh.start, upload: { ...fresh.start.upload, files } });
+  }
   await f.disconnect();
   await f.reconnect();
   await denied(fresh.start);
@@ -643,6 +657,9 @@ it("bounds outstanding uploads and expires abandoned bytes on the same connectio
     expect(await f.serviceRequest(next)).toMatchObject({ ok: false });
     vi.advanceTimersByTime(60000);
     expect(await f.serviceRequest(next)).toMatchObject({ ok: true });
+    for (let i = 1; i < 4; i++)
+      expect(await f.serviceRequest(coldService().chunks[0])).toMatchObject({ ok: true });
+    expect(await f.serviceRequest(coldService().chunks[0])).toMatchObject({ ok: false });
     await f.disconnect();
   } finally {
     vi.useRealTimers();
