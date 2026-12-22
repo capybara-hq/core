@@ -26,10 +26,10 @@ import { createLogger } from "../../src/log.js";
 import { bootstrapFixture, pluginTgz } from "../helpers/plugin-packages.js";
 import { runConfig } from "../helpers/runs.js";
 
-it.each(["public", "private", "pending", "installing"] as const)(
+it.each(["public", "private", "pending", "installing", "reopen-public", "reopen-private"] as const)(
   "binds %s consent to the first required installation, exact credentials and reviewed generation",
   async (scenario) => {
-    const scope = scenario === "private" ? "private" : "public";
+    const scope = scenario.endsWith("private") ? "private" : "public";
     const name = "object-store-s3";
     const npm = "@capybara-hq/plugin-object-store-s3";
     const purpose = { en: "Configure personal storage", zh: "配置个人存储" };
@@ -197,6 +197,23 @@ it.each(["public", "private", "pending", "installing"] as const)(
             const currentLease = new DeploymentProfileLease(cli.app.get(ProfileStore));
             await currentLease.start(await profileKey("personal_storage"));
             try {
+              if (scenario.startsWith("reopen-")) {
+                const disabled = await policyStore.current();
+                if (!disabled) throw new Error("Missing prior policy");
+                const leaseRow = await database
+                  .selectFrom("extension_profile_leases")
+                  .select("incarnation")
+                  .executeTakeFirstOrThrow();
+                await expect(
+                  policyStore.reserve({ ...disabled, ...leaseRow }, 60000),
+                ).rejects.toThrow(/cleanup authority/);
+                expect(
+                  await database
+                    .selectFrom("extension_storage_cleanup_attempts")
+                    .select("operation")
+                    .execute(),
+                ).toEqual([]);
+              }
               const pre = await approvals.review(batch);
               expect((await approvals.gate(pre)).missingRequired).toEqual([]);
               await expect(approvals.approve(batch, pre.hash, "config")).rejects.toThrow();
@@ -485,6 +502,65 @@ it.each(["public", "private", "pending", "installing"] as const)(
           });
           await transition(nextInputs);
           await upgrade();
+          if (scenario.startsWith("reopen-")) {
+            const installed = await db
+              .selectFrom("extension_installs")
+              .selectAll()
+              .where("name", "=", name)
+              .executeTakeFirstOrThrow();
+            expect(installed).toMatchObject({
+              version: "2.0.0",
+              approved_version: "2.0.0",
+              approved_generation: 1,
+              migrated_sha: initial.sha256,
+            });
+            expect(installed.sha256).not.toBe(initial.sha256);
+            if (!installed.approved_sha512) throw new Error("Missing upgrade grant");
+            const prior = await policy();
+            expect(prior).toMatchObject({
+              state: "disabled",
+              version: initial.version,
+              sha256: initial.sha256,
+            });
+            await grants.revoke(
+              { plugin: name, version: installed.version, sha512: installed.approved_sha512 },
+              null,
+            );
+            // Reopen directly on the untouched upgrade receipt, then exercise a second revocation.
+            await transition(nextInputs);
+            await grants.revoke(
+              { plugin: name, version: installed.version, sha512: installed.approved_sha512 },
+              null,
+            );
+            const receipt = async (sha: string) =>
+              db
+                .updateTable("extension_installs")
+                .set({ migrated_sha: sha })
+                .where("name", "=", name)
+                .execute();
+            await receipt("f".repeat(64));
+            const wrong = await service.review(nextInputs);
+            const before = await snapshot();
+            await expect(
+              service.approve(nextInputs, wrong.hash, "cli", {
+                cleanupEpoch: wrong.cleanupEpoch as string,
+              }),
+            ).rejects.toThrow(/cleanup authority/);
+            expect(await snapshot()).toEqual(before);
+            await receipt(initial.sha256);
+            const fresh = await service.review(nextInputs);
+            const unchanged = await snapshot();
+            await expect(
+              service.approve(nextInputs, fresh.hash, "cli", { cleanupEpoch: prior.epoch }),
+            ).rejects.toMatchObject({ code: "stale" });
+            expect(await snapshot()).toEqual(unchanged);
+            await transition(nextInputs);
+            expect((await snapshot()).installs.find((i) => i.name === name)).toMatchObject({
+              approved_generation: 3,
+              approved_sha512: installed.approved_sha512,
+              migrated_sha: initial.sha256,
+            });
+          }
           await migrateAndApprove(nextInputs, "2.0.0");
           if (scope === "private") {
             const active = await policy();

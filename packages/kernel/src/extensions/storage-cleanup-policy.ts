@@ -173,6 +173,20 @@ export class StorageCleanupPolicy {
     return grant;
   }
 
+  private async requireArchive(b: CleanupBinding) {
+    requireProof(
+      await this.kdb.db
+        .selectFrom("extension_packages")
+        .select("sha256")
+        .where("name", "=", STORAGE_PLUGIN)
+        .where("sha256", "=", b.sha256)
+        .where("version", "=", b.version)
+        .where("sha512", "=", b.sha512)
+        .where("blob_store", "=", "pg")
+        .executeTakeFirst(),
+    );
+  }
+
   /** Only a fresh CLI grant can unblock an unfinished first install or a pinned upgrade.
    * Settle its invalidation without binding the new grant to cleanup. */
   @Transactional({ propagation: "mandatory" })
@@ -184,7 +198,11 @@ export class StorageCleanupPolicy {
       .forShare()
       .executeTakeFirst();
     const upgrade = install && install.version !== b.version;
-    if (install && !upgrade && install.migrated_sha !== null) return false;
+    if (install && !upgrade && install.migrated_sha === b.sha256) return false;
+    // Bootstrap has switched the installed archive, but the host has not migrated it.
+    // Only the preceding disabled policy can identify a legitimate old receipt.
+    const reopening = install && !upgrade && install.migrated_sha !== null;
+    let predecessor: Policy | undefined;
     if (upgrade) {
       requireProof(
         install.source === "bootstrap" &&
@@ -199,6 +217,55 @@ export class StorageCleanupPolicy {
           semver.lt(install.version, b.version),
       );
       requireProof((await this.reviewedGrant(b)).state === "approved");
+    } else if (reopening) {
+      requireProof(
+        install.source === "bootstrap" &&
+          install.required &&
+          install.desired_state === "enabled" &&
+          install.candidate_version === null &&
+          install.candidate_sha512 === null &&
+          install.sha256 === b.sha256 &&
+          install.approved_version === b.version &&
+          install.approved_sha512 === b.sha512 &&
+          install.approved_generation === b.grant_generation,
+      );
+      await this.requireArchive(b);
+      // Match the historical grant locked by the review batch without requiring it to serve.
+      predecessor = await this.current();
+      requireProof(
+        predecessor &&
+          predecessor.state === "disabled" &&
+          predecessor.sha256 === install.migrated_sha &&
+          semver.valid(predecessor.version) &&
+          semver.valid(b.version) &&
+          semver.lt(predecessor.version, b.version),
+      );
+      requireProof(
+        await this.kdb.db
+          .selectFrom("extension_revision_grants")
+          .select("generation")
+          .where("plugin", "=", STORAGE_PLUGIN)
+          .where("version", "=", predecessor.version)
+          .where("sha512", "=", predecessor.sha512)
+          .where("generation", "=", predecessor.grant_generation)
+          .where("personal_storage", "=", predecessor.tree_digest)
+          .executeTakeFirst(),
+      );
+      const grant = await this.reviewedGrant(b);
+      requireProof(grant.state === "approved" && grant.source === "operator_cli");
+      requireProof(
+        await this.kdb.db
+          .selectFrom("extension_revision_grants")
+          .select("generation")
+          .where("plugin", "=", STORAGE_PLUGIN)
+          .where("version", "=", b.version)
+          .where("sha512", "=", b.sha512)
+          .where("generation", "=", b.grant_generation - 1)
+          .where("personal_storage", "=", b.tree_digest)
+          .where("state", "=", "revoked")
+          .where("revoked_by_keys", "=", false)
+          .executeTakeFirst(),
+      );
     } else {
       requireProof(!(await this.authority(b)).revoked);
     }
@@ -210,6 +277,8 @@ export class StorageCleanupPolicy {
           old.sha256 === install.sha256 &&
           old.sha512 === install.approved_sha512,
       );
+    } else if (reopening) {
+      requireProof(predecessor && sameFence(old, predecessor) && matches(old, predecessor));
     } else {
       requireProof(
         old.state === "disabled" &&
@@ -336,17 +405,7 @@ export class StorageCleanupPolicy {
               install.approved_sha512 === null)) &&
           (!incarnation || (!installing && install.migrated_sha === b.sha256)),
       );
-      requireProof(
-        await db
-          .selectFrom("extension_packages")
-          .select("sha256")
-          .where("name", "=", STORAGE_PLUGIN)
-          .where("sha256", "=", b.sha256)
-          .where("version", "=", b.version)
-          .where("sha512", "=", b.sha512)
-          .where("blob_store", "=", "pg")
-          .executeTakeFirst(),
-      );
+      await this.requireArchive(b);
     } else requireProof(!incarnation);
     const grant = await this.reviewedGrant(b);
     if (incarnation)
