@@ -1,5 +1,11 @@
 # @capybara-hq/device
 
+## 0.1.0-rc.78
+
+### Patch Changes
+
+- 0129128: Use a short private name for a Linux sandbox service's temporary directory when its nested Chromium socket would exceed the Unix socket path limit. The temporary files stay in the service's own state directory.
+
 ## 0.1.0-rc.77
 
 ### Patch Changes
