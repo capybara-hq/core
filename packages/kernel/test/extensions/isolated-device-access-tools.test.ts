@@ -398,6 +398,41 @@ describe("the byte methods of an isolated child's device access (5.1e PR 2b)", (
     return id;
   }
 
+  it("only queues a live invocation's own service file callbacks", async () => {
+    const { serviceUploadSignal } = await import("../../src/extensions/isolated/service-upload.js");
+    const scope = withCleanup(liveCall(), { signal });
+    const scopes = new Map([
+      ["live", scope],
+      ["other", withCleanup(liveCall(), { signal })],
+    ]);
+    const eligible = (method: string, args: unknown[], invocation = "live") => {
+      const frame = { invocation, args };
+      return serviceUploadSignal(
+        scopes,
+        "broker.deviceAccess." + method,
+        method === "write" ? new RpcByteChunk(frame, bytes(1)) : frame,
+      );
+    };
+    try {
+      const upload = await send(scope, bytes(1), true);
+      const message = await send(scope, bytes(1));
+      expect(eligible("openUpload", [{ files: true, call: identity, size: 1 }])).toBe(signal);
+      expect(eligible("openUpload", [{ call: identity, size: 1 }])).toBeUndefined();
+      expect(eligible("write", [upload, 0])).toBe(signal);
+      expect(eligible("write", [message, 0])).toBeUndefined();
+      expect(eligible("write", [upload, 0], "other")).toBeUndefined();
+      expect(eligible("ensureService", [{ upload }])).toBe(signal);
+      expect(eligible("ensureHostService", [{ upload }])).toBe(signal);
+      expect(eligible("request", [{ upload }])).toBeUndefined();
+      expect(eligible("close", [upload])).toBe(signal);
+      await broker("broker.deviceAccess.close", [upload], scope, signal);
+      expect(eligible("write", [upload, 0])).toBeUndefined();
+    } finally {
+      await end(scope);
+    }
+    expect(budget.usedBytes).toBe(0);
+  });
+
   it("sends a one-chunk body beside the frame and clamps the timeout to the deadline", async () => {
     const call = liveCall();
     await expect(
