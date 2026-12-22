@@ -260,24 +260,22 @@ async function cutover(
           .execute(),
       );
     };
-    const failures: string[][] = [];
+    const failures: string[][] = apps.map(() => []);
     for (const [index, app] of apps.entries()) {
       if (mode === "file") {
         // Introduce a bad startup input after the old revision has started serving.
         const settings = app.get(KernelConfigService);
         Object.assign(settings, { extensionFiles: [name + ".unknown"] });
         settings.get().extensionConfig[name] = { unknown: "file-canary" };
-        const local: string[] = [];
-        failures.push(local);
         const host = app.get(ExtensionHost);
         const stage = host.stageInstall.bind(host);
         vi.spyOn(host, "stageInstall").mockImplementation(async (...args) => {
           try {
             return await stage(...args);
           } catch (err) {
-            local.push((err as Error).message);
-            // The first rejection aborts the shared attempt. Let both hosts finish
-            // validation before either lifecycle can withdraw the other's authority.
+            // The first rejection aborts the shared attempt. Keep it live until both
+            // hosts have checked the file, or the slower one sees only lost authority.
+            failures[index]?.push((err as Error).message);
             if (failures.every((errors) => errors.length > 0)) both.open();
             await both.promise;
             throw err;
