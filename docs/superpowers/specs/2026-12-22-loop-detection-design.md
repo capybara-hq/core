@@ -63,3 +63,4 @@ or timeout leave deterministic detection active. Honor cancellation and model av
 - Migrations. Additive SQL with forced RLS for org tables. Keep applied files immutable.
 - Web and channels. Design components, bilingual UI, authenticated decisions and durable delivery.
 - Models. Record priced usage, reject disabled models and avoid provider retries.
+- A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
