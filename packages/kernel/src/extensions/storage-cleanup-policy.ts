@@ -13,7 +13,13 @@ import { STORAGE_PLUGIN } from "./personal-storage.js";
 type Policy = Selectable<StorageCleanupPolicyTable>;
 export type CleanupBinding = Omit<
   Policy,
-  "singleton" | "epoch" | "credential_generation" | "unknown_through" | "state" | "cause"
+  | "singleton"
+  | "epoch"
+  | "credential_generation"
+  | "unknown_through"
+  | "withdrawn_epoch"
+  | "state"
+  | "cause"
 >;
 export type CleanupFence = Pick<
   Policy,
@@ -296,24 +302,8 @@ export class StorageCleanupPolicy {
     }
     const rotating = !sameConfiguration(old, b);
     if (rotating) {
-      // Only a deliberate withdrawal of the preceding release qualifies. The profile
-      // transaction owns all leases and this policy lock excludes new reservations.
-      // An expired row is not proof of a successful drain.
-      requireProof(
-        upgrade &&
-          old.state === "disabled" &&
-          old.cause === "withdrawal" &&
-          old.grant_generation === install.approved_generation &&
-          BigInt(old.unknown_through) < BigInt(old.epoch) - 1n &&
-          !(await this.kdb.db
-            .selectFrom("extension_profile_leases")
-            .select("incarnation")
-            .executeTakeFirst()) &&
-          !(await this.kdb.db
-            .selectFrom("extension_storage_cleanup_attempts")
-            .select("operation")
-            .executeTakeFirst()),
-      );
+      requireProof(upgrade && old.grant_generation === install.approved_generation);
+      await this.requireDrainedWithdrawal(old);
     }
     const next = await this.settle();
     requireProof(next?.state === "disabled" && BigInt(next.epoch) > BigInt(old.epoch));
@@ -339,6 +329,26 @@ export class StorageCleanupPolicy {
     return true;
   }
 
+  // Both review paths hold the profile and policy locks after pruning leases.
+  // Config writes may have advanced the epoch since withdrawal. Check the
+  // original epoch for swept attempts and require every owner to release its row.
+  private async requireDrainedWithdrawal(p: Policy) {
+    const db = this.kdb.db;
+    requireProof(
+      p.state === "disabled" &&
+        p.withdrawn_epoch !== null &&
+        BigInt(p.unknown_through) < BigInt(p.withdrawn_epoch) &&
+        !(await db
+          .selectFrom("extension_profile_leases")
+          .select("incarnation")
+          .executeTakeFirst()) &&
+        !(await db
+          .selectFrom("extension_storage_cleanup_attempts")
+          .select("operation")
+          .executeTakeFirst()),
+    );
+  }
+
   /** The review transaction has locked all affected installs, grants and the profile. */
   @Transactional({ propagation: "mandatory" })
   async approve(binding: CleanupBinding, expectedEpoch?: string) {
@@ -357,20 +367,7 @@ export class StorageCleanupPolicy {
             observed.sha256 === binding.sha256 &&
             observed.sha512 === binding.sha512,
         );
-        // Profile approval has locked and pruned all leases. Changing routes or signing
-        // material requires prior withdrawal and a drain, including outstanding attempts.
-        requireProof(
-          observed.state === "disabled" &&
-            !(await db
-              .selectFrom("extension_profile_leases")
-              .select("incarnation")
-              .executeTakeFirst()) &&
-            !(await db
-              .selectFrom("extension_storage_cleanup_attempts")
-              .select("operation")
-              .where("expires_at", ">", sql<Date>`clock_timestamp()`)
-              .executeTakeFirst()),
-        );
+        await this.requireDrainedWithdrawal(observed);
       }
     }
     const previous = await this.settle();
@@ -400,6 +397,7 @@ export class StorageCleanupPolicy {
         ...binding,
         state,
         cause: "approval",
+        withdrawn_epoch: null,
         epoch: sql`epoch+1`,
         credential_generation: sql`credential_generation+1`,
       })
@@ -426,7 +424,12 @@ export class StorageCleanupPolicy {
     requireProof(p && p.state !== "disabled" && sameFence(p, f));
     const next = await this.kdb.db
       .updateTable("extension_storage_cleanup_policy")
-      .set({ state: "disabled", cause: "withdrawal", epoch: sql`epoch+1` })
+      .set({
+        state: "disabled",
+        cause: "withdrawal",
+        withdrawn_epoch: p.epoch,
+        epoch: sql`epoch+1`,
+      })
       .where("epoch", "=", f.epoch)
       .returning("epoch")
       .executeTakeFirstOrThrow();
@@ -434,11 +437,12 @@ export class StorageCleanupPolicy {
   }
 
   async drain(epoch: string) {
-    // One snapshot prevents a concurrent sweep from appearing to confirm drain.
+    // Use one snapshot for sweep evidence and every outstanding owner through
+    // this withdrawal. Reapproval can leave older rows and admit newer uploads.
     const row = (
       await sql<{ status: "unknown" | "pending" | "drained" }>`
       select case when ${epoch}::bigint <= unknown_through or ${epoch}::bigint > epoch then 'unknown'
-        when exists(select 1 from capybara.extension_storage_cleanup_attempts where epoch=${epoch}::bigint) then 'pending'
+        when exists(select 1 from capybara.extension_storage_cleanup_attempts where epoch <= ${epoch}::bigint) then 'pending'
         else 'drained' end as status from capybara.extension_storage_cleanup_policy where singleton
     `.execute(this.kdb.db)
     ).rows[0];

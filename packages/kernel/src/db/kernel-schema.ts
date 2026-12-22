@@ -2197,6 +2197,7 @@ export interface StorageCleanupPolicyTable {
   epoch: Generated<string>;
   state: "pending" | "installing" | "enabled" | "whole" | "disabled";
   cause: string;
+  withdrawn_epoch: string | null;
   unknown_through: Generated<string>;
 }
 export interface StorageCleanupAttemptTable {
