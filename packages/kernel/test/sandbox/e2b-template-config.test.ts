@@ -14,7 +14,7 @@ import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { E2bTemplateBuilds } from "../../src/sandbox/e2b-template/builds.js";
 import { E2bTemplateConfig } from "../../src/sandbox/e2b-template/config.js";
 import { E2bTemplateStatus } from "../../src/sandbox/e2b-template/status.js";
-import { PW, startKernel, type TestKernel } from "../helpers/runs.js";
+import { PW, session, startKernel, type TestKernel } from "../helpers/runs.js";
 
 let pg: TestContainer, redis: TestContainer, k: TestKernel;
 const name = "device-e2b",
@@ -47,8 +47,9 @@ async function fixture() {
   const config = k.app.get(E2bTemplateConfig);
   const deployment = k.app.get(ExtensionDeploymentConfigService);
 
+  const login = `root${randomUUID().slice(0, 8)}`;
   const admin = await k.app.get(AccountsService).createLocal({
-    login: "root" + randomUUID().slice(0, 8),
+    login,
     displayName: "Admin",
     password: PW,
     superAdmin: true,
@@ -157,6 +158,7 @@ async function fixture() {
   return {
     db,
     config,
+    login,
     deployment,
     admin,
     member,
@@ -232,11 +234,30 @@ it("polls until automatic apply and retains the original release on upgrade", ()
     expect(await status.get()).toMatchObject({ state: "outdated", release: "0.1.0-rc.1" });
   }));
 
-it("rejects a build if the key rotates in a later transaction", () =>
+it("rejects a superseded credential, then accepts a fresh HTTP build and explicit apply", () =>
   asPlatform("rotate E2B test credential", async () => {
     const f = await fixture();
     const request = await f.ready();
     await f.deployment.put(name, { apiKey: "rotated" }, f.admin.id);
     await f.builds.process({ id: request.id, attempt: 0 });
     expect(await f.status.get()).toMatchObject({ state: "outdated", alias: null });
+    const admin = await session(k, f.login);
+    const url = "/api/v1/admin/extensions/device-e2b/template/builds";
+    const start = () => admin({ method: "POST", url, payload: {} });
+    const fresh = await start();
+    expect(fresh.statusCode, fresh.body).toBe(202);
+    const projection = await f.status.get();
+    expect(fresh.json()).toEqual(projection);
+    expect((await start()).json()).toEqual(projection);
+    const latest = projection.latest;
+    if (!latest || latest.id === request.id) throw Error("Missing fresh E2B build");
+    await f.db
+      .updateTable("device_e2b_template_builds")
+      .set({ phase: "ready", step: "done" })
+      .where("id", "=", latest.id)
+      .execute();
+    const applied = await admin({ method: "POST", url: `${url}/${latest.id}/apply`, payload: {} });
+    expect(applied.statusCode, applied.body).toBe(200);
+    expect(applied.json()).toEqual(await f.status.get());
+    expect(applied.json()).toMatchObject({ state: "ready", alias: latest.alias });
   }));
