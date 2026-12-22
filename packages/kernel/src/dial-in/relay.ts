@@ -36,6 +36,10 @@ import {
   isDeviceRequestNotSent,
 } from "../sandbox/request-not-sent.js";
 import {
+  SERVICE_REQUEST_MAX_MS,
+  SERVICE_REQUEST_OVERHEAD_MS,
+} from "../sandbox/service-request-budget.js";
+import {
   BOUND_STREAM_MARKER_MARGIN_MS,
   DEVICE_STREAM_BOUND_MAX_LIFETIME_MS,
   isStreamBinding,
@@ -270,10 +274,10 @@ export class DialInRelay {
         method: Exclude<Operation, { work: unknown }> | "work",
         timeoutMs: number,
         binding?: StreamBinding,
-        /** The exec or background start this work capture may send (`once-approval.ts`). */
-        work?: ExpectedWork,
+        /** Host-declared work for this capture. */
+        work?: CaptureWork,
       ) => captureIsolated(host, deviceId, method, timeoutMs, binding, work),
-      /** The answer margin a capture's machine work must leave (`fitsBudget`). */
+      /** The answer margin a capture's machine work must leave (`requireBudget`). */
       answerMarginMs: () => host.margin(),
       dispose: () => {
         controller.abort();
@@ -1214,7 +1218,7 @@ type FixtureHost = {
   signal: AbortSignal;
 };
 
-/** The longest isolated capture of anything but an exec: one unary request's lifetime. */
+/** The default isolated capture: one unary request's lifetime. */
 export const ISOLATED_UNARY_CAPTURE_MS = ISOLATED_UNARY_DEADLINE_MS;
 /**
  * The longest isolated exec capture: the isolated RPC's hard maximum for a leased call (24 h).
@@ -1237,16 +1241,26 @@ if (ONCE_MARKER_TTL_MS <= ISOLATED_EXEC_CAPTURE_MS + LIST_TTL_MARGIN_MS)
 export const ISOLATED_STREAM_CAPTURE_MS =
   DEVICE_STREAM_BOUND_MAX_LIFETIME_MS + BOUND_STREAM_MARKER_MARGIN_MS;
 
+/** The request and its answer, with 30 s for admission, bounded even with a large lease TTL. */
+export function serviceCaptureMs(timeoutMs: number, answerMarginMs: number) {
+  return Math.max(
+    ISOLATED_UNARY_CAPTURE_MS,
+    timeoutMs + Math.min(SERVICE_REQUEST_OVERHEAD_MS, answerMarginMs + 30_000),
+  );
+}
+
+type CaptureWork = ExpectedWork | { op: "service.request"; timeoutMs: number };
+
 async function captureIsolated(
   host: FixtureHost,
   deviceId: string,
   operation: Exclude<Operation, { work: unknown }> | "work",
   timeoutMs: number,
   binding?: StreamBinding,
-  expectedWork?: ExpectedWork,
+  expectedWork?: CaptureWork,
 ) {
   const { redis, db, bus, keyring } = host;
-  // only a work capture states the exec it sends
+  // Only a work capture can declare its intended operation.
   if (expectedWork !== undefined && operation !== "work") refused();
   const stream = typeof operation === "object" && "stream" in operation;
   if (
@@ -1274,7 +1288,14 @@ async function captureIsolated(
   )
     refused();
   const work = operation === "work";
-  // only an exec may outlast a unary request (checked when the work body is bound at send)
+  if (
+    expectedWork?.op === "service.request" &&
+    (!Number.isSafeInteger(expectedWork.timeoutMs) ||
+      expectedWork.timeoutMs < 1 ||
+      expectedWork.timeoutMs > SERVICE_REQUEST_MAX_MS ||
+      timeoutMs > serviceCaptureMs(expectedWork.timeoutMs, host.margin()))
+  )
+    refused();
   const long = timeoutMs > ISOLATED_UNARY_CAPTURE_MS;
   const op: Operation = work
     ? { work: null }
@@ -1371,7 +1392,10 @@ async function captureIsolated(
     async function bindWork(wire: string) {
       const wrapper = JSON.parse(wire);
       const parsed = isolatedWorkBody(wrapper?.frame?.body);
-      if (long && (parsed as { op: string }).op !== "exec") refused();
+      if (expectedWork?.op === "service.request") {
+        if (parsed.op !== "service.request" || parsed.timeoutMs !== expectedWork.timeoutMs)
+          refused();
+      } else if (long && (parsed as { op: string }).op !== "exec") refused();
       workBody = parsed;
       const bound = await read();
       // Only the body digest may differ from the facts read at capture.
@@ -1425,7 +1449,7 @@ async function captureIsolated(
         // a one-time approval is the device owner's
         const approval = onceApprovalOf(body);
         if (
-          !workMatches(body, expectedWork) ||
+          !workMatches(body, expectedWork?.op === "service.request" ? undefined : expectedWork) ||
           approval === null ||
           (approval && approval.accountId !== pin.accountId)
         )

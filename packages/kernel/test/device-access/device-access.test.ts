@@ -1587,6 +1587,14 @@ describe("ctx.deviceAccess.request with a viewer scope in a route (5.1e PR 3b')"
             new AbortController().signal,
           ),
         );
+      const message =
+        "Set the device service request timeout to an integer from 1 through 600000 ms.";
+      await expect(
+        withOrgScope(orgId, () => access.request(inRoute(), scope, { ...ping, timeoutMs: 600001 })),
+      ).rejects.toMatchObject({ code: "invalid_request", message });
+      expect(
+        await dispatch("request", { service: "echo", timeoutMs: 600001 }, ping.body),
+      ).toMatchObject({ ok: false, error: { code: "invalid_request", message } });
       const reply = await dispatch("request", { service: "echo", timeoutMs: 10_000 }, ping.body);
       expect(reply).toBeInstanceOf(RpcByteChunk);
       expect(new TextDecoder().decode((reply as RpcByteChunk).bytes)).toBe("ping");

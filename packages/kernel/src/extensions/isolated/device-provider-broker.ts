@@ -28,6 +28,7 @@ import {
 } from "../../sandbox/provider-transports/docker.js";
 import { e2bTransport } from "../../sandbox/provider-transports/e2b.js";
 import { prepareLocal } from "../../sandbox/provider-transports/local.js";
+import { ServiceRequestBudgetError } from "../../sandbox/service-request-budget.js";
 import { untilAborted } from "../../until-aborted.js";
 import { deviceControlFor } from "./child-protocol.js";
 import { DeviceControls, deviceJson } from "./codecs/device-controls.js";
@@ -38,6 +39,7 @@ import {
   deviceProviderCodec,
   parseDeviceCall,
   parseDeviceOutcome,
+  scheduledDeviceMethod,
 } from "./codecs/device-provider.js";
 import { decodeDeviceError, encodeDeviceBrokerError } from "./codecs/device-provider-errors.js";
 import { CODEC_CONTROL_BYTES, checkControlReply } from "./codecs/framing.js";
@@ -536,7 +538,14 @@ async function invokeBound(
     await check();
     const callback = `device-provider.${bound.method}`;
     const deviceWork = bound.method === "exec" ? "exec" : deviceControlFor(callback);
-    const limits = deviceProviderCodec.methods[bound.method];
+    const engine = effectiveConfig.engine;
+    const limits =
+      deviceProviderCodec.methods[
+        scheduledDeviceMethod(
+          bound.method,
+          engine.kind === "device-local" ? engine.timeoutMs : undefined,
+        )
+      ];
     const scope: Invocation = {
       mode,
       orgId,
@@ -586,6 +595,9 @@ async function invokeBound(
         // Kept host-side: the child sees only a public failure, and its reply cannot make one.
         if (
           republishRefusal(error) ||
+          (bound.method === "serviceRequest" &&
+            !attempted &&
+            error instanceof ServiceRequestBudgetError) ||
           ((bound.method === "exec" || bound.method === "startBackground") &&
             isDockerFrameRefusal(error))
         )

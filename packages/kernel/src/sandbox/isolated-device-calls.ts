@@ -13,6 +13,7 @@ import {
   ISOLATED_STREAM_CAPTURE_MS,
   ISOLATED_UNARY_CAPTURE_MS,
   requireDeviceFixture,
+  serviceCaptureMs,
 } from "../dial-in/relay.js";
 import {
   type DeviceHostMethod,
@@ -43,6 +44,7 @@ import type { SandboxLeases } from "./leases.js";
 import { narrowAllows } from "./narrow-device-call.js";
 import type { BoundDeviceCall } from "./provider-dispatch.js";
 import { WORKER_METHODS } from "./provider-transports/local.js";
+import { SERVICE_REQUEST_MAX_MS } from "./service-request-budget.js";
 import {
   BOUND_STREAM_MARKER_MARGIN_MS,
   type StreamBinding,
@@ -265,9 +267,19 @@ export function isolatedDeviceFacade(
     if (grant.narrow && !narrow && !WORKER_METHODS.some((m) => m === method)) refused();
     if (narrow && !narrowAllows(narrow, plugin, deviceId, method, named)) refused();
     const principal = narrow ? narrow.owner : grant.base;
-    // an exec gets its command's own bound; the other methods whose machine work is long get the
-    // relay's whole unary lifetime
-    const long = method === "serviceRequest" || method === "ensureService";
+    // Bind the machine timeout before the child receives its one-use step ticket.
+    let service: { op: "service.request"; timeoutMs: number } | undefined;
+    if (method === "serviceRequest") {
+      const timeoutMs = named.timeoutMs;
+      if (
+        typeof timeoutMs !== "number" ||
+        !Number.isSafeInteger(timeoutMs) ||
+        timeoutMs < 1 ||
+        timeoutMs > SERVICE_REQUEST_MAX_MS
+      )
+        refused();
+      service = { op: "service.request", timeoutMs };
+    }
     const captureMs = stream
       ? Math.min(
           ISOLATED_STREAM_CAPTURE_MS,
@@ -278,9 +290,11 @@ export function isolatedDeviceFacade(
         )
       : method === "exec"
         ? execCaptureMs(named, installation.relay.answerMarginMs())
-        : long
-          ? MAX_CAPTURE_MS
-          : DEFAULT_CAPTURE_MS;
+        : service
+          ? serviceCaptureMs(service.timeoutMs, installation.relay.answerMarginMs())
+          : method === "ensureService"
+            ? MAX_CAPTURE_MS
+            : DEFAULT_CAPTURE_MS;
     const c: Captured = stream
       ? await installation.relay.capture(deviceId, { stream: stream.service }, captureMs, stream)
       : await installation.relay.capture(
@@ -288,7 +302,7 @@ export function isolatedDeviceFacade(
           captureFor(method, named),
           captureMs,
           undefined,
-          work,
+          service ?? work,
         );
     const g = c.gateway;
     if ((narrow && narrow.orgId !== g.orgId) || (readOrg !== undefined && readOrg !== g.orgId)) {

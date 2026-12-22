@@ -78,6 +78,14 @@ export const deviceProviderCodec = {
     "startBackground.leased": leased,
   },
 } as const satisfies ExtensionCodec;
+/** Only the host can select a leased variant. The advertised method stays unchanged. */
+export function scheduledDeviceMethod(method: DeviceMethod, localBudgetMs: number | undefined) {
+  return method === "serviceRequest" &&
+    localBudgetMs !== undefined &&
+    localBudgetMs > unary.maxTimeoutMs
+    ? "serviceRequest.leased"
+    : method;
+}
 const methodNames = Object.keys(methods) as DeviceMethod[];
 const method = z.enum(methodNames);
 function invalid(): never {

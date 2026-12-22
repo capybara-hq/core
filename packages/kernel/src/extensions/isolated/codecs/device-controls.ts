@@ -12,6 +12,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
 import { isSiteAccessOrigin } from "../../../device-access/site-access-request.js";
+import { ServiceRequestBudgetError } from "../../../sandbox/service-request-budget.js";
 import type { RpcHandler } from "../rpc.js";
 import { IsolatedRpcError, jsonBytes, RpcByteChunk } from "../rpc-frame.js";
 import { CODEC_CREDIT_BYTES, checkControlReply, readBoundedBytes } from "./framing.js";
@@ -213,6 +214,7 @@ export class DeviceControls {
       try {
         result = await grant.act(signal, input);
       } catch (error) {
+        if (error instanceof ServiceRequestBudgetError) throw error;
         if (isDeviceOfflineError(error)) result = { error: "offline" };
         else if (isDeviceRequestNotSent(error)) result = { error: "notSent" };
         else if (isDialInAnswerTimeoutError(error)) result = { error: "unknownOutcome" };

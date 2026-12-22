@@ -443,6 +443,27 @@ describe("narrow owner entries", () => {
     });
   });
 
+  it.each([
+    [5000, 65000],
+    [90000, 150000],
+    [600000, 660000],
+  ])(
+    "captures a %i ms service request with room for queue and answer",
+    async (timeoutMs, budget) => {
+      const authority = await deletionNoticeAuthority(
+        rows({ devices: device, conversations: { account_id: "a7" } }),
+        { orgId: "o7", deviceId: "d7", conversationId: "c7" },
+      );
+      if (!authority) throw new Error("expected an authority");
+      await facade(authority).serviceRequest?.(h, "demo.echo", new Uint8Array(), {
+        timeoutMs,
+        signal: signal(),
+      });
+      expect(relay.capture.mock.calls.at(-1)?.at(2)).toBe(budget);
+      expect(invoke.mock.calls.at(-1)?.[3]?.timeoutMs).toBe(budget);
+    },
+  );
+
   it("the deletion notice acts as the owner for its request only", async () => {
     const authority = await deletionNoticeAuthority(
       rows({ devices: device, conversations: { account_id: "a7" } }),

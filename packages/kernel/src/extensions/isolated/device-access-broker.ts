@@ -10,6 +10,7 @@ import { type KernelExtensionContext, routeDeviceAccessOf } from "../../ctx/crea
 import { personOf } from "../../device-access/person-handles.js";
 import { ApiError } from "../../errors.js";
 import { linkSignals } from "../../linked-signal.js";
+import { serviceRequestTimeout } from "../../sandbox/service-request-budget.js";
 import { liveCallIdentity } from "../../tools/call-scope.js";
 import {
   BLOCKED_HOST_LIMITS,
@@ -663,7 +664,7 @@ export function deviceAccessDispatch(
             service: frame.service,
             body,
             // never past the invocation's own deadline
-            timeoutMs: Math.min(frame.timeoutMs, remainingMs(scope)),
+            timeoutMs: serviceRequestTimeout(frame.timeoutMs, remainingMs(scope)),
             ...(frame.ifRunning !== undefined && { ifRunning: frame.ifRunning }),
           }),
         );
@@ -854,7 +855,7 @@ function personMethods(
           api().hostRequest(at, {
             service: frame.service,
             body,
-            timeoutMs: Math.min(frame.timeoutMs, remainingMs(scope)),
+            timeoutMs: serviceRequestTimeout(frame.timeoutMs, remainingMs(scope)),
             ...(frame.ifRunning !== undefined && { ifRunning: frame.ifRunning }),
           }),
         );
@@ -1048,7 +1049,7 @@ function routeMethods(
             apiFor(use, signal).request(at, {
               service: frame.service,
               body,
-              timeoutMs: Math.min(frame.timeoutMs, remainingMs(scope)),
+              timeoutMs: serviceRequestTimeout(frame.timeoutMs, remainingMs(scope)),
               ifRunning: true,
             }),
           "request",
