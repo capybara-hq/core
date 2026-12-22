@@ -6,6 +6,7 @@ import type {
 import { GrantEpoch, grantEpochReader } from "../../src/extensions/grant-epoch.js";
 import { IsolatedInvocationGrants } from "../../src/extensions/isolated/authorization.js";
 import { CodecInvocation, CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
+import { storageDiagnostics } from "../../src/extensions/isolated/multipart-owner.js";
 import {
   StorageBinding,
   storageInvocation,
@@ -26,6 +27,7 @@ export async function exerciseRevocation({
   revoke,
   checkGrant,
   attempts,
+  drain,
 }: {
   url: string;
   storage: Parameters<StorageClients["acquire"]>[0] & { endpoint: string };
@@ -35,6 +37,7 @@ export async function exerciseRevocation({
   admission: PersonalStorageAdmission;
   revoke: () => Promise<unknown>;
   checkGrant: () => Promise<boolean>;
+  drain: () => Promise<string>;
   attempts: () => Promise<{ spent: boolean }[]>;
 }) {
   const posted = gate(),
@@ -107,6 +110,12 @@ export async function exerciseRevocation({
     new CodecSinkBudget(),
     admission,
   );
+  const terminal: unknown[] = [];
+  const observe = (raw: unknown) => {
+    const event = raw as Record<string, unknown>;
+    if (event.action === "multipartCleanup" && event.phase === "terminal") terminal.push(event);
+  };
+  storageDiagnostics.subscribe(observe);
   try {
     const grant = await grants.issue(
       { plugin: "object-store-s3" },
@@ -118,8 +127,10 @@ export async function exerciseRevocation({
     const off = binding.watchCancellation(grant.signal);
     try {
       const req = binding.request(codec, checkGrant);
+      const enteredPart = vi.fn();
       const result = storageInvocation(binding, undefined, client.stop.signal, async () => {
         await binding.step(codec, scope, req.handle, "beginMultipart", codec.signal);
+        enteredPart();
         part.open();
         await binding.step(codec, scope, req.handle, "uploadPart", codec.signal);
       }).catch((error: unknown) => error);
@@ -136,6 +147,17 @@ export async function exerciseRevocation({
       expect(await result).toMatchObject({ code: "refused" });
       expect(revoked).toHaveBeenCalledOnce();
       expect(cancel).toHaveBeenCalledOnce();
+      expect(grant.signal.aborted).toBe(true);
+      expect(binding.cancellation.aborted).toBe(true);
+      expect(await checkGrant()).toBe(false);
+      expect(enteredPart).toHaveBeenCalledTimes(alias ? 1 : 0);
+      for (const action of ["uploadPart", "completeMultipart"] as const)
+        await expect(
+          binding.step(codec, scope, req.handle, action, codec.signal),
+        ).rejects.toMatchObject({ code: "refused" });
+      // With a known ID, cleanup may reach the held DELETE before the
+      // caller resumes. With a pending Create the ID is still unavailable.
+      if (!alias) expect(f.requests.map((r) => r.method)).toEqual(["POST"]);
       expect(spy).toHaveBeenCalledOnce();
       expect(admission.owners?.size).toBe(1);
       deliver.open();
@@ -144,17 +166,44 @@ export async function exerciseRevocation({
       expect(f.requests.map((r) => r.method)).toEqual(["POST", "DELETE"]);
       expect(f.requests[0]?.socket).toBe(f.requests[1]?.socket);
       expect(await attempts()).toEqual([{ spent: true }]);
+      expect(await drain()).toBe("pending");
+      expect(terminal).toEqual([]);
       expect(admission.owners?.size).toBe(1);
       ack.open();
       expect(await drained).toBe(true);
       expect(admission.owners?.size).toBe(0);
       expect(await attempts()).toEqual([]);
+      expect(await drain()).toBe("drained");
+      expect(enteredPart).toHaveBeenCalledTimes(alias ? 1 : 0);
+      expect(f.connections()).toBe(1);
+      expect(f.requests.map(({ method, url, signed }) => [method, url, signed])).toEqual([
+        ["POST", "/test-bucket/deployment/prefix/a%20%2B%25.bin?uploads=", true],
+        [
+          "DELETE",
+          "/test-bucket/deployment/prefix/a%20%2B%25.bin?uploadId=opaque%2B%2F%3D%25%26%3F&x-id=AbortMultipartUpload",
+          true,
+        ],
+      ]);
+      expect(terminal).toEqual([
+        expect.objectContaining({
+          createDispatched: true,
+          idBound: true,
+          claimed: true,
+          handedOff: true,
+          acknowledged: true,
+          httpStatus: 204,
+          releaseConfirmed: true,
+          reason: "abort_acknowledged",
+          connectAttempts: 1,
+        }),
+      ]);
       expect(log.warn).not.toHaveBeenCalled();
     } finally {
       off();
       grant.release();
     }
   } finally {
+    storageDiagnostics.unsubscribe(observe);
     ack.open();
     deliver.open();
     f.ctx.abort();

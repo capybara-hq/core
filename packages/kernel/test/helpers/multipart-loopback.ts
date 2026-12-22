@@ -107,6 +107,7 @@ async function fixture(
     net,
     requests,
     connections: () => connections,
+    ca: tls.cert,
     ctx,
     lease,
     stop,

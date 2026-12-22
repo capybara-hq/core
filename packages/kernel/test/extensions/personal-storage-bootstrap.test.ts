@@ -876,7 +876,9 @@ it.each(scenarios)(
                 const replicaGrants = replacement.app.get(ExtensionRevisionGrants);
                 const checkGrant = async () =>
                   (await replicaGrants.live(revision))?.generation === grant;
+                const originalEpoch = (await policy()).epoch;
                 await exerciseRevocation({
+                  drain: () => store.drain(originalEpoch),
                   url: config.db.url,
                   storage,
                   alias: scope === "public" ? null : alias,
