@@ -135,6 +135,7 @@ import {
 import type { LocalGateway } from "../../src/sandbox/provider-transports/local.js";
 import { DeviceProviders, LOCAL_DEVICE_PROVIDER } from "../../src/sandbox/providers.js";
 import { SandboxService, type StreamBinder } from "../../src/sandbox/sandbox.service.js";
+import { buildReplacement } from "../../src/sandbox/service-network-snapshot.js";
 import {
   BOUND_STREAM_PREFIX,
   mintStreamBinding,
@@ -1082,6 +1083,22 @@ it.each(["wrong", "missing", "exact"])(
   },
 );
 
+// The ledger persists activity and authority alongside the fields the machine receives.
+function networkGrant(m: Enrollment) {
+  const now = Date.now();
+  return buildReplacement(
+    { machineId: m.machineId, epoch: m.consent.epoch, provenance: "test" },
+    [
+      {
+        conversationId: randomUUID(),
+        decisions: [{ id: randomUUID(), host: "private.test:443" }],
+        loopbackPorts: [{ port: 8080, expiresAt: now + 120_000 }],
+      },
+    ],
+    now,
+  );
+}
+
 async function networkSetup(pending = false) {
   retention = true;
   const holder = (await install(a)).holder;
@@ -1090,16 +1107,8 @@ async function networkSetup(pending = false) {
     deviceId = m.who.deviceId;
   const socket = await connect(a, m);
   if (pending) await lower(m, { outsideSandbox: false });
-  const service = "browser.browser",
-    expiresAt = Date.now() + 59000;
-  const scopes = [
-    {
-      conversationId: randomUUID(),
-      scopeId: randomUUID(),
-      idleExpiresAt: expiresAt + 10000,
-      hosts: ["private.test:443"],
-    },
-  ];
+  const { snapshot, scopes } = networkGrant(m);
+  const { service, expiresAt } = snapshot;
   await db
     .insertInto("device_service_networks")
     .values({
@@ -1143,14 +1152,7 @@ async function networkSetup(pending = false) {
     keys,
     cache,
     socket,
-    body: {
-      op: "service.network",
-      service,
-      epoch: m.consent.epoch,
-      revision: 1,
-      expiresAt,
-      scopes,
-    },
+    body: { op: "service.network", ...snapshot },
     pong: () => socket.ws.pong(required(p)),
   };
 }
@@ -3538,27 +3540,16 @@ it("removes a deleted device's isolated row in the kernel, with no frame and no 
 
 it("sends a network retirement as the worker and a renewal only through its entry", async () => {
   const s = await seam();
-  const service = "browser.browser";
-  const epoch = s.x.m.consent.epoch;
-  const scopes = [
-    {
-      conversationId: randomUUID(),
-      scopeId: randomUUID(),
-      idleExpiresAt: Date.now() + 69000,
-      hosts: ["private.test:443"],
-    },
-  ];
-  const expiresAt = Date.now() + 59000;
+  const { snapshot: grant, scopes: stored } = networkGrant(s.x.m);
+  const { service, epoch, expiresAt, scopes } = grant;
   const snapshot = (revision: number, withScopes: typeof scopes) => ({
-    service,
-    epoch,
+    ...grant,
     revision,
-    expiresAt,
     scopes: withScopes,
   });
   const ack = (revision: number) => ({ service, revision, epoch });
   // the network capture sends what PG records: the row the delivery job wrote
-  const record = async (revision: number, withScopes: typeof scopes, expiresAt: number) =>
+  const record = async (revision: number, withScopes: typeof stored, expiresAt: number) =>
     db
       .insertInto("device_service_networks")
       .values({
@@ -3592,7 +3583,7 @@ it("sends a network retirement as the worker and a renewal only through its entr
   expect(retired.bodies).toEqual([expect.objectContaining({ op: "service.network", scopes: [] })]);
   expect(retired.outcome).toMatchObject({ ok: true, value: { kind: "ran", value: ack(2) } });
   // any scope widens: never the worker's
-  await record(3, scopes, expiresAt);
+  await record(3, stored, expiresAt);
   await s.silent(() =>
     s.as(WORKER_AUTHORITY)((p, sig) => p.syncServiceNetwork?.(s.h, snapshot(3, scopes), sig)),
   );
@@ -4734,6 +4725,12 @@ it("syncs a service network through the real child on the network capture", asyn
     x.socket.ws.pong(required(payload));
     // The gateway times the lease at the final send, as for the kernel's own sync.
     const req = await waitFor(async () => requests(x.socket)[1]);
+    if (req.type !== "req") throw Error("Expected a request");
+    expect(req.body).toMatchObject({
+      scopes: [{ hosts: ["private.test:443"], loopbackPorts: [{ port: 8080 }] }],
+    });
+    expect(req.body).not.toHaveProperty("scopes.0.authority");
+    expect(req.body).not.toHaveProperty("scopes.0.lastUsedAt");
     // The host's deadline is the admitted budget less the time already spent.
     expect(req).toEqual({
       type: "req",
@@ -4742,10 +4739,20 @@ it("syncs a service network through the real child on the network capture", asyn
       body: x.body,
       transportBoundMs: 5000,
     });
-    if (req.type !== "req") throw Error("Expected a request");
     expect(req.deadlineMs).toBeLessThanOrEqual(10000);
     await completedReply(x.socket, req.id, { ok: true, result: ack });
     expect(await sent).toStrictEqual(ack);
+    // A row from another enrollment must still fail before dispatch.
+    await db
+      .updateTable("device_service_networks")
+      .set({ epoch: randomUUID() })
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", x.m.who.deviceId)
+      .where("service", "=", x.body.service)
+      .returning("epoch")
+      .executeTakeFirstOrThrow();
+    await expect(x.capture()).rejects.toThrow();
+    expect(requests(x.socket)).toHaveLength(2);
   } finally {
     await child.close();
   }
