@@ -284,7 +284,7 @@ describe("isolated queue v1", () => {
       op: "service.ensure",
       rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
       spec: { name: "demo.echo", entry: "main.js", args: [] },
-      filesDigest: "sha256:" + "1".repeat(64),
+      filesDigest: `sha256:${"1".repeat(64)}`,
       upload: { id: randomUUID(), files: [["main.js", 1]] },
     };
     const staged = encodeIsolated({ ...item, request: { ...item.request, body } }).item;

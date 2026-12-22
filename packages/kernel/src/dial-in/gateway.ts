@@ -1738,7 +1738,7 @@ class DeviceConnection {
     const end = clock("end");
     if (!this.localPin(item.pin) || drain !== this.draining || !valid() || end >= item.expiresAt)
       return;
-    const req = isolatedFrame(item);
+    const req = isolatedFrame(item, end);
     const text = JSON.stringify(timedBody(req.body) ? timedFrame(req, item.queuedAt, end) : req);
     if (
       Buffer.byteLength(text) <= item.pin.maxFrameBytes &&

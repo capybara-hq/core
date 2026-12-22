@@ -537,8 +537,21 @@ export function isolatedWorkBody(body: unknown) {
   return JSON.parse(JSON.stringify(parsed)) as Extract<typeof parsed, { op: IsolatedWorkOp }>;
 }
 
-export function isolatedFrame({ id, request }: IsolatedItem) {
-  return { type: "req" as const, id, deadlineMs: request.deadlineMs, body: request.body };
+export function isolatedFrame({ id, request, queuedAt, expiresAt }: IsolatedItem, sendAt?: number) {
+  const { body } = request;
+  let { deadlineMs } = request;
+  // The launch shares its original capture with the staging interval. Only the
+  // socket projection subtracts that interval from the authenticated duration.
+  if (
+    sendAt !== undefined &&
+    isRecord(body) &&
+    body.op === "service.ensure" &&
+    body.upload !== undefined
+  ) {
+    if (!Number.isSafeInteger(sendAt) || sendAt < queuedAt || sendAt >= expiresAt) malformed();
+    deadlineMs = expiresAt - sendAt;
+  }
+  return { type: "req" as const, id, deadlineMs, body };
 }
 
 function malformed(): never {

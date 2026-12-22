@@ -675,13 +675,23 @@ export function prepareLocal(call: BoundDeviceCall, options: Options): Prepared 
               "req",
             );
           }
+          // Relay deadlines start at capture, so the final request must retain its
+          // pre-upload duration. Admission still needs the actual residual time.
+          const launchStart = performance.now();
+          const admitted = Math.min(
+            opts.timeoutMs,
+            controls.invocation.remainingMs(),
+            Math.floor(call.parentDeadline - launchStart),
+          );
           const remaining = () =>
             Math.min(
-              opts.timeoutMs,
+              Math.floor(launchStart + admitted - performance.now()),
               controls.invocation.remainingMs(),
               Math.floor(call.parentDeadline - performance.now()),
             );
+          let staged = false;
           for (const piece of upload) {
+            staged = true;
             await verify(signal);
             const ms = remaining();
             if (!g.captureUpload || ms < 1) refuse();
@@ -703,12 +713,12 @@ export function prepareLocal(call: BoundDeviceCall, options: Options): Prepared 
               capture.dispose();
             }
           }
-          const budget = remaining();
+          const budget = staged ? remaining() : admitted;
           if (budget < 1) refuse();
           // The send budget can be shorter than the admitted one near the parent deadline:
           // the command and its answer must still fit, before any frame leaves.
           requireBudget(c, g, budget);
-          const reply = await request(final, budget, signal);
+          const reply = await request(final, admitted, signal);
           await verify(signal);
           if (!reply.ok) error = machineFailure(c, reply.error);
           else value = projection(c, reply.result, call.instanceId);
