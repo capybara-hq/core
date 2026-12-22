@@ -660,7 +660,7 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
   });
 
   it.each([
-    ["/admin/capabilities/models?tab=purposes", "GET /api/v1/admin/models", 10],
+    ["/admin/capabilities/models?tab=purposes", "GET /api/v1/admin/models", 11],
     ["/admin/marketplace/sources", "GET /api/v1/admin/marketplaces", 0],
   ])(
     "%s: the loading page announces once (its sections inside one busy region)",
@@ -689,7 +689,7 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     await release();
   });
 
-  it("/admin/capabilities/models: the purposes load as the kernel's ten sections beside the capability menu", async () => {
+  it("/admin/capabilities/models: the purposes load as the kernel's eleven sections beside the capability menu", async () => {
     const { release } = await renderHeld(
       "/admin/capabilities/models?tab=purposes",
       "GET /api/v1/admin/model-purposes",
@@ -698,7 +698,7 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
       if (document.querySelector("[aria-busy='true']") === null) throw new Error("not loading");
     });
     const sections = document.querySelectorAll<HTMLElement>(".cb-form-section");
-    expect(sections).toHaveLength(10);
+    expect(sections).toHaveLength(11);
     expect(formSectionLayout(sections[0] as HTMLElement)).toBe("stacked");
     await release();
   });

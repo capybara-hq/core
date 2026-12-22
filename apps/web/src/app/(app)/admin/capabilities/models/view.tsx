@@ -45,12 +45,13 @@ import NotFound from "../../../not-found";
 import { useCapabilityFrame } from "../CapabilityFrame";
 
 /**
- * The purposes while they load, as PurposeEditor draws them: the kernel's ten (eval, title,
+ * The purposes while they load, as PurposeEditor draws them: the kernel's eleven (eval, loop detection, title,
  * command review, web extraction, compaction, the three sub-agent tiers, image generation,
  * vision). Each purpose has its own section beside the capability menu.
  */
 const LOADING_PURPOSES = [
   "eval",
+  "loop_check",
   "title",
   "review",
   "web_fetch",
