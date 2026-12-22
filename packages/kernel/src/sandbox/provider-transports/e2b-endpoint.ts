@@ -488,7 +488,7 @@ export class E2bEndpoint {
     const parsed = templateRequest.safeParse(request);
     if (!parsed.success || !allowedTemplateRequest(parsed.data)) throw new E2bEndpointError("wire");
     const { method, path, apiKey, query, body, idempotencyKey } = parsed.data;
-    const reply = await this.send(
+    return this.send(
       resolved,
       {
         origin: resolved.apiOrigin,
@@ -502,20 +502,15 @@ export class E2bEndpoint {
         },
       },
       signal,
-      idempotencyKey,
+      { idempotencyKey },
     );
-    if (reply.status >= 200 && reply.status < 300) return reply;
-    return {
-      status: reply.status,
-      body: reply.status === 404 && isE2bError(reply) ? { code: 404 } : null,
-    };
   }
 
   private async send(
     { apiOrigin, domain }: E2bEndpointConfig,
     parsed: z.infer<typeof wire>,
     signal: AbortSignal,
-    idempotencyKey?: string,
+    templateBuild?: { idempotencyKey: string | undefined },
   ): Promise<E2bReply> {
     const { origin, method, path, headers, query, body } = parsed;
     const envd = origin !== apiOrigin;
@@ -544,7 +539,7 @@ export class E2bEndpoint {
     const url = new URL(path, origin);
     for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value);
     const sent: Record<string, string> = {};
-    if (idempotencyKey) sent["Idempotency-Key"] = idempotencyKey;
+    if (templateBuild?.idempotencyKey) sent["Idempotency-Key"] = templateBuild.idempotencyKey;
     for (const [key, value] of Object.entries(headers))
       if (value !== undefined && key !== "Content-Type") sent[key] = value;
     let payload: string | Uint8Array | FormData | undefined;
@@ -580,6 +575,17 @@ export class E2bEndpoint {
       if (response.status >= 300 && response.status <= 399) {
         await response.body?.cancel().catch(() => {});
         throw new E2bEndpointError("redirect", response.status);
+      }
+      if (templateBuild && !response.ok) {
+        // A known rejection must never look like a lost create reply. Only a verified
+        // E2B 404 proves an alias is free, even when a proxy returns the same status.
+        const { status } = response;
+        if (status === 404 && method === "GET" && aliasPath.test(path)) {
+          const body = await json(response).catch(() => null);
+          return { status, body: isE2bError({ status, body }) ? { code: status } : null };
+        }
+        await response.body?.cancel().catch(() => {});
+        return { status, body: null };
       }
       if (envd && !response.ok) {
         await response.body?.cancel().catch(() => {});

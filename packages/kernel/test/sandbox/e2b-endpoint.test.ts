@@ -789,6 +789,20 @@ describe("kernel-only E2B template build view", () => {
     expect(net.fetch).not.toHaveBeenCalled();
   });
 
+  it("keeps a plain-text create refusal distinct from a lost response", async () => {
+    const net = fakeNet(() => new Response("private", { status: 403 }));
+    const client = new E2bEndpoint({ net, config: async () => config });
+    expect(await client.templateBuild(pin, create, signal)).toEqual({ status: 403, body: null });
+  });
+
+  it("keeps a malformed 404 status without treating the alias as free", async () => {
+    const net = fakeNet(() => new Response("<html>private", { status: 404 }));
+    const client = new E2bEndpoint({ net, config: async () => config });
+    expect(
+      await client.templateBuild(pin, { ...list, path: "/templates/aliases/free" }, signal),
+    ).toEqual({ status: 404, body: null });
+  });
+
   it("returns only evidence of an E2B 404 and never a provider error message", async () => {
     for (const body of [{ code: 404, message: "private" }, { error: "private" }]) {
       const net = fakeNet(() => new Response(JSON.stringify(body), { status: 404 }));
