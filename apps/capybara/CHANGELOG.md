@@ -1,5 +1,15 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.247
+
+### Patch Changes
+
+- e9e1864: Add the kernel job for building a private E2B sandbox template from the pinned image and applying it to new devices.
+- 68ffdb6: Super admins can build a private E2B sandbox template from the plugin settings and check its status. Existing devices keep their original template.
+- Updated dependencies [b0ed403]
+- Updated dependencies [b0ed403]
+  - @capybara-hq/kernel@0.1.0-rc.218
+
 ## 0.1.0-rc.246
 
 ### Patch Changes

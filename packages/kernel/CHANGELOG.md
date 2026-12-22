@@ -1,5 +1,12 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.218
+
+### Patch Changes
+
+- b0ed403: Restore Browser network updates on isolated local devices by sending only the fields the device expects. Keep grant history and activity timestamps in the kernel.
+- b0ed403: Pace isolated device service uploads from the first chunk so consecutive Browser calls across an approval can share the default request budget.
+
 ## 0.1.0-rc.217
 
 ### Patch Changes
