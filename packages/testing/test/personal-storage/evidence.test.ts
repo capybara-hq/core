@@ -6,7 +6,7 @@ import { connect } from "node:tls";
 import { expect, it, vi } from "vitest";
 import { resolveUpstreamTarget } from "../../../kernel/src/extensions/isolated/pg-upstream-target.js";
 import { waitFor } from "../../src/kernel-helpers.js";
-import { browser, gateway, host, StorageTraffic } from "../storage-gateway.js";
+import { browser, gateway, host, REVOCATION_BOUND_MS, StorageTraffic } from "../storage-gateway.js";
 import {
   collectEvidence,
   driveReplies,
@@ -351,8 +351,20 @@ it("holds the ID and abort replies independently on persistent downstream TLS", 
   // The downstream clients only act on bytes actually received. Drive the
   // same release sequence as Linux, including the known-only terminal check.
   const other = id.then(() => second("DELETE")).then(() => acknowledged++);
+  // Force the legal ordering where both clients consume their replies before
+  // the server records the pending finish. Only forward real finish events.
+  const clients = Promise.all([abort, other]);
+  const record = gw.gates.forwarded.bind(gw.gates);
+  vi.spyOn(gw.gates, "forwarded").mockImplementation((url) => {
+    if (url.pathname !== pending) return record(url);
+    void clients.then(
+      () => setImmediate(() => record(url)),
+      () => {},
+    );
+  });
   const { role, emit } = trace();
   let confirmed = false;
+  const until = performance.now() + REVOCATION_BOUND_MS;
   await driveReplies(
     gw,
     async () => {
@@ -371,9 +383,17 @@ it("holds the ID and abort replies independently on persistent downstream TLS", 
   expect(confirmed).toBe(true);
   expect(gw.traffic.complete()).toBe(true);
   expect(gw.gates.newConnections).toBe(0);
-  await Promise.all([abort, other]);
+  await clients;
   expect(acknowledged).toBe(2);
-  for (const label of ["known", "pending"] as const)
+  // Client end and server finish are independent. Share the gate budget.
+  const labels = ["known", "pending"] as const;
+  await waitFor(
+    async () => labels.every((label) => gw.gates.observed(label).forwarded === 1),
+    until - performance.now(),
+    "both downstream finishes",
+  );
+  expect(performance.now()).toBeLessThanOrEqual(until);
+  for (const label of labels)
     expect(gw.gates.observed(label)).toEqual({
       deletes: 1,
       matched: true,
