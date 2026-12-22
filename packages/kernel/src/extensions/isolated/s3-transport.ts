@@ -102,7 +102,10 @@ export class S3Transport {
   private readonly signer: S3Client;
   private readonly checkBrowser: (url: URL) => void;
   private readonly bucket: string;
-  constructor(config: Config, net: Pick<ExtensionNet, "fetch">) {
+  constructor(
+    config: Config,
+    readonly net: Pick<ExtensionNet, "fetch">,
+  ) {
     this.bucket = config.bucket;
     const make = (browser: boolean) => {
       const { base, check } = storageDestination(config, browser);

@@ -100,11 +100,16 @@ export class MultipartExchange {
   private disconnected = false;
   private readonly stop = () => this.close();
   private readonly disconnect = () => {
+    if (this.closed) return;
     this.disconnected = true;
     this.socket?.destroy();
   };
   get lost() {
-    if (!this.disconnected && performance.now() >= this.idleUntil) this.disconnect();
+    if (
+      !this.disconnected &&
+      (performance.now() >= this.idleUntil || this.socket?.destroyed || this.socket?.readableEnded)
+    )
+      this.disconnect();
     return this.disconnected;
   }
   private status = 0;

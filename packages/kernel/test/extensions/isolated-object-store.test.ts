@@ -17,6 +17,7 @@ import {
 import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
 import { invocationUsesConfig } from "../../src/extensions/isolated/child-protocol.js";
 import { ChildRegistrationLedger } from "../../src/extensions/isolated/child-registration.js";
+import { CleanupOwners } from "../../src/extensions/isolated/cleanup-guard.js";
 import { CodecInvocation, CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
 import {
   storageNamingConfig,
@@ -29,6 +30,7 @@ import {
   storageDiagnostics,
   storageInvocation,
 } from "../../src/extensions/isolated/object-store-broker.js";
+import { ReservedMultipart } from "../../src/extensions/isolated/reserved-multipart.js";
 import { isolatedRevision } from "../../src/extensions/isolated/revision.js";
 import { IsolatedRpcError, STREAM_FRAME_BYTES } from "../../src/extensions/isolated/rpc-frame.js";
 import { STREAM_WINDOW_BYTES } from "../../src/extensions/isolated/rpc-stream.js";
@@ -402,6 +404,15 @@ function heldMultipart(privateStore = false) {
   };
 }
 
+function testOwners() {
+  return new CleanupOwners(
+    new AbortController().signal,
+    () => {},
+    () => 2,
+    () => ({ events: new EventTarget(), ready: Promise.resolve(), close: async () => {} }),
+  );
+}
+
 function expectUnconfirmedCleanup(f: ReturnType<typeof fixture>) {
   // Match the entire record so an upload ID, key or vendor error cannot slip through.
   const message = "Object storage multipart cleanup failed";
@@ -438,36 +449,39 @@ describe("revoked multipart cleanup", () => {
         await committed;
         return new CleanupReservation(async () => {}, finish);
       });
-      const fetch = vi.fn(async (_url: string, init?: RequestInit) =>
-        init?.method === "DELETE"
-          ? new Response(null, { status: 204 })
-          : new Response(
-              "<InitiateMultipartUploadResult><UploadId>CANARY</UploadId></InitiateMultipartUploadResult>",
-            ),
-      );
+      const owners = testOwners();
+      const begin = vi.spyOn(ReservedMultipart.prototype, "create").mockResolvedValue("CANARY");
+      const abort = vi.spyOn(ReservedMultipart.prototype, "abort").mockResolvedValue(204);
+      const fetch = vi.fn(async () => {
+        throw Error("Ordinary network used");
+      });
       const f = fixture(
         { method: "put", key, contentType: "text/plain" },
         fetch,
         { body: new Uint8Array([1]) },
         undefined,
         undefined,
-        new PersonalStorageAdmission(issue, () => true),
+        new PersonalStorageAdmission(issue, () => true, owners),
       );
       try {
         const step = f.step("beginMultipart");
         await Promise.race([entered, step]);
-        expect(fetch).not.toHaveBeenCalled();
+        expect(begin).not.toHaveBeenCalled();
         if (retired) await f.binding.close();
         release();
         if (retired) await expect(step).rejects.toThrow();
         else await step;
         expect(issue).toHaveBeenCalledOnce();
-        expect(fetch).toHaveBeenCalledTimes(retired ? 0 : 1);
+        expect(begin).toHaveBeenCalledTimes(retired ? 0 : 1);
         await f.binding.close();
+        await owners.drain(100);
+        expect(fetch).not.toHaveBeenCalled();
         expect(finish).toHaveBeenCalledOnce();
         assertControlOnly(f);
       } finally {
         release();
+        begin.mockRestore();
+        abort.mockRestore();
         f.close();
       }
     },
@@ -545,9 +559,11 @@ describe("revoked multipart cleanup", () => {
       const finish = vi.fn(async () => {
         throw new Error("PG-CANARY");
       });
+      const owners = testOwners();
       const personal = new PersonalStorageAdmission(
         async () => new CleanupReservation(async () => {}, finish),
         () => true,
+        owners,
       );
       const f = fixture(
         { method: "put", key, contentType: "text/plain" },
@@ -558,9 +574,9 @@ describe("revoked multipart cleanup", () => {
         personal,
       );
       const original = new Error("original failure");
-      vi.spyOn(f.transport, "begin").mockResolvedValue("CANARY");
+      const begin = vi.spyOn(ReservedMultipart.prototype, "create").mockResolvedValue("CANARY");
       vi.spyOn(f.transport, "upload").mockResolvedValue("tag");
-      vi.spyOn(f.transport, "abort").mockResolvedValue(undefined);
+      const abort = vi.spyOn(ReservedMultipart.prototype, "abort").mockResolvedValue(204);
       const complete = vi.spyOn(f.transport, "complete").mockResolvedValue("final");
       try {
         const result = storageInvocation(
@@ -578,6 +594,7 @@ describe("revoked multipart cleanup", () => {
         if (committed) await expect(result).resolves.toMatchObject({ key, etag: "final", size: 1 });
         else await expect(result).rejects.toBe(original);
         await f.binding.close();
+        expect(await owners.drain(100)).toBe(false);
         expect(complete).toHaveBeenCalledTimes(committed ? 1 : 0);
         expect(f.binding.retryable).toBe(false);
         expect(finish).toHaveBeenCalledOnce();
@@ -586,6 +603,8 @@ describe("revoked multipart cleanup", () => {
         ]);
         assertControlOnly(f);
       } finally {
+        begin.mockRestore();
+        abort.mockRestore();
         f.close();
       }
     },

@@ -27,6 +27,7 @@ import { asPlatform } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
 import { accountsFor } from "../helpers/identity.js";
+import { exerciseRevocation } from "../helpers/multipart-revocation.js";
 import { bootstrapFixture, pluginTgz } from "../helpers/plugin-packages.js";
 import { runConfig } from "../helpers/runs.js";
 
@@ -728,6 +729,9 @@ it.each(scenarios)(
           expect(JSON.stringify(audit)).not.toContain(initial.credential_tag);
           expect(JSON.stringify(audit)).not.toContain("CANARY");
           expect(audit.filter((e) => Object.hasOwn(e.detail as object, "cleanup"))).toHaveLength(2);
+          const grants = cli.app.get(ExtensionRevisionGrants);
+          const revision = { plugin: name, version: initial.version, sha512: initial.sha512 };
+          const revoke = () => grants.revoke(revision, null);
           if (scenario === "public" || scenario === "private") {
             const a = new DeploymentProfileLease(cli.app.get(ProfileStore));
             await a.start(profile);
@@ -868,6 +872,24 @@ it.each(scenarios)(
                 } finally {
                   await accepted.finish();
                 }
+                const replicaGrants = replacement.app.get(ExtensionRevisionGrants);
+                const checkGrant = async () =>
+                  (await replicaGrants.live(revision))?.generation === grant;
+                await exerciseRevocation({
+                  url: config.db.url,
+                  storage,
+                  alias: scope === "public" ? null : alias,
+                  store: replacement.app.get(ProfileStore),
+                  profile: fresh,
+                  admission: fresh.bindStorage(pin, grant, "api", {
+                    serving: () => true,
+                    checkGrant,
+                  }),
+                  revoke,
+                  checkGrant,
+                  attempts: () =>
+                    db.selectFrom("extension_storage_cleanup_attempts").select("spent").execute(),
+                });
               } finally {
                 await fresh.stop(true);
                 await replacement.close();
@@ -875,12 +897,7 @@ it.each(scenarios)(
             } finally {
               await a.stop(true);
             }
-          }
-          const grants = cli.app.get(ExtensionRevisionGrants);
-          await grants.revoke(
-            { plugin: name, version: initial.version, sha512: initial.sha512 },
-            null,
-          );
+          } else await revoke();
           const revoked = await service.review(inputs);
           expect((await policy()).state).toBe("whole");
           expect(revoked.cleanupEpoch).toBeDefined();

@@ -1,126 +1,25 @@
-import { createServer } from "node:https";
-import type { AddressInfo, Socket } from "node:net";
 import { expect, it, vi } from "vitest";
-import { createExtensionNet } from "../../src/ctx/net.js";
+import { DeploymentProfileLease } from "../../src/extensions/deployment-profile.js";
 import { CleanupGuard, CleanupOwners } from "../../src/extensions/isolated/cleanup-guard.js";
+import { CodecInvocation, CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
 import {
-  type ExchangeGuard,
-  ReservedMultipart,
-} from "../../src/extensions/isolated/reserved-multipart.js";
+  StorageBinding,
+  storageDiagnostics,
+  storageInvocation,
+} from "../../src/extensions/isolated/object-store-broker.js";
+import { ReservedMultipart } from "../../src/extensions/isolated/reserved-multipart.js";
+import { StorageClients } from "../../src/extensions/isolated/s3-transport.js";
 import { CleanupReservation } from "../../src/extensions/storage-cleanup-policy.js";
-import { selfSigned } from "../net/self-signed.js";
-
-const host = "storage.example.test";
-const config = {
-  endpoint: `https://${host}`,
-  region: "us-east-1",
-  bucket: "test-bucket",
-  forcePathStyle: true,
-  accessKeyId: "test-id",
-  secretAccessKey: "test-secret",
-};
-const key = "deployment/prefix/a +%.bin";
-const id = "opaque+/=%&?";
-const result = (body: string) =>
-  `<InitiateMultipartUploadResult>${body}</InitiateMultipartUploadResult>`;
-const valid = result(
-  `<Bucket>test-bucket</Bucket><Key>${key}</Key><UploadId>opaque+/=%&amp;?</UploadId>`,
-);
-async function fixture(
-  xml = valid,
-  status = 200,
-  alias: string | null = null,
-  keep = 75,
-  abortStatus = 204,
-  virtual = false,
-) {
-  const authority = virtual ? `${config.bucket}.${host}` : host;
-  const tls = selfSigned([authority], ["127.0.0.1"]);
-  const requests: {
-    method?: string | undefined;
-    url?: string | undefined;
-    socket: Socket;
-    signed: boolean;
-  }[] = [];
-  let connections = 0;
-  const server = createServer(tls, (req, res) => {
-    requests.push({
-      method: req.method,
-      url: req.url,
-      socket: req.socket,
-      signed: req.headers.authorization?.startsWith("AWS4-HMAC-SHA256 ") === true,
-    });
-    if (req.method === "POST")
-      res.writeHead(status, { "content-type": "application/xml" }).end(xml);
-    else res.writeHead(abortStatus).end();
-  });
-  server.on("connection", () => connections++);
-  server.keepAliveTimeout = keep * 1000;
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const port = (server.address() as AddressInfo).port;
-  const ports = new Map([[`${authority}:${virtual ? 9443 : 443}`, { address: "127.0.0.1", port }]]);
-  const ctx = new AbortController();
-  const lease = new AbortController();
-  const stop = new AbortController();
-  const route = {
-    origin: config.endpoint,
-    plugins: ["object-store-s3"],
-    pathPrefix: "/",
-    allowLoopback: false,
-    methods: ["POST", "DELETE"],
-  };
-  const netConfig = { noProxy: [] as string[], privateEndpoints: alias ? { [alias]: route } : {} };
-  const net = createExtensionNet({
-    plugin: "object-store-s3",
-    isolated: true,
-    reuseConnections: true,
-    signal: ctx.signal,
-    config: { get: () => ({ net: netConfig }) as never },
-    privateEndpointDeclared: (a) => a === alias,
-    privateEndpointGranted: () => ({ allowed: true, signal: lease.signal }),
-    allowances: { policyFor: async () => ({ allowPrivateHosts: [], trustedOrigins: [] }) },
-    log: { warn: vi.fn() },
-    seams: {
-      testResolution: { hosts: new Map(), ports, ca: tls.cert },
-      lookup: async () => {
-        throw Error("No external resolution");
-      },
-    },
-  });
-  const guard: ExchangeGuard = {
-    alias,
-    signal: stop.signal,
-    before: vi.fn(async () => {}),
-    ready: vi.fn(() => {}),
-    read: vi.fn(async () => {}),
-    event: vi.fn(),
-  };
-  const exchange = new ReservedMultipart(
-    net,
-    virtual ? { ...config, endpoint: `https://${host}:9443`, forcePathStyle: false } : config,
-    key,
-    guard,
-  );
-  return {
-    net,
-    requests,
-    connections: () => connections,
-    ctx,
-    lease,
-    stop,
-    guard,
-    exchange,
-    ports,
-    route,
-    netConfig,
-    async [Symbol.asyncDispose]() {
-      exchange.close();
-      ctx.abort();
-      server.closeAllConnections();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    },
-  };
-}
+import {
+  config,
+  fixture,
+  gate,
+  host,
+  id,
+  key,
+  result,
+  valid,
+} from "../helpers/multipart-loopback.js";
 
 it.each(["invalid", "disconnect"])(
   "never claims or sends DELETE on %s during credential verification",
@@ -153,12 +52,14 @@ it.each(["invalid", "disconnect"])(
       await guard.start();
       expect(await exchange.create("text/plain")).toBe(id);
       guard.cancel();
+      const before = vi.spyOn(guard, "before");
       revalidate.mockImplementationOnce(async () => {
         if (mode === "invalid") throw Error("stale");
         f.requests[0]?.socket.destroy();
         await vi.waitFor(() => expect(exchange.lost).toBe(true));
       });
       await expect(exchange.abort()).rejects.toThrow();
+      await expect(before.mock.results[0]?.value).rejects.toThrow();
       expect(revalidate).toHaveBeenCalledTimes(2);
       if (mode === "disconnect") expect(exchange.lost).toBe(true);
       expect(verify).not.toHaveBeenCalledWith(true);
@@ -242,7 +143,8 @@ it.each(["dns", "policy", "claim", "connection", "deadline", "redirect", "alias"
   },
 );
 
-it.each([1, 75])("observes the smaller of the server timeout (%is) and 70s", async (seconds) => {
+// Node may retire a 1s socket immediately to account for its keep-alive buffer.
+it.each([2, 75])("observes the smaller of the server timeout (%is) and 70s", async (seconds) => {
   await using f = await fixture(valid, 200, null, seconds);
   vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
   try {
@@ -380,4 +282,226 @@ it("binds a 1024-byte ID to a virtual bucket on a nondefault TLS port", async ()
   expect(f.connections()).toBe(1);
   expect(f.requests[0]?.url).toBe("/deployment/prefix/a%20%2B%25.bin?uploads=");
   expect(f.requests[1]?.url).toContain(`?uploadId=${encodeURIComponent(full)}&`);
+});
+
+it.each([
+  "known",
+  "pending",
+  "withdrawn",
+  "lost",
+  "shutdown",
+  "healthy",
+  "completing",
+  "bad-input",
+] as const)("owns the %s Create through terminal settlement", async (kind) => {
+  const created = gate(),
+    deliver = gate(),
+    deleted = gate(),
+    ack = gate(),
+    part = gate(),
+    released = gate();
+  const alias = "object-store";
+  await using f = await fixture(valid, 200, alias, 75, 204, false, async (method) => {
+    if (method === "POST") {
+      created.open();
+      await deliver.promise;
+    }
+    if (method === "DELETE") {
+      deleted.open();
+      await ack.promise;
+    }
+  });
+  const notices = new EventTarget();
+  let validProof = true;
+  const verify = vi.fn(async () => {
+    if (!validProof) throw Error("withdrawn");
+  });
+  const finish = vi.fn(async () => {
+    released.open();
+  });
+  const profile = new DeploymentProfileLease({
+    acquire: async () => "1",
+    release: async () => {},
+    renew: async () => {},
+    reserve: async () => new CleanupReservation(verify, finish, alias, async () => {}),
+    cleanupCapacity: () => 2,
+    watchCleanup: () => ({ events: notices, ready: Promise.resolve(), close: async () => {} }),
+  } as never);
+  const pin = {
+    npm: "store",
+    version: "1",
+    integrity: "sri",
+    entry: "index.js",
+    sha256: "a",
+    treeDigest: "b",
+  };
+  await profile.start("personal_storage:store:1:sri");
+  const admission = profile.bindStorage(pin, 1, "api", {
+    serving: () => !f.ctx.signal.aborted,
+    checkGrant: async () => true,
+  });
+  const clients = new StorageClients(f.net, f.ctx.signal);
+  const owner = clients.acquire(config, config);
+  const scope = {
+    mode: "deployment",
+    role: "api",
+    invocation: "call",
+    revision: "rev",
+    lane: "lane",
+  } as const;
+  const codec = new CodecInvocation<unknown, unknown>(scope, {
+    now: () => performance.now(),
+    parentDeadline: performance.now() + 60000,
+    maxTimeoutMs: 60000,
+    maxReferences: 1,
+  });
+  const cancel = vi.fn(() => performance.now());
+  const log = { warn: vi.fn() };
+  let input!: ReadableStreamDefaultController<Uint8Array>;
+  const completing = gate(),
+    complete = gate();
+  const upload = vi.spyOn(owner.transport, "upload").mockResolvedValue("part-tag");
+  const commit = vi.spyOn(owner.transport, "complete").mockImplementation(async () => {
+    completing.open();
+    await complete.promise;
+    return "committed";
+  });
+  const binding = new StorageBinding(
+    { method: "put", key, contentType: "text/plain" },
+    config,
+    owner.transport,
+    () => !owner.stop.signal.aborted,
+    {
+      body: new ReadableStream({
+        start(c) {
+          input = c;
+        },
+        cancel() {
+          cancel();
+        },
+      }),
+    },
+    { log },
+    owner.stop.signal,
+    new CodecSinkBudget(),
+    admission,
+  );
+  const req = binding.request(codec, async () => true);
+  const step = (action: "beginMultipart" | "uploadPart" | "completeMultipart") =>
+    binding.step(codec, scope, req.handle, action, codec.signal);
+  const events: Record<string, unknown>[] = [];
+  const observe = (event: unknown) => events.push(event as Record<string, unknown>);
+  storageDiagnostics.subscribe(observe);
+  const sending = vi.spyOn(ReservedMultipart.prototype, "create");
+  const rejected = vi.fn(() => performance.now());
+  try {
+    const result = storageInvocation(binding, undefined, owner.stop.signal, async () => {
+      await step("beginMultipart");
+      part.open();
+      await step("uploadPart");
+      if (kind === "healthy" || kind === "completing") await step("completeMultipart");
+    }).catch(() => rejected());
+    await Promise.race([created.promise, result]);
+    expect(f.requests).toHaveLength(1);
+    if (kind === "known" || kind === "lost" || kind === "healthy" || kind === "completing") {
+      deliver.open();
+      await Promise.race([part.promise, result]);
+      if (kind === "lost" || kind === "healthy") {
+        const peer = f.requests[0]?.socket;
+        await new Promise<void>((resolve) => {
+          peer?.once("close", resolve);
+          peer?.destroy();
+        });
+        await vi.waitFor(() =>
+          expect((sending.mock.contexts[0] as ReservedMultipart)?.lost).toBe(true),
+        );
+      }
+    }
+    if (kind === "healthy" || kind === "completing") {
+      input.enqueue(new Uint8Array([1]));
+      input.close();
+      await Promise.race([completing.promise, result]);
+      expect(upload).toHaveBeenCalledOnce();
+      expect(commit).toHaveBeenCalledOnce();
+      if (kind === "healthy") {
+        complete.open();
+        await result;
+        expect(rejected).not.toHaveBeenCalled();
+        expect(await profile.drainStorage(1000)).toBe(true);
+        expect(finish).toHaveBeenCalledOnce();
+        expect(events.filter((e) => e.phase === "cancel" || e.phase === "terminal")).toEqual([]);
+        expect(log.warn).not.toHaveBeenCalled();
+        expect(f.requests).toHaveLength(1);
+        return;
+      }
+    }
+    const stopping = kind === "shutdown" ? profile.drainStorage(5000) : undefined;
+    if (kind === "bad-input") {
+      input.enqueue("bad" as never);
+      await vi.waitFor(() => expect(rejected).toHaveBeenCalledOnce());
+    } else if (!stopping) {
+      f.lease.abort();
+      f.ctx.abort();
+    }
+    await result;
+    expect(rejected).toHaveBeenCalledOnce();
+    if (kind !== "completing") expect(cancel).toHaveBeenCalledOnce();
+    await expect(step("uploadPart")).rejects.toThrow();
+    await binding.close();
+    await binding.close();
+    expect(events.find((e) => e.phase === "cancel")?.atMs).toBeLessThanOrEqual(
+      rejected.mock.results[0]?.value,
+    );
+    if (kind !== "completing")
+      expect(events.find((e) => e.phase === "cancel")?.atMs).toBeLessThanOrEqual(
+        cancel.mock.results[0]?.value,
+      );
+    if (kind === "withdrawn") {
+      validProof = false;
+      notices.dispatchEvent(new Event("change"));
+    }
+    deliver.open();
+    const success = kind !== "withdrawn" && kind !== "lost";
+    if (success) {
+      await Promise.race([deleted.promise, released.promise]);
+      expect(f.requests.map((r) => r.method)).toEqual(["POST", "DELETE"]);
+      expect(f.requests[0]?.socket).toBe(f.requests[1]?.socket);
+      expect(finish).not.toHaveBeenCalled();
+      ack.open();
+    }
+    await released.promise;
+    if (stopping) expect(await stopping).toBe(true);
+    complete.open();
+    await vi.waitFor(() => expect(admission.owners?.size).toBe(0));
+    expect(finish).toHaveBeenCalledOnce();
+    expect(f.connections()).toBe(1);
+    expect(f.requests).toHaveLength(success ? 2 : 1);
+    const reserved = events.find((e) => e.phase === "reserved");
+    expect(events.filter((e) => e.phase === "terminal")).toEqual([
+      expect.objectContaining({
+        action: "multipartCleanup",
+        uploadSeq: reserved?.uploadSeq,
+        createDispatched: true,
+        httpStatus: success ? 204 : 0,
+        claimed: success,
+        handedOff: success,
+        acknowledged: success,
+        ...(kind === "lost" && { reason: "connection_lost" }),
+      }),
+    ]);
+    expect(events.find((e) => e.action === "beginMultipart")?.uploadSeq).toBe(reserved?.uploadSeq);
+    expect(
+      log.warn.mock.calls.filter(([msg]) => msg === "Object storage multipart cleanup failed"),
+    ).toHaveLength(success ? 0 : 1);
+    expect(JSON.stringify(events)).not.toMatch(/opaque|deployment|test-secret|storage.example/);
+  } finally {
+    complete.open();
+    ack.open();
+    deliver.open();
+    f.ctx.abort();
+    codec.close();
+    sending.mockRestore();
+    storageDiagnostics.unsubscribe(observe);
+    await profile.stop(false);
+  }
 });

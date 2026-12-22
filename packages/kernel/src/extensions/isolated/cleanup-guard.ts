@@ -128,6 +128,7 @@ export class CleanupGuard implements ExchangeGuard {
   private verified = -1;
   private started = false;
   private finished = false;
+  private settling = false;
   private complete!: () => void;
   readonly done = new Promise<void>((resolve) => {
     this.complete = resolve;
@@ -209,7 +210,7 @@ export class CleanupGuard implements ExchangeGuard {
     this.arm();
   }
   private refresh() {
-    if (this.signal.aborted || this.checking) return;
+    if (this.settling || this.signal.aborted || this.checking) return;
     clearTimeout(this.periodic);
     const run = async () => {
       do {
@@ -217,6 +218,7 @@ export class CleanupGuard implements ExchangeGuard {
         const version = this.revision;
         const fresh = horizon(100);
         await untilAborted(this.reservation.check(), this.signal);
+        if (this.settling) return;
         this.current();
         if (fresh() <= 0) throw new CleanupFenceError();
         if (version !== this.revision) continue;
@@ -228,7 +230,9 @@ export class CleanupGuard implements ExchangeGuard {
       } while (!this.signal.aborted);
     };
     this.checking = run()
-      .catch(this.fail)
+      .catch(() => {
+        if (!this.settling) this.fail();
+      })
       .finally(() => {
         this.checking = undefined;
         if (this.verified !== this.revision && !this.signal.aborted) this.refresh();
@@ -288,6 +292,27 @@ export class CleanupGuard implements ExchangeGuard {
       this.verified !== this.revision
     )
       throw new CleanupFenceError();
+  }
+  // After socket close no further proof can authorize I/O. Stop periodic reads
+  // before deleting the attempt, but keep release within the same drain budget.
+  async settle() {
+    this.settling = true;
+    clearTimeout(this.periodic);
+    const release = this.reservation.finish();
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        release,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new CleanupFenceError()),
+            Math.max(0, Math.min(1000, this.left())),
+          );
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
   finish(clean: boolean) {
     if (this.finished) return;
