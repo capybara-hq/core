@@ -391,6 +391,7 @@ async function cancelTransfers(
     stage("mark B");
     expect(await b.ask("mark")).toBe(true);
     stage("revoke A");
+    if (control?.mode === "held") gates.beginHeldWindow();
     const sent = performance.now();
     expect(await a.ask("revoke", revision)).toBe(200);
 

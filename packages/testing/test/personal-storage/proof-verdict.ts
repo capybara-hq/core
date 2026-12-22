@@ -7,11 +7,23 @@ import type { TraceSlot } from "./proof-schema.ts";
 type Evidence = Awaited<ReturnType<typeof inspectRoles>>;
 export function checkGate(
   mode: Injection,
-  { gate, wire, inspection, failures, create }: FailedControl,
+  { gate, wire, inspection, failures, create, heldOrder }: FailedControl,
 ) {
   const issues: string[] = [];
   const early = mode === "initial",
     sent = Number(mode === "held");
+  if (
+    mode === "held" &&
+    (!heldOrder ||
+      !(
+        heldOrder.responseMs >= 0 &&
+        heldOrder.responseMs < 5000 &&
+        heldOrder.responseMs <= heldOrder.closeMs &&
+        heldOrder.closeMs <= heldOrder.releaseMs &&
+        Number.isFinite(heldOrder.releaseMs)
+      ))
+  )
+    issues.push("held_order");
   const expected = ["abort replies", "gate", "residue", "terminal A", "wire"];
   if (failures.size !== expected.length || !expected.every((key) => failures.has(key)))
     issues.push("acceptance");

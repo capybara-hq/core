@@ -161,10 +161,15 @@ function proofMatches(mode: Control, s: TraceSlot, sent: boolean, unclean: boole
       f.states.revalidate === "pending"
     );
   return (
-    p.refresh.counts.start === 1 &&
-    [p.refresh.first, p.revalidate.first].every(
+    !!s.trace.idBoundary &&
+    !s.trace.proofBroken &&
+    p.refresh.counts.start === s.trace.idBoundary.completed + 1 &&
+    p.refresh.counts.accepted === s.trace.idBoundary.completed &&
+    p.refresh.counts.committed === p.refresh.counts.start &&
+    [p.refresh.latest, p.revalidate.first].every(
       (r) =>
         r?.committed !== undefined &&
+        r.outcome === "ok" &&
         r.returned !== undefined &&
         r.returned <= s.trace.settlement.ms &&
         (r.consumed === undefined || r.consumed >= s.trace.settlement.ms),

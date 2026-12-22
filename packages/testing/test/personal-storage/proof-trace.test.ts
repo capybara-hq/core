@@ -152,12 +152,20 @@ it("preserves independent release, removal and drain mismatches", () => {
     expect.arrayContaining(["pending.release", "known.removal", "local_drain", "pg_drain"]),
   );
 });
-function pending(earlier = false) {
+function pending(earlier = false, prior: "none" | "before" | "after" | "overlap" = "none") {
   const t = new ProofTrace();
   t.cancel(base);
   const complete = t.start("initial", base);
   for (const edge of ["bodyOk", "committed", "returned", "consumed", "accepted"] as const)
     complete(edge, base + 5);
+  if (prior === "after") t.bound(base + 6.1);
+  if (prior !== "none") {
+    const mark = t.start("refresh", base + 6.1, "notification");
+    if (prior === "overlap") t.bound(base + 6.2);
+    for (const edge of ["bodyOk", "committed", "returned", "consumed", "accepted"] as const)
+      mark(edge, base + 6.2);
+  }
+  if (prior === "none" || prior === "before") t.bound(base + 6.2);
   for (const phase of ["revalidate", "refresh"] as const) {
     if (earlier && phase === "refresh") {
       const prior = t.start("refresh", base + 20, "notification");
@@ -753,4 +761,24 @@ it("rejects a complete disconnect report stripped of both frozen offsets", () =>
   delete trace.withdrawalDisconnect;
   delete trace.withdrawalConsumedAtDisconnect;
   expect(projectTrace("A", data)).toEqual({ error: "malformed" });
+});
+
+it.each(["before", "after", "overlap"] as const)(
+  "freezes the refresh count at ID binding (%s)",
+  (prior) => {
+    const data = packet();
+    data.slots.pending.trace = pending(false, prior);
+    const issues = checkControl("held", "A", data, "pending");
+    if (prior === "before") expect(issues).toEqual([]);
+    else expect(issues.length).toBeGreaterThan(0);
+  },
+);
+it("does not borrow a pre-ID commit for the first post-ID refresh", () => {
+  const data = packet();
+  const trace = pending(false, "before");
+  data.slots.pending.trace = trace;
+  if (!trace.phases.refresh.latest) throw Error("Missing held refresh");
+  delete trace.phases.refresh.latest.committed;
+  trace.phases.refresh.counts.committed--;
+  expect(checkControl("held", "A", data, "pending")).toContain("pending.proof");
 });

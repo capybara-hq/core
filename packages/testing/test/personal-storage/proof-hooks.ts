@@ -58,6 +58,7 @@ export function instrument(target: Target, source: string) {
       break;
     case "extensions/isolated/multipart-owner.js":
       before('this.publish("reserved", performance.now());', "__proof.bind(this.guard);");
+      after("this.bound = true;", "__proof.bound(this.guard);");
       before("this.guard.cancel();", "__proof.cancel(this.guard,at);");
       replace(
         "acknowledged = (await untilAborted(exchange.abort(), guard.signal)) === 204;",

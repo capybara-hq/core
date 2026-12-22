@@ -1,5 +1,8 @@
+import { EventEmitter } from "node:events";
+import type { Socket } from "node:net";
 import { expect, it, vi } from "vitest";
 import type { FailedControl } from "./acceptance.js";
+import { MultipartGates } from "./gates.ts";
 import { Control, type Holder, type Injection, withdraw } from "./proof-control.ts";
 import { PassiveProbe } from "./proof-runtime.ts";
 import { type Lock, pairedWait, Sampler } from "./proof-sample.ts";
@@ -92,9 +95,11 @@ it("holds only pending successful results through the settlement snapshot", asyn
       })
       .then(() => log.push(label));
   await run("known", "refresh");
+  await run("pending", "refresh");
+  control.bound();
   const work = [run("pending", "revalidate"), run("pending", "refresh")];
   await Promise.resolve();
-  expect(log).toEqual(["refresh", "known", "revalidate", "refresh"]);
+  expect(log).toEqual(["refresh", "known", "refresh", "pending", "revalidate", "refresh"]);
   control.settle("pending");
   await Promise.all(work);
   expect(log.slice(-2)).toEqual(["pending", "pending"]);
@@ -154,24 +159,30 @@ it("binds both queued readers to the actual control session in a single sample",
   ).toBe(false);
 });
 
-it.each(["initial", "pair"] as const)("rejects %s expiry without the lock sample", async (mode) => {
-  const { control } = fixture(mode);
-  control.arm();
-  control.revoked();
-  for (const l of both) control.verified(l);
-  const tasks = both.map((l) =>
-    control.run(l, mode === "initial" ? "initial" : "revalidate", async () => {}),
-  );
-  if (mode === "initial") tasks.push(control.run("known", "revalidate", async () => {}));
-  await Promise.all(tasks);
-  for (const l of both) control.expired(l);
-  expect((await control.stop()).result).toBe("missed");
-});
+it.each(["initial", "pair"] as const)(
+  "rejects %s when the lock sample returns after first expiry",
+  async (mode) => {
+    const { control } = fixture(mode);
+    control.arm();
+    control.revoked();
+    for (const l of both) control.verified(l);
+    const tasks = both.map((l) =>
+      control.run(l, mode === "initial" ? "initial" : "revalidate", async () => {}),
+    );
+    if (mode === "initial") tasks.push(control.run("known", "revalidate", async () => {}));
+    await Promise.all(tasks);
+    control.expired("pending");
+    control.sampled(); // A poll started earlier may finish only now.
+    control.expired("known");
+    expect((await control.stop()).result).toBe("missed");
+  },
+);
 
 it("does not count a held credential alone or a late refresh as a successful injection", async () => {
   const { control } = fixture("held");
   control.arm();
   control.revoked();
+  control.bound();
   const work = control.run("pending", "revalidate", async () => {});
   await Promise.resolve();
   control.settle("pending");
@@ -296,6 +307,12 @@ it.each(["initial", "pair", "held", "withdrawal"] as const)(
         responseFailures: 0,
       },
     } as unknown as FailedControl;
+    if (held) {
+      expect(checkGate(mode, original)).toContain("held_order");
+      original.heldOrder = { responseMs: 5010, closeMs: 5020, releaseMs: 5030 };
+      expect(checkGate(mode, original)).toContain("held_order");
+      original.heldOrder = { responseMs: 20, closeMs: 5001, releaseMs: 5030 };
+    }
     expect(checkGate(mode, original)).toEqual([]);
     if (!original.gate || !original.inspection?.pending) throw Error("Missing fixture");
     original.gate.stage = "reject A";
@@ -356,3 +373,41 @@ it("does not attribute the independent admin transaction to the waiting upload",
     spy.mockRestore();
   }
 });
+
+it.each(["ok", "close-first", "late", "deadline", "opened", "other", "wrong-id", "dead"] as const)(
+  "freezes the matched socket order for a held 204 (%s)",
+  async (order) => {
+    const gates = new MultipartGates();
+    const url = new URL("https://test.invalid/revoke/partial.bin?uploadId=id");
+    gates.arm(url.pathname, "/pending");
+    const socket = Object.assign(new EventEmitter(), {
+      destroyed: false,
+      readable: true,
+      writable: true,
+      readableEnded: false,
+    }) as Socket;
+    await gates.created(url, socket, "id");
+    const clock = vi.spyOn(performance, "now").mockReturnValue(100);
+    try {
+      gates.beginHeldWindow();
+      if (order === "wrong-id") url.searchParams.set("uploadId", "other");
+      gates.request(order === "other" ? ({} as Socket) : socket, "DELETE", url);
+      if (order === "close-first") socket.emit("close");
+      if (order === "dead") Reflect.set(socket, "destroyed", true);
+      clock.mockReturnValue(order === "late" ? 5110 : order === "deadline" ? 5100 : 5099.99);
+      const response = gates.holdReply(url, 204);
+      if (order === "opened") gates.releaseAll();
+      clock.mockReturnValue(5120);
+      socket.emit("close");
+      clock.mockReturnValue(5130);
+      gates.releaseAll();
+      await response;
+      if (order === "ok")
+        expect(gates.heldOrder()).toMatchObject({ closeMs: 5020, releaseMs: 5030 });
+      else expect(gates.heldOrder()).toBeUndefined();
+    } finally {
+      clock.mockRestore();
+      gates.releaseAll();
+    }
+  },
+);

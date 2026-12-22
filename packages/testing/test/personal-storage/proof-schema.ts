@@ -131,6 +131,7 @@ const trace = z
     proofBroken: z.boolean(),
     coveredBudget: z.boolean(),
     releaseBeforeRemoval: z.boolean(),
+    idBoundary: z.strictObject({ ms, completed: count }).optional(),
     withdrawalConfirmed: ms.optional(),
     withdrawalDisconnect: ms.optional(),
     withdrawalConsumedAtDisconnect: ms.optional(),
@@ -152,6 +153,22 @@ const trace = z
         latest.committed === undefined ||
         latest.returned !== undefined ||
         t.settlement.states[k] !== "pending"
+      )
+        return false;
+    }
+    if (t.idBoundary) {
+      const { ms: at, completed } = t.idBoundary;
+      const { counts, first, latest, completed: prior } = p.refresh;
+      if (
+        p.initial.first?.accepted === undefined ||
+        p.initial.first.accepted > at ||
+        !ordered(at, p.revalidate.first?.start, t.settlement.ms) ||
+        counts.accepted < completed ||
+        (completed > 0 && (first?.accepted === undefined || first.accepted > at)) ||
+        (counts.start === completed + 1 && latest && latest.start < at) ||
+        (counts.accepted === completed &&
+          completed > 0 &&
+          (prior?.accepted === undefined || prior.accepted > at))
       )
         return false;
     }

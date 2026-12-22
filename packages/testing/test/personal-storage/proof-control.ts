@@ -141,6 +141,7 @@ export class Control {
   private started = false;
   private locked = false;
   private seen = false;
+  private idBound = false;
   private closing: Promise<void> | undefined;
   private result: Result = "missed";
   constructor(
@@ -170,8 +171,13 @@ export class Control {
     this.proofs.add(label);
     this.advance();
   }
+  bound() {
+    this.idBound = true;
+  }
   sampled() {
-    if (this.locked && !this.closing) this.seen = true;
+    // The two readers can stay blocked in PG after the guard stops waiting.
+    // Only a sample delivered before either expiry can establish causality.
+    if (this.locked && !this.closing && this.expiredProofs.size === 0) this.seen = true;
   }
   private advance() {
     if (!this.whole || this.started || this.closing || this.mode === "held") return;
@@ -209,10 +215,7 @@ export class Control {
     if (this.closing) return call();
     if (this.mode === "held") {
       if (label !== "pending" || (phase !== "refresh" && phase !== "revalidate")) return call();
-      // Revalidation is entered only after the owner has bound the returned ID.
-      // Never delay a refresh that the Create itself still needs.
-      if (phase === "revalidate") this.captures.add(label);
-      else if (!this.captures.has(label)) return call();
+      if (!this.idBound) return call();
       return call().then(async (value) => {
         if (!this.closing) this.returned.add(phase);
         await this.gate;

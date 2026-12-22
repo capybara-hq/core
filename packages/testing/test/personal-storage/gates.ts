@@ -33,6 +33,37 @@ function trace(): AbortTrace {
 
 // Only the gateway sees the opaque IDs and actual downstream socket objects.
 export class MultipartGates {
+  // Opt in only for the isolated held-reply control. Use one gateway
+  // clock from before revoke, conservatively earlier than owner cancel.
+  private window?: {
+    socket: Socket;
+    start: number;
+    response?: number;
+    close?: number;
+    release?: number;
+  };
+  beginHeldWindow() {
+    const socket = this.known && this.creates.get(this.known)?.socket;
+    if (!socket || socket.destroyed || this.window) throw Error("Missing known connection");
+    this.window = { socket, start: performance.now() };
+    const w = this.window;
+    socket.once("close", () => {
+      if (w.response !== undefined && w.release === undefined && this.blocked.has("known"))
+        w.close = performance.now() - w.start;
+    });
+  }
+  heldOrder() {
+    const w = this.window;
+    if (
+      !w ||
+      w.response === undefined ||
+      w.close === undefined ||
+      w.release === undefined ||
+      !(0 <= w.response && w.response < 5000 && w.response <= w.close && w.close <= w.release)
+    )
+      return;
+    return { responseMs: w.response, closeMs: w.close, releaseMs: w.release };
+  }
   private readonly creates = new Map<string, { socket: Socket; id: string }>();
   private readonly traces = { known: trace(), pending: trace(), lost: trace() };
   private label(url: URL): Reply | undefined {
@@ -161,6 +192,22 @@ export class MultipartGates {
     if (label === "lost") return;
     if (this.blocked.has(label)) this.invalid = true;
     this.blocked.add(label);
+    const w = this.window;
+    if (
+      w &&
+      label === "known" &&
+      status === 204 &&
+      event.responses === 1 &&
+      event.deletes === 1 &&
+      event.sameSocket &&
+      event.matched &&
+      w.release === undefined &&
+      !w.socket.destroyed &&
+      !w.socket.readableEnded &&
+      w.socket.readable &&
+      w.socket.writable
+    )
+      w.response = performance.now() - w.start;
     await this.replies[label].promise;
     this.blocked.delete(label);
   }
@@ -171,6 +218,8 @@ export class MultipartGates {
     this.delivery.resolve();
   }
   acknowledge(label: "known" | "pending") {
+    if (label === "known" && this.window)
+      this.window.release ??= performance.now() - this.window.start;
     this.replies[label].resolve();
   }
   releaseAll() {

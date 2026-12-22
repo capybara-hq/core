@@ -147,6 +147,13 @@ export class PassiveProbe {
     this.guards.set(guard, item);
     this.next = undefined;
   }
+  bound(guard: Guard) {
+    if (this.injection !== "held") return;
+    const s = this.guards.get(guard);
+    if (s?.label !== "pending" || !s.started) return;
+    s.trace.bound(now());
+    this.control?.bound();
+  }
   cancel(guard: Guard, at: number) {
     const s = this.guards.get(guard);
     if (!s) return;

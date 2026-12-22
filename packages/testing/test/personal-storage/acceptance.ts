@@ -223,6 +223,7 @@ export function operator(s3: TestS3, orgId: string, gates: MultipartGates) {
 type ReplicaName = "A" | "B";
 type Inspection = Awaited<ReturnType<ReturnType<typeof operator>["inspect"]>>;
 export type FailedControl = {
+  heldOrder: ReturnType<MultipartGates["heldOrder"]>;
   error: Error;
   failures: ReadonlySet<string>;
   gate: ReturnType<typeof gateEvidence> | undefined;
@@ -404,7 +405,9 @@ export async function collectEvidence(steps: Observations) {
     await collect("operator dispose", steps.dispose);
   }
   if (failures.size || !result) {
+    const heldOrder = steps.record ? gates.heldOrder() : undefined;
     const diagnostic = {
+      ...(heldOrder && { heldOrder }),
       gate,
       beforeRelease,
       final: {
@@ -422,6 +425,7 @@ export async function collectEvidence(steps: Observations) {
       `Multipart acceptance failed (${[...failures].sort().join(", ")})\n${JSON.stringify(diagnostic)}`,
     );
     steps.record?.({
+      heldOrder,
       error,
       failures,
       gate,

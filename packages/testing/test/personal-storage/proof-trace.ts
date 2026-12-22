@@ -89,6 +89,26 @@ export class ProofTrace {
   private broken = false;
   private coveredBudget = false;
   private releaseBeforeRemoval = false;
+  private idBoundary?: { ms: number; completed: number };
+  bound(at: number) {
+    // Only the owner can mark ID delivery. Freeze before any post-ID work,
+    // including a refresh that runs before DELETE revalidation begins.
+    const { counts, latest } = this.phases.refresh;
+    if (
+      this.idBoundary ||
+      this.failure ||
+      this.settlement ||
+      this.phases.revalidate.first ||
+      this.phases.initial.first?.accepted === undefined ||
+      this.phases.initial.first.accepted > at ||
+      counts.start !== counts.accepted ||
+      (latest && (latest.accepted === undefined || latest.accepted > at))
+    ) {
+      this.incomplete = true;
+      return;
+    }
+    this.idBoundary = { ms: at, completed: counts.accepted };
+  }
   private withdrawalConfirmed?: number;
   private deniedNotification?: Round;
   private disconnectSeen = false;
@@ -303,6 +323,9 @@ export class ProofTrace {
       proofBroken: this.broken,
       coveredBudget: this.coveredBudget,
       releaseBeforeRemoval: this.releaseBeforeRemoval,
+      ...(this.idBoundary && {
+        idBoundary: { ...this.idBoundary, ms: offset(this.idBoundary.ms) },
+      }),
       ...(this.withdrawalConfirmed !== undefined && {
         withdrawalConfirmed: offset(this.withdrawalConfirmed),
       }),
