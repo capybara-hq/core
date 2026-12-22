@@ -60,6 +60,18 @@ describe("auxiliary execution",()=>{
     expect(bills).toHaveLength(reply==="disabled"?0:1);
     if(reply==="timeout") expect(bills[0]?.payload).toMatchObject({purpose:"loop_check",inputTokens:15,outputTokens:2});
   });
+  it("does not bill when stopped during intent persistence", async () => {
+    const {deps,rows}=fixture();
+    const controller=new AbortController();
+    const append=deps.eventLog.append;
+    deps.eventLog.append=async (id,events)=>{
+      const result=await append(id,events);
+      controller.abort();
+      return result;
+    };
+    expect(await checkProgress(deps,{...ctx,signal:controller.signal},2,"[]")).toBe(false);
+    expect(rows.some(e=>e.type==="usage")).toBe(false);
+  });
   it("never resends an intent with an uncertain outcome",async()=>{
     const {rows,chat,run}=fixture();
     rows.push({type:"loop_check",idemKey:"loop_check:r:2",payload:{phase:"dispatch"}});

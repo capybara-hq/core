@@ -80,6 +80,9 @@ export async function checkProgress(deps:CheckDeps,ctx:LoopContext,step:number,s
           params:request.params ?? {},maxOutputTokens:request.maxOutputTokens
         }}]);
         writingIntent=false;
+        // Cancellation while the intent committed means the stream never opened.
+        // Throw here, outside the transport's estimated-usage failure path.
+        bounded.signal.throwIfAborted();
         sentAt=Date.now();
       }
     });
@@ -109,7 +112,7 @@ export async function checkProgress(deps:CheckDeps,ctx:LoopContext,step:number,s
   if (bill) {
     const {provider,model,usage}=bill;
     events.push({type:"usage",runId,idemKey:key+":usage",payload:{step,provider,model,...usage,purpose:"loop_check"}});
-    if(scope && deps.hooks) fireObserve(deps.hooks,"model.response",{
+    if(scope && deps.hooks && !ctx.signal.aborted) fireObserve(deps.hooks,"model.response",{
       ...scope,provider,model,purpose:"loop_check",step,attempt:1,
       outcome:reply?"ok":"failed",content:reply?.content??[],stopReason:reply?.stopReason??null,
       usage:reply?.usage??null,latencyMs:Date.now()-sentAt,
