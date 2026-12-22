@@ -1533,6 +1533,7 @@ async function captureIsolated(
       answerMarginMs: host.margin(),
       queuedAt,
       now: () => now("end"),
+      uploadNow: async () => (await transitClock(() => redis.time()))("end"),
       requestId: () => id,
       current: async () => {
         await check();

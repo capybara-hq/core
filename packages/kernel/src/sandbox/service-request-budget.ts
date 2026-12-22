@@ -1,5 +1,14 @@
 import { DeviceAccessError } from "@capybara-hq/plugin-sdk";
 
+/**
+ * The longest the machine works on one service start before it answers (packages/device
+ * `services/supervisor.ts`): a host service start is bounded by `HOST_SERVICE_START_TIMEOUT_MS`
+ * (30 s), a sandbox service by its ready wait `SERVICE_READY_TIMEOUT_MS` (15 s). An `ifRunning`
+ * ensure starts nothing and only reapplies the rules.
+ */
+export const HOST_SERVICE_START_MACHINE_MS = 30_000;
+export const SERVICE_START_MACHINE_MS = 15_000;
+
 /** Same machine bound as packages/device/src/services/ops.ts. */
 export const SERVICE_REQUEST_MAX_MS = 600_000;
 export const SERVICE_REQUEST_TIMEOUT_TEXT =

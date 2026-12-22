@@ -30,7 +30,12 @@ import { linkSignals } from "../../linked-signal.js";
 import { untilAborted } from "../../until-aborted.js";
 import type { BoundDeviceCall } from "../provider-dispatch.js";
 import { LOCAL_DEVICE_PROVIDER } from "../providers.js";
-import { SERVICE_REQUEST_MAX_MS, ServiceRequestBudgetError } from "../service-request-budget.js";
+import {
+  HOST_SERVICE_START_MACHINE_MS,
+  SERVICE_REQUEST_MAX_MS,
+  SERVICE_START_MACHINE_MS,
+  ServiceRequestBudgetError,
+} from "../service-request-budget.js";
 import type { DeviceMethod, DeviceTransport, ProcessIdentity, StopTransport } from "./contracts.js";
 
 interface Route {
@@ -59,6 +64,8 @@ export interface LocalGateway extends Route {
   requestId: () => string;
   queuedAt: number;
   now: () => number;
+  /** Long uploads can outlive the first transit clock sample. */
+  uploadNow?: () => Promise<number>;
   /** Each inert piece gets a new one-use capture. Only the original capture may start a service. */
   captureUpload?: (remainingMs: number) => Promise<{ gateway: LocalGateway; dispose: () => void }>;
   openStream?: sdk.DialInChannel["openStream"];
@@ -491,15 +498,6 @@ function build(
   }
 }
 
-/**
- * The longest the machine works on one service start before it answers (packages/device
- * `services/supervisor.ts`): a host service start is bounded by `HOST_SERVICE_START_TIMEOUT_MS`
- * (30 s), a sandbox service by its ready wait `SERVICE_READY_TIMEOUT_MS` (15 s). An `ifRunning`
- * ensure starts nothing and only reapplies the rules.
- */
-export const HOST_SERVICE_START_MACHINE_MS = 30_000;
-export const SERVICE_START_MACHINE_MS = 15_000;
-
 /** How long the machine may work on `c` before it answers; undefined for a bounded quick act. */
 function machineWorkMs(c: DeviceCall): number | undefined {
   switch (c.method) {
@@ -713,7 +711,17 @@ export function prepareLocal(call: BoundDeviceCall, options: Options): Prepared 
               capture.dispose();
             }
           }
-          const budget = staged ? remaining() : admitted;
+          let budget = admitted;
+          if (staged) {
+            // The relay expires this item at queuedAt + admitted, even when
+            // preparing the original ticket took time before staging began.
+            const now = g.uploadNow ? await g.uploadNow() : g.now();
+            active();
+            signal.throwIfAborted();
+            const elapsed = now - g.queuedAt;
+            if (!Number.isSafeInteger(elapsed) || elapsed < 0) refuse();
+            budget = Math.min(remaining(), admitted - elapsed);
+          }
           if (budget < 1) refuse();
           // The send budget can be shorter than the admitted one near the parent deadline:
           // the command and its answer must still fit, before any frame leaves.

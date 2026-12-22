@@ -13,8 +13,10 @@ import {
 import { parseDeviceFrame, parseDeviceServiceRules } from "@capybara-hq/plugin-sdk/device-protocol";
 import { z } from "zod";
 import {
+  HOST_SERVICE_START_MACHINE_MS,
   SERVICE_REQUEST_MAX_MS,
   SERVICE_REQUEST_OVERHEAD_MS,
+  SERVICE_START_MACHINE_MS,
 } from "../sandbox/service-request-budget.js";
 import { SERVICE_SPEC_MAX_FILES, serviceSpecIssue } from "../sandbox/service-spec.js";
 
@@ -535,6 +537,14 @@ export function isolatedWorkBody(body: unknown) {
   const parsed = parseDeviceFrame(body, "req");
   if (!(ISOLATED_WORK_OPS as readonly string[]).includes(parsed.op)) malformed();
   return JSON.parse(JSON.stringify(parsed)) as Extract<typeof parsed, { op: IsolatedWorkOp }>;
+}
+
+/** A queued launch still needs its readiness window and the relay answer margin. */
+export function stagedLaunchFits(item: IsolatedItem, now: number, answerMarginMs: number) {
+  const { body } = item.request;
+  if (!isRecord(body) || body.op !== "service.ensure" || body.upload === undefined) return true;
+  const readiness = body.host === true ? HOST_SERVICE_START_MACHINE_MS : SERVICE_START_MACHINE_MS;
+  return now >= item.queuedAt && item.expiresAt - now >= readiness + answerMarginMs;
 }
 
 export function isolatedFrame({ id, request, queuedAt, expiresAt }: IsolatedItem, sendAt?: number) {
