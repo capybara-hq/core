@@ -268,26 +268,30 @@ describe("Board", () => {
     const { container } = board();
     const surface = () => container.querySelector('[data-part="board"]') as HTMLElement;
     const t1 = cardEl(container, "t1");
-    // a mouse: past 6 px the card is held
-    fireEvent.mouseDown(t1, { button: 0, clientX: 10, clientY: 10 });
-    fireEvent.mouseMove(document, { clientX: 14, clientY: 10 });
-    expect(surface().dataset.dragging).toBeUndefined();
-    fireEvent.mouseMove(document, { clientX: 30, clientY: 10 });
-    expect(surface().dataset.dragging).toBe("pointer");
-    fireEvent.mouseUp(document, { clientX: 30, clientY: 10 });
-    // a swipe: the finger moves at once, no drag starts
-    fireEvent.touchStart(cardEl(container, "t1"), { touches: [{ clientX: 10, clientY: 10 }] });
-    // (touch events stay on the element the touch started on)
-    fireEvent.touchMove(cardEl(container, "t1"), { touches: [{ clientX: 60, clientY: 10 }] });
-    fireEvent.touchEnd(cardEl(container, "t1"), { touches: [] });
-    expect(surface().dataset.dragging).toBeUndefined();
-    // a press held 250 ms in place: the card is held
     vi.useFakeTimers();
     try {
+      // a mouse: past 6 px the card is held
+      fireEvent.mouseDown(t1, { button: 0, clientX: 10, clientY: 10 });
+      fireEvent.mouseMove(document, { clientX: 14, clientY: 10 });
+      expect(surface().dataset.dragging).toBeUndefined();
+      fireEvent.mouseMove(document, { clientX: 30, clientY: 10 });
+      expect(surface().dataset.dragging).toBe("pointer");
+      fireEvent.mouseUp(document, { clientX: 30, clientY: 10 });
+      // a swipe: the finger moves at once, no drag starts
+      fireEvent.touchStart(cardEl(container, "t1"), { touches: [{ clientX: 10, clientY: 10 }] });
+      // (touch events stay on the element the touch started on)
+      fireEvent.touchMove(cardEl(container, "t1"), { touches: [{ clientX: 60, clientY: 10 }] });
+      fireEvent.touchEnd(cardEl(container, "t1"), { touches: [] });
+      expect(surface().dataset.dragging).toBeUndefined();
+      // a press held 250 ms in place: the card is held
       fireEvent.touchStart(cardEl(container, "t1"), { touches: [{ clientX: 10, clientY: 10 }] });
       act(() => vi.advanceTimersByTime(250));
       expect(surface().dataset.dragging).toBe("pointer");
       fireEvent.touchEnd(cardEl(container, "t1"), { touches: [] });
+      // Let the drag sensors remove their document click guards before the next test.
+      act(() => {
+        vi.runOnlyPendingTimers();
+      });
     } finally {
       vi.useRealTimers();
     }
