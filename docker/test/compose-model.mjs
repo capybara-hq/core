@@ -18,7 +18,10 @@ async function echo(request, response) {
     // Server finish says nothing about delivery to the caller.
     response.once("finish", () => {
       const code = response.statusCode;
-      appendFileSync("/tmp/model-count", code === 200 ? "200\n" : code === 400 ? "400\n" : "other\n");
+      appendFileSync(
+        "/tmp/model-count",
+        code === 200 ? "200\n" : code === 400 ? "400\n" : "other\n",
+      );
     });
     if (!valid) {
       response.writeHead(400).end();
