@@ -270,6 +270,8 @@ export {
   secretMarkMismatches,
   unbrokeredSecretFields,
 } from "./extensions/isolated/admission.js";
+// Isolation load harness only: `createRpcBudget` and the stream codec of the transport comparison.
+export { writeModelStream } from "./extensions/isolated/child-streams.js";
 // The load harness resolves a bound provider and measures events at the runtime boundary.
 export { isIsolatedPoint } from "./extensions/isolated/cold-start.js";
 // Isolation load harness only. These diagnostics have no API stability guarantee.
@@ -326,7 +328,7 @@ export {
 } from "./extensions/isolated/path-bench.js";
 // Isolation load harness only: the adaptive cap's provisional constants, reported by 2.7a.
 export { CAP_DECREASE, CAP_FLOOR, CAP_INCREASE } from "./extensions/isolated/principal-cap.js";
-export { IsolatedRpcPeer } from "./extensions/isolated/rpc.js";
+export { createRpcBudget, IsolatedRpcPeer } from "./extensions/isolated/rpc.js";
 export {
   // Isolation load harness only (#2245): a failed lane start probe reports the child's reason.
   childErrorDetail,
@@ -336,6 +338,11 @@ export {
   type RpcFrame,
   readFrameHeader,
 } from "./extensions/isolated/rpc-frame.js";
+export {
+  recordEncoder,
+  type StreamConsumer,
+  type StreamHandler,
+} from "./extensions/isolated/rpc-stream.js";
 // Isolation load harness only (#1519): the lane start probe starts a sandbox through the guard
 // as a lane start does.
 export { startExtensionSandbox } from "./extensions/isolated/sandbox.js";
