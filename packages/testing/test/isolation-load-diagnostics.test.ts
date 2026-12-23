@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { kernelTiming, type Sample } from "../src/isolation-load/driver.js";
 import { RpcFrameAggregator } from "../src/isolation-load/kernel-io-trace.js";
-import { summarizePreflight } from "../src/isolation-load/kernel-trace.js";
+import { renderPreflight, summarizePreflight } from "../src/isolation-load/kernel-trace.js";
 import { type LaneCpuSample, summarizeLaneCpu } from "../src/isolation-load/lane-cpu.js";
 import {
   callResiduals,
@@ -628,6 +628,11 @@ describe("isolation load kernel trace (plan 2.2h step 0)", () => {
       [0, "member", "cold", 0, 1],
       [1, "member", "warm", 1, 0],
     ]);
-    expect(rows[0]?.heldMs.p95).toBe(2);
+    expect(rows[0]?.totalMs.p95).toBe(2);
+    const lines: string[] = [];
+    renderPreflight(lines, rows);
+    expect(lines.join("\n")).toContain("Total preflight p95");
+    expect(lines.join("\n")).toContain("including slot acquisition");
+    expect(lines.join("\n")).not.toContain("all held");
   });
 });

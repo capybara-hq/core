@@ -1774,7 +1774,7 @@ async function bind(
     const invoke = async (): Promise<T> => {
       // Reserve against the same callback quota before decrypted config or grant queries can queue.
       let releaseAdmission: () => void;
-      // Diagnostics only: the preflight's hold time or refusal, for the load harness.
+      // Diagnostics only: the preflight's total time or refusal, for the load harness.
       const preflightTrace = setupCheck ? undefined : tracePreflight(dispatchCall?.callId);
       // Diagnostics only (#1519): the preflight's path stages and the kernel's own PostgreSQL
       // round trips in it, for the load harness; nothing without a subscriber. A call without a
@@ -1814,6 +1814,7 @@ async function bind(
               : { laneClass: control ? "control" : "standard", mode, role, orgId },
             error.reason,
             error.limit,
+            error.preflightCause,
           );
         }
         throw error;
