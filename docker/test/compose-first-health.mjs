@@ -33,38 +33,45 @@ function docker(args) {
 }
 
 function time(value) {
-  if (!/^20\d\d-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/.test(value)) throw Error();
+  if (!/^20\d\d-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/.test(value)) return;
   const ms = Date.parse(value);
-  if (!Number.isFinite(ms) || new Date(ms).toISOString().slice(0, 19) !== value.slice(0, 19))
-    throw Error();
-  return ms;
+  if (Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 19) === value.slice(0, 19))
+    return ms;
+}
+
+function unavailable(reason) {
+  return { probes: "unavailable", reason };
 }
 
 function summary(line) {
   const [origin, state, restarts, status, count, ...entries] = line.split(/\s+/);
-  if (
-    !states.has(state) ||
-    !health.has(status) ||
-    !/^\d{1,9}$/.test(restarts) ||
-    !/^[0-5]$/.test(count) ||
-    entries.length !== Number(count) * 3
-  )
-    throw Error();
+  if (!states.has(state)) return unavailable("state");
+  if (!/^\d{1,9}$/.test(restarts)) return unavailable("restarts");
+  if (!status) return unavailable("missing_health");
+  if (!health.has(status)) return unavailable("health");
+  if (!/^[0-5]$/.test(count)) return unavailable("count");
+  if (entries.length !== Number(count) * 3) return unavailable("entry_shape");
   const base = time(origin);
+  if (base === undefined) return unavailable("origin_time");
   const probes = [];
   for (let i = 0; i < entries.length; i += 3) {
-    const start = time(entries[i]) - base;
-    const end = time(entries[i + 1]) - base;
+    const from = time(entries[i]);
+    const to = time(entries[i + 1]);
+    if (from === undefined) return unavailable("start_time");
+    if (to === undefined) return unavailable("end_time");
+    const start = from - base;
+    const end = to - base;
     const exit = entries[i + 2];
-    if (start < 0 || end < start || Number(exit) > 255 || !/^(?:-1|\d{1,3})$/.test(exit))
-      throw Error();
+    if (start < 0) return unavailable("before_start");
+    if (end < start) return unavailable("end_before_start");
+    if (Number(exit) > 255 || !/^(?:-1|\d{1,3})$/.test(exit)) return unavailable("exit_code");
     probes.push({ startMs: start, endMs: end, exit: Number(exit) });
   }
   return {
     state,
     status,
     restarts: Number(restarts),
-    probes: probes.length ? probes : "unavailable",
+    ...(probes.length ? { probes } : unavailable("empty_history")),
   };
 }
 
@@ -96,7 +103,7 @@ for (const [role, expected] of [
       try {
         return summary(row.trim());
       } catch {
-        return "unavailable";
+        return unavailable("unexpected");
       }
     });
     console.log("first up health", role, JSON.stringify(replicas));

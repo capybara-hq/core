@@ -106,7 +106,11 @@ for _ in $(seq 1 60); do
   if grep -qE '"run_(failed|finished)"' "$TMP/body"; then break; fi
   sleep 1
 done
-node "$REVIEW_HELPER" denied "$TMP/body"
+node "$REVIEW_HELPER" denied "$TMP/body" || {
+  denied_status=$?
+  ( model_guard observe ) 2>/dev/null || echo "negative model traffic evidence unavailable" >&2
+  exit "$denied_status"
+}
 model_guard 0
 
 # Keep the entire review constant. A stale review or invalid DTO must not pass this check.

@@ -75,12 +75,12 @@ function main() {
     return;
   }
   const value = read(file);
-  if (mode === "terminal") {
+  if (mode === "terminal" || mode === "denied") {
     const calls = value.events.filter((e) => e.type === "model_call");
-    const provider = calls.filter((e) => e.payload.provider === plugin);
-    const matched = provider.filter((e) => e.payload.model === "smoke/echo");
+    const provider = calls.filter((e) => e.payload?.provider === plugin);
+    const matched = provider.filter((e) => e.payload?.model === "smoke/echo");
     const failures = value.events.filter((e) => e.type === "run_failed");
-    const code = failures.length === 1 ? failures[0].payload.error?.code : undefined;
+    const code = failures.length === 1 ? failures[0].payload?.error?.code : undefined;
     const known = [
       "model.auth",
       "model.invalid_request",
@@ -96,19 +96,36 @@ function main() {
       "run.provider_unavailable",
       "run.model_unavailable",
     ];
-    console.log(
-      "calls, openai-compatible, smoke/echo matches, failures, code:",
-      calls.length,
-      provider.length,
-      matched.length,
-      failures.length,
-      known.includes(code) ? code : "unavailable",
+    const safeCode = known.includes(code) ? code : "unavailable";
+    if (mode === "terminal") {
+      console.log(
+        "calls, openai-compatible, smoke/echo matches, failures, code:",
+        calls.length,
+        provider.length,
+        matched.length,
+        failures.length,
+        safeCode,
+      );
+      return;
+    }
+    // Only the page used for the assertions. Never print event payloads or identifiers.
+    const single = calls.length === 1 ? calls[0].payload : undefined;
+    console.error(
+      "denied event page",
+      JSON.stringify({
+        events: value.events.length,
+        calls: calls.length,
+        providersMatched: provider.length,
+        pairsMatched: matched.length,
+        providerMatch: typeof single?.provider === "string" ? single.provider === plugin : null,
+        modelMatch: typeof single?.model === "string" ? single.model === "smoke/echo" : null,
+        failures: failures.length,
+        finished: value.events.filter((e) => e.type === "run_finished").length,
+        aborted: value.events.filter((e) => e.type === "run_aborted").length,
+        assistant: value.events.filter((e) => e.type === "assistant_message").length,
+        code: safeCode,
+      }),
     );
-    return;
-  }
-  if (mode === "denied") {
-    const calls = value.events.filter((e) => e.type === "model_call");
-    const failures = value.events.filter((e) => e.type === "run_failed");
     check(calls.length === 1 && calls[0].payload.provider === plugin, "provider");
     check(calls[0].payload.model === "smoke/echo", "model");
     check(failures.length === 1 && failures[0].payload.error.code === "model.auth", "refusal");
