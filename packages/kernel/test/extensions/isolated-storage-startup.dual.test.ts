@@ -41,6 +41,9 @@ it.each([
   "expiry",
   "shutdown",
   "timeout",
+  "short verifier",
+  "capacity wait",
+  "occupied slot",
 ] as const)("distinguishes the cold deployment warm read before publication: %s", (change) =>
   runStartup({ change }),
 );
@@ -69,6 +72,8 @@ async function runStartup(phase: string | { change: WarmChange }) {
     {
       extensions: [archive],
       extensionHost: {
+        ...(typeof phase !== "string" &&
+          phase.change === "short verifier" && { reloadSetupTimeoutSeconds: 2 }),
         dir: join(root, "cache"),
         isolation: {
           engineUrl: "http://127.0.0.1:1",

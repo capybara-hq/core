@@ -5,6 +5,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it, vi } from "vitest";
 import type { LaneBackend } from "../../src/extensions/isolated/backend.js";
+import type { ServingGroupKey } from "../../src/extensions/isolated/demand.js";
 import { IsolatedExtensionQuota, IsolatedLanes } from "../../src/extensions/isolated/lanes.js";
 import { IsolatedRpcPeer } from "../../src/extensions/isolated/rpc.js";
 import {
@@ -290,7 +291,7 @@ describe("required deployment storage cutover", () => {
           };
         },
       };
-      const authorize = vi.fn(async () => {
+      const authorize = vi.fn(async (_group: ServingGroupKey) => {
         checking.open();
         await grant.promise;
         return scenario !== "denied";
@@ -332,7 +333,7 @@ describe("required deployment storage cutover", () => {
         cleanupFault,
       });
       const readiness = new StorageReadiness(lifetime.signal);
-      const check = vi.fn(async () => true);
+      const check = vi.fn(async (_signal: AbortSignal) => true);
       const activate = vi.spyOn(lanes, "activate");
       const prewarm = vi.spyOn(lanes, "prewarm");
       const probe = vi.fn(async () => {
@@ -367,6 +368,13 @@ describe("required deployment storage cutover", () => {
           expect.objectContaining({ mode: "deployment" }),
           true,
         );
+        const group = authorize.mock.calls[0]?.[0];
+        const verifier = check.mock.calls[0]?.[0];
+        if (!group || !verifier) throw new Error("Missing warm seed");
+        const seed = lanes.storageCutover(group, verifier);
+        expect(seed?.current()).toBe(true);
+        expect(lanes.storageCutover(group, new AbortController().signal)).toBeUndefined();
+        expect(lanes.storageCutover({ ...group }, verifier)).toBeUndefined();
         expect(admits).not.toHaveBeenCalled();
         if (scenario === "drain") {
           await lanes.beginDrain(performance.now());
@@ -387,6 +395,8 @@ describe("required deployment storage cutover", () => {
           else initialized.open();
         }
         const outcome = await result;
+        expect(seed?.current()).toBe(false);
+        expect(lanes.storageCutover(group, verifier)).toBeUndefined();
         expect(authorize).toHaveBeenCalledOnce();
         await expect(authorize.mock.results[0]?.value).resolves.toBe(scenario !== "denied");
         expect(prewarm).toHaveBeenCalledOnce();
@@ -408,6 +418,18 @@ describe("required deployment storage cutover", () => {
           expect(activate).not.toHaveBeenCalled();
           expect(probe).not.toHaveBeenCalled();
           expect(readiness.ready()).toBe(false);
+          if (scenario === "denied") {
+            // Even the exact group and owner do not qualify for ordinary or org warming.
+            const excluded: ServingGroupKey[] = [];
+            authorize.mockImplementation(async (actual) => {
+              if (!lanes.storageCutover(actual, lifetime.signal)) excluded.push(actual);
+              return false;
+            });
+            const org = [{ mode: "org", orgId: "other", count: 1 }] as const;
+            expect(await lanes.prewarm(target, lifetime.signal, "prewarm")).toBe(false);
+            expect(await lanes.prewarm(org, lifetime.signal, "cutover")).toBe(false);
+            expect(excluded.map((g) => g.mode)).toEqual(["deployment", "org"]);
+          }
           if (scenario === "drain" || scenario === "denied") {
             expect(admits).not.toHaveBeenCalled();
             expect(started).toEqual(["registration"]);

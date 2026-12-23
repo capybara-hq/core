@@ -21,7 +21,10 @@ export type WarmChange =
   | "second crossing"
   | "expiry"
   | "shutdown"
-  | "timeout";
+  | "timeout"
+  | "short verifier"
+  | "capacity wait"
+  | "occupied slot";
 type Revision = Parameters<typeof isolatedRevision>[0];
 type Read = typeof authorization.readIsolatedGrant;
 type App = Awaited<ReturnType<typeof buildKernelApp>>;
@@ -144,6 +147,10 @@ export async function exerciseWarmWindow(input: {
   let checkedAfterReturn = false;
   let acceptedAfterCheck = false;
   const settled = gate();
+  const nextDemand = gate();
+  let firstSignal: AbortSignal | undefined;
+  const releaseDemand = gate();
+  let slotObserved = false;
   const deadlines: AbortSignal[] = [];
   let decision: "allowed" | "denied" | "epoch" | "deadline" | "aborted" | "unexpected" | undefined;
   let compareInitial: Parameters<Read>[1]["sameGrant"];
@@ -157,6 +164,7 @@ export async function exerciseWarmWindow(input: {
   const closes: string[] = [];
   const read = authorization.readIsolatedGrant;
   const budgets = vi.fn(() => true);
+  if (change === "capacity wait") budgets.mockReturnValueOnce(false);
   const cleanupFault = vi.fn();
   const events: string[] = [];
   let identity: string | undefined;
@@ -220,7 +228,7 @@ export async function exerciseWarmWindow(input: {
       return value;
     });
   }
-  if (change === "timeout") {
+  if (change === "timeout" || change === "short verifier") {
     const timeout = AbortSignal.timeout.bind(AbortSignal);
     vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
       const actual = timeout(ms);
@@ -251,6 +259,26 @@ export async function exerciseWarmWindow(input: {
       return ok;
     }
     warmReads++;
+    if (change === "capacity wait" && warmReads === 3) {
+      // A new demand after node pressure still belongs to the original verifier.
+      if (
+        !held ||
+        held[0] !== db ||
+        scope.revision !== held[1].revision ||
+        scope.sameGrant !== compareInitial ||
+        scope.orgId !== undefined ||
+        !live() ||
+        !after ||
+        epochs.fresh() !== after ||
+        !(await read(db, scope))
+      )
+        throw new Error("Invalid post-capacity grant read");
+      if (firstSignal !== signal || !firstSignal || firstSignal.aborted)
+        throw new Error("Capacity wait outlived the original verifier");
+      nextDemand.open();
+      await releaseDemand.promise;
+      return true;
+    }
     if (warmReads === 2) {
       if (
         !held ||
@@ -278,6 +306,7 @@ export async function exerciseWarmWindow(input: {
     if (!live() || epoch === undefined || epochs.fresh() !== epoch)
       throw new Error("The held read was not a live warm check");
     held = [db, scope];
+    firstSignal = signal;
     entered.open();
     await resume.promise;
     events.push(live() && epochs.fresh() === after ? "return-live" : "invalid");
@@ -306,6 +335,8 @@ export async function exerciseWarmWindow(input: {
       ctx.provide("object-store@1", input.unusedStore() as never);
       const verify = storageGate.verify.bind(storageGate);
       vi.spyOn(storageGate, "verify").mockImplementation((owner, check, timeout, stop) => {
+        if (change === "short verifier" && timeout !== 2000)
+          throw new Error("Expected the shorter configured verifier deadline");
         // Each warmBeforeServing pass verifies the published candidate with a new linked signal.
         let pass: AbortSignal | undefined;
         return verify(
@@ -424,10 +455,10 @@ export async function exerciseWarmWindow(input: {
   const started = input.start().then(
     () => "started",
     (error: unknown) =>
-      error instanceof Error &&
-      error.message.includes("capacity or lane startup") &&
-      !error.message.includes("timeout or shutdown")
-        ? "warm-failure"
+      error instanceof Error && error.message.includes("capacity or lane startup")
+        ? error.message.includes("timeout or shutdown")
+          ? "warm-cancelled"
+          : "warm-failure"
         : "other-failure",
   );
   try {
@@ -476,6 +507,23 @@ export async function exerciseWarmWindow(input: {
     expect(lanes.warmTargets()).toEqual([]);
     expect(opens).toEqual(["registration"]);
     expect(budgets).not.toHaveBeenCalled();
+    const version = scope.revision.version;
+    const crossAgain = async (previous: string) => {
+      await sibling.get(ReplicaStatusStore).write({
+        plugin: name,
+        version,
+        sha256: null,
+        source: "config",
+        state: "unloaded",
+        reason: null,
+        detail: null,
+      });
+      const next = await epochs.refreshAfterCommit();
+      expect(next !== undefined && BigInt(next) === BigInt(previous) + 1n).toBe(true);
+      expect(next === (await databaseEpoch()) && epochs.fresh() === next && live()).toBe(true);
+      expect(await snapshot()).toEqual({ eligible: true, same: true, present: true });
+      return next;
+    };
     resume.open();
     const crossed = change !== "stable";
     const reached = crossed && (await Promise.race([rechecked.promise, started])) === undefined;
@@ -487,20 +535,39 @@ export async function exerciseWarmWindow(input: {
       expect(live() && epochs.fresh() === after).toBe(true);
       expect(opens).toEqual(["registration"]);
       expect(budgets).not.toHaveBeenCalled();
-      if (change === "second crossing") {
-        await sibling.get(ReplicaStatusStore).write({
-          plugin: name,
-          version: scope.revision.version,
-          sha256: null,
-          source: "config",
-          state: "unloaded",
-          reason: null,
-          detail: null,
+      if (change === "occupied slot") {
+        // Simulate publication only where the warm continuation checks the slot.
+        // biome-ignore lint/complexity/useLiteralKeys: observe candidate ownership at handoff.
+        const registry = host["registry"];
+        const current = registry.current.bind(registry);
+        vi.spyOn(registry, "current").mockImplementation((plugin) => {
+          if (plugin === name && context.getStore() === "warm") {
+            slotObserved = true;
+            return bindings.mock.calls[0]?.[0];
+          }
+          return current(plugin);
         });
-        const next = await epochs.refreshAfterCommit();
-        expect(next !== undefined && BigInt(next) === BigInt(after) + 1n).toBe(true);
-        expect(next === (await databaseEpoch()) && epochs.fresh() === next && live()).toBe(true);
-        expect(await snapshot()).toEqual({ eligible: true, same: true, present: true });
+      } else if (change === "short verifier") {
+        const verifier = signal;
+        const demand = deadlines[0];
+        if (!verifier || verifier.aborted || !demand || demand.aborted)
+          throw new Error("Missing live verifier or demand");
+        const stopped = gate();
+        verifier.addEventListener("abort", stopped.open, { once: true });
+        try {
+          const first = await Promise.race([stopped.promise, settled.promise.then(() => "demand")]);
+          expect(first).toBeUndefined();
+          expect(verifier.reason?.name).toBe("TimeoutError");
+          expect(demand.aborted).toBe(false);
+          expect(readReturned).toBe(false);
+          expect(decision).toBeUndefined();
+          expect(opens).toEqual(["registration"]);
+          expect(budgets).not.toHaveBeenCalled();
+        } finally {
+          verifier.removeEventListener("abort", stopped.open);
+        }
+      } else if (change === "second crossing") {
+        await crossAgain(after);
       } else if (change === "expiry") {
         expire = true;
       } else if (change === "shutdown") {
@@ -544,6 +611,18 @@ export async function exerciseWarmWindow(input: {
         expect(budgets).not.toHaveBeenCalled();
       }
     }
+    if (change === "capacity wait" && reached) {
+      expect(await Promise.race([nextDemand.promise, started])).toBeUndefined();
+      expect(warmReads).toBe(3);
+      expect(readReturned).toBe(true);
+      expect(events).toEqual(["initial", "warm", "return-live", "allowed", "warm"]);
+      expect(budgets).toHaveBeenCalledOnce();
+      expect(budgets).toHaveReturnedWith(false);
+      expect(opens).toEqual(["registration"]);
+      expect(live() && epoch === after && epochs.fresh() === after).toBe(true);
+      after = await crossAgain(after);
+      releaseDemand.open();
+    }
     const outcome = await started;
     const prefix = ["initial", "warm", "return-live"];
     missingRecheck = crossed && warmReads === 1;
@@ -571,6 +650,11 @@ export async function exerciseWarmWindow(input: {
       expect(budgets).toHaveReturnedWith(true);
       expect(host.current(name) === bindings.mock.calls[0]?.[0]).toBe(true);
       expect(host.current(name)?.storageReady?.()).toBe(true);
+    } else if (change === "capacity wait") {
+      expect(warmReads).toBe(3);
+      expect(events).toEqual([...prefix, "allowed", "warm", "denied", "refused"]);
+      expect(decision).toBe("denied");
+      expect(outcome).toBe("warm-failure");
     } else {
       expect(warmReads).toBe(2);
       expect(secondDecision).toBeDefined();
@@ -583,23 +667,34 @@ export async function exerciseWarmWindow(input: {
         expect(deadlines.length).toBe(1);
         expect(decision).toBe("deadline");
       }
-      if (change === "shutdown") {
+      if (change === "occupied slot") {
+        expect(slotObserved).toBe(true);
+        expect(decision).toBe("denied");
+      }
+      if (change === "short verifier") {
+        expect(deadlines).toHaveLength(1);
+        expect(decision).toBe("denied");
+        expect(outcome).toBe("warm-cancelled");
+      } else if (change === "shutdown") {
         expect(["denied", "aborted"]).toContain(decision);
         expect(outcome).not.toBe("started");
       } else expect(outcome).toBe("warm-failure");
     }
     if (missingRecheck || (change !== "stable" && change !== "publication")) {
-      expect(events).not.toContain("allowed");
+      if (change !== "capacity wait") expect(events).not.toContain("allowed");
       expect(events).not.toContain("activate");
       expect(events).not.toContain("probe");
       expect(initialChecks).toBe(1);
       expect(opens).toEqual(["registration"]);
-      expect(budgets).not.toHaveBeenCalled();
+      if (change === "capacity wait")
+        expect(budgets.mock.results.map((r) => r.value)).toEqual([false]);
+      else expect(budgets).not.toHaveBeenCalled();
       expect(host.current(name)).toBeUndefined();
     }
   } finally {
     resume.open();
     deliver.open();
+    releaseDemand.open();
     await started;
     context.disable();
     await lanes?.close();
