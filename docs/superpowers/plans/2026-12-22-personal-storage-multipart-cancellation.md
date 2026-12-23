@@ -254,3 +254,38 @@ status and reason `connection_lost`. Reject missing or malformed fields.
 - [ ] Report the exact SHA, commands, run ID, sanitized counts, failure
   cases and any missing evidence. Return the resource window and wait for
   independent review. No production rollout is part of this plan.
+
+## Reserved DELETE installation contention
+
+A local regression held only the configuration lock without changing
+credentials. The reserved DELETE held an exclusive installation lock and
+blocked the periodic reader until its observed proof expired. The same
+case passed with shared installation locks, a renewed proof across the
+first 100 ms, one claim and a signed DELETE on the original connection
+acknowledged with 204. This isolates one cause under controlled contention.
+It does not identify the cause of earlier CI failures.
+
+The development tree passed all 37 bootstrap cases in one run. Repeat the
+following on the integration tree with a single worker and isolated stores.
+
+- [ ] Run the entire personal storage bootstrap file. Check the 16 original
+  cases, nine proof scenarios and 12 reservation cases exactly once each.
+  Require simultaneous renewals for the two-owner configuration wait.
+  For pair, pending and initial, use an independent installation writer
+  and distinguish each waiting reader from the credential check. Preserve
+  the late delivery, independent withdrawal and normal controls.
+- [ ] Verify exclusive POST and omitted-method checks and compatible DELETE
+  reads. A conflicting row probe alone cannot identify the holder during a
+  concurrent refresh. Check the queued writer commits before a later reader
+  sees its row version. This demonstrates progress for that queue only.
+- [ ] Verify a real SQL claim refuses committed writes, clears and independent
+  withdrawal after verification, with no spend or delivery. Verify rollback
+  permits one acknowledged request. Require release and original epoch drain.
+  Run the multipart and guard unit files and the dual-replica policy file.
+- [ ] Separately cover same-value and shadowed writes, secret rotation and
+  restoration, A to B to A within and across transactions, alias changes and
+  rollback during the wait and before claim. Verify credential generations
+  per affected transaction. Policy tests alone do not exercise both windows.
+- [ ] Assess reversed lock acquisition and pool pressure separately. Keep
+  the original deadlines, notification fences and startup checks. Run the
+  formal deployment acceptance separately from local concurrency tests.
